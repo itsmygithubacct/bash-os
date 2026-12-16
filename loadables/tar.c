@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <time.h>
 #include <dirent.h>
+#include <netdb.h>
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -21,6 +22,31 @@
 #include "pax-stream.h"
 #include "gzip-stream.h"
 #include "date-parse.h"
+
+/* ARCHIVE is GNU tar's HOST:FILE, a file on another machine (a ':' with no
+   '/' before it, unless --force-local). There is no remote access here, and
+   making a local file of that name would look like a backup that was sent
+   away: report it as a tar without its remote shell does. Returns 0, or the
+   exit status. */
+static int tar_remote_archive(const char *archive)
+{
+    const char *colon = strchr(archive, ':');
+    if (!colon || colon == archive || memchr(archive, '/', (size_t)(colon - archive))) return 0;
+    const char *host = archive, *at = memchr(archive, '@', (size_t)(colon - archive));
+    if (at) host = at + 1;
+    char name[256];
+    snprintf(name, sizeof name, "%.*s", (int)(colon - host), host);
+    struct addrinfo *found = NULL;
+    if (getaddrinfo(name, NULL, NULL, &found)) {
+        builtin_error("Cannot connect to %s: resolve failed", name);
+        return 128;
+    }
+    freeaddrinfo(found);
+    builtin_error("Cannot execute remote shell: No such file or directory");
+    builtin_error("%.*s\\%s: Cannot open: Input/output error", (int)(colon - archive), archive, colon);
+    builtin_error("Error is not recoverable: exiting now");
+    return 2;
+}
 
 /* A name or -C operand; on create each name takes the --exclude options and
    the --recursion/--no-recursion setting given before it (GNU positional). */
@@ -716,7 +742,7 @@ static int tar_concat(FILE *dst, const struct tar_arg *args, size_t used, size_t
     off_t start = end;
     FILE *added = tmpfile();
     if (!added) { builtin_error("temporary archive: %s", strerror(errno)); return 2; }
-    int rc = 2;
+    int rc = 2, missing = 0;
     for (size_t i = 0; i < used; i++) {
         const char *name = args[i].text;
         if (args[i].directory) {
@@ -724,7 +750,7 @@ static int tar_concat(FILE *dst, const struct tar_arg *args, size_t used, size_t
             continue;
         }
         FILE *in = fopen(name, "rb");
-        if (!in) { builtin_error("%s: %s", name, strerror(errno)); goto done; }
+        if (!in) { builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(name, BASHOS_QUOTE_ESCAPE), strerror(errno)); missing = 1; continue; }
         if (fstat(fileno(in), &src) || !S_ISREG(src.st_mode) ||
             (st.st_dev == src.st_dev && st.st_ino == src.st_ino)) {
             builtin_error("%s: expected a separate regular archive", name); fclose(in); goto done;
@@ -756,7 +782,8 @@ static int tar_concat(FILE *dst, const struct tar_arg *args, size_t used, size_t
         ftruncate(fileno(dst), st.st_size);
         goto io_error;
     }
-    rc = 0;
+    rc = missing ? 2 : 0;
+    if (missing) builtin_error("Exiting with failure status due to previous errors");
     goto done;
 io_error:
     builtin_error("archive I/O error: %s", strerror(errno));
@@ -788,7 +815,8 @@ int tar_builtin(WORD_LIST *list)
        --exclude patterns are unanchored until --anchored, as GNU's. */
     int names_unanchored = 0, excludes_anchored = 0;
     int saved = -1, rc = 0, zip_warning = 0;
-    const char *archive = "-";
+    const char *archive = getenv("TAPE");
+    int archive_set = 0, force_local = 0;
     char *derived_top = NULL;
     int derive_top = 0;
     FILE *stream = NULL, *temporary = NULL, *counter = NULL;
@@ -796,7 +824,7 @@ int tar_builtin(WORD_LIST *list)
     struct bashos_pax_read_options read_options = { .tar_mode = 1, .quoting = BASHOS_QUOTE_ESCAPE };
     /* -1: GNU tar's default, on for root and off for other users. */
     int same_owner = -1, same_permissions = -1, numeric_owner = 0;
-    struct tar_newer newer = {0};
+    struct tar_newer newer = {0}, mtime = {0};
     struct tar_incr incr = {0};
     struct bashos_pax_dirs dirs = {0};
     size_t *member_dirs = NULL, ndirs = 0;
@@ -804,6 +832,7 @@ int tar_builtin(WORD_LIST *list)
     char bad_char = 0;
     size_t record = 10240;       /* GNU tar's default: 20 blocks of 512 bytes */
     writer.tar_words = 1;
+    if (!archive || !*archive) archive = "-";
     tar_format_name = NULL;
     for (; list; list = list->next) {
         const char *w = list->word->word, *opts = NULL, *value = NULL;
@@ -812,7 +841,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) ustar/PAX archives. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|--delete [-zjvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) ustar/PAX archives. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-z and -j compress with gzip and bzip2. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -893,6 +922,8 @@ int tar_builtin(WORD_LIST *list)
             continue;
         }
         else if (!end_options && (!strcmp(w, "--gzip") || !strcmp(w, "--gunzip") || !strcmp(w, "--ungzip"))) opts = "z";
+        else if (!end_options && (!strcmp(w, "--bzip2") || !strcmp(w, "--bunzip2"))) opts = "j";
+        else if (!end_options && !strcmp(w, "--force-local")) { force_local = 1; continue; }
         else if (!end_options && !strcmp(w, "--verbose")) opts = "v";
         else if (!end_options && !strcmp(w, "--touch")) { read_options.fresh_mtime = 1; continue; }
         else if (!end_options && !strcmp(w, "--to-stdout")) opts = "O";
@@ -934,6 +965,7 @@ int tar_builtin(WORD_LIST *list)
             if (tar_set_warning(&writer, &quiet_zero, value) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && !strcmp(w, "--overwrite")) { read_options.overwrite = 1; continue; }
         else if (!end_options && !strcmp(w, "--keep-directory-symlink")) { read_options.keep_directory_symlink = 1; continue; }
         else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {
             if (w[15] == '=') value = w + 16;
@@ -1012,8 +1044,8 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--mtime") || !strncmp(w, "--mtime=", 8))) {
             if (w[7] == '=') value = w + 8;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            if ((*value != '@' && *value != '/' && *value != '.') ||
-                bashos_pax_set_mtime(&writer, value + (*value == '@')) < 0) goto invalid;
+            if (tar_newer_date(&mtime, "--mtime", value, 1) < 0) { rc = 2; goto done; }
+            writer.override_mtime = 1; writer.mtime = mtime.sec; writer.mtime_nsec = mtime.nsec;
             continue;
         }
         else if (!end_options && (!strcmp(w, "--occurrence") || !strncmp(w, "--occurrence=", 13))) {
@@ -1066,7 +1098,7 @@ int tar_builtin(WORD_LIST *list)
             const char *eq = strchr(w, '=');
             static const char *const plain[] = {
                 "--create", "--catenate", "--concatenate", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
-                "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip", "--ungzip",
+                "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip", "--ungzip", "--bzip2", "--force-local",
                 "--verbose", "--touch", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
                 "--no-recursion", "--wildcards", "--no-wildcards", "--anchored", "--no-anchored", "--ignore-zeros", "--absolute-names", "--sparse",
@@ -1085,7 +1117,12 @@ int tar_builtin(WORD_LIST *list)
                 if (strchr("Actxd", *opts)) {
                     if (mode && mode != *opts) goto conflict;
                     mode = *opts;
-                } else if (*opts == 'z') zip = 1;
+                } else if (*opts == 'z' || *opts == 'j') {
+                    if (zip && zip != *opts) {
+                        builtin_error("Conflicting compression options"); fputs(TAR_TRY, stderr); rc = 2; goto done;
+                    }
+                    zip = *opts;
+                }
                 else if (*opts == 'v') verbose++;
                 else if (*opts == 'i') read_options.ignore_zeros = 1;
                 else if (*opts == 'G') incr.old = 1;
@@ -1105,7 +1142,7 @@ int tar_builtin(WORD_LIST *list)
                         }
                         bad = w; bad_char = option; goto missing_short;
                     } else value = list->word->word;
-                    if (option == 'f') archive = value;
+                    if (option == 'f') { archive = value; archive_set++; }
                     else if (option == 'b') { if (tar_set_record(&record, value, 0) < 0) { rc = 2; goto done; } }
                     else if (option == 'g') { incr.listed = 1; incr.snapshot = value; }
                     else if (option == 'N') { if (tar_newer_date(&newer, "--after-date", value, 0) < 0) { rc = 2; goto done; } }
@@ -1113,7 +1150,7 @@ int tar_builtin(WORD_LIST *list)
                     else args[used++] = (struct tar_arg){value, 1};
                 } else { bad = w; bad_char = *opts; goto invalid_short; }
             }
-        } else if (value_option == 'f') archive = value;
+        } else if (value_option == 'f') { archive = value; archive_set++; }
         else if (value_option == 'C') args[used++] = (struct tar_arg){value, 1};
         else {
             args[used++] = (struct tar_arg){w, 0, exclude_count, no_recurse};
@@ -1128,6 +1165,9 @@ int tar_builtin(WORD_LIST *list)
     if (mode == 'c' && !member_count) {
         builtin_error("Cowardly refusing to create an empty archive");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (archive_set > 1) {
+        builtin_error("Multiple archive files require '-M' option"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     if (occurrence_set && (mode == 't' || mode == 'x' || mode == 'd' || mode == 'D') && !member_count) {
         builtin_error("--occurrence is meaningless without a file list");
@@ -1169,7 +1209,6 @@ int tar_builtin(WORD_LIST *list)
     if (writer.clamp_mtime && !writer.override_mtime) {
         builtin_error("--clamp-mtime needs a date specified using --mtime"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
-    if (writer.override_mtime && mode != 'c') goto invalid;
     /* -g, -G and -N as GNU tar checks them. */
     if (incr.listed && newer.set) {
         builtin_error("'--listed-incremental' cannot be used with '--newer'"); fputs(TAR_TRY, stderr); rc = 2; goto done;
@@ -1180,7 +1219,9 @@ int tar_builtin(WORD_LIST *list)
         builtin_error("GNU features wanted on incompatible archive format"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     if (incr.level_set && !incr.listed) builtin_error("--level is meaningless without --listed-incremental");
-    if (verbose || mode == 't') tar_newer_note(&newer);
+    /* bashy-box's tar.sh tells about the --mtime date it was given itself. */
+    const char *as_tar = get_string_value("BASHOS_PAX_AS");
+    if (verbose || mode == 't') { tar_newer_note(&newer); if (!as_tar || strcmp(as_tar, "tar")) tar_newer_note(&mtime); }
     read_options.incremental = incr.listed || incr.old;
     if (newer.set && mode != 'c') {
         read_options.newer_set = 1; read_options.newer_sec = newer.sec; read_options.newer_nsec = newer.nsec;
@@ -1198,7 +1239,8 @@ int tar_builtin(WORD_LIST *list)
     if (numeric_owner && mode == 'c') { writer.numeric_owner = writer.set_uname = writer.set_gname = 1; writer.uname[0] = writer.gname[0] = 0; }
     if (mode == 'D' && (zip || read_options.to_stdout || read_options.strip)) goto invalid;
     if (mode == 'd' && (read_options.to_stdout || read_options.to_command)) goto invalid;
-    if (read_options.to_command && (mode != 'x' || read_options.to_stdout)) goto invalid;
+    if (read_options.to_command && mode != 'x') goto invalid;
+    if (read_options.to_command) read_options.to_stdout = 0;
     read_options.no_recurse = no_recurse;
     read_options.archive = archive;
     read_options.excludes = excludes; read_options.nexcludes = exclude_count;
@@ -1213,6 +1255,12 @@ int tar_builtin(WORD_LIST *list)
     read_options.preserve = same_permissions < 0 ? geteuid() == 0 : same_permissions;
     saved = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (saved < 0) { builtin_error("save working directory: %s", strerror(errno)); rc = 2; goto done; }
+    if (!force_local && (rc = tar_remote_archive(archive))) goto done;
+    if (!strcmp(archive, "-") && isatty(mode == 'c' ? 1 : 0)) {
+        builtin_error("Refusing to %s (missing -f option?)", mode == 'c' ? "write archive contents to terminal" :
+                      "read archive contents from terminal");
+        builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+    }
     /* Open the archive before -C affects member paths. */
     if (mode == 'A' && (zip || !strcmp(archive, "-"))) goto invalid;
     if (!strcmp(archive, "-")) {
@@ -1222,7 +1270,7 @@ int tar_builtin(WORD_LIST *list)
     } else stream = fopen(archive, mode == 'c' ? "wb" : (mode == 'D' || mode == 'A') ? "r+b" : "rb");
     if (!stream && mode == 'A' && errno == ENOENT) stream = fopen(archive, "w+bx");
     if (!stream) {
-        builtin_error("%s: Cannot open: %s", archive, strerror(errno));
+        builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(errno));
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
     }
     if (mode == 'A') {
@@ -1230,12 +1278,26 @@ int tar_builtin(WORD_LIST *list)
         goto done;
     }
     FILE *payload = stream;
+    /* A compressed archive in a file is recognized, as GNU tar does. */
+    if (!zip && mode != 'c') {
+        unsigned char magic[262];
+        ssize_t n = pread(fileno(stream), magic, sizeof magic, 0);
+        if (n >= 4 && !(n == (ssize_t)sizeof magic && !memcmp(magic + 257, "ustar", 5))) {
+            if (magic[0] == 0x1f && magic[1] == 0x8b) zip = 'z';
+            else if (!memcmp(magic, "BZh", 3) && magic[3] >= '1' && magic[3] <= '9') zip = 'j';
+        }
+        if (zip && mode == 'D') {
+            builtin_error("Cannot update compressed archives"); builtin_error("Error is not recoverable: exiting now");
+            rc = 2; goto done;
+        }
+    }
     if (zip) {
         temporary = tmpfile();
         if (!temporary) { builtin_error("temporary archive: %s", strerror(errno)); rc = 2; goto done; }
         payload = temporary;
         if (mode != 'c') {
-            int z = bgz_decode(fileno(stream), fileno(temporary), NULL);
+            int z = zip == 'j' ? -bashos_pax_bzip2(fileno(stream), fileno(temporary), 0) :
+                                 bgz_decode(fileno(stream), fileno(temporary), NULL);
             /* As GNU tar does when gzip warns: the archive is still read,
                then tar fails. */
             if (z == BGZ_TRAILING_GARBAGE) { builtin_error("decompression OK, trailing garbage ignored"); zip_warning = 1; }
@@ -1250,7 +1312,12 @@ int tar_builtin(WORD_LIST *list)
         read_options.members = members; read_options.count = member_count;
         read_options.member_unanchored = member_unanchored;
         int drc = bashos_pax_delete(stream, copy, &read_options);
-        if (drc != 2 && strcmp(archive, "-")) {
+        if (drc == 4) { fclose(copy); rc = 2; goto done; }
+        /* GNU tar writes whole records here too. */
+        off_t len = ftello(copy);
+        while (drc != 2 && len > 0 && len++ % (off_t)record) if (fputc(0, copy) == EOF) drc = 2;
+        if (drc == 3 && strcmp(archive, "-")) ;   /* nothing to delete: the archive stays as it is */
+        else if (drc != 2 && strcmp(archive, "-")) {
             char buf[16384]; size_t n;
             if (fflush(copy) || fseek(copy, 0, SEEK_SET) || fseek(stream, 0, SEEK_SET)) drc = 2;
             while (drc != 2 && (n = fread(buf, 1, sizeof buf, copy)) > 0)
@@ -1263,7 +1330,7 @@ int tar_builtin(WORD_LIST *list)
                 if (fwrite(buf, 1, n, stdout) != n) drc = 2;
         }
         fclose(copy);
-        if (drc) { if (drc == 1) builtin_error("Exiting with failure status due to previous errors"); rc = 2; }
+        if (drc) { builtin_error("Exiting with failure status due to previous errors"); rc = 2; }
         goto done;
     }
     struct tar_count tally = { stream, 0, 0 };
@@ -1342,8 +1409,11 @@ int tar_builtin(WORD_LIST *list)
         }
         if (tally.err) goto write_failed;
         if (member_failed) builtin_error("Exiting with failure status due to previous errors");
-        if (!rc && zip) {
-            if (fseek(payload, 0, SEEK_SET) || bgz_encode(fileno(payload), fileno(stream), 6, NULL, 0)) rc = 2;
+        if (!rc && writer.changed) rc = 1;
+        if (rc < 2 && zip) {
+            if (fseek(payload, 0, SEEK_SET) || 
+                (zip == 'j' ? bashos_pax_bzip2(fileno(payload), fileno(stream), 1) :
+                              bgz_encode(fileno(payload), fileno(stream), 6, NULL, 0))) rc = 2;
         }
     } else {
         /* A -C after a member operand applies to the operands that follow it:
@@ -1383,7 +1453,7 @@ int tar_builtin(WORD_LIST *list)
     goto done;
 write_failed:
     /* GNU tar: the archive name ("-" for stdout), then its fatal line. */
-    builtin_error("%s: Cannot write: %s", archive, strerror(tally.err));
+    builtin_error("%s: Cannot write: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(tally.err));
     builtin_error("Error is not recoverable: exiting now"); rc = 2;
     goto done;
 invalid:
@@ -1432,17 +1502,20 @@ char *tar_doc[] = {
     "-h/--dereference archives (and compares) what symbolic links point to.",
     "--format=FORMAT or -H FORMAT: gnu, oldgnu, v7 as GNU tar writes them; ustar, posix",
     "and pax write ustar with pax headers only when needed. v7 archives are read too.",
-    "Supports -C directory (for the operands after it), -z gzip, -v, -O stdout, -p permissions, --strip-components.",
+    "Supports -C directory (for the operands after it), -z gzip, -j bzip2, -v, -O stdout, -p permissions, --strip-components.",
     "Extraction restores the archived owner and modes when run as root, as GNU tar does;",
     "--same-owner/--no-same-owner, -p/--no-same-permissions and --numeric-owner override.",
-    "Creation accepts --mtime=@EPOCH_SECONDS to normalize all archived timestamps.",
+    "--mtime=DATE gives every archived file that modification time (a DATE starting with",
+    "'/' or '.' is a file whose time is used); --clamp-mtime only lowers later ones.",
     "--exclude=PATTERN, --wildcards, --no-anchored, --transform=s/RE/REPL/FLAGS, -P/--absolute-names,",
     "-S/--sparse (GNU PAX 1.0 sparse members) and --acls (SCHILY.acl.* records) as in GNU tar;",
     "a leading '/' is removed from member names unless -P. --delete removes members;",
     "--to-command=CMD pipes each regular member to CMD (TAR_FILENAME, TAR_SIZE, ...).",
     "Uses the pax engine. Unsupported options fail instead of being ignored.",
     "Preserves regular-file hardlinks with nonconflicting member names; supports FIFOs and devices.",
-    "No append/update or automatic compression detection (the tar command adds those).",
+    "gzip and bzip2 archives are recognized when read from a file. No append or update",
+    "(the tar command adds those). HOST:FILE is a remote archive and is refused;",
+    "--force-local takes it as a file name.",
     "-g/--listed-incremental=SNAPSHOT: a level-0 dump when SNAPSHOT does not exist, then",
     "dumps of what changed, in GNU's incremental format (dumpdir 'D' members, snapshot",
     "format 2, renamed directories); --level=0 forces a full dump. -G/--incremental makes",
@@ -1457,5 +1530,5 @@ char *tar_doc[] = {
     "Option errors use GNU tar's wording; getopt errors exit 64, others 2.", NULL
 };
 struct builtin tar_struct = {
-    "tar", tar_builtin, BUILTIN_ENABLED, tar_doc, "tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]", 0
+    "tar", tar_builtin, BUILTIN_ENABLED, tar_doc, "tar -c|-t|-x|-d|--delete [-zjvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]", 0
 };

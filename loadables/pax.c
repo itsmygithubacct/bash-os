@@ -1960,6 +1960,60 @@ static void tar_check_end_marker(FILE *f, off_t origin, const struct bashos_pax_
     builtin_error("A lone zero block at %lld", (long long)((pos - origin) / 512));
 }
 
+/* The option that reads an archive whose first GOT bytes are H, when those
+   are a compressed file's and not a tar header; else NULL. */
+static const char *tar_compressed_with(const unsigned char *h, size_t got){
+    static const struct { const char *magic; size_t len; const char *option; } known[] = {
+        { "\037\213", 2, "-z" }, { "BZh", 3, "-j" }, { "\3757zXZ", 6, "-J" }, { "(\265/\375", 4, "--zstd" },
+        { "LZIP", 4, "--lzip" }, { "\211LZO", 4, "--lzop" }, { "\037\235", 2, "-Z" },
+    };
+    if(got == 512 && hdr_known(h)) return NULL;
+    for(size_t i = 0; i < sizeof known / sizeof *known; i++)
+        if(got >= known[i].len && !memcmp(h, known[i].magic, known[i].len)) return known[i].option;
+    return NULL;
+}
+
+/* GNU tar's unsafe prefix of NAME: everything through its last ".."
+   component, then the slashes after it. Sets *DOTDOT when there is a "..". */
+static size_t unsafe_prefix_len(const char *name, int *dotdot){
+    size_t cut = 0;
+    *dotdot = 0;
+    for(const char *p = name; *p; ){
+        if(p[0] == '.' && p[1] == '.' && (p[2] == '/' || !p[2])){ cut = (size_t)(p + 2 - name); *dotdot = 1; }
+        do { if(*p++ == '/') break; } while(*p);
+    }
+    while(name[cut] == '/') cut++;
+    return cut;
+}
+
+/* GNU's "Removing leading `PREFIX' from member names" (or hard link
+   targets), once per prefix and kind in an archive. */
+static void warn_prefix(char **seen, size_t *len, const char *name, size_t cut, int hard){
+    char kind = hard ? 'H' : 'M';
+    for(size_t off = 0; off < *len; off += strlen(*seen + off) + 1)
+        if((*seen)[off] == kind && strlen(*seen + off + 1) == cut &&
+           !memcmp(*seen + off + 1, name, cut)) return;
+    char *grown = realloc(*seen, *len + cut + 2);
+    if(grown){
+        *seen = grown;
+        grown[*len] = kind;
+        memcpy(grown + *len + 1, name, cut);
+        grown[*len + 1 + cut] = 0;
+        *len += cut + 2;
+    }
+    builtin_error("Removing leading `%.*s' from %s", (int)cut, name, hard ? "hard link targets" : "member names");
+}
+
+/* NAME as tar without -P reads it: without its unsafe prefix, which is
+   reported. A name with nothing left is ".". */
+static const char *tar_safe_name(char **seen, size_t *len, const char *name, int hard){
+    int dotdot;
+    size_t cut = unsafe_prefix_len(name, &dotdot);
+    if(!cut) return name;
+    warn_prefix(seen, len, name, cut, hard);
+    return name[cut] ? name + cut : hard ? "" : ".";
+}
+
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     int ugswidth = 19;
     int extract = options->extract, verbose = options->verbose;
@@ -1975,7 +2029,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     struct pax_delayed_list dirs = {0};
     struct pax_dlink_list dlinks = {0};
     char *vname = NULL, *dotdot_prefix = NULL, *archived_heap = NULL;
-    int warned_slash = 0, headers = 0, entered_top = 0, skipping = 0, no_dir = 0;
+    int headers = 0, entered_top = 0, skipping = 0, no_dir = 0;
+    char *prefixes = NULL; size_t prefixes_len = 0;   /* reported by warn_prefix */
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     tar_extract_clock(extract && options->tar_mode && !options->fresh_mtime);
     tar_list_numeric = options->tar_mode && options->numeric_owner;
@@ -1985,7 +2040,12 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         free(archived_heap); archived_heap = NULL;
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
         size_t got = fread(h,1,512,f);
-        if(options->tar_mode && !headers && got < 512){
+        const char *codec = options->tar_mode && !headers && !skipping ? tar_compressed_with(h, got) : NULL;
+        if(codec){
+            builtin_error("Archive is compressed. Use %s option", codec);
+            pax_unexpected_eof = no_dir = 1; rc = EXECUTION_FAILURE; break;
+        }
+        if(options->tar_mode && !headers && !skipping && got < 512){
             /* GNU tar: an empty or short input is no archive at all. */
             builtin_error("This does not look like a tar archive");
             if(options->member_errors) ++*options->member_errors;
@@ -2015,9 +2075,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         int v7 = memcmp(h+257,"ustar",5) && hdr_v7(h);
         if(!v7 && (memcmp(h+257,"ustar",5) || !hdr_checksum_ok(h)) && options->tar_mode && !headers){
             /* GNU tar's words for input that is not an archive at all. */
-            builtin_error("This does not look like a tar archive");
-            if(options->member_errors) ++*options->member_errors;
-            rc=EXECUTION_FAILURE; break;
+            if(!skipping){
+                builtin_error("This does not look like a tar archive");
+                if(!options->end_offset) builtin_error("Skipping to next header");
+                if(options->member_errors) ++*options->member_errors;
+            }
+            rc=EXECUTION_FAILURE;
+            if(options->end_offset) break;      /* -A needs a whole archive */
+            skipping = 1; continue;
         }
         if(!v7 && (memcmp(h+257,"ustar",5) || !hdr_checksum_ok(h))){
             /* A later block that is not a header: GNU tar skips forward
@@ -2265,12 +2330,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             free(smap.v); pax_meta_free(&eff); no_dir = 1; rc = EXECUTION_FAILURE; break;
         }
         if(options->compare){
-            if(options->tar_mode && !options->absolute_names && name[0] == '/'){
-                if(!warned_slash++) builtin_error("Removing leading `/' from member names");
-                while(*name == '/') name++;
-                if(!*name) name = ".";
-            }
             if(verbose) printf("%s%s\n", name, typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
+            if(options->tar_mode && !options->absolute_names){
+                name = tar_safe_name(&prefixes, &prefixes_len, name, 0);
+                if(typeflag == '1') ln = tar_safe_name(&prefixes, &prefixes_len, ln, 1);
+            }
             int r = pax_compare_member(f, options, name, h, &eff, typeflag, mode, mtime,
                                        sz, realsize, ln, body_padded, sparse);
             free(smap.v); pax_meta_free(&eff);
@@ -2279,6 +2343,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         if(!extract){
             if(options->tar_mode){
+                /* A listing shows the stored names, but says what extraction
+                   would remove from them. */
+                if(!options->absolute_names){
+                    const char *safe = tar_safe_name(&prefixes, &prefixes_len, name, 0);
+                    const char *safe_ln = typeflag == '1' ? tar_safe_name(&prefixes, &prefixes_len, ln, 1) : ln;
+                    if(options->show_transformed_names){ name = safe; ln = safe_ln; }
+                }
+                if(!options->show_transformed_names) name = as_stored;
                 if(options->show_transformed_names && options->strip){
                     name = tar_list_stripped(name, options->strip);
                     if(!*name && typeflag == '5') name = "/";
@@ -2302,10 +2374,21 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
         }
+        /* A transformed name loses its unsafe prefix; a stored ".." is refused
+           below, whatever it is transformed to. */
+        const char *rest = as_stored + strspn(as_stored, "/");
+        int stored_unsafe = archived_heap && *rest && unsafe_path(rest);
+        if(archived_heap && !options->absolute_names && !stored_unsafe)
+            name = tar_safe_name(&prefixes, &prefixes_len, name, 0);
         if(options->tar_mode && !options->absolute_names && (name[0] == '/' || (typeflag == '1' && ln[0] == '/'))){
-            if(!warned_slash++) builtin_error("Removing leading `/' from member names");
-            while(*name == '/') name++;
-            if(typeflag == '1') while(*ln == '/') ln++;
+            if(name[0] == '/'){
+                warn_prefix(&prefixes, &prefixes_len, name, strspn(name, "/"), 0);
+                name += strspn(name, "/");
+            }
+            if(typeflag == '1' && ln[0] == '/'){
+                warn_prefix(&prefixes, &prefixes_len, ln, strspn(ln, "/"), 1);
+                ln += strspn(ln, "/");
+            }
             unstripped_link = ln;
             if(!*name) name = ".";
         }
@@ -2321,7 +2404,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
         }
-        if(options->tar_mode && verbose && vname && (options->absolute_names || !unsafe_path(name))){
+        if(options->tar_mode && verbose && vname && (options->absolute_names || (!stored_unsafe && !unsafe_path(name)))){
             /* GNU tar: on stdout, unless the data goes there (-O); -vv
                gives the long listing line. The stored name keeps its
                leading '/'; the transformed one has lost it without -P. */
@@ -2436,8 +2519,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(options->pax_mode && verbose) fprintf(stderr, "%s\n", name);
         if(pax_finish_dirs(&dirs, name, options) < 0) rc = EXECUTION_FAILURE;
 
-        if(!options->absolute_names && unsafe_path(name)){
+        if(!options->absolute_names && (stored_unsafe || unsafe_path(name))){
             if(options->tar_mode){
+                if(stored_unsafe) name = as_stored;
                 /* GNU tar's two lines: the prefix through the last '..'
                    (once per prefix), then the refusal. */
                 size_t cut = 0;
@@ -2664,7 +2748,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         case '0': case '\0': case '7':
         default: {
             mkpath_parents(name, 0755);
-            int un = unlink(name);
+            struct stat old_file;
+            int in_place = options->overwrite && lstat(name, &old_file) == 0 &&
+                           (S_ISREG(old_file.st_mode) || S_ISDIR(old_file.st_mode) || S_ISFIFO(old_file.st_mode));
+            int un = in_place ? 0 : unlink(name);
             /* GNU tar replaces an empty directory in the way of a file and
                refuses a non-empty one with its O_EXCL open's EEXIST. */
             if(un < 0 && options->tar_mode && (errno == EISDIR || errno == EPERM)){
@@ -2680,7 +2767,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 rc = EXECUTION_FAILURE;
                 skip_bytes(f, body_padded); break;
             }
-            FILE *o = fopen(name, "wb");
+            int old_fd = in_place ? open(name, O_WRONLY|O_TRUNC|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC) : -1;
+            FILE *o = in_place ? old_fd < 0 ? NULL : fdopen(old_fd, "wb") : fopen(name, "wb");
             if(!o){
                 /* GNU tar: "NAME: Cannot open: REASON" (G154). */
                 builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
@@ -2778,7 +2866,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             fprintf(stderr, "%s: %s vol 1, %lu files, %llu bytes read, 0 bytes written.\n",
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
-        free(found); free(seen); free(vname); free(dotdot_prefix);
+        free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
@@ -2797,7 +2885,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(options->tar_mode && options->member_errors) ++*options->member_errors;
         rc = 1;
     }
-    free(found); free(seen); free(vname); free(dotdot_prefix);
+    free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
     else if(rc && options->tar_mode && options->extract && !no_dir)
         /* A member tar could not extract: GNU's closing line, status 2. */
@@ -3422,37 +3510,6 @@ static int cmp_names(const void *a, const void *b){
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* GNU tar's unsafe prefix of NAME: everything through its last ".."
-   component, then the slashes after it. Sets *DOTDOT when there is a "..". */
-static size_t unsafe_prefix_len(const char *name, int *dotdot){
-    size_t cut = 0;
-    *dotdot = 0;
-    for(const char *p = name; *p; ){
-        if(p[0] == '.' && p[1] == '.' && (p[2] == '/' || !p[2])){ cut = (size_t)(p + 2 - name); *dotdot = 1; }
-        do { if(*p++ == '/') break; } while(*p);
-    }
-    while(name[cut] == '/') cut++;
-    return cut;
-}
-
-/* GNU's "Removing leading `PREFIX' from member names" (or hard link
-   targets), once per prefix and kind in an archive. */
-static void warn_dotdot_prefix(struct bashos_pax_write_context *ctx, const char *name, size_t cut, int hard){
-    char kind = hard ? 'H' : 'M';
-    for(size_t off = 0; off < ctx->dotdot_len; off += strlen(ctx->dotdot_seen + off) + 1)
-        if(ctx->dotdot_seen[off] == kind && strlen(ctx->dotdot_seen + off + 1) == cut &&
-           !memcmp(ctx->dotdot_seen + off + 1, name, cut)) return;
-    char *grown = realloc(ctx->dotdot_seen, ctx->dotdot_len + cut + 2);
-    if(grown){
-        ctx->dotdot_seen = grown;
-        grown[ctx->dotdot_len] = kind;
-        memcpy(grown + ctx->dotdot_len + 1, name, cut);
-        grown[ctx->dotdot_len + 1 + cut] = 0;
-        ctx->dotdot_len += cut + 2;
-    }
-    builtin_error("Removing leading `%.*s' from %s", (int)cut, name, hard ? "hard link targets" : "member names");
-}
-
 /* The name PATH is stored under: --transform rules, then (tar without -P)
    without its leading '/' or anything through a ".." component, as GNU tar
    does ("../out" is "out", "m/a/../b/y" is "b/y"). A ".." prefix is
@@ -3467,7 +3524,7 @@ static char *archive_name(const struct bashos_pax_write_context *cctx, const cha
     if(!cut) return t;
     /* tar reports a hard link target's leading '/' here too (GNU's
        "from hard link targets"); a member name's, the caller. */
-    if(dotdot || (scope == XF_HARD && ctx->tar_words)) warn_dotdot_prefix(ctx, t, cut, scope == XF_HARD);
+    if(dotdot || (scope == XF_HARD && ctx->tar_words)) warn_prefix(&ctx->dotdot_seen, &ctx->dotdot_len, t, cut, scope == XF_HARD);
     char *r = strdup(t[cut] ? t + cut : (scope == XF_REG ? "./" : ""));
     free(t);
     return r;
@@ -3596,13 +3653,59 @@ static char *acl_records(const char *path, int is_dir){
     return out;
 }
 
+/* PATH for the writer's messages: quoted as GNU tar quotes it, or as it is
+   for pax. Good until the next call but three. */
+static const char *pax_diag(const struct bashos_pax_write_context *ctx, const char *path){
+    return ctx->tar_words ? bashos_pax_tar_name(path, ctx->quoting) : path;
+}
+
+const char *bashos_pax_tar_name(const char *path, int quoting){
+    static char *shown[4];
+    static unsigned at;
+    char *q = tar_quote_colon(path, quoting);
+    if(!q) return path;
+    at = (at + 1) % 4;
+    free(shown[at]);
+    return shown[at] = q;
+}
+
+/* tar: PATH gave LACK bytes fewer than its header promises. The member is
+   filled with zeros, so the ones after it can still be read. */
+static void pax_shrank(struct bashos_pax_write_context *ctx, const char *path, unsigned long long lack){
+    ctx->changed++;
+    builtin_error(lack == 1 ? "%s: File shrank by %llu byte; padding with zeros" :
+                              "%s: File shrank by %llu bytes; padding with zeros", pax_diag(ctx, path), lack);
+}
+
+static int put_zeros(FILE *out, unsigned long long n){
+    static const unsigned char zero[4096];
+    while(n){
+        size_t k = n > sizeof zero ? sizeof zero : (size_t)n;
+        if(fwrite(zero, 1, k, out) != k) return 1;
+        n -= k;
+    }
+    return 0;
+}
+
+/* tar: the file open as FD has been written to since ST was taken. */
+static void pax_note_changed(struct bashos_pax_write_context *ctx, const char *path, int fd, const struct stat *st){
+    struct stat now;
+    if(!ctx->tar_words || fstat(fd, &now) < 0 ||
+       (now.st_ctim.tv_sec == st->st_ctim.tv_sec && now.st_ctim.tv_nsec == st->st_ctim.tv_nsec &&
+        now.st_size <= st->st_size)) return;
+    ctx->changed++;
+    builtin_error("%s: file changed as we read it", pax_diag(ctx, path));
+}
+
 /* Write a regular file's bytes [OFF, OFF+LEN) from IN. */
-static int copy_range(FILE *in, FILE *out, const char *path, off_t off, unsigned long long len){
+static int copy_range(FILE *in, FILE *out, const char *path, off_t off, unsigned long long len,
+                      struct bashos_pax_write_context *ctx){
     unsigned char buf[16384];
     if(fseeko(in, off, SEEK_SET) < 0){ builtin_error("%s: %s", path, strerror(errno)); return 1; }
     while(len){
         size_t want = len > sizeof buf ? sizeof buf : (size_t)len;
         size_t r = fread(buf, 1, want, in);
+        if(!r && ctx->tar_words && !ferror(in)){ pax_shrank(ctx, path, len); return put_zeros(out, len); }
         if(!r){ builtin_error("%s: short read", path); return 1; }
         if(fwrite(buf, 1, r, out) != r) return 1;
         len -= r;
@@ -3647,11 +3750,11 @@ static int write_member_follow(FILE *out, const char *path, struct bashos_pax_wr
     if((follow ? stat : lstat)(path, &st) < 0){
         /* tar --ignore-failed-read: GNU's warning (unless quieted), status 0. */
         if(ctx->tar_words && ctx->ignore_failed_read){
-            if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot stat: %s", path, strerror(errno));
+            if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot stat: %s", pax_diag(ctx, path), strerror(errno));
             return 0;
         }
         if(ctx->pax_words) builtin_error("Unable to access %s: %s", path, strerror(errno));
-        else builtin_error(ctx->tar_words ? "%s: Cannot stat: %s" : "%s: %s", path, strerror(errno));
+        else builtin_error(ctx->tar_words ? "%s: Cannot stat: %s" : "%s: %s", pax_diag(ctx, path), strerror(errno));
         return 1;
     }
     char *arc = archive_name(ctx, path, XF_REG);
@@ -3689,9 +3792,10 @@ static void pax_override_time(struct stat *st, const struct bashos_pax_write_con
 }
 
 /* tar -cv: SHOWN in the --quoting-style; -cvv: the long listing line,
-   as tar -tv would show the member. */
+   as tar -tv would show the member, but with the file's own time when
+   --mtime stores another. */
 static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char *path, const char *shown,
-                               const struct stat *st){
+                               const struct stat *st, time_t mtime){
     int dir = S_ISDIR(st->st_mode);
     size_t sl = strlen(shown);
     char *named = malloc(sl + 2);
@@ -3728,7 +3832,7 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     m.uid = (unsigned long)st->st_uid; m.gid = (unsigned long)st->st_gid; m.has_uid = m.has_gid = 1;
     if(hdr_uname && *hdr_uname) m.uname = (char *)hdr_uname;
     if(hdr_gname && *hdr_gname) m.gname = (char *)hdr_gname;
-    tar_verbose_line_to(ctx->verbose_out, fh, &m, type, (unsigned)st->st_mode & 07777, size, st->st_mtime,
+    tar_verbose_line_to(ctx->verbose_out, fh, &m, type, (unsigned)st->st_mode & 07777, size, mtime,
                         qn, named, ql ? ql : "", &ctx->ugswidth);
     free(qn); free(ql); free(named);
 }
@@ -3757,11 +3861,11 @@ static int pax_newer(const struct stat *st, const struct bashos_pax_write_contex
 static int write_member_named(FILE *out, const char *path, const char *arc, struct stat *stp,
                               struct bashos_pax_write_context *ctx){
     if(ctx->newer_set && !S_ISDIR(stp->st_mode) && !pax_newer(stp, ctx)){
-        if(ctx->verbose_out) builtin_error("%s: file is unchanged; not dumped", path);
+        if(ctx->verbose_out) builtin_error("%s: file is unchanged; not dumped", pax_diag(ctx, path));
         return 0;
     }
     if(ctx->self_set && S_ISREG(stp->st_mode) && stp->st_dev == ctx->self_dev && stp->st_ino == ctx->self_ino){
-        builtin_error(ctx->tar_words ? "%s: file is the archive; not dumped" : "%s: archive cannot contain itself; not dumped", path);
+        builtin_error("%s: archive cannot contain itself; not dumped", pax_diag(ctx, path));
         return 0;
     }
     struct stat st = *stp;
@@ -3803,7 +3907,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     }
     if(fmt == BASHOS_PAX_FMT_V7 && !skip_header &&
        (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || S_ISSOCK(st.st_mode))){
-        builtin_error("%s: Unknown file type; file ignored", path); return 1;
+        builtin_error("%s: Unknown file type; file ignored", pax_diag(ctx, path)); return 1;
     }
     if(ctx->strict_ustar && fmt == BASHOS_PAX_FMT_DEFAULT && !skip_header && !ustar_name_ok(named)){
         if(strlen(named) > 256) builtin_error("%s: file name is too long (max 256); not dumped", named);
@@ -3858,7 +3962,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         free(extra); return 1;
     }
     if(numext && fmt == BASHOS_PAX_FMT_V7 && !skip_header){
-        builtin_error("%s: value out of range for the v7 format; not dumped", path); free(extra); return 1;
+        builtin_error("%s: value out of range for the v7 format; not dumped", pax_diag(ctx, path)); free(extra); return 1;
     }
     /* tar: GNU tar opens a directory or a regular file (not a hard link to
        one already stored) before its header or -v line, so one it cannot
@@ -3875,17 +3979,17 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             int err = errno;
             free(extra);
             if(ctx->ignore_failed_read){
-                if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(err));
+                if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", pax_diag(ctx, path), strerror(err));
                 return 0;
             }
-            builtin_error("%s: Cannot open: %s", path, strerror(err)); return 1;
+            builtin_error("%s: Cannot open: %s", pax_diag(ctx, path), strerror(err)); return 1;
         }
     }
     hdr_incremental = ctx->incremental;
     if(!skip_header) ctx->written++;
     if(ctx->verbose_out && !skip_header){
         const char *shown = ctx->tar_words && ctx->xforms && !ctx->show_transformed_names ? path : arc;
-        if(ctx->tar_words && !ctx->pax_words) tar_create_verbose(ctx, path, shown, &st);
+        if(ctx->tar_words && !ctx->pax_words) tar_create_verbose(ctx, path, shown, &st, stp->st_mtime);
         else fprintf(ctx->verbose_out, "%s%s\n", shown, !ctx->pax_words && S_ISDIR(st.st_mode) && shown[strlen(shown)-1] != '/' ? "/" : "");
     }
 
@@ -3906,10 +4010,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(!d) d = opendir(path);
         if(!d){
             if(ctx->tar_words && ctx->ignore_failed_read){
-                if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno));
+                if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", pax_diag(ctx, path), strerror(errno));
                 return 0;
             }
-            builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", path, strerror(errno)); return 1;
+            builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", pax_diag(ctx, path), strerror(errno)); return 1;
         }
         struct pax_exclude_rule *previous = ctx->local_patterns;
         int rc = bashos_pax_enter_dir(ctx, dirfd(d)) < 0;
@@ -4004,10 +4108,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(!in){
         /* GNU tar's wording; --ignore-failed-read makes it a warning (a5-087). */
         if(ctx->tar_words && ctx->ignore_failed_read){
-            if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno));
+            if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", pax_diag(ctx, path), strerror(errno));
             free(extra); return 0;
         }
-        builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", path, strerror(errno)); free(extra); return 1;
+        builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", pax_diag(ctx, path), strerror(errno)); free(extra); return 1;
     }
     /* -S: a file with holes is stored as a GNU PAX 1.0 sparse member: the
        real name and size in GNU.sparse.* records, a map, then only the data. */
@@ -4017,6 +4121,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         sparse = sparse_scan(fileno(in), st.st_size, &map);
     if(sparse < 0){ builtin_error("out of memory"); fclose(in); free(extra); free(map.v); return 1; }
     int failed = 0;
+    unsigned before = ctx->changed;
     if(sparse){
         char *mapbuf = NULL, *recs = NULL; size_t ml = 0, mc = 0, rl = 0, rcap = 0;
         char num[64];
@@ -4050,7 +4155,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             fwrite(mapbuf, 1, ml, out);
             for(size_t i = ml; i < mapblocks; i++) fputc(0, out);
             for(size_t i = 0; i < map.n && !failed; i++)
-                if(map.v[i].len) failed = copy_range(in, out, path, (off_t)map.v[i].off, map.v[i].len);
+                if(ctx->changed != before) failed = put_zeros(out, map.v[i].len);
+                else if(map.v[i].len) failed = copy_range(in, out, path, (off_t)map.v[i].off, map.v[i].len, ctx);
             long pad = (512 - (long)(data % 512)) % 512;
             for(long i = 0; i < pad; i++) fputc(0, out);
         }
@@ -4064,6 +4170,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             while(remaining > 0){
                 size_t want = remaining > (off_t)sizeof buf ? sizeof buf : (size_t)remaining;
                 r = fread(buf, 1, want, in);
+                if(!r && ctx->tar_words && !ferror(in)){
+                    pax_shrank(ctx, path, (unsigned long long)remaining);
+                    failed = put_zeros(out, (unsigned long long)remaining); break;
+                }
                 if(!r){ builtin_error("%s: short read", path); failed = 1; break; }
                 if(fwrite(buf, 1, r, out) != r){ failed = 1; break; }
                 remaining -= (off_t)r;
@@ -4075,6 +4185,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         }
     }
     free(map.v); free(extra);
+    if(!failed && ctx->changed == before) pax_note_changed(ctx, path, fileno(in), stp);
     if(ctx->reset_atime){
         struct timespec times[2] = { stp->st_atim, { .tv_nsec = UTIME_OMIT } };
         if(futimens(fileno(in), times) < 0){ builtin_error("%s: %s", path, strerror(errno)); failed = 1; }
@@ -4131,8 +4242,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     hdr_orig = ctx->tar_words ? path : NULL;
     hdr_posix = ctx->posix;
     if(ctx->verbose_out){
-        const char *shown = ctx->xforms && !ctx->show_transformed_names ? path : named;
-        fprintf(ctx->verbose_out, "%s%s\n", shown, shown[strlen(shown)-1] == '/' ? "" : "/");
+        tar_create_verbose(ctx, path, ctx->xforms && !ctx->show_transformed_names ? path : named, &st, stp->st_mtime);
     }
     int numext = pax_numeric_ext(&st, 0);
     if(fmt == BASHOS_PAX_FMT_GNU || fmt == BASHOS_PAX_FMT_OLDGNU){
@@ -4400,17 +4510,21 @@ static int pax_gzclose(void *cookie){
 }
 /* pax -j: the archive through libbz2 instead of gzip. */
 static int pax_use_bzip2;
+static int pax_write_all(int fd, const char *buf, size_t n){
+    while(n){
+        ssize_t w = write(fd, buf, n);
+        if(w < 0){ if(errno == EINTR) continue; return -1; }
+        buf += w; n -= (size_t)w;
+    }
+    return 0;
+}
 struct pax_bz { int fd, writing, end; bz_stream s; char buf[65536]; };
 static int pax_bz_flush(struct pax_bz *b, int action){
     for(;;){
         b->s.next_out = b->buf; b->s.avail_out = sizeof b->buf;
         int r = BZ2_bzCompress(&b->s, action);
         size_t n = sizeof b->buf - b->s.avail_out;
-        for(size_t o = 0; o < n; ){
-            ssize_t w = write(b->fd, b->buf + o, n - o);
-            if(w < 0){ if(errno == EINTR) continue; return -1; }
-            o += (size_t)w;
-        }
+        if(pax_write_all(b->fd, b->buf, n) < 0) return -1;
         if(action == BZ_RUN) return r == BZ_RUN_OK ? 0 : -1;
         if(r == BZ_STREAM_END) return 0;
         if(r != BZ_FINISH_OK) return -1;
@@ -4423,6 +4537,28 @@ static ssize_t pax_bzwrite(void *cookie, const char *buf, size_t len){
     return (ssize_t)(len > UINT_MAX ? UINT_MAX : len);
 }
 static char pax_bz_in[65536];
+/* After a stream's end: go on with the next one, as pbzip2 and cat make
+   them. Anything else there ends the data, as bzip2 itself has it. */
+static int pax_bz_next(struct pax_bz *b){
+    while(b->s.avail_in < 3){
+        memmove(pax_bz_in, b->s.next_in, b->s.avail_in);
+        ssize_t n = read(b->fd, pax_bz_in + b->s.avail_in, sizeof pax_bz_in - b->s.avail_in);
+        if(n < 0){ if(errno == EINTR) continue; return -1; }
+        b->s.next_in = pax_bz_in; b->s.avail_in += (unsigned)n;
+        if(n == 0) break;
+    }
+    char *in = b->s.next_in; unsigned left = b->s.avail_in;
+    if(left < 3 || memcmp(in, "BZh", 3)){
+        if(left) builtin_error("bzip2 archive: trailing garbage after EOF ignored");
+        b->end = 1; return 0;
+    }
+    char *out = b->s.next_out; unsigned room = b->s.avail_out;
+    BZ2_bzDecompressEnd(&b->s);
+    memset(&b->s, 0, sizeof b->s);
+    if(BZ2_bzDecompressInit(&b->s, 0, 0) != BZ_OK){ b->end = 1; errno = ENOMEM; return -1; }
+    b->s.next_in = in; b->s.avail_in = left; b->s.next_out = out; b->s.avail_out = room;
+    return 0;
+}
 static ssize_t pax_bzread(void *cookie, char *buf, size_t len){
     struct pax_bz *b = cookie;
     b->s.next_out = buf; b->s.avail_out = len > UINT_MAX ? UINT_MAX : (unsigned)len;
@@ -4434,7 +4570,7 @@ static ssize_t pax_bzread(void *cookie, char *buf, size_t len){
             b->s.next_in = pax_bz_in; b->s.avail_in = (unsigned)n;
         }
         int r = BZ2_bzDecompress(&b->s);
-        if(r == BZ_STREAM_END) b->end = 1;
+        if(r == BZ_STREAM_END){ if(pax_bz_next(b) < 0) return -1; }
         else if(r != BZ_OK){ builtin_error("bzip2 archive: data is corrupt"); errno = EIO; return -1; }
     }
     return (ssize_t)((len > UINT_MAX ? UINT_MAX : len) - b->s.avail_out);
@@ -4464,6 +4600,29 @@ static FILE *pax_bz_open(int fd, int writing){
     FILE *f = fopencookie(b, writing ? "w" : "r", io);
     if(!f){ if(writing) BZ2_bzCompressEnd(&b->s); else BZ2_bzDecompressEnd(&b->s); close(fd); free(b); }
     return f;
+}
+
+/* tar -j: copy IN to OUT through libbz2. Returns 0, or -1 after an error
+   has been reported. */
+int bashos_pax_bzip2(int in, int out, int encode){
+    int fd = dup(encode ? out : in);
+    FILE *z = fd < 0 ? NULL : pax_bz_open(fd, encode);
+    if(!z){ builtin_error("bzip2 archive: %s", errno == EINVAL ? "not in bzip2 format" : strerror(errno)); return -1; }
+    char buf[65536];
+    int rc = 0;
+    for(;;){
+        errno = 0;
+        ssize_t n = encode ? read(in, buf, sizeof buf) : (ssize_t)fread(buf, 1, sizeof buf, z);
+        if(n < 0 && errno == EINTR) continue;
+        if(n < 0 || (!encode && ferror(z))) rc = -1;
+        if(n <= 0) break;
+        if(encode ? fwrite(buf, 1, (size_t)n, z) != (size_t)n : pax_write_all(out, buf, (size_t)n) < 0){
+            builtin_error("write: %s", strerror(errno)); rc = -1; break;
+        }
+        if(rc) break;
+    }
+    if(fclose(z)) rc = -1;
+    return rc;
 }
 
 static FILE *pax_gzip_open(const char *archive, int writing){
@@ -4748,6 +4907,9 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
     unsigned char h[512];
     off_t pos = 0;
     char *pending = NULL;          /* path from a preceding 'x' or 'L' header */
+    struct stat ast;
+    int regular = fstat(fileno(out), &ast) == 0 && S_ISREG(ast.st_mode);
+    off_t end = regular ? ast.st_size : 0;
     for(;;){
         if(fseeko(out, pos, SEEK_SET) < 0){ builtin_error("%s: %s", archive, strerror(errno)); free(pending); return -1; }
         size_t got = fread(h, 1, sizeof h, out);
@@ -4782,6 +4944,13 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
         }
         if(t == '1' || t == '2' || t == '3' || t == '4' || t == '5' || t == '6') sz = 0;
         pos += 512 + (off_t)((sz + 511) / 512) * 512;
+        /* A member cut short must not be filled up and followed by new ones. */
+        if(sz && regular && pos > end){
+            if(ctx && ctx->tar_words){
+                builtin_error("Unexpected EOF in archive"); builtin_error("Error is not recoverable: exiting now");
+            } else builtin_error("%s: truncated archive", archive);
+            free(pending); return -2;
+        }
     }
     free(pending);
     if(fseeko(out, pos, SEEK_SET) < 0){ builtin_error("%s: %s", archive, strerror(errno)); return -1; }
@@ -4789,21 +4958,26 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
 }
 
 /* tar --delete. Each member is its header plus the 'x'/'L'/'K' headers that
-   precede it; global 'g' headers are kept. */
+   precede it; global 'g' headers are kept. Returns 0, 1 when an operand was
+   not found, 3 when none was (OUT is then a copy of IN), 2 on an error, or 4
+   when IN ends inside a member (GNU's fatal error has been printed). */
 int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options *options){
     unsigned char h[512];
     unsigned char *found = calloc(options->count ? options->count : 1, 1);
     unsigned long *seen = calloc(options->count ? options->count : 1, sizeof *seen);
     char *prefix = NULL; size_t plen = 0, pcap = 0;   /* buffered extension headers */
     char *pending = NULL;
-    int rc = 0;
+    int rc = 0, cut = 0;
+    unsigned long members = 0, dropped = 0;
     if(!found || !seen){ free(found); free(seen); builtin_error("out of memory"); return 2; }
     for(;;){
         size_t got = fread(h, 1, sizeof h, in);
-        if(got == 0 || zero_block(h)) break;
+        if(got == 0 || (got == sizeof h && zero_block(h))) break;
         if(got != sizeof h || !hdr_known(h)){
-            builtin_error("This does not look like a tar archive"); rc = 2; break;
+            if(!members) builtin_error("This does not look like a tar archive");
+            builtin_error("Skipping to next header"); rc = 2; break;
         }
+        members++;
         unsigned long sz = octal((char *)h+124, 12);
         char t = (char)h[156];
         int has_data = !(t == '1' || t == '2' || t == '3' || t == '4' || t == '5' || t == '6');
@@ -4818,11 +4992,11 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
                 if(fread(x, 1, 512, in) != 512 || append_bytes(&ext, &elen, &ecap, (char *)x, 512) < 0){ rc = 2; break; }
                 extended = x[504];
             }
-            if(rc){ free(ext); builtin_error("archive truncated"); break; }
+            if(rc){ free(ext); cut = 1; break; }
         }
         if(padded){
             if(!(body = malloc(padded)) || fread(body, 1, padded, in) != padded){
-                free(body); free(ext); builtin_error("archive truncated"); rc = 2; break;
+                free(body); free(ext); rc = 2; cut = 1; break;
             }
         }
         if(t == 'g'){
@@ -4850,7 +5024,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         for(size_t i = 0; i < options->count; i++){
             int una = options->member_unanchored && options->member_unanchored[i];
             if(tar_member_matches(options, options->members[i], name, una) && occurrence_hit(options, seen, i)){
-                drop = 1; found[i] = 1;
+                drop = 1; found[i] = 1; dropped++;
             }
         }
         if(!drop && ((plen && fwrite(prefix, 1, plen, out) != plen) || fwrite(h, 1, 512, out) != 512 ||
@@ -4861,6 +5035,10 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
     unsigned char zero[1024] = {0};
     if(rc != 2 && fwrite(zero, 1, sizeof zero, out) != sizeof zero) rc = 2;
     free(prefix); free(pending);
+    if(cut){
+        builtin_error("Unexpected EOF in archive"); builtin_error("Error is not recoverable: exiting now");
+        free(found); free(seen); return 4;
+    }
     for(size_t i = 0; i < options->count; i++) if(!found[i]){
         char *q = tar_quote_colon(options->members[i], options->quoting);
         builtin_error("%s: %s", q ? q : options->members[i], seen[i] ? "Required occurrence not found in archive" : "Not found in archive");
@@ -4868,7 +5046,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         if(!rc) rc = 1;
     }
     free(found); free(seen);
-    return rc;
+    return rc == 1 && !dropped ? 3 : rc;
 }
 
 /* pax -w to a stream that is not a file: count what goes through. The
@@ -4889,6 +5067,8 @@ static ssize_t pax_counted_write(void *c, const char *buf, size_t n){
    be written. GNU tar's "ARCHIVE: Cannot write: REASON" and "Error is not
    recoverable" have been printed; tar.sh adds no closing line. */
 #define PAX_TAR_WRITE_FATAL 3
+/* pax -w for tar.sh: all is written, but a file changed meanwhile. */
+#define PAX_TAR_CHANGED 4
 
 /* RECORD: pad the archive to a whole number of these (pax's blocking,
    10240 bytes unless -b), or 0 to end after the two zero blocks. */
@@ -4898,7 +5078,11 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
     FILE *out = gzip ? pax_gzip_open(archive, 1) : archive ? fopen(archive, append ? "r+b" : "wb") : stdout;
     if(!out && append && errno == ENOENT) out = fopen(archive, "w+b");
     if(!out){ builtin_error("%s: %s", archive ? archive : "stdout", strerror(errno)); return EXECUTION_FAILURE; }
-    if(append && bashos_pax_seek_end(out, archive, ctx) < 0){ fclose(out); bashos_pax_write_clear(ctx); return EXECUTION_FAILURE; }
+    int at = append ? bashos_pax_seek_end(out, archive, ctx) : 0;
+    if(at < 0){
+        fclose(out); bashos_pax_write_clear(ctx);
+        return at == -2 && ctx->tar_words ? PAX_TAR_WRITE_FATAL : EXECUTION_FAILURE;
+    }
     struct stat self;
     if(ctx->tar_words && fstat(fileno(out), &self) == 0 && S_ISREG(self.st_mode)){
         ctx->self_set = 1; ctx->self_dev = self.st_dev; ctx->self_ino = self.st_ino;
@@ -4928,6 +5112,7 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
         if(tar_check && counted.err) break;
     }
     unsigned long written = ctx->written;
+    int changed = ctx->changed;
     bashos_pax_write_clear(ctx);
     unsigned char z[1024]; memset(z, 0, sizeof z);
     if(!counted.err) fwrite(z, 1, sizeof z, out);
@@ -4962,7 +5147,7 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
         if(real == stdout) clearerr(stdout);
         return PAX_TAR_WRITE_FATAL;
     }
-    return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    return rc ? EXECUTION_FAILURE : changed ? PAX_TAR_CHANGED : EXECUTION_SUCCESS;
 }
 
 static int copy_file_bytes(const char *src, const char *dst, const struct stat *st, int fresh_mtime){
@@ -5402,7 +5587,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
         const char *as = get_string_value("BASHOS_PAX_AS");
         char *saved_name = this_command_name;
         int as_tar = as && !strcmp(as, "tar");
-        if(as_tar){ writer.tar_words = 1; this_command_name = "tar"; }
+        if(as_tar){ writer.tar_words = 1; writer.quoting = BASHOS_QUOTE_ESCAPE; this_command_name = "tar"; }
         else { writer.pax_words = 1; if(verbose) writer.verbose_out = stderr; }
         if(cpio_fmt){
             if(append){ builtin_error("-a is not supported for %s archives", pax_cpio_name(cpio_fmt)); rc = EX_USAGE; }

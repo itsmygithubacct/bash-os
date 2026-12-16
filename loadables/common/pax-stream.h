@@ -96,6 +96,9 @@ struct bashos_pax_read_options {
     /* tar -i/--ignore-zeros: zero blocks do not end the archive. */
     int ignore_zeros;
     int quiet_lone_zero;
+    /* tar --overwrite: write into an existing regular file (its other hard
+       links keep seeing the same data) instead of replacing it. */
+    int overwrite;
     /* tar --keep-directory-symlink: a directory member whose name is an
        existing symlink follows it rather than replacing it. */
     int keep_directory_symlink;
@@ -116,6 +119,9 @@ struct bashos_pax_read_options {
    BASHOS_QUOTE_SHELL on as one of them. */
 enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE,
        BASHOS_QUOTE_LOCALE, BASHOS_QUOTE_CLOCALE, BASHOS_QUOTE_SHELL, BASHOS_QUOTE_SHELL_ALWAYS, BASHOS_QUOTE_SHELL_ESCAPE, BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS };
+/* NAME as GNU tar shows it at the start of a message, in QUOTING style.
+   Good until the next call but three. */
+const char *bashos_pax_tar_name(const char *name, int quoting);
 int bashos_pax_read(FILE *, const struct bashos_pax_read_options *);
 /* tar --delete: copy IN to OUT without the members named in OPTIONS
    (members/count, wildcards, xforms are not applied). Returns 0, 1 when a
@@ -201,6 +207,8 @@ struct bashos_pax_write_context {
     int strict_ustar, posix;
     /* tar: the archive being written, which is never stored in itself. */
     int self_set;
+    /* tar: a file shrank or changed while it was read (status 1). */
+    unsigned changed;
     /* tar --ignore-failed-read: an unreadable file is a warning only;
        quiet_failed_read (--warning=no-failed-read) leaves the warning out.
        quiet_cachedir (--warning=no-cachedir): no notice with -v for a
@@ -221,8 +229,11 @@ struct bashos_pax_write_context {
     dev_t self_dev;
     ino_t self_ino;
 };
+/* tar -j: copy IN to OUT through libbz2. Returns 0, or -1 (reported). */
+int bashos_pax_bzip2(int in, int out, int encode);
 /* Position OUT (opened r+) at the end-of-archive marker for appending; with
-   ctx->update also remember each member's name and time. Returns 0 or -1. */
+   ctx->update also remember each member's name and time. Returns 0, -1, or
+   -2 when the last member is cut short (reported; nothing may be added). */
 int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_context *ctx);
 int bashos_pax_keywords(struct bashos_pax_write_context *, const char *spec);
 int bashos_pax_owner_map(struct bashos_pax_write_context *, const char *path);
