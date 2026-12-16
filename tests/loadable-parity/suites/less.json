@@ -71,7 +71,7 @@
       "id": "bash-help-interaction-contract",
       "kind": "contract",
       "purpose": "Bash help metadata should list the documented navigation/search keys and the no-controlling-terminal drain behavior.",
-      "script": "doc=$(help less); [[ $doc == *\"space/f next page, b previous page\"* ]] || exit 1; [[ $doc == *\"g/G top/bottom\"* ]] || exit 1; [[ $doc == *\"/ and ? search, n/N repeat search\"* ]] || exit 1; [[ $doc == *\"When /dev/tty is unavailable, drains input without pausing.\"* ]] || exit 1; printf 'navigation and tty fallback documented\\n'",
+      "script": "doc=$(help less); [[ $doc == *\"next, previous screen\"* ]] || exit 1; [[ $doc == *\"start, end; Ng line N\"* ]] || exit 1; [[ $doc == *\"/PATTERN ?PATTERN search forward, backward\"* ]] || exit 1; [[ $doc == *\"or there is none to read keys\"* ]] || exit 1; printf 'navigation and tty fallback documented\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "navigation and tty fallback documented\n"

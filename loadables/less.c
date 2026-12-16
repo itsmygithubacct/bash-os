@@ -6746,7 +6746,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (have_termios) tcsetattr (tty, TCSANOW, &raw);
         }
         else if ((c == 'n' || c == 'N') && last_pat[0]
-                 && (blank || (view.lead && (c == 'N') != last_reverse)))
+                 && (blank || (view.lead && c == 'N' && !last_reverse)))
             notice = "Nothing to search  (press RETURN)";
         else if ((c == 'n' || c == 'N') && last_pat[0])
         {
@@ -6785,7 +6785,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 change_file = 1;
                 break;
             }
-            else notice = hdr >= ls->n ? "Nothing to search  (press RETURN)" : "Pattern not found  (press RETURN)";
+            else notice = hdr && hdr >= ls->n ? "Nothing to search  (press RETURN)" : "Pattern not found  (press RETURN)";
         }
         else if (c == 'V')
             notice = "less 668  (press RETURN)";
@@ -8260,7 +8260,8 @@ char *less_doc[] = {
     "    s FILE            save what came in a pipe    =  V     position, version",
     "    h                 help                        q        quit",
     "",
-    "When standard output is not a terminal the files are copied to it.",
+    "When standard output is not a terminal, or there is none to read keys",
+    "from, the files are copied to standard output.",
     (char *)NULL
 };
 
