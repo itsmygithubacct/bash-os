@@ -750,14 +750,14 @@ int gzip_builtin(WORD_LIST *list)
     }
     int in_env = defaults != NULL;
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "acdfhklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
+    bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
     for (;;) {
         c = bos_getopt_next(&g);
         if (in_env && c == -1 && !g.noperands) {
             if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
             bos_getopt_free(&g);
-            bos_getopt_init(&g, "gzip", "acdfhklLnNqrtvVS:123456789", longopts, list);
+            bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:123456789", longopts, list);
             g.no_hint = 1;
             in_env = 0;
             continue;
@@ -781,6 +781,11 @@ int gzip_builtin(WORD_LIST *list)
             case 'r': o.recursive = 1; break;
             case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': o.level = c - '0'; break;
             case 'S': o.suffix = g.optarg; break;
+            case 'b':       /* a limit for compress(1)'s format, without effect here */
+                if (*g.optarg && !g.optarg[strspn(g.optarg, "0123456789")]) break;
+                builtin_error("-b operand is not an integer");
+                fputs("Try `gzip --help' for more information.\n", stderr);
+                bos_getopt_free(&g); rc = 1; goto done;
             case 'a': if (!o.quiet) builtin_error("option --ascii ignored on this system"); break;
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;

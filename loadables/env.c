@@ -1007,12 +1007,14 @@ env_builtin (WORD_LIST *list)
             free (envp);
             bashenv_free_split (split_argv, split_argc);
             builtin_error ("must specify command with --chdir (-C)");
+            bos_shim_try_help ("env");
             return BASHENV_USAGE_ERR;
         }
         if (argv0_override) {
             free (envp);
             bashenv_free_split (split_argv, split_argc);
             builtin_error ("must specify command with --argv0 (-a)");
+            bos_shim_try_help ("env");
             return BASHENV_USAGE_ERR;
         }
         /* No CMD: print env, one per line (or NUL-delimited with -0). */
@@ -1057,6 +1059,8 @@ env_builtin (WORD_LIST *list)
             builtin_error ("must specify command with --argv0 (-a)");
         else
             builtin_error ("-S produced no command");
+        if (newdir || argv0_override)
+            bos_shim_try_help ("env");
         return BASHENV_USAGE_ERR;
     }
     if (null_delim) {

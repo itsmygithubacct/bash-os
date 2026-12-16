@@ -571,7 +571,8 @@ ln_builtin (WORD_LIST *list)
     } else {
         struct stat st;
         if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode)) {
-            ln_err ("target directory %s: %s", bos_qaf (dir), stat (dir, &st) < 0 ? strerror (errno) : "Not a directory");
+            if (stat (dir, &st) < 0) ln_err ("failed to access %s: %s", bos_qaf (dir), strerror (errno));
+            else ln_err ("target %s is not a directory", bos_qaf (dir));
             free (ops);
             return EXECUTION_FAILURE;
         }

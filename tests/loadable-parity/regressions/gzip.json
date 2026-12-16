@@ -455,6 +455,17 @@
       "script": "echo hi > f; touch -d @1000000000 f\ngzip < f | od -An -tx1 -N10; gzip -n < f | od -An -tx1 -N10; cat f | gzip | od -An -tx1 -N10; gzip - < f | gzip -lvN\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-bits",
+      "kind": "parity",
+      "purpose": "-b takes a number and changes nothing",
+      "requires": [
+        "gzip"
+      ],
+      "script": "set +e\necho a > f; gzip -b 12 f; echo $?; gzip -db 3 f.gz; cat f; gzip -b x f; echo $?; gzip -b; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

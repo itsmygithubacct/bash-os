@@ -380,7 +380,16 @@ crontab_builtin (WORD_LIST *list)
                 if (op) return bct_usage ("only one operation permitted");
                 op = *c;
             } else if (*c == 'h') return bct_usage (NULL);
-            else {
+            else if (*c == 'x') {
+                /* cron's debugging flags, which a release build has none of */
+                if (!c[1] && !list->next) {
+                    builtin_error ("option requires an argument -- 'x'");
+                    return bct_usage ("unrecognized option");
+                }
+                const char *flags = c[1] ? c + 1 : list->next->word->word;
+                fprintf (stderr, "unrecognized debug flag <%s> <%s>\n", flags, flags);
+                return bct_usage ("bad debug option");
+            } else {
                 builtin_error ("invalid option -- '%c'", *c);
                 return bct_usage ("unrecognized option");
             }
