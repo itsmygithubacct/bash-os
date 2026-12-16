@@ -36,7 +36,7 @@ assert {'ssh','sshd','crypto','sqlite'} <= set(p['server']['names'])
 assert {'nano','ts','hl','tiv','gpu'} <= set(p['desktop']['names'])
 assert not p['shell']['libraries'] and not p['pure']['libraries']
 for profile in ('core', 'device'):
-    libraries = {'-lz', '-lpthread'}
+    libraries = {'-lz', '-lbz2', '-lpthread'}
     if profile == 'device':
         libraries.add('-lblkid')
     assert set(p[profile]['libraries']) == libraries | {'-lpcre2-8'}
@@ -44,6 +44,7 @@ for profile in ('core', 'device'):
 assert set(plan('--include', 'jq')['libraries']) == {'-ljq', '-lonig', '-lm'}
 assert plan('--include', 'blkid')['libraries'] == ['-lblkid']
 assert plan('--include', 'grep')['libraries'] == ['-lpcre2-8']
+assert set(plan('--include', 'pax')['libraries']) == {'-lz', '-lbz2'}
 for level,name in enumerate(['shell','pure','core','device','server','full']):
     assert plan('--level',str(level))['names']==p[name]['names']
 assert plan()['names']==p['full']['names']

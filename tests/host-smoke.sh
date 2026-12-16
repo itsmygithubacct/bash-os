@@ -16,8 +16,8 @@ no(){ echo "  FAIL  $*"; fail=$((fail+1)); }
 echo "== every listed name is a builtin, with help text (${#NAMES[@]} names, $(basename "$LIST")) =="
 nb=0; nh=0
 for n in "${NAMES[@]}"; do
-  [[ "$("$BX" -c "type -t $n" 2>/dev/null)" == builtin ]] || { echo "  not a builtin: $n"; nb=$((nb+1)); }
-  "$BX" -c "help $n" >/dev/null 2>&1 || { echo "  no help text: $n"; nh=$((nh+1)); }
+  [[ "$("$BX" -c "PATH=; type -t $n" 2>/dev/null)" == builtin ]] || { echo "  not a builtin: $n"; nb=$((nb+1)); }
+  "$BX" -c "PATH=; help $n" >/dev/null 2>&1 || { echo "  no help text: $n"; nh=$((nh+1)); }
 done
 [[ $nb == 0 ]] && ok "all ${#NAMES[@]} names are builtins" || no "$nb names are not builtins"
 [[ $nh == 0 ]] && ok "all ${#NAMES[@]} names have help text" || no "$nh names lack help text"
