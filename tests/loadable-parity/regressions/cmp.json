@@ -202,7 +202,7 @@
       "requires": [
         "cmp"
       ],
-      "script": "printf abc > a; printf axc > b; printf 'l1\\nl2x\\n' > c; printf 'l1\\nl2y\\n' > d\nfor l in C.UTF-8 C POSIX; do export LC_ALL=$l; rc=0; cmp a b || rc=$?; echo rc=$rc; rc=0; cmp c d || rc=$?; echo rc=$rc; done\nunset LC_ALL; LC_MESSAGES=C.UTF-8 cmp a b || echo rc=$?; LANG=C.UTF-8 cmp c d || echo rc=$?",
+      "script": "printf abc > a; printf axc > b; printf 'l1\\nl2x\\n' > c; printf 'l1\\nl2y\\n' > d\nfor l in C.UTF-8 C POSIX; do export LC_ALL=$l; rc=0; cmp a b || rc=$?; echo rc=$rc; rc=0; cmp c d || rc=$?; echo rc=$rc; done\nunset LC_ALL; LC_MESSAGES=C.UTF-8 cmp a b || echo rc=$?; LANG=C.UTF-8 cmp c d || echo rc=$?; LANG=xx_YY.UTF-8 cmp c d || echo rc=$?",
       "expected_status": 0,
       "stderr": "empty"
     },
