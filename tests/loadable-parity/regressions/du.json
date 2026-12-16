@@ -303,6 +303,17 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'du -X nosuch .; echo $?; du -d -1 .; du -s -d 1 .; echo $?'\nt 'du f >&-'\nt 'POSIXLY_CORRECT=1 du . -k'\nt 'du --max-depth=-1 .'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-leftover-lists",
+      "kind": "parity",
+      "purpose": "-X in a cluster, and lists that cannot be read.",
+      "requires": [
+        "du"
+      ],
+      "script": "set +e\nmkdir d; echo a > f; echo f > p; : > e\nt() { printf '== %s\\n' \"$*\"; \"$@\" 2>&1; echo \"rc $?\"; }\nt du -aXp d f; t du -sXe f; t du -sX nosuch f; t du -X nosuch -X d f; t du -X nosuch -d z f; t du -sX\nt du --files0-from=nosuch; t du -as --files0-from=nosuch; t du --files0-from=d; t du -s -d1 --files0-from=nosuch; t du --files0-from=e f\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

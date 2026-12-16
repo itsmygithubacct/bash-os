@@ -214,11 +214,12 @@ bdu_excluded (const char *path, const bdu_opts *o)
 }
 
 /* Read FILE ("-" = stdin) split on DELIM into WORDS; the strings are
-   allocated and kept in *KEEP for the caller to free.  Returns 0, or -1
-   after a GNU-style "cannot open" diagnostic. */
+   allocated and kept in *KEEP for the caller to free. LINES: these are
+   operands, whose line numbers go there. Returns 0, or -1 after a message
+   (*UNREAD is set when the file could be opened). */
 static int
 bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
-               bdu_words *lines)
+               bdu_words *lines, int *unread)
 {
     FILE *fp;
     if (!strcmp (file, "-")) {
@@ -230,8 +231,8 @@ bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
         fp = fopen (file, "r");
     }
     if (!fp) {
-        bos_name_error (file, errno);
-        bos_shim_try_help ("du");
+        if (lines) builtin_error ("cannot open %s for reading: %s", bos_qaf (file), strerror (errno));
+        else bos_name_error (file, errno);
         return -1;
     }
     char *buf = NULL;
@@ -253,9 +254,17 @@ bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
             return -1;
         }
     }
+    int err = ferror (fp) ? errno : 0;
     free (buf);
     fclose (fp);
-    return 0;
+    if (!err) return 0;
+    if (lines) {
+        char *q = bos_quotef (file);
+        builtin_error ("%s: read error: %s", q ? q : file, strerror (err));
+        free (q);
+    } else bos_name_error (file, err);
+    if (unread) *unread = 1;
+    return -1;
 }
 
 /* The time column of --time: TIME_STYLE's format, or full-iso's
@@ -601,7 +610,7 @@ du_builtin (WORD_LIST *list)
     bdu_words owned = {0};          /* strings read from -X/--files0-from */
     bdu_words f0_lines = {0};
     const char *files0 = NULL;
-    int rc = EXECUTION_SUCCESS;
+    int rc = EXECUTION_SUCCESS, bad = 0, unread = 0;
     o.excludes = &excludes;
 
     for (WORD_LIST *p = list; p; p = p->next) {
@@ -622,10 +631,7 @@ du_builtin (WORD_LIST *list)
             if (w[2] == 'f') {
                 files0 = p->word->word;
             } else if (w[1] == 'X' || w[9] == '-') {
-                if (bdu_read_list (p->word->word, '\n', &excludes, &owned, NULL) < 0) {
-                    rc = EXECUTION_FAILURE;
-                    goto out;
-                }
+                if (bdu_read_list (p->word->word, '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
             } else if (bdu_words_add (&excludes, p->word->word) < 0) {
                 rc = EXECUTION_FAILURE;
                 goto out;
@@ -640,10 +646,7 @@ du_builtin (WORD_LIST *list)
             continue;
         }
         if (strncmp (w, "--exclude-from=", 15) == 0 || (strncmp (w, "-X", 2) == 0 && w[2])) {
-            if (bdu_read_list (w + (w[1] == 'X' ? 2 : 15), '\n', &excludes, &owned, NULL) < 0) {
-                rc = EXECUTION_FAILURE;
-                goto out;
-            }
+            if (bdu_read_list (w + (w[1] == 'X' ? 2 : 15), '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
             continue;
         }
         if (strncmp (w, "--files0-from=", 14) == 0) {
@@ -885,6 +888,19 @@ du_builtin (WORD_LIST *list)
                     }
                     goto next_word;
                 }
+                case 'X': {
+                    const char *arg = w + i + 1;
+                    if (!*arg) {
+                        if (!p->next) {
+                            rc = bdu_usage_error ("option requires an argument -- '%s'", "X");
+                            goto out;
+                        }
+                        p = p->next;
+                        arg = p->word->word;
+                    }
+                    if (bdu_read_list (arg, '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
+                    goto next_word;
+                }
                 default: {
                     char opt[2] = { w[i], '\0' };
                     rc = bdu_usage_error ("invalid option -- '%s'", opt);
@@ -907,24 +923,11 @@ du_builtin (WORD_LIST *list)
     next_word:
         ;
     }
-    if (files0) {
-        if (paths.n) {
-            builtin_error ("extra operand %s", bos_q (paths.v[0]));
-            fprintf (stderr, "file operands cannot be combined with --files0-from\n");
-            bos_shim_try_help ("du");
-            rc = EXECUTION_FAILURE;
-            goto out;
-        }
-        if (bdu_read_list (files0, '\0', &paths, &owned, &f0_lines) < 0) {
-            rc = EXECUTION_FAILURE;
-            goto out;
-        }
-    } else if (paths.n == 0 && bdu_words_add (&paths, ".") < 0) {
+    if (bad) {
+        bos_shim_try_help ("du");
         rc = EXECUTION_FAILURE;
         goto out;
     }
-    if (o.inodes && o.apparent)
-        fprintf (stderr, "du: warning: options --apparent-size and -b are ineffective with --inodes\n");
     if (o.sflag && o.aflag) {
         rc = bdu_usage_error ("%s", "cannot both summarize and show all entries");
         goto out;
@@ -943,6 +946,8 @@ du_builtin (WORD_LIST *list)
         }
     }
 
+    if (o.inodes && o.apparent)
+        fprintf (stderr, "du: warning: options --apparent-size and -b are ineffective with --inodes\n");
     if (o.time_kind) {
         const char *style = o.time_style;
         if (!style) {
@@ -968,7 +973,24 @@ du_builtin (WORD_LIST *list)
         }
     }
 
-    int err = 0;
+    if (files0) {
+        if (paths.n) {
+            builtin_error ("extra operand %s", bos_q (paths.v[0]));
+            fprintf (stderr, "file operands cannot be combined with --files0-from\n");
+            bos_shim_try_help ("du");
+            rc = EXECUTION_FAILURE;
+            goto out;
+        }
+        if (bdu_read_list (files0, '\0', &paths, &owned, &f0_lines, &unread) < 0 && !unread) {
+            rc = EXECUTION_FAILURE;
+            goto out;
+        }
+    } else if (paths.n == 0 && bdu_words_add (&paths, ".") < 0) {
+        rc = EXECUTION_FAILURE;
+        goto out;
+    }
+
+    int err = unread;
     uint64_t grand_total = 0;
     struct timespec newest = { 0, 0 };
     for (int i = 0; i < paths.n; i++) {
