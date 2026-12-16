@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <signal.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -24,6 +25,9 @@
 static char last_error[512];
 void builtin_error (const char *fmt, ...)
 { va_list a; va_start (a, fmt); vsnprintf (last_error, sizeof last_error, fmt, a); va_end (a); fprintf (stderr, "zstd: %s\n", last_error); }
+volatile sig_atomic_t interrupt_state, terminating_signal;
+sighandler termsig_handler (int sig) { exit (128 + sig); }
+void throw_to_top_level (void) { exit (130); }
 void builtin_usage (void) { fputs ("usage: zstd ...\n", stderr); }
 extern int bashos_zstd_run (WORD_LIST *, int);
 

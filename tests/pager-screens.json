@@ -1,0 +1,1200 @@
+{
+ "long line, j and k": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n:",
+   "word12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\n:",
+   "5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n:",
+   "word12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\n:",
+   "5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n:"
+  ],
+  "status": null
+ },
+ "long line, space and b": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "word52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\nord69 word70 word71 word72 word73 word74\n word75 word76 word77 word78 word79 word\n80 word81 word82 word83 word84 word85 wo\nrd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\n:",
+   "rd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\nnext\nlast\n{R}(END){}",
+   "rd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\nnext\nlast\n{R}(END){}",
+   " word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\nord69 word70 word71 word72 word73 word74\n word75 word76 word77 word78 word79 word\n80 word81 word82 word83 word84 word85 wo\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:"
+  ],
+  "status": null
+ },
+ "long line, d and u": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "ord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\nord69 word70 word71 word72 word73 word74\n word75 word76 word77 word78 word79 word\n:",
+   "7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\nord69 word70 word71 word72 word73 word74\n word75 word76 word77 word78 word79 word\n80 word81 word82 word83 word84 word85 wo\nrd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\n:",
+   "ord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\nord69 word70 word71 word72 word73 word74\n word75 word76 word77 word78 word79 word\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:"
+  ],
+  "status": null
+ },
+ "long line, G k b g": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "rd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\nnext\nlast\n{R}(END){}",
+   "80 word81 word82 word83 word84 word85 wo\nrd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\nnext\n:",
+   " word75 word76 word77 word78 word79 word\n80 word81 word82 word83 word84 word85 wo\nrd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\n:",
+   "d23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\nord69 word70 word71 word72 word73 word74\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:"
+  ],
+  "status": null
+ },
+ "long line, counts": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\nd63 word64 word65 word66 word67 word68 w\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:",
+   "word12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\n:",
+   "last\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}",
+   "last\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}",
+   "last\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "long line, percent": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:",
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n:"
+  ],
+  "status": null
+ },
+ "long line, mark": {
+  "command": "less one",
+  "screens": [
+   "START word0 word1 word2 word3 word4 word\n5 word6 word7 word8 word9 word10 word11\nword12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\n{R}one{}",
+   "word12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\n:",
+   "rd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\nnext\nlast\n{R}(END){}",
+   "word12 word13 word14 word15 word16 word1\n7 word18 word19 word20 word21 word22 wor\nd23 word24 word25 word26 word27 word28 w\nord29 word30 word31 word32 word33 word34\n word35 word36 word37 word38 word39 word\n40 word41 word42 word43 word44 word45 wo\nrd46 word47 word48 word49 word50 word51\nword52 word53 word54 word55 word56 word5\n7 word58 word59 word60 word61 word62 wor\n:",
+   "rd86 word87 word88 word89 word90 word91\nword92 word93 word94 word95 word96 word9\n7 word98 word99 word100 word101 word102\nword103 word104 word105 word106 word107\nword108 word109 word110 word111 word112\nword113 word114 word115 word116 word117\nword118 word119 END\nnext\nlast\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "folded lines": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\n:",
+   "xx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\n:",
+   "L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\n:",
+   "xx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\n:",
+   "L8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\nL12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail12\nL13 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "xx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\n:",
+   "L37 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail\n37\nL38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxx tail38\nL39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxx tail39\nL40 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail4\n0\n{R}(END){}",
+   "L36 xxxxxxxxxxxxxxxxxx tail36\nL37 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail\n37\nL38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxx tail38\nL39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxx tail39\nL40 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail4\n:"
+  ],
+  "status": null
+ },
+ "folded lines, search": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail5{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail5{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}Pattern not found  (press RETURN){}",
+   "L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail5{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}Pattern not found  (press RETURN){}",
+   "{R}L2{} xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:"
+  ],
+  "status": null
+ },
+ "folded lines, sideways": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n:",
+   "x tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\nL12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "\n\n\n\n\n\n\n\n\n:",
+   "\n\n\n\n\n\n\n\n\n:",
+   "\n\n\n\n\n\n\n\n\n:",
+   "x tail6\n\n\n\n\n\n\nxxx tail13\n\n:"
+  ],
+  "status": null
+ },
+ "folded lines, left": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n:",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n\n\nxxxx tail10\nxxxxxxxxxxxxxxxxx tail11\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail12\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n:",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\nil8\nxxxxxxxxxx tail9\nxxxxxxxxxxxxxxxxxxxxxxxx tail10\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx t{R}>{}\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n:",
+   "L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:"
+  ],
+  "status": null
+ },
+ "folded lines, ESC-{": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n:",
+   "L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n:"
+  ],
+  "status": null
+ },
+ "folded lines, -S": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n:",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n\n\nxxxx tail10\nxxxxxxxxxxxxxxxxx tail11\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail12\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n:",
+   "\n\n\nxxxx tail10\nxxxxxxxxxxxxxxxxx tail11\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail12\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n\n:",
+   "\n\n\nxxxx tail10\nxxxxxxxxxxxxxxxxx tail11\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail12\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n\n:"
+  ],
+  "status": null
+ },
+ "folded lines, J": {
+  "command": "less mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\n:",
+   "L37 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail\n37\nL38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxx tail38\nL39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxx tail39\nL40 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail4\n0\n{R}(END){}",
+   "37\nL38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxx tail38\nL39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxx tail39\nL40 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail4\n0\n{B}~{}\n{R}(END){}",
+   "L37 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail\n37\nL38 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxx tail38\nL39 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxx tail39\nL40 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail4\n0\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "word wrap": {
+  "command": "less --wordwrap words",
+  "screens": [
+   "1 the quick brown fox jumps over the\nlazy dog and runs away\n2 the quick brown fox jumps over the\nlazy dog and runs away\n3 the quick brown fox jumps over the\nlazy dog and runs away\n4 the quick brown fox jumps over the\nlazy dog and runs away\n5 the quick brown fox jumps over the\n{R}words{}",
+   "lazy dog and runs away\n2 the quick brown fox jumps over the\nlazy dog and runs away\n3 the quick brown fox jumps over the\nlazy dog and runs away\n4 the quick brown fox jumps over the\nlazy dog and runs away\n5 the quick brown fox jumps over the\nlazy dog and runs away\n:",
+   "6 the quick brown fox jumps over the\nlazy dog and runs away\n7 the quick brown fox jumps over the\nlazy dog and runs away\n8 the quick brown fox jumps over the\nlazy dog and runs away\n9 the quick brown fox jumps over the\nlazy dog and runs away\n10 the quick brown fox jumps over the\n:",
+   "lazy dog and runs away\n2 the quick brown fox jumps over the\nlazy dog and runs away\n3 the quick brown fox jumps over the\nlazy dog and runs away\n4 the quick brown fox jumps over the\nlazy dog and runs away\n5 the quick brown fox jumps over the\nlazy dog and runs away\n:",
+   "lazy dog and runs away\n16 the quick brown fox jumps over the\nlazy dog and runs away\n17 the quick brown fox jumps over the\nlazy dog and runs away\n18 the quick brown fox jumps over the\nlazy dog and runs away\n19 the quick brown fox jumps over the\nlazy dog and runs away\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "no number 0": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n:",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\n:",
+   "line 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\n:",
+   "line 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\n:"
+  ],
+  "status": null
+ },
+ "-N": {
+  "command": "less -N mix",
+  "screens": [
+   "      {B}1{} L1 xxxxxxxxxxxxx tail1\n      {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx ta\n      {B}2{} il2\n      {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}3{} xxxxxxxxxx tail3\n      {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}4{} xxxxxxxxxxxxxxxxxxxxxxx tail4\n      {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "      {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx ta\n      {B}2{} il2\n      {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}3{} xxxxxxxxxx tail3\n      {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}4{} xxxxxxxxxxxxxxxxxxxxxxx tail4\n      {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxx tail5\n:",
+   "      {B}2{} il2\n      {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}3{} xxxxxxxxxx tail3\n      {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}4{} xxxxxxxxxxxxxxxxxxxxxxx tail4\n      {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxx tail5\n      {B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "      {B}6{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}6{} xxxxxxxxxxxxxxxxx tail6\n      {B}7{} L7 x tail7\n      {B}8{} L8 xxxxxxxxxxxxxx tail8\n      {B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx t\n      {B}9{} ail9\n     {B}10{} L10 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}10{} xxxxxxxxxxxx tail10\n     {B}11{} L11 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "      {B}2{} il2\n      {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}3{} xxxxxxxxxx tail3\n      {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}4{} xxxxxxxxxxxxxxxxxxxxxxx tail4\n      {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n      {B}5{} xxxx tail5\n      {B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "     {B}37{} xxx tail37\n     {B}38{} L38 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}38{} xxxxxxxxxxxxxxxx tail38\n     {B}39{} L39 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}39{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxx ta\n     {B}39{} il39\n     {B}40{} L40 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}40{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}40{} xxxxxxxxxx tail40\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "-N, one line": {
+  "command": "less -N one",
+  "screens": [
+   "      {B}1{} START word0 word1 word2 word3 wo\n      {B}1{} rd4 word5 word6 word7 word8 word\n      {B}1{} 9 word10 word11 word12 word13 wo\n      {B}1{} rd14 word15 word16 word17 word18\n      {B}1{}  word19 word20 word21 word22 wor\n      {B}1{} d23 word24 word25 word26 word27\n      {B}1{} word28 word29 word30 word31 word\n      {B}1{} 32 word33 word34 word35 word36 w\n      {B}1{} ord37 word38 word39 word40 word4\n{R}one{}",
+   "      {B}1{} 1 word42 word43 word44 word45 wo\n      {B}1{} rd46 word47 word48 word49 word50\n      {B}1{}  word51 word52 word53 word54 wor\n      {B}1{} d55 word56 word57 word58 word59\n      {B}1{} word60 word61 word62 word63 word\n      {B}1{} 64 word65 word66 word67 word68 w\n      {B}1{} ord69 word70 word71 word72 word7\n      {B}1{} 3 word74 word75 word76 word77 wo\n      {B}1{} rd78 word79 word80 word81 word82\n:",
+   "      {B}1{} rd46 word47 word48 word49 word50\n      {B}1{}  word51 word52 word53 word54 wor\n      {B}1{} d55 word56 word57 word58 word59\n      {B}1{} word60 word61 word62 word63 word\n      {B}1{} 64 word65 word66 word67 word68 w\n      {B}1{} ord69 word70 word71 word72 word7\n      {B}1{} 3 word74 word75 word76 word77 wo\n      {B}1{} rd78 word79 word80 word81 word82\n      {B}1{}  word83 word84 word85 word86 wor\n:",
+   "      {B}1{} word92 word93 word94 word95 word\n      {B}1{} 96 word97 word98 word99 word100\n      {B}1{} word101 word102 word103 word104\n      {B}1{} word105 word106 word107 word108\n      {B}1{} word109 word110 word111 word112\n      {B}1{} word113 word114 word115 word116\n      {B}1{} word117 word118 word119 END\n      {B}2{} next\n      {B}3{} last\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "-N -J": {
+  "command": "less -N -J mix",
+  "screens": [
+   "        {B}1{} L1 xxxxxxxxxxxxx tail1\n        {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}2{} tail2\n        {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}3{} xxxxxxxxxxxx tail3\n        {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}4{} xxxxxxxxxxxxxxxxxxxxxxxxx tail\n        {B}4{} 4\n        {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "        {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}2{} tail2\n        {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}3{} xxxxxxxxxxxx tail3\n        {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}4{} xxxxxxxxxxxxxxxxxxxxxxxxx tail\n        {B}4{} 4\n        {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "{R}a{}       {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}a{}       {B}2{} tail2\n        {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}3{} xxxxxxxxxxxx tail3\n        {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}4{} xxxxxxxxxxxxxxxxxxxxxxxxx tail\n        {B}4{} 4\n        {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "        {B}5{} xxxxxxxx tail5\n        {B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}6{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}6{} xxxxxxxxxxxxxxxxxxxxx tail6\n        {B}7{} L7 x tail7\n        {B}8{} L8 xxxxxxxxxxxxxx tail8\n        {B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx\n        {B}9{}  tail9\n       {B}10{} L10 xxxxxxxxxxxxxxxxxxxxxxxxxx\n:"
+  ],
+  "status": null
+ },
+ "-J, a mark in a line": {
+  "command": "less -J mix",
+  "screens": [
+   "  L1 xxxxxxxxxxxxx tail1\n  L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\n  L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxx tail3\n  L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxx tail4\n  L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n  L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "{R}a{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}a{} xxxx tail3\n  L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxx tail4\n  L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n  L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxx tail6\n:",
+   "{R}a{} xxxx tail3\n  L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxx tail4\n  L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n  L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxx tail6\n  L7 x tail7\n:",
+   "{R}b{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}b{} xxxxxxxxxxxxxxxxx tail4\n  L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n  L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxx tail6\n  L7 x tail7\n  L8 xxxxxxxxxxxxxx tail8\n:",
+   "  L1 xxxxxxxxxxxxx tail1\n  L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\n{R}a{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}a{} xxxx tail3\n{R}b{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}b{} xxxxxxxxxxxxxxxxx tail4\n  L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n  L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:"
+  ],
+  "status": null
+ },
+ "-J, matches off the screen": {
+  "command": "less -S -J mix",
+  "screens": [
+   "  L1 xxxxxxxxxxxxx tail1\n  L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\n  L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n  L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n  L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n  L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n  L7 x tail7\n  L8 xxxxxxxxxxxxxx tail8\n  L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\n{R}mix{}",
+   "{R}*{} L1 {R}xxxxxxxxxxxx{}x tail1\n{R}*{} L2 {R}xxxxxxxxxxxxxxxxxxxxxxxxxx{} tail2\n{R}>{} L3 {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>{}\n{R}>{} L4 {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>{}\n{R}>{} L5 {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>{}\n{R}>{} L6 {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>{}\n  L7 x tail7\n{R}*{} L8 {R}xxxxxxxxxxxxxx{} tail8\n{R}*{} L9 {R}xxxxxxxxxxxxxxxxxxxxxxxxxx{}x tail9\n:",
+   "{R}<{} l1\n{R}<{} {R}xxxxxxxxx{} tail2\n{R}<{} {R}xxxxxxxxxxxxxxxxxxxxx{}x tail3\n{R}<{} {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{} t{R}>{}\n{R}={} {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>{}\n{R}={} {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>{}\n\n{R}<{} il8\n{R}<{} {R}xxxxxxxxx{}x tail9\n:",
+   "{R}*{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail4{}\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n\n  xxxxxx tail9\n  xxxxxxxxxxxxxxxxxxxx tail10\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n:",
+   "{R}*{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail4{}\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n\n\n  xxxxxx tail9\n  xxxxxxxxxxxxxxxxxxxx tail10\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\n  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n:"
+  ],
+  "status": null
+ },
+ "numbers wider than their column": {
+  "command": "less -N --line-num-width=1 mix",
+  "screens": [
+   "{B}1{} L1 xxxxxxxxxxxxx tail1\n{B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\n{B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}3{} xxxx tail3\n{B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}4{} xxxxxxxxxxxxxxxxx tail4\n{B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n{B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "{B}6{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}6{} xxxxx tail6\n{B}7{} L7 x tail7\n{B}8{} L8 xxxxxxxxxxxxxx tail8\n{B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\n{B}10{} L10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}10{} xxxxxxx tail10\n{B}11{} L11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}11{} xxxxxxxxxxxxxxxxxxxx tail11\n:",
+   "{B}6{} xxxxx tail6\n{B}7{} L7 x tail7\n{B}8{} L8 xxxxxxxxxxxxxx tail8\n{B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\n{B}10{} L10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}10{} xxxxxxx tail10\n{B}11{} L11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}11{} xxxxxxxxxxxxxxxxxxxx tail11\n{B}12{} L12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:"
+  ],
+  "status": null
+ },
+ "numbers with no column": {
+  "command": "less -N --line-num-width=0 mix",
+  "screens": [
+   "{B}1{} L1 xxxxxxxxxxxxx tail1\n{B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\n{B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}3{} xxxx tail3\n{B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}4{} xxxxxxxxxxxxxxxxx tail4\n{B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n{B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "{B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\n{B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}3{} xxxx tail3\n{B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}4{} xxxxxxxxxxxxxxxxx tail4\n{B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\n{B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{B}6{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:"
+  ],
+  "status": null
+ },
+ "a search shifts to its match": {
+  "command": "less -S mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\n{R}mix{}",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail3{}\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n7\nxxxxxxxx tail8\nxxxxxxxxxxxxxxxxxxxxx tail9\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n:",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail6{}\n\n\n\nl10\nxxxxxxxxx tail11\nxxxxxxxxxxxxxxxxxxxxxx tail12\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\n\n:",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail6{}\n\n\n\nl10\nxxxxxxxxx tail11\nxxxxxxxxxxxxxxxxxxxxxx tail12\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\n\n{R}Pattern not found  (press RETURN){}"
+  ],
+  "status": null
+ },
+ "-N and -S": {
+  "command": "less -N -S mix",
+  "screens": [
+   "      {B}1{} L1 xxxxxxxxxxxxx tail1\n      {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx t{R}>{}\n      {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}7{} L7 x tail7\n      {B}8{} L8 xxxxxxxxxxxxxx tail8\n      {B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx {R}>{}\n{R}mix{}",
+   "      {B}2{} L2 xxxxxxxxxxxxxxxxxxxxxxxxxx t{R}>{}\n      {B}3{} L3 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}4{} L4 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}5{} L5 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}6{} L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}7{} L7 x tail7\n      {B}8{} L8 xxxxxxxxxxxxxx tail8\n      {B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx {R}>{}\n     {B}10{} L10 xxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n:",
+   "      {B}2{} xxxxxxxxx tail2\n      {B}3{} xxxxxxxxxxxxxxxxxxxxxx tail3\n      {B}4{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}5{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}6{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n      {B}7{}\n      {B}8{} il8\n      {B}9{} xxxxxxxxxx tail9\n     {B}10{} xxxxxxxxxxxxxxxxxxxxxxxx tail10\n:"
+  ],
+  "status": null
+ },
+ "G in a short file": {
+  "command": "less short",
+  "screens": [
+   "\n\n\n\n\n\n\na\nb\n{R}short (END){}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\na\nb\n{R}(END){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "G in a short file, -N": {
+  "command": "less -N short",
+  "screens": [
+   "\n\n\n\n\n\n\n      {B}1{} a\n      {B}2{} b\n{R}short (END){}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n      {B}1{} a\n      {B}2{} b\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "G in an empty file": {
+  "command": "less empty",
+  "screens": [
+   "\n\n\n\n\n\n\n\n\n{R}empty (END){}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "no such file": {
+  "command": "less missing short",
+  "screens": [
+   "missing: No such file or directory\nPress RETURN to continue",
+   "\n\n\n\n\n\n\na\nb\n{R}short (END){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}No previous file  (press RETURN){}",
+   "b\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}short lines 1-2/2 byte 4/4 (END)  (press{}\n{R} RETURN){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "only a missing file": {
+  "command": "less missing",
+  "screens": [
+   "missing: No such file or directory"
+  ],
+  "status": 1
+ },
+ "a directory": {
+  "command": "less d short",
+  "screens": [
+   "d is a directory\nPress RETURN to continue",
+   "\n\n\n\n\n\n\na\nb\n{R}short (END){}",
+   "b\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}short lines 1-2/2 byte 4/4 (END)  (press{}\n{R} RETURN){}"
+  ],
+  "status": null
+ },
+ "unknown options": {
+  "command": "less --foo -Z short",
+  "screens": [
+   "There is no foo option (\"less --help\" fo\nr help)\nThere is no -Z option (\"less --help\" for\n help)\nPress RETURN to continue",
+   "\n\n\n\n\n\n\na\nb\n{R}short (END){}",
+   "\n\n\n\n\n\n\na\nb\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "no number after -b": {
+  "command": "less -bad short",
+  "screens": [
+   "Number is required after -b\nPress RETURN to continue",
+   "\n\n\n\n\n\n\na\nb\n{R}short (END){}",
+   "b\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}short lines 1-2/2 byte 4/4 (END)  (press{}\n{R} RETURN){}"
+  ],
+  "status": null
+ },
+ "$ in LESS": {
+  "command": "less num",
+  "screens": [
+   "      {B}1{} line 1\n      {B}2{} line 2\n      {B}3{} line 3\n      {B}4{} line 4\n      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n{R}num lines 1-9/60 13%{}",
+   "     {B}10{} line 10\n     {B}11{} line 11\n     {B}12{} line 12\n     {B}13{} line 13\n     {B}14{} line 14\n     {B}15{} line 15\n     {B}16{} line 16\n     {B}17{} line 17\n     {B}18{} line 18\n{R}num lines 10-18/60 29%{}"
+  ],
+  "status": null
+ },
+ "number, then options": {
+  "command": "less -z5N num",
+  "screens": [
+   "      {B}1{} line 1\n      {B}2{} line 2\n      {B}3{} line 3\n      {B}4{} line 4\n      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n{R}num{}",
+   "      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n     {B}10{} line 10\n     {B}11{} line 11\n     {B}12{} line 12\n     {B}13{} line 13\n     {B}14{} line 14\n:",
+   "     {B}11{} line 11\n     {B}12{} line 12\n     {B}13{} line 13\n     {B}14{} line 14\n     {B}15{} line 15\n     {B}16{} line 16\n     {B}17{} line 17\n     {B}18{} line 18\n     {B}19{} line 19\n:"
+  ],
+  "status": null
+ },
+ "-NUMBER": {
+  "command": "less -4 num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:"
+  ],
+  "status": null
+ },
+ "no number after --window": {
+  "command": "less --window x num",
+  "screens": [
+   "Number is required after -z (--window)\nPress RETURN to continue",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}"
+  ],
+  "status": null
+ },
+ "+ after options": {
+  "command": "less -N+5g num",
+  "screens": [
+   "      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n     {B}10{} line 10\n     {B}11{} line 11\n     {B}12{} line 12\n     {B}13{} line 13\n{R}num{}",
+   "      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n     {B}10{} line 10\n     {B}11{} line 11\n     {B}12{} line 12\n     {B}13{} line 13\n     {B}14{} line 14\n:"
+  ],
+  "status": null
+ },
+ "LESS, number and options": {
+  "command": "less num",
+  "screens": [
+   "      {B}1{} line 1\n      {B}2{} line 2\n      {B}3{} line 3\n      {B}4{} line 4\n      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n{R}num lines 1-9/60 13%{}",
+   "      {B}4{} line 4\n      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n     {B}10{} line 10\n     {B}11{} line 11\n     {B}12{} line 12\n{R}num lines 4-12/60 18%{}"
+  ],
+  "status": null
+ },
+ "binary file, no": {
+  "command": "less bin",
+  "screens": [
+   "\"bin\" may be a binary file.  See it anyw\nay?",
+   "\"bin\" may be a binary file.  See it anyw\nay?"
+  ],
+  "status": 1
+ },
+ "binary file, yes": {
+  "command": "less bin",
+  "screens": [
+   "\"bin\" may be a binary file.  See it anyw\nay?",
+   "{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}bin{}",
+   "{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}^@^A^B^C{}bin{R}<FF><FE>{}\n{R}bin lines 1-9/40 byte 90/400 22%  (press{}\n{R} RETURN){}"
+  ],
+  "status": null
+ },
+ "binary file among others": {
+  "command": "less short bin",
+  "screens": [
+   "\n\n\n\n\n\n\na\nb\n{R}short (file 1 of 2) (END) - Next: bin{}",
+   "\n\n\n\n\n\na\nb\n\"bin\" may be a binary file.  See it anyw\nay?",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}No next file  (press RETURN){}",
+   "b\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}short lines 1-2/2 byte 4/4 (END)  (press{}\n{R} RETURN){}"
+  ],
+  "status": null
+ },
+ "Tab completes a name": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: short",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}short (file 2 of 2) (END){}"
+  ],
+  "status": null
+ },
+ "Tab, several names": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name1",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name2",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}name: No such file or directory  (press {}\n{R}RETURN){}"
+  ],
+  "status": null
+ },
+ "Tab and back": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name1",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name2",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name1",
+   "first\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}name1 (file 2 of 2) (END){}"
+  ],
+  "status": null
+ },
+ "^L lists the names": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nExamine: name1 name2",
+   "first\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}name1 (file 2 of 3) (END) - Next: name2{}"
+  ],
+  "status": null
+ },
+ "TERM unknown": {
+  "command": "less num",
+  "screens": [
+   "WARNING: terminal is not fully functiona\nl\nPress RETURN to continue",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nnum",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n:"
+  ],
+  "status": null
+ },
+ "TERM dumb": {
+  "command": "less num",
+  "screens": [
+   "WARNING: terminal is not fully functiona\nl\nPress RETURN to continue",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nnum",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n:",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\n:"
+  ],
+  "status": null
+ },
+ "-w": {
+  "command": "less -w num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "{R}line 10{}\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n:",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\n:",
+   "{R}line 20{}\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\n:",
+   "{R}line 5{}\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n:",
+   "line 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n{R}num lines 5-13/60 byte 95/471 20%  (pres{}\n{R}s RETURN){}"
+  ],
+  "status": null
+ },
+ "-w, search": {
+  "command": "less -w num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "{R}line 10{}\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n:",
+   "{R}line 30{}\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\n:",
+   "line 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\n:"
+  ],
+  "status": null
+ },
+ "-w, folded": {
+  "command": "less -w mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}mix{}",
+   "{R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{}\n{R}x tail6{}\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n:",
+   "      {B}6{} {R}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{}\n      {B}6{} {R}xxxxxxxxx tail6{}\n      {B}7{} L7 x tail7\n      {B}8{} L8 xxxxxxxxxxxxxx tail8\n      {B}9{} L9 xxxxxxxxxxxxxxxxxxxxxxxxxxx t\n      {B}9{} ail9\n     {B}10{} L10 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}10{} xxxxxxxxxxxx tail10\n     {B}11{} L11 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n:",
+   "     {B}11{} {R}xxxxxxxxxxxxxxxxxxxxxxxxx tail11{}\n     {B}12{} L12 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}12{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}12{} xxxxxx tail12\n     {B}13{} L13 xxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}13{} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n     {B}13{} xxxxxxxxxxxxxxxxxxx tail13\n     {B}14{} L14 xx tail14\n     {B}15{} L15 xxxxxxxxxxxxxxx tail15\n:"
+  ],
+  "status": null
+ },
+ "-W": {
+  "command": "less -W num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}line 10{}\nline 11\nline 12\n:",
+   "line 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n:",
+   "line 9\nline 10\nline 11\nline 12\nline 13\n{R}line 14{}\nline 15\nline 16\nline 17\n:"
+  ],
+  "status": null
+ },
+ "V": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}less 668  (press RETURN){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}less 668  (press RETURN){}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n:"
+  ],
+  "status": null
+ },
+ "options and their messages": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "      {B}1{} line 1\n      {B}2{} line 2\n      {B}3{} line 3\n      {B}4{} line 4\n      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n:",
+   "      {B}1{} line 1\n      {B}2{} line 2\n      {B}3{} line 3\n      {B}4{} line 4\n      {B}5{} line 5\n      {B}6{} line 6\n      {B}7{} line 7\n      {B}8{} line 8\n      {B}9{} line 9\n{R}Don't use line numbers  (press RETURN){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}Don't use line numbers  (press RETURN){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}Use line numbers  (press RETURN){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:"
+  ],
+  "status": null
+ },
+ "_ on a short page": {
+  "command": "less short",
+  "screens": [
+   "\n\n\n\n\n\n\na\nb\n{R}short (END){}",
+   "\n\n\n\n\n\n\na\nb\n_",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}Use line numbers  (press RETURN){}"
+  ],
+  "status": null
+ },
+ "-+ and -! on a short page": {
+  "command": "less -N short",
+  "screens": [
+   "\n\n\n\n\n\n\n      {B}1{} a\n      {B}2{} b\n{R}short (END){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}Use line numbers  (press RETURN){}",
+   "a\nb\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}",
+   "b\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}Constantly display line numbers  (press {}\n{R}RETURN){}",
+   "      {B}1{} a\n      {B}2{} b\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "long option name": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n--LINE-N",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}There is no --LINE-N option  (press RETU{}\n{R}RN){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:"
+  ],
+  "status": null
+ },
+ "number, colon and prompts": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:12",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:1",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n:",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n :",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n:",
+   "line 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n{R}num lines 2-10/60 byte 71/471 15%  (pres{}\n{R}s RETURN){}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n:"
+  ],
+  "status": null
+ },
+ "-M and -m": {
+  "command": "less -M num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num lines 1-9/60 13%{}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}num lines 10-18/60 29%{}",
+   "line 52\nline 53\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\n{R}num lines 52-60/60 (END){}",
+   "line 52\nline 53\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\n{R}Medium prompt  (press RETURN){}",
+   "line 52\nline 53\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "filter": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 9\nline 19\nline 29\nline 39\nline 49\nline 59\n{B}~{}\n{B}~{}\n{B}~{}\n& {R}(END){}",
+   "line 19\nline 29\nline 39\nline 49\nline 59\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n& {R}(END){}",
+   "line 19\nline 29\nline 39\nline 49\nline 59\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n& {R}(END){}",
+   "line 1{R}9{}\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\n:",
+   "line 2{R}9{}\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\n:"
+  ],
+  "status": null
+ },
+ "filter, no match": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n& {R}(END){}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n& {R}(END){}",
+   "{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{B}~{}\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "search, not found": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}Pattern not found  (press RETURN){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}Pattern not found  (press RETURN){}"
+  ],
+  "status": null
+ },
+ "header": {
+  "command": "less --header=2 num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 1\n{U}line 2{}\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\n:",
+   "line 1\n{U}line 2{}\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\n:",
+   "line 1\n{U}line 2{}\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\n{R}(END){}",
+   "line 1\n{U}line 2{}\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\nline 60\n{R}Pattern not found  (press RETURN){}"
+  ],
+  "status": null
+ },
+ "header, search on the first page": {
+  "command": "less --header=2 num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "{R}line 1{}\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n:",
+   "{R}line 1{}\n{U}line 2{}\n{R}line 1{}0\n{R}line 1{}1\n{R}line 1{}2\n{R}line 1{}3\n{R}line 1{}4\n{R}line 1{}5\n{R}line 1{}6\n:"
+  ],
+  "status": null
+ },
+ "header columns": {
+  "command": "less --header=0,3 mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\n{R}mix{}",
+   "L2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\n:",
+   "L2 xxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx{R}>{}\nL7\nL8\nL9 xxxxxxx tail9\nL10xxxxxxxxxxxxxxxxxxxxx tail10\n:",
+   "L6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx {R}tail6{}\nL7\nL8\nL9\nL10\nL11xxxxxx tail11\nL12xxxxxxxxxxxxxxxxxxx tail12\nL13xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tai{R}>{}\nL14\n:"
+  ],
+  "status": null
+ },
+ "tab stops of 0": {
+  "command": "less -x4 control",
+  "screens": [
+   "\"control\" may be a binary file.  See it\nanyway?",
+   "\"control\" may be a binary file.  See it\nanyway?"
+  ],
+  "status": 1
+ },
+ "-j5": {
+  "command": "less -j5 num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\n:",
+   "line 29\nline 30\nline 31\nline 32\n{R}line 33{}\nline 34\nline 35\nline 36\nline 37\n:",
+   "line 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\n:"
+  ],
+  "status": null
+ },
+ "the size changes": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n:",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\n:",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\n:",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\n:"
+  ],
+  "status": null
+ },
+ "wide characters": {
+  "command": "less wide",
+  "screens": [
+   "1 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n2 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n3 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n4 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n5 日本語日本語日本語日本語日本語日本語日\n{R}wide{}",
+   "本語日本語日本語\n2 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n3 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n4 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n5 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n:",
+   "6 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n7 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n8 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n9 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n10 日本語日本語日本語日本語日本語日本語\n:",
+   "本語日本語日本語\n8 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n9 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n10 日本語日本語日本語日本語日本語日本語\n日本語日本語日本語\n11 日本語日本語日本語日本語日本語日本語\n日本語日本語日本語\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "-R colors": {
+  "command": "less -R color",
+  "screens": [
+   "{f31}color 1{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f32}color 2{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f33}color 3{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f34}color 4{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f35}color 5{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\n{R}color{}",
+   "yyyyyyyyy\n{f32}color 2{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f33}color 3{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f34}color 4{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f35}color 5{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n:",
+   "{f36}color 6{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f37}color 7{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f30}color 8{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f31}color 9{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f32}color 10{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyy\n:",
+   "yyyyyyyyy\n{f32}color 10{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyy\nyyyyyyyyyy\n{f33}color 11{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyy\nyyyyyyyyyy\n{f34}color 12{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyy\nyyyyyyyyyy\n{f35}color 13{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyy\nyyyyyyyyyy\n{R}(END){}"
+  ],
+  "status": null
+ },
+ "control characters": {
+  "command": "less control",
+  "screens": [
+   "\"control\" may be a binary file.  See it\nanyway?",
+   "\"control\" may be a binary file.  See it\nanyway?"
+  ],
+  "status": 1
+ },
+ "v starts ed at the line": {
+  "command": "less num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}num{}",
+   "line 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n:",
+   "471",
+   "471\n.=\n9",
+   "line 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n{R}num{}",
+   "line 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\n:"
+  ],
+  "status": null
+ },
+ "more, v": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\ned +13 num471",
+   "line 13\nline 14\nline 15\nline 16\nline 17\nline 18\ned +13 num471\n.=\n13",
+   "line 15\nline 16\nline 17\nline 18\ned +13 num471\n.=\n13\nq\n------------------------\n{R}--More--(28%){}",
+   "line 15\nline 16\nline 17\nline 18\ned +13 num471\n.=\n13\nq\n------------------------"
+  ],
+  "status": 0
+ },
+ "more, space": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\n{R}--More--(43%){}",
+   "line 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\n{R}--More--(45%){}",
+   "line 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\n{R}--More--(52%){}",
+   "line 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32"
+  ],
+  "status": 0
+ },
+ "more, ^C": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18"
+  ],
+  "status": 0
+ },
+ "more, no file": {
+  "command": "more",
+  "screens": [
+   "more: bad usage\nTry 'more --help' for more information."
+  ],
+  "status": 1
+ },
+ "more, bad options": {
+  "command": "more --foo num",
+  "screens": [
+   "more: unrecognized option '--foo'\nTry 'more --help' for more information."
+  ],
+  "status": 1
+ },
+ "more, missing files": {
+  "command": "more missing short d",
+  "screens": [
+   "more: cannot open missing: No such file\nor directory\n{R}--More--(Next file: short){}"
+  ],
+  "status": null
+ },
+ "more, b": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\n{R}--More--(43%){}",
+   "line 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\n{R}--More--(26%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}"
+  ],
+  "status": null
+ },
+ "more, f": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\n{R}--More--(43%){}",
+   "line 46\nline 47\nline 48\nline 49\nline 50\nline 51\nline 52\nline 53\nline 54\n{R}--More--(89%){}",
+   "line 46\nline 47\nline 48\nline 49\nline 50\nline 51\nline 52\nline 53\nline 54"
+  ],
+  "status": 0
+ },
+ "more, s": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\n{R}--More--(30%){}",
+   "line 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\n{R}--More--(50%){}",
+   "line 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31"
+  ],
+  "status": 0
+ },
+ "more, counts": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\n{R}--More--(18%){}",
+   "line 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n{R}--More--(20%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\n{R}--More--(33%){}",
+   "line 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\n{R}--More--(40%){}",
+   "line 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\n{R}--More--(47%){}",
+   "line 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29"
+  ],
+  "status": 0
+ },
+ "more, d keeps its count": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\n{R}--More--(18%){}",
+   "line 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\n{R}--More--(23%){}",
+   "line 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15"
+  ],
+  "status": 0
+ },
+ "more, files": {
+  "command": "more num short mix",
+  "screens": [
+   "::::::::::::::\nnum\n::::::::::::::\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\n{R}--More--(8%){}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\n\n...Skipping\n...Skipping to file short\n\n{R}--More--(Next file: short){}",
+   "line 6\n\n...Skipping\n...Skipping to file short\n\n\n...Skipping\n...Skipping back to file num\n\n{R}--More--(Next file: num){}",
+   "\n\n...Skipping\n...Skipping back to file num\n\n\n...Skipping\n...Skipping to file short\n\n{R}--More--(Next file: short){}",
+   "\n...Skipping\n...Skipping to file short\n\n::::::::::::::\nshort\n::::::::::::::\na\nb\n{R}--More--(Next file: mix){}",
+   "\n...Skipping\n...Skipping to file short\n\n::::::::::::::\nshort\n::::::::::::::\na\nb"
+  ],
+  "status": 0
+ },
+ "more, no file before": {
+  "command": "more num short",
+  "screens": [
+   "::::::::::::::\nnum\n::::::::::::::\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\n{R}--More--(8%){}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\n\n...Skipping\n...Skipping back to file num\n\n{R}--More--(Next file: num){}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\n\n...Skipping\n...Skipping back to file num"
+  ],
+  "status": 0
+ },
+ "more, :f and =": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n\"num\" line 9",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n9",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n18",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18"
+  ],
+  "status": 0
+ },
+ "more, search": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n/",
+   "...skipping\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\n{R}--More--(40%){}",
+   "line 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\n{R}--More--(54%){}",
+   "line 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\n{R}--More--(55%){}",
+   "line 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34"
+  ],
+  "status": 0
+ },
+ "more, search not found": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n/",
+   "line 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17",
+   "line 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\n{R}--More--(42%){}",
+   "line 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26"
+  ],
+  "status": 0
+ },
+ "more, +/PATTERN": {
+  "command": "more +/zzz num",
+  "screens": [
+   "{R}Pattern not found{}line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9"
+  ],
+  "status": null
+ },
+ "more, +/PATTERN found": {
+  "command": "more +/30 num",
+  "screens": [
+   "line 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\n{R}--More--(59%){}",
+   "line 37\nline 38\nline 39\nline 40\nline 41\nline 42\nline 43\nline 44\nline 45\n{R}--More--(74%){}",
+   "line 37\nline 38\nline 39\nline 40\nline 41\nline 42\nline 43\nline 44\nline 45"
+  ],
+  "status": 0
+ },
+ "more, +LINE": {
+  "command": "more +20 num",
+  "screens": [
+   "line 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\n{R}--More--(45%){}",
+   "line 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\n{R}--More--(60%){}",
+   "line 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37"
+  ],
+  "status": 0
+ },
+ "more, ^L": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18"
+  ],
+  "status": 0
+ },
+ "more, folded lines": {
+  "command": "more mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}--More--(13%){}",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nx tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\n{R}--More--(24%){}",
+   "x tail6\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\nL12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}--More--(26%){}",
+   "L7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxx tail10\nL11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxx tail11\nL12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail12\n{R}--More--(28%){}",
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n{R}--More--(13%){}",
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "status": 0
+ },
+ "more, -d and a bad key": {
+  "command": "more -d num",
+  "screens": [
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%)[Press space to continue, '{}\n{R}q' to quit.]{}",
+   "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%)[Press space to continue, '{}\n{R}q' to quit.]{}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%)[Press space to continue, '{}\n{R}q' to quit.]{}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%)[Press space to continue, '{}"
+  ],
+  "status": 0
+ },
+ "more, -s": {
+  "command": "more -s blank",
+  "screens": [
+   "a\n\nb\na\n\nb\na\n\nb\n{R}--More--(37%){}",
+   "a\n\nb\na\n\nb\na\n\nb\n{R}--More--(75%){}",
+   "a\n\nb\na\n\nb\na\n\nb"
+  ],
+  "status": 0
+ },
+ "more, -c": {
+  "command": "more -c num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\n{R}--More--(30%){}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19"
+  ],
+  "status": 0
+ },
+ "more, -p": {
+  "command": "more -p num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--(28%){}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18"
+  ],
+  "status": 0
+ },
+ "more, -n 4": {
+  "command": "more -n 4 num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\n{R}--More--(5%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n{R}--More--(11%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
+  ],
+  "status": 0
+ },
+ "more, -4": {
+  "command": "more -4 num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\n{R}--More--(5%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n{R}--More--(11%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
+  ],
+  "status": 0
+ },
+ "more, form feeds": {
+  "command": "more feed",
+  "screens": [
+   "one\n^Ltwo\n{R}--More--(21%){}",
+   "one\n^Ltwo\nthree\n^Lfour\n{R}--More--(50%){}",
+   "one\n^Ltwo\nthree\n^Lfour\none\n^Ltwo\n{R}--More--(71%){}",
+   "one\n^Ltwo\nthree\n^Lfour\none\n^Ltwo\nthree\n^Lfour"
+  ],
+  "status": 0
+ },
+ "more, form feeds, -l": {
+  "command": "more -l feed",
+  "screens": [
+   "three\n\nfour\none\n\ntwo\nthree\n\nfour"
+  ],
+  "status": 0
+ },
+ "more, short file": {
+  "command": "more short",
+  "screens": [
+   "a\nb"
+  ],
+  "status": 0
+ },
+ "more, pipe": {
+  "command": "cat num | more",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--{}",
+   "line 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\n{R}--More--{}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\n{R}--More--{}",
+   "line 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19"
+  ],
+  "status": 0
+ },
+ "more, !": {
+  "command": "more num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n{R}--More--(13%){}",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n!",
+   "line 4\nline 5\nline 6\nline 7\nline 8\nline 9\n!echo hi\nhi\n------------------------\n{R}--More--(13%){}",
+   "line 4\nline 5\nline 6\nline 7\nline 8\nline 9\n!echo hi\nhi\n------------------------"
+  ],
+  "status": 0
+ },
+ "more, control characters": {
+  "command": "more control",
+  "screens": [
+   "1       ac      end\n2       ac      end\n3       ac      end\n4       ac      end\n5       ac      end\n6       ac      end\n7       ac      end\n8       ac      end\n9       ac      end\n{R}--More--(67%){}",
+   "5       ac      end\n6       ac      end\n7       ac      end\n8       ac      end\n9       ac      end\n10      ac      end\n11      ac      end\n12      ac      end\n13      ac      end"
+  ],
+  "status": 0
+ },
+ "watch, long output": {
+  "command": "watch -t -n 60 cat num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10"
+  ],
+  "status": null
+ },
+ "watch, title": {
+  "command": "watch -n 60 cat short",
+  "screens": [
+   "  HOST: DATE\n\na\nb"
+  ],
+  "status": null
+ },
+ "watch, the screen comes back": {
+  "command": "echo before; watch -t -n 60 cat short",
+  "screens": [
+   "a\nb",
+   "before"
+  ],
+  "status": 0
+ },
+ "watch, long lines": {
+  "command": "watch -t -n 60 cat mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxx tail3\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxx tail4\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx tail5\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "status": null
+ },
+ "watch, -w": {
+  "command": "watch -t -w -n 60 cat mix",
+  "screens": [
+   "L1 xxxxxxxxxxxxx tail1\nL2 xxxxxxxxxxxxxxxxxxxxxxxxxx tail2\nL3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nL4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nL5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nL6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nL7 x tail7\nL8 xxxxxxxxxxxxxx tail8\nL9 xxxxxxxxxxxxxxxxxxxxxxxxxxx tail9\nL10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "status": null
+ },
+ "watch, colors": {
+  "command": "watch -t -n 60 cat color",
+  "screens": [
+   "{f31}color 1{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f32}color 2{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f33}color 3{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f34}color 4{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy\n{f35}color 5{} plain {B}bold{} yyyyyyyyyyyyyyyyyyyyy\nyyyyyyyyy"
+  ],
+  "status": null
+ },
+ "watch, -C": {
+  "command": "watch -t -C -n 60 cat color",
+  "screens": [
+   "^[31mcolor 1^[0m plain ^[1mbold^[m yyyyy\nyyyyyyyyyyyyyyyyyyyyyyyyy\n^[32mcolor 2^[0m plain ^[1mbold^[m yyyyy\nyyyyyyyyyyyyyyyyyyyyyyyyy\n^[33mcolor 3^[0m plain ^[1mbold^[m yyyyy\nyyyyyyyyyyyyyyyyyyyyyyyyy\n^[34mcolor 4^[0m plain ^[1mbold^[m yyyyy\nyyyyyyyyyyyyyyyyyyyyyyyyy\n^[35mcolor 5^[0m plain ^[1mbold^[m yyyyy\nyyyyyyyyyyyyyyyyyyyyyyyyy"
+  ],
+  "status": null
+ },
+ "watch, tabs and returns": {
+  "command": "watch -t -n 60 cat control",
+  "screens": [
+   "1       a^b c^  end\n2       a^b c^  end\n3       a^b c^  end\n4       a^b c^  end\n5       a^b c^  end\n6       a^b c^  end\n7       a^b c^  end\n8       a^b c^  end\n9       a^b c^  end\n10      a^b c^  end"
+  ],
+  "status": null
+ },
+ "watch, wide characters": {
+  "command": "watch -t -n 60 cat wide",
+  "screens": [
+   "1 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n2 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n3 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n4 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語\n5 日本語日本語日本語日本語日本語日本語日\n本語日本語日本語"
+  ],
+  "status": null
+ },
+ "watch, comma interval": {
+  "command": "watch -n 60,5 cat short",
+  "screens": [
+   "  HOST: DATE\n\na\nb"
+  ],
+  "status": null
+ },
+ "watch, no command": {
+  "command": "watch -n 2 2>&1 | head -1",
+  "screens": [
+   ""
+  ],
+  "status": 0
+ },
+ "watch, bad interval": {
+  "command": "watch -n x cat short",
+  "screens": [
+   "watch: failed to parse argument: 'x': In\nvalid argument"
+  ],
+  "status": 1
+ },
+ "watch, -g": {
+  "command": "watch -t -g -n 0,2 'echo x >> grow; cat grow'",
+  "screens": [
+   ""
+  ],
+  "status": 0
+ },
+ "watch, -e": {
+  "command": "watch -t -e -n 60 'echo no; exit 3'",
+  "screens": [
+   "no\n\n\n\n\n\n\n\n\ncommand exit with a non-zero status, pre",
+   ""
+  ],
+  "status": 8
+ },
+ "watch, -x": {
+  "command": "watch -t -x -n 60 echo 'a;' 'b  c'",
+  "screens": [
+   "a; b  c"
+  ],
+  "status": null
+ },
+ "watch, -q": {
+  "command": "watch -t -q 2 -n 0.2 cat short",
+  "screens": [
+   ""
+  ],
+  "status": 0
+ },
+ "watch, the size changes": {
+  "command": "watch -t -n 60 cat num",
+  "screens": [
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6",
+   "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12"
+  ],
+  "status": null
+ },
+ "watch, -d": {
+  "command": "watch -t -d -n 2 'echo x >> grow; cat grow; echo end'",
+  "screens": [
+   "x\nend",
+   "x\n{R}x  {}\n{R}end{}"
+  ],
+  "status": null
+ }
+}

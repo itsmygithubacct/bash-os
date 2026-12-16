@@ -31,19 +31,15 @@ report = dict(kind='syscall-shim', external_ratio=None, build=build,
               libc=platform.libc_ver(),
               environment={'LC_ALL':'C','fixture_PATH':'','fixture_TERM':'fixture-term',
                            'LANG':os.environ.get('LANG'),'TZ':os.environ.get('TZ')},
-              auth_options={'algorithm':'argon2id','version':19,'memory_kib':1024,
-                            'passes':1,'lanes':1,'hash_bytes':32},
               compiler=subprocess.check_output(['cc','--version'],text=True).splitlines()[0],
               shell_sha256=sha('/bin/sh'),
               cpu_model=next(l.split(':',1)[1].strip() for l in Path('/proc/cpuinfo').read_text().splitlines() if l.startswith('model name')),
               fixture_sha256=sha('tests/sol-su-fixture.c'), passes=a.passes, runs=a.runs, warmups=1,
-              reset='fresh fixture process and private scratch directory per sample; event counters, password cursor and options reset every pass; owned children reaped',
+              reset='fresh fixture process and private scratch directory per sample; event counters and options reset every pass; owned children reaped',
               limitations=['No live kernel authority, external ratio or speedup claim.',
                            'Wall time includes fixture startup, assertions and private file setup.',
-                           'Auth uses real Argon2id m=1024 KiB,t=1,p=1, fixed independent-oracle PHC, with injected tty bytes.',
                            'Child uses root route and asserted token/credential boundaries; real setresuid/gid keep the owned identity; supplementary-group syscall is injected.'], cases=[])
-for phase, unit in [('auth','one secure password read, real PHC verification, password wipe, lock-success cleanup'),
-                    ('child','one su parse/account lookup, fork, asserted mint/consume, credential transition, environment/FD/signal cleanup, real /bin/sh -c exit 37, wait')]:
+for phase, unit in [('child','one su parse/account lookup, fork, asserted mint/consume, credential transition, environment/FD/signal cleanup, real /bin/sh -c exit 37, wait')]:
     def run():
         start = time.perf_counter_ns()
         q = subprocess.run([str(binary),'--work',phase,str(a.passes)],capture_output=True,timeout=120,

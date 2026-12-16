@@ -65,6 +65,10 @@ char **bashos_cred_exec_build_env (const bashos_cred_exec_user *u,
 
 void bashos_cred_exec_free_env (char **env);
 
+/* Whether the variable of "NAME=value" could make a shell or interpreter run
+   code of the caller's choice. */
+int bashos_cred_exec_env_dangerous (const char *kv);
+
 /* ---- Trusted-handoff setup-order executor (Track 3) -----------------------
  *
  * The root-owned executor applies an exact ordered sequence of credential /

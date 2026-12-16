@@ -25,7 +25,7 @@
       "id": "metadata_help",
       "kind": "contract",
       "purpose": "The Bash help entry shows the GNU ed synopsis and documents the script-file and exit-status rules.",
-      "script": "doc=$(help ed)\n[[ $doc == *'ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [FILE | !COMMAND]'* ]]\n[[ $doc == *'Edit text with the standard line editor.'* ]]\n[[ $doc == *'When standard'*'input is a file, the first error ends ed.'* ]]\nprintf 'help metadata ok\\n'\n",
+      "script": "doc=$(help ed)\n[[ $doc == *'ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]'* ]]\n[[ $doc == *'Edit text with the standard line editor.'* ]]\n[[ $doc == *'When standard'*'input is a file, the first error ends ed.'* ]]\nprintf 'help metadata ok\\n'\n",
       "expected_status": 0,
       "stdout": "help metadata ok\n",
       "stderr": "empty"

@@ -6,7 +6,7 @@ less 668.
 
 Each case runs `less ARGS FILE` from the bash-os binary on an 80x24
 pseudo-terminal (TERM=xterm, C.UTF-8), types the keys one at a time, and
-checks the last screen less painted: its first line and its prompt. The
+checks the screen it then shows: its first row and its prompt. The
 expected values were taken from Debian's less 668 on the same terminal.
 FILE is "line 1" .. "line 60", with " needle" after line 30.
 
@@ -16,7 +16,6 @@ import fcntl
 import os
 from pathlib import Path
 import pty
-import re
 import select
 import struct
 import subprocess
@@ -25,6 +24,9 @@ import tempfile
 import termios
 import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pager_screen import Screen
 
 BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
 ROWS, COLS = 24, 80
@@ -46,7 +48,7 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
 
 
 def run_less(args, keys, root, files=("f60",)):
-    """The bytes less writes while KEYS are typed, then q."""
+    """The bytes less writes while KEYS are typed, before q."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
@@ -66,6 +68,7 @@ def run_less(args, keys, root, files=("f60",)):
         for key in keys:
             os.write(master, key.encode() if isinstance(key, str) else key)
             read_quiet(master, out)
+        screen = bytes(out)
         os.write(master, b"q")
         read_quiet(master, out)
     finally:
@@ -73,25 +76,15 @@ def run_less(args, keys, root, files=("f60",)):
             process.kill()
         process.wait(timeout=5)
         os.close(master)
-    return bytes(out)
-
-
-SGR = re.compile(rb"\033\[[0-9;]*m")
+    return screen
 
 
 def last_screen(raw):
-    """(screen lines, prompt) of the last page painted before q."""
-    start = raw.rfind(b"\033[H\033[J")
-    offset = start + 6
-    if start < 0:
-        # A short initial page scrolls up from the bottom without clearing.
-        scroll = b"\033[%d;1H\r\n" % ROWS
-        offset = raw.index(scroll) + len(scroll)
-    page, _, rest = raw[offset:].partition(b"\033[%d;1H\033[K" % ROWS)
-    lines = [SGR.sub(b"", line).rstrip(b"\r").decode() for line in page.split(b"\n")]
-    prompt = rest.split(b"\033[m", 1)[0]
-    prompt = SGR.sub(b"", prompt).decode()
-    return lines, prompt
+    """(screen rows, prompt) of the screen RAW draws."""
+    screen = Screen(ROWS, COLS)
+    screen.feed(raw.decode())
+    rows = screen.text()
+    return rows[:-1], rows[-1]
 
 
 class LessSearchPaging(unittest.TestCase):
@@ -173,7 +166,7 @@ class LessSearchPaging(unittest.TestCase):
             ("m-later", "-m", ["30g"], "line 30 needle", "87%"),
             ("follow-ctrl-x-back", "+F", ["\x18", "b"], "line 15", ":"),
         ])
-        self.check([("follow-ctrl-x", "+F", ["\x18"], "two-a", "f2 (END)")], files=("f2",))
+        self.check([("follow-ctrl-x", "+F", ["\x18"], "two-b", "f2 (END)")], row=21, files=("f2",))
         raw = run_less("+F", [], self.root, ("f2",))
         self.assertIn(b"Waiting for data... (^X or interrupt to abort)", raw)
 
@@ -242,7 +235,7 @@ class LessSearchPaging(unittest.TestCase):
              "Tab stops every 4 spaces  (press RETURN)"),
             ("show-x-list", "-x2,6", ["_", "x"], "a b   c   d",
              "Tab stops 2,6 and then every 4 spaces  (press RETURN)"),
-            ("show-x-default", "", ["_", "x"], "a\tb\tc\td",
+            ("show-x-default", "", ["_", "x"], "a       b       c       d",
              "Tab stops every 8 spaces  (press RETURN)"),
         ], files=("tabs",))
         raw = run_less("", ["-", "x"], self.root, ("tabs",))
@@ -258,11 +251,10 @@ class LessSearchPaging(unittest.TestCase):
         end = "3-14-15-16-17-18-19-20-21-22-23-24-25-26-27-28-29-30-31-32-33-34-35-36-37-38-39-"
         self.check([
             ("right", "", ["\033)"], line[40:119] + ">", "(END)"),
-            # Back at the first column the line folds again: it is written
-            # whole, and the terminal wraps it.
-            ("right-left", "", ["\033)", "\033("], line, "(END)"),
+            # Back at the first column the line folds again.
+            ("right-left", "", ["\033)", "\033("], line[:80], "(END)"),
             ("rbrace", "", ["\033}"], end, "(END)"),
-            ("right-lbrace", "", ["\033)", "\033{"], line, "(END)"),
+            ("right-lbrace", "", ["\033)", "\033{"], line[:80], "(END)"),
             ("right-toggle-S", "", ["\033)", "-", "S", "\r"], line[40:119] + ">", "(END)"),
         ], files=("wide",))
 
@@ -278,24 +270,23 @@ class LessSearchPaging(unittest.TestCase):
 
     def test_wordwrap(self):
         """r81-a2-009: --wordwrap folds a long line before the word that
-        would cross the screen's edge (the rest of the row is spaces, so
-        the terminal's wrap starts the next row with the word); without it
-        the line is written whole and folds anywhere."""
+        would cross the screen's edge; without it the line folds anywhere."""
         line = " ".join("word%02d" % i for i in range(1, 15))
         (self.root / "wrap").write_text(line + "\n")
-        self.check([
-            ("wordwrap", "--wordwrap", [], line[:77].ljust(COLS) + line[77:], "wrap (END)"),
-            ("no-wordwrap", "", [], line, "wrap (END)"),
-        ], files=("wrap",))
+        for args, cut in (("--wordwrap", 77), ("", COLS)):
+            with self.subTest(args=args):
+                lines, prompt = last_screen(run_less(args, [], self.root, ("wrap",)))
+                self.assertEqual((lines[-2:], prompt),
+                                 ([line[:cut].rstrip(), line[cut:]], "wrap (END)"))
 
     def test_line_num_width(self):
         """r81-a2-010: --line-num-width sets the columns of -N's numbers
-        (7 by default); more than 16 is refused and leaves 7."""
+        (7 by default); more than 16 is refused, and 7 used after RETURN."""
         self.check([
             ("width-3", "-N --line-num-width=3", [], "  1 line 1", "f60"),
             ("width-0", "-N --line-num-width=0", [], "1 line 1", "f60"),
             ("default", "-N", [], "      1 line 1", "f60"),
-            ("too-wide", "-N --line-num-width=20", [], "      1 line 1", "f60"),
+            ("too-wide", "-N --line-num-width=20", ["\r"], "      1 line 1", "f60"),
         ])
 
     def test_jump_target_near_start(self):
@@ -337,8 +328,7 @@ class LessSearchPaging(unittest.TestCase):
                 ("plain", "", ["/", "n", "e", "e", "d"], "line 1")]:
             with self.subTest(name=name):
                 raw = run_less(args, keys, self.root)
-                page = raw[raw.rfind(b"\033[H\033[J") + 6:].split(b"\033[%d;1H" % ROWS)[0]
-                self.assertEqual(SGR.sub(b"", page.split(b"\n")[0]).decode().rstrip("\r"), top)
+                self.assertEqual(last_screen(raw)[0][0], top)
 
 
 if __name__ == "__main__":

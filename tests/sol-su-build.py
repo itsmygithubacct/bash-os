@@ -26,17 +26,30 @@ struct builtin { char *name; int (*function)(WORD_LIST *); int flags; char **doc
 #define EX_USAGE 2
 void builtin_error(const char *, ...);
 void builtin_warning(const char *, ...);
+extern char **environ;
+#define export_env environ
+#define maybe_make_export_env() ((void) 0)
 #endif
+''')
+# The shell's side of command-run.h; nothing here is interactive.
+(a.output/'command-run.h').write_text('''extern int interactive_shell, job_control;
+extern char *the_printed_command_except_trap;
+pid_t make_child(char *, int);
+int stop_pipeline(int, void *);
+int wait_for(pid_t, int);
+#define savestring(x) strdup(x)
+#define bos_prepare_child() ((void) 0)
 ''')
 for directory in ['_bashauth', '_bashos_authcrypto', '_monocypher']:
     for header in Path('loadables', directory).glob('*.h'):
         (a.output/(directory+'_'+header.name)).write_text('#include "'+str(header.resolve())+'"\n')
 sources = [Path('tests/sol-su-fixture.c'), a.source,
            *Path('loadables/_bashauth').glob('*.h'),
-           *[Path('loadables/_bashauth', n+'.c') for n in ['secure_read','passwd_lookup','pwverify','cred_exec']],
+           *[Path('loadables/_bashauth', n+'.c') for n in ['passwd_lookup','pwverify','cred_exec']],
            Path('loadables/_bashos_authcrypto/argon2id.c'), Path('loadables/_bashos_authcrypto/argon2id.h'),
            Path('loadables/_monocypher/monocypher.c'), *Path('loadables/_monocypher').glob('*.h'),
-           Path('loadables/common/bashcred_privdrop.h'), Path('loadables/common/child-wait.h')]
+           Path('loadables/common/bashcred_privdrop.h'), Path('loadables/common/child-wait.h'),
+           Path('loadables/common/su-session.h'), Path('loadables/common/account-service.h')]
 sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 inputs = {str(f.resolve()):sha(f) for f in sources}
 flags = ['-std=gnu11','-D_GNU_SOURCE','-O2','-g','-Wall','-Wextra','-Wno-unused-function','-Wno-unused-variable',

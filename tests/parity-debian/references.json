@@ -479,7 +479,8 @@
     },
     {
       "loadables": [
-        "cal"
+        "cal",
+        "ncal"
       ],
       "kind": "cli",
       "packages": [

@@ -25,6 +25,9 @@ import termios
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pager_screen import Screen
+
 BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
 ROWS, COLS = 24, 80
 CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[=>]")
@@ -49,9 +52,10 @@ def plain(data):
     return CSI.sub(b"", data).replace(b"\r", b"").decode("latin1")
 
 
-def run_less(command, keys, root):
+def run_less(command, keys, root, raw=None):
     """(painted after the last key, everything after it and q) for the
-    shell COMMAND, which reports less's status as "status=N"."""
+    shell COMMAND, which reports less's status as "status=N". RAW, when
+    given, gets every byte before q."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
@@ -78,6 +82,8 @@ def run_less(command, keys, root):
             os.write(master, key.encode())
             read_quiet(master, out)
         page = plain(bytes(out[mark:]))
+        if raw is not None:
+            raw.extend(out)
         os.write(master, b"q")
         read_quiet(master, out)
         rest = plain(bytes(out[mark:]))
@@ -323,12 +329,14 @@ class LessFileListErrors(unittest.TestCase):
     # r98-a2-004: & with an empty pattern keeps the line at the top; a
     # new filter starts at the first line from there that it keeps.
     def test_cleared_filter_keeps_position(self):
-        page, _ = run_less("less -X -N f", ["30g", "&\r"], self.root)
-        self.assertEqual(numbered(page)[:2], [30, 31])
-        page, _ = run_less("less -X -N f", ["30g", "&line 4\r"], self.root)
-        self.assertEqual(numbered(page)[:2], [40, 41])
-        page, _ = run_less("less -X -N f", ["30g", "&line 4\r", "&\r"], self.root)
-        self.assertEqual(numbered(page)[:2], [40, 41])
+        for keys, first in ((["30g", "&\r"], 30), (["30g", "&line 4\r"], 40),
+                            (["30g", "&line 4\r", "&\r"], 40)):
+            with self.subTest(keys=keys):
+                raw = bytearray()
+                run_less("less -X -N f", keys, self.root, raw)
+                screen = Screen(ROWS, COLS)
+                screen.feed(raw.decode())
+                self.assertEqual(numbered("\n".join(screen.text()))[:2], [first, first + 1])
 
     # r98-a2-012: less fails when every file named is a directory, as
     # less 668 does on a terminal; copying to a pipe it succeeds.
@@ -339,7 +347,7 @@ class LessFileListErrors(unittest.TestCase):
         _, rest = run_less("less nosuch d", [], self.root)
         self.assertIn("nosuch: No such file or directory", rest)
         self.assertEqual(status(rest), 1)
-        _, rest = run_less("less -X d g", [], self.root)
+        _, rest = run_less("less -X d g", ["\r"], self.root)
         self.assertIn("g 5", rest)
         self.assertEqual(status(rest), 0)
         _, rest = run_less('less d | less -X; s=${PIPESTATUS[0]}; (exit $s)', [], self.root)
@@ -366,9 +374,9 @@ class LessFileListErrors(unittest.TestCase):
                               ("-u --PROC-RETURN", raw), ("-u --proc-tab", raw),
                               ("-u --proc-return", "a\bab\b_      x\n^Hq"),
                               ("-u --PROC-TAB", "a\bab\b_^Ix^M\n^Hq^Ir"),
-                              ("-u --proc-backspace", "ab\tx^M\n^Hq"),
+                              ("-u --proc-backspace", "ab      x^M\n^Hq"),
                               ("-u -U", "a^Hab^H_^Ix^M\n^Hq^Ir"),
-                              ("", "ab\tx\n^Hq")):
+                              ("", "ab      x\n^Hq")):
             page, _ = run_less(f"less -X {option} bs", [], self.root)
             self.assertIn(shown, page, option)
 

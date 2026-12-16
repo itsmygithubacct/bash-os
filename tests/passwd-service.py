@@ -10,36 +10,26 @@ of fixture accounts; no system account file is read or written.
 Usage: python3 tests/passwd-service.py [BASH]"""
 
 import os
-import pickle
-import pty
 import re
-import select
-import shutil
 import signal
 import socket
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
 import time
-import traceback
 import unittest
 from pathlib import Path
 
-BINARY = os.path.abspath(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash")
-if os.environ.get("PASSWD_SERVICE_INNER") != "1":
-    enter = ["unshare", "-r", "--map-auto"]
-    if not shutil.which("unshare") or subprocess.run([*enter, "true"], capture_output=True).returncode:
-        print("passwd-service: skipped, no user namespace with several uids")
-        sys.exit(0)
-    os.environ["PASSWD_SERVICE_INNER"] = "1"
-    os.execvp(enter[0], [*enter, sys.executable, os.path.abspath(__file__), BINARY, *sys.argv[1:]])
+import service_harness as harness
+from service_harness import BUSY, CLOSED, as_user, result_of, start_as
 
-OK, DENIED, LOCKED, EARLY, SAME, SHORT, LONG, FAILED, BUSY = range(9)
-CHECK, CHANGE = 1, 2
-CLOSED = "closed"          # the connection ended without an answer
-OLD, NEW = b"Old-secret1", b"Fresh#word22"
+BINARY = harness.enter_namespace(__file__)
+(OK, DENIED, LOCKED, FAILED, _, EXPIRED, MUST_CHANGE, EARLY, NO_ANSWER,
+ SAME, SHORT, LONG, INVALID, TOO_LONG, NO_USER, NOT_MEMBER) = range(16)
+(CHECK, CHANGE, SHELL, FINGER, GROUP, GROUP_ADD, GROUP_DELETE, GROUP_PASSWORD, GROUP_REMOVE,
+ GROUP_RESTRICT) = range(1, 11)
+OLD, NEW = harness.PASSWORD, b"Fresh#word22"
 ALICE, BOB, TWIN, BANG, EMPTY, STAR, NOBODY, MANY = 4200, 4201, 4202, 4203, 4204, 4205, 65534, 4300
 CURRENT_MAX, NEW_MAX = 4096, 512
 TODAY = int(time.time()) // 86400
@@ -47,77 +37,37 @@ UPDATED = "passwd: password updated successfully\n"
 KEPT = "passwd: Authentication token manipulation error\npasswd: password unchanged\n"
 
 
-def request(ask, current, new=b"", **over):
-    f = dict(magic=0x31575042, current_len=len(current), new_len=len(new)) | over
-    return struct.pack("=4I", f["magic"], ask, f["current_len"], f["new_len"]) \
-        + current.ljust(CURRENT_MAX, b"\0") + new.ljust(NEW_MAX, b"\0")
+def request(ask, current=b"", new=b"", group=b"", **over):
+    f = dict(magic=0x32575042, fields=0, current_len=len(current), new_len=len(new)) | over
+    return struct.pack("=5I", f["magic"], ask, f["fields"], f["current_len"], f["new_len"]) \
+        + current.ljust(CURRENT_MAX, b"\0") + new.ljust(NEW_MAX, b"\0") + group.ljust(64, b"\0")
 
 
-def start_as(uid, action):
-    """Run action() in a child that is UID in every respect."""
-    r, w = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.setgroups([])
-            os.setresgid(uid, uid, uid)
-            os.setresuid(uid, uid, uid)
-            result = action()
-        except BaseException:
-            result = traceback.format_exc()
-        with os.fdopen(w, "wb") as f:
-            pickle.dump(result, f)
-        os._exit(0)
-    os.close(w)
-    return pid, r
-
-
-def result_of(child):
-    pid, r = child
-    with os.fdopen(r, "rb") as f:
-        result = pickle.load(f)
-    os.waitpid(pid, 0)
-    return result
-
-
-def as_user(uid, action):
-    return result_of(start_as(uid, action))
-
-
-class Service(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="bash-os-passwd-service-")
-        cls.addClassCleanup(cls.tmp.cleanup)
-        top = Path(cls.tmp.name)
-        top.chmod(0o755)
-        cls.binary = str(top / "bash")
-        shutil.copy(BINARY, cls.binary)
-        os.chmod(cls.binary, 0o755)
-        seed = top / "seed"
-        seed.mkdir()
-        (seed / "passwd").write_text("a:x:1:1::/:/bin/sh\n")
-        (seed / "shadow").write_text("a:!:1:0:99999:7:::\n")
-        (seed / "shadow").chmod(0o600)
-        env = dict(PATH="/usr/bin:/bin", LC_ALL="C", PHCLIB_PASSWD=str(seed / "passwd"),
-                   PHCLIB_SHADOW=str(seed / "shadow"), PHCLIB_M="1024", PHCLIB_T="1")
-        subprocess.run([cls.binary, "--norc", "-c", "passwd set-fd a 0"], env=env, input=OLD, check=True)
-        cls.old = (seed / "shadow").read_text().split(":")[1]
+class Service(harness.ServiceTest):
+    command, source = "passwd", BINARY
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(dir=self.tmp.name))
         self.root.chmod(0o755)
-        rows = [("root", 0, self.old), ("alice", ALICE, self.old), ("bob", BOB, self.old),
-                ("twin1", TWIN, self.old), ("twin2", TWIN, self.old), ("bang", BANG, "!" + self.old),
-                ("empty", EMPTY, ""), ("star", STAR, "*"), ("nobody", NOBODY, self.old)]
-        rows += [(f"many{i}", MANY + i, self.old) for i in range(10)]
+        rows = [("root", 0, self.hash), ("alice", ALICE, self.hash), ("bob", BOB, self.hash),
+                ("twin1", TWIN, self.hash), ("twin2", TWIN, self.hash), ("bang", BANG, "!" + self.hash),
+                ("empty", EMPTY, ""), ("star", STAR, "*"), ("nobody", NOBODY, self.hash)]
+        rows += [(f"many{i}", MANY + i, self.hash) for i in range(10)]
         self.passwd, self.shadow = self.root / "etc/passwd", self.root / "etc/shadow"
         self.passwd.parent.mkdir()
         self.passwd.write_text("".join(f"{n}:x:{u}:{u}::/nonexistent:/bin/sh\n" for n, u, _ in rows))
         self.shadow.touch(0o600)
         self.shadow.write_text("".join(f"{n}:{h}:19000:0:99999:7:::\n" for n, _, h in rows))
+        self.group, self.gshadow = self.root / "etc/group", self.root / "etc/gshadow"
+        self.group.write_text("club:x:5000:bob,star\nother:x:5001:alice\nclubs:x:5002:\nplain:x:5003:alice\n")
+        self.gshadow.touch(0o600)
+        self.gshadow.write_text("club:!:alice,twin1:bob,star\nother:!:bob:alice\nclubs:!:bob:\n")
+        (self.root / "shells").write_text("# shells\n/bin/sh\n/bin/bash\n/bin/nosuch\n")
+        (self.root / "login.defs").write_text("#CHFN_RESTRICT frwh\nCHFN_RESTRICT\t\trwh\n")
         self.socket = self.root / "run/socket"
         self.env = dict(PATH="/usr/bin:/bin", LC_ALL="C", TZ="UTC", PHCLIB_PASSWD=str(self.passwd),
+                        PHCLIB_GROUP=str(self.group), GSHADOW_FILE=str(self.gshadow),
+                        SHELLS_FILE=str(self.root / "shells"), LOGIN_DEFS=str(self.root / "login.defs"),
                         PHCLIB_SHADOW=str(self.shadow), BPW_LOCK_DIR=str(self.root / "fail"),
                         BPW_PASSWD_SOCKET=str(self.socket), PHCLIB_M="1024", PHCLIB_T="1")
         self.log = open(self.root / "log", "w+")
@@ -126,27 +76,6 @@ class Service(unittest.TestCase):
         self.addCleanup(self.check_log)
         self.addCleanup(self.stop)
         self.start()
-
-    def spawn(self):
-        return subprocess.Popen([self.binary, "--norc", "-c", "passwd serve; exit $?"], env=self.env,
-                                stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
-
-    def start(self):
-        self.server = self.spawn()
-        end = time.monotonic() + 20
-        while time.monotonic() < end and self.server.poll() is None:
-            try:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                    s.connect(str(self.socket))
-                return
-            except OSError:
-                time.sleep(0.02)
-        self.fail("the service did not start: " + (self.root / "log").read_text())
-
-    def stop(self, sig=signal.SIGTERM):
-        if self.server and self.server.poll() is None:
-            self.server.send_signal(sig)
-            return self.server.wait(20)
 
     def check_log(self):
         text = (self.root / "log").read_text()
@@ -172,86 +101,11 @@ class Service(unittest.TestCase):
         return subprocess.run([self.binary, "--norc", "-c", 'passwd verify-fd "$1" 0', "_", name],
                               env=env, input=password, capture_output=True).returncode == 0
 
-    def connect(self):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(30)
-        s.connect(str(self.socket))
-        return s
-
-    def reply(self, s):
-        data = b""
-        try:
-            while len(data) < 8:
-                part = s.recv(8 - len(data))
-                if not part:
-                    return CLOSED
-                data += part
-        except ConnectionResetError:
-            return CLOSED
-        return struct.unpack("=2I", data)[0]
-
-    def send_once(self, data):
-        """Send DATA and end the input; the answer, also an early one."""
-        with self.connect() as s:
-            try:
-                s.sendall(data)
-                s.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-            return self.reply(s)
-
-    def send(self, data):
-        """The same, waiting out BUSY."""
-        while True:
-            code = self.send_once(data)
-            if code != BUSY:
-                return code
-            time.sleep(0.02)
-
     def ask(self, uid, *args, **over):
         return as_user(uid, lambda: self.send(request(*args, **over)))
 
-    def children(self, count):
-        """The service's children, once there are COUNT of them."""
-        pid, end = self.server.pid, time.monotonic() + 5
-        while True:
-            found = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
-            if len(found) == count or time.monotonic() > end:
-                self.assertEqual(len(found), count)
-                return found
-            time.sleep(0.02)
-
     def unchanged(self, text):
         self.assertEqual(self.shadow.read_text(), text)
-
-    def terminal(self, uid, args, answers):
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.setgroups([])
-            os.setresgid(uid, uid, uid)
-            os.setresuid(uid, uid, uid)
-            os.chdir("/")
-            os.execve(self.binary, [self.binary, "--norc", "-c", 'passwd "$@"; exit $?', "_", *args], self.env)
-        out, seen, answers, end = "", 0, list(answers), time.monotonic() + 40
-        while time.monotonic() < end:
-            if answers and answers[0][0] in out[seen:]:
-                seen = len(out)
-                time.sleep(0.1)   # echo is off once the prompt is out
-                os.write(fd, answers.pop(0)[1] + b"\n")
-            if select.select([fd], [], [], 0.1)[0]:
-                try:
-                    data = os.read(fd, 4096)
-                except OSError:
-                    break
-                if not data:
-                    break
-                out += data.decode()
-        else:
-            os.kill(pid, signal.SIGKILL)
-        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        os.close(fd)
-        self.assertEqual(answers, [], out)
-        return status, out.replace("\r", "")
 
     # The dialog
 
@@ -333,8 +187,8 @@ class Service(unittest.TestCase):
         self.assertEqual(self.ask(ALICE, CHANGE, b"wrong", NEW), DENIED)
         self.assertEqual(self.ask(ALICE, CHANGE, OLD, OLD), SAME)
         self.assertEqual(self.ask(ALICE, CHANGE, OLD, b"five5"), SHORT)
-        self.assertEqual(self.ask(ALICE, CHANGE, OLD, b"a" * 512), LONG)
-        self.assertEqual(self.fields("alice")[1:3], [self.old, "19000"])
+        self.assertEqual(self.ask(ALICE, CHANGE, OLD, b"a" * 512), DENIED)
+        self.assertEqual(self.fields("alice")[1:3], [self.hash, "19000"])
         self.assertEqual(self.ask(ALICE, CHANGE, OLD, b"a" * 511), OK)
         self.assertTrue(self.verifies("alice", b"a" * 511))
         self.assertEqual(self.ask(ALICE, CHANGE, b"a" * 511, b"sixsix"), OK)
@@ -354,7 +208,7 @@ class Service(unittest.TestCase):
             f.write("bob:x:4299:4299::/nonexistent:/bin/sh\n")
         self.assertEqual(self.ask(4299, CHANGE, OLD, NEW), DENIED)
         with open(self.shadow, "a") as f:
-            f.write(f"alice:{self.old}:19000:0:99999:7:::\n")
+            f.write(f"alice:{self.hash}:19000:0:99999:7:::\n")
         self.assertEqual(self.ask(ALICE, CHANGE, OLD, NEW), DENIED)
 
     def test_borrowed_identity(self):
@@ -374,18 +228,19 @@ class Service(unittest.TestCase):
         t = TODAY
         for code, f in [
                 (OK, dict(last=t + 50, min=10)), (EARLY, dict(last=t - 9, min=10)), (OK, dict(last=t - 10, min=10)),
-                (EARLY, dict(last=t, min=1)), (OK, dict(last=0, min=10)), (OK, dict(last="", min=10)),
-                (DENIED, dict(last=t - 7, max=5, inactive=2)), (DENIED, dict(last=t - 5, max=5, inactive=0)),
-                (OK, dict(last=t - 6, max=5, inactive=2)), (OK, dict(last=t - 600, max="", inactive=2)),
-                (DENIED, dict(expire=t)), (OK, dict(expire=t + 1)), (DENIED, dict(expire=0)),
-                (DENIED, dict(last=0, expire=t - 1)), (DENIED, dict(last=t + 50, expire=t - 3)),
-                (OK, dict(last=t - 15, min=20, max=10)), (EARLY, dict(last=t - 5, min=20, max=10)),
+                (EARLY, dict(last=t, min=1)), (MUST_CHANGE, dict(last=0, min=10)), (OK, dict(last="", min=10)),
+                (EXPIRED, dict(last=t - 7, max=5, inactive=2)), (EXPIRED, dict(last=t - 5, max=5, inactive=0)),
+                (MUST_CHANGE, dict(last=t - 6, max=5, inactive=2)), (OK, dict(last=t - 600, max="", inactive=2)),
+                (EXPIRED, dict(expire=t)), (OK, dict(expire=t + 1)), (EXPIRED, dict(expire=0)),
+                (EXPIRED, dict(last=0, expire=t - 1)), (EXPIRED, dict(last=t + 50, expire=t - 3)),
+                (MUST_CHANGE, dict(last=t - 15, min=20, max=10)), (EARLY, dict(last=t - 5, min=20, max=10)),
                 (OK, dict(last="", min="", max="", warn="")), (DENIED, dict(min="1x"))]:
             with self.subTest(**f):
-                self.set_fields("alice", **(dict(hash=self.old, last=19000, min=0, max=99999, warn=7,
+                self.set_fields("alice", **(dict(hash=self.hash, last=19000, min=0, max=99999, warn=7,
                                                  inactive="", expire="") | f))
                 before = self.fields("alice")
                 self.assertEqual(self.ask(ALICE, CHECK, OLD), code)
+                code = OK if code == MUST_CHANGE else code   # that is how to change it
                 self.assertEqual(self.ask(ALICE, CHANGE, OLD, NEW), code)
                 after = self.fields("alice")
                 self.assertEqual(after[3:], before[3:])
@@ -413,13 +268,161 @@ class Service(unittest.TestCase):
         self.assertEqual(status, 10)
         self.assertRegex(out, r"passwd: account locked; try again in \d+ seconds\n" + re.escape(KEPT))
 
+    # chsh, chfn and gpasswd
+
+    def row(self, file, name):
+        return next(r for r in file.read_text().splitlines() if r.startswith(name + ":"))
+
+    def others(self, name="alice"):
+        """Every account file without the entry NAME."""
+        return [[r for r in f.read_text().splitlines() if not r.startswith(name + ":")]
+                for f in (self.passwd, self.shadow, self.group, self.gshadow)]
+
+    PASSWORD, SHELL_IS = "Password: ", "\tLogin Shell [/bin/sh]: "
+    SHELL_ASKED = "Password: \nChanging the login shell for alice\nEnter the new value, or press ENTER for the default\n"
+
+    def test_chsh(self):
+        before = self.others()
+        for args, answers, code, text, shell in [
+                (["/bin/bash"], [], 0, "Password: \n", "/bin/bash"),
+                (["/bin/sh"], [], 0, "Password: \n", "/bin/sh"),
+                ([], [(self.SHELL_IS, b"")], 0, self.SHELL_ASKED + self.SHELL_IS + "\n", "/bin/sh"),
+                (["/bin/cat"], [], 1, "Password: \nchsh: /bin/cat is an invalid shell\n", "/bin/sh"),
+                (["/bin/nosuch"], [], 1, "Password: \nchsh: /bin/nosuch is an invalid shell\n", "/bin/sh"),
+                (["sh"], [], 1, "Password: \nchsh: sh is an invalid shell\n", "/bin/sh"),
+                (["/bin/a:b"], [], 1, "Password: \nchsh: Invalid entry: /bin/a:b\n", "/bin/sh"),
+                ([], [(self.SHELL_IS, b"  /bin/bash ")], 0, self.SHELL_ASKED + self.SHELL_IS + "  /bin/bash \n", "/bin/bash")]:
+            with self.subTest(args=args, answers=answers):
+                got = self.terminal(ALICE, ["chsh", *args], [(self.PASSWORD, OLD), *answers])
+                self.assertEqual(got, (code, text))
+                self.assertEqual(self.row(self.passwd, "alice"), f"alice:x:4200:4200::/nonexistent:{shell}")
+        self.assertEqual(self.terminal(ALICE, ["chsh"], [(self.PASSWORD, b"no")]),
+                         (1, "Password: \nchsh: PAM: Authentication failure\n"))
+        self.assertEqual(self.others(), before)
+        self.assertEqual(self.passwd.stat().st_mode & 0o777, 0o644)
+
+    def test_chsh_refusals(self):
+        """The service does not rely on the dialog's checks."""
+        before = self.others(), self.row(self.passwd, "alice")
+        for shell in (b"/bin/cat", b"sh", b"/bin/sh\nroot2:x:0:0::/:/bin/sh", b"/bin/sh:", b"# shells", b"/bin/bash "):
+            self.assertEqual(self.ask(ALICE, SHELL, OLD, shell), INVALID, shell)
+        self.assertEqual(self.ask(ALICE, SHELL, b"no", b"/bin/bash"), DENIED)
+        self.assertEqual(self.ask(TWIN, SHELL, OLD, b"/bin/bash"), DENIED)
+        for code, f in ((EXPIRED, dict(expire=1)), (MUST_CHANGE, dict(expire="", last=0)), (OK, dict(last=TODAY, min=9))):
+            self.set_fields("alice", **f)
+            self.assertEqual(self.ask(ALICE, SHELL, OLD, b"/bin/sh"), code)
+        self.set_fields("alice", last=19000, min=0)
+        self.assertEqual((self.others(), self.row(self.passwd, "alice")), before)
+        self.passwd.write_text(self.passwd.read_text().replace("alice:x:4200:4200::/nonexistent:/bin/sh",
+                                                               "alice:x:4200:4200::/nonexistent:/bin/false"))
+        self.assertEqual(self.ask(ALICE, SHELL, OLD, b"/bin/sh"), DENIED)
+        self.assertEqual(self.terminal(ALICE, ["chsh", "/bin/sh"], []), (1, "You may not change the shell for 'alice'.\n"))
+
+    def gecos(self, value=None):
+        if value is not None:
+            rows = [r.split(":") for r in self.passwd.read_text().splitlines()]
+            for r in rows:
+                if r[0] == "alice":
+                    r[4] = value
+            self.passwd.write_text("".join(":".join(r) + "\n" for r in rows))
+        return self.row(self.passwd, "alice").split(":")[4]
+
+    def test_chfn(self):
+        self.gecos("Al,1,2,3,x=1,o")
+        before = self.others()
+        asked = "Password: \nChanging the user information for alice\nEnter the new value, or press ENTER for the default\n"
+        prompts = ["\tRoom Number [1]: ", "\tWork Phone [2]: ", "\tHome Phone [3]: "]
+        got = self.terminal(ALICE, ["chfn"], [(self.PASSWORD, OLD), (prompts[0], b" 11 "), (prompts[1], b""), (prompts[2], b"33")])
+        self.assertEqual(got, (0, asked + "\tFull Name: Al\n" + prompts[0] + " 11 \n" + prompts[1] + "\n" + prompts[2] + "33\n"))
+        self.assertEqual(self.gecos(), "Al,11,2,33,x=1,o")
+        self.terminal(ALICE, ["chfn"], [(self.PASSWORD, OLD), (prompts[0].replace("1", "11"), b""), (prompts[1], b" "), ("[33]: ", b"")])
+        self.assertEqual(self.gecos(), "Al,11,,33,x=1,o")
+        self.gecos("Al,11,2,33,x=1,o")
+        before = self.others()
+        for args, code, text, result in [
+                (["r", "5", "h", "6"], 0, "", "Al,5,2,6,x=1,o"), (["w", ""], 0, "", "Al,5,,6,x=1,o"),
+                (["r", "a,b"], 1, "chfn: invalid room number: 'a,b'\n", "Al,5,,6,x=1,o"),
+                (["h", "a=b"], 1, "chfn: invalid home phone: 'a=b'\n", "Al,5,,6,x=1,o"),
+                (["w", "a" * 80], 1, "chfn: fields too long\n", "Al,5,,6,x=1,o"),
+                (["w", "\u00e9"], 0, "chfn: work phone with non-ASCII characters: '\u00e9'\n", "Al,5,\u00e9,6,x=1,o")]:
+            with self.subTest(args=args):
+                got = self.terminal(ALICE, ["chfn", *args], [(self.PASSWORD, OLD)])
+                self.assertEqual(got, (code, "Password: \n" + text))
+                self.assertEqual(self.gecos(), result)
+        self.assertEqual(self.terminal(ALICE, ["chfn", "f", "New"], []), (1, "chfn: Permission denied.\n"))
+        self.assertEqual(self.others(), before)
+
+    def test_chfn_refusals(self):
+        self.gecos("Al,1,2,3,o")
+        for code, fields, value in [
+                (DENIED, 1, b"x,,,"), (DENIED, 3, b"x,y,,"), (DENIED, 16, b",,,"), (DENIED, 0, b",,,"),
+                (DENIED, 2, b",y"), (DENIED, 2, b",y,,,z"), (INVALID, 2, b",a:b,,"), (INVALID, 2, b",a\nb,,"),
+                (INVALID, 8, b",,,\x7f"), (TOO_LONG, 2, b"," + b"y" * 200 + b",,")]:
+            with self.subTest(fields=fields, value=value):
+                self.assertEqual(self.ask(ALICE, FINGER, OLD, value, fields=fields), code)
+        self.assertEqual(self.ask(ALICE, FINGER, b"no", b",y,,", fields=2), DENIED)
+        self.assertEqual(self.gecos(), "Al,1,2,3,o")
+        for setting, allowed in (("frwh", 15), ("yes", 14), ("no", 15), ("", 0), ("r", 2)):
+            (self.root / "login.defs").write_text(f"CHFN_RESTRICT {setting}\n" if setting else "")
+            for bit in (1, 2, 4, 8):
+                self.assertEqual(self.ask(ALICE, FINGER, OLD, b"a,b,c,d", fields=bit), OK if bit & allowed else DENIED)
+
+    def test_gpasswd(self):
+        before = self.others("club")
+        run = lambda uid, *args: self.terminal(uid, ["gpasswd", *args], [])
+        self.assertEqual(run(ALICE, "add", "club", "many1"), (0, "Adding user many1 to group club\n"))
+        self.assertEqual(run(ALICE, "add", "club", "many1"), (0, "Adding user many1 to group club\n"))
+        self.assertEqual(run(ALICE, "delete", "club", "bob"), (0, "Removing user bob from group club\n"))
+        self.assertEqual(run(ALICE, "delete", "club", "bob"),
+                         (3, "Removing user bob from group club\ngpasswd: user 'bob' is not a member of 'club'\n"))
+        self.assertEqual(run(ALICE, "add", "club", "ghost"), (3, "gpasswd: user 'ghost' does not exist\n"))
+        self.assertEqual(self.row(self.group, "club"), "club:x:5000:star,many1")
+        self.assertEqual(self.row(self.gshadow, "club"), "club:!:alice,twin1:star,many1")
+        self.assertEqual(run(ALICE, "remove", "club"), (0, ""))
+        self.assertEqual(self.row(self.gshadow, "club"), "club::alice,twin1:star,many1")
+        self.assertEqual(run(ALICE, "restrict", "club"), (0, ""))
+        first, again = ("New Password: ", b"g1"), "Re-enter new password: "
+        asked = "Changing the password for group club\n" + "New Password: \nRe-enter new password: \n"
+        self.assertEqual(self.terminal(ALICE, ["gpasswd", "password", "club"], [first, (again, b"g1")]), (0, asked))
+        self.assertRegex(self.row(self.gshadow, "club"), r"^club:\$argon2id\$[^:]+:alice,twin1:star,many1$")
+        kept, wrong = self.gshadow.read_text(), "They don't match; try again\n"
+        rest = asked.split("\n", 1)[1]
+        self.assertEqual(self.terminal(ALICE, ["gpasswd", "password", "club"], [first, (again, b"g2")] * 3),
+                         (1, asked + wrong + rest + wrong + rest + "gpasswd: Try again later\n"))
+        self.assertEqual(self.gshadow.read_text(), kept)
+        self.assertEqual(self.others("club"), before)
+        self.assertEqual(self.gshadow.stat().st_mode & 0o777, 0o600)
+
+    def test_gpasswd_refusals(self):
+        """Only an administrator in gshadow: not a member, nor a look-alike."""
+        before = [f.read_text() for f in (self.group, self.gshadow)]
+        asks = [(GROUP, b""), (GROUP_ADD, b"alice"), (GROUP_DELETE, b"bob"), (GROUP_PASSWORD, b"x"), (GROUP_REMOVE, b""), (GROUP_RESTRICT, b"")]
+        for uid, group in ((BOB, b"club"), (STAR, b"club"), (TWIN, b"club"), (ALICE, b"other"), (ALICE, b"clubs"), (ALICE, b"plain"),
+                           (ALICE, b"ghost"), (ALICE, b"club:!"), (ALICE, b"clu"), (MANY, b"club"), (0, b"club")):
+            for ask, new in asks:
+                with self.subTest(uid=uid, group=group, ask=ask):
+                    self.assertEqual(self.ask(uid, ask, b"", new, group), DENIED)
+        for name in (b"ghost", b"a:b", b"", b"bob,root", b"bob\nx:y", b"-x"):
+            self.assertEqual(self.ask(ALICE, GROUP_ADD, b"", name, b"club"), NO_USER, name)
+            self.assertEqual(self.ask(ALICE, GROUP_DELETE, b"", name, b"club"), NOT_MEMBER, name)
+        self.assertEqual([f.read_text() for f in (self.group, self.gshadow)], before)
+        self.assertEqual(self.terminal(BOB, ["gpasswd", "password", "club"], []), (1, "gpasswd: Permission denied.\n"))
+
+    def test_lockout_is_shared(self):
+        for ask, new in ((SHELL, b"/bin/sh"), (FINGER, b",1,,"), (CHECK, b""), (CHANGE, NEW), (SHELL, b"/bin/sh")):
+            self.assertEqual(self.ask(ALICE, ask, b"guess", new, fields=2 * (ask == FINGER)), DENIED)
+        for ask, new in ((SHELL, b"/bin/sh"), (FINGER, b",1,,"), (CHECK, b""), (CHANGE, NEW)):
+            self.assertEqual(self.ask(ALICE, ask, OLD, new, fields=2 * (ask == FINGER)), LOCKED)
+
     # Hostile clients
 
     def test_malformed(self):
         before = self.shadow.read_text()
         good = request(CHANGE, OLD, NEW)
-        bad = [request(CHANGE, OLD, NEW, magic=1), request(0, OLD), request(3, OLD, NEW), request(2 ** 32 - 1, OLD),
-               request(CHECK, OLD, NEW), request(CHANGE, OLD),
+        bad = [request(CHANGE, OLD, NEW, magic=1), request(0, OLD), request(11, OLD, NEW), request(2 ** 32 - 1, OLD),
+               request(CHECK, OLD, NEW), request(CHECK, OLD, fields=1), request(CHECK, OLD, group=b"club"),
+               request(GROUP), request(GROUP, OLD, group=b"club"), request(GROUP, group=b"club\0x"),
+               request(GROUP, group=b"c" * 64), request(GROUP_REMOVE, new=b"x", group=b"club"),
                request(CHECK, OLD, current_len=CURRENT_MAX + 1), request(CHECK, OLD, current_len=2 ** 32 - 1),
                request(CHANGE, OLD, NEW, new_len=NEW_MAX + 1), request(CHANGE, OLD, NEW, new_len=2 ** 32 - 1),
                request(CHANGE, OLD, NEW, current_len=0), request(CHANGE, OLD, NEW, new_len=len(NEW) - 1),
@@ -467,7 +470,7 @@ class Service(unittest.TestCase):
                     os.setresuid(uid, uid, uid)
                     s = self.connect()
                     try:
-                        s.sendall(b"BPW1")
+                        s.sendall(b"BPW2")
                     except BrokenPipeError:
                         pass   # already refused
                     os.write(w, b"x")
@@ -530,7 +533,7 @@ class Service(unittest.TestCase):
         for i in range(10):
             self.assertTrue(self.verifies(f"many{i}", b"pw-of-%d" % i))
         self.assertEqual(len(self.shadow.read_text().splitlines()), 19)
-        self.assertEqual(sorted(p.name for p in self.shadow.parent.iterdir()), ["passwd", "shadow"])
+        self.assertEqual(sorted(p.name for p in self.shadow.parent.iterdir()), ["group", "gshadow", "passwd", "shadow"])
 
     def test_no_password_left_in_the_listener(self):
         self.assertEqual(self.ask(ALICE, CHANGE, OLD, NEW), OK)

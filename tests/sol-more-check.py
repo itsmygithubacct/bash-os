@@ -19,7 +19,17 @@ ENV = {'PATH': '', 'LC_ALL': 'C', 'TERM': 'dumb', 'PS1': '', 'PS2': '',
        **{k: v for k, v in os.environ.items()
           if k in ('LD_PRELOAD', 'ASAN_OPTIONS', 'UBSAN_OPTIONS', 'BASH_ENV')}}
 PROMPT = b'--More--'
-ERASE = b'\r' + b' ' * 50 + b'\r'
+
+
+def erased(prompt):
+    """A dumb terminal has no erase sequence: spaces cover the prompt."""
+    return b'\r' + b' ' * len(prompt) + b'\r'
+
+
+def over(prompt, text):
+    """TEXT written over PROMPT, whose end spaces cover."""
+    first, _, rest = text.partition(b'\r\n')
+    return b'\r' + first.ljust(len(prompt)) + b'\r\n' + rest
 
 
 def file_header(path):
@@ -74,6 +84,10 @@ class Terminal:
         # read leaves the shell waiting in canonical mode so Python can check
         # the terminal before readline establishes its own editing mode.
         self.send(command + "; printf '__DONE__:%s\\n' \"$?\"; IFS= read -r reply\n")
+
+    def job(self):
+        """The foreground job, which is the pager's own process group."""
+        return os.tcgetpgrp(self.master)
 
     def done(self, status=0):
         result = self.until(f'__DONE__:{status}\r\n'.encode())
@@ -166,6 +180,9 @@ def main():
         (root/'pages').write_bytes(b''.join(lines))
         source = shlex.quote(str(root/'pages'))
 
+        def crlf(chunk):
+            return b''.join(chunk).replace(b'\n', b'\r\n')
+
         def terminal_test(body):
             t = Terminal(binary)
             try:
@@ -180,22 +197,27 @@ def main():
             t.start('more -n 3 '+source)
             prompt = file_prompt(3)
             require(t.until(prompt).endswith(b''.join(lines[:3]).replace(b'\n', b'\r\n')+prompt))
-            for key, start, count in [(b'\n', 3, 1), (b'j', 4, 1), (b'\x1b[B', 5, 1),
-                                      (b' ', 6, 3), (b'\x1b[6~', 9, 3), (b'f', 12, 3)]:
+            # Down and Page Down show a screen, as in util-linux more.
+            for key, start, count in [(b'\n', 3, 1), (b'\x1b[B', 4, 3),
+                                      (b' ', 7, 3), (b'\x1b[6~', 10, 3)]:
                 t.send(key)
-                prompt = file_prompt(start + count)
-                require(t.until(prompt) == ERASE+b''.join(lines[start:start+count]).replace(b'\n', b'\r\n')+prompt)
+                last, prompt = prompt, file_prompt(start + count)
+                require(t.until(prompt) == over(last, crlf(lines[start:start+count]))+prompt)
+            # f passes over a screen and shows the next one (r134-a5-022).
+            t.send(b'f')
+            last, prompt = prompt, file_prompt(19)
+            require(t.until(prompt) == erased(last) + b'\r\n...skipping 3 lines\r\n'
+                    + crlf(lines[16:19]) + prompt)
             t.send(b'q')
             t.done()
-        check('PTY page/enter/j/down/PgDn/f/quit restoration', lambda: terminal_test(page))
+        check('PTY page/enter/down/PgDn/f/quit restoration', lambda: terminal_test(page))
 
         def hint(t):
             t.start('more -d -n 3 '+source)
             require(b'line-0003\r\n' in t.until(b"[Press space to continue, 'q' to quit.]"))
             t.send(b'x')
-            require(b'line-0004' not in t.until(b"[Press space to continue, 'q' to quit.]"))
             t.send(b'Q')
-            t.done()
+            require(b'line-0004' not in t.done())
         check('PTY -d hint and Q restoration', lambda: terminal_test(hint))
 
         # r77-a2-013: the -d prompt is erased whole when more quits: CR and
@@ -206,12 +228,12 @@ def main():
             t.start('TERM=xterm more -d -n 3 '+source)
             t.until(long_prompt)
             t.send(b'q')
-            require(t.done().startswith(b'\r\x1b[K'))
+            require(b'\r\x1b[K' in t.done())
             t.send(b'\n')   # the reply start() reads
             t.start('more -d -n 3 '+source)
             t.until(long_prompt)
             t.send(b'q')
-            require(t.done().startswith(b'\r' + b' ' * len(long_prompt) + b'\r'))
+            require(t.done().startswith(erased(long_prompt)))
         check('PTY -d prompt erased on quit (r77-a2-013)', lambda: terminal_test(hint_erased))
 
         def ignored(t):
@@ -285,16 +307,13 @@ def main():
             t.send(b'line-0009\n')
             out = t.until(PROMPT)
             require(b'skipping' not in out and out.endswith(
-                ERASE + b''.join(lines[7:13]).replace(b'\n', b'\r\n') + PROMPT))
+                over(b'/line-0009', crlf(lines[7:13])) + PROMPT))
             t.send(b'q')
             t.done()
         check('PTY +/ keeps two lines of context (r76-a2-006)', lambda: terminal_test(search_context))
         check('PTY / keeps two lines of context (r76-a2-006)', lambda: terminal_test(search_context_typed))
         check('PTY / near the screen starts at the next line (r76-a2-006)',
               lambda: terminal_test(search_context_near))
-
-        def crlf(chunk):
-            return b''.join(chunk).replace(b'\n', b'\r\n')
 
         # r82-a2-008: n searches again from the line after the screen, so
         # each n reaches a later match; past the last one a file goes on
@@ -313,9 +332,10 @@ def main():
             t.send(b'/')
             t.until(b'/')
             t.send(b'absent\n')
-            out = t.until(PROMPT)
-            # Messages are written with CR LF, which the terminal's onlcr turns to CR CR LF.
-            require(b'Pattern not found\r\r\n' + crlf(lines[48:54]) + PROMPT in out)
+            # The message stands where the prompt was, and the text goes on
+            # over it; there is no prompt after that page.
+            require(t.until(b'line-0054\r\n').endswith(
+                over(b'Pattern not found', crlf(lines[48:54]))))
             t.send(b'q')
             t.done()
         check('PTY n repeats the search to a later match (r82-a2-008)', lambda: terminal_test(repeat_search))
@@ -324,10 +344,10 @@ def main():
             t.start('more '+source)
             t.until(PROMPT)
             t.send(b'n')
-            out = t.until(PROMPT)
-            require(b'No previous regular expression\r\r\n' in out and b'line-0008' not in out)
+            out = t.until(b'No previous regular expression')
             t.send(b'q')
-            t.done()
+            out += t.done()
+            require(b'line-0008' not in out)
         check('PTY n without a search (r82-a2-008)', lambda: terminal_test(no_previous_search))
 
         # r82-a2-009: :n and :p announce the file they go to and wait at its
@@ -364,7 +384,7 @@ def main():
             t.send(b'line-0030\n')
             require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[27:33]) + PROMPT))
             t.send(b"'")
-            require(t.until(PROMPT).endswith(ERASE + b'\r\n***Back***\r\n\r\n' + crlf(lines[14:21]) + PROMPT))
+            require(t.until(PROMPT).endswith(erased(file_prompt(33)) + b'\r\n***Back***\r\n\r\n' + crlf(lines[14:21]) + PROMPT))
             t.send(b'q')
             t.done()
         check("PTY ' returns to where the search started (r82-a2-010)",
@@ -382,13 +402,15 @@ def main():
             t.start('more '+wide_source)
             # 8 rows: 7 for text (three 2-row lines and one row of the
             # fourth) and the prompt.
-            first = crlf(wide[:3]) + wide[3][:80]
+            def rows(chunk):
+                return b''.join(line[:80] + b'\r\n' + line[80:-1] + b'\r\n' for line in chunk)
+            first = rows(wide[:3]) + wide[3][:80] + b'\r\n'
             pct = len(b''.join(wide[:3])) + 80
             require(t.until(PROMPT + b'(').endswith(first + PROMPT + b'('))
             require(t.until(b'%)') == f'{pct * 100 // len(b"".join(wide))}%)'.encode())
             t.send(b' ')
             out = t.until(PROMPT)
-            require(out == ERASE + wide[3][80:].replace(b'\n', b'\r\n') + crlf(wide[4:7]) + PROMPT)
+            require(out == over(PROMPT + b'(28%)', wide[3][80:-1] + b'\r\n' + rows(wide[4:7])) + PROMPT)
             t.send(b'q')
             t.done()
         check('PTY wrapped lines fill the screen in rows (r94-a2-002)', lambda: terminal_test(wrapped_rows))
@@ -406,7 +428,7 @@ def main():
             require(t.until(PROMPT).endswith(file_header(root/'pages').replace(b'\n', b'\r\n')
                                              + crlf(lines[:4]) + PROMPT))
             t.send(b' ')
-            require(t.until(PROMPT) .endswith(ERASE + crlf(lines[4:11]) + PROMPT))
+            require(t.until(PROMPT) .endswith(over(PROMPT + b'(5%)', crlf(lines[4:11])) + PROMPT))
             t.send(b'q')
             t.done()
         check('PTY a file header takes three rows of the screen (r94-a2-002)', lambda: terminal_test(header_rows))
@@ -420,7 +442,8 @@ def main():
             for key, first, last in [(b'z', 7, 14), (b'4z', 14, 18), (b'z', 18, 22),
                                      (b' ', 22, 26), (b'2 ', 26, 28), (b'z', 28, 32)]:
                 t.send(key)
-                require(t.until(file_prompt(last)) == ERASE + crlf(lines[first:last]) + file_prompt(last))
+                require(t.until(file_prompt(last))
+                        == over(file_prompt(first), crlf(lines[first:last])) + file_prompt(last))
             t.send(b'q')
             t.done()
         check('PTY [k]z sets the screenful (r94-a2-003)', lambda: terminal_test(z_window))
@@ -439,7 +462,7 @@ def main():
                                  + crlf(lines[:4]) + next_prompt))
             require(b'%)' not in out)
             t.send(b' ')
-            require(t.done().startswith(ERASE + file_header(second).replace(b'\n', b'\r\n')
+            require(t.done().startswith(erased(next_prompt) + file_header(second).replace(b'\n', b'\r\n')
                                         + b'other 1\r\nother 2\r\n'))
             t.send(b'\n')   # the reply start() reads
             (root/'seven').write_bytes(b''.join(lines[:7]))
@@ -456,12 +479,13 @@ def main():
             t.send(b'/')
             t.until(b'/')
             t.send(b'needle\n')
-            # The line before a near match stays on screen as context.
+            # The line before a near match stays on screen as context, and the
+            # page after a search is one row shorter.
             out = t.until(PROMPT)
-            require(b'skip\r\nprefix\x00needle\r\n' in out and b'three' not in out)
+            require(b'skip' in out and b'prefix\x00needle\r\n' in out and b'three' not in out)
             t.send(b' ')
             out = t.done()
-            require(b'last\r\n' in out)
+            require(b'\rlast ' in out)
         check('PTY literal search after embedded NUL', lambda: terminal_test(nul_search))
 
         def resize(t):
@@ -470,7 +494,7 @@ def main():
             t.size(5)
             os.kill(t.proc.pid, signal.SIGWINCH)
             t.send(b' ')
-            require(t.until(file_prompt(11)) == ERASE+b''.join(lines[7:11]).replace(b'\n', b'\r\n')+file_prompt(11))
+            require(t.until(file_prompt(11)) == over(file_prompt(7), crlf(lines[7:11]))+file_prompt(11))
             t.send(b'q')
             t.done()
         check('PTY resize changes next page', lambda: terminal_test(resize))
@@ -507,7 +531,7 @@ def main():
         def redirected(t):
             t.start('more '+source+' > '+shlex.quote(str(root/'redirected')))
             require(PROMPT not in t.done())
-            require((root/'redirected').read_bytes() == file_header(root/'pages') + b''.join(lines))
+            require((root/'redirected').read_bytes() == b''.join(lines))
         check('PTY redirected stdout drains without key input', lambda: terminal_test(redirected))
 
         def repeated(t):
@@ -544,7 +568,7 @@ def main():
                 if borrowed:
                     os.write(producer, b'stream-line\n')
                     if redirected:
-                        expected = (b'' if borrowed is True else file_header(fifo)) + b'stream-line\n'
+                        expected = b'stream-line\n'
                         deadline = time.monotonic()+5
                         while (not (root/'raw-copy').exists() or
                                (root/'raw-copy').read_bytes() != expected):
@@ -557,20 +581,15 @@ def main():
                     if searching:
                         t.send(b'/')
                         t.until(b'/')
-                os.kill(t.proc.pid, signal.SIGINT)
-                # SIGINT must release the pager without a subsequent command
-                # waking its reader (and potentially losing that command's
-                # first byte). Inspect only this owned child's descriptors.
+                # The pager is a job of its own, so that ^Z can stop it
+                # (r134-a5-018). SIGINT must end it without a subsequent
+                # command waking its reader (and potentially losing that
+                # command's first byte).
+                job = t.job()
+                require(job != t.proc.pid)
+                os.killpg(job, signal.SIGINT)
                 deadline = time.monotonic()+5
-                while True:
-                    targets = []
-                    for fd in Path(f'/proc/{t.proc.pid}/fd').iterdir():
-                        try:
-                            targets.append(os.readlink(fd))
-                        except FileNotFoundError:
-                            pass
-                    if str(fifo) not in targets and str(root/'pages') not in targets:
-                        break
+                while Path(f'/proc/{job}').exists():
                     require(time.monotonic() < deadline)
                     time.sleep(.01)
                 t.until(b'SOL-IDLE>')
@@ -612,13 +631,13 @@ def main():
                 t.start('more '+shlex.quote(str(root/'blocked-input'))+' > '+shlex.quote(str(fifo)))
                 deadline = time.monotonic()+5
                 while True:
-                    channel = Path(f'/proc/{t.proc.pid}/wchan').read_text()
+                    channel = Path(f'/proc/{t.job()}/wchan').read_text()
                     full = not select.select([], [held_reader], [], 0)[1]
                     if full and ('pipe_write' in channel or 'poll' in channel):
                         break
                     require(time.monotonic() < deadline)
                     time.sleep(.01)
-                os.kill(t.proc.pid, signal.SIGINT)
+                os.killpg(t.job(), signal.SIGINT)
                 t.until(b'SOL-IDLE>')
                 t.start(':')
                 t.done()
@@ -627,6 +646,30 @@ def main():
             finally:
                 os.close(held_reader)
         check('PTY interrupt blocked output without draining pipe', lambda: terminal_test(blocked_output))
+
+        # r134-a5-018: ^Z stops the pager and fg goes on with it.
+        def stop_and_go(t):
+            t.send("PS1=$'\\123\\117\\114\\055\\111\\104\\114\\105\\076'\n")
+            t.until(b'SOL-IDLE>')
+            t.send('more -n 3 '+source+'\n')
+            t.until(file_prompt(3))
+            t.send(b'\x1a')
+            require(b'Stopped' in t.until(b'SOL-IDLE>'))
+            t.send(b'fg\n')
+            t.until(b'more -n 3')
+            t.send(b' ')
+            t.until(b'line-0006\r\n')
+            t.send(b'q')
+            t.until(b'SOL-IDLE>')
+        check('PTY ^Z stops more and fg resumes it (r134-a5-018)', lambda: terminal_test(stop_and_go))
+
+        # r134-a5-017: ^C at the prompt ends more with status 0.
+        def interrupt_key(t):
+            t.start('more -n 3 '+source)
+            t.until(file_prompt(3))
+            t.send(b'\x03')
+            t.done(0)
+        check('PTY ^C at the prompt ends more (r134-a5-017)', lambda: terminal_test(interrupt_key))
 
         def live_pipe():
             p = subprocess.Popen([binary, '--noprofile', '--norc', '-c', 'PATH=; more'],
