@@ -2070,7 +2070,7 @@ bd_list_dir (const char *dir, size_t *count, const bd_opts *o)
     return names;
 }
 
-static int bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top);
+static int bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top, int absent);
 
 /* The target of symbolic link PATH, allocated; NULL after an error. */
 static char *
@@ -2166,7 +2166,7 @@ bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing, 
         } else {
             const char *name = c <= 0 ? a[i] : b[j];
             char *q0 = bd_join (d0, name), *q1 = q0 ? bd_join (d1, c >= 0 ? b[j] : name) : NULL;
-            r = q1 ? bd_compare_paths (q0, q1, o, 0) : 2;
+            r = q1 ? bd_compare_paths (q0, q1, o, 0, c < 0 ? 2 : c > 0 ? 1 : 0) : 2;
             free (q0);
             free (q1);
             if (c <= 0) i++;
@@ -2186,23 +2186,28 @@ typedef struct bd_anc { dev_t dev[2]; ino_t ino[2]; struct bd_anc *up; } bd_anc;
 static bd_anc *bd_ancestors;
 
 static int
-bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
+bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top, int absent)
 {
     struct stat s0, s1;
     int d0 = 0, d1 = 0, missing = 0, e0 = 0, e1 = 0;
     int (*stat_fn) (const char *, struct stat *) = o->no_deref ? lstat : stat;
-    if (!bd_is_stdin (p0)) {
+    if (absent & 1) e0 = ENOENT;
+    else if (!bd_is_stdin (p0)) {
         if (stat_fn (p0, &s0) < 0) e0 = errno;
         else d0 = S_ISDIR (s0.st_mode);
     }
-    if (!bd_is_stdin (p1)) {
+    if (absent & 2) e1 = ENOENT;
+    else if (!bd_is_stdin (p1)) {
         if (stat_fn (p1, &s1) < 0) e1 = errno;
         else d1 = S_ISDIR (s1.st_mode);
     }
-    /* -N stands in only for an absent operand whose partner exists. As
+    /* Between two directories the listings say what is absent (bit 1 or 2
+       of ABSENT): a name that is listed but cannot be reached, such as a
+       dangling link, is an error even with -N (r134-a3-012).
+       -N stands in only for an absent operand whose partner exists. As
        GNU, every operand that cannot be accessed is then reported. */
-    if ((o->nflag || o->unidir) && e0 == ENOENT && !e1) { missing |= 1; e0 = 0; }
-    else if (o->nflag && e1 == ENOENT && !e0) { missing |= 2; e1 = 0; }
+    if (absent & 1 || (top && !e1 && e0 == ENOENT && (o->nflag || o->unidir))) { missing |= 1; e0 = 0; }
+    else if (absent & 2 || (top && !e0 && e1 == ENOENT && o->nflag)) { missing |= 2; e1 = 0; }
     if (e0 || e1) {
         if (e0) builtin_error ("%s: %s", p0, strerror (e0));
         if (e1) builtin_error ("%s: %s", p1, strerror (e1));
@@ -2260,7 +2265,7 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
         char *joined = bd_join (dir, base);
         if (!joined) return 2;
         /* Level 2: compared like a top-level pair, without a header. */
-        int rc = d0 ? bd_compare_paths (joined, p1, o, 2) : bd_compare_paths (p0, joined, o, 2);
+        int rc = d0 ? bd_compare_paths (joined, p1, o, 2, 0) : bd_compare_paths (p0, joined, o, 2, 0);
         free (joined);
         return rc;
     }
@@ -2876,12 +2881,12 @@ diff_builtin (WORD_LIST *list)
            wins. */
         rc = 0;
         for (int i = 0; i < npos && !bd_fatal; i++) {
-            int r = from_file ? bd_compare_paths (from_file, paths[i], &o, 1)
-                              : bd_compare_paths (paths[i], to_file, &o, 1);
+            int r = from_file ? bd_compare_paths (from_file, paths[i], &o, 1, 0)
+                              : bd_compare_paths (paths[i], to_file, &o, 1, 0);
             if (r > rc) rc = r;
         }
         rc = bd_finish_output (rc);
-    } else rc = bd_finish_output (bd_compare_paths (paths[0], paths[1], &o, 1));
+    } else rc = bd_finish_output (bd_compare_paths (paths[0], paths[1], &o, 1, 0));
 done:
     free (switches);
     free (paths);

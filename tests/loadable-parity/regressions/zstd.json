@@ -16,7 +16,8 @@
     "Decode supported empty, skippable, unknown-size and ordinary frames in a single bounded stream.",
     "A missing operand and a recognized incomplete frame both fail; continue to decode the subsequent valid input, returning aggregate failure.",
     "Restored all original encoding, binary/empty stdin, named multi-input, source retention/removal, force/no-clobber, option-gap and unavailable encoder-library cases; independent CLI decoding checks format interoperability.",
-    "--no-content-size acceptance, independent frame-header flag inspection and decoded bytes for named, stdin and empty inputs."
+    "--no-content-size acceptance, independent frame-header flag inspection and decoded bytes for named, stdin and empty inputs.",
+    "Round 134 a3-008 and a3-033: the overwrite and concatenation questions, targets of every kind, -r with one output, and the messages for damaged input."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: other formats, legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -321,6 +322,135 @@
       "script": "printf 'payload\\n' > base\n/usr/bin/zstd -q -c base > pkg.tzst\nzstd -dq pkg.tzst\ncat pkg.tar\nmkdir r\n/usr/bin/zstd -q -c base > r/inner.tzst\nzstd -dqr r\ncat r/inner.tar\n/usr/bin/ls r",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-overwrite-question",
+      "kind": "parity",
+      "purpose": "r134-a3-008: an existing target is a question, answered by the first letter of a line on standard input; -q refuses and -qq is silent.",
+      "requires": [
+        "cat",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "mkdir",
+        "rm",
+        "seq",
+        "zstd"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nfor q in $'y\\n' Y yes $'n\\n' '' ' y'; do n; t \"$q\" a; n; t \"$q\" -d a.zst; done\nfor o in -q -qq -v -f; do n; t y $o a; n; t y $o -d a.zst; done\nn; t $'y\\nn\\n' a b; n; t $'n\\ny\\n' a b; n; t yy a b; n; t y --rm a; n; t n --rm a; n; t y a -o b; n; t y -d a.zst b.zst\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-overwrite-stdin",
+      "kind": "parity",
+      "purpose": "With standard input as an input there is nobody to ask.",
+      "requires": [
+        "cat",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "mkdir",
+        "rm",
+        "seq",
+        "zstd"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nn; t y - -o b; n; t y -o b; n; t y - a -o c; n; t y - b -o a; n; t y -f -o b\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-concatenate-question",
+      "kind": "parity",
+      "purpose": "Several inputs to one -o file: a warning and a question; --rm does not remove them; -t writes nothing.",
+      "requires": [
+        "cat",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "mkdir",
+        "rm",
+        "seq",
+        "zstd"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nfor o in '' --rm -f '-f --rm' -q -qq '-q -f'; do n; t y a b $o -o x; n; t n a b $o -o x; n; echo old >x; t $'y\\ny\\n' a b $o -o x; n; echo old >x; t $'y\\nn\\n' a b $o -o x; done\nn; echo old >x; t yy -t a.zst b.zst -o x; n; t y -d a.zst b.zst -o x; n; t y a nofile -o x\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-targets",
+      "kind": "parity",
+      "purpose": "Targets that are links, directories, devices, or the input itself.",
+      "requires": [
+        "cat",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "mkdir",
+        "rm",
+        "seq",
+        "zstd"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nn; ln -sf b a.zst; t y a; ls -l a.zst | head -c1; echo; n; ln -sf b a.zst; t '' -f a; rm -rf *; echo one >a; ln a h; ln -s a s; t y a -o h; t y -f a -o s; t y a -o a; mkdir d; t y a -o d; t y a -o no/x; rm h s; t y a -o /dev/null; t y --rm a -o /dev/null\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-recursive-one-output",
+      "kind": "parity",
+      "purpose": "-r DIR -o OUT puts every file into OUT.",
+      "requires": [
+        "cat",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "mkdir",
+        "rm",
+        "seq",
+        "zstd"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nrm -rf *; mkdir d e; echo 1 >d/a; echo 1 >d/b; t y -r d -o x; t '' -r e -o y; t '' -r e; ln -s a d/l; t y -rf d -o x; mkdir k; t '' -r d; ls d\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-messages",
+      "kind": "parity",
+      "purpose": "r134-a3-033: zstd's messages for bad input and unknown suffixes.",
+      "requires": [
+        "cat",
+        "cp",
+        "head",
+        "ln",
+        "ls",
+        "mkdir",
+        "rm",
+        "seq",
+        "zstd"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nn; rm -f a b; echo text >t; zstd -q -c a.zst >/dev/null; head -c 12 a.zst >cut.zst; : >empty.zst; printf ab >two.zst; cp t junk.zst; printf 'xx' | cat a.zst - >tail.zst\nfor f in cut empty two junk tail; do for o in -t -dc -d '-d --rm' '-df'; do zstd $o $f.zst; echo \"[$o $f] rc=$?\"; rm -f $f; done; done; ls\nfor o in -d -t -dc; do zstd $o t; echo \"rc=$?\"; zstd $o nofile; echo \"rc=$?\"; zstd -qq $o nofile; echo \"rc=$?\"; done; zstd nofile a.zst; echo \"rc=$?\"; mkdir d; zstd d; echo \"rc=$?\"; zstd -l nofile t; echo \"rc=$?\"; zstd -l < t; echo \"rc=$?\"\nfor o in --bogus --comp -Z --fast=0 --fast=x --format; do zstd -q $o t; echo \"rc=$?\"; zstd -qq $o t; echo \"rc=$?\"; done; zstd --patch-from=t t t; echo \"rc=$?\"; zstd --stream-size=x t; echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-failure-keeps-the-old-file",
+      "kind": "contract",
+      "purpose": "Debian zstd removes or empties the old target before it reads the input. bash-os keeps it until the new file is complete, and refuses a -o file that is also one of several inputs.",
+      "requires": [
+        "zstd",
+        "cat",
+        "head",
+        "ls"
+      ],
+      "script": "set +e\nshopt -s nullglob\nt() { local q=$1; shift; printf '%s' \"$q\" | zstd \"$@\" >out 2>err; echo \"[$q|$*] rc=${PIPESTATUS[1]}\"; cat err; rm -f out err; for f in *; do [[ -d $f ]] || { echo \"-- $f\"; if [[ $f == *.zst || $f == x* ]]; then zstd -qdcf \"$f\"; else cat \"$f\"; fi; }; done; }\nn() { rm -rf -- *; echo one >a; echo two >b; zstd -q a b; echo new >a; echo newer >b; }\nn; head -c 12 a.zst >c.zst; echo old >c; zstd -qdf c.zst 2>/dev/null; echo \"rc=$? $(cat c)\"; echo old >x; zstd -q -f nofile nob -o x 2>/dev/null; echo \"rc=$? $(cat x)\"; zstd -q -f a b -o a; echo \"rc=$? $(cat a)\"; zstd -qdf a.zst b.zst -o b.zst; echo \"rc=$? $(zstd -qdc b.zst)\"\n",
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "stdout": "rc=1 old\nrc=1 old\nrc=1 new\nrc=1 two\n"
     }
   ]
 }

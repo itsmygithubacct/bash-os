@@ -339,6 +339,19 @@
       "script": "i=1; : > f; while (( i <= 1000 )); do echo $i >> f; i=$((i + 1)); done\ni=1; : > s; while (( i <= 10 )); do echo $i >> s; i=$((i + 1)); done\n: > e\nv() { local m; if [[ $(type -t zlib) == builtin ]]; then m=$(zlib -v -e -f bz2 -9 < \"$1\" 2>&1 >/dev/null); else m=$(/usr/bin/bzip2 -9v < \"$1\" 2>&1 >/dev/null); fi; printf '[%s]\\n' \"${m#  (stdin): }\"; }\nv f; v s; v e\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "xz-threads-and-limits",
+      "kind": "parity",
+      "purpose": "r134-a3-014, 035: -T, -x, -B, -L, -m with -a give the bytes of xz -T, -e, --block-size, --block-list and -M.",
+      "requires": [
+        "xz",
+        "cksum",
+        "seq"
+      ],
+      "script": "set +e\nif [[ $(type -t zlib) == builtin ]]; then\n  run() { local BASHOS_SHIM_COMMAND=zlib=xz; zlib -e -f xz $1 - < s 2>err; echo \"rc=$? $(cat err)\" >&3; }\nelse\n  run() { x=$2; xz -c $x < s 2>err; echo \"rc=$? $(cat err)\" >&3; }\nfi\nseq 4000 > s\n{ run '-T 3' '-T3'; run '-T +1' '-T+1'; run '-T 2' '-T2'; run '-T 1' '-T1'; run '-T 2 -x' '-T2 -e'; run '-T 2 -B 5000' '-T2 --block-size=5000'; run '-T 1 -B 5000' '-T1 --block-size=5000'; run '-T 2 -L 1000,3000' '-T2 --block-list=1000,3000'; run '-T 1 -L 1000,3000' '-T1 --block-list=1000,3000'; run '-T 2 -a -m 209715200' '-T2 -M 200MiB'; run '-T 1 -a -m 52428800' '-T1 -M 50MiB'; } 3>log > o; cksum < o; cat log; rm -f o log err\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

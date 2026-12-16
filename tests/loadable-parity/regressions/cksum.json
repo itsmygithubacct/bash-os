@@ -369,6 +369,17 @@
       "stderr": "exact"
     },
     {
+      "id": "debug-option",
+      "kind": "parity",
+      "purpose": "r134-a3-027: --debug is accepted; what it says depends on the processor.",
+      "requires": [
+        "cksum"
+      ],
+      "script": "echo 1 > a; cksum --debug a 2>/dev/null; cksum --debug -a sha256 a; cksum --debug -a crc32b a a 2>/dev/null; cksum --debug < a 2>/dev/null\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "r134-a2-039-names",
       "kind": "parity",
       "purpose": "A file name with a blank or another special character is quoted in errors.",

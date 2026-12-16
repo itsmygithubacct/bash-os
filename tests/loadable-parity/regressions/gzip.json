@@ -441,6 +441,20 @@
       "script": "printf 'first\\n' > first.log; printf 'second\\n' > second.log\n/usr/bin/touch -d @1700000000 first.log; /usr/bin/touch -d @1700003600 second.log\n/usr/bin/gzip -c first.log second.log > merged.gz\n{ /usr/bin/cat merged.gz; /usr/bin/gzip -nc first.log; } > untimed.gz\n/usr/bin/touch -d @1700007200 merged.gz untimed.gz\nfor f in merged untimed; do\n /usr/bin/rm first.log\n gzip -dNk $f.gz\n /usr/bin/cat first.log; /usr/bin/stat -c '%n %Y' first.log\ndone\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "standard-input-time",
+      "kind": "parity",
+      "purpose": "A file on standard input gives its time to the header, as a named one does; a pipe and -n give none.",
+      "requires": [
+        "gzip",
+        "touch",
+        "od",
+        "cat"
+      ],
+      "script": "echo hi > f; touch -d @1000000000 f\ngzip < f | od -An -tx1 -N10; gzip -n < f | od -An -tx1 -N10; cat f | gzip | od -An -tx1 -N10; gzip - < f | gzip -lvN\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

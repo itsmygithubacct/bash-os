@@ -43,6 +43,12 @@
  * left between conflict markers ("Hunk #N NOT MERGED at A-B."), with exit
  * status 1. No fuzz and no reversed-patch guess are used then.
  *
+ * A fault in the patch (a hunk that is cut short or does not match its
+ * header) is reported when its turn comes and ends the run: files patched
+ * before it stay patched and its own file is left alone. A last line that
+ * lacks its newline is dropped, with a notice, so a patch cut off inside a
+ * line never changes a file by half a line.
+ *
  * Exit status: 0 when everything applied, 1 when a hunk failed or was
  * skipped, 2 on a malformed patch or another error.
  *
@@ -69,7 +75,10 @@
 #include "gnu-longopt.h"
 #include "date-parse.h"
 
-typedef struct { char *text; size_t len; char kind; int nonl; } bp_line;
+typedef struct {
+    char *text; size_t len; char kind; int nonl;
+    char *other; size_t other_len;   /* a context diff's differing copy on the new side, or NULL */
+} bp_line;
 
 typedef struct {
     long old_start, old_count, new_start, new_count;
@@ -91,12 +100,23 @@ typedef struct {
     size_t nh;
     size_t lead_start, lead_end;   /* the text leading up to the first hunk */
     size_t patch_end;              /* first byte after the last hunk */
-    enum { BP_WHOLE, BP_CUT_MALFORMED, BP_CUT_EOF } cut;   /* the patch ends inside the last hunk */
-    long cut_line;                 /* the last line of such a patch */
+    long end_line;                 /* and its line, for a record without hunks */
+    char *index_name;              /* from an "Index:" line */
+    char *prereq;                  /* a word the file must hold */
+    int git, old_absent, new_absent;   /* a Git record; its index line says a side is missing */
+    int symlink;                   /* Git mode 120000: the text is a link's target */
+    char *error;                   /* what is wrong with the last hunk; patch stops there */
+    int early_error;               /* reported ahead of "patching file" */
+    /* A last line without its newline was met in the last hunk, where a hunk
+       could follow, or while looking for this diff. */
+    int cut, cut_after, cut_before;
 } bp_file;
 
 enum { BP_SHELL, BP_LITERAL, BP_SHELL_ALWAYS, BP_SHELL_ESCAPE, BP_SHELL_ESCAPE_ALWAYS,
        BP_C, BP_C_MAYBE, BP_ESCAPE, BP_LOCALE, BP_CLOCALE };
+
+/* File names already written in this run. */
+typedef struct { char **v; size_t n; } bp_names;
 
 typedef struct {
     enum { BP_NORMAL, BP_QUIET, BP_VERBOSE } verbosity;
@@ -110,9 +130,11 @@ typedef struct {
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
     int *output_started;           /* -o OUT already holds an earlier file */
+    bp_names *patched, *rejected;  /* later diffs for one of these keep its backup, or add to it */
     int *ttyfd;                    /* where answers come from: -2 not yet opened */
     const char *text;              /* the whole patch */
-    size_t text_len;
+    size_t text_len;               /* without PARTIAL */
+    int partial;                   /* a last line without a newline was dropped */
 } bp_opts;
 
 typedef struct { char *text; size_t len; int nl; } bp_fline;
@@ -333,18 +355,43 @@ bp_qname (const bp_opts *o, int slot, const char *name)
     return q ? q : name;
 }
 
+/* Is NAME in LIST? It is afterwards. */
+static int
+bp_noted (bp_names *list, const char *name)
+{
+    for (size_t i = 0; i < list->n; i++)
+        if (!strcmp (list->v[i], name)) return 1;
+    char **v = realloc (list->v, (list->n + 1) * sizeof *v);
+    if (v) {
+        list->v = v;
+        if ((v[list->n] = strdup (name))) list->n++;
+    }
+    return 0;
+}
+
+static void
+bp_free_names (bp_names *list)
+{
+    for (size_t i = 0; i < list->n; i++) free (list->v[i]);
+    free (list->v);
+}
+
 static void
 bp_free_files (bp_file *files, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
         for (size_t j = 0; j < files[i].nh; j++) {
-            for (size_t k = 0; k < files[i].hunks[j].n; k++) free (files[i].hunks[j].lines[k].text);
+            for (size_t k = 0; k < files[i].hunks[j].n; k++) {
+                free (files[i].hunks[j].lines[k].text);
+                free (files[i].hunks[j].lines[k].other);
+            }
             free (files[i].hunks[j].lines);
             free (files[i].hunks[j].function);
         }
         free (files[i].hunks);
         free (files[i].old_name); free (files[i].new_name);
         free (files[i].old_time); free (files[i].new_time);
+        free (files[i].index_name); free (files[i].prereq); free (files[i].error);
     }
     free (files);
 }
@@ -353,7 +400,7 @@ bp_free_files (bp_file *files, size_t n)
    of leading blanks; BP_ANY_INDENT, used while looking for headers, removes
    them all. COLUMNS is the width removed from the last line read. */
 #define BP_ANY_INDENT (-1L)
-typedef struct { const char *s; size_t len, at; long number; int strip_cr; long indent, columns; } bp_reader;
+typedef struct { const char *s; size_t len, at; long number; int strip_cr; long indent, columns; int partial; } bp_reader;
 
 /* The number of leading bytes of LINE to skip for INDENT. As in GNU patch a
    tab reaches the next multiple of eight and is never split, and a line with
@@ -529,24 +576,49 @@ bp_add_line (bp_hunk *h, size_t *cap, char kind, const char *text, size_t len)
     l->len = len;
     l->kind = kind;
     l->nonl = 0;
+    l->other = NULL;
     h->n++;
     return 0;
 }
 
+/* Note what is wrong with the hunk being read. It is reported when the
+   file's turn comes, so that the patch is applied up to there. */
+static int bp_bad (bp_file *f, int early, const char *fmt, ...) __attribute__ ((format (printf, 3, 4)));
+static int
+bp_bad (bp_file *f, int early, const char *fmt, ...)
+{
+    va_list ap;
+    va_start (ap, fmt);
+    if (vasprintf (&f->error, fmt, ap) < 0) f->error = NULL;
+    va_end (ap);
+    f->early_error = early && f->nh == 1;
+    return f->error ? 2 : -1;
+}
+
+/* LINE of the patch, as read, is not what hunk reading expects. */
+static int
+bp_malformed (bp_file *f, const bp_reader *r, const char *line, size_t len)
+{
+    if (f->context && len >= 8 && !memcmp (line, "********", 8))
+        return bp_bad (f, 1, "unexpected end of hunk at line %ld", r->number);
+    return bp_bad (f, f->context, "malformed patch at line %ld: %.*s\n", r->number, (int) len, line);
+}
+
 /* The patch ended inside unified hunk H. As GNU patch does, take up to three
    missing lines for blank context that was trimmed off. The hunk is malformed
-   when context cannot complete it or it changes nothing. Returns a bp_file
-   cut value, or -1 when out of memory. */
+   when context cannot complete it or it changes nothing. Returns 0, 2 after
+   noting the error, or -1 when out of memory. */
 static int
-bp_restore_blank (bp_hunk *h, size_t *cap, long old_left, long new_left)
+bp_restore_blank (bp_file *f, const bp_reader *r, bp_hunk *h, size_t *cap, long old_left, long new_left)
 {
-    if (new_left > 3) return BP_CUT_EOF;
+    f->cut = r->partial;
+    if (new_left > 3) return bp_bad (f, 0, "unexpected end of file in patch");
     size_t i = 0;
     while (i < h->n && h->lines[i].kind == ' ') i++;
-    if (old_left != new_left || i == h->n) return BP_CUT_MALFORMED;
+    if (old_left != new_left || i == h->n) return bp_malformed (f, r, " ", 1);
     while (new_left-- > 0)
         if (bp_add_line (h, cap, ' ', "", 0) < 0) return -1;
-    return BP_WHOLE;
+    return 0;
 }
 
 /* Does LINE start a normal-diff command such as 5c5 or 3,4d2? */
@@ -637,18 +709,35 @@ bp_side_add (bp_side *s, char kind, const char *text, size_t len)
 }
 
 /* Read one side of a context hunk: WANT listed lines, each followed by an
-   optional "\ No newline at end of file". */
+   optional "\ No newline at end of file". Up to three lines missing at the
+   very end of the patch were blank context. */
 static int
-bp_context_side (bp_reader *r, bp_side *s, long want, const char *kinds, const char **bad)
+bp_context_side (bp_file *f, bp_reader *r, bp_side *s, long want, const char *kinds, int may_end)
 {
     const char *line;
     size_t len;
     for (long i = 0; i < want; i++) {
-        if (!bp_next (r, &line, &len, NULL)) { *bad = "unexpected end of hunk"; return 2; }
+        if (!bp_next (r, &line, &len, NULL)) {
+            f->cut = r->partial;
+            if (!may_end) return bp_bad (f, 1, "unexpected end of file in patch");
+            if (want - i > 3) return bp_bad (f, 1, "unexpected end of file in patch");
+            for (; i < want; i++)
+                if (bp_side_add (s, ' ', "", 0) < 0) return -1;
+            break;
+        }
         int k = bp_context_kind (line, len, kinds);
-        if (!k) { *bad = NULL; return 2; }
+        if (!k) {
+            long first, last;
+            int pair;
+            if (!bp_context_range (line, len, '*', &first, &last, &pair))
+                return bp_bad (f, 1, "unexpected '***' at line %ld: %.*s\n", r->number, (int) len, line);
+            if (!bp_context_range (line, len, '-', &first, &last, &pair))
+                return may_end ? bp_bad (f, 1, "duplicate '---' at line %ld; check line numbers at line %ld", r->number, r->number - i - 1)
+                               : bp_bad (f, 1, "Premature '---' at line %ld; check line numbers at line %ld", r->number, f->hunks[f->nh - 1].input_line);
+            return bp_malformed (f, r, line, len);
+        }
         if (bp_side_add (s, (char) k, len > 2 ? line + 2 : line + len, len > 2 ? len - 2 : 0) < 0) return -1;
-        if (bp_skip_nonl (r)) s->l[s->n - 1].nonl = 1;
+        if (i + 1 == want && bp_skip_nonl (r)) s->l[s->n - 1].nonl = 1;
     }
     return 0;
 }
@@ -656,48 +745,52 @@ bp_context_side (bp_reader *r, bp_side *s, long want, const char *kinds, const c
 /* Parse the hunk after a "***************" line (already read, its text
    after the stars in FUNCTION) into H's unified-style lines. The side diff
    leaves out because it only has context is rebuilt from the other side.
-   Returns 0, 2 after a message, or -1 when out of memory. */
+   Returns 0, 2 after noting an error, or -1 when out of memory. */
 static int
-bp_context_hunk (bp_reader *r, bp_hunk *h, size_t *lcap)
+bp_context_hunk (bp_file *f, bp_reader *r, bp_hunk *h, size_t *lcap)
 {
-    const char *line, *bad = NULL;
+    const char *line;
     size_t len;
     long o1, o2, n1, n2;
     int opair, npair, rc = 0;
     bp_side old = { NULL, 0, 0 }, new = { NULL, 0, 0 };
-    if (!bp_next (r, &line, &len, NULL) || bp_context_range (line, len, '*', &o1, &o2, &opair) < 0) {
-        bad = "bad context hunk header";
-        rc = 2;
-        goto out;
-    }
+    if (!bp_next (r, &line, &len, NULL)) { f->cut = r->partial; return bp_bad (f, 1, "unexpected end of file in patch"); }
+    if (bp_context_range (line, len, '*', &o1, &o2, &opair) < 0) return bp_malformed (f, r, line, len);
     h->input_line = r->number;
     long owant = opair ? o2 - o1 + 1 : o1 > 0;
     int old_listed = 0;
     if (bp_peek (r, 0, &line, &len) && bp_context_range (line, len, '-', &n1, &n2, &npair) < 0) {
         old_listed = 1;
-        if ((rc = bp_context_side (r, &old, owant, " -!", &bad))) goto out;
+        if ((rc = bp_context_side (f, r, &old, owant, " -!", 0))) goto out;
     }
-    if (!bp_next (r, &line, &len, NULL) || bp_context_range (line, len, '-', &n1, &n2, &npair) < 0) {
-        bad = "expected a --- line";
-        rc = 2;
+    if (!bp_next (r, &line, &len, NULL)) { f->cut = r->partial; rc = bp_bad (f, 1, "unexpected end of file in patch"); goto out; }
+    if (bp_context_range (line, len, '-', &n1, &n2, &npair) < 0) {
+        if (!bp_context_kind (line, len, " -!")) rc = bp_malformed (f, r, line, len);
+        else rc = bp_bad (f, 1, "Overdue '---' at line %ld; check line numbers at line %ld", r->number + 1, h->input_line);
         goto out;
     }
+    long middle = r->number;
     long nwant = npair ? n2 - n1 + 1 : n1 > 0;
-    int new_listed = 0;
-    if (nwant && bp_peek (r, 0, &line, &len) && len && bp_context_kind (line, len, " +!")) {
+    int new_listed = 0, need_new = !old_listed;
+    for (size_t k = 0; k < old.n; k++) need_new |= old.l[k].kind == '!';
+    if (nwant && (need_new || (bp_peek (r, 0, &line, &len) && len && bp_context_kind (line, len, " +!")))) {
         new_listed = 1;
-        if ((rc = bp_context_side (r, &new, nwant, " +!", &bad))) goto out;
+        if ((rc = bp_context_side (f, r, &new, nwant, " +!", 1))) goto out;
     }
     /* Merge the sides: context lines pair up, a "!" run on the old side is
        followed by the "!" run at the same place on the new side. */
     size_t i = 0, j = 0;
-    long octx = 0, nctx = 0;
-    for (size_t k = 0; k < old.n; k++) octx += old.l[k].kind == ' ';
-    for (size_t k = 0; k < new.n; k++) nctx += new.l[k].kind == ' ';
-    if (old_listed && new_listed && octx != nctx) { bad = "context lines differ in number"; rc = 2; goto out; }
-    if (!old_listed && !new_listed && (owant || nwant)) {
-        bad = "hunk has no lines";
-        rc = 2;
+    long octx = 0, nctx = 0, ochanged = 0, nchanged = 0;
+    for (size_t k = 0; k < old.n; k++) { octx += old.l[k].kind == ' '; ochanged += old.l[k].kind == '!'; }
+    for (size_t k = 0; k < new.n; k++) { nctx += new.l[k].kind == ' '; nchanged += new.l[k].kind == '!'; }
+    /* Only a side that is all context may be left out. */
+    if (new_listed ? !old_listed && owant != nctx : nwant != octx) {
+        rc = bp_bad (f, 1, "%s mangled in hunk at line %ld",
+                     new_listed ? "replacement text or line numbers" : "context", h->input_line);
+        goto out;
+    }
+    if (old_listed && new_listed && (octx != nctx || !ochanged != !nchanged)) {
+        rc = bp_bad (f, 1, "context mangled in hunk at line %ld", h->input_line);
         goto out;
     }
     for (;;) {
@@ -708,7 +801,7 @@ bp_context_hunk (bp_reader *r, bp_hunk *h, size_t *lcap)
         int nonl;
         if (a && a->kind == '-') { add = a; kind = '-'; i++; nonl = a->nonl; }
         else if (b && b->kind == '+') { add = b; kind = '+'; j++; nonl = b->nonl; }
-        else if (a && a->kind == '!') {
+        else if (a && a->kind == '!' && b && b->kind == '!') {
             for (; i < old.n && old.l[i].kind == '!'; i++) {
                 if (bp_add_line (h, lcap, '-', old.l[i].text, old.l[i].len) < 0) { rc = -1; goto out; }
                 h->lines[h->n - 1].nonl = old.l[i].nonl;
@@ -718,14 +811,29 @@ bp_context_hunk (bp_reader *r, bp_hunk *h, size_t *lcap)
                 h->lines[h->n - 1].nonl = new.l[j].nonl;
             }
             continue;
-        } else if (b && b->kind == '!') { add = b; kind = '+'; j++; nonl = b->nonl; }
-        else if (a && (b || !new_listed)) {
+        } else if (a && a->kind == ' ' && (b ? b->kind == ' ' : !new_listed)) {
             /* A context line: the last line of both files when it has no
                newline, so either side may carry the mark. */
             add = a; kind = ' '; i++; nonl = a->nonl;
-            if (b) { j++; nonl |= b->nonl; }
-        } else if (b && !old_listed) { add = b; kind = ' '; j++; nonl = b->nonl; }
-        else { bad = "context lines differ"; rc = 2; goto out; }
+            if (b) {
+                j++;
+                nonl |= b->nonl;
+                if (bp_add_line (h, lcap, kind, a->text, a->len) < 0) { rc = -1; goto out; }
+                h->lines[h->n - 1].nonl = nonl;
+                if (a->len != b->len || memcmp (a->text, b->text, a->len)) {
+                    bp_line *l = &h->lines[h->n - 1];
+                    l->other = bp_dup (b->text, b->len);
+                    l->other_len = b->len;
+                    if (!l->other) { rc = -1; goto out; }
+                }
+                continue;
+            }
+        } else if (b && b->kind == ' ' && !old_listed) { add = b; kind = ' '; j++; nonl = b->nonl; }
+        else {
+            rc = bp_bad (f, 0, "Out-of-sync patch, lines %ld,%ld -- mangled text or line numbers, maybe?",
+                         h->input_line + 1 + (long) i, middle + 1 + (long) j);
+            goto out;
+        }
         if (bp_add_line (h, lcap, kind, add->text, add->len) < 0) { rc = -1; goto out; }
         h->lines[h->n - 1].nonl = nonl;
     }
@@ -736,60 +844,27 @@ bp_context_hunk (bp_reader *r, bp_hunk *h, size_t *lcap)
     }
     if ((opair && h->old_count != owant) || (npair && h->new_count != nwant)
         || (!opair && h->old_count > 1) || (!npair && h->new_count > 1)) {
-        bad = "hunk lines do not match its ranges";
-        rc = 2;
+        rc = bp_bad (f, 1, "%s mangled in hunk at line %ld",
+                     h->old_count != owant ? "context" : "replacement text or line numbers", h->input_line);
         goto out;
     }
     h->old_start = o1;
     h->new_start = n1;
 out:
-    if (rc == 2) {
-        if (!bad) {
-            char *shown = bp_dup (line, len);
-            builtin_error ("**** malformed patch at line %ld: %s", r->number, shown ? shown : "");
-            free (shown);
-        } else
-            builtin_error ("**** malformed patch at line %ld: %s", r->number, bad);
-    }
     free (old.l);
     free (new.l);
     return rc;
 }
 
-/* Extended Git records can stand alone or immediately precede a unified
-   header. Leave the first non-header line for the normal hunk reader. */
+/* What the extended headers after "diff --git" say. Such a record can stand
+   alone or precede a unified diff. */
 typedef struct {
     int binary, move_from, move_to, copy_from, copy_to;
+    int old_absent, new_absent, symlink;
     mode_t old_mode, new_mode;
     const char *from, *to;
     size_t from_len, to_len;
 } bp_git;
-
-static int
-bp_git_headers (bp_reader *r, bp_git *g)
-{
-    const char *s;
-    size_t n;
-    while (bp_peek (r, 0, &s, &n)) {
-#define BP_PREFIX(str) (n >= sizeof (str)-1 && !memcmp (s, str, sizeof (str)-1))
-        if (n == 16 && BP_PREFIX ("GIT binary patch")) g->binary = 1;
-        else if (BP_PREFIX ("rename from ")) { g->move_from = 1; g->from = s+12; g->from_len = n-12; }
-        else if (BP_PREFIX ("rename to ")) { g->move_to = 1; g->to = s+10; g->to_len = n-10; }
-        else if (BP_PREFIX ("copy from ")) { g->copy_from = 1; g->from = s+10; g->from_len = n-10; }
-        else if (BP_PREFIX ("copy to ")) { g->copy_to = 1; g->to = s+8; g->to_len = n-8; }
-        else if (BP_PREFIX ("old mode ") || BP_PREFIX ("new mode ")) {
-            if (n != 15 || (memcmp (s + 9, "100644", 6) && memcmp (s + 9, "100755", 6))) return -1;
-            mode_t mode = s[12] == '7' ? 0755 : 0644;
-            if (*s == 'o') g->old_mode = mode; else g->new_mode = mode;
-        } else if (!(BP_PREFIX ("index ") || BP_PREFIX ("similarity index ") ||
-                     BP_PREFIX ("dissimilarity index ") || BP_PREFIX ("new file mode ") ||
-                     BP_PREFIX ("deleted file mode "))) break;
-#undef BP_PREFIX
-        bp_next (r, &s, &n, NULL);
-        if (g->binary) break;
-    }
-    return 0;
-}
 
 /* Extended rename/copy names omit the side prefix. Cross-check them
    against the selected pair before allowing a file operation. */
@@ -837,61 +912,179 @@ bp_git_names (const char *s, size_t n, bp_file *f)
     return 0;
 }
 
-/* Parse the patch into files and hunks. Returns 0, or 2 after a message. */
+/* The header lines seen since the last diff. Each names a file; which is
+   the old side depends on the kind of diff that follows. */
+typedef struct {
+    struct { const char *s; size_t len; int cr; } dash, plus, star, index, prereq;
+    const char *names;             /* after "diff --git " */
+    size_t names_len, git_start;
+    long git_line;
+    bp_git g;
+    int git_new, git_delete, seen;   /* SEEN: some extended Git header */
+} bp_heads;
+
+/* Take the extended Git header LINE into H. Returns 1 when it is one, -1
+   when it is not supported. */
+static int
+bp_git_header (bp_heads *h, const char *s, size_t n)
+{
+    bp_git *g = &h->g;
+    unsigned int mode;
+    char word[8];
+#define BP_PREFIX(str) (n >= sizeof (str)-1 && !memcmp (s, str, sizeof (str)-1))
+    if (BP_PREFIX ("rename from ")) { g->move_from = 1; g->from = s+12; g->from_len = n-12; }
+    else if (BP_PREFIX ("rename to ")) { g->move_to = 1; g->to = s+10; g->to_len = n-10; }
+    else if (BP_PREFIX ("copy from ")) { g->copy_from = 1; g->from = s+10; g->from_len = n-10; }
+    else if (BP_PREFIX ("copy to ")) { g->copy_to = 1; g->to = s+8; g->to_len = n-8; }
+    else if (BP_PREFIX ("index ")) {
+        /* OLD..NEW [MODE]: an all-zero name is a side that is missing. */
+        const char *p = s + 6, *end = s + n, *q = p;
+        while (q < end && isxdigit ((unsigned char) *q)) q++;
+        if (end - q < 2 || q == p || q[0] != '.' || q[1] != '.') return 0;
+        size_t zeros = 0;
+        while (p + zeros < q && p[zeros] == '0') zeros++;
+        g->old_absent = p + zeros == q;
+        p = q += 2;
+        while (q < end && isxdigit ((unsigned char) *q)) q++;
+        zeros = 0;
+        while (p + zeros < q && p[zeros] == '0') zeros++;
+        g->new_absent = q > p && p + zeros == q;
+        if (end - q == 7 && !memcmp (q, " 120000", 7)) g->symlink = 1;
+    } else if (BP_PREFIX ("old mode ") || BP_PREFIX ("new mode ") ||
+               BP_PREFIX ("new file mode ") || BP_PREFIX ("deleted file mode ")) {
+        const char *m = memrchr (s, ' ', n) + 1;
+        size_t ml = (size_t) (s + n - m);
+        if (ml != 6) return -1;
+        memcpy (word, m, ml);
+        word[ml] = 0;
+        if (sscanf (word, "%o", &mode) != 1) return -1;
+        if (mode == 0120000) g->symlink = 1;
+        else if (mode != 0100644 && mode != 0100755) return -1;
+        mode &= 0777;
+        if (*s == 'o') g->old_mode = mode;
+        else if (*s == 'd') h->git_delete = 1;
+        else {
+            g->new_mode = mode;
+            h->git_new = s[4] == 'f';
+        }
+    } else return 0;
+#undef BP_PREFIX
+    return 1;
+}
+
+/* Is a hunk of the normal kind next, after its command? */
+static int
+bp_normal_follows (const bp_reader *r)
+{
+    const char *next;
+    size_t len;
+    return bp_peek (r, 0, &next, &len) && len >= 2 && (*next == '<' || *next == '>') && next[1] == ' ';
+}
+
+static int
+bp_is_context_range (const char *line, size_t len)
+{
+    return len >= 5 && !memcmp (line, "*** ", 4) && isdigit ((unsigned char) line[4]);
+}
+
+static int
+bp_context_follows (const bp_reader *r)
+{
+    const char *next;
+    size_t len;
+    return bp_peek (r, 0, &next, &len) && bp_is_context_range (next, len);
+}
+
+/* The first word between P and END, after an "Index:" or "Prereq:". */
+static char *
+bp_header_word (const char *p, const char *end)
+{
+    while (p < end && isblank ((unsigned char) *p)) p++;
+    const char *q = p;
+    while (q < end && !isspace ((unsigned char) *q)) q++;
+    return bp_dup (p, (size_t) (q - p));
+}
+
+/* Parse the patch into files and hunks. A fault inside a hunk ends the list
+   there, noted in that file. Returns 0, or 2 after a message. */
 static int
 bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
 {
-    bp_reader r = { o->text, o->text_len, 0, 0, 1, BP_ANY_INDENT, 0 };
+    bp_reader r = { o->text, o->text_len, 0, 0, 1, BP_ANY_INDENT, 0, o->partial };
     bp_file *files = NULL;
     size_t n = 0, cap = 0, lead = 0;
-    int git_new = 0, git_delete = 0;
-    const char *line, *next, *next2;
-    size_t len, next_len, next2_len, start;
+    const char *line;
+    size_t len, start;
+    bp_heads h0 = {0};
 
-    while (bp_next (&r, &line, &len, &start)) {
-        bp_git g = {0};
-        const char *git_names = NULL;
-        size_t git_len = 0;
-        if (len >= 11 && !strncmp (line, "diff --git ", 11)) {
-            git_new = git_delete = 0;
-            bp_reader headers = r;
-            if (bp_git_headers (&headers, &g) < 0 || g.move_from != g.move_to || g.copy_from != g.copy_to ||
-                (g.move_from && g.copy_from) || (!!g.old_mode != !!g.new_mode)) {
+    for (;;) {
+        bp_reader before = r;
+        int more = bp_next (&r, &line, &len, &start);
+        long l1, l2, r1, r2;
+        char cmd;
+        int unified = 0, context = 0, normal = 0, record = 0;
+#define BP_PREFIX(str) (len >= sizeof (str)-1 && !memcmp (line, str, sizeof (str)-1))
+        if (!more || BP_PREFIX ("diff --git ")) {
+            /* The end of a Git record that has no hunks. */
+            record = h0.seen;
+            if (!record) {
+                if (!more) break;
+                memset (&h0, 0, sizeof h0);
+                h0.names = line + 11;
+                h0.names_len = len - 11;
+                h0.git_line = r.number;
+                h0.git_start = r.at;
+                continue;
+            }
+            r = before;
+            start = r.at;
+        } else if (h0.names && BP_PREFIX ("GIT binary patch")) {
+            h0.g.binary = record = 1;
+        } else if (BP_PREFIX ("--- ")) {
+            h0.dash.s = line; h0.dash.len = len; h0.dash.cr = bp_crlf (&r, line, len);
+            continue;
+        } else if (BP_PREFIX ("+++ ")) {
+            h0.plus.s = line; h0.plus.len = len; h0.plus.cr = bp_crlf (&r, line, len);
+            continue;
+        } else if (BP_PREFIX ("*** ")) {
+            h0.star.s = line; h0.star.len = len;
+            continue;
+        } else if (BP_PREFIX ("Index:")) {
+            h0.index.s = line; h0.index.len = len;
+            continue;
+        } else if (BP_PREFIX ("Prereq:")) {
+            h0.prereq.s = line; h0.prereq.len = len;
+            continue;
+        } else if (BP_PREFIX ("@@ -")) unified = 1;
+        else if (BP_PREFIX ("********")) context = bp_context_follows (&r);
+        else if (isdigit ((unsigned char) (len ? *line : 0)))
+            normal = bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2) && bp_normal_follows (&r);
+        else if (h0.names) {
+            int known = bp_git_header (&h0, line, len);
+            if (known < 0) {
                 builtin_error ("unsupported Git file metadata at line %ld", r.number);
                 bp_free_files (files, n);
                 return 2;
             }
-            if (!(g.binary || g.move_to || g.copy_to || g.old_mode || g.new_mode)) continue;
-            git_names = line + 11; git_len = len - 11;
-            r = headers;
-            if (!g.binary && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !memcmp (next, "--- ", 4))
-                bp_next (&r, &line, &len, &start);
+            if (known) h0.seen = 1;
+            continue;
         }
-        if (len >= 13 && !strncmp (line, "new file mode", 13)) { git_new = 1; continue; }
-        if (len >= 17 && !strncmp (line, "deleted file mode", 17)) { git_delete = 1; continue; }
-        long l1, l2, r1, r2;
-        char cmd;
-        int context = len >= 4 && !strncmp (line, "*** ", 4)
-            && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !strncmp (next, "--- ", 4)
-            && bp_peek (&r, 1, &next2, &next2_len) && next2_len >= 15 && !strncmp (next2, "***************", 15);
-        int unified = !context && len >= 4 && !strncmp (line, "--- ", 4)
-            && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !strncmp (next, "+++ ", 4)
-            && bp_peek (&r, 1, &next2, &next2_len) && next2_len >= 4 && !strncmp (next2, "@@ -", 4);
-        if (git_names && len >= 4 && !memcmp (line, "--- ", 4) && !unified) {
-            builtin_error ("incomplete Git patch at line %ld", r.number);
-            bp_free_files (files, n);
-            return 2;
+#undef BP_PREFIX
+        if (!unified && !context && !normal && !record) continue;
+        /* A hunk needs a file name from somewhere. */
+        if (!o->origfile && !record && !h0.names && !h0.index.s
+            && (normal || (!h0.dash.s && !(unified ? h0.plus.s : h0.star.s)))) continue;
+        if (h0.seen || h0.g.binary) {
+            if (h0.g.move_from != h0.g.move_to) h0.g.move_from = h0.g.move_to = 0;
+            if (h0.g.copy_from != h0.g.copy_to) h0.g.copy_from = h0.g.copy_to = 0;
+            if (!h0.g.old_mode && !h0.git_new) h0.g.new_mode = 0;
+            if (!h0.g.new_mode) h0.g.old_mode = 0;
+            if (h0.g.move_from && h0.g.copy_from) {
+                builtin_error ("unsupported Git file metadata at line %ld", h0.git_line);
+                bp_free_files (files, n);
+                return 2;
+            }
         }
-        /* With an explicit target, a hunk separator can start the diff. */
-        int bare = o->origfile && len >= 4 && !memcmp (line, "@@ -", 4);
-        int bare_context = o->origfile && len >= 15 && !memcmp (line, "***************", 15)
-            && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !memcmp (next, "*** ", 4);
-        int normal = !bare_context && !bare && !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
-        /* Indented text such as "3c3" is a command only before its lines. */
-        if (normal && r.columns)
-            normal = bp_peek (&r, 0, &next, &next_len) && next_len >= 2
-                && (*next == '<' || *next == '>') && next[1] == ' ';
-        if (!git_names && !bare_context && !bare && !unified && !normal && !context) continue;
 
         if (n == cap) {
             size_t nc = cap ? cap * 2 : 4;
@@ -905,59 +1098,77 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         /* GNU detects transport CRs from the +++ header, the first
            context range, or the normal diff command. A CR in hunk data
            alone belongs to the file. Decide afresh for each file. */
+        const char *next;
+        size_t next_len;
         if (!o->binary) {
-            if (unified || bare_context) f->strip_cr = bp_crlf (&r, next, next_len);
-            else if (context && bp_peek (&r, 2, &next2, &next2_len))
-                f->strip_cr = bp_crlf (&r, next2, next2_len);
+            if (unified) f->strip_cr = h0.plus.cr;
+            else if (context && bp_peek (&r, 0, &next, &next_len)) f->strip_cr = bp_crlf (&r, next, next_len);
             else if (normal) f->strip_cr = bp_crlf (&r, line, len);
         }
         /* GNU takes the indentation from the first @@ line, the first
            context range or the first line of a normal diff's change. */
-        if (unified) f->indent = bp_peek_columns (&r, 1);
-        else if (context) f->indent = bp_peek_columns (&r, 2);
-        else if (bare) f->indent = r.columns;
-        else if (bare_context || normal) f->indent = bp_peek_columns (&r, 0);
-        f->git_binary = g.binary;
-        f->git_move = g.move_to;
-        f->git_copy = g.copy_to;
-        f->old_mode = g.old_mode;
-        f->new_mode = g.new_mode;
-        f->git_new = git_new;
-        f->git_delete = git_delete;
-        git_new = git_delete = 0;
+        if (unified) f->indent = r.columns;
+        else if (context || normal) f->indent = bp_peek_columns (&r, 0);
+        f->normal = normal;
+        f->context = context;
         f->lead_start = lead;
-        f->context = context || bare_context;
-        if (unified || context) {
-            if (bp_header_name (line, len, &f->old_name, &f->old_time, &f->old_null) < 0) goto oom;
-            bp_next (&r, &line, &len, NULL);
-            if (bp_header_name (line, len, &f->new_name, &f->new_time, &f->new_null) < 0) goto oom;
-            f->lead_end = r.at;
-        } else if (git_names) {
-            if (bp_git_names (git_names, git_len, f) < 0) {
-                builtin_error ("cannot read Git paths at line %ld", r.number);
+        f->lead_end = start;
+        if (h0.index.s && !(f->index_name = bp_header_word (h0.index.s + 6, h0.index.s + h0.index.len))) goto oom;
+        if (h0.prereq.s && !(f->prereq = bp_header_word (h0.prereq.s + 7, h0.prereq.s + h0.prereq.len))) goto oom;
+        if (h0.names) {
+            f->git = 1;
+            f->git_binary = h0.g.binary;
+            f->git_move = h0.g.move_to;
+            f->git_copy = h0.g.copy_to;
+            f->old_mode = h0.g.old_mode;
+            f->new_mode = h0.g.new_mode;
+            f->git_new = h0.git_new;
+            f->git_delete = h0.git_delete;
+            f->old_absent = h0.g.old_absent;
+            f->new_absent = h0.g.new_absent;
+            f->symlink = h0.g.symlink;
+            if (bp_git_names (h0.names, h0.names_len, f) < 0 && (record || f->git_move || f->git_copy)) {
+                builtin_error ("cannot read Git paths at line %ld", h0.git_line);
                 bp_free_files (files, n);
                 return 2;
             }
-            f->lead_end = r.at;
-        } else {
-            f->normal = normal;
-            f->lead_end = start;
-            r.at = start;   /* reread the command line below */
-            r.number--;
         }
-        if (g.from && (!bp_git_name_matches (f->old_name, g.from, g.from_len) ||
-                       !bp_git_name_matches (f->new_name, g.to, g.to_len))) {
+        /* The names in the diff itself come before those of "diff --git". */
+        if (!normal) {
+            const char *os = context ? h0.star.s : h0.dash.s, *ns = context ? h0.dash.s : h0.plus.s;
+            size_t ol = context ? h0.star.len : h0.dash.len, nl = context ? h0.dash.len : h0.plus.len;
+            if (os) {
+                free (f->old_name); f->old_name = NULL;
+                if (bp_header_name (os, ol, &f->old_name, &f->old_time, &f->old_null) < 0) goto oom;
+            }
+            if (ns) {
+                free (f->new_name); f->new_name = NULL;
+                if (bp_header_name (ns, nl, &f->new_name, &f->new_time, &f->new_null) < 0) goto oom;
+            }
+            if (os && ns) f->git_ambiguous = 0;
+        }
+        if ((f->git_move || f->git_copy) &&
+            (!bp_git_name_matches (f->old_name, h0.g.from, h0.g.from_len) ||
+             !bp_git_name_matches (f->new_name, h0.g.to, h0.g.to_len))) {
             builtin_error ("inconsistent Git rename or copy paths");
             bp_free_files (files, n);
             return 2;
         }
+        memset (&h0, 0, sizeof h0);
+        if (record) {
+            f->patch_end = lead = r.at;
+            f->end_line = r.number + (more && !f->git_binary);
+            if (!more) f->cut_before = f->cut_after = o->partial;
+            continue;
+        }
+        r = before;   /* reread the first hunk's line below */
         r.strip_cr = f->strip_cr;
         r.indent = f->indent;
         size_t hcap = 0;
         for (;;) {
-            if (!bp_peek (&r, 0, &line, &len)) break;
+            if (!bp_peek (&r, 0, &line, &len)) { f->cut_after = o->partial && !f->cut; break; }
             int is_unified = f->normal || f->context ? 0 : len >= 4 && !strncmp (line, "@@ -", 4);
-            int is_context = f->context && len >= 15 && !strncmp (line, "***************", 15);
+            int is_context = f->context && len >= 8 && !memcmp (line, "********", 8) ;
             int is_normal = f->normal && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
             if (!is_unified && !is_normal && !is_context) break;
             bp_next (&r, &line, &len, NULL);
@@ -973,11 +1184,13 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             h->input_line = r.number;
             size_t lcap = 0;
             if (is_context) {
-                h->function = bp_dup (line + 15, len - 15);
+                size_t stars = 0;
+                while (stars < len && line[stars] == '*') stars++;
+                h->function = bp_dup (line + stars, len - stars);
                 if (!h->function) goto oom;
-                int crc = bp_context_hunk (&r, h, &lcap);
+                int crc = bp_context_hunk (f, &r, h, &lcap);
                 if (crc < 0) goto oom;
-                if (crc) { bp_free_files (files, n); return 2; }
+                if (crc) goto stop;
             } else if (is_unified) {
                 char *hdr = bp_dup (line, len);
                 if (!hdr) goto oom;
@@ -986,47 +1199,38 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                 if (!bad && !strncmp (p, " +", 2)) { p += 2; bad = bp_parse_range (&p, &h->new_start, &h->new_count) < 0; }
                 else bad = 1;
                 if (!bad && strncmp (p, " @@", 3)) bad = 1;
-                if (bad) {
-                    builtin_error ("**** malformed patch at line %ld: %s", r.number, hdr);
-                    free (hdr);
-                    bp_free_files (files, n);
-                    return 2;
-                }
-                h->function = strdup (p + 3);
+                if (!bad) h->function = strdup (p + 3);
                 free (hdr);
+                if (bad) {
+                    if (bp_malformed (f, &r, line, len) < 0) goto oom;
+                    goto stop;
+                }
                 if (!h->function) goto oom;
                 long old_left = h->old_count, new_left = h->new_count;
                 while (old_left > 0 || new_left > 0) {
                     if (!bp_next (&r, &line, &len, NULL)) {
-                        /* An error waits until the file's turn, so that the
-                           patch is applied up to there. */
-                        int cut = bp_restore_blank (h, &lcap, old_left, new_left);
-                        if (cut < 0) goto oom;
-                        f->cut = cut;
-                        f->cut_line = r.number;
+                        int rc = bp_restore_blank (f, &r, h, &lcap, old_left, new_left);
+                        if (rc < 0) goto oom;
+                        if (rc) goto stop;
                         break;
                     }
                     char k = len ? line[0] : ' ';
-                    if (k == '\\') {
-                        r.number--;   /* not counted, as in bp_skip_nonl */
-                        if (h->n) h->lines[h->n - 1].nonl = 1;
-                        continue;
+                    /* The mark belongs to the last line of a side. */
+                    if (k == '\\' && h->n) {
+                        char last = h->lines[h->n - 1].kind;
+                        if ((last != '+' && !old_left) || (last != '-' && !new_left)) {
+                            r.number--;   /* not counted, as in bp_skip_nonl */
+                            h->lines[h->n - 1].nonl = 1;
+                            continue;
+                        }
                     }
-                    if (k != ' ' && k != '-' && k != '+') {
-                        char *shown = bp_dup (line, len);
-                        builtin_error ("**** malformed patch at line %ld: %s", r.number, shown ? shown : "");
-                        free (shown);
-                        bp_free_files (files, n);
-                        return 2;
+                    if ((k != ' ' && k != '-' && k != '+') || (k != '+' && !old_left) || (k != '-' && !new_left)) {
+                        if (bp_malformed (f, &r, line, len) < 0) goto oom;
+                        goto stop;
                     }
                     if (bp_add_line (h, &lcap, k, len ? line + 1 : line, len ? len - 1 : 0) < 0) goto oom;
                     if (k != '+') old_left--;
                     if (k != '-') new_left--;
-                    if (old_left < 0 || new_left < 0) {
-                        builtin_error ("**** malformed patch at line %ld: %s", r.number, "hunk is longer than its header");
-                        bp_free_files (files, n);
-                        return 2;
-                    }
                 }
             } else {
                 h->old_start = l1;
@@ -1038,19 +1242,22 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                 for (int side = 0; side < 2; side++) {
                     long want = side ? h->new_count : h->old_count;
                     if (side && cmd == 'c') {
-                        if (!bp_next (&r, &line, &len, NULL) ||
-                            !(len == 3 || (len == 4 && line[3] == '\r')) || strncmp (line, "---", 3)) {
-                            builtin_error ("**** malformed patch at line %ld: %s", r.number, "expected ---");
-                            bp_free_files (files, n);
-                            return 2;
-                        }
+                        int rc = 0;
+                        if (!bp_next (&r, &line, &len, NULL))
+                            f->cut = o->partial, rc = bp_bad (f, 0, "unexpected end of file in patch at line %ld", r.number);
+                        else if (!(len == 3 || (len == 4 && line[3] == '\r')) || strncmp (line, "---", 3))
+                            rc = bp_bad (f, 0, "'---' expected at line %ld of patch", r.number);
+                        if (rc < 0) goto oom;
+                        if (rc) goto stop;
                     }
                     for (long i = 0; i < want; i++) {
-                        if (!bp_next (&r, &line, &len, NULL) || len < 2 || line[0] != (side ? '>' : '<') || line[1] != ' ') {
-                            builtin_error ("**** malformed patch at line %ld: %s", r.number, "bad normal diff line");
-                            bp_free_files (files, n);
-                            return 2;
-                        }
+                        int rc = 0;
+                        if (!bp_next (&r, &line, &len, NULL))
+                            f->cut = o->partial, rc = bp_bad (f, 0, "unexpected end of file in patch at line %ld", r.number);
+                        else if (len < 2 || line[0] != (side ? '>' : '<') || line[1] != ' ')
+                            rc = bp_bad (f, 0, "'%c' followed by space or tab expected at line %ld of patch", side ? '>' : '<', r.number);
+                        if (rc < 0) goto oom;
+                        if (rc) goto stop;
                         if (bp_add_line (h, &lcap, side ? '+' : '-', line + 2, len - 2) < 0) goto oom;
                         if (bp_skip_nonl (&r)) h->lines[h->n - 1].nonl = 1;
                     }
@@ -1062,6 +1269,10 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         f->patch_end = lead = r.at;
         r.strip_cr = 1;
         r.indent = BP_ANY_INDENT;
+        continue;
+    stop:
+        f->patch_end = r.at;
+        break;
     }
     *out = files;
     *n_out = n;
@@ -1078,6 +1289,12 @@ bp_reverse_hunk (bp_hunk *h)
 {
     long t = h->old_start; h->old_start = h->new_start; h->new_start = t;
     t = h->old_count; h->old_count = h->new_count; h->new_count = t;
+    for (size_t i = 0; i < h->n; i++)
+        if (h->lines[i].other) {
+            bp_line l = h->lines[i];
+            h->lines[i].text = l.other; h->lines[i].len = l.other_len;
+            h->lines[i].other = l.text; h->lines[i].other_len = l.len;
+        }
     /* Keep removed lines ahead of added ones within each change, as diff
        writes them, so a reversed hunk reads like a forward one. */
     size_t i = 0;
@@ -1109,6 +1326,7 @@ bp_reverse_file (bp_file *f)
     mode_t mode = f->old_mode; f->old_mode = f->new_mode; f->new_mode = mode;
     int x = f->old_null; f->old_null = f->new_null; f->new_null = x;
     x = f->git_new; f->git_new = f->git_delete; f->git_delete = x;
+    x = f->old_absent; f->old_absent = f->new_absent; f->new_absent = x;
     for (size_t i = 0; i < f->nh; i++) bp_reverse_hunk (&f->hunks[i]);
 }
 
@@ -1138,11 +1356,34 @@ bp_strip (const char *name, int strip)
     return strdup (at);
 }
 
+/* Something is there, be it a directory or a dangling link: those are
+   refused once chosen. */
 static int
 bp_exists (const char *name)
 {
     struct stat st;
-    return name && *name && stat (name, &st) == 0 && S_ISREG (st.st_mode);
+    return name && *name && lstat (name, &st) == 0;
+}
+
+/* Does the directory of NAME, a name from the patch, lead out of the working
+   directory through a symbolic link? (The patch itself may have made it.) */
+static int
+bp_escapes (const char *name)
+{
+    char *dir = name ? strdup (name) : NULL, *root = realpath (".", NULL), *real = NULL, *slash;
+    int out = 0;
+    while (dir && root && (slash = strrchr (dir, '/'))) {
+        *slash = 0;
+        if (!*dir) break;
+        real = realpath (dir, NULL);
+        if (real || (errno != ENOENT && errno != ENOTDIR)) break;
+    }
+    if (real) {
+        size_t n = strlen (root);
+        out = strcmp (root, "/") && (strncmp (real, root, n) || (real[n] && real[n] != '/'));
+    }
+    free (dir); free (root); free (real);
+    return out;
 }
 
 /* GNU's best name: fewest components, then the shorter base, then shorter. */
@@ -1198,12 +1439,23 @@ bp_create_name (const bp_opts *o, const char *old, const char *new)
     return bp_better (first, second) ? first : second;
 }
 
-/* Read a file into lines. */
+/* Read a file, or with SYMLINK the target of a link, into lines. */
 static int
-bp_load (const char *name, bp_fline **out, size_t *n_out, mode_t *mode)
+bp_load (const char *name, int symlink, bp_fline **out, size_t *n_out, mode_t *mode)
 {
     *out = NULL;
     *n_out = 0;
+    if (symlink) {
+        char target[PATH_MAX];
+        ssize_t n = readlink (name, target, sizeof target);
+        if (n < 0) return -1;
+        bp_fline *line = calloc (2, sizeof *line);
+        if (!line || !(line->text = bp_dup (target, (size_t) n))) { free (line); return -1; }
+        line->len = (size_t) n;
+        *out = line;
+        *n_out = 1;
+        return 0;
+    }
     int fd = open (name, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
@@ -1940,6 +2192,27 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
     return 0;
 }
 
+/* Make or replace the symbolic link NAME; its target is the patched text. */
+static int
+bp_write_link (const char *name, const bp_outbuf *o)
+{
+    if (o->n != 1 || !o->lines[0].len || memchr (o->lines[0].text, 0, o->lines[0].len)) { errno = EINVAL; return -1; }
+    if (bp_mkdirs (name) < 0) return -1;
+    char *target = bp_dup (o->lines[0].text, o->lines[0].len), *tmp = NULL;
+    const char *slash = strrchr (name, '/');
+    int rc = -1;
+    for (unsigned int i = 0; target && i < 100; i++) {
+        if (asprintf (&tmp, "%.*s.patch%ld.%u", slash ? (int) (slash - name + 1) : 0, name, (long) getpid (), i) < 0) { tmp = NULL; break; }
+        rc = symlink (target, tmp);
+        if (!rc || errno != EEXIST) break;
+        free (tmp);
+        tmp = NULL;
+    }
+    if (!rc && rename (tmp, name) < 0) { int e = errno; unlink (tmp); errno = e; rc = -1; }
+    free (target); free (tmp);
+    return rc;
+}
+
 /* -o OUT: as GNU patch 2.8 does, every patched file of the patch goes to
    OUT in turn. The first one replaces OUT, later ones are appended. */
 static int
@@ -2013,7 +2286,7 @@ bp_backup (const bp_opts *o, const char *name)
         bp_fline *lines;
         size_t count;
         mode_t mode;
-        if (bp_load (name, &lines, &count, &mode) == 0) {
+        if (bp_load (name, 0, &lines, &count, &mode) == 0) {
             bp_outbuf out = { lines, count, count };
             rc = bp_write_file (bak, &out, mode, 0);
             for (size_t i = 0; i < count; i++) free (lines[i].text);
@@ -2045,13 +2318,19 @@ bp_hunks_word (size_t n)
     return n == 1 ? "hunk" : "hunks";
 }
 
-/* Report the unfinished last hunk of F. Returns patch's status 2. */
+/* GNU patch says this each time it runs into such a last line. */
+static void
+bp_cut_notice (const bp_opts *o)
+{
+    fprintf (bp_messages (o), "patch unexpectedly ends in middle of line\n");
+}
+
+/* Report what is wrong with the last hunk of F. Returns patch's status 2. */
 static int
-bp_cut_error (const bp_file *f)
+bp_hunk_error (const bp_file *f)
 {
     fflush (stdout);
-    if (f->cut == BP_CUT_EOF) builtin_error ("**** unexpected end of file in patch");
-    else builtin_error ("**** malformed patch at line %ld: ", f->cut_line);
+    builtin_error ("**** %s", f->error);
     return 2;
 }
 
@@ -2060,10 +2339,10 @@ static int
 bp_ignored (const bp_opts *o, const bp_file *f)
 {
     if (o->verbosity == BP_VERBOSE)
-        for (size_t i = 0; i < f->nh - (f->cut != BP_WHOLE); i++)
+        for (size_t i = 0; i < f->nh - (f->error != NULL); i++)
             bp_say (o, "Hunk #%zu ignored at %ld.\n", i + 1, f->hunks[i].first);
-    if (f->cut) return bp_cut_error (f);
-    fprintf (bp_messages (o), "%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
+    if (f->error) return bp_hunk_error (f);
+    if (f->nh) fprintf (bp_messages (o), "%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
     return 1;
 }
 
@@ -2155,7 +2434,7 @@ bp_git_path_ok (char *path)
         if (slash) *slash = 0;
         struct stat st;
         int ok = *p && strcmp (p, "..") && (lstat (path, &st) == 0
-            ? (slash ? S_ISDIR (st.st_mode) : S_ISREG (st.st_mode)) : errno == ENOENT);
+            ? (slash ? S_ISDIR (st.st_mode) : S_ISREG (st.st_mode) || S_ISLNK (st.st_mode)) : errno == ENOENT);
         if (slash) *slash = '/';
         if (!ok || !slash) return ok;
         p = slash + 1;
@@ -2211,12 +2490,47 @@ bp_dangerous (const char *name)
     return 0;
 }
 
+/* "Prereq: WORD" says which version of the file the patch is for: one that
+   has WORD between blanks. Returns 0 to go on, or 2 after a message. */
+static int
+bp_check_prereq (const bp_opts *o, const bp_file *f, const bp_target *t)
+{
+    size_t n = f->prereq ? strlen (f->prereq) : 0;
+    if (!n) return 0;
+    for (size_t i = 0; i < t->nin; i++) {
+        const char *s = t->in[i].text, *end = s + t->in[i].len, *p = s;
+        while ((p = memmem (p, (size_t) (end - p), f->prereq, n))) {
+            if ((p == s || isspace ((unsigned char) p[-1])) && (p + n == end || isspace ((unsigned char) p[n]))) return 0;
+            p++;
+        }
+    }
+    if (o->force) {
+        bp_say (o, "Warning: this file doesn't appear to be the %s version -- patching anyway.\n", f->prereq);
+        return 0;
+    }
+    if (o->batch) {
+        fflush (stdout);
+        builtin_error ("**** This file doesn't appear to be the %s version -- aborting.", f->prereq);
+        return 2;
+    }
+    char answer[16];
+    bp_ask (o, answer, sizeof answer, "This file doesn't appear to be the %s version -- patch anyway? [n] ", f->prereq);
+    if (*answer == 'y' || *answer == 'Y') return 0;
+    fflush (stdout);
+    builtin_error ("**** aborted");
+    return 2;
+}
+
 /* Patch one file. Returns 0, 1 (hunks failed or skipped) or 2. */
 static int
 bp_patch_file (const bp_opts *o, bp_file *f)
 {
+    if (f->cut_before || (f->cut && f->context && f->nh == 1)) bp_cut_notice (o);
+    if (f->early_error) return bp_hunk_error (f);
     char *old = f->old_null ? NULL : bp_strip (f->old_name, o->strip);
     char *new = f->new_null ? NULL : bp_strip (f->new_name, o->strip);
+    /* "Index:" counts when the diff names no file. */
+    if (!f->old_name && !f->new_name) new = bp_strip (f->index_name, o->strip);
     if (!o->origfile) {
         int bo = bp_dangerous (old), bn = bp_dangerous (new);
         if (bo) fprintf (bp_messages (o), "Ignoring potentially dangerous file name %s\n", bp_qname (o, 0, old));
@@ -2231,15 +2545,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     const char *name = NULL;
     char *asked = NULL;            /* a name given at "File to patch:" */
     int creating = 0, rc = 0;
+    int swapped = 0;               /* the patch was found to be reversed */
     int transfer = (f->git_move || f->git_copy) && !o->origfile;
     int moving = transfer && f->git_move;
-    if (f->git_binary) {
-        fprintf (bp_messages (o), "File %s: git binary diffs are not supported.\n",
-                 bp_qname (o, 0, o->origfile ? o->origfile : new ? new : old ? old : "(unknown)"));
-        free (old); free (new);
-        return 1;
-    }
-    if ((transfer || f->new_mode) && !o->origfile &&
+    if ((transfer || f->old_mode) && !o->origfile &&
         (!bp_git_path_ok (old) || !bp_git_path_ok (new))) {
         builtin_error ("refusing unsafe Git file path");
         free (old); free (new);
@@ -2258,20 +2567,20 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     }
     for (size_t i = 0; i < f->nh; i++) bp_set_first (&f->hunks[i]);
 
-    int all_empty_old = 1;
+    int all_empty_old = f->nh > 0;
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].old_count) all_empty_old = 0;
     if (o->origfile) {
         name = o->origfile;
         creating = all_empty_old && !bp_exists (name);
     }
     else if (transfer || f->old_mode) name = old;
-    else if (f->old_null || f->git_new) { name = new ? new : old; creating = 1; }
-    else if (f->new_null || f->git_delete) name = old ? old : new;
+    else if (f->old_null || f->git_new || f->old_absent) { name = new ? new : old; creating = 1; }
+    else if (f->new_null || f->git_delete || f->new_absent) name = old ? old : new;
     else if (bp_is_epoch (f->old_time) && all_empty_old) {
         name = bp_create_name (o, old, new);
         creating = 1;
     } else {
-        int oe = bp_exists (old), ne = bp_exists (new);
+        int oe = bp_exists (old) && !bp_escapes (old), ne = bp_exists (new) && !bp_escapes (new);
         /* Names are already swapped under -R, so NEW is the --- file.
            A tie prefers that file, as bp_create_name does. Forward still
            prefers OLD. */
@@ -2292,10 +2601,15 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int all_empty_new = 1;
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].new_count) all_empty_new = 0;
     int deleting = !creating && !o->origfile
-        && (f->new_null || f->git_delete || (bp_is_epoch (f->new_time) && all_empty_new));
+        && (f->new_null || f->git_delete || f->new_absent || (bp_is_epoch (f->new_time) && all_empty_new));
     if (deleting && !name) name = old ? old : new;
     /* When -p leaves no name, only the missing-file report below applies. */
-    if (deleting && name && *name && !bp_exists (name)) {
+    if (creating && !o->origfile && bp_escapes (name)) {
+        fprintf (bp_messages (o), "Invalid file name %s -- skipping patch\n", bp_qname (o, 0, name));
+        free (old); free (new);
+        return f->error ? bp_hunk_error (f) : 1;
+    }
+    if (deleting && name && *name && (!bp_exists (name) || (!o->origfile && bp_escapes (name)))) {
         /* The question is part of GNU's ask, so -s does not hide it. */
         int ask = !o->force && !o->batch && !o->forward;
         if (ask || o->verbosity != BP_QUIET)
@@ -2310,13 +2624,15 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             free (old); free (new);
             return rc;
         }
-        if (answer > 0)
+        if (answer > 0) {
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
+            swapped = 1;
+        }
         creating = 1;
     }
-    if (!name || !*name || (!o->origfile && !creating && !bp_exists (name))) {
+    if (!name || !*name || (!o->origfile && !creating && (!bp_exists (name) || bp_escapes (name)))) {
         bp_verbose_format (o, f, 0);
-        long at = f->nh ? f->hunks[0].input_line : 0;
+        long at = f->nh ? f->hunks[0].input_line : f->end_line;
         fprintf (bp_messages (o), "can't find file to patch at input line %ld\n", at);
         fprintf (bp_messages (o), "Perhaps you %s -p or --strip option?\n", o->strip < 0 ? "should have used the" : "used the wrong");
         fprintf (bp_messages (o), "The text leading up to this was:\n");
@@ -2332,33 +2648,41 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         creating = 0;
     }
 
-    bp_target t = { .loose = o->loose };
-    mode_t mode = 0666 & ~0022;
-    {
-        mode_t mask = umask (0);
-        umask (mask);
-        mode = 0666 & ~mask;
+    if (f->git_binary) {
+        fprintf (bp_messages (o), "File %s: git binary diffs are not supported.\n",
+                 bp_qname (o, 0, name));
+        free (old); free (new); free (asked);
+        return 1;
     }
+
+    bp_target t = { .loose = o->loose };
+    mode_t mask = umask (0);
+    umask (mask);
+    mode_t mode = 0666 & ~mask;
     int existed = bp_exists (name), skip = 0;
     struct stat original;
     int have_stat = lstat (name, &original) == 0;
     if (have_stat && S_ISLNK (original.st_mode) && o->follow_symlinks)
         have_stat = stat (name, &original) == 0;
-    if (have_stat && !S_ISREG (original.st_mode)) {
-        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", bp_qname (o, 0, name));
+    const char *what = f->symlink && !o->origfile ? "symbolic link" : "file";
+    int is_link = *what == 's';
+    if (have_stat && (is_link ? !S_ISLNK (original.st_mode) : !S_ISREG (original.st_mode))) {
+        fprintf (bp_messages (o), "File %s is not a %s -- refusing to patch\n", bp_qname (o, 0, name),
+                 is_link ? what : "regular file");
         skip = 1;
-    } else if (existed && o->read_only != 1 && access (name, W_OK) < 0) {
+    } else if (existed && !is_link && o->read_only != 1 && access (name, W_OK) < 0) {
         fprintf (bp_messages (o), "File %s is read-only; %s\n", bp_qname (o, 0, name),
                  o->read_only == 2 ? "refusing to patch" : "trying to patch anyway");
         skip = o->read_only == 2;
     }
-    if (!skip && existed && bp_load (name, &t.in, &t.nin, &mode) < 0) {
+    if (!skip && existed && bp_load (name, is_link, &t.in, &t.nin, &mode) < 0) {
         builtin_error ("**** Can't open file %s : %s", bp_qname (o, 0, name), strerror (errno));
         free (old); free (new); free (asked);
         return 2;
     }
+    if (!skip && bp_check_prereq (o, f, &t)) { rc = 2; goto out_noreject; }
     const char *dest = o->output ? o->output : transfer ? new : name;
-    if (f->new_mode) mode = f->new_mode;
+    if (f->new_mode && !f->symlink) mode = f->new_mode;
     if (creating && existed && t.nin) {
         int ask = !o->force && !o->batch && !o->forward;
         if (ask || o->verbosity != BP_QUIET)
@@ -2374,14 +2698,14 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         }
         if (answer > 0) {
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
-            f->new_null = 1;   /* the reversed creation removes the file */
+            swapped = 1;       /* the reversed creation removes the file */
             creating = 0;
         }
     }
-    int reversed_now = 0;
+    int reversed_now = swapped ? 1 : 0;   /* asked once only */
     /* A new side at line 0 leaves the file empty. When it already is, the
        patch was probably applied before. A normal diff does not say. */
-    if (!skip && !creating && existed && !t.nin && !f->normal && f->nh && !f->hunks[0].new_start) {
+    if (!skip && !creating && existed && !is_link && !t.nin && !f->normal && f->nh && !f->hunks[0].new_start) {
         char *lead;
         if (asprintf (&lead, "The next patch%s would empty out the file %s,\nwhich is already empty!  ",
                       o->reverse ? ", when reversed," : "", bp_qname (o, 0, name)) < 0) {
@@ -2395,14 +2719,16 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             rc = bp_ignored (o, f);
             goto out_noreject;
         }
-        if (answer > 0)
+        if (answer > 0) {
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
+            swapped = 1;
+        }
         reversed_now = answer > 0 ? 1 : -1;   /* do not ask again below */
     }
     if (!skip) {
         bp_verbose_format (o, f, 1);
         if (o->output && strcmp (o->output, name))
-            bp_say (o, "%s file %s (read from %s)\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest), bp_qname (o, 1, name));
+            bp_say (o, "%s %s %s (read from %s)\n", o->dry_run ? "checking" : "patching", what, bp_qname (o, 0, dest), bp_qname (o, 1, name));
         else if (moving)   /* GNU quotes only the new name here */
             bp_say (o, "%s file %s (renamed from %s)\n", o->dry_run ? "checking" : "patching",
                     bp_qname (o, 0, dest), name);
@@ -2410,7 +2736,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             bp_say (o, "%s file %s (copied from %s)\n", o->dry_run ? "checking" : "patching",
                     bp_qname (o, 0, dest), bp_qname (o, 1, name));
         else
-            bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest));
+            bp_say (o, "%s %s %s\n", o->dry_run ? "checking" : "patching", what, bp_qname (o, 0, dest));
     }
     int reject_context = o->reject_context ? o->reject_context == 1 : (f->context || f->normal);
 
@@ -2421,9 +2747,11 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int conflicts = 0;
     char *rejname = NULL;
     FILE *rej = NULL;
+    int rej_errno = 0;
     for (size_t hi = 0; hi < f->nh; hi++) {
         bp_hunk *h = &f->hunks[hi];
-        if (f->cut && hi + 1 == f->nh) { rc = bp_cut_error (f); goto out; }
+        if (f->cut && hi + 1 == f->nh) bp_cut_notice (o);
+        if (f->error && hi + 1 == f->nh) { rc = bp_hunk_error (f); goto out; }
         long where = 0, fuzz = 0;
         /* GNU caps the fuzz at the hunk's context (pch_context): fuzz only
            drops context lines, never the lines a hunk deletes or changes. */
@@ -2444,12 +2772,12 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                     long saved = t.in_offset;
                     long rwhere = bp_locate (&t, h, prefix, front, back);
                     if (rwhere) {
-                        const char *what = o->reverse ? "Unreversed patch detected!" : "Reversed (or previously applied) patch detected!";
+                        const char *seen = o->reverse ? "Unreversed patch detected!" : "Reversed (or previously applied) patch detected!";
                         char lead[64];
-                        snprintf (lead, sizeof lead, "%s  ", what);
+                        snprintf (lead, sizeof lead, "%s  ", seen);
                         int answer = bp_ok_to_reverse (o, lead);
                         if (answer > 0) {
-                            reversed_now = 1;
+                            reversed_now = swapped = 1;
                             mismatch = 1;   /* the forward try failed */
                             where = rwhere;
                             for (size_t k = 1; k < f->nh; k++) { bp_reverse_hunk (&f->hunks[k]); bp_set_first (&f->hunks[k]); }
@@ -2490,7 +2818,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             if (!skip || o->verbosity == BP_VERBOSE)
                 bp_say (o, "Hunk #%zu %s at %ld%s.\n", hi + 1, skip ? "ignored" : "FAILED", h->first + out_offset,
                         !skip && bp_endings_differ (&t, h, h->first + out_offset) ? " (different line endings)" : "");
-            if (!o->dry_run && !rej && !f->cut && !(o->reject && !strcmp (o->reject, "-"))) {
+            if (!o->dry_run && !rej && !rej_errno && !f->error && !(o->reject && !strcmp (o->reject, "-"))) {
                 if (o->reject) rejname = strdup (o->reject);
                 else {
                     size_t n = strlen (dest) + 5;
@@ -2503,12 +2831,18 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                         goto out;
                     }
                 }
-                rej = rejname ? fopen (rejname, "w") : NULL;
+                rej = rejname ? fopen (rejname, bp_noted (o->rejected, rejname) ? "a" : "w") : NULL;
+                if (!rej) rej_errno = errno;
                 if (rej) {
-                    char *ro = bp_strip (f->old_name, o->strip), *rn = bp_strip (f->new_name, o->strip);
+                    char *ro = f->old_null ? NULL : bp_strip (f->old_name, o->strip), *rn = f->new_null ? NULL : bp_strip (f->new_name, o->strip);
+                    const char *to = f->old_time ? f->old_time : "", *tn = f->new_time ? f->new_time : "";
+                    if (swapped) {
+                        char *name = ro; ro = rn; rn = name;
+                        const char *time = to; to = tn; tn = time;
+                    }
                     int ctx = reject_context;
-                    fprintf (rej, "%s %s%s\n", ctx ? "***" : "---", f->old_null || !ro ? "/dev/null" : ro, f->old_time ? f->old_time : "");
-                    fprintf (rej, "%s %s%s\n", ctx ? "---" : "+++", f->new_null || !rn ? "/dev/null" : rn, f->new_time ? f->new_time : "");
+                    fprintf (rej, "%s %s%s\n", ctx ? "***" : "---", ro ? ro : "/dev/null", to);
+                    fprintf (rej, "%s %s%s\n", ctx ? "---" : "+++", rn ? rn : "/dev/null", tn);
                     free (ro); free (rn);
                 }
             }
@@ -2525,24 +2859,43 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         }
         out_offset += h->new_count - h->old_count;
     }
+    if (f->cut_after) bp_cut_notice (o);
     /* An explicit missing target is an empty input. Keep its rejects
        without writing a spurious empty target or a backup. */
     int missing_failed = o->origfile && !existed && failed == f->nh && failed && !o->output;
     if (missing_failed && mismatch && o->backup_mismatch && !o->dry_run)
         bp_say (o, "Cannot stat file %s, skipping backup\n", bp_qname (o, 0, name));
+    int gone = !o->posix && !transfer
+        && (swapped ? f->old_null || f->git_new || f->old_absent || bp_is_epoch (f->old_time)
+                    : f->new_null || f->git_delete || f->new_absent || bp_is_epoch (f->new_time));
+    if (o->output) {
+        /* OUT does not take the mode of a file that goes away, or a link. */
+        if (gone || is_link) mode = 0600;
+        gone = 0;
+    }
+    if (!skip && bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
+    if (gone && !skip && !missing_failed && out.n) {
+        bp_say (o, "Not deleting file %s as content differs from patch\n", bp_qname (o, 0, name));
+        rc = 1;
+    }
     if (failed) {
         rc = 1;
         fprintf (bp_messages (o), "%zu out of %zu %s %s", failed, f->nh, bp_hunks_word (f->nh), skip ? "ignored" : "FAILED");
-        if (rej) fprintf (bp_messages (o), " -- saving rejects to file %s", bp_qname (o, 0, rejname));
+        if (rej || rej_errno) fprintf (bp_messages (o), " -- saving rejects to file %s", bp_qname (o, 0, rejname));
         fprintf (bp_messages (o), "\n");
     }
-    if (conflicts) rc = 1;
+    if (conflicts || skip) rc = 1;
     /* As in GNU patch a rename happens even when hunks fail: the new name
        gets the hunks that did apply. */
-    if (!skip && !missing_failed && !o->dry_run && !(transfer && !moving && rc)) {
-        if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
-        int remove = !transfer && !out.n && (o->remove_empty || (!o->posix && (f->new_null || f->git_delete || bp_is_epoch (f->new_time)))) && !o->output;
-        if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output) {
+    /* A bare Git record changes nothing unless it makes, removes or
+       changes the mode of a file. */
+    int idle = !f->nh && !gone && !transfer && !f->git_new && (!f->new_mode || !existed) && !o->output;
+    if (!skip && !idle && !missing_failed && !o->dry_run && !(transfer && !moving && rc)) {
+        int remove = !out.n && (gone || (o->remove_empty && !transfer && !o->output));
+        /* The backup is of the file as it was before this run. */
+        int again = !o->output && bp_noted (o->patched, name);
+        if (moving && !o->output) bp_noted (o->patched, dest);
+        if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output && !again) {
             if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
             /* The new name was not there, so its backup is empty. It comes
                second: it may take the place of the old name (f.orig to f). */
@@ -2554,13 +2907,13 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 else bp_prune_after_unlink (name);
             }
         } else if ((o->output ? bp_write_output (o, &out, mode)
-                              : bp_write_file (dest, &out, mode, transfer)) < 0) {
+                  : is_link ? bp_write_link (dest, &out) : bp_write_file (dest, &out, mode, transfer)) < 0) {
             builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
         } else if (moving && !o->output && unlink (name) < 0) {
             builtin_error ("cannot remove %s: %s", bp_qname (o, 0, name), strerror (errno));
             rc = 2;
-        } else if (!remove && o->time_mode && f->new_time && !rc && !o->output) {
+        } else if (!remove && o->time_mode && f->new_time && !is_link && !rc && !o->output) {
             struct timespec now, before, times[2] = {{.tv_nsec = UTIME_OMIT}, {0}};
             clock_gettime (CLOCK_REALTIME, &now);
             int utc = o->time_mode == 2;
@@ -2579,6 +2932,11 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 }
             }
         }
+    }
+    if (rej_errno) {
+        fflush (stdout);
+        builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, rejname ? rejname : "-"), strerror (rej_errno));
+        rc = 2;
     }
 out:
     if (rej && fclose (rej) == EOF) rc = 2;
@@ -2783,10 +3141,9 @@ bp_ed_run (const char *file, const char *script, size_t len)
 static int
 bp_ed_script (const bp_opts *o)
 {
-    if (!o->text_len) return 0;
+    if (!o->text_len && !o->partial) return 0;
     const char *t = o->text;
     size_t tl = o->text_len, nlines = 0, at = 0;
-    int partial = t[tl - 1] != '\n';
     for (size_t i = 0; i < tl; i++) nlines += t[i] == '\n';
     typedef struct { const char *s; size_t len; } span;
     span *lines = malloc ((nlines + 1) * sizeof *lines);
@@ -2849,7 +3206,7 @@ bp_ed_script (const bp_opts *o)
         }
     }
     starts[nh] = blen;
-    if (partial) {
+    if (o->partial) {
         /* GNU reads an unfinished last line more than once on the way. */
         int times = !found ? 1 : (!in_text && last_cmd) ? 3 : 2;
         while (times--) fprintf (bp_messages (o), "patch unexpectedly ends in middle of line\n");
@@ -2982,6 +3339,9 @@ patch_builtin (WORD_LIST *list)
     memset (&o, 0, sizeof o);
     int output_started = 0;
     o.output_started = &output_started;
+    bp_names patched = { NULL, 0 }, rejected = { NULL, 0 };
+    o.patched = &patched;
+    o.rejected = &rejected;
     int ttyfd = -2;
     o.ttyfd = &ttyfd;
     o.backup_kind = BOS_BACKUP_EXISTING;
@@ -3180,14 +3540,28 @@ patch_builtin (WORD_LIST *list)
     }
     int fd = input && strcmp (input, "-") ? open (input, O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
     if (fd < 0 || bp_slurp_fd (fd, &text, &text_len) < 0) {
-        builtin_error ("**** Can't open patch file %s : %s", input ? input : "-", strerror (errno));
+        if (fd < 0) builtin_error ("**** Can't open patch file %s : %s", input ? input : "-", strerror (errno));
+        else builtin_error ("**** read error : %s", strerror (errno));
         if (fd > STDIN_FILENO) close (fd);
         rc = 2;
         goto done;
     }
     if (fd != STDIN_FILENO) close (fd);
     o.text = text;
+    /* A patch cut off inside a line: that line is never taken for a whole
+       one, so what it would have changed stays as it is. */
+    size_t whole = text_len;
+    while (whole && text[whole - 1] != '\n') whole--;
+    /* Only the "\ No newline" mark may end like that. */
+    o.partial = whole < text_len && text[whole] != '\\';
+    if (o.partial) text_len = whole;
     o.text_len = text_len;
+    if (o.output && strcmp (o.output, "-") && !o.dry_run) {
+        /* OUT exists from the start, as with GNU patch. One that is there
+           already keeps its content until there is something to write. */
+        int out = open (o.output, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+        if (out >= 0) close (out);
+    }
     if (o.ed) {
         rc = bp_ed_script (&o);
         goto done;
@@ -3198,7 +3572,7 @@ patch_builtin (WORD_LIST *list)
     rc = bp_parse (&o, &files, &nfiles);
     if (rc) goto done;
     if (!nfiles) {
-        bp_reader scan = { text, text_len, 0, 0, !o.binary, 0, 0 };
+        bp_reader scan = { text, text_len, 0, 0, !o.binary, 0, 0, 0 };
         const char *line;
         size_t len;
         while (bp_next (&scan, &line, &len, NULL)) {
@@ -3211,8 +3585,10 @@ patch_builtin (WORD_LIST *list)
                 goto done;
             }
         }
-        if (o.verbosity == BP_VERBOSE) bp_say (&o, "Hmm...  I can't seem to find a patch in there anywhere.\n");
-        if (!text_len) goto done;
+        if (o.verbosity == BP_VERBOSE) bp_say (&o, "Hmm...");
+        if (o.partial) bp_cut_notice (&o);
+        if (o.verbosity == BP_VERBOSE) bp_say (&o, "  I can't seem to find a patch in there anywhere.\n");
+        if (!text_len && !o.partial) goto done;
         fflush (stdout);
         builtin_error ("**** Only garbage was found in the patch input.");
         rc = 2;
@@ -3227,6 +3603,7 @@ patch_builtin (WORD_LIST *list)
         /* ^C at a question: no more files; the shell handles the interrupt. */
         if (interrupt_state || terminating_signal) { if (!rc) rc = 1; break; }
     }
+    if (o.partial && rc < 2 && !files[nfiles - 1].cut) bp_cut_notice (&o);
     if (o.verbosity == BP_VERBOSE && rc < 2) {
         if (files[nfiles - 1].patch_end < text_len) bp_say (&o, "Hmm...  Ignoring the trailing garbage.\n");
         bp_say (&o, "done\n");
@@ -3234,6 +3611,7 @@ patch_builtin (WORD_LIST *list)
     bp_free_files (files, nfiles);
 done:
     if (ttyfd >= 0) close (ttyfd);
+    bp_free_names (&patched); bp_free_names (&rejected);
     free (quoted[0]); free (quoted[1]);
     free (o.ifdef_line); free (o.ifndef_line);
     free (text);

@@ -795,7 +795,7 @@ bh_decode (struct bh_in *in, struct bh_out *out, enum bh_enc e, int ignore)
   signed char dec[256];
   const char *a = bh_alphabet (e);
   struct bh_dec d;
-  int c = 0, i, padded;
+  int c = 0, i, padded, newline = 0;
 
   memset (&d, 0, sizeof d);
   d.e = e;
@@ -817,7 +817,8 @@ bh_decode (struct bh_in *in, struct bh_out *out, enum bh_enc e, int ignore)
 
   while (!out->err && (c = bh_getc (in)) >= 0)
     {
-      if (c == '\n')
+      newline = c == '\n';
+      if (newline)
         continue;
       if (dec[c] >= 0)
         bh_sym (&d, dec[c]);
@@ -837,8 +838,17 @@ bh_decode (struct bh_in *in, struct bh_out *out, enum bh_enc e, int ignore)
   if (padded && d.qn > 0)
     {
       /* A final partial quantum (at the end, or before a stray byte). */
-      int p = bh_lead (&d);
-      if ((e == E_B32 || e == E_B32HEX) && d.last == -1)
+      int p = bh_lead (&d), k;
+      if (newline && !ignore && d.last == -1)
+        {
+          /* Padding cut short by the end of the line: GNU takes it as whole. */
+          if (!bh_qbytes (&d, p) || !bh_valid (&d, p))
+            d.bad = 1;
+          for (k = p; k < d.qn; k++)
+            if (d.qv[k] != -1)
+              d.bad = 1;
+        }
+      else if ((e == E_B32 || e == E_B32HEX) && d.last == -1)
         d.bad = 1;      /* base32 writes nothing of it after '=' padding */
       else if (p < d.qn)
         {

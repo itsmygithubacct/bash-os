@@ -73,6 +73,7 @@ struct stat_file {
   int is_fs;
   char link[PATH_MAX + 1];      /* target if NAME is a symlink we did not follow */
   int is_link;
+  int is_stdin;                /* the operand "-" */
   int quote_always;             /* %N style: BL_Q_* in a user format, else STAT_Q_NONE */
   int has_btime;                /* birth time, when the kernel and filesystem report one */
   int64_t bsec; long bnsec;
@@ -90,6 +91,7 @@ struct stat_x {
 };
 #define STAT_X_BTIME 0x800U
 #define STAT_X_NOFOLLOW 0x100
+#define STAT_X_EMPTY_PATH 0x1000
 #define STAT_X_FORCE_SYNC 0x2000
 #endif
 
@@ -141,7 +143,9 @@ stat_birth_time (struct stat_file *f, int follow)
 #ifdef SYS_statx
   struct stat_x x;
   memset (&x, 0, sizeof x);
-  if (syscall (SYS_statx, AT_FDCWD, f->name, follow ? 0 : STAT_X_NOFOLLOW, STAT_X_BTIME, &x) == 0
+  int in = f->is_stdin;
+  if (syscall (SYS_statx, in ? STDIN_FILENO : AT_FDCWD, in ? "" : f->name,
+               in ? STAT_X_EMPTY_PATH : follow ? 0 : STAT_X_NOFOLLOW, STAT_X_BTIME, &x) == 0
       && (x.mask & STAT_X_BTIME))
     { f->has_btime = 1; f->bsec = x.btime.sec; f->bnsec = x.btime.nsec; }
 #endif
@@ -272,7 +276,17 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
       break;
     case 'h': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_nlink); break;
     case 'i': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_ino); break;
-    case 'm': if (stat_mount_point (f->name, val, n) < 0) snprintf (val, n, "?"); break;
+    case 'm':
+      if (stat_mount_point (f->name, val, n) < 0)
+        {
+          int e = errno;
+          char *q = bos_quoteaf (f->name);
+          builtin_error ("failed to canonicalize %s: %s", q ? q : f->name, strerror (e));
+          free (q);
+          snprintf (val, n, "?");
+          return 1;
+        }
+      break;
     case 'n': snprintf (val, n, "%s", f->name); break;
     case 'N':
       {
@@ -310,7 +324,9 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'Z': snprintf (val, n, "%" PRIdMAX, (intmax_t) st->st_ctim.tv_sec); break;
     case 'C':
       {
-        ssize_t size = f->is_link
+        ssize_t size = f->is_stdin
+          ? fgetxattr (STDIN_FILENO, "security.selinux", val, n - 1)
+          : f->is_link
           ? lgetxattr (f->name, "security.selinux", val, n - 1)
           : getxattr (f->name, "security.selinux", val, n - 1);
         if (size < 0)
@@ -479,6 +495,10 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
             {
               if (precision >= 0)
                 {
+                  intmax_t sec = *p == 'X' ? f->st.st_atim.tv_sec
+                               : *p == 'Y' ? f->st.st_mtim.tv_sec
+                               : *p == 'Z' ? f->st.st_ctim.tv_sec
+                               : (f->has_btime ? f->bsec : 0);
                   long nsec = *p == 'X' ? f->st.st_atim.tv_nsec
                             : *p == 'Y' ? f->st.st_mtim.tv_nsec
                             : *p == 'Z' ? f->st.st_ctim.tv_nsec
@@ -487,10 +507,24 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                   if (digits > 9) digits = 9;
                   if (digits > 0)
                     {
-                      char frac[16];
-                      snprintf (frac, sizeof frac, "%09ld", nsec);
+                      long div = 1, units;
+                      for (int k = digits; k < 9; k++) div *= 10;
+                      units = nsec / div;
+                      /* Before 1970 the fraction counts back from the
+                         second after SEC: -2 s + .25 s is -1.75. */
+                      int minus = sec < 0;
+                      if (minus && nsec)
+                        {
+                          units = 1000000000 / div - units - (nsec % div != 0);
+                          if (units) sec++;
+                        }
+                      snprintf (val, sizeof val, "%s%jd.%0*ld", minus && sec == 0 ? "-" : "",
+                                sec, digits, units);
+                      /* Digits past the nanoseconds are zeros. */
                       size_t l = strlen (val);
-                      snprintf (val + l, sizeof val - l, ".%.*s", digits, frac);
+                      for (int k = precision_digits ? precision : 9; k > 9 && l < sizeof val - 1; k--)
+                        val[l++] = '0';
+                      val[l] = 0;
                     }
                 }
               precision = -1;
@@ -676,6 +710,15 @@ stat_main (WORD_LIST *list)
           /* statfs follows symlinks, as coreutils does for -f. */
           if (aname)
             { builtin_error ("-A cannot be combined with -f"); return EX_USAGE; }
+          if (strcmp (f.name, "-") == 0)
+            {
+              char *q = bos_quote (f.name);
+              fflush (stdout);
+              builtin_error ("using %s to denote standard input does not work in file system mode", q ? q : "'-'");
+              free (q);
+              status = EXECUTION_FAILURE;
+              continue;
+            }
           if (statfs (f.name, &f.fs) < 0)
             {
               int e = errno;
@@ -693,8 +736,18 @@ stat_main (WORD_LIST *list)
           if (fmt && escapes == 0) putchar ('\n');
           continue;
         }
-      if (cached == 1) stat_force_sync (f.name, follow);
-      r = follow ? stat (f.name, &f.st) : lstat (f.name, &f.st);
+      if (cached == 1 && strcmp (f.name, "-") != 0) stat_force_sync (f.name, follow);
+      f.is_stdin = strcmp (f.name, "-") == 0;
+      r = f.is_stdin ? fstat (STDIN_FILENO, &f.st)
+        : follow ? stat (f.name, &f.st) : lstat (f.name, &f.st);
+      if (r < 0 && f.is_stdin)
+        {
+          int e = errno;
+          fflush (stdout);
+          builtin_error ("cannot stat standard input: %s", strerror (e));
+          status = EXECUTION_FAILURE;
+          continue;
+        }
       if (r < 0)
         {
           /* coreutils 9.7 (statx-based) words it so, quoting the name. */

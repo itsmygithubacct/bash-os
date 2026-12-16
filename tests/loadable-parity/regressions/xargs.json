@@ -846,6 +846,20 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "mkdir pb\nprintf '#!/bin/sh\\necho \"override-${0##*/} $*\"\\n' > pb/cat\nchmod +x pb/cat\nprintf 'l1\\n' > f\nPATH=$PWD/pb:$PATH\necho f | xargs cat\necho f | xargs -I{} cat {}\necho f f | xargs -n1 cat\necho f | xargs wc -l\n"
+    },
+    {
+      "id": "trace-quotes-words",
+      "kind": "parity",
+      "purpose": "r134-a3-023: -t writes a command that a shell can read back.",
+      "requires": [
+        "xargs",
+        "printf",
+        "echo",
+        "sh"
+      ],
+      "script": "printf '\"x y\" \"\" a:b\\n' | xargs -t echo\nprintf 'a\\tb\\0$x\\0*\\0;\\0&\\0~\\0~a\\0a~\\0#\\0a#\\0!\\0a=b\\0{\\0}\\0[\\0]\\0?\\0\\\\\\0(\\0<\\0|\\0`\\0\"\\0%%\\0@\\0^\\0-\\0+\\0,\\0.\\0/\\0:\\0a\\nb\\0' | xargs -0 -t echo\nprintf 'a\\nb c\\n' | xargs -t -I{} echo 'x {}'; printf 'a\\n' | xargs -t -n1 printf '%s\\n'; printf 'a b' | xargs --verbose -P2 echo\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -28,7 +28,7 @@ static int base64_decode(int fd, int ignore)
     unsigned char input[16384], output[16384];
     size_t used = 0;
     unsigned bits = 0;
-    int count = 0, need_pad = 0, invalid = 0;
+    int count = 0, need_pad = 0, invalid = 0, newline = 0;
     for (;;) {
         ssize_t n = read(fd, input, sizeof input);
         if (n < 0 && errno == EINTR) continue;
@@ -36,7 +36,8 @@ static int base64_decode(int fd, int ignore)
         if (!n) break;
         for (ssize_t i = 0; i < n; i++) {
             unsigned char c = input[i];
-            if (c == '\n') continue;
+            newline = c == '\n';
+            if (newline) continue;
             int value = b64_lookup(c, 0);
             if (value < 0 && c != '=' && ignore) continue;
             if (need_pad) {
@@ -61,6 +62,8 @@ static int base64_decode(int fd, int ignore)
         used = 0;
         if (invalid) break;
     }
+    /* "YQ=" at the end of a line: GNU takes the padding as whole. */
+    if (newline && !ignore) need_pad = 0;
 #ifdef BASHOS_BASE64_REQUIRE_PADDING
     if (count) invalid = 1;
 #endif

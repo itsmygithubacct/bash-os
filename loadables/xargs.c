@@ -62,6 +62,7 @@
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
+#include "gnu-quote.h"
 
 /* This parent-side stdio optimization also stays instrumented in sanitizer
    builds. An older libc or a process that has created threads uses fgetc. */
@@ -267,6 +268,27 @@ static const struct bos_longopt bx_longopts[] = {
     { NULL, 0, 0 }
 };
 
+/* The command of -t and -p, with the words that need it quoted for a shell
+   to read back. */
+static void
+bx_print_command (char **argv, int n)
+{
+    for (int i = 0; i < n; i++) {
+        char *q = NULL, *plain = strdup (argv[i]);
+        if (plain) {
+            /* bos_quotef also quotes a word for its colon, which only the
+               file name at the start of a diagnostic needs. */
+            for (char *c = plain; (c = strchr (c, ':')); c++) *c = '_';
+            char *test = bos_quotef (plain);
+            if (test && strcmp (test, plain)) q = bos_quotef (argv[i]);
+            free (test);
+            free (plain);
+        }
+        fprintf (stderr, "%s%s", i ? " " : "", q ? q : argv[i]);
+        free (q);
+    }
+}
+
 static int
 bx_prompt_yes (char **argv, int n, int *prompt_error)
 {
@@ -276,7 +298,7 @@ bx_prompt_yes (char **argv, int n, int *prompt_error)
         *prompt_error = 1;
         return 0;
     }
-    for (int i = 0; i < n; i++) fprintf (stderr, "%s%s", i ? " " : "", argv[i]);
+    bx_print_command (argv, n);
     fputs ("?...", stderr);
     fflush (stderr);
 
@@ -1307,7 +1329,7 @@ bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
         const sigset_t *mask)
 {
     if (tflag) {
-        for (int i = 0; i < n; i++) fprintf (stderr, "%s%s", i ? " " : "", argv[i]);
+        bx_print_command (argv, n);
         fputc ('\n', stderr);
     }
     pid_t pid = bx_launch (argv, mask, state);
@@ -1362,7 +1384,7 @@ static pid_t
 bx_spawn (char **argv, int n, int tflag, bx_spawn_state *state)
 {
     if (tflag) {
-        for (int i = 0; i < n; i++) fprintf (stderr, "%s%s", i ? " " : "", argv[i]);
+        bx_print_command (argv, n);
         fputc ('\n', stderr);
     }
 
