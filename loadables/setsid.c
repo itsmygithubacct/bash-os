@@ -74,8 +74,8 @@ setsid_builtin (WORD_LIST *list)
     }
 
     if (!list) {
-        builtin_error ("no program specified");
-        builtin_usage ();
+        builtin_error ("no command specified");
+        bos_shim_try_help ("setsid");
         return EXECUTION_FAILURE;
     }
 

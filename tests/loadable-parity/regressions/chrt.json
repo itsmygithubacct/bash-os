@@ -130,6 +130,17 @@
       "script": "sleep 5 & p=$!\nchrt -v -o -p 0 $p | sed \"s/$p/P/\"\nkill $p",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Options in clusters, before -- and with wrong arguments",
+      "requires": [
+        "chrt"
+      ],
+      "script": "set +e\nfor a in \"-o 0 -- nosuchcmd\" \"-om\" \"-b 1 true\" \"-o x true\" \"-p x\" \"-pm\" \"--nosuch\" \"-T x -d 0 true\" \"-T 5 -o 0 nosuchcmd\" \"-T -1 -d 0 true\" \"-T\" \"\" \"-o 0 nosuchcmd\" \"--ver\" \"--pid\"; do\n  echo \"-- $a\"; chrt $a 2>&1 | head -n 2; echo \"${PIPESTATUS[0]}\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

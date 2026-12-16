@@ -27,7 +27,7 @@
       "purpose": "Check the loadable's documented --help text, including supported query, set, wrapper and CPU-list forms.",
       "script": "taskset --help",
       "expected_status": 0,
-      "stdout": "Usage:\n taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-ac] -p PID\n    taskset [-ac] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3 or 0-7:2. With -a,\n-p shows or sets every thread of the process.\n",
+      "stdout": "Usage:\n taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-ac] -p PID\n    taskset [-ac] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3 or 0-7:2. With -a,\n-p shows or sets every thread of the process.\n\nLong options also accepted:\n      --all-tasks\n      --cpu-list\n      --pid\n      --version\n      --help\n",
       "stderr": "empty"
     },
     {
@@ -120,6 +120,17 @@
         "taskset"
       ],
       "script": "allowed=$(taskset -pc $$) || exit\ntaskset -c \"${allowed##*: }\" /bin/sh -c 'echo $$' > pid &\njob=$!\nwait \"$job\" && [[ $(cat pid) == \"$job\" ]] && echo 'same pid'\nrc=$?; rm -f pid; exit $rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Masks with commas, option errors and the statuses of both",
+      "requires": [
+        "taskset"
+      ],
+      "script": "set +e\nfor a in 0xFF, 1,0 ,1 1, 00000000,00000003 1,,3 g 0x '' -1; do echo \"-- $a\"; taskset \"$a\" nosuchcmd 2>&1 | sed 's/pid [0-9]*/pid N/'; echo \"${PIPESTATUS[0]}\"; done\nfor a in \"-p -1\" \"-ap x\" \"-p\" \"-p 1 2 3\" \"--nosuch\" \"-c 0\" \"-c 0 nosuchcmd\" \"-cx\"; do echo \"-- $a\"; taskset $a 2>&1; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
     }
