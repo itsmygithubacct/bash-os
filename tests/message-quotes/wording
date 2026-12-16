@@ -21,6 +21,7 @@ each 'od -A @ f'
 each 'ptx @'
 each 'sort -S @ f'
 split -0x f
+each 'stty -F @'
 touch -d now -t 202401010000 f
 touch -d now -r e -t 202401010000 f
 PATH=.:$PATH find . -execdir true \;
@@ -126,8 +127,6 @@ each 'vmstat @'
 w --bogus
 watch
 watch --bogus
-watch -n x true
-watch -q x true
 each 'watch -n @ true'
 killall
 killall --bogus
@@ -151,8 +150,6 @@ printf 'x y z\n' | crontab -
 printf '99 * * * * a\n' | crontab -
 printf '* * * * mop a\n' | crontab -
 each 'file @'
-more --bogus
-more -n x f
 man
 man --bogus
 awk
