@@ -47,7 +47,8 @@ class Dialog(unittest.TestCase):
         (self.root / "shadow").write_text(SHADOW)
         (self.root / "shadow").chmod(0o600)
         self.env = dict(PATH="/usr/bin:/bin", LC_ALL="C", TZ="UTC", BPW_LOCK_DIR=tmp.name,
-                        PHCLIB_PASSWD=str(self.root / "passwd"), PHCLIB_SHADOW=str(self.root / "shadow"))
+                        PHCLIB_PASSWD=str(self.root / "passwd"), PHCLIB_SHADOW=str(self.root / "shadow"),
+                        BPW_PASSWD_SOCKET=str(self.root / "no-service"))
 
     def argv(self, args, user=False):
         shell = [BINARY, "--noprofile", "--norc", "-c", 'passwd "$@"; exit $?', "_", *args]
@@ -125,6 +126,14 @@ class Dialog(unittest.TestCase):
         self.assertEqual(status, 10)
         self.assertEqual(err.count("No password has been supplied.\n"), 3, err)
 
+    def test_length(self):
+        """Root may choose a short password, but no one a very long one."""
+        self.assertEqual(self.pipe(["qx"], "abc\nabc\n")[0], 0)
+        long = "a" * 512 + "\n"
+        status, err = self.pipe(["qx"], long * 6)
+        self.assertEqual((status, err.count("You must choose a shorter password.\n")), (10, 3), err)
+        self.assertEqual(self.pipe(["qx"], ("a" * 511 + "\n") * 2)[0], 0)
+
     def test_standard_input(self):
         self.assertEqual(self.pipe(["qx"], "pipe\npipe\n"), (0, "New password: Retype new password: " + OK))
         self.assertTrue(self.verifies("qx", "pipe"))
@@ -134,7 +143,8 @@ class Dialog(unittest.TestCase):
         self.assertTrue(self.verifies("lock", "x1"))
 
     def test_ordinary_user(self):
-        """Without access to the shadow file nothing is asked for."""
+        """With neither the shadow file nor `passwd serve' nothing is asked
+        for.  passwd-service.py tests the change through the service."""
         if os.getuid() == 0:
             self.skipTest("run as root")
         uid = os.getuid()
@@ -144,9 +154,9 @@ class Dialog(unittest.TestCase):
             f.write(f"{me}:OLD:20000:0:99999:7:::\n")
         (self.root / "shadow").chmod(0)
         r = subprocess.run(self.argv([], user=True), env=self.env, input="", capture_output=True, text=True)
-        self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertIn("password unchanged", r.stderr)
-        self.assertNotIn("New password", r.stderr)
+        self.assertEqual(r.returncode, 10, r.stderr)
+        self.assertEqual(r.stderr, "passwd: cannot reach the password service: No such file or directory\n"
+                                   "passwd: password unchanged\n")
 
 
 if __name__ == "__main__":
