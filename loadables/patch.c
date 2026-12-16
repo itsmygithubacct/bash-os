@@ -2579,7 +2579,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].old_count) all_empty_old = 0;
     if (o->origfile) {
         name = o->origfile;
-        creating = all_empty_old && !bp_exists (name);
+        creating = all_empty_old && (!bp_exists (name) || f->old_null || f->git_new || f->old_absent
+                                     || bp_is_epoch (f->old_time));
     }
     else if (transfer || f->old_mode) name = old;
     else if (f->old_null || f->git_new || f->old_absent) { name = new ? new : old; creating = 1; }

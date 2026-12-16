@@ -153,7 +153,7 @@ bashenv_parse_signal (const char *s)
     char *end = NULL;
     errno = 0;
     long n = strtol (s, &end, 10);
-    if (end && *end == '\0' && errno == 0 && n > 0 && n < 128)
+    if (end && *end == '\0' && errno == 0 && n > 0 && n < NSIG)
         return (int) n;
 
     if (!strncasecmp (s, "SIG", 3))

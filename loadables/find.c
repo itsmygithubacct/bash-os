@@ -659,6 +659,11 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
                                        { k = BF_PATH;     needs_arg = 1; }
     else if (!strcmp (t, "-ipath") || !strcmp (t, "-iwholename"))
                                        { k = BF_IPATH;    needs_arg = 1; }
+    else if (!strcmp (t, "-context")) {
+        if (p->pos + 1 >= p->argc) builtin_error ("missing argument to `%s'", t);
+        else builtin_error ("invalid predicate -context: SELinux is not enabled.");
+        return NULL;
+    }
     else if (!strcmp (t, "-executable")) { k = BF_ACCESS; }
     else if (!strcmp (t, "-readable")) { k = BF_ACCESS; }
     else if (!strcmp (t, "-writable")) { k = BF_ACCESS; }

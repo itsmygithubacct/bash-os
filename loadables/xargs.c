@@ -159,6 +159,14 @@ bx_is_fatal (int rc)
 }
 
 /* Return a literal byte, or -1 for an invalid GNU -d spelling. */
+/* Option NOW takes the place of OLD. */
+static void
+bx_exclusive (const char *old, const char *now)
+{
+    builtin_error ("warning: options --%s and %s are mutually exclusive, ignoring previous --%s value",
+                   old, now, old);
+}
+
 static int
 bx_delimiter (const char *s)
 {
@@ -430,7 +438,7 @@ bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
             storage->capacity = cap = new_cap;
         }
         if (!c && delimiter < 0 && !input->warned_nul) {
-            builtin_warning ("NUL byte in input argument; use --null for NUL-delimited input");
+            builtin_error ("WARNING: a NUL character occurred in the input.  It cannot be passed through in the argument list.  Did you mean to use the --null option?");
             input->warned_nul = 1;
         }
         buf[len++] = (char) c;
@@ -1865,6 +1873,9 @@ xargs_builtin (WORD_LIST *list)
         case 'd':
             delimiter = bx_delimiter (g.optarg);
             if (delimiter < 0) {
+                if (g.optarg[0] == '\\' && g.optarg[1])
+                    builtin_error ("Invalid escape sequence %s in input delimiter specification.", g.optarg);
+                else
                 builtin_error ("Invalid input delimiter specification %s: the delimiter must be either a single character or an escape sequence starting with \\.", g.optarg);
                 BX_USAGE_FAIL ();
             }
@@ -1903,7 +1914,7 @@ xargs_builtin (WORD_LIST *list)
             if (bx_option_number ('n', g.optarg, 1, INT_MAX, 1, &num) < 0) BX_USAGE_FAIL ();
             max_n = (int) num;
             if (max_l || (Iflag && max_n != 1)) {
-                builtin_error ("warning: -n overrides previous -L or -I");
+                bx_exclusive (max_l ? "max-lines" : "replace", "--max-args/-n");
                 max_l = 0;
                 Iflag = NULL;
             }
@@ -1916,7 +1927,7 @@ xargs_builtin (WORD_LIST *list)
             if (bx_option_number (c, text, 1, INT_MAX, 1, &num) < 0) BX_USAGE_FAIL ();
             max_l = (int) num;
             if (max_n || Iflag) {
-                builtin_error ("warning: -L overrides previous -n or -I");
+                bx_exclusive (max_n ? "max-args" : "replace", c == 'L' ? "-L" : "--max-lines/-l");
                 max_n = 0;
                 Iflag = NULL;
             }
@@ -1949,7 +1960,7 @@ xargs_builtin (WORD_LIST *list)
         case 'i':
             Iflag = (char *) (g.optarg ? g.optarg : "{}");
             if (max_n || max_l) {
-                builtin_error ("warning: -I overrides previous -n or -L");
+                bx_exclusive (max_n ? "max-args" : "max-lines", "--replace/-I/-i");
                 max_n = max_l = 0;
             }
             break;

@@ -2243,7 +2243,11 @@ btop_draw (struct btop_ui *ui, bls_win *win)
             left += k == btop_cur ? btop_set.visible : btop_win[k].visible;
         for (int k = 0; k < BTOP_WINDOWS; k++) {
             btop_use_window (k);
-            if (btop_set.visible) row += btop_draw_tasks (ui, win, k, row, (bottom - row) / left--, width);
+            if (!btop_set.visible) continue;
+            int room = (bottom - row + left - 1) / left;    /* the first ones get a line */
+            if (bottom - row >= left) room = (bottom - row) / left;
+            left--;
+            row += btop_draw_tasks (ui, win, k, row, room, width);
         }
         btop_use_window (ui->current);
     }

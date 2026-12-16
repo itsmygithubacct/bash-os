@@ -143,7 +143,7 @@ cs_parse_digits (const char *v, int *out)
         return -1;
     errno = 0;
     n = strtol (v, &end, 10);
-    if (errno || !end || *end || n < 1 || n > 8)
+    if (errno || !end || *end || n < 0 || n > 8)
         return -1;
     *out = (int)n;
     return 0;

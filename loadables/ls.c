@@ -4173,7 +4173,8 @@ ls_builtin (WORD_LIST *list)
                                  optarg);
                     else
                         fprintf (stderr,
-                                 "%s: invalid --block-size argument '%s'\n", bl_prog,
+                                 "%s: invalid %s--block-size argument '%s'\n", bl_prog,
+                                 e & BL_LONGINT_INVALID_SUFFIX ? "suffix in " : "",
                                  optarg);
                     usage_rc = 2;
                 }

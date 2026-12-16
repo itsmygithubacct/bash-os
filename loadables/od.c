@@ -1132,6 +1132,12 @@ od_builtin (WORD_LIST *list)
             files = make_word_list (make_word (op[0]), (WORD_LIST *) NULL);
     }
 
+    if (o.nspecs && (o.strings_min || o.gnu_strings_min >= 0)) {
+        builtin_error ("no type may be specified when dumping strings");
+        rc = EXECUTION_FAILURE;
+        goto out;
+    }
+
     /* If no display flag set and not in either strings mode, default to -t o2. */
     if (!o.strings_min && o.gnu_strings_min < 0 && o.nspecs == 0)
         od_add_spec (&o, 'i', 'o', 2);

@@ -230,7 +230,8 @@ bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
         fp = fopen (file, "r");
     }
     if (!fp) {
-        builtin_error ("cannot open %s for reading: %s", bos_qaf (file), strerror (errno));
+        bos_name_error (file, errno);
+        bos_shim_try_help ("du");
         return -1;
     }
     char *buf = NULL;

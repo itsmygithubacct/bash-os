@@ -190,7 +190,7 @@
 +    {
 +      /* GNU quotes the name with the locale's quotation marks. */
 +      char *q = bos_quote (user);
-+      builtin_error ("%s: no such user", q ? q : user);
++      builtin_error (*user ? "%s: no such user" : "%s: no such user: No such file or directory", q ? q : user);
 +      free (q);
 +      return -1;
 +    }
