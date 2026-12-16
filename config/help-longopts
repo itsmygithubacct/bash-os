@@ -1,0 +1,99 @@
+# Long options a builtin accepts that its own help text does not list, one
+# line per command: NAME: option... ("name=" takes a value, "name[=]" may
+# take one). NAME --help prints them after the builtin's text, which is
+# also what command-line completion reads. tests/help-longopts.sh checks
+# that every one is accepted. Option names only, from the Debian 13 programs.
+base64: decode ignore-garbage version wrap= help
+basename: multiple suffix= version zero help
+blockdev: getalignoff getbsz getdiscardzeroes getdiskseq getfra getioopt getmaxsect getpbsz getsize64 getzonesz rereadpt setbsz setfra setra setro setrw version help
+cat: number number-nonblank show-all show-ends show-nonprinting show-tabs squeeze-blank version help
+chgrp: quiet version help
+chmod: quiet version help
+chown: quiet version help
+chrt: all-tasks batch deadline fifo idle max other pid reset-on-fork rr sched-deadline sched-period sched-runtime verbose version help
+cksum: ignore-missing quiet status untagged version warn help
+cmp: bytes= ignore-initial= silent version help
+column: fillrows output-separator output-width separator table table-column table-columns table-columns-limit table-hide table-name table-noextreme table-order table-right table-truncate table-wrap tree tree-id tree-parent use-spaces
+cp: version help
+csplit: digits= prefix= quiet suffix-format=
+curl: abstract-unix-socket cacert compressed config connect-timeout continue-at cookie cookie-jar create-dirs data data-ascii data-raw data-urlencode disable dump-header fail fail-early fail-with-body form get globoff head header http2 insecure ipv4 ipv6 json junk-session-cookies limit-rate list-only location max-redirs max-time netrc no-buffer output progress-bar proto proxy range referer remote-name remote-name-all remote-time request resolve retry retry-all-errors retry-connrefused retry-delay retry-max-time show-error silent stderr time-cond upload-file url user user-agent verbose write-out version help
+cut: version help
+date: date= file= reference= resolution set= universal utc version help
+dd: version help
+df: portability
+diff: context[=] exclude= exclude-from= ifdef= ignore-file-name-case ignore-matching-lines= label no-ignore-file-name-case palette= show-function-line= starting-file= tabsize= unified[=] width=
+dirname: version zero help
+dmesg: decode file version help
+du: apparent-size block-size= bytes dereference dereference-args exclude-from= human-readable max-depth= no-dereference null one-file-system si summarize threshold= time= total
+env: argv0= chdir= list-signal-handling split-string= unset=
+expr: version help
+file: exclude-quiet files-from separator
+fincore: bytes noheadings output raw version help
+find: version help
+flock: conflict-exit-code nonblock timeout
+fold: bytes spaces version width=
+free: bytes committed count gibi giga human kibi kilo line lohi mebi mega pebi peta seconds tebi tera total version wide help
+fsfreeze: freeze unfreeze version help
+getfacl: access default logical physical version help
+grep: silent
+gzip: best decompress fast force keep list name no-name quiet recursive rsyncable stdout suffix= synchronous test verbose version help
+head: silent verbose version zero-terminated help
+hostid: version help
+hwclock: adjust hctosys localtime noadjfile rtc systohc utc version help
+iconv: version
+id: context group name real version
+ionice: class classdata ignore pid version help
+link: version help
+ln: directory version help
+logname: version
+losetup: all associated detach detach-all direct-io[=] find json list loop-ref noheadings nooverlap offset output output-all partscan raw read-only sector-size set-capacity show sizelimit verbose version help
+md5sum: binary check ignore-missing quiet status strict tag text version warn zero help
+mkdir: version help
+mkfifo: context[=] mode= version help
+mkswap: force label pagesize quiet uuid version help
+mktemp: tmpdir[=] version help
+mv: backup[=] context debug exchange force interactive no-clobber no-copy no-target-directory strip-trailing-slashes suffix= target-directory= update[=] verbose version help
+nl: body-numbering= footer-numbering= header-numbering= join-blank-lines= line-increment= no-renumber number-format= number-separator= number-width= section-delimiter= starting-line-number=
+nohup: version help
+od: strings[=] version
+paste: delimiters= serial version help
+patch: backup backup-if-mismatch basename-prefix= batch binary context directory= dry-run ed force forward fuzz get= ifdef= ignore-whitespace input= merge no-backup-if-mismatch normal output= posix prefix= quiet quoting-style= read-only= reject-file= reject-format= remove-empty-files reverse set-time set-utc silent strip= suffix= unified version version-control= help
+pathchk: portability version
+pgrep: cgroup delimiter full ignore-ancestors ignore-case inverse lightweight list-full list-name logpidfile ns nslist older oldest pidfile runstates signal terminal version help
+pkill: cgroup echo euid full group ignore-ancestors ignore-case logpidfile ns nslist older oldest parent pgroup pidfile queue require-handler runstates session signal terminal uid version help
+pr: across columns= date-format= double-space expand-tabs[=] first-line-number= form-feed header= indent= join-lines length= merge no-file-warnings number-lines[=] omit-header omit-pagination output-tabs[=] page-width= pages= sep-string[=] separator[=] show-control-chars show-nonprinting width=
+prlimit: as core cpu data fsize locks memlock nice nofile noheadings nproc output pid raw rss rtprio sigpending stack version help
+ptx: version
+readlink: silent version
+realpath: canonicalize-existing canonicalize-missing logical no-symlinks physical quiet relative-base= strip version zero
+rm: version help
+rmdir: version help
+seq: format= separator= version help
+setfacl: logical mask modify= modify-file= physical remove= remove-all remove-default remove-file= restore= set= set-file= version help
+setsid: version help
+sha256sum: binary check ignore-missing quiet status strict tag text version warn zero help
+sleep: version help
+sort: batch-size= check[=] compress-program= dictionary-order field-separator= files0-from= general-numeric-sort human-numeric-sort ignore-case ignore-leading-blanks ignore-nonprinting key= month-sort numeric-sort output= random-sort reverse sort= stable unique version version-sort help
+split: bytes= line-bytes= lines= number= separator= suffix-length= version help
+stat: format= version help
+strings: bytes= encoding= output-separator= radix= unicode=
+swapoff: all verbose version help
+swapon: bytes noheadings priority raw show[=] summary version help
+sync: version help
+tail: bytes= follow[=] lines= pid= quiet retry silent sleep-interval= verbose version zero-terminated
+tar: absolute-names acls add-file= after-date= anchored blocking-factor= catenate clamp-mtime compare concatenate create dereference diff directory= exclude-backups exclude-ignore-recursive= exclude-ignore= exclude-tag-all= extract file= format= get group-map= group= gunzip gzip hard-dereference ignore-case ignore-command-error ignore-failed-read ignore-zeros keep-directory-symlink level= list newer= no-acls no-ignore-case no-ignore-command-error no-recursion no-same-owner no-same-permissions no-wildcards no-wildcards-match-slash no-xattrs occurrence[=] old-archive one-top-level[=] owner-map= pax-option= portability posix preserve-permissions quoting-style= record-size= recursion same-permissions show-omitted-dirs show-stored-names show-transformed-names sort= sparse strip-components= to-command= to-stdout touch ungzip verbose warning= wildcards wildcards-match-slash xattrs xform= version help
+taskset: all-tasks cpu-list pid version help
+tee: append ignore-interrupts output-error[=] version help
+timeout: kill-after= signal=
+tr: complement delete squeeze-repeats version help
+truncate: reference= size= version
+tty: quiet silent version
+uname: hardware-platform kernel-name kernel-release kernel-version machine nodename operating-system processor version
+uniq: version help
+unlink: version help
+uptime: pretty since version help
+vmstat: version
+wc: bytes chars max-line-length words
+who: all boot dead heading login lookup mesg message process runlevel short time users version writable help
+whoami: version
+xargs: arg-file= delimiter= exit interactive max-args= max-chars= max-lines= max-procs= no-run-if-empty null replace= verbose version help
