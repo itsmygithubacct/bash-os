@@ -1,11 +1,17 @@
 `bashsyslogd` receives datagrams on an AF_UNIX socket, appends a timestamp,
 local hostname, and sanitized payload to `messages`, and appends the same
-record to one facility stream. Numeric PRI facility 0 selects `kern.log`,
-4 or 10 selects `auth.log`, and other or malformed priorities select `syslog`.
-The facility filenames default to siblings of `--output`; explicit stream
-options override them. Equal output and stream path strings produce one copy.
-Existing contents are appended. C0 controls and DEL become spaces, except TAB;
-bytes 128–255 remain unchanged. Payloads are opaque beyond the leading PRI.
+record to the facility streams. Numeric PRI facility 4 or 10 selects `auth.log`
+only. Everything else goes to `syslog`, including malformed priorities.
+Facility 0 is also written to `kern.log`, 1 to `user.log`, 2 to `mail.log` and
+9 to `cron.log`. The `syslog`, `auth.log` and `kern.log` names default to
+siblings of `--output`, and explicit stream options override them. The other
+three are siblings of the `syslog` stream. Equal path strings produce one copy.
+
+Existing contents are appended. Local records leave out the leading PRI and one
+trailing newline, and write each C0 control, including TAB, and DEL as `#` and
+three octal digits. A leading syslog(3) timestamp replaces the receive time.
+Bytes 128–255 remain unchanged. Logs must be regular files: a symlink is refused
+and reported as an open error. New logs have mode 0640.
 
 The receive cap is 8192 bytes. A full receive buffer triggers one warning per
 invocation, including an exactly fitting datagram. Larger datagrams retain
@@ -25,8 +31,8 @@ an unresolvable replacement leaves the current working destination intact.
 Parsing and sanitization use ASCII rules without changing the shell's locale.
 Timestamps use English month names and the local timezone.
 
-UDP copies contain the sanitized payload only, with no added envelope or
-newline. A successful UDP send provides no delivery acknowledgement. Receiver
+UDP copies contain the payload with its PRI, with no added envelope or newline.
+In these copies C0 controls and DEL become spaces, except TAB. A successful UDP send provides no delivery acknowledgement. Receiver
 socket overflow can therefore lose copies without creating queue entries.
 Synchronous send failures append the original payload as lowercase hex plus
 newline to `--queue`. Each N-byte payload occupies `2*N+1` queue bytes.

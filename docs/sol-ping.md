@@ -6,12 +6,16 @@ EACCES. For a datagram socket, the connected socket's local port supplies the
 identifier rewritten by the kernel. Neither path changes host capabilities or
 kernel settings.
 
-`-c` accepts 1–10000 probes (default 5). `-W` sets each reply timeout and `-i`
-sets the minimum time between sends; both accept 0.1–60 seconds. Waiting for a
-reply consumes the interval. `-w` accepts an overall deadline of 0.001–86400
-seconds, measured from the probe loop's start with the monotonic clock. It bounds
-both reply waits and inter-probe waits. `-q` suppresses per-probe output. Invalid
-arguments return 2; normal completion returns 0 if any reply arrived, otherwise
+`-c` accepts any positive probe count (default 5). `-i` sets the time between
+sends and `-W` the reply timeout (default 1 second each). Both accept 0 to
+2147483 seconds, including fractions. Probes go out every `-i` seconds whether
+or not a reply arrived, so a reply is awaited for the shorter of the two times;
+after the last probe the full `-W` applies. `-w` sets an overall deadline of up
+to 2147483647 seconds, measured from the probe loop's start with the monotonic
+clock; 0 means none. It bounds both reply waits and inter-probe waits. `-q`
+suppresses per-probe output. Invalid `-c`, `-w` and `-s` values return 1, as in
+iputils; invalid `-W` and `-i` values, unknown options and a missing or extra
+host return 2. Normal completion returns 0 if any reply arrived, otherwise
 1. Socket, clock, send, receive and output failures return 1, including failures
 after a successful reply. `-w` with traceroute mode is rejected.
 

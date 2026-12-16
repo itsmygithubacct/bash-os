@@ -21,12 +21,20 @@ indicator at entry. This includes `--version`. A failed write must return failur
 while allowing another invocation in the same shell to succeed.
 
 The scope is the documented numeric TCP/UDP/Unix subset, including short and
-long aliases. It does not claim complete net-tools compatibility, service-name
-resolution, routing/interface tables or IPv4/IPv6 selection options. Unix queue
+long aliases, plus the routing (`-r`), interface (`-i`) and protocol statistics
+(`-s`) tables read from `/proc/net`. It does not claim complete net-tools
+compatibility, service-name resolution or IPv4/IPv6 selection options. Unix queue
 fields come from `UNIX_DIAG_RQLEN` when netlink supplies it; the proc Unix table
-does not expose queues and retains zero placeholders. The current
-shared renderer uses ss state labels (`ESTAB`, `UNCONN`) and ss process
-annotations even under the legacy `PID/Program` header.
+does not expose queues and retains zero placeholders. TCP
+rows use net-tools state names such as `ESTABLISHED` and `TIME_WAIT`, and Unix
+rows use `CONNECTED`, `UNCONNECTED` and `LISTENING`. UDP rows keep the ss labels
+`ESTAB` and `UNCONN`. Process annotations follow ss even under the legacy
+`PID/Program` header.
+
+TCP and UDP output starts with an `Active Internet connections` title: `(w/o
+servers)` by default, `(servers and established)` with `-a` and `(only servers)`
+with `-l`. Without `-a` or `-l`, TCP listeners, unconnected UDP sockets and Unix
+listeners are left out. `-x` alone prints rows with no title or column header.
 
 ## Independent fixtures
 

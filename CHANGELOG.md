@@ -3,6 +3,21 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+### Fixes
+
+- `tar --listed-incremental` starts each snapshot after every earlier file time on Linux 6.13 and later, where a file time can be ahead of the kernel's coarse clock. A file changed just before a dump is no longer stored again at the next level.
+- `dmesg -T` shows the time since boot when the boot time is too large to hold in microseconds.
+- The utmp readers and writers, including `top`'s user count, use the target C library's record size. This fixes the build for glibc targets such as aarch64, where a record is 400 bytes.
+- `xz` builds with liblzma older than 5.6 and computes the same default block size.
+
+### Building and testing
+
+- `build-deps.sh` builds a pinned static libxcrypt for glibc targets, which `crypto` needs in cross builds.
+- `build-packages.sh` links packages that use bzip2 with the pinned position-independent libbz2. Debian's static archive cannot be linked into a shared object.
+- The native CI job runs in a Debian 13 container, the system the tests compare against.
+
 ## 0.1.6 — 2026-12-15
 
 ### Release verification

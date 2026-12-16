@@ -179,7 +179,13 @@ it does not validate board devices or drivers.
 The [CI workflow](../.github/workflows/test.yml) builds every named profile and
 a custom list, runs native dynamic/static behavior and sanitizer tests, builds
 the pinned dependencies for a full static RISC-V executable and runs it under
-QEMU. It also runs bounded fuzzing with Clang's libFuzzer, AddressSanitizer
+QEMU, and does the same for AArch64. The native job runs
+in a privileged Debian 13 container as an ordinary user, because `tests/run.sh`
+compares against the commands Debian 13 ships. Tool versions on other systems
+can make those comparisons fail. The workflow file lists the packages and
+kernel settings the tests need.
+
+The workflow also runs bounded fuzzing with Clang's libFuzzer, AddressSanitizer
 and UndefinedBehaviorSanitizer over the LDAP BER/filter parsers, the image
 decoder, TOML, packfiles and deltas — including the property that a delta this
 build writes applies back to exactly what it was made from — and the git

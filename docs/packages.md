@@ -53,7 +53,7 @@ objects.
 
 ```sh
 ./build.sh --profile shell       # the smallest dynamic bash: out/bash-shell
-./build-deps.sh                  # static PIC zlib, PCRE2, xz, zstd and bzip2
+./build-deps.sh                  # pinned static PIC libraries
 ./build-packages.sh              # every command -> out/packages/x86_64/
 ./build-packages.sh seq wc awk   # or only these
 ```
@@ -64,6 +64,12 @@ the flattened helpers. It compiles them against the Bash tree the last build
 left behind (`--tree`), which must come from a dynamic build for the same
 target. `./build.sh --profile shell` restores that tree when it is missing or
 a different build has replaced it.
+
+Static libraries linked into an object must be position-independent. Debian's
+`libbz2.a` is not, so commands that use bzip2 link the pinned copy. When the
+dependency prefix has no `libbz2.a`, `build-packages.sh` builds one under
+`out/builtin-deps`, as it does for the private libraries of `jq`, `blkid` and
+`file`.
 
 An object is packed only after two gates:
 

@@ -17,7 +17,8 @@ CPU totals exclude guest and guest_nice, already accounted for in user/nice.
 Process identity includes starttime, so PID reuse starts a fresh observation.
 Missing, truncated, and vanished stat records are excluded. Nonadvancing system
 counters and decreasing process counters produce zero percentages. CPU, memory,
-and time ties sort by descending PID; PID sorting is ascending. Batch write
+and time ties sort by descending PID; PID sorting is descending too,
+as in procps. Batch write
 failures return failure, and previous observations are freed after each call.
 Interactive redraws apply pending terminal size changes before choosing rows,
 empty process lists reset scrolling, and normal exits restore the calling
