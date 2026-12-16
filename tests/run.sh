@@ -452,6 +452,7 @@ for name in process-wrapper-state process-numeric device-fixtures signal-lookup 
 done
 check 'cron spool containment' python3 tests/cron-containment.py out/bash
 check 'static cron spool containment' python3 tests/cron-containment.py out/bash-static
+check 'cron schedules, job environment and long jobs' python3 tests/cron-schedule.py out/bash
 check 'watch -x argv' python3 tests/watch-exec.py out/bash
 check 'static package publication and rollback safety' python3 tests/pkg-safety.py out/bash-static
 check 'static package trust files' python3 tests/pkg-trust.py out/bash-static
