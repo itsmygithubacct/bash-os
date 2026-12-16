@@ -41,7 +41,7 @@ LABEL org.opencontainers.image.title="bash-os parity candidate" \
       org.opencontainers.image.description="Full bash-os builtins with optional Perl, Python, uv and supporting runtime libraries"
 COPY --from=runtime-libraries /image/ /
 COPY --from=build /image/ /
-ENV PATH=/usr/lib/bash-os/bin HOME=/tmp LANG=C LC_ALL=C TZ=UTC \
+ENV PATH=/usr/lib/bash-os/bin:/usr/bin HOME=/tmp LANG=C LC_ALL=C TZ=UTC \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt SSL_CERT_DIR=/etc/ssl/certs \
     UV_PYTHON_DOWNLOADS=never
 WORKDIR /work

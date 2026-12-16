@@ -38,6 +38,14 @@ commands = IMAGE / 'usr/lib/bash-os/bin'
 commands.mkdir(parents=True)
 for name in ('bash', 'sh', 'bash-os'):
     (commands / name).symlink_to('/bin/bash-os')
+# sh finds utilities only through PATH, as dash does, so each builtin has a
+# file there. In bash the builtins still win over a system directory.
+shim = '/usr/lib/bash-os/exec-builtin'
+copy(ROOT / 'tests/parity-bash-os/exec-builtin.sh', shim).chmod(0o755)
+(IMAGE / 'usr/bin').mkdir(parents=True, exist_ok=True)
+for name in manifest['names']:
+    if name not in ('bash', 'sh'):
+        (IMAGE / 'usr/bin' / name).symlink_to(shim)
 copy(ROOT / 'out/bash-parity-static.loadables.list', '/usr/share/bash-os/loadables.list')
 for script in ('inventory.sh', 'smoke.sh'):
     copy(ROOT / 'tests/parity-bash-os' / script, '/usr/share/bash-os/' + script)

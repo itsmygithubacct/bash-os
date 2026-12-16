@@ -47,6 +47,7 @@ COPY config/bash-loadables.list config/bash-loadables-optional.list config/loada
 COPY tests/parity-debian/references.json tests/parity-debian/inventory.py tests/parity-debian/util-linux.json /opt/bash-os-parity/tests/parity-debian/
 RUN chmod -R a+rX /opt/bash-os-parity && \
     chmod 1777 /work && \
+    update-alternatives --set awk /usr/bin/mawk && \
     chgrp tty /opt/util-linux-reference/bin/write && \
     chmod 2755 /opt/util-linux-reference/bin/write && \
     mandb -q && \

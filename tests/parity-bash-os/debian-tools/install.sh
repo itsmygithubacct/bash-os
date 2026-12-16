@@ -3,22 +3,17 @@
 # Usage: install.sh ROOT
 set -eu
 root=${1-}
-tools=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 
 mkdir -p "$root/bin" "$root/usr/bin" "$root/usr/lib/bash-os" \
     "$root/usr/lib/x86_64-linux-gnu" "$root/opt/bash-reference/bin" \
     "$root/usr/share/dpkg/sh"
 
-cp -f "$tools/exec-builtin.sh" "$root/usr/lib/bash-os/exec-builtin"
-chmod 755 "$root/usr/lib/bash-os/exec-builtin"
-
-# sh finds these commands only through PATH, as dash does, and Debian's
-# scripts run under sh. Keep any external program already in place.
-while IFS='|' read -r name _; do
-    [[ -n $name && $name != bash && $name != sh && ! -e $root/usr/bin/$name ]] || continue
-    ln -sfn /usr/lib/bash-os/exec-builtin "$root/usr/bin/$name"
-    ln -sfn /usr/lib/bash-os/exec-builtin "$root/bin/$name"
-done < "$root/usr/share/bash-os/loadables.list"
+# Debian's scripts also name commands by their /bin path. The base image has
+# the /usr/bin entries.
+for path in "$root"/usr/bin/*; do
+    name=${path##*/}
+    [[ -e $root/bin/$name ]] || ln -s "../usr/bin/$name" "$root/bin/$name"
+done
 ln -sfn /bin/bash-os "$root/usr/bin/bash"
 ln -sfn /bin/bash-os "$root/usr/bin/sh"
 ln -sfn /bin/bash-os "$root/opt/bash-reference/bin/bash"

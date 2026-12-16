@@ -39,5 +39,6 @@ tests/parity-bash-os/**
 !tests/parity-bash-os/stage-libraries.sh
 !tests/parity-bash-os/runtime-packages.list
 !tests/parity-bash-os/inventory.sh
+!tests/parity-bash-os/exec-builtin.sh
 !tests/parity-bash-os/prepare-runtimes.sh
 !tests/parity-bash-os/smoke.sh

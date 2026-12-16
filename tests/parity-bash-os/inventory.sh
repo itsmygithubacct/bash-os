@@ -9,9 +9,9 @@ while IFS='|' read -r name synopsis; do
     [[ $(type -t "$name") == builtin ]] || { printf 'missing builtin: %s\n' "$name" >&2; exit 1; }
     ((count+=1))
 done < /usr/share/bash-os/loadables.list
-# Disabling a builtin must not expose a GNU counterpart through the image PATH.
+# PATH must lead back to the builtin, never to a GNU counterpart.
 enable -n ls
-if command -v ls >/dev/null; then
+if [[ $(builtin realpath "$(command -v ls)") != /usr/lib/bash-os/exec-builtin ]]; then
     printf 'external ls unexpectedly reachable through PATH\n' >&2
     exit 1
 fi
