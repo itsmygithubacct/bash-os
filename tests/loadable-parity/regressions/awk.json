@@ -1211,6 +1211,72 @@
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nfor cmd in 'read -r l; echo $l' :; do\n  rc=0; awk_cmd -v cmd=\"$cmd\" 'BEGIN { for (i = 0; i < 99999; i++) print \"a line of text\" | cmd; print \"end\" }' || rc=$?; echo \"$cmd rc=$rc\"\ndone\nrc=0; awk_cmd 'BEGIN { print \"x\" | \"read -r l; echo $l\"; close(\"read -r l; echo $l\"); print \"end\" }' || rc=$?; echo \"rc=$rc\"\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-nf-assignment",
+      "kind": "parity",
+      "purpose": "NF keeps the value assigned to it, a negative one stops the program, and getline can read into built-in variables.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*run time error/run time error}\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt 'END { NF = -1 }' \\\n  'BEGIN { NF = -1 }' \\\n  '{ NF = $1 }' \\\n  '{ NF = \"a\"; print NF; print; print NF + 0 }' \\\n  '{ NF = \"2x\"; print NF; print; $5 = \"z\"; print NF; print }' \\\n  '{ NF = 2.7; print NF; print }' \\\n  '{ NF = 1.5; print NF; $3 = \"k\"; print NF; print }' \\\n  '{ NF = -0.5; print NF; print }' \\\n  '{ NF = \"-1\" }' \\\n  '{ NF = u; print NF \"|\"; print }' \\\n  '{ NF -= 5; print NF }' \\\n  '{ NF += 1.5; print NF; print }' \\\n  '{ NF = \"02\"; print NF; x = NF; print x + 1 }' \\\n  '{ print (NF = 1.5) NF }' \\\n  '{ NF = \"a\"; $0 = \"z y x\"; print NF }' \\\n  '{ NF = \"a\" } END { print NF }' \\\n  '{ sub(/./, \"-1\", NF) }' \\\n  '{ sub(/./, \"x\", NF); print NF }' \\\n  '{ NF = $2; print NF, (NF == 0), (NF == \"x\") }' \\\n  '{ NF = \"a\"; NF++; print NF; print }' \\\n  '{ if (NF = \"a\") print 1; else print 0 }' \\\n  '{ NF = -1 } END { print \"e\" }' \\\n  'BEGIN { \"echo a\" | getline NF; print NF }' \\\n  'BEGIN { \"echo -1\" | getline NF; print NF }' \\\n  '{ print $(-1) }' \\\n  'BEGIN { $(-2) = 1 }' \\\n  'BEGIN { \"echo x\" | getline FS; print FS; \"echo 2\" | getline NR; print NR; \"echo -\" | getline OFS; $3 = \"a\"; print; \"echo %.1f\" | getline CONVFMT; x = 2.55; print (x \"\"); \"echo f\" | getline FILENAME; print FILENAME; \"echo q\" | getline ORS; print 1 }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-nf-assignment-gawk",
+      "kind": "parity",
+      "purpose": "The same in the gawk dialect, with its fatal errors.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*fatal:/fatal:}\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt 'END { NF = -1 }' \\\n  'BEGIN { NF = -1 }' \\\n  '{ NF = $1 }' \\\n  '{ NF = \"a\"; print NF; print; print NF + 0 }' \\\n  '{ NF = \"2x\"; print NF; print; $5 = \"z\"; print NF; print }' \\\n  '{ NF = 2.7; print NF; print }' \\\n  '{ NF = 1.5; print NF; $3 = \"k\"; print NF; print }' \\\n  '{ NF = -0.5; print NF; print }' \\\n  '{ NF = \"-1\" }' \\\n  '{ NF = u; print NF \"|\"; print }' \\\n  '{ NF -= 5; print NF }' \\\n  '{ NF += 1.5; print NF; print }' \\\n  '{ NF = \"02\"; print NF; x = NF; print x + 1 }' \\\n  '{ print (NF = 1.5) NF }' \\\n  '{ NF = \"a\"; $0 = \"z y x\"; print NF }' \\\n  '{ NF = \"a\" } END { print NF }' \\\n  '{ sub(/./, \"-1\", NF) }' \\\n  '{ sub(/./, \"x\", NF); print NF }' \\\n  '{ NF = $2; print NF, (NF == 0), (NF == \"x\") }' \\\n  '{ NF = \"a\"; NF++; print NF; print }' \\\n  '{ if (NF = \"a\") print 1; else print 0 }' \\\n  '{ NF = -1 } END { print \"e\" }' \\\n  'BEGIN { \"echo a\" | getline NF; print NF }' \\\n  'BEGIN { \"echo -1\" | getline NF; print NF }' \\\n  '{ print $(-1) }' \\\n  'BEGIN { $(-2) = 1 }' \\\n  'BEGIN { \"echo x\" | getline FS; print FS; \"echo 2\" | getline NR; print NR; \"echo -\" | getline OFS; $3 = \"a\"; print; \"echo %.1f\" | getline CONVFMT; x = 2.55; print (x \"\"); \"echo f\" | getline FILENAME; print FILENAME; \"echo q\" | getline ORS; print 1 }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-counter-fractions",
+      "kind": "parity",
+      "purpose": "NR and FNR keep a fraction in the mawk dialect.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*run time error/run time error}\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt '{ NR /= 5; print NR }' \\\n  '{ NR = 1.5; print NR, NR + 1 }' \\\n  'BEGIN { NR = 1.5 } { print NR }' \\\n  '{ print (FNR = 2.5) FNR }' \\\n  'NR == 2, NR /= 5 { print }' \\\n  '{ NR = \"a\"; print NR }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-counter-fractions-gawk",
+      "kind": "parity",
+      "purpose": "NR and FNR are whole numbers in the gawk dialect.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*fatal:/fatal:}\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt '{ NR /= 5; print NR }' \\\n  '{ NR = 1.5; print NR, NR + 1 }' \\\n  'BEGIN { NR = 1.5 } { print NR }' \\\n  '{ print (FNR = 2.5) FNR }' \\\n  'NR == 2, NR /= 5 { print }' \\\n  '{ NR = \"a\"; print NR }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-errors-after-extra-bracket",
+      "kind": "parity",
+      "purpose": "A bracket that closes nothing, met while skipping a bad rule, adds no error of its own at the end of the line.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*line /line }\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt '(FNR /)0) { x = 1 }' \\\n  'x=]1) { x = 1 }' \\\n  'x=]1} { x = 1 }' \\\n  'END { n = split(1e3} a, 1); print n } 010 { print 1 }' \\\n  '{ } (NF+2) = 1 }  { getline }' \\\n  '(;1) { x = 1; y = 2 }' \\\n  'a) b { x = 1 }' \\\n  'BEGIN { x = 1 } } { y = ] }' \\\n  'function f(a, b) { x = ] } } { y = 1 }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-sprintf-character",
+      "kind": "parity",
+      "purpose": "%c in sprintf takes a string that looks like a number as a character code, %c in printf does not. A width that is not a finite number counts as none.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*run time error/run time error}\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt '{ printf \"%s\", sprintf(\"%c|%c|%c|%c\", 66 y, \"66\", \"66x\", \" 67 \") }' \\\n  '{ printf \"%c|%c|%c|%c\", 66 y, \"66\", \"66x\", \" 67 \" }' \\\n  'BEGIN { printf \"%*d|%*d|%*d|\\n\", x % y, 5, 1 / x, 6, 4, 7 }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -3871,6 +3871,7 @@ bawk_mk_program (bawk_parser *P)
             M.list_at = -1;
             P->fparams = NULL;
             while (!M.stop && bawk_mk_kind (P) != T_LBRACE && bawk_mk_kind (P) != T_EOF) bawk_mk_advance (P);
+            M.extra = 0;
             if (bawk_mk_kind (P) == T_LBRACE) bawk_mk_block (P);
         }
         /* An item may be followed by one ';' on its last line. */
@@ -4124,16 +4125,17 @@ bawk_val_copy (const bawk_val *v)
 static void
 bawk_counter_advance (bawk_val *v)
 {
-    double n = trunc (bawk_val_to_num (v));
-    bawk_val_set_num (v, n + 1);
+    double n = bawk_val_to_num (v);
+    bawk_val_set_num (v, (bawk_lex_mawk ? n : trunc (n)) + 1);
 }
 
-/* GNU awk exposes integer counter reads, while an assignment expression
+/* mawk keeps a fraction. GNU awk exposes integer counter reads, while an assignment expression
    still returns its original RHS. Preserve an assigned string's spelling
    when its numeric value is already integral. No integer cast is needed. */
 static bawk_val
 bawk_counter_read (bawk_val *v)
 {
+    if (bawk_lex_mawk) return bawk_val_copy (v);
     double n = bawk_val_to_num (v), integral = trunc (n);
     if (n != integral) bawk_val_set_num (v, integral);
     return bawk_val_copy (v);
@@ -4332,7 +4334,8 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
         if (*p == '*') {
             if (ai == nargs) goto missing_arg;
             bawk_val *w = &args[ai++];
-            int width = (int) bawk_val_to_num (w);
+            double dw = bawk_val_to_num (w);
+            int width = isfinite (dw) ? (int) dw : 0;
             int n = snprintf (spec + sp, sizeof spec - (size_t) sp, "%d", width);
             if (n < 0 || sp + n >= (int) sizeof spec) { free (out); return NULL; }
             sp += n; p++;
@@ -4448,8 +4451,9 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             /* POSIX: a numeric argument is a character code; a string
                argument contributes its first character. awk stores
                pure numbers with s==NULL and strings with s!=NULL; an input
-               field that looks like a number is one. */
-            int text = a->s && !((a->strnum == BAWK_STRNUM || a->strnum == BAWK_MAWK_FIELD)
+               field that looks like a number is one, and so is any such
+               string in mawk's sprintf, though not in its printf. */
+            int text = a->s && !(((bawk_lex_mawk && !stream) || a->strnum == BAWK_STRNUM || a->strnum == BAWK_MAWK_FIELD)
                                  && bawk_str_looks_numeric (a));
             char mbc[MB_LEN_MAX + 1]; size_t mbl = 0;
             if (bawk_mb ()) {
@@ -4775,6 +4779,8 @@ struct bawk_ctx {
     bawk_val *fld;
     int       mawk;
     int       nf;
+    bawk_val  nf_val;       /* what the program assigned to NF, */
+    int       nf_assigned;  /* until the number of fields changes */
     int       fld_cap;
     bawk_val  NR;
     bawk_val  FNR;          /* writable per-file counter; reset at input open */
@@ -5026,18 +5032,47 @@ bawk_runtime_regex (bawk_ctx *c, regex_t *re, const char *pat, size_t len)
     return -1;
 }
 
-/* mawk stops on a negative field index ($-1), with its run time error. */
-static int
-bawk_negative_field (bawk_ctx *c, int i)
+/* Report one of mawk's run time errors and stop the program. */
+static void
+bawk_mawk_run_error (bawk_ctx *c, const char *what)
 {
-    if (i >= 0 || !c->mawk) return 0;
     if (c->out) fflush (c->out);
     fflush (stdout);
-    builtin_error ("run time error: negative field index $%d", i);
+    builtin_error ("run time error: %s", what);
     fprintf (stderr, "\tFILENAME=\"%s\" FNR=%.0f NR=%.0f\n", c->FILENAME ? c->FILENAME : "",
              bawk_val_to_num (&c->FNR), bawk_val_to_num (&c->NR));
     c->exit_code = 2;
     c->fatal_flag = c->exit_flag = 1;
+}
+
+/* The same for gawk, which names the place in the program, and the input
+   once a record has been read. */
+static void
+bawk_gawk_fatal (bawk_ctx *c, const char *what)
+{
+    char loc[512];
+    double fnr = bawk_val_to_num (&c->FNR);
+    if (c->out) fflush (c->out);
+    fflush (stdout);
+    bawk_srcloc (c->cur_off, loc, sizeof loc);
+    if (fnr > 0)
+        builtin_error ("%s: (FILENAME=%s FNR=%.0f) fatal: %s", loc, c->FILENAME && *c->FILENAME ? c->FILENAME : "-", fnr, what);
+    else
+        builtin_error ("%s: fatal: %s", loc, what);
+    c->exit_code = 2;
+    c->fatal_flag = c->exit_flag = 1;
+}
+
+/* A negative field index ($-1) stops the program. */
+static int
+bawk_negative_field (bawk_ctx *c, int i)
+{
+    char what[64];
+    if (i >= 0) return 0;
+    if (c->fatal_flag) return 1;
+    snprintf (what, sizeof what, c->mawk ? "negative field index $%d" : "attempt to access field %d", i);
+    if (c->mawk) bawk_mawk_run_error (c, what);
+    else bawk_gawk_fatal (c, what);
     return 1;
 }
 
@@ -5084,7 +5119,7 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
 {
     /* free old fields */
     for (int i = 0; i <= c->nf; i++) bawk_val_free (&c->fld[i]);
-    c->nf = 0;
+    c->nf = c->nf_assigned = 0;
     if (bawk_fld_grow (c, 16) < 0) { builtin_error ("awk: oom in split"); return; }
     if (!line) { line = ""; len = 0; }
     bawk_fld_set (c, 0, line, len);
@@ -5299,21 +5334,6 @@ bawk_set_record (bawk_ctx *c, const char *line, size_t len)
     bawk_split_record (c, line ? line : "", line ? len : 0);
 }
 
-static void
-bawk_set_scalar_from_getline (bawk_ctx *c, const char *name, const char *line, size_t len)
-{
-    if (!name) return;
-    if (!line) { line = ""; len = 0; }
-    if (!strcmp (name, "NR") || !strcmp (name, "FNR")) {
-        bawk_val_set_mem (!strcmp (name, "NR") ? &c->NR : &c->FNR, line, len);
-        return;
-    }
-    bawk_var *v = bawk_lookup_scalar (c, name);
-    if (bawk_array_as_scalar (c, v, name)) return;
-    bawk_val_free (&v->val);
-    bawk_val_set_field (c, &v->val, line, len);
-}
-
 static int
 bawk_rebuild_record (bawk_ctx *c)
 {
@@ -5385,6 +5405,7 @@ bawk_assign_field (bawk_ctx *c, int n, bawk_val *rhs)
     } else {
         if (bawk_fld_grow (c, n) < 0) return;
         while (c->nf < n) {
+            c->nf_assigned = 0;
             c->nf++;
             bawk_fld_set (c, c->nf, "", 0);
         }
@@ -6015,14 +6036,20 @@ bawk_lref_release (bawk_ctx *c, bawk_held *h, bawk_node *lhs)
 }
 
 static bawk_val
+bawk_nf_read (bawk_ctx *c)
+{
+    bawk_val r = {0};
+    if (c->nf_assigned) return bawk_val_copy (&c->nf_val);
+    bawk_val_set_num (&r, (double) c->nf);
+    return r;
+}
+
+static bawk_val
 bawk_lref_get (bawk_ctx *c, bawk_lref *ref)
 {
     bawk_val r = {0};
     if (!ref || ref->kind == BAWK_LREF_BAD) return r;
-    if (ref->kind == BAWK_LREF_NF) {
-        bawk_val_set_num (&r, (double) c->nf);
-        return r;
-    }
+    if (ref->kind == BAWK_LREF_NF) return bawk_nf_read (c);
     if (ref->kind == BAWK_LREF_SLOT) {
         if (!ref->special && (ref->slot == &c->NR || ref->slot == &c->FNR))
             return bawk_counter_read (ref->slot);
@@ -6074,9 +6101,18 @@ bawk_lref_set (bawk_ctx *c, bawk_lref *ref, bawk_val rhs)
         return;
     }
     if (ref->kind == BAWK_LREF_NF) {
-        int newnf = (int) bawk_val_to_num (&rhs);
-        bawk_val_free (&rhs);
-        bawk_assign_nf (c, newnf);
+        double count = bawk_val_to_num (&rhs);
+        if (count <= -1 || count >= 0x1p31) {
+            bawk_val_free (&rhs);
+            if (c->fatal_flag) return;
+            if (c->mawk) bawk_mawk_run_error (c, "negative value assigned to NF");
+            else bawk_gawk_fatal (c, "NF set to negative value");
+            return;
+        }
+        bawk_assign_nf (c, count > 0 ? (int) count : 0);
+        bawk_val_free (&c->nf_val);
+        c->nf_val = rhs;
+        c->nf_assigned = 1;
         return;
     }
     if (ref->kind == BAWK_LREF_FIELD) {
@@ -6091,6 +6127,20 @@ bawk_assign_lhs (bawk_ctx *c, bawk_node *lhs, bawk_val rhs)
 {
     bawk_lref ref = bawk_lref_resolve (c, lhs);
     bawk_lref_set (c, &ref, rhs);
+}
+
+/* getline NAME, where NAME may also be a built-in variable. */
+static void
+bawk_set_scalar_from_getline (bawk_ctx *c, char *name, const char *line, size_t len)
+{
+    bawk_val v = {0};
+    if (!strcmp (name, "NR") || !strcmp (name, "FNR")) {
+        bawk_val_set_mem (!strcmp (name, "NR") ? &c->NR : &c->FNR, line, len);
+        return;
+    }
+    bawk_node lhs = { .kind = N_IDENT, .sval = name };
+    bawk_val_set_field (c, &v, line, len);
+    bawk_assign_lhs (c, &lhs, v);
 }
 
 static BAWK_OWN_FRAME bawk_val
@@ -6287,7 +6337,7 @@ bawk_eval_ident (bawk_ctx *c, bawk_node *n)
     switch ((bawk_special_id) bawk_n_op (n)) {
         case BAWK_SPECIAL_NR: return bawk_counter_read (&c->NR);
         case BAWK_SPECIAL_FNR: return bawk_counter_read (&c->FNR);
-        case BAWK_SPECIAL_NF: bawk_val_set_num (&r, (double) c->nf); return r;
+        case BAWK_SPECIAL_NF: return bawk_nf_read (c);
         case BAWK_SPECIAL_FS: bawk_val_set_mem (&r, c->FS ? c->FS : " ", c->FS ? c->FSlen : 1); return r;
         case BAWK_SPECIAL_OFS: bawk_val_set_mem (&r, c->OFS ? c->OFS : " ", c->OFS ? c->OFSlen : 1); return r;
         case BAWK_SPECIAL_SUBSEP: bawk_val_set_mem (&r, c->SUBSEP ? c->SUBSEP : "\034", c->SUBSEP ? c->SUBSEPlen : 1); return r;
@@ -6301,7 +6351,7 @@ bawk_eval_ident (bawk_ctx *c, bawk_node *n)
     }
     if      (!strcmp (n->sval, "NR")) return bawk_counter_read (&c->NR);
     else if (!strcmp (n->sval, "FNR")) return bawk_counter_read (&c->FNR);
-    else if (!strcmp (n->sval, "NF")) bawk_val_set_num (&r, (double) c->nf);
+    else if (!strcmp (n->sval, "NF")) return bawk_nf_read (c);
     else if (!strcmp (n->sval, "FS")) bawk_val_set_mem (&r, c->FS ? c->FS : " ", c->FS ? c->FSlen : 1);
     else if (!strcmp (n->sval, "OFS")) bawk_val_set_mem (&r, c->OFS ? c->OFS : " ", c->OFS ? c->OFSlen : 1);
     else if (!strcmp (n->sval, "SUBSEP")) bawk_val_set_mem (&r, c->SUBSEP ? c->SUBSEP : "\034", c->SUBSEP ? c->SUBSEPlen : 1);
@@ -7794,7 +7844,7 @@ bawk_free_all (bawk_parser *P, bawk_ctx *c)
             v = nx;
         }
         bawk_input_close (c);
-        bawk_val_free (&c->NR); bawk_val_free (&c->FNR);
+        bawk_val_free (&c->NR); bawk_val_free (&c->FNR); bawk_val_free (&c->nf_val);
         /* Regex-RS buffers are per run: the builtin runs in the shell. */
         for (size_t i = 0; i < sizeof bawk_rsbufs / sizeof *bawk_rsbufs; i++) {
             free (bawk_rsbufs[i].buf);
