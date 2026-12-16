@@ -30,7 +30,7 @@
       "purpose": "Check the Bash help synopsis registered for this builtin against the documented chattr invocation form.",
       "script": "help -s chattr",
       "expected_status": 0,
-      "stdout": "chattr: chattr [-R] [+-=]MODE file...\n",
+      "stdout": "chattr: chattr [-RVf] [-v VERSION] [-p PROJECT] [+-=]FLAGS FILE...\n",
       "stderr": "empty"
     },
     {
@@ -39,7 +39,7 @@
       "purpose": "Check the harmless --help path reproduces the loadable's published option and supported-flag documentation without issuing filesystem ioctls.",
       "script": "chattr --help",
       "expected_status": 0,
-      "stdout": "Change file attributes on a Linux filesystem.\n\n    chattr [-R] [+-=]MODE file...\n\n    +flags  add attributes      -flags  remove attributes\n    =flags  set exactly         -R      recurse into directories\n\nFlags: a append, i immutable, A no-atime, d no-dump, s secure-delete,\n       u undeletable, S sync, D dirsync, c compress, j data-journal,\n       t no-tail, T top-of-dir, e extents, C no-COW.\ni and a require CAP_LINUX_IMMUTABLE; some filesystems support no flags.\n",
+      "stdout": "Change file attributes on a Linux filesystem.\n\n    chattr [-RVf] [-v VERSION] [-p PROJECT] [+-=]FLAGS FILE...\n\n    +flags  add attributes      -flags  remove attributes\n    =flags  set exactly         -R      recurse into directories\n    -V      say what is set     -f      no messages about files\n    -v N    set the version     -p N    set the project number\n\nFlags: a append, i immutable, A no-atime, d no-dump, s secure-delete,\n       u undeletable, S sync, D dirsync, c compress, j data-journal,\n       t no-tail, T top-of-dir, e extents, C no-COW, x DAX, F casefold,\n       P project hierarchy.\ni and a require CAP_LINUX_IMMUTABLE; some filesystems support no flags.\n",
       "stderr": "empty"
     },
     {
@@ -65,6 +65,17 @@
       "kind": "deferred",
       "purpose": "Compare missing operands/paths, mixed valid and invalid path lists, unsupported ioctl behavior, and symlink target handling while retaining independent GNU exit-status and diagnostic evidence.",
       "reason": "A future disposable VM or reviewed closed ioctl mock is needed to control supported versus unsupported filesystem responses and safely assert partial effects and symlink behavior against GNU e2fsprogs. No chattr operation was executed in this suite."
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "-V, -f, -v and -p, and wrong ones",
+      "requires": [
+        "chattr"
+      ],
+      "script": "set +e\nmkdir d; echo a>f\nfor a in \"\" \"+z f\" \"-v x f\" \"-p x f\" \"-v\" \"=\" \"f\" \"+i\" \"-a nosuch\" \"+d-i f\" \"-f +z f\" \"-Rf +A nosuch d\" \"-V +A d\" \"-RVd d\" \"-v5 f\" \"+i-i f\" \"f +d\" \"=A +d f\" \"-R\" \"+A-A d\"; do echo \"-- $a\"; chattr $a 2>&1; echo $?; done; lsattr -dl d\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
