@@ -317,6 +317,16 @@ zcat_wants_gzip (WORD_LIST *list)
     return 0;
 }
 
+/* gzip -cd does not read compressed data that somebody types. */
+static int
+zcat_terminal (int force)
+{
+    if (force || !isatty (STDIN_FILENO)) return 0;
+    bz_error (0, "compressed data not read from a terminal. Use -f to force decompression.");
+    fputs ("For help, type: gzip -h\n", stderr);
+    return 1;
+}
+
 int
 zcat_builtin (WORD_LIST *list)
 {
@@ -373,6 +383,7 @@ zcat_builtin (WORD_LIST *list)
     }
     if (g.noperands == 0) {
         bos_getopt_free (&g);
+        if (zcat_terminal (force)) return EXECUTION_FAILURE;
         enum bz_result result = bz_pump (STDIN_FILENO, "stdin", force, quiet);
         return result == BZ_OK ? EXECUTION_SUCCESS : result == BZ_WARNING ? 2 : EXECUTION_FAILURE;
     }
@@ -382,6 +393,7 @@ zcat_builtin (WORD_LIST *list)
         const char *path = g.operands[i];
         char *shown = NULL;
         int is_stdin = !strcmp (path, "-");
+        if (is_stdin && zcat_terminal (force)) { rc = EXECUTION_FAILURE; break; }
         int fd = is_stdin ? STDIN_FILENO : bz_open (path, suffix, &shown);
         if (fd < 0) {
             bz_error (0, "%s: %s", shown ? shown : path, strerror (errno));

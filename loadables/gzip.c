@@ -382,9 +382,13 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         close(in); return 2;
     }
     struct stat lst;
-    if (!o->force && ((from_stdin && o->decode && isatty(0)) || (filter && !o->decode && !o->test && isatty(1)))) {
-        builtin_error("refusing compressed data on a terminal; use -f to override");
-        if (in) close(in); return 1;
+    /* GNU gzip looks only when it reads standard input: gzip -c FILE writes. */
+    if (from_stdin && !o->force && isatty(o->decode || o->test ? 0 : 1)) {
+        int read = o->decode || o->test;
+        builtin_error("compressed data not %s a terminal. Use -f to force %scompression.",
+                      read ? "read from" : "written to", read ? "de" : "");
+        fputs("For help, type: gzip -h\n", stderr);
+        return 1;
     }
     char *dest = NULL, *temp = NULL;
     FILE *spool_in = NULL, *spool_out = NULL;
@@ -477,7 +481,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     if (o->verbose && !from_stdin && (!o->decode || header_len)) { fprintf(stderr, "%s:\t", file); fflush(stderr); }
     rc = o->decode ? gzip_decode(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
         bgz_encode_flags(src, dst, o->level, save_name ? base : NULL,
-                         save_name ? (unsigned long)st.st_mtime : 0, o->rsyncable);
+                         o->name != 0 && S_ISREG(st.st_mode) ? (unsigned long)st.st_mtime : 0, o->rsyncable);
     if (rc == GZIP_ZIP_MORE) {
         if (!o->quiet) builtin_error("%s has more than one entry%s", file, filter ? "--rest ignored" : " -- unchanged");
         warned = 1;
