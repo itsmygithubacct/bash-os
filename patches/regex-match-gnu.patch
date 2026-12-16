@@ -1,0 +1,18 @@
+--- lib/sh/shmatch.c
++++ lib/sh/shmatch.c
+@@ -33,7 +33,15 @@
+ #include "bashansi.h"
+ 
+ #include <stdio.h>
++/* Bash-OS: `[[ string =~ re ]]' as Debian's bash matches it. Outside glibc the
++   C library's own matcher has no [.x.] or [=x=], takes no \< or \w and words
++   its errors differently, so use the GNU engine that grep and sed use.
++   BASHOS_PORTABLE_REGEX selects it on glibc too. */
++#if defined (__GLIBC__) && !defined (BASHOS_PORTABLE_REGEX)
+ #include <regex.h>
++#else
++#include "../../builtins/sed-regex.h"
++#endif
+ 
+ #include "shell.h"
+ #include "variables.h"
