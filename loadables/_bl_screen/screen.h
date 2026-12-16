@@ -59,6 +59,8 @@ typedef struct bls_win bls_win;
 int   bls_init(void);          /* open tty, raw+altscreen+hide-cursor, alloc
                                   screens, install restore-on-exit. 0/-1. */
 void  bls_end(void);           /* restore (idempotent; also on signal/atexit) */
+void  bls_use_alt_screen(int on); /* before bls_init: 0 draws on the normal screen
+                                     and leaves the last frame in view. Default 1. */
 int   bls_lines(void);         /* rows (re-queried on SIGWINCH) */
 int   bls_cols(void);          /* cols */
 int   bls_resized(void);       /* test-and-clear: did a SIGWINCH arrive? */

@@ -1567,10 +1567,11 @@ bpw_tty_open (bpw_tty_session *s, const char *prompt)
   if (tcgetattr (s->fd, &s->saved) < 0) return -1;
   s->have_termios = 1;
   {
+    /* The terminal keeps editing the line, so erase and kill work and
+       Ctrl-D ends the input. */
     struct termios newt = s->saved;
-    newt.c_lflag &= ~(ECHO | ICANON);
-    newt.c_cc[VMIN] = 1;
-    newt.c_cc[VTIME] = 0;
+    newt.c_lflag &= ~(ECHO | ECHONL);
+    newt.c_lflag |= ICANON;
     if (tcsetattr (s->fd, TCSAFLUSH, &newt) < 0) return -1;
   }
   if (prompt && *prompt)
@@ -2519,6 +2520,129 @@ auth_failure:
 done:
   run_unwind_frame ("passwd change authentication");
   return rc;
+}
+
+/* One line of standard input that is not a terminal, with the prompt on
+   standard error: `printf 'PW\nPW\n' | passwd USER'.  -2: end of input. */
+static int
+bpw_read_stdin_password (const char *prompt, unsigned char **out, size_t *out_len)
+{
+  fputs (prompt, stderr);
+  fflush (stderr);
+  unsigned char *buf = mmap (NULL, BPW_MAX_PASSWORD, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (buf == MAP_FAILED) return -1;
+  (void) mlock (buf, BPW_MAX_PASSWORD);
+  size_t len = 0;
+  int rc = 0;
+  for (;;)
+    {
+      unsigned char c;
+      ssize_t r = read (STDIN_FILENO, &c, 1);
+      if (r < 0 && errno == EINTR) { bpw_check_signals (); continue; }
+      if (r == 0 && !len) { rc = -2; break; }
+      if (r < 0) { rc = -1; break; }
+      if (r == 0 || c == '\n') break;
+      if (len >= BPW_MAX_PASSWORD) { errno = E2BIG; rc = -1; break; }
+      buf[len++] = c;
+    }
+  if (rc) { bpw_release_tty_password (buf); return rc; }
+  *out = buf;
+  *out_len = len;
+  return 0;
+}
+
+static int
+bpw_read_login_password (const char *prompt, unsigned char **out, size_t *out_len)
+{
+  if (!isatty (STDIN_FILENO)) return bpw_read_stdin_password (prompt, out, out_len);
+  return bpw_read_tty_password (prompt, out, out_len);
+}
+
+/* passwd [LOGIN] as Debian's: an ordinary user proves the current password
+   first, root does not; then the new one twice.  Exit 10 when the password
+   stays as it was, 1 for an account the caller may not change. */
+static int
+bpw_login_cmd (const char *name)
+{
+  struct passwd *caller = name ? NULL : getpwuid (getuid ());
+  char own[sizeof ((bpw_user *) 0)->name];
+  if (!name)
+    {
+      if (!caller) { bpw_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
+      snprintf (own, sizeof own, "%s", caller->pw_name);
+      name = own;
+    }
+  bpw_user u;
+  if (bpw_require_user (name, &u, 1) < 0) return EXECUTION_FAILURE;
+  if (getuid () && getuid () != u.uid)
+    {
+      bpw_error ("You may not view or modify password information for %s.", u.name);
+      return EXECUTION_FAILURE;
+    }
+  /* Never ask for a password that cannot be checked or replaced. */
+  if (geteuid () && access (bpw_shadow_path (), R_OK | W_OK) < 0)
+    {
+      bpw_error ("Permission denied: only root can change passwords on this system");
+      bpw_error ("password unchanged");
+      return EXECUTION_FAILURE;
+    }
+  bpw_change_state state = { .auth = { .fd = -1 }, .secret = { -1, 0, 0 }, .old = NULL };
+  unsigned char *pw = NULL;
+  size_t len = 0;
+  int r, changed = 0;
+  begin_unwind_frame ("passwd login change");
+  add_unwind_protect (bpw_change_cleanup, &state);
+  add_unwind_protect (bpw_unwind_password, &pw);
+  if (getuid ())
+    {
+      fprintf (stderr, "Changing password for %s.\n", u.name);
+      if (bpw_read_login_password ("Current password: ", &state.old, &len) < 0
+          || bpw_check_lockout (u.name) < 0
+          || bpw_shadow_phc_capture (u.name, state.auth.phc, sizeof state.auth.phc, &state.auth))
+        goto done;
+      r = bpw_verify_secret (state.old, len, state.auth.phc);
+      if (r == 1) bpw_record_failure (u.name);
+      if (r) goto done;
+      bpw_record_success (u.name);
+    }
+  for (int tries = 0; tries < 3 && !changed; tries++)
+    {
+      unsigned char *again = NULL;
+      size_t again_len = 0;
+      r = bpw_read_login_password ("New password: ", &pw, &len);
+      if (!r)
+        {
+          r = bpw_read_login_password ("Retype new password: ", &again, &again_len);
+          int same = !r && len == again_len && !memcmp (pw, again, len);
+          bpw_release_tty_password (again);
+          if (!r && !same)
+            { fputs ("Sorry, passwords do not match.\n", stderr); break; }
+        }
+      if (r)
+        { fputs ("Password change has been aborted.\n", stderr); break; }
+      if (!len)
+        {
+          fputs ("No password has been supplied.\n", stderr);
+          bpw_unwind_password (&pw);
+          continue;
+        }
+      char phc[512];
+      if (bpw_hash_secret (pw, len, phc, sizeof phc) < 0
+          || bpw_shadow_set_transaction_checked (u.name, phc, 1, getuid () ? &state.auth : NULL))
+        break;
+      changed = 1;
+    }
+done:
+  run_unwind_frame ("passwd login change");
+  if (changed)
+    {
+      fputs ("passwd: password updated successfully\n", stderr);
+      return EXECUTION_SUCCESS;
+    }
+  bpw_error ("Authentication token manipulation error");
+  bpw_error ("password unchanged");
+  return 10;
 }
 
 /* Scan the private account databases rather than NSS when assigning IDs. */
@@ -3616,7 +3740,8 @@ bpw_options (WORD_LIST *list)
         }
     }
   int aging = ag.set[0] || ag.set[1] || ag.set[2] || ag.set[3];
-  if (noperands > 1 || (status && (actions || aging)) || (!status && noperands == 0))
+  if (noperands > 1 || (status && (actions || aging))
+      || (noperands == 0 && (actions || aging)))
     return bpw_option_usage ();
   if (status)
     {
@@ -3625,11 +3750,7 @@ bpw_options (WORD_LIST *list)
       WORD_LIST wl = { .next = NULL, .word = &wd };
       return bpw_status (&wl);
     }
-  if (!actions && !aging)
-    {
-      bpw_error ("use `passwd change [LOGIN]' to change a password");
-      return bpw_option_usage ();
-    }
+  if (!actions && !aging) return bpw_login_cmd (operand[0]);
   if (getuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
   const char *name = operand[0];
   bpw_user target;
@@ -3645,7 +3766,7 @@ bpw_options (WORD_LIST *list)
 static int
 bpw_dispatch (WORD_LIST *list)
 {
-  if (!list) { builtin_usage (); return EX_USAGE; }
+  if (!list) return bpw_login_cmd (NULL);
   const char *cmd = list->word->word;
   if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0)
     return bpw_help ();
@@ -3674,8 +3795,8 @@ bpw_dispatch (WORD_LIST *list)
   for (WORD_LIST *w = args; w; w = w->next)
     if (w->word->word[0] == '-' && w->word->word[1])
       return bpw_options (list);
-  bpw_error ("unknown subcommand: %s", cmd);
-  return EX_USAGE;
+  if (args) return bpw_option_usage ();
+  return bpw_login_cmd (cmd);
 }
 
 static void
@@ -3734,6 +3855,10 @@ passwd_builtin (WORD_LIST *list)
 char *passwd_doc[] = {
   "Password and account management for bash-os.",
   "",
+  "    passwd [LOGIN]",
+  "        Change a password: your own, after the current one, or as root",
+  "        any account's.  An account named like a subcommand below is",
+  "        reached with `passwd -- LOGIN'.",
   "    passwd -S|--status [USER]",
   "        Print the password state and aging fields.",
   "    passwd -l|--lock|-u|--unlock|-e|--expire|-d|--delete USER",
@@ -3777,6 +3902,6 @@ struct builtin passwd_struct = {
   passwd_builtin,
   BUILTIN_ENABLED,
   passwd_doc,
-  "passwd add|change|set|delete|lock|unlock|list|expire|info|verify|verify-fd ...",
+  "passwd [LOGIN] | add|change|set|delete|lock|unlock|list|expire|info|verify|verify-fd ...",
   0
 };

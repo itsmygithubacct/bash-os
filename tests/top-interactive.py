@@ -43,7 +43,7 @@ def run(command, keys=(), wait=8.0):
 
     with tempfile.TemporaryDirectory(prefix="bash-os-top-") as root:
         process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c", command], cwd=root,
-                                   env={"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C"},
+                                   env={"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C", "HOME": root},
                                    stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
         os.close(slave)
         out = bytearray()
@@ -76,12 +76,14 @@ def run(command, keys=(), wait=8.0):
     return bytes(out), status
 
 
+END = b"\033[?25h\033[999;1H"
+START = b"\033[H\033[2J"
 SEQ = re.compile(rb"\033\[([0-9;?]*)([A-Za-z])|\033[()][0-9A-Za-z]|\033[=>]|[\r\n]|[^\033\r\n]+")
 
 
 def screen(raw):
-    """The rows of the last screen drawn before top left it (?1049l)."""
-    raw = raw.split(b"\033[?1049l", 1)[0]
+    """The rows of the last screen drawn before top ended (cursor shown)."""
+    raw = raw.split(END, 1)[0]
     grid = [[" "] * COLS for _ in range(ROWS)]
     row = col = 0
     for m in SEQ.finditer(raw):
@@ -119,14 +121,14 @@ def pids(rows):
 
 def ids(raw):
     """S, B and top's status, printed by the command after top ends."""
-    m = re.search(rb"IDS (\d+) (\d+) (\d+)", raw.split(b"\033[?1049l", 1)[-1])
+    m = re.search(rb"IDS (\d+) (\d+) (\d+)", raw.split(END, 1)[-1])
     return tuple(int(v) for v in m.groups()) if m else None
 
 
 class TopSelection(unittest.TestCase):
     """S is an idle sleep, B a busy loop; both belong to this user."""
 
-    def top(self, options, keys=()):
+    def top(self, options, keys=(), last=False):
         command = ("sleep 300 & S=$!; while :; do :; done & B=$!; sleep 1; top "
                    + options + "; rc=$?; kill $S $B; printf 'IDS %s %s %s\\n' $S $B $rc")
         raw, status = run(command, keys)
@@ -135,7 +137,7 @@ class TopSelection(unittest.TestCase):
         self.assertIsNotNone(found, raw[-400:])
         s, b, rc = found
         self.assertEqual(rc, 0)
-        rows = screen(raw)
+        rows = screen(raw.split(START)[-1] if last else raw)
         shown = pids(rows)
         self.assertIsNotNone(shown, rows)
         return rows, shown, s, b
@@ -144,7 +146,7 @@ class TopSelection(unittest.TestCase):
         """r82-a2-007: top -p PID lists only that task and counts one."""
         rows, shown, s, _ = self.top("-n 1 -d 1 -p $S")
         self.assertEqual(shown, [s])
-        self.assertIn(" procs 1 ", rows[0])
+        self.assertTrue(rows[1].startswith("Tasks:   1 total,"), rows)
         # S's long command line is cut at the edge, not wrapped onto row 2.
         header = next(i for i, r in enumerate(rows) if r.lstrip().startswith("PID USER"))
         self.assertEqual(len([r for r in rows[header + 1:] if r.strip()]), 1, rows)
@@ -168,9 +170,49 @@ class TopSelection(unittest.TestCase):
         """r82-a3-004: -i, and the i key, hide the idle sleep."""
         _, shown, _, b = self.top("-n 1 -d 1 -i -p $S,$B")
         self.assertEqual(shown, [b])
-        rows, shown, _, b = self.top("-n 2 -d 9 -p $S,$B", ["i"])
+        _, shown, _, b = self.top("-n 2 -d 9 -p $S,$B", ["i"])
         self.assertEqual(shown, [b])
-        self.assertIn("idle tasks hidden", "\n".join(rows))
+
+    def test_layout(self):
+        """r134-a5-030: the summary and columns of procps top."""
+        rows, _, _, _ = self.top("-n 1 -p $S,$B")
+        self.assertRegex(rows[0], r"^top - \d\d:\d\d:\d\d up .*, +\d+ users?,  load average: ")
+        self.assertEqual(rows[1], "Tasks:   2 total,   1 running,   1 sleeping,   0 stopped,   0 zombie")
+        self.assertRegex(rows[2], r"^%Cpu\(s\): *[\d.]+ us, .* st$")
+        self.assertRegex(rows[3], r"^MiB Mem : .* total, .* free, .* used, .* buff/cache$")
+        self.assertRegex(rows[4], r"^MiB Swap: .* total, .* free, .* used\. .* avail Mem$")
+        self.assertEqual(rows[5], "")
+        self.assertEqual(rows[6], "    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND")
+
+    def test_delays(self):
+        """r134-a5-032, r134-a6-013: fractions of a second, with or without a 0."""
+        for delay in (".2", "0.5", "0"):
+            _, shown, s, _ = self.top(f"-n 3 -d {delay} -p $S")
+            self.assertEqual(shown, [s])
+
+    def test_width(self):
+        """r134-a6-014: -w limits the line; a column that does not fit is left out."""
+        rows, _, _, _ = self.top("-n 1 -w 60 -p $S")
+        self.assertLessEqual(max(map(len, rows)), 60)
+        self.assertTrue(rows[6].endswith(" %CPU"), rows[6])
+
+    def test_summary_keys(self):
+        """l, t, m and 1 change the summary."""
+        rows, _, _, _ = self.top("-n 5 -d 60 -p $S", ["l", "t", "m", "1"])
+        self.assertTrue(rows[0].startswith("Tasks:"), rows)
+        self.assertRegex(rows[1], r"^%Cpu0 +: +[\d.]+/[\d.]+ +\d+\[[| ]+\]$")
+        self.assertTrue(any(re.match(r"MiB Swap: *[\d.]+/[\d.]+ +\[", r) for r in rows), rows)
+
+    def test_fields_and_tree(self):
+        """f adds a field; V indents a child below its parent."""
+        rows, _, _, _ = self.top("-n 3 -d 60 -p $$,$S", ["V", "f\033[F d q".replace(" ", "")])
+        self.assertTrue(rows[6].rstrip().endswith("nsTIME"), rows)
+        self.assertTrue(any("`- sleep" in r for r in rows), rows)
+
+    def test_saved_settings(self):
+        """W keeps the settings; the next top starts with them."""
+        rows, _, _, _ = self.top("-d 60 -p $S; top -n 1 -d 60 -p $S", ["l", "W", "q"], last=True)
+        self.assertTrue(rows[0].startswith("Tasks:"), rows)
 
 
 if __name__ == "__main__":

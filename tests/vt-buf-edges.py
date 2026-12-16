@@ -40,6 +40,19 @@ def run(script, env=None, rc=0):
 
 with tempfile.TemporaryDirectory(prefix="vt-buf-edges-") as tmp:
     d = Path(tmp)
+    # vt diff -A: every cell styled, wide characters and the short gaps
+    # that are drawn again, up to the last cell of the screen.
+    run(r"""
+vt new -h v -W 6 -H 2
+vt diff "$v" >/dev/null
+vt feed "$v" $'\e[38;2;200;201;202;48;2;1;2;3;1;2;3;4;5;7;9mabcdef\e[2;1H日本語'
+vt diff "$v" -A >/dev/null
+vt feed "$v" $'\e[1;1HX\e[1;6HY'
+got=${ vt diff "$v" -A; }
+[[ "$got" == $'\e[1;1H'*X*bcde*Y$'\e[0m' ]]
+vt free "$v"
+""")
+
     run(r"""
 vt new -h v -W 8 -H 2
 vt feed "$v" $'\e[c'

@@ -2255,67 +2255,66 @@ bvt_response_cmd (WORD_LIST *args)
     return EXECUTION_SUCCESS;
 }
 
+/* Whether a cell differs from what the last diff or render showed. Equal
+   arena offset and count mean the same combiners (slots never change), so
+   at worst a cell rewritten with the same sequence is drawn again. */
+static int
+bvt_cell_changed (const bvt_t *t, int r, int c)
+{
+    size_t i = (size_t) r * (size_t) t->cols + (size_t) c;
+    return !bvt_cell_visual_equal (&t->grid[i], &t->prev_grid[i]);
+}
+
+/* An unchanged gap this short is drawn again: moving the cursor over it
+   takes more bytes, and a typed line arrives in one piece. */
+#define BVT_DIFF_GAP 4
+
 /* 3i: diff render — emit only changed cells with ANSI cursor positioning,
-   then snapshot grid → prev_grid for next diff. */
+   then snapshot grid → prev_grid for next diff. -A writes their colours
+   and attributes too. */
 static int
 bvt_diff_cmd (WORD_LIST *args)
 {
-    if (!args) { builtin_error ("diff: HANDLE [-F FD]"); return EX_USAGE; }
+    if (!args) { builtin_error ("diff: HANDLE [-A] [-F FD]"); return EX_USAGE; }
     bvt_t *t = bvt_get (args->word->word);
     if (!t) { builtin_error ("diff: bad handle"); return EX_USAGE; }
     /* Stage 13: auto-flush like render. */
     bvt_emit_cluster (t);
-    int fd = STDOUT_FILENO;
+    int fd = STDOUT_FILENO, ansi = 0;
     for (WORD_LIST *p = args->next; p; p = p->next) {
-        if (strcmp (p->word->word, "-F") == 0 && p->next) {
+        if (strcmp (p->word->word, "-A") == 0) ansi = 1;
+        else if (strcmp (p->word->word, "-F") == 0 && p->next) {
             fd = atoi (p->next->word->word); p = p->next;
         }
     }
-    /* Build output buffer. For each row, find runs of changed cells;
-       emit cursor-position + characters + reset. Skip whole-row no-change.
-       3h: skip CONT cells (wide-char continuation), encode UTF-8.
-       A cell can hold a base plus BVT_CLUSTER_MAX_COMBINERS combiners, so
-       a flat 32 bytes per cell is not enough for that encoding. */
-    size_t cell_room = 48 + bvt_cell_utf8_room ();
-    size_t cap = (size_t) t->rows * (size_t) t->cols * cell_room + 64;
-    char *out = malloc (cap);
-    if (!out) return EXECUTION_FAILURE;
-    size_t off = 0;
+    char *out = NULL;
+    size_t cap = 0, off = 0;
+    bvt_cell style;
+    bvt_clear_cell (&style);
     for (int r = 0; r < t->rows; r++) {
         int c = 0;
         while (c < t->cols) {
-            bvt_cell *cur = &t->grid[r * t->cols + c];
-            bvt_cell *prev = &t->prev_grid[r * t->cols + c];
-            /* Stage 14: same arena offset + count == same combiner
-               sequence (arena slots are immutable once allocated; a
-               new alloc gets a new offset). False positive only if a
-               cell is rewritten with the identical sequence — the
-               redraw is visually a no-op so harmless. */
-            if (bvt_cell_visual_equal (cur, prev)) {
-                c++; continue;
-            }
-            /* Emit cursor position + run. */
-            int run_start = c;
-            while (c < t->cols) {
-                bvt_cell *cur2 = &t->grid[r * t->cols + c];
-                bvt_cell *prev2 = &t->prev_grid[r * t->cols + c];
-                if (bvt_cell_visual_equal (cur2, prev2)) break;
-                c++;
-            }
-            if (off >= cap) break;
-            {
-                size_t room = cap - off;
-                int wrote = snprintf (out + off, room, "\033[%d;%dH", r + 1, run_start + 1);
-                if (wrote < 0 || (size_t) wrote >= room) break;
-                off += (size_t) wrote;
-            }
-            for (int k = run_start; k < c; k++) {
+            if (!bvt_cell_changed (t, r, c)) { c++; continue; }
+            /* A run of changed cells, with the short gaps in it. */
+            int start = c, end = ++c;
+            for (; c < t->cols && c - end <= BVT_DIFF_GAP; c++)
+                if (bvt_cell_changed (t, r, c)) end = c + 1;
+            char move[32];
+            int n = snprintf (move, sizeof move, "\033[%d;%dH", r + 1, start + 1);
+            if (bvt_buf_append_mem (&out, &cap, &off, move, (size_t) n) < 0) goto fail;
+            for (int k = start; k < end; k++) {
                 bvt_cell *cell = &t->grid[r * t->cols + k];
                 if (cell->flags & BVT_CELL_FLAG_CONT) continue;     /* skip wide-char cont */
-                off = bvt_render_cell_to_buf (t, cell, out, off, cap);
+                if ((ansi && bvt_render_style (t, cell, &style, &out, &cap, &off) < 0) ||
+                    bvt_render_cell_append (t, cell, &out, &cap, &off) < 0)
+                    goto fail;
             }
+            c = end;
         }
     }
+    if (ansi && !bvt_cell_style_is_default (&style) &&
+        bvt_buf_append_mem (&out, &cap, &off, "\033[0m", 4) < 0)
+        goto fail;
     /* Snapshot. */
     memcpy (t->prev_grid, t->grid, (size_t) (t->rows * t->cols) * sizeof (bvt_cell));
     size_t wpos = 0;
@@ -2326,6 +2325,9 @@ bvt_diff_cmd (WORD_LIST *args)
     }
     free (out);
     return EXECUTION_SUCCESS;
+fail:
+    free (out);
+    return EXECUTION_FAILURE;
 }
 
 static int
@@ -2696,7 +2698,7 @@ char *vt_doc[] = {
     "        post-attach changes.",
     "    vt render H [-A] [-F FD]",
     "        Dump current grid as text; -A preserves cell SGR attributes.",
-    "    vt diff H [-F FD]",
+    "    vt diff H [-A] [-F FD]",
     "        Emit only changed cells (since last diff/render snapshot)",
     "        with cursor positioning. Used by bash-screen for redraws.",
     "    vt title H [-V VAR]",
