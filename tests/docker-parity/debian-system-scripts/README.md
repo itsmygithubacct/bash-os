@@ -13,3 +13,5 @@ tests/parity-bash-os/debian-tools/rebuild-image.sh
 tests/docker-parity/debian-system-scripts/collect.sh
 tests/docker-parity/debian-system-scripts/run-parity.sh
 ```
+
+The run happens in the tmux session `parity-system`, with progress on top, Debian's output of the current case at the lower left and bash-os's at the lower right. From a terminal the script attaches to it. Otherwise use `tmux attach -t parity-system`. Detaching (Ctrl-b d) does not stop the run, and the script still returns its exit status. Set `PARITY_TMUX=0` for plain output.
