@@ -388,14 +388,15 @@ locale_keyword (const char *k, int show_cat, int show_key)
     { NULL, NULL, 0 }
   };
   int whole_time = !strcmp (k, "LC_TIME");
-  int us_time = en_us_locale (effective_locale ("TIME"));
+  const char *time_locale = effective_locale ("TIME");
+  int time_utf8 = recognized_locale (time_locale) && is_utf8_locale (time_locale);
+  int us_time = en_us_locale (time_locale);
   for (int i = 0; tkw[i].key; i++)
     {
       if (!whole_time && strcmp (k, tkw[i].key)) continue;
       const char *val = tkw[i].val;
-      if (!val) val = locale_charmap ();
-      else if (!strcmp (tkw[i].key, "time-era-entries") && recognized_locale (effective_locale ("TIME"))
-               && is_utf8_locale (effective_locale ("TIME")))
+      if (!val) val = time_utf8 ? "UTF-8" : "ANSI_X3.4-1968";
+      else if (!strcmp (tkw[i].key, "time-era-entries") && time_utf8)
         val = "S";
       if (us_time) val = locale_us_keyword (tkw[i].key, val);
       if (show_cat && (!whole_time || i == 0)) puts ("LC_TIME");
