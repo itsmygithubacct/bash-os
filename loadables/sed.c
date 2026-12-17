@@ -91,6 +91,9 @@
 #include <sys/types.h>
 #include <fcntl.h>
 #include <sys/random.h>
+#include <sys/ioctl.h>
+#include <poll.h>
+#include <termios.h>
 #include <signal.h>
 #include <stdarg.h>
 
@@ -3041,7 +3044,7 @@ bs_follow (const char *path)
 typedef struct {
     FILE *fp;
     const char *const *files;
-    int count, next, owned, use_stdin, seekable, error, buffer_output;
+    int count, next, owned, use_stdin, seekable, raw_tty, error, buffer_output;
     const char *name;
     char *resolved;      /* --follow-symlinks name of the current operand */
     bs_output *out;
@@ -3118,7 +3121,12 @@ bs_input_open (bs_input *in)
         }
         in->owned = 1;
         in->seekable = lseek (fd, 0, SEEK_CUR) != (off_t) -1;
-        if (bs_unbuffered) setvbuf (in->fp, NULL, _IONBF, 0);
+        struct termios settings;
+        in->raw_tty = isatty (fd) && tcgetattr (fd, &settings) == 0
+            && !(settings.c_lflag & ICANON);
+        /* A raw terminal can return several lines in one read. Leave
+           subsequent input queued for the terminal's next reader. */
+        if (bs_unbuffered || in->raw_tty) setvbuf (in->fp, NULL, _IONBF, 0);
         if (in->buffer_output && fflush (stdout) == 0) {
             int outfd = dup (STDOUT_FILENO);
             in->buffered = outfd < 0 ? NULL : fdopen (outfd, "w");
@@ -3144,11 +3152,47 @@ bs_input_read (bs_input *in, char **line, size_t *cap)
     }
 }
 
+/* A raw tty has no canonical EOF marker. Test its queue without
+   consuming a byte that another command may need after sed quits. */
+static int
+bs_raw_tty_peek (bs_input *in)
+{
+    int fd = fileno (in->fp);
+    struct termios settings;
+    struct pollfd ready = { fd, POLLIN, 0 };
+    int timeout = -1, raw_threshold = 0;
+    if (tcgetattr (fd, &settings) == 0) {
+        if (settings.c_cc[VMIN] == 0)
+            timeout = settings.c_cc[VTIME] * 100;
+        else if (settings.c_cc[VMIN] > 1) {
+            /* poll can wait for VMIN bytes, but a one-byte read would
+               succeed sooner. Recheck the queue without changing VMIN. */
+            timeout = 50;
+            raw_threshold = 1;
+        }
+    }
+    for (;;) {
+        int available;
+        if (bs_interrupted ()) return EOF;
+        if (ioctl (fd, FIONREAD, &available) < 0) break;
+        if (available > 0) return 0;
+        int rc = poll (&ready, 1, timeout);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0 || ioctl (fd, FIONREAD, &available) < 0) break;
+        if (available > 0) return 0;
+        if (rc != 0 || !raw_threshold) return EOF;
+    }
+    builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
+    in->error = 4;
+    return EOF;
+}
+
 /* Check for another record without removing it from sed's input stream.
    On a pipe, the byte has already been read from the descriptor. */
 static int
 bs_input_peek (bs_input *in)
 {
+    if (in->raw_tty) return bs_raw_tty_peek (in);
     int ch = getc (in->fp);
     if (ch != EOF) ungetc (ch, in->fp);
     return ch;
