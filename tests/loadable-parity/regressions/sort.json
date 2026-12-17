@@ -410,9 +410,10 @@
       "kind": "parity",
       "purpose": "Compress spilled runs.",
       "requires": [
-        "sort"
+        "sort",
+        "gzip"
       ],
-      "script": "cat > compressor <<'EOF'\n#!/bin/sh\ntouch \"used${1:-write}\"\nexec gzip \"$@\"\nEOF\nchmod +x compressor\nseq 10000 -1 1 > in\nsort -n -S 16k --compress-program=\"$PWD/compressor\" -T . in > out\nseq 10000 > expected\ncmp expected out\ntest -f usedwrite\ntest -f used-d\nrc=0\nsort -S 16k -T . --compress-program=/bin/false in >/dev/null 2>/dev/null || rc=$?\ntest \"$rc\" = 2",
+      "script": "cat > compressor <<'EOF'\n#!/bin/sh\n: > \"used${1:-write}\"\nexec /usr/bin/gzip \"$@\"\nEOF\nchmod +x compressor\nseq 10000 -1 1 > in\nsort -n -S 16k --compress-program=\"$PWD/compressor\" -T . in > out\nseq 10000 > expected\ncmp expected out\ntest -f usedwrite\ntest -f used-d\ncat > failure <<'EOF'\n#!/bin/sh\n/usr/bin/cat >/dev/null\nexit 7\nEOF\nchmod +x failure\nrc=0\nsort -S 16k -T . --compress-program=\"$PWD/failure\" in >/dev/null 2>/dev/null || rc=$?\ntest \"$rc\" = 2",
       "expected_status": 0,
       "stderr": "exact"
     },
