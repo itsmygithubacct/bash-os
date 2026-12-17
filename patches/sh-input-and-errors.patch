@@ -1,0 +1,225 @@
+--- shell.c
++++ shell.c
+@@ -838,7 +838,17 @@
+     {
+       /* In this mode, bash is reading a script from stdin, which is a
+ 	 pipe or redirected file. */
+-      default_buffered_input = fileno (stdin);	/* == 0 */
++      default_buffered_input = fileno (stdin);
++      /* Dash reads ahead independently of fd 0 redirections. */
++      if (bashos_dash_mode)
++        {
++          int fd = fcntl (default_buffered_input, F_DUPFD, 10);
++          if (fd >= 0)
++            {
++              SET_CLOSE_ON_EXEC (fd);
++              default_buffered_input = fd;
++            }
++        }
+       read_from_stdin = 1;
+     }
+   else if (top_level_arg_index == argc)		/* arg index before startup files */
+--- input.c
++++ input.c
+@@ -390,6 +390,8 @@
+     }
+ 
+   size = (fd_is_seekable (fd)) ? min (sb.st_size, MAX_INPUT_BUFFER_SIZE) : 1;
++  if (bashos_dash_mode && fd == default_buffered_input && !isatty (fd))
++    size = 8192;
+   if (size == 0)
+     size = 1;
+   buffer = (char *)xmalloc (size);
+--- builtins/evalstring.c
++++ builtins/evalstring.c
+@@ -319,11 +319,14 @@
+ int
+ parse_and_execute (char *string, const char *from_file, int flags)
+ {
+-  int code, lreset, ignore_return;
++  int code, lreset, ignore_return, dash_fatal_syntax;
+   volatile int should_jump_to_top_level, last_result;
+   COMMAND *volatile command;
+   volatile sigset_t pe_sigmask;
+ 
++  dash_fatal_syntax = bashos_dash_mode && interactive_shell == 0 &&
++    executing_command_builtin == 0 &&
++    (this_shell_builtin == source_builtin || this_shell_builtin == eval_builtin);
+   parse_prologue (string, flags, PE_TAG);
+ 
+   parse_and_execute_level++;
+@@ -594,9 +597,10 @@
+ 	{
+ 	  last_result = EX_BADUSAGE;	/* was EXECUTION_FAILURE */
+ 
+-	  if (interactive_shell == 0 && this_shell_builtin &&
+-	      (this_shell_builtin == source_builtin || this_shell_builtin == eval_builtin) &&
+-	      last_command_exit_value == EX_BADSYNTAX && posixly_correct && executing_command_builtin == 0)
++	  if (dash_fatal_syntax ||
++              (interactive_shell == 0 && this_shell_builtin &&
++               (this_shell_builtin == source_builtin || this_shell_builtin == eval_builtin) &&
++               last_command_exit_value == EX_BADSYNTAX && posixly_correct && executing_command_builtin == 0))
+ 	    {
+ 	      should_jump_to_top_level = 1;
+ 	      code = ERREXIT;
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -428,8 +428,15 @@
+ 	  /* Found format specification, skip to field width. We check for
+ 	     alternate form for possible later use. */
+ 	  for (; *fmt && strchr(SKIP1, *fmt); ++fmt)
+-	    if (*fmt == '#')
+-	      altform++;
++            {
++              if (bashos_dash_mode && *fmt == '\'')
++                {
++                  builtin_error ("%.*s: invalid directive", (int)(fmt - start + 1), start);
++                  PRETURN (EX_BADUSAGE);
++                }
++              if (*fmt == '#')
++                altform++;
++            }
+ 
+ 	  /* Skip optional field width. */
+ 	  if (*fmt == '*')
+@@ -503,7 +510,7 @@
+ 	    }
+ 
+ 	  convch = *fmt;
+-	  if (bashos_dash_mode && strchr ("qQ(", convch))
++	  if (bashos_dash_mode && strchr ("qQ(nSC", convch))
+ 	    {
+ 	      builtin_error ("%.*s: invalid directive", (int)(fmt - start + 1), start);
+ 	      PRETURN (EX_BADUSAGE);
+--- builtins/read.def
++++ builtins/read.def
+@@ -927,7 +927,7 @@
+       run_unwind_frame ("read_builtin");
+       if (free_ifs)
+ 	free (ifs_chars);
+-      return ((t_errno != EINTR) ? EXECUTION_FAILURE : 128+lastsig);
++      return ((t_errno != EINTR || bashos_dash_mode) ? EXECUTION_FAILURE : 128+lastsig);
+     }
+ 
+   if (tmsec > 0 || tmusec > 0)
+--- jobs.c
++++ jobs.c
+@@ -2328,7 +2328,8 @@
+      the command is asynchronous, we have already duplicated /dev/null
+      as fd 0, but have not changed the buffered stream corresponding to
+      the old fd 0.  We don't want to sync the stream in this case. */
+-  if (default_buffered_input != -1 && (!async_p || default_buffered_input > 0))
++  if (bashos_dash_mode == 0 && default_buffered_input != -1 &&
++      (!async_p || default_buffered_input > 0))
+     sync_buffered_stream (default_buffered_input);
+ 
+   /* Create the child, handle severe errors.  Retry on EAGAIN. */
+@@ -3359,7 +3360,9 @@
+ 		 when it is interrupted.  Change ADDINTERRUPT to
+ 		 trap_handler (SIGINT) to run the trap without interrupting the
+ 		 loop. */
+-	      else if (signal_is_trapped (SIGINT) && loop_level)
++	      else if (bashos_dash_mode && signal_is_trapped (SIGINT))
++                trap_handler (SIGINT);
++              else if (signal_is_trapped (SIGINT) && loop_level)
+ 		ADDINTERRUPT;
+ 	      /* If an interactive shell with job control enabled is sourcing
+ 		 a file, allow the interrupt to terminate the file sourcing. */
+--- parse.y
++++ parse.y
+@@ -2257,6 +2257,11 @@
+ 
+ 	      return ((char *)NULL);
+ 	    }
++          if (bashos_dash_mode)
++            {
++              line_buffer[indx] = '\0';
++              return line_buffer;
++            }
+ 	  c = '\n';
+ 	}
+ 
+@@ -2289,6 +2294,13 @@
+ 	  else if (peekc == EOF)
+ 	    {
+ 	      /* Don't push EOF back. */
++              if (bashos_dash_mode)
++                {
++                  RESIZE_MALLOCED_BUFFER (line_buffer, indx, 2, buffer_size, 128);
++                  line_buffer[indx++] = c;
++                  line_buffer[indx] = '\0';
++                  return line_buffer;
++                }
+ #if 1
+ 	      /* Leave this in for now, relies on how the expansion code
+ 		 treats an unescaped backslash at the end of a word. */
+@@ -7032,7 +7044,9 @@
+   lineno = line_number;
+   /* dash counts the newlines it has read. bash adds one to a last line
+      without and counts it, but not the last one of a string. */
+-  if (close || (at_eof && bash_input.type != st_string))
++  if (close == '}' && lineno > 1)
++    lineno--;
++  else if (close || (at_eof && bash_input.type != st_string))
+     lineno -= input_unended;
+   else if (bash_input.type == st_string && input_unended == 0 &&
+ 	   (at_eof || (syntax_msg && STREQN (syntax_msg, "end of file", 11))))
+--- y.tab.c
++++ y.tab.c
+@@ -4616,6 +4616,11 @@
+ 
+ 	      return ((char *)NULL);
+ 	    }
++          if (bashos_dash_mode)
++            {
++              line_buffer[indx] = '\0';
++              return line_buffer;
++            }
+ 	  c = '\n';
+ 	}
+ 
+@@ -4648,6 +4653,13 @@
+ 	  else if (peekc == EOF)
+ 	    {
+ 	      /* Don't push EOF back. */
++              if (bashos_dash_mode)
++                {
++                  RESIZE_MALLOCED_BUFFER (line_buffer, indx, 2, buffer_size, 128);
++                  line_buffer[indx++] = c;
++                  line_buffer[indx] = '\0';
++                  return line_buffer;
++                }
+ #if 1
+ 	      /* Leave this in for now, relies on how the expansion code
+ 		 treats an unescaped backslash at the end of a word. */
+@@ -9391,7 +9403,9 @@
+   lineno = line_number;
+   /* dash counts the newlines it has read. bash adds one to a last line
+      without and counts it, but not the last one of a string. */
+-  if (close || (at_eof && bash_input.type != st_string))
++  if (close == '}' && lineno > 1)
++    lineno--;
++  else if (close || (at_eof && bash_input.type != st_string))
+     lineno -= input_unended;
+   else if (bash_input.type == st_string && input_unended == 0 &&
+ 	   (at_eof || (syntax_msg && STREQN (syntax_msg, "end of file", 11))))
+--- make_cmd.c
++++ make_cmd.c
+@@ -718,7 +718,7 @@
+ 	  /* Hack:  To be compatible with some Bourne shells, we
+ 	     check the word before stripping the whitespace.  This
+ 	     is a hack, though. */
+-	  if (STREQN (line, redir_word, redir_len) && line[redir_len] == '\n')
++	  if (STREQN (line, redir_word, redir_len) && (line[redir_len] == '\n' || (bashos_dash_mode && line[redir_len] == '\0')))
+ 	    break;
+ 
+ 	  while (*line == '\t')
+@@ -728,7 +728,7 @@
+       if (*line == 0)
+ 	continue;
+ 
+-      if (STREQN (line, redir_word, redir_len) && line[redir_len] == '\n')
++      if (STREQN (line, redir_word, redir_len) && (line[redir_len] == '\n' || (bashos_dash_mode && line[redir_len] == '\0')))
+ 	break;
+ 
+       /* Backwards compatibility here */

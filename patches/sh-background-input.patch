@@ -1,0 +1,32 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -1598,7 +1598,7 @@
+ 
+   subshell_level++;
+   should_redir_stdin = (asynchronous && (command->flags & CMD_STDIN_REDIR) &&
+-			  pipe_in == NO_PIPE &&
++			  (pipe_in == NO_PIPE || bashos_dash_mode) &&
+ 			  stdin_redirects (command->redirects) == 0);
+ 
+   invert = (command->flags & CMD_INVERT_RETURN) != 0;
+@@ -1752,7 +1752,7 @@
+   /* If this is an asynchronous command (command &), we want to
+      redirect the standard input from /dev/null in the absence of
+      any specific redirection involving stdin. */
+-  if (should_redir_stdin && stdin_redir == 0)
++  if (should_redir_stdin && (stdin_redir == 0 || bashos_dash_mode))
+     async_redirect_stdin ();
+ 
+   /* In any case, we are not reading our command input from stdin. */
+@@ -2851,9 +2851,9 @@
+ 	 control is not active then the standard input for an
+ 	 asynchronous command is forced to /dev/null. */
+ #if defined (JOB_CONTROL)
+-      if ((subshell_environment || !job_control) && !stdin_redir)
++      if ((subshell_environment || !job_control) && (!stdin_redir || bashos_dash_mode))
+ #else
+-      if (!stdin_redir)
++      if (!stdin_redir || bashos_dash_mode)
+ #endif /* JOB_CONTROL */
+ 	tc->flags |= CMD_STDIN_REDIR;
+ 

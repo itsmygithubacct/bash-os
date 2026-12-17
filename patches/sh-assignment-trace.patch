@@ -1,0 +1,90 @@
+--- print_cmd.c
++++ print_cmd.c
+@@ -515,24 +515,38 @@
+ 
+ /* bash-os: as /bin/sh, dash traces a simple command's assignments and
+    words together on one line, without quoting. */
+-static int bashos_xtrace_pending, bashos_xtrace_done;
++static int bashos_xtrace_done;
++static WORD_LIST *bashos_xtrace_assignments;
+ 
+ /* A simple command is about to expand its words. */
+ void
+ bashos_xtrace_begin (void)
+ {
++  dispose_words (bashos_xtrace_assignments);
++  bashos_xtrace_assignments = 0;
+   bashos_xtrace_done = 0;
+ }
+ 
++static void
++bashos_xtrace_prefix (int print_prefix, int with_words)
++{
++  WORD_LIST *w;
++  bashos_xtrace_assignments = REVERSE_LIST (bashos_xtrace_assignments, WORD_LIST *);
++  if (print_prefix)
++    fputs (indirection_level_string (), xtrace_fp);
++  for (w = bashos_xtrace_assignments; w; w = w->next)
++    fprintf (xtrace_fp, "%s%s", w->word->word, (with_words || w->next) ? " " : "");
++  dispose_words (bashos_xtrace_assignments);
++  bashos_xtrace_assignments = 0;
++}
++
+ void
+ bashos_xtrace_flush (void)
+ {
+-  if (bashos_xtrace_pending && xtrace_fp)
+-    {
+-      fputc ('\n', xtrace_fp);
+-      fflush (xtrace_fp);
+-    }
+-  bashos_xtrace_pending = 0;
++  CHECK_XTRACE_FP;
++  bashos_xtrace_prefix (1, 0);
++  fputc ('\n', xtrace_fp);
++  fflush (xtrace_fp);
+ }
+ 
+ void
+@@ -547,12 +561,11 @@
+       /* assignments made by export and readonly are not traced again */
+       if (bashos_xtrace_done)
+ 	return;
+-      if (bashos_xtrace_pending)
+-	fputc (' ', xtrace_fp);
+-      else if (xflags)
+-	fprintf (xtrace_fp, "%s", indirection_level_string ());
+-      fprintf (xtrace_fp, "%s=%s", name, value);
+-      bashos_xtrace_pending = 1;
++      WORD_DESC *assignment = alloc_word_desc ();
++      size_t len = strlen (name) + strlen (value) + 2;
++      assignment->word = (char *)xmalloc (len);
++      snprintf (assignment->word, len, "%s=%s", name, value);
++      bashos_xtrace_assignments = make_word_list (assignment, bashos_xtrace_assignments);
+       return;
+     }
+ 
+@@ -594,11 +607,7 @@
+ 
+   if (bashos_dash_mode)
+     {
+-      if (bashos_xtrace_pending)
+-	fputc (' ', xtrace_fp);
+-      else if (xtflags&1)
+-	fprintf (xtrace_fp, "%s", indirection_level_string ());
+-      bashos_xtrace_pending = 0;
++      bashos_xtrace_prefix (xtflags & 1, list != 0);
+       bashos_xtrace_done = 1;
+       for (w = list; w; w = w->next)
+ 	fprintf (xtrace_fp, "%s%s", w->word->word ? w->word->word : "", w->next ? " " : "");
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4842,7 +4842,7 @@
+   if (words == 0)
+     {
+       this_command_name = 0;
+-      if (bashos_dash_mode)
++      if (bashos_dash_mode && echo_command_at_execute)
+ 	{
+ 	  extern void bashos_xtrace_flush (void);
+ 	  bashos_xtrace_flush ();
