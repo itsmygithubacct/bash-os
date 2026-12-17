@@ -338,6 +338,10 @@ static int gzip_shorten(char *dest, size_t suffix_len)
     size_t len = strlen(base);
     if (max <= 0 || len <= (size_t)max) return 0;
     if (suffix_len >= (size_t)max) { errno = ENAMETOOLONG; return -1; }
+    if (suffix_len == 3 && len >= 7 && !strcmp(base + len - 7, ".tar.gz")) {
+        strcpy(base + len - 7, ".tgz");
+        return 1;
+    }
     size_t excess = len - max;
     char *end = base + len - suffix_len;
     char *dot = end > base + 1 ? memchr(base + 1, '.', end - base - 1) : NULL;
@@ -477,7 +481,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     if (!filter) {
         if (!replace && lstat(dest, &lst) == 0) {
-            if (!o->quiet && isatty(STDIN_FILENO)) {
+            if (isatty(STDIN_FILENO)) {
                 fprintf(stderr, "%s: %s already exists; do you wish to overwrite (y or n)? ",
                         this_command_name, dest);
                 fflush(stderr);

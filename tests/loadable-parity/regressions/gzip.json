@@ -471,7 +471,7 @@
       "id": "r135-a2-017-038",
       "kind": "contract",
       "purpose": "Long basenames can be compressed and restored and listing errors name the failed output.",
-      "script": "printf -v name '%0253d' 0\nprintf payload >\"$name\"\ngzip -k \"$name\" 2>notice\n[[ -f ${name:0:252}.gz ]]\ngzip -dc \"${name:0:252}.gz\" | cmp - \"$name\"\nif gzip -l \"${name:0:252}.gz\" >/dev/full 2>err; then exit 1; fi\ngrep -q 'No space left on device' err\nrm \"$name\"\ngzip -dN \"${name:0:252}.gz\"\n[[ $(<\"$name\") == payload ]]",
+      "script": "printf -v name '%0253d' 0\nprintf payload >\"$name\"\ngzip -k \"$name\" 2>notice\n[[ -f ${name:0:252}.gz ]]\ngzip -dc \"${name:0:252}.gz\" | cmp - \"$name\"\nif gzip -l \"${name:0:252}.gz\" >/dev/full 2>err; then exit 1; fi\ngrep -q 'No space left on device' err\nrm \"$name\"\ngzip -dN \"${name:0:252}.gz\"\n[[ $(<\"$name\") == payload ]]\nprintf -v stem '%0251d' 0\nprintf tarball >\"$stem.tar\"\ngzip -kn \"$stem.tar\" 2>notice\n[[ -f $stem.tgz && $(gzip -dc \"$stem.tgz\") == tarball ]]",
       "expected_status": 0,
       "stdout": "empty",
       "stderr": "empty"
@@ -480,7 +480,7 @@
       "id": "r135-a2-015",
       "kind": "contract",
       "purpose": "A terminal user can accept or decline an existing gzip output.",
-      "script": "export TEST_BASH=\"$BASH\"\nprintf old >file\ngzip -k file\nprintf replacement >file\nif printf 'n\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"gzip -k file\"' /dev/null >prompt; then exit 1; fi\ngrep -q 'do you wish to overwrite' prompt\n[[ $(gzip -dc file.gz) == old ]]\nprintf 'y\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"gzip -k file\"' /dev/null >prompt\n[[ $(gzip -dc file.gz) == replacement ]]\nprintf 'decompress me' | gzip >decoded.gz\nprintf old >decoded\nprintf 'y\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"gzip -dk decoded.gz\"' /dev/null >prompt\n[[ $(<decoded) == 'decompress me' ]]",
+      "script": "export TEST_BASH=\"$BASH\"\nprintf old >file\ngzip -k file\nprintf replacement >file\nif printf 'n\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"gzip -k file\"' /dev/null >prompt; then exit 1; fi\ngrep -q 'do you wish to overwrite' prompt\n[[ $(gzip -dc file.gz) == old ]]\nprintf 'Y\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"gzip -kq file\"' /dev/null >prompt\n[[ $(gzip -dc file.gz) == replacement ]]\nprintf 'decompress me' | gzip >decoded.gz\nprintf old >decoded\nprintf 'y\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"gzip -dk decoded.gz\"' /dev/null >prompt\n[[ $(<decoded) == 'decompress me' ]]",
       "expected_status": 0,
       "stdout": "empty",
       "stderr": "empty"
