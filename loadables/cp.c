@@ -1210,7 +1210,8 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             if ((earlier->follow ? stat (dst, &now) : lstat (dst, &now)) == 0
                 && now.st_dev == earlier->ddev && now.st_ino == earlier->dino)
                 return 0;       /* already linked */
-        } else if (cp_conflict (c, as, src, dst, &ss, &dl, &ds, ds_ok)) {
+        } else if (!(as == CP_AS_SYMBOLIC && !cp_same_name (src, dst))
+                   && cp_conflict (c, as, src, dst, &ss, &dl, &ds, ds_ok)) {
             cp_err (0, "%s and %s are the same file", cp_q (src), cp_q (dst));
             return -1;
         }

@@ -783,6 +783,19 @@
       "requires": [
         "install"
       ]
+    },
+    {
+      "id": "install-verbose-write-failure",
+      "kind": "parity",
+      "purpose": "Verbose install reports the output failure under its own command name.",
+      "script": "printf data > a\nif [[ $(type -t coreutils) == builtin ]]; then\n  install() { coreutils install \"$@\"; }\nfi\nif install -v a b >/dev/full 2>err; then exit 90; fi\ngrep -q '^install: write error: No space left on device' err\nrm err; cmp a b",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "install",
+        "grep",
+        "cmp"
+      ]
     }
   ]
 }

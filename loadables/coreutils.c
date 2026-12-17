@@ -6801,6 +6801,15 @@ bcu_install_run (WORD_LIST *list)
 done:
   free (o.mode_change);
   bos_getopt_free (&g);
+  /* Report a failed verbose line while the command name is still install,
+     and clear the error so the dispatcher does not report it again. */
+  if (fflush (stdout) == EOF || ferror (stdout))
+    {
+      int err = errno ? errno : EIO;
+      clearerr (stdout);
+      builtin_error ("write error: %s", strerror (err));
+      rc = EXECUTION_FAILURE;
+    }
   return rc;
 }
 

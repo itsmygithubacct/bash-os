@@ -417,6 +417,30 @@
       "script": "set +e\n: > f; ln -t nosuch f; ln -t f f; ln -t f/x f; echo $?\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "interactive-stdin-lifetime",
+      "kind": "parity",
+      "purpose": "Independent prompts keep their answers and leave later input alone.",
+      "script": "printf source > a; printf dest > b\nif ln -i a b </dev/null 2>/dev/null; then exit 90; fi\nprintf 'yes\\n' | ln -i a b 2>/dev/null\n[[ a -ef b ]]\nrm b; printf dest > b\nprintf 'n\\nextra\\n' > answers\nif ln -i a b < answers 2>/dev/null; then exit 91; fi\nprintf 'marker\\n' | sort",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "ln",
+        "sort"
+      ]
+    },
+    {
+      "id": "directory-hard-link-error",
+      "kind": "parity",
+      "purpose": "Directory mode reports the link failure.",
+      "script": "mkdir dir\nif ln --directory dir new 2>err; then exit 90; fi\ngrep -q 'failed to create hard link' err; rm err",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "ln",
+        "grep"
+      ]
     }
   ]
 }
