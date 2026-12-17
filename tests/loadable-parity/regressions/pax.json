@@ -117,7 +117,7 @@
       "purpose": "Update without append creates a new archive. Interactive mode needs a terminal.",
       "script": "touch old new\npax -wf archive old\npax -wuf archive new\n[[ $(pax -f archive) == new ]]\nif /usr/bin/setsid \"$BASH\" -c 'pax -rif archive' 2>err; then exit 1; fi\ngrep -q 'cannot open /dev/tty' err\nexport TEST_BASH=\"$BASH\"\nprintf 'renamed\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"pax -wif interactive new\"' /dev/null >prompt\n[[ $(pax -f interactive) == renamed ]]\nprintf 'restored\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"pax -rif interactive\"' /dev/null >prompt\n[[ -f restored && ! -e renamed ]]",
       "expected_status": 0,
-      "stdout": "empty",
+      "stdout": "",
       "stderr": "empty"
     }
   ]

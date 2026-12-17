@@ -469,7 +469,7 @@
       "purpose": "Benchmark two compression levels without producing an archive.",
       "script": "printf data >sample\nzstd -b1 -e2 -i0 sample 2>bench\ngrep -q 'MB/s.*1#' bench\ngrep -q 'MB/s.*2#' bench\n[[ ! -e sample.zst ]]",
       "expected_status": 0,
-      "stdout": "empty",
+      "stdout": "",
       "stderr": "empty"
     }
   ]
