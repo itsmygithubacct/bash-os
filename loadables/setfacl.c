@@ -99,17 +99,25 @@ static int load_current (const char *path) {
     return 0;
 }
 
-/* Parse a perm string ("rwx", "r-x", or an octal digit) → bits, or -1. */
+/* The file X is applied to. Capital X is execute only for a directory or
+   a file that already has some execute bit. */
+static mode_t sf_file_mode;
+static int sf_have_mode;
+
+/* Parse a perm string ("rwx", "r-x", "rwX", or an octal digit) → bits, or -1. */
 static int parse_perm (const char *s) {
     if (s[0] >= '0' && s[0] <= '7' && s[1] == '\0') return s[0]-'0';
-    int p = 0;
+    int p = 0, cond = 0;
     for (const char *c = s; *c; c++) {
         switch (*c) {
             case 'r': p |= 4; break; case 'w': p |= 2; break;
             case 'x': p |= 1; break; case '-': break;
+            case 'X': cond = 1; break;
             default: return -1;
         }
     }
+    if (cond && sf_have_mode && (S_ISDIR (sf_file_mode) || (sf_file_mode & 0111)))
+        p |= 1;
     return p;
 }
 
@@ -280,11 +288,14 @@ static int split_spec (const char *spec, int all_default, char **acc, char **def
 
 typedef struct {
     const char *mod, *del, *setspec;
-    int do_b, do_k, dflag, recursive, no_mask, force_mask, logical;
+    int do_b, do_k, dflag, recursive, no_mask, force_mask, logical, test;
 } sf_ops;
 
 static int sf_apply_acl (const char *path, int is_default, const char *setspec,
                          const char *del, const char *mod, int strip, const sf_ops *o) {
+    struct stat mode_st;
+    sf_have_mode = stat (path, &mode_st) == 0;
+    if (sf_have_mode) sf_file_mode = mode_st.st_mode;
     explicit_mask = 0;
     if (setspec) {
         nent = 0;
@@ -305,7 +316,66 @@ static int sf_apply_acl (const char *path, int is_default, const char *setspec,
     if (o->no_mask && !o->force_mask) explicit_mask = 1;
     if (o->force_mask) explicit_mask = 0;
     if (fix_mask () < 0) return 1;
+    if (o->test) return 0;
     return encode_and_set (path, is_default ? XDEFAULT : XACCESS) < 0 ? 1 : 0;
+}
+
+/* --test: one line, access entries then a default ACL or "*". */
+static void sf_perm_txt (unsigned p, char out[4]) {
+    out[0] = (p & 4) ? 'r' : '-';
+    out[1] = (p & 2) ? 'w' : '-';
+    out[2] = (p & 1) ? 'x' : '-';
+    out[3] = 0;
+}
+
+static void sf_append_acl (const aclent *e, int n, int def) {
+    int idx[MAXENT];
+    for (int i = 0; i < n; i++) idx[i] = i;
+    for (int i = 1; i < n; i++) {
+        int v = idx[i], j = i;
+        while (j > 0 && (tag_order (e[v].tag) < tag_order (e[idx[j - 1]].tag)
+                         || (e[v].tag == e[idx[j - 1]].tag && e[v].id < e[idx[j - 1]].id))) {
+            idx[j] = idx[j - 1];
+            j--;
+        }
+        idx[j] = v;
+    }
+    for (int i = 0; i < n; i++) {
+        const aclent *a = &e[idx[i]];
+        char ps[4];
+        const char *tag = "u", *who = "";
+        char idbuf[32];
+        sf_perm_txt (a->perm, ps);
+        if (a->tag == ACL_GROUP_OBJ || a->tag == ACL_GROUP) tag = "g";
+        else if (a->tag == ACL_MASK) tag = "m";
+        else if (a->tag == ACL_OTHER) tag = "o";
+        if ((a->tag == ACL_USER || a->tag == ACL_GROUP) && a->id != ACL_UNDEFINED_ID) {
+            if (a->tag == ACL_USER) {
+                struct passwd *pw = getpwuid ((uid_t) a->id);
+                if (pw) who = pw->pw_name;
+                else { snprintf (idbuf, sizeof idbuf, "%u", a->id); who = idbuf; }
+            } else {
+                struct group *gr = getgrgid ((gid_t) a->id);
+                if (gr) who = gr->gr_name;
+                else { snprintf (idbuf, sizeof idbuf, "%u", a->id); who = idbuf; }
+            }
+        }
+        if (i) putchar (',');
+        if (def) fputs ("d:", stdout);
+        printf ("%s:%s:%s", tag, who, ps);
+    }
+}
+
+static void sf_print_test (const char *path, const aclent *acc, int acc_n,
+                           const aclent *def, int def_n) {
+    fputs (path, stdout);
+    fputs (": ", stdout);
+    if (acc_n) sf_append_acl (acc, acc_n, 0);
+    else putchar ('*');
+    putchar (',');
+    if (def_n > 0) sf_append_acl (def, def_n, 1);
+    else if (def_n == 0) putchar ('*');
+    putchar ('\n');
 }
 
 static int sf_one (const char *path, const sf_ops *o, const char *am, const char *dm,
@@ -315,6 +385,8 @@ static int sf_one (const char *path, const sf_ops *o, const char *am, const char
         builtin_error ("%s: %s", path, strerror (errno)); return 1;
     }
     int isdir = S_ISDIR (st.st_mode), rc = 0;
+    aclent acc_copy[MAXENT], def_copy[MAXENT];
+    int acc_n = 0, def_n = 0;
     if (S_ISLNK (st.st_mode)) return 0;     /* -R skips symlinks below the top */
     int want_default = (dm && *dm) || (dx && *dx) || (ds && *ds);
     if (want_default && !isdir) {
@@ -330,8 +402,9 @@ static int sf_one (const char *path, const sf_ops *o, const char *am, const char
         int r = sf_apply_acl (path, 0, as && *as ? as : NULL, ax, am, o->do_b, o);
         if (r == 2) return 2;
         rc |= r;
+        if (o->test) { memcpy (acc_copy, ents, (size_t) nent * sizeof *ents); acc_n = nent; }
     }
-    if (isdir && (o->do_b || o->do_k) && !want_default) {
+    if (!o->test && isdir && (o->do_b || o->do_k) && !want_default) {
         if (removexattr (path, XDEFAULT) < 0 && errno != ENODATA && errno != EOPNOTSUPP) {
             builtin_error ("%s: %s", path, strerror (errno)); rc = 1;
         }
@@ -340,7 +413,12 @@ static int sf_one (const char *path, const sf_ops *o, const char *am, const char
         int r = sf_apply_acl (path, 1, ds && *ds ? ds : NULL, dx, dm, o->do_k, o);
         if (r == 2) return 2;
         rc |= r;
+        if (o->test) { memcpy (def_copy, ents, (size_t) nent * sizeof *ents); def_n = nent; }
     }
+    if (o->test && !want_default && isdir && (o->do_b || o->do_k)
+        && getxattr (path, XDEFAULT, NULL, 0) > 4) def_n = -1;
+    if (o->test && !rc)
+        sf_print_test (path, acc_copy, acc_n, def_copy, def_n);
     if (o->recursive && isdir) {
         DIR *d = opendir (path);
         if (!d) { builtin_error ("%s: %s", path, strerror (errno)); return 1; }
@@ -387,9 +465,10 @@ static int sf_restore (const char *file, const sf_ops *base) {
                     if (stat (name, &st) < 0) { builtin_error ("%s: %s", name, strerror (errno)); r = 1; }
                     else {
                         r = sf_apply_acl (name, 0, acc, NULL, NULL, 0, &o);
+                        if (o.test && !r) printf ("%s: *,*\n", name);
                         if (!r && S_ISDIR (st.st_mode)) {
                             if (*def) r = sf_apply_acl (name, 1, def, NULL, NULL, 0, &o);
-                            else if (removexattr (name, XDEFAULT) < 0 && errno != ENODATA && errno != EOPNOTSUPP)
+                            else if (!o.test && removexattr (name, XDEFAULT) < 0 && errno != ENODATA && errno != EOPNOTSUPP)
                                 { builtin_error ("%s: %s", name, strerror (errno)); r = 1; }
                         }
                     }
@@ -535,6 +614,7 @@ setfacl_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--mask")) o.force_mask = 1;
             else if (!strcmp (w, "--physical")) o.logical = 0;
             else if (!strcmp (w, "--logical")) o.logical = 1;
+            else if (!strcmp (w, "--test")) o.test = 1;
             else { return sf_usage (); }
             list = list->next;
             continue;
@@ -616,7 +696,9 @@ char *setfacl_doc[] = {
     "    -b also removes a directory's default ACL.",
     "",
     "ACL: comma list of u:user:perms g:group:perms u::perms g::perms",
-    "     o::perms m::perms  (perms = rwx letters or an octal digit).",
+    "     o::perms m::perms  (perms = rwx letters, X, or an octal digit).",
+    "     X is execute only when the file is a directory or already executable.",
+    "    --test           print the ACL that would be set, and do not change it.",
     (char *) NULL
 };
 

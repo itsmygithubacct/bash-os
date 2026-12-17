@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <ctype.h>
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -55,8 +56,7 @@ perm_str (unsigned p, char out[4])
 
 /* -n numeric ids; -e/-E effective-rights comments always/never (0: only
    when the mask removes a permission). */
-static int gf_numeric, gf_effective;
-
+static int gf_numeric, gf_effective, gf_tabular;
 static void
 print_entry (uint16_t tag, uint16_t perm, uint32_t id, int mask, int prefix)
 {
@@ -91,6 +91,73 @@ print_entry (uint16_t tag, uint16_t perm, uint32_t id, int mask, int prefix)
 
 static int gf_absolute, gf_warned, gf_skip_base;
 
+static void
+tab_perms (const unsigned char *entry, int mask, char ps[4])
+{
+    if (!entry) { strcpy (ps, ""); return; }
+    unsigned tag = rd16 (entry);
+    perm_str (rd16 (entry + 2), ps);
+    if (mask >= 0 && (tag == ACL_USER || tag == ACL_GROUP || tag == ACL_GROUP_OBJ))
+        for (int i = 0; i < 3; i++)
+            if (!(mask & (4 >> i))) ps[i] = toupper ((unsigned char) ps[i]);
+}
+
+static void
+show_table (const char *path, const struct stat *st, int selection)
+{
+    unsigned char acl[2][8192];
+    ssize_t count[2] = {0, 0}, offset[2] = {4, 4};
+    int mask[2] = {-1, -1};
+    const char *names[] = {"system.posix_acl_access", "system.posix_acl_default"};
+    for (int i = 0; i < 2; i++) {
+        if (!(selection & (1 << i))) continue;
+        count[i] = getxattr (path, names[i], acl[i], sizeof acl[i]);
+        if (count[i] >= 8 && rd32 (acl[i]) != 2) count[i] = 0;
+        if (!i && count[i] < 8) {
+            static const unsigned char tags[] = {ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_OTHER};
+            memset (acl[i], 0, 28);
+            for (int j = 0; j < 3; j++) {
+                acl[i][4 + 8 * j] = tags[j];
+                acl[i][6 + 8 * j] = (st->st_mode >> (6 - 3 * j)) & 7;
+            }
+            count[i] = 28;
+        }
+        for (ssize_t j = 4; j + 8 <= count[i]; j += 8)
+            if (rd16 (acl[i] + j) == ACL_MASK) mask[i] = rd16 (acl[i] + j + 2);
+    }
+    while (offset[0] + 8 <= count[0] || offset[1] + 8 <= count[1]) {
+        const unsigned char *a = offset[0] + 8 <= count[0] ? acl[0] + offset[0] : NULL;
+        const unsigned char *d = offset[1] + 8 <= count[1] ? acl[1] + offset[1] : NULL;
+        if (a && d) {
+            if (rd16 (a) < rd16 (d) || (rd16 (a) == rd16 (d) && rd32 (a + 4) < rd32 (d + 4))) d = NULL;
+            else if (rd16 (a) != rd16 (d) || rd32 (a + 4) != rd32 (d + 4)) a = NULL;
+        }
+        const unsigned char *entry = a ? a : d;
+        unsigned tag = rd16 (entry), id = rd32 (entry + 4);
+        const char *label = "other", *who = "";
+        char idbuf[32], access[4], def[4];
+        if (tag == ACL_USER_OBJ || tag == ACL_USER) {
+            if (tag == ACL_USER_OBJ) id = st->st_uid;
+            label = tag == ACL_USER_OBJ ? "USER" : "user";
+            struct passwd *pw = gf_numeric ? NULL : getpwuid (id);
+            if (pw) who = pw->pw_name;
+            else { snprintf (idbuf, sizeof idbuf, "%u", id); who = idbuf; }
+        } else if (tag == ACL_GROUP_OBJ || tag == ACL_GROUP) {
+            if (tag == ACL_GROUP_OBJ) id = st->st_gid;
+            label = tag == ACL_GROUP_OBJ ? "GROUP" : "group";
+            struct group *gr = gf_numeric ? NULL : getgrgid (id);
+            if (gr) who = gr->gr_name;
+            else { snprintf (idbuf, sizeof idbuf, "%u", id); who = idbuf; }
+        } else if (tag == ACL_MASK) label = "mask";
+        tab_perms (a, mask[0], access);
+        tab_perms (d, mask[1], def);
+        printf ("%-7s%-10s%-5s%-3s\n", label, who, access, def);
+        if (a) offset[0] += 8;
+        if (d) offset[1] += 8;
+    }
+    putchar ('\n');
+}
+
 static int
 show_file (const char *path, int omit_header, int selection)
 {
@@ -105,7 +172,7 @@ show_file (const char *path, int omit_header, int selection)
         if (an <= 4 + 3 * 8 && dn <= 4) return 0;
     }
 
-    if (!omit_header) {
+    if (!omit_header || gf_tabular) {
         struct passwd *pw = gf_numeric ? NULL : getpwuid (st.st_uid);
         struct group  *gr = gf_numeric ? NULL : getgrgid (st.st_gid);
         const char *shown = path;
@@ -120,13 +187,16 @@ show_file (const char *path, int omit_header, int selection)
             }
         }
         printf ("# file: %s\n", shown);
-        if (pw) printf ("# owner: %s\n", pw->pw_name); else printf ("# owner: %u\n", st.st_uid);
-        if (gr) printf ("# group: %s\n", gr->gr_name); else printf ("# group: %u\n", st.st_gid);
-        if (st.st_mode & 07000)
+        if (!gf_tabular) {
+            if (pw) printf ("# owner: %s\n", pw->pw_name); else printf ("# owner: %u\n", st.st_uid);
+            if (gr) printf ("# group: %s\n", gr->gr_name); else printf ("# group: %u\n", st.st_gid);
+        }
+        if (!gf_tabular && (st.st_mode & 07000))
             printf ("# flags: %c%c%c\n", st.st_mode & S_ISUID ? 's' : '-',
                     st.st_mode & S_ISGID ? 's' : '-', st.st_mode & S_ISVTX ? 't' : '-');
     }
 
+    if (gf_tabular) { show_table (path, &st, selection); return 0; }
     int shown_any = !omit_header;
     for (int want_default = 0; want_default <= 1; want_default++) {
         if (!(selection & (want_default ? 2 : 1))) continue;
@@ -188,17 +258,18 @@ getfacl_builtin (WORD_LIST *list)
         { "access", BOS_NO_ARG, 'a' }, { "default", BOS_NO_ARG, 'd' }, { "omit-header", BOS_NO_ARG, 'c' },
         { "all-effective", BOS_NO_ARG, 'e' }, { "no-effective", BOS_NO_ARG, 'E' }, { "skip-base", BOS_NO_ARG, 's' },
         { "recursive", BOS_NO_ARG, 'R' }, { "logical", BOS_NO_ARG, 'L' }, { "physical", BOS_NO_ARG, 'P' },
-        { "numeric", BOS_NO_ARG, 'n' }, { "absolute-names", BOS_NO_ARG, 'p' },
+        { "tabular", BOS_NO_ARG, 't' }, { "numeric", BOS_NO_ARG, 'n' }, { "absolute-names", BOS_NO_ARG, 'p' },
         { "version", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 } };
     extern char *getfacl_doc[];
     int omit_header = 0, selection = 0, recursive = 0, c, rc = EXECUTION_SUCCESS;
     bos_getopt g;
 
-    gf_absolute = 0; gf_warned = 0; gf_numeric = 0; gf_effective = 0; gf_skip_base = 0;
-    bos_getopt_init (&g, "getfacl", "aceEsRLPpndvh", longopts, list);
+    gf_absolute = 0; gf_warned = 0; gf_numeric = 0; gf_effective = 0; gf_skip_base = 0; gf_tabular = 0;
+    bos_getopt_init (&g, "getfacl", "aceEsRLPpndtvh", longopts, list);
     g.no_hint = 1;
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
+        case 't': gf_tabular = 1; break;
         case 'a': selection |= 1; break;
         case 'd': selection |= 2; break;
         case 'c': omit_header = 1; break;
@@ -237,6 +308,7 @@ char *getfacl_doc[] = {
     "    -c, --omit-header  suppress the # file/owner/group header",
     "    -R, --recursive    list directories' contents too",
     "    -p, --absolute-names  keep a leading '/' in the # file: name",
+    "    -t, --tabular      display access and default ACLs in columns",
     "    -n, --numeric      numeric user and group ids",
     "    -e, --all-effective  #effective comment on every masked entry",
     "    -E, --no-effective   no #effective comments",
