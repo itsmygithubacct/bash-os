@@ -455,7 +455,7 @@
       "requires": [
         "grep"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf 'one\\nab\\na b\\nx y z\\nÉté à\\n' > f\nt() { local rc=0; grep \"$@\" f || rc=$?; echo \"rc=$rc\"; }\nfor re in '(\\<[a-z]){2}' '(\\<[a-z])+' '(^[a-z])+' '(\\<[a-z]+ ?){2}' '(^([a-z])){1,3}' '([a-z]\\>)+'; do\n  t -cE \"$re\"; t -oE \"$re\"\ndone\nt -o '\\(\\<[a-z]\\)\\+'\nLC_ALL=C t -cE '(\\<[a-z]){2}'\n",
+      "script": "export LC_ALL=C.UTF-8\nprintf 'one\\nab\\na b\\nx y z\\nÉté à\\n' > f\nt() { local rc=0; grep \"$@\" f || rc=$?; echo \"rc=$rc\"; }\nfor re in '(\\<[a-z]){2}' '(\\<[a-z])+' '(^[a-z])+' '(\\<[a-z]+ ?){2}' '(^([a-z])){1,3}' '([a-z]\\>)+'; do\n  t -cE \"$re\"; t -oE \"$re\"\ndone\nt -o '\\(\\<[a-z]\\)\\+'\nLC_ALL=C t -cE '(\\<[a-z]){2}'\nLC_ALL=C t -nE '(\\b[a-z]){2}'\nLC_ALL=C t -nE '([[:alpha:]]\\>.){2}'\n",
       "expected_status": 0,
       "stderr": "empty"
     },

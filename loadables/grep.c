@@ -2168,10 +2168,12 @@ bg_fold_reps (const char *pat, int ere)
 }
 
 static int
-bg_repeats_line_or_word_start (const char *pat)
+bg_repeats_anchor (const char *pat)
 {
     return strchr (pat, '(') && strpbrk (pat, "*+{")
-        && (strchr (pat, '^') || strstr (pat, "\\<"));
+        && (strchr (pat, '^') || strstr (pat, "\\<")
+            || (MB_CUR_MAX == 1 && (strstr (pat, "\\>") || strstr (pat, "\\b")
+                                     || strstr (pat, "\\B"))));
 }
 
 /* Compile PAT with the syntax GNU grep uses for -G or -E (REG_EXTENDED):
@@ -2190,7 +2192,7 @@ bg_regcomp (regex_t *re, const char *pat, int flags)
     if (!re->fastmap) return "memory exhausted";
     reg_syntax_t saved = re_set_syntax (syntax);
     int check_anchors = bg_repeat_anchors;
-    bg_repeat_anchors = check_anchors && bg_repeats_line_or_word_start (pat);
+    bg_repeat_anchors = check_anchors && bg_repeats_anchor (pat);
     const char *error = re_compile_pattern (pat, strlen (pat), re);
     bg_repeat_anchors = check_anchors;
     re_set_syntax (saved);
@@ -2461,7 +2463,7 @@ bg_setup (bg_opts *o)
         else {
             o->n_re = 1;
             if (!o->Fflag && (engine || o->oflag || o->wflag || o->color)
-                && bg_repeats_line_or_word_start (s)) {
+                && bg_repeats_anchor (s)) {
                 bg_repeat_anchors = 0;
                 o->unchecked_span = bg_compile (s, flags);
                 bg_repeat_anchors = 1;
