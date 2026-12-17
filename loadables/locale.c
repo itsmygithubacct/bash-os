@@ -31,7 +31,8 @@ en_us_locale (const char *s)
 #else
   locale_t l;
 
-  if (strcmp (s, "en_US.UTF-8") && strcmp (s, "en_US.utf8"))
+  if (strncmp (s, "en_US.", 6)
+      || (strcasecmp (s + 6, "UTF-8") && strcasecmp (s + 6, "UTF8")))
     return 0;
   l = newlocale (LC_ALL_MASK, s, (locale_t) 0);
   if (l)
@@ -145,6 +146,52 @@ locale_list (void)
         printf ("%s=\"%s\"\n", name, all ? all : lang ? lang : "POSIX");
     }
   printf ("LC_ALL=%s\n", all ? all : "");
+}
+
+/* Optional US keyword values for the locale installed alongside C.UTF-8. */
+static const char *
+locale_us_keyword (const char *key, const char *fallback)
+{
+  static const struct { const char *key, *value; } values[] = {
+    { "thousands_sep", "," },
+    { "grouping", "3" },
+    { "numeric-thousands-sep-wc", "44" },
+    { "int_curr_symbol", "USD " },
+    { "currency_symbol", "$" },
+    { "mon_decimal_point", "." },
+    { "mon_thousands_sep", "," },
+    { "mon_grouping", "3" },
+    { "negative_sign", "-" },
+    { "int_frac_digits", "2" },
+    { "frac_digits", "2" },
+    { "p_cs_precedes", "1" },
+    { "p_sep_by_space", "0" },
+    { "n_cs_precedes", "1" },
+    { "n_sep_by_space", "0" },
+    { "p_sign_posn", "1" },
+    { "n_sign_posn", "1" },
+    { "crncystr", "-$" },
+    { "int_p_cs_precedes", "1" },
+    { "int_p_sep_by_space", "1" },
+    { "int_n_cs_precedes", "1" },
+    { "int_n_sep_by_space", "1" },
+    { "int_p_sign_posn", "1" },
+    { "int_n_sign_posn", "1" },
+    { "monetary-decimal-point-wc", "46" },
+    { "monetary-thousands-sep-wc", "44" },
+    { "d_t_fmt", "%a %d %b %Y %r %Z" },
+    { "d_fmt", "%m/%d/%Y" },
+    { "t_fmt", "%r" },
+    { "date_fmt", "%a %b %e %r %Z %Y" },
+    { "week-1stweek", "1" },
+    { "yesexpr", "^[+1yY]" },
+    { "noexpr", "^[-0nN]" },
+  };
+  if (!strncmp (key, "duo_", 4)) key += 4;
+  for (size_t i = 0; i < sizeof values / sizeof values[0]; i++)
+    if (!strcmp (key, values[i].key))
+      return values[i].value;
+  return fallback;
 }
 
 /* One keyword: 1 printed, 0 unknown. */
@@ -341,6 +388,7 @@ locale_keyword (const char *k, int show_cat, int show_key)
     { NULL, NULL, 0 }
   };
   int whole_time = !strcmp (k, "LC_TIME");
+  int us_time = en_us_locale (effective_locale ("TIME"));
   for (int i = 0; tkw[i].key; i++)
     {
       if (!whole_time && strcmp (k, tkw[i].key)) continue;
@@ -348,7 +396,8 @@ locale_keyword (const char *k, int show_cat, int show_key)
       if (!val) val = locale_charmap ();
       else if (!strcmp (tkw[i].key, "time-era-entries") && recognized_locale (effective_locale ("TIME"))
                && is_utf8_locale (effective_locale ("TIME")))
-        val = "S";   /* glibc's C.UTF-8 quirk */
+        val = "S";
+      if (us_time) val = locale_us_keyword (tkw[i].key, val);
       if (show_cat && (!whole_time || i == 0)) puts ("LC_TIME");
       if (show_key)
         printf (tkw[i].numeric == 2 ? "%s=\n" : tkw[i].numeric ? "%s=%s\n" : "%s=\"%s\"\n",
@@ -365,6 +414,8 @@ locale_keyword (const char *k, int show_cat, int show_key)
       const char *v = kw[i].val;
       if (kw[i].utf8 && recognized_locale (effective_locale (kw[i].cat + 3)) && is_utf8_locale (effective_locale (kw[i].cat + 3)))
         v = kw[i].utf8;
+      if (en_us_locale (effective_locale (kw[i].cat + 3)))
+        v = locale_us_keyword (kw[i].key, v);
       if (show_cat && !printed) puts (kw[i].cat);
       if (show_key)
         printf (kw[i].numeric ? "%s=%s\n" : "%s=\"%s\"\n", kw[i].key, v);
