@@ -16,6 +16,8 @@
 
 /* Diagnostics of the shared stream code, with a member trailer's CRC or
    length mismatch in gzip's own words instead of zlib's. */
+extern char *this_command_name;
+
 static void gzip_stream_error(const char *fmt, ...)
 {
     char text[8192];
@@ -324,6 +326,26 @@ static void gzip_last_mtime(int fd, unsigned long *mtime)
 static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_list_state *ls);
 static int gzip_list_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree);
 
+/* Keep extension components when shortening a basename for the suffix. */
+static int gzip_shorten(char *dest, size_t suffix_len)
+{
+    char *base = strrchr(dest, '/');
+    base = base ? base + 1 : dest;
+    char *dir = base == dest ? strdup(".") : strndup(dest, base - dest);
+    if (!dir) return -1;
+    long max = pathconf(dir, _PC_NAME_MAX);
+    free(dir);
+    size_t len = strlen(base);
+    if (max <= 0 || len <= (size_t)max) return 0;
+    if (suffix_len >= (size_t)max) { errno = ENAMETOOLONG; return -1; }
+    size_t excess = len - max;
+    char *end = base + len - suffix_len;
+    char *dot = end > base + 1 ? memchr(base + 1, '.', end - base - 1) : NULL;
+    if (dot && (size_t)(dot - base) > excess) end = dot;
+    memmove(end - excess, end, strlen(end) + 1);
+    return 1;
+}
+
 /* IN_TREE: reached through -r, where suffix mismatches are skipped silently
    (reported with -v) without changing the exit status, as GNU gzip does. */
 static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree)
@@ -396,7 +418,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     long long header_len = 0;
     unsigned long stored_mtime = 0;
     char stored_name[1024] = "";
-    int bad_header = 0, warned = 0;
+    int bad_header = 0, warned = 0, shortened = 0, replace = o->force;
     if (o->decode && S_ISREG(st.st_mode) &&
         (bad_header = gzip_header(in, &header_len, &stored_mtime, stored_name, sizeof stored_name)) < 0)
         header_len = 0;
@@ -442,6 +464,9 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
             if (dest) { strcpy(dest, file); strcat(dest, o->suffix); }
         }
         if (!dest) { rc = 1; goto done; }
+        if (!o->decode && (shortened = gzip_shorten(dest, slen)) < 0) {
+            builtin_error("%s: %s", dest, strerror(errno)); rc = 1; goto done;
+        }
     }
     /* After the suffix check and before the output check, as GNU gzip. */
     int force_copy = o->decode && o->force && filter && !o->test;
@@ -451,19 +476,33 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         rc = 1; goto done;
     }
     if (!filter) {
-        if (!o->force && lstat(dest, &lst) == 0) {
-            if (!o->quiet) builtin_error("%s already exists;\tnot overwritten", dest);
-            rc = 2; goto done;
+        if (!replace && lstat(dest, &lst) == 0) {
+            if (!o->quiet && isatty(STDIN_FILENO)) {
+                fprintf(stderr, "%s: %s already exists; do you wish to overwrite (y or n)? ",
+                        this_command_name, dest);
+                fflush(stderr);
+                char c;
+                if (read(STDIN_FILENO, &c, 1) == 1 && c != '\n') {
+                    replace = c == 'y' || c == 'Y';
+                    while (read(STDIN_FILENO, &c, 1) == 1 && c != '\n') {}
+                }
+                if (!replace) builtin_error("\tnot overwritten");
+            } else if (!o->quiet) builtin_error("%s already exists;\tnot overwritten", dest);
+            if (!replace) { rc = 2; goto done; }
         }
-        temp = malloc(strlen(dest) + 16);
+        const char *slash = strrchr(dest, '/');
+        size_t dirlen = slash ? (size_t)(slash - dest) + 1 : 0;
+        static const char pattern[] = ".gzip.XXXXXX";
+        temp = malloc(dirlen + sizeof pattern);
         if (!temp) { rc = 1; goto done; }
-        sprintf(temp, "%s.XXXXXX", dest);
+        memcpy(temp, dest, dirlen);
+        memcpy(temp + dirlen, pattern, sizeof pattern);
         out = mkstemp(temp);
-        if (out < 0) { builtin_error("%s: %s", dest, strerror(errno)); rc = 1; goto done; }
+        if (out < 0) { builtin_error("%s: %s", dest, strerror(errno)); free(temp); temp = NULL; rc = 1; goto done; }
     }
     const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
     unsigned long mtime = 0;
-    int save_name = o->name != 0 && !from_stdin;
+    int save_name = (o->name != 0 || shortened) && !from_stdin;
     /* -v needs both byte counts: spool a stream input or output. */
     int src = in, dst = out;
     long long bytes_in = gzip_fd_size(in), bytes_out = -1;
@@ -517,9 +556,12 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         if (!rc) {
             /* Publish only complete streams. -f replaces the directory entry,
                never follows an existing destination symlink. */
-            if (o->force ? rename(temp, dest) : link(temp, dest)) {
+            if (replace ? rename(temp, dest) : link(temp, dest)) {
                 builtin_error("%s: %s", dest, strerror(errno)); rc = 1;
-            } else if (!o->keep) {
+            } else {
+                if (shortened && !o->quiet && !o->verbose)
+                    builtin_error("%s compressed to %s", file, dest);
+                if (o->keep) goto done;
                 struct stat current;
                 int unchanged = lstat(file, &lst) == 0;
                 if (followed_link)
@@ -703,6 +745,12 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     ls->header_bytes = gzip_second_member(src, size) ? 0 : header_len + 8;
     gzip_ratio(stdout, out_size - (size - ls->header_bytes), out_size);
     printf(" %s\n", name);
+    if (fflush(stdout) || ferror(stdout)) {
+        int err = errno;
+        clearerr(stdout);
+        builtin_error("%s: %s", name, strerror(err ? err : EIO));
+        rc = 1;
+    }
 out:
     if (spool) fclose(spool);
     if (!from_stdin) close(fd);
