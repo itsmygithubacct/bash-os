@@ -217,6 +217,21 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt paste dir; t paste f dir f; t paste -s dir f; t paste -s f 'd r'; t paste f missing 'no such'; t paste -s missing f 'no such'; t paste - < dir\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "required-value-after-operands",
+      "kind": "parity",
+      "purpose": "Required value after operands.",
+      "requires": [
+        "paste",
+        "tail",
+        "uniq",
+        "unexpand",
+        "comm"
+      ],
+      "script": "printf 'a\\nb\\n' > 2\npaste 2 -d || echo \"$?\"\ntail 2 -n < 2 || echo \"$?\"\nuniq 2 -f < 2 || echo \"$?\"\nunexpand 2 -t < 2 || echo \"$?\"\ncomm 2 2 --output-delimiter || echo \"$?\" ",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -71,17 +71,25 @@ bos_shim_unrecognized (const char *word)
     const char *opts = &bashos_ambiguous_longopts ? bashos_ambiguous_longopts : NULL;
     size_t n = strcspn (word + 2, "="), used = 0;
     char text[2048];
-    int found = 0;
+    int found = 0, exact = 0;
 
     for (const char *p = opts; p && *p; p += strcspn (p, " ") + 1) {
         if (strncmp (p, word + 2, n))
             continue;
         int len = (int) strcspn (p, "= ");
+        if ((size_t) len == n)
+            exact = 1;
         if (used + (size_t) len + 6 < sizeof text)
             used += (size_t) sprintf (text + used, " '--%.*s'", len, p);
         found++;
     }
-    if (found > 1)
+    /* An exact no-argument name given "=VALUE" (r135-a1-028). An exact
+       match wins over a longer option that merely shares the prefix.
+       Callers accept "=VALUE" for options that take arguments before
+       they reach this diagnostic. */
+    if (exact && strchr (word, '='))
+        builtin_error ("option '--%.*s' doesn't allow an argument", (int) n, word + 2);
+    else if (found > 1)
         builtin_error ("option '%s' is ambiguous; possibilities:%s", word, text);
     else
         builtin_error ("unrecognized option '%s'", word);
