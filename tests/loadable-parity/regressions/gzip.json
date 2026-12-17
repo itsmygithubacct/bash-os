@@ -355,7 +355,7 @@
       "id": "r117-stdin-list-name",
       "kind": "parity",
       "purpose": "Report the saved name under -lN when reading a redirected archive.",
-      "script": "echo hello > h.txt\ngzip -N h.txt\ngzip -lN < h.txt.gz\ngzip -l < h.txt.gz\n",
+      "script": "echo hello > h.txt\n/usr/bin/touch -d @1700000000 h.txt\ngzip -N h.txt\ngzip -lN < h.txt.gz\ngzip -l < h.txt.gz\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
