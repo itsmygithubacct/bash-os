@@ -395,7 +395,7 @@ bs_interrupted (void)
 struct bs_prog {
     struct { unsigned char kind, lit, high; unsigned int lo; int hi; } atoms[BS_MAX_ALTS][BS_MAX_ATOMS];
     unsigned char natoms[BS_MAX_ALTS];
-    int nalts, qmin, qmax, icase, newline, word;
+    int nalts, qmin, qmax, icase, newline, word, atom_repeats;
 };
 
 static struct { const regex_t *re; bs_prog *prog; } bs_prog_map[BS_PROG_MAX];
@@ -683,6 +683,7 @@ bs_re_atom (bs_re_scan *sc, int alt, int first)
             && sc->prog.natoms[alt] == before + 1) {
             sc->prog.atoms[alt][before].lo = qmin;
             sc->prog.atoms[alt][before].hi = qmax;
+            if (qmin != qmax) sc->prog.atom_repeats = 1;
         } else sc->simple = 0;
         if (qmin == 0) info.nullable = 1;
     }
@@ -760,6 +761,8 @@ bs_regex_guard (const char *pat, size_t len, int flags, bs_prog **out)
             whole = 1;
             if (repeating && inner.nullable && inner.anchor) sc.dangerous = 1;
             if (repeating && inner.nullable && inner.hang) sc.hang = 1;
+            if (sc.prog.atom_repeats && sc.prog.nalts > 1 && (qmin > 0 || qmax >= 0))
+                sc.simple = 0;
             if (sc.dangerous && sc.simple) {
                 sc.prog.qmin = qmin; sc.prog.qmax = qmax;
                 sc.prog.icase = (flags & REG_ICASE) != 0;
@@ -927,6 +930,13 @@ bs_prog_at (const bs_prog *prog, const char *str, size_t beg, size_t end, size_t
                 best = (int) len;
         }
         if (best < 0) break;
+        /* GNU sed's register search rejects a consuming iteration in a
+           nullable anchored branch with optional atoms when the outer
+           repeat has a positive minimum or a finite maximum. Addresses
+           can still select the line without filling the registers. */
+        if (best > 0 && registers && prog->atom_repeats
+            && (prog->qmin > 0 || prog->qmax >= 0))
+            return -1;
         if (best == 0) {
             if (registers && prog->qmax >= 0
                 && bs_consumer_blocked (prog, str, beg, end, cur))

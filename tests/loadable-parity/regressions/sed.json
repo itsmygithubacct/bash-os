@@ -482,7 +482,7 @@
       "requires": [
         "sed"
       ],
-      "script": "for script in 's/(^ *)+//' 's/(\\<[a-z]* *)*/x/' 's/(^[0-9]*)*/<\\1>/' 's/(^a? *)+/x/' 's/(^ *)+/x/g'; do\n  printf '%s\\n' \"$script\"\n  printf 'foo bar\\n  abc def\\n123\\n\\n' | sed -E \"$script\"\ndone\nprintf '  text\\n' | sed 's/\\(^ *\\)\\+/x/'\n",
+      "script": "for script in 's/(^ *)+//' 's/(\\<[a-z]* *)*/x/' 's/(^[0-9]*)*/<\\1>/' 's/(^a? *)+/x/' 's/(^ *)+/x/g'; do\n  printf '%s\\n' \"$script\"\n  printf 'foo bar\\n  abc def\\n123\\n\\n' | sed -E \"$script\"\ndone\nprintf '  text\\n' | sed 's/\\(^ *\\)\\+/x/'\nprintf '  text\nplain\n' | sed -nE '/(^ *)+/p'\nprintf '  text\nplain\n' | sed -E 's/(^ *){0,2}/x/'\n",
       "expected_status": 0,
       "stderr": "empty"
     },
