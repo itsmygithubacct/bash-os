@@ -3,8 +3,8 @@
 # in for a program waits in read(2) made it fail with "Interrupted system
 # call" (sort, uniq, tr, paste, cksum, wc) or drop its input with status 0
 # (tail, xargs, hexdump). The program is a separate process that never sees
-# the signal; the trap runs once the command is done. SIGINT still
-# interrupts the builtin, and the read builtin still runs a trap while it
+# the signal; the trap runs once the command is done. The read builtin
+# still runs a trap while it
 # waits. Each shell signals only itself. Timing only decides whether the
 # signal lands during the read: a late signal makes a case pass trivially,
 # never fail.
@@ -61,13 +61,12 @@ if SH '[[ $(type -t sort) == builtin ]]' 2>/dev/null; then
             read -r x < <(sleep 2; echo z); echo "x=$x"; wait' 2>&1 | tr '\n' '|')
   [[ $got == 'T 1|x=z|' ]] && ok 'read still runs a trap while it waits' || no "read trap: '$got'"
 
-  # A trapped SIGINT still interrupts the builtin: it stops well before
-  # its input arrives after 4 s.
+  # A shell-only SIGINT leaves foreground sort waiting for its input.
   got=$(SH 'trap "echo T" INT; s=${EPOCHREALTIME/./}
             { sleep 0.3; kill -INT $$; } &
             sort < <(sleep 4; echo z) 2>/dev/null
             echo "rc=$? quick=$(( ${EPOCHREALTIME/./} - s < 3000000 ))"; wait' 2>&1 | tr '\n' '|')
-  [[ $got == 'T|rc=2 quick=1|' ]] && ok 'trapped SIGINT still interrupts sort' || no "SIGINT: '$got'"
+  [[ $got == 'z|T|rc=0 quick=0|' ]] && ok 'shell-only SIGINT leaves sort running' || no "SIGINT: '$got'"
 
   # wait is still interrupted by a trapped signal after a builtin ran.
   got=$(timeout 20 "$bash" --noprofile --norc -c 'PATH=; trap "echo T" USR1
