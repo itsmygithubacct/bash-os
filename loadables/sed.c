@@ -387,12 +387,13 @@ bs_interrupted (void)
 #define BS_ATOM_NSPACE 10  /* \S */
 #define BS_ATOM_WORD   11  /* \w */
 #define BS_ATOM_NWORD  12  /* \W */
+#define BS_ATOM_RANGE  13
 #define BS_MAX_ATOMS   24
 #define BS_MAX_ALTS    12
 #define BS_PROG_MAX    64
 
 struct bs_prog {
-    struct { unsigned char kind, lit; } atoms[BS_MAX_ALTS][BS_MAX_ATOMS];
+    struct { unsigned char kind, lit, high; unsigned int lo; int hi; } atoms[BS_MAX_ALTS][BS_MAX_ATOMS];
     unsigned char natoms[BS_MAX_ALTS];
     int nalts, qmin, qmax, icase, newline, word;
 };
@@ -562,6 +563,7 @@ bs_re_push (bs_re_scan *sc, int alt, int kind, unsigned char lit)
     int k = sc->prog.natoms[alt]++;
     sc->prog.atoms[alt][k].kind = (unsigned char) kind;
     sc->prog.atoms[alt][k].lit = lit;
+    sc->prog.atoms[alt][k].lo = sc->prog.atoms[alt][k].hi = 1;
     return 0;
 }
 
@@ -583,13 +585,24 @@ static bs_re_info
 bs_re_atom (bs_re_scan *sc, int alt, int first)
 {
     bs_re_info info = { 0, 0 };
+    int before = sc->record ? sc->prog.natoms[alt] : 0;
     if (bs_re_end (sc) || bs_re_alt (sc) || bs_re_group_end (sc)) {
         info.nullable = 1; return info;
     }
     unsigned char c = (unsigned char) sc->s[sc->i];
     if (c == '[') {
+        size_t start = sc->i;
         if (bs_re_skip_class (sc) < 0) sc->bad = 1;
-        sc->simple = 0;
+        if (sc->record && sc->simple && sc->i - start == 5
+            && sc->s[start + 2] == '-'
+            && (unsigned char) sc->s[start + 1] < 0x80
+            && (unsigned char) sc->s[start + 3] < 0x80
+            && isalnum ((unsigned char) sc->s[start + 1])
+            && isalnum ((unsigned char) sc->s[start + 3])
+            && bs_re_push (sc, alt, BS_ATOM_RANGE, sc->s[start + 1]) == 0) {
+            sc->prog.atoms[alt][sc->prog.natoms[alt] - 1].high = sc->s[start + 3];
+            sc->word = 1;
+        } else sc->simple = 0;
         info.consumed = 1;
     } else if (c == '(' && sc->ext) {
         sc->i++;
@@ -666,7 +679,11 @@ bs_re_atom (bs_re_scan *sc, int alt, int first)
     }
     int qmin, qmax;
     if (bs_re_quant (sc, &qmin, &qmax)) {
-        sc->simple = 0;
+        if (sc->record && sc->simple && info.consumed
+            && sc->prog.natoms[alt] == before + 1) {
+            sc->prog.atoms[alt][before].lo = qmin;
+            sc->prog.atoms[alt][before].hi = qmax;
+        } else sc->simple = 0;
         if (qmin == 0) info.nullable = 1;
     }
     return info;
@@ -689,6 +706,15 @@ bs_re_branch (bs_re_scan *sc, int alt)
         if (sc->bad) break;
         /* An empty atom result at a delimiter means the branch ended. */
         if (bs_re_end (sc) || bs_re_alt (sc) || bs_re_group_end (sc)) break;
+    }
+    /* A greedy atom can run without backtracking when the remaining
+       atoms all have optional consumption and no assertions. */
+    int greedy = 0;
+    for (int i = 0; sc->record && sc->simple && i < sc->prog.natoms[alt]; i++) {
+        typeof (sc->prog.atoms[0][0]) *atom = &sc->prog.atoms[alt][i];
+        if (greedy && (atom->lo || (atom->kind != BS_ATOM_LIT && atom->kind < BS_ATOM_SPACE)))
+            sc->simple = 0;
+        if (atom->hi != (int) atom->lo) greedy = 1;
     }
     return info;
 }
@@ -812,23 +838,26 @@ bs_alt_len (const bs_prog *prog, int alt, int from, const char *str, size_t beg,
     int n = prog->natoms[alt];
     for (int i = from; i < n; i++) {
         unsigned char kind = prog->atoms[alt][i].kind;
-        if (kind == BS_ATOM_LIT) {
-            if (cur >= end) return -1;
-            unsigned char got = (unsigned char) str[cur];
-            unsigned char want = prog->atoms[alt][i].lit;
-            if (got != want) {
-                if (!prog->icase || tolower (got) != tolower (want)) return -1;
+        if (kind == BS_ATOM_LIT || kind >= BS_ATOM_SPACE) {
+            const typeof (prog->atoms[0][0]) *atom = &prog->atoms[alt][i];
+            size_t start = cur;
+            while (cur < end && (atom->hi < 0 || cur - start < (size_t) atom->hi)) {
+                unsigned char got = (unsigned char) str[cur];
+                int ok;
+                if (kind == BS_ATOM_LIT)
+                    ok = got == atom->lit || (prog->icase && tolower (got) == tolower (atom->lit));
+                else if (kind == BS_ATOM_RANGE)
+                    ok = (got >= atom->lit && got <= atom->high)
+                        || (prog->icase && ((tolower (got) >= atom->lit && tolower (got) <= atom->high)
+                                            || (toupper (got) >= atom->lit && toupper (got) <= atom->high)));
+                else
+                    ok = kind == BS_ATOM_SPACE ? isspace (got)
+                       : kind == BS_ATOM_NSPACE ? !isspace (got)
+                       : kind == BS_ATOM_WORD ? bs_isword (got) : !bs_isword (got);
+                if (!ok) break;
+                cur++;
             }
-            cur++;
-        } else if (kind == BS_ATOM_SPACE || kind == BS_ATOM_NSPACE
-                   || kind == BS_ATOM_WORD || kind == BS_ATOM_NWORD) {
-            if (cur >= end) return -1;
-            unsigned char got = (unsigned char) str[cur];
-            int ok = kind == BS_ATOM_SPACE ? isspace (got)
-                   : kind == BS_ATOM_NSPACE ? !isspace (got)
-                   : kind == BS_ATOM_WORD ? bs_isword (got) : !bs_isword (got);
-            if (!ok) return -1;
-            cur++;
+            if (cur - start < atom->lo) return -1;
         } else if (wend_consume && kind == BS_ATOM_WEND && i + 1 < n
                    && (prog->atoms[alt][i + 1].kind == BS_ATOM_LIT
                        || prog->atoms[alt][i + 1].kind >= BS_ATOM_SPACE)
@@ -3477,7 +3506,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
 
     bs_runtime_error = 0;
 
-    /* range_active[i]: 1 if a 2-address range is currently open for cmd i.
+    /* range_active[i]: 0 before the range, 1 while open, -1 after closing.
        range_end[i]: computed end line for ,+N / ,~N relative end-addresses. */
     int *range_active = calloc ((size_t) n_cmds, sizeof *range_active);
     long *range_end = calloc ((size_t) n_cmds, sizeof *range_end);
@@ -3530,7 +3559,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
             }
             else if (c->has_a1 && c->has_a2)
             {
-                if (range_active[ci])
+                if (range_active[ci] > 0)
                 {
                     addr_match = 1;
                     int close;
@@ -3540,21 +3569,27 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                         close = lineno >= c->addr2.line;
                     else
                         close = bs_input_addr_match (&c->addr2, lineno, &is_last, &pat, in);
-                    if (close) range_active[ci] = 0;
+                    if (close) range_active[ci] = -1;
+                    if (c->addr2.kind == BS_ADDR_LINE && lineno > c->addr2.line)
+                        addr_match = 0;
                 }
-                else if (bs_input_addr_match (&c->addr1, lineno, &is_last, &pat, in))
+                else if (c->addr1.kind == BS_ADDR_LINE
+                         ? (range_active[ci] == 0 && lineno >= c->addr1.line
+                            && (c->addr2.kind != BS_ADDR_LINE || lineno <= c->addr2.line
+                                || lineno == c->addr1.line))
+                         : bs_input_addr_match (&c->addr1, lineno, &is_last, &pat, in))
                 {
                     addr_match = 1;
                     range_active[ci] = 1;
                     if (c->addr2.kind == BS_ADDR_PLUS) {
                         /* ,+N : end N lines after addr1; +0 = single line. */
                         range_end[ci] = c->addr2.step > LONG_MAX - lineno ? LONG_MAX : lineno + c->addr2.step;
-                        if (lineno >= range_end[ci]) range_active[ci] = 0;
+                        if (lineno >= range_end[ci]) range_active[ci] = -1;
                     }
                     else if (c->addr2.kind == BS_ADDR_MULT) {
                         /* ,~N : next multiple of N strictly after addr1. */
                         long N = c->addr2.step;
-                        if (N <= 0) range_active[ci] = 0;
+                        if (N <= 0) range_active[ci] = -1;
                         else range_end[ci] = N > LONG_MAX - (lineno / N) * N ? LONG_MAX : (lineno / N + 1) * N;
                     }
                     /* A regexp end-address is only tested from the line AFTER
@@ -3562,10 +3597,10 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                        opening line. A line-number/$ end-address may yield a
                        single-line range when it already holds here. */
                     else if (c->addr2.kind == BS_ADDR_LINE && lineno >= c->addr2.line)
-                        range_active[ci] = 0;
+                        range_active[ci] = -1;
                     else if (c->addr2.kind != BS_ADDR_REGEX
                         && bs_input_addr_match (&c->addr2, lineno, &is_last, &pat, in))
-                        range_active[ci] = 0;
+                        range_active[ci] = -1;
                 }
                 else addr_match = 0;
             }
@@ -3871,8 +3906,8 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                 case BS_C:
                     /* Change: replace pat with text. For single-address,
                        always; for range, emit only when range closes
-                       (i.e. addr_match was true and range_active is now 0). */
-                    if ((!c->has_a2 || !range_active[ci]) && c->text)
+                       (i.e. addr_match was true and range_active is now closed). */
+                    if ((!c->has_a2 || range_active[ci] <= 0) && c->text)
                         bs_emit (out, c->text, c->edit_len, 1);
                     if (bs_debug) puts ("END-OF-CYCLE:");
                     goto next_line;

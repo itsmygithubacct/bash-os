@@ -463,6 +463,39 @@
       "script": "t() { local rc=0; echo \"== $*\"; printf 'a\\nb\\n' | sed \"$@\" > out 2> err || rc=$?; echo \"rc=$rc\"; head -n 2 err; grep -q \"Usage\\|GNU\" out || cat out; }\nt --n p\nt --q p\nt --s p\nt --si p\nt --sa p\nt --se p\nt --f p\nt --fo p\nt --e p\nt --ex=p\nt --ex\nt --li\nt --l 5\nt --i p\nt --p p\nt --r p\nt --u p\nt --b p\nt --d p\nt --z p\nt --null p\nt --x p\nt --silent=x p\nt --debug=1 p\nt --version=1\nt --e=p nosuch\nt -j\nt -5 p\nt -V\nt -e\nt -f\nt -f nosuch\nt -n\nt -s\nrm -f out err\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-002-003-range-addresses",
+      "kind": "parity",
+      "purpose": "Numeric endpoints react when an earlier command passes their line.",
+      "requires": [
+        "sed"
+      ],
+      "script": "for script in 'N;3,4p' 'N;1,2d;p' '2d;2,4s/^/> /p' 'n;3,+2p' '2d;2,~2p' '2d;2,2p' '2d;2,4!p' '2d;2,$p' '2d;2,/5/p' '2d;2,4cX' '2d;2,4{p}' '3d;/2/,3p' '3d;/2/,+1p' '3d;/2/,~3p' 'n;/2/,3p' ':a;2,2p;s/^2$/z/;ta'; do\n  printf '%s\\n' \"$script\"\n  seq 12 | sed -n \"$script\"\ndone\nprintf 'start\\nx\\n\\ny\\nz\\n' | sed -n '/^$/d;/start/,3p'\nprintf 'a1\\nb\\nc\\na2\\nd\\n' | sed -n '/a/{/a/,3p}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-030-repeat-optional-atoms",
+      "kind": "parity",
+      "purpose": "Anchored repeats containing optional byte atoms can return their full match.",
+      "requires": [
+        "sed"
+      ],
+      "script": "for script in 's/(^ *)+//' 's/(\\<[a-z]* *)*/x/' 's/(^[0-9]*)*/<\\1>/' 's/(^a? *)+/x/' 's/(^ *)+/x/g'; do\n  printf '%s\\n' \"$script\"\n  printf 'foo bar\\n  abc def\\n123\\n\\n' | sed -E \"$script\"\ndone\nprintf '  text\\n' | sed 's/\\(^ *\\)\\+/x/'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-013-space-class",
+      "kind": "parity",
+      "purpose": "NEL remains a nonspace in both named classes and GNU shorthands.",
+      "requires": [
+        "sed"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'a\\u0085b\\u2003c\\td\\n' | sed 's/\\s/_/g; s/[[:space:]]/!/g'\nprintf 'a\\u0085b\\u2003c\\td\\n' | sed 's/\\S/_/g'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
