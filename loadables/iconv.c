@@ -430,7 +430,7 @@ bic_libc_rev_build (const char *name, int kind)
             if (cp < 0x10000 && !t[cp]) t[cp] = code;
         }
         /* Four-byte form LEAD 30-39 81-FE 30-39 for the BMP (leads 81-84). */
-        if (l < 0x81 || l > 0x84) continue;
+        if (kind == BIC_K_BIG5 || l < 0x81 || l > 0x84) continue;
         for (unsigned c2 = 0x30; c2 <= 0x39; c2++)
             for (unsigned c3 = 0x81; c3 < 0xFF; c3++)
                 for (unsigned c4 = 0x30; c4 <= 0x39; c4++) {
@@ -1462,6 +1462,7 @@ iconv_builtin (WORD_LIST *list)
     if (!write_failed && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
         builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
         rc = 1;
+        write_failed = 1;
     }
 #ifdef BASHOS_ICONV_OMIT_SUCCEEDS
     if (omit) st.failed = 0;
@@ -1482,7 +1483,8 @@ iconv_builtin (WORD_LIST *list)
         }
         free (converted);
     } else if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
+        if (!write_failed)
+            builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
         clearerr (stdout);
         rc = 1;
     }

@@ -164,7 +164,7 @@
       "requires": [
         "iconv"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf '\u4e2d\u6587\\n' | iconv -f UTF-8 -t BIG5\nprintf '\u4e2d\u6587\u00e9\\n' | iconv -f UTF-8 -t BIG5 || echo \"$?\"\nprintf '\u00e9\u4e2d\u6587\u00eb\\n' | iconv -c -f UTF-8 -t BIG5 || echo \"$?\"",
+      "script": "export LC_ALL=C.UTF-8\nprintf '\u4e2d\u6587\\n' | iconv -f UTF-8 -t BIG5\nprintf '\u4e2d\u6587\u00e9\\n' | iconv -f UTF-8 -t BIG5 || echo \"$?\"\nprintf '\u00e9\u4e2d\u6587\u00eb\\n' | iconv -c -f UTF-8 -t BIG5 || echo \"$?\"\nprintf '\\uF6B1\\uF848\\u5341\\u5345' | iconv -f UTF-8 -t BIG5\nprintf '\\306\\241\\310\\376' | iconv -f BIG5 -t UTF-8",
       "expected_status": 0,
       "stderr": "exact"
     },
