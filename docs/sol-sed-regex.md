@@ -5,10 +5,10 @@
 `loadables/tac.c` and, through `patches/regex-match-gnu.patch`, by the shell's
 own `[[ string =~ re ]]`. Non-glibc builds use this length-aware GNU engine for
 their regular expressions: musl's regexec has no `REG_STARTEND` and stops at a
-NUL, and its matcher has no `[[.a.]]` or `[[=e=]]`. awk uses it in every build,
-as gawk does. `BASHGREP_PORTABLE_REGEX`, `BASHED_PORTABLE_REGEX` and
-`BASHOS_PORTABLE_REGEX` select it for grep, ed and `=~` on glibc.
-Glibc builds retain their system engine. Defining `BASHSED_PORTABLE_REGEX`
+NUL, and its matcher has no `[[.a.]]` or `[[=e=]]`. Awk and grep use the
+private engine in every build. Grep also enables anchor propagation for
+repeat copies. `BASHED_PORTABLE_REGEX` and `BASHOS_PORTABLE_REGEX` select the
+private engine for ed and `=~` on glibc. Defining `BASHSED_PORTABLE_REGEX`
 selects the private engine on glibc as well, so the same production path can
 be checked with native address and undefined-behavior sanitizers.
 

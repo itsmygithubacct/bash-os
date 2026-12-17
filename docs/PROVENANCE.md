@@ -271,10 +271,9 @@ Changes carried in the sources, noted there:
   for `-m` or at its end when grep stopped early. PCRE2 (`-P`) stays behind
   `BASHGREP_PCRE2` (default 0) so no libpcre2 is needed. Not reproduced:
   `--color` (accepted, no color), and `.` matching a NUL byte under `-a`
-  (glibc's `.` never matches NUL). Where the C library is not glibc (musl,
-  so every cross build) grep uses sed's private copy of the GNU regex
-  engine (`loadables/common/sed-regex.h`), whose `REG_STARTEND` keeps a NUL
-  inside a line as data; `BASHGREP_PORTABLE_REGEX` selects it on glibc.
+  (glibc's `.` never matches NUL). Grep uses the private GNU regex engine
+  (`loadables/common/sed-regex.h`) for counted input records and for preserving
+  anchor constraints on repeated groups.
   `tests/grep-parity.sh` holds grep to GNU grep's output on its command
   lines in a UTF-8 and in the C locale, and `tests/grep-host.c` runs them
   again under ASan+UBSan.

@@ -38,7 +38,11 @@ s = s.replace('  if (!regmatch_list_resize (&prev_match, nmatch))',
 s = s.replace('regmatch_list_free (&prev_match);', 'free (prev_idx_match);')
 s = s.replace('  regmatch_t *prev_idx_match = regmatch_list_begin (&prev_match);\n', '')
 assert 'regmatch_list' not in s
-parts['regexec.c'] = s
+space = 'if (__iswctype (wc, wt))'
+assert s.count(space) == 1
+parts['regexec.c'] = s.replace(space, """/* musl includes NEL in space; Debian's locale does not. */
+	  if (__iswctype (wc, wt)
+	      && (wc != 0x85 || wt != __wctype ("space")))""")
 # glibc rejects a multibyte range endpoint in a locale without a collation
 # table; gnulib outside glibc compares wide characters instead.
 s = parts['regcomp.c']
@@ -55,6 +59,16 @@ parts['regcomp.c'] = s.replace(wide, '''#ifndef BASHOS_REGEX_WIDE_RANGES
   if (start_wc == WEOF || end_wc == WEOF)
     return REG_ECOLLATE;
   else if''')
+anchor = '      && !dfa->nodes[dfa->edests[node].elems[0]].duplicated)'
+assert parts['regcomp.c'].count(anchor) == 1
+parts['regcomp.c'] = parts['regcomp.c'].replace(anchor, '''      && (!dfa->nodes[dfa->edests[node].elems[0]].duplicated
+#ifdef BASHOS_REGEX_REPEAT_ANCHORS
+          /* Interval expansion also marks its copies as duplicated.
+             They still need the constraint from this anchor. */
+          || ((dfa->nodes[dfa->edests[node].elems[0]].constraint
+               & dfa->nodes[node].constraint) != dfa->nodes[node].constraint)
+#endif
+          ))''')
 symbols = ('regex_t regmatch_t regoff_t reg_syntax_t re_pattern_buffer re_registers '
            're_syntax_options re_set_syntax re_compile_pattern re_compile_fastmap '
            're_search re_search_2 re_match re_match_2 re_set_registers '

@@ -4982,7 +4982,14 @@ calc_eclosure_iter (re_node_set *new_set, re_dfa_t *dfa, Idx node, bool root)
      since they must inherit the constraints.  */
   if (dfa->nodes[node].constraint
       && dfa->edests[node].nelem
-      && !dfa->nodes[dfa->edests[node].elems[0]].duplicated)
+      && (!dfa->nodes[dfa->edests[node].elems[0]].duplicated
+#ifdef BASHOS_REGEX_REPEAT_ANCHORS
+          /* Interval expansion also marks its copies as duplicated.
+             They still need the constraint from this anchor. */
+          || ((dfa->nodes[dfa->edests[node].elems[0]].constraint
+               & dfa->nodes[node].constraint) != dfa->nodes[node].constraint)
+#endif
+          ))
     {
       err = duplicate_node_closure (dfa, node, node, node,
 				    dfa->nodes[node].constraint);
@@ -10811,7 +10818,9 @@ check_node_accept_bytes (const re_dfa_t *dfa, Idx node_idx,
       for (i = 0; i < cset->nchar_classes; ++i)
 	{
 	  wctype_t wt = cset->char_classes[i];
-	  if (__iswctype (wc, wt))
+	  /* musl includes NEL in space; Debian's locale does not. */
+	  if (__iswctype (wc, wt)
+	      && (wc != 0x85 || wt != __wctype ("space")))
 	    {
 	      match_len = char_len;
 	      goto check_node_accept_bytes_match;
