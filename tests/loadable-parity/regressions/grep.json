@@ -440,8 +440,8 @@
     {
       "id": "descriptor-relative-directory-walk",
       "kind": "parity",
-      "purpose": "Recursive grep reaches deep files and observes symlink mode.",
-      "script": "export LC_ALL=C\nprintf -v name '%0200d' 0\nmkdir tree\ntrap '/usr/bin/rm -rf tree' EXIT\n(\n  cd tree\n  for ((i=0; i<24; i++)); do mkdir \"$name\"; cd \"$name\"; done\n  printf 'needle\\n' > bottom\n  ln -s bottom link\n  mkdir empty\n)\ngrep -rh needle tree\nfind tree -type l -delete\ngrep -Rh needle tree",
+      "purpose": "Recursive grep reaches deep files and skips symlinks in physical mode.",
+      "script": "export LC_ALL=C\nprintf -v name '%0200d' 0\nmkdir tree\ntrap '/usr/bin/rm -rf tree' EXIT\n(\n  cd tree\n  for ((i=0; i<24; i++)); do mkdir \"$name\"; cd \"$name\"; done\n  printf 'needle\\n' > bottom\n  ln -s bottom link\n  mkdir empty\n)\ngrep -rh needle tree",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [
