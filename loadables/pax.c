@@ -596,7 +596,7 @@ struct pax_meta {
 static int tar_list_xattrs, tar_list_acls, tar_list_level;
 static const char **pax_xinc, **pax_xexc;
 static size_t pax_nxinc, pax_nxexc;
-static int xattr_kept(const char *attr, const char **inc, size_t ni, const char **exc, size_t ne);
+static int xattr_kept(const char *attr, const char *const *inc, size_t ni, const char *const *exc, size_t ne);
 
 static void tar_list_acl(FILE *out, const char *text, const char *prefix, const char **sep){
     for(const char *p = text; p && *p; ){
@@ -731,7 +731,7 @@ static int pax_read_xattr(struct pax_meta *m, const char *key, size_t len, const
     return 0;
 }
 
-static int xattr_kept(const char *attr, const char **inc, size_t ni, const char **exc, size_t ne){
+static int xattr_kept(const char *attr, const char *const *inc, size_t ni, const char *const *exc, size_t ne){
     for(size_t i = 0; i < ne; i++) if(fnmatch(exc[i], attr, 0) == 0) return 0;
     for(size_t i = 0; i < ni; i++) if(fnmatch(inc[i], attr, 0) == 0) return 1;
     return ni == 0;
