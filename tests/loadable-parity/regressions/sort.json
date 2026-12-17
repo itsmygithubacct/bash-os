@@ -393,6 +393,52 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'sort -S 10x f; echo $?; sort -S x f; echo $?; sort -S 10 f; sort -S 50% f; sort -S 10Kx f; echo $?; ls --block-size=1x; echo $?; ls --block-size=x; echo $?; ls --block-size=0; echo $?; sort --parallel=0 f; echo $?; sort --parallel=x f; echo $?; sort --batch-size=1 f; echo $?'\nt 'LC_ALL=xx sort --debug f'\nt 'LC_ALL= LANG=xx sort --debug f'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "version-and-human-key-modifiers",
+      "kind": "parity",
+      "purpose": "Version and human key modifiers.",
+      "requires": [
+        "sort"
+      ],
+      "script": "printf 'File10\\nfile2\\nFile1\\nfile20\\n' | sort -fV\nprintf 'a-1\\na2\\na-10\\n' | sort -dV\nprintf 'k1\\tk\\nk\\00110\\nk2\\n' | sort -iV\nprintf '1e\\n2E\\n500P\\n3k\\n' | sort -k1,1fh",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "compress-spilled-runs",
+      "kind": "parity",
+      "purpose": "Compress spilled runs.",
+      "requires": [
+        "sort"
+      ],
+      "script": "cat > compressor <<'EOF'\n#!/bin/sh\ntouch \"used${1:-write}\"\nexec gzip \"$@\"\nEOF\nchmod +x compressor\nseq 10000 -1 1 > in\nsort -n -S 16k --compress-program=\"$PWD/compressor\" -T . in > out\nseq 10000 > expected\ncmp expected out\ntest -f usedwrite\ntest -f used-d\nsort -S 16k -T . --compress-program=/bin/false in >/dev/null 2>/dev/null || test \"$?\" = 2",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "unexpected-long-option-values",
+      "kind": "parity",
+      "purpose": "Unexpected long option values.",
+      "requires": [
+        "sort",
+        "uniq",
+        "wc",
+        "tail",
+        "comm",
+        "fold",
+        "rev",
+        "paste",
+        "pr",
+        "expand",
+        "unexpand",
+        "csplit",
+        "diff",
+        "iconv"
+      ],
+      "script": "for c in 'sort --reverse' 'uniq --count' 'wc --lines' 'tail --quiet' 'comm --total' 'fold --spaces' 'rev --zero' 'paste --serial' 'pr --double-space' 'expand --initial' 'unexpand --first-only' 'csplit --quiet' 'diff --brief' 'iconv --list'; do\n    $c=1 /dev/null 2>&1 | head -1 || :\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
