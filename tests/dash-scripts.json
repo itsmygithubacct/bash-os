@@ -2738,5 +2738,65 @@
 2,
 "",
 "t.sh: 1: local: a-b: bad variable name\n"
+],
+"s:stdin-parser-read-ahead": [
+0,
+"answer=[]\ndone\n",
+""
+],
+"c:background-command-stdin": [
+0,
+"a\nb\na\nb\n",
+""
+],
+"c:malformed-eval-fatal": [
+2,
+"",
+"sh: 1: eval: Syntax error: Unterminated quoted string\n"
+],
+"c:malformed-source-fatal": [
+2,
+"",
+"sh: 2: ./config: Syntax error: Unterminated quoted string\n"
+],
+"c:printf-invalid-conversions": [
+0,
+"status 2\nstatus 2\nstatus 2\nstatus 2\nstatus 2\nstatus 2\nstatus 2\n",
+"sh: 2: printf: %': invalid directive\nsh: 2: printf: %n: invalid directive\nsh: 2: printf: %S: invalid directive\nsh: 2: printf: %C: invalid directive\nsh: 2: printf: %l: invalid directive\nsh: 2: printf: %q: invalid directive\nsh: 2: printf: %-2S: invalid directive\n"
+],
+"c:trace-assignment-substitution": [
+0,
+"done\n",
+"+ echo q\n+ a=1 b=q\n> PS4=> \n> \n> echo next\n> a=2 b=next printf %s\\n done\n"
+],
+"c:heredoc-at-eof": [
+0,
+"3\n3\n4\n",
+""
+],
+"missing-brace-line": [
+2,
+"first\n",
+"t.sh: 2: Syntax error: Missing '}'\n"
+],
+"s:stdin-parser-survives-fd-redirection": [
+0,
+"after\noutput\n",
+""
+],
+"c:malformed-eval-command-status": [
+0,
+"first\nstatus 2\n",
+"sh: 2: eval: Syntax error: Unterminated quoted string\n"
+],
+"c:malformed-eval-after-command": [
+2,
+"first\n",
+"sh: 2: eval: Syntax error: Unterminated quoted string\n"
+],
+"c:heredoc-final-backslash": [
+0,
+" 61 62 63 5c\n",
+""
 ]
 }

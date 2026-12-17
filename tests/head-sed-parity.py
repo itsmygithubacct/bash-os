@@ -142,17 +142,20 @@ rc=0; "$@" <<< a 2>/dev/null || rc=$?
         finally:
             os.close(write_fd)
 
-    for command, expected in [(['head', '-n', '1'], b'a\nread:b\nc\n'),
-                              (['sed', '1q'], b'a\nread:b\nc\n'),
-                              (['sed', '-n', '1p;1q'], b'a\nread:b\nc\n'),
-                              (['sed', 'n;q'], b'a\nb\nread:c\n'),
-                              (['sed', 'N;q'], b'a\nb\nread:c\n')]:
+    for command, prefix_output, remainder, pipe_remainder in [
+            (['head', '-n', '1'], b'a\n', b'b\nc\n', b''),
+            (['head', '-c', '2'], b'a\n', b'b\nc\n', b'b\nc\n'),
+            (['sed', '1q'], b'a\n', b'b\nc\n', b''),
+            (['sed', '-u', '1q'], b'a\n', b'b\nc\n', b'b\nc\n'),
+            (['sed', '-n', '1p;1q'], b'a\n', b'b\nc\n', b''),
+            (['sed', 'n;q'], b'a\nb\n', b'c\n', b''),
+            (['sed', 'N;q'], b'a\nb\n', b'c\n', b'')]:
         script = '''"$@" || exit
-IFS= read -r line || exit; printf 'read:%s\n' "$line"
 while IFS= read -r line; do printf '%s\n' "$line"; done'''
-        expect('partial pipe '+str(command), script, command, b'a\nb\nc\n', expected)
+        expect('partial pipe '+str(command), script, command, b'a\nb\nc\n',
+               prefix_output + pipe_remainder)
         expect('partial file '+str(command), 'f=$1; shift; {\n'+script+'\n} < "$f"',
-               [first, *command], output=expected)
+               [first, *command], output=prefix_output + remainder)
     # $ may peek; its lookahead must be returned to a seekable shared descriptor.
     expect('seekable dollar lookahead', '''{ sed '$!q'; IFS= read -r line; printf '%s\n' "$line"; } < "$1"''',
            [first], output=b'a\nb\n')

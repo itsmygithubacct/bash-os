@@ -434,6 +434,12 @@ patch -p0 -s < "$HERE/patches/sh-dash-scripts.patch" >>"$LOG" 2>&1 \
 # getopts stays inside the arguments when they change between calls.
 patch -p0 -s < "$HERE/patches/sh-script-lines.patch" >>"$LOG" 2>&1 \
   || die "sh-script-lines.patch did not apply (see $LOG)"
+# Shell compatibility fixes apply after the startup and dash-mode patches.
+for fix in hash-utilities sh-input-and-errors sh-background-input sh-assignment-trace \
+           utility-signal-context utility-exported-locale; do
+  patch -p0 -s < "$HERE/patches/$fix.patch" >>"$LOG" 2>&1 \
+    || die "$fix.patch did not apply (see $LOG)"
+done
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

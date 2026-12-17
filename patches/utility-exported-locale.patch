@@ -1,0 +1,126 @@
+--- locale.c
++++ locale.c
+@@ -37,7 +37,102 @@
+ #include <errno.h>
+ 
+ #include "shell.h"
++#include "error.h"
+ #include "input.h"	/* For bash_input */
++#include "unwind_prot.h"
++
++#if defined (LC_ALL_MASK)
++/* The shell uses unexported locale variables too. An external utility
++   starts with the locale described by its exported environment. */
++static const char *
++bashos_exported_locale (const char *name)
++{
++  SHELL_VAR *v = find_variable (name);
++  const char *value = v && exported_p (v) ? get_variable_value (v) : 0;
++  return value && *value ? value : 0;
++}
++
++static void
++bashos_restore_utility_locale (void *arg)
++{
++  locale_t current = uselocale ((locale_t)arg);
++  if (current != (locale_t)0)
++    freelocale (current);
++}
++
++int
++bashos_utility_locale_begin (const char *name)
++{
++  static const struct { int category, mask; const char *name; } categories[] = {
++    { LC_CTYPE, LC_CTYPE_MASK, "LC_CTYPE" },
++    { LC_COLLATE, LC_COLLATE_MASK, "LC_COLLATE" },
++    { LC_MESSAGES, LC_MESSAGES_MASK, "LC_MESSAGES" },
++    { LC_MONETARY, LC_MONETARY_MASK, "LC_MONETARY" },
++    { LC_NUMERIC, LC_NUMERIC_MASK, "LC_NUMERIC" },
++    { LC_TIME, LC_TIME_MASK, "LC_TIME" }
++  };
++  const char *all, *lang, *value;
++  const char *values[sizeof categories / sizeof categories[0]];
++  locale_t loc, next, previous;
++  int different = uselocale ((locale_t)0) != LC_GLOBAL_LOCALE;
++  size_t i;
++
++  if (bashos_standalone_command (name) == 0)
++    return 0;
++  all = bashos_exported_locale ("LC_ALL");
++  lang = bashos_exported_locale ("LANG");
++  for (i = 0; i < sizeof categories / sizeof categories[0]; i++)
++    {
++      value = all ? all : bashos_exported_locale (categories[i].name);
++      values[i] = value ? value : lang ? lang : "C";
++      if (STREQ (values[i], setlocale (categories[i].category, NULL)) == 0)
++        different = 1;
++    }
++  if (different == 0)
++    return 0;
++  loc = newlocale (LC_ALL_MASK, all ? all : "C", (locale_t)0);
++  if (all == 0 && loc != (locale_t)0)
++    for (i = 0; i < sizeof categories / sizeof categories[0]; i++)
++      {
++        next = newlocale (categories[i].mask, values[i], loc);
++        if (next == (locale_t)0)
++          {
++            freelocale (loc);
++            loc = (locale_t)0;
++            break;
++          }
++        loc = next;
++      }
++  /* A program starts in the C locale if its environment names an
++     unavailable locale. */
++  if (loc == (locale_t)0)
++    loc = newlocale (LC_ALL_MASK, "C", (locale_t)0);
++  if (loc == (locale_t)0)
++    return 0;
++  previous = uselocale (loc);
++  if (previous == (locale_t)0)
++    {
++      freelocale (loc);
++      return 0;
++    }
++  begin_unwind_frame ("utility-locale");
++  add_unwind_protect (bashos_restore_utility_locale, (void *)previous);
++  return 1;
++}
++#else
++int
++bashos_utility_locale_begin (const char *name)
++{
++  return 0;
++}
++#endif
++
++void
++bashos_utility_locale_end (int changed)
++{
++  if (changed)
++    run_unwind_frame ("utility-locale");
++}
+ 
+ #ifndef errno
+ extern int errno;
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -5365,6 +5365,8 @@
+ }
+ 
+ int bashos_gnu_help_print (const char *);
++extern int bashos_utility_locale_begin (const char *);
++extern void bashos_utility_locale_end (int);
+ extern int bashos_restart_begin (const char *);
+ extern void bashos_restart_end (int);
+ 
+@@ -5749,7 +5751,9 @@
+       {
+ 	/* bash-os: a trapped signal does not interrupt it (trap.c). */
+ 	int restart = bashos_restart_begin (words->word->word);
++	int utility_locale = bashos_utility_locale_begin (words->word->word);
+ 	result = ((*builtin) (words->next));
++	bashos_utility_locale_end (utility_locale);
+ 	bashos_restart_end (restart);
+       }
+     else if (wcheck)

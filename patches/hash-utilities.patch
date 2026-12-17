@@ -1,0 +1,42 @@
+--- builtins/hash.def
++++ builtins/hash.def
+@@ -213,26 +213,26 @@
+ static int
+ add_hashed_command (char *w, int quiet)
+ {
+-  int rv;
++  int rv, utility;
+   char *full_path;
+ 
+   rv = 0;
+-  /* bash-os: a builtin standing in for a program is hashed, or reported
+-     not found, as that program would be when PATH does not lead to the
+-     builtin (findcmd.c). */
+-  if (find_function (w) == 0 && (find_shell_builtin (w) == 0 ||
+-      bashos_utility_lookup (w, 0, (char **)NULL) != BASHOS_UTIL_BUILTIN))
++  if (find_function (w))
++    return 0;
++  utility = find_shell_builtin (w) && bashos_standalone_index (w) >= 0;
++  if (utility || find_shell_builtin (w) == 0)
+     {
+       phash_remove (w);
+       full_path = find_user_command (w);
+       if (full_path && executable_file (full_path))
+-	phash_insert (w, full_path, dot_found_in_search, 0);
+-      else
+-	{
+-	  if (quiet == 0)
+-	    sh_notfound (w);
+-	  rv++;
+-	}
++        phash_insert (w, full_path, dot_found_in_search, 0);
++      else if (utility == 0 ||
++               bashos_utility_lookup (w, 0, (char **)NULL) != BASHOS_UTIL_BUILTIN)
++        {
++          if (quiet == 0)
++            sh_notfound (w);
++          rv++;
++        }
+       FREE (full_path);
+     }
+   return (rv);

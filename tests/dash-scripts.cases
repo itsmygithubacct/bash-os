@@ -1628,3 +1628,71 @@ f() { local a-b=1; echo in; }; f; echo $?
 f() { local x a-b=1; echo in; return 4; }; f | cat; echo $?; x=$(f); echo $? $x; f || echo no; echo after
 #### local-bad-name-plain
 f() { local a-b; echo in; }; f; echo $?
+
+#### s:stdin-parser-read-ahead
+read answer
+printf 'answer=[%s]\n' "$answer"
+cat >/dev/null
+exec </dev/null
+echo done
+
+#### c:background-command-stdin
+f() { cat & wait "$!"; }
+printf 'a\nb\n' > data
+while read line; do f; echo "$line"; done < data
+printf 'pipe\n' | { cat & wait; }
+cat < data & wait
+
+#### c:malformed-eval-fatal
+eval "x='"
+echo unreachable
+
+#### c:malformed-source-fatal
+printf "x='\n" > config
+. ./config
+echo unreachable
+
+#### c:printf-invalid-conversions
+for format in "%'d" '%n' '%S' '%C' '%ls' '%q' '%-2S'; do
+  printf "$format" x
+  echo "status $?"
+done
+
+#### c:trace-assignment-substitution
+set -x
+a=1 b=$(echo q)
+PS4='> '
+>f
+a=2 b=$(echo next) printf '%s\n' done
+
+#### c:heredoc-at-eof
+printf 'cat <<E\nabc' > script
+sh script | wc -c
+eval 'cat <<E
+abc' | wc -c
+printf 'cat <<E\nabc\nE' > script
+sh script | wc -c
+
+#### s:stdin-parser-survives-fd-redirection
+exec 9>data
+echo after
+echo output >&9
+cat data
+
+#### c:malformed-eval-command-status
+command eval 'echo first
+x='"'"
+echo "status $?"
+
+#### c:malformed-eval-after-command
+eval 'echo first
+x='"'"
+echo unreachable
+
+#### c:heredoc-final-backslash
+printf 'cat <<E\nabc\\' > script
+sh script | od -An -tx1
+
+#### missing-brace-line
+echo first
+echo ${x

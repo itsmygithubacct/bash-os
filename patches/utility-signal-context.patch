@@ -1,0 +1,93 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4598,6 +4598,22 @@
+ /* The meaty part of all the executions.  We have to start hacking the
+    real execution of commands here.  Fork a process, set things up,
+    execute the command. */
++/* A utility running in the shell cannot distinguish a group signal from
++   one sent to the shell alone. Give it its own process while traps are
++   installed, so the shell can wait for it before running the trap. */
++static int
++bashos_utility_needs_child (const char *name)
++{
++  int sig;
++
++  if (STREQ (name, "dd") || signal_is_trapped (EXIT_TRAP))
++    return 1;
++  for (sig = 1; sig < NSIG; sig++)
++    if (signal_is_trapped (sig) && signal_is_ignored (sig) == 0)
++      return 1;
++  return 0;
++}
++
+ /* A file size, processor time or memory limit is in force. */
+ static int
+ bashos_limits_set (void)
+@@ -5125,7 +5141,8 @@
+       /* Under a limit whose signal or failure would end the shell itself, a
+          utility gets a process of its own, as the program has. */
+       if (builtin && already_forked == 0 && bashos_standalone_command (this_command_name) &&
+-          bashos_limits_set () && bashos_sets_variable (words) == 0)
++          (bashos_limits_set () || bashos_utility_needs_child (this_command_name)) &&
++          bashos_sets_variable (words) == 0)
+         {
+           char *label = savestring (the_printed_command_except_trap ?
+                                     the_printed_command_except_trap : this_command_name);
+@@ -5137,7 +5154,7 @@
+ #if defined (PROCESS_SUBSTITUTION)
+           clear_fifo_list ();
+ #endif
+-          bashos_util_child = job_control;
++          bashos_util_child = 1;
+         }
+       if (already_forked)
+ 	{
+@@ -5148,6 +5165,9 @@
+ 	    {
+ 	      bashos_sole_builtin = builtin;
+ 	      bashos_sole_depth = executing_builtin + 1;
++              if (bashos_standalone_command (this_command_name) &&
++                  STREQ (this_command_name, "less") == 0)
++                bashos_util_child = 1;
+ 	    }
+ 	  /* A utility run in a child of its own, in the background
+ 	     ("sleep 5 &") or as a pipeline element ("sleep 5 | tail -n1",
+@@ -6207,8 +6227,10 @@
+ 	set_signal_handler (SIGINT, SIG_IGN);
+       if (bashos_util_child)
+ 	{
+-	  set_signal_handler (SIGINT, SIG_DFL);
+-	  set_signal_handler (SIGQUIT, SIG_DFL);
++          if (signal_is_ignored (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0)
++            set_signal_handler (SIGINT, SIG_DFL);
++          if (signal_is_ignored (SIGQUIT) == 0 && signal_is_hard_ignored (SIGQUIT) == 0)
++            set_signal_handler (SIGQUIT, SIG_DFL);
+ 	}
+     }
+ 
+--- builtins/builtin.def
++++ builtins/builtin.def
+@@ -45,6 +45,7 @@
+ #include "../shell.h"
+ #include "../execute_cmd.h"
+ #include "common.h"
++#include "../trap.h"
+ #include "bashgetopt.h"
+ 
+ /* Run the command mentioned in list directly, without going through the
+@@ -100,7 +101,15 @@
+             extern int bashos_restart_begin (const char *);
+             extern void bashos_restart_end (int);
+             int restart = bashos_restart_begin (command);
++            SigHandler *intr = (SigHandler *)SIG_ERR;
++            if (interactive_shell == 0 && bashos_shim_runs (command) &&
++                STREQ (command, "less") == 0 &&
++                signal_is_trapped (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0 &&
++                signal_is_async_ignored (SIGINT) == 0)
++              intr = set_signal_handler (SIGINT, SIG_DFL);
+             r = (*function) (list);
++            if (intr != (SigHandler *)SIG_ERR)
++              set_signal_handler (SIGINT, intr);
+             bashos_restart_end (restart);
+             bashos_exec_quit_end (quit);
+           }

@@ -205,7 +205,7 @@ by both `build.sh` and `config/build-packages.py`, so the pinned originals stay
 as taken. The patches preserve their upstream GPL headers:
 
 - `head`: [a tracked patch](../patches/head-stdin.patch) gives redirected stdin
-  a private stream, restores unread seekable input, avoids pipe read-ahead and
+  a private stream, restores unread seekable input, reads pipes in blocks and
   propagates I/O errors. The upstream copyright and GPL header are preserved;
   [behavior and validation](head-sed.md) document the remaining option limits.
 - `mktemp`: invalid options return status 1; `-u` retains the existing fix to

@@ -102,6 +102,8 @@ check 'lsof -d rejects invalid FD sets (r89-a3-003)' bash tests/lsof-fd-set.sh o
 check 'less -L/--no-lessopen ignore LESSOPEN (r90-a2-004)' bash tests/less-no-lessopen.sh out/bash
 check 'builtin regressions' python3 tests/regressions.py out/bash
 check 'scripts run as sh behave as with dash (r134-a1)' python3 tests/dash-scripts.py out/bash
+check 'utility signals and shell traps' python3 tests/utility-signal-traps.py out/bash
+check 'locale and command hashes for utility builtins' bash tests/utility-shell-context.sh out/bash
 check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
 check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bash

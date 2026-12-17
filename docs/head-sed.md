@@ -31,39 +31,17 @@ bytes to the shared descriptor position before closing. This lets a later
 shell `read` continue immediately after `head`'s last line or `sed`'s early
 quit. Simply closing a buffered duplicate would lose that data.
 
-Positive line-count `head` avoids consuming a later reader's bytes on
-nonseekable input without reading one byte per system call: on a Linux pipe
-or FIFO it copies the queued bytes with `tee(2)` into a private pipe (a
-stream socket uses `MSG_PEEK`), finds the Nth delimiter in that block, and
-then reads exactly the bytes through it. A terminal or other nonseekable
-input that cannot be peeked uses unbuffered stdio. `sed` peeks the same way
-but removes only the records the script has read, when it needs the next
-block, quits, or runs `r`, `R`, `e` or `s///e` (which may read the same
-pipe), immediately before such a command runs and after its address
-matched (a `$` address peeks again). Each removal must return exactly the
-peeked bytes; if another reader took some of them, sed reports a read error
-(status 4) instead of handing out records twice. Its output for such input
-is buffered and flushed before each peek that may wait, and before the
-start of a record that continues past the block is removed; after a failed
-write or a read error, sed removes complete records only, so the next reader
-starts on a record boundary. SIGPIPE is held
-while the peeked input is open: a write to a closed pipe first removes the
-records already read, then the signal is delivered, so `sed -n p | head -n1`
-ends sed by SIGPIPE as before without leaving read records in its input;
-`e` and `s///e` commands run with the caller's signal mask. If sed is killed
-by any other signal, records it has already read from the current block
-(at most 64 KiB) can remain in the pipe. Head byte counts use bounded
-reads; tail exclusion consumes through EOF. Ownership follows the opened
-operand or duplicated stdin, even when opening a file reuses descriptor zero
-because shell stdin was closed. Closing that file must close descriptor zero;
-closing a stdin duplicate must leave shell stdin open.
+Positive line counts in `head` read a block at a time. If the Nth delimiter
+falls inside a block, seekable input is repositioned immediately after the
+delimiter. On a pipe or socket, the rest of that block has already been
+consumed. Byte counts read only the requested number of bytes, and tail
+exclusion reads through EOF on streams.
 
-`sed` evaluates lookahead only for a reached `$` address. On Linux pipes
-and FIFOs it uses `tee(2)` to inspect availability without removing a byte;
-sockets use `MSG_PEEK`. Thus even `sed '$!q'` leaves the complete next record
-for another reader. If the producer remains open with no following byte, a
-reached `$` must wait for data or EOF. `sed '1q'` and `sed '1q;$p'` need no
-lookahead and return after the first complete line.
+By default `sed` also reads ahead on pipes. With `-u`, it reads the bytes it
+needs for each record. A reached `$` address checks the next byte or EOF. On
+a pipe, that byte has been consumed even when the script then quits. A
+script that quits before evaluating `$` can return as soon as the first
+record is complete.
 
 Read, open and output failures return a nonzero status. A later successful
 file cannot erase an earlier `head` error, and a `sed q` status cannot hide an
@@ -119,22 +97,8 @@ The compatibility boundaries are:
   `R` preserves an unterminated auxiliary record. BusyBox 1.37 differs for
   these and for some explicit `-n` prints, so the suite compares those cases
   with GNU only.
-- Linux pipes, FIFOs and sockets have a nonconsuming `$` lookahead. Terminals
-  and other platforms use `poll` and `FIONREAD` where available, and stdio
-  `ungetc` otherwise; only seekable input can return such a fallback byte to
-  a shared descriptor. A canonical terminal EOF marker followed by already
-  queued input is misclassified (the Linux terminal driver offers no
-  nonconsuming way to see it); non-Linux kernels are unqualified.
-- Positive line-count `head` and `sed` read pipes, FIFOs and stream sockets
-  in peeked blocks of up to 64 KiB and consume exactly the records they use.
-  Avoiding read-ahead still uses byte-at-a-time input syscalls for `head` on
-  terminals, for `sed` on non-canonical terminals, and for both on other
-  unpeekable input. Head byte
-  counts read bounded blocks, and tail exclusion consumes the complete pipe
-  using blocks. The historical regular-file benchmark does not measure pipe
-  throughput.
-  Signal interruption and full GNU exit-code equivalence are outside the
-  focused parity suite.
+- An open pipe can supply input as soon as a full record is available.
+  The regular-file benchmark measures seekable input only.
 
 ## Building and validation
 
