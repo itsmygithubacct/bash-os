@@ -389,10 +389,12 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
             if (!strcmp (word, "now") || !strcmp (word, "today")) { seen = 1; continue; }
             if (!strcmp (word, "yesterday")) { rel[2] -= 1; seen = 1; continue; }
             if (!strcmp (word, "tomorrow")) { rel[2] += 1; seen = 1; continue; }
-            if (!strcmp (word, "ago")) {
+            if (!strcmp (word, "ago") || !strcmp (word, "hence")) {
                 if (last_field < 0) return -1;
-                rel[last_field] -= 2 * last_amount;
-                rel_nsec -= 2 * last_nsec;
+                if (!strcmp (word, "ago")) {
+                    rel[last_field] -= 2 * last_amount;
+                    rel_nsec -= 2 * last_nsec;
+                }
                 last_field = -1;
                 continue;
             }
@@ -1349,7 +1351,7 @@ bd_rel_word (const char *w)
 {
     static const char *units[] = { "year", "month", "fortnight", "week", "day",
         "hour", "minute", "min", "second", "sec", NULL };
-    static const char *other[] = { "ago", "now", "today", "yesterday", "tomorrow", NULL };
+    static const char *other[] = { "ago", "hence", "now", "today", "yesterday", "tomorrow", NULL };
     size_t n = strlen (w);
     for (int i = 0; units[i]; i++) {
         size_t len = strlen (units[i]);
@@ -1392,7 +1394,7 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         size_t whole = strspn (num, "0123456789");
         int decimal = whole && (num[whole] == '.' || num[whole] == ',') && num[whole + 1] &&
             !num[whole + 1 + strspn (num + whole + 1, "0123456789")];
-        if (!strcmp (lw, "ago")) {
+        if (!strcmp (lw, "ago") || !strcmp (lw, "hence")) {
             /* "ago" belongs to the unit right before it; it must not move
                to one that a number stood between ("week 3 ago" is invalid
                in GNU, not "week ago" at 03:00). */
@@ -1672,10 +1674,56 @@ bd_edge_zone (const char *s, const struct timespec *now,
     return 0;
 }
 
+/* A named, nonlocal zone can take a signed integer plus a unit as part
+   of the zone item itself. That production does not take ago or hence. */
+static int
+bd_bad_zone_modifier (const char *s, const struct timespec *now, int utc)
+{
+    for (const char *p = s; *p; ) {
+        if (!bd_is_alpha (*p)) { p++; continue; }
+        const char *start = p;
+        while (bd_is_alpha (*p)) p++;
+        const char *q = bd_skip_space (p);
+        if (*q != '+' && *q != '-') continue;
+        q = bd_skip_space (q + 1);
+        size_t digits = strspn (q, "0123456789");
+        if (!digits) continue;
+        q = bd_skip_space (q + digits);
+        char zone[16], unit[16], modifier[16];
+        const char *z = start;
+        long offset;
+        if (!bd_read_word (&z, zone, sizeof zone) || bd_zone_word (zone, &offset) != 0 ||
+            !bd_read_word (&q, unit, sizeof unit) || bd_rel_word (unit) != 1)
+            continue;
+        q = bd_skip_space (q);
+        if (bd_read_word (&q, modifier, sizeof modifier) &&
+            (!strcmp (modifier, "ago") || !strcmp (modifier, "hence")) &&
+            bd_local_zone_dst (zone, now->tv_sec, utc) < 0)
+            return 1;
+    }
+    return 0;
+}
+
 static int
 bd_parse_date_rest (const char *s, const struct timespec *now,
                     time_t *out, long *nsec, int utc)
 {
+    /* The lexer treats all ASCII whitespace as a separator. Keep the
+       original string for callers' diagnostics and TZ prefix handling. */
+    if (strpbrk (s, "\r\n\v\f")) {
+        char *copy = strdup (s);
+        if (!copy) return -1;
+        for (char *p = copy; *p; p++)
+            if (*p == '\r' || *p == '\n' || *p == '\v' || *p == '\f')
+                *p = ' ';
+        size_t len = strlen (copy);
+        while (len && (copy[len - 1] == ' ' || copy[len - 1] == '\t'))
+            copy[--len] = '\0';
+        int rc = bd_parse_date_rest (bd_skip_space (copy), now, out, nsec, utc);
+        free (copy);
+        return rc;
+    }
+    if (bd_bad_zone_modifier (s, now, utc)) return -1;
     int num_day = 0;
     char *norm = bd_normalize_day_items (s, &num_day);
     if (norm) {
