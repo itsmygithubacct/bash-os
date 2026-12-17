@@ -1864,13 +1864,31 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             pattern = anchored;
         }
         int err = regcomp (&regex, pattern, REG_EXTENDED | REG_NOSUB | (bp_x.icase ? REG_ICASE : 0));
-        free (anchored);
         if (err) {
             char message[256];
-            regerror (err, &regex, message, sizeof message);
-            builtin_error ("regex error: %s", message);
+            const char *text = NULL;
+            switch (err) {
+                case REG_EBRACK:
+                    text = !strcmp (pattern, "[") ? "Invalid regular expression"
+                        : "Unmatched [, [^, [:, [., or [=";
+                    break;
+                case REG_EPAREN: text = "Unmatched ( or \\("; break;
+                case REG_EBRACE: text = "Unmatched \\{"; break;
+                case REG_BADBR: text = "Invalid content of \\{\\}"; break;
+                case REG_BADRPT: text = "Invalid preceding regular expression"; break;
+                case REG_ERANGE: text = "Invalid range end"; break;
+                case REG_ECTYPE: text = "Invalid character class name"; break;
+                case REG_ESUBREG: text = "Invalid back reference"; break;
+            }
+            if (!text) {
+                regerror (err, &regex, message, sizeof message);
+                text = message;
+            }
+            free (anchored);
+            builtin_error ("regex error: %s", text);
             return 2;
         }
+        free (anchored);
         compiled = 1;
         /* /proc/PID/comm holds 15 characters, so a longer name without
            alternatives finds nothing (r134-a6-029). */
