@@ -386,7 +386,7 @@ px_scan (px_state *st, int fi)
                 /* re_search returns 0 when the match starts at the cursor.
                    GNU ptx reports that as a zero-length match and quotes
                    the context expression (a newline prints as \n). */
-                if (so == 0) {
+                if (so == 0 || eo == so) {
                     builtin_error ("error: regular expression has a match of length zero: %s",
                                    bos_q (st->ctx_string ? st->ctx_string : "\n"));
                     return -1;

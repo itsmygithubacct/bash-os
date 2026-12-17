@@ -217,7 +217,7 @@
       "requires": [
         "col"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf 'a\\fb\\n' | col -b\nprintf 'c\\n\\v\\n' | col -b\nprintf 'e\\u200bf\\ng\\u0301h\\ni\\u200dj\\n' | col -b",
+      "script": "export LC_ALL=C.UTF-8\nprintf 'a\\fb\\n' | col -b\nprintf '\\v' | col -b\nprintf 'e\\u200bf\\ng\\u0301h\\ni\\u200dj\\n' | col -b",
       "expected_status": 0,
       "stderr": "exact"
     }
