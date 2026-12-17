@@ -534,18 +534,40 @@ invalid:
     *name = 0;
 }
 
-/* "--- NAME\tTIME": the name runs to a tab, or to the end of the line. */
+/* Find the closing quote of a bounded C-quoted path. */
+static const char *
+bp_closing_quote (const char *p, const char *end)
+{
+    for (++p; p < end && *p != '"'; p++)
+        if (*p == '\\' && end - p > 1) p++;
+    return p;
+}
+
+/* A tab can delimit an unquoted name containing spaces. Without a tab,
+   whitespace ends the name. A quoted name ends at its closing quote. */
 static int
 bp_header_name (const char *line, size_t len, char **name, char **time, int *is_null)
 {
     const char *p = line + 4, *end = line + len;
-    while (end > p && (end[-1] == '\r')) end--;
-    const char *tab = memchr (p, '\t', (size_t) (end - p));
-    const char *name_end = tab ? tab : end;
-    if (!tab) while (name_end > p && name_end[-1] == ' ') name_end--;
+    while (end > p && end[-1] == '\r') end--;
+    while (p < end && isblank ((unsigned char) *p)) p++;
+    const char *tail = end;
+    if (p < end && *p == '"') {
+        const char *quote = bp_closing_quote (p, end);
+        if (quote < end) tail = quote + 1;
+    } else {
+        const char *tab = memchr (p, '\t', (size_t) (end - p));
+        if (tab) tail = tab;
+        else {
+            tail = p;
+            while (tail < end && !isspace ((unsigned char) *tail)) tail++;
+        }
+    }
+    const char *name_end = tail;
+    while (name_end > p && isblank ((unsigned char) name_end[-1])) name_end--;
     *name = bp_dup (p, (size_t) (name_end - p));
-    *time = tab ? bp_dup (tab, (size_t) (end - tab)) : NULL;
-    if (!*name || (tab && !*time)) return -1;
+    *time = tail < end ? bp_dup (tail, (size_t) (end - tail)) : NULL;
+    if (!*name || (tail < end && !*time)) return -1;
     if (**name == '"') bp_unquote_header (*name);
     *is_null = !strcmp (*name, "/dev/null");
     return 0;
@@ -895,10 +917,7 @@ bp_git_names (const char *s, size_t n, bp_file *f)
 {
     const char *end = s + n, *sep = NULL;
     if (n && *s == '"') {
-        const char *p = s + 1;
-        while (p < end && *p != '"') {
-            if (*p++ == '\\' && p < end) p++;
-        }
+        const char *p = bp_closing_quote (s, end);
         if (end - p > 1 && p[1] == ' ') sep = p + 1;
     } else {
         for (size_t i = 1; i + 1 < n; i++) {
@@ -2556,7 +2575,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int swapped = 0;               /* the patch was found to be reversed */
     int transfer = (f->git_move || f->git_copy) && !o->origfile;
     int moving = transfer && f->git_move;
-    if ((transfer || f->old_mode) && !o->origfile &&
+    int mode_only_ambiguous = f->old_mode && !f->nh && f->git_ambiguous;
+    if ((transfer || (f->old_mode && !mode_only_ambiguous)) && !o->origfile &&
         (!bp_git_path_ok (old) || !bp_git_path_ok (new))) {
         builtin_error ("refusing unsafe Git file path");
         free (old); free (new);
@@ -2582,6 +2602,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         creating = all_empty_old && (!bp_exists (name) || f->old_null || f->git_new || f->old_absent
                                      || bp_is_epoch (f->old_time));
     }
+    else if (mode_only_ambiguous) name = NULL;
     else if (transfer || f->old_mode) name = old;
     else if (f->old_null || f->git_new || f->old_absent) { name = new ? new : old; creating = 1; }
     else if (f->new_null || f->git_delete || f->new_absent) name = old ? old : new;

@@ -18,6 +18,31 @@
   "cases": [
     {
       "kind": "parity",
+      "id": "file-label-whitespace",
+      "purpose": "Only quoting or a tab preserves spaces in a unified file label.",
+      "script": "export LC_ALL=C\nfor label in 'item notes' '\"item notes\" 2024-03-04 00:00:00 +0000' $'item notes \\t'; do\n    printf 'old\\n' > item\n    printf 'old\\n' > 'item notes'\n    printf '%s\\n' \"--- $label\" \"+++ $label\" '@@ -1 +1 @@' '-old' '+new' | patch --batch -p0 >/dev/null\n    cat item 'item notes'\ndone",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "git-mode-only-whitespace",
+      "purpose": "A Git mode change needs unambiguous or quoted names.",
+      "script": "export LC_ALL=C\nfor names in 'a/test runner b/test runner' '\"a/test runner\" \"b/test runner\"'; do\n    printf 'old\\n' > 'test runner'\n    chmod 644 'test runner'\n    printf 'diff --git %s\\nold mode 100644\\nnew mode 100755\\n' \"$names\" > change\n    rc=0\n    patch --batch -p1 <change >messages || rc=$?\n    printf '%s ' \"$rc\"\n    if [[ -x 'test runner' ]]; then echo executable; else echo plain; fi\n    if ((rc)); then grep \"^can't find file to patch at input line \" messages; fi\ndone",
+      "requires": [
+        "patch",
+        "chmod",
+        "grep"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
       "id": "u0-deleted-line-mismatch",
       "purpose": "G45: a zero-context hunk whose '-' line does not match fails (no fuzz is possible without context): Hunk FAILED, f.rej and f.orig written, file unchanged, status 1.",
       "script": "printf 'one\\ntwo\\nDIFFERENT\\nfour\\nfive\\n' > f\nprintf -- '--- f\\n+++ f\\n@@ -3 +3 @@\\n-three\\n+THREE\\n' > p0\npatch f < p0 || echo rc=$?\ncat f f.rej",
