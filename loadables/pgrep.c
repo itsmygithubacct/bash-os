@@ -36,6 +36,9 @@
  * --- LICENSE --- MIT, same boilerplate as the other scripts/loadables/ TUs.
  */
 
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE 1
+#endif
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
@@ -57,8 +60,17 @@
 #include <pwd.h>
 #include <grp.h>
 #include <limits.h>
-#include <regex.h>
 #include <langinfo.h>
+#include <wchar.h>
+#include <wctype.h>
+
+/* Procps uses GNU regex syntax and its parser diagnostics.
+   Use the same private GNU engine as grep and sed on other libcs. */
+#if defined (__GLIBC__) && !defined (BASHPGREP_PORTABLE_REGEX)
+#  include <regex.h>
+#else
+#  include "sed-regex.h"
+#endif
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -1864,31 +1876,13 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             pattern = anchored;
         }
         int err = regcomp (&regex, pattern, REG_EXTENDED | REG_NOSUB | (bp_x.icase ? REG_ICASE : 0));
+        free (anchored);
         if (err) {
             char message[256];
-            const char *text = NULL;
-            switch (err) {
-                case REG_EBRACK:
-                    text = !strcmp (pattern, "[") ? "Invalid regular expression"
-                        : "Unmatched [, [^, [:, [., or [=";
-                    break;
-                case REG_EPAREN: text = "Unmatched ( or \\("; break;
-                case REG_EBRACE: text = "Unmatched \\{"; break;
-                case REG_BADBR: text = "Invalid content of \\{\\}"; break;
-                case REG_BADRPT: text = "Invalid preceding regular expression"; break;
-                case REG_ERANGE: text = "Invalid range end"; break;
-                case REG_ECTYPE: text = "Invalid character class name"; break;
-                case REG_ESUBREG: text = "Invalid back reference"; break;
-            }
-            if (!text) {
-                regerror (err, &regex, message, sizeof message);
-                text = message;
-            }
-            free (anchored);
-            builtin_error ("regex error: %s", text);
+            regerror (err, &regex, message, sizeof message);
+            builtin_error ("regex error: %s", message);
             return 2;
         }
-        free (anchored);
         compiled = 1;
         /* /proc/PID/comm holds 15 characters, so a longer name without
            alternatives finds nothing (r134-a6-029). */
