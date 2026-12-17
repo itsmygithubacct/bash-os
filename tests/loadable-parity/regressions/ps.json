@@ -637,6 +637,15 @@
       "script": "set +e\nt() { printf '== %s\\n' \"$*\"; \"$@\" 2>&1; echo \"rc $?\"; }\nt ps -o; t ps --format; t ps -p; t ps -C; t ps --sort; t ps --sort foo; t ps -O; t ps -99999; t ps -1x; t ps -0; t ps -p x; t ps -p 1 --width=x\nps -Z | sed 's/ *$//;1!d'; ps -lZ | sed 's/ *$//;1!d'; ps -fZ | sed 's/ *$//;1!d'\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "ppid_includes_ps",
+      "kind": "contract",
+      "purpose": "Selection by parent and command can include the running ps process.",
+      "script": "ps --ppid \"$BASHPID\" -o comm= > children\ncat children\nps -C ps -o ppid= > parents\nwhile read -r parent; do\n    if [[ $parent == \"$BASHPID\" ]]; then echo self-selected; exit 0; fi\ndone < parents\nexit 1",
+      "expected_status": 0,
+      "stdout": "ps\nself-selected\n",
+      "stderr": "empty"
     }
   ]
 }

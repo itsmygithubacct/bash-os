@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,63 @@
+@@ -4915,6 +4915,70 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -17,16 +17,22 @@
 +        "split", "csplit", "seq", "timeout", "more", "watch", "ed", NULL };
 +      const char *bashos_util = NULL;
 +      extern int bashos_util_child;
-+      if (builtin && this_command_name &&
-+          (interactive_shell || (cmdflags & CMD_NO_FORK)))
++      int bashos_ps = 0;
++      if (builtin && this_command_name)
 +        {
 +          const char *n = this_command_name;
 +          if (STREQN (n, "bash", 4) && n[4]) n += 4;
-+          for (int i = 0; bashos_tty_utilities[i]; i++)
-+            if (STREQ (n, bashos_tty_utilities[i])) { bashos_util = bashos_tty_utilities[i]; break; }
++          /* ps is itself visible to process selection, even in scripts. */
++          bashos_ps = STREQ (n, "ps");
++          if (bashos_ps)
++            bashos_util = n;
++          else if (interactive_shell || (cmdflags & CMD_NO_FORK))
++            for (int i = 0; bashos_tty_utilities[i]; i++)
++              if (STREQ (n, bashos_tty_utilities[i])) { bashos_util = bashos_tty_utilities[i]; break; }
 +        }
 +      /* "bash -c UTILITY": the shell becomes the utility, as an exec would. */
-+      if (bashos_util && !interactive_shell && (cmdflags & CMD_NO_FORK))
++      if (bashos_util && ((!interactive_shell && (cmdflags & CMD_NO_FORK)) ||
++                          (bashos_ps && already_forked)))
 +        {
 +          extern int prctl (int, ...);
 +          prctl (15 /* PR_SET_NAME */, this_command_name, 0, 0, 0);
@@ -35,8 +41,9 @@
 +      if (bashos_util && interactive_shell && already_forked && async == 0 &&
 +          (subshell_environment & SUBSHELL_PIPE))
 +        bashos_util_child = !STREQ (bashos_util, "less");
-+      if (bashos_util && !already_forked && interactive && job_control &&
-+          subshell_environment == 0)
++      if (!already_forked &&
++          ((bashos_ps && !(cmdflags & CMD_NO_FORK)) ||
++           (bashos_util && interactive && job_control && subshell_environment == 0)))
 +        {
 +          char *label = savestring (the_printed_command_except_trap ?
 +                                    the_printed_command_except_trap : this_command_name);
@@ -64,7 +71,7 @@
        if (already_forked)
  	{
  	  /* The builtin runs in this process. Release the parent before
-@@ -5774,6 +5818,9 @@
+@@ -5774,6 +5825,9 @@
     VAR points at the body of a function to execute.  WORDS is the arguments
     to the command, REDIRECTS specifies redirections to perform before the
     command is executed. */
@@ -74,7 +81,7 @@
  static void
  execute_subshell_builtin_or_function (WORD_LIST *words, REDIRECT *redirects,
  				      sh_builtin_func_t *builtin, SHELL_VAR *var,
-@@ -5825,6 +5872,11 @@
+@@ -5825,6 +5879,11 @@
        if (handler == SIG_IGN && signal_is_async_ignored (SIGINT) &&
  	  signal_is_trapped (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0)
  	set_signal_handler (SIGINT, SIG_IGN);
