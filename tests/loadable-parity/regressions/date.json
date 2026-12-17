@@ -659,6 +659,24 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'date -u -d @0 +%Ob'\nt 'date -u -d @0 +%OB'\nt 'date -u -d @0 +%OC'\nt 'date -u -d @0 +%OG'\nt 'date -u -d @0 +%Og'\nt 'date -u -d @0 +%Os'\nt 'date -u -d @0 +%Eq'\nt 'date -u -d @0 +%5%'\nt 'date -u -d '\"'\"'0099-01-02'\"'\"' +%Y.%C.%y.%G.%F.%D.%c.%x'\nt 'date -u -d @-99999999999 +%Y.%F.%G.%C.%y'\nt 'date -u -d @-62167219201 +%Y.%F.%G.%C.%y.%s'\nt 'date -u -d @67768036191676800'\nt 'date -u -d @0 +%N.%3N.%-N.%_N.%6N.%12N.%_3N.%-3N'\nt 'date -u -d @1.5 +%N.%3N.%-N.%_N.%6N.%12N.%_3N.%-3N'\nt 'date -u -d @0 +%P.%p.%^P.%5p.%05P'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "batch_ascii_whitespace",
+      "kind": "parity",
+      "requires": ["date"],
+      "purpose": "Read CRLF and LF dates from a file and from standard input.",
+      "script": "export TZ=UTC0\nprintf '2024-02-29\\r\\n2024-03-01\\n@0\\r\\n2024-03-02\\r' > dates\ndate -f dates +%F\ndate -f - +%F < dates",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "named_zone_relative_direction",
+      "kind": "parity",
+      "requires": ["date"],
+      "purpose": "An integer relative item immediately after a named zone cannot take a direction word.",
+      "script": "export TZ=UTC0\nfor expr in 'UTC +2 hours ago' 'UTC+2 hours ago' 'U.T.C. +2 hours ago' 'EST -2 hours hence'; do\n    if date -d \"2024-02-29 09:30 $expr\" +%T 2>/dev/null; then exit 1; fi\ndone\nfor expr in 'UTC 2 hours ago' 'UTC +2 hours' 'UTC +2 hours 3 minutes ago' '+0000 +2 hours ago' '+0000 +2 hours hence' 'UTC+01:00 +2 hours ago' 'UTC +2.5 seconds ago'; do\n    date -d \"2024-02-29 09:30 $expr\" +%T.%N\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

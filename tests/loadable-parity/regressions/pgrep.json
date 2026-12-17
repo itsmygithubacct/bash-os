@@ -225,6 +225,15 @@
       "script": "set +e\npgrep --ns -1 a; echo $?\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "invalid_ere_diagnostics",
+      "kind": "parity",
+      "requires": ["pgrep"],
+      "purpose": "Report the syntax error for malformed EREs, including a lone bracket and anchored input.",
+      "script": "export LC_ALL=C\nfor pattern in '[' '[a' '(' '\\' '*' '[z-a]' '[[:bad:]]' 'a{' 'a{2,1}' '\\1'; do\n    rc=0\n    pgrep -P \"$BASHPID\" -- \"$pattern\" > output 2> error || rc=$?\n    [[ $rc == 2 && ! -s output ]]\n    printf '%s\\n' \"$(< error)\"\ndone\nrc=0\npgrep -x -P \"$BASHPID\" -- '[' > output 2> error || rc=$?\n[[ $rc == 2 && ! -s output ]]\nprintf '%s\\n' \"$(< error)\"",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

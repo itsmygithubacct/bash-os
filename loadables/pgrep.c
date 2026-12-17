@@ -36,6 +36,9 @@
  * --- LICENSE --- MIT, same boilerplate as the other scripts/loadables/ TUs.
  */
 
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE 1
+#endif
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
@@ -57,8 +60,17 @@
 #include <pwd.h>
 #include <grp.h>
 #include <limits.h>
-#include <regex.h>
 #include <langinfo.h>
+#include <wchar.h>
+#include <wctype.h>
+
+/* Procps uses GNU regex syntax and its parser diagnostics.
+   Use the same private GNU engine as grep and sed on other libcs. */
+#if defined (__GLIBC__) && !defined (BASHPGREP_PORTABLE_REGEX)
+#  include <regex.h>
+#else
+#  include "sed-regex.h"
+#endif
 
 #include "loadables.h"
 #include "shim-prog-name.h"

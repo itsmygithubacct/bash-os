@@ -77,6 +77,15 @@
       "script": "set +e\nexport TERM=xterm\nfor a in \"x\" \"-p x\" \"-p 1,x\" \"-n\" \"-d\" \"-bn\" \"--pid\" \"--bogus\" \"--iter=x\" \"-d 1x\" \"-n 1x\" \"-n -5\" \"-n 0\" \"-U nosuch\" \"-w x\" \"-E kk\" \"-x\" \"-\" \"--delay=x\" \"-s -d 1\" \"-bn1 -- x\"; do echo \"-- $a\"; top $a 2>&1 </dev/null; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "help_status",
+      "kind": "parity",
+      "requires": ["top"],
+      "purpose": "Request help through long, short, abbreviated and clustered spellings.",
+      "script": "for flag in --help -h --hel -bh; do\n    out=$(top \"$flag\")\n    test -n \"$out\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

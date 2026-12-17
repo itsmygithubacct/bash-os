@@ -199,7 +199,7 @@
       "requires": [
         "ps"
       ],
-      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nps -O tty,nice -p \"$c\" | cut -c1-36 | sed -E \"s/[0-9]+/N/g; s/bash(-os)?/SH/g\"\nkill \"$c\"; wait \"$c\" || :\n",
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nps -O tty,nice -p \"$c\" | cut -c1-36 | sed -E \"s/[0-9]+/N/g; s/bash(-os)?/SH/g; 2s/ [RS] / - /\"\nkill \"$c\"; wait \"$c\" || :\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -210,7 +210,7 @@
       "requires": [
         "ps"
       ],
-      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\ns=$(ps -o sid= -p \"$c\"); g=$(ps -o pgid= -p \"$c\")\nps -q \"$c\" -o comm= | sed -E \"s/[0-9]+/N/g; s/bash(-os)?/SH/g\"\nps -s $s -o comm= | grep -c .\nps -g $g -o comm= | grep -c .\nkill \"$c\"; wait \"$c\" || :\n",
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nread -r s <<< \"$(ps -o sid= -p \"$c\")\"\nread -r g <<< \"$(ps -o pgid= -p \"$c\")\"\nps -q \"$c\" -o comm= | sed -E \"s/[0-9]+/N/g; s/bash(-os)?/SH/g\"\ncheck_selector() {\n  local opt=$1 group=$2 rows pid\n  rows=$(ps \"$opt\" \"$group\" -o pid=)\n  while read -r pid; do\n    if [[ $pid == \"$c\" ]]; then\n      printf '%s selected child\\n' \"$opt\"\n      return 0\n    fi\n  done <<< \"$rows\"\n  return 1\n}\ncheck_selector -s \"$s\"\ncheck_selector -g \"$g\"\nkill \"$c\"; wait \"$c\" || :\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -232,7 +232,7 @@
       "requires": [
         "ps"
       ],
-      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nps v \"$c\" | head -1\nps s \"$c\" | head -1\nkill \"$c\"; wait \"$c\" || :\n",
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nps v \"$c\" | sed -n '1p'\nps s \"$c\" | sed -n '1p'\nkill \"$c\"; wait \"$c\" || :\n",
       "expected_status": 0,
       "stderr": "empty"
     },

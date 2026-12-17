@@ -63,8 +63,8 @@
          "split", "csplit", "seq", "timeout", NULL };
        const char *bashos_util = NULL;
 -      extern int bashos_util_child;
-       if (builtin && this_command_name &&
-           (interactive_shell || (cmdflags & CMD_NO_FORK)))
+       int bashos_ps = 0;
+       if (builtin && this_command_name)
          {
 @@ -5070,6 +5106,23 @@
            set_signal_handler (SIGTTOU, SIG_DFL);

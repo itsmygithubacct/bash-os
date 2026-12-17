@@ -3138,7 +3138,7 @@ top_builtin (WORD_LIST *list)
         if (!strcmp (l->word->word, "--once")) once = 1;
     if (!once && btop_rc_load () < 0) return EXECUTION_FAILURE;
     /* Every argument error is status 1, as procps top's error_exit and
-       getopt usage are (r97-a1-004); --help keeps the builtin status 2. */
+       getopt usage are (r97-a1-004). */
     while (list) {
         const char *w = list->word->word;
         if (!w || !*w || w[0] != '-') break;
@@ -3147,11 +3147,6 @@ top_builtin (WORD_LIST *list)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--once")) { once = 1; list = list->next; continue; }
         if (!strcmp (w, "--batch")) { batch = 1; list = list->next; continue; }
-        if (!strcmp (w, "--help")) {
-            extern char *top_doc[];
-            for (char **dp = top_doc; *dp; dp++) puts (*dp);
-            return EX_USAGE;
-        }
         char synth[256];
         if (w[1] == '-') {
             /* procps long spellings map onto the short options below. */
@@ -3210,7 +3205,7 @@ top_builtin (WORD_LIST *list)
             if (c == 'h') {
                 extern char *top_doc[];
                 for (char **dp = top_doc; *dp; dp++) puts (*dp);
-                return EX_USAGE;
+                return sh_chkwrite (EXECUTION_SUCCESS);
             }
             if (!strchr ("ndorwpuUEe", c)) { builtin_error ("invalid option -- '%c'", c); return EXECUTION_FAILURE; }
             const char *v = NULL;

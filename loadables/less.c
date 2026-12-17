@@ -23,6 +23,9 @@
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
 
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE 1
+#endif
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
@@ -43,12 +46,20 @@
 #include <stdint.h>
 #include <time.h>
 #include <limits.h>
-#include <regex.h>
 #include <setjmp.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <wchar.h>
+#include <wctype.h>
 #include <sys/ioctl.h>
+
+/* Debian less uses GNU regex syntax, including the treatment of escapes.
+   Use the same private GNU engine as grep and sed on other libcs. */
+#if defined (__GLIBC__) && !defined (BASHLESS_PORTABLE_REGEX)
+#  include <regex.h>
+#else
+#  include "sed-regex.h"
+#endif
 
 #include "loadables.h"
 #include "unwind_prot.h"
