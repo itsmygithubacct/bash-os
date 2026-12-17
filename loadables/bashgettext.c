@@ -651,7 +651,7 @@ bgt_to_ascii (const char *charset, const char *s, size_t len, int utf8)
   op = out;
   for (size_t i = 0; i < count; i++)
     {
-      const unsigned char *b = (unsigned char *)(wide + i);
+      const unsigned char *b = wide + i * 4;
       uint32_t cp = (uint32_t)b[0] | (uint32_t)b[1] << 8
         | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
       size_t lo = 0, hi = sizeof bic_tl / sizeof bic_tl[0];
