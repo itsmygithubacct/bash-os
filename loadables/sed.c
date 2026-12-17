@@ -3119,9 +3119,7 @@ bs_input_open (bs_input *in)
         in->owned = 1;
         in->seekable = lseek (fd, 0, SEEK_CUR) != (off_t) -1;
         if (bs_unbuffered) setvbuf (in->fp, NULL, _IONBF, 0);
-        struct stat sb;
-        if (in->buffer_output && fstat (fd, &sb) == 0
-            && S_ISREG (sb.st_mode) && fflush (stdout) == 0) {
+        if (in->buffer_output && fflush (stdout) == 0) {
             int outfd = dup (STDOUT_FILENO);
             in->buffered = outfd < 0 ? NULL : fdopen (outfd, "w");
             if (in->buffered) in->out->fp = bs_stdout_dup = in->buffered;
