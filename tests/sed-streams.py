@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as directory:
             for script, fail_output in (('s/match/NEW/g', False), ('s/match/NEW/g;q', True)):
                 with open('/dev/full', 'wb') as sink:
                     process = subprocess.Popen(
-                        [binary, '-c', 'sed "$@"', 'check', script,
+                        [binary, '-c', 'sed "$@"', 'check', *([] if fail_output else ['-u']), script,
                          *(['input.fifo'] if fifo else [])],
                         stdin=subprocess.DEVNULL if fifo else subprocess.PIPE,
                         stdout=sink if fail_output else subprocess.PIPE,
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     os.mkfifo('input.fifo')
     writer = os.open('input.fifo', os.O_RDWR | os.O_NONBLOCK)
-    process = subprocess.Popen([binary, '-c', 'sed s/match/NEW/g first input.fifo'],
+    process = subprocess.Popen([binary, '-c', 'sed -u s/match/NEW/g first input.fifo'],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=env, bufsize=0)
     try:
