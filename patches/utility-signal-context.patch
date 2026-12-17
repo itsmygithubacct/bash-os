@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4598,6 +4598,22 @@
+@@ -4598,6 +4598,27 @@
  /* The meaty part of all the executions.  We have to start hacking the
     real execution of commands here.  Fork a process, set things up,
     execute the command. */
@@ -11,6 +11,11 @@
 +bashos_utility_needs_child (const char *name)
 +{
 +  int sig;
++
++  /* These builtins handle signals delivered to the shell itself: timeout
++     relays them to its command and nano restores the terminal on exit. */
++  if (STREQ (name, "timeout") || STREQ (name, "nano"))
++    return 0;
 +
 +  if (STREQ (name, "dd") || signal_is_trapped (EXIT_TRAP))
 +    return 1;
