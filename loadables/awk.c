@@ -4168,7 +4168,7 @@ bawk_num_to_str (double n, const char *fmt, char *buf, size_t bufsz)
     if (isfinite (n) && n == trunc (n) && (!bawk_lex_mawk || (n >= -0x1p63 && n <= 0x1p64))) {
         if ((size_t) snprintf (buf, bufsz, "%.0f", n) < bufsz) return buf;
     }
-    if (!isfinite (n)) {
+    if (!isfinite (n) && (!bawk_lex_mawk || fmt == bawk_ofmt)) {
         snprintf (buf, bufsz, "%c%s", signbit (n) ? '-' : '+', isnan (n) ? "nan" : "inf");
         return buf;
     }
@@ -4186,7 +4186,7 @@ bawk_num_to_str (double n, const char *fmt, char *buf, size_t bufsz)
         if (*q) { pct = p; conv = q; }
         break;
     }
-    if (conv && strchr ("diouxXc", *conv) && strlen (fmt) > 200) {
+    if (conv && strchr ("diouxXc", *conv) && (!isfinite (n) || strlen (fmt) > 200)) {
         snprintf (buf, bufsz, "%g", n);
         return buf;
     }
@@ -4406,7 +4406,8 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             char b2[64]; size_t sl;
             const char *sv = bawk_val_to_strl (a, b2, sizeof b2, &sl);
             if (bawk_lex_mawk && !a->s && a->have_n && !isfinite (a->n)) {
-                cn = snprintf (chunk, sizeof chunk, "%s", sv);
+                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (a->n) ? '-' : '+',
+                               isnan (a->n) ? "nan" : "inf");
                 goto formatted;
             }
             const char *q = spec + 1;
