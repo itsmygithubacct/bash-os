@@ -373,6 +373,7 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
     if (s == NULL)
         s = "";
     shown = s;
+    /* Once a count starts at the beginning, later counts keep that mode. */
     if (*s == '+') {
         local_from_start = 1;
         s++;
@@ -406,8 +407,8 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
     }
     if (n > (unsigned long long) LLONG_MAX)
         n = (unsigned long long) LLONG_MAX;
-    if (from_start)
-        *from_start = local_from_start;
+    if (from_start && local_from_start)
+        *from_start = 1;
     *out = (long long) n;
     return 0;
 }
@@ -951,7 +952,7 @@ bt_sync_stdio_to_fd (FILE *f)
         clearerr (f);
 }
 
-static int tail_main (WORD_LIST *);
+static int tail_main (WORD_LIST *, int);
 
 /* Options may follow the files and short options may share a word
    ("tail log -n5", "tail -fn2 log"), as getopt allows (round 69). */
@@ -959,14 +960,28 @@ int
 tail_builtin (WORD_LIST *list)
 {
     static const char *const long_args[] = { "lines", "bytes", "pid", "sleep-interval", "max-unchanged-stats", NULL };
+    if (list) {
+        const char *w = list->word->word;
+        if (w[0] == '+' || (w[0] == '-' &&
+            ((w[1] >= '0' && w[1] <= '9') || w[1] == 'b' || w[1] == 'l'))) {
+            WORD_LIST *rest = list->next;
+            if (rest && !strcmp (rest->word->word, "--"))
+                rest = rest->next;
+            if (!rest || (!rest->next && (rest->word->word[0] != '-' ||
+                !rest->word->word[1] || rest != list->next))) {
+                WORD_LIST first = { .word = list->word, .next = rest };
+                return tail_main (&first, 1);
+            }
+        }
+    }
     WORD_LIST *args = bos_permute (list, "c:n:fFqs:vz", long_args);
-    int rc = tail_main (args);
+    int rc = tail_main (args, 0);
     dispose_words (args);
     return rc;
 }
 
 static int
-tail_main (WORD_LIST *list)
+tail_main (WORD_LIST *list, int obsolete)
 {
     long long n_lines = 10;
     long long n_bytes = -1;
@@ -984,23 +999,27 @@ tail_main (WORD_LIST *list)
     int verbose = 0;
     char delim = '\n';     /* -z/--zero-terminated switches this to NUL */
     /* The obsolete usage GNU tail still accepts: a first argument
-       [+-][N][b|c|l][f] followed by at most one file. "+N" starts at line
-       (or byte) N, "-N" keeps the last N; N defaults to 10; b counts
-       512-byte blocks, c bytes, l (the default) lines; f follows. A "-"
-       form needs a digit ("-c", "-f" stay options). */
-    if (list && (!list->next || !list->next->next)) {
+       [+-][N][b|c|l][f] followed by at most one file that is not an option.
+       "+N" starts at line (or byte) N, "-N" keeps the last N; N defaults to
+       10; b counts 512-byte blocks, c bytes, l lines; f follows. "-b" and
+       "-l" (no digits) are this form. "-c" without digits stays the modern
+       option. Another option or a second file makes a digit form "option
+       used in invalid context" in the loop below. */
+    if (obsolete) {
         const char *w = list->word->word, *p = w + 1;
         long long n = 0;
-        int digits = 0, unit = 'l', fol = 0, over = 0;
+        int digits = 0, unit = 'l', fol = 0, over = 0, saw_unit = 0;
         if (w[0] == '+' || w[0] == '-') {
             while (*p >= '0' && *p <= '9') {
                 if (n > (LLONG_MAX - 9) / 10) over = 1; else n = n * 10 + (*p - '0');
                 p++; digits++;
             }
-            if (*p == 'b' || *p == 'c' || *p == 'l') unit = *p++;
+            if (*p == 'b' || *p == 'c' || *p == 'l') { unit = *p++; saw_unit = 1; }
             if (*p == 'f') { fol = 1; p++; }
         }
-        if ((w[0] == '+' || (w[0] == '-' && digits)) && !*p && !over) {
+        /* "-" needs a digit, or -b/-l (not -c). A following option is not a file. */
+        int minus_ok = w[0] == '-' && (digits || (saw_unit && unit != 'c'));
+        if ((w[0] == '+' || minus_ok) && !*p && !over) {
             if (!digits) n = 10;
             if (unit == 'b') n = n > LLONG_MAX / 512 ? LLONG_MAX : n * 512;
             if (w[0] == '+') {
@@ -1248,22 +1267,13 @@ tail_main (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        /* POSIX shorthand: -N (digits only). */
+        /* A digit form that was not the lone obsolete option. */
         if (w[1] >= '0' && w[1] <= '9') {
-            long long n;
-            from_start = 0;
-            n_bytes = -1;
-            if (bt_parse_count (w + 1, "-n", 0, NULL, &n) != 0) return EXECUTION_FAILURE;
-            n_lines = n;
-            list = list->next;
-            continue;
+            builtin_error ("option used in invalid context -- %c", w[1]);
+            return EXECUTION_FAILURE;
         }
         /* glibc getopt's wording, then coreutils' help hint. */
-        if (w[1] == '-')
-            builtin_error ("unrecognized option '%s'", w);
-        else
-            builtin_error ("invalid option -- '%c'", w[1]);
-        bos_shim_try_help ("tail");
+        bos_shim_bad_option (w, (unsigned char) w[1], "tail");
         return EXECUTION_FAILURE;
     }
 

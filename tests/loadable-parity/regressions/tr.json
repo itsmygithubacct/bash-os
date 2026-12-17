@@ -269,6 +269,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\necho 'a b4 0' > i; t tr '\\400' 'xy' < i; echo 'a#4' > i; t tr '\\434' 'xyz' < i; echo abc > i; t tr abc 'x\\777' < i; echo 'a\\b' > i; t tr '\\' x < i; echo abc > i; t tr 'ab\\' xyz < i\nfor c in '[x*a]' '[x*-1]' '[x*08]' '[x*010]' '[x*3]y' '[x*]y' '[x*99999999999999999999]' '[x*0]' '[x*' 'x[y*2]'; do echo aabbccddeeffgghh > i; t tr a-h \"$c\" < i; done\necho 'a[b]' > i; t tr '[a-b]' '<A-B>' < i; echo abc: > i; t tr -d '[:alpha]' < i; echo abc: > i; t tr -d '[\\:alpha:]' < i; echo abc: > i; t tr -d '[:alpha\\:]' < i\nt tr 'b-a' x < f; t tr 'b-\\\\' x < f; t tr '[:foo:]' x < f; t tr '[==]' x < f; t tr '[=ab=]' x < f; t tr '[::]' x < f; t tr a '' < f; t tr '[x*]' y < f; t tr a '[x*][y*]' < f\nt tr a-z '[:digit:]' < f; t tr '[:upper:]' '[:lower:]' < f; t tr '[:lower:]x' 'y[:upper:]' < f; t tr -c '[:alpha:]' xy < f; t tr -d a b < f; t tr -d < f; t tr a < f; t tr -ds a < f; t tr a b c < f\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "case-class-after-first-set-is-exhausted",
+      "kind": "parity",
+      "purpose": "Case class after first set is exhausted.",
+      "requires": [
+        "tr"
+      ],
+      "script": "printf 'abc ABC\\n' | tr ab 'xyz[:upper:]'\nprintf 'abc ABC\\n' | tr -t ab 'xyz[:lower:]'\nprintf 'abc ABC\\n' | tr ab 'xy[:upper:]' || echo \"$?\" ",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

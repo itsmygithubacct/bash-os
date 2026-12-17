@@ -299,7 +299,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             nb = lb.len;
         }
     }
-    if (!out_err && total_option) {
+    if (!out_err && total_option && fa != fb) {
         char tmp[32];
         int n;
         n = snprintf (tmp, sizeof tmp, "%lu", total[0]);
@@ -325,9 +325,11 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
         builtin_error ("write error: %s", strerror (out_err));
     else if (disorder)
         builtin_error ("input is not in sorted order");
+    if (fa == fb)
+        bos_name_error ("-", EBADF);
     free (la.buf); free (lb.buf); free (prev_a.buf); free (prev_b.buf);
     free (prev2_a.buf); free (prev2_b.buf);
-    return (out_err || disorder) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    return (out_err || disorder || fa == fb) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 
 fail:
     bc_ob_flush (&ob);
@@ -452,10 +454,6 @@ comm_main (WORD_LIST *list)
     const char *p2 = list->next->word->word;
     bc_names[0] = p1;
     bc_names[1] = p2;
-    if (!strcmp (p1, "-") && !strcmp (p2, "-")) {
-        builtin_error ("standard input is listed more than once");
-        return EXECUTION_FAILURE;
-    }
 
     /* Duplicate stdin before opening named inputs: a closed fd 0 must not
        silently become a named file that happens to reuse that descriptor. */
@@ -483,8 +481,8 @@ comm_main (WORD_LIST *list)
     if (fb != input)
         setvbuf (fb, NULL, _IOFBF, 65536);
     int rc = bc_run (fa, fb, suppress, total_option, sep, delim, order_mode);
+    if (fa != fb) fclose (fb);
     fclose (fa);
-    fclose (fb);
     return rc;
 }
 

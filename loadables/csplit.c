@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <ctype.h>
 #include <regex.h>
 
@@ -566,9 +567,9 @@ csplit_main (WORD_LIST *list)
        of the input as part of that skip and writes NO trailing chunk. This flag
        suppresses the leftover EMIT_CHUNK below for that case. */
     int skip_ate_remainder = 0;
-    /* The next regexp starts on the line after the previous match, not at
-       the split point. A % skip that lands on its match must not make the
-       following pattern emit an empty piece from that same line. */
+    /* {*} has consumed the input: later patterns are not applied. */
+    int stop_patterns = 0;
+    /* Regexps resume after both the match and the split point. */
     long next_re = 1;
     /* A regexp whose split is the last line, or past it, has already passed
        every later line number. */
@@ -584,13 +585,13 @@ csplit_main (WORD_LIST *list)
             break;
         /* reps = number of times to apply this pattern: 1 + repeat count,
            or "until it stops" for {*} (rep == -1). */
-        long reps = (cp->repeat >= 0) ? (cp->repeat + 1) : -1;
+        unsigned long reps = cp->repeat < 0 ? 0 : (unsigned long) cp->repeat + 1;
         long applied = 0;
         long search_from = next_re;   /* 1-based line to begin a regex scan */
         long interval_base = 0;       /* previous CS_LINENO target */
 
         for (;;) {
-            if (reps >= 0 && applied >= reps) break;
+            if (reps && (unsigned long) applied >= reps) break;
 
             long split = 0;       /* 1-based first line of next chunk */
             int matched = 0;
@@ -598,8 +599,22 @@ csplit_main (WORD_LIST *list)
             if (cp->kind == CS_LINENO) {
                 /* First application: absolute line. Repeats: add the
                    interval (the literal value) to the previous target. */
-                split = (applied == 0) ? cp->lineno : interval_base + cp->lineno;
+                split = cp->lineno;
+                if (applied && cp->lineno <= LONG_MAX - interval_base)
+                    split += interval_base;
+                else if (applied) {
+                    cs_err_out_of_range (cp->word, applied);
+                    err = 1;
+                    break;
+                }
                 interval_base = split;
+                /* A line number at or before the line already reached writes
+                   an empty piece and the split stays where it is. */
+                if (!regex_at_tail && split < cur && split >= 1 && split <= nlines) {
+                    EMIT_CHUNK (cur, cur);
+                    applied++;
+                    continue;
+                }
                 /* Out of range: the target must be a real line boundary in the
                    buffered input. GNU treats N > nlines as out of range (a
                    split before a non-existent line); the leftover chunk picks
@@ -634,21 +649,21 @@ csplit_main (WORD_LIST *list)
                         cur = nlines + 1;
                         skip_ate_remainder = 1;
                     }
-                    if (reps < 0)
-                        break;          /* {*}: graceful stop */
+                    if (!reps) {
+                        stop_patterns = 1; /* {*}: the rest of the file is one piece */
+                        break;
+                    }
                     cs_err_no_match (cp->word, applied);
                     err = 1;
                     break;
                 }
-                /* Next scan starts after this match, including the next pattern. */
-                search_from = m + 1;
-                next_re = m + 1;
-                split = m + cp->offset;
-                if (split < cur || split > nlines + 1) {
+                if (cp->offset < cur - m || cp->offset > nlines + 1 - m) {
                     cs_err_out_of_range (cp->word, applied);
                     err = 1;
                     break;
                 }
+                split = m + cp->offset;
+                search_from = (m > split ? m : split) + 1;
                 regex_at_tail = split >= nlines;
                 matched = 1;
             }
@@ -665,11 +680,17 @@ csplit_main (WORD_LIST *list)
                    line of what would be the next chunk) from the output. */
                 cur = suppress ? split + 1 : split;
             }
-            /* A line number's following regexp may still match the split line. */
+            /* A line number's following regexp may still match the split line.
+               After a regexp, the next pattern starts on the line after the
+               split (so an offset is not searched again). */
             if (cp->kind == CS_LINENO)
                 next_re = cur;
+            else
+                next_re = search_from > cur ? search_from : cur;
             applied++;
         }
+        if (stop_patterns)
+            break;
     }
 
     /* Trailing chunk: everything left over. GNU writes this in-progress

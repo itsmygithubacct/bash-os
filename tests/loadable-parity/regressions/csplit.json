@@ -153,6 +153,39 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'csplit -n 0 g 2; ls; echo $?'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "previous-line-number-is-empty",
+      "kind": "parity",
+      "purpose": "Previous line number is empty.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "seq 60 > in\ncsplit -f a in /15/ 12\ncsplit -f b in 10 '{2}' 15\nwc -l a* b*",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "infinite-regexp-repeat-uses-remainder",
+      "kind": "parity",
+      "purpose": "Infinite regexp repeat uses remainder.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "seq 60 > in\ncsplit -f a in /5/ '{*}' /60/\ncsplit -f b in /5/ '{*}' 70\nwc -l a* b*",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "next-regexp-starts-after-positive-offset",
+      "kind": "parity",
+      "purpose": "Next regexp starts after positive offset.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "seq 60 > in\ncsplit in /10/+1 /11/ 2>/dev/null || echo \"$?\"\ncsplit in /10/+2 '/^1/'\nwc -l xx*",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -503,7 +503,7 @@ uniq_main (WORD_LIST *list)
     char *prev = NULL, *cur = NULL;
     char *group = NULL;
     size_t prev_cap = 0, cur_cap = 0;
-    size_t group_len = 0, group_cap = 0;
+    size_t group_len = 0, group_cap = 0, group_last = 0;
     size_t prev_len = 0, cur_len = 0;
     long count = 0;
     int first_group = 1;
@@ -545,6 +545,7 @@ uniq_main (WORD_LIST *list)
                     goto memory_error;
                 if (bu_append_record (&group, &group_len, &group_cap, cur, cur_len) < 0)
                     goto memory_error;
+                group_last = cur_len;
             }
             count++;
             continue;
@@ -552,11 +553,15 @@ uniq_main (WORD_LIST *list)
         /* emit prev if any */
         if (prev) {
             if (all_repeated) {
-                if (count > 1) {
+                /* -D -u prints every copy of a repeated group except the last. */
+                size_t nwrite = group_len;
+                if (uflag && group_last <= nwrite)
+                    nwrite -= group_last;
+                if (count > 1 && nwrite) {
                     if (all_mode == BU_ALL_PREPEND
                         || (all_mode == BU_ALL_SEPARATE && !first_repeated_group))
                         bl_output_byte (&output, (unsigned char) o.delimiter);
-                    bl_output_write (&output, group, group_len);
+                    bl_output_write (&output, group, nwrite);
                     first_repeated_group = 0;
                 }
                 group_len = 0;
@@ -581,11 +586,14 @@ uniq_main (WORD_LIST *list)
             bl_output_byte (&output, (unsigned char) o.delimiter);
     } else if (prev) {
         if (all_repeated) {
-            if (count > 1) {
+            size_t nwrite = group_len;
+            if (uflag && group_last <= nwrite)
+                nwrite -= group_last;
+            if (count > 1 && nwrite) {
                 if (all_mode == BU_ALL_PREPEND
                     || (all_mode == BU_ALL_SEPARATE && !first_repeated_group))
                     bl_output_byte (&output, (unsigned char) o.delimiter);
-                bl_output_write (&output, group, group_len);
+                bl_output_write (&output, group, nwrite);
             }
         } else {
             int emit = 1;
