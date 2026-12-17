@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <time.h>
 #include "loadables.h"
 
 #define ZS_CHUNK (128 * 1024)
@@ -1312,6 +1313,74 @@ zs_same_names (int n)
   free (base);
 }
 
+static double
+zs_bench_time (void)
+{
+  struct timespec ts;
+  clock_gettime (CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int
+zs_benchmark (int first, int last, unsigned seconds)
+{
+  int status = 0;
+  if (!zs_nnames || zs_stdin_input)
+    {
+      builtin_error ("benchmark requires named input files");
+      return 1;
+    }
+  for (int i = 0; i < zs_nnames; i++)
+    {
+      const char *name = zs_names[i];
+      unsigned char *src;
+      size_t len;
+      if (zs_slurp (name, &src, &len) < 0) { status = 1; continue; }
+      size_t capacity = ZSTD_compressBound (len);
+      void *encoded = capacity ? malloc (capacity) : NULL;
+      void *decoded = malloc (len ? len : 1);
+      if (!encoded || !decoded)
+        {
+          builtin_error ("%s: cannot allocate benchmark buffers", name);
+          status = 1;
+        }
+      else for (int level = first; level <= last; level++)
+        {
+          double enc = 0, dec = 0;
+          unsigned long iterations = 0;
+          size_t size;
+          do
+            {
+              double start = zs_bench_time ();
+              size = ZSTD_compress (encoded, capacity, src, len, level);
+              double middle = zs_bench_time ();
+              if (ZSTD_isError (size) ||
+                  ZSTD_decompress (decoded, len, encoded, size) != len)
+                break;
+              enc += middle - start;
+              dec += zs_bench_time () - middle;
+              iterations++;
+            }
+          while (enc + dec < seconds);
+          if (!iterations || ZSTD_isError (size) || memcmp (decoded, src, len))
+            {
+              builtin_error ("%s: benchmark round-trip failed", name);
+              status = 1;
+              break;
+            }
+          if (zs_display >= 1)
+            fprintf (stderr, " |-%-18s : %9zu -> %9zu (x%.3f), %7.2f MB/s, %6.1f MB/s  %d#\n",
+                     name, len, size, (double) len / size,
+                     enc > 0 ? len / 1e6 * iterations / enc : 0,
+                     dec > 0 ? len / 1e6 * iterations / dec : 0, level);
+        }
+      free (src);
+      free (encoded);
+      free (decoded);
+    }
+  return status;
+}
+
 /* The work, shared with zstdcat. */
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
@@ -1321,7 +1390,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
      and returns (r86-a3-001). */
-  int display = 2;
+  int display = 2, benchmark = 0;
+  unsigned bench_end = 0, bench_seconds = 3;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
@@ -1475,6 +1545,18 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
               p = end - 1;
               break;
             }
+          case 'b': case 'e': case 'i':
+            {
+              char *end;
+              unsigned long value = strtoul (p + 1, &end, 10);
+              if (value > INT_MAX || (*p != 'b' && end == p + 1))
+                return zs_bad_option ((char[]) { '-', *p, 0 }, display);
+              if (*p == 'b') { benchmark = 1; if (end != p + 1) o.level = value; }
+              if (*p == 'e') bench_end = value;
+              if (*p == 'i') bench_seconds = value;
+              p = end - 1;
+              break;
+            }
           case 'T':
           case 'B':
             /* This build compresses on one thread. The count is accepted
@@ -1565,6 +1647,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
       return 11;
     }
+  if (benchmark)
+    {
+      unsigned max = ultra ? 22 : 19;
+      if (bench_end > max) bench_end = max;
+      int last = (int) bench_end > o.level && bench_end ? (int) bench_end : o.level;
+      return zs_benchmark (o.level, last, bench_seconds);
+    }
   if (zs_load () < 0) return EXECUTION_FAILURE;
   if (train) return zs_train (o.outname ? o.outname : "dictionary", maxdict, o.quiet);
   if (list_mode) return zs_list (verbose);
@@ -1650,6 +1739,8 @@ char *zstd_doc[] = {
   "",
   "  -1 .. -19    compression level (default 3; -0 is the default too).",
   "               Other short options may follow in the same word (-19c).",
+  "  -b[N]        benchmark compression and decompression at level N",
+  "  -eN, -iN     benchmark through level N, for N seconds per level",
   "  -d           decompress",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; several inputs all go into OUT, with -f or a yes",

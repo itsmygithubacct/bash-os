@@ -101,6 +101,24 @@
       "expected_status": 0,
       "stdout": "d\nd/l\nd/h\nf\ng\nf\npax: WARNING! These patterns were not matched:\nzz\nrc=1\nR\nf\ng\npax: WARNING! These patterns were not matched:\ng\nrc=1\nold\nlinked\nf d d/l d/h \nf d d/l d/h \nf d d/l d/h \nf d d/l d/h \n10240\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r135-a2-008",
+      "kind": "contract",
+      "purpose": "Archive input redirections keep their own EOF and read-ahead.",
+      "script": "printf payload > data\npax -w -f archive data\npax <archive\nprintf 'b\\na\\n' | sort\npax <archive\nmkdir out\n(cd out; pax -r <../archive)\n[[ $(<out/data) == payload ]]",
+      "expected_status": 0,
+      "stdout": "data\na\nb\ndata\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a2-035",
+      "kind": "contract",
+      "purpose": "Update without append creates a new archive. Interactive mode needs a terminal.",
+      "script": "touch old new\npax -wf archive old\npax -wuf archive new\n[[ $(pax -f archive) == new ]]\nif /usr/bin/setsid \"$BASH\" -c 'pax -rif archive' 2>err; then exit 1; fi\ngrep -q 'cannot open /dev/tty' err\nexport TEST_BASH=\"$BASH\"\nprintf 'renamed\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"pax -wif interactive new\"' /dev/null >prompt\n[[ $(pax -f interactive) == renamed ]]\nprintf 'restored\\n' | /usr/bin/script -qec '\"$TEST_BASH\" -c \"pax -rif interactive\"' /dev/null >prompt\n[[ -f restored && ! -e renamed ]]",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
     }
   ]
 }

@@ -462,6 +462,15 @@
       "script": "set +e\nmkdir p q out; echo a > p/f; echo b > q/f; echo c > p/g; echo d > q/g\nzstd --output-dir-flat=out p/f q/f p/g q/g < /dev/null; echo $?; ls out\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r135-a2-033",
+      "kind": "contract",
+      "purpose": "Benchmark two compression levels without producing an archive.",
+      "script": "printf data >sample\nzstd -b1 -e2 -i0 sample 2>bench\ngrep -q 'MB/s.*1#' bench\ngrep -q 'MB/s.*2#' bench\n[[ ! -e sample.zst ]]",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
     }
   ]
 }

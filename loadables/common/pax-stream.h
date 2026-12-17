@@ -19,6 +19,10 @@ struct pax_owner_filter;
    directory made in it, or -1. The caller closes the descriptors. */
 struct bashos_pax_dir { const char *name; int fd, top_fd; };
 struct bashos_pax_dirs { struct bashos_pax_dir *v; size_t current; };
+/* Per-pattern flags for an exclusion list. */
+#define BASHOS_PAX_EXCLUDE_ANCHORED 1
+#define BASHOS_PAX_EXCLUDE_LITERAL 2
+
 struct bashos_pax_read_options {
     const struct pax_owner_filter *owners;
     int extract, verbose, tar_mode, to_stdout, preserve;
@@ -33,6 +37,9 @@ struct bashos_pax_read_options {
     /* Parallel to members. 1 when that name followed --no-anchored.
        NULL means every name is anchored. */
     const unsigned char *member_unanchored;
+    /* Parallel to members. 1 when that name followed --wildcards.
+       NULL means every name uses the wildcards flag. */
+    const unsigned char *member_wildcards;
     /* NULL, or the -C directories, with member_dirs (parallel to members)
        the index of the one that each operand's members are read in. */
     struct bashos_pax_dirs *dirs;
@@ -114,6 +121,11 @@ struct bashos_pax_read_options {
     /* tar --show-omitted-dirs: "NAME: Omitting" on stderr for each
        directory member that is not selected. */
     int show_omitted_dirs;
+    /* pax -i: ask on /dev/tty before each selected member. */
+    int interactive;
+    /* tar --xattrs-include / --xattrs-exclude (globs on the attribute name). */
+    const char **xattr_include, **xattr_exclude;
+    size_t nxattr_include, nxattr_exclude;
 };
 /* The shell styles come last: tar_quote takes every style from
    BASHOS_QUOTE_SHELL on as one of them. */
@@ -230,6 +242,12 @@ struct bashos_pax_write_context {
     time_t trange_lo, trange_hi;
     dev_t self_dev;
     ino_t self_ino;
+    /* tar --xattrs-include / --xattrs-exclude. */
+    const char *xattr_include[32];
+    const char *xattr_exclude[32];
+    size_t nxattr_include, nxattr_exclude;
+    /* pax -i on -w. */
+    int interactive;
 };
 /* tar -j: copy IN to OUT through libbz2. Returns 0, or -1 (reported). */
 int bashos_pax_bzip2(int in, int out, int encode);

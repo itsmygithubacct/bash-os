@@ -665,6 +665,20 @@ static int tar_set_record(size_t *record, const char *value, int bytes_form)
 {
     char *end; errno = 0;
     unsigned long long n = strtoull(value, &end, 10);
+    unsigned long long mult = 1;
+    if (bytes_form && end != value && end[0] && !end[1]) {
+        /* GNU: K=1024, M=1024^2, b=512. 1KiB and 1KB are not suffixes. */
+        switch (*end) {
+        case 'c': end++; break;
+        case 'w': mult = 2; break;
+        case 'b': case 'B': mult = 512; break;
+        case 'k': case 'K': mult = 1024; break;
+        case 'm': case 'M': mult = 1024ULL * 1024ULL; break;
+        case 'g': case 'G': mult = 1024ULL * 1024ULL * 1024ULL; break;
+        default: end = (char *)value; break;
+        }
+        if (mult != 1 && n <= ULLONG_MAX / mult) { end++; n *= mult; }
+    }
     int ok = *value >= '0' && *value <= '9' && !*end && !errno;
     if (bytes_form) {
         if (!ok || n == 0) { builtin_error("%s: Invalid record size", value); fputs(TAR_TRY, stderr); return -1; }
@@ -801,10 +815,11 @@ int tar_builtin(WORD_LIST *list)
     struct tar_arg *args = calloc(count + 1, sizeof *args);
     const char **members = calloc(count + 1, sizeof *members);
     unsigned char *member_unanchored = calloc(count + 1, 1);
+    unsigned char *member_wildcards = calloc(count + 1, 1);
     const char **excludes = calloc(count + 3, sizeof *excludes);
     unsigned char *exclude_anchored = calloc(count + 3, 1);
-    if (!args || !members || !excludes || !member_unanchored || !exclude_anchored) {
-        free(args); free(members); free(excludes); free(member_unanchored); free(exclude_anchored);
+    if (!args || !members || !excludes || !member_unanchored || !member_wildcards || !exclude_anchored) {
+        free(args); free(members); free(excludes); free(member_unanchored); free(member_wildcards); free(exclude_anchored);
         builtin_error("out of memory"); return 2;
     }
     size_t exclude_count = 0; int backups = 0;
@@ -815,7 +830,7 @@ int tar_builtin(WORD_LIST *list)
     int mode = 0, zip = 0, verbose = 0, end_options = 0, first = 1, no_recurse = 0;
     /* Member names stay anchored until --no-anchored; the flag is per name.
        --exclude patterns are unanchored until --anchored, as GNU's. */
-    int names_unanchored = 0, excludes_anchored = 0;
+    int names_unanchored = 0, excludes_anchored = 0, excludes_literal = 0;
     int saved = -1, rc = 0, zip_warning = 0;
     const char *archive = getenv("TAPE");
     int archive_set = 0, force_local = 0;
@@ -954,7 +969,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--wildcards-match-slash") || !strcmp(w, "--no-wildcards-match-slash"))) {
             read_options.no_match_slash = writer.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
         }
-        else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
+        else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; excludes_literal = 0; continue; }
         else if (!end_options && !strcmp(w, "--no-anchored")) { names_unanchored = 1; excludes_anchored = 0; continue; }
         else if (!end_options && !strcmp(w, "--anchored")) { names_unanchored = 0; excludes_anchored = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
@@ -988,12 +1003,26 @@ int tar_builtin(WORD_LIST *list)
             }
             continue;
         }
-        else if (!end_options && !strcmp(w, "--no-wildcards")) { read_options.wildcards = 0; continue; }
+        else if (!end_options && !strcmp(w, "--no-wildcards")) { read_options.wildcards = 0; excludes_literal = BASHOS_PAX_EXCLUDE_LITERAL; continue; }
         else if (!end_options && !strcmp(w, "--absolute-names")) opts = "P";
         else if (!end_options && !strcmp(w, "--sparse")) opts = "S";
         else if (!end_options && !strcmp(w, "--xattrs")) {
             read_options.xattrs = writer.xattrs = 1;
             tar_set_format(&writer, "pax"); continue;
+        }
+        else if (!end_options && (!strcmp(w, "--xattrs-exclude") || !strncmp(w, "--xattrs-exclude=", 17) ||
+                                  !strcmp(w, "--xattrs-include") || !strncmp(w, "--xattrs-include=", 17))) {
+            int exc = w[9] == 'e';
+            const char *eq = strchr(w, '=');
+            if (eq) value = eq + 1;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            size_t *n = exc ? &writer.nxattr_exclude : &writer.nxattr_include;
+            const char **patterns = exc ? writer.xattr_exclude : writer.xattr_include;
+            if (*n == 32) { builtin_error("too many xattr patterns"); rc = 2; goto done; }
+            patterns[(*n)++] = value;
+            read_options.xattrs = writer.xattrs = 1;
+            tar_set_format(&writer, "pax");
+            continue;
         }
         else if (!end_options && !strcmp(w, "--no-xattrs")) { read_options.xattrs = writer.xattrs = 0; continue; }
         else if (!end_options && !strcmp(w, "--acls")) { read_options.acls = writer.acls = 1; continue; }
@@ -1025,7 +1054,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--exclude") || !strncmp(w, "--exclude=", 10))) {
             if (w[9] == '=') value = w + 10;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            exclude_anchored[exclude_count] = (unsigned char)excludes_anchored;
+            exclude_anchored[exclude_count] = (unsigned char)(excludes_anchored | excludes_literal);
             excludes[exclude_count++] = value; continue;
         }
         else if (!end_options && (!strcmp(w, "--transform") || !strcmp(w, "--xform") ||
@@ -1068,6 +1097,7 @@ int tar_builtin(WORD_LIST *list)
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
             args[used++] = (struct tar_arg){value, 0, exclude_count, no_recurse};
             member_unanchored[member_count] = (unsigned char)names_unanchored;
+            member_wildcards[member_count] = (unsigned char)read_options.wildcards;
             members[member_count++] = value; continue;
         }
         else if (!end_options && !strcmp(w, "--file")) opts = "f";
@@ -1155,6 +1185,7 @@ int tar_builtin(WORD_LIST *list)
         else {
             args[used++] = (struct tar_arg){w, 0, exclude_count, no_recurse};
             member_unanchored[member_count] = (unsigned char)names_unanchored;
+            member_wildcards[member_count] = (unsigned char)read_options.wildcards;
             members[member_count++] = w;
         }
     }
@@ -1273,6 +1304,15 @@ int tar_builtin(WORD_LIST *list)
         builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(errno));
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
     }
+    if (mode != 'c' && strcmp(archive, "-")) {
+        struct stat ast;
+        if (fstat(fileno(stream), &ast) == 0 && S_ISDIR(ast.st_mode)) {
+            builtin_error("%s: Cannot read: Is a directory", bashos_pax_tar_name(archive, read_options.quoting));
+            builtin_error("At beginning of tape, quitting now");
+            builtin_error("Error is not recoverable: exiting now");
+            rc = 2; goto done;
+        }
+    }
     if (mode == 'A') {
         rc = tar_concat(stream, args, used, record);
         goto done;
@@ -1311,6 +1351,7 @@ int tar_builtin(WORD_LIST *list)
         if (!copy) { builtin_error("temporary archive: %s", strerror(errno)); rc = 2; goto done; }
         read_options.members = members; read_options.count = member_count;
         read_options.member_unanchored = member_unanchored;
+        read_options.member_wildcards = member_wildcards;
         int drc = bashos_pax_delete(stream, copy, &read_options);
         if (drc == 4) { fclose(copy); rc = 2; goto done; }
         /* GNU tar writes whole records here too. */
@@ -1439,14 +1480,24 @@ int tar_builtin(WORD_LIST *list)
         read_options.extract = mode == 'x'; read_options.verbose = verbose;
         read_options.members = members; read_options.count = member_count;
         read_options.member_unanchored = member_unanchored;
+        read_options.member_wildcards = member_wildcards;
+        read_options.xattr_include = writer.xattr_include;
+        read_options.nxattr_include = writer.nxattr_include;
+        read_options.xattr_exclude = writer.xattr_exclude;
+        read_options.nxattr_exclude = writer.nxattr_exclude;
         read_options.quiet_lone_zero = quiet_zero;
         int member_errors = 0, differences = 0;
         read_options.member_errors = &member_errors;
         /* -d: GNU tar exits 1 when files differ, 2 on trouble. */
         read_options.compare = mode == 'd';
         read_options.differences = &differences;
-        int read_failed = bashos_pax_read(payload, &read_options) != 0;
-        if (read_failed) rc = 2;
+        int read_failed = bashos_pax_read(payload, &read_options);
+        if (read_failed) rc = read_failed == 141 ? 141 : 2;
+        if (mode == 't' && (fflush(stdout) || ferror(stdout))) {
+            clearerr(stdout);
+            builtin_error("stdout: write error");
+            rc = 2;
+        }
         /* An extract failure already printed the closing line (pax.c). */
         if (member_errors && !(read_failed && mode == 'x'))
             builtin_error("Exiting with failure status due to previous errors");
@@ -1454,7 +1505,12 @@ int tar_builtin(WORD_LIST *list)
     }
     goto done;
 write_failed:
-    /* GNU tar: the archive name ("-" for stdout), then its fatal line. */
+    /* A closed pipe uses the SIGPIPE status without a diagnostic. */
+    if (tally.err == EPIPE) {
+        clearerr(stdout);
+        rc = 141;
+        goto done;
+    }
     builtin_error("%s: Cannot write: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(tally.err));
     builtin_error("Error is not recoverable: exiting now"); rc = 2;
     goto done;
@@ -1491,7 +1547,7 @@ done:
         if (fchdir(saved)) { builtin_error("restore working directory: %s", strerror(errno)); rc = 2; }
         close(saved);
     }
-    free(args); free(members); free(member_unanchored);
+    free(args); free(members); free(member_unanchored); free(member_wildcards);
     if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 2; }
     if (zip_warning && !rc) { builtin_error("Child returned status 2"); rc = 2; }
     return rc;

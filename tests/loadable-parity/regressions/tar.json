@@ -1314,6 +1314,51 @@
       "script": "set +e\necho a > f; mkdir d; echo b > d/g\ntar cf a.tar f f d d/g; tar tvf a.tar | sed 's/ .*[0-9][0-9]:[0-9][0-9] / /'; rm a.tar\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r135-a2-005-007",
+      "kind": "contract",
+      "purpose": "Deep names and long symlink targets survive create and extract in each long-name format.",
+      "script": "printf -v name '%0200d' 0\nd=$name/$name/$name/$name/$name/$name\nmkdir -p \"$d\"\nprintf payload >\"$d/file\"\nln -s \"$d/file\" link\nfor format in gnu pax; do\n    builtin tar --format=\"$format\" -cf archive \"$name\" link\n    mkdir \"$format\"\n    builtin tar -xf archive -C \"$format\"\n    [[ $(<\"$format/$d/file\") == payload && $(readlink \"$format/link\") == \"$d/file\" ]]\ndone",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a2-019-020",
+      "kind": "contract",
+      "purpose": "Extended attributes can be filtered on create and extract and inspected in a verbose listing.",
+      "script": "printf data >file\n/usr/bin/python3 -c 'import os; os.setxattr(\"file\", \"user.note\", b\"hi\"); os.setxattr(\"file\", \"user.keep\", b\"x\")'\nbuiltin tar --xattrs -cf source file\nbuiltin tar --xattrs --xattrs-exclude='user.n*' -cf filtered file\nbuiltin tar --xattrs -tvvf source >listing\ngrep -Eq '^[^ ]{10}[*] ' listing\ngrep -q 'x: 2 user.note' listing\nmkdir from-source from-filtered\nbuiltin tar --xattrs --xattrs-exclude='user.n*' -xf source -C from-source\nbuiltin tar --xattrs -xf filtered -C from-filtered\n/usr/bin/python3 -c 'import os; assert all(os.listxattr(d + \"/file\") == [\"user.keep\"] for d in (\"from-source\", \"from-filtered\"))' \n/usr/bin/python3 - <<'PYTHON'\nimport tarfile\nwith tarfile.open(\"acl\", \"w\", format=tarfile.PAX_FORMAT) as t:\n    member = tarfile.TarInfo(\"member\")\n    member.pax_headers[\"SCHILY.acl.access\"] = \"user::rw-\\nuser:root:r--\\ngroup::r--\\nmask::r--\\nother::r--\\n\"\n    t.addfile(member)\nPYTHON\nbuiltin tar --acls -tvvf acl >listing\ngrep -Eq '^[^ ]{10}[+] ' listing\ngrep -q 'a: user::rw-,user:root:r--' listing",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a2-021-022",
+      "kind": "contract",
+      "purpose": "Recognize record-size suffixes and apply wildcards only to subsequent member operands.",
+      "script": "mkdir d\ntouch d/a d/b d/two.o\nbuiltin tar --no-wildcards --exclude='*.o' -cf literal d\nbuiltin tar -tf literal | grep -qx d/two.o\nrm d/two.o\nbuiltin tar --record-size=1K -cf archive d\n[[ $(stat -c%s archive) == 3072 ]]\n[[ $(builtin tar -tf archive --wildcards 'd/?' --no-wildcards d/a | sort) == $'d/a\\nd/b' ]]\nif builtin tar -tf archive 'd/?' --wildcards 2>err; then exit 1; fi\ngrep -q 'Not found in archive' err",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a2-024",
+      "kind": "contract",
+      "purpose": "Read negative GNU base-256 modification times from an independently generated archive.",
+      "script": "/usr/bin/python3 - <<'PYTHON'\nimport tarfile\nwith tarfile.open(\"archive\", \"w\", format=tarfile.GNU_FORMAT) as t:\n    for name, mtime in ((\"file\", -86400), (\"old\", -147000000)):\n        member = tarfile.TarInfo(name)\n        member.mtime = mtime\n        t.addfile(member)\nPYTHON\nbuiltin tar -xf archive 2>err\n[[ $(stat -c %Y file) == -86400 && $(stat -c %Y old) == -147000000 ]]\ngrep -q 'implausibly old time stamp' err",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a2-037-040",
+      "kind": "contract",
+      "purpose": "Tar handles closed pipes, full output devices and directory archive operands.",
+      "script": "head -c 300000 /dev/zero >file\nset +e\nbuiltin tar -cf - file 2>err | head -c 1 >/dev/null\nrc=${PIPESTATUS[0]}\n[[ $rc == 141 && ! -s err ]] || exit 1\nset -e\nbuiltin tar -cf archive file\nset +e\nbuiltin tar -xOf archive 2>err | head -c 1 >/dev/null\nrc=${PIPESTATUS[0]}\n[[ $rc == 141 && ! -s err ]] || exit 1\nset -e\nif builtin tar -tf archive >/dev/full 2>err; then exit 1; fi\ngrep -q 'stdout: write error' err\nif builtin tar -tf . 2>err; then exit 1; fi\ngrep -q 'Cannot read: Is a directory' err",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
     }
   ]
 }
