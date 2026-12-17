@@ -1296,7 +1296,7 @@
       "requires": [
         "awk"
       ],
-      "script": "printf 'foo\\n' > f\nt() { local rc=0; awk \"$@\" || rc=$?; echo \"rc=$rc\"; }\nt '{print > \"/dev/full\"}' f 2>&1\nt '{print > \"/dev/full\"; print close(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{printf \"%s\", $0 >> \"/dev/full\"}' f 2>&1\nrc=0\nawk 'BEGIN{for (i=0;i<50000;i++) print i >> \"/dev/full\"}' 2>/dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\n{ awk '{print > \"/dev/stdout\"}' f 2>&1 >/dev/full || rc=$?; }\necho \"rc=$rc\"\nawk '{print}' f\n",
+      "script": "printf 'foo\\n' > f\nt() { local rc=0; awk \"$@\" || rc=$?; echo \"rc=$rc\"; }\nt '{print > \"/dev/full\"}' f 2>&1\nt '{print > \"/dev/full\"; print close(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush()} END{print \"done\"}' f 2>&1\nt '{printf \"%s\", $0 >> \"/dev/full\"}' f 2>&1\nrc=0\nawk 'BEGIN{for (i=0;i<50000;i++) print i >> \"/dev/full\"}' 2>/dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\n{ awk '{print > \"/dev/stdout\"}' f 2>&1 >/dev/full || rc=$?; }\necho \"rc=$rc\"\nawk '{print}' f\n",
       "expected_status": 0,
       "stderr": "empty"
     },

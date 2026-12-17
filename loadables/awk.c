@@ -5734,21 +5734,35 @@ bawk_close_stream_key (bawk_ctx *c, const char *key)
     return found ? rc : -1;
 }
 
+/* Set when a write to standard output fails, with the reason; awk_builtin
+   gives it back in errno for the report. */
+static int bawk_stdout_errno;
+
+static int
+bawk_flush_output (FILE *fp, int report)
+{
+    if (fflush (fp) == 0) return 0;
+    if (report) {
+        builtin_error ("unexpected write error (%s)", strerror (errno));
+        clearerr (fp);
+    } else if (fp == stdout && !bawk_stdout_errno)
+        bawk_stdout_errno = errno;
+    return -1;
+}
+
 static int
 bawk_fflush_stream_key (bawk_ctx *c, const char *key)
 {
-    int found = 0, rc = 0;
+    int found = !key, rc = 0;
     for (size_t i = 0; i < c->n_streams; i++) {
-        if (strcmp (c->streams[i].key, key) != 0)
+        struct bawk_stream *s = &c->streams[i];
+        if (key ? strcmp (s->key, key) != 0 : s->pid == -2)
             continue;
-        if (c->streams[i].op != 1 && c->streams[i].op != 2 && c->streams[i].op != 3)
+        if (s->op != 1 && s->op != 2 && s->op != 3)
             continue;
         found = 1;
-        if (fflush (c->streams[i].fp) != 0) {
+        if (c->mawk ? bawk_flush_output (s->fp, 1) : fflush (s->fp))
             rc = -1;
-            if (c->mawk && c->streams[i].op != 3 && c->streams[i].pid != -2)
-                clearerr (c->streams[i].fp);
-        }
     }
     return found ? rc : -1;
 }
@@ -6594,10 +6608,6 @@ bawk_print_stream (bawk_ctx *c, bawk_node *n)
     return out;
 }
 
-/* Set when a write to standard output fails, with the reason; awk_builtin
-   gives it back in errno for the report. */
-static int bawk_stdout_errno;
-
 /* After a print or printf to standard output: flush it for -W interactive
    or stdbuf -o0, and stop the program at the first failed write, as gawk
    and mawk do, instead of reading the rest of an unbounded input (a closed
@@ -7175,13 +7185,20 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
         case BFN_FFLUSH: {
             int rc;
             if (n_args == 0) {
-                rc = fflush (NULL);
+                if (c->mawk) { bawk_flush_output (stdout, 0); rc = 0; }
+                else rc = fflush (NULL);
             } else {
                 char b[256];
                 const char *key = bawk_val_to_str (&args[0], b, sizeof b);
-                if (*key == '\0') rc = fflush (NULL);
-                else if (!strcmp (key, "/dev/stdout")) rc = fflush (stdout);
-                else if (!strcmp (key, "/dev/stderr")) rc = fflush (stderr);
+                if (*key == '\0') {
+                    if (c->mawk) {
+                        rc = bawk_flush_output (stdout, 1);
+                        if (bawk_fflush_stream_key (c, NULL)) rc = -1;
+                    } else rc = fflush (NULL);
+                } else if (!strcmp (key, "/dev/stdout"))
+                    rc = c->mawk ? bawk_flush_output (stdout, 1) : fflush (stdout);
+                else if (!strcmp (key, "/dev/stderr"))
+                    rc = c->mawk ? bawk_flush_output (stderr, 1) : fflush (stderr);
                 else rc = bawk_fflush_stream_key (c, key);
             }
             bawk_val_set_num (&r, rc == 0 ? 0 : -1);
