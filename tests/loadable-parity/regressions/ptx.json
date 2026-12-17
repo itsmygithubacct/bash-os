@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "loadable": "ptx",
+  "reference": "Debian command-line utility.",
+  "coverage": [],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "blank-lines-in-line-context",
+      "kind": "parity",
+      "purpose": "Blank lines in line context.",
+      "requires": [
+        "ptx"
+      ],
+      "script": "printf 'one two\\n\\nthree\\n' > f\nptx -r f || echo \"$?\"\nptx -G f || echo \"$?\"\nptx -S '$' f || echo \"$?\"\nptx -S two f\nptx f",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "index-output-error",
+      "kind": "parity",
+      "purpose": "Index output error.",
+      "requires": [
+        "ptx"
+      ],
+      "script": "printf 'a\\n' > f\nptx f >/dev/full || echo \"$?\" ",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}

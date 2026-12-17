@@ -143,6 +143,7 @@ bj_split (bj_record *r, size_t len, int sep, const char *mb, size_t mblen)
 {
     if (len && r->line[len - 1] == bj_eol) len--;
     r->nf = 0;
+    if (len == 0) return 0;
     size_t pos = 0;
     if (sep == 0) {
         while (pos < len) {
@@ -520,7 +521,7 @@ static const struct bos_longopt bj_longopts[] = {
 static int
 bj_options (bos_getopt *g, bj_opts *o)
 {
-    int jfield = -1, oldj = 0, last = 0, seen = 0, c;
+    int oldj = 0, last = 0, seen = 0, c;
     int first_old = -1, old_kind = 0;
     o->field1 = o->field2 = -1;
     do {
@@ -569,7 +570,9 @@ bj_options (bos_getopt *g, bj_opts *o)
                 oldj = last = *g->optarg;
                 break;
             }
-            if (bj_field_number (g->optarg, &field) < 0 || bj_set_field (&jfield, field) < 0)
+            if (bj_field_number (g->optarg, &field) < 0
+                || bj_set_field (&o->field1, field) < 0
+                || bj_set_field (&o->field2, field) < 0)
                 return EXECUTION_FAILURE;
             break;
         case 't':
@@ -621,10 +624,8 @@ bj_options (bos_getopt *g, bj_opts *o)
         bos_shim_try_help ("join");
         return EXECUTION_FAILURE;
     }
-    if (oldj && bj_set_field (&jfield, oldj - '0') < 0)
-        return EXECUTION_FAILURE;
-    if (jfield >= 0 && (bj_set_field (&o->field1, jfield) < 0
-                        || bj_set_field (&o->field2, jfield) < 0))
+    if (oldj && (bj_set_field (&o->field1, oldj - '0') < 0
+                 || bj_set_field (&o->field2, oldj - '0') < 0))
         return EXECUTION_FAILURE;
     if (o->field1 < 0) o->field1 = 1;
     if (o->field2 < 0) o->field2 = 1;

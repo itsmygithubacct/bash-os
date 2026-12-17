@@ -224,6 +224,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt comm \"no such\" f; t comm \"d r\" f; t comm --c f f\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "repeated-stdin-reports-after-partial-output",
+      "kind": "parity",
+      "purpose": "Repeated stdin reports after partial output.",
+      "requires": [
+        "comm"
+      ],
+      "script": "printf 'a\\nb\\nc\\nd\\ne\\n' > f\nfor opt in -1 -2 -3 --total; do\n    comm \"$opt\" - - < f || echo \"$?\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

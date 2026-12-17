@@ -156,6 +156,28 @@
       "script": "export LC_ALL=C.UTF-8\nprintf 'Bucure\\310\\231\\310\\233i Ia\\310\\231i, \\305\\236tefan \\305\\242ar\\304\\203, Diyarbak\\304\\261r, \\357\\274\\241\\357\\274\\242\\357\\274\\243\\357\\274\\221\\357\\274\\222\\357\\274\\223\\357\\274\\201, m\\302\\262 x\\302\\263 H\\342\\202\\202O, \\342\\221\\240\\342\\221\\241 \\342\\205\\243 \\342\\205\\267 o\\357\\254\\203ce, \\302\\2615 6\\303\\2672 \\302\\241hola, \\302\\2435 \\302\\2456 \\342\\202\\2717, \\342\\200\\234x\\342\\200\\235\\342\\200\\224, e\\314\\201, \\344\\270\\255\\n' > in\niconv -f UTF-8 -t ASCII//TRANSLIT in\niconv -f UTF-8 -t ISO-8859-1//TRANSLIT in | od -An -tx1\nprintf '\\342\\204\\203' | iconv -f UTF-8 -t ISO-8859-1//TRANSLIT | od -An -tx1\nprintf '\\342\\204\\203' | iconv -f UTF-8 -t ASCII//TRANSLIT; echo\nprintf '\\307\\205' | iconv -f UTF-8 -t ISO-8859-2//TRANSLIT | od -An -tx1\nprintf '\\320\\200' | iconv -f UTF-8 -t CP1251//TRANSLIT | od -An -tx1\nLC_ALL=C iconv -f UTF-8 -t ASCII//TRANSLIT in",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "big5-rejects-extended-characters",
+      "kind": "parity",
+      "purpose": "Big5 rejects extended characters.",
+      "requires": [
+        "iconv"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf '\u4e2d\u6587\\n' | iconv -f UTF-8 -t BIG5\nprintf '\u4e2d\u6587\u00e9\\n' | iconv -f UTF-8 -t BIG5 || echo \"$?\"\nprintf '\u00e9\u4e2d\u6587\u00eb\\n' | iconv -c -f UTF-8 -t BIG5 || echo \"$?\"\nprintf '\\uF6B1\\uF848\\u5341\\u5345' | iconv -f UTF-8 -t BIG5\nprintf '\\306\\241\\310\\376' | iconv -f BIG5 -t UTF-8",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "conversion-output-error",
+      "kind": "parity",
+      "purpose": "Conversion output error.",
+      "requires": [
+        "iconv"
+      ],
+      "script": "printf 'a\\n' > f\niconv -f UTF-8 f >/dev/full || echo \"$?\" ",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

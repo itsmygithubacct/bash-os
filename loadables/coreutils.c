@@ -2764,11 +2764,17 @@ bcu_fmt_head (bcu_fmt_ctx *f, long tc)
   long col = 0;
   if (f->has_prefix)
     {
-      bcu_fmt_space (f, 0, f->lead);
-      bcu_output_append (f->out, f->core, f->core_len);
-      col = f->lead;
-      for (size_t i = 0; i < f->core_len; i++)
-        col = bcu_fmt_advance (col, (unsigned char) f->core[i]);
+      if (!f->core_len)
+        {
+          for (; col < f->pre_lead; col++)
+            bcu_output_append (f->out, " ", 1);
+        }
+      else
+        {
+          bcu_fmt_space (f, 0, f->lead);
+          bcu_output_append (f->out, f->core, f->core_len);
+          col = f->lead + (long) f->core_len;
+        }
     }
   bcu_fmt_space (f, col, tc);
   return tc > col ? tc : col;
@@ -3067,9 +3073,7 @@ bcu_fmt_line (bcu_fmt_ctx *f, const char *s, size_t len, int nl)
       if (ok)
         {
           p += f->core_len;
-          col = lead;
-          for (size_t i = 0; i < f->core_len; i++)
-            col = bcu_fmt_advance (col, (unsigned char) f->core[i]);
+          col = lead + (long) f->core_len;
           after = col;
           while (p < len && (s[p] == ' ' || s[p] == '\t'))
             col = bcu_fmt_blank (f, col, s[p++]);
@@ -3261,21 +3265,15 @@ bcu_fmt_cmd (WORD_LIST *list)
     {
       const char *s = prefix, *e;
       long col = 0;
-      while (*s == ' ' || *s == '\t')
-        col = bcu_fmt_advance (col, (unsigned char) *s++);
+      while (*s == ' ')
+        col++, s++;
       e = s + strlen (s);
-      while (e > s && (e[-1] == ' ' || e[-1] == '\t'))
+      while (e > s && e[-1] == ' ')
         e--;
       f.pre_lead = col;
       f.core = s;
       f.core_len = (size_t) (e - s);
-      long cc = 0, tc = 0;
-      for (const char *t = s; t < e; t++)
-        cc = bcu_fmt_advance (cc, (unsigned char) *t);
-      tc = cc;
-      for (const char *t = e; *t; t++)
-        tc = bcu_fmt_advance (tc, (unsigned char) *t);
-      f.pre_trail = tc - cc;
+      f.pre_trail = (long) strlen (e);
       f.has_prefix = col > 0 || f.core_len > 0;
     }
 

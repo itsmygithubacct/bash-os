@@ -37,6 +37,7 @@
 #include <ctype.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -629,20 +630,24 @@ hd_open_stdin (void)
     return in;
 }
 
-/* Drain a stream until @skip bytes have been read or EOF. Returns the
-   number of bytes actually skipped (may be < skip on short input). */
+/* Seek SKIP bytes ahead. A pipe cannot seek: util-linux reports that
+   instead of reading the bytes off. Returns the number skipped, or -1. */
 static long long
-hd_skip_bytes (FILE *f, long long skip)
+hd_skip_bytes (FILE *f, const char *name, long long skip)
 {
-    long long n = 0;
-    unsigned char buf[4096];
-    while (n < skip) {
-        size_t chunk = (skip - n) > (long long) sizeof buf ? sizeof buf : (size_t) (skip - n);
-        size_t got = fread (buf, 1, chunk, f);
-        if (!got) break;
-        n += (long long) got;
+    struct stat st;
+    if (fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode)) {
+        off_t pos = ftello (f);
+        if (pos >= 0) {
+            off_t remaining = st.st_size > pos ? st.st_size - pos : 0;
+            if (skip > remaining)
+                skip = remaining;
+        }
     }
-    return n;
+    if (fseeko (f, (off_t) skip, SEEK_CUR) == 0)
+        return skip;
+    builtin_error ("%s: %s", name, strerror (errno));
+    return -1;
 }
 
 /* Open the next operand; 0 when there is none left. */
@@ -668,7 +673,14 @@ hd_in_next (hd_in *in)
         in->name = path ? path : in->stdin_name;
         in->opened = 1;
         if (in->skip > 0) {
-            long long got = hd_skip_bytes (in->cur, in->skip);
+            long long got = hd_skip_bytes (in->cur, path ? path : "stdin", in->skip);
+            if (got < 0) {
+                in->rc = EXECUTION_FAILURE;
+                if (in->cur && in->cur != in->stdin_f)
+                    fclose (in->cur);
+                in->cur = NULL;
+                return 0;
+            }
             in->skip -= got;
             in->skipped += got;
         }

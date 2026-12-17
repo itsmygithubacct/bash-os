@@ -31,6 +31,7 @@
 #include "shim-prog-name.h"
 #include "argv-permute.h"
 #include "gnu-quote.h"
+#include "ucs-width.h"
 
 typedef struct {
     long long lines;
@@ -194,7 +195,7 @@ bwc_count_stream (FILE *f, bwc_counts *c, int lflag, int wflag, int Lflag)
                 } else if (wc == L'\t') cur += 8 - (cur % 8);
                 else if (wc < 0x80) { if (wc >= 0x20 && wc < 0x7f) cur++; }
                 else if (!mb) { if (isprint ((unsigned char) wc)) cur++; }
-                else if (iswprint (wc)) { int w = wcwidth (wc); if (w > 0) cur += w; }
+                else { int w = bos_wcwidth (wc); if (w > 0) cur += w; }
             }
             if (wflag) {
                 int space = (!mb || wc < 0x80)

@@ -336,6 +336,17 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'wc d'\nt 'wc d f'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "wide-emoji-in-line-lengths",
+      "kind": "parity",
+      "purpose": "Wide emoji in line lengths.",
+      "requires": [
+        "wc"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf '😀🫠🩷🪿🛜🟰\\n' | wc -L",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

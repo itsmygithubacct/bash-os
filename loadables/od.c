@@ -37,6 +37,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <float.h>
+#include <math.h>
 #include <sys/types.h>
 
 #include "loadables.h"
@@ -91,7 +92,7 @@ od_spec_field (char kind, char base, int bytes)
     if (kind == 'c' || kind == 'a')
         return 4;            /* "   A" / " nul" */
     if (kind == 'f')         /* GNU: f4 => 16 cols, f8 => 25, fL => 30 (incl sep) */
-        return (bytes == 4) ? 16 : (bytes == 16) ? 30 : 25;
+        return (bytes <= 4) ? 16 : (bytes == 16) ? 30 : 25;
     switch (base) {
         case 'x': return (bytes == 1) ? 3 : (bytes == 2) ? 5 : (bytes == 4) ? 9 : 17;
         case 'o': return (bytes == 1) ? 4 : (bytes == 2) ? 7 : (bytes == 4) ? 12 : 23;
@@ -291,16 +292,25 @@ od_emit_long_double (const unsigned char *buf, size_t i, size_t n)
    in a fixed column: 15 chars for f4, 24 chars for f8 (the leading separator
    space brings totals to 16 / 25). */
 static void
-od_emit_float (unsigned long long bits, int bytes)
+od_emit_float (unsigned long long bits, int bytes, char format)
 {
     char buf[384];           /* %g of a double is at most ~310 chars */
-    int width = (bytes == 4) ? 15 : 24;
-    int maxprec = (bytes == 4) ? 9 : 17;
+    int width = (bytes <= 4) ? 15 : 24;
+    int maxprec = (bytes <= 4) ? 9 : 17;
     double val;
 
-    if (bytes == 4) {
+    if (bytes == 2 && format != 'B') {
+        unsigned exponent = (bits >> 10) & 0x1f;
+        unsigned fraction = bits & 0x3ff;
+        if (exponent == 0x1f)
+            val = fraction ? NAN : INFINITY;
+        else
+            val = ldexp (exponent ? 1024 + fraction : fraction,
+                         exponent ? (int) exponent - 25 : -24);
+        if (bits & 0x8000) val = -val;
+    } else if (bytes <= 4) {
         union { unsigned int u; float f; } cv;
-        cv.u = (unsigned int) (bits & 0xffffffffULL);
+        cv.u = (unsigned int) (bytes == 2 ? bits << 16 : bits);
         val = (double) cv.f;
     } else {
         union { unsigned long long u; double d; } cv;
@@ -312,7 +322,7 @@ od_emit_float (unsigned long long bits, int bytes)
     int prec;
     for (prec = 1; prec < maxprec; prec++) {
         snprintf (buf, sizeof buf, "%.*g", prec, val);
-        if (bytes == 4) {
+        if (bytes <= 4) {
             if ((float) strtod (buf, NULL) == (float) val) break;
         } else {
             if (strtod (buf, NULL) == val) break;
@@ -372,7 +382,7 @@ od_emit_spec_line (const od_spec *s, const unsigned char *buf, size_t n,
             if (s->kind == 'c')      od_emit_c (buf[i]);
             else if (s->kind == 'a') od_emit_a (buf[i]);
             else if (s->kind == 'f' && s->bytes == 16) od_emit_long_double (buf, i, n);
-            else if (s->kind == 'f') od_emit_float (od_read_le (buf, i, n, s->bytes), s->bytes);
+            else if (s->kind == 'f') od_emit_float (od_read_le (buf, i, n, s->bytes), s->bytes, s->base);
             else od_emit_int (od_read_le (buf, i, n, s->bytes), s->base, s->bytes);
         }
     }
@@ -725,13 +735,16 @@ od_parse_type (const char *type, od_opts *o)
                 for (; isdigit ((unsigned char) *p); p++)
                     if (n < 100000) n = n * 10 + (*p - '0');
                 bytes = (int) n;
-                if (is_float ? (bytes != 4 && bytes != 8 && (bytes != 16 || !OD_LONG_DOUBLE))
+                if (is_float ? (bytes != 2 && bytes != 4 && bytes != 8 && (bytes != 16 || !OD_LONG_DOUBLE))
                              : (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8)) {
                     builtin_error ("invalid type string %s;", bos_q (type));
                     fprintf (stderr, "this system doesn't provide a %ld-byte %s type\n",
                              n, is_float ? "floating point" : "integral");
                     return -1;
                 }
+            } else if (is_float && (*p == 'H' || *p == 'B')) {
+                base = *p++;
+                bytes = 2;
             } else if (is_float && (*p == 'F' || *p == 'D' || (*p == 'L' && OD_LONG_DOUBLE))) {
                 bytes = (*p == 'F') ? 4 : (*p == 'D') ? 8 : 16;
                 p++;
@@ -740,7 +753,7 @@ od_parse_type (const char *type, od_opts *o)
                 p++;
             } else
                 bytes = is_float ? 8 : 4;    /* GNU defaults: double, int */
-            added = is_float ? od_add_spec (o, 'f', 0, bytes)
+            added = is_float ? od_add_spec (o, 'f', base, bytes)
                              : od_add_spec (o, 'i', base, bytes);
         } else {
             builtin_error ("invalid character '%c' in type string %s", base, bos_q (type));
@@ -1215,7 +1228,8 @@ char *od_doc[] = {
     "    -S BYTES, --strings[=BYTES]  print NUL-terminated runs of at least",
     "               BYTES (3) printable characters (GNU strings mode)",
     "    -t, --format=TYPE  a, c, [doux] with size 1/2/4/8 or C/S/I/L (e.g. x4,",
-    "               dL), or f with size 4/8 or F/D (IEEE float/double);",
+    "               dL), or f with size 2/4/8 or H/B/F/D (binary16,",
+    "               bfloat16, float and double);",
     "               a trailing z (e.g. x1z) appends each line's printable",
     "               bytes as >...<, non-printables as '.'",
     "    -v, --output-duplicates  do not collapse repeated lines into '*'",

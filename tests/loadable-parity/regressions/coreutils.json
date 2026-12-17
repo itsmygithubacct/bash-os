@@ -783,6 +783,17 @@
       "requires": [
         "install"
       ]
+    },
+    {
+      "id": "fmt-prefix-tabs",
+      "kind": "parity",
+      "purpose": "Fmt prefix tabs.",
+      "requires": [
+        "fmt"
+      ],
+      "script": "if [[ $(type -t coreutils) == builtin ]]; then fmt() { coreutils fmt \"$@\"; }; fi\nprintf '\\t# one two three four five\\n' | fmt -w 20 -p $'\\t#'\nprintf '#\\tone two three four five\\n' | fmt -w 20 -p $'#\\t'\nprintf '\\tone two three four\\n' | fmt -w 20 -p ' '",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

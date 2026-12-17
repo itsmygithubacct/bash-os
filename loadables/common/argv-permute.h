@@ -27,6 +27,7 @@
 
 extern WORD_LIST *make_word_list (WORD_DESC *, WORD_LIST *);
 extern WORD_DESC *make_word (const char *);
+extern void dispose_words (WORD_LIST *);
 
 static inline void
 bos_permute_add (WORD_LIST ***tail, const char *word)
@@ -44,6 +45,9 @@ bos_permute (WORD_LIST *list, const char *shortspec,
     WORD_LIST *arg_head = NULL, **arg_tail = &arg_head;
     SHELL_VAR *pc = find_variable ("POSIXLY_CORRECT");
     int moving = !(pc && exported_p (pc));
+    /* A required option with no following word must not be given an earlier
+       operand (GNU getopt: "option requires an argument", r135-a1-027). */
+    int missing = 0;
 
     for (; list; list = list->next) {
         const char *w = list->word->word;
@@ -60,11 +64,14 @@ bos_permute (WORD_LIST *list, const char *shortspec,
         }
         if (w[1] == '-') {
             bos_permute_add (&opt_tail, w);
-            if (!strchr (w, '=') && long_args && list->next)
+            if (!strchr (w, '=') && long_args)
                 for (int i = 0; long_args[i]; i++)
                     if (!strcmp (w + 2, long_args[i])) {
-                        list = list->next;
-                        bos_permute_add (&opt_tail, list->word->word);
+                        if (list->next) {
+                            list = list->next;
+                            bos_permute_add (&opt_tail, list->word->word);
+                        } else
+                            missing = 1;
                         break;
                     }
             continue;
@@ -92,14 +99,18 @@ bos_permute (WORD_LIST *list, const char *shortspec,
                 else if (list->next) {
                     list = list->next;
                     bos_permute_add (&opt_tail, list->word->word);
-                }
+                } else
+                    missing = 1;
                 break;
             }
         }
     }
     for (; list; list = list->next)
         bos_permute_add (&arg_tail, list->word->word);
-    *opt_tail = arg_head;
+    if (missing)
+        dispose_words (arg_head);
+    else
+        *opt_tail = arg_head;
     return opt_head ? opt_head : arg_head;
 }
 

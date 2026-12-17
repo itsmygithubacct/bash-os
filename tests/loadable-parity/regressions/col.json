@@ -209,6 +209,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor l in C C.UTF-8; do export LC_ALL=$l; col < u8; col -b < u8; done\nprintf '\\344\\270\\255\\bz\\n' | col; printf '\\344\\270\\255\\bz\\n' | col -b; printf 'a\\001\\177\\007b\\n' | col; printf 'ab\\303' | col\nt col f; t col -l x; t col -q; t col --lin x; col < f >&- || echo \"rc $?\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "discard-zero-width-and-vertical-controls",
+      "kind": "parity",
+      "purpose": "Discard zero width and vertical controls.",
+      "requires": [
+        "col"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'a\\fb\\n' | col -b\nprintf '\\v' | col -b\nprintf 'e\\u200bf\\ng\\u0301h\\ni\\u200dj\\n' | col -b",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

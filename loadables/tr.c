@@ -343,6 +343,9 @@ btr_pair (const btr_set *s1, btr_set *s2, int complement, int truncate)
                "string2 are 'upper' and 'lower'";
     if (!complement)
         for (size_t k = 0; k < s2->ncase; k++) {
+            /* A case class that begins after set1 is exhausted is unused. */
+            if (btr_case_at (s2, k) > s1->total)
+                continue;
             size_t m = 0;
             while (m < s1->ncase && btr_case_at (s1, m) != btr_case_at (s2, k))
                 m++;

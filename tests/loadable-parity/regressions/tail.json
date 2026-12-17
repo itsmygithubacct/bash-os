@@ -253,6 +253,28 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt tail \"no such\"; t tail -n1 \"d r\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "obsolete-count-context",
+      "kind": "parity",
+      "purpose": "Obsolete count context.",
+      "requires": [
+        "tail"
+      ],
+      "script": "printf 'a\\nb\\n' > a\ncp a b\ntail -1 a\ntail -1 -- a\ntail -1 a b || echo \"$?\"\ntail -q -1 a || echo \"$?\"\ntail -1 -q a || echo \"$?\" ",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "obsolete-units-and-sticky-origin",
+      "kind": "parity",
+      "purpose": "Obsolete units and sticky origin.",
+      "requires": [
+        "tail"
+      ],
+      "script": "seq 12 > f\ntail -b f\ntail -l f\ntail -n +5 -n 2 f\ntail -n +5 -n -2 f\ntail -c +2 -c 3 f",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

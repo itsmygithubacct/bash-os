@@ -87,6 +87,7 @@ typedef struct {
     char       *text;
     size_t      len;
     int         renumber, backspace;
+    long        number;
 } pr_cell;
 
 /* Per-invocation input over a descriptor. `stdin` is deliberately unused: its
@@ -610,7 +611,10 @@ pr_row_begin (pr_row *r, bl_output *out, int ncol, const pr_opts *o)
     r->truncate = !o->join && (ncol > 1 || o->page_width);
     r->clump = o->expand || (ncol > 1 && !(o->sep_len == 1 && o->separator[0] == '\t'));
     r->w = (pr_tw) { .out = out, .pos = 0, .pending = 0, .opts = o };
-    pr_tw_pad_to (&r->w, o->offset);
+    if (ncol == 1 && o->tabify && !o->number)
+        r->w.pending = o->offset;
+    else if (ncol != 1 || !o->tabify)
+        pr_tw_pad_to (&r->w, o->offset);
 }
 
 /* Cell I of the row. COLNUM points at the cell's own number in column mode;
@@ -772,8 +776,11 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
         }
     }
     if (line_in_page > 0 && line_in_page < o->body_lines
-        && page_no >= o->first_page && page_no <= o->last_page)
+        && page_no >= o->first_page && page_no <= o->last_page) {
+        if (o->dbl && o->formfeed && !o->terse && !unterminated)
+            bl_output_byte (out, '\n');
         pr_footer (out, o, line_in_page);
+    }
     long pages = (long) page_no + (line_in_page >= o->body_lines && !unterminated);
     if ((uintmax_t) pages < o->first_page && !in->failed && !out->error)
         pr_warn_past_end (out, o, pages);
@@ -793,6 +800,17 @@ pr_column_line (pr_input *in, char **line, size_t *cap, int *full)
     return got;
 }
 
+static int
+pr_hidden_column (const pr_opts *o, const char *text, size_t len)
+{
+    if (!len || o->join)
+        return 0;
+    int width = (o->width - (o->columns - 1) * o->sep_len) / o->columns;
+    if (text[0] == o->in_tab)
+        return o->in_tab_width > width;
+    return text[0] == '\t' && 8 > width;
+}
+
 /* GNU skips pages in input-row order even for a down-column layout.
    Boundary flags remain per column, so replaying a balanced output page is
    not equivalent when a later skipped page begins with form feeds. */
@@ -804,7 +822,8 @@ pr_skip_column_page (pr_input *in, const pr_opts *o, int *full,
         for (int c = 0; c < o->columns; c++) {
             ssize_t got = pr_column_line (in, raw, cap, &full[c]);
             if (got < 0) return 1;
-            if (got > 0 && !o->number_set) (*number)++;
+            if (got > 0 && !o->number_set && !pr_hidden_column (o, *raw, pr_chomp (*raw, (size_t) got)))
+                (*number)++;
             if (in->form_break) {
                 if (row + 1 == rows)
                     memset (full, 0, (size_t) o->columns * sizeof *full);
@@ -843,8 +862,8 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
     in->prompt = out->terminal && isatty (in->fd) ? out : NULL;
 
     while (!in->failed && !out->error && !ended && page_no <= o->last_page) {
-        size_t count = 0, rows = 0;
-        int form_break = 0;
+        size_t count = 0, rows = 0, hidden = 0;
+        int form_break = 0, next_cell = 0;
         int selected = page_no >= o->first_page;
         if (!selected) {
             ended = pr_skip_column_page (in, o, full, rows_per_page,
@@ -863,14 +882,23 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
                 /* An across cell is written as soon as its line is read:
                    nothing later in the row changes it. */
                 int j = (int) (count % ncol);
-                long number = number_base + (long) count;
+                long number = number_base + (long) (count - hidden);
                 pr_cell cell = { .text = raw, .len = pr_chomp (raw, (size_t) got),
                                  .backspace = in->record_bs };
                 if (j == 0) {
                     if (!rows) pr_header (out, o, in->title, in->stamp, page_no);
                     pr_row_begin (&row, out, ncol, o);
+                    next_cell = 0;
                 }
-                pr_row_cell (&row, &cell, j, colnums ? &number : NULL, 0);
+                if (pr_hidden_column (o, raw, cell.len))
+                    hidden++;
+                else {
+                    const pr_cell empty = {0};
+                    for (; next_cell < j; next_cell++)
+                        pr_row_cell (&row, &empty, next_cell, NULL, 0);
+                    pr_row_cell (&row, &cell, j, colnums ? &number : NULL, 0);
+                    next_cell = j + 1;
+                }
                 count++;
             } else if (got > 0) {
                 size_t slot = count;
@@ -884,11 +912,17 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
                     lines = grown; capacity = next;
                 }
                 size_t len = pr_chomp (raw, (size_t) got);
-                char *copy = malloc (len + 1);
-                if (!copy) { in->failed = ENOMEM; break; }
-                memcpy (copy, raw, len + 1);
-                lines[slot] = (pr_cell) { .text = copy, .len = len,
-                                        .backspace = in->record_bs };
+                lines[slot] = (pr_cell) {0};
+                if (o->number && pr_hidden_column (o, raw, len))
+                    hidden++;
+                else {
+                    char *copy = malloc (len + 1);
+                    if (!copy) { in->failed = ENOMEM; break; }
+                    memcpy (copy, raw, len + 1);
+                    lines[slot] = (pr_cell) { .text = copy, .len = len,
+                                            .backspace = in->record_bs,
+                                            .number = number_base + (long) (count - hidden) };
+                }
                 count++;
             }
             if (o->across && (count % ncol == 0 || form_break) && count > rows * ncol) {
@@ -916,7 +950,7 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
                         size_t start = c * base + ((size_t) c < rem ? (size_t) c : rem);
                         if (row < base + ((size_t) c < rem)) {
                             cols[c] = lines[start + row];
-                            if (colnums) colnums[c] = number_base + (long) (start + row);
+                            if (colnums) colnums[c] = cols[c].number;
                         }
                     }
                     pr_emit_row (out, cols, ncol, o, 0, colnums, ncol);
@@ -934,7 +968,7 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
         }
         if (count == per_page && !form_break)
             for (int c = 0; c < ncol; c++) full[c] = 1;
-        if (selected || !o->number_set) number_base += (long) count;
+        if (selected || !o->number_set) number_base += (long) (count - hidden);
         if (page_no == o->last_page) break;
         page_no++;
     }

@@ -270,6 +270,7 @@ typedef struct {
 
 /* glibc names the C library (musl) does not know, for charsets it does. */
 static const struct { const char *alias, *name; } bic_libc_aliases[] = {
+    { "BIG-5", "BIG5" }, { "BIG-FIVE", "BIG5" }, { "BIGFIVE", "BIG5" }, { "CN-BIG5", "BIG5" },
     { "CP936", "GBK" }, { "MS936", "GBK" }, { "WINDOWS-936", "GBK" }, { "GB13000", "GBK" },
     { "EUC-CN", "GB2312" }, { "EUCCN", "GB2312" }, { "CSGB2312", "GB2312" }, { "CN-GB", "GB2312" },
     { "CSISO2022JP", "ISO-2022-JP" }, { "ISO2022JP", "ISO-2022-JP" },
@@ -278,7 +279,7 @@ static const struct { const char *alias, *name; } bic_libc_aliases[] = {
 };
 
 /* C library charsets whose tables are adjusted to glibc's. */
-enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312, BIC_K_ISO2022JP, BIC_K_EUCJP };
+enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312, BIC_K_ISO2022JP, BIC_K_EUCJP, BIC_K_BIG5 };
 
 static int
 bic_libc_kind (const char *name)
@@ -296,6 +297,7 @@ bic_libc_kind (const char *name)
     if (!strcmp (k, "gbk")) return BIC_K_GBK;
     if (!strcmp (k, "gb2312")) return BIC_K_GB2312;
     if (!strcmp (k, "iso2022jp")) return BIC_K_ISO2022JP;
+    if (!strcmp (k, "big5")) return BIC_K_BIG5;
     if (!strcmp (k, "eucjp")) return BIC_K_EUCJP;
     return BIC_K_NONE;
 }
@@ -384,6 +386,23 @@ bic_libc_decode_whole (iconv_t cd, const unsigned char *p, size_t n)
 static uint32_t *bic_rev_table;
 static char bic_rev_name[64];
 
+/* Big5 on musl includes HKSCS assignments. These are the differences
+   observed by decoding the byte pairs with both libraries. */
+static int
+bic_big5_fix (unsigned code, uint32_t *cp)
+{
+    unsigned lead = code >> 8, trail = code & 0xFF;
+    if (lead < 0xA1 || lead > 0xF9 || (code >= 0xA3C0 && code <= 0xA3E0))
+        return 1;
+    if (lead >= 0xC6 && lead <= 0xC8 && code >= 0xC6A1) {
+        if (!((trail >= 0x40 && trail <= 0x7E) || (trail >= 0xA1 && trail <= 0xFE)))
+            return 1;
+        unsigned column = trail < 0xA1 ? trail - 0x40 : trail - 0xA1 + 63;
+        *cp = 0xF6B1 + (lead - 0xC6) * 157 + column - 63;
+    }
+    return 0;
+}
+
 static const uint32_t *
 bic_libc_rev_build (const char *name, int kind)
 {
@@ -404,11 +423,14 @@ bic_libc_rev_build (const char *name, int kind)
         for (unsigned c = 0x40; c < 0xFF; c++) {
             b[1] = (unsigned char) c;
             cp = bic_libc_decode_whole (cd, b, 2);
-            if (cp < 0x10000 && kind != BIC_K_NONE && bic_gb_fix (kind, l << 8 | c, &cp)) continue;
-            if (cp < 0x10000 && !t[cp]) t[cp] = l << 8 | c;
+            unsigned code = l << 8 | c;
+            if (kind == BIC_K_BIG5 && bic_big5_fix (code, &cp)) continue;
+            if (cp < 0x10000 && (kind == BIC_K_GBK || kind == BIC_K_GB2312)
+                && bic_gb_fix (kind, code, &cp)) continue;
+            if (cp < 0x10000 && !t[cp]) t[cp] = code;
         }
         /* Four-byte form LEAD 30-39 81-FE 30-39 for the BMP (leads 81-84). */
-        if (l < 0x81 || l > 0x84) continue;
+        if (kind == BIC_K_BIG5 || l < 0x81 || l > 0x84) continue;
         for (unsigned c2 = 0x30; c2 <= 0x39; c2++)
             for (unsigned c3 = 0x81; c3 < 0xFF; c3++)
                 for (unsigned c4 = 0x30; c4 <= 0x39; c4++) {
@@ -420,6 +442,11 @@ bic_libc_rev_build (const char *name, int kind)
     iconv_close (cd);
     /* glibc's GBK (Windows code page 936) has the euro at 80. */
     if (kind == BIC_K_GBK) t[0x20AC] = 0x80;
+    if (kind == BIC_K_BIG5) {
+        t[0x80] = 0x80;
+        t[0x5341] = 0xA451;
+        t[0x5345] = 0xA4CA;
+    }
     free (bic_rev_table);
     bic_rev_table = t;
     snprintf (bic_rev_name, sizeof bic_rev_name, "%s", name);
@@ -1007,6 +1034,22 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
                 return 0;
             }
         }
+        if (st->from_kind == BIC_K_BIG5) {
+            if (p[0] <= 0x80) {
+                *cp = p[0];
+                *used = 1;
+                return 0;
+            }
+            if (p[0] < 0xA1 || p[0] > 0xF9) return 1;
+            if (n < 2) return 2;
+            uint32_t mapped = 0;
+            if (bic_big5_fix ((unsigned) p[0] << 8 | p[1], &mapped)) return 1;
+            if (mapped) {
+                *cp = mapped;
+                *used = 2;
+                return 0;
+            }
+        }
         /* One character per call: a four-byte output buffer makes iconv
            stop after a single code point. */
         unsigned char o[4];
@@ -1288,7 +1331,7 @@ iconv_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
             else if (!strcmp (w, "--usage")) { fputs (iconv_usage_text, stdout); return EXECUTION_SUCCESS; }
             else if (!strcmp (w, "--version")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
-            else { builtin_error ("unrecognized option '%s'", w); iconv_try_help (); return 64; }
+            else { bos_shim_unrecognized (w); iconv_try_help (); return 64; }
             *slot = v;
             continue;
         }
@@ -1393,7 +1436,7 @@ iconv_builtin (WORD_LIST *list)
         int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
         if (c == 3) { rc = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */
-        if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); write_failed = 1; }
+        if (c == 2) { builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO)); write_failed = 1; }
         if (c) { rc = 1; break; }
         /* glibc reports //IGNORE drops at the end of the input that had
            them, at its end position, and stops there. */
@@ -1407,18 +1450,19 @@ iconv_builtin (WORD_LIST *list)
     /* glibc returns the output to its initial state however the input
        ended: after bad or truncated input and unreadable files too. */
     if (!write_failed && bic_iso2022_end (&st) < 0) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
         rc = 1;
         write_failed = 1;
     }
     if (!write_failed && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
         rc = 1;
         write_failed = 1;
     }
     if (!write_failed && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
         rc = 1;
+        write_failed = 1;
     }
 #ifdef BASHOS_ICONV_OMIT_SUCCEEDS
     if (omit) st.failed = 0;
@@ -1426,7 +1470,7 @@ iconv_builtin (WORD_LIST *list)
     if (rc == 0 && st.failed) rc = 1;
     if (named_output) {
         if (fclose (st.out) == EOF) {
-            builtin_error ("write error: %s", strerror (errno));
+            builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno));
             free (converted);
             bic_close_cds (&st);
             return 1;
@@ -1435,11 +1479,12 @@ iconv_builtin (WORD_LIST *list)
         if (!dest) { builtin_error ("cannot open output file: %s", strerror (errno)); rc = 1; }
         else {
             int failed = fwrite (converted, 1, converted_len, dest) != converted_len;
-            if (fclose (dest) == EOF || failed) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; }
+            if (fclose (dest) == EOF || failed) { builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO)); rc = 1; }
         }
         free (converted);
     } else if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        if (!write_failed)
+            builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO));
         clearerr (stdout);
         rc = 1;
     }

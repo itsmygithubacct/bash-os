@@ -63,6 +63,8 @@
 #include <wctype.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <inttypes.h>
 
@@ -995,10 +997,11 @@ bs_key_span (const char *line, size_t line_len, const bs_opts *o, const bs_keyde
    is decomposed once here; a comparison is then a sign test, a length test
    and a memcmp. */
 static void
-bs_numeric_parse (bs_keyval *k, int human)
+bs_numeric_parse (bs_keyval *k, const bs_keydef *kd)
 {
     const char *p = k->s, *e = k->s + k->len;
     int neg = 0;
+    int human = kd->human_numeric;
 
     while (p < e && BS_BLANK (*p))
         p++;
@@ -1027,9 +1030,16 @@ bs_numeric_parse (bs_keyval *k, int human)
     }
     k->sign = (k->ilen || k->flen) ? (neg ? -1 : 1) : 0;
     k->unit = 0;
+    /* -f folds the suffix before the unit table, so "1e" is one exa.
+       Without -f only "k" (not "e") is a lowercase unit. */
     if (human && k->sign && suffix < e && *suffix) {
         static const char units[] = "KMGTPEZYRQ";
-        const char *u = strchr (units, *suffix == 'k' ? 'K' : *suffix);
+        unsigned char ch = (unsigned char) *suffix;
+        if (kd->ignore_case)
+            ch = (unsigned char) toupper (ch);
+        else if (ch == 'k')
+            ch = 'K';
+        const char *u = strchr (units, ch);
         if (u) k->unit = k->sign * (int) (u - units + 1);
     }
 }
@@ -1161,7 +1171,7 @@ bs_load_key (bs_keyval *kv, const char *buf, size_t len, const bs_opts *o, const
     kv->ilen = kv->flen = 0;
     kv->sign = 0;
     if (k->numeric || k->human_numeric)
-        bs_numeric_parse (kv, k->human_numeric);
+        bs_numeric_parse (kv, k);
     else if (bs_key_mode (k) == BS_RANDOM)
         bs_random_digest (kv, k);
 }
@@ -1328,6 +1338,48 @@ bs_key_cstr (const bs_keyval *k, char *scratch, size_t sz, char **heap)
     return d;
 }
 
+/* -f/-d/-i applied to a -V key. The last-resort compare stays on the
+   original bytes, so equal folded keys still order by case. */
+static char *
+bs_version_text (const bs_keyval *kv, const bs_keydef *k, char *scratch, size_t sz, char **heap)
+{
+    size_t n = 0, j = 0;
+    char *d;
+
+    *heap = NULL;
+    if (!k->ignore_case && !k->ignore_nonprinting && !k->dictionary_order)
+        return (char *) bs_key_cstr (kv, scratch, sz, heap);
+    for (size_t i = 0; i < kv->len; i++) {
+        unsigned char c = (unsigned char) kv->s[i];
+        if (k->ignore_nonprinting && !isprint (c))
+            continue;
+        if (k->dictionary_order && !bs_dictionary_byte (c))
+            continue;
+        n++;
+    }
+    if (n >= sz) {
+        d = malloc (n + 1);
+        if (!d) {
+            scratch[0] = '\0';
+            return scratch;
+        }
+        *heap = d;
+    } else
+        d = scratch;
+    for (size_t i = 0; i < kv->len; i++) {
+        unsigned char c = (unsigned char) kv->s[i];
+        if (k->ignore_nonprinting && !isprint (c))
+            continue;
+        if (k->dictionary_order && !bs_dictionary_byte (c))
+            continue;
+        if (k->ignore_case)
+            c = (unsigned char) toupper (c);
+        d[j++] = (char) c;
+    }
+    d[j] = '\0';
+    return d;
+}
+
 static int
 bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
 {
@@ -1345,6 +1397,14 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
     if (mode == BS_TEXT || mode == BS_RANDOM)
         return bs_cmp_bytes (a->s, a->len, b->s, b->len,
                              k->ignore_case, k->ignore_nonprinting, k->dictionary_order);
+    if (mode == BS_VERSION) {
+        ax = bs_version_text (a, k, sa, sizeof sa, &ha);
+        bx = bs_version_text (b, k, sb, sizeof sb, &hb);
+        cmp = bs_version_cmp (ax, bx);
+        free (ha);
+        free (hb);
+        return cmp;
+    }
     ax = bs_key_cstr (a, sa, sizeof sa, &ha);
     bx = bs_key_cstr (b, sb, sizeof sb, &hb);
     switch (mode) {
@@ -1861,6 +1921,7 @@ typedef struct {
     size_t limit;           /* estimated bytes the in-memory phase may use */
     int explicit_size;      /* -S was given */
     int delim;              /* record delimiter */
+    const char *compress;   /* --compress-program, or NULL */
 } bs_ext;
 
 /* Bytes of bookkeeping per record beyond its text. */
@@ -1980,6 +2041,7 @@ bs_ext_tempfile (const bs_ext *x)
         return NULL;
     }
     unlink (path);
+    fcntl (fd, F_SETFD, FD_CLOEXEC);
     free (path);
     FILE *f = fdopen (fd, "w+");
     if (!f) {
@@ -1989,7 +2051,125 @@ bs_ext_tempfile (const bs_ext *x)
     return f;
 }
 
-static int bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim);
+static int bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim,
+                         const char *compress);
+
+/* --compress-program: the child compresses a run (or, with -d, reads one). */
+static void
+bs_exec_compress (const char *prog, int decompress)
+{
+    sigset_t child;
+    sigemptyset (&child);
+    sigaddset (&child, SIGCHLD);
+    sigprocmask (SIG_UNBLOCK, &child, NULL);
+    signal (SIGPIPE, SIG_DFL);
+    const char *base = strrchr (prog, '/');
+    base = base ? base + 1 : prog;
+    if (strchr (prog, '/')) {
+        if (decompress)
+            execl (prog, base, "-d", (char *) NULL);
+        else
+            execl (prog, base, (char *) NULL);
+    } else if (decompress)
+        execlp (prog, base, "-d", (char *) NULL);
+    else
+        execlp (prog, base, (char *) NULL);
+    _exit (127);
+}
+
+static int
+bs_wait_compress (pid_t pid, const char *prog, int report)
+{
+    int st = 0;
+
+    if (pid <= 0)
+        return 0;
+    pid_t waited;
+    do
+        waited = waitpid (pid, &st, 0);
+    while (waited < 0 && errno == EINTR);
+    if (waited < 0)
+        return -1;
+    if (WIFEXITED (st) && WEXITSTATUS (st) == 0)
+        return 0;
+    if (report)
+        builtin_error ("'%s' [-d] terminated abnormally", prog);
+    return -1;
+}
+
+/* Parent writes plaintext; the child writes the compressed run to DEST. */
+static FILE *
+bs_compress_out (FILE *dest, const char *prog, pid_t *pid)
+{
+    int sp[2];
+    pid_t p;
+
+    *pid = 0;
+    if (pipe2 (sp, O_CLOEXEC) < 0) {
+        builtin_error ("couldn't create compress pipe: %s", strerror (errno));
+        return NULL;
+    }
+    p = fork ();
+    if (p < 0) {
+        close (sp[0]);
+        close (sp[1]);
+        builtin_error ("couldn't create compress process: %s", strerror (errno));
+        return NULL;
+    }
+    if (p == 0) {
+        if (dup2 (sp[0], STDIN_FILENO) < 0 ||
+            dup2 (fileno (dest), STDOUT_FILENO) < 0)
+            _exit (127);
+        bs_exec_compress (prog, 0);
+    }
+    close (sp[0]);
+    FILE *w = fdopen (sp[1], "w");
+    if (!w) {
+        close (sp[1]);
+        waitpid (p, NULL, 0);
+        builtin_error ("couldn't create compress pipe: %s", strerror (errno));
+        return NULL;
+    }
+    *pid = p;
+    return w;
+}
+
+/* Parent reads plaintext; the child decompresses SRC. */
+static FILE *
+bs_compress_in (FILE *src, const char *prog, pid_t *pid)
+{
+    int sp[2];
+    pid_t p;
+
+    *pid = 0;
+    if (pipe2 (sp, O_CLOEXEC) < 0) {
+        builtin_error ("couldn't create compress pipe: %s", strerror (errno));
+        return NULL;
+    }
+    p = fork ();
+    if (p < 0) {
+        close (sp[0]);
+        close (sp[1]);
+        builtin_error ("couldn't create compress process: %s", strerror (errno));
+        return NULL;
+    }
+    if (p == 0) {
+        if (dup2 (fileno (src), STDIN_FILENO) < 0 ||
+            dup2 (sp[1], STDOUT_FILENO) < 0)
+            _exit (127);
+        bs_exec_compress (prog, 1);
+    }
+    close (sp[1]);
+    FILE *r = fdopen (sp[0], "r");
+    if (!r) {
+        close (sp[0]);
+        waitpid (p, NULL, 0);
+        builtin_error ("couldn't create compress pipe: %s", strerror (errno));
+        return NULL;
+    }
+    *pid = p;
+    return r;
+}
 
 /* A merge reads one record per run at once. Runs are merged in levels as
    they are produced: when the newest BS_EXT_FANIN runs share a level they
@@ -2006,7 +2186,32 @@ bs_ext_merge_tail (bs_runs *r, size_t from, unsigned char level, const bs_opts *
     FILE *f = bs_ext_tempfile (x);
     if (!f)
         return -1;
-    int rc = bs_ext_merge (r->f + from, r->n - from, f, o, delim);
+    pid_t cpid = 0;
+    FILE *out = f;
+    struct sigaction ign, oldsa;
+    int saved_pipe = 0;
+    if (x->compress) {
+        memset (&ign, 0, sizeof ign);
+        ign.sa_handler = SIG_IGN;
+        sigemptyset (&ign.sa_mask);
+        sigaction (SIGPIPE, &ign, &oldsa);
+        saved_pipe = 1;
+        out = bs_compress_out (f, x->compress, &cpid);
+        if (!out) {
+            sigaction (SIGPIPE, &oldsa, NULL);
+            fclose (f);
+            return -1;
+        }
+    }
+    int rc = bs_ext_merge (r->f + from, r->n - from, out, o, delim, x->compress);
+    if (out != f) {
+        if (fclose (out) == EOF)
+            rc = -1;
+        if (bs_wait_compress (cpid, x->compress, rc == 0) < 0)
+            rc = -1;
+    }
+    if (saved_pipe)
+        sigaction (SIGPIPE, &oldsa, NULL);
     for (size_t j = from; j < r->n; j++)
         fclose (r->f[j]);
     r->n = from;
@@ -2058,16 +2263,45 @@ bs_ext_spill (bs_input *in, const bs_opts *o, unsigned long workers, const bs_ex
     if (!f)
         goto out;
     {
+        pid_t cpid = 0;
+        FILE *sink = f;
+        struct sigaction ign, oldsa;
+        int saved_pipe = 0;
+        if (x->compress) {
+            memset (&ign, 0, sizeof ign);
+            ign.sa_handler = SIG_IGN;
+            sigemptyset (&ign.sa_mask);
+            sigaction (SIGPIPE, &ign, &oldsa);
+            saved_pipe = 1;
+            sink = bs_compress_out (f, x->compress, &cpid);
+            if (!sink) {
+                sigaction (SIGPIPE, &oldsa, NULL);
+                fclose (f);
+                goto out;
+            }
+        }
         bs_out ob;
-        ob.f = f;
+        ob.f = sink;
         ob.n = 0;
         bs_emit_lines (&ob, elems, in->n, o);
         bs_out_flush (&ob);
-    }
-    if (fflush (f) == EOF || ferror (f)) {
-        builtin_error ("write error on temporary file: %s", strerror (errno ? errno : EIO));
-        fclose (f);
-        goto out;
+        if (sink != f) {
+            int bad = ferror (sink);
+            if (fclose (sink) == EOF)
+                bad = 1;
+            if (bs_wait_compress (cpid, x->compress, 1) < 0 || bad) {
+                if (saved_pipe)
+                    sigaction (SIGPIPE, &oldsa, NULL);
+                fclose (f);
+                goto out;
+            }
+            if (saved_pipe)
+                sigaction (SIGPIPE, &oldsa, NULL);
+        } else if (fflush (f) == EOF || ferror (f)) {
+            builtin_error ("write error on temporary file: %s", strerror (errno ? errno : EIO));
+            fclose (f);
+            goto out;
+        }
     }
     rewind (f);
     r->f[r->n] = f;
@@ -2182,6 +2416,7 @@ typedef struct {
     bs_line ln;
     bs_keyval *kv;
     int live;
+    pid_t zpid;             /* decompressor, or 0 */
 } bs_ext_cursor;
 
 /* The input names when the merge reads the inputs themselves (sort -m),
@@ -2228,7 +2463,8 @@ bs_ext_read_error (size_t run)
    It stops when OUT fails while records remain (a closed pipe with SIGPIPE
    ignored) and returns -2 then. */
 static int
-bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
+bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim,
+              const char *compress)
 {
     bs_ext_cursor *cur = calloc (nruns, sizeof *cur);
     char *last = NULL;
@@ -2246,7 +2482,16 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
     ob.f = out;
     ob.n = 0;
     for (size_t r = 0; r < nruns && rc == 0; r++) {
+        cur[r].zpid = 0;
         cur[r].f = runs[r];
+        if (compress) {
+            FILE *in = bs_compress_in (runs[r], compress, &cur[r].zpid);
+            if (!in) {
+                rc = -1;
+                break;
+            }
+            cur[r].f = in;
+        }
         cur[r].kv = xmalloc ((size_t) o->nkeys * sizeof *cur[r].kv);
         if (bs_ext_next (&cur[r], o, delim, r) < 0) {
             bs_ext_read_error (r);
@@ -2306,6 +2551,12 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
     }
     bs_out_flush (&ob);
     for (size_t r = 0; r < nruns; r++) {
+        if (cur[r].zpid) {
+            if (cur[r].f)
+                fclose (cur[r].f);
+            if (bs_wait_compress (cur[r].zpid, compress, rc == 0) < 0)
+                rc = -1;
+        }
         free (cur[r].buf);
         free (cur[r].kv);
     }
@@ -2403,7 +2654,7 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
             ob.n = 0;
             bs_emit_lines (&ob, elems, in.n, o);
             bs_out_flush (&ob);
-        } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim) < 0)
+        } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim, x->compress) < 0)
             fatal = 1;
         if (fflush (outf) == EOF || ferror (outf)) {
             bs_write_error (outf == stdout ? NULL : output_file);
@@ -2496,6 +2747,7 @@ bs_sort (WORD_LIST *list, const char **files)
     const char *output_file = NULL;
     const char *random_source = NULL;
     const char *tmpdir = NULL;
+    const char *compress_program = NULL;
     size_t buffer_size = 0;
     int have_buffer_size = 0;
     /* Parse flags. */
@@ -2542,8 +2794,8 @@ bs_sort (WORD_LIST *list, const char **files)
             continue;
         }
         if (!strcmp (w, "--")) { operands_only = 1; list = list->next; continue; }
-        /* --compress-program=PROG (temporary files are not compressed here)
-           and --batch-size=N (merge fan-in) are accepted (G181). */
+        /* --compress-program=PROG wraps spilled runs; --batch-size=N is
+           accepted (the merge fan-in stays BS_EXT_FANIN). */
         if (!strcmp (w, "--compress-program") || !strncmp (w, "--compress-program=", 19) ||
             !strcmp (w, "--batch-size") || !strncmp (w, "--batch-size=", 13)) {
             int batch = w[2] == 'b';
@@ -2554,6 +2806,8 @@ bs_sort (WORD_LIST *list, const char **files)
                 list = list->next;
                 value = list->word->word;
             }
+            if (!batch)
+                compress_program = value;
             if (batch) {
                 const char *end;
                 uintmax_t b;
@@ -2888,13 +3142,25 @@ bs_sort (WORD_LIST *list, const char **files)
             x.tmpdir = "/tmp";
         x.explicit_size = have_buffer_size;
         x.delim = o.zflag ? '\0' : '\n';
+        x.compress = compress_program;
         x.limit = have_buffer_size ? buffer_size : bs_default_limit ();
         if (x.limit < 4096)
             x.limit = 4096;
         if (have_buffer_size || bs_ext_needed (files, n_files, &o, &x)) {
             bs_cmp_opts = &o;
             bs_pre_reverse = o.keys[0].reverse;
-            return bs_ext_sort (files, n_files, &o, workers, &x, output_file);
+            sigset_t blocked, original;
+            if (x.compress) {
+                /* Bash's SIGCHLD handler otherwise reaps the compressor. */
+                sigemptyset (&blocked);
+                sigaddset (&blocked, SIGCHLD);
+                if (sigprocmask (SIG_BLOCK, &blocked, &original) < 0)
+                    return BS_TROUBLE;
+            }
+            int result = bs_ext_sort (files, n_files, &o, workers, &x, output_file);
+            if (x.compress)
+                sigprocmask (SIG_SETMASK, &original, NULL);
+            return result;
         }
     }
 
@@ -3086,7 +3352,7 @@ bs_stream_merge (const char **files, size_t n_files, const bs_opts *o)
         bs_pre_reverse = o->keys[0].reverse;
         bs_ext_names = names;
         clearerr (stdout);
-        int merged = bs_ext_merge (f, n, stdout, o, o->zflag ? '\0' : '\n');
+        int merged = bs_ext_merge (f, n, stdout, o, o->zflag ? '\0' : '\n', NULL);
         if (merged < 0)
             rc = BS_TROUBLE;
         bs_ext_names = NULL;

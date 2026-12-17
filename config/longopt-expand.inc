@@ -51,6 +51,9 @@ bashos_expand_longopts (const char *name, WORD_LIST *args)
       first_only = 1;
   if ((opts = bashos_longopt_names (program)) == 0)
     return;
+  /* Kept for the builtin: an exact "--name=value" on a no-argument option
+     is diagnosed from this list, and an ambiguous prefix lists its matches. */
+  bashos_ambiguous_longopts = opts;
   for (w = args; w; w = w->next)
     {
       char *a = w->word->word, *eq, *key, *repl;

@@ -402,6 +402,17 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'od -S 2 -t x1 f; echo $?; od -S 2 f; echo $?; od -S f; echo $?'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "two-byte-floating-point-formats",
+      "kind": "parity",
+      "purpose": "Two byte floating point formats.",
+      "requires": [
+        "od"
+      ],
+      "script": "printf 'abcd\\000\\000\\000\\200\\001\\000\\000\\174\\377\\177Z' > f\nod -An -tfH -tfB -tf2 f\nod --endian=big -An -tfH -tfB f",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
