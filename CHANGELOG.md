@@ -28,6 +28,13 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Shell: a trapped Ctrl-C, TERM or HUP stops the running command as on Debian, also in pipelines; `sh` reads its script apart from the commands' input, gives background jobs `/dev/null` in scripts, and matches dash's parse errors, traces, `printf` and here documents. `head` and `sed` read ahead on pipes as GNU's do.
+- `grep`, `sed` and `awk`: optional multibyte characters, repeated anchors, skipped range ends, recursive `-`, failed `awk` writes and U+0085.
+- Text tools: version sort with `-f`, `-d` and `-i`, `sort --compress-program`, colour codes and new emoji in `column`, and the details of `tail`, `csplit`, `join`, `uniq`, `comm`, `tr`, `look`, `fmt`, `pr`, `col`, `od` (half-precision types), `hexdump` and `iconv`.
+- `tar`: multi-volume scripts and prompts, paths of 1024 bytes and more, long link targets, times before 1970, `--no-wildcards`, `--xattrs-exclude`, `--record-size` suffixes. `pax` no longer takes the input of later commands. `gzip` asks before overwriting on a terminal and handles long names. `zstd -b`, `gzexe` on scripts without the execute bit, `xz` abbreviations.
+- `find`, `du` and `grep -r` go below 4096-byte paths. `md5sum -c` and the others take more line forms; `shasum` has SHA-512/224 and SHA-512/256. `ln -i`, `cmp`, `cksum`, `setfacl`, `getfacl`, `realpath -L`, `stat %N` and `touch -t` with 60 seconds.
+- `gettext`, `patch` labels with spaces, and git with non-ASCII text.
+- `less` searches with `\d`, `man --warnings` and `.so` includes, `top -h`, `screen -X split`, `date -f` with CRLF lines, `ps --ppid`.
 - `mkswap` refuses a device with a mounted file system, or one that is in use in another way. Before, it wrote its header there.
 - `hwclock --adjust` and `--hctosys` correct the drift in the right direction.
 - `sort` and `ls` no longer read a locale name after it was freed.
