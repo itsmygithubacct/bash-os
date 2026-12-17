@@ -128,6 +128,7 @@ typedef struct {
     char **quoted;
     int time_mode, follow_symlinks, read_only, reject_context;
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
+    int format;                    /* 0 any, 'u' unified, 'c' context, 'n' normal */
     const char *output, *reject, *suffix, *origfile;
     int *output_started;           /* -o OUT already holds an earlier file */
     bp_names *patched, *rejected;  /* later diffs for one of these keep its backup, or add to it */
@@ -1078,6 +1079,9 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             continue;
         }
 #undef BP_PREFIX
+        if (o->format == 'u') { context = 0; normal = 0; }
+        else if (o->format == 'c') { unified = 0; normal = 0; }
+        else if (o->format == 'n') { unified = 0; context = 0; }
         if (!unified && !context && !normal && !record) continue;
         /* A hunk needs a file name from somewhere. */
         if (!o->origfile && !record && !h0.names && !h0.index.s
@@ -3452,7 +3456,9 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--dry-run")) o.dry_run = 1;
             else if (BP_IS ("--ignore-whitespace")) o.loose = 1;
             else if (BP_IS ("--ed")) o.ed = 1;
-            else if (BP_IS ("--unified") || BP_IS ("--context") || BP_IS ("--normal")) ;
+            else if (BP_IS ("--unified")) o.format = 'u';
+            else if (BP_IS ("--context")) o.format = 'c';
+            else if (BP_IS ("--normal")) o.format = 'n';
             else if (BP_IS ("--binary")) o.binary = 1;
             else if (BP_IS ("--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
             else if (BP_IS ("--version")) { puts ("GNU patch 2.8"); return EXECUTION_SUCCESS; }
@@ -3502,7 +3508,9 @@ patch_builtin (WORD_LIST *list)
                 case 'E': o.remove_empty = 1; break;
                 case 'b': o.backup = 1; break;
                 case 'e': o.ed = 1; break;
-                case 'u': case 'c': case 'n': break;
+                case 'u': o.format = 'u'; break;
+                case 'c': o.format = 'c'; break;
+                case 'n': o.format = 'n'; break;
                 case 'l': o.loose = 1; break;
                 case 'm': o.merge = 1; break;
                 default:

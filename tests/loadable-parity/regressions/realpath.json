@@ -339,6 +339,19 @@
       "script": "mkdir -p d/e; ln -s d/e lnk; ln -s nosuch dang; : > f\nrc=0\nrealpath --bogus || rc=$?\necho \"rc=$rc\"\nrc=0\nrealpath -Y || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "logical-directory-requirement",
+      "kind": "parity",
+      "purpose": "Logical .. validates the component it removes, and -m allows missing prefixes.",
+      "script": "mkdir -p outer/inner; ln -s outer/inner link\n: > a; ln -s a alias\nfor path in a/.. alias/.. missing/.. link/../a/.; do\n  if realpath -Lq \"$path\"; then exit 90; fi\ndone\n[[ $(realpath -L link/..) == \"$PWD\" ]]\n[[ $(realpath -Lm a/..) == \"$PWD\" ]]\n[[ $(realpath -L absent/) == \"$PWD/absent\" ]]",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "realpath",
+        "mkdir",
+        "ln"
+      ]
     }
   ]
 }

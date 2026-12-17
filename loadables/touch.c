@@ -98,6 +98,14 @@ bt_parsetime (const char *str, time_t *out)
     }
     char *end = strptime (buf, fmt, &t);
     if (!end || *end) return -1;
+    /* -t allows a leap second. mktime folds 60 into the next minute, so
+       compare the broken-down time at 59 and then add that second back.
+       Second 61 and a leap second in a -d stamp stay invalid. */
+    int leap = 0;
+    if (t.tm_sec == 60 && (len == 11 || len == 13 || len == 15)) {
+        t.tm_sec = 59;
+        leap = 1;
+    }
     struct tm parsed = t;
     /* Epoch second -1 is valid; errno distinguishes it from overflow. */
     errno = 0;
@@ -117,6 +125,8 @@ bt_parsetime (const char *str, time_t *out)
         || roundtrip.tm_min != parsed.tm_min
         || roundtrip.tm_sec != parsed.tm_sec)
         return -1;
+    if (leap)
+        (*out)++;
     return 0;
 }
 

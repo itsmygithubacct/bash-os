@@ -91,8 +91,7 @@ bcm_parse_skip (const char *s, uint64_t *out)
             base = 1000;
         else if (end[1] && strcmp (end + 1, "iB"))
             return -1;
-        else if (end[0] == 'k' && !end[1])
-            return -1;
+        /* A bare "k" is the same 1024 multiplier as "K" (diffutils). */
         for (int i = 0; i <= at - units; i++) {
             if (v > UINT64_MAX / base)
                 return -1;
