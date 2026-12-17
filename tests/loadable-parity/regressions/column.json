@@ -601,6 +601,28 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'column missing missing missing'\nt 'column -J -N a,b f missing'\nt 'column -t f missing'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "escape-sequences-have-no-width",
+      "kind": "parity",
+      "purpose": "Escape sequences have no width.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf '\\033[31mred\\033[0m 1\\nplain 22\\n' | column -t\nprintf '\\033[38;5;123mok\\033[0m,a\\nfailed,b\\n' | column -t -s, -o '|'",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "wide-emoji-in-tables",
+      "kind": "parity",
+      "purpose": "Wide emoji in tables.",
+      "requires": [
+        "column"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf '🫠 a\\nabc b\\n' | column -t",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

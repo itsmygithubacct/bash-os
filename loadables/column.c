@@ -90,6 +90,7 @@
 #include "closed-stdout.h"
 #include "gnu-longopt.h"
 #include "mb-valid.h"
+#include "ucs-width.h"
 
 
 /* ===================================================================
@@ -336,6 +337,21 @@ bcol_encode_invalid (char **line, size_t *cap, size_t len)
 
 
 
+/* A CSI colour sequence (ESC [ ... final) occupies no columns. */
+static size_t
+bcol_ansi (const char *s, size_t len, size_t i)
+{
+  if (i + 1 < len && s[i] == '\033' && s[i + 1] == '[')
+    {
+      size_t j = i + 2;
+      while (j < len && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == ':'))
+        j++;
+      if (j < len && s[j] == 'm')
+        return j + 1;
+    }
+  return i;
+}
+
 /* Nonprinting characters occupy no display columns in either locale. */
 static size_t
 bcol_width (const char *s)
@@ -345,8 +361,14 @@ bcol_width (const char *s)
     {
       wchar_t wc;
       int valid;
+      size_t next = bcol_ansi (s, len, i);
+      if (next != i)
+        {
+          i = next;
+          continue;
+        }
       i += bcol_character (s + i, len - i, &wc, &valid);
-      int w = valid ? wcwidth (wc) : 1;
+      int w = valid ? bos_wcwidth (wc) : 1;
       if (w > 0)
         width += (size_t) w;
     }
@@ -615,8 +637,14 @@ bcol_cut (const char *s, size_t len, size_t maxw, size_t *width, int atleast)
     {
       wchar_t wc;
       int valid;
+      size_t ansi = bcol_ansi (s, len, i);
+      if (ansi != i)
+        {
+          i = ansi;
+          continue;
+        }
       size_t n = bcol_character (s + i, len - i, &wc, &valid);
-      int x = valid ? wcwidth (wc) : 1;
+      int x = valid ? bos_wcwidth (wc) : 1;
       size_t cw = x > 0 ? (size_t) x : 0;
       if (used + cw > maxw && !(atleast && i == 0))
         break;
@@ -1811,21 +1839,15 @@ col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
           continue;
         }
       /* Other control characters are left out. */
-      if (valid && wcwidth (wc) < 0 && (wc < 8 || wc > 15)) continue;
+      if (valid && bos_wcwidth (wc) < 0 && (wc < 8 || wc > 15)) continue;
       if (valid && wc == 0) continue;
       if (valid && wc == '\t') { cursor += 8 - cursor % 8; continue; }
+      if (valid && (wc == '\f' || wc == '\v')) continue;
       if (valid && wc == '\r') { cursor = 0; continue; }
       if (valid && wc == '\b') { cursor -= cursor < back ? cursor : back; continue; }
       if (valid && wc == ' ') { cursor++; continue; }
-      int width = valid ? wcwidth (wc) : 4;
-      if (width == 0 && cursor && cursor <= used)
-        {
-          size_t lead = cursor - 1;
-          while (lead && cells[lead].width < 0) lead--;
-          if (cells[lead].bytes && cells[lead].bytes + cells[lead].len == bytes)
-            cells[lead].len += n;
-          continue;
-        }
+      int width = valid ? bos_wcwidth (wc) : 4;
+      if (width == 0) continue;
       if (width < 1) width = 1;
       back = valid ? (size_t) width : 1;   /* what a backspace goes over */
       if (cursor + width > cap)
@@ -2076,7 +2098,7 @@ colrm_builtin (WORD_LIST *list)
               continue;
             }
           long previous = column;
-          int width = valid ? wcwidth (wc) : 1;
+          int width = valid ? bos_wcwidth (wc) : 1;
           if (wc == '\b')
             { if (column > 0) column--; }
           else if (wc == '\t')
