@@ -536,14 +536,14 @@ csplit_main (WORD_LIST *list)
     /* A fresh stream uses the current redirection's buffering. On a pipe
        the size lines stay buffered until after a pattern diagnostic. */
     FILE *sizes = NULL;
-    int write_error = 0;
+    int sizes_error = 0, write_error = 0;
     if (!silent) {
         int fd = dup (STDOUT_FILENO);
         sizes = fd < 0 ? NULL : fdopen (fd, "w");
         if (!sizes) {
             /* A shell read descriptor can occupy a closed fd 1. fdopen
                rejects that mode mismatch as EINVAL, before any write. */
-            write_error = fd >= 0 && errno == EINVAL ? EBADF : errno;
+            sizes_error = fd >= 0 && errno == EINVAL ? EBADF : errno;
             if (fd >= 0) close (fd);
         }
     }
@@ -571,7 +571,8 @@ csplit_main (WORD_LIST *list)
         long _li; \
         for (_li = (from); _li < (to); _li++) \
             fwrite (lines[_li - 1].buf, 1, lines[_li - 1].len, cf); \
-        if (!write_error && cs_print_size (sizes, cf) < 0) \
+        if (sizes_error) write_error = sizes_error; \
+        else if (!write_error && cs_print_size (sizes, cf) < 0) \
             write_error = errno ? errno : EIO; \
         fclose (cf); \
         chunk_idx++; \
