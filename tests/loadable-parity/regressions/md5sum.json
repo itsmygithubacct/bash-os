@@ -59,7 +59,7 @@
       "id": "checksum-line-spacing",
       "kind": "parity",
       "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
-      "script": "printf payload > a; cp a ' a'; cp a 'a ) '\nhash=$(md5sum a); hash=${hash%% *}\nprintf '%s\\n' \"MD5(a)=$hash\" \"MD5 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | md5sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | md5sum -c",
+      "script": "printf payload > a; cp a ' a'; cp a 'a ) '; cp a '  a'\nhash=$(md5sum a); hash=${hash%% *}\nprintf '%s\\n' \"MD5(a)=$hash\" \"MD5 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | md5sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | md5sum -c",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [

@@ -267,7 +267,7 @@
       "id": "tabular-default-and-effective",
       "kind": "parity",
       "purpose": "A tabular listing lines up default and access entries and capitalizes masked bits.",
-      "script": "mkdir dir\nsetfacl -m u:12345:rwx,m:r,d:u:12346:rwx,d:m:rx dir\ngetfacl -tn dir\ngetfacl -tda --numeric dir",
+      "script": "mkdir dir\nsetfacl -m u:$(id -u):rwx,m:r,d:g:$(id -g):rwx,d:m:rx dir\ngetfacl -tn dir\ngetfacl -tda --numeric dir",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [

@@ -92,7 +92,7 @@
       "id": "checksum-line-spacing",
       "kind": "parity",
       "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
-      "script": "printf payload > a; cp a ' a'; cp a 'a ) '\nhash=$(sha256sum a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | sha256sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | sha256sum -c",
+      "script": "printf payload > a; cp a ' a'; cp a 'a ) '; cp a '  a'\nhash=$(sha256sum a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | sha256sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | sha256sum -c",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [

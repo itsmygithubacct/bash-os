@@ -121,6 +121,7 @@ static int sum_verify(const char *file, const struct sum_options *o)
     size_t cap = 0, number = 0, valid = 0, checked = 0, bad = 0, mismatched = 0, unreadable = 0;
     int rc = 0;
     ssize_t n;
+    int mode_column = -1;
     while ((n = getline(&line, &cap, f)) >= 0) {
         number++;
         if (n && line[n-1] == '\n') line[--n] = 0;
@@ -162,7 +163,12 @@ static int sum_verify(const char *file, const struct sum_options *o)
             if (p[SUM_HEX] != ' ' && p[SUM_HEX] != '\t') goto malformed;
             char *np = p + SUM_HEX;
             np++;
-            if (*np == ' ' || *np == '*') np++;
+            int marked = *np == ' ' || *np == '*';
+            if (mode_column < 0) mode_column = marked;
+            if (mode_column) {
+                if (!marked) goto malformed;
+                np++;
+            }
             digest = p; name = np; p[SUM_HEX] = 0;
         }
         for (int i = 0; i < SUM_HEX; i++) if (!isxdigit((unsigned char)digest[i])) goto malformed;

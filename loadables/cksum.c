@@ -648,6 +648,7 @@ bck_verify (const char *file, const struct bck_check *o)
     enum bck_alg last = o->alg;
     int rc = 0;
     ssize_t n;
+    int mode_column = -1;
     while ((n = getline (&line, &cap, f)) >= 0) {
         number++;
         if (n && line[n - 1] == '\n') line[--n] = 0;
@@ -717,7 +718,12 @@ bck_verify (const char *file, const struct bck_check *o)
             if (!o->alg_given || !hl || !p[hl]) goto malformed;
             char *np = p + hl;
             np++;
-            if (*np == ' ' || *np == '*') np++;
+            int marked = *np == ' ' || *np == '*';
+            if (mode_column < 0) mode_column = marked;
+            if (mode_column) {
+                if (!marked) goto malformed;
+                np++;
+            }
             alg = o->alg;
             digest = p;
             name = np;

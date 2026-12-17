@@ -405,7 +405,7 @@
       "id": "checksum-line-spacing",
       "kind": "parity",
       "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
-      "script": "printf payload > a; cp a ' a'; cp a 'a ) '\nhash=$(cksum -a sha256 --untagged a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | cksum -a sha256 -c\nprintf '%s\\t%s\\n' \"$hash\" a | cksum -a sha256 -c",
+      "script": "printf payload > a; cp a ' a'; cp a 'a ) '; cp a '  a'\nhash=$(cksum -a sha256 --untagged a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | cksum -a sha256 -c\nprintf '%s\\t%s\\n' \"$hash\" a | cksum -a sha256 -c",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [
