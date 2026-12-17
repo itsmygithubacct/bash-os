@@ -88,7 +88,7 @@ live_r() {
   && ok "sed 'p;\$!R /dev/stdin' with a live producer" || no 'live R'
 # SIGPIPE on output: the records sed read are removed before the signal ends
 # it, so the next reader gets no record twice.
-got=$(seq 100000 | SH 'sed -n p | head -n 1; s=${PIPESTATUS[0]}; head -n 1; echo "$s"' | flat)
+got=$(seq 100000 | SH 'sed -un p | head -n 1; s=${PIPESTATUS[0]}; head -n 1; echo "$s"' | flat)
 read -r g1 g2 g3 <<< "$got"
 [[ $g1 == 1 && $g2 -gt 1 && $g3 == 141 ]] && ok 'SIGPIPE leaves no read record queued' || no "SIGPIPE: $got"
 got=$(SH 'sed p < <(printf "a\n") > /dev/null; sed q < <(printf "1\n2\n3\n"); sed "1e kill -s PIPE \$\$; echo held" < <(echo x)
