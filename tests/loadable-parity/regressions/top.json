@@ -81,8 +81,9 @@
     {
       "id": "help_status",
       "kind": "parity",
+      "requires": ["top"],
       "purpose": "Request help through long, short, abbreviated and clustered spellings.",
-      "script": "for flag in --help -h --hel -bh; do\n    top \"$flag\" > help\n    test -s help\ndone",
+      "script": "for flag in --help -h --hel -bh; do\n    out=$(top \"$flag\")\n    test -n \"$out\"\ndone",
       "expected_status": 0,
       "stderr": "empty"
     }

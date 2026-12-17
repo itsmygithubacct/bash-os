@@ -642,7 +642,7 @@
       "id": "ppid_includes_ps",
       "kind": "contract",
       "purpose": "Selection by parent and command can include the running ps process.",
-      "script": "ps --ppid \"$BASHPID\" -o comm= > children\ncat children\nps -C ps -o ppid= > parents\nwhile read -r parent; do\n    if [[ $parent == \"$BASHPID\" ]]; then echo self-selected; exit 0; fi\ndone < parents\nexit 1",
+      "script": "ps --ppid \"$BASHPID\" -o comm= > children\nprintf '%s\\n' \"$(< children)\"\nps -C ps -o ppid= > parents\nwhile read -r parent; do\n    if [[ $parent == \"$BASHPID\" ]]; then echo self-selected; exit 0; fi\ndone < parents\nexit 1",
       "expected_status": 0,
       "stdout": "ps\nself-selected\n",
       "stderr": "empty"
