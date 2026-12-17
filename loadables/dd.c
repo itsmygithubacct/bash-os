@@ -81,6 +81,14 @@
 #  define O_CLOEXEC 0
 #endif
 
+static volatile sig_atomic_t dd_interrupted;
+
+static void
+dd_sigint_handler (int sig)
+{
+    dd_interrupted = sig;
+}
+
 static volatile sig_atomic_t dd_sigusr1_progress;
 
 static void
@@ -422,7 +430,7 @@ static ssize_t
 dd_read_full (int fd, void *buf, size_t want)
 {
     size_t got = 0;
-    while (got < want) {
+    while (got < want && !dd_interrupted) {
         ssize_t r = read (fd, (char *) buf + got, want - got);
         if (r < 0) {
             if (errno == EINTR) continue;
@@ -635,7 +643,8 @@ dd_write_record (struct dd_out *o, const unsigned char *b, size_t n)
     while (off < n) {
         ssize_t w = write (o->fd, b + off, n - off);
         if (w <= 0) {
-            if (w < 0 && errno == EINTR) continue;
+            if (w < 0 && errno == EINTR && !dd_interrupted) continue;
+            if (dd_interrupted) return -1;
             if (w == 0) errno = EIO; /* avoid looping on no progress */
             dd_file_error ("error writing", o->name, errno);
             /* A device can accept a prefix before reporting ENOSPC.
@@ -1001,6 +1010,8 @@ dd_builtin (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
 
+    struct sigaction old_int, int_action = { 0 };
+    int have_int = 0;
     int rc = EXECUTION_SUCCESS;
     struct dd_out out = { 0 };
     out.fd = ofd;
@@ -1013,14 +1024,21 @@ dd_builtin (WORD_LIST *list)
         rc = EXECUTION_FAILURE;
         goto done;
     }
+    dd_interrupted = 0;
+    if (sigaction (SIGINT, NULL, &old_int) == 0 && old_int.sa_handler == SIG_DFL) {
+        int_action.sa_handler = dd_sigint_handler;
+        sigemptyset (&int_action.sa_mask);
+        have_int = sigaction (SIGINT, &int_action, NULL) == 0;
+    }
+
     /* Track the intended position: a failed read may itself move the file
        offset.  ESPIPE means a stream, where seeking past a block is impossible. */
     off_t input_pos = lseek (ifd, 0, SEEK_CUR);
     int input_seek_errno = input_pos < 0 ? errno : 0;
     long long bytes_in = 0;  /* input bytes read, for iflag=count_bytes */
-    while ((iflag & DDI_COUNT_BYTES)
-           ? (count < 0 || bytes_in < count)
-           : (count < 0 || (ifull + ipart) < count)) {
+    while (!dd_interrupted &&
+           ((iflag & DDI_COUNT_BYTES) ? (count < 0 || bytes_in < count)
+                                    : (count < 0 || (ifull + ipart) < count))) {
         ssize_t r;
         size_t want = (size_t) ibs;
         if ((iflag & DDI_COUNT_BYTES) && count >= 0) {
@@ -1032,8 +1050,9 @@ dd_builtin (WORD_LIST *list)
             r = dd_read_full (ifd, ibuf, want);
         } else {
             do { r = read (ifd, ibuf, want); }
-            while (r < 0 && errno == EINTR);
+            while (r < 0 && errno == EINTR && !dd_interrupted);
         }
+        if (dd_interrupted) goto done;
         if (r < 0) {
             int read_errno = errno;
             const char *name = input_owned ? iname : "standard input";
@@ -1147,6 +1166,7 @@ dd_builtin (WORD_LIST *list)
         }
     }
 
+    if (dd_interrupted) goto done;
     /* Flush a final unterminated record for conv=block/unblock. block pads
        a short trailing record to cbs with spaces; unblock terminates a
        short trailing record with a newline. */
@@ -1203,7 +1223,7 @@ done:
     free (rebuf);
     free (swbuf);
     free (ibuf);
-    if (rc == EXECUTION_SUCCESS) {
+    if (rc == EXECUTION_SUCCESS && !dd_interrupted) {
         if ((conv & DDC_FSYNC) && fsync (ofd) < 0) {
             builtin_error ("fsync: %s", strerror (errno));
             rc = EXECUTION_FAILURE;
@@ -1234,6 +1254,10 @@ done:
         if (!(status & DDS_NOXFER))
             dd_print_xfer (bytes_total, dd_now_seconds () - start_time, 0);
     }
+    if (have_int) sigaction (SIGINT, &old_int, NULL);
+    int interrupted = dd_interrupted;
+    dd_interrupted = 0;
+    if (interrupted) raise (interrupted);
     return rc;
 }
 
