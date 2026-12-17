@@ -2172,8 +2172,8 @@ bg_repeats_anchor (const char *pat)
 {
     return strchr (pat, '(') && strpbrk (pat, "*+{")
         && (strchr (pat, '^') || strstr (pat, "\\<")
-            || (MB_CUR_MAX == 1 && (strstr (pat, "\\>") || strstr (pat, "\\b")
-                                     || strstr (pat, "\\B"))));
+            || (MB_CUR_MAX == 1 && (strstr (pat, "\\>")
+                || (!strchr (pat, '|') && (strstr (pat, "\\b") || strstr (pat, "\\B"))))));
 }
 
 /* Compile PAT with the syntax GNU grep uses for -G or -E (REG_EXTENDED):
