@@ -3054,32 +3054,13 @@ typedef struct {
 /* The R /dev/stdin command and a '-' operand use one stream, including
    any bytes in its stdio buffer or pushed back by dollar lookahead. */
 static FILE *bs_stdin_stream;
+static int bs_stdin_unbuffered;
 
 static int
 bs_raw_tty (int fd)
 {
     struct termios settings;
     return tcgetattr (fd, &settings) == 0 && !(settings.c_lflag & ICANON);
-}
-
-static FILE *
-bs_open_stdin (void)
-{
-    if (bs_stdin_stream) return bs_stdin_stream;
-    if (bs_reserved_fds & (1 << STDIN_FILENO)) {
-        errno = EBADF;
-        return NULL;
-    }
-    int fd = dup (STDIN_FILENO);
-    if (fd < 0) return NULL;
-    bs_stdin_stream = fdopen (fd, "r");
-    if (!bs_stdin_stream) {
-        close (fd);
-        return NULL;
-    }
-    if (bs_unbuffered || bs_raw_tty (fd))
-        setvbuf (bs_stdin_stream, NULL, _IONBF, 0);
-    return bs_stdin_stream;
 }
 
 static int
@@ -3092,7 +3073,34 @@ bs_close_stdin (void)
         rc = 4;
     if (fclose (bs_stdin_stream) != 0) rc = 4;
     bs_stdin_stream = NULL;
+    bs_stdin_unbuffered = 0;
     return rc;
+}
+
+static FILE *
+bs_open_stdin (int primary)
+{
+    int unbuffered = primary && (bs_unbuffered || bs_raw_tty (STDIN_FILENO));
+    if (bs_stdin_stream) {
+        if (!unbuffered || bs_stdin_unbuffered) return bs_stdin_stream;
+        /* GNU switches stdin to unbuffered when it starts a '-' operand.
+           If R read from a pipe first, its read-ahead is discarded. */
+        if (bs_close_stdin () != 0) return NULL;
+    }
+    if (bs_reserved_fds & (1 << STDIN_FILENO)) {
+        errno = EBADF;
+        return NULL;
+    }
+    int fd = dup (STDIN_FILENO);
+    if (fd < 0) return NULL;
+    bs_stdin_stream = fdopen (fd, "r");
+    if (!bs_stdin_stream) {
+        close (fd);
+        return NULL;
+    }
+    if (unbuffered && setvbuf (bs_stdin_stream, NULL, _IONBF, 0) == 0)
+        bs_stdin_unbuffered = 1;
+    return bs_stdin_stream;
 }
 
 /* GNU sed names standard input "stdin" in a read error. */
@@ -3146,7 +3154,7 @@ bs_input_open (bs_input *in)
         }
         int fd = -1;
         if (in->use_stdin) {
-            in->fp = bs_open_stdin ();
+            in->fp = bs_open_stdin (1);
         } else {
             fd = open (in->name, O_RDONLY);
             in->fp = fd < 0 ? NULL : fdopen (fd, "r");
@@ -3639,7 +3647,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                        Successive R calls consume successive lines; EOF / a
                        missing file is silently ignored (matches GNU). */
                     FILE *rf = c->text && !strcmp (c->text, "/dev/stdin")
-                        ? bs_open_stdin () : bs_get_rstream (c->text);
+                        ? bs_open_stdin (0) : bs_get_rstream (c->text);
                     if (rf) {
                         char *rl = NULL; size_t rcap = 0;
                         ssize_t rn = getdelim (&rl, &rcap, bs_delim, rf);

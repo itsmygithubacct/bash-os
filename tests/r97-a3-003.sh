@@ -80,6 +80,13 @@ for flags in '' '-u'; do
   cmp_last '$!e cat' "$flags"
   cmp_last '$!s/b/cat/e' "$flags"
 done
+printf 'x\ny\n' > primary
+for flags in '' '-u'; do
+  got=$(printf 'a\nb\nc\nd\n' | S $flags 'R /dev/stdin' primary -)
+  want=$(printf 'a\nb\nc\nd\n' | /usr/bin/sed $flags 'R /dev/stdin' primary -)
+  [[ $got == "$want" ]] && ok "sed ${flags:-buffered} R before a stdin operand" \
+    || no "R before a stdin operand: $got (GNU: $want)"
+done
 live_r() {
   { printf 'a\nb\n'; sleep 1; printf 'c\nd\ne\n'; } |
     "$@" 'sed "p;\$!R /dev/stdin"; echo "rc=$?"'
