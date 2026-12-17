@@ -349,11 +349,11 @@
 -			break;
 -		CASE_HELPOPT;
 +		case 'q': qflag = 1; break;
-+		case 's': sflag = 1; break;
++		case 's': sflag = 1; lflag = 0; break;
 +		case 'v': vflag = 1; break;
 +		case 'z': zflag = 1; break;
-+		case 'L': lflag = 1; break;
-+		case 'P': lflag = 0; break;
++		case 'L': lflag = 1; sflag = 0; break;
++		case 'P': lflag = sflag = 0; break;
 +		case RP_RELATIVE_TO: rel_to = (char *)g.optarg; break;
 +		case RP_RELATIVE_BASE: rel_base = (char *)g.optarg; break;
 +		case BOS_OPT_HELP:
