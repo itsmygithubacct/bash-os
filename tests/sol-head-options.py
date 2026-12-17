@@ -96,13 +96,8 @@ with tempfile.TemporaryDirectory(prefix='sol-head-') as directory:
         for files in ([a], [a, b], [a, '-', b], [root/'missing', a],
                       [empty, b], [root/'missing', empty, root/'also-missing', b]):
             parity([*flags, '-n1', *files], b'stdin\nmore\n')
-    # GNU line-mode head discards pipe read-ahead between repeated '-' operands.
-    # This builtin deliberately preserves the next reader's bytes. Byte mode
-    # has an equivalent GNU work unit, while line mode needs an explicit oracle.
     parity(['-c6', '-', '-'], b'stdin\nmore\n')
-    p = run(['-n1', '-', '-'], b'stdin\nmore\n')
-    assert (p.returncode, p.stdout) == (0, b'==> standard input <==\nstdin\n\n==> standard input <==\nmore\n'), p.stderr
-    checks += 1
+    parity(['-n1', '-', '-'], b'stdin\nmore\n')
     for args in (['--bytes=2'], ['--lines=-1'], ['--by', '2'], ['--li=1'],
                  ['--zero-terminated', '-n1'], [a, '-n1', b], ['-qvc2'],
                  ['--', a], ['-n1', '--', a, '-'], ['-n1', '-c2'], ['-n-1', '-c2'], ['-c-1', '-n1'], ['-n-1', '-n0']):
@@ -125,19 +120,23 @@ with tempfile.TemporaryDirectory(prefix='sol-head-') as directory:
             assert (p.returncode, p.stdout, source.tell()) == (0, fixture[:consumed], consumed), (args, p.stderr, source.tell())
             checks += 1
         # Keep the writer open: a first-N call must not wait for EOF.
-        read_fd, write_fd = os.pipe()
-        os.write(write_fd, fixture[:100])
-        try:
-            if consumed <= 100:
-                p = subprocess.run([binary, '-c', prefix+'head "$@"', '_', *args],
-                                   stdin=read_fd, capture_output=True, env=env, timeout=5)
-                os.close(write_fd); write_fd = -1
-                remaining = os.read(read_fd, 1000)
-                assert (p.returncode, p.stdout, remaining) == (0, fixture[:consumed], fixture[consumed:100]), (args, p.stderr)
-                checks += 1
-        finally:
-            os.close(read_fd)
-            if write_fd >= 0: os.close(write_fd)
+        if consumed <= 100:
+            results = []
+            for command in ([binary, '-c', prefix+'head "$@"', '_'], [gnu]):
+                read_fd, write_fd = os.pipe()
+                try:
+                    os.write(write_fd, fixture[:100])
+                    p = subprocess.run([*command, *args], stdin=read_fd,
+                                       capture_output=True, env=env, timeout=5)
+                    os.close(write_fd)
+                    write_fd = -1
+                    results.append((p.returncode, p.stdout, p.stderr, os.read(read_fd, 1000)))
+                finally:
+                    os.close(read_fd)
+                    if write_fd >= 0:
+                        os.close(write_fd)
+            assert results[0] == results[1], (args, results)
+            checks += 1
     for args in (['-n', '-1'], ['-c', '-2'], ['-n', '-9999999'], ['-c', '-9999999'], ['-n', '-0']):
         for offset in (0, 3, len(fixture), len(fixture)+5):
             results = []

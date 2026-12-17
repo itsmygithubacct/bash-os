@@ -28,19 +28,16 @@ opening operands. Counts and options are reset on every invocation.
 Default headers appear for multiple operands, including repeated `-` operands.
 They identify `-` as `standard input`; quiet suppresses them and verbose forces
 them for a single input. Failed opens do not introduce header separators.
-GNU head's positive line mode can discard pipe read-ahead between repeated `-`
-operands. This builtin preserves it: `head -n1 - -` on `a\nb\n` prints both
-records under their respective headers. That deliberate difference follows the
-persistent-shell exact-consumption contract; byte mode and seekable input can
-be compared directly with GNU.
+On pipes, positive line counts consume input in blocks. A repeated `-`
+operand starts at the descriptor's position after the previous block.
 Read/open/write failures accumulate across files and return failure, and stdout
 is flushed and its error flag cleared before returning to the persistent shell.
 
 Each input owns a private `FILE` and descriptor. Standard input is duplicated;
 an opened file is owned even if its descriptor number is zero. Seekable input
 returns stdio read-ahead before closing, preserving the next reader's offset.
-Positive line counts use block scanning on seekable input and unbuffered input
-on pipes, so an open producer cannot make a fulfilled first-N request wait.
+Positive line counts scan blocks as they arrive. Once the count is reached,
+the command returns even if the producer remains open.
 Byte counts read only the requested byte count. These lifetime guarantees and
 sed's separate compatibility limits remain in [head-sed.md](head-sed.md).
 

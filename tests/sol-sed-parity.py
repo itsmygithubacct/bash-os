@@ -126,53 +126,59 @@ with tempfile.TemporaryDirectory(prefix='sol-sed-') as directory:
         assert got.returncode==ref.returncode, (got,ref)
         assert [x.read_bytes() for x in left]==[x.read_bytes() for x in right]
         checks += 1
-    # Exact consumption is checked using the original pipe read end after sed
-    # exits, while its producer remains open. NUL as the lookahead byte matters.
+    # Compare the original pipe after sed exits while its producer is open.
+    # NUL as the lookahead byte matters with both input buffering modes.
     for data in (b'a\nb\nc\n', b'a\n\0b\nc', b'a\nb'):
-        for script, consumed in [('1q',2), ('1q;$p',2), ('$!q',2), ('$p;1q',2),
-                                 ('1,$p;1q',2), ('n;$!q',data.index(b'\n',2)+1 if b'\n' in data[2:] else None),
-                                 ('N;$!q',data.index(b'\n',2)+1 if b'\n' in data[2:] else None)]:
-            if consumed is None or consumed == len(data):
-                continue
-            readfd,writefd = os.pipe()
-            os.write(writefd,data)
-            proc = subprocess.Popen([binary,'-c',prefix+'sed "$1"','_',script],stdin=readfd,
-                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
-            try:
-                out,err=proc.communicate(timeout=5)
-                assert proc.returncode==0, (script,proc.returncode,err)
-                # No read may block: the expected suffix is already available.
-                os.set_blocking(readfd,False)
-                rest=os.read(readfd,65536)
-                assert rest==data[consumed:], (script,data,rest,data[consumed:])
+        for opts in ([], ['-u']):
+            for script in ('1q', '1q;$p', '$!q', '$p;1q', '1,$p;1q', 'n;$!q', 'N;$!q'):
+                if script.startswith(('n;', 'N;')) and b'\n' not in data[2:]:
+                    continue
+                if script.startswith(('n;', 'N;')) and data.endswith(b'\n') and data.count(b'\n') == 2:
+                    continue
+                results = []
+                for command in ([binary, '-c', prefix+'sed "$@"', '_'], ['/usr/bin/sed']):
+                    readfd, writefd = os.pipe()
+                    try:
+                        os.write(writefd, data)
+                        result = subprocess.run([*command, *opts, script], stdin=readfd,
+                                                capture_output=True, env=env, timeout=5)
+                        os.close(writefd)
+                        writefd = None
+                        results.append((result.returncode, result.stdout, result.stderr, os.read(readfd, 65536)))
+                    finally:
+                        os.close(readfd)
+                        if writefd is not None:
+                            os.close(writefd)
+                assert results[0] == results[1], (opts, script, data, results)
                 checks += 1
+    for args in (['$!q'], ['-u', '$!q']):
+        results = []
+        for command in ([binary, '-c', prefix+'sed "$@"', '_'], ['/usr/bin/sed']):
+            reader, writer = socket.socketpair()
+            try:
+                writer.sendall(b'a\n\0socket\n')
+                result = subprocess.run([*command, *args], stdin=reader,
+                                        capture_output=True, env=env, timeout=5)
+                writer.close()
+                results.append((result.returncode, result.stdout, result.stderr, reader.recv(4096)))
             finally:
-                if proc.poll() is None: proc.kill(); proc.wait()
-                os.close(readfd); os.close(writefd)
-    # Nonconsuming lookahead also covers sockets and releases its temporary
-    # pipe descriptors on every invocation in a persistent shell.
-    reader,writer=socket.socketpair()
-    writer.sendall(b'a\n\0socket\n')
+                reader.close()
+                writer.close()
+        assert results[0] == results[1], (args, results)
+        checks += 1
+    # The unbuffered path can read many small records without leaking fds.
+    readfd, writefd = os.pipe()
+    os.write(writefd, b'a\n'*128+b'\0remaining\n')
     try:
-        got=subprocess.run([binary,'-c',prefix+"sed '$!q'"],stdin=reader,
-                           capture_output=True,env=env,timeout=5)
-        assert got.returncode==0 and got.stdout==b'a\n', got
-        reader.setblocking(False)
-        assert reader.recv(4096)==b'\0socket\n'
+        got = subprocess.run([binary, '-c', prefix+"ulimit -n 32; for ((i=0;i<128;i++)); do sed -u 1q >/dev/null || exit; done"],
+                             stdin=readfd, capture_output=True, env=env, timeout=10)
+        assert got.returncode == 0, got
+        os.set_blocking(readfd, False)
+        assert os.read(readfd, 4096) == b'\0remaining\n'
         checks += 1
     finally:
-        reader.close();writer.close()
-    readfd,writefd=os.pipe()
-    os.write(writefd,b'a\n'*128+b'\0remaining\n')
-    try:
-        got=subprocess.run([binary,'-c',prefix+"ulimit -n 32; for ((i=0;i<128;i++)); do sed '$!q' >/dev/null || exit; done"],
-                           stdin=readfd,capture_output=True,env=env,timeout=10)
-        assert got.returncode==0, got
-        os.set_blocking(readfd,False)
-        assert os.read(readfd,4096)==b'\0remaining\n'
-        checks += 1
-    finally:
-        os.close(readfd);os.close(writefd)
+        os.close(readfd)
+        os.close(writefd)
     # Seekable stdin returns all stdio read-ahead, including dollar lookahead.
     shared = d/'shared'
     for script, consumed in [('$p;1q', 2), ('n;$!q', 4), ('N;$!q', 4)]:
@@ -183,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix='sol-sed-') as directory:
             assert proc.returncode==0 and stream.tell()==consumed, (script,proc,stream.tell())
             assert stream.read()==b'a\nb\nc\n'[consumed:]
             checks += 1
-    # Looking past the last line of a file into '-' cannot consume stdin.
+    # Looking into the next pipe operand performs a buffered read.
     one = d/'one'; one.write_bytes(b'one\n')
     readfd,writefd=os.pipe()
     os.write(writefd,b'\0next\n')
@@ -192,17 +198,20 @@ with tempfile.TemporaryDirectory(prefix='sol-sed-') as directory:
     try:
         out,err=proc.communicate(timeout=5)
         assert proc.returncode==0 and out==b'one\n', (out,err)
-        os.set_blocking(readfd,False)
-        assert os.read(readfd,65536)==b'\0next\n'
+        os.close(writefd)
+        writefd = None
+        assert os.read(readfd, 65536) == b''
         checks += 1
     finally:
         if proc.poll() is None: proc.kill();proc.wait()
-        os.close(readfd);os.close(writefd)
-    # $ before q must await either the next byte or real EOF, then preserve
-    # that next byte. q before an unevaluated $ has no such dependency.
+        os.close(readfd)
+        if writefd is not None:
+            os.close(writefd)
+    # $ before q must await either the next byte or real EOF.
+    # With -u, only its one byte of lookahead is consumed.
     for script in ('$p;1q', '$!q'):
         readfd,writefd=os.pipe()
-        proc=subprocess.Popen([binary,'-c',prefix+'sed "$1"','_',script],stdin=readfd,
+        proc=subprocess.Popen([binary,'-c',prefix+'sed -u "$1"','_',script],stdin=readfd,
                               stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
         try:
             os.write(writefd,b'a\n')
@@ -211,7 +220,7 @@ with tempfile.TemporaryDirectory(prefix='sol-sed-') as directory:
             out,err=proc.communicate(timeout=5)
             assert proc.returncode==0 and out==b'a\n', (script,out,err)
             os.set_blocking(readfd,False)
-            assert os.read(readfd,65536)==b'\0tail\n'
+            assert os.read(readfd,65536)==b'tail\n'
             checks += 1
         finally:
             if proc.poll() is None: proc.kill(); proc.wait()
