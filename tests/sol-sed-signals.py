@@ -11,6 +11,7 @@ import time
 binary = str(Path(sys.argv[1]).resolve())
 env = dict(os.environ, PATH='', LC_ALL='C')
 checks = failures = 0
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 for script,data in [('p',b''), ('$p',b'a\n'), (':loop;b loop',b'a\n')]:
     for sig in (signal.SIGINT,signal.SIGTERM):
         p=subprocess.Popen([binary,'-c','printf "ready\\n"; sed "$1"','_',script],
@@ -37,8 +38,8 @@ for script,data in [('p',b''), ('$p',b'a\n'), (':loop;b loop',b'a\n')]:
         finally:
             if p.poll() is None:p.kill();p.wait()
             p.stdin.close();p.stdout.close();p.stderr.close()
-# A trapped signal must return control to the persistent shell; each owned
-# input/write stream must be closed before the trap and the next invocation.
+# A group signal interrupts the utility and then runs the shell's trap.
+# The next command must still get clean streams.
 for script,data in [('p',b''), ('$p',b'a\n'), (':loop;b loop',b'a\n')]:
     for sig in (signal.SIGINT,signal.SIGTERM):
         program = """trap 'printf "trapped\\n"' INT TERM
@@ -53,11 +54,12 @@ sed s/a/A/ <<< a
 printf 'done\\n'
 """
         p=subprocess.Popen([binary,'-c',program,'_',script],stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
+                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,
+                           start_new_session=True)
         try:
             assert select.select([p.stdout],[],[],5)[0]
             assert p.stdout.readline()==b'ready\n'
-            p.stdin.write(data);p.stdin.flush();time.sleep(.1);p.send_signal(sig)
+            p.stdin.write(data);p.stdin.flush();time.sleep(.2);os.killpg(p.pid,sig)
             try:
                 p.wait(timeout=5)
                 out=p.stdout.read();err=p.stderr.read()
@@ -70,7 +72,9 @@ printf 'done\\n'
             if not ok:
                 failures+=1;print('FAIL trapped',script,sig,p.returncode,repr(out),flush=True)
         finally:
-            if p.poll() is None:p.kill();p.wait()
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
             p.stdin.close();p.stdout.close();p.stderr.close()
 print(f'sol-sed-signals: {checks} checks, {failures} failures')
 raise SystemExit(bool(failures))
