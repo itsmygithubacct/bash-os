@@ -410,6 +410,18 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'touch -d 2020-01-01 -t 202001010000 f; echo $?; touch -r f -t 202001010000 g; echo $?; touch -r f -d '\"'\"'+1 day'\"'\"' g; echo $?'\nt 'TZ=UTC touch -d @5.25 f; stat -c '\"'\"'%012.3Y|%12.3Y|%-12.3Y|%.3Y|%.0Y|%.Y|%.12Y|%+Y|%012Y|% Y'\"'\"' f'\nt 'TZ=UTC touch -d @5.25 f; stat -c '\"'\"'%+Y|% Y|%+.2Y|% .2Y|%+12.2Y|%+012.2Y|%-+12.2Y|%-012.2Y'\"'\"' f'\nt 'touch d/x; find d/. -delete; echo $?; ls -A . d'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "leap-second-timestamp",
+      "kind": "parity",
+      "purpose": "Leap second timestamps carry into the next minute or day.",
+      "script": "export TZ=UTC\ntouch -t 202001051234.60 a\ntouch -t 202002292359.60 b\nstat -c '%Y' a b\nif touch -t 202002292359.61 c 2>/dev/null; then exit 90; fi",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "touch",
+        "stat"
+      ]
     }
   ]
 }

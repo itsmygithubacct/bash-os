@@ -859,6 +859,43 @@
       "script": "set +e\n: > f\nfor p in .:/bin /bin: /bin::/usr/bin rel:/bin /bin:./x; do echo \"-- $p\"; PATH=$p\nfind f -execdir nosuch \\;; echo $?; find f -okdir nosuch \\; </dev/null; echo $?; done 2>&1\nPATH=/bin\nfor a in '%(' 'a%{b' '%-5[' 'ab%'; do find f -printf \"$a\"; echo $?; find f -fprintf /dev/null \"$a\"; echo $?; done 2>&1\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "malformed-utf8-globs",
+      "kind": "parity",
+      "purpose": "Literal and wildcard matches on names containing malformed UTF-8 use byte matching.",
+      "script": "export LC_ALL=C.UTF-8\n: > $'caf\\xe9.txt'; : > caf\u00e9.txt\nfind . -name $'caf\\xe9.txt'\nfind . -iname 'CAF?.txt' | LC_ALL=C sort\nfind . -path $'./caf\\xe9.txt'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "find",
+        "sort"
+      ]
+    },
+    {
+      "id": "descriptor-relative-predicates",
+      "kind": "parity",
+      "purpose": "Deep trees support metadata predicates, -execdir and deletion.",
+      "script": "export LC_ALL=C\nprintf -v name '%0200d' 0\nmkdir tree\ntrap '/usr/bin/rm -rf tree' EXIT\n(\n  cd tree\n  for ((i=0; i<24; i++)); do mkdir \"$name\"; cd \"$name\"; done\n  printf 'needle\\n' > bottom\n  ln -s bottom link\n  mkdir empty\n)\nfind tree -name link -lname bottom -printf '%f %l\\n'\nfind tree -name empty -empty -printf '%f\\n'\nfind tree -name bottom -readable -execdir /usr/bin/cat '{}' \\;\nfind tree -delete\n[[ ! -e tree ]]",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "find",
+        "mkdir",
+        "ln"
+      ]
+    },
+    {
+      "id": "late-global-options",
+      "kind": "parity",
+      "purpose": "Explicit warning mode reports misplaced traversal options.",
+      "script": "find . -warn '(' -name missing ')' -maxdepth 0 -mindepth 0 2>err\n[[ $(grep -c 'global option' err) == 2 ]]; rm err\nfind . -warn -nowarn -name missing -maxdepth 0",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "find",
+        "grep"
+      ]
     }
   ]
 }

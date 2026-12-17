@@ -554,6 +554,25 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                 }
               precision = -1;
             }
+          if (*p == 'N' && !f->is_fs && p != start + 1)
+            {
+              bl_buf name = {0}, target = {0};
+              int quote = strstr (fmt, "%N") ? f->quote_always : STAT_Q_NONE;
+              stat_quote_name (&name, f->name, quote);
+              stat_put_padded (name.p ? name.p : "", left, 0, width, precision, 0);
+              free (name.p);
+              if (f->is_link)
+                {
+                  fputs (" -> ", stdout);
+                  stat_quote_name (&target, f->link, quote);
+                  stat_put_padded (target.p ? target.p : "", left, 0, width, precision, 0);
+                  free (target.p);
+                  if (flag['#'] || flag['0'] || flag['+'] || flag[' '] || flag['\''] || flag['I'])
+                    putchar ('s');
+                }
+              p++;
+              continue;
+            }
           int numeric = strchr (f->is_fs ? "abcdflsS" : "abBdhiorRstuDfgTtWXYZ", *p) != NULL;
           if (strcmp (val, "?") == 0 && !numeric) width = 0;
           if (flag['\''] && numeric && strchr (f->is_fs ? "abcdflsS" : "bBdhiorsugWXYZ", *p))
@@ -563,7 +582,7 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
             }
           /* A sign or a blank before a number that is not negative, for
              the signed fields. */
-          if (!f->is_fs && (flag['+'] || flag[' ']) && strchr (flag['+'] ? "WXYZ" : "sWXYZ", *p) && val[0] != '-')
+          if (!f->is_fs && (flag['+'] || flag[' ']) && strchr ("WXYZ", *p) && val[0] != '-')
             {
               memmove (val + 1, val, strlen (val) + 1);
               val[0] = flag['+'] ? '+' : ' ';

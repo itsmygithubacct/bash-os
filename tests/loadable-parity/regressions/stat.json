@@ -335,6 +335,19 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'stat -c '\"'\"'%5'\"'\"' f'\nt 'stat -c '\"'\"'%Hd|%Ld|%Hr|%Lr|%R|%r'\"'\"' f'\nt 'stat --printf '\"'\"'%n\\x41\\101\\e\\q\\n'\"'\"' f'\nt 'stat --printf '\"'\"'a\\'\"'\"' f'\nt 'stat -c \"%I'\"'\"'d\" f'\nt 'stat -c '\"'\"'%R|%t|%T|%Hr|%Lr|%r|%Hd|%Ld|%d|%D'\"'\"' /dev/null'\nt 'stat -c '\"'\"'%R'\"'\"' f'\nt 'stat -c '\"'\"'%H'\"'\"' f'\nt 'stat -c '\"'\"'%L'\"'\"' f'\nt 'stat -c '\"'\"'%Ha'\"'\"' f'\nt 'stat -c '\"'\"'%-'\"'\"' f'\nt 'stat -c '\"'\"'% '\"'\"' f'\nt 'stat -c '\"'\"'%5.'\"'\"' f'\nt 'stat -c '\"'\"'%5.3'\"'\"' f'\nt 'stat -c '\"'\"'%5.3q'\"'\"' f'\nt 'stat -c '\"'\"'%%|%5%|%-%|%05%'\"'\"' f'\nt 'stat -c '\"'\"'%5%'\"'\"' f'\nt 'stat --printf '\"'\"'\\a\\b\\f\\v\\r\\t\\0\\01\\012\\0123\\x4\\x4z\\x\\\"\\\\\\|'\"'\"' f'\nt 'stat --printf '\"'\"'%5'\"'\"' f'\nt 'stat -c '\"'\"'%o|%B|%h|%C'\"'\"' f'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "name-width-and-space-flag",
+      "kind": "parity",
+      "purpose": "Explicit width and precision format names and link targets separately.",
+      "script": "touch f; ln -s f link\nstat -c '[%10N][%-8N][%.1N][% s]' f link",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "stat",
+        "touch",
+        "ln"
+      ]
     }
   ]
 }

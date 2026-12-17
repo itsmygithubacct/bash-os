@@ -637,7 +637,7 @@ dd_write_record (struct dd_out *o, const unsigned char *b, size_t n)
         if (w <= 0) {
             if (w < 0 && errno == EINTR) continue;
             if (w == 0) errno = EIO; /* avoid looping on no progress */
-            dd_file_error ("error writing", o->name, errno);
+            dd_file_error (!o->direct && n == o->obs ? "writing to" : "error writing", o->name, errno);
             /* A device can accept a prefix before reporting ENOSPC.
                Account for that partial output record and its bytes. */
             if (off > 0) {

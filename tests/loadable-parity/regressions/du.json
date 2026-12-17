@@ -314,6 +314,19 @@
       "script": "set +e\nmkdir d; echo a > f; echo f > p; : > e\nt() { printf '== %s\\n' \"$*\"; \"$@\" 2>&1; echo \"rc $?\"; }\nt du -aXp d f; t du -sXe f; t du -sX nosuch f; t du -X nosuch -X d f; t du -X nosuch -d z f; t du -sX\nt du --files0-from=nosuch; t du -as --files0-from=nosuch; t du --files0-from=d; t du -s -d1 --files0-from=nosuch; t du --files0-from=e f\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "descriptor-relative-directory-walk",
+      "kind": "parity",
+      "purpose": "Deep files and directories count with and without -S.",
+      "script": "export LC_ALL=C\nprintf -v name '%0200d' 0\nmkdir tree\ntrap '/usr/bin/rm -rf tree' EXIT\n(\n  cd tree\n  for ((i=0; i<24; i++)); do mkdir \"$name\"; cd \"$name\"; done\n  printf 'needle\\n' > bottom\n  ln -s bottom link\n  mkdir empty\n)\ndu -a --inodes tree | sort\ndu -sS --inodes tree",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "du",
+        "mkdir",
+        "ln"
+      ]
     }
   ]
 }

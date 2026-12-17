@@ -262,6 +262,18 @@
       "script": "set +e\n: > f; mkdir d; setfacl -m u:1:rw,g:2:r,m::r f; setfacl -d -m u:1:rwx d\nfor a in \"f -c\" \"-c f d\" \"--om f\" \"-cn f\" \"-cd d\" \"-cee f\"; do echo \"-- $a\"; getfacl $a 2>&1; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "tabular-default-and-effective",
+      "kind": "parity",
+      "purpose": "A tabular listing lines up default and access entries and capitalizes masked bits.",
+      "script": "mkdir dir\nsetfacl -m u:$(id -u):rwx,m::r,d:g:$(id -g):rwx,d:m::rx dir\ngetfacl -tn dir\ngetfacl -tda --numeric dir",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "getfacl",
+        "setfacl"
+      ]
     }
   ]
 }

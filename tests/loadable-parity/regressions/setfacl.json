@@ -131,6 +131,21 @@
       "script": "set +e\n: > f\nfor a in \"\" \"-m u::r\" \"-x\" \"-Z f\" \"--bogus f\" \"--modify\" \"--set\" \"-b\" \"f\" \"-b nosuch\"; do echo \"-- $a\"; setfacl $a 2>&1; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "conditional-execute-and-dry-run",
+      "kind": "parity",
+      "purpose": "Conditional execute uses the input mode and dry runs leave access ACLs alone.",
+      "script": "mkdir dir; touch dir/ordinary dir/program\nchmod 700 dir/program\nsetfacl --test -R -m u:$(id -u):rwX dir | sort\n[[ $(stat -c '%a' dir/program) == 700 ]]\nsetfacl -m u:$(id -u):rwX dir dir/ordinary dir/program\ngetfacl -cn dir dir/ordinary dir/program\nsetfacl --test -m d:u:$(id -u):rwX dir\ngetfacl -cd dir",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "setfacl",
+        "getfacl",
+        "stat",
+        "touch",
+        "chmod"
+      ]
     }
   ]
 }

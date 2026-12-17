@@ -113,6 +113,8 @@ enum bck_alg {
     BCK_ALG_SHA256,
     BCK_ALG_SHA384,
     BCK_ALG_SHA512,
+    BCK_ALG_SHA512_224,
+    BCK_ALG_SHA512_256,
     BCK_ALG_BLAKE2B,
     /* GNU cksum's legacy algorithms: like crc, a number and a size. */
     BCK_ALG_BSD,
@@ -207,6 +209,8 @@ bck_parse_alg (const char *alg)
     if (!strcmp (alg, "sha256")) return BCK_ALG_SHA256;
     if (!strcmp (alg, "sha384")) return BCK_ALG_SHA384;
     if (!strcmp (alg, "sha512")) return BCK_ALG_SHA512;
+    if (!strcmp (alg, "sha512224") || !strcmp (alg, "sha512/224")) return BCK_ALG_SHA512_224;
+    if (!strcmp (alg, "sha512256") || !strcmp (alg, "sha512/256")) return BCK_ALG_SHA512_256;
     if (!strcmp (alg, "blake2b")) return BCK_ALG_BLAKE2B;
     if (!strcmp (alg, "bsd")) return BCK_ALG_BSD;
     if (!strcmp (alg, "sysv")) return BCK_ALG_SYSV;
@@ -225,6 +229,8 @@ bck_alg_tag (enum bck_alg alg)
     case BCK_ALG_SHA256: return "SHA256";
     case BCK_ALG_SHA384: return "SHA384";
     case BCK_ALG_SHA512: return "SHA512";
+    case BCK_ALG_SHA512_224: return "SHA512/224";
+    case BCK_ALG_SHA512_256: return "SHA512/256";
     case BCK_ALG_BLAKE2B: return "BLAKE2b";
     case BCK_ALG_SM3: return "SM3";
     case BCK_ALG_CRC:
@@ -236,6 +242,51 @@ bck_alg_tag (enum bck_alg alg)
    check mode sets it from each line's tag or digest. */
 static size_t bck_b2_len = 64;
 
+/* shasum -U folds CR and CRLF into LF, including across reads. */
+static int bck_universal, bck_bits;
+static unsigned int bck_tail, bck_tail_bits;
+static int bck_pend_cr;
+
+static ssize_t
+bck_read_digest (int fd, unsigned char *buf, size_t cap)
+{
+    if (!bck_universal && !bck_bits) return read (fd, buf, cap);
+    unsigned char raw[8192];
+    for (;;) {
+        size_t count = cap - bck_pend_cr;
+        ssize_t n = read (fd, raw, count < sizeof raw ? count : sizeof raw);
+        if (n < 0) return n;
+        size_t used = 0;
+        if (bck_bits) {
+            for (ssize_t i = 0; i < n; i++) {
+                if (raw[i] != '0' && raw[i] != '1') continue;
+                bck_tail = (bck_tail << 1) | (raw[i] - '0');
+                if (++bck_tail_bits == 8) {
+                    buf[used++] = (unsigned char) bck_tail;
+                    bck_tail = bck_tail_bits = 0;
+                }
+            }
+            if (used || !n) return (ssize_t) used;
+            continue;
+        }
+        for (ssize_t i = 0; i < n; i++) {
+            unsigned char c = raw[i];
+            if (bck_pend_cr) {
+                bck_pend_cr = 0;
+                buf[used++] = '\n';
+                if (c == '\n') continue;
+            }
+            if (c == '\r') bck_pend_cr = 1;
+            else buf[used++] = c;
+        }
+        if (!n && bck_pend_cr) {
+            bck_pend_cr = 0;
+            buf[used++] = '\n';
+        }
+        if (used || !n) return (ssize_t) used;
+    }
+}
+
 static size_t
 bck_alg_digest_len (enum bck_alg alg)
 {
@@ -246,6 +297,8 @@ bck_alg_digest_len (enum bck_alg alg)
     case BCK_ALG_SHA256: return 32;
     case BCK_ALG_SHA384: return 48;
     case BCK_ALG_SHA512: return 64;
+    case BCK_ALG_SHA512_224: return 28;
+    case BCK_ALG_SHA512_256: return 32;
     case BCK_ALG_BLAKE2B: return bck_b2_len;
     case BCK_ALG_SM3: return 32;
     case BCK_ALG_CRC:
@@ -408,12 +461,14 @@ bck_compute_digest_fd (int fd, enum bck_alg alg, unsigned char digest[64])
     ssize_t n = 0;
     int rc = 0;
 
+    bck_pend_cr = 0;
+    bck_tail = bck_tail_bits = 0;
     switch (alg) {
     case BCK_ALG_MD5: {
         mbedtls_md5_context ctx;
         mbedtls_md5_init (&ctx);
         rc = mbedtls_md5_starts (&ctx);
-        while (rc == 0 && (n = read (fd, buf, sizeof buf)) > 0)
+        while (rc == 0 && (n = bck_read_digest (fd, buf, sizeof buf)) > 0)
             rc = mbedtls_md5_update (&ctx, buf, (size_t) n);
         if (rc == 0 && n < 0) rc = -1;
         if (rc == 0) rc = mbedtls_md5_finish (&ctx, digest);
@@ -424,10 +479,10 @@ bck_compute_digest_fd (int fd, enum bck_alg alg, unsigned char digest[64])
         mbedtls_sha1_context ctx;
         mbedtls_sha1_init (&ctx);
         rc = mbedtls_sha1_starts (&ctx);
-        while (rc == 0 && (n = read (fd, buf, sizeof buf)) > 0)
+        while (rc == 0 && (n = bck_read_digest (fd, buf, sizeof buf)) > 0)
             rc = mbedtls_sha1_update (&ctx, buf, (size_t) n);
         if (rc == 0 && n < 0) rc = -1;
-        if (rc == 0) rc = mbedtls_sha1_finish (&ctx, digest);
+        if (rc == 0) rc = mbedtls_sha1_finish_bits (&ctx, digest, bck_tail, bck_tail_bits);
         mbedtls_sha1_free (&ctx);
         return rc;
     }
@@ -436,29 +491,34 @@ bck_compute_digest_fd (int fd, enum bck_alg alg, unsigned char digest[64])
         mbedtls_sha256_context ctx;
         mbedtls_sha256_init (&ctx);
         rc = mbedtls_sha256_starts (&ctx, alg == BCK_ALG_SHA224);
-        while (rc == 0 && (n = read (fd, buf, sizeof buf)) > 0)
+        while (rc == 0 && (n = bck_read_digest (fd, buf, sizeof buf)) > 0)
             rc = mbedtls_sha256_update (&ctx, buf, (size_t) n);
         if (rc == 0 && n < 0) rc = -1;
-        if (rc == 0) rc = mbedtls_sha256_finish (&ctx, digest);
+        if (rc == 0) rc = mbedtls_sha256_finish_bits (&ctx, digest, bck_tail, bck_tail_bits);
         mbedtls_sha256_free (&ctx);
         return rc;
     }
     case BCK_ALG_SHA384:
-    case BCK_ALG_SHA512: {
+    case BCK_ALG_SHA512:
+    case BCK_ALG_SHA512_224:
+    case BCK_ALG_SHA512_256: {
+        int kind = alg == BCK_ALG_SHA384 ? 1
+                 : alg == BCK_ALG_SHA512_256 ? 2
+                 : alg == BCK_ALG_SHA512_224 ? 3 : 0;
         mbedtls_sha512_context ctx;
         mbedtls_sha512_init (&ctx);
-        rc = mbedtls_sha512_starts (&ctx, alg == BCK_ALG_SHA384);
-        while (rc == 0 && (n = read (fd, buf, sizeof buf)) > 0)
+        rc = mbedtls_sha512_starts (&ctx, kind);
+        while (rc == 0 && (n = bck_read_digest (fd, buf, sizeof buf)) > 0)
             rc = mbedtls_sha512_update (&ctx, buf, (size_t) n);
         if (rc == 0 && n < 0) rc = -1;
-        if (rc == 0) rc = mbedtls_sha512_finish (&ctx, digest);
+        if (rc == 0) rc = mbedtls_sha512_finish_bits (&ctx, digest, bck_tail, bck_tail_bits);
         mbedtls_sha512_free (&ctx);
         return rc;
     }
     case BCK_ALG_BLAKE2B: {
         crypto_blake2b_ctx ctx;
         crypto_blake2b_init (&ctx, bck_b2_len);
-        while ((n = read (fd, buf, sizeof buf)) > 0)
+        while ((n = bck_read_digest (fd, buf, sizeof buf)) > 0)
             crypto_blake2b_update (&ctx, buf, (size_t) n);
         if (n < 0) return -1;
         crypto_blake2b_final (&ctx, digest);
@@ -467,7 +527,7 @@ bck_compute_digest_fd (int fd, enum bck_alg alg, unsigned char digest[64])
     case BCK_ALG_SM3: {
         bck_sm3 ctx;
         bck_sm3_init (&ctx);
-        while ((n = read (fd, buf, sizeof buf)) > 0)
+        while ((n = bck_read_digest (fd, buf, sizeof buf)) > 0)
             bck_sm3_update (&ctx, buf, (size_t) n);
         if (n < 0) return -1;
         bck_sm3_final (&ctx, digest);
@@ -489,16 +549,22 @@ struct bck_check {
 static int bck_needs_escape (const char *s) { return strpbrk (s, "\\\n\r") != NULL; }
 
 static void
-bck_put_name (const char *s)
+bck_write_name (const char *s, int escape)
 {
-    int escape = bck_needs_escape (s);
-    if (escape) putchar ('\\');
     for (; *s; s++) {
         if (escape && *s == '\\') fputs ("\\\\", stdout);
         else if (escape && *s == '\n') fputs ("\\n", stdout);
         else if (escape && *s == '\r') fputs ("\\r", stdout);
         else putchar ((unsigned char) *s);
     }
+}
+
+static void
+bck_put_name (const char *s)
+{
+    int escape = bck_needs_escape (s);
+    if (escape) putchar ('\\');
+    bck_write_name (s, escape);
 }
 
 static int
@@ -571,7 +637,8 @@ bck_verify (const char *file, const struct bck_check *o)
 {
     static const enum bck_alg tagged[] = {
         BCK_ALG_MD5, BCK_ALG_SHA1, BCK_ALG_SHA224, BCK_ALG_SHA256,
-        BCK_ALG_SHA384, BCK_ALG_SHA512, BCK_ALG_BLAKE2B, BCK_ALG_SM3
+        BCK_ALG_SHA384, BCK_ALG_SHA512_224, BCK_ALG_SHA512_256, BCK_ALG_SHA512,
+        BCK_ALG_BLAKE2B, BCK_ALG_SM3
     };
     int from_stdin = !strcmp (file, "-");
     FILE *f = from_stdin ? fdopen (dup (STDIN_FILENO), "r") : fopen (file, "r");
@@ -581,13 +648,19 @@ bck_verify (const char *file, const struct bck_check *o)
     enum bck_alg last = o->alg;
     int rc = 0;
     ssize_t n;
+    int mode_column = -1;
     while ((n = getline (&line, &cap, f)) >= 0) {
         number++;
         if (n && line[n - 1] == '\n') line[--n] = 0;
         if (n && line[n - 1] == '\r') line[--n] = 0;
         if (!n || line[0] == '#') continue;
         if ((size_t) n != strlen (line)) goto malformed;
+        /* Leading blanks, then an optional '\'. BSD tags allow blanks
+           around '(', ')' and '='. An untagged line is HEX, a blank or a
+           tab (one is enough), an optional '*', then the name. */
         char *p = line, *name = NULL, *digest = NULL;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) continue;
         int escape = *p == '\\';
         if (escape) p++;
         enum bck_alg alg = (enum bck_alg) -1;
@@ -595,10 +668,14 @@ bck_verify (const char *file, const struct bck_check *o)
         for (size_t i = 0; i < sizeof tagged / sizeof tagged[0]; i++) {
             const char *tag = bck_alg_tag (tagged[i]);
             size_t tl = strlen (tag);
-            if (!strncmp (p, tag, tl) && !strncmp (p + tl, " (", 2)) {
-                alg = tagged[i];
-                name = p + tl + 2;
-                break;
+            if (!strncmp (p, tag, tl)) {
+                char *q = p + tl;
+                if (*q == ' ') q++;
+                if (*q == '(') {
+                    alg = tagged[i];
+                    name = q + 1;
+                    break;
+                }
             }
             /* "BLAKE2b-BITS (": a shorter digest, as GNU's -l writes. */
             if (tagged[i] == BCK_ALG_BLAKE2B && !strncmp (p, tag, tl) && p[tl] == '-') {
@@ -606,25 +683,31 @@ bck_verify (const char *file, const struct bck_check *o)
                 errno = 0;
                 unsigned long long bits = isdigit ((unsigned char) p[tl + 1])
                     ? strtoull (p + tl + 1, &end, 0) : 0;
-                if (errno || !bits || bits > 512 || bits % 8 || strncmp (end, " (", 2))
+                if (*end == ' ') end++;
+                if (errno || !bits || bits > 512 || bits % 8 || *end != '(')
                     goto malformed;
                 bck_b2_len = (size_t) bits / 8;
                 alg = tagged[i];
-                name = end + 2;
+                name = end + 1;
                 break;
             }
         }
         if ((int) alg >= 0) {
             if (o->alg_given && alg != o->alg) goto malformed;
             char *end = strrchr (name, ')');
-            if (!end || strncmp (end, ") = ", 4)) goto malformed;
+            if (!end) goto malformed;
             *end = 0;
-            digest = end + 4;
+            digest = end + 1;
+            while (*digest == ' ' || *digest == '\t') digest++;
+            if (*digest != '=') goto malformed;
+            digest++;
+            while (*digest == ' ' || *digest == '\t') digest++;
         } else {
             /* The digest runs to the first blank: hex, or base64 as
                --base64 writes it. */
-            size_t hl = strcspn (p, " ");
-            if (o->alg == BCK_ALG_BLAKE2B) {
+            size_t hl = 0;
+            while (p[hl] && p[hl] != ' ' && p[hl] != '\t') hl++;
+            if (o->alg == BCK_ALG_BLAKE2B && o->alg_given) {
                 /* GNU infers an untagged BLAKE2b digest's length from its
                    hex digits; it reads no untagged base64 BLAKE2b line. */
                 size_t hx = 0;
@@ -632,12 +715,18 @@ bck_verify (const char *file, const struct bck_check *o)
                 if (hx != hl || hx < 2 || hx % 2 || hx > 128) goto malformed;
                 bck_b2_len = hx / 2;
             }
-            if (!o->alg_given || !hl || strlen (p) < hl + 3
-                || (p[hl + 1] != ' ' && p[hl + 1] != '*'))
-                goto malformed;
+            if (!o->alg_given || !hl || !p[hl]) goto malformed;
+            char *np = p + hl;
+            np++;
+            int marked = *np == ' ' || *np == '*';
+            if (mode_column < 0) mode_column = marked;
+            if (mode_column) {
+                if (!marked) goto malformed;
+                np++;
+            }
             alg = o->alg;
             digest = p;
-            name = p + hl + 2;
+            name = np;
             p[hl] = 0;
         }
         last = alg;
@@ -710,12 +799,25 @@ bck_print_digest (enum bck_alg alg, const char *name,
     }
     if (enc == BCK_ENC_BASE64) bck_base64 (digest, dlen, hex);
     else bck_hex (digest, dlen, hex);
-    if (untagged)
-        printf ("%s %c%s%c", hex, untagged == 2 ? '*' : ' ', name, delim);
-    else if (alg == BCK_ALG_BLAKE2B && bck_b2_len < 64)
-        printf ("%s-%zu (%s) = %s%c", bck_alg_tag (alg), bck_b2_len * 8, name, hex, delim);
-    else
-        printf ("%s (%s) = %s%c", bck_alg_tag (alg), name, hex, delim);
+    /* A newline or a backslash in the name is escaped, and the line is marked. */
+    int escape = delim != '\0' && bck_needs_escape (name);
+    if (escape) putchar ('\\');
+    if (untagged) {
+        fputs (hex, stdout);
+        putchar (' ');
+        putchar (untagged == 2 ? '*' : ' ');
+        bck_write_name (name, escape);
+        putchar (delim);
+    } else if (alg == BCK_ALG_BLAKE2B && bck_b2_len < 64) {
+        printf ("%s-%zu (", bck_alg_tag (alg), bck_b2_len * 8);
+        bck_write_name (name, escape);
+        printf (") = %s%c", hex, delim);
+    } else {
+        fputs (bck_alg_tag (alg), stdout);
+        fputs (" (", stdout);
+        bck_write_name (name, escape);
+        printf (") = %s%c", hex, delim);
+    }
 }
 
 static int cksum_main (WORD_LIST *);
@@ -764,6 +866,7 @@ cksum_main (WORD_LIST *list)
     struct bck_check co = { 0, 0, 0, 0, 0, 0, BCK_ALG_CRC };
     const char *length_arg = NULL;
     bck_b2_len = 64;
+    bck_universal = bck_bits = 0;
 
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
@@ -796,6 +899,8 @@ cksum_main (WORD_LIST *list)
         if (!strcmp (w, "--base64")) { base64 = 1; list = list->next; continue; }
         if (!strcmp (w, "--raw")) { raw = 1; list = list->next; continue; }
         if (!strcmp (w, "--debug")) { debug = 1; list = list->next; continue; }
+        if (!strcmp (w, "--universal")) { bck_universal = 1; list = list->next; continue; }
+        if (!strcmp (w, "--bits")) { bck_bits = 1; list = list->next; continue; }
         if (!strcmp (w, "--untagged")) {
             if (tag_given) binary = -1;
             untagged = 1;
@@ -889,6 +994,19 @@ cksum_main (WORD_LIST *list)
     }
     if (base64 && raw) {
         builtin_error ("--base64 and --raw are mutually exclusive");
+        return bck_try ();
+    }
+    if (bck_bits && (bck_universal || check || selected_alg < BCK_ALG_SHA1
+                     || selected_alg > BCK_ALG_SHA512_256)) {
+        builtin_error ("--bits requires a SHA algorithm in digest mode");
+        return bck_try ();
+    }
+    if (bck_universal && bck_legacy (selected_alg)) {
+        builtin_error ("--universal requires a digest algorithm");
+        return bck_try ();
+    }
+    if (bck_universal && check) {
+        builtin_error ("--universal is not supported when verifying checksums");
         return bck_try ();
     }
     if (!untagged && binary == 0) {
@@ -1017,8 +1135,11 @@ char *cksum_doc[] = {
     "        Use -- before dash-leading filenames.",
     "",
     "    -a, --algorithm=ALG   bsd, sysv, crc, crc32b, md5, sha1, sha224, sha256, sha384,",
-    "                          sha512, blake2b or sm3 (bsd and sysv as GNU sum -r and sum -s;",
-    "                          crc32b is the zlib CRC-32)",
+    "                          sha512, sha512224, sha512256, blake2b or sm3",
+    "                          (bsd and sysv as GNU sum -r and sum -s; crc32b is the zlib CRC-32;",
+    "                          sha512224 and sha512256 are SHA-512/224 and SHA-512/256)",
+    "    --universal           hash text after turning CR and CRLF into LF",
+    "    --bits                hash a bit string, skipping bytes other than 0 and 1",
     "    --debug               say how a CRC is worked out, on standard error",
     "    -l, --length=BITS     blake2b digest length: a multiple of 8, at most 512",
     "                          (larger values mean 512); tagged 'BLAKE2b-BITS'",

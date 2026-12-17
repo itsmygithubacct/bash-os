@@ -54,6 +54,7 @@ enum { LN_BK_NONE, LN_BK_SIMPLE, LN_BK_NUMBERED, LN_BK_EXISTING };
 
 typedef struct {
     int sym, rel, force, inter, nodere, logical, verbose, notarget, backup;
+    int directory; /* -d/-F/--directory: attempt the link and report link() */
     const char *suffix;
     struct ln_made { char *name; dev_t dev; ino_t ino; } *made;  /* links made so far */
     int nmade;
@@ -316,7 +317,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             ln_err ("failed to access %s: %s", bos_qaf (src), strerror (errno));
             return 1;
         }
-        if (S_ISDIR (sst.st_mode)) {
+        if (S_ISDIR (sst.st_mode) && !o->directory) {
             ln_err ("%s: hard link not allowed for directory", src);
             return 1;
         }
@@ -350,12 +351,31 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             goto out;
         }
         if (o->inter) {
+            /* One byte at a time from the kernel, not stdio: a later
+               command in this shell must still see the rest of stdin. */
             fflush (stdout);
             fprintf (stderr, "ln: replace %s? ", bos_qaf (dst));
             fflush (stderr);
-            int c = getchar (), a = c;
-            while (c != EOF && c != '\n') c = getchar ();
-            if (a != 'y' && a != 'Y') { rc = 1; goto out; }
+            char *answer = NULL;
+            size_t cap = 0, used = 0;
+            for (;;) {
+                char c;
+                ssize_t nread = read (STDIN_FILENO, &c, 1);
+                if (nread < 0 && errno == EINTR) continue;
+                if (nread <= 0 || c == '\n') break;
+                if (used + 1 >= cap) {
+                    size_t next = cap ? cap * 2 : 64;
+                    char *grown = next > cap ? realloc (answer, next) : NULL;
+                    if (!grown) { free (answer); rc = 1; goto out; }
+                    answer = grown;
+                    cap = next;
+                }
+                answer[used++] = c;
+            }
+            if (answer) answer[used] = 0;
+            int yes = answer && rpmatch (answer) > 0;
+            free (answer);
+            if (!yes) { rc = 1; goto out; }
         }
         if (o->backup || o->force || o->inter) {
             if (S_ISDIR (dst_st.st_mode)) {
@@ -430,7 +450,7 @@ ln_builtin (WORD_LIST *list)
             else if (LN_IS ("--physical")) o.logical = 0;
             else if (LN_IS ("--verbose")) o.verbose = 1;
             else if (LN_IS ("--no-target-directory")) o.notarget = 1;
-            else if (LN_IS ("--directory")) ;
+            else if (LN_IS ("--directory")) o.directory = 1;
             else if (LN_IS ("--backup")) { if (ln_backup_kind (v, &o.backup) < 0) { free (ops); return EXECUTION_FAILURE; } }
             else if (LN_IS ("--suffix") || LN_IS ("--target-directory")) {
                 if (!v) {
@@ -467,7 +487,7 @@ ln_builtin (WORD_LIST *list)
                 case 'P': o.logical = 0; break;
                 case 'v': o.verbose = 1; break;
                 case 'T': o.notarget = 1; break;
-                case 'd': case 'F': break;
+                case 'd': case 'F': o.directory = 1; break;
                 case 'b':
                     if (!o.backup && ln_backup_kind (NULL, &o.backup) < 0) { free (ops); return EXECUTION_FAILURE; }
                     break;

@@ -794,6 +794,21 @@
       "script": "mkdir s o f r p; printf x > s/a; ln s/a s/b; printf y > s/c\nlinks() { /usr/bin/stat -c '%n %F %h' \"$@\"; }\ncp -as \"$PWD/s/a\" \"$PWD/s/b\" \"$PWD/s/c\" o; links o/a o/b o/c\ncp -as \"$PWD/s\" /tmp/tree; links /tmp/tree/a /tmp/tree/b /tmp/tree/c\nfor d in f r; do ln -s old $d/a; ln -s old $d/b; done\ncp -asf \"$PWD/s/a\" \"$PWD/s/b\" f; links f/a f/b\ncp -as --remove-destination \"$PWD/s/a\" \"$PWD/s/b\" r; links r/a r/b\ncp -s \"$PWD/s/a\" \"$PWD/s/b\" p; links p/a p/b\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "symbolic-link-existing-alias",
+      "kind": "parity",
+      "purpose": "Creating a symbolic link over an alias reports an existing destination.",
+      "script": "touch a; ln -s a link\nif cp -s \"$PWD/a\" link 2>err; then exit 90; fi\ngrep -q 'cannot create symbolic link' err; rm err\n[[ $(readlink link) == a ]]",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "cp",
+        "touch",
+        "grep",
+        "ln",
+        "readlink"
+      ]
     }
   ]
 }

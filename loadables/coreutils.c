@@ -5815,6 +5815,7 @@ extern char *this_command_name;
 typedef struct
 {
   int dir_arg, parents, compare, preserve_times, strip, verbose, debug;
+  int *output_error;
   int backup_kind;                      /* BOS_BACKUP_NONE: remove DEST */
   const char *suffix;                   /* resolved simple-backup suffix */
   const char *strip_program;            /* NULL: strip */
@@ -5842,6 +5843,17 @@ bcu_inst_dir_fail (const bcu_inst *o, const char *before, const char *name, int 
   builtin_error ("%s %s: %s", before, o->dir_arg ? bos_q (name) : bos_qaf (name), strerror (error));
 }
 
+static void
+bcu_inst_log (const bcu_inst *o, const char *fmt, ...)
+{
+  if (*o->output_error) return;
+  va_list args;
+  va_start (args, fmt);
+  if (vdprintf (STDOUT_FILENO, fmt, args) < 0)
+    *o->output_error = errno ? errno : EIO;
+  va_end (args);
+}
+
 /* Print "install: creating directory 'NAME'" for -v. */
 static void
 bcu_inst_said_mkdir (const bcu_inst *o, const char *name)
@@ -5849,7 +5861,7 @@ bcu_inst_said_mkdir (const bcu_inst *o, const char *name)
   if (!o->verbose)
     return;
   char *q = bos_quoteaf (name);
-  printf ("install: creating directory %s\n", q ? q : name);
+  bcu_inst_log (o, "install: creating directory %s\n", q ? q : name);
   free (q);
 }
 
@@ -6271,21 +6283,22 @@ bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
       else if (o->verbose)
         {
           char *q = bos_quoteaf (dst);
-          printf ("removed %s\n", q ? q : dst);
+          bcu_inst_log (o, "removed %s\n", q ? q : dst);
           free (q);
         }
     }
   if (o->verbose)
     {
       char *qs = bos_quoteaf (src), *qd = bos_quoteaf (dst);
-      printf ("%s -> %s", qs ? qs : src, qd ? qd : dst);
       if (backup)
         {
           char *qb = bos_quoteaf (backup);
-          printf (" (backup: %s)", qb ? qb : backup);
+          bcu_inst_log (o, "%s -> %s (backup: %s)\n",
+                        qs ? qs : src, qd ? qd : dst, qb ? qb : backup);
           free (qb);
         }
-      putchar ('\n');
+      else
+        bcu_inst_log (o, "%s -> %s\n", qs ? qs : src, qd ? qd : dst);
       free (qs);
       free (qd);
     }
@@ -6548,6 +6561,7 @@ bcu_install_run (WORD_LIST *list)
     { NULL, 0, 0 }
   };
   bcu_inst o;
+  int output_error = 0;
   bos_getopt g;
   int c, rc = EXECUTION_FAILURE, make_backups = 0, no_target = 0;
   const char *control = NULL, *suffix = NULL, *target = NULL;
@@ -6557,6 +6571,7 @@ bcu_install_run (WORD_LIST *list)
   const char *into = NULL;
 
   memset (&o, 0, sizeof o);
+  o.output_error = &output_error;
   o.uid = (uid_t) -1;
   o.gid = (gid_t) -1;
   o.file_mode = o.dir_mode = 0755;
@@ -6799,6 +6814,11 @@ bcu_install_run (WORD_LIST *list)
 done:
   free (o.mode_change);
   bos_getopt_free (&g);
+  if (output_error)
+    {
+      bcu_err ("install", "write error: %s", strerror (output_error));
+      rc = EXECUTION_FAILURE;
+    }
   return rc;
 }
 

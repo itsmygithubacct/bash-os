@@ -1618,7 +1618,8 @@ bg_is_stdout (const bg_opts *o, const struct stat *st)
 /* grep one file (PATH, or stdin when NULL or "-"). Returns the number of
    selected lines, or -1 on an error. */
 static long
-bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
+bg_grep_file (bg_opts *o, int parent_fd, const char *component, const char *path,
+              int n_files, int from_recursion)
 {
     bg_state st;
     memset (&st, 0, sizeof st);
@@ -1645,7 +1646,7 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
         if (!allowed) return 0;
         if (o->devices < 0 || o->skip_dirs) {
             struct stat stbuf;
-            if (stat (path, &stbuf) == 0 &&
+            if (fstatat (parent_fd, component ? component : path, &stbuf, 0) == 0 &&
                 (S_ISDIR (stbuf.st_mode) ? o->skip_dirs :
                  o->devices < 0 && !S_ISREG (stbuf.st_mode))) return 0;
         }
@@ -1653,7 +1654,8 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     if (bg_guards_stdout (o))
     {
         struct stat same;
-        int have = is_stdin ? fstat (0, &same) == 0 : stat (path, &same) == 0;
+        int have = is_stdin ? fstat (0, &same) == 0
+                            : fstatat (parent_fd, component ? component : path, &same, 0) == 0;
         if (have && bg_is_stdout (o, &same))
         {
             if (!o->sflag)
@@ -1661,7 +1663,7 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
             return -1;
         }
     }
-    int fd = is_stdin ? 0 : open (path, O_RDONLY);
+    int fd = is_stdin ? 0 : openat (parent_fd, component ? component : path, O_RDONLY | O_CLOEXEC);
     off_t stdin_start = is_stdin ? lseek (0, 0, SEEK_CUR) : -1;
     if (fd < 0) { bg_file_error (o, path, errno); return -1; }
     struct stat sb;
@@ -1809,10 +1811,12 @@ static bg_anc *bg_ancestors;
 /* Walk PATH for -r/-R. Symlinks are followed on the command line and with
    -R; -r skips those met inside a directory, as GNU. */
 static long
-bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
+bg_grep_recursive (bg_opts *o, int parent_fd, const char *component, const char *path,
+                   int from_recursion)
 {
     struct stat st;
-    int rc = (from_recursion && !o->Rflag) ? lstat (path, &st) : stat (path, &st);
+    int nofollow = from_recursion && !o->Rflag;
+    int rc = fstatat (parent_fd, component, &st, nofollow ? AT_SYMLINK_NOFOLLOW : 0);
     if (rc != 0)
     {
         bg_file_error (o, path, errno);
@@ -1821,7 +1825,7 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
     if (S_ISREG (st.st_mode) ||
         (!S_ISDIR (st.st_mode) && !S_ISLNK (st.st_mode) &&
          (o->devices > 0 || (!o->devices && (o->Rflag || !from_recursion)))))
-        return bg_grep_file (o, path, from_recursion ? 1 : o->n_operands, from_recursion);
+        return bg_grep_file (o, parent_fd, component, path, from_recursion ? 1 : o->n_operands, from_recursion);
     if (!S_ISDIR (st.st_mode)) return 0;
     if (!from_recursion) bg_ancestors = NULL;
     for (bg_anc *a = bg_ancestors; a; a = a->up)
@@ -1838,7 +1842,10 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
         bn = bn ? bn + 1 : path;
         if (bg_glob_any (o->excl_dir_globs, o->n_excl_dir, bn)) return 0;
     }
-    DIR *d = opendir (path);
+    int fd = openat (parent_fd, component, O_RDONLY | O_DIRECTORY | O_CLOEXEC |
+                     (nofollow ? O_NOFOLLOW : 0));
+    DIR *d = fd < 0 ? NULL : fdopendir (fd);
+    if (fd >= 0 && !d) { int e = errno; close (fd); errno = e; }
     if (!d)
     {
         bg_file_error (o, path, errno);
@@ -1863,7 +1870,7 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
             if (slash) child[pl] = '/';
             memcpy (child + pl + slash, de->d_name, nl + 1);
         }
-        long r = bg_grep_recursive (o, child, 1);
+        long r = bg_grep_recursive (o, dirfd (d), de->d_name, child, 1);
         free (child);
         if (r < 0) err = 1; else total += r;
         if (o->qflag && total > 0) break;
@@ -2807,7 +2814,7 @@ grep_main (WORD_LIST *list)
         if (o.rflag) { paths[n_files++] = "."; o.implicit_dot = 1; }
         else
         {
-            long c = bg_grep_file (&o, NULL, 1, 0);
+            long c = bg_grep_file (&o, AT_FDCWD, NULL, NULL, 1, 0);
             if (c < 0) err = 1; else total += c;
         }
     }
@@ -2815,8 +2822,8 @@ grep_main (WORD_LIST *list)
     for (int i = 0; i < n_files; i++)
     {
         if (o.qflag && total > 0) break;
-        long c = o.rflag ? bg_grep_recursive (&o, paths[i], 0)
-                         : bg_grep_file (&o, paths[i], n_files, 0);
+        long c = o.rflag ? bg_grep_recursive (&o, AT_FDCWD, paths[i], paths[i], 0)
+                         : bg_grep_file (&o, AT_FDCWD, paths[i], paths[i], n_files, 0);
         if (c < 0) err = 1; else total += c;
     }
     fflush (stdout);

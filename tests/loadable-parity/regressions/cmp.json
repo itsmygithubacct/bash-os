@@ -260,6 +260,17 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'cmp f g >&-'\nt 'cmp -l f g >&-'\nt 'cmp d d'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "lowercase-k-suffix",
+      "kind": "parity",
+      "purpose": "Lowercase k works for byte limits and input skips.",
+      "script": "printf '%01024dX' 0 > a; printf '%01024dY' 0 > b\ncmp -n 1k a b\nrc=0; cmp -i 1k a b || rc=$?\n[[ $rc == 1 ]]",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "cmp"
+      ]
     }
   ]
 }
