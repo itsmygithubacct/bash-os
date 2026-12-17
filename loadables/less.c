@@ -1539,6 +1539,45 @@ bl_overstrikes (const bl_less_opts *o)
     return o->proc_bs ? o->proc_bs == 1 : !o->uspecial && !o->uprint;
 }
 
+/* GNU ERE accepts a backslash before d or D as a literal letter. Some
+   regex libraries give those escapes a digit-class meaning. */
+static int
+bl_regcomp (regex_t *re, const char *pat, int flags)
+{
+    char *copy = strdup (pat);
+    if (!copy) return REG_ESPACE;
+    char *out = copy;
+    for (const char *p = pat; *p; p++) {
+        if (*p == '[') {
+            const char *end = p + 1;
+            if (*end == '^') end++;
+            if (*end == ']') end++;
+            while (*end && *end != ']') {
+                if (*end == '[' && end[1] && strchr (".:=", end[1])) {
+                    const char *q = end + 2;
+                    while (*q && !(q[0] == end[1] && q[1] == ']')) q++;
+                    if (*q) { end = q + 2; continue; }
+                }
+                end++;
+            }
+            if (*end) end++;
+            memcpy (out, p, (size_t) (end - p));
+            out += end - p;
+            p = end - 1;
+            continue;
+        }
+        if (*p == '\\' && p[1]) {
+            if (p[1] != 'd' && p[1] != 'D') *out++ = *p;
+            p++;
+        }
+        *out++ = *p;
+    }
+    *out = '\0';
+    int rc = regcomp (re, copy, flags);
+    free (copy);
+    return rc;
+}
+
 /* The byte ranges of LINE[0..LEN) that PAT matches, at most MAX of them,
    for highlighting. A pattern that finds non-matching lines (^N, !) has no
    ranges. */
@@ -1579,7 +1618,7 @@ bl_match_ranges (const char *line, size_t len, const char *pat, int icase,
         free (re_pat);
         re_pat = strdup (pat);
         re_fold = fold;
-        re_ok = regcomp (&re, pat, REG_EXTENDED | (fold ? REG_ICASE : 0)) == 0;
+        re_ok = bl_regcomp (&re, pat, REG_EXTENDED | (fold ? REG_ICASE : 0)) == 0;
     }
     size_t at = 0;
     while (n < max && at <= len)
@@ -2247,7 +2286,7 @@ bl_search_match (const char *line, const char *pat, const bl_less_opts *o)
             free (re_pat);
             re_pat = strdup (pat);
             re_fold = fold;
-            re_ok = regcomp (&re, pat, REG_EXTENDED | REG_NOSUB | (fold ? REG_ICASE : 0)) == 0;
+            re_ok = bl_regcomp (&re, pat, REG_EXTENDED | REG_NOSUB | (fold ? REG_ICASE : 0)) == 0;
         }
         /* The line's newline is not part of it: "$" matches before it. */
         size_t len = strlen (line);
@@ -2272,7 +2311,7 @@ bl_pattern_invalid (const char *pat)
     }
     if (!*pat) return 0;
     regex_t re;
-    if (regcomp (&re, pat, REG_EXTENDED | REG_NOSUB) != 0) return 1;
+    if (bl_regcomp (&re, pat, REG_EXTENDED | REG_NOSUB) != 0) return 1;
     regfree (&re);
     return 0;
 }

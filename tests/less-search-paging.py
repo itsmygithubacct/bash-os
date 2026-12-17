@@ -258,6 +258,17 @@ class LessSearchPaging(unittest.TestCase):
             ("right-toggle-S", "", ["\033)", "-", "S", "\r"], line[40:119] + ">", "(END)"),
         ], files=("wide",))
 
+    def test_escaped_digit_letters(self):
+        (self.root / "letters").write_text("first\n12\nno-digit\n")
+        files = ("letters",)
+        raw = run_less("", [r"/\d" + "\r"], self.root, files)
+        self.assertEqual(last_screen(raw)[0][0], "no-digit")
+        self.assertIn(b"Pattern not found", run_less("", [r"/\D" + "\r"], self.root, files))
+        for pattern, match in [(r"&\d", "no-digit"), ("&[[:digit:]]", "12")]:
+            with self.subTest(pattern=pattern):
+                raw = run_less("", [pattern + "\r"], self.root, files)
+                self.assertEqual(last_screen(raw)[0][0], match)
+
     def test_filter_modifiers(self):
         """r80-a2-013: & keeps the matching lines; with ! or ^N only the
         lines that do not match, and ^R takes the pattern literally."""
