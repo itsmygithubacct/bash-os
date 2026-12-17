@@ -412,7 +412,7 @@ bashenv_split_string (const char *s, char ***argv_out, int *argc_out)
         if (c == '$' && !sq) {
             const char *name = p + 1;
             if (*name != '{') {
-                builtin_error ("only ${VARNAME} expansion is supported in -S string");
+                builtin_error ("only ${VARNAME} expansion is supported, error at: %s", p);
                 free (buf);
                 bashenv_free_split (argv, argc);
                 return -2;
@@ -421,7 +421,7 @@ bashenv_split_string (const char *s, char ***argv_out, int *argc_out)
             if (!((*name >= 'A' && *name <= 'Z') ||
                   (*name >= 'a' && *name <= 'z') ||
                   *name == '_')) {
-                builtin_error ("invalid ${VARNAME} expansion in -S string");
+                builtin_error ("only ${VARNAME} expansion is supported, error at: %s", p);
                 free (buf);
                 bashenv_free_split (argv, argc);
                 return -2;
@@ -433,7 +433,7 @@ bashenv_split_string (const char *s, char ***argv_out, int *argc_out)
                    *end == '_')
                 end++;
             if (*end != '}') {
-                builtin_error ("invalid ${VARNAME} expansion in -S string");
+                builtin_error ("only ${VARNAME} expansion is supported, error at: %s", p);
                 free (buf);
                 bashenv_free_split (argv, argc);
                 return -2;
