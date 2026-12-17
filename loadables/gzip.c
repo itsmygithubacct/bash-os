@@ -51,7 +51,11 @@ struct gzip_options { int decode, stdout_mode, keep, force, test, name, level, q
                       const char *suffix; };
 
 /* -l totals across operands. */
-struct gzip_list_state { int first, failed_total; long long total_in, total_out, header_bytes; };
+struct gzip_list_state {
+    int first, failed_total, write_error;
+    long long total_in, total_out, header_bytes;
+    char last_name[4096];
+};
 
 /* The gzip member header at the start of FD (pread, offset 0): its length,
    stored modification time and stored file name. -2 without the gzip magic
@@ -749,12 +753,8 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     ls->header_bytes = gzip_second_member(src, size) ? 0 : header_len + 8;
     gzip_ratio(stdout, out_size - (size - ls->header_bytes), out_size);
     printf(" %s\n", name);
-    if (fflush(stdout) || ferror(stdout)) {
-        int err = errno;
-        clearerr(stdout);
-        builtin_error("%s: %s", name, strerror(err ? err : EIO));
-        rc = 1;
-    }
+    strcpy(ls->last_name, name);
+    if (ferror(stdout) && !ls->write_error) ls->write_error = errno ? errno : EIO;
 out:
     if (spool) fclose(spool);
     if (!from_stdin) close(fd);
@@ -873,7 +873,16 @@ int gzip_builtin(WORD_LIST *list)
 done:
     dispose_words(defaults);
     free(files);
-    if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 1; }
+    errno = 0;
+    if (fflush(stdout) || ferror(stdout)) {
+        int err = ls.write_error ? ls.write_error : errno ? errno : EIO;
+        clearerr(stdout);
+        if (ls.last_name[0]) {
+            fputc('\n', stderr);
+            builtin_error("%s: %s", ls.last_name, strerror(err));
+        }
+        rc = 1;
+    }
     return rc;
 }
 

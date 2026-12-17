@@ -471,7 +471,7 @@
       "id": "r135-a2-017-038",
       "kind": "contract",
       "purpose": "Long basenames can be compressed and restored and listing errors name the failed output.",
-      "script": "printf -v name '%0253d' 0\nprintf payload >\"$name\"\ngzip -k \"$name\" 2>notice\n[[ -f ${name:0:252}.gz ]]\ngzip -dc \"${name:0:252}.gz\" | cmp - \"$name\"\nif gzip -l \"${name:0:252}.gz\" >/dev/full 2>err; then exit 1; fi\ngrep -q 'No space left on device' err\nrm \"$name\"\ngzip -dN \"${name:0:252}.gz\"\n[[ $(<\"$name\") == payload ]]\nprintf -v stem '%0251d' 0\nprintf tarball >\"$stem.tar\"\ngzip -kn \"$stem.tar\" 2>notice\n[[ -f $stem.tgz && $(gzip -dc \"$stem.tgz\") == tarball ]]",
+      "script": "printf -v name '%0253d' 0\nprintf payload >\"$name\"\ngzip -k \"$name\" 2>notice\n[[ -f ${name:0:252}.gz ]]\ngzip -dc \"${name:0:252}.gz\" | cmp - \"$name\"\nif gzip -l \"${name:0:252}.gz\" >/dev/full 2>err; then exit 1; fi\ngrep -q 'No space left on device' err\nrm \"$name\"\ngzip -dN \"${name:0:252}.gz\"\n[[ $(<\"$name\") == payload ]]\nprintf -v stem '%0251d' 0\nprintf tarball >\"$stem.tar\"\ngzip -kn \"$stem.tar\" 2>notice\n[[ -f $stem.tgz && $(gzip -dc \"$stem.tgz\") == tarball ]]\nprintf one >one\nprintf two >two\ngzip -k one two\nif gzip -l one.gz two.gz >/dev/full 2>err; then exit 1; fi\n[[ $(grep -c 'No space left on device' err) == 1 ]]\ngrep -q 'two: No space left on device' err",
       "expected_status": 0,
       "stdout": "",
       "stderr": "empty"
