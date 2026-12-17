@@ -1682,7 +1682,7 @@ bd_bad_zone_modifier (const char *s, const struct timespec *now, int utc)
     for (const char *p = s; *p; ) {
         if (!bd_is_alpha (*p)) { p++; continue; }
         const char *start = p;
-        while (bd_is_alpha (*p)) p++;
+        while (bd_is_alpha (*p) || *p == '.') p++;
         const char *q = bd_skip_space (p);
         if (*q != '+' && *q != '-') continue;
         q = bd_skip_space (q + 1);

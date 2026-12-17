@@ -672,7 +672,7 @@
       "id": "named_zone_relative_direction",
       "kind": "parity",
       "purpose": "An integer relative item immediately after a named zone cannot take a direction word.",
-      "script": "export TZ=UTC0\nfor expr in 'UTC +2 hours ago' 'UTC+2 hours ago' 'EST -2 hours hence'; do\n    if date -d \"2024-02-29 09:30 $expr\" +%T 2>/dev/null; then exit 1; fi\ndone\nfor expr in 'UTC 2 hours ago' 'UTC +2 hours' 'UTC +2 hours 3 minutes ago' '+0000 +2 hours ago' '+0000 +2 hours hence' 'UTC+01:00 +2 hours ago' 'UTC +2.5 seconds ago'; do\n    date -d \"2024-02-29 09:30 $expr\" +%T.%N\ndone",
+      "script": "export TZ=UTC0\nfor expr in 'UTC +2 hours ago' 'UTC+2 hours ago' 'U.T.C. +2 hours ago' 'EST -2 hours hence'; do\n    if date -d \"2024-02-29 09:30 $expr\" +%T 2>/dev/null; then exit 1; fi\ndone\nfor expr in 'UTC 2 hours ago' 'UTC +2 hours' 'UTC +2 hours 3 minutes ago' '+0000 +2 hours ago' '+0000 +2 hours hence' 'UTC+01:00 +2 hours ago' 'UTC +2.5 seconds ago'; do\n    date -d \"2024-02-29 09:30 $expr\" +%T.%N\ndone",
       "expected_status": 0,
       "stderr": "empty"
     }
