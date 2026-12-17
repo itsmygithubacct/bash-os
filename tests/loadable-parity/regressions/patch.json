@@ -1046,7 +1046,7 @@
       "id": "force-diff-format",
       "kind": "parity",
       "purpose": "Each forced format rejects other formats and applies its own.",
-      "script": "printf 'a\\nb\\nc\\n' > before; printf 'a\\nB\\nc\\n' > after\nfor mode in n c u; do\n  opts=(); [[ $mode == n ]] || opts=(-\"$mode\")\n  diff \"${opts[@]}\" before after > \"diff-$mode\" || [[ $? == 1 ]]\ndone\nfor mode in n c u; do\n  for file in n c u; do\n    cp before target\n    if [[ $mode == \"$file\" ]]; then\n      patch \"-$mode\" target \"diff-$file\" >/dev/null\n      cmp target after\n    else\n      rc=0; patch \"-$mode\" target \"diff-$file\" >/dev/null 2>/dev/null || rc=$?\n      [[ $rc == 2 ]]; cmp target before\n    fi\n  done\ndone\nrm diff-*",
+      "script": "printf 'a\\nb\\nc\\n' > before; printf 'a\\nB\\nc\\n' > after\nfor mode in n c u; do\n  opts=(); [[ $mode == n ]] || opts=(-\"$mode\")\n  diff \"${opts[@]}\" before after > \"diff-$mode\" || [[ $? == 1 ]]\ndone\nfor mode in n c u; do\n  for file in n c u; do\n    cp before target\n    if [[ $mode == \"$file\" ]]; then\n      patch \"-$mode\" target \"diff-$file\" >/dev/null\n      cmp target after\n    else\n      rc=0; patch \"-$mode\" target \"diff-$file\" >/dev/null 2>/dev/null || rc=$?\n      [[ $rc == 2 ]]; cmp target before\n    fi\n  done\ndone\ncp before target\npatch --ed --unified target diff-u >/dev/null\ncmp target after\nrm diff-*",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [

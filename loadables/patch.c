@@ -121,14 +121,14 @@ typedef struct { char **v; size_t n; } bp_names;
 typedef struct {
     enum { BP_NORMAL, BP_QUIET, BP_VERBOSE } verbosity;
     int binary, strip, reverse, forward, force, batch, remove_empty, backup;
-    int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
+    int backup_mismatch, dry_run, maxfuzz, loose, backup_kind, posix;
     const char *prefix, *basename_prefix;
     char *ifdef_line, *ifndef_line;
     int quote_style;
     char **quoted;
     int time_mode, follow_symlinks, read_only, reject_context;
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
-    int format;                    /* 0 any, 'u' unified, 'c' context, 'n' normal */
+    int format;                    /* 0 any, or 'u', 'c', 'n', 'e' */
     const char *output, *reject, *suffix, *origfile;
     int *output_started;           /* -o OUT already holds an earlier file */
     bp_names *patched, *rejected;  /* later diffs for one of these keep its backup, or add to it */
@@ -3455,7 +3455,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--no-backup-if-mismatch")) o.backup_mismatch = 0;
             else if (BP_IS ("--dry-run")) o.dry_run = 1;
             else if (BP_IS ("--ignore-whitespace")) o.loose = 1;
-            else if (BP_IS ("--ed")) o.ed = 1;
+            else if (BP_IS ("--ed")) o.format = 'e';
             else if (BP_IS ("--unified")) o.format = 'u';
             else if (BP_IS ("--context")) o.format = 'c';
             else if (BP_IS ("--normal")) o.format = 'n';
@@ -3507,7 +3507,7 @@ patch_builtin (WORD_LIST *list)
                 case 's': o.verbosity = BP_QUIET; break;
                 case 'E': o.remove_empty = 1; break;
                 case 'b': o.backup = 1; break;
-                case 'e': o.ed = 1; break;
+                case 'e': o.format = 'e'; break;
                 case 'u': o.format = 'u'; break;
                 case 'c': o.format = 'c'; break;
                 case 'n': o.format = 'n'; break;
@@ -3588,7 +3588,7 @@ patch_builtin (WORD_LIST *list)
         int out = open (o.output, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
         if (out >= 0) close (out);
     }
-    if (o.ed) {
+    if (o.format == 'e') {
         rc = bp_ed_script (&o);
         goto done;
     }
