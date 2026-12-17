@@ -1429,7 +1429,7 @@ cp_dir (cp_ctx *c, const char *src, const char *dst, const struct stat *ss, int 
                 rc = -1;
             }
             /* GNU walks a directory in inode order. */
-            qsort (list, count, sizeof *list, cp_entry_order);
+            if (count) qsort (list, count, sizeof *list, cp_entry_order);
             cp_chain here = { ss->st_dev, ss->st_ino, c->chain };
             c->chain = &here;
             for (size_t i = 0; i < count; i++) {
