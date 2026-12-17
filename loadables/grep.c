@@ -50,7 +50,8 @@
 #include <wctype.h>
 /* The private GNU engine supports counted records and keeps anchor
    constraints on copies of repeated groups. */
-#define BASHOS_REGEX_REPEAT_ANCHORS 1
+static int bg_repeat_anchors = 1;
+#define BASHOS_REGEX_REPEAT_ANCHORS bg_repeat_anchors
 #include "sed-regex.h"
 #include <fnmatch.h>
 #include <dirent.h>
@@ -128,6 +129,8 @@ typedef struct {
     int fold;                       /* the fixed search folds case bytewise */
     unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
+    regex_t *unchecked_span;        /* longest span before enforcing copied anchors */
+    int verify_selection;           /* GNU falls back to its regex engine to select */
     int nl_safe;                    /* BG_REGEX: no match can hold the delimiter: search whole blocks */
     regex_t *re; int n_re;          /* BG_REGEX: one, or one per arm when that is needed */
     regex_t *re_ns;                 /* the same with REG_NOSUB: a faster yes or no (NULL: none) */
@@ -943,7 +946,20 @@ bg_span_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t 
                 int eflags, regmatch_t *m)
 {
     if (o->span && (o->covers || o->mb)) return bg_re_exec (o->span, line, llen, start, end, eflags, m, o->delim);
-    return bg_re_search (o, line, llen, start, end, eflags, m);
+    if (!bg_re_search (o, line, llen, start, end, eflags, m)) return 0;
+    /* GNU's regex fallback chooses a longest candidate before checking the
+       anchors when it fills the registers. If that candidate fails, it
+       does not shorten the match or restart the search later in the line.
+       Find the candidate without entering the engine's capture walk. */
+    if (o->unchecked_span && (o->covers || o->wflag || o->verify_selection))
+    {
+        regmatch_t candidate;
+        if (bg_re_exec (o->unchecked_span, line, llen, start, end, eflags, &candidate, o->delim)
+            && (candidate.rm_so < m->rm_so ||
+                (candidate.rm_so == m->rm_so && candidate.rm_eo > m->rm_eo)))
+            return 0;
+    }
+    return 1;
 }
 
 /* The fixed-string search within LINE[LLEN] from START, with -x and -w:
@@ -2288,13 +2304,15 @@ bg_setup (bg_opts *o)
 
     int flags = (ere ? REG_EXTENDED : 0) | (o->iflag ? REG_ICASE : 0) | (o->zdflag ? 0 : REG_NEWLINE);
     if (!o->Fflag && bg_check_arms (o, flags) < 0) return -1;
+    int engine = 0;
+    if (!o->Fflag)
+        for (int i = 0; i < o->n_arms; i++) engine |= bg_ere_engine_only (o, &o->arms[i]);
     if (ere)
     {
         /* What a match covers (-o, -w, colors) comes from the pattern as
            given, where the regex engine skips a misplaced operator. */
-        int spans = !o->xflag && (o->oflag || o->wflag || o->color), engine = 0;
+        int spans = !o->xflag && (o->oflag || o->wflag || o->color);
         char *given = NULL;
-        for (int i = 0; i < o->n_arms; i++) engine |= bg_ere_engine_only (o, &o->arms[i]);
         for (int i = 0; i < o->n_arms; i++)
         {
             char *plain = bg_ere_plain (&o->arms[i]);
@@ -2430,7 +2448,20 @@ bg_setup (bg_opts *o)
         char *s = bg_join_arms (o, texts);
         o->re = calloc (1, sizeof *o->re);
         if (!s || !o->re || bg_compile_one (&o->re[0], s, flags) < 0) rc = -1;
-        else { o->n_re = 1; o->re_ns = bg_compile (s, flags | REG_NOSUB); }
+        else {
+            o->n_re = 1;
+            if (!o->Fflag && (engine || o->oflag || o->wflag || o->color)
+                && strchr (s, '(') && strpbrk (s, "*+{")
+                && (strchr (s, '^') || strstr (s, "\\<"))) {
+                bg_repeat_anchors = 0;
+                o->unchecked_span = bg_compile (s, flags);
+                bg_repeat_anchors = 1;
+                if (!o->unchecked_span) rc = -1;
+                o->verify_selection = engine;
+                if (engine) o->nl_safe = 0;
+            }
+            if (!o->verify_selection) o->re_ns = bg_compile (s, flags | REG_NOSUB);
+        }
         free (s);
     }
     else
@@ -2460,6 +2491,7 @@ bg_free (bg_opts *o)
     free (o->re);
     if (o->re_ns) { regfree (o->re_ns); free (o->re_ns); }
     if (o->span) { regfree (o->span); free (o->span); }
+    if (o->unchecked_span) { regfree (o->unchecked_span); free (o->unchecked_span); }
     free (o->combined);
     if (o->pcre_md) pcre2_match_data_free (o->pcre_md);
     if (o->pcre) pcre2_code_free (o->pcre);

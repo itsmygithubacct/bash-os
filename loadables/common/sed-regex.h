@@ -4986,8 +4986,9 @@ calc_eclosure_iter (re_node_set *new_set, re_dfa_t *dfa, Idx node, bool root)
 #ifdef BASHOS_REGEX_REPEAT_ANCHORS
           /* Interval expansion also marks its copies as duplicated.
              They still need the constraint from this anchor. */
-          || ((dfa->nodes[dfa->edests[node].elems[0]].constraint
-               & dfa->nodes[node].constraint) != dfa->nodes[node].constraint)
+          || (BASHOS_REGEX_REPEAT_ANCHORS
+              && ((dfa->nodes[dfa->edests[node].elems[0]].constraint
+                   & dfa->nodes[node].constraint) != dfa->nodes[node].constraint))
 #endif
           ))
     {

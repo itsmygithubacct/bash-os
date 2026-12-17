@@ -65,8 +65,9 @@ parts['regcomp.c'] = parts['regcomp.c'].replace(anchor, '''      && (!dfa->nodes
 #ifdef BASHOS_REGEX_REPEAT_ANCHORS
           /* Interval expansion also marks its copies as duplicated.
              They still need the constraint from this anchor. */
-          || ((dfa->nodes[dfa->edests[node].elems[0]].constraint
-               & dfa->nodes[node].constraint) != dfa->nodes[node].constraint)
+          || (BASHOS_REGEX_REPEAT_ANCHORS
+              && ((dfa->nodes[dfa->edests[node].elems[0]].constraint
+                   & dfa->nodes[node].constraint) != dfa->nodes[node].constraint))
 #endif
           ))''')
 symbols = ('regex_t regmatch_t regoff_t reg_syntax_t re_pattern_buffer re_registers '
