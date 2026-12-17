@@ -541,7 +541,9 @@ csplit_main (WORD_LIST *list)
         int fd = dup (STDOUT_FILENO);
         sizes = fd < 0 ? NULL : fdopen (fd, "w");
         if (!sizes) {
-            write_error = errno;
+            /* A shell read descriptor can occupy a closed fd 1. fdopen
+               rejects that mode mismatch as EINVAL, before any write. */
+            write_error = fd >= 0 && errno == EINVAL ? EBADF : errno;
             if (fd >= 0) close (fd);
         }
     }
