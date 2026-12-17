@@ -1742,8 +1742,8 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     if (o->initial_tab && (o->nflag || o->bflag)) {
         int regular = have_stat && S_ISREG (sb.st_mode);
         uintmax_t bound = regular ? (uintmax_t) sb.st_size : INTMAX_MAX;
-        st.byte_width = bg_digits (bound);
         st.line_width = bg_digits (bound + regular);
+        st.byte_width = o->nflag ? st.line_width : bg_digits (bound);
     }
     st.in.fd = fd; st.in.cap = BG_BLOCK;
     st.in.base = malloc (st.in.cap + 2);
