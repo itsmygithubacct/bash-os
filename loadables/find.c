@@ -39,6 +39,8 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <locale.h>
+#include <wchar.h>
 #ifdef __GLIBC__
 # include <regex.h>
 #else
@@ -149,6 +151,8 @@ typedef struct {
     int      dir_batch_pending;
     int      daystart;         /* -daystart: ages count from the end of today */
     int      ignore_race;      /* -ignore_readdir_race */
+    int      warn;             /* -warn: a late global option is reported */
+    const char *expr_arg;      /* first expression argument that is not global */
     int      early_exit;       /* -version / -help already answered */
     time_t   now;              /* start of the search (-ls dates) */
     int      ls_w[6];          /* -ls column widths: inode, blocks, links,
@@ -170,6 +174,8 @@ typedef struct {
                                    st then holds only the type and inode from
                                    readdir, or zeros when the type is unknown */
     struct stat    st;
+    int            parent_fd;     /* directory holding ENT, or AT_FDCWD */
+    const char    *ent;           /* the name to use with PARENT_FD */
 } bf_pinfo;
 
 /* ---- expression parser ---- */
@@ -401,6 +407,40 @@ bf_parse_perm_mode (const char *s, mode_t *out)
 }
 
 static bf_expr *bf_parse_list (bf_parse *p, bf_ctx *ctx);
+
+/* Options whose position does not matter. With -warn, one of these after
+   another argument draws GNU find's warning. */
+static int
+bf_global_opt (const char *t)
+{
+    return !strcmp (t, "-maxdepth") || !strcmp (t, "-mindepth")
+        || !strcmp (t, "-depth") || !strcmp (t, "-d")
+        || !strcmp (t, "-xdev") || !strcmp (t, "-mount")
+        || !strcmp (t, "-noleaf") || !strcmp (t, "-ignore_readdir_race")
+        || !strcmp (t, "-noignore_readdir_race");
+}
+
+static void
+bf_note_expr (bf_ctx *ctx, const char *t)
+{
+    if (!ctx->expr_arg && !bf_global_opt (t)
+        && strcmp (t, "-warn") && strcmp (t, "-nowarn"))
+        ctx->expr_arg = t;
+}
+
+static void
+bf_warn_global (bf_ctx *ctx, const char *opt)
+{
+    if (!ctx->warn || !ctx->expr_arg) return;
+    fflush (stdout);
+    fprintf (stderr,
+             "find: warning: you have specified the global option %s "
+             "after the argument %s, but global options are not positional, "
+             "i.e., %s affects tests specified before it as well as those "
+             "specified after it.  Please specify global options before "
+             "other arguments.\n",
+             opt, ctx->expr_arg, opt);
+}
 
 /* GNU -printf: the directive letters, and the strftime-style letters
    that may follow %A, %C and %T (plus GNU's @, +, S, T and X with
@@ -657,6 +697,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     const char *t = bf_peek (p);
     if (!t) return NULL;
 
+    bf_note_expr (ctx, t);
     if (!strcmp (t, "(")) {
         bf_operator (p);
         if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, "(")) return NULL;
@@ -682,6 +723,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     }
 
     if (t[0] == '-') p->pred = t;
+    if (bf_global_opt (t)) bf_warn_global (ctx, t);
     bf_kind k = BF_TRUE;
     int needs_arg = 0;
     int is_action = 0;
@@ -735,7 +777,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (!strcmp (t, "-depth") || !strcmp (t, "-d"))
                                        { k = BF_TRUE;    ctx->postorder = 1; ctx->explicit_depth = 1; }
     else if (!strcmp (t, "-follow"))   { k = BF_TRUE;    ctx->follow = BF_FOLLOW_ALL; }
-    else if (!strcmp (t, "-warn") || !strcmp (t, "-nowarn")) { k = BF_TRUE; }
+    else if (!strcmp (t, "-warn")) { k = BF_TRUE; ctx->warn = 1; }
+    else if (!strcmp (t, "-nowarn")) { k = BF_TRUE; ctx->warn = 0; }
     else if (!strcmp (t, "-xdev") || !strcmp (t, "-mount")) { k = BF_XDEV; ctx->xdev = 1; }
     else if (!strcmp (t, "-quit"))     { k = BF_QUIT; }
     else if (!strcmp (t, "-prune"))    { k = BF_PRUNE; ctx->saw_prune = 1; }
@@ -1227,7 +1270,22 @@ bf_parse_list (bf_parse *p, bf_ctx *ctx)
 static int
 bf_match_glob (const char *pat, const char *s, int icase)
 {
-    return fnmatch (pat, s, icase ? FNM_CASEFOLD : 0) == 0;
+    int flags = icase ? FNM_CASEFOLD : 0;
+    if (fnmatch (pat, s, flags) == 0) return 1;
+    /* Use byte matching when either operand cannot be decoded. */
+    const char *name = s, *pattern = pat;
+    mbstate_t state = {0};
+    if (MB_CUR_MAX == 1 ||
+        (mbsrtowcs (NULL, &name, 0, &state) != (size_t) -1
+         && mbsrtowcs (NULL, &pattern, 0, &state) != (size_t) -1))
+        return 0;
+    locale_t bytes = newlocale (LC_ALL_MASK, "C", (locale_t) 0);
+    if (!bytes) return 0;
+    locale_t previous = uselocale (bytes);
+    int matched = fnmatch (pat, s, flags) == 0;
+    uselocale (previous);
+    freelocale (bytes);
+    return matched;
 }
 
 static int bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx);
@@ -1331,7 +1389,7 @@ bf_exec_once (bf_expr *e, const char *path)
 /* Run a single-shot exec after chdir(dir), used by -execdir. `{}` is
    substituted with `arg_path`, normally the matched entry basename. */
 static int
-bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
+bf_exec_once_in_dir (bf_expr *e, int fd, const char *dir, const char *arg_path)
 {
     char **argv = malloc ((size_t) (e->exec_argc + 1) * sizeof *argv);
     if (!argv) { builtin_error ("oom"); return 0; }
@@ -1390,7 +1448,7 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
     if (pid == 0) {
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        if (chdir (dir) < 0)
+        if ((fd == AT_FDCWD ? chdir (dir) : fchdir (fd)) < 0)
             _exit (126);
         if (e->exec_ok) bf_child_null_stdin ();
         bos_run_program (argv[0], argv, NULL);
@@ -1774,7 +1832,7 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
             {
                 struct stat t;
                 if (!S_ISLNK (p->st.st_mode)) buf[0] = bf_type_char (p->st.st_mode);
-                else if (stat (p->path, &t) == 0) buf[0] = bf_type_char (t.st_mode);
+                else if (fstatat (p->parent_fd, p->ent, &t, 0) == 0) buf[0] = bf_type_char (t.st_mode);
                 else buf[0] = errno == ELOOP ? 'L' : errno == ENOENT ? 'N' : '?';
                 buf[1] = '\0';
                 break;
@@ -1821,7 +1879,7 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
             {
                 if (S_ISLNK (p->st.st_mode))
                 {
-                    ssize_t n = readlink (p->path, buf, sizeof buf - 1);
+                    ssize_t n = readlinkat (p->parent_fd, p->ent, buf, sizeof buf - 1);
                     buf[n < 0 ? 0 : n] = '\0';
                 }
                 break;
@@ -2024,7 +2082,7 @@ bf_ls_emit (bf_pinfo *p, bf_ctx *ctx, FILE *out)
     if (S_ISLNK (st->st_mode))
     {
         char target[PATH_MAX + 1];
-        ssize_t n = readlink (p->path, target, sizeof target - 1);
+        ssize_t n = readlinkat (p->parent_fd, p->ent, target, sizeof target - 1);
         if (n >= 0)
         {
             target[n] = '\0';
@@ -2151,21 +2209,21 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
         case BF_ILNAME: {
             if (!S_ISLNK (p->st.st_mode)) return 0;
             char target[PATH_MAX + 1];
-            ssize_t len = readlink (p->path, target, sizeof target - 1);
+            ssize_t len = readlinkat (p->parent_fd, p->ent, target, sizeof target - 1);
             if (len < 0) {
                 bf_path_error (p->path, errno);
                 ctx->exit_status = 1;
                 return 0;
             }
             target[len] = 0;
-            return fnmatch (e->sval, target, e->kind == BF_ILNAME ? FNM_CASEFOLD : 0) == 0;
+            return bf_match_glob (e->sval, target, e->kind == BF_ILNAME);
         }
         case BF_PATH:
-            return fnmatch (e->sval, p->path, 0) == 0;
+            return bf_match_glob (e->sval, p->path, 0);
         case BF_IPATH:
-            return fnmatch (e->sval, p->path, FNM_CASEFOLD) == 0;
+            return bf_match_glob (e->sval, p->path, 1);
         case BF_ACCESS:
-            return access (p->path, (int) e->nval) == 0;
+            return faccessat (p->parent_fd, p->ent, (int) e->nval, 0) == 0;
         case BF_TYPE:
             return (bf_type_bit (bf_type_char (p->st.st_mode)) & e->nval) != 0;
         case BF_XTYPE:
@@ -2176,8 +2234,8 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             struct stat t;
             mode_t m = p->st.st_mode;
             if (p->followed) {
-                if (lstat (p->path, &t) == 0) m = t.st_mode;
-            } else if (S_ISLNK (m) && stat (p->path, &t) == 0)
+                if (fstatat (p->parent_fd, p->ent, &t, AT_SYMLINK_NOFOLLOW) == 0) m = t.st_mode;
+            } else if (S_ISLNK (m) && fstatat (p->parent_fd, p->ent, &t, 0) == 0)
                 m = t.st_mode;
             return (bf_type_bit (bf_type_char (m)) & e->nval) != 0;
         }
@@ -2307,7 +2365,8 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             int rc;
             if (!strcmp (p->path, "."))
                 return 1;       /* only its contents can go */
-            rc = S_ISDIR (p->st.st_mode) ? rmdir (p->path) : unlink (p->path);
+            rc = unlinkat (p->parent_fd, p->ent ? p->ent : p->path,
+                           S_ISDIR (p->st.st_mode) ? AT_REMOVEDIR : 0);
             if (rc < 0 && errno == ENOENT && ctx->ignore_race)
                 return 1;
             if (rc < 0) {
@@ -2327,6 +2386,11 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             if (e->exec_batch && p->depth > 0) {
                 snprintf (relbuf, sizeof relbuf, "./%s", p->base);
                 return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
+            }
+            if (p->depth > 0) {
+                snprintf (relbuf, sizeof relbuf, "./%s", p->base);
+                if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx)) return 0;
+                return bf_exec_once_in_dir (e, p->parent_fd, NULL, relbuf);
             }
             char dirbuf[PATH_MAX];
             size_t end = strlen (p->path);
@@ -2361,13 +2425,15 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
                 }
                 return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
             }
-            return bf_exec_once_in_dir (e, dirbuf, relbuf);
+            return bf_exec_once_in_dir (e, AT_FDCWD, dirbuf, relbuf);
         }
         case BF_EMPTY:
             if (S_ISREG (p->st.st_mode)) return p->st.st_size == 0;
             if (S_ISDIR (p->st.st_mode)) {
-                DIR *d = opendir (p->path);
-                if (!d) return 0;
+                int fd = openat (p->parent_fd, p->ent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (fd < 0) return 0;
+                DIR *d = fdopendir (fd);
+                if (!d) { close (fd); return 0; }
                 int empty = 1;
                 struct dirent *de;
                 while ((de = readdir (d)) != NULL) {
@@ -2478,7 +2544,8 @@ bf_path_error (const char *path, int err)
 /* Recursive walker. DE is PATH's directory entry, NULL for a starting point;
    it is not used after the first call that may read the directory again. */
 static void
-bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_seen *seen)
+bf_walk (const char *path, int parent_fd, const char *ent, const struct dirent *de,
+         int depth, bf_ctx *ctx, bf_seen *seen)
 {
     struct stat st;
     int stat_err = 0;
@@ -2497,14 +2564,16 @@ bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_s
        -P (default): never follow. */
     int do_stat = (ctx->follow == BF_FOLLOW_ALL)
                 || (ctx->follow == BF_FOLLOW_ARGS && depth == 0);
-    int sr = do_stat ? stat (path, &st) : lstat (path, &st);
+    const char *look = ent ? ent : path;
+    int atflags = do_stat ? 0 : AT_SYMLINK_NOFOLLOW;
+    int sr = fstatat (parent_fd, look, &st, atflags);
     int followed = do_stat && sr == 0;
     if (sr != 0)
     {
         /* Symlink-follow miss (-L on a dangling link) falls back to lstat
            so the symlink itself is still reported, mirroring GNU find. A
            link loop (ELOOP) is an error, as in GNU find. */
-        if (do_stat && errno == ENOENT && lstat (path, &st) == 0)
+        if (do_stat && errno == ENOENT && fstatat (parent_fd, look, &st, AT_SYMLINK_NOFOLLOW) == 0)
         {
             /* keep going with the symlink-itself stat */
         }
@@ -2598,7 +2667,8 @@ bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_s
     base = base && base[1] ? base + 1 : name_path;
 
     bf_pinfo info = { .path = path, .base = base, .root = ctx->start_path, .depth = depth,
-                      .followed = followed, .stat_err = stat_err, .st = st };
+                      .followed = followed, .stat_err = stat_err, .st = st,
+                      .parent_fd = parent_fd, .ent = look };
     int saved_pruned = ctx->pruned;
     ctx->pruned = 0;
 
@@ -2618,7 +2688,14 @@ bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_s
         && (!ctx->xdev || depth == 0 || !ctx->root_dev_valid
             || st.st_dev == ctx->root_dev))
     {
-        DIR *d = opendir (path);
+        int oflags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+        if (!do_stat) oflags |= O_NOFOLLOW;
+        int fd = openat (parent_fd, look, oflags);
+        DIR *d = NULL;
+        if (fd >= 0) {
+            d = fdopendir (fd);
+            if (!d) { int e = errno; close (fd); errno = e; }
+        }
         if (d)
         {
             int parent_fd = ctx->dir_fd;
@@ -2636,7 +2713,7 @@ bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_s
                 memcpy (child, path, pl);
                 if (slash) child[pl] = '/';
                 memcpy (child + pl + slash, n, nl + 1);
-                bf_walk (child, de, depth + 1, ctx, seen);
+                bf_walk (child, dirfd (d), n, de, depth + 1, ctx, seen);
                 free (child);
             }
             bf_flush_dir (ctx);
@@ -2725,7 +2802,7 @@ bf_walk_files (bf_ctx *ctx, bf_seen *seen, const char *operand)
             continue;
         }
         ctx->root_dev_valid = 0;
-        bf_walk (path, NULL, 0, ctx, seen);
+        bf_walk (path, AT_FDCWD, NULL, NULL, 0, ctx, seen);
     }
     free (path);
     fclose (in);
@@ -2834,6 +2911,7 @@ find_builtin (WORD_LIST *list)
     }
     bf_ctx ctx = {0};
     ctx.dir_fd = -1;
+    ctx.warn = isatty (STDIN_FILENO) && !getenv ("POSIXLY_CORRECT");
     ctx.maxdepth = -1;
     ctx.mindepth = 0;
     ctx.follow   = follow;
@@ -2882,7 +2960,7 @@ find_builtin (WORD_LIST *list)
     else {
         for (int j = 0; j < (n_paths ? n_paths : 1) && !ctx.quit; j++) {
             ctx.root_dev_valid = 0;
-            bf_walk (n_paths ? eff_argv[j] : ".", NULL, 0, &ctx, &seen);
+            bf_walk (n_paths ? eff_argv[j] : ".", AT_FDCWD, NULL, NULL, 0, &ctx, &seen);
         }
     }
 
@@ -2954,7 +3032,7 @@ char *find_doc[] = {
     "    -mindepth N      skip output until depth >= N",
     "    -depth, -d       evaluate each directory after its contents (always true)",
     "    -follow          old spelling of -L",
-    "    -warn, -nowarn   accepted (always true)",
+    "    -warn, -nowarn   warn (or not) when a global option follows another argument",
     "    -xdev, -mount    do not descend into directories on other filesystems",
     "    -quit            stop immediately after flushing pending -exec ... + batches",
     "    -prune           skip subtree below this point unless -depth or -delete is used",

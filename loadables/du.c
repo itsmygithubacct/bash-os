@@ -51,6 +51,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <fnmatch.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -436,15 +437,15 @@ bdu_time_max (struct timespec *latest, const struct timespec *t)
 }
 
 static uint64_t
-bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *err,
-          struct timespec *latest)
+bdu_walk (int parent_fd, const char *name, const char *path, int depth, dev_t root_dev,
+          const bdu_opts *o, int *err, struct timespec *latest)
 {
     struct timespec mine = { 0, 0 };
     struct stat st;
     int follow = (o->dereference == 2 || (o->dereference == 1 && depth == 0));
     if (bdu_excluded (path, o))
         return 0;
-    if ((follow ? stat (path, &st) : lstat (path, &st)) < 0) {
+    if (fstatat (parent_fd, name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) < 0) {
         bdu_error ("cannot access", path, errno);
         *err = 1;
         return 0;
@@ -485,7 +486,10 @@ bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *e
         total = (uint64_t) st.st_blocks;
 
     if (S_ISDIR (st.st_mode)) {
-        DIR *d = opendir (path);
+        int fd = openat (parent_fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC |
+                         (follow ? 0 : O_NOFOLLOW));
+        DIR *d = fd < 0 ? NULL : fdopendir (fd);
+        if (fd >= 0 && !d) { int e = errno; close (fd); errno = e; }
         if (!d) {
             bdu_error ("cannot read directory", path, errno);
             *err = 1;
@@ -495,18 +499,24 @@ bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *e
             *err = 1;
         } else {
             struct dirent *de;
+            int here = dirfd (d);
             while ((de = readdir (d)) != NULL) {
                 if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
-                char child[4096];
+                size_t pl = strlen (path), nl = strlen (de->d_name);
+                int slash = pl == 0 || path[pl - 1] != '/';
+                char *child = malloc (pl + slash + nl + 1);
+                if (!child) { *err = 1; break; }
+                memcpy (child, path, pl);
+                if (slash) child[pl] = '/';
+                memcpy (child + pl + slash, de->d_name, nl + 1);
+                uint64_t child_total = bdu_walk (here, de->d_name, child, depth + 1, root_dev, o, err, &mine);
                 struct stat child_st;
-                snprintf (child, sizeof child, "%s/%s", path, de->d_name);
-                uint64_t child_total = bdu_walk (child, depth + 1, root_dev, o, err, &mine);
                 int child_follow = (o->dereference == 2);
-                if (o->separate_dirs
-                    && (child_follow ? stat (child, &child_st) : lstat (child, &child_st)) == 0
-                    && S_ISDIR (child_st.st_mode))
-                    continue;
-                total += child_total;
+                int skip = o->separate_dirs
+                    && fstatat (here, de->d_name, &child_st, child_follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0
+                    && S_ISDIR (child_st.st_mode);
+                free (child);
+                if (!skip) total += child_total;
             }
             closedir (d);
             bdu_stack_n--;
@@ -1008,7 +1018,7 @@ du_builtin (WORD_LIST *list)
             err = 1;
             continue;
         }
-        grand_total += bdu_walk (paths.v[i], 0, st.st_dev, &o, &err, &newest);
+        grand_total += bdu_walk (AT_FDCWD, paths.v[i], paths.v[i], 0, st.st_dev, &o, &err, &newest);
     }
     if (o.cflag)
         bdu_print (grand_total, "total", &o, &newest);

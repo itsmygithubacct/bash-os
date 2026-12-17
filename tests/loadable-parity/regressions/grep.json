@@ -436,6 +436,19 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor o in --files-with --files --no --co --line --i --in=x --re --foo --n --b; do t grep \"$o\" a f; done\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "descriptor-relative-directory-walk",
+      "kind": "parity",
+      "purpose": "Recursive grep reaches deep files and observes symlink mode.",
+      "script": "export LC_ALL=C\nprintf -v name '%0200d' 0\nmkdir tree\ntrap '/usr/bin/rm -rf tree' EXIT\n(\n  cd tree\n  for ((i=0; i<24; i++)); do mkdir \"$name\"; cd \"$name\"; done\n  printf 'needle\\n' > bottom\n  ln -s bottom link\n  mkdir empty\n)\ngrep -rh needle tree\ngrep -Rh needle tree",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "mkdir",
+        "ln"
+      ]
     }
   ]
 }
