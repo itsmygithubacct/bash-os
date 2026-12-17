@@ -1318,7 +1318,7 @@
       "requires": [
         "awk"
       ],
-      "script": "awk 'BEGIN {\n  printf \"[%.s][%5.s][%.0s][%.2s][%.*s]\\n\",\"abc\",\"abc\",\"abc\",\"abc\",0,\"abc\";\n  printf \"%x %u %o %u %u %u\\n\",1e20,1e20,1e20,2^63,2^64,-1e20;\n  x=log(-1); y=exp(999);\n  print x,-x,y,-y;\n  printf \"[%8.2f][%8E][%8g][%8s][%8u]\\n\",x,x,y,-x,y;\n  print substr(\"hello\",2,2^31) \".\",substr(\"hello\",2,1e10) \".\";\n  print substr(\"hello\",2,2^32+3) \".\",substr(\"hello\",2,1e18) \".\";\n  print substr(\"hello\",2,1e300) \".\",substr(\"hello\",2) \".\";\n}'\n",
+      "script": "awk 'BEGIN {\n  printf \"[%.s][%5.s][%.0s][%.2s][%.*s]\\n\",\"abc\",\"abc\",\"abc\",\"abc\",0,\"abc\";\n  printf \"%x %u %o %u %u %u\\n\",1e20,1e20,1e20,2^63,2^64,-1e20;\n  x=log(-1); y=exp(999);\n  print x,-x,y,-y;\n  printf \"[%8.2f][%8E][%8g][%8s][%8u]\\n\",x,x,y,-x,y;\n  print substr(\"hello\",2,2^31) \".\",substr(\"hello\",2,1e10) \".\";\n  print substr(\"hello\",2,2^32+3) \".\",substr(\"hello\",2,1e18) \".\";\n  print substr(\"hello\",2,1e300) \".\",substr(\"hello\",2) \".\";\n  print substr(\"hello\",2^32+2,3) \".\",substr(\"hello\",-4,-1e20) \".\";\n  print substr(\"hello\",-2^31+2,3) \".\";\n}'\n",
       "expected_status": 0,
       "stderr": "empty"
     }

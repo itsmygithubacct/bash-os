@@ -7010,6 +7010,17 @@ bawk_eval_match (bawk_ctx *c, bawk_node *n)
 }
 
 /* A call of a built-in function. */
+/* mawk narrows its integer argument to the low signed 32 bits. */
+static long long
+bawk_mawk_substr_count (double n)
+{
+    if (isnan (n)) return 0;
+    if (n >= 0x1p63) return -1;
+    if (n < -0x1p63) return 1;
+    uint32_t low = (uint32_t) (int64_t) n;
+    return low <= INT32_MAX ? (long long) low : (long long) low - 0x100000000LL;
+}
+
 static BAWK_OWN_FRAME bawk_val
 bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
 {
@@ -7066,12 +7077,9 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
             double dlen = (n_args >= 3) ? bawk_val_to_num (&args[2]) : (double) sl;
             if (isnan (dstart)) dstart = 0;
             if (isnan (dlen)) dlen = 0;
-            if (c->mawk && n_args >= 3) {
-                /* mawk narrows the length to a signed 32-bit count. */
-                double low = fabs (dlen) < 0x1p63 ? fmod (trunc (dlen), 0x1p32) : 0;
-                if (low >= 0x1p31) low -= 0x1p32;
-                if (low < -0x1p31) low += 0x1p32;
-                dlen = low;
+            if (c->mawk) {
+                dstart = bawk_mawk_substr_count (dstart);
+                if (n_args >= 3) dlen = bawk_mawk_substr_count (dlen);
             }
             if (dstart < -1e15) dstart = -1e15;
             if (dstart > 1e15)  dstart = 1e15;
@@ -7093,7 +7101,7 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
                ("hel"). Start and length truncate toward zero.
                Offsets stay in characters (bawk_mb_off). */
             if (c->mawk && start < 1) {
-                len -= start;
+                len = bawk_mawk_substr_count ((double) (len - start));
                 start = 1;
             } else if (start < 1)
                 start = 1;
