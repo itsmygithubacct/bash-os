@@ -82,6 +82,7 @@ typedef struct {
     const char *trunc, *macro;
     size_t trunc_len;
     regex_t word_re, ctx_re;
+    const char *ctx_string;
     int have_word_re, have_ctx_re;
     unsigned char fastmap[256];   /* word constituents without -W */
     unsigned char edited[256];    /* characters print_field rewrites */
@@ -382,8 +383,12 @@ px_scan (px_state *st, int fi)
         if (st->have_ctx_re) {
             long so, eo;
             if (px_search (&st->ctx_re, b, cursor, end, &so, &eo)) {
-                if (eo == 0) {
-                    builtin_error ("error: regular expression has a match of length zero");
+                /* re_search returns 0 when the match starts at the cursor.
+                   GNU ptx reports that as a zero-length match and quotes
+                   the context expression (a newline prints as \n). */
+                if (so == 0) {
+                    builtin_error ("error: regular expression has a match of length zero: %s",
+                                   bos_q (st->ctx_string ? st->ctx_string : "\n"));
                     return -1;
                 }
                 next = cursor + eo;
@@ -780,11 +785,13 @@ ptx_builtin (WORD_LIST *list)
     if (ctx_re) {
         if (*ctx_re) {
             if (px_compile (&st, &st.ctx_re, ctx_re) < 0) goto done;
+            st.ctx_string = ctx_re;
             st.have_ctx_re = 1;
         }
     } else {
-        if (px_compile (&st, &st.ctx_re, st.gnu && !st.input_ref
-                        ? "[.?!][]\"')}]*\\($\\|\t\\|  \\)[ \t\n]*" : "\n") < 0)
+        st.ctx_string = st.gnu && !st.input_ref
+                        ? "[.?!][]\"')}]*\\($\\|\t\\|  \\)[ \t\n]*" : "\n";
+        if (px_compile (&st, &st.ctx_re, st.ctx_string) < 0)
             goto done;
         st.have_ctx_re = 1;
     }
@@ -856,7 +863,7 @@ ptx_builtin (WORD_LIST *list)
     }
     rc = EXECUTION_SUCCESS;
     if (fflush (st.out) == EOF || ferror (st.out)) {
-        builtin_error ("write error");
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = EXECUTION_FAILURE;
     }
 

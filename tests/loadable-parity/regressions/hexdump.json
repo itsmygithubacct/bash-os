@@ -388,6 +388,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nhexdump f >&- || echo \"rc $?\"; hexdump -C < f >&- || echo \"rc $?\"; t hexdump missing; t hexdump missing f; t hexdump missing 'no such'; t hexdump dir; t hexdump -C < dir\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "skip-needs-seek-and-crosses-file-boundaries",
+      "kind": "parity",
+      "purpose": "Skip needs seek and crosses file boundaries.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "printf abcdef | hexdump -s 2 -C || echo \"$?\"\nprintf abcdef | hexdump -s 0 -C\nprintf abc > a\nprintf def > b\nhexdump -s 4 -C a b\nhexdump -s 10 -C a b",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
