@@ -127,19 +127,43 @@ static int sum_verify(const char *file, const struct sum_options *o)
         if (n && line[n-1] == '\r') line[--n] = 0;
         if (!n || line[0] == '#') continue;
         if ((size_t)n != strlen(line)) goto malformed;
-        char *p = line, *name = NULL, *digest = NULL;
+        /* BSD: "TAG (name) = HEX" with the blanks around '(', ')' and '='
+           optional, including none. GNU: HEX, then a blank or a tab (one
+           is enough), an optional '*', then the name. Leading blanks are
+           ignored. A leading '\' still marks an escaped name. */
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        char *name = NULL, *digest = NULL;
         int escape = *p == '\\';
         if (escape) p++;
         size_t tag_len = strlen(SUM_TAG);
-        if (!strncmp(p, SUM_TAG " (", tag_len + 2)) {
-            name = p + tag_len + 2;
-            char *end = strrchr(name, ')');
-            if (!end || strncmp(end, ") = ", 4)) goto malformed;
-            *end = 0; digest = end + 4;
-            if (strlen(digest) != SUM_HEX) goto malformed;
-        } else {
-            if (strlen(p) < SUM_HEX + 3 || p[SUM_HEX] != ' ' || (p[SUM_HEX + 1] != ' ' && p[SUM_HEX + 1] != '*')) goto malformed;
-            digest = p; name = p + SUM_HEX + 2; p[SUM_HEX] = 0;
+        int tagged = 0;
+        if (!strncmp(p, SUM_TAG, tag_len)) {
+            char *q = p + tag_len;
+            if (*q == ' ') q++;
+            if (*q == '(') {
+                tagged = 1;
+                name = q + 1;
+                char *end = strrchr (name, ')');
+                if (!end) goto malformed;
+                *end = 0;
+                char *hex = end + 1;
+                while (*hex == ' ' || *hex == '\t') hex++;
+                if (*hex != '=') goto malformed;
+                hex++;
+                while (*hex == ' ' || *hex == '\t') hex++;
+                if (strlen(hex) != SUM_HEX) goto malformed;
+                digest = hex;
+            }
+        }
+        if (!tagged) {
+            if (strlen(p) < SUM_HEX + 2) goto malformed;
+            for (int i = 0; i < SUM_HEX; i++) if (!isxdigit((unsigned char)p[i])) goto malformed;
+            if (p[SUM_HEX] != ' ' && p[SUM_HEX] != '\t') goto malformed;
+            char *np = p + SUM_HEX;
+            np++;
+            if (*np == ' ' || *np == '*') np++;
+            digest = p; name = np; p[SUM_HEX] = 0;
         }
         for (int i = 0; i < SUM_HEX; i++) if (!isxdigit((unsigned char)digest[i])) goto malformed;
         if (!*name || (escape && sum_unescape(name))) goto malformed;

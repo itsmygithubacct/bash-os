@@ -74,8 +74,28 @@ int mbedtls_sha512_starts(mbedtls_sha512_context *ctx, int is384)
         ctx->state[5] = 0x9B05688C2B3E6C1FULL;
         ctx->state[6] = 0x1F83D9ABFB41BD6BULL;
         ctx->state[7] = 0x5BE0CD19137E2179ULL;
+    } else if (is384 == 2) {
+        /* SHA-512/256 IV — FIPS 180-4 §5.3.6.2. Truncated to 32 bytes. */
+        ctx->state[0] = 0x22312194FC2BF72CULL;
+        ctx->state[1] = 0x9F555FA3C84C64C2ULL;
+        ctx->state[2] = 0x2393B86B6F53B151ULL;
+        ctx->state[3] = 0x963877195940EABDULL;
+        ctx->state[4] = 0x96283EE2A88EFFE3ULL;
+        ctx->state[5] = 0xBE5E1E2553863992ULL;
+        ctx->state[6] = 0x2B0199FC2C85B8AAULL;
+        ctx->state[7] = 0x0EB72DDC81C52CA2ULL;
+    } else if (is384 == 3) {
+        /* SHA-512/224 IV — FIPS 180-4 §5.3.6.1. Truncated to 28 bytes. */
+        ctx->state[0] = 0x8C3D37C819544DA2ULL;
+        ctx->state[1] = 0x73E1996689DCD4D6ULL;
+        ctx->state[2] = 0x1DFAB7AE32FF9C82ULL;
+        ctx->state[3] = 0x679DD514582F9FCFULL;
+        ctx->state[4] = 0x0F6D2B697BD44DA8ULL;
+        ctx->state[5] = 0x77E36F7304C48942ULL;
+        ctx->state[6] = 0x3F9D85A86A1D36C8ULL;
+        ctx->state[7] = 0x1112E6AD91D692A1ULL;
     } else {
-        /* SHA-384 IV — FIPS 180-4 §5.3.4. */
+        /* SHA-384 IV — FIPS 180-4 §5.3.4. is384 == 1, and any other value. */
         ctx->state[0] = 0xCBBB9D5DC1059ED8ULL;
         ctx->state[1] = 0x629A292A367CD507ULL;
         ctx->state[2] = 0x9159015A3070DD17ULL;
@@ -181,18 +201,20 @@ int mbedtls_sha512_update(mbedtls_sha512_context *ctx,
     return 0;
 }
 
-int mbedtls_sha512_finish(mbedtls_sha512_context *ctx, unsigned char *output)
+int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *output,
+                                unsigned int tail, unsigned int bits)
 {
+    if (bits > 7) return -1;
     int ret;
     unsigned int used = (unsigned int) (ctx->total[0] & 0x7F);
     uint64_t high, low;
 
     /* Bit count BEFORE padding — encoded in the final 16 bytes. */
     high = (ctx->total[0] >> 61) | (ctx->total[1] << 3);
-    low  = (ctx->total[0] << 3);
+    low  = (ctx->total[0] << 3) | bits;
 
-    /* Append 0x80 then zero-pad in-buffer until residue == 112. */
-    ctx->buffer[used++] = 0x80;
+    /* Append the last partial byte and the padding bit, then zero-pad. */
+    ctx->buffer[used++] = (unsigned char) ((tail << (8 - bits)) | (0x80 >> bits));
 
     if (used <= 112) {
         memset(ctx->buffer + used, 0, 112 - used);
@@ -207,17 +229,23 @@ int mbedtls_sha512_finish(mbedtls_sha512_context *ctx, unsigned char *output)
 
     if ((ret = sha512_process_block(ctx, ctx->buffer)) != 0) return ret;
 
-    MBEDTLS_PUT_UINT64_BE(ctx->state[0], output,  0);
-    MBEDTLS_PUT_UINT64_BE(ctx->state[1], output,  8);
-    MBEDTLS_PUT_UINT64_BE(ctx->state[2], output, 16);
-    MBEDTLS_PUT_UINT64_BE(ctx->state[3], output, 24);
-    MBEDTLS_PUT_UINT64_BE(ctx->state[4], output, 32);
-    MBEDTLS_PUT_UINT64_BE(ctx->state[5], output, 40);
-    if (!ctx->is384) {
-        MBEDTLS_PUT_UINT64_BE(ctx->state[6], output, 48);
-        MBEDTLS_PUT_UINT64_BE(ctx->state[7], output, 56);
+    /* 0: SHA-512 (64). 1: SHA-384 (48). 2: SHA-512/256 (32). 3: SHA-512/224 (28). */
+    int nbytes = ctx->is384 == 0 ? 64 : ctx->is384 == 2 ? 32 : ctx->is384 == 3 ? 28 : 48;
+    for (int i = 0; i < nbytes / 8; i++)
+        MBEDTLS_PUT_UINT64_BE(ctx->state[i], output, 8 * i);
+    if (nbytes == 28) {
+        uint64_t w = ctx->state[3];
+        output[24] = (unsigned char) (w >> 56);
+        output[25] = (unsigned char) (w >> 48);
+        output[26] = (unsigned char) (w >> 40);
+        output[27] = (unsigned char) (w >> 32);
     }
     return 0;
+}
+
+int mbedtls_sha512_finish(mbedtls_sha512_context *ctx, unsigned char *output)
+{
+    return mbedtls_sha512_finish_bits(ctx, output, 0, 0);
 }
 
 int mbedtls_sha512(const unsigned char *input, size_t ilen,

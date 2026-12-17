@@ -29,6 +29,8 @@ int  mbedtls_sha1_update (mbedtls_sha1_context *ctx,
                           const unsigned char *input, size_t ilen);
 int  mbedtls_sha1_finish (mbedtls_sha1_context *ctx,
                           unsigned char *output);
+int mbedtls_sha1_finish_bits(mbedtls_sha1_context *ctx, unsigned char *output,
+                                unsigned int tail, unsigned int bits);
 
 /* One-shot. 20-byte digest written to output. */
 int  mbedtls_sha1        (const unsigned char *input, size_t ilen,

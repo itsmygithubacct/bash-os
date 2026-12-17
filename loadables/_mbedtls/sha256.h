@@ -34,6 +34,8 @@ int  mbedtls_sha256_update (mbedtls_sha256_context *ctx,
                             const unsigned char *input, size_t ilen);
 int  mbedtls_sha256_finish (mbedtls_sha256_context *ctx,
                             unsigned char *output);
+int mbedtls_sha256_finish_bits(mbedtls_sha256_context *ctx, unsigned char *output,
+                                unsigned int tail, unsigned int bits);
 
 /* One-shot: hash `input` of length `ilen`, write 28 or 32 bytes to `output`. */
 int  mbedtls_sha256        (const unsigned char *input, size_t ilen,

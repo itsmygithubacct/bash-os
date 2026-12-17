@@ -320,13 +320,15 @@ int mbedtls_sha256_update(mbedtls_sha256_context *ctx,
     return 0;
 }
 
-int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char *output)
+int mbedtls_sha256_finish_bits(mbedtls_sha256_context *ctx, unsigned char *output,
+                                unsigned int tail, unsigned int bits)
 {
+    if (bits > 7) return -1;
     int ret;
     uint32_t used = ctx->total[0] & 0x3F;
     uint32_t high, low;
 
-    ctx->buffer[used++] = 0x80;
+    ctx->buffer[used++] = (unsigned char) ((tail << (8 - bits)) | (0x80 >> bits));
 
     if (used <= 56) {
         memset(ctx->buffer + used, 0, 56 - used);
@@ -337,7 +339,7 @@ int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char *output)
     }
 
     high = (ctx->total[0] >> 29) | (ctx->total[1] << 3);
-    low  = (ctx->total[0] << 3);
+    low  = (ctx->total[0] << 3) | bits;
     MBEDTLS_PUT_UINT32_BE(high, ctx->buffer, 56);
     MBEDTLS_PUT_UINT32_BE(low,  ctx->buffer, 60);
 
@@ -353,6 +355,11 @@ int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char *output)
     if (ctx->is224) return 0;
     MBEDTLS_PUT_UINT32_BE(ctx->state[7], output, 28);
     return 0;
+}
+
+int mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char *output)
+{
+    return mbedtls_sha256_finish_bits(ctx, output, 0, 0);
 }
 
 int mbedtls_sha256(const unsigned char *input, size_t ilen,

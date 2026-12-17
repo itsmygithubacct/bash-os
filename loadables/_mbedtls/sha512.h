@@ -17,7 +17,7 @@ typedef struct mbedtls_sha512_context {
     uint64_t total[2];         /* number of bytes processed */
     uint64_t state[8];         /* intermediate digest state  */
     unsigned char buffer[128]; /* data block being processed */
-    int       is384;           /* SHA-384 flag */
+    int       is384;           /* 0 SHA-512, 1 SHA-384, 2 SHA-512/256, 3 SHA-512/224 */
 } mbedtls_sha512_context;
 
 void mbedtls_sha512_init  (mbedtls_sha512_context *ctx);
@@ -30,6 +30,8 @@ int  mbedtls_sha512_update (mbedtls_sha512_context *ctx,
                             const unsigned char *input, size_t ilen);
 int  mbedtls_sha512_finish (mbedtls_sha512_context *ctx,
                             unsigned char *output);
+int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *output,
+                                unsigned int tail, unsigned int bits);
 
 /* One-shot. is384=0 → 64-byte digest; is384=1 → 48-byte digest. */
 int  mbedtls_sha512        (const unsigned char *input, size_t ilen,

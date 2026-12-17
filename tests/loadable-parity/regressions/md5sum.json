@@ -54,6 +54,18 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'md5sum --tag -t f'\nt 'md5sum -c --text f'\nt 'md5sum -c --binary f'\nt 'POSIXLY_CORRECT=1 md5sum f -b'\nt 'md5sum -c d'\nt 'md5sum -c d'\nt 'md5sum --st f'\nt 'md5sum --s f'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "checksum-line-spacing",
+      "kind": "parity",
+      "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
+      "script": "printf payload > a; cp a ' a'; cp a 'a ) '\nhash=$(md5sum a); hash=${hash%% *}\nprintf '%s\\n' \"MD5(a)=$hash\" \"MD5 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | md5sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | md5sum -c",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "md5sum",
+        "cp"
+      ]
     }
   ]
 }

@@ -87,6 +87,18 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'sha256sum f >&-'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "checksum-line-spacing",
+      "kind": "parity",
+      "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
+      "script": "printf payload > a; cp a ' a'; cp a 'a ) '\nhash=$(sha256sum a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | sha256sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | sha256sum -c",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "sha256sum",
+        "cp"
+      ]
     }
   ]
 }
