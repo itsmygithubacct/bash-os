@@ -306,8 +306,8 @@ check 'pkill --older with no number signals nothing' bash tests/pkill-older.sh o
 check 'NAME --help lists the long options a builtin accepts (r134-a5-051)' bash tests/help-longopts.sh out/bash
 check 'killall takes options after NAME, as psmisc getopt does (r97-a1-010)' bash tests/r97-a1-010.sh out/bash
 check 'tail -n N / -n +N read a pipe in blocks (r97-a3-002)' bash tests/r97-a3-002.sh out/bash
-check 'head -n N reads a pipe in peeked blocks, stops at line N (r97-a3-004)' bash tests/r97-a3-004.sh out/bash
-check 'sed reads a pipe in peeked blocks, quits at the record (r97-a3-003)' bash tests/r97-a3-003.sh out/bash
+check 'head reads pipes in blocks with GNU read-ahead (r97-a3-004)' bash tests/r97-a3-004.sh out/bash
+check 'sed reads pipes in blocks and preserves records with -u (r97-a3-003)' bash tests/r97-a3-003.sh out/bash
 check 'gzip -d unknown suffix: status 2 only with the warning (r98-a6-010)' bash tests/r98-a6-010.sh out/bash
 check 'zstd error 11 on a --stream-size mismatch, 31 on a missing dictionary (r99-a6-007)' bash tests/r99-a6-007.sh out/bash
 check 'zstd -o or -D as the last word: missing command argument (r99-a6-008)' bash tests/r99-a6-008.sh out/bash

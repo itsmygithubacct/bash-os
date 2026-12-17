@@ -91,6 +91,9 @@
 #include <sys/types.h>
 #include <fcntl.h>
 #include <sys/random.h>
+#include <sys/ioctl.h>
+#include <poll.h>
+#include <termios.h>
 #include <signal.h>
 #include <stdarg.h>
 
@@ -3080,12 +3083,64 @@ bs_follow (const char *path)
 typedef struct {
     FILE *fp;
     const char *const *files;
-    int count, next, owned, use_stdin, seekable, error, buffer_output;
+    int count, next, owned, use_stdin, raw_tty, error, buffer_output;
     const char *name;
     char *resolved;      /* --follow-symlinks name of the current operand */
     bs_output *out;
     FILE *buffered;
 } bs_input;
+
+/* The R /dev/stdin command and a '-' operand use one stream, including
+   any bytes in its stdio buffer or pushed back by dollar lookahead. */
+static FILE *bs_stdin_stream;
+static int bs_stdin_unbuffered;
+
+static int
+bs_raw_tty (int fd)
+{
+    struct termios settings;
+    return tcgetattr (fd, &settings) == 0 && !(settings.c_lflag & ICANON);
+}
+
+static int
+bs_close_stdin (void)
+{
+    if (!bs_stdin_stream) return 0;
+    int rc = 0;
+    if (lseek (fileno (bs_stdin_stream), 0, SEEK_CUR) != (off_t) -1 &&
+        fseeko (bs_stdin_stream, 0, SEEK_CUR) != 0)
+        rc = 4;
+    if (fclose (bs_stdin_stream) != 0) rc = 4;
+    bs_stdin_stream = NULL;
+    bs_stdin_unbuffered = 0;
+    return rc;
+}
+
+static FILE *
+bs_open_stdin (int primary)
+{
+    int unbuffered = primary && (bs_unbuffered || bs_raw_tty (STDIN_FILENO));
+    if (bs_stdin_stream) {
+        if (!unbuffered || bs_stdin_unbuffered) return bs_stdin_stream;
+        /* GNU switches stdin to unbuffered when it starts a '-' operand.
+           If R read from a pipe first, its read-ahead is discarded. */
+        if (bs_close_stdin () != 0) return NULL;
+    }
+    if (bs_reserved_fds & (1 << STDIN_FILENO)) {
+        errno = EBADF;
+        return NULL;
+    }
+    int fd = dup (STDIN_FILENO);
+    if (fd < 0) return NULL;
+    bs_stdin_stream = fdopen (fd, "r");
+    if (!bs_stdin_stream) {
+        close (fd);
+        return NULL;
+    }
+    if (unbuffered && setvbuf (bs_stdin_stream, NULL, _IONBF, 0) == 0)
+        bs_stdin_unbuffered = 1;
+    return bs_stdin_stream;
+}
 
 /* GNU sed names standard input "stdin" in a read error. */
 static const char *
@@ -3121,9 +3176,7 @@ bs_input_close (bs_input *in)
         in->buffered = bs_stdout_dup = NULL;
         in->out->fp = stdout;
     }
-    if (in->use_stdin && in->seekable && fseeko (in->fp, 0, SEEK_CUR) != 0)
-        in->error = 4;
-    if (fclose (in->fp) != 0) in->error = 4;
+    if (!in->use_stdin && fclose (in->fp) != 0) in->error = 4;
     in->fp = NULL;
 }
 
@@ -3138,26 +3191,27 @@ bs_input_open (bs_input *in)
             if (!(in->resolved = bs_follow (in->name))) { in->error = 4; return 0; }
             in->name = in->resolved;
         }
-        int fd = in->use_stdin ? dup (STDIN_FILENO) : open (in->name, O_RDONLY);
-        if (in->use_stdin && ((fd < 0 && errno == EBADF)
-                              || (bs_reserved_fds & (1 << STDIN_FILENO)))) {
-            /* A closed standard input: GNU sed fails at its first read. */
-            if (fd >= 0) close (fd);
-            builtin_error ("read error on stdin: %s", strerror (EBADF));
-            in->error = 4;
-            continue;
+        int fd = -1;
+        if (in->use_stdin) {
+            in->fp = bs_open_stdin (1);
+        } else {
+            fd = open (in->name, O_RDONLY);
+            in->fp = fd < 0 ? NULL : fdopen (fd, "r");
         }
-        in->fp = fd < 0 ? NULL : fdopen (fd, "r");
         if (!in->fp) {
-            builtin_error ("can't read %s: %s", in->name, strerror (errno));
+            if (in->use_stdin && errno == EBADF)
+                builtin_error ("read error on stdin: %s", strerror (errno));
+            else
+                builtin_error ("can't read %s: %s", in->name, strerror (errno));
             if (fd >= 0) close (fd);
             if (in->use_stdin) in->error = 4;
             else if (in->error < 2) in->error = 2;
             continue;
         }
         in->owned = 1;
-        in->seekable = lseek (fd, 0, SEEK_CUR) != (off_t) -1;
-        if (bs_unbuffered) setvbuf (in->fp, NULL, _IONBF, 0);
+        in->raw_tty = bs_raw_tty (fileno (in->fp));
+        if (!in->use_stdin && (bs_unbuffered || in->raw_tty))
+            setvbuf (in->fp, NULL, _IONBF, 0);
         if (in->buffer_output && fflush (stdout) == 0) {
             int outfd = dup (STDOUT_FILENO);
             in->buffered = outfd < 0 ? NULL : fdopen (outfd, "w");
@@ -3183,11 +3237,47 @@ bs_input_read (bs_input *in, char **line, size_t *cap)
     }
 }
 
+/* A raw tty has no canonical EOF marker. Test its queue without
+   consuming a byte that another command may need after sed quits. */
+static int
+bs_raw_tty_peek (bs_input *in)
+{
+    int fd = fileno (in->fp);
+    struct termios settings;
+    struct pollfd ready = { fd, POLLIN, 0 };
+    int timeout = -1, raw_threshold = 0;
+    if (tcgetattr (fd, &settings) == 0) {
+        if (settings.c_cc[VMIN] == 0)
+            timeout = settings.c_cc[VTIME] * 100;
+        else if (settings.c_cc[VMIN] > 1) {
+            /* poll can wait for VMIN bytes, but a one-byte read would
+               succeed sooner. Recheck the queue without changing VMIN. */
+            timeout = 50;
+            raw_threshold = 1;
+        }
+    }
+    for (;;) {
+        int available;
+        if (bs_interrupted ()) return EOF;
+        if (ioctl (fd, FIONREAD, &available) < 0) break;
+        if (available > 0) return 0;
+        int rc = poll (&ready, 1, timeout);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0 || ioctl (fd, FIONREAD, &available) < 0) break;
+        if (available > 0) return 0;
+        if (rc != 0 || !raw_threshold) return EOF;
+    }
+    builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
+    in->error = 4;
+    return EOF;
+}
+
 /* Check for another record without removing it from sed's input stream.
    On a pipe, the byte has already been read from the descriptor. */
 static int
 bs_input_peek (bs_input *in)
 {
+    if (in->raw_tty) return bs_raw_tty_peek (in);
     int ch = getc (in->fp);
     if (ch != EOF) ungetc (ch, in->fp);
     return ch;
@@ -3601,7 +3691,8 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     /* R FILE: queue the NEXT line from FILE after this cycle.
                        Successive R calls consume successive lines; EOF / a
                        missing file is silently ignored (matches GNU). */
-                    FILE *rf = bs_get_rstream (c->text);
+                    FILE *rf = c->text && !strcmp (c->text, "/dev/stdin")
+                        ? bs_open_stdin (0) : bs_get_rstream (c->text);
                     if (rf) {
                         char *rl = NULL; size_t rcap = 0;
                         ssize_t rn = getdelim (&rl, &rcap, bs_delim, rf);
@@ -4249,6 +4340,7 @@ sed_main (WORD_LIST *list)
         }
     }
 
+    if (bs_close_stdin () != 0) rc = 4;
     if (bs_close_wstreams () < 0) rc = 4;
     /* GNU sed flushes and closes stdout as it exits and reports either
        failure; the shell keeps its stdout open, so a closed descriptor is

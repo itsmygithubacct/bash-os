@@ -113,22 +113,31 @@ with tempfile.TemporaryDirectory(prefix='opus-sed-z-') as tmp:
         check(('-z -i', data), (a.returncode, left.read_bytes(), Path(str(left)+'.orig').read_bytes()),
               (g.returncode, right.read_bytes(), Path(str(right)+'.orig').read_bytes()))
 
-# 4. -z keeps exact consumption on a pipe whose producer stays open: $ looks
-#    ahead without removing the next NUL-terminated record's first byte.
-for data, script, consumed in [(b'a\0b\0c\0', '$p;1q', 2), (b'a\0\nb\0', '$!q', 2),
-                               (b'a\0b\0c', 'N;$!q', 4), (b'a\0\0', '1q', 2)]:
+# 4. Compare GNU's read-ahead with a pipe whose producer stays open.
+def open_pipe_result(command, data):
     readfd, writefd = os.pipe()
-    os.write(writefd, data)
-    proc = subprocess.Popen([binary, '-c', prefix+'sed -z "$1"', '_', script], stdin=readfd,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
-        out, err = proc.communicate(timeout=5)
+        os.write(writefd, data)
+        proc = subprocess.run(command, stdin=readfd, capture_output=True,
+                              env=env, timeout=5)
         os.set_blocking(readfd, False)
-        rest = os.read(readfd, 65536)
-        check(('-z pipe consumption', script, data), (proc.returncode, rest), (0, data[consumed:]))
+        try:
+            rest = os.read(readfd, 65536)
+        except BlockingIOError:
+            rest = b''
+        return proc.returncode, proc.stdout, proc.stderr, rest
     finally:
-        if proc.poll() is None: proc.kill(); proc.wait()
-        os.close(readfd); os.close(writefd)
+        os.close(readfd)
+        os.close(writefd)
+
+
+for option in ('-z', '-uz'):
+    for data, script in [(b'a\0b\0c\0', '$p;1q'), (b'a\0\nb\0', '$!q'),
+                         (b'a\0b\0c', 'N;$!q'), (b'a\0\0', '1q')]:
+        command = [binary, '-c', prefix+'sed "$@"', '_', option, script]
+        check(('NUL-delimited pipe consumption', option, script, data),
+              open_pipe_result(command, data),
+              open_pipe_result([GNU, option, script], data))
 
 # 5. --sandbox rejects e, r, R, w, W and the s///e and s///w flags before any
 #    output file is opened; other commands still run.

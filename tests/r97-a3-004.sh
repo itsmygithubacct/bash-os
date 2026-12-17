@@ -1,10 +1,6 @@
 #!/bin/bash
-# r97-a3-004: head -n N reads a pipe in peeked blocks. It read a pipe one
-# byte per read(2) call so that the next reader starts right after the Nth
-# line (about 3 s per million lines). Now it peeks at a block (tee(2) on a
-# pipe, MSG_PEEK on a socket) and removes exactly the bytes through the Nth
-# delimiter, so the next reader still starts there. Seekable input is still
-# repositioned just after the last line printed.
+# r97-a3-004: keep block reads fast, with GNU read-ahead on streams and
+# the exact final offset on seekable input.
 set -u
 bash=$(readlink -f "${1:?built bash}")
 export LC_ALL=C
@@ -36,19 +32,27 @@ else
 fi
 
 [[ $(cat n | H -n 999999 | tail -n 1) == 999999 ]] && ok 'head -n 999999 output' || no 'output'
-[[ $(cat n | SH 'head -n 5000 > /dev/null; head -n 1') == 5001 ]] && ok 'pipe boundary after 5000 lines' \
-  || no "pipe boundary: $(cat n | SH 'head -n 5000 > /dev/null; head -n 1')"
-[[ $(printf 'a\nb\nc\n' | SH 'head -n 1; IFS= read -r l; echo "read:$l"; head -n 5' | flat) == 'a read:b c ' ]] \
-  && ok 'shell read after head' || no 'shell read'
+oracle() { /bin/bash --noprofile --norc -c "$1"; }
+compare_pipe() {
+  local label=$1 input=$2 script=$3 got want
+  got=$(printf '%b' "$input" | SH "$script")
+  want=$(printf '%b' "$input" | oracle "$script")
+  [[ $got == "$want" ]] && ok "$label" || no "$label: $got (GNU: $want)"
+}
+compare_pipe 'shell read after head' 'a\nb\nc\n' 'head -n 1; IFS= read -r l; echo "read:$l"; head -n 5'
+compare_pipe 'head -z pipe read-ahead' 'a\0b\0c\0' 'head -z -n 1; head -c 100 | /usr/bin/tr "\0" .'
 mkfifo f
-seq 100000 > f &
-[[ $(SH 'head -n 3 > /dev/null; head -n 2; head -n 1' < f | flat) == '4 5 6 ' ]] && ok 'FIFO boundaries' || no 'FIFO'
-wait
+fifo_result() {
+  printf '1\n2\n3\n4\n5\n6\n' > f &
+  local writer=$!
+  "$1" 'head -n 3 > /dev/null; head -n 2; head -n 1' < f
+  wait "$writer"
+}
+[[ $(fifo_result SH) == "$(fifo_result oracle)" ]] && ok 'FIFO read-ahead' || no 'FIFO'
 long=$(head -c 200000 /dev/zero | tr '\0' x)
 len='{ IFS= read -r l; echo ${#l}; }'
-[[ $(printf '%s\n%s\nz\n' "$long" "$long" | SH "head -n 1 | $len; head -n 1 | $len; head -n 1") == $'200000\n200000\nz' ]] \
-  && ok 'lines longer than a block' || no 'long lines'
-[[ $(printf 'a\0b\0c\0' | SH 'head -z -n 1; head -c 100' | tr '\0' .) == 'a.b.c.' ]] && ok 'head -z boundary' || no '-z'
+[[ $(printf '%s\nz\n' "$long" | SH "head -n 1 | $len") == 200000 ]] \
+  && ok 'line longer than a block' || no 'long line'
 [[ $(printf 'a\nb\nc' | H -n 5 | od -An -c | tr -s ' ') == ' a \n b \n c' ]] && ok 'unterminated last line' \
   || no 'unterminated'
 [[ $(seq 100 | H -n -97 | flat) == '1 2 3 ' && $(seq 100 | H -c 4 | flat) == '1 2 ' ]] \
@@ -58,18 +62,28 @@ got=$(SECONDS=0; { printf '1\n2\n'; sleep 3; } | { H -n 2 > /dev/null; echo "$SE
 (( got < 3 )) && ok 'returns without waiting for EOF' || no "live: $got s"
 # A regular file on stdin is repositioned just after the last line.
 [[ $(SH '{ head -n 2 > /dev/null; head -n 1; }' < small) == 3 ]] && ok 'seekable offset after line 2' || no 'seekable'
-# A socket is peeked too.
-if command -v python3 > /dev/null; then
-  got=$(python3 -I -c '
-import socket, subprocess, sys
-a, b = socket.socketpair()
-a.sendall(b"".join(b"%d\n" % i for i in range(1, 3001))); a.shutdown(socket.SHUT_WR)
-r = subprocess.run([sys.argv[1], "--noprofile", "--norc", "-c", "PATH=; head -n 1500 > /dev/null; head -n 1"],
-                   stdin=b, capture_output=True)
-sys.stdout.write(r.stdout.decode())' "$bash")
-  [[ $got == 1501 ]] && ok 'socket boundary' || no "socket: $got"
+# Preload the socket so both programs receive the same queued input.
+if python3 -I - "$bash" <<'PYTHON'
+import socket
+import subprocess
+import sys
+
+results = []
+for binary, prefix in ((sys.argv[1], 'PATH=; '), ('/bin/bash', '')):
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        sender.sendall(b''.join(b'%d\n' % i for i in range(1, 3001)))
+        sender.shutdown(socket.SHUT_WR)
+        p = subprocess.run([binary, '--noprofile', '--norc', '-c',
+                            prefix + 'head -n 1500; head -n 1'],
+                           stdin=receiver, capture_output=True, timeout=5)
+        results.append((p.returncode, p.stdout, p.stderr))
+assert results[0] == results[1], results
+PYTHON
+then
+  ok 'socket read-ahead'
 else
-  ok 'socket boundary (skipped: no python3)'
+  no 'socket read-ahead'
 fi
 
 echo "r97-a3-004: $pass passed, $fail failed"

@@ -1,22 +1,36 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4598,6 +4598,22 @@
+@@ -4598,6 +4598,36 @@
  /* The meaty part of all the executions.  We have to start hacking the
     real execution of commands here.  Fork a process, set things up,
     execute the command. */
-+/* A utility running in the shell cannot distinguish a group signal from
-+   one sent to the shell alone. Give it its own process while traps are
-+   installed, so the shell can wait for it before running the trap. */
++/* Keep utilities that handle signals in the shell on that execution path.
++   These foreground filters and data movers need distinct shell and
++   utility dispositions while the shell has a terminating-signal trap. */
 +static int
 +bashos_utility_needs_child (const char *name)
 +{
-+  int sig;
++  static const char *const commands[] = {
++    "cat", "cp", "grep", "gzip", "md5sum", "sed", "sort", "tail", "tr", "wc",
++    (const char *)0
++  };
++  static const int signals[] = { SIGHUP, SIGINT, SIGTERM };
++  const char *const *command;
++  size_t i;
 +
-+  if (STREQ (name, "dd") || signal_is_trapped (EXIT_TRAP))
++  if (STREQ (name, "dd"))
 +    return 1;
-+  for (sig = 1; sig < NSIG; sig++)
-+    if (signal_is_trapped (sig) && signal_is_ignored (sig) == 0)
-+      return 1;
++  if (signal_is_trapped (SIGCHLD) && signal_is_ignored (SIGCHLD) == 0 &&
++      (STREQ (name, "date") || STREQ (name, "sleep")))
++    return 1;
++  for (i = 0; i < sizeof signals / sizeof signals[0]; i++)
++    if (signal_is_trapped (signals[i]) && signal_is_ignored (signals[i]) == 0)
++      {
++        for (command = commands; *command; command++)
++          if (STREQ (name, *command))
++            return 1;
++        break;
++      }
 +  return 0;
 +}
 +
