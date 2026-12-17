@@ -755,8 +755,7 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
         line_in_page++;
         if (o->dbl) {           /* -d: blank line after each body line, counts as a body line */
             if (page_no >= o->first_page && page_no <= o->last_page
-                && !(o->terse && (in->form_break || in->at_eof))
-                && !(o->formfeed && !o->terse && in->at_eof))
+                && !(o->terse && (in->form_break || in->at_eof)))
                 bl_output_byte (out, '\n');
             line_in_page++;
         }

@@ -183,7 +183,7 @@
       "requires": [
         "csplit"
       ],
-      "script": "seq 60 > in\ncsplit in /10/+1 /11/ 2>/dev/null || echo \"$?\"\ncsplit in /10/+2 '/^1/'\nwc -l xx*",
+      "script": "seq 60 > in\ncsplit in /10/+1 /11/ 2>&1 || echo \"$?\"\ncsplit in /10/+2 '/^1/'\nwc -l xx*",
       "expected_status": 0,
       "stderr": "exact"
     }

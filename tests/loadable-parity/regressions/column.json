@@ -165,7 +165,7 @@
       "requires": [
         "column"
       ],
-      "script": "printf 'A b\\n' | column -t - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'A\\n' | column -t - ./-",
+      "script": "column -t - 2>&1 <<< 'A b' || echo $?\nprintf 'a file\\n' > ./-\ncolumn -t - ./- <<< A",
       "expected_status": 0,
       "stderr": "empty"
     },

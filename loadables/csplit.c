@@ -31,7 +31,6 @@
 #endif
 
 #include <stdio.h>
-#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -83,13 +82,12 @@ cs_chunk_name (const char *prefix, int idx, int digits, const char *sfmt)
     return out;
 }
 
-static void
-cs_print_size (FILE *f, int silent)
+static int
+cs_print_size (FILE *out, FILE *f)
 {
-    if (silent) return;
+    if (!out) return 0;
     long pos = ftell (f);
-    if (pos < 0) pos = 0;
-    printf ("%ld\n", pos);
+    return fprintf (out, "%ld\n", pos < 0 ? 0 : pos) < 0 ? -1 : 0;
 }
 
 /* Whether the -b format has exactly one conversion, of an integer and with
@@ -524,7 +522,7 @@ csplit_main (WORD_LIST *list)
                 char *nm = cs_chunk_name (prefix, 0, digits, sfmt);
                 FILE *cf = nm ? fopen (nm, "w") : NULL;
                 if (cf) {
-                    cs_print_size (cf, silent);
+                    cs_print_size (silent ? NULL : stdout, cf);
                     fclose (cf);
                     if (!keep) unlink (nm);
                 }
@@ -534,6 +532,19 @@ csplit_main (WORD_LIST *list)
         }
     }
     fclose (fin);
+
+    /* A fresh stream uses the current redirection's buffering. On a pipe
+       the size lines stay buffered until after a pattern diagnostic. */
+    FILE *sizes = NULL;
+    int write_error = 0;
+    if (!silent) {
+        int fd = dup (STDOUT_FILENO);
+        sizes = fd < 0 ? NULL : fdopen (fd, "w");
+        if (!sizes) {
+            write_error = errno;
+            if (fd >= 0) close (fd);
+        }
+    }
 
     int err = 0;
     int chunk_idx = 0;
@@ -558,7 +569,8 @@ csplit_main (WORD_LIST *list)
         long _li; \
         for (_li = (from); _li < (to); _li++) \
             fwrite (lines[_li - 1].buf, 1, lines[_li - 1].len, cf); \
-        cs_print_size (cf, silent); \
+        if (!write_error && cs_print_size (sizes, cf) < 0) \
+            write_error = errno ? errno : EIO; \
         fclose (cf); \
         chunk_idx++; \
     } while (0)
@@ -707,13 +719,10 @@ finish:
     free (pats);
 
     /* Sizes that could not be written leave the pieces in place. */
-    int unwritten = 0;
-    if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-        __fpurge (stdout);
-        clearerr (stdout);
-        unwritten = 1;
-    }
+    if (sizes && fclose (sizes) == EOF && !write_error)
+        write_error = errno ? errno : EIO;
+    if (write_error)
+        builtin_error ("write error: %s", strerror (write_error));
 
     if (err && !keep) {
         for (int j = 0; j < chunk_idx && j < 1024; j++)
@@ -724,7 +733,7 @@ finish:
     for (long j = 0; j < nlines; j++) free (lines[j].buf);
     free (lines);
 #undef EMIT_CHUNK
-    return err || unwritten ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    return err || write_error ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 char *csplit_doc[] = {
