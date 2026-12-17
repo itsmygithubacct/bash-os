@@ -362,7 +362,7 @@ bawk_mre_branches (bawk_mre *m, bawk_mre_text *out, int depth, int *empty)
     for (;;) {
         bawk_mre_text t = {0};          /* this branch, its last atom starting at ATOM */
         size_t atom = 0;
-        int have = 0, anchor = 0;       /* ANCHOR: the last atom is a '^' */
+        int have = 0, anchor = 0, group = 0;
         while (!m->error && m->p < m->end && *m->p != '|' && !(*m->p == ')' && depth)) {
             char ch = *m->p++;
             const char *brace = m->p;
@@ -370,13 +370,13 @@ bawk_mre_branches (bawk_mre *m, bawk_mre_text *out, int depth, int *empty)
                 while (brace < m->end && isdigit ((unsigned char) *brace)) brace++;
                 if (brace < m->end && *brace == ',')
                     for (brace++; brace < m->end && isdigit ((unsigned char) *brace); brace++) ;
-                if (brace >= m->end || *brace != '}' || (!have && brace > m->p)) brace = NULL;
+                if (brace >= m->end || *brace != '}') brace = NULL;
             }
             if (strchr ("*+?", ch) ? ch != 0 : ch == '{' && brace) {
-                if (!have) { m->error = ch == '{' ? "bad interval expression" : "missing operand"; break; }
+                if (!have) { m->error = "missing operand"; break; }
                 if (anchor) {
                     if (ch == '*' || ch == '+') m->error = "syntax error ^* or ^+";
-                    else if (ch == '?' || atoi (m->p) == 0) {
+                    else if (ch == '?' || strtol (m->p, NULL, 10) == 0) {
                         t.n = atom;
                         bawk_mre_put (&t, "()", 2);
                     }
@@ -393,6 +393,10 @@ bawk_mre_branches (bawk_mre *m, bawk_mre_text *out, int depth, int *empty)
                     long lo = strtol (m->p, NULL, 10);
                     if (brace == m->p || (comma && comma + 1 < brace && strtol (comma + 1, NULL, 10) < lo)) {
                         m->error = "bad interval expression";
+                        break;
+                    }
+                    if (group && lo == 0 && (!comma || (comma + 1 < brace && strtol (comma + 1, NULL, 10) == 0))) {
+                        m->error = "missing ')'";
                         break;
                     }
                     bawk_mre_put (&t, *m->p == ',' ? "{0" : "{", *m->p == ',' ? 2 : 1);
@@ -417,7 +421,8 @@ bawk_mre_branches (bawk_mre *m, bawk_mre_text *out, int depth, int *empty)
                 else if (!m->error && gap && m->p > start && gap > 1) m->error = "missing operand";
                 if (m->error) { free (in.s); break; }
                 m->p++;
-                if (m->p - start == 1) {                /* ab() is ab, as one operand */
+                group = m->p - start > 1;
+                if (!group) {                /* ab() is ab, as one operand */
                     bawk_mre_wrap (&t, "(", ")");
                     atom = 0;
                 } else if (gap) {
@@ -442,6 +447,7 @@ bawk_mre_branches (bawk_mre *m, bawk_mre_text *out, int depth, int *empty)
             atom = t.n;
             have = m->some = 1;
             anchor = ch == '^';
+            group = 0;
             if (ch == '[') bawk_mre_bracket (m, &t);
             else if (ch == '.' || ch == '^' || ch == '$') bawk_mre_put (&t, &ch, 1);
             else if (ch == '\\' && m->p < m->end) bawk_mre_put_literal (&t, bawk_mre_escape (m));
@@ -4162,13 +4168,7 @@ bawk_num_to_str (double n, const char *fmt, char *buf, size_t bufsz)
     if (isfinite (n) && n == trunc (n) && (!bawk_lex_mawk || (n >= -0x1p63 && n <= 0x1p64))) {
         if ((size_t) snprintf (buf, bufsz, "%.0f", n) < bufsz) return buf;
     }
-    /* mawk's print (OFMT) writes positive infinity as "+inf". */
-    if (bawk_lex_mawk && isinf (n) && n > 0 && fmt == bawk_ofmt) {
-        snprintf (buf, bufsz, "+inf");
-        return buf;
-    }
-    /* gawk gives each of these values a sign, whatever the format. */
-    if (!bawk_lex_mawk && !isfinite (n)) {
+    if (!isfinite (n) && (!bawk_lex_mawk || fmt == bawk_ofmt)) {
         snprintf (buf, bufsz, "%c%s", signbit (n) ? '-' : '+', isnan (n) ? "nan" : "inf");
         return buf;
     }
@@ -4405,17 +4405,17 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
                the precision and width count bytes, as in snprintf. */
             char b2[64]; size_t sl;
             const char *sv = bawk_val_to_strl (a, b2, sizeof b2, &sl);
-            /* mawk writes a numeric positive infinity as "+inf" here too. */
-            if (bawk_lex_mawk && !a->s && a->have_n && isinf (a->n) && a->n > 0) {
-                sv = "+inf";
-                sl = 4;
+            if (bawk_lex_mawk && !a->s && a->have_n && !isfinite (a->n)) {
+                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (a->n) ? '-' : '+',
+                               isnan (a->n) ? "nan" : "inf");
+                goto formatted;
             }
             const char *q = spec + 1;
             int left = 0;
             long width = 0, prec = -1;
             for (; *q && strchr ("-+ #0", *q); q++) if (*q == '-') left = 1;
             for (; isdigit ((unsigned char) *q); q++) if (width < INT_MAX / 10) width = width * 10 + (*q - '0');
-            if (*q == '.') {
+            if (*q == '.' && (!bawk_lex_mawk || isdigit ((unsigned char) q[1]))) {
                 prec = 0;
                 for (q++; isdigit ((unsigned char) *q); q++) if (prec < INT_MAX / 10) prec = prec * 10 + (*q - '0');
             }
@@ -4446,7 +4446,16 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             } else
                 cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (long long) dv);
         } else if (strchr ("oxXu", conv)) {
-            cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (unsigned long long) bawk_val_to_num (a));
+            double dv = bawk_val_to_num (a);
+            if (bawk_lex_mawk && conv == 'u' && dv == 0x1p64)
+                cn = snprintf (chunk, sizeof chunk, "%.0f", dv);
+            else if (!isfinite (dv))
+                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (dv) ? '-' : '+', isnan (dv) ? "nan" : "inf");
+            else {
+                double magnitude = fabs (dv);
+                unsigned long long u = magnitude >= 0x1p64 ? ULLONG_MAX : (unsigned long long) magnitude;
+                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, dv < 0 ? 0ULL - u : u);
+            }
         } else if (conv == 'c') {
             /* POSIX: a numeric argument is a character code; a string
                argument contributes its first character. awk stores
@@ -4493,13 +4502,18 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
                 cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) bawk_val_to_num (a));
         } else {
             double fv = bawk_val_to_num (a);
-            /* Both write positive infinity as "+inf", and gawk a NaN as "+nan". */
+            if (bawk_lex_mawk && !isfinite (fv)) {
+                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (fv) ? '-' : '+', isnan (fv) ? "nan" : "inf");
+                goto formatted;
+            }
+            /* GNU awk gives positive special values a sign as well. */
             if (((isinf (fv) && fv > 0) || (!bawk_lex_mawk && isnan (fv) && !signbit (fv))) && sp + 2 <= (int) sizeof spec) {
                 memmove (spec + 2, spec + 1, (size_t) sp);
                 spec[1] = '+';
             }
             cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, fv);
         }
+    formatted:
         /* %c of NUL (or of an empty string) writes a NUL byte, as in gawk:
            take the snprintf count, not strlen. */
         if (cn < 0) { free (big); free (out); return NULL; }
@@ -4847,6 +4861,7 @@ struct bawk_ctx {
         int   op;         /* 1=trunc, 2=append, 3=pipe-out, 4=pipe-in */
         FILE *fp;
         int status_fd;
+        int write_errno;
         pid_t pid;        /* child pid for op 3/4; -1 otherwise; -2 for a
                              shared standard stream (/dev/stdout, /dev/stderr)
                              that close() flushes but never fcloses */
@@ -5668,13 +5683,14 @@ bawk_get_stream (bawk_ctx *c, const char *key, int op)
     c->streams[c->n_streams].fp = fp;
     c->streams[c->n_streams].pid = pid;
     c->streams[c->n_streams].status_fd = status_fd;
+    c->streams[c->n_streams].write_errno = 0;
     c->streams[c->n_streams].used = ++c->stream_clock;
     c->n_streams++;
     return fp;
 }
 
 static int
-bawk_close_one_stream (struct bawk_stream *s)
+bawk_close_one_stream (bawk_ctx *c, struct bawk_stream *s)
 {
     int rc;
     if (!s->fp) return 0;
@@ -5685,6 +5701,14 @@ bawk_close_one_stream (struct bawk_stream *s)
         rc = bawk_pclose_guarded (s->fp, s->pid, s->status_fd);
     else
         rc = fclose (s->fp);
+    if (c->mawk && (s->op == 1 || s->op == 2) && (rc || s->write_errno)) {
+        int err = s->write_errno ? s->write_errno : errno;
+        builtin_error ("close failed on file \"%s\" (%s)", s->key, strerror (err ? err : EIO));
+        if (s->pid == -2) clearerr (s->fp);
+        c->exit_code = 2;
+        c->fatal_flag = c->exit_flag = 1;
+        rc = -1;
+    }
     s->fp = NULL;
     s->pid = -1;
     return rc;
@@ -5700,7 +5724,7 @@ bawk_close_stream_key (bawk_ctx *c, const char *key)
             continue;
         }
         found = 1;
-        int status = bawk_close_one_stream (&c->streams[i]);
+        int status = bawk_close_one_stream (c, &c->streams[i]);
         if (status) rc = status;
         free (c->streams[i].key);
         if (i + 1 < c->n_streams)
@@ -5711,17 +5735,34 @@ bawk_close_stream_key (bawk_ctx *c, const char *key)
     return found ? rc : -1;
 }
 
+/* Set when a write to standard output fails, with the reason; awk_builtin
+   gives it back in errno for the report. */
+static int bawk_stdout_errno;
+
+static int
+bawk_flush_output (FILE *fp, int report)
+{
+    if (fflush (fp) == 0) return 0;
+    if (report) {
+        builtin_error ("unexpected write error (%s)", strerror (errno));
+        clearerr (fp);
+    } else if (fp == stdout && !bawk_stdout_errno)
+        bawk_stdout_errno = errno;
+    return -1;
+}
+
 static int
 bawk_fflush_stream_key (bawk_ctx *c, const char *key)
 {
-    int found = 0, rc = 0;
+    int found = !key, rc = 0;
     for (size_t i = 0; i < c->n_streams; i++) {
-        if (strcmp (c->streams[i].key, key) != 0)
+        struct bawk_stream *s = &c->streams[i];
+        if (key ? strcmp (s->key, key) != 0 : s->pid == -2)
             continue;
-        if (c->streams[i].op != 1 && c->streams[i].op != 2 && c->streams[i].op != 3)
+        if (s->op != 1 && s->op != 2 && s->op != 3)
             continue;
         found = 1;
-        if (fflush (c->streams[i].fp) != 0)
+        if (c->mawk ? bawk_flush_output (s->fp, 1) : fflush (s->fp))
             rc = -1;
     }
     return found ? rc : -1;
@@ -6568,10 +6609,6 @@ bawk_print_stream (bawk_ctx *c, bawk_node *n)
     return out;
 }
 
-/* Set when a write to standard output fails, with the reason; awk_builtin
-   gives it back in errno for the report. */
-static int bawk_stdout_errno;
-
 /* After a print or printf to standard output: flush it for -W interactive
    or stdbuf -o0, and stop the program at the first failed write, as gawk
    and mawk do, instead of reading the rest of an unbounded input (a closed
@@ -6584,6 +6621,25 @@ bawk_stdout_sent (bawk_ctx *c)
     if (ferror (stdout) && !bawk_stdout_errno) {
         bawk_stdout_errno = errno ? errno : EIO;
         c->exit_flag = c->fatal_flag = 1;
+    }
+}
+
+static void
+bawk_output_sent (bawk_ctx *c, FILE *out)
+{
+    if (out == stdout) {
+        bawk_stdout_sent (c);
+        return;
+    }
+    if (!c->mawk || !ferror (out)) return;
+    int err = errno ? errno : EIO;
+    for (size_t i = 0; i < c->n_streams; i++) {
+        struct bawk_stream *s = &c->streams[i];
+        if (s->fp != out || (s->op != 1 && s->op != 2)) continue;
+        s->write_errno = err;
+        c->exit_code = 2;
+        c->fatal_flag = c->exit_flag = 1;
+        break;
     }
 }
 
@@ -6624,7 +6680,7 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
         free (vals);
     }
     fwrite (ors, 1, orslen, out);
-    if (out == stdout) bawk_stdout_sent (c);
+    bawk_output_sent (c, out);
     return r;
 }
 
@@ -6648,7 +6704,7 @@ bawk_eval_printf (bawk_ctx *c, bawk_node *n)
     size_t rl = 0;
     char *res = c->fatal_flag ? NULL : bawk_format (c, out, fmt, fl, aargs, nargs, &rl, 0);
     if (res) fwrite (res, 1, rl, out);
-    if (out == stdout) bawk_stdout_sent (c);
+    bawk_output_sent (c, out);
     free (res);
     for (int j = 0; j < nargs; j++) bawk_val_free (&aargs[j]);
     free (aargs);
@@ -6965,6 +7021,17 @@ bawk_eval_match (bawk_ctx *c, bawk_node *n)
 }
 
 /* A call of a built-in function. */
+/* mawk narrows its integer argument to the low signed 32 bits. */
+static long long
+bawk_mawk_substr_count (double n)
+{
+    if (isnan (n)) return 0;
+    if (n >= 0x1p63) return -1;
+    if (n < -0x1p63) return 1;
+    uint32_t low = (uint32_t) (int64_t) n;
+    return low <= INT32_MAX ? (long long) low : (long long) low - 0x100000000LL;
+}
+
 static BAWK_OWN_FRAME bawk_val
 bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
 {
@@ -7019,8 +7086,12 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
                attacker-controlled arguments (e.g. INT_MIN start). */
             double dstart = bawk_val_to_num (&args[1]);
             double dlen = (n_args >= 3) ? bawk_val_to_num (&args[2]) : (double) sl;
-            if (c->mawk && isnan (dstart)) dstart = 0;
-            if (c->mawk && isnan (dlen)) dlen = 0;
+            if (isnan (dstart)) dstart = 0;
+            if (isnan (dlen)) dlen = 0;
+            if (c->mawk) {
+                dstart = bawk_mawk_substr_count (dstart);
+                if (n_args >= 3) dlen = bawk_mawk_substr_count (dlen);
+            }
             if (dstart < -1e15) dstart = -1e15;
             if (dstart > 1e15)  dstart = 1e15;
             int neg_len = dlen < 0;
@@ -7041,7 +7112,7 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
                ("hel"). Start and length truncate toward zero.
                Offsets stay in characters (bawk_mb_off). */
             if (c->mawk && start < 1) {
-                len -= start;
+                len = bawk_mawk_substr_count ((double) (len - start));
                 start = 1;
             } else if (start < 1)
                 start = 1;
@@ -7115,13 +7186,20 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
         case BFN_FFLUSH: {
             int rc;
             if (n_args == 0) {
-                rc = fflush (NULL);
+                if (c->mawk) { bawk_flush_output (stdout, 0); rc = 0; }
+                else rc = fflush (NULL);
             } else {
                 char b[256];
                 const char *key = bawk_val_to_str (&args[0], b, sizeof b);
-                if (*key == '\0') rc = fflush (NULL);
-                else if (!strcmp (key, "/dev/stdout")) rc = fflush (stdout);
-                else if (!strcmp (key, "/dev/stderr")) rc = fflush (stderr);
+                if (*key == '\0') {
+                    if (c->mawk) {
+                        rc = bawk_flush_output (stdout, 1);
+                        if (bawk_fflush_stream_key (c, NULL)) rc = -1;
+                    } else rc = fflush (NULL);
+                } else if (!strcmp (key, "/dev/stdout"))
+                    rc = c->mawk ? bawk_flush_output (stdout, 1) : fflush (stdout);
+                else if (!strcmp (key, "/dev/stderr"))
+                    rc = c->mawk ? bawk_flush_output (stderr, 1) : fflush (stderr);
                 else rc = bawk_fflush_stream_key (c, key);
             }
             bawk_val_set_num (&r, rc == 0 ? 0 : -1);
@@ -7870,11 +7948,11 @@ bawk_free_all (bawk_parser *P, bawk_ctx *c)
             for (size_t i = 0; i < c->n_streams; i++)
                 if (c->streams[i].fp && (!last || c->streams[i].used > last->used)) last = &c->streams[i];
             if (!last) break;
-            bawk_close_one_stream (last);
+            bawk_close_one_stream (c, last);
         }
         for (size_t i = 0; i < c->n_streams; i++) {
             if (c->streams[i].fp) {
-                bawk_close_one_stream (&c->streams[i]);
+                bawk_close_one_stream (c, &c->streams[i]);
             }
             free (c->streams[i].key);
         }
@@ -8543,8 +8621,8 @@ bawk_main (WORD_LIST *list)
         }
     }
 
-    int rc = ctx.exit_code;
     bawk_free_all (&P, &ctx);
+    int rc = ctx.exit_code;
     if (bawk_pipe_broken && bawk_lex_mawk) rc = 128 + SIGPIPE;
     bawk_lex_free (&L);
     free (script); free ((void *) files);

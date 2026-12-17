@@ -1288,6 +1288,39 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'awk '\"'\"'{print}'\"'\"' f missing'\nt 'awk '\"'\"'{print > \"/dev/stderr\"; print 1}'\"'\"' f missing'\nt 'awk '\"'\"'BEGIN{print 1; printf \"%d\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; printf \"a%z\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; x=\"(\"; if (\"a\" ~ x) print 2}'\"'\"''\nt 'awk '\"'\"'{print}'\"'\"' f d'\nt 'awk 1 f missing g'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-005-044-output-errors",
+      "kind": "parity",
+      "purpose": "Fails on redirected file writes and reports the saved cause, including shared stdout.",
+      "requires": [
+        "awk"
+      ],
+      "script": "printf 'foo\\n' > f\nt() { local rc=0; awk \"$@\" || rc=$?; echo \"rc=$rc\"; }\nt '{print > \"/dev/full\"}' f 2>&1\nt '{print > \"/dev/full\"; print close(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush()} END{print \"done\"}' f 2>&1\nt '{printf \"%s\", $0 >> \"/dev/full\"}' f 2>&1\nrc=0\nawk 'BEGIN{for (i=0;i<50000;i++) print i >> \"/dev/full\"}' 2>/dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\n{ awk '{print > \"/dev/stdout\"}' f 2>&1 >/dev/full || rc=$?; }\necho \"rc=$rc\"\nawk '{print}' f\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-020-invalid-intervals",
+      "kind": "parity",
+      "purpose": "Distinguishes zero-count groups and intervals with missing operands from accepted repeats.",
+      "requires": [
+        "awk"
+      ],
+      "script": "t() { local rc=0; printf 'abc\\n' | awk \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nfor re in '(ab){0}c' '(ab){00,0}c' '(ab){0,1}c' 'a{0}c' 'a|{2}' 'a|{,2}' 'a|{two}'; do\n  t \"/$re/\"\ndone\nt 'BEGIN { p = \"(ab){0}c\"; print \"c\" ~ p }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-021-022-format-and-substr",
+      "kind": "parity",
+      "purpose": "Uses mawk precision, integer and nonfinite formats and narrows explicit substring lengths.",
+      "requires": [
+        "awk"
+      ],
+      "script": "awk 'BEGIN {\n  printf \"[%.s][%5.s][%.0s][%.2s][%.*s]\\n\",\"abc\",\"abc\",\"abc\",\"abc\",0,\"abc\";\n  printf \"%x %u %o %u %u %u\\n\",1e20,1e20,1e20,2^63,2^64,-1e20;\n  x=log(-1); y=exp(999);\n  print x,-x,y,-y;\n  printf \"[%8.2f][%8E][%8g][%8s][%8u]\\n\",x,x,y,-x,y;\n  print substr(\"hello\",2,2^31) \".\",substr(\"hello\",2,1e10) \".\";\n  print substr(\"hello\",2,2^32+3) \".\",substr(\"hello\",2,1e18) \".\";\n  print substr(\"hello\",2,1e300) \".\",substr(\"hello\",2) \".\";\n  print substr(\"hello\",2^32+2,3) \".\",substr(\"hello\",-4,-1e20) \".\";\n  print substr(\"hello\",-2^31+2,3) \".\";\n}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

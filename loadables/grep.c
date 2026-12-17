@@ -48,15 +48,11 @@
 #include <ctype.h>
 #include <wchar.h>
 #include <wctype.h>
-/* Non-glibc C libraries (musl) have no REG_STARTEND, and their regexec stops
-   at the first NUL of a line. Those builds use sed's private copy of the GNU
-   regex engine, which is glibc's and has it; BASHGREP_PORTABLE_REGEX selects
-   that engine on glibc too, so the same path can be checked on the host. */
-#if defined (__GLIBC__) && !defined (BASHGREP_PORTABLE_REGEX)
-#  include <regex.h>
-#else
-#  include "sed-regex.h"
-#endif
+/* The private GNU engine supports counted records and keeps anchor
+   constraints on copies of repeated groups. */
+static int bg_repeat_anchors = 1;
+#define BASHOS_REGEX_REPEAT_ANCHORS bg_repeat_anchors
+#include "sed-regex.h"
 #include <fnmatch.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -133,6 +129,8 @@ typedef struct {
     int fold;                       /* the fixed search folds case bytewise */
     unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
+    regex_t *unchecked_span;        /* longest span before enforcing copied anchors */
+    int verify_selection;           /* GNU falls back to its regex engine to select */
     int nl_safe;                    /* BG_REGEX: no match can hold the delimiter: search whole blocks */
     regex_t *re; int n_re;          /* BG_REGEX: one, or one per arm when that is needed */
     regex_t *re_ns;                 /* the same with REG_NOSUB: a faster yes or no (NULL: none) */
@@ -453,7 +451,7 @@ typedef struct {
     char *best; size_t bn;      /* the longest run so far */
     int ops;                    /* an operator was seen: not a pure literal */
     int backref;                /* \1..\9 present */
-    int prev_lit;               /* the previous atom is run's last byte */
+    size_t prev_lit;            /* byte length of the previous literal atom */
 } bg_ana;
 
 static void bg_ana_end (bg_ana *a)
@@ -462,12 +460,34 @@ static void bg_ana_end (bg_ana *a)
     a->rn = 0; a->prev_lit = 0;
 }
 static void bg_ana_lit (bg_ana *a, char c) { a->run[a->rn++] = c; a->prev_lit = 1; }
+static size_t
+bg_char_len (const char *p, size_t n)
+{
+    size_t len = 1;
+    if ((unsigned char) *p >= 0x80 && MB_CUR_MAX > 1)
+    {
+        mbstate_t state = {0};
+        size_t used = mbrlen (p, n, &state);
+        if (used > 0 && used <= n) len = used;
+    }
+    return len;
+}
+
+static size_t
+bg_ana_char (bg_ana *a, const char *p, size_t n)
+{
+    size_t len = bg_char_len (p, n);
+    memcpy (a->run + a->rn, p, len);
+    a->rn += len;
+    a->prev_lit = len;
+    return len;
+}
 static void bg_ana_op (bg_ana *a) { a->ops = 1; bg_ana_end (a); }
 /* A quantifier on the previous atom; an optional one takes it out of the run. */
 static void bg_ana_quant (bg_ana *a, int optional)
 {
     a->ops = 1;
-    if (optional && a->prev_lit && a->rn > 0) a->rn--;
+    if (optional) a->rn -= a->prev_lit;
     bg_ana_end (a);
 }
 
@@ -553,7 +573,7 @@ bg_interval (const char *p, size_t n, size_t i, int ere, int *optional)
     if (j < n && p[j] >= '0' && p[j] <= '9')
     {
         lo = 0;
-        while (j < n && p[j] >= '0' && p[j] <= '9') lo = lo * 10 + (p[j++] - '0');
+        while (j < n && p[j] >= '0' && p[j] <= '9') lo |= p[j++] != '0';
     }
     if (j < n && p[j] == ',')
     {
@@ -626,7 +646,7 @@ bg_ana_seq (bg_ana *a, const char *p, size_t e, size_t i)
             if (!ere && (d == '+' || d == '?')) { bg_ana_quant (a, d == '?'); i += 2; continue; }
             if (d >= '1' && d <= '9') { a->backref = 1; bg_ana_op (a); i += 2; continue; }
             if (strchr ("<>bBwWsS`'", d)) { bg_ana_op (a); i += 2; continue; }
-            bg_ana_lit (a, d); i += 2;          /* an escaped operator, or a stray \: the byte itself */
+            i += 1 + bg_ana_char (a, p + i + 1, e - i - 1);
             continue;
         }
         if (c == '[') { size_t j = bg_skip_bracket (p, e, i); bg_ana_op (a); i = j; continue; }
@@ -642,7 +662,7 @@ bg_ana_seq (bg_ana *a, const char *p, size_t e, size_t i)
                 int opt = 0; size_t j = bg_interval (p, e, i + 1, 1, &opt);
                 bg_ana_quant (a, j ? opt : 1); i = j ? j : i + 1; continue;
             }
-            bg_ana_lit (a, c); i++;
+            i += bg_ana_char (a, p + i, e - i);
             continue;
         }
         /* BRE: * is literal at the start of an expression (or after its ^),
@@ -655,7 +675,7 @@ bg_ana_seq (bg_ana *a, const char *p, size_t e, size_t i)
         }
         if (c == '^') { if (i == start) bg_ana_op (a); else bg_ana_lit (a, c); i++; continue; }
         if (c == '$') { if (i + 1 == e) bg_ana_op (a); else bg_ana_lit (a, c); i++; continue; }
-        bg_ana_lit (a, c); i++;
+        i += bg_ana_char (a, p + i, e - i);
     }
 }
 
@@ -926,7 +946,20 @@ bg_span_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t 
                 int eflags, regmatch_t *m)
 {
     if (o->span && (o->covers || o->mb)) return bg_re_exec (o->span, line, llen, start, end, eflags, m, o->delim);
-    return bg_re_search (o, line, llen, start, end, eflags, m);
+    if (!bg_re_search (o, line, llen, start, end, eflags, m)) return 0;
+    /* GNU's regex fallback chooses a longest candidate before checking the
+       anchors when it fills the registers. If that candidate fails, it
+       does not shorten the match or restart the search later in the line.
+       Find the candidate without entering the engine's capture walk. */
+    if (o->unchecked_span && (o->covers || o->wflag || o->verify_selection))
+    {
+        regmatch_t candidate;
+        if (bg_re_exec (o->unchecked_span, line, llen, start, end, eflags, &candidate, o->delim)
+            && (candidate.rm_so < m->rm_so ||
+                (candidate.rm_so == m->rm_so && candidate.rm_eo > m->rm_eo)))
+            return 0;
+    }
+    return 1;
 }
 
 /* The fixed-string search within LINE[LLEN] from START, with -x and -w:
@@ -1026,7 +1059,7 @@ typedef struct {
 typedef struct {
     bg_opts *o;
     const char *name;           /* for prefixes and messages */
-    int num_width;
+    int line_width, byte_width;
     int prefix;                 /* print the file name before lines */
     bg_in in;
     size_t pos, lim;            /* the window [pos, lim) of complete lines */
@@ -1374,19 +1407,19 @@ bg_filename (bg_opts *o, const char *name)
 }
 
 static void
-bg_prefix (bg_state *st, size_t ls, off_t boff, int sep)
+bg_prefix (bg_state *st, size_t ls, off_t boff, int sep, size_t len)
 {
     bg_opts *o = st->o;
     if (st->prefix) { bg_filename (o, st->name); bg_separator (o, o->Zflag ? '\0' : sep); }
     if (o->nflag) {
-        bg_style (o, BG_LN, 1); bg_out_num (o, bg_lineno (st, ls), st->num_width); bg_style (o, BG_LN, 0);
+        bg_style (o, BG_LN, 1); bg_out_num (o, bg_lineno (st, ls), st->line_width); bg_style (o, BG_LN, 0);
         bg_separator (o, sep);
     }
     if (o->bflag) {
-        bg_style (o, BG_BN, 1); bg_out_num (o, (long long) boff, st->num_width); bg_style (o, BG_BN, 0);
+        bg_style (o, BG_BN, 1); bg_out_num (o, (long long) boff, st->byte_width); bg_style (o, BG_BN, 0);
         bg_separator (o, sep);
     }
-    if (o->initial_tab && (st->prefix || o->nflag || o->bflag)) bg_outc (o, '\t');
+    if (len && o->initial_tab && (st->prefix || o->nflag || o->bflag)) bg_outc (o, '\t');
 }
 
 /* Print the line [LS, LE) with SEP (':' selected, '-' context). MATCHING
@@ -1405,7 +1438,7 @@ bg_emit (bg_state *st, size_t ls, size_t le, int sep, int matching)
     enum bg_color match_style = sep == ':' ? BG_MS : BG_MC;
     if (!o->oflag) {
         if (!o->aflag && bg_encoding_error (o, line, llen)) { st->enc_err = 1; return; }
-        bg_prefix (st, ls, base, sep);
+        bg_prefix (st, ls, base, sep, llen);
     }
     size_t written = 0;
     if (matching && (o->oflag || (o->color && *o->sgr[match_style]))) {
@@ -1426,7 +1459,7 @@ bg_emit (bg_state *st, size_t ls, size_t le, int sep, int matching)
             if (o->oflag) {
                 if (!o->aflag && bg_encoding_error (o, line + start, length))
                 { st->enc_err = 1; o->covers = 0; return; }
-                bg_prefix (st, ls, base + start, sep);
+                bg_prefix (st, ls, base + start, sep, length);
             } else {
                 bg_style (o, line_style, 1);
                 bg_out (o, line + written, start - written);
@@ -1615,6 +1648,33 @@ bg_is_stdout (const bg_opts *o, const struct stat *st)
         && st->st_dev == o->stdout_dev && st->st_ino == o->stdout_ino;
 }
 
+static int bg_glob_any (char **globs, int n, const char *name);
+
+static void
+bg_file_summary (bg_state *st)
+{
+    bg_opts *o = st->o;
+    if (o->qflag) return;
+    if (o->lflag ? st->count > 0 : o->Lflag && st->count == 0)
+    {
+        bg_filename (o, st->name);
+        bg_outc (o, o->Zflag ? '\0' : '\n');
+    }
+    else if (o->cflag && !o->lflag && !o->Lflag)
+    {
+        if (st->prefix) { bg_filename (o, st->name); bg_separator (o, o->Zflag ? '\0' : ':'); }
+        bg_out_num (o, st->count, 0); bg_outc (o, '\n');
+    }
+}
+
+static int
+bg_digits (uintmax_t n)
+{
+    int width = 1;
+    while (n >= 10) { n /= 10; width++; }
+    return width;
+}
+
 /* grep one file (PATH, or stdin when NULL or "-"). Returns the number of
    selected lines, or -1 on an error. */
 static long
@@ -1630,8 +1690,19 @@ bg_grep_file (bg_opts *o, int parent_fd, const char *component, const char *path
     if (!is_stdin) {
         const char *base = strrchr (path, '/');
         base = base ? base + 1 : path;
-        int allowed = !o->n_rules || !o->rules[0].include;
-        for (int i = 0; i < o->n_rules; i++) {
+        int classify = o->n_rules || o->n_excl_dir || o->devices < 0 || o->skip_dirs;
+        struct stat info;
+        if (classify && fstatat (parent_fd, component ? component : path, &info, 0) != 0) {
+            bg_file_error (o, st.name, errno);
+            return -1;
+        }
+        int directory = classify && S_ISDIR (info.st_mode);
+        if (directory && (o->skip_dirs || bg_glob_any (o->excl_dir_globs, o->n_excl_dir, base)))
+            return 0;
+        if (!directory && o->devices < 0 && !S_ISREG (info.st_mode))
+            return 0;
+        int allowed = directory || !o->n_rules || !o->rules[0].include;
+        for (int i = 0; !directory && i < o->n_rules; i++) {
             /* A command-line file matches when any name suffix does: the
                whole name or a part starting right after a slash. */
             int hit = fnmatch (o->rules[i].glob, base, 0) == 0;
@@ -1644,12 +1715,6 @@ bg_grep_file (bg_opts *o, int parent_fd, const char *component, const char *path
             if (hit) allowed = o->rules[i].include;
         }
         if (!allowed) return 0;
-        if (o->devices < 0 || o->skip_dirs) {
-            struct stat stbuf;
-            if (fstatat (parent_fd, component ? component : path, &stbuf, 0) == 0 &&
-                (S_ISDIR (stbuf.st_mode) ? o->skip_dirs :
-                 o->devices < 0 && !S_ISREG (stbuf.st_mode))) return 0;
-        }
     }
     if (bg_guards_stdout (o))
     {
@@ -1670,13 +1735,17 @@ bg_grep_file (bg_opts *o, int parent_fd, const char *component, const char *path
     int have_stat = fstat (fd, &sb) == 0;
     if (have_stat && S_ISDIR (sb.st_mode))
     {
-        bg_file_error (o, path, EISDIR);
+        bg_file_error (o, st.name, EISDIR);
+        bg_file_summary (&st);
+        bg_out_flush (o);
         if (!is_stdin) close (fd);
         return -1;
     }
     if (o->initial_tab && (o->nflag || o->bflag)) {
-        intmax_t bound = have_stat && S_ISREG (sb.st_mode) ? sb.st_size : INTMAX_MAX;
-        for (; bound; bound /= 10) st.num_width++;
+        int regular = have_stat && S_ISREG (sb.st_mode);
+        uintmax_t bound = regular ? (uintmax_t) sb.st_size : INTMAX_MAX;
+        st.line_width = bg_digits (bound + regular);
+        st.byte_width = o->nflag ? st.line_width : bg_digits (bound);
     }
     st.in.fd = fd; st.in.cap = BG_BLOCK;
     st.in.base = malloc (st.in.cap + 2);
@@ -1766,16 +1835,7 @@ bg_grep_file (bg_opts *o, int parent_fd, const char *component, const char *path
         close (fd);
     free (st.in.base);
 
-    if (o->cflag && !st.err)
-    {
-        if (st.prefix) { bg_filename (o, st.name); bg_separator (o, o->Zflag ? '\0' : ':'); }
-        bg_out_num (o, st.count, 0); bg_outc (o, '\n');
-    }
-    else if (!st.err && ((o->lflag && st.count > 0) || (o->Lflag && st.count == 0)))
-    {
-        bg_filename (o, st.name);
-        bg_outc (o, o->Zflag ? '\0' : '\n');
-    }
+    if (!st.err) bg_file_summary (&st);
     bg_out_flush (o);
     /* A file or a pipe still gets the notice. /dev/null is a silent test.
        -I gives none: a NUL already skipped the file, and lines withheld for
@@ -2091,7 +2151,8 @@ bg_fold_reps (const char *pat, int ere)
         if (c == '\\' && i + 1 < n) {
             char d = pat[i + 1];
             size_t at = o;
-            out[o++] = c; out[o++] = d; i += 2;
+            size_t width = 1 + bg_char_len (pat + i + 1, n - i - 1);
+            memcpy (out + o, pat + i, width); o += width; i += width;
             if (!ere && d == '(') { if (depth == 64) { free (out); return NULL; } opens[depth++] = at; }
             if (!ere && d == ')' && depth) atom_at = opens[--depth];
             else atom_at = at;
@@ -2099,7 +2160,8 @@ bg_fold_reps (const char *pat, int ere)
             continue;
         }
         size_t at = o;
-        out[o++] = c; i++;
+        size_t width = bg_char_len (pat + i, n - i);
+        memcpy (out + o, pat + i, width); o += width; i += width;
         if (ere && c == '(') { if (depth == 64) { free (out); return NULL; } opens[depth++] = at; }
         if (ere && c == ')' && depth) atom_at = opens[--depth];
         else atom_at = at;
@@ -2110,6 +2172,15 @@ bg_fold_reps (const char *pat, int ere)
     out[o] = 0;
     if (!changed) { free (out); return NULL; }
     return out;
+}
+
+static int
+bg_repeats_anchor (const char *pat)
+{
+    return strchr (pat, '(') && strpbrk (pat, "*+{")
+        && (strchr (pat, '^') || strstr (pat, "\\<")
+            || (MB_CUR_MAX == 1 && (strstr (pat, "\\>")
+                || (!strchr (pat, '|') && (strstr (pat, "\\b") || strstr (pat, "\\B"))))));
 }
 
 /* Compile PAT with the syntax GNU grep uses for -G or -E (REG_EXTENDED):
@@ -2127,7 +2198,10 @@ bg_regcomp (regex_t *re, const char *pat, int flags)
     re->fastmap = malloc (256);
     if (!re->fastmap) return "memory exhausted";
     reg_syntax_t saved = re_set_syntax (syntax);
+    int check_anchors = bg_repeat_anchors;
+    bg_repeat_anchors = check_anchors && bg_repeats_anchor (pat);
     const char *error = re_compile_pattern (pat, strlen (pat), re);
+    bg_repeat_anchors = check_anchors;
     re_set_syntax (saved);
     if (error) { regfree (re); return error; }
     re->newline_anchor = !!(flags & REG_NEWLINE);
@@ -2249,13 +2323,15 @@ bg_setup (bg_opts *o)
 
     int flags = (ere ? REG_EXTENDED : 0) | (o->iflag ? REG_ICASE : 0) | (o->zdflag ? 0 : REG_NEWLINE);
     if (!o->Fflag && bg_check_arms (o, flags) < 0) return -1;
+    int engine = 0;
+    if (!o->Fflag)
+        for (int i = 0; i < o->n_arms; i++) engine |= bg_ere_engine_only (o, &o->arms[i]);
     if (ere)
     {
         /* What a match covers (-o, -w, colors) comes from the pattern as
            given, where the regex engine skips a misplaced operator. */
-        int spans = !o->xflag && (o->oflag || o->wflag || o->color), engine = 0;
+        int spans = !o->xflag && (o->oflag || o->wflag || o->color);
         char *given = NULL;
-        for (int i = 0; i < o->n_arms; i++) engine |= bg_ere_engine_only (o, &o->arms[i]);
         for (int i = 0; i < o->n_arms; i++)
         {
             char *plain = bg_ere_plain (&o->arms[i]);
@@ -2391,7 +2467,19 @@ bg_setup (bg_opts *o)
         char *s = bg_join_arms (o, texts);
         o->re = calloc (1, sizeof *o->re);
         if (!s || !o->re || bg_compile_one (&o->re[0], s, flags) < 0) rc = -1;
-        else { o->n_re = 1; o->re_ns = bg_compile (s, flags | REG_NOSUB); }
+        else {
+            o->n_re = 1;
+            if (!o->Fflag && (engine || o->oflag || o->wflag || o->color)
+                && bg_repeats_anchor (s)) {
+                bg_repeat_anchors = 0;
+                o->unchecked_span = bg_compile (s, flags);
+                bg_repeat_anchors = 1;
+                if (!o->unchecked_span) rc = -1;
+                o->verify_selection = engine;
+                if (engine) o->nl_safe = 0;
+            }
+            if (!o->verify_selection) o->re_ns = bg_compile (s, flags | REG_NOSUB);
+        }
         free (s);
     }
     else
@@ -2421,6 +2509,7 @@ bg_free (bg_opts *o)
     free (o->re);
     if (o->re_ns) { regfree (o->re_ns); free (o->re_ns); }
     if (o->span) { regfree (o->span); free (o->span); }
+    if (o->unchecked_span) { regfree (o->unchecked_span); free (o->unchecked_span); }
     free (o->combined);
     if (o->pcre_md) pcre2_match_data_free (o->pcre_md);
     if (o->pcre) pcre2_code_free (o->pcre);
@@ -2822,7 +2911,7 @@ grep_main (WORD_LIST *list)
     for (int i = 0; i < n_files; i++)
     {
         if (o.qflag && total > 0) break;
-        long c = o.rflag ? bg_grep_recursive (&o, AT_FDCWD, paths[i], paths[i], 0)
+        long c = o.rflag && strcmp (paths[i], "-") ? bg_grep_recursive (&o, AT_FDCWD, paths[i], paths[i], 0)
                          : bg_grep_file (&o, AT_FDCWD, paths[i], paths[i], n_files, 0);
         if (c < 0) err = 1; else total += c;
     }

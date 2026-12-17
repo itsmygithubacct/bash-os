@@ -16,3 +16,14 @@
  
  #include "shell.h"
  #include "variables.h"
+--- lib/glob/smatch.c
++++ lib/glob/smatch.c
+@@ -493,2 +493,8 @@
++  /* Match Debian's space class even when libc includes NEL in it. */
++  if (wc == 0x85 && strcmp (mbs, "space") == 0)
++    {
++      free (mbs);
++      return 0;
++    }
+   desc = wctype (mbs);
+   free (mbs);

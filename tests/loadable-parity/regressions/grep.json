@@ -449,6 +449,72 @@
         "mkdir",
         "ln"
       ]
+    },
+    {
+      "id": "r135-a1-001-optional-multibyte",
+      "kind": "parity",
+      "purpose": "An optional atom removes a whole character from the required prefix.",
+      "requires": [
+        "grep"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'caf\\ncafé\\ncaféé\\ncaf日\\ncaf€\\nplain\\n' > f\nt() { local rc=0; grep \"$@\" f || rc=$?; echo \"rc=$rc\"; }\nfor re in 'café?' 'café*' 'café{0}' 'caf日{0,2}' 'caf€{,2}' 'caf日+' 'café{2}*' 'é*' 'caf(é)?'; do\n  t -En \"$re\"; t -Ec -v \"$re\"\ndone\nt 'caf日*'\nt 'caf€\\{0,2\\}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-006-repeated-anchors",
+      "kind": "parity",
+      "purpose": "Copies of groups retain their anchors for selection and match spans.",
+      "requires": [
+        "grep"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'one\\nab\\na b\\nx y z\\nÉté à\\n' > f\nt() { local rc=0; grep \"$@\" f || rc=$?; echo \"rc=$rc\"; }\nfor re in '(\\<[a-z]){2}' '(\\<[a-z])+' '(^[a-z])+' '(\\<[a-z]+ ?){2}' '(^([a-z])){1,3}' '([a-z]\\>)+'; do\n  t -cE \"$re\"; t -oE \"$re\"\ndone\nt -o '\\(\\<[a-z]\\)\\+'\nLC_ALL=C t -cE '(\\<[a-z]){2}'\nLC_ALL=C t -nE '(\\b[a-z]){2}'\nLC_ALL=C t -nE '([[:alpha:]]\\>.){2}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-007-008-directory-operands",
+      "kind": "parity",
+      "purpose": "Reports directories and missing files, including counts and nonmatching names.",
+      "requires": [
+        "grep"
+      ],
+      "script": "mkdir d\nprintf 'foo\\n' > a\nprintf 'bar\\n' > b\nprintf 'foo\\n' > d/x.c\nt() { local rc=0; grep \"$@\" 2>err || rc=$?; cat err; echo \"rc=$rc\"; }\nt -c foo a b d\nt -cZ foo a b d\nt -L foo a b d\nt -cs foo d missing\nt --include='*.c' foo d\nt --include='*.c' foo missing d/x.c\nt --exclude='missing' foo missing\nt --exclude-dir=d foo d\nt -rc --include='*.c' foo d\nt -rc --exclude-dir=d foo d\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-009-044-recursive-stdin",
+      "kind": "parity",
+      "purpose": "Recursion preserves the stdin operand and directory errors use the input label.",
+      "requires": [
+        "grep"
+      ],
+      "script": "mkdir d\nprintf 'foo\\n' > a\nt() { local rc=0; grep \"$@\" 2>err || rc=$?; cat err; echo \"rc=$rc\"; }\nprintf 'foo\\n' | t -r foo -\nprintf 'foo\\n' | t -Rn foo a -\nprintf 'foo\\n' | t -d recurse --include=x --label=pipe -H foo -\nt foo < d\nt -c --label=pipe foo - < d\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-038-initial-tab",
+      "kind": "parity",
+      "purpose": "Line and byte fields have distinct widths and empty records omit the tab.",
+      "requires": [
+        "grep"
+      ],
+      "script": "printf 'foo\\n\\nbar\\n' > f\ngrep -Tn '' f\ngrep -Tb '' f\ngrep -THnbZ '' f\ngrep -Tnb -A1 foo f\ngrep -Tnb -o 'o' f\ngrep -Tn '' < f\ncat f | grep -Tnb ''\nprintf 'foo\\0\\0bar\\0' > z\ngrep -zTnb '' z\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r135-a1-013-space-class",
+      "kind": "parity",
+      "purpose": "NEL remains outside the POSIX space class in regex and shell patterns.",
+      "requires": [
+        "grep"
+      ],
+      "script": "export LC_ALL=C.UTF-8\ns=$'x\\u0085y'\nprintf '%s\\nx\\ty\\nx\\u2003y\\n' \"$s\" > f\ngrep -n 'x[[:space:]]y' f\ngrep -n 'x\\Sy' f\nif [[ $s == x[[:space:]]y || $s =~ x[[:space:]]y ]]; then exit 1; fi\n[[ $'x\\u2003y' == x[[:space:]]y ]]\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
