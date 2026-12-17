@@ -106,5 +106,16 @@ is 'a plain ASCII translation in a charset musl lacks (KOI8-T) is used' \
 is 'a translation that does not convert skips the catalog, as GNU does' \
   "$(run LANGUAGE=asc:de "$BX" -c 'bashgettext t Hello')" "$(cs 'Hallo')"
 
+is 'empty message ID retrieves the header' \
+  "$(run LANGUAGE=fr "$BX" -c 'bashgettext t ""')" "$(cs "$(ct ISO-8859-1)")"
+is 'OUTPUT_CHARSET applies to singular and plural catalog results' \
+  "$(run LANGUAGE=fr OUTPUT_CHARSET=ISO-8859-1 "$BX" -c 'bashgettext t Hello; printf "|"; bashgettext t "%d file" "%d files" 2')" \
+  "$(cs $'Bonjour \xe9|%d fichiers \xe0')"
+is 'explicit ASCII uses the character locale for transliteration' \
+  "$(run LANGUAGE=utf OUTPUT_CHARSET=US-ASCII "$BX" -c 'bashgettext t Hello')" "$(cs 'Grusse')"
+is 'C character locale uses its ASCII substitutions and transliterations' \
+  "$(run LANGUAGE=fr LC_CTYPE=C "$BX" -c 'bashgettext t Hello'; run LANGUAGE=ru LC_CTYPE=C "$BX" -c 'bashgettext t Hello')" \
+  "$(cs 'Bonjour ?')$(cs Privet)"
+
 echo "gettext-charset: $pass passed, $fail failed"
 ((fail == 0))

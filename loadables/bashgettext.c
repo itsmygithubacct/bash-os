@@ -80,6 +80,7 @@
 #include <iconv.h>
 
 #include "loadables.h"
+#include "iconv-translit.h"
 
 #define BGT_MAX_FILE (16UL * 1024 * 1024)
 #define BGT_MAX_NAME 255
@@ -616,6 +617,85 @@ bgt_ascii_same (const char *ncs, const char *s, size_t len)
   return 1;
 }
 
+static char *
+bgt_to_ascii (const char *charset, const char *s, size_t len, int utf8)
+{
+  char *out, *op, *ip = (char *)s;
+  unsigned char *wide;
+  size_t il = len, ol = len * 4, count;
+  iconv_t cd = iconv_open ("UTF-32LE", charset);
+
+  if (cd == (iconv_t)-1)
+    return 0;
+  wide = malloc (ol ? ol : 1);
+  if (!wide)
+    {
+      iconv_close (cd);
+      return 0;
+    }
+  op = (char *)wide;
+  if (iconv (cd, &ip, &il, &op, &ol) != 0)
+    {
+      iconv_close (cd);
+      free (wide);
+      return 0;
+    }
+  iconv_close (cd);
+  count = ((char *)op - (char *)wide) / 4;
+  out = malloc (count * 16 + 1);
+  if (!out)
+    {
+      free (wide);
+      return 0;
+    }
+  op = out;
+  for (size_t i = 0; i < count; i++)
+    {
+      const unsigned char *b = (unsigned char *)(wide + i);
+      uint32_t cp = (uint32_t)b[0] | (uint32_t)b[1] << 8
+        | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+      size_t lo = 0, hi = sizeof bic_tl / sizeof bic_tl[0];
+
+      if (cp < 128)
+        {
+          *op++ = (char)cp;
+          continue;
+        }
+      while (lo < hi)
+        {
+          size_t mid = lo + (hi - lo) / 2;
+          if (bic_tl[mid].cp < cp)
+            lo = mid + 1;
+          else
+            hi = mid;
+        }
+      if (lo < sizeof bic_tl / sizeof bic_tl[0] && bic_tl[lo].cp == cp)
+        {
+          unsigned at = utf8 ? bic_tl[lo].utf8 : bic_tl[lo].c;
+          const uint16_t *p = bic_tl_pool + at + 1;
+          int replaced = 0;
+          for (unsigned k = at ? bic_tl_pool[at] : 0; k; k--, p += 1 + *p)
+            {
+              unsigned j = 1;
+              while (j <= *p && p[j] < 128)
+                j++;
+              if (j <= *p || *p > 16)
+                continue;
+              for (j = 1; j <= *p; j++)
+                *op++ = (char)p[j];
+              replaced = 1;
+              break;
+            }
+          if (replaced)
+            continue;
+        }
+      *op++ = '?';
+    }
+  *op = '\0';
+  free (wide);
+  return out;
+}
+
 /* S (LEN bytes and the NUL that follows them inside the catalog)
    converted from catalog C's charset to the LC_CTYPE codeset. The NUL is
    converted with them, as glibc converts it, which only matters for a
@@ -634,7 +714,7 @@ static const char *
 bgt_convert1 (const struct bgt_cat *c, const char *s, size_t len)
 {
   char from[BGT_MAX_CHARSET + 4], to[BGT_MAX_CHARSET + 4], *out, *op, *nb;
-  const char *cs;
+  const char *cs, *locale_cs;
   char *ip;
   size_t il, ol, size, done;
   iconv_t cd;
@@ -643,7 +723,10 @@ bgt_convert1 (const struct bgt_cat *c, const char *s, size_t len)
     return 0;
   if (c->charset[0] == '\0')
     return s;
-  cs = nl_langinfo (CODESET);
+  locale_cs = nl_langinfo (CODESET);
+  cs = get_string_value ("OUTPUT_CHARSET");
+  if (cs == 0 || *cs == '\0')
+    cs = locale_cs;
   if (cs == 0 || *cs == '\0')
     return s;
   bgt_normcs (c->charset, strlen (c->charset), from, sizeof from);
@@ -653,6 +736,20 @@ bgt_convert1 (const struct bgt_cat *c, const char *s, size_t len)
   cd = iconv_open (cs, c->charset);
   if (cd == (iconv_t)-1)
     return bgt_ascii_same (from, s, len) ? s : 0;
+
+  if (strcmp (to, "ascii") == 0 || strcmp (to, "usascii") == 0
+      || strcmp (to, "ansix341968") == 0 || strcmp (to, "iso646") == 0
+      || strcmp (to, "iso646us") == 0)
+    {
+      iconv_close (cd);
+      out = bgt_to_ascii (c->charset, s, len,
+                         locale_cs && strcasecmp (locale_cs, "UTF-8") == 0);
+      if (!out)
+        return 0;
+      free (bgt_conv_buf);
+      bgt_conv_buf = out;
+      return out;
+    }
 
   size = len * 4 + 16;
   out = malloc (size);
@@ -953,7 +1050,7 @@ bgt_translate (const char *loc, const char *domain, const char *dir,
   char *key;
   size_t dl, kl, cl;
 
-  if (domain == 0 || msgid == 0 || *msgid == '\0')
+  if (domain == 0 || msgid == 0)
     return 0;
   dl = strlen (domain);
   if (!bgt_name_ok (domain, dl))
@@ -1117,7 +1214,7 @@ char *bashgettext_doc[] = {
   "",
   "With MSGID-PLURAL and COUNT, the form for COUNT is chosen with the",
   "catalog's Plural-Forms rule. -c CONTEXT looks the message up in CONTEXT.",
-  "The translation is converted from the catalog's charset to the locale's.",
+  "The translation is converted from the catalog's charset to OUTPUT_CHARSET or the locale's.",
   "Catalogs are only read; a file that is not a valid .mo file is skipped.",
   "",
   "Exit status: 0 when a translation was found; 1, with no output, when",
