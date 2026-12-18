@@ -163,6 +163,7 @@ strace
 strings
 su
 sudo
+sum
 sv
 swapoff
 swapon
