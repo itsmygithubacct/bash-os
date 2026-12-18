@@ -69,6 +69,8 @@
         "hostid",
         "cksum",
         "base64",
+        "basenc",
+        "numfmt",
         "sha256sum",
         "md5sum",
         "ptx"

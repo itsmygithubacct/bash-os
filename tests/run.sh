@@ -84,6 +84,7 @@ check 'file --extension reports gz and Z (r100-a3-005)' bash tests/r100-a3-005.s
 check 'file keeps DDS and FWS sentences as text (r100-a3-006)' bash tests/r100-a3-006.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
 check 'missing-locale warning: the shell only, not utilities (r134-a2-035)' bash tests/locale-warning.sh out/bash
+check 'Debian reference mapping covers every catalog loadable' python3 tests/parity-debian/inventory.py --check
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash
 check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
