@@ -10,6 +10,7 @@
         "cut",
         "dirname",
         "head",
+        "groups",
         "id",
         "ln",
         "logname",

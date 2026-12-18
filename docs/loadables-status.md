@@ -49,11 +49,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **318 loadables** (295 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 318 full-catalog entries.
+Full catalog: **319 loadables** (296 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 319 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 70 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 71 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **70 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **71 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -63,7 +63,7 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | device | 181 |
 | server | 241 |
 | desktop | 179 |
-| full | 318 |
+| full | 319 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -288,6 +288,7 @@ separate package. Fixture tests use a stand-in
 | [`git`](../loadables/git.c) | S F | [Parity](../tests/git-parity.py); [S](../tests/git-sanitize.sh); [Fz](../tests/fuzz-pack.c) | —; git | N/M | P3 | No new seven-sample timing claim. Full Git lifecycle was not rerun under ASan. |
 | [`gpu`](../loadables/gpu.c) | T F | [Contract](../tests/gpu-smoke.py); [limited](#scope-notes); [S](../tests/gpu-sanitize.sh) | —; API fixture | 58.201 / — / —; [gpu](#case-gpu), 30 passes; self-timed | P3 | Retain documented platform and deployment qualification limits; historical measurements keep their original source provenance. |
 | [`grep`](../loadables/grep.c) | C D S T F | [Parity](../tests/grep-parity.sh); [limited](#scope-notes); [S](../tests/grep-host.c) | grep; grep | 55.156 / 400.840 / 48.656; [grep-lines](#case-grep-lines), 57 passes; 2 cases total | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
+| [`groups`](../loadables/groups.c) | F | [Parity](../tests/loadable-parity/regressions/groups.json) | groups; groups | N/M | P3 | Add a matched workload and timing. |
 | [`gzip`](../loadables/gzip.c) | C D S T F | [Parity](../tests/gnu-command-compat.py); [limited](#scope-notes); [S](../tests/gnu-command-sanitize.sh) | gzip; GNU gzip | N/M | P3 | Decide required option scope; see limitations. |
 | [`halt`](../loadables/halt.c) | D S F | [Contract](../docs/sol-halt.md); [limited](#scope-notes); [S](../tests/sol-halt-build.sh) | halt; halt | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | `head`* | P C D S T F | [Parity](../tests/head-sed-parity.py); [limited](#scope-notes); [S](../tests/head-sed-sanitize.sh) | head; head | 8.272 / 58.363 / 49.007; [head](#case-head), 78 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |

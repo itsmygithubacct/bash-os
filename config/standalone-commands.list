@@ -184,6 +184,7 @@ yes
 install
 shred
 mknod
+groups
 shuf
 tac
 tail

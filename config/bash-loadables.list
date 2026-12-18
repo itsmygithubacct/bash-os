@@ -274,6 +274,7 @@ yes|yes [STRING]...
 install|install [OPTION]... SOURCE... DEST
 shred|shred [OPTION]... FILE...
 mknod|mknod [OPTION]... NAME TYPE [MAJOR MINOR]
+groups|groups [USER...]
 coreutils|coreutils
 bsdgames|bsdgames
 

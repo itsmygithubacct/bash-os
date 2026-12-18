@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `groups` runs directly in full builds and reports missing group names while printing numeric IDs.
 - `namei` lists pathname components, modes, owners and symbolic link targets.
 - `stat` prints `UNKNOWN` for unmapped user and group names.
 - Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
