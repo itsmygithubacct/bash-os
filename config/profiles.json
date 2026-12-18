@@ -168,6 +168,7 @@
       "uptime",
       "lsof",
       "who",
+      "users",
       "w",
       "signal",
       "hostid",
@@ -251,6 +252,7 @@
       "uptime",
       "lsof",
       "who",
+      "users",
       "w",
       "signal",
       "hostid"
@@ -322,6 +324,7 @@
       "uptime",
       "lsof",
       "who",
+      "users",
       "w",
       "zlib",
       "zcat",

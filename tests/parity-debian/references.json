@@ -65,6 +65,7 @@
         "pr",
         "tac",
         "expr",
+        "users",
         "who",
         "timeout",
         "hostid",

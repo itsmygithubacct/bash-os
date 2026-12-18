@@ -8,6 +8,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - Commands `ncal`, `ul` and `colcrt`.
+- Command `users`: the login names on one sorted line, from a utmp file or the current login list, as on Debian.
 - Command `numfmt` on its own, as on Debian, where it was only `coreutils numfmt`.
 - Command `basenc`: base64, base64url, base32, base32hex, base16, base2 and Z85, as on Debian.
 - Commands `sum`, `sha1sum`, `sha224sum`, `sha384sum`, `sha512sum`, `b2sum` and `base32`, as on Debian, sharing the cksum, sha256sum and basenc code.

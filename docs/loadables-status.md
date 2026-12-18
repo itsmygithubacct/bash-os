@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **322 loadables** (299 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 322 full-catalog entries.
+Full catalog: **323 loadables** (300 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 323 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 74 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 75 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **74 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **75 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 110 |
-| device | 183 |
-| server | 243 |
-| desktop | 183 |
-| full | 322 |
+| device | 184 |
+| server | 244 |
+| desktop | 184 |
+| full | 323 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -471,6 +471,7 @@ separate package. Fixture tests use a stand-in
 | [`unlz4`](../loadables/unlz4.c) | S T F | Build/help | —; unlz4 (missing) | N/M | P3 | Add behavioral fixtures, then timing. |
 | [`uptime`](../loadables/uptime.c) | D S T F | [Contract](../tests/uptime-check.sh) | uptime; uptime | 8.099 / INVALID / 123.802; [uptime](#case-uptime), 108 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`userdb`](../loadables/userdb.c) | S F | [Contract](../tests/userdb-records.py); [S](../tests/userdb-sanitize.sh) | —; getent | 43.921 / — / —; [userdb-lookup](#case-userdb-lookup), 58 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`users`](../loadables/users.c) | D S T F | [Parity](../tests/loadable-parity/regressions/users.json) | —; users (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`utf8`](../loadables/utf8.c) | T F | [Parity](../tests/loadable-parity/regressions/utf8.json); [S](../tests/helper-sanitize.sh) | —; Python Unicode / grapheme library | 10.202 / — / —; [utf8-length-grapheme](#case-utf8-length-grapheme), 128 passes; self-timed; 2 cases total | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`utmp`](../loadables/utmp.c) | D S F | [Contract](../tests/system-smoke.sh) | who; utmpdump / who | 66.585 / — / —; [utmp-dump](#case-utmp-dump), 10 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`uudecode`](../loadables/uudecode.c) | C D S T F | [Bench checked](#case-uudecode) | uudecode; uudecode (missing) | 36.842 / 100.351 / —; [uudecode](#case-uudecode), 59 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

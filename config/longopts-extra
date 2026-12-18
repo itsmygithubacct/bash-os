@@ -110,6 +110,7 @@ watch: color no-color differences help interval beep errexit chgexit equexit exe
 wc: bytes chars lines words files0-from max-line-length total help version
 whatis: debug verbose regex wildcard long sections section=sections systems manpath locale config-file help usage version
 whiptail: backtitle cancel-button checklist clear default-item defaultno fb fullbuttons gauge help infobox inputbox menu msgbox no-button nocancel noitem notags ok-button output-fd passwordbox radiolist scrolltext separate-output textbox title topleft version yes-button yesno
+users: help version
 who: all boot count dead heading login lookup message mesg process runlevel short time users writable help version
 whoami: help version
 xargs: null arg-file delimiter eof replace max-lines max-args open-tty interactive no-run-if-empty max-chars verbose show-limits exit max-procs process-slot-var version help

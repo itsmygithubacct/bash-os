@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "loadable": "users",
+  "reference": "Runnable cases compare the builtin with the system GNU coreutils users on the same private utmp files. The Bash printf encoder writes the Linux glibc 384-byte utmp record. A missing or unreadable file is an empty list.",
+  "coverage": [
+    "Sorted login names, repeated logins, trimmed padding, and ignored non-user records.",
+    "An empty user field still takes a place in the sorted line.",
+    "A missing file, an empty file, a directory, and a dash name print nothing.",
+    "Extra operands, a short option, an option argument, and POSIXLY_CORRECT."
+  ],
+  "exclusions": [
+    "With no FILE, or with FILE spelled /var/run/utmp, users reads the current login list through libsystemd when that library is present. These cases always pass some other FILE, or an option error, so a live seat is not required.",
+    "No records are written to the host utmp or to a login session."
+  ],
+  "cases": [
+    {
+      "id": "sorted-logins",
+      "kind": "parity",
+      "purpose": "Sort user names, repeat a second login, drop boot, login, and empty-user records, keep a dead pid, and ignore a short tail.",
+      "requires": ["users"],
+      "script": "zpad() { local n=$1 i; for ((i=0;i<n;i++)); do printf '\\000'; done; }\nle() { local v=$1 n=$2 i b; for ((i=0;i<n;i++)); do printf -v b '\\\\%03o' \"$(( (v >> (8*i)) & 255 ))\"; printf '%b' \"$b\"; done; }\nfield() { printf '%s' \"$1\"; zpad \"$(( $2 - ${#1} ))\"; }\nrecord() {\n le \"$1\" 2; zpad 2; le \"${6:-1234}\" 4\n field \"$3\" 32; field \"${5:-}\" 4; field \"$2\" 32; field \"$4\" 256\n le 0 2; le 0 2; zpad 4\n le 946684800 4; zpad 40\n}\nrecord 7 carol tty1 '' > names.utmp\nrecord 7 alice tty2 '' >> names.utmp\nrecord 7 bob tty3 '' >> names.utmp\nrecord 2 x boot '' >> names.utmp\nrecord 7 alice tty4 '' >> names.utmp\nrecord 6 login tty5 '' >> names.utmp\nrecord 7 '' empty tty6 '' >> names.utmp\nrecord 7 'dave   ' tty7 '' >> names.utmp\nrecord 7 zed tty8 '' '' 999999 >> names.utmp\nprintf '\\007\\000' >> names.utmp\nusers names.utmp",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "blank-name",
+      "kind": "parity",
+      "purpose": "A user field of only spaces is an empty name and sorts first.",
+      "requires": ["users"],
+      "script": "zpad() { local n=$1 i; for ((i=0;i<n;i++)); do printf '\\000'; done; }\nle() { local v=$1 n=$2 i b; for ((i=0;i<n;i++)); do printf -v b '\\\\%03o' \"$(( (v >> (8*i)) & 255 ))\"; printf '%b' \"$b\"; done; }\nfield() { printf '%s' \"$1\"; zpad \"$(( $2 - ${#1} ))\"; }\nrecord() {\n le \"$1\" 2; zpad 2; le \"${6:-1234}\" 4\n field \"$3\" 32; field \"${5:-}\" 4; field \"$2\" 32; field \"$4\" 256\n le 0 2; le 0 2; zpad 4\n le 946684800 4; zpad 40\n}\nrecord 7 '   ' tty9 '' > spaced.utmp\nrecord 7 ann tty1 '' >> spaced.utmp\nusers spaced.utmp",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "empty-file",
+      "kind": "parity",
+      "purpose": "An explicit empty utmp file prints nothing.",
+      "requires": ["users"],
+      "script": ": > empty.utmp\nusers empty.utmp",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-file",
+      "kind": "parity",
+      "purpose": "A missing utmp path prints nothing and succeeds.",
+      "requires": ["users"],
+      "script": "users missing.utmp",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "directory",
+      "kind": "parity",
+      "purpose": "A directory path is not a utmp file and prints nothing.",
+      "requires": ["users"],
+      "script": "mkdir nest\nusers nest",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "dash-name",
+      "kind": "parity",
+      "purpose": "A single dash is a file name, not an option.",
+      "requires": ["users"],
+      "script": "users -",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "end-of-options",
+      "kind": "parity",
+      "purpose": "A double dash ends options so the following word is the utmp file.",
+      "requires": ["users"],
+      "script": "zpad() { local n=$1 i; for ((i=0;i<n;i++)); do printf '\\000'; done; }\nle() { local v=$1 n=$2 i b; for ((i=0;i<n;i++)); do printf -v b '\\\\%03o' \"$(( (v >> (8*i)) & 255 ))\"; printf '%b' \"$b\"; done; }\nfield() { printf '%s' \"$1\"; zpad \"$(( $2 - ${#1} ))\"; }\nrecord() {\n le \"$1\" 2; zpad 2; le \"${6:-1234}\" 4\n field \"$3\" 32; field \"${5:-}\" 4; field \"$2\" 32; field \"$4\" 256\n le 0 2; le 0 2; zpad 4\n le 946684800 4; zpad 40\n}\nrecord 7 carol tty1 '' > names.utmp\nrecord 7 alice tty2 '' >> names.utmp\nusers -- names.utmp",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "extra-operand",
+      "kind": "parity",
+      "purpose": "A second file is an extra operand.",
+      "requires": ["users"],
+      "script": "users one two",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "short-option",
+      "kind": "parity",
+      "purpose": "A clustered short option is rejected at its first letter.",
+      "requires": ["users"],
+      "script": "users -abc",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "help-argument",
+      "kind": "parity",
+      "purpose": "Help takes no argument.",
+      "requires": ["users"],
+      "script": "users --help=no",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "posixly-correct",
+      "kind": "parity",
+      "purpose": "With POSIXLY_CORRECT, a later option word is another operand.",
+      "requires": ["users"],
+      "script": "POSIXLY_CORRECT=1 users names.utmp --help",
+      "expected_status": 1,
+      "stderr": "exact"
+    }
+  ]
+}

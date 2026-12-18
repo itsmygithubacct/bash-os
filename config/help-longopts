@@ -94,6 +94,7 @@ unlink: version help
 uptime: pretty since version help
 vmstat: version
 wc: bytes chars max-line-length words
+users: help version
 who: all boot dead heading login lookup mesg message process runlevel short time users version writable help
 whoami: version
 xargs: arg-file= delimiter= exit interactive max-args= max-chars= max-lines= max-procs= no-run-if-empty null replace= verbose version help
