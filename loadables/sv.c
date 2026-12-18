@@ -262,14 +262,25 @@ bsv_path (char *out, size_t out_sz, const char *base, const char *name,
 static int
 bsv_writef (const char *path, const char *fmt, ...)
 {
-  FILE *f = fopen (path, "w");
+  /* Write a new file and rename it into place, so that a reader (sv
+     status, the supervisor check, a script) sees the old contents or the
+     new ones, never an empty file between the truncation and the write. */
+  char tmp[600];
+  if (snprintf (tmp, sizeof tmp, "%s.tmp.%ld", path, (long) getpid ())
+      >= (int) sizeof tmp)
+    return -1;
+  FILE *f = fopen (tmp, "w");
   if (!f) return -1;
   va_list ap;
   va_start (ap, fmt);
   int rc = vfprintf (f, fmt, ap);
   va_end (ap);
-  if (fclose (f) != 0) return -1;
-  return rc < 0 ? -1 : 0;
+  if (fclose (f) != 0 || rc < 0 || rename (tmp, path) != 0)
+    {
+      unlink (tmp);
+      return -1;
+    }
+  return 0;
 }
 
 static int
