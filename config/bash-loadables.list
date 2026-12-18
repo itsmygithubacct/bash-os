@@ -340,6 +340,8 @@ gpu|gpu COMMAND [ARGUMENT ...]
 ptybroker|Persistent local raw PTYs with bounded native I/O
 
 # GNU-compatible command names
+base32|base32 [-di] [-w COLS] [FILE]
+basenc|basenc ENCODING [-di] [-w COLS] [FILE]
 base64|base64 [-di] [-w COLS] [FILE]
 sha1sum|sha1sum [-bctwz] [--tag] [FILE...]
 sha224sum|sha224sum [-bctwz] [--tag] [FILE...]

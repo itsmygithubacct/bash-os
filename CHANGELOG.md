@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
 - Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
 - Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.
 - `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.

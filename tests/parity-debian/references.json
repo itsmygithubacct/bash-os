@@ -68,6 +68,8 @@
         "timeout",
         "hostid",
         "cksum",
+        "base32",
+        "basenc",
         "base64",
         "sha1sum",
         "sha224sum",

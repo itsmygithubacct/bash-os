@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **315 loadables** (292 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 315 full-catalog entries.
+Full catalog: **317 loadables** (294 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 317 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 67 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 69 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **67 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **69 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 105 |
-| device | 178 |
-| server | 238 |
-| desktop | 176 |
-| full | 315 |
+| core | 107 |
+| device | 180 |
+| server | 240 |
+| desktop | 178 |
+| full | 317 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -189,8 +189,10 @@ separate package. Fixture tests use a stand-in
 | [`auth`](../loadables/auth.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | —; API fixture | 61.420 / — / —; [auth-policy-parse](#case-auth-policy-parse), 11 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`awk`](../loadables/awk.c) | S T F | [Parity](../tests/large-smoke.py); [S](../tests/large-sanitize.sh) | awk; awk | 71.547 / 146.081 / 76.655; [awk](#case-awk), 13 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`b2sum`](../loadables/b2sum.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/b2sum.json) | —; b2sum (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`base32`](../loadables/base32.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/base32.json) | —; base32 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`base64`](../loadables/base64.c) | C D S T F | [Parity](../tests/gnu-command-compat.py); [limited](#scope-notes); [S](../tests/gnu-command-sanitize.sh) | base64; GNU coreutils | N/M | P3 | Decide required option scope; see limitations. |
 | `basename`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/basename.json) | basename; basename | 3.641 / 85.311 / 72.291; [basename](#case-basename), 121 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`basenc`](../loadables/basenc.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/basenc.json) | —; basenc (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`bashbase64`](../loadables/bashbase64.c) | D S F | [Parity](../tests/loadable-parity/regressions/bashbase64.json) | base64; base64 | 9.783 / 68.918 / 54.979; [bashbase64](#case-bashbase64), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`bashclear`](../loadables/bashclear.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/bashclear.json); [limited](#scope-notes) | clear; ncurses clear | N/M | P3 | Decide required option scope; see limitations. |
 | [`bashclock`](../loadables/bashclock.c) | D S F | [Bench checked](#case-bashclock-sleep) | —; Bash EPOCHREALTIME / Python time | 11.268 / 101.577 / 86.586; [bashclock-sleep](#case-bashclock-sleep), 126 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

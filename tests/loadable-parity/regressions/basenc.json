@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "loadable": "basenc",
+  "reference": "Host basenc from GNU coreutils.",
+  "coverage": [
+    "Encode or decode Base64, Base32, hexadecimal, bit strings or Z85."
+  ],
+  "exclusions": [
+    "Exhaustive malformed input combinations."
+  ],
+  "cases": [
+    {
+      "id": "base64",
+      "kind": "parity",
+      "purpose": "Compare base64 behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base64",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base64-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base64-roundtrip behavior.",
+      "script": "printf abcd | basenc --base64 | basenc -d --base64",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base64url",
+      "kind": "parity",
+      "purpose": "Compare base64url behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base64url",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base64url-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base64url-roundtrip behavior.",
+      "script": "printf abcd | basenc --base64url | basenc -d --base64url",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base32",
+      "kind": "parity",
+      "purpose": "Compare base32 behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base32",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base32-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base32-roundtrip behavior.",
+      "script": "printf abcd | basenc --base32 | basenc -d --base32",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base32hex",
+      "kind": "parity",
+      "purpose": "Compare base32hex behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base32hex",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base32hex-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base32hex-roundtrip behavior.",
+      "script": "printf abcd | basenc --base32hex | basenc -d --base32hex",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base16",
+      "kind": "parity",
+      "purpose": "Compare base16 behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base16",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base16-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base16-roundtrip behavior.",
+      "script": "printf abcd | basenc --base16 | basenc -d --base16",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base2msbf",
+      "kind": "parity",
+      "purpose": "Compare base2msbf behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base2msbf",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base2msbf-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base2msbf-roundtrip behavior.",
+      "script": "printf abcd | basenc --base2msbf | basenc -d --base2msbf",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base2lsbf",
+      "kind": "parity",
+      "purpose": "Compare base2lsbf behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --base2lsbf",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "base2lsbf-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare base2lsbf-roundtrip behavior.",
+      "script": "printf abcd | basenc --base2lsbf | basenc -d --base2lsbf",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "z85",
+      "kind": "parity",
+      "purpose": "Compare z85 behavior.",
+      "script": "printf \"\\377\\000ab\" | basenc --z85",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "z85-roundtrip",
+      "kind": "parity",
+      "purpose": "Compare z85-roundtrip behavior.",
+      "script": "printf abcd | basenc --z85 | basenc -d --z85",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "z85-short",
+      "kind": "parity",
+      "purpose": "Compare z85-short behavior.",
+      "script": "printf abc | basenc --z85",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "missing",
+      "kind": "parity",
+      "purpose": "Compare missing behavior.",
+      "script": "basenc </dev/null",
+      "requires": [
+        "basenc"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "loadable": "base32",
+  "reference": "Host base32 from GNU coreutils.",
+  "coverage": [
+    "Encode or decode Base32."
+  ],
+  "exclusions": [
+    "Exhaustive malformed input combinations."
+  ],
+  "cases": [
+    {
+      "id": "encode",
+      "kind": "parity",
+      "purpose": "Compare encode behavior.",
+      "script": "printf foo | base32",
+      "requires": [
+        "base32"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "decode",
+      "kind": "parity",
+      "purpose": "Compare decode behavior.",
+      "script": "printf MZXW6=== | base32 -d",
+      "requires": [
+        "base32"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "unpadded",
+      "kind": "parity",
+      "purpose": "Compare unpadded behavior.",
+      "script": "printf MZXW6 | base32 -d",
+      "requires": [
+        "base32"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "garbage",
+      "kind": "parity",
+      "purpose": "Compare garbage behavior.",
+      "script": "printf MZX!W6=== | base32 -di",
+      "requires": [
+        "base32"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "wrap",
+      "kind": "parity",
+      "purpose": "Compare wrap behavior.",
+      "script": "printf abcdefgh | base32 -w3",
+      "requires": [
+        "base32"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "fill-bits",
+      "kind": "parity",
+      "purpose": "Compare fill-bits behavior.",
+      "script": "printf MZ====== | base32 -d",
+      "requires": [
+        "base32"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    }
+  ]
+}

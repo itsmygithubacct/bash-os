@@ -24,6 +24,8 @@ apropos
 ar
 at
 awk
+base32
+basenc
 base64
 basename
 batch

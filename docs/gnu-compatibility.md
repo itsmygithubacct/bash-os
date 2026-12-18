@@ -7,6 +7,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 
 | Command | Supported interface |
 |---|---|
+| `base32`, `basenc` | Streaming encoding and decoding with wrapping and optional garbage filtering. `basenc` supports Base64, Base64url, Base32, Base32hex, Base16, both bit orders and Z85. |
 | `base64` | Encode or decode a file or stdin with `-d`, `-i`, `-w`, their long names, clustered short options, and `--`. Encoding wraps at 76 columns by default. `-w0` disables wrapping and the final newline. Decoding accepts concatenated padded groups, reports invalid input, and preserves binary bytes. |
 | `b2sum` | BLAKE2b checksums with configurable digest length, tagged output and verification. |
 | `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum` | Files or stdin; text/binary markers, `--tag`, `-z`, escaped filenames, and `-c` verification of GNU and BSD checksum files. Check mode supports `--quiet`, `--status`, `--warn`, `--strict`, and `--ignore-missing`. |
