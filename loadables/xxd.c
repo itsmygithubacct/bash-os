@@ -2,7 +2,7 @@
 /* Byte-oriented hex dumps and reconstruction. */
 #include <config.h>
 #include <stdio.h>
-#include <stdint.h>
+#include <unistd.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,7 +162,21 @@ xxd_builtin (WORD_LIST *list)
 
   const char *src = list ? list->word->word : "-";
   const char *dst = list && list->next ? list->next->word->word : "-";
-  FILE *in = !strcmp (src, "-") ? stdin : fopen (src, "rb");
+  /* Keep EOF and buffered data local to this invocation. */
+  int use_stdin = !strcmp (src, "-");
+  FILE *in;
+  if (use_stdin)
+    {
+      int fd = dup (STDIN_FILENO);
+      in = fd < 0 ? NULL : fdopen (fd, "rb");
+      if (!in && fd >= 0)
+        {
+          int saved = errno;
+          close (fd);
+          errno = saved;
+        }
+    }
+  else in = fopen (src, "rb");
   if (!in) { builtin_error ("%s: %s", src, strerror (errno)); return 2; }
   FILE *out = stdout;
   if (strcmp (dst, "-"))
@@ -172,7 +186,7 @@ xxd_builtin (WORD_LIST *list)
       if (!out)
         {
           builtin_error ("%s: %s", dst, strerror (errno));
-          if (in != stdin) fclose (in);
+          fclose (in);
           return 3;
         }
     }
@@ -191,7 +205,7 @@ xxd_builtin (WORD_LIST *list)
   if (mode == INCLUDE || mode == PLAIN)
     {
       char *ident = NULL;
-      if (mode == INCLUDE && (name || in != stdin))
+      if (mode == INCLUDE && (name || !use_stdin))
         {
           const char *s = name ? name : src;
           ident = xmalloc (strlen (s) + 3);
@@ -237,7 +251,8 @@ xxd_builtin (WORD_LIST *list)
     }
 done:
   if (ferror (in)) status = 2;
-  if (in != stdin) fclose (in);
+  if (use_stdin) fflush (in);
+  fclose (in);
   if (fflush (out) || ferror (out)) status = 3;
   if (out != stdout && fclose (out)) status = 3;
   return status;

@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `xxd` reads fresh input after a previous invocation reached end of file.
 - Core and larger profiles include `xxd` for hex dumps and binary reconstruction.
 - Desktop and full builds now accept `getopt` as a name for the `opt` parser.
 - The full build exposes `numfmt` and `shuf` directly as builtins.

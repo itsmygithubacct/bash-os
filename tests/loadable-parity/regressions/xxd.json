@@ -162,6 +162,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "stdin-after-eof",
+      "kind": "parity",
+      "purpose": "Read a new pipeline after an empty reverse dump in the same shell.",
+      "script": "xxd -r -p </dev/null; printf 610062ff | xxd -r -p | xxd -p",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
