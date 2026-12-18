@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* GNU/BSD checksum files shared by sha256sum and md5sum. The includer
+/* GNU/BSD checksum files shared by SHA and MD5 commands. The includer
    defines SUM_NAME, SUM_TAG, SUM_HEX and the SUM_CTX/SUM_* hash calls. */
 #ifndef BASHOS_SUM_FILE_H
 #define BASHOS_SUM_FILE_H
@@ -15,7 +15,7 @@
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 
-#define SUM_MAX_HEX 64
+#define SUM_MAX_HEX 128
 
 /* GNU's name for a checksum list or a listed file in a diagnostic: quoted
    only when needed, and standard input (a list read from "-") called

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "loadable": "sha224sum",
+  "reference": "Host sha224sum from GNU coreutils.",
+  "coverage": [
+    "Standard input, tagged output and checksum verification."
+  ],
+  "exclusions": [
+    "Exhaustive invalid input diagnostics."
+  ],
+  "cases": [
+    {
+      "id": "stdin",
+      "kind": "parity",
+      "purpose": "Compare SHA224 stdin behavior.",
+      "script": "printf abc | sha224sum",
+      "requires": [
+        "sha224sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "parity",
+      "purpose": "Compare SHA224 tag behavior.",
+      "script": "sha224sum --tag /dev/null",
+      "requires": [
+        "sha224sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify",
+      "kind": "parity",
+      "purpose": "Compare SHA224 verify behavior.",
+      "script": "printf abc > data; sha224sum data > sums; sha224sum -c sums",
+      "requires": [
+        "sha224sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mismatch",
+      "kind": "parity",
+      "purpose": "Compare SHA224 mismatch behavior.",
+      "script": "printf abc > data; sha224sum --tag data > sums; printf x > data; sha224sum -c --status sums",
+      "requires": [
+        "sha224sum"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    }
+  ]
+}

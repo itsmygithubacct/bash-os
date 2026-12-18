@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **310 loadables** (287 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 310 full-catalog entries.
+Full catalog: **314 loadables** (291 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 314 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 62 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 66 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **62 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **66 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 100 |
-| device | 173 |
-| server | 233 |
-| desktop | 171 |
-| full | 310 |
+| core | 104 |
+| device | 177 |
+| server | 237 |
+| desktop | 175 |
+| full | 314 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -402,7 +402,11 @@ separate package. Fixture tests use a stand-in
 | `setpgid`* | D S F | [Contract](../tests/sol-setpgid-check.py); [limited](#scope-notes); [S](../tests/sol-setpgid-build-ubsan.sh) | —; Python os.setpgid | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`setsid`](../loadables/setsid.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/setsid.json); [S](../tests/system-process-sanitize.sh) | setsid; setsid | 41.821 / 78.786 / 66.349; [setsid](#case-setsid), 76 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`sftp`](../loadables/sftp.c) | S F | [Parity](../tests/loadable-parity/regressions/sftp.json) | —; sftp | 71.368 / — / —; [sftp-openssh-get](#case-sftp-openssh-get), 10 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`sha1sum`](../loadables/sha1sum.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/sha1sum.json) | sha1sum; sha1sum (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`sha224sum`](../loadables/sha224sum.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/sha224sum.json) | —; sha224sum (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`sha256sum`](../loadables/sha256sum.c) | C D S T F | [Parity](../tests/gnu-command-compat.py); [limited](#scope-notes); [S](../tests/gnu-command-sanitize.sh) | sha256sum; GNU coreutils | N/M | P3 | Decide required option scope; see limitations. |
+| [`sha384sum`](../loadables/sha384sum.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/sha384sum.json) | —; sha384sum (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`sha512sum`](../loadables/sha512sum.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/sha512sum.json) | sha512sum; sha512sum (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`shred`](../loadables/shred.c) | F | [Parity](../tests/loadable-parity/regressions/shred.json) | shred; shred (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`shuf`](../loadables/shuf.c) | F | [Parity](../tests/loadable-parity/regressions/shuf.json) | shuf; shuf (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`signal`](../loadables/signal.c) | D S F | [Parity](../tests/loadable-parity/regressions/signal.json); [S](../tests/system-process-sanitize.sh) | kill; kill -l / Bash kill | 4.125 / 93.663 / 75.454; [signal](#case-signal), 123 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |

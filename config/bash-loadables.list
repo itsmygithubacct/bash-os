@@ -341,6 +341,10 @@ ptybroker|Persistent local raw PTYs with bounded native I/O
 
 # GNU-compatible command names
 base64|base64 [-di] [-w COLS] [FILE]
+sha1sum|sha1sum [-bctwz] [--tag] [FILE...]
+sha224sum|sha224sum [-bctwz] [--tag] [FILE...]
+sha384sum|sha384sum [-bctwz] [--tag] [FILE...]
+sha512sum|sha512sum [-bctwz] [--tag] [FILE...]
 sha256sum|sha256sum [-bctwz] [--tag] [FILE...]
 md5sum|md5sum [-bctwz] [--tag] [FILE...]
 iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]

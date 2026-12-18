@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "loadable": "sha1sum",
+  "reference": "Host sha1sum from GNU coreutils.",
+  "coverage": [
+    "Standard input, tagged output and checksum verification."
+  ],
+  "exclusions": [
+    "Exhaustive invalid input diagnostics."
+  ],
+  "cases": [
+    {
+      "id": "stdin",
+      "kind": "parity",
+      "purpose": "Compare SHA1 stdin behavior.",
+      "script": "printf abc | sha1sum",
+      "requires": [
+        "sha1sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "parity",
+      "purpose": "Compare SHA1 tag behavior.",
+      "script": "sha1sum --tag /dev/null",
+      "requires": [
+        "sha1sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify",
+      "kind": "parity",
+      "purpose": "Compare SHA1 verify behavior.",
+      "script": "printf abc > data; sha1sum data > sums; sha1sum -c sums",
+      "requires": [
+        "sha1sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mismatch",
+      "kind": "parity",
+      "purpose": "Compare SHA1 mismatch behavior.",
+      "script": "printf abc > data; sha1sum --tag data > sums; printf x > data; sha1sum -c --status sums",
+      "requires": [
+        "sha1sum"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    }
+  ]
+}

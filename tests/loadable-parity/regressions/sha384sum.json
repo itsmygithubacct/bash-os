@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "loadable": "sha384sum",
+  "reference": "Host sha384sum from GNU coreutils.",
+  "coverage": [
+    "Standard input, tagged output and checksum verification."
+  ],
+  "exclusions": [
+    "Exhaustive invalid input diagnostics."
+  ],
+  "cases": [
+    {
+      "id": "stdin",
+      "kind": "parity",
+      "purpose": "Compare SHA384 stdin behavior.",
+      "script": "printf abc | sha384sum",
+      "requires": [
+        "sha384sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "parity",
+      "purpose": "Compare SHA384 tag behavior.",
+      "script": "sha384sum --tag /dev/null",
+      "requires": [
+        "sha384sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify",
+      "kind": "parity",
+      "purpose": "Compare SHA384 verify behavior.",
+      "script": "printf abc > data; sha384sum data > sums; sha384sum -c sums",
+      "requires": [
+        "sha384sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mismatch",
+      "kind": "parity",
+      "purpose": "Compare SHA384 mismatch behavior.",
+      "script": "printf abc > data; sha384sum --tag data > sums; printf x > data; sha384sum -c --status sums",
+      "requires": [
+        "sha384sum"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    }
+  ]
+}

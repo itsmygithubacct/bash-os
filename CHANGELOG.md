@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
 - `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
 - `xxd` supports EBCDIC display with `-E` and color selection with `-R`.
 - The full build exposes `install`, `shred` and `mknod` as builtins.

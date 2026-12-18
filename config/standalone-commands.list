@@ -151,6 +151,10 @@ seq
 setfacl
 setsid
 sftp
+sha1sum
+sha224sum
+sha384sum
+sha512sum
 sha256sum
 slabtop
 sleep

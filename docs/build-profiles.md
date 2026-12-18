@@ -9,11 +9,11 @@ choice, not a runtime disable list.
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,364,160 | GNU Bash alone |
 | 1 | `pure` | 28 | 1,447,520 | Small baseline of POSIX utilities |
-| 2 | `core` | 100 | 2,067,616 | Everyday files, text processing, processes and `xxd` |
-| 3 | `device` | 173 | 2,734,528 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 233 | — | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 171 | — | Core plus `getopt`, editors, terminal graphics and interactive tools |
-| 5 | `full` | 310 | — | Includes `numfmt`, `shuf`, `nproc`, `fmt`, `tsort` `yes`, `install`, `shred` and `mknod` via `coreutils`; optional integrations selected separately |
+| 2 | `core` | 104 | 2,067,616 | Everyday files, text processing, processes and `xxd` |
+| 3 | `device` | 177 | 2,734,528 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 237 | — | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 175 | — | Core plus `getopt`, editors, terminal graphics and interactive tools |
+| 5 | `full` | 314 | — | Includes `numfmt`, `shuf`, `nproc`, `fmt`, `tsort`, `yes`, `install`, `shred` and `mknod` via `coreutils`; optional integrations selected separately |
 
 Sizes are historical stripped x86-64 builds with GCC 14.2 and the default flags. See the
 [benchmarks](../bench/README.md) for static sizes, startup and resident memory.

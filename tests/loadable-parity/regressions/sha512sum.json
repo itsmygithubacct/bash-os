@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "loadable": "sha512sum",
+  "reference": "Host sha512sum from GNU coreutils.",
+  "coverage": [
+    "Standard input, tagged output and checksum verification."
+  ],
+  "exclusions": [
+    "Exhaustive invalid input diagnostics."
+  ],
+  "cases": [
+    {
+      "id": "stdin",
+      "kind": "parity",
+      "purpose": "Compare SHA512 stdin behavior.",
+      "script": "printf abc | sha512sum",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "parity",
+      "purpose": "Compare SHA512 tag behavior.",
+      "script": "sha512sum --tag /dev/null",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify",
+      "kind": "parity",
+      "purpose": "Compare SHA512 verify behavior.",
+      "script": "printf abc > data; sha512sum data > sums; sha512sum -c sums",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mismatch",
+      "kind": "parity",
+      "purpose": "Compare SHA512 mismatch behavior.",
+      "script": "printf abc > data; sha512sum --tag data > sums; printf x > data; sha512sum -c --status sums",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    }
+  ]
+}

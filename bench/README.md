@@ -1,6 +1,6 @@
 # bench — bash-os against busybox and against bash with the GNU userland
 
-The [loadable status table](../docs/loadables-status.md) covers the 310 full-catalog
+The [loadable status table](../docs/loadables-status.md) covers the 314 full-catalog
 loadables and lists two optional integrations separately. It recommends the
 next work from correctness checks and historical individual timings.
 Its [CSV](../docs/loadables-status.csv) supports filtering by profile and status.
