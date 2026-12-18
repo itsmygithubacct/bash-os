@@ -49,11 +49,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **307 loadables** (284 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 307 full-catalog entries.
+Full catalog: **310 loadables** (287 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 310 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 59 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 62 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **59 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **62 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -63,7 +63,7 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | device | 173 |
 | server | 233 |
 | desktop | 171 |
-| full | 307 |
+| full | 310 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -298,6 +298,7 @@ separate package. Fixture tests use a stand-in
 | [`iconv`](../loadables/iconv.c) | C D S T F | [Parity](../tests/gnu-command-compat.py) | —; iconv (missing) | N/M | P3 | Add a matched workload and timing. |
 | `id`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/id.json) | id; id | 5.229 / 89.174 / 90.460; [id-user](#case-id-user), 108 passes; 3 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`index`](../loadables/index.c) | S F | [Parity](../tests/sol-index-check.py); [limited](#scope-notes); [S](../tests/sol-index-sanitize.sh) | —; git update-index | 78.713 / — / 40.886; [index-read](#case-index-read), 5 passes | P3 | Remeasure index-read on the current build (1.93× external time in the historical snapshot). |
+| [`install`](../loadables/install.c) | F | [Parity](../tests/loadable-parity/regressions/install.json) | install; install | N/M | P3 | Add a matched workload and timing. |
 | [`integrity`](../loadables/integrity.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | —; API fixture | 87.463 / — / —; [integrity-manifest](#case-integrity-manifest), 8 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`ionice`](../loadables/ionice.c) | D S F | [Query parity](../tests/util-linux-smoke.sh); [S](../tests/system-process-sanitize.sh) | ionice; ionice | 4.929 / 97.557 / 78.169; [ionice](#case-ionice), 129 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ip`](../loadables/ip.c) | D S F | [Bench checked](#case-ip) | ip; ip | 7.474 / ERROR / 167.878; [ip](#case-ip), 129 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
@@ -331,6 +332,7 @@ separate package. Fixture tests use a stand-in
 | [`mkdir`](../loadables/mkdir.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/mkdir.json) | mkdir; mkdir | 5.097 / 125.204 / 138.417; [mkdir](#case-mkdir), 144 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | `mkfifo`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/mkfifo.json) | mkfifo; mkfifo | 5.558 / 100.869 / 102.612; [mkfifo](#case-mkfifo), 133 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mkfs`](../loadables/mkfs.c) | D S F | [Contract](../tests/misc-smoke.py); [limited](#scope-notes); [S](../tests/sol-mkfs-build.sh) | —; mkfs | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
+| [`mknod`](../loadables/mknod.c) | F | [Parity](../tests/loadable-parity/regressions/mknod.json) | mknod; mknod (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mkswap`](../loadables/mkswap.c) | D S F | [Parity](../tests/loadable-parity/regressions/mkswap.json) | mkswap; mkswap | 8.386 / ERROR / 226.295; [mkswap](#case-mkswap), 136 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mktemp`](../loadables/mktemp.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/mktemp.json) | mktemp; mktemp | 10.779 / 127.203 / 104.423; [mktemp](#case-mktemp), 115 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mlock`](../loadables/mlock.c) | D S F | [Smoke](../tests/system-smoke.sh) | —; API fixture | 25.498 / — / —; [mlock-trylock](#case-mlock-trylock), 95 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
@@ -401,6 +403,7 @@ separate package. Fixture tests use a stand-in
 | [`setsid`](../loadables/setsid.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/setsid.json); [S](../tests/system-process-sanitize.sh) | setsid; setsid | 41.821 / 78.786 / 66.349; [setsid](#case-setsid), 76 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`sftp`](../loadables/sftp.c) | S F | [Parity](../tests/loadable-parity/regressions/sftp.json) | —; sftp | 71.368 / — / —; [sftp-openssh-get](#case-sftp-openssh-get), 10 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`sha256sum`](../loadables/sha256sum.c) | C D S T F | [Parity](../tests/gnu-command-compat.py); [limited](#scope-notes); [S](../tests/gnu-command-sanitize.sh) | sha256sum; GNU coreutils | N/M | P3 | Decide required option scope; see limitations. |
+| [`shred`](../loadables/shred.c) | F | [Parity](../tests/loadable-parity/regressions/shred.json) | shred; shred (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`shuf`](../loadables/shuf.c) | F | [Parity](../tests/loadable-parity/regressions/shuf.json) | shuf; shuf (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`signal`](../loadables/signal.c) | D S F | [Parity](../tests/loadable-parity/regressions/signal.json); [S](../tests/system-process-sanitize.sh) | kill; kill -l / Bash kill | 4.125 / 93.663 / 75.454; [signal](#case-signal), 123 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`sixel`](../loadables/sixel.c) | T F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh); [Fz](../tests/fuzz-image.c) | —; img2sixel (missing) | 66.926 / — / —; [sixel](#case-sixel), 17 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |

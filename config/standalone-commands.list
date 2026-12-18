@@ -173,6 +173,9 @@ nproc
 fmt
 tsort
 yes
+install
+shred
+mknod
 shuf
 tac
 tail

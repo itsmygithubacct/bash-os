@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "mknod",
+  "reference": "Host mknod from GNU coreutils.",
+  "coverage": [
+    "Create a FIFO or device node."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Create a FIFO or device node.",
+      "script": "mknod parity-pipe-a p && mknod -m 600 parity-pipe-b p",
+      "requires": [
+        "mknod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}
