@@ -223,6 +223,11 @@
         "_monocypher"
       ]
     },
+    "sum": {
+      "requires": [
+        "cksum"
+      ]
+    },
     "obj": {
       "helpers": [
         "_git"

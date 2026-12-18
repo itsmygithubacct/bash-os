@@ -195,6 +195,19 @@ bck_print_legacy (enum bck_alg alg, uint32_t value, uint64_t bytes, const char *
     putchar (delim);
 }
 
+/* sum(1) is these two algorithms. sysv is System V (-s); otherwise BSD. */
+int
+bck_sum_compute (int fd, int sysv, uint32_t *value, uint64_t *bytes)
+{
+    return bck_compute_legacy_fd (fd, sysv ? BCK_ALG_SYSV : BCK_ALG_BSD, value, bytes);
+}
+
+void
+bck_sum_print (int sysv, uint32_t value, uint64_t bytes, const char *name)
+{
+    bck_print_legacy (sysv ? BCK_ALG_SYSV : BCK_ALG_BSD, value, bytes, name, '\n', 0);
+}
+
 static enum bck_alg
 bck_parse_alg (const char *alg)
 {

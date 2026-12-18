@@ -300,6 +300,7 @@ auth|auth
 su|su
 doas|doas
 cksum|cksum
+sum|sum [-rs] [--sysv] [FILE...]
 obj|obj cat|type|size|parse-tree|parse-commit|--batch|--batch-check|hash|blob|tree|commit|tag ARGS...
 index|index
 pack|pack

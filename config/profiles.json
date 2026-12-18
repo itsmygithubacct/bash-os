@@ -189,6 +189,7 @@
       "scp",
       "crypto",
       "cksum",
+      "sum",
       "integrity",
       "auth",
       "login",
