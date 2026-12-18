@@ -75,6 +75,7 @@ fsfreeze
 fstrim
 genl
 getconf
+getopt
 getfacl
 grep
 gzip

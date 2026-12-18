@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "loadable": "getopt",
+  "reference": "Host getopt from util-linux.",
+  "coverage": [
+    "Short and long options, quoting, repeated calls and the enhanced mode probe."
+  ],
+  "exclusions": [
+    "Shell quoting styles other than Bash."
+  ],
+  "cases": [
+    {
+      "id": "short",
+      "kind": "parity",
+      "purpose": "Parse a short option.",
+      "script": "getopt -o a -- -a",
+      "requires": [
+        "getopt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "long",
+      "kind": "parity",
+      "purpose": "Reorder options and quote a value containing spaces.",
+      "script": "getopt -o ab: -l alpha,beta: -- file --alpha -b \"x y\"",
+      "requires": [
+        "getopt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "test",
+      "kind": "parity",
+      "purpose": "Report enhanced mode.",
+      "script": "getopt -T",
+      "requires": [
+        "getopt"
+      ],
+      "expected_status": 4,
+      "stderr": "empty"
+    },
+    {
+      "id": "repeat",
+      "kind": "parity",
+      "purpose": "Reset option state between calls.",
+      "script": "getopt -o a -- -a && getopt -o b: -- -b word",
+      "requires": [
+        "getopt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

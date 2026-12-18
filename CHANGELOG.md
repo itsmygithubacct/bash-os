@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Desktop and full builds now accept `getopt` as a name for the `opt` parser.
 - The full build exposes `numfmt` and `shuf` directly as builtins.
 
 - `fold` honors `--help` after flags such as `-s` and `-b`.

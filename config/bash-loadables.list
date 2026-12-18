@@ -224,6 +224,7 @@ fsck|fsck
 mkfs|mkfs IMAGE [-L LABEL] [-b BLOCKSIZE] [-m PCT] [-F] [-n]
 lpr|lpr {submit FILE|- | list [-l] | cancel ID}
 opt|opt
+getopt|getopt [OPTIONS] [--] [OPTSTRING] [ARG ...]
 cal|cal
 man|man
 apropos|apropos

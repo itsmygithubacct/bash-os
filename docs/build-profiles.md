@@ -11,9 +11,9 @@ choice, not a runtime disable list.
 | 1 | `pure` | 28 | 1,447,520 | Small baseline of POSIX utilities |
 | 2 | `core` | 99 | 2,067,616 | Everyday files, text processing and processes |
 | 3 | `device` | 172 | 2,734,528 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 231 | — | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 169 | — | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 301 | — | Includes `numfmt` and `shuf` via `coreutils`; optional integrations selected separately |
+| 4 | `server` | 232 | — | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 170 | — | Core plus `getopt`, editors, terminal graphics and interactive tools |
+| 5 | `full` | 302 | — | Includes `numfmt` and `shuf` via `coreutils`; optional integrations selected separately |
 
 Sizes are historical stripped x86-64 builds with GCC 14.2 and the default flags. See the
 [benchmarks](../bench/README.md) for static sizes, startup and resident memory.

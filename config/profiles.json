@@ -302,6 +302,7 @@
       "tz",
       "locale",
       "opt",
+      "getopt",
       "notify",
       "procstat",
       "vmstat",

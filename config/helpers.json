@@ -1,5 +1,6 @@
 {
   "commands": {
+    "getopt": { "requires": ["opt"] },
     "numfmt": { "requires": ["coreutils"] },
     "shuf": { "requires": ["coreutils"] },
     "jq": {
