@@ -14,7 +14,12 @@ launcher="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/twin"
 host=${TWIN_HOST:?Set TWIN_HOST in $config}
 : "${GATE:?Set GATE in $config}" "${TWIN_LOGS:?Set TWIN_LOGS in $config}"
 export TWIN_HOST GATE TWIN_LOGS
-target="=$session:0.0"
+# The input pane, found by its title: an agent pane (parity-agent.sh) may
+# sit to its left, so its number is not fixed.
+input_pane() {
+    tmux list-panes -t "=$session:0" -F '#{pane_id} #{pane_title}' 2>/dev/null |
+        awk '$2 == "input:" { print $1; exit }'
+}
 
 # Serialize startup and input without passing the lock to tmux or SSH.
 exec 9>"${XDG_RUNTIME_DIR:-$HOME}/.$session.lock"
@@ -35,12 +40,14 @@ if [[ ${1:-} == --rebuild-bash-os ]]; then
     "$launcher" rebuild "${2:?Missing checkout}" 9>&-
     restarted=1  # Never silently fall back to the default checkout.
     shift 2
-elif ! tmux has-session -t "=$session" 2>/dev/null; then
+elif ! tmux has-session -t "=$session" 2>/dev/null || [[ -z $(input_pane) ]]; then
     start_twin
 fi
 
 deadline=$((SECONDS + ${TWIN_READY_TIMEOUT:-3600}))
 while :; do
+    target=$(input_pane)
+    [[ -n $target ]] || fail "Cannot find the twin input pane in $session"
     title=$(tmux display-message -p -t "$target" '#{pane_title}')
     [[ $title =~ ^input:\ twin\ ([0-9]{4}-[0-9]{6}), ]] ||
         fail "Cannot identify twin input pane in $session"

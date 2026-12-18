@@ -368,12 +368,29 @@ def repl(session):
 
 
 # ---- sessions ----------------------------------------------------------------------
+def panes():
+    """(pane id, title) of every pane in the tmux session's window, or []."""
+    r = subprocess.run(["tmux", "list-panes", "-t", "=" + TMUX + ":0", "-F",
+                        "#{pane_id}\t#{?@parity-agent,agent:,}#{pane_title}"],
+                       capture_output=True, text=True)
+    return [tuple(l.split("\t", 1)) for l in r.stdout.splitlines() if "\t" in l] if r.returncode == 0 else []
+
+
+def is_agent(title):
+    # Panes that parity-agent.sh adds, marked with the @parity-agent pane
+    # option (their programs may retitle them); twin keeps them across rebuilds.
+    return title.startswith("agent:")
+
+
 def active_twin():
     if subprocess.run(["tmux", "has-session", "-t", "=" + TMUX], stderr=subprocess.DEVNULL).returncode:
         return None
-    title = subprocess.check_output(["tmux", "display-message", "-p", "-t",
-                                     "=" + TMUX + ":0.0", "#{pane_title}"], text=True)
-    match = re.match(r"input: twin (\d{4}-\d{6}),", title)
+    titles = [t for _, t in panes() if t.startswith("input: twin ")]
+    if not titles:
+        if any(is_agent(t) for _, t in panes()):
+            return None
+        die("cannot identify the active twin session")
+    match = re.match(r"input: twin (\d{4}-\d{6}),", titles[0])
     if not match:
         die("cannot identify the active twin session")
     session = match[1]
@@ -439,21 +456,35 @@ def start(tree, rebuild=False):
             die("active session changed during build, leaving it alone")
         if previous:
             stop(previous)
-    if subprocess.run(["tmux", "has-session", "-t", t], stderr=subprocess.DEVNULL).returncode == 0:
+    existing = panes()
+    agents = [pid for pid, title in existing if is_agent(title)]
+    if existing and not (agents and len(agents) == len(existing)):
         die(f"tmux session {t} is already open: attach with tmux attach -t {t}, or end it with twin stop")
     me = os.path.abspath(__file__)
     tm = lambda *a: subprocess.run(["tmux", *a], check=True)
+    # -P -F must come before the pane's command, or tmux passes them to it
+    pane_of = lambda verb, *a: subprocess.run(["tmux", verb, "-P", "-F", "#{pane_id}", *a], check=True,
+                                              capture_output=True, text=True).stdout.strip()
     # An existing tmux server may have inherited a different environment.
     settings = [arg for k in keys + optional if os.environ.get(k) for arg in ("-e", f"{k}={os.environ[k]}")]
-    tm("new-session", "-d", "-s", t, *settings, "-x", "220", "-y", "55", f"python3 {shlex.quote(me)} repl {session}; read -p 'press Enter to close'")
-    tm("split-window", "-v", "-t", f"{t}:0.0", "-p", "78", f"tail -n +1 -F {shlex.quote(str(d / 'debian.log'))}")
-    tm("split-window", "-h", "-t", f"{t}:0.1", f"tail -n +1 -F {shlex.quote(str(d / 'bash-os.log'))}")
-    for pane, title in ((0, f"input: twin {session}, bash-os {label}"), (1, "Debian 13"), (2, f"bash-os {label}")):
-        tm("select-pane", "-t", f"{t}:0.{pane}", "-T", title)
+    repl_cmd = f"python3 {shlex.quote(me)} repl {session}; read -p 'press Enter to close'"
+    if agents:
+        # An agent pane holds the left half: the twin panes take the right.
+        inp = pane_of("split-window", "-h", "-t", agents[0], "-l", "50%", *settings, repl_cmd)
+    else:
+        tm("new-session", "-d", "-s", t, *settings, "-x", "220", "-y", "55", repl_cmd)
+        inp = panes()[0][0]
+    deb = pane_of("split-window", "-v", "-t", inp, "-p", "78", f"tail -n +1 -F {shlex.quote(str(d / 'debian.log'))}")
+    bos = pane_of("split-window", "-h", "-l", "50%", "-t", deb, f"tail -n +1 -F {shlex.quote(str(d / 'bash-os.log'))}")
+    for pane, title in ((inp, f"input: twin {session}, bash-os {label}"), (deb, "Debian 13"), (bos, f"bash-os {label}")):
+        tm("select-pane", "-t", pane, "-T", title)
     tm("set-option", "-t", t, "pane-border-status", "top")
     tm("set-option", "-t", t, "mouse", "on")
-    tm("select-pane", "-t", f"{t}:0.0")
-    if shutil.which("kilix"):
+    if agents:
+        tm("select-pane", "-t", agents[0])
+    else:
+        tm("select-pane", "-t", inp)
+    if shutil.which("kilix") and not agents:
         subprocess.run(["kilix", "@", "launch", "--type=tab", f"--tab-title=twin {session}", "tmux", "attach", "-t", t])
     print(f"session {session}: tmux attach -t {t}; logs in {d}")
 
@@ -461,7 +492,14 @@ def start(tree, rebuild=False):
 def stop(session, quiet=False):
     remote(" ; ".join(f"docker rm -f twin-{session}-{s} >/dev/null 2>&1" for s, _ in SIDES))
     if not quiet:
-        subprocess.run(["tmux", "kill-session", "-t", TMUX], stderr=subprocess.DEVNULL)
+        existing = panes()
+        if any(is_agent(title) for _, title in existing):
+            # keep the agent pane; remove only the twin's own panes
+            for pid, title in existing:
+                if not is_agent(title):
+                    subprocess.run(["tmux", "kill-pane", "-t", pid], stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(["tmux", "kill-session", "-t", TMUX], stderr=subprocess.DEVNULL)
         print(f"stopped {session}")
 
 

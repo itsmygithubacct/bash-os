@@ -49,6 +49,37 @@ recall earlier commands, kept across sessions in `$TWIN_LOGS/.history`.
 The wrapper uses the `twin` launcher beside it. The example above runs from
 the repository root. Use `./test-parity.sh` from this directory.
 
+## Run an agent beside the twin
+
+`parity-agent.sh` opens a coding agent in a pane on the left half of the
+`bash-os-parity-test` session, with the twin's three panes on the right, and
+starts the twin when it is not running:
+
+```sh
+./scripts/parity/parity-agent.sh claude     # or codex, grok, pi
+./scripts/parity/parity-agent.sh --loop codex
+./scripts/parity/parity-agent.sh grok 'Start with the text tools.'
+```
+
+The agent gets `scripts/parity/agent-prompt.md`, with any extra words added:
+read this guide and the commit rules, then repeat a cycle of probing with
+`test-parity.sh`, recording a real difference in the tracking files, fixing
+it, committing and pushing, rebuilding with `rebuild-bash-os.sh` and
+confirming the fix. The agent runs with its approvals turned off, so use it
+only in a checkout and on a host where that is acceptable.
+
+By default the agent runs interactively and keeps going on its own. With
+`--loop [N]` each cycle is a separate non-interactive run with fresh context,
+N times or until `~/.local/projects/bash-os/agent.stop` exists (touch it to
+stop after the current cycle). `--prompt FILE` replaces the prompt,
+`--replace` closes an agent pane that is already open, and
+`PARITY_AGENT_CMD` runs another program, with the prompt as its last
+argument.
+
+A rebuild or `twin stop` replaces only the twin's panes and leaves the agent
+running. `test-parity.sh` finds the input pane by its title, so the agent
+pane does not change how commands are sent.
+
 ## Rebuild after editing bash-os
 
 Run these commands from the repository root to rebuild and try a command
