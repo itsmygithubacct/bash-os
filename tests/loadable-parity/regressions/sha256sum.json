@@ -74,6 +74,39 @@
       "script": "sha256sum . || echo rc=$?\nsha256sum nosuch || echo rc=$?",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "tag-text",
+      "kind": "parity",
+      "script": "sha256sum --tag -t",
+      "requires": [
+        "sha256sum"
+      ],
+      "purpose": "Compare option handling for tag-text.",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "check-binary",
+      "kind": "parity",
+      "script": "sha256sum -cb",
+      "requires": [
+        "sha256sum"
+      ],
+      "purpose": "Compare option handling for check-binary.",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "text-tag",
+      "kind": "parity",
+      "script": "printf abc | sha256sum -t --tag",
+      "requires": [
+        "sha256sum"
+      ],
+      "purpose": "Compare option handling for text-tag.",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

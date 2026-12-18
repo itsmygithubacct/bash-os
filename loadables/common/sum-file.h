@@ -196,6 +196,37 @@ malformed:
     return rc;
 }
 
+#ifdef SUM_VARIABLE_LENGTH
+static int sum_length(WORD_LIST **list, const char *arg, int long_opt, int *hex_len)
+{
+    if (!arg) {
+        if (!(*list)->next) {
+            if (long_opt) builtin_error("option '--length' requires an argument");
+            else builtin_error("option requires an argument -- 'l'");
+            bos_shim_try_help(SUM_NAME);
+            return 1;
+        }
+        *list = (*list)->next;
+        arg = (*list)->word->word;
+    }
+    unsigned bits = 0;
+    const char *p = arg;
+    for (; isdigit((unsigned char)*p); p++) {
+        if (bits < SUM_HEX * 4) bits = bits * 10 + (*p - '0');
+    }
+    if (bits > SUM_HEX * 4) bits = SUM_HEX * 4;
+    if (!*arg || *p || bits % 8) {
+        char *quoted = bos_quote(arg);
+        builtin_error("invalid length: %s", quoted ? quoted : arg);
+        free(quoted);
+        if (!*p && bits % 8) builtin_error("length is not a multiple of 8");
+        return 1;
+    }
+    *hex_len = bits ? bits / 4 : SUM_HEX;
+    return 0;
+}
+#endif
+
 static int sum_main(WORD_LIST *list)
 {
     struct sum_options o = {0};
@@ -204,6 +235,7 @@ static int sum_main(WORD_LIST *list)
     const char **files = calloc(count + 1, sizeof *files);
     if (!files) { builtin_error("out of memory"); return 1; }
     size_t used = 0;
+    int explicit_mode = 0;
     int end_options = 0, rc = 0, hex_len = SUM_HEX;
     /* --quiet, --status and --warn are one setting in coreutils: the last
        one given is the one a misuse is reported for. */
@@ -217,33 +249,16 @@ static int sum_main(WORD_LIST *list)
         if (!end_options && !strcmp(w, "--version")) { printf("%s (bash-os) 0.1.1\n", SUM_NAME); goto done; }
         if (!end_options && w[0] == '-' && w[1]) {
 #ifdef SUM_VARIABLE_LENGTH
-            if (w[1] == 'l' || !strcmp(w, "--length") || !strncmp(w, "--length=", 9)) {
-                const char *arg = w[1] == 'l' ? w + 2 : w + 8;
-                if (!*arg) {
-                    if (!list->next) {
-                        builtin_error("missing digest length");
-                        rc = 1; goto done;
-                    }
-                    list = list->next;
-                    arg = list->word->word;
-                } else if (w[1] == '-') arg++;
-                char *end;
-                unsigned long bits = strtoul(arg, &end, 10);
-                if (!isdigit((unsigned char)*arg) || *end || bits % 8) {
-                    builtin_error("invalid length: '%s'", arg);
-                    if (isdigit((unsigned char)*arg) && !*end && bits % 8)
-                        builtin_error("length is not a multiple of 8");
-                    rc = 1; goto done;
-                }
-                hex_len = bits && bits < SUM_HEX * 4 ? bits / 4 : SUM_HEX;
+            if (!strcmp(w, "--length") || !strncmp(w, "--length=", 9)) {
+                if (sum_length(&list, w[8] ? w + 9 : NULL, 1, &hex_len)) { rc = 1; goto done; }
                 continue;
             }
 #endif
-            if (!strcmp(w, "--binary")) o.binary = 1;
-            else if (!strcmp(w, "--text")) o.binary = 0;
+            if (!strcmp(w, "--binary")) explicit_mode = 1, o.binary = 1;
+            else if (!strcmp(w, "--text")) explicit_mode = 1, o.binary = 0;
             else if (!strcmp(w, "--check")) o.check = 1;
             else if (!strcmp(w, "--zero")) o.zero = 1;
-            else if (!strcmp(w, "--tag")) o.tag = 1;
+            else if (!strcmp(w, "--tag")) o.tag = 1, o.binary = 1;
             else if (!strcmp(w, "--quiet")) o.quiet = 1, verbosity = "quiet";
             else if (!strcmp(w, "--status")) o.status = 1, verbosity = "status";
             else if (!strcmp(w, "--strict")) o.strict = 1;
@@ -254,8 +269,14 @@ static int sum_main(WORD_LIST *list)
                 bos_shim_try_help(SUM_NAME); rc = 1; goto done;
             }
             else for (const char *p = w + 1; *p; p++) switch (*p) {
-                case 'b': o.binary = 1; break;
-                case 't': o.binary = 0; break;
+#ifdef SUM_VARIABLE_LENGTH
+                case 'l':
+                    if (sum_length(&list, p[1] ? p + 1 : NULL, 0, &hex_len)) { rc = 1; goto done; }
+                    p += strlen(p) - 1;
+                    break;
+#endif
+                case 'b': explicit_mode = 1, o.binary = 1; break;
+                case 't': explicit_mode = 1, o.binary = 0; break;
                 case 'c': o.check = 1; break;
                 case 'w': o.warn = 1; verbosity = "warn"; break;
                 case 'z': o.zero = 1; break;
@@ -275,6 +296,8 @@ static int sum_main(WORD_LIST *list)
         const char *why = NULL;
         if (o.check && o.zero) why = "the --zero option is not supported when verifying checksums";
         else if (o.check && o.tag) why = "the --tag option is meaningless when verifying checksums";
+        else if (o.check && explicit_mode) why = "the --binary and --text options are meaningless when verifying checksums";
+        else if (o.tag && !o.binary) why = "--tag does not support --text mode";
         else if (!o.check && o.ignore) why = "the --ignore-missing option is meaningful only when verifying checksums";
         else if (!o.check && verbosity) why = verbosity;
         else if (!o.check && o.strict) why = "the --strict option is meaningful only when verifying checksums";

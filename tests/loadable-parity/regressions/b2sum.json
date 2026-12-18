@@ -85,6 +85,61 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "length-cluster",
+      "kind": "parity",
+      "script": "printf abc | b2sum -bl128",
+      "requires": [
+        "b2sum"
+      ],
+      "purpose": "Compare option handling for length-cluster.",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "length-large",
+      "kind": "parity",
+      "script": "printf abc | b2sum -l513",
+      "requires": [
+        "b2sum"
+      ],
+      "purpose": "Compare option handling for length-large.",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "length-unaligned",
+      "kind": "parity",
+      "script": "b2sum -l3",
+      "requires": [
+        "b2sum"
+      ],
+      "purpose": "Compare option handling for length-unaligned.",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "length-missing",
+      "kind": "parity",
+      "script": "b2sum --length",
+      "requires": [
+        "b2sum"
+      ],
+      "purpose": "Compare option handling for length-missing.",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "length-short",
+      "kind": "parity",
+      "script": "b2sum -l",
+      "requires": [
+        "b2sum"
+      ],
+      "purpose": "Compare option handling for length-short.",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }

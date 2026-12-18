@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.
 - `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.
 - Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
 - `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
