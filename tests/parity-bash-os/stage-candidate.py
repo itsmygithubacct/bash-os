@@ -46,6 +46,12 @@ copy(ROOT / 'tests/parity-bash-os/exec-builtin.sh', shim).chmod(0o755)
 for name in manifest['names']:
     if name not in ('bash', 'sh'):
         (IMAGE / 'usr/bin' / name).symlink_to(shim)
+# factor is a coreutils verb, not its own builtin, so the exec-builtin
+# dispatcher cannot run it. These path entries call `coreutils factor`.
+verb = '/usr/lib/bash-os/coreutils-verb'
+copy(ROOT / 'tests/parity-bash-os/coreutils-verb.sh', verb).chmod(0o755)
+for dest in (IMAGE / 'usr/bin' / 'factor', IMAGE / 'bin' / 'factor', commands / 'factor'):
+    dest.symlink_to(verb)
 copy(ROOT / 'out/bash-parity-static.loadables.list', '/usr/share/bash-os/loadables.list')
 for script in ('inventory.sh', 'smoke.sh'):
     copy(ROOT / 'tests/parity-bash-os' / script, '/usr/share/bash-os/' + script)

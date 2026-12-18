@@ -2,7 +2,7 @@
   "_policy": "Accepted, real differences only. Each entry names a category (see docs/docker-parity.md) and the aspects that may differ; any other difference still fails. Never list a bug here: report it and leave the case failing.",
   "avail/coreutils-names": {
     "category": "missing-tool",
-    "reason": "The candidate image provides these coreutils programs only as verbs of the `coreutils` builtin (install, fmt, factor, numfmt, tsort, shuf, nproc, yes, shred, groups, mknod) or not at all (sha1sum, sha224sum, sha384sum, sha512sum, b2sum, base32, basenc, dircolors, ptx). Behaviour cases reach the verbs through a `coreutils` fallback function.",
+    "reason": "The candidate image provides these coreutils programs only as verbs of the `coreutils` builtin (install, fmt, numfmt, tsort, shuf, nproc, yes, shred, groups, mknod) or not at all (sha1sum, sha224sum, sha384sum, sha512sum, b2sum, base32, basenc, dircolors, ptx). factor is a path command that runs `coreutils factor`. Behaviour cases reach the remaining verbs through a `coreutils` fallback function.",
     "differences": ["stdout"]
   },
   "avail/other-names": {
