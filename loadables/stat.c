@@ -272,8 +272,9 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'f': snprintf (val, n, "%lx", (unsigned long) st->st_mode); break;
     case 'F': snprintf (val, n, "%s", stat_type_name (st)); break;
     case 'g': snprintf (val, n, "%lu", (unsigned long) st->st_gid); break;
+    /* GNU stat names an owner or group missing from the databases UNKNOWN */
     case 'G': gr = getgrgid (st->st_gid);
-      if (gr) snprintf (val, n, "%s", gr->gr_name); else snprintf (val, n, "%lu", (unsigned long) st->st_gid);
+      if (gr) snprintf (val, n, "%s", gr->gr_name); else snprintf (val, n, "UNKNOWN");
       break;
     case 'h': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_nlink); break;
     case 'i': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_ino); break;
@@ -314,7 +315,7 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'T': snprintf (val, n, "%x", minor (st->st_rdev)); break;
     case 'u': snprintf (val, n, "%lu", (unsigned long) st->st_uid); break;
     case 'U': pw = getpwuid (st->st_uid);
-      if (pw) snprintf (val, n, "%s", pw->pw_name); else snprintf (val, n, "%lu", (unsigned long) st->st_uid);
+      if (pw) snprintf (val, n, "%s", pw->pw_name); else snprintf (val, n, "UNKNOWN");
       break;
     case 'w': if (f->has_btime) stat_time_string (val, n, (time_t) f->bsec, f->bnsec); else snprintf (val, n, "-"); break;
     case 'W': snprintf (val, n, "%" PRIdMAX, f->has_btime ? (intmax_t) f->bsec : (intmax_t) 0); break;
