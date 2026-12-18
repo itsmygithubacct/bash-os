@@ -73,6 +73,7 @@
         "sha224sum",
         "sha384sum",
         "sha512sum",
+        "b2sum",
         "sha256sum",
         "md5sum",
         "ptx",

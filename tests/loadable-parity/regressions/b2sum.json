@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "loadable": "b2sum",
+  "reference": "Host b2sum from GNU coreutils.",
+  "coverage": [
+    "Standard input, tagged output and checksum verification."
+  ],
+  "exclusions": [
+    "Exhaustive invalid input diagnostics."
+  ],
+  "cases": [
+    {
+      "id": "stdin",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b stdin behavior.",
+      "script": "printf abc | b2sum",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b tag behavior.",
+      "script": "b2sum --tag /dev/null",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b verify behavior.",
+      "script": "printf abc > data; b2sum data > sums; b2sum -c sums",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mismatch",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b mismatch behavior.",
+      "script": "printf abc > data; b2sum --tag data > sums; printf x > data; b2sum -c --status sums",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "length",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b length handling.",
+      "script": "printf abc | b2sum -l 128",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mixed",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b mixed handling.",
+      "script": "printf abc > data; b2sum -l8 data > sums; b2sum --length=256 --tag data >> sums; b2sum data >> sums; b2sum -c sums",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "reset",
+      "kind": "parity",
+      "purpose": "Compare BLAKE2b reset handling.",
+      "script": "b2sum -l128 /dev/null; b2sum /dev/null",
+      "requires": [
+        "b2sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

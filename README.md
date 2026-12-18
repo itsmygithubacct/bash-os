@@ -28,7 +28,7 @@ Three uses drive it:
 
 ## Build
 
-The full 0.1.7 build includes 314 injected builtins, including `getopt`, `numfmt` and `shuf`. Optional Perl, Python
+The full 0.1.7 build includes 315 injected builtins, including `getopt`, `numfmt` and `shuf`. Optional Perl, Python
 and uv integrations are separate.
 
 Find prebuilt Linux x86-64 binaries on the
@@ -101,7 +101,7 @@ measured workloads and remaining option limits.
 `clear` (also named `bashclear`) clears the terminal from `core` upward,
 including static builds without terminfo files. Use `clear -x` to preserve
 scrollback or `clear -T xterm` to override `TERM`.
-`base64`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `md5sum`, `gzip`, and `tar` are also builtins from `core` upward.
+`base64`, `b2sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `md5sum`, `gzip`, and `tar` are also builtins from `core` upward.
 The GNU interfaces and supported options are documented in
 [GNU command compatibility](docs/gnu-compatibility.md).
 
@@ -254,7 +254,7 @@ config/
   loadables.sh                  shell interface to the parser
   profiles.json                 named inclusion profiles
   dependencies.json             pinned external libraries
-  bash-loadables.list           the full set (NAME|short-doc per line), 314 entries
+  bash-loadables.list           the full set (NAME|short-doc per line), 315 entries
   bash-loadables-pure.list      the curated 28-command baseline
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer

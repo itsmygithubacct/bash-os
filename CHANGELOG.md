@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.
 - Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
 - `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
 - `xxd` supports EBCDIC display with `-E` and color selection with `-R`.

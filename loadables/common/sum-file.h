@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* GNU/BSD checksum files shared by SHA and MD5 commands. The includer
+/* GNU/BSD checksum files shared by SHA, BLAKE2b and MD5 commands. The includer
    defines SUM_NAME, SUM_TAG, SUM_HEX and the SUM_CTX/SUM_* hash calls. */
 #ifndef BASHOS_SUM_FILE_H
 #define BASHOS_SUM_FILE_H
@@ -43,7 +43,7 @@ struct sum_options { int binary, zero, tag, check, quiet, status, strict, warn, 
 
 /* QUIET_MISSING (--ignore-missing) silences only a file that does not
    exist; GNU reports every other open error, even under --status. */
-static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_missing, int *missing)
+static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_missing, int *missing, int hex_len)
 {
     int fd = !strcmp(name, "-") ? 0 : open(name, O_RDONLY | O_CLOEXEC);
     *missing = fd < 0 && errno == ENOENT;
@@ -77,7 +77,7 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
         builtin_error("%s: cannot read or hash input", sum_file_label(name));
         return 1;
     }
-    for (int i = 0; i < SUM_HEX / 2; i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
+    for (int i = 0; i < hex_len / 2; i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
     return 0;
 }
 
@@ -126,22 +126,37 @@ static int sum_verify(const char *file, const struct sum_options *o)
         char *p = line, *name = NULL, *digest = NULL;
         int escape = *p == '\\';
         if (escape) p++;
+        int hex_len = SUM_HEX;
         size_t tag_len = strlen(SUM_TAG);
-        if (!strncmp(p, SUM_TAG " (", tag_len + 2)) {
+#ifdef SUM_VARIABLE_LENGTH
+        if (!strncmp(p, SUM_TAG "-", tag_len + 1)) {
+            char *end;
+            long bits = strtol(p + tag_len + 1, &end, 10);
+            if (bits <= 0 || bits > SUM_HEX * 4 || bits % 8 || strncmp(end, " (", 2))
+                goto malformed;
+            hex_len = bits / 4;
+            tag_len = end - p;
+        } else if (strncmp(p, SUM_TAG " (", tag_len + 2)) {
+            size_t digits = strcspn(p, " ");
+            if (!digits || digits > SUM_HEX || digits % 2) goto malformed;
+            hex_len = digits;
+        }
+#endif
+        if (!strncmp(p, SUM_TAG, strlen(SUM_TAG)) && !strncmp(p + tag_len, " (", 2)) {
             name = p + tag_len + 2;
             char *end = strrchr(name, ')');
             if (!end || strncmp(end, ") = ", 4)) goto malformed;
             *end = 0; digest = end + 4;
-            if (strlen(digest) != SUM_HEX) goto malformed;
+            if (strlen(digest) != (size_t)hex_len) goto malformed;
         } else {
-            if (strlen(p) < SUM_HEX + 3 || p[SUM_HEX] != ' ' || (p[SUM_HEX + 1] != ' ' && p[SUM_HEX + 1] != '*')) goto malformed;
-            digest = p; name = p + SUM_HEX + 2; p[SUM_HEX] = 0;
+            if (strlen(p) < (size_t)hex_len + 3 || p[hex_len] != ' ' || (p[hex_len + 1] != ' ' && p[hex_len + 1] != '*')) goto malformed;
+            digest = p; name = p + hex_len + 2; p[hex_len] = 0;
         }
-        for (int i = 0; i < SUM_HEX; i++) if (!isxdigit((unsigned char)digest[i])) goto malformed;
+        for (int i = 0; i < hex_len; i++) if (!isxdigit((unsigned char)digest[i])) goto malformed;
         if (!*name || (escape && sum_unescape(name))) goto malformed;
         valid++;
         char actual[SUM_MAX_HEX + 1]; int missing = 0;
-        int failed = sum_digest(name, actual, o->ignore, &missing);
+        int failed = sum_digest(name, actual, o->ignore, &missing, hex_len);
         if (failed && missing && o->ignore) continue;
         checked++;
         int matches = !failed && !strcasecmp(actual, digest);
@@ -189,7 +204,7 @@ static int sum_main(WORD_LIST *list)
     const char **files = calloc(count + 1, sizeof *files);
     if (!files) { builtin_error("out of memory"); return 1; }
     size_t used = 0;
-    int end_options = 0, rc = 0;
+    int end_options = 0, rc = 0, hex_len = SUM_HEX;
     /* --quiet, --status and --warn are one setting in coreutils: the last
        one given is the one a misuse is reported for. */
     const char *verbosity = NULL;
@@ -201,6 +216,29 @@ static int sum_main(WORD_LIST *list)
         }
         if (!end_options && !strcmp(w, "--version")) { printf("%s (bash-os) 0.1.1\n", SUM_NAME); goto done; }
         if (!end_options && w[0] == '-' && w[1]) {
+#ifdef SUM_VARIABLE_LENGTH
+            if (w[1] == 'l' || !strcmp(w, "--length") || !strncmp(w, "--length=", 9)) {
+                const char *arg = w[1] == 'l' ? w + 2 : w + 8;
+                if (!*arg) {
+                    if (!list->next) {
+                        builtin_error("missing digest length");
+                        rc = 1; goto done;
+                    }
+                    list = list->next;
+                    arg = list->word->word;
+                } else if (w[1] == '-') arg++;
+                char *end;
+                unsigned long bits = strtoul(arg, &end, 10);
+                if (!isdigit((unsigned char)*arg) || *end || bits % 8) {
+                    builtin_error("invalid length: '%s'", arg);
+                    if (isdigit((unsigned char)*arg) && !*end && bits % 8)
+                        builtin_error("length is not a multiple of 8");
+                    rc = 1; goto done;
+                }
+                hex_len = bits && bits < SUM_HEX * 4 ? bits / 4 : SUM_HEX;
+                continue;
+            }
+#endif
             if (!strcmp(w, "--binary")) o.binary = 1;
             else if (!strcmp(w, "--text")) o.binary = 0;
             else if (!strcmp(w, "--check")) o.check = 1;
@@ -250,10 +288,11 @@ static int sum_main(WORD_LIST *list)
     for (size_t i = 0; i < used; i++) {
         if (o.check) { rc |= sum_verify(files[i], &o); continue; }
         char hex[SUM_MAX_HEX + 1]; int missing;
-        if (sum_digest(files[i], hex, 0, &missing)) { rc = 1; continue; }
+        if (sum_digest(files[i], hex, 0, &missing, hex_len)) { rc = 1; continue; }
         int escape = !o.zero && sum_needs_escape(files[i]);
         if (escape) putchar('\\');
-        if (o.tag) fputs(SUM_TAG " (", stdout);
+        if (o.tag && hex_len != SUM_HEX) printf("%s-%d (", SUM_TAG, hex_len * 4);
+        else if (o.tag) fputs(SUM_TAG " (", stdout);
         else printf("%s %c", hex, o.binary ? '*' : ' ');
         sum_name(files[i], escape);
         if (o.tag) printf(") = %s", hex);

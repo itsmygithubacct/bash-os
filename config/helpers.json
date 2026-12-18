@@ -471,6 +471,7 @@
     "sha224sum": { "helpers": ["_mbedtls"] },
     "sha384sum": { "helpers": ["_mbedtls"] },
     "sha512sum": { "helpers": ["_mbedtls"] },
+    "b2sum": { "helpers": ["_monocypher"] },
     "sha256sum": {
       "helpers": [
         "_mbedtls"

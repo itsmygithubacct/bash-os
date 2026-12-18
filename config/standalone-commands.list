@@ -155,6 +155,7 @@ sha1sum
 sha224sum
 sha384sum
 sha512sum
+b2sum
 sha256sum
 slabtop
 sleep
