@@ -2231,6 +2231,7 @@ typedef struct {
     int        intr;     /* interactive SIGINT: abandon this item only */
     bc_out     out;
     bc_input  *stdin_in;
+    bc_input  *read_in;     /* read(): its own buffer of descriptor 0, as GNU bc's stdio stdin */
     bc_src    *src;      /* the source being read, for diagnostics */
     const char *func;    /* the function running, for diagnostics */
     int        line;     /* line of the statement running */
@@ -4376,13 +4377,22 @@ bc_read (bc_interp *ip)
 {
     char *line = NULL;
     size_t cap = 0;
-    ssize_t n = bc_input_line (ip->stdin_in, &line, &cap);
-    if (ip->stdin_in->error) {
-        bc_rt_failure (ip, "read(): %s", strerror (ip->stdin_in->error));
+    bc_input *in = ip->read_in ? ip->read_in : ip->stdin_in;
+    ssize_t n = bc_input_line (in, &line, &cap);
+    if (in->error) {
+        bc_rt_failure (ip, "read(): %s", strerror (in->error));
         free (line);
         return bc_zero ();
     }
-    if (n < 0) { free (line); return bc_zero (); }
+    if (n < 0) {
+        /* GNU bc never returns from read() at the end of its input: it waits
+           until a signal ends it.  Wait the same way, without using the CPU. */
+        free (line);
+        if (!in->edit)
+            while (!interrupt_state && !terminating_signal)
+                pause ();
+        return bc_zero ();
+    }
 
     bc_src src = { .str = line, .slen = (size_t) n, .name = "(read)", .line = 1 };
     bc_arena arena = { NULL };
@@ -4962,6 +4972,14 @@ bc_run_args (WORD_LIST *list)
     ip->stdin_in = &input;
     input.before_read = bc_flush_before_read;
     input.before_read_ctx = ip;
+    /* Off a terminal GNU bc reads its program and read()'s data through two
+       separate buffers of the same input, so bytes one of them has read
+       ahead are lost to the other.  On a terminal both take one line. */
+    bc_input read_input;
+    bc_input_init (&read_input, STDIN_FILENO);
+    read_input.before_read = bc_flush_before_read;
+    read_input.before_read_ctx = ip;
+    ip->read_in = &read_input;
     ip->out.line_size = bc_line_length ();
 
     struct rlimit rl;
@@ -5042,6 +5060,7 @@ bc_run_args (WORD_LIST *list)
        which is when GNU bc installs readline. */
     if (isatty (STDIN_FILENO) && isatty (STDOUT_FILENO)) {
         input.edit = 1;
+        ip->read_in = NULL;       /* the editor gives read() the next line */
         bc_tty_enter ();
     }
 

@@ -176,9 +176,10 @@ with tempfile.TemporaryDirectory(prefix='bash-os-bc-') as tmp:
     checks += 1
     # A failed read() assignment can grow the shared variable table.  The
     # owning parser must still hold the new allocation when it cleans up.
-    (d/'read-growth').write_bytes(
-        b'a=1;b=1;c=1;d=1;e=1;f=1;g=1;h=1\nread()\ni=1@\n')
-    p = bashos('bc < "$1"; echo "rc=$?"; bc < "$2"', d/'read-growth', d/'first')
+    (d/'read-growth').write_bytes(b'a=1;b=1;c=1;d=1;e=1;f=1;g=1;h=1\nread()\n')
+    (d/'read-growth-data').write_bytes(b'i=1@\n')
+    p = bashos('bc "$1" < "$3"; echo "rc=$?"; bc < "$2"', d/'read-growth', d/'first',
+               d/'read-growth-data')
     assert (p.returncode, p.stdout) == (0, b'rc=0\n2\n'), (p.returncode, p.stdout, p.stderr)
     assert b'syntax error' in p.stderr, p.stderr
     checks += 1
@@ -218,11 +219,16 @@ with tempfile.TemporaryDirectory(prefix='bash-os-bc-') as tmp:
     p = bashos('for ((i=0;i<3;i++)); do bc -e "read()+read()" < "$1"; done', d/'values')
     assert (p.returncode, p.stdout) == (0, b'14\n' * 3), (p.returncode, p.stdout, p.stderr)
     checks += 1
-    # read() inside a program on standard input takes the following line.
-    # This is the builtin's own contract: GNU bc's read() blocks on a pipe it
-    # has already buffered, so there is nothing to compare it with.
-    p = bashos('for ((i=0;i<3;i++)); do printf "x=read()\\n21\\nx*2\\n" | bc; done')
-    assert (p.returncode, p.stdout) == (0, b'42\n' * 3), (p.returncode, p.stdout, p.stderr)
+    # With the program on a pipe, GNU bc reads the program and read()'s data
+    # through separate buffers: data written with the program is lost to
+    # read(), which then waits for more until it is stopped (r135-a5-003).
+    # Data that arrives later is read, and the program goes on.
+    p = bashos('printf "1+1\\nx=read()\\n21\\nx*2\\n" | timeout 1 bc; echo "rc=$?"')
+    assert p.stdout == b'2\nrc=124\n', (p.stdout, p.stderr)
+    checks += 1
+    p = bashos('for ((i=0;i<2;i++)); do { printf "x=read()\\n"; sleep .3; printf "21\\n"; sleep .3;'
+               ' printf "x*2\\n"; } | bc; done')
+    assert (p.returncode, p.stdout) == (0, b'42\n' * 2), (p.returncode, p.stdout, p.stderr)
     checks += 1
 
     # 10. Expression arguments need no input at all, and repeat cleanly.
