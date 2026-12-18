@@ -47,7 +47,7 @@ struct xx {
 static const char xx_ebcdic_shown[257] =
     "................................................................"
     " ...........<(+|&.........!$*);~-/.........,%_>?.........`:#@'=\""
-    ".abcdefghi.......jklmnopqr^.......stuvwxyz...[...............]..."
+    ".abcdefghi.......jklmnopqr^.......stuvwxyz...[...............].."
     "{ABCDEFGHI......}JKLMNOPQR......\\.STUVWXYZ......0123456789......";
 
 static int
@@ -141,6 +141,7 @@ xx_parse (struct xx *x, WORD_LIST *wl)
             continue;
         }
         if (!strcmp (w, "--")) { opts = 0; continue; }
+        if (w[1] == '-') w++;   /* --version, --cols 8: one dash or two alike */
         const char *v;
         switch (w[1]) {
         case 'a': x->autoskip = !x->autoskip; break;
@@ -600,6 +601,10 @@ xxd_builtin (WORD_LIST *list)
                         size_t r = fread (skip, 1, n > (long long) sizeof skip ? sizeof skip : (size_t) n, fi);
                         if (!r) break;
                         n -= (long long) r;
+                    }
+                    if (n > 0) {   /* the input ended before the seek did */
+                        fprintf (stderr, "xxd: Sorry, cannot seek.\n");
+                        fclose (fi); if (fo != stdout) fclose (fo); return 4;
                     }
                 }
             }
