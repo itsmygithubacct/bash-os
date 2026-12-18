@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "loadable": "numfmt",
+  "reference": "GNU coreutils 9.7 numfmt (Debian 13), invoked by system Bash on the reference side.",
+  "coverage": [
+    "numfmt as its own command, as on Debian: every option, number syntax, scaling and rounding, --format, fields, headers, --invalid modes, --debug warnings and the usage and conversion diagnostics."
+  ],
+  "exclusions": [
+    "--version and --help print bash-os text, as the other loadables do."
+  ],
+  "cases": [
+    {
+      "id": "numfmt-scaling-1",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 scaling: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --to=si 1000\nt --to=iec 1024\nt --to=iec-i 1536\nt --to=si 999999\nt --to=si 1\nt --to=si 0\nt --to=si -1500\nt --to=si --format=%.3f 1234567\nt --to=si --format=%.3f 12\nt --to=iec --format=%.0f 1536\nt --to=si --unit-separator=' ' 1500\nt --from=si '1.5 K'\nt --from=si '1.5K '\nt --from=auto 1Ki 1K 1k\nt --from=iec-i 1K\nt --round=nearest --to=iec 1536 2560\nt --to=si --round=down 1999\nt --to=si 12345678901234567890123456789\nt --to=auto 1\nt --from=foo 1",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-scaling-2",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 scaling: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --grouping --to=si 1\nt --suffix=B --to=iec 2048B\nt --field=2 'a 1024' --to=iec\nt -- -1024 --to=iec\nt --to=iec -- -1024\nt --from=si 1.5Q\nt --to=si 1e3\nt --to=iec 1023.9\nt --from=si 1k\nt --from=iec 1k\nt --from=si 1m\nt --from=auto 1.5Mi\nt --from=si 1KB\nt --from=si 1Ki\nt --from=iec 1Ki\nt --field=1,3 '1024 2048 4096' --to=iec\nt --field=- '1024 2048' --to=iec\nt --to=iec --round=up 1025\nt --to=iec --round=down 1100\nt --to=iec --round=towards-zero -- -1100",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-scaling-3",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 scaling: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --to=iec --round=from-zero -- -1100\nt --to=iec --round=nearest -- -1536\nt --to=iec 1048575\nt --to=iec 1099511627776\nt --to=si 999\nt --to=si 9999\nt --to=si 99999\nt --to=si 950\nt --to=si 9950\nt --to=si 99950\nt --to=iec-i 1\nt --to=iec 0.5\nt --to=si 0.4\nt --to=si --format=%06f 1500\nt --to=si --format='%.2f' 1\nt --to=iec --format='%.10f' 1536\nt --from=auto --to=si 1Mi\nt --to=si --suffix=B 1500\nt --padding=5 --to=si 1500 2\nt --debug --to=si 123456789012345678901",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-scaling-4",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 scaling: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --debug --header --to=si 1\nt --to=si '' 5\nt --to=i 1\nt --to=iec- 1024\nt --from=si '1 K'\nt --from=si -- '-1K'\nt --from=si 1.5.5K\nt --to=si 0.000001\nfor n in 27 28 30 33 34; do t --to=si $(printf '1%.0s' $(seq $n)); done\nt --to=si 0.$(printf '1%.0s' $(seq 30))\nt --debug --to=si 1.12345678901234567890123456789012\nt --from=si 999Q --to=si\nt --from=si 1000Q --to=si\nt --from=iec 1Q --to=iec",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-format-1",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 format: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --format=%.3f 12\nt --format='%%%f' 5\nt --format='a%%b%fc%%' 5\nt --format='%08.2f' 3.14159\nt --format=\"%'f\" 1234567\nt --format='%-8f|' 5\nt --format='% 5f' 5\nt --format=abc 1\nt --format=%d 1\nt --format='%f%f' 1\nt --format='%.-1f' 1\nt --format=% 1\nt --format=%06f -- -5\nt --format='%.2f' 1.005\nt --format='%10.1f|' 1.25\nt --suffix=B 15B --format=%5f\nt --to-unit=3 --format=%.2f 10",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-fields-and-padding-1",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 fields and padding: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --padding=8 5\nt --padding=-8 5\nt --padding=0 5\nt -d ab 1\nt --header=0 1\nt --header=x 1\nt --field=0 1\nt --field=2-1 1\nt --field=a 1\nt --field=-2 'a b c'\nt --padding=3 123456\nt --header 1",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-invalid-and-debug-1",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 invalid and debug: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --invalid=warn x 5\nt --invalid=fail x 5\nt --invalid=ignore x 5\nt --debug 5\nt --invalid=warn 1K\nt --invalid=fail 12345678901234567890\nt --invalid=ignore 12345678901234567890\nt --invalid=x 1\nt --debug --invalid=fail x\nt --invalid=f 5\nt --debug 1.1234567890123456789",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-units-and-rounding-1",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 units and rounding: output, diagnostics and exit status, each command's stderr folded into its line.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt --from-unit=1024 1\nt --to-unit=1K 4096\nt --from-unit=x 1\nt --round=up 1.5\nt --round=nearest 2.5\nt --round=nearest -- -2.5\nt --to-unit=0 1\nt --from-unit=1KiB 1\nt --from-unit=2Ki 1\nt --from-unit=-1 1\nt --to-unit=3 10\nt --round=n 2.5\nt --round=no 2.5",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-numbers",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 number syntax: signs, fractions, leading zeros, blanks, too many digits.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(numfmt \"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt '1 '\nt ' 12'\nt 1K\nt abc\nt 1.5\nt 12345678901234567890\nt --suffix=B 1024B\nt 1.\nt .5\nt -.5\nt 0x10\nt --grouping 1234567\nt ''\nt ' '\nt --form=%f 3\nt --fr=si 1K\nt 1e\nt -- -\nt -- --\nt 00012\nt 0.000001\nt 123456789012345678\nt 1234567890123456789\nt 1234567890123456789012345678",
+      "requires": [
+        "numfmt",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-stdin-lines",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 reading standard input: headers, fields, delimiters, NUL-ended records and errors part way.",
+      "script": "printf '1024\\n2048 x\\n  4096\\n' | numfmt --to=iec || echo rc=$?\nprintf 'H\\n1024\\n' | numfmt --header --to=iec\nprintf 'h1\\nh2\\n1\\n' | numfmt --header=2 --to=iec\nnumfmt --header=5 </dev/null || echo rc=$?\nprintf '1024' | numfmt --to=iec | od -c\nprintf '1024\\0002048\\000' | numfmt -z --to=iec | od -c",
+      "requires": [
+        "numfmt",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-stdin-fields",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 reading standard input: headers, fields, delimiters, NUL-ended records and errors part way.",
+      "script": "printf '1024\\t2048\\n' | numfmt --to=iec --field=1-2 | od -c\nprintf '1024 2048 3072\\n' | numfmt --to=iec --field=2-\nprintf '1,1024,3\\n' | numfmt -d, --field=2 --to=iec\nprintf 'a  1024   b\\n' | numfmt --to=iec --field=2\nprintf ' 1024 2048\\n' | numfmt --to=iec --field=1,2",
+      "requires": [
+        "numfmt",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-stdin-abort",
+      "kind": "parity",
+      "purpose": "GNU numfmt 9.7 reading standard input: headers, fields, delimiters, NUL-ended records and errors part way.",
+      "script": "printf 'x\\n\\n1024\\n' | numfmt --to=iec 2>&1 || echo rc=$?\nprintf '1024,,2048\\n' | numfmt -d, --field=1- --to=iec 2>&1 || echo rc=$?\nprintf '5\\nx\\n6\\n' | numfmt --invalid=warn 2>&1 || echo rc=$?\nprintf '5\\nx\\n6\\n' | numfmt --invalid=fail 2>&1 || echo rc=$?",
+      "requires": [
+        "numfmt",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

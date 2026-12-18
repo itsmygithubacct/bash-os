@@ -25,6 +25,7 @@ ar
 at
 awk
 base64
+basenc
 basename
 batch
 bc
@@ -168,6 +169,7 @@ swapon
 sync
 sysctl
 tac
+numfmt
 tail
 tar
 taskset
