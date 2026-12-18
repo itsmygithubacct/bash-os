@@ -65,6 +65,7 @@ sed|sed [OPTION] SCRIPT [FILE]
 sort|sort [OPTION] [FILE]
 tail|tail [-n N] [-f] [FILE]
 wc|wc [-clw] [FILE]
+namei|namei [-lmnoxvZ] PATH...
 readlink|readlink [-f] FILE
 ps|ps snapshot of processes
 free|free memory summary

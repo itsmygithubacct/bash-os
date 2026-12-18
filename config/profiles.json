@@ -24,6 +24,7 @@
       "sort",
       "tail",
       "wc",
+      "namei",
       "readlink",
       "ps",
       "free",

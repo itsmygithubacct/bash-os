@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **317 loadables** (294 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 317 full-catalog entries.
+Full catalog: **318 loadables** (295 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 318 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 69 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 70 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **69 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **70 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 107 |
-| device | 180 |
-| server | 240 |
-| desktop | 178 |
-| full | 317 |
+| core | 108 |
+| device | 181 |
+| server | 241 |
+| desktop | 179 |
+| full | 318 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -342,6 +342,7 @@ separate package. Fixture tests use a stand-in
 | [`more`](../loadables/more.c) | T F | [Parity](../tests/loadable-parity/regressions/more.json); [limited](#scope-notes); [S](../tests/helper-sanitize.sh) | more; more | 44.587 / — / 13.423; [more](#case-more), 12 passes | P3 | Backward scrolling, wrapped-row accounting, full POSIX conformance and physical terminals remain unqualified. |
 | [`mouse`](../loadables/mouse.c) | T F | [Contract](../tests/terminal-smoke.py); [S](../tests/terminal-sanitize.sh) | —; API fixture | 4.716 / — / —; [mouse](#case-mouse), 141 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`mv`](../loadables/mv.c) | C D S T F | [Parity](../tests/debian-parity.py); [S](../tests/core-io-sanitize.sh) | mv; mv | 23.831 / 93.961 / 107.932; [mv](#case-mv), 93 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`namei`](../loadables/namei.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/namei.json) | —; namei (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`nano`](../loadables/nano.c) | T F | [Parity](../tests/loadable-parity/regressions/nano.json); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | —; nano | 58.070 / — / —; [nano](#case-nano), 12 passes; self-timed | P3 | Do not present a later editor workload as a speedup against the historical nano selftest. Use the native correction report for performance. Sanitizer timings are correctness only. |
 | [`nano2`](../loadables/nano2.c) | T F | [Contract](../tests/terminal-smoke.py); [S](../tests/terminal-sanitize.sh) | —; nano | 32.194 / — / —; [nano2](#case-nano2), 22 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`nc`](../loadables/nc.c) | D S F | [Contract](../tests/nc-stream.py); [S](../tests/nc-sanitize.sh) | nc; nc | 76.105 / 93.394 / 90.063; [nc-loopback-stream](#case-nc-loopback-stream), 24 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

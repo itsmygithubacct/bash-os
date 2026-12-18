@@ -37,6 +37,7 @@
 #include <sys/statfs.h>
 #include <fcntl.h>
 #include "loadables.h"
+#include "file-mode-string.h"
 #include "bashgetopt.h"
 #include "shim-prog-name.h"
 #include "gnu-quote.h"
@@ -161,23 +162,6 @@ stat_type_name (const struct stat *st)
 }
 
 static void
-stat_mode_string (mode_t m, char out[11])
-{
-  out[0] = S_ISDIR (m) ? 'd' : S_ISLNK (m) ? 'l' : S_ISCHR (m) ? 'c' : S_ISBLK (m) ? 'b'
-         : S_ISFIFO (m) ? 'p' : S_ISSOCK (m) ? 's' : '-';
-  out[1] = (m & S_IRUSR) ? 'r' : '-';
-  out[2] = (m & S_IWUSR) ? 'w' : '-';
-  out[3] = (m & S_ISUID) ? ((m & S_IXUSR) ? 's' : 'S') : ((m & S_IXUSR) ? 'x' : '-');
-  out[4] = (m & S_IRGRP) ? 'r' : '-';
-  out[5] = (m & S_IWGRP) ? 'w' : '-';
-  out[6] = (m & S_ISGID) ? ((m & S_IXGRP) ? 's' : 'S') : ((m & S_IXGRP) ? 'x' : '-');
-  out[7] = (m & S_IROTH) ? 'r' : '-';
-  out[8] = (m & S_IWOTH) ? 'w' : '-';
-  out[9] = (m & S_ISVTX) ? ((m & S_IXOTH) ? 't' : 'T') : ((m & S_IXOTH) ? 'x' : '-');
-  out[10] = 0;
-}
-
-static void
 stat_time_string (char *out, size_t n, time_t sec, long nsec)
 {
   struct tm tm; char date[40], zone[8];
@@ -255,7 +239,7 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
   switch (c)
     {
     case 'a': snprintf (val, n, "%lo", (unsigned long)(st->st_mode & 07777)); break;
-    case 'A': stat_mode_string (st->st_mode, mode); snprintf (val, n, "%s", mode); break;
+    case 'A': bos_file_mode_string (st->st_mode, mode); snprintf (val, n, "%s", mode); break;
     case 'b': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_blocks); break;
     case 'B': snprintf (val, n, "512"); break;
     case 'd':
@@ -268,7 +252,7 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'F': snprintf (val, n, "%s", stat_type_name (st)); break;
     case 'g': snprintf (val, n, "%lu", (unsigned long) st->st_gid); break;
     case 'G': gr = getgrgid (st->st_gid);
-      if (gr) snprintf (val, n, "%s", gr->gr_name); else snprintf (val, n, "%lu", (unsigned long) st->st_gid);
+      snprintf (val, n, "%s", gr ? gr->gr_name : "UNKNOWN");
       break;
     case 'h': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_nlink); break;
     case 'i': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_ino); break;
@@ -298,7 +282,7 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'T': snprintf (val, n, "%x", minor (st->st_rdev)); break;
     case 'u': snprintf (val, n, "%lu", (unsigned long) st->st_uid); break;
     case 'U': pw = getpwuid (st->st_uid);
-      if (pw) snprintf (val, n, "%s", pw->pw_name); else snprintf (val, n, "%lu", (unsigned long) st->st_uid);
+      snprintf (val, n, "%s", pw ? pw->pw_name : "UNKNOWN");
       break;
     case 'w': if (f->has_btime) stat_time_string (val, n, (time_t) f->bsec, f->bnsec); else snprintf (val, n, "-"); break;
     case 'W': snprintf (val, n, "%" PRIdMAX, f->has_btime ? (intmax_t) f->bsec : (intmax_t) 0); break;
@@ -557,7 +541,7 @@ stat_load_array (const char *aname, const struct stat_file *f)
   STAT_SET ("inode", "%" PRIuMAX, (uintmax_t) st->st_ino);
   STAT_SET ("type", "%s", stat_type_name (st));
   STAT_SET ("mode", "%lo", (unsigned long) st->st_mode);
-  stat_mode_string (st->st_mode, mode);
+  bos_file_mode_string (st->st_mode, mode);
   STAT_SET ("perms", "%s", mode);
   STAT_SET ("nlink", "%" PRIuMAX, (uintmax_t) st->st_nlink);
   STAT_SET ("uid", "%lu", (unsigned long) st->st_uid);

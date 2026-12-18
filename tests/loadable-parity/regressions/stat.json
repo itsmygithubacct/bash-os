@@ -21,6 +21,15 @@
   ],
   "cases": [
     {
+      "id": "owner-names-and-ids",
+      "kind": "parity",
+      "purpose": "Compare owner names and numeric IDs in the isolated execution environment.",
+      "requires": ["stat"],
+      "script": "printf abc > sample; stat -c '%u %g %U %G' sample",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "regular-directives",
       "kind": "parity",
       "purpose": "Compare many stable coreutils format directives on a small regular file with a fixed mode, including quoting, widths, device identifiers, and literal percent.",

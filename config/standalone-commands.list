@@ -139,6 +139,7 @@ printenv
 prlimit
 ps
 ptx
+namei
 readlink
 realpath
 reboot

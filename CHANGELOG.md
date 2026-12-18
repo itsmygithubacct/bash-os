@@ -7,6 +7,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `namei` lists pathname components, modes, owners and symbolic link targets.
+- `stat` prints `UNKNOWN` for unmapped user and group names.
 - Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
 - Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
 - Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
