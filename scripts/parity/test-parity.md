@@ -37,8 +37,14 @@ Lines typed in the input pane that start with `:` control the twin itself:
 | `:note TEXT` | Add a note to `commands.jsonl` and `differences.md` |
 | `:diffs` | Count the commands that differed and name `differences.md` |
 | `:reset` | Restart both shells; files in `/work` stay |
+| `:show [N]` | Print both results of command N, by default the last |
+| `:again` | Run the last command again |
 | `:help` | List these commands |
 | `:quit` | End the session |
+
+When a command differs, the input pane prints a short diff under the
+`differs` line, Debian's lines with `-` and bash-os's with `+`. The arrow keys
+recall earlier commands, kept across sessions in `$TWIN_LOGS/.history`.
 
 The wrapper uses the `twin` launcher beside it. The example above runs from
 the repository root. Use `./test-parity.sh` from this directory.
@@ -151,6 +157,23 @@ parity mismatch, move its record from `parity_todo.json` to
 `parity_complete.json`.
 
 ## Notes
+
+How commands are compared:
+
+- Both shells call themselves `bash` in their messages, as a login shell
+  would, so `bash: line 3: x: command not found` reads the same on both sides.
+  Line numbers count the lines sent in the session and match while both shells
+  have lived equally long.
+- Output is compared byte for byte, by size and checksum. Bytes that are not
+  UTF-8 appear as `\xNN` in the logs. Only the first MiB of each stream is
+  logged; `commands.jsonl` then gives the full size as `stdout_bytes` or
+  `stderr_bytes`.
+- A command that passes the timeout is killed with everything it started. If
+  its shell cannot go on, as with a builtin `sleep` or `read`, both shells
+  restart, so the next command meets the same state on each side. When both
+  sides time out, stderr is not compared: it holds the shells' own `Killed`
+  job lines with process IDs. Variables and
+  the current directory are lost; files in `/work` stay.
 
 The twin compares the images built for the session's recorded commit. Confirm
 the bash-os commit in the session header or `session.json` when the tested

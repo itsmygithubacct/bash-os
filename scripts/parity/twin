@@ -14,6 +14,8 @@ The tmux session is always named bash-os-parity-test, so only one runs at a time
 In the input bar every line goes to a shell in both containers; shell state (cd,
 variables, functions) persists. Lines starting with ':' are for twin itself:
   :help  :quit  :timeout SECONDS  :note TEXT  :diffs  :reset
+  :show [N]  (both results of command N, default the last)  :again  (run the last command again)
+Differences print a short diff here. Up/down arrows recall earlier commands, kept across sessions.
 Commands run with stdin from /dev/null and a 60 s timeout (TWIN_TIMEOUT, or :timeout
 in the session); /work is a tmpfs of TWIN_WORK_SIZE (default 2g). Full-screen programs do not
 work here (use scripts/parity/docker-parity.py live for those).
@@ -23,7 +25,7 @@ command, both results), differences.md (each command whose stdout, stderr or exi
 status differ), debian.log and bash-os.log (what the panes show), session.json.
 The containers run on the build host, without network, with a read-only root.
 """
-import base64, datetime, json, os, pathlib, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time
+import base64, datetime, difflib, json, os, pathlib, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time
 from build_history import register_build
 
 TMUX = "bash-os-parity-test"   # one session at a time, under this name
@@ -62,6 +64,8 @@ try:
     assert TIMEOUT > 0
 except (ValueError, AssertionError):
     sys.exit("twin: TWIN_TIMEOUT must be a positive number of seconds")
+CAP = 1 << 20          # bytes of each stdout and stderr brought back and logged
+DIFF_LINES = 12        # lines of the short diff shown in the input bar
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=auto",
        "-o", f"ControlPath={pathlib.Path.home()}/.ssh/twin-%r@%h:%p", "-o", "ControlPersist=30m", HOST]
 SIDES = (("debian", "Debian 13"), ("bash-os", "bash-os"))
@@ -134,7 +138,7 @@ class Shell:
         args = ["docker", "run", "-d", "--name", container, "--hostname", "twin", "--network=none",
                 "--read-only", "--log-driver=none", "--user", "1000:1000", "--pids-limit", "512",
                 "--memory", "2g", "--cpus", "2", "--tmpfs", "/tmp:rw,nosuid,size=256m,mode=1777",
-                "--tmpfs", f"/work:rw,nosuid,size={WORK_SIZE},uid=1000,gid=1000", "--tmpfs", "/twin-io:rw,size=64m,mode=1777",
+                "--tmpfs", f"/work:rw,nosuid,size={WORK_SIZE},uid=1000,gid=1000", "--tmpfs", "/twin-io:rw,size=256m,mode=1777",
                 "--workdir", "/work", "--entrypoint", self.shell]
         for k, v in ENV.items():
             args += ["--env", f"{k}={v}"]
@@ -150,7 +154,9 @@ class Shell:
         self.q = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         # the images set LC_ALL=C; without it LANG (C.UTF-8) decides, as for a user
-        self.p.stdin.write(b"unset LC_ALL; echo \"@@PID $$\"\n"); self.p.stdin.flush()
+        # BASH_ARGV0: both shells name themselves "bash" in messages, as a login shell would,
+        # not /opt/bash-reference/bin/bash and /bin/bash-os
+        self.p.stdin.write(b"unset LC_ALL; BASH_ARGV0=bash; echo \"@@PID $$\"\n"); self.p.stdin.flush()
         self.pid = self._line(30).split()[1].decode()
 
     def _pump(self):
@@ -168,23 +174,74 @@ class Shell:
         quoted = "$'" + "".join(c if c.isalnum() or c in " ./-_=:,+%@^~[]{}()<>|&;*?#!" and c.isascii()
                                 else "\\x%02x" % b if (b := ord(c)) < 128 else "".join("\\x%02x" % x for x in c.encode())
                                 for c in cmd) + "'"
+        # Outputs are compared whole by size and CRC; only the first CAP bytes come back.
         script = (f"{{ eval {quoted}\n}} >/twin-io/o 2>/twin-io/e </dev/null; __twin_rc=$?; "
-                  "printf '\\n@@TWIN %s\\n' \"$__twin_rc\"; base64 -w0 </twin-io/o; echo; base64 -w0 </twin-io/e; echo\n")
+                  "printf '\\n@@TWIN %s %s %s\\n' \"$__twin_rc\" \"$(command cksum </twin-io/o)\" \"$(command cksum </twin-io/e)\"; "
+                  f"command head -c {CAP} /twin-io/o | command base64 -w0; echo; "
+                  f"command head -c {CAP} /twin-io/e | command base64 -w0; echo\n")
         self.p.stdin.write(script.encode()); self.p.stdin.flush()
 
     def result(self, deadline):
         while True:
             line = self._line(max(0.1, deadline - time.time()))
             if line.startswith(b"@@TWIN "):
-                rc = int(line.split()[1])
-                out = base64.b64decode(self._line(30)); err = base64.b64decode(self._line(30))
-                return {"rc": rc, "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace")}
+                f = line.split()
+                rc, sums = int(f[1]), {"stdout": f[2:4], "stderr": f[4:6]}
+                res = {"rc": rc, "_sums": sums}
+                for k in ("stdout", "stderr"):
+                    raw = base64.b64decode(self._line(30))
+                    # undecodable bytes stay visible as \xNN instead of all looking alike
+                    res[k] = raw.decode("utf-8", "backslashreplace")
+                    size = int(sums[k][1])
+                    if size > len(raw):
+                        res[k + "_bytes"] = size
+                return res
 
     def interrupt(self):
-        remote(f"docker exec {self.container} {self.shell} --noprofile --norc -c 'pkill -KILL -P {self.pid}'")
+        # Every process but init and the shell itself: pipelines and their grandchildren too,
+        # with no need for pkill in the image.
+        kill = (f"for p in /proc/[0-9]*; do p=${{p#/proc/}}; case $p in 1|{self.pid}|$$) ;; "
+                "*) kill -KILL $p 2>/dev/null;; esac; done")
+        remote(f"docker exec {self.container} {self.shell} --noprofile --norc -c {shlex.quote(kill)}")
 
 
 # ---- the input bar -----------------------------------------------------------------
+def short_diff(a, b):
+    """A few lines of unified diff, Debian first, for the input bar."""
+    lines = []
+    for k in ("stdout", "stderr"):
+        if a["_sums"][k] != b["_sums"][k]:
+            d = list(difflib.unified_diff(a[k].splitlines(), b[k].splitlines(), "debian " + k, "bash-os " + k, n=0, lineterm=""))
+            lines += d or [f"{k}: same text, different bytes (line ends or past {CAP} bytes)"]
+    if a["rc"] != b["rc"]:
+        lines.append(f"exit: debian {a['rc']}, bash-os {b['rc']}")
+    more = len(lines) - DIFF_LINES
+    lines = [l if len(l) < 200 else l[:200] + "…" for l in lines[:DIFF_LINES]]
+    if more > 0:
+        lines.append(f"… {more} more lines in the panes and differences.md")
+    color = {"+": GRN, "-": RED, "@": DIM}
+    return "\n".join(f"  {color.get(l[:1], '')}{l}{OFF}" for l in lines)
+
+
+def history(path):
+    """Line editing, and history kept across sessions; quietly absent without readline."""
+    try:
+        import readline
+    except ImportError:
+        return lambda: None
+    readline.set_history_length(5000)
+    try:
+        readline.read_history_file(path)
+    except OSError:
+        pass
+    def save():
+        try:
+            readline.write_history_file(path)
+        except OSError:
+            pass
+    return save
+
+
 def repl(session):
     d = LOGS / session
     meta = json.loads((d / "session.json").read_text())
@@ -201,6 +258,7 @@ def repl(session):
     diffs.write(f"\nBuild #{meta['build_number']}\n")
     diffs.flush()
     timeout, n, nd = TIMEOUT, 0, 0
+    save_history, last, results = history(LOGS / ".history"), None, {}
     print(f"{GRN}ready{OFF}: bash-os {build_label(meta)} on {HOST}. Type commands; :help for more.")
     while True:
         try:
@@ -209,6 +267,7 @@ def repl(session):
             break
         if not cmd.strip():
             continue
+        save_history()
         if cmd.startswith(":"):
             word, _, arg = cmd[1:].partition(" ")
             if word in ("q", "quit", "exit"):
@@ -223,14 +282,31 @@ def repl(session):
                 for s in shells.values():
                     s.p.kill(); s.start()
                 print("shells restarted (files in /work stay)")
+            elif word == "show":
+                k = int(arg) if arg.strip().isdigit() else n
+                if k not in results:
+                    print(f"no command #{arg or n} in this session"); continue
+                c, r = results[k]
+                print(f"{GRN}#{k} $ {c}{OFF}")
+                for side, title in SIDES:
+                    x = r[side]
+                    print(f"{YEL}{title}{OFF} [exit {x['rc']}]\n{x['stdout']}{RED}{x['stderr']}{OFF}", end="")
+                    print("" if (x["stdout"] + x["stderr"]).endswith("\n") or not (x["stdout"] + x["stderr"]) else "\n", end="")
+            elif word == "again":
+                if last is None:
+                    print("nothing to run again"); continue
+                cmd = last
+                print(f"{DIM}$ {cmd}{OFF}")
             else:
                 print(__doc__.split("In the input bar")[1].split("Logs, per")[0].strip())
-            continue
+            if word != "again":
+                continue
+        last = cmd
         n += 1
         deadline = time.time() + timeout
         for s in shells.values():
             s.send(cmd)
-        res = {}
+        res, lost = {}, []
         for side, s in shells.items():
             try:
                 res[side] = s.result(deadline)
@@ -240,14 +316,25 @@ def repl(session):
                     res[side] = s.result(time.time() + 3); res[side]["timed_out"] = True
                 except (queue.Empty, EOFError):
                     # a builtin (sleep, read, ...) runs in the shell itself: only a new shell ends it
-                    res[side] = {"rc": None, "stdout": "", "stderr": "(timed out; shell restarted, its variables and cd are lost)\n",
+                    res[side] = {"rc": None, "stdout": "", "stderr": "(timed out; shells restarted, variables and cd are lost)\n",
                                  "timed_out": True}
-                    s.p.kill(); s.start()
+                    lost.append(side)
             except EOFError:
-                res[side] = {"rc": None, "stdout": "", "stderr": "(shell ended; restarted)"}
-                s.start()
+                res[side] = {"rc": None, "stdout": "", "stderr": "(shell ended; shells restarted)\n"}
+                lost.append(side)
+        if lost:
+            # Restart both, so the next command meets the same state on each side.
+            for s in shells.values():
+                s.p.kill(); s.start()
+            print(f"{YEL}{' and '.join(lost)} shell lost: both restarted; variables and cd are gone, /work stays{OFF}")
+        for r in res.values():
+            r.setdefault("_sums", {k: [r[k]] for k in ("stdout", "stderr")})
         a, b = res["debian"], res["bash-os"]
-        what = [k for k in ("stdout", "stderr", "rc") if a.get(k) != b.get(k)]
+        what = [k for k in ("stdout", "stderr") if a["_sums"][k] != b["_sums"][k]] + (["rc"] if a["rc"] != b["rc"] else [])
+        if a.get("timed_out") and b.get("timed_out") and "stderr" in what:
+            # both killed: stderr then holds the shells' own "Killed" job lines, with PIDs
+            what.remove("stderr")
+        results[n] = (cmd, res)
         for side, _ in SIDES:
             r = res[side]
             f = logs[side]
@@ -255,11 +342,15 @@ def repl(session):
             f.write(f"\n{mark}\n{GRN}$ {cmd}{OFF}\n{r['stdout']}")
             if r["stderr"]:
                 f.write(f"{RED}{r['stderr']}{OFF}")
+            for k in ("stdout", "stderr"):
+                if k + "_bytes" in r:
+                    f.write(f"{DIM}({k}: first {CAP} of {r[k + '_bytes']} bytes shown){OFF}\n")
             if r["stdout"][-1:] not in ("", "\n") or r["stderr"][-1:] not in ("", "\n"):
                 f.write(f"{DIM}(no newline at end){OFF}\n")
             f.write(f"{DIM}[exit {r['rc']}{', timed out' if r.get('timed_out') else ''}]{OFF}\n"); f.flush()
         stamp = datetime.datetime.now().isoformat(timespec="seconds")
-        jl.write(json.dumps({"build_number": meta["build_number"], "n": n, "time": stamp, "cmd": cmd, "differs": what, "debian": a, "bash-os": b}) + "\n"); jl.flush()
+        public = {side: {k: v for k, v in r.items() if not k.startswith("_")} for side, r in res.items()}
+        jl.write(json.dumps({"build_number": meta["build_number"], "n": n, "time": stamp, "cmd": cmd, "differs": what, **public}) + "\n"); jl.flush()
         if what:
             nd += 1
             diffs.write(f"\n## #{n} `{cmd}`\n\n{stamp}; differs in {', '.join(what)}\n\n")
@@ -270,6 +361,7 @@ def repl(session):
                     diffs.write(f"stderr:\n```\n{r['stderr']}```\n")
             diffs.flush()
             print(f"{YEL}#{n} differs: {', '.join(what)}{OFF}  ({nd} logged)")
+            print(short_diff(a, b))
         else:
             print(f"{DIM}#{n} same{OFF}")
     stop(session, quiet=True)
