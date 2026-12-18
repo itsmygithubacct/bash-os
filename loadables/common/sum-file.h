@@ -115,6 +115,9 @@ static int sum_verify(const char *file, const struct sum_options *o)
     if (!f) { builtin_error("%s: %s", sum_file_label(file), strerror(errno)); return 1; }
     char *line = NULL;
     size_t cap = 0, number = 0, valid = 0, checked = 0, bad = 0, mismatched = 0, unreadable = 0;
+    /* Untagged records in one file share a convention. With no marker,
+       a second space belongs to the filename. */
+    int marked = -1;
     int rc = 0;
     ssize_t n;
     while ((n = getline(&line, &cap, f)) >= 0) {
@@ -123,37 +126,52 @@ static int sum_verify(const char *file, const struct sum_options *o)
         if (n && line[n-1] == '\r') line[--n] = 0;
         if (!n || line[0] == '#') continue;
         if ((size_t)n != strlen(line)) goto malformed;
-        char *p = line, *name = NULL, *digest = NULL;
+        char *p = line + strspn(line, " \t"), *name = NULL, *digest = NULL;
         int escape = *p == '\\';
         if (escape) p++;
         int hex_len = SUM_HEX;
         size_t tag_len = strlen(SUM_TAG);
+        int tagged = !strncmp(p, SUM_TAG, tag_len);
+        int marker = -1;
 #ifdef SUM_VARIABLE_LENGTH
-        if (!strncmp(p, SUM_TAG "-", tag_len + 1)) {
+        if (tagged && p[tag_len] == '-') {
             char *end;
             long bits = strtol(p + tag_len + 1, &end, 10);
-            if (bits <= 0 || bits > SUM_HEX * 4 || bits % 8 || strncmp(end, " (", 2))
-                goto malformed;
+            if (bits <= 0 || bits > SUM_HEX * 4 || bits % 8) goto malformed;
             hex_len = bits / 4;
             tag_len = end - p;
-        } else if (strncmp(p, SUM_TAG " (", tag_len + 2)) {
-            size_t digits = strcspn(p, " ");
+        } else if (!tagged) {
+            size_t digits = strcspn(p, " \t");
             if (!digits || digits > SUM_HEX || digits % 2) goto malformed;
             hex_len = digits;
         }
 #endif
-        if (!strncmp(p, SUM_TAG, strlen(SUM_TAG)) && !strncmp(p + tag_len, " (", 2)) {
-            name = p + tag_len + 2;
+        if (tagged) {
+            p += tag_len;
+            if (*p == ' ') p++;
+            if (*p != '(') goto malformed;
+            name = p + 1;
             char *end = strrchr(name, ')');
-            if (!end || strncmp(end, ") = ", 4)) goto malformed;
-            *end = 0; digest = end + 4;
+            if (!end) goto malformed;
+            *end++ = 0;
+            end += strspn(end, " \t");
+            if (*end != '=') goto malformed;
+            digest = end + 1;
+            digest += strspn(digest, " \t");
             if (strlen(digest) != (size_t)hex_len) goto malformed;
         } else {
-            if (strlen(p) < (size_t)hex_len + 3 || p[hex_len] != ' ' || (p[hex_len + 1] != ' ' && p[hex_len + 1] != '*')) goto malformed;
-            digest = p; name = p + hex_len + 2; p[hex_len] = 0;
+            if (strlen(p) < (size_t)hex_len + 2 ||
+                (p[hex_len] != ' ' && p[hex_len] != '\t')) goto malformed;
+            digest = p;
+            p[hex_len] = 0;
+            name = p + hex_len + 1;
+            marker = *name == ' ' || *name == '*';
+            if (marked == 1 && !marker) goto malformed;
+            if (marked != 0 && marker) name++;
         }
         for (int i = 0; i < hex_len; i++) if (!isxdigit((unsigned char)digest[i])) goto malformed;
         if (!*name || (escape && sum_unescape(name))) goto malformed;
+        if (marked < 0 && !tagged) marked = marker;
         valid++;
         char actual[SUM_MAX_HEX + 1]; int missing = 0;
         int failed = sum_digest(name, actual, o->ignore, &missing, hex_len);

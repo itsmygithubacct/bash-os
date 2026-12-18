@@ -107,6 +107,66 @@
       "purpose": "Compare option handling for text-tag.",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "verify-single",
+      "kind": "parity",
+      "purpose": "Check checksum list syntax for single.",
+      "script": "printf abc > data; sha256sum data | sed \"s/  / /\" | sha256sum -c",
+      "requires": [
+        "sha256sum",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify-tab",
+      "kind": "parity",
+      "purpose": "Check checksum list syntax for tab.",
+      "script": "printf abc > data; sha256sum data | sed \"s/  /\\\\t/\" | sha256sum -c",
+      "requires": [
+        "sha256sum",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify-indent",
+      "kind": "parity",
+      "purpose": "Check checksum list syntax for indent.",
+      "script": "printf abc > data; sha256sum data | sed \"s/^/  /\" | sha256sum -c",
+      "requires": [
+        "sha256sum",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify-compact",
+      "kind": "parity",
+      "purpose": "Check checksum list syntax for compact.",
+      "script": "printf abc > data; sha256sum --tag data | sed \"s/ (/(/;s/) = /)=/\" | sha256sum -c",
+      "requires": [
+        "sha256sum",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify-leading-space",
+      "kind": "parity",
+      "purpose": "Check checksum list syntax for leading-space.",
+      "script": "printf abc > data; printf abc > \" data\"; { sha256sum data | sed \"s/  / /\"; sha256sum data; } | sha256sum -c",
+      "requires": [
+        "sha256sum",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
