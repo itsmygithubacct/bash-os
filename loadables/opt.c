@@ -321,6 +321,57 @@ bg_emit_w_long (struct bg_ctl *c, int argc, char **argv)
   return EXECUTION_SUCCESS;
 }
 
+/* Classify word W before parsing: -2 when it is a long option whose name
+   is a prefix of more than one long option (reported as util-linux does),
+   1 when it is an option whose argument is the next word, else 0. */
+static int
+bg_long_word (const struct bg_ctl *c, const char *w)
+{
+  if (w[0] != '-' || w[1] == '\0')
+    return 0;
+  int dd = w[1] == '-';
+  if (!dd && !c->alternative)
+    {
+      /* short options: the last one that takes an argument and has none
+         attached takes the next word */
+      for (const char *p = w + 1; *p; p++)
+        {
+          const char *o = strchr (c->optstr, *p);
+          if (o && *p != ':' && o[1] == ':')
+            return (p[1] == '\0' && o[2] != ':') ? 1 : 0;
+        }
+      return 0;
+    }
+  const char *name = w + (dd ? 2 : 1);
+  size_t len = strcspn (name, "=");
+  if (len == 0)
+    return 0;
+  int matches = 0, last = -1;
+  for (int i = 0; i < c->nlong; i++)
+    {
+      if (strncmp (c->longopts[i].name, name, len) != 0)
+        continue;
+      if (c->longopts[i].name[len] == '\0')
+        { matches = 1; last = i; break; }   /* an exact name wins */
+      matches++;
+      last = i;
+    }
+  if (matches == 0)
+    return 0;
+  if (matches == 1)
+    return (name[len] != '=' && c->longopts[last].has_arg == required_argument) ? 1 : 0;
+  if (!c->quiet_errors)
+    {
+      fflush (stdout);
+      fprintf (stderr, "getopt: option '%s' is ambiguous; possibilities:", w);
+      for (int i = 0; i < c->nlong; i++)
+        if (strncmp (c->longopts[i].name, name, len) == 0)
+          fprintf (stderr, " '%s%s'", dd ? "--" : "-", c->longopts[i].name);
+      fputc ('\n', stderr);
+    }
+  return -2;
+}
+
 /* Run getopt_long over the user's argv and emit the normalized token
    stream to stdout. Returns the loadable's exit code. */
 static int
@@ -402,12 +453,54 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
   optind = 0;
   opterr = (c->quiet_errors || c->ignore_unknown) ? 0 : 1;
 
-  while ((opt = go_fn (parse_argc, parse_argv, c->optstr, c->longopts, &longidx)) != -1)
+  /* libc takes the first of several long options a prefix matches;
+     util-linux getopt reports the prefix as ambiguous and drops the word.
+     Drop such words before libc sees them. */
+  int owned_n = parse_argc;
+  char **kept = calloc ((size_t) parse_argc + 1, sizeof *kept);
+  if (!kept)
+    {
+      builtin_error ("%s: out of memory", c->progname);
+      if (owned)
+        {
+          for (int i = 0; i < owned_n; i++) free (owned[i]);
+          free (owned);
+          free (parse_argv);
+        }
+      return EXECUTION_FAILURE;
+    }
+  {
+    int k = 0, takes_next = 0;
+    for (int i = 0; i < parse_argc; i++)
+      {
+        char *w = parse_argv[i];
+        if (i == 0 || takes_next)
+          { kept[k++] = w; takes_next = 0; continue; }
+        /* "--" ends the options; so does the first operand with a
+           leading '+' or POSIXLY_CORRECT */
+        if (!strcmp (w, "--")
+            || (w[0] != '-' && (c->optstr[0] == '+' || getenv ("POSIXLY_CORRECT"))))
+          {
+            while (i < parse_argc) kept[k++] = parse_argv[i++];
+            break;
+          }
+        int r = bg_long_word (c, w);
+        if (r == -2)
+          { exit_code = BG_GETOPT_ERR; continue; }
+        if (r == 1)
+          takes_next = 1;
+        kept[k++] = w;
+      }
+    kept[k] = NULL;
+    parse_argc = k;
+  }
+
+  while ((opt = go_fn (parse_argc, kept, c->optstr, c->longopts, &longidx)) != -1)
     {
       if (c->ignore_unknown && opt == '?')
         {
           if (optind > 0 && optind <= parse_argc)
-            bg_emit_normalized (c, parse_argv[optind - 1]);
+            bg_emit_normalized (c, kept[optind - 1]);
           continue;
         }
       if (opt == '?' || opt == ':')
@@ -422,7 +515,7 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
           /* GNU getopt returns 1 for a non-option operand when the
              optstring starts with '-'. util-linux getopt emits those
              operands inline instead of moving them behind the final --. */
-          bg_emit_normalized (c, optarg ? optarg : parse_argv[optind - 1]);
+          bg_emit_normalized (c, optarg ? optarg : kept[optind - 1]);
           continue;
         }
       if (opt == 0)
@@ -437,7 +530,7 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
           const char *p = strchr (c->optstr, opt);
           if (opt == 'W' && p && p[1] == ';')
             {
-              if (bg_emit_w_long (c, parse_argc, parse_argv) != EXECUTION_SUCCESS)
+              if (bg_emit_w_long (c, parse_argc, kept) != EXECUTION_SUCCESS)
                 exit_code = BG_GETOPT_ERR;
               continue;
             }
@@ -452,17 +545,18 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
     {
       fputs (" --", stdout);
       for (int i = optind; i < parse_argc; i++)
-        bg_emit_normalized (c, parse_argv[i]);
+        bg_emit_normalized (c, kept[i]);
       putchar ('\n');
     }
   fflush (stdout);
   if (owned)
     {
-      for (int i = 0; i < parse_argc; i++)
+      for (int i = 0; i < owned_n; i++)
         free (owned[i]);
       free (owned);
       free (parse_argv);
     }
+  free (kept);
   return exit_code;
 }
 
@@ -611,6 +705,7 @@ opt_builtin (WORD_LIST *list)
         case ':':
         default:
           /* libc has already emitted its own diagnostic when opterr=1. */
+          fputs ("Try 'getopt --help' for more information.\n", stderr);
           goto err;
         }
     }
