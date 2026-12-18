@@ -35,6 +35,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `find`, `du` and `grep -r` go below 4096-byte paths. `md5sum -c` and the others take more line forms; `shasum` has SHA-512/224 and SHA-512/256. `ln -i`, `cmp`, `cksum`, `setfacl`, `getfacl`, `realpath -L`, `stat %N` and `touch -t` with 60 seconds.
 - `gettext`, `patch` labels with spaces, and git with non-ASCII text.
 - `less` searches with `\d`, `man --warnings` and `.so` includes, `top -h`, `screen -X split`, `date -f` with CRLF lines, `ps --ppid`.
+- In en_US.UTF-8, `sort`, `ls`, `comm` and `join` order text with the locale's collation, as GNU's do; C and C.UTF-8 keep byte order. `bc`'s `read()` reads its own buffer of standard input and waits at its end, as GNU `bc` does.
 - `mkswap` refuses a device with a mounted file system, or one that is in use in another way. Before, it wrote its header there.
 - `hwclock --adjust` and `--hctosys` correct the drift in the right direction.
 - `sort` and `ls` no longer read a locale name after it was freed.

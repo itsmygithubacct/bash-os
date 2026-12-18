@@ -10,7 +10,7 @@
  *            [-z|--zero-terminated] [--total] [--output-delimiter=STR] FILE1 FILE2
  *
  * -1 / -2 / -3 suppress the corresponding column. Both files must
- * already be byte-sorted (LC_COLLATE=C); we don't sort internally —
+ * already be sorted (by strcoll in en_US.UTF-8, by bytes in C and C.UTF-8); we don't sort internally —
  * matching POSIX. `-` for FILE1 or FILE2 means stdin.
  *
  * --- LICENSE ---
@@ -31,6 +31,7 @@
 #include "loadables.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
+#include "text-collate.h"
 #include "bos-gnu-help.h"
 #include "argv-permute.h"
 
@@ -172,6 +173,8 @@ bc_linecmp (const struct bc_line *a, const struct bc_line *b, int delim)
     if (alen && (unsigned char)a->buf[alen - 1] == (unsigned char)delim) alen--;
     if (blen && (unsigned char)b->buf[blen - 1] == (unsigned char)delim) blen--;
 
+    if (tc_locale)
+        return tc_memcoll (a->buf, alen, b->buf, blen);
     size_t n = alen < blen ? alen : blen;
     int cmp = memcmp (a->buf, b->buf, n);
     if (cmp) return cmp;
@@ -462,6 +465,7 @@ comm_main (WORD_LIST *list)
         input = bc_open_stdin ();
         if (!input) return EXECUTION_FAILURE;
     }
+    tc_init ();     /* GNU compares with strcoll outside C and C.UTF-8 */
     FILE *fa = !strcmp (p1, "-") ? input : fopen (p1, "r");
     if (!fa) {
         int error = errno;
@@ -509,7 +513,7 @@ char *comm_doc[] = {
     "    --help     display this help and exit",
     "    --version  display version information and exit",
     "",
-    "Both files MUST be sorted byte-wise (LC_COLLATE=C). Use `-` for",
+    "Both files MUST be sorted as sort orders them. Use `-` for",
     "either file to read stdin. POSIX-shape: no -i extension.",
     (char *)NULL
 };

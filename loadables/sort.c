@@ -73,6 +73,7 @@
 #include "gnu-longopt.h"
 #include "md5-digest.h"
 #include "shim-prog-name.h"
+#include "text-collate.h"
 
 typedef struct {
     int field;            /* 1-based start field; 0 = the whole line */
@@ -183,6 +184,7 @@ bs_source_error (const char *name, const char *msg)
    GNU sort does, so that a --random-source gives the same order. */
 static bos_md5 bs_random_state;
 static int bs_random_collate;   /* the collating locale is not C or POSIX */
+static int bs_coll;              /* text compares with strcoll (en_US), not bytes */
 
 /* The name of a collating locale whose order is named by GNU sort, or NULL
    for C and POSIX. musl's setlocale calls C.UTF-8 "C" for LC_COLLATE, so
@@ -1077,6 +1079,35 @@ bs_cmp_bytes (const char *a, size_t la, const char *b, size_t lb, int icase, int
 {
     size_t ia = 0, ib = 0;
 
+    if (bs_coll) {
+        /* GNU: the key, less the bytes -d and -i skip and folded by -f,
+           compared with strcoll. */
+        char sa[256], sb[256], *ca = sa, *cb = sb;
+        size_t na = 0, nb = 0;
+        int c;
+
+        if (!icase && !ignore_nonprint && !dictionary_order)
+            return tc_memcoll (a, la, b, lb);
+        if ((la > sizeof sa && !(ca = malloc (la))) || (lb > sizeof sb && !(cb = malloc (lb)))) {
+            if (ca != sa) free (ca);
+            return tc_memcoll (a, la, b, lb);
+        }
+        for (int side = 0; side < 2; side++) {
+            const char *src = side ? b : a;
+            size_t len = side ? lb : la, *n = side ? &nb : &na;
+            char *dst = side ? cb : ca;
+            for (size_t i = 0; i < len; i++) {
+                unsigned char ch = (unsigned char) src[i];
+                if ((ignore_nonprint && !isprint (ch)) || (dictionary_order && !bs_dictionary_byte (ch)))
+                    continue;
+                dst[(*n)++] = (char) (icase ? toupper (ch) : ch);
+            }
+        }
+        c = tc_memcoll (ca, na, cb, nb);
+        if (ca != sa) free (ca);
+        if (cb != sb) free (cb);
+        return c;
+    }
     if (!icase && !ignore_nonprint && !dictionary_order) {
         size_t m = la < lb ? la : lb;
         int c = m ? memcmp (a, b, m) : 0;
@@ -1212,6 +1243,9 @@ bs_prefix (const bs_keyval *kv, const bs_keydef *k)
         uint64_t p = 0;
         int nb = 0;
 
+        if (bs_coll)
+            return 0;     /* bytes say nothing of strcoll's order */
+
         for (size_t i = 0; i < kv->len && nb < 8; i++) {
             unsigned char c = (unsigned char) kv->s[i];
             if (k->ignore_nonprinting && !isprint (c))
@@ -1258,6 +1292,9 @@ bs_line_text_prefix (const bs_line *ln)
     size_t llen = ln->len ? ln->len - 1 : 0;
     size_t n = llen < 8 ? llen : 8;
     size_t i;
+
+    if (bs_coll)
+        return 0;
 
     for (i = 0; i < n; i++)
         p = (p << 8) | (unsigned char) ln->buf[i];
@@ -1447,9 +1484,9 @@ bs_last_resort (const bs_line *la, const bs_line *lb, const bs_opts *o)
 {
     size_t na = la->len ? la->len - 1 : 0, nb = lb->len ? lb->len - 1 : 0;
     size_t m = na < nb ? na : nb;
-    int c = m ? memcmp (la->buf, lb->buf, m) : 0;
+    int c = bs_coll ? tc_memcoll (la->buf, na, lb->buf, nb) : m ? memcmp (la->buf, lb->buf, m) : 0;
 
-    if (c == 0)
+    if (c == 0 && !bs_coll)
         c = (na > nb) - (na < nb);
     c = (c > 0) - (c < 0);
     return o->rflag ? -c : c;
@@ -1758,14 +1795,14 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
     int u_random = o->Rflag, u_version = o->vflag, u_reverse = o->rflag;
     int basic = 0, general = 0, basic_span = 0, general_span = 0;
 
-    /* GNU names any collating locale but C/POSIX. bash-os always compares
-       bytes, which is C.UTF-8's code point order; elsewhere it says so. */
+    /* GNU names any collating locale but C/POSIX. bash-os compares
+       bytes in C.UTF-8 and with strcoll in en_US.UTF-8. */
     const char *coll = bs_collate_name ();
     if (!bs_locale_works ()) {
         bs_debug_say ("failed to set locale");
         coll = NULL;
     }
-    if (coll && (!strcasecmp (coll, "C.UTF-8") || !strcasecmp (coll, "C.utf8")))
+    if (coll && (bs_coll || !strcasecmp (coll, "C.UTF-8") || !strcasecmp (coll, "C.utf8")))
         bs_debug_say ("text ordering performed using %s%s%s sorting rules", lq, coll, rq);
     else
         bs_debug_say ("text ordering performed using simple byte comparison");
@@ -3100,6 +3137,7 @@ bs_sort (WORD_LIST *list, const char **files)
     }
 
     int user_keys = o.nkeys;
+    bs_coll = bs_locale_works () && tc_init ();
     bs_resolve_keys (&o);
     if (bs_check_ordering (&o) < 0)
         return BS_TROUBLE;

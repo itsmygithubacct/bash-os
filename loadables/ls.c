@@ -22,8 +22,8 @@
  * so bash and sibling loadables are never corrupted.
  *
  * Known divergences from GNU ls (documented; out of scope per spec):
- *   - locale support: C/POSIX locale only (no LC_COLLATE tables, no
- *     multibyte width handling, no translated time formats);
+ *   - locale support: names sort with strcoll as GNU's do, but there are
+ *     no translated time formats;
  *   - SELinux/SMACK contexts come from the security.selinux xattr only
  *     ("?" when absent, like GNU on a no-SELinux kernel);
  *   - +FORMAT time styles support the strftime(3) of the host libc
@@ -70,6 +70,7 @@
 #include "zone-display.h"
 #include "digit-group.h"
 #include "shim-prog-name.h"
+#include "text-collate.h"
 #include "gnu-quotearg.h"
 
 /* The system <getopt.h> is shadowed by bash's builtins/getopt.h on the
@@ -1412,6 +1413,14 @@ bl_is_linked_directory (const ls_entry *f)
            || S_ISDIR (f->linkmode);
 }
 
+/* Names compare as GNU ls compares them: with strcoll when the collating
+   locale orders other than by code point (en_US.UTF-8), else by bytes. */
+static int
+bl_namecmp (const char *a, const char *b)
+{
+    return tc_locale ? strcoll_l (a, b, tc_locale) : strcmp (a, b);
+}
+
 static int
 bl_entcmp (const void *va, const void *vb)
 {
@@ -1432,13 +1441,13 @@ bl_entcmp (const void *va, const void *vb)
         if (a->size != b->size)
             cmp = (a->size > b->size) ? -1 : 1;
         else
-            cmp = strcmp (a->name, b->name);
+            cmp = bl_namecmp (a->name, b->name);
     }
     else if (o->sort_type == BL_SORT_TIME)
     {
         cmp = bl_timespec_cmp (b->mtime, a->mtime);
         if (cmp == 0)
-            cmp = strcmp (a->name, b->name);
+            cmp = bl_namecmp (a->name, b->name);
     }
     else if (o->sort_type == BL_SORT_VERSION)
     {
@@ -1450,19 +1459,19 @@ bl_entcmp (const void *va, const void *vb)
     {
         const char *e1 = strrchr (a->name, '.');
         const char *e2 = strrchr (b->name, '.');
-        cmp = strcmp (e1 ? e1 : "", e2 ? e2 : "");
+        cmp = bl_namecmp (e1 ? e1 : "", e2 ? e2 : "");
         if (cmp == 0)
-            cmp = strcmp (a->name, b->name);
+            cmp = bl_namecmp (a->name, b->name);
     }
     else if (o->sort_type == BL_SORT_WIDTH)
     {
         cmp = (int) ((long) a->width - (long) b->width);
         if (cmp == 0)
-            cmp = strcmp (a->name, b->name);
+            cmp = bl_namecmp (a->name, b->name);
     }
     else
     {
-        cmp = strcmp (a->name, b->name);
+        cmp = bl_namecmp (a->name, b->name);
     }
     if (o->rflag)
         cmp = -cmp;
@@ -2835,8 +2844,10 @@ bl_sort_entries (ls_opts *o)
     }
 
     bl_sort_opts = o;
-    if (!o->fflag && o->n_used)
+    if (!o->fflag && o->n_used) {
+        tc_init ();
         qsort (ents, o->n_used, sizeof *ents, bl_entcmp);
+    }
 }
 
 /* ================= printers ================= */

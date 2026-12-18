@@ -4,7 +4,7 @@
  *   join [-i] [-1 N] [-2 N] [-t SEP] [-a {1,2}] [-v {1,2}] [-e EMPTY] [-o FORMAT] FILE1 FILE2
  *
  * Joins lines from two pre-sorted files on a common field. Both files
- * must already be sorted on the join key (LC_COLLATE=C); we don't sort
+ * must already be sorted on the join key (as sort orders it in the locale); we don't sort
  * internally — matching POSIX. `-` for FILE1 or FILE2 reads stdin.
  *
  * Flags:
@@ -43,6 +43,7 @@
 #include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "text-collate.h"
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 
@@ -378,6 +379,22 @@ bj_keycmp (bj_value a, bj_value b, const bj_opts *o)
 {
     size_t len = a.len < b.len ? a.len : b.len;
     int cmp = 0;
+    if (tc_locale) {
+        /* GNU: strcoll on the keys, upper-cased first for -i. */
+        char sa[256], sb[256], *ca = sa, *cb = sb;
+        if (!o->ignore_case)
+            return tc_memcoll (a.data, a.len, b.data, b.len);
+        if ((a.len > sizeof sa && !(ca = malloc (a.len))) || (b.len > sizeof sb && !(cb = malloc (b.len)))) {
+            if (ca != sa) free (ca);
+            return tc_memcoll (a.data, a.len, b.data, b.len);
+        }
+        for (size_t i = 0; i < a.len; i++) ca[i] = (char) toupper ((unsigned char) a.data[i]);
+        for (size_t i = 0; i < b.len; i++) cb[i] = (char) toupper ((unsigned char) b.data[i]);
+        cmp = tc_memcoll (ca, a.len, cb, b.len);
+        if (ca != sa) free (ca);
+        if (cb != sb) free (cb);
+        return cmp;
+    }
     if (o->ignore_case) {
         for (size_t i = 0; i < len; i++) {
             /* Upper case, as sort -f folds its keys. */
@@ -629,6 +646,7 @@ bj_options (bos_getopt *g, bj_opts *o)
         return EXECUTION_FAILURE;
     if (o->field1 < 0) o->field1 = 1;
     if (o->field2 < 0) o->field2 = 1;
+    tc_init ();     /* GNU compares with strcoll outside C and C.UTF-8 */
     if (!strcmp (g->operands[0], "-") && !strcmp (g->operands[1], "-")) {
         builtin_error ("both files cannot be standard input");
         return EXECUTION_FAILURE;
@@ -860,7 +878,7 @@ char *join_doc[] = {
     "    --help      display this help and exit",
     "    --version   display version information and exit",
     "",
-    "Both files must be pre-sorted on the join key (LC_COLLATE=C). By default",
+    "Both files must be sorted on the join key, as sort orders them. By default",
     "a file found out of order once an unpairable line has been seen is",
     "reported, and join then exits with status 1.",
     "Use `-` for FILE1 or FILE2 to read stdin.",
