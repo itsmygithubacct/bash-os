@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `paste` now prints help to stdout when `--help` follows other options.
 - `ln -sf FILE FILE` refuses, as GNU ln does. It replaced the file with a link to itself, and the contents were lost. `-f` also keeps the old destination when the new link cannot be made, accepts names that are already hard links to one file, and does not let a second source replace a hard link it just made.
 - `tar --listed-incremental` starts each snapshot after every earlier file time on Linux 6.13 and later, where a file time can be ahead of the kernel's coarse clock. A file changed just before a dump is no longer stored again at the next level.
 - `dmesg -T` shows the time since boot when the boot time is too large to hold in microseconds.
