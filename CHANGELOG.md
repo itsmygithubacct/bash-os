@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
 - `xxd` supports EBCDIC display with `-E` and color selection with `-R`.
 - The full build exposes `install`, `shred` and `mknod` as builtins.
 - The full build now runs `nproc`, `fmt`, `tsort` and `yes` directly.

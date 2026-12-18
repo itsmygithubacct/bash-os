@@ -250,6 +250,72 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "columns-limit",
+      "kind": "parity",
+      "purpose": "Check status and diagnostic stream for columns-limit.",
+      "script": "xxd -c 257 </dev/null",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "negative-width",
+      "kind": "parity",
+      "purpose": "Check status and diagnostic stream for negative-width.",
+      "script": "xxd -c -1 </dev/null",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "seek-short",
+      "kind": "parity",
+      "purpose": "Check status and diagnostic stream for seek-short.",
+      "script": "printf abc | xxd -s 8",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 4,
+      "stderr": "exact"
+    },
+    {
+      "id": "seek-back",
+      "kind": "parity",
+      "purpose": "Check status and diagnostic stream for seek-back.",
+      "script": "printf abc | xxd -s -2",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 4,
+      "stderr": "exact"
+    },
+    {
+      "id": "version",
+      "kind": "parity",
+      "purpose": "Check status and diagnostic stream for version.",
+      "script": "xxd --version",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "short-version",
+      "kind": "parity",
+      "purpose": "Check status and diagnostic stream for short-version.",
+      "script": "xxd -v",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }

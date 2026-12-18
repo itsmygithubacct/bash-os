@@ -169,7 +169,8 @@ xxd_builtin (WORD_LIST *list)
       if (!strcmp (w, "--")) break;
       if (!strcmp (w, "--help") || !strcmp (w, "-h"))
         { puts ("Usage: xxd [options] [infile [outfile]]\nUse -p for plain hex, -r to decode, -c for row width."); return 0; }
-      if (!strcmp (w, "-v")) { puts ("xxd (bash-os)"); return 0; }
+      if (!strcmp (w, "-v") || !strcmp (w, "-version") || !strcmp (w, "--version"))
+        { fputs ("xxd (bash-os)\n", stderr); return 0; }
       switch (w[1])
         {
         case 'a': autoskip = !autoskip; break;
@@ -207,7 +208,7 @@ xxd_builtin (WORD_LIST *list)
             if (errno || end == arg || *end) goto usage;
             switch (w[1])
               {
-              case 'c': if (v < 0) goto usage; cols = v; break;
+              case 'c': if (v < 0) goto bad_columns; cols = v; break;
               case 'g': group = v; break;
               case 's': offset = v; break;
               case 'l': if (v >= 0) limit = v; break;
@@ -222,7 +223,7 @@ xxd_builtin (WORD_LIST *list)
   if (reverse && mode != HEX_ROWS && mode != PLAIN && mode != BITS) goto usage;
   if (cols < 0 || (!cols && mode != PLAIN))
     cols = mode == PLAIN ? 30 : mode == BITS ? 6 : mode == INCLUDE ? 12 : 16;
-  if (cols > 256 && mode != PLAIN && mode != INCLUDE) goto usage;
+  if (cols > 256 && mode != PLAIN && mode != INCLUDE) goto bad_columns;
   if (group < 0) group = mode == BITS ? 1 : mode == LITTLE ? 4 : 2;
   if (!group || group > cols) group = cols;
   if (mode == LITTLE && (group & (group - 1))) goto usage;
@@ -337,12 +338,16 @@ xxd_builtin (WORD_LIST *list)
         xx_row (out, zero, cols, cols, group, mode, addr - cols, style);
     }
 done:
+  if (status == 4) builtin_error ("Sorry, cannot seek.");
   if (ferror (in)) status = 2;
   if (use_stdin) fflush (in);
   fclose (in);
   if (fflush (out) || ferror (out)) status = 3;
   if (out != stdout && fclose (out)) status = 3;
   return status;
+bad_columns:
+  builtin_error ("invalid number of columns (max. 256).");
+  return 1;
 usage:
   builtin_usage ();
   return 1;
