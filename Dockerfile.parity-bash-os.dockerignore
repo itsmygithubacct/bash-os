@@ -14,6 +14,7 @@ config/**
 !config/*.list
 !config/*.inc
 !config/longopts-extra
+!config/help-longopts
 !config/gnu-usage/
 !config/gnu-usage/**
 !patches/
