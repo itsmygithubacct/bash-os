@@ -409,6 +409,11 @@ def test_sv_target():
                 f"for _ in {{1..50}}; do [[ -s {shlex.quote(str(output))} ]] && break; "
                 "/bin/sleep 0.05; done\n"
                 "sv down probe >/dev/null 2>&1 || true\n"
+                # The supervisor writes its last state after sv down
+                # returns; wait for it, so the directory can be removed.
+                f"sp=$(cat {shlex.quote(str(root / 'run' / 'probe' / 'super-pid'))} 2>/dev/null)\n"
+                "for _ in {1..100}; do [[ -n $sp ]] && kill -0 \"$sp\" 2>/dev/null || break; "
+                "/bin/sleep 0.05; done\n"
                 f"[[ -s {shlex.quote(str(output))} ]]\n"
             )
             env = bash_env({
