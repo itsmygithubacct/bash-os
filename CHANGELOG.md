@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
 - Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
 - Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
 - Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.

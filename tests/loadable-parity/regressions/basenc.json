@@ -206,6 +206,28 @@
       ],
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "short-z85-block",
+      "kind": "parity",
+      "purpose": "Check output retained before an incomplete record.",
+      "requires": [
+        "basenc"
+      ],
+      "script": "printf abcde | basenc --z85",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "partial-base32",
+      "kind": "parity",
+      "purpose": "Check output retained before an incomplete record.",
+      "requires": [
+        "basenc"
+      ],
+      "script": "printf MZXW6= | basenc --base32 -d",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }

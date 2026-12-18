@@ -74,6 +74,39 @@
       ],
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "incomplete",
+      "kind": "parity",
+      "purpose": "Check output retained before an incomplete record.",
+      "requires": [
+        "base32"
+      ],
+      "script": "printf MY= | base32 -d",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "prefix",
+      "kind": "parity",
+      "purpose": "Check output retained before an incomplete record.",
+      "requires": [
+        "base32"
+      ],
+      "script": "printf MY======MY= | base32 -d",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "unpadded-invalid",
+      "kind": "parity",
+      "purpose": "Check output retained before an incomplete record.",
+      "requires": [
+        "base32"
+      ],
+      "script": "printf MY! | base32 -d",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }

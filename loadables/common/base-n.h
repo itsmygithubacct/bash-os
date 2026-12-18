@@ -81,21 +81,32 @@ static int bn_convert(int fd, int fmt, int decode, int ignore, size_t width)
         for (int i = 0; i < 6; i++) table['a' + i] = 10 + i;
 
     struct bn_stream out = {.width = width};
-    unsigned char input[16384];
+    /* Z85 validates each 30 KiB block before writing any part of it. */
+    unsigned char input[30 * 1024];
+    int z85_encode = fmt == BN_Z85 && !decode;
+    unsigned char pending[5];
+    int held = 0;
     int step = fmt <= BN_URL ? 6 : fmt <= BN_HEX32 ? 5 : fmt == BN_16 ? 4 : 1;
     int block = step == 6 ? 4 : step == 5 ? 8 : 1;
     unsigned mask = (1u << step) - 1, bits = 0;
     int left = 0, count = 0, pad = 0, invalid = 0;
     uint64_t z = 0;
     for (;;) {
-        ssize_t n = read(fd, input, sizeof input);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) {
-            builtin_error("read error: %s", strerror(errno));
-            return 1;
-        }
+        size_t n = 0;
+        do {
+            ssize_t got = read(fd, input + n, sizeof input - n);
+            if (got < 0 && errno == EINTR) continue;
+            if (got < 0) {
+                builtin_error("read error: %s", strerror(errno));
+                return 1;
+            }
+            if (!got) break;
+            n += got;
+            if (!z85_encode) break;
+        } while (n < sizeof input);
         if (!n) break;
-        for (ssize_t i = 0; i < n; i++) {
+        if (z85_encode && n % 4) goto bad;
+        for (size_t i = 0; i < n; i++) {
             unsigned c = input[i];
             int d = table[c];
             if (decode && (c == '\n' || (ignore && d < 0 && !(block > 1 && c == '=')))) continue;
@@ -125,10 +136,14 @@ static int bn_convert(int fd, int fmt, int decode, int ignore, size_t width)
                 }
             } else if (block > 1 && c == '=') {
                 if (!pad) {
-                    if (!count || left >= step || (bits & ((1u << left) - 1))) goto bad;
+                    if (!count) goto bad;
                     pad = block - count;
                 }
-                if (!--pad) { left = count = 0; bits = 0; }
+                if (!--pad) {
+                    if (left >= step || (bits & ((1u << left) - 1))) goto bad;
+                    left = count = 0;
+                    bits = 0;
+                }
             } else {
                 if (d < 0 || pad) goto bad;
                 bits = (bits << step) | d;
@@ -137,14 +152,22 @@ static int bn_convert(int fd, int fmt, int decode, int ignore, size_t width)
                 if (left >= 8) {
                     left -= 8;
                     c = (bits >> left) & 255;
-                    bn_byte(&out, fmt == BN_LSB ? bn_reverse(c) : c);
+                    if (step == 5) pending[held++] = c;
+                    else bn_byte(&out, fmt == BN_LSB ? bn_reverse(c) : c);
                 }
+            }
+            if (held && !count) {
+                for (int j = 0; j < held; j++) bn_byte(&out, pending[j]);
+                held = 0;
             }
         }
         if (out.failed) return 1;
     }
     if (fmt == BN_Z85 && count) invalid = 1;
     if (decode) {
+        /* A short Base32 group ending in padding is never committed.
+           Unpadded input can still supply complete bytes at EOF. */
+        if (pad) held = 0;
         if (pad || left >= step || (bits & ((1u << left) - 1))) invalid = 1;
     } else {
         if (left) {
@@ -157,6 +180,7 @@ static int bn_convert(int fd, int fmt, int decode, int ignore, size_t width)
 bad:
     invalid = 1;
 finish:
+    for (int j = 0; j < held; j++) bn_byte(&out, pending[j]);
     bn_flush(&out);
     if (invalid) {
         if (!decode && fmt == BN_Z85)
