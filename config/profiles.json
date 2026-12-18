@@ -80,6 +80,7 @@
       "flock",
       "setsid",
       "base64",
+      "basenc",
       "sha256sum",
       "md5sum",
       "iconv",

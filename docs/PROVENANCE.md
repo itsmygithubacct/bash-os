@@ -63,6 +63,11 @@ bash-os is assembled from these sources:
   It runs the code of `coreutils numfmt`, moved into
   `loadables/common/numfmt-core.h` so both build from one source, and is
   checked against GNU numfmt 9.7 by `tests/loadable-parity/regressions/numfmt.json`.
+- **Written for bash-os** (MIT): `basenc`, base64, base64url, base32,
+  base32hex, base16, base2 (both bit orders) and Z85 in both directions.
+  Written from RFC 4648, the ZeroMQ Z85 specification and the observed
+  behaviour of GNU basenc 9.7, compared case by case, including randomized
+  invalid input, by `tests/loadable-parity/regressions/basenc.json`.
 - **Written for bash-os** (MIT): `ramdisk`, RAM-backed storage for an init:
   `setup` mounts /run, /run/lock, /dev/shm, /dev/mqueue and (`--tmp`) /tmp,
   leaving whatever is already mounted, and `list`, `create`, `resize`,
