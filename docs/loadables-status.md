@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **301 loadables** (278 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 301 full-catalog entries.
+Full catalog: **302 loadables** (279 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 302 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 53 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 54 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **53 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **54 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 100 |
-| device | 173 |
-| server | 232 |
-| desktop | 172 |
-| full | 301 |
+| core | 101 |
+| device | 174 |
+| server | 233 |
+| desktop | 173 |
+| full | 302 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -347,6 +347,7 @@ separate package. Fixture tests use a stand-in
 | [`notify`](../loadables/notify.c) | T F | [Contract](../tests/misc-smoke.py) | —; systemd-notify | 5.690 / — / —; [notify](#case-notify), 112 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`ns`](../loadables/ns.c) | S F | [Smoke](../tests/system-smoke.sh) | unshare; unshare / nsenter | 36.275 / 69.345 / 54.335; [ns-spawn-user](#case-ns-spawn-user), 66 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ntp`](../loadables/ntp.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | ntpd (not in build); chronyc / ntpd | 4.275 / — / —; [ntp-nts-selftest](#case-ntp-nts-selftest), 111 passes; self-timed | P3 | No registered test runs ntp sync -n or run --dry-run-discipline. The suite does not change the host clock. |
+| [`numfmt`](../loadables/numfmt.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/numfmt.json) | —; numfmt | N/M | P3 | Add a matched workload and timing. |
 | [`obj`](../loadables/obj.c) | S F | [Parity](../tests/loadable-parity/regressions/obj.json); [S](../tests/final-sanitize.sh) | —; git hash-object / cat-file | 93.039 / — / 113.102; [obj-batch-check](#case-obj-batch-check), 3 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`od`](../loadables/od.c) | C D S T F | [Parity](../tests/od-check.sh) | od; od | 76.907 / 63.034 / 139.173; [od](#case-od), 13 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`opt`](../loadables/opt.c) | T F | [Contract](../tests/misc-smoke.py) | getopt; getopt | 4.021 / 91.234 / 73.572; [opt](#case-opt), 125 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
