@@ -3,7 +3,8 @@
  "loadable": "sha1sum",
  "reference": "GNU coreutils 9.7 sha1sum (Debian 13), invoked by system Bash on the reference side.",
  "coverage": [
-  "sha1sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file."
+  "sha1sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file.",
+  "Standard input, tagged output and checksum verification."
  ],
  "exclusions": [
   "--version and --help print bash-os text, as the other loadables do."
@@ -21,6 +22,50 @@
     "head"
    ],
    "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "stdin",
+   "kind": "parity",
+   "purpose": "Compare SHA1 stdin behavior.",
+   "script": "printf abc | sha1sum",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "tag",
+   "kind": "parity",
+   "purpose": "Compare SHA1 tag behavior.",
+   "script": "sha1sum --tag /dev/null",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify",
+   "kind": "parity",
+   "purpose": "Compare SHA1 verify behavior.",
+   "script": "printf abc > data; sha1sum data > sums; sha1sum -c sums",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "mismatch",
+   "kind": "parity",
+   "purpose": "Compare SHA1 mismatch behavior.",
+   "script": "printf abc > data; sha1sum --tag data > sums; printf x > data; sha1sum -c --status sums",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 1,
    "stderr": "empty"
   }
  ]

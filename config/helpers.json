@@ -8,6 +8,7 @@
     "install": { "requires": ["coreutils"] },
     "shred": { "requires": ["coreutils"] },
     "mknod": { "requires": ["coreutils"] },
+    "groups": { "requires": ["coreutils"] },
     "shuf": { "requires": ["coreutils"] },
     "jq": {
       "libs": ["-ljq", "-lonig", "-lm"]

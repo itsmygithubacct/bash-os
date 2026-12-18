@@ -24,9 +24,9 @@ apropos
 ar
 at
 awk
-base64
-basenc
 base32
+basenc
+base64
 xxd
 basename
 batch
@@ -141,6 +141,7 @@ printenv
 prlimit
 ps
 ptx
+namei
 readlink
 realpath
 reboot
@@ -155,12 +156,12 @@ seq
 setfacl
 setsid
 sftp
-sha256sum
 sha1sum
 sha224sum
 sha384sum
 sha512sum
 b2sum
+sha256sum
 slabtop
 sleep
 sort
@@ -185,6 +186,7 @@ yes
 install
 shred
 mknod
+groups
 shuf
 tac
 tail

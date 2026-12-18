@@ -1,104 +1,197 @@
 {
-  "version": 1,
-  "loadable": "sha256sum",
-  "reference": "GNU coreutils sha256sum from the runner's read-only /usr tree is the parity oracle; each case runs the same script under reference Bash with GNU sha256sum on PATH and under bash-os with PATH empty.",
-  "coverage": [
-    "-c summary lines, --status and --ignore-missing, and usage diagnostics (guest pass 7).",
-    "Pass 8 (G122): -c diagnostics name standard input as 'standard input' and quote file names as GNU does."
-  ],
-  "exclusions": [
-    "Digest output itself is covered by suites/sha256sum.json and the cksum suites."
-  ],
-  "cases": [
-    {
-      "id": "g105-check-summary-lines",
-      "kind": "parity",
-      "purpose": "sha256sum -c prints GNU's summary lines: \"WARNING: 1 line is improperly formatted\" and its plural, read and mismatch counts, \"no properly formatted checksum lines found\" even under --status, \"no file was verified\" after the warnings, --ignore-missing silencing only missing files; usage errors use GNU's wording and the Try line (guest pass 7, G105).",
-      "requires": [
-        "sha256sum",
-        "sed"
-      ],
-      "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\necho 1 > a; echo 2 > b; sha256sum a b > s; cp s s2; echo junk >> s; echo junk >> s2; echo junk2 >> s2; echo junk > s7; sha256sum a | sed 's/ a$/ a5/' > s5; cp s5 s5j; echo junk >> s5j; sha256sum a | sed 's/^./x/' > bad; echo junk >> bad\ns 'sha256sum -c s'\ns 'sha256sum -c s2'\ns 'sha256sum -c -w s'\ns 'sha256sum -c s7'\ns 'sha256sum -c --status s7'\ns 'sha256sum -c -w s7'\ns 'sha256sum -c --status nosuch'\ns 'sha256sum -c --status s5'\ns 'sha256sum -c --ignore-missing s5j'\ns 'sha256sum -c --status --ignore-missing s5'\ns 'sha256sum -c --quiet s'\ns 'sha256sum -c --status --quiet bad'\ns 'sha256sum -c --quiet --status bad'\ns 'sha256sum -c --status --warn bad'\ns 'sha256sum --bogus'\ns 'sha256sum -Q'\ns 'sha256sum --quiet a'\ns 'sha256sum --status --warn a'\ns 'sha256sum --ignore-missing --quiet a'\ns 'sha256sum -c --tag a'\ns 'sha256sum -c --tag -z a'\n",
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "pass8-stdin-no-lines",
-      "kind": "parity",
-      "purpose": "G122: no checksum lines on stdin names 'standard input'.",
-      "requires": [
-        "sha256sum"
-      ],
-      "script": "rc=0\necho junk | sha256sum -c || rc=$?\necho \"rc=$rc\"",
-      "expected_status": 0,
-      "stderr": "exact"
-    },
-    {
-      "id": "pass8-warn-stdin",
-      "kind": "parity",
-      "purpose": "G122: --warn names 'standard input' with the line number.",
-      "requires": [
-        "sha256sum"
-      ],
-      "script": "rc=0\necho a > a || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum a > la || rc=$?\necho \"rc=$rc\"\nrc=0\necho junk >> la || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum -c --warn < la || rc=$?\necho \"rc=$rc\"",
-      "expected_status": 0,
-      "stderr": "exact"
-    },
-    {
-      "id": "pass8-missing-file",
-      "kind": "parity",
-      "purpose": "G122: a listed file that cannot be read, and --ignore-missing.",
-      "requires": [
-        "sha256sum"
-      ],
-      "script": "rc=0\nprintf '%064d  nosuch\\n' 0 | sha256sum -c || rc=$?\necho \"rc=$rc\"\nrc=0\nprintf '%064d  nosuch\\n' 0 | sha256sum -c --ignore-missing || rc=$?\necho \"rc=$rc\"",
-      "expected_status": 0,
-      "stderr": "exact"
-    },
-    {
-      "id": "pass8-quoted-list",
-      "kind": "parity",
-      "purpose": "G122: a list file name with a space is quoted.",
-      "requires": [
-        "sha256sum"
-      ],
-      "script": "rc=0\necho junk > 'l b' || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum -c 'l b' || rc=$?\necho \"rc=$rc\"",
-      "expected_status": 0,
-      "stderr": "exact"
-    },
-    {
-      "id": "r76-a3-005-directory",
-      "kind": "parity",
-      "purpose": "A directory is reported as a directory. A missing file keeps the open error.",
-      "requires": [
-        "sha256sum"
-      ],
-      "script": "sha256sum . || echo rc=$?\nsha256sum nosuch || echo rc=$?",
-      "expected_status": 0,
-      "stderr": "exact"
-    },
-    {
-      "id": "r134-leftovers",
-      "kind": "parity",
-      "purpose": "Messages, order and odd option values as Debian's command gives them.",
-      "requires": [
-        "sha256sum"
-      ],
-      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'sha256sum f >&-'\n",
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "checksum-line-spacing",
-      "kind": "parity",
-      "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
-      "script": "printf payload > a; cp a ' a'; cp a 'a ) '; cp a '  a'\nhash=$(sha256sum a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | sha256sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | sha256sum -c",
-      "expected_status": 0,
-      "stderr": "empty",
-      "requires": [
-        "sha256sum",
-        "cp"
-      ]
-    }
-  ]
+ "version": 1,
+ "loadable": "sha256sum",
+ "reference": "GNU coreutils sha256sum from the runner's read-only /usr tree is the parity oracle; each case runs the same script under reference Bash with GNU sha256sum on PATH and under bash-os with PATH empty.",
+ "coverage": [
+  "-c summary lines, --status and --ignore-missing, and usage diagnostics (guest pass 7).",
+  "Pass 8 (G122): -c diagnostics name standard input as 'standard input' and quote file names as GNU does."
+ ],
+ "exclusions": [
+  "Digest output itself is covered by suites/sha256sum.json and the cksum suites."
+ ],
+ "cases": [
+  {
+   "id": "g105-check-summary-lines",
+   "kind": "parity",
+   "purpose": "sha256sum -c prints GNU's summary lines: \"WARNING: 1 line is improperly formatted\" and its plural, read and mismatch counts, \"no properly formatted checksum lines found\" even under --status, \"no file was verified\" after the warnings, --ignore-missing silencing only missing files; usage errors use GNU's wording and the Try line (guest pass 7, G105).",
+   "requires": [
+    "sha256sum",
+    "sed"
+   ],
+   "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\necho 1 > a; echo 2 > b; sha256sum a b > s; cp s s2; echo junk >> s; echo junk >> s2; echo junk2 >> s2; echo junk > s7; sha256sum a | sed 's/ a$/ a5/' > s5; cp s5 s5j; echo junk >> s5j; sha256sum a | sed 's/^./x/' > bad; echo junk >> bad\ns 'sha256sum -c s'\ns 'sha256sum -c s2'\ns 'sha256sum -c -w s'\ns 'sha256sum -c s7'\ns 'sha256sum -c --status s7'\ns 'sha256sum -c -w s7'\ns 'sha256sum -c --status nosuch'\ns 'sha256sum -c --status s5'\ns 'sha256sum -c --ignore-missing s5j'\ns 'sha256sum -c --status --ignore-missing s5'\ns 'sha256sum -c --quiet s'\ns 'sha256sum -c --status --quiet bad'\ns 'sha256sum -c --quiet --status bad'\ns 'sha256sum -c --status --warn bad'\ns 'sha256sum --bogus'\ns 'sha256sum -Q'\ns 'sha256sum --quiet a'\ns 'sha256sum --status --warn a'\ns 'sha256sum --ignore-missing --quiet a'\ns 'sha256sum -c --tag a'\ns 'sha256sum -c --tag -z a'\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "pass8-stdin-no-lines",
+   "kind": "parity",
+   "purpose": "G122: no checksum lines on stdin names 'standard input'.",
+   "requires": [
+    "sha256sum"
+   ],
+   "script": "rc=0\necho junk | sha256sum -c || rc=$?\necho \"rc=$rc\"",
+   "expected_status": 0,
+   "stderr": "exact"
+  },
+  {
+   "id": "pass8-warn-stdin",
+   "kind": "parity",
+   "purpose": "G122: --warn names 'standard input' with the line number.",
+   "requires": [
+    "sha256sum"
+   ],
+   "script": "rc=0\necho a > a || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum a > la || rc=$?\necho \"rc=$rc\"\nrc=0\necho junk >> la || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum -c --warn < la || rc=$?\necho \"rc=$rc\"",
+   "expected_status": 0,
+   "stderr": "exact"
+  },
+  {
+   "id": "pass8-missing-file",
+   "kind": "parity",
+   "purpose": "G122: a listed file that cannot be read, and --ignore-missing.",
+   "requires": [
+    "sha256sum"
+   ],
+   "script": "rc=0\nprintf '%064d  nosuch\\n' 0 | sha256sum -c || rc=$?\necho \"rc=$rc\"\nrc=0\nprintf '%064d  nosuch\\n' 0 | sha256sum -c --ignore-missing || rc=$?\necho \"rc=$rc\"",
+   "expected_status": 0,
+   "stderr": "exact"
+  },
+  {
+   "id": "pass8-quoted-list",
+   "kind": "parity",
+   "purpose": "G122: a list file name with a space is quoted.",
+   "requires": [
+    "sha256sum"
+   ],
+   "script": "rc=0\necho junk > 'l b' || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum -c 'l b' || rc=$?\necho \"rc=$rc\"",
+   "expected_status": 0,
+   "stderr": "exact"
+  },
+  {
+   "id": "r76-a3-005-directory",
+   "kind": "parity",
+   "purpose": "A directory is reported as a directory. A missing file keeps the open error.",
+   "requires": [
+    "sha256sum"
+   ],
+   "script": "sha256sum . || echo rc=$?\nsha256sum nosuch || echo rc=$?",
+   "expected_status": 0,
+   "stderr": "exact"
+  },
+  {
+   "id": "r134-leftovers",
+   "kind": "parity",
+   "purpose": "Messages, order and odd option values as Debian's command gives them.",
+   "requires": [
+    "sha256sum"
+   ],
+   "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'sha256sum f >&-'\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "checksum-line-spacing",
+   "kind": "parity",
+   "purpose": "BSD and untagged lines accept common delimiters and retain filename spaces.",
+   "script": "printf payload > a; cp a ' a'; cp a 'a ) '; cp a '  a'\nhash=$(sha256sum a); hash=${hash%% *}\nprintf '%s\\n' \"SHA256(a)=$hash\" \"SHA256 (a ) ) = $hash\" \"  $hash a\" \"$hash   a\" \"$hash  a\" | sha256sum -c\nprintf '%s\\t%s\\n' \"$hash\" a | sha256sum -c",
+   "expected_status": 0,
+   "stderr": "empty",
+   "requires": [
+    "sha256sum",
+    "cp"
+   ]
+  },
+  {
+   "id": "tag-text",
+   "kind": "parity",
+   "script": "sha256sum --tag -t",
+   "requires": [
+    "sha256sum"
+   ],
+   "purpose": "Compare option handling for tag-text.",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "check-binary",
+   "kind": "parity",
+   "script": "sha256sum -cb",
+   "requires": [
+    "sha256sum"
+   ],
+   "purpose": "Compare option handling for check-binary.",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "text-tag",
+   "kind": "parity",
+   "script": "printf abc | sha256sum -t --tag",
+   "requires": [
+    "sha256sum"
+   ],
+   "purpose": "Compare option handling for text-tag.",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify-single",
+   "kind": "parity",
+   "purpose": "Check checksum list syntax for single.",
+   "script": "printf abc > data; sha256sum data | sed \"s/  / /\" | sha256sum -c",
+   "requires": [
+    "sha256sum",
+    "sed"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify-tab",
+   "kind": "parity",
+   "purpose": "Check checksum list syntax for tab.",
+   "script": "printf abc > data; sha256sum data | sed \"s/  /\\\\t/\" | sha256sum -c",
+   "requires": [
+    "sha256sum",
+    "sed"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify-indent",
+   "kind": "parity",
+   "purpose": "Check checksum list syntax for indent.",
+   "script": "printf abc > data; sha256sum data | sed \"s/^/  /\" | sha256sum -c",
+   "requires": [
+    "sha256sum",
+    "sed"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify-compact",
+   "kind": "parity",
+   "purpose": "Check checksum list syntax for compact.",
+   "script": "printf abc > data; sha256sum --tag data | sed \"s/ (/(/;s/) = /)=/\" | sha256sum -c",
+   "requires": [
+    "sha256sum",
+    "sed"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify-leading-space",
+   "kind": "parity",
+   "purpose": "Check checksum list syntax for leading-space.",
+   "script": "printf abc > data; printf abc > \" data\"; { sha256sum data | sed \"s/  / /\"; sha256sum data; } | sha256sum -c",
+   "requires": [
+    "sha256sum",
+    "sed"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
 }

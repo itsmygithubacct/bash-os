@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "loadable": "groups",
+  "reference": "Host groups from GNU coreutils.",
+  "coverage": [
+    "Account lookups, repeated names and failures."
+  ],
+  "exclusions": [
+    "Environment-specific supplementary groups."
+  ],
+  "cases": [
+    {
+      "id": "named",
+      "kind": "parity",
+      "purpose": "Compare named user handling.",
+      "script": "groups -- runner",
+      "requires": [
+        "groups"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "repeat",
+      "kind": "parity",
+      "purpose": "Compare repeat user handling.",
+      "script": "groups runner runner",
+      "requires": [
+        "groups"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown",
+      "kind": "parity",
+      "purpose": "Compare unknown user handling.",
+      "script": "groups runner parity-nosuch",
+      "requires": [
+        "groups"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    }
+  ]
+}

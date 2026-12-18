@@ -65,6 +65,17 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `groups` runs directly in full builds and reports missing group names while printing numeric IDs.
+- `namei` lists pathname components, modes, owners and symbolic link targets.
+- `stat` prints `UNKNOWN` for unmapped user and group names.
+- Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
+- Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
+- Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
+- Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.
+- `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.
+- Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
+- `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
+- `xxd` supports EBCDIC display with `-E` and color selection with `-R`.
 - The full build exposes `install`, `shred` and `mknod` as builtins.
 - The full build now runs `nproc`, `fmt`, `tsort` and `yes` directly.
 - `xxd -r -b` decodes bit dumps and `xxd -a` abbreviates runs of zero rows.

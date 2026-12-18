@@ -3,7 +3,8 @@
  "loadable": "base32",
  "reference": "GNU coreutils 9.7 base32 (Debian 13), invoked by system Bash on the reference side.",
  "coverage": [
-  "base32 as on Debian, through basenc's base32 code: wrapping, decoding, -i, invalid input and option errors."
+  "base32 as on Debian, through basenc's base32 code: wrapping, decoding, -i, invalid input and option errors.",
+  "Encode or decode Base32."
  ],
  "exclusions": [
   "--version and --help print bash-os text, as the other loadables do."
@@ -22,6 +23,105 @@
    ],
    "expected_status": 0,
    "stderr": "empty"
+  },
+  {
+   "id": "encode",
+   "kind": "parity",
+   "purpose": "Compare encode behavior.",
+   "script": "printf foo | base32",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "decode",
+   "kind": "parity",
+   "purpose": "Compare decode behavior.",
+   "script": "printf MZXW6=== | base32 -d",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "unpadded",
+   "kind": "parity",
+   "purpose": "Compare unpadded behavior.",
+   "script": "printf MZXW6 | base32 -d",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "garbage",
+   "kind": "parity",
+   "purpose": "Compare garbage behavior.",
+   "script": "printf MZX!W6=== | base32 -di",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "wrap",
+   "kind": "parity",
+   "purpose": "Compare wrap behavior.",
+   "script": "printf abcdefgh | base32 -w3",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "fill-bits",
+   "kind": "parity",
+   "purpose": "Compare fill-bits behavior.",
+   "script": "printf MZ====== | base32 -d",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "incomplete",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "base32"
+   ],
+   "script": "printf MY= | base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "prefix",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "base32"
+   ],
+   "script": "printf MY======MY= | base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "unpadded-invalid",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "base32"
+   ],
+   "script": "printf MY! | base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
   }
  ]
 }

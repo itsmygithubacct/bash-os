@@ -3,7 +3,8 @@
  "loadable": "sha224sum",
  "reference": "GNU coreutils 9.7 sha224sum (Debian 13), invoked by system Bash on the reference side.",
  "coverage": [
-  "sha224sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file."
+  "sha224sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file.",
+  "Standard input, tagged output and checksum verification."
  ],
  "exclusions": [
   "--version and --help print bash-os text, as the other loadables do."
@@ -21,6 +22,50 @@
     "head"
    ],
    "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "stdin",
+   "kind": "parity",
+   "purpose": "Compare SHA224 stdin behavior.",
+   "script": "printf abc | sha224sum",
+   "requires": [
+    "sha224sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "tag",
+   "kind": "parity",
+   "purpose": "Compare SHA224 tag behavior.",
+   "script": "sha224sum --tag /dev/null",
+   "requires": [
+    "sha224sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify",
+   "kind": "parity",
+   "purpose": "Compare SHA224 verify behavior.",
+   "script": "printf abc > data; sha224sum data > sums; sha224sum -c sums",
+   "requires": [
+    "sha224sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "mismatch",
+   "kind": "parity",
+   "purpose": "Compare SHA224 mismatch behavior.",
+   "script": "printf abc > data; sha224sum --tag data > sums; printf x > data; sha224sum -c --status sums",
+   "requires": [
+    "sha224sum"
+   ],
+   "expected_status": 1,
    "stderr": "empty"
   }
  ]

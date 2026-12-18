@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "loadable": "namei",
+  "reference": "Host namei from util-linux.",
+  "coverage": [
+    "Modes, links, owners and missing components."
+  ],
+  "exclusions": [
+    "Host-specific mounts and security labels."
+  ],
+  "cases": [
+    {
+      "id": "modes",
+      "kind": "parity",
+      "purpose": "Compare modes path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei -m a/b/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "link",
+      "kind": "parity",
+      "purpose": "Compare link path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei a/link/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "vertical",
+      "kind": "parity",
+      "purpose": "Compare vertical path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei -v a/link/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "long",
+      "kind": "parity",
+      "purpose": "Compare long path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei -l a/link/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nofollow",
+      "kind": "parity",
+      "purpose": "Compare nofollow path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei -n a/link/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "missing",
+      "kind": "parity",
+      "purpose": "Compare missing path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei -m a/b/missing/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "multiple",
+      "kind": "parity",
+      "purpose": "Compare multiple path reporting.",
+      "script": "mkdir -p a/b; printf abc > a/b/f; ln -s b a/link; namei a/b ./a//b/f",
+      "requires": [
+        "mkdir",
+        "ln",
+        "namei"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}
