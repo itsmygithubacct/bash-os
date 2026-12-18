@@ -55,8 +55,13 @@ def main():
         chunks[-1]+=f.msg(kind=3)
         for i,chunk in enumerate(chunks):(large/('diag/2-6.bin' if i==0 else f'diag/2-6.{i}.bin')).write_bytes(chunk)
         (large/'diag/10-6.bin').write_bytes(f.msg(kind=3))
-        exact=t.HEADER+'\n'+''.join(t.row('tcp',3,5,f'127.0.0.1:{10000+i}','127.0.0.1:60000','ESTAB') for i in range(a.records))
-        live_expected=[t.row('udp' if s.family==2 else 'udp6',0,0,f'{s.getsockname()[0]}:{s.getsockname()[1]}','0.0.0.0:*' if s.family==2 else ':::*','UNCONN').strip() for s in (udp,udp6)]
+        exact=t.ss_text([t.make_cells('tcp',3,5,f'127.0.0.1:{10000+i}','127.0.0.1:60000','ESTAB') for i in range(a.records)], hide_netid=True)
+        live_expected=[]
+        for s in (udp, udp6):
+            local=s.getsockname()
+            live_expected.append((
+                f'{local[0]}:{local[1]}' if s.family==2 else f'[{local[0]}]:{local[1]}',
+                '0.0.0.0:*' if s.family==2 else '[::]:*'))
         live_fixture=json.dumps(live_expected).encode()
         workloads=[]
         for name,base,options,expected in [('small-live-udp',None,'-una',None),('large-fixed-tcp',large,'-tna',exact)]:
@@ -81,10 +86,13 @@ def main():
                     outputs=r.stdout.split('<END>\n');assert outputs.pop()=='' and len(outputs)==a.passes
                     work=[]
                     for out in outputs:
-                        assert out.startswith(t.HEADER+'\n')
                         if expected is not None:assert out==expected,'fixed output mismatch'
                         else:
-                            for line in live_expected:assert out.splitlines().count(line)==1,(line,out)
+                            assert out.splitlines()[0].split()[:3]==['State','Recv-Q','Send-Q'],out.splitlines()[0]
+                            rows=[line.split() for line in out.splitlines()[1:]]
+                            for endpoint,peer in live_expected:
+                                hits=[x for x in rows if len(x)>=5 and x[3]==endpoint and x[4]==peer and x[0]=='UNCONN']
+                                assert len(hits)==1,(endpoint,hits)
                         work.append(dict(sockets=len(out.splitlines())-1,bytes=len(out.encode())))
                     return work
                 workloads.append((case,script,env,validate))
