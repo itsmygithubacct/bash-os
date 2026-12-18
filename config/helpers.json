@@ -1,5 +1,7 @@
 {
   "commands": {
+    "numfmt": { "requires": ["coreutils"] },
+    "shuf": { "requires": ["coreutils"] },
     "jq": {
       "libs": ["-ljq", "-lonig", "-lm"]
     },

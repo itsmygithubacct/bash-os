@@ -262,6 +262,8 @@ fw|fw
 dhcpd|dhcpd serve|run|respond|lease-list|lease-add|lease-remove ARGS...
 fdisk|fdisk DEV (interactive; or -i DEV) | [--no-act] -l DEV ... | --create-mbr DEV SPEC ... | --create-mbr-extended DEV EXT_SPEC LOGICAL_SPEC ... | --create-gpt DEV SPEC ... | --apply DEV {mbr|gpt} SPEC ... | --delete DEV N | --delete-compact DEV N | --insert-logical DEV START,SIZE[,TYPE[,BOOT]] | --reorder DEV | --set-attrs DEV N ATTRS | --activate DEV N {on|off} | --part-type DEV N TYPE | --set-part DEV N START,SIZE[,TYPE[,BOOT|NAME]] | --part-label DEV N NAME | --part-uuid DEV N UUID | --repair DEV | --verify DEV | --list-free DEV | --list-types | --disk-id DEV [STR]
 strace|strace
+numfmt|numfmt [OPTION]... [NUMBER]...
+shuf|shuf [OPTION]... [FILE]
 coreutils|coreutils
 bsdgames|bsdgames
 

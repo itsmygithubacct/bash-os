@@ -166,6 +166,8 @@ swapoff
 swapon
 sync
 sysctl
+numfmt
+shuf
 tac
 tail
 tar

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "numfmt",
+  "reference": "Host numfmt from GNU coreutils.",
+  "coverage": [
+    "Convert numbers to or from scaled units."
+  ],
+  "exclusions": [
+    "The coreutils suite covers additional options."
+  ],
+  "cases": [
+    {
+      "id": "direct-command",
+      "kind": "parity",
+      "purpose": "Convert numbers to or from scaled units.",
+      "script": "numfmt --to=iec 1024 && numfmt --from=iec 2K",
+      "requires": [
+        "numfmt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

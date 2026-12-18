@@ -7,6 +7,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- The full build exposes `numfmt` and `shuf` directly as builtins.
+
 - `fold` honors `--help` after flags such as `-s` and `-b`.
 - `paste` now prints help to stdout when `--help` follows other options.
 - `ln -sf FILE FILE` refuses, as GNU ln does. It replaced the file with a link to itself, and the contents were lost. `-f` also keeps the old destination when the new link cannot be made, accepts names that are already hard links to one file, and does not let a second source replace a hard link it just made.
