@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""twin: explore Debian 13 and bash-os side by side, by hand, and log every difference.
+
+  twin [TREE]           build both images from TREE (default: the "merge" lane's bash-os),
+                        only when TREE has no uncommitted or untracked files, then open
+                        a tmux session with the input bar on top, Debian's
+                        output bottom left, bash-os's bottom right
+  twin list             sessions and their logs
+  twin rebuild TREE     rebuild the working tree candidate and replace the session
+  twin stop SESSION     remove a session's containers and the tmux session
+
+The tmux session is always named bash-os-parity-test, so only one runs at a time.
+
+In the input bar every line goes to a shell in both containers; shell state (cd,
+variables, functions) persists. Lines starting with ':' are for twin itself:
+  :help  :quit  :timeout SECONDS  :note TEXT  :diffs  :reset
+Commands run with stdin from /dev/null and a 60 s timeout (TWIN_TIMEOUT, or :timeout
+in the session); /work is a tmpfs of TWIN_WORK_SIZE (default 2g). Full-screen programs do not
+work here (use scripts/parity/docker-parity.py live for those).
+
+Logs, per session, in $TWIN_LOGS/SESSION/: commands.jsonl (every
+command, both results), differences.md (each command whose stdout, stderr or exit
+status differ), debian.log and bash-os.log (what the panes show), session.json.
+The containers run on the build host, without network, with a read-only root.
+"""
+import base64, datetime, json, os, pathlib, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time
+from build_history import register_build
+
+TMUX = "bash-os-parity-test"   # one session at a time, under this name
+if sys.argv[1:] in (["-h"], ["--help"]):
+    print(__doc__)
+    sys.exit(0)
+
+# Direct invocations use the same private Bash settings as test-parity.sh.
+config = pathlib.Path.home() / ".local/projects/bash-os/config"
+config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+rules = config.with_name("commit-rules.md")
+if not rules.exists():
+    rules.touch(mode=0o600)
+keys = ("TWIN_HOST", "GATE", "TWIN_LOGS")
+optional = ("TWIN_WORK_SIZE", "TWIN_TIMEOUT")
+if config.is_file() and not all(os.environ.get(k) for k in keys + optional):
+    values = subprocess.check_output([
+        "bash", "-ec", r'source "$1" >&2; for k in "${@:2}"; do printf "%s\0" "${!k-}"; done',
+        "twin", str(config), *keys, *optional])
+    for k, v in zip(keys + optional, os.fsdecode(values).split("\0")):
+        if v and not os.environ.get(k):
+            os.environ[k] = v
+for key in keys:
+    if not os.environ.get(key):
+        sys.exit(f"twin: set {key} in {config}")
+HOST = os.environ["TWIN_HOST"]
+GATE = pathlib.Path(os.environ["GATE"])
+LOGS = pathlib.Path(os.environ["TWIN_LOGS"])
+# Size limit of each container's /work tmpfs (memory is used only as files
+# fill it), and the default per-command timeout in seconds.
+WORK_SIZE = os.environ.get("TWIN_WORK_SIZE") or "2g"
+if not re.fullmatch(r"[1-9][0-9]*[kmg]?|[1-9][0-9]?%", WORK_SIZE):
+    sys.exit(f"twin: TWIN_WORK_SIZE must look like 2g, 512m or 10%, not {WORK_SIZE!r}")
+try:
+    TIMEOUT = float(os.environ.get("TWIN_TIMEOUT") or 60)
+    assert TIMEOUT > 0
+except (ValueError, AssertionError):
+    sys.exit("twin: TWIN_TIMEOUT must be a positive number of seconds")
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=auto",
+       "-o", f"ControlPath={pathlib.Path.home()}/.ssh/twin-%r@%h:%p", "-o", "ControlPersist=30m", HOST]
+SIDES = (("debian", "Debian 13"), ("bash-os", "bash-os"))
+ENV = {"HOME": "/work", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "USER": "user",
+       "LOGNAME": "user", "BASH_ENV": "", "ENV": "", "HISTFILE": "/dev/null", "PS1": "$ ",
+       "PATH": "/opt/bash-reference/bin:/opt/util-linux-reference/bin:/usr/local/sbin:"
+               "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games"}
+RED, YEL, GRN, DIM, OFF = "\033[31m", "\033[33m", "\033[32m", "\033[2m", "\033[0m"
+
+
+def die(msg):
+    sys.exit(f"twin: {msg}")
+
+
+def remote(cmd, **kw):
+    return subprocess.run(SSH + [cmd], text=True, capture_output=True, **kw)
+
+
+def git(tree, *args):
+    return subprocess.run(["git", "-C", str(tree), *args], text=True, capture_output=True, check=True).stdout
+
+
+# ---- images ------------------------------------------------------------------------
+def images_for(commit):
+    return {"debian": f"bash-os:twin-debian-{commit}", "bash-os": f"bash-os:twin-bash-os-{commit}"}
+
+
+def have_image(tag):
+    return remote(f"docker image inspect {shlex.quote(tag)} >/dev/null 2>&1").returncode == 0
+
+
+def build(tree, commit, log, sides=("debian", "bash-os"), force=False):
+    """Archive a Git commit or a temporary worktree snapshot."""
+    imgs = images_for(commit)
+    todo = [(s, imgs[s]) for s in sides if force or not have_image(imgs[s])]
+    if not todo:
+        return imgs
+    d = f"twin-build/{commit}"
+    print(f"building {', '.join(t for _, t in todo)} on {HOST} (log: {log})", flush=True)
+    archive = subprocess.Popen(["git", "-C", str(tree), "archive", commit], stdout=subprocess.PIPE)
+    r = subprocess.run(SSH + [f"rm -rf {d} && mkdir -p {d} && tar -x -C {d}"], stdin=archive.stdout)
+    archive.wait()
+    if r.returncode or archive.returncode:
+        die("could not copy the tree to the build host")
+    files = {"debian": "Dockerfile.parity", "bash-os": "Dockerfile.parity-bash-os"}
+    with open(log, "a") as f:
+        for side, tag in todo:
+            print(f"  {side}: docker build -f {files[side]} (this can take a while)", flush=True)
+            p = subprocess.Popen(SSH + [f"cd {d} && docker build --progress=plain -f {files[side]} -t {tag} ."],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in p.stdout:
+                f.write(line)
+                if re.match(r"#\d+ \[", line):
+                    print(f"  {DIM}{line.strip()[:110]}{OFF}", flush=True)
+            if p.wait():
+                remote(f"rm -rf {d}")
+                die(f"building {tag} failed, see {log}")
+    remote(f"rm -rf {d}")
+    return imgs
+
+
+# ---- shells ------------------------------------------------------------------------
+class Shell:
+    """A persistent shell in one container; commands are eval'd, so state persists."""
+
+    def __init__(self, side, image, container):
+        self.side, self.container = side, container
+        ep = json.loads(remote(f"docker inspect {shlex.quote(image)} --format '{{{{json .Config.Entrypoint}}}}'").stdout or "null")
+        self.shell = ep[0] if ep else "/bin/bash"
+        args = ["docker", "run", "-d", "--name", container, "--hostname", "twin", "--network=none",
+                "--read-only", "--log-driver=none", "--user", "1000:1000", "--pids-limit", "512",
+                "--memory", "2g", "--cpus", "2", "--tmpfs", "/tmp:rw,nosuid,size=256m,mode=1777",
+                "--tmpfs", f"/work:rw,nosuid,size={WORK_SIZE},uid=1000,gid=1000", "--tmpfs", "/twin-io:rw,size=64m,mode=1777",
+                "--workdir", "/work", "--entrypoint", self.shell]
+        for k, v in ENV.items():
+            args += ["--env", f"{k}={v}"]
+        args += [image, "--noprofile", "--norc", "-c", "while :; do sleep 3600; done"]
+        r = remote(" ".join(map(shlex.quote, args)))
+        if r.returncode:
+            die(f"cannot start {container}: {r.stderr.strip()}")
+        self.start()
+
+    def start(self):
+        self.p = subprocess.Popen(SSH + [f"docker exec -i {self.container} {self.shell} --noprofile --norc"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.q = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+        # the images set LC_ALL=C; without it LANG (C.UTF-8) decides, as for a user
+        self.p.stdin.write(b"unset LC_ALL; echo \"@@PID $$\"\n"); self.p.stdin.flush()
+        self.pid = self._line(30).split()[1].decode()
+
+    def _pump(self):
+        for line in self.p.stdout:
+            self.q.put(line)
+        self.q.put(None)
+
+    def _line(self, timeout):
+        line = self.q.get(timeout=timeout)
+        if line is None:
+            raise EOFError(self.side)
+        return line.rstrip(b"\n")
+
+    def send(self, cmd):
+        quoted = "$'" + "".join(c if c.isalnum() or c in " ./-_=:,+%@^~[]{}()<>|&;*?#!" and c.isascii()
+                                else "\\x%02x" % b if (b := ord(c)) < 128 else "".join("\\x%02x" % x for x in c.encode())
+                                for c in cmd) + "'"
+        script = (f"{{ eval {quoted}\n}} >/twin-io/o 2>/twin-io/e </dev/null; __twin_rc=$?; "
+                  "printf '\\n@@TWIN %s\\n' \"$__twin_rc\"; base64 -w0 </twin-io/o; echo; base64 -w0 </twin-io/e; echo\n")
+        self.p.stdin.write(script.encode()); self.p.stdin.flush()
+
+    def result(self, deadline):
+        while True:
+            line = self._line(max(0.1, deadline - time.time()))
+            if line.startswith(b"@@TWIN "):
+                rc = int(line.split()[1])
+                out = base64.b64decode(self._line(30)); err = base64.b64decode(self._line(30))
+                return {"rc": rc, "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace")}
+
+    def interrupt(self):
+        remote(f"docker exec {self.container} {self.shell} --noprofile --norc -c 'pkill -KILL -P {self.pid}'")
+
+
+# ---- the input bar -----------------------------------------------------------------
+def repl(session):
+    d = LOGS / session
+    meta = json.loads((d / "session.json").read_text())
+    imgs = meta.get("prepared_images") or build(pathlib.Path(meta["tree"]), meta["commit"], d / "build.log")
+    shells = {}
+    for side, _ in SIDES:
+        shells[side] = Shell(side, imgs[side], f"twin-{session}-{side}")
+    meta["images"] = {s: remote(f"docker image inspect {t} --format '{{{{.Id}}}}'").stdout.strip() for s, t in imgs.items()}
+    (d / "session.json").write_text(json.dumps(meta, indent=1))
+    logs = {s: open(d / f"{s}.log", "a") for s, _ in SIDES}
+    diffs = open(d / "differences.md", "a")
+    jl = open(d / "commands.jsonl", "a")
+    meta = register_build(d / "session.json")
+    diffs.write(f"\nBuild #{meta['build_number']}\n")
+    diffs.flush()
+    timeout, n, nd = TIMEOUT, 0, 0
+    print(f"{GRN}ready{OFF}: bash-os {build_label(meta)} on {HOST}. Type commands; :help for more.")
+    while True:
+        try:
+            cmd = input(f"twin {n + 1}> ")
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not cmd.strip():
+            continue
+        if cmd.startswith(":"):
+            word, _, arg = cmd[1:].partition(" ")
+            if word in ("q", "quit", "exit"):
+                break
+            elif word == "timeout":
+                timeout = float(arg or timeout); print(f"timeout {timeout:g} s")
+            elif word == "note":
+                diffs.write(f"\n> note: {arg}\n"); diffs.flush(); jl.write(json.dumps({"note": arg}) + "\n"); jl.flush()
+            elif word == "diffs":
+                print(f"{nd} of {n} commands differed; {d / 'differences.md'}")
+            elif word == "reset":
+                for s in shells.values():
+                    s.p.kill(); s.start()
+                print("shells restarted (files in /work stay)")
+            else:
+                print(__doc__.split("In the input bar")[1].split("Logs, per")[0].strip())
+            continue
+        n += 1
+        deadline = time.time() + timeout
+        for s in shells.values():
+            s.send(cmd)
+        res = {}
+        for side, s in shells.items():
+            try:
+                res[side] = s.result(deadline)
+            except queue.Empty:
+                s.interrupt()
+                try:
+                    res[side] = s.result(time.time() + 3); res[side]["timed_out"] = True
+                except (queue.Empty, EOFError):
+                    # a builtin (sleep, read, ...) runs in the shell itself: only a new shell ends it
+                    res[side] = {"rc": None, "stdout": "", "stderr": "(timed out; shell restarted, its variables and cd are lost)\n",
+                                 "timed_out": True}
+                    s.p.kill(); s.start()
+            except EOFError:
+                res[side] = {"rc": None, "stdout": "", "stderr": "(shell ended; restarted)"}
+                s.start()
+        a, b = res["debian"], res["bash-os"]
+        what = [k for k in ("stdout", "stderr", "rc") if a.get(k) != b.get(k)]
+        for side, _ in SIDES:
+            r = res[side]
+            f = logs[side]
+            mark = f"{YEL}#{n} differs: {', '.join(what)}{OFF}" if what else f"{DIM}#{n}{OFF}"
+            f.write(f"\n{mark}\n{GRN}$ {cmd}{OFF}\n{r['stdout']}")
+            if r["stderr"]:
+                f.write(f"{RED}{r['stderr']}{OFF}")
+            if r["stdout"][-1:] not in ("", "\n") or r["stderr"][-1:] not in ("", "\n"):
+                f.write(f"{DIM}(no newline at end){OFF}\n")
+            f.write(f"{DIM}[exit {r['rc']}{', timed out' if r.get('timed_out') else ''}]{OFF}\n"); f.flush()
+        stamp = datetime.datetime.now().isoformat(timespec="seconds")
+        jl.write(json.dumps({"build_number": meta["build_number"], "n": n, "time": stamp, "cmd": cmd, "differs": what, "debian": a, "bash-os": b}) + "\n"); jl.flush()
+        if what:
+            nd += 1
+            diffs.write(f"\n## #{n} `{cmd}`\n\n{stamp}; differs in {', '.join(what)}\n\n")
+            for side, title in SIDES:
+                r = res[side]
+                diffs.write(f"**{title}** (exit {r['rc']})\n\n```\n{r['stdout']}```\n")
+                if r["stderr"]:
+                    diffs.write(f"stderr:\n```\n{r['stderr']}```\n")
+            diffs.flush()
+            print(f"{YEL}#{n} differs: {', '.join(what)}{OFF}  ({nd} logged)")
+        else:
+            print(f"{DIM}#{n} same{OFF}")
+    stop(session, quiet=True)
+
+
+# ---- sessions ----------------------------------------------------------------------
+def active_twin():
+    if subprocess.run(["tmux", "has-session", "-t", "=" + TMUX], stderr=subprocess.DEVNULL).returncode:
+        return None
+    title = subprocess.check_output(["tmux", "display-message", "-p", "-t",
+                                     "=" + TMUX + ":0.0", "#{pane_title}"], text=True)
+    match = re.match(r"input: twin (\d{4}-\d{6}),", title)
+    if not match:
+        die("cannot identify the active twin session")
+    session = match[1]
+    meta = json.loads((LOGS / session / "session.json").read_text())
+    if meta["host"] != HOST or meta["session"] != session:
+        die("active twin does not match the configured host and logs")
+    return session
+
+
+def snapshot(tree):
+    # Use a private index so the developer's staging area stays intact.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(pathlib.Path(tmp) / "index"))
+        def index(*args):
+            return subprocess.check_output(["git", *args], cwd=tree, env=env, text=True).strip()
+        index("read-tree", "HEAD")
+        index("add", "-A", "--", "Dockerfile.parity-bash-os", "Dockerfile.parity-bash-os.dockerignore",
+              "VERSION", "LICENSE", "build.sh", "build-deps.sh", "build-perl.sh", "build-python.sh",
+              "config", "patches", "loadables", "docs/PROVENANCE.md", "docs/sol-sed-regex-LGPL-2.1.txt",
+              "tests/parity-debian/apt-snapshot.sh", "tests/parity-bash-os")
+        return index("write-tree")
+
+
+def build_label(meta):
+    revision = meta["commit"] + ("+" + meta["snapshot"][:12] if "snapshot" in meta else "")
+    return f"{revision} (build #{meta['build_number']})" if "build_number" in meta else revision
+
+
+def start(tree, rebuild=False):
+    tree = pathlib.Path(tree or GATE / "merge/os").resolve()
+    dirty = git(tree, "status", "--porcelain")
+    if not rebuild and dirty.strip():
+        die(f"{tree} has uncommitted or untracked files; commit them first:\n{dirty}")
+    commit = git(tree, "rev-parse", "--short=8", "HEAD").strip()
+    session = datetime.datetime.now().strftime("%m%d-%H%M%S")
+    d = LOGS / session
+    d.mkdir(parents=True)
+    extra = {}
+    if rebuild:
+        previous = active_twin()
+        revision = snapshot(tree)
+        log = d / "build.log"
+        print(f"Rebuilding bash-os from {tree} at {commit}, snapshot {revision}", flush=True)
+        reference = None
+        if previous:
+            prior = json.loads((LOGS / previous / "session.json").read_text())
+            reference = prior.get("images", {}).get("debian")
+        if not reference or not have_image(reference):
+            reference = build(tree, commit, log, ("debian",))["debian"]
+        candidate = build(tree, revision, log, ("bash-os",), force=True)["bash-os"]
+        extra = {"snapshot": revision, "prepared_images": {"debian": reference, "bash-os": candidate}}
+    meta = {**extra, "session": session, "tree": str(tree), "commit": commit,
+        "branch": git(tree, "rev-parse", "--abbrev-ref", "HEAD").strip(), "host": HOST,
+        "started": datetime.datetime.now().isoformat(timespec="seconds")}
+    label = build_label(meta)
+    (d / "session.json").write_text(json.dumps(meta, indent=1))
+    (d / "differences.md").write_text(f"# twin session {session}: Debian 13 and bash-os {label}\n")
+    for side, _ in SIDES:
+        (d / f"{side}.log").touch()
+    t = TMUX
+    if rebuild:
+        if active_twin() != previous:
+            die("active session changed during build, leaving it alone")
+        if previous:
+            stop(previous)
+    if subprocess.run(["tmux", "has-session", "-t", t], stderr=subprocess.DEVNULL).returncode == 0:
+        die(f"tmux session {t} is already open: attach with tmux attach -t {t}, or end it with twin stop")
+    me = os.path.abspath(__file__)
+    tm = lambda *a: subprocess.run(["tmux", *a], check=True)
+    # An existing tmux server may have inherited a different environment.
+    settings = [arg for k in keys + optional if os.environ.get(k) for arg in ("-e", f"{k}={os.environ[k]}")]
+    tm("new-session", "-d", "-s", t, *settings, "-x", "220", "-y", "55", f"python3 {shlex.quote(me)} repl {session}; read -p 'press Enter to close'")
+    tm("split-window", "-v", "-t", f"{t}:0.0", "-p", "78", f"tail -n +1 -F {shlex.quote(str(d / 'debian.log'))}")
+    tm("split-window", "-h", "-t", f"{t}:0.1", f"tail -n +1 -F {shlex.quote(str(d / 'bash-os.log'))}")
+    for pane, title in ((0, f"input: twin {session}, bash-os {label}"), (1, "Debian 13"), (2, f"bash-os {label}")):
+        tm("select-pane", "-t", f"{t}:0.{pane}", "-T", title)
+    tm("set-option", "-t", t, "pane-border-status", "top")
+    tm("set-option", "-t", t, "mouse", "on")
+    tm("select-pane", "-t", f"{t}:0.0")
+    if shutil.which("kilix"):
+        subprocess.run(["kilix", "@", "launch", "--type=tab", f"--tab-title=twin {session}", "tmux", "attach", "-t", t])
+    print(f"session {session}: tmux attach -t {t}; logs in {d}")
+
+
+def stop(session, quiet=False):
+    remote(" ; ".join(f"docker rm -f twin-{session}-{s} >/dev/null 2>&1" for s, _ in SIDES))
+    if not quiet:
+        subprocess.run(["tmux", "kill-session", "-t", TMUX], stderr=subprocess.DEVNULL)
+        print(f"stopped {session}")
+
+
+def listing():
+    for d in sorted(LOGS.glob("*/session.json")):
+        m = json.loads(d.read_text())
+        n = sum(1 for l in open(d.parent / "commands.jsonl") if '"cmd"' in l) if (d.parent / "commands.jsonl").exists() else 0
+        k = sum(1 for l in open(d.parent / "differences.md") if l.startswith("## #"))
+        print(f"{m['session']}  bash-os {build_label(m)}  {n} commands, {k} differences  {d.parent}")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["rebuild"]:
+        if len(a) != 2:
+            die("usage: twin rebuild TREE")
+        start(a[1], rebuild=True)
+    elif a[:1] == ["repl"]:
+        repl(a[1])
+    elif a[:1] == ["stop"]:
+        stop(a[1])
+    elif a[:1] == ["list"]:
+        listing()
+    else:
+        start(a[0] if a else None)
