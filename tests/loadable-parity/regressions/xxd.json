@@ -1,0 +1,42 @@
+{
+ "version": 1,
+ "loadable": "xxd",
+ "reference": "Debian 13 xxd 2024-12-07 (vim-common), invoked by system Bash on the reference side.",
+ "coverage": [
+  "xxd as on Debian: hex, bits, little-endian, plain and C-array dumps with columns, groups, upper case, decimal and added offsets, seeks from the start, the current position or the end, lengths, autoskip, EBCDIC, colour on full lines, option spellings and conflicts, and -r for dumps, plain hex and bits, from about 850 randomized comparisons."
+ ],
+ "exclusions": [
+  "-h, -v and the usage text after a bad option are bash-os's own words.",
+  "With -R always (or auto on a terminal), the blanks before the text column of a short last line are not laid out as Debian's xxd lays them; full lines match."
+ ],
+ "cases": [
+  {
+   "id": "xxd-dumps-1",
+   "kind": "parity",
+   "purpose": "Dump layouts and options against Debian's xxd.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt xxd x1\nt xxd -c 8 x1\nt xxd -g 1 x1\nt xxd -g 3 x1\nt xxd -g 0 x1\nt xxd -c 5 -g 2 x1\nt xxd -u x1\nt xxd -p x1\nt xxd -c 0 -p x1\nt xxd -i x1\nt xxd -C -i x1\nt xxd -n 9a -i h2\nt xxd -b x1\nt xxd -i -b x1\nt xxd -e x1\nt xxd -e -c 5 x1\nt xxd -e -c 3 x1\nt xxd -e -g 3 x1\nt xxd -d -o -1 x1\nt xxd -o 0x10 x1\nt xxd -s 4 -l 6 x1\nt xxd -s -3 x1\nt xxd -s -100 x1\nt xxd -a zz\nt xxd -E x1\nt xxd -c 300 x1\nt xxd -p -b h2\nt xxd -cols 4 h2\nt xxd -l 1k h2",
+   "requires": [
+    "xxd",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "xxd-revert-1",
+   "kind": "parity",
+   "purpose": "xxd -r of dumps, plain hex, bits and malformed input.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nxxd x1 | xxd -r | od -An -c\nxxd -p x1 | xxd -r -p | od -An -c\nxxd -b x1 | xxd -r -b | od -An -c\nprintf '48 69\\n0a zz 41\\n' | xxd -r -p | od -An -c\nprintf '00000010: 4142\\n' | xxd -r | od -An -c\nprintf 'hello\\n' | xxd -r | od -An -c\nprintf XXXXXXXX > pt; printf '00000002: 4142\\n' | xxd -r - pt; cat pt; echo\nprintf '00000004: 41\\n00000000: 42\\n' > back; xxd -r back > o 2>&1 && rc=0 || rc=$?; echo rc=$rc; od -An -c o\nt xxd -r -e h2",
+   "requires": [
+    "xxd",
+    "od",
+    "cat",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}

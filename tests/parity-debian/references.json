@@ -72,6 +72,13 @@
         "basenc",
         "numfmt",
         "sha256sum",
+        "sha1sum",
+        "sha224sum",
+        "sha384sum",
+        "sha512sum",
+        "b2sum",
+        "sum",
+        "base32",
         "md5sum",
         "ptx"
       ],
@@ -2306,6 +2313,16 @@
       "kind": "cli",
       "packages": [
         "bsdextrautils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "xxd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "xxd"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     },

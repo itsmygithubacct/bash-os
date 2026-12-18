@@ -26,6 +26,8 @@ at
 awk
 base64
 basenc
+base32
+xxd
 basename
 batch
 bc
@@ -153,6 +155,11 @@ setfacl
 setsid
 sftp
 sha256sum
+sha1sum
+sha224sum
+sha384sum
+sha512sum
+b2sum
 slabtop
 sleep
 sort

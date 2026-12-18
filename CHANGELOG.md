@@ -10,6 +10,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `ncal`, `ul` and `colcrt`.
 - Command `numfmt` on its own, as on Debian, where it was only `coreutils numfmt`.
 - Command `basenc`: base64, base64url, base32, base32hex, base16, base2 and Z85, as on Debian.
+- Commands `sum`, `sha1sum`, `sha224sum`, `sha384sum`, `sha512sum`, `b2sum` and `base32`, as on Debian, sharing the cksum, sha256sum and basenc code.
+- Command `xxd`: hex, bits, little-endian, plain and C-array dumps and `-r`, as on Debian.
 - `passwd serve` and `su --serve`, root services with which ordinary users use `passwd`, `su`, `chsh`, `chfn`, `newgrp`, `sg` and `gpasswd` as on Debian, without setuid programs. Wrong passwords are counted per caller and target, and lock out only that caller.
 - `dmesg` has all options of util-linux: levels, facilities, time formats, colours, `--json`, `--since` and `--until`.
 - `top` has four windows, filters, saved colours and Debian's argument checks. Batch mode shows every window.

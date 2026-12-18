@@ -1,0 +1,27 @@
+{
+ "version": 1,
+ "loadable": "base32",
+ "reference": "GNU coreutils 9.7 base32 (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "base32 as on Debian, through basenc's base32 code: wrapping, decoding, -i, invalid input and option errors."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "base32-1",
+   "kind": "parity",
+   "purpose": "GNU base32 9.7 encoding, decoding and errors.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt base32 abc\nt base32 -w 4 x1\nbase32 x1 | base32 -d | od -An -c\nprintf MFRGGCQ= | base32 -d | od -An -c\nprintf 'MFRGG!' > bad; t base32 -d bad\nprintf 'MF RGG CQ=' | base32 -di | od -An -c\nt base32 --base64 abc\nt base32 a b",
+   "requires": [
+    "base32",
+    "od",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}

@@ -1,0 +1,26 @@
+{
+ "version": 1,
+ "loadable": "sum",
+ "reference": "GNU coreutils 9.7 sum (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "sum as on Debian: the BSD and System V checksums and block counts, files and standard input."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "sum-1",
+   "kind": "parity",
+   "purpose": "GNU sum 9.7 BSD and System V output.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt sum abc\nt sum -s abc\nt sum -r abc x1\nsum < abc\nt sum /nosuch",
+   "requires": [
+    "sum",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}

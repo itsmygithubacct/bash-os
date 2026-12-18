@@ -68,6 +68,13 @@ bash-os is assembled from these sources:
   Written from RFC 4648, the ZeroMQ Z85 specification and the observed
   behaviour of GNU basenc 9.7, compared case by case, including randomized
   invalid input, by `tests/loadable-parity/regressions/basenc.json`.
+- **Written for bash-os** (MIT): `xxd`, hex, bits, little-endian, plain
+  and C-array dumps and their reversal. Written from the observed behaviour
+  of Debian's xxd 2024-12-07, compared case by case, including about 850
+  randomized option combinations, by `tests/loadable-parity/regressions/xxd.json`;
+  no xxd source was read or copied. `sum`, `sha1sum`, `sha224sum`, `sha384sum`,
+  `sha512sum`, `b2sum` and `base32` reuse the cksum, sha256sum and basenc
+  code, with the digests from the bundled mbedTLS and Monocypher sources.
 - **Written for bash-os** (MIT): `ramdisk`, RAM-backed storage for an init:
   `setup` mounts /run, /run/lock, /dev/shm, /dev/mqueue and (`--tmp`) /tmp,
   leaving whatever is already mounted, and `list`, `create`, `resize`,

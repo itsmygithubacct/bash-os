@@ -535,16 +535,42 @@ static const char bn_help[] =
   "With no FILE, or when FILE is -, read standard input. Newlines are\n"
   "always skipped when decoding. Exit status is 1 for invalid input.\n";
 
+/* base32's options: basenc's, without the encodings. */
+static const struct bos_longopt bn_fixed_longopts[] = {
+  { "decode", BOS_NO_ARG, 'd' },
+  { "ignore-garbage", BOS_NO_ARG, 'i' },
+  { "wrap", BOS_REQ_ARG, 'w' },
+  { "help", BOS_NO_ARG, BOS_OPT_HELP },
+  { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+  { NULL, 0, 0 }
+};
+
+static const char bn_base32_help[] =
+  "Usage: base32 [OPTION]... [FILE]\n"
+  "Write FILE, or standard input, as RFC 4648 base32, or with -d turn\n"
+  "base32 back into the original bytes.\n"
+  "\n"
+  "  -d, --decode          decode instead of encoding\n"
+  "  -i, --ignore-garbage  when decoding, skip characters outside the alphabet\n"
+  "  -w, --wrap=COLS       break encoded lines after COLS characters\n"
+  "                        (default 76; 0 writes one line with no newline)\n"
+  "      --help            show this help and exit\n"
+  "      --version         show the version and exit\n"
+  "\n"
+  "With no FILE, or when FILE is -, read standard input.\n";
+
+/* basenc, or with FIXED >= 0 a command for one encoding (base32), which
+   takes no encoding option. Exported for base32.c. */
 int
-basenc_builtin (WORD_LIST *list)
+bashos_basenc_run (WORD_LIST *list, const char *name, int fixed)
 {
   int decode = 0, ignore = 0, c, rc;
-  enum bn_kind kind = BN_NONE;
+  enum bn_kind kind = fixed >= 0 ? (enum bn_kind) fixed : BN_NONE;
   size_t wrap = 76;
-  const char *file = NULL, *prog = bos_shim_prog_name ("basenc");
+  const char *file = NULL, *prog = bos_shim_prog_name (name);
   bos_getopt g;
 
-  bos_getopt_init (&g, prog, "diw:", bn_longopts, list);
+  bos_getopt_init (&g, prog, "diw:", fixed >= 0 ? bn_fixed_longopts : bn_longopts, list);
   while ((c = bos_getopt_next (&g)) != -1)
     {
       switch (c)
@@ -561,14 +587,14 @@ basenc_builtin (WORD_LIST *list)
           break;
         case BOS_OPT_HELP:
           bos_getopt_free (&g);
-          fputs (bn_help, stdout);
+          fputs (fixed == BN_BASE32 ? bn_base32_help : bn_help, stdout);
           return fflush (stdout) ? 1 : 0;
         case BOS_OPT_VERSION:
           bos_getopt_free (&g);
-          puts ("basenc (bash-os)");
+          printf ("%s (bash-os)\n", name);
           return fflush (stdout) ? 1 : 0;
         default:
-          if (c >= BN_OPT_KIND + BN_BASE64 && c <= BN_OPT_KIND + BN_Z85)
+          if (fixed < 0 && c >= BN_OPT_KIND + BN_BASE64 && c <= BN_OPT_KIND + BN_Z85)
             {
               kind = (enum bn_kind) (c - BN_OPT_KIND);
               break;
@@ -587,7 +613,7 @@ basenc_builtin (WORD_LIST *list)
   if (g.noperands > 1)
     {
       builtin_error ("extra operand %s", bos_q (g.operands[1]));
-      bos_shim_try_help ("basenc");
+      bos_shim_try_help (name);
       bos_getopt_free (&g);
       return 1;
     }
@@ -606,6 +632,14 @@ basenc_builtin (WORD_LIST *list)
   bos_getopt_free (&g);
   return rc;
 }
+
+int
+basenc_builtin (WORD_LIST *list)
+{
+  return bashos_basenc_run (list, "basenc", -1);
+}
+
+int bashos_basenc_base32 = BN_BASE32;
 
 char *basenc_doc[] = {
   "Encode or decode data as base64, base64url, base32, base32hex,",

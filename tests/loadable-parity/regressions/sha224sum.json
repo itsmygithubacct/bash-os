@@ -1,0 +1,27 @@
+{
+ "version": 1,
+ "loadable": "sha224sum",
+ "reference": "GNU coreutils 9.7 sha224sum (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "sha224sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "sha224sum-1",
+   "kind": "parity",
+   "purpose": "GNU sha224sum 9.7 output, checking and errors.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt sha224sum abc\nt sha224sum --tag abc\nsha224sum < abc\nsha224sum -z abc | od -An -c | head -3\nsha224sum abc > s; t sha224sum -c s\nprintf '%064d  abc\\n' 0 > bad; t sha224sum -c bad\nt sha224sum /nosuch",
+   "requires": [
+    "sha224sum",
+    "od",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}
