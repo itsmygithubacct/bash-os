@@ -169,6 +169,10 @@ swapon
 sync
 sysctl
 numfmt
+nproc
+fmt
+tsort
+yes
 shuf
 tac
 tail

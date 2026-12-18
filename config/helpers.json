@@ -2,6 +2,10 @@
   "commands": {
     "getopt": { "requires": ["opt"] },
     "numfmt": { "requires": ["coreutils"] },
+    "nproc": { "requires": ["coreutils"] },
+    "fmt": { "requires": ["coreutils"] },
+    "tsort": { "requires": ["coreutils"] },
+    "yes": { "requires": ["coreutils"] },
     "shuf": { "requires": ["coreutils"] },
     "jq": {
       "libs": ["-ljq", "-lonig", "-lm"]

@@ -13,7 +13,7 @@ choice, not a runtime disable list.
 | 3 | `device` | 173 | 2,734,528 | Core plus Linux devices, processes and basic networking |
 | 4 | `server` | 233 | — | Device plus services, TLS, SSH, accounts and data |
 | 4 | `desktop` | 171 | — | Core plus `getopt`, editors, terminal graphics and interactive tools |
-| 5 | `full` | 303 | — | Includes `numfmt` and `shuf` via `coreutils`; optional integrations selected separately |
+| 5 | `full` | 307 | — | Includes `numfmt`, `shuf`, `nproc`, `fmt`, `tsort` and `yes` via `coreutils`; optional integrations selected separately |
 
 Sizes are historical stripped x86-64 builds with GCC 14.2 and the default flags. See the
 [benchmarks](../bench/README.md) for static sizes, startup and resident memory.

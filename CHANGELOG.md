@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- The full build now runs `nproc`, `fmt`, `tsort` and `yes` directly.
 - `xxd -r -b` decodes bit dumps and `xxd -a` abbreviates runs of zero rows.
 - `xxd` reads fresh input after a previous invocation reached end of file.
 - Core and larger profiles include `xxd` for hex dumps and binary reconstruction.

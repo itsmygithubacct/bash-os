@@ -49,11 +49,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **303 loadables** (280 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 303 full-catalog entries.
+Full catalog: **307 loadables** (284 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 307 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 55 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 59 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **55 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **59 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -63,7 +63,7 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | device | 173 |
 | server | 233 |
 | desktop | 171 |
-| full | 303 |
+| full | 307 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -271,6 +271,7 @@ separate package. Fixture tests use a stand-in
 | `finfo`* | D S F | [Parity](../tests/loadable-parity/regressions/finfo.json) | stat; stat | 4.192 / 78.260 / 86.951; [finfo-mode](#case-finfo-mode), 106 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`flock`](../loadables/flock.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/flock.json); [S](../tests/system-process-sanitize.sh) | —; flock | 41.694 / — / 76.570; [flock](#case-flock), 77 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | `fltexpr`* | D S F | [Parity](../tests/loadable-parity/regressions/fltexpr.json) | awk; awk / bc | 4.054 / 98.425 / 179.773; [fltexpr](#case-fltexpr), 129 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`fmt`](../loadables/fmt.c) | F | [Parity](../tests/loadable-parity/regressions/fmt.json) | —; fmt | N/M | P3 | Add a matched workload and timing. |
 | [`fold`](../loadables/fold.c) | C D S T F | [Parity](../tests/fold-parity.py); [limited](#scope-notes); [S](../tests/fold-sanitize.sh) | fold; fold | 40.912 / 152.660 / 94.866; [fold](#case-fold), 36 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`free`](../loadables/free.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/free.json) | free; free | 4.362 / — / —; [free-procfixture](#case-free-procfixture), 141 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`fsck`](../loadables/fsck.c) | D S F | [Contract](../tests/misc-smoke.py) | —; fsck | 4.728 / — / —; [fsck](#case-fsck), 135 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
@@ -346,6 +347,7 @@ separate package. Fixture tests use a stand-in
 | [`nl`](../loadables/nl.c) | C D S T F | [Parity](../tests/nl-parity.py); [limited](#scope-notes); [S](../tests/nl-sanitize.sh) | nl; nl | 44.415 / 208.982 / 116.079; [nl](#case-nl), 48 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`nohup`](../loadables/nohup.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/nohup.json); [S](../tests/system-process-sanitize.sh) | —; nohup | 35.808 / — / 57.743; [nohup](#case-nohup), 66 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`notify`](../loadables/notify.c) | T F | [Contract](../tests/misc-smoke.py) | —; systemd-notify | 5.690 / — / —; [notify](#case-notify), 112 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`nproc`](../loadables/nproc.c) | F | [Parity](../tests/loadable-parity/regressions/nproc.json) | nproc; nproc (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`ns`](../loadables/ns.c) | S F | [Smoke](../tests/system-smoke.sh) | unshare; unshare / nsenter | 36.275 / 69.345 / 54.335; [ns-spawn-user](#case-ns-spawn-user), 66 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ntp`](../loadables/ntp.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | ntpd (not in build); chronyc / ntpd | 4.275 / — / —; [ntp-nts-selftest](#case-ntp-nts-selftest), 111 passes; self-timed | P3 | No registered test runs ntp sync -n or run --dry-run-discipline. The suite does not change the host clock. |
 | [`numfmt`](../loadables/numfmt.c) | F | [Parity](../tests/loadable-parity/regressions/numfmt.json) | —; numfmt | N/M | P3 | Add a matched workload and timing. |
@@ -441,6 +443,7 @@ separate package. Fixture tests use a stand-in
 | [`tr`](../loadables/tr.c) | C D S T F | [Parity](../tests/debian-parity.py); [S](../tests/debian-sanitize.sh) | tr; tr | 51.589 / 96.332 / 56.872; [tr](#case-tr), 65 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`truncate`](../loadables/truncate.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/truncate.json) | truncate; truncate | 4.111 / 79.522 / 70.703; [truncate](#case-truncate), 113 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ts`](../loadables/ts.c) | T F | [Contract](../tests/final-smoke.py); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | —; tree-sitter (missing) | 92.345 / — / —; [ts-parse](#case-ts-parse), 5 passes; self-timed; 2 cases total | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
+| [`tsort`](../loadables/tsort.c) | F | [Parity](../tests/loadable-parity/regressions/tsort.json) | —; tsort | N/M | P3 | Add a matched workload and timing. |
 | `tty`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/tty.json) | tty; tty | 7.886 / 108.412 / 89.124; [tty](#case-tty), 104 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`tui`](../loadables/tui.c) | T F | [Contract](../tests/helper-smoke.py); [limited](#scope-notes); [S](../tests/helper-sanitize.sh) | —; API fixture | N/M | P3 | Retain documented software-path limits and preserve historical measurement provenance. |
 | [`tz`](../loadables/tz.c) | T F | [Contract](../tests/misc-smoke.py) | date; date / Python zoneinfo | 3.934 / 97.291 / 76.610; [tz](#case-tz), 127 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
@@ -479,6 +482,7 @@ separate package. Fixture tests use a stand-in
 | [`xargs`](../loadables/xargs.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/xargs.json) | xargs; xargs | 2991.690 / 1954.000 / 2684.932; [xargs](#case-xargs), 3 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`xattr`](../loadables/xattr.c) | S F | [Contract](../tests/system-smoke.sh) | —; getfattr / setfattr | 6.451 / — / —; [xattr-list](#case-xattr-list), 141 passes; self-timed; 2 cases total | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`xxd`](../loadables/xxd.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/xxd.json) | xxd; xxd | N/M | P3 | Add a matched workload and timing. |
+| [`yes`](../loadables/yes.c) | F | [Parity](../tests/loadable-parity/regressions/yes.json) | yes; yes (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zcat`](../loadables/zcat.c) | S T F | [Parity](../tests/loadable-parity/regressions/zcat.json); [S](../tests/helper-sanitize.sh) | zcat; zcat | 56.812 / 171.397 / ERROR; [zcat](#case-zcat), 52 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`zlib`](../loadables/zlib.c) | S T F | [Parity](../tests/loadable-parity/regressions/zlib.json); [S](../tests/helper-sanitize.sh) | gzip; gzip / xz / zstd / bzip2 | 88.246 / 101.960 / 94.144; [zlib-bzip2](#case-zlib-bzip2), 7 passes; 3 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`zstd`](../loadables/zstd.c) | S T F | [Parity](../tests/zstd-check.sh); [limited](#scope-notes); [S](../tests/zstd-host.c) | —; zstd | 50.259 / — / 123.087; [zstd-decompress](#case-zstd-decompress), 56 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
