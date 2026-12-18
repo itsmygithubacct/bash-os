@@ -2821,6 +2821,15 @@ int
 bashdoas_dispatch (int is_sudo, WORD_LIST *list)
 {
   clearerr (stdout);
+  /* Debian's sudo looks the caller up before anything else, even -V and
+     -h, and its doas after reading the options. */
+  errno = 0;
+  int known = getpwuid (getuid ()) != NULL;
+  if (is_sudo && !known)
+    {
+      builtin_error ("you do not exist in the passwd database");
+      return EXECUTION_FAILURE;
+    }
   int argc = 0;
   char **argv = bda_words_to_argv (list, &argc);
   if (!argv && argc) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
@@ -2849,6 +2858,11 @@ bashdoas_dispatch (int is_sudo, WORD_LIST *list)
   bda_opts o;
   bda_init_opts (&o, is_sudo);
   int rc = is_sudo ? bda_parse_sudo (&o, argv, argc) : bda_parse_doas (&o, argv, argc);
+  if (rc == EXECUTION_SUCCESS && !is_sudo && !known && !o.reset)
+    {
+      builtin_error ("no passwd entry for self");
+      rc = EXECUTION_FAILURE;
+    }
   if (rc == EXECUTION_SUCCESS)
     {
       /* authority-route.h rule 2. A caller other than uid 0 is committed to
