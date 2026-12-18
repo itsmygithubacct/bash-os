@@ -30,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `stat` names an owner or group that is missing from the passwd or group database `UNKNOWN`, in `%U`, `%G` and the default output, as GNU `stat` does, instead of printing the number.
 - `sudo` and `doas` run by a user with no passwd entry stop with Debian's messages ("you do not exist in the passwd database", "no passwd entry for self") instead of trying an authority or a delegate.
 - `sv` replaces its status, pid and super-pid files whole, so `sv status`, its own supervisor check and scripts never read one empty.
 - Shell: a trapped Ctrl-C, TERM or HUP stops the running command as on Debian, also in pipelines; `sh` reads its script apart from the commands' input, gives background jobs `/dev/null` in scripts, and matches dash's parse errors, traces, `printf` and here documents. `head` and `sed` read ahead on pipes as GNU's do.
