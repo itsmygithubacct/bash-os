@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **302 loadables** (279 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 302 full-catalog entries.
+Full catalog: **303 loadables** (280 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 303 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 54 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 55 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **54 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **55 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 99 |
-| device | 172 |
-| server | 232 |
-| desktop | 170 |
-| full | 302 |
+| core | 100 |
+| device | 173 |
+| server | 233 |
+| desktop | 171 |
+| full | 303 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -478,6 +478,7 @@ separate package. Fixture tests use a stand-in
 | [`write`](../loadables/write.c) | T F | [Negative checks](../tests/terminal-smoke.py); [S](../tests/terminal-sanitize.sh) | —; write (missing) | 50.224 / — / —; [write](#case-write), 25 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`xargs`](../loadables/xargs.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/xargs.json) | xargs; xargs | 2991.690 / 1954.000 / 2684.932; [xargs](#case-xargs), 3 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`xattr`](../loadables/xattr.c) | S F | [Contract](../tests/system-smoke.sh) | —; getfattr / setfattr | 6.451 / — / —; [xattr-list](#case-xattr-list), 141 passes; self-timed; 2 cases total | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`xxd`](../loadables/xxd.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/xxd.json) | xxd; xxd | N/M | P3 | Add a matched workload and timing. |
 | [`zcat`](../loadables/zcat.c) | S T F | [Parity](../tests/loadable-parity/regressions/zcat.json); [S](../tests/helper-sanitize.sh) | zcat; zcat | 56.812 / 171.397 / ERROR; [zcat](#case-zcat), 52 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`zlib`](../loadables/zlib.c) | S T F | [Parity](../tests/loadable-parity/regressions/zlib.json); [S](../tests/helper-sanitize.sh) | gzip; gzip / xz / zstd / bzip2 | 88.246 / 101.960 / 94.144; [zlib-bzip2](#case-zlib-bzip2), 7 passes; 3 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`zstd`](../loadables/zstd.c) | S T F | [Parity](../tests/zstd-check.sh); [limited](#scope-notes); [S](../tests/zstd-host.c) | —; zstd | 50.259 / — / 123.087; [zstd-decompress](#case-zstd-decompress), 56 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |

@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "loadable": "xxd",
+  "reference": "Host xxd.",
+  "coverage": [
+    "Hex and binary rows, reverse conversion, C output and offsets."
+  ],
+  "exclusions": [
+    "Color, EBCDIC, autoskip and reverse bit mode."
+  ],
+  "cases": [
+    {
+      "id": "plain",
+      "kind": "parity",
+      "purpose": "Compare plain mode with host xxd.",
+      "script": "printf \"hello\" | xxd -p",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "binary",
+      "kind": "parity",
+      "purpose": "Compare binary mode with host xxd.",
+      "script": "printf \"a\\000b\\377\" | xxd",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "reverse",
+      "kind": "parity",
+      "purpose": "Compare reverse mode with host xxd.",
+      "script": "printf \"610062ff\" | xxd -r -p",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "rows",
+      "kind": "parity",
+      "purpose": "Compare rows mode with host xxd.",
+      "script": "printf \"abcdefghijklmnopqrstuvwxyz\" | xxd | xxd -r",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "patch",
+      "kind": "parity",
+      "purpose": "Compare patch mode with host xxd.",
+      "script": "printf abcdef > data; printf \"00000002: 4142\" | xxd -r - data; xxd -p data",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "group",
+      "kind": "parity",
+      "purpose": "Compare group mode with host xxd.",
+      "script": "printf abc | xxd -c4 -g1",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "bits",
+      "kind": "parity",
+      "purpose": "Compare bits mode with host xxd.",
+      "script": "printf abc | xxd -b",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "little",
+      "kind": "parity",
+      "purpose": "Compare little mode with host xxd.",
+      "script": "printf abc | xxd -e",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "include",
+      "kind": "parity",
+      "purpose": "Compare include mode with host xxd.",
+      "script": "printf abc | xxd -i -n blob",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "upper",
+      "kind": "parity",
+      "purpose": "Compare upper mode with host xxd.",
+      "script": "printf \"abcdefghijk\" | xxd -u -p -c3",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "seek",
+      "kind": "parity",
+      "purpose": "Compare seek mode with host xxd.",
+      "script": "printf abcdef > data; xxd -s2 -l3 data",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "offset",
+      "kind": "parity",
+      "purpose": "Compare offset mode with host xxd.",
+      "script": "printf abc | xxd -o 0x100",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pipe",
+      "kind": "parity",
+      "purpose": "Compare pipe mode with host xxd.",
+      "script": "printf abcdef | xxd -s2 -l3",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "empty",
+      "kind": "parity",
+      "purpose": "Compare empty mode with host xxd.",
+      "script": "xxd -p </dev/null",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

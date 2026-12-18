@@ -69,6 +69,7 @@
       "colrm",
       "expr",
       "hexdump",
+      "xxd",
       "strings",
       "ed",
       "ar",

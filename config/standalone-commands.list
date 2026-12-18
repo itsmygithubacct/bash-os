@@ -82,6 +82,7 @@ gzip
 halt
 head
 hexdump
+xxd
 hostid
 hostname
 hwclock
