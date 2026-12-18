@@ -18,6 +18,18 @@
   ],
   "cases": [
     {
+      "id": "help-after-spaces",
+      "purpose": "Check the usage line and output stream after an earlier option.",
+      "kind": "parity",
+      "requires": [
+        "fold",
+        "head"
+      ],
+      "script": "fold -s --help | head -1",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "bash_metadata",
       "kind": "contract",
       "purpose": "Confirm the candidate is exposed as a Bash builtin and Bash help metadata is available without treating metadata as operation coverage.",

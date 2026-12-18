@@ -37,6 +37,7 @@ tests/parity-debian/**
 tests/parity-bash-os/**
 !tests/parity-bash-os/build-candidate.sh
 !tests/parity-bash-os/stage-candidate.py
+!tests/parity-bash-os/coreutils-verb.sh
 !tests/parity-bash-os/stage-libraries.sh
 !tests/parity-bash-os/runtime-packages.list
 !tests/parity-bash-os/inventory.sh

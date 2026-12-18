@@ -475,7 +475,12 @@ cp examples/loadables/*.h builtins/ 2>/dev/null || true
 # name replaces the stock file whole and must not be patched.
 is_stock() { [[ ! -f "$HERE/loadables/$1.c" ]] || return 1; local d; for d in "${EXTRA_DIRS[@]}"; do [[ -f "$d/$1.c" ]] && return 1; done; return 0; }
 say "injecting ${#NAMES[@]} loadables ($NAME, $TARGET)"
+staged_objects=()
 for n in "${NAMES[@]}"; do
+  # Bash already uses builtins/getopt.c for getopts and shell flags.
+  stem=$n
+  if [[ $n == getopt ]]; then stem=bos_getopt; fi
+  staged_objects+=("$stem.o")
   src="examples/loadables/$n.c"; [[ -f "$src" ]] || die "no source for '$n' ($src) — neither loadables/$n.c nor a stock example"
   sed -e 's|#include "builtins.h"|#include "../builtins.h"|' \
       -e 's|#include "shell.h"|#include "../shell.h"|' \
@@ -484,7 +489,7 @@ for n in "${NAMES[@]}"; do
       -e 's|#include "array.h"|#include "../array.h"|' \
       -e "s|^static \\(int ${n}_builtin\\)|\\1|" \
       -e "s|^static \\(char \\*${n}_doc\\)|\\1|" \
-      "$src" > "builtins/$n.c"
+      "$src" > "builtins/$stem.c"
   is_stock "$n" || continue
   if [[ -n ${STOCK_PATCHES[$n]:-} ]]; then
     patch --batch --fuzz=0 -s "builtins/$n.c" < "$HERE/patches/${STOCK_PATCHES[$n]}" >>"$LOG" 2>&1 || die "$n fixup did not apply (see $LOG)"
@@ -507,15 +512,15 @@ PYMK
 done
 
 # --- 5. OFILES in builtins/Makefile.in -------------------------------------
-python3 - <<'PY'
-import os, json
+python3 - "${staged_objects[@]}" <<'PY'
+import os, json, sys
 from pathlib import Path
 p = Path("builtins/Makefile.in"); s = p.read_text()
 old = "OFILES = builtins.o \\\n"
 assert s.count(old) == 1, "OFILES anchor not found"
-p.write_text(s.replace(old, "OFILES = builtins.o " + ''.join(n+'.o ' for n in json.loads(os.environ['SELECTION'])['names']) + Path("builtins/.helper-objs").read_text() + "\\\n", 1))
-objects = [n+'.o' for n in json.loads(os.environ['SELECTION'])['names']]
+objects = sys.argv[1:]
 objects += Path('builtins/.helper-objs').read_text().split()
+p.write_text(s.replace(old, "OFILES = builtins.o " + ''.join(obj+' ' for obj in objects) + old[-2:], 1))
 if objects:
     with p.open('a') as output:
         output.write('\n# Recompile injected objects when their staged headers change.\n'

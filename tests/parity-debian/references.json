@@ -10,6 +10,7 @@
         "cut",
         "dirname",
         "head",
+        "groups",
         "id",
         "ln",
         "logname",
@@ -68,12 +69,27 @@
         "timeout",
         "hostid",
         "cksum",
-        "base64",
+        "base32",
         "basenc",
+        "base64",
         "numfmt",
         "sha256sum",
+        "sha1sum",
+        "sha224sum",
+        "sha384sum",
+        "sha512sum",
+        "b2sum",
+        "sum",
         "md5sum",
-        "ptx"
+        "ptx",
+        "fmt",
+        "install",
+        "mknod",
+        "nproc",
+        "shred",
+        "shuf",
+        "tsort",
+        "yes"
       ],
       "kind": "cli",
       "packages": [
@@ -96,12 +112,14 @@
         "flock",
         "fsfreeze",
         "fstrim",
+        "getopt",
         "hwclock",
         "ionice",
         "ipcmk",
         "losetup",
         "lsblk",
         "mkswap",
+        "namei",
         "more",
         "prlimit",
         "renice",
@@ -128,6 +146,16 @@
         "login"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "xxd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "xxd"
+      ],
+      "notes": "Compare byte dumps and reverse conversion using the options covered by each fixture."
     },
     {
       "loadables": [

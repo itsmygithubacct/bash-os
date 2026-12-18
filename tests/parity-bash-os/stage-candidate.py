@@ -46,6 +46,23 @@ copy(ROOT / 'tests/parity-bash-os/exec-builtin.sh', shim).chmod(0o755)
 for name in manifest['names']:
     if name not in ('bash', 'sh'):
         (IMAGE / 'usr/bin' / name).symlink_to(shim)
+# The coreutils verbs that are not builtins of their own: the exec-builtin
+# dispatcher cannot run them, so these path entries call `coreutils VERB`,
+# as bashy-box's wrappers do.
+verb = '/usr/lib/bash-os/coreutils-verb'
+copy(ROOT / 'tests/parity-bash-os/coreutils-verb.sh', verb).chmod(0o755)
+VERBS = ('factor',)
+# Debian commands that are another builtin with options: arch (uname -m),
+# dir (ls -C -b) and vdir (ls -l -b).
+alias = '/usr/lib/bash-os/command-alias'
+copy(ROOT / 'tests/parity-bash-os/command-alias.sh', alias).chmod(0o755)
+ALIASES = ('arch', 'dir', 'vdir')
+for names, target in ((VERBS, verb), (ALIASES, alias)):
+    for name in names:
+        assert name not in manifest['names'], f'{name} is a builtin now; drop its path entry'
+        for dest in (IMAGE / 'usr/bin' / name, IMAGE / 'bin' / name, commands / name):
+            if not dest.exists() and not dest.is_symlink():
+                dest.symlink_to(target)
 copy(ROOT / 'out/bash-parity-static.loadables.list', '/usr/share/bash-os/loadables.list')
 for script in ('inventory.sh', 'smoke.sh'):
     copy(ROOT / 'tests/parity-bash-os' / script, '/usr/share/bash-os/' + script)

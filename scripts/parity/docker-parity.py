@@ -24,7 +24,7 @@ import time
 import tty
 import uuid
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 PROMPT = b"parity> "
 ENV = {
     "HOME": "/tmp", "LANG": "C", "LC_ALL": "C", "TZ": "UTC",
@@ -542,9 +542,9 @@ def main():
             (output / "fixture").mkdir()
             args.fixture = output / "fixture"
         # Preserve the runner and its suite dependencies with the input capture.
-        (output / "scripts").mkdir()
+        (output / "scripts/parity").mkdir(parents=True)
         (output / "tests").mkdir()
-        saved_runner = output / "scripts/docker-parity.py"
+        saved_runner = output / "scripts/parity/docker-parity.py"
         shutil.copyfile(Path(__file__), saved_runner)
         metadata["runner_sha256"] = hashlib.sha256(saved_runner.read_bytes()).hexdigest()
         if args.mode == "suite":

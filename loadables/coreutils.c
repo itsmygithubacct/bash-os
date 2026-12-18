@@ -4744,6 +4744,20 @@ bcu_shred_cmd (WORD_LIST *list)
 #define builtin_error(...) bcu_err ("groups", __VA_ARGS__)
 
 static int
+bcu_group_name (gid_t gid)
+{
+  struct group *gr = getgrgid (gid);
+  if (gr)
+    {
+      fputs (gr->gr_name, stdout);
+      return EXECUTION_SUCCESS;
+    }
+  builtin_error ("cannot find name for group ID %u", (unsigned) gid);
+  printf ("%u", (unsigned) gid);
+  return EXECUTION_FAILURE;
+}
+
+static int
 bcu_groups_print (const char *user)
 {
   struct passwd *pw = getpwnam (user);
@@ -4762,16 +4776,15 @@ bcu_groups_print (const char *user)
   if (!gids) { builtin_error ("memory exhausted"); return EXECUTION_FAILURE; }
   if (getgrouplist (pw->pw_name, pw->pw_gid, gids, &ngroups) < 0)
     { free (gids); builtin_error ("getgrouplist failed"); return EXECUTION_FAILURE; }
+  int rc = EXECUTION_SUCCESS;
   for (int i = 0; i < ngroups; i++)
     {
-      struct group *gr = getgrgid (gids[i]);
       if (i) putchar (' ');
-      if (gr) fputs (gr->gr_name, stdout);
-      else    printf ("%u", (unsigned) gids[i]);
+      rc |= bcu_group_name (gids[i]);
     }
   putchar ('\n');
   free (gids);
-  return EXECUTION_SUCCESS;
+  return rc;
 }
 
 /* GNU groups: --help and --version (any prefix), "--", then user names;
@@ -4815,20 +4828,16 @@ bcu_groups_run (WORD_LIST *list)
       /* GNU prints the effective gid's group FIRST, then the remaining
          supplementary groups (in getgroups() order) skipping the egid. */
       gid_t egid = getegid ();
-      struct group *eg = getgrgid (egid);
-      if (eg) fputs (eg->gr_name, stdout);
-      else    printf ("%u", (unsigned) egid);
+      int rc = bcu_group_name (egid);
       for (int i = 0; i < ng; i++)
         {
           if (gids[i] == egid) continue;
           putchar (' ');
-          struct group *gr = getgrgid (gids[i]);
-          if (gr) fputs (gr->gr_name, stdout);
-          else    printf ("%u", (unsigned) gids[i]);
+          rc |= bcu_group_name (gids[i]);
         }
       putchar ('\n');
       free (gids);
-      return EXECUTION_SUCCESS;
+      return rc;
     }
   int rc = EXECUTION_SUCCESS;
   for (WORD_LIST *w = list; w; w = w->next)

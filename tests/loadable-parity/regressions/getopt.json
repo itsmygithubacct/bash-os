@@ -1,0 +1,69 @@
+{
+ "version": 1,
+ "loadable": "getopt",
+ "reference": "Host getopt from util-linux.",
+ "coverage": [
+  "Short and long options, quoting, repeated calls and the enhanced mode probe."
+ ],
+ "exclusions": [
+  "Shell quoting styles other than Bash."
+ ],
+ "cases": [
+  {
+   "id": "short",
+   "kind": "parity",
+   "purpose": "Parse a short option.",
+   "script": "getopt -o a -- -a",
+   "requires": [
+    "getopt"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "long",
+   "kind": "parity",
+   "purpose": "Reorder options and quote a value containing spaces.",
+   "script": "getopt -o ab: -l alpha,beta: -- file --alpha -b \"x y\"",
+   "requires": [
+    "getopt"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "test",
+   "kind": "parity",
+   "purpose": "Report enhanced mode.",
+   "script": "getopt -T",
+   "requires": [
+    "getopt"
+   ],
+   "expected_status": 4,
+   "stderr": "empty"
+  },
+  {
+   "id": "repeat",
+   "kind": "parity",
+   "purpose": "Reset option state between calls.",
+   "script": "getopt -o a -- -a && getopt -o b: -- -b word",
+   "requires": [
+    "getopt"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "getopt-ambiguous-1",
+   "kind": "parity",
+   "purpose": "util-linux getopt 2.41: an ambiguous long-option prefix is reported and dropped; a bad getopt option is followed by the --help hint.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nt getopt -o a -l foo,fob -- --fo\nt getopt -o a -l foo,fob -- --fo=1 x\nt getopt -o a -l foo -- --fo\nt getopt -o a -l foo,foo -- --fo\nt getopt -a -o a -l foo,fob -- -fo\nt getopt -q -o a -l foo,fob -- --fo\nt getopt -o a: -l foo,fob -- -a --fo x --fob\nt getopt -o a -l foo,fob -- x --fo y -- --fo\nt getopt -o +a -l foo,fob -- x --fo\nt getopt --bogus\nt getopt -o",
+   "requires": [
+    "getopt",
+    "tr"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}

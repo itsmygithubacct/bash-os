@@ -1,5 +1,15 @@
 {
   "commands": {
+    "getopt": { "requires": ["opt"] },
+    "nproc": { "requires": ["coreutils"] },
+    "fmt": { "requires": ["coreutils"] },
+    "tsort": { "requires": ["coreutils"] },
+    "yes": { "requires": ["coreutils"] },
+    "install": { "requires": ["coreutils"] },
+    "shred": { "requires": ["coreutils"] },
+    "mknod": { "requires": ["coreutils"] },
+    "groups": { "requires": ["coreutils"] },
+    "shuf": { "requires": ["coreutils"] },
     "jq": {
       "libs": ["-ljq", "-lonig", "-lm"]
     },
@@ -221,6 +231,11 @@
       "helpers": [
         "_mbedtls",
         "_monocypher"
+      ]
+    },
+    "sum": {
+      "requires": [
+        "cksum"
       ]
     },
     "obj": {
@@ -484,6 +499,36 @@
     "curl": {
       "libs": [
         "-lz"
+      ]
+    },
+    "sha1sum": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "sha224sum": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "sha384sum": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "sha512sum": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "b2sum": {
+      "helpers": [
+        "_monocypher"
+      ]
+    },
+    "base32": {
+      "requires": [
+        "basenc"
       ]
     }
   },

@@ -1,193 +1,414 @@
 {
-  "version": 1,
-  "loadable": "basenc",
-  "reference": "GNU coreutils 9.7 basenc (Debian 13), invoked by system Bash on the reference side.",
-  "coverage": [
-    "basenc as on Debian: all eight encodings both ways, wrapping, -i, file operands, usage errors, and which decoded bytes are written before 'invalid input', including base32's group rules and base64url's block check, from about 5,000 randomized comparisons."
-  ],
-  "exclusions": [
-    "--version and --help print bash-os text, as the other loadables do."
-  ],
-  "cases": [
-    {
-      "id": "basenc-decode-and-options-1",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 decode and options: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'abcdabcd' --z85; t '' --z85; t 'abcd' --z85 -w 2; t 'abc' --base64 -w 0; t 'abc' --base64 -w 00; t 'abc' --base64 -w +3; t 'abc' --base64 -w ' 3'; t 'abc' --base64 -w 99999999999999999999999; t 'abc' --base64 -w2 --wrap 3; t 'abc' -d --base16; t 'abc' --base16 --decode --ignore-garbage; t 'abc' --z8; t 'abc' --base16 -w 3 -d\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-base32-padding-1",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 base32 padding: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'MFR#' --base32 -d\nt 'MFR#' --base32 -d -i\nt 'MF=#' --base32 -d\nt 'MF=#' --base32 -d -i\nt 'MF==' --base32 -d\nt 'MF==' --base32 -d -i\nt 'MF==\\n' --base32 -d\nt 'MF==\\n' --base32 -d -i\nt 'ME====' --base32 -d\nt 'ME====' --base32 -d -i\nt 'ME=====' --base32 -d\nt 'ME=====' --base32 -d -i\nt 'ME======' --base32 -d\nt 'ME======' --base32 -d -i\nt 'ME=======' --base32 -d\nt 'ME=======' --base32 -d -i\nt 'ME=====\\nX' --base32 -d\nt 'ME=====\\nX' --base32 -d -i\nt 'MFRGG=#' --base32 -d\nt 'MFRGG=#' --base32 -d -i\nt 'MFRGG=' --base32 -d\nt 'MFRGG=' --base32 -d -i\nt 'MFRGG===' --base32 -d\nt 'MFRGG===' --base32 -d -i\nt 'MFRGGZA#' --base32 -d\nt 'MFRGGZA#' --base32 -d -i\nt 'ME======ME' --base32 -d\nt 'ME======ME' --base32 -d -i\nt 'ME==\\nME======' --base32 -d\nt 'ME==\\nME======' --base32 -d -i\nt 'ME==ME======' --base32 -d\nt 'ME==ME======' --base32 -d -i\nt 'MFRGGZDFME==' --base32 -d\nt 'MFRGGZDFME==' --base32 -d -i\nt 'MFRGGZDFMFR' --base32 -d\nt 'MFRGGZDFMFR' --base32 -d -i\nt 'MFRGGZDF#' --base32 -d\nt 'MFRGGZDF#' --base32 -d -i\nt 'MFRG#' --base32 -d\nt 'MFRG#' --base32 -d -i\nt 'ME=M====' --base32 -d\nt 'ME=M====' --base32 -d -i\nt 'MFRA===' --base32 -d\nt 'MFRA===' --base32 -d -i\nt 'MFRA=====' --base32 -d\nt 'MFRA=====' --base32 -d -i\nt 'MFRA===X' --base32 -d\nt 'MFRA===X' --base32 -d -i\nt 'MFRGGZA==' --base32 -d\nt 'MFRGGZA==' --base32 -d -i\nt 'YQ=#' --base64 -d\nt 'YWJ#' --base64 -d\nt 'Y#' --base64 -d\nt 'YQ=x=' --base64 -d\nt 'MFR!=' --base32 -d\nt 'MFR#=' --base32 -d\nt 'MFR#A' --base32 -d\nt 'MF#=' --base32 -d\nt 'MF#' --base32 -d\nt 'MFRGG#=' --base32 -d\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-base32-padding-2",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 base32 padding: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'MFRGGZDF#=' --base32 -d\nt 'ME#=' --base32 -d\nt 'MFR#\\n=' --base32 -d\nt 'MFR##' --base32 -d\nt 'MFR#AAAAA' --base32 -d\nt 'MFRGG#AAAAAAAA' --base32 -d\nt 'MFRGGZA#=' --base32 -d\nt '61=' --base16 -d -i\nt '6=1' --base16 -d -i\nt '=' --base16 -d -i\nt '01100001=' --base2msbf -d -i\nt '0110=0001' --base2msbf -d -i\nt 'YQ#=' --base64 -d\nt 'YWJ#=' --base64 -d\nt 'YQ==#=' --base64 -d\nt 'Y#=' --base64 -d\nt 'YQ=\\\\x0a' --base64 -d\nt 'vpA.S=' --z85 -d -i\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-base64url-alphabet-1",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 base64url alphabet: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '/YQ' --base64url -d\nt '/YQ' --base64url -d -i\nt 'YQ/' --base64url -d\nt 'YQ/' --base64url -d -i\nt 'YQ==/' --base64url -d\nt 'YQ==/' --base64url -d -i\nt 'YQ+' --base64url -d\nt 'YQ+' --base64url -d -i\nt 'Y-Q' --base64url -d\nt 'Y-Q' --base64url -d -i\nt 'YWJj/' --base64url -d\nt 'YWJj/' --base64url -d -i\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-mixed-input-1",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'y' --base64 -d -i\nt '' --base64 -d -i\nt 'Gf=P' --base64 -d -i\nt 'bC' --base64 -d\nt '\\\\x0aW=bujhO\\\\x0a/cJq' --base64 -d\nt 'GxCb8' --base64 -d\nt 'J+LawQ4x' --base64 -d\nt 'b=\\\\x0aj#4cj!enF3' --base64 -d\nt '' --base64 -d\nt 'i2H=1+qFQ\\\\x0a' --base64 -d\nt 'i=n=zO\\\\x0a\\\\x0akwml' --base64 -d\nt '\\\\x0adkW=0zio' --base64 -d\nt 'qGSM5\\\\xe9vUOK' --base64 -d\nt 'S=\\\\x0aO*fpdqA8UVU' --base64 -d\nt '#V2sx=sfYl+*f' --base64 -d\nt '\\\\x0a' --base64 -d\nt '##Dz8l25+vZl#D' --base64 -d\nt 'vKMw' --base64 -d\nt '#\\\\x0a#Zjwa!+\\\\xe9R' --base64 -d\nt '1J =\\\\xe9J\\\\x0a' --base64 -d -i\nt '+p\\\\x00=#=X0s\\\\x0a0\\\\x0a=R' --base64 -d\nt '\\\\x0adI' --base64 -d\nt 'wva3KpxlC\\\\xe9' --base64 -d\nt '' --base64 -d\nt '=EAX5E' --base64url -d -i\nt 'hR\\\\x0afH5E8Aa' --base64url -d\nt 'F#p fo' --base64url -d -i\nt 'TU=\\\\xe9=Bx' --base64url -d\nt 'zK' --base64url -d\nt '=Qd1_M1=0!' --base64url -d\nt ' =#\\\\x0a' --base64url -d\nt '*x!K==!xcU' --base64url -d -i\nt 'G8CJ-=#qv6X' --base64url -d -i\nt 'W\\\\xe9QOeV' --base64url -d -i\nt '4GM==I\\\\x0a k' --base64url -d\nt 'g=' --base64url -d\nt 'Gezo0xsJ=hvh' --base64url -d -i\nt 'Qkm3e\\\\x0aH8X=AS' --base64url -d\nt 'JgQ! k h=Eto!' --base64url -d\nt '\\\\x0aWT6B' --base64url -d\nt 'Q9TmHZ8Np' --base64url -d -i\nt 'F=!' --base64url -d\nt '\\\\x0aV=\\\\xe9rb95' --base64url -d -i\nt '=w\\\\x0aj*KpL' --base64url -d -i\nt 'BdK X' --base64url -d -i\nt '\\\\x0a0EFZ' --base64url -d -i\nt 'C3xPkx=9=U!KC1' --base64url -d -i\nt 'Y\\\\x0a= QxPX' --base32 -d\nt 'FFIP\\\\x0a' --base32 -d -i\nt '6HI' --base32 -d -i\nt 'IK== ' --base32 -d\nt '==YPL5UYB=3==X' --base32 -d\nt '#=T=V3=xJ\\\\x0a' --base32 -d -i\nt 'WHJ2V' --base32 -d -i\nt 'ILV' --base32 -d -i\nt 'FO' --base32 -d -i\nt 'Kx' --base32 -d -i\nt '7T*\\\\x0aSVSUGB ' --base32 -d -i\nt '\\\\xe9E==IXW' --base32 -d -i\nt 'Y' --base32 -d\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-mixed-input-2",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '\\\\x0aS' --base32 -d -i\nt 'BVV2#SGE\\\\x0aBP' --base32 -d\nt '' --base32 -d\nt 'X=EDZTEx' --base32 -d\nt 'X=TR5\\\\x0aK=4JN=' --base32 -d\nt 'D\\\\x0aVAPOSI' --base32 -d -i\nt '\\\\x0a\\\\x0aMZIPT=Z4' --base32 -d -i\nt '\\\\x0aV2' --base32 -d -i\nt 'NMRG' --base32 -d -i\nt '=I\\\\x0aCYLS\\\\x0aY6' --base32 -d -i\nt 'CH\\\\x0a=R8HH9\\\\xe9N2C=' --base32hex -d\nt '8P\\\\x0a\\\\xe9J\\\\x00O' --base32hex -d\nt '' --base32hex -d\nt 'ME=EB\\\\x0a=' --base32hex -d\nt '=8=V89' --base32hex -d\nt '1K# =BL9' --base32hex -d\nt 'F8OB\\\\x0aB7\\\\x00!N=E77' --base32hex -d -i\nt 'ITE6=##' --base32hex -d -i\nt '\\\\xe98P9\\\\x0aR' --base32hex -d\nt 'O\\\\x0aR3#NT8!' --base32hex -d\nt 'E=HU==GxTE=52H' --base32hex -d\nt '\\\\xe9' --base32hex -d\nt 'J\\\\xe9\\\\x0a1' --base32hex -d\nt '5R53OC6F!JL' --base32hex -d\nt '1A9M\\\\x0aPG\\\\x0aPxGL\\\\x0a4' --base32hex -d -i\nt 'N=1#KP82FJ=' --base32hex -d\nt '\\\\x0aQG=UH6OP' --base32hex -d\nt '' --base32hex -d -i\nt '\\\\x0a S\\\\x0aL0K' --base32hex -d -i\nt '85ILMG9H' --base32hex -d\nt 'JA82M' --base32hex -d\nt 'ID3\\\\x0aM6\\\\x0a=7SN' --base32hex -d\nt '\\\\x0aN\\\\x0a' --base32hex -d -i\nt '\\\\x0a\\\\xe9D8J=1' --base32hex -d\nt 'c' --base16 -d -i\nt '2bF=639775x f=' --base16 -d -i\nt '9' --base16 -d\nt '' --base16 -d -i\nt '\\\\x0aBAd0d8' --base16 -d\nt '=' --base16 -d\nt '=' --base16 -d\nt '\\\\xe9==f\\\\x0a' --base16 -d -i\nt 'fx9B!E=bB' --base16 -d\nt 'b\\\\x0a8b=8e75fcA\\\\x0a' --base16 -d\nt '\\\\xe9abCcA' --base16 -d\nt '=C==' --base16 -d -i\nt '' --base16 -d -i\nt '7===' --base16 -d\nt 'b\\\\xe9=B 0D' --base16 -d -i\nt '20*bE' --base16 -d\nt 'B===1' --base16 -d\nt '=1Acb' --base16 -d\nt '0b7E915\\\\x0a30D9d' --base16 -d\nt 'f8ECa6A= 3e' --base16 -d -i\nt '4\\\\x0aaFc3' --base16 -d\nt '\\\\x0ab\\\\xe9A1' --base16 -d\nt 'C\\\\xe95=\\\\x0aEC\\\\x0aBB=!0d' --base16 -d -i\nt '=1\\\\x0a0' --base2msbf -d\nt '11\\\\x0a00=\\\\x0a1=0' --base2msbf -d\nt '110=110x' --base2msbf -d -i\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-mixed-input-3",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '001\\\\x0a1=\\\\x0a\\\\x0a000' --base2msbf -d -i\nt '11' --base2msbf -d\nt '11=0' --base2msbf -d -i\nt '0\\\\x0a=1\\\\x0a10010=000' --base2msbf -d\nt '1\\\\xe90011100001!1' --base2msbf -d\nt '11010' --base2msbf -d\nt '10x001x1=0 ' --base2msbf -d -i\nt '\\\\x0a1!11=001x0011' --base2msbf -d -i\nt '\\\\x0a' --base2msbf -d -i\nt '0\\\\x0a100=0\\\\x0a0=011' --base2msbf -d\nt 'x1*0' --base2msbf -d\nt '0\\\\xe901111' --base2msbf -d -i\nt '' --base2msbf -d\nt '=\\\\x0a00\\\\x0a1\\\\x0a1' --base2msbf -d -i\nt '010==11\\\\xe9\\\\x0a' --base2msbf -d -i\nt '011\\\\x0001\\\\x0a!x' --base2msbf -d -i\nt '011010=' --base2msbf -d\nt '1!0' --base2msbf -d -i\nt '0=00\\\\x00\\\\xe9' --base2msbf -d\nt '10=10' --base2msbf -d -i\nt '01' --base2lsbf -d\nt '11\\\\x0a*' --base2lsbf -d\nt '00\\\\x0a!1' --base2lsbf -d\nt '\\\\x0a0\\\\x00=101' --base2lsbf -d -i\nt '\\\\x0a100111\\\\x0a' --base2lsbf -d\nt '0\\\\x0a01=0011\\\\x0a=0' --base2lsbf -d -i\nt '\\\\x0a\\\\x0a' --base2lsbf -d\nt '0 0x0' --base2lsbf -d\nt '1\\\\x0a1110=\\\\x0a0' --base2lsbf -d\nt '\\\\x0000' --base2lsbf -d\nt '*01\\\\x0a100\\\\x0a=\\\\xe9' --base2lsbf -d -i\nt '#000110*111\\\\x0a00' --base2lsbf -d\nt '001\\\\x0a\\\\x0a11#=#' --base2lsbf -d\nt '11\\\\x000!000' --base2lsbf -d\nt '**=11' --base2lsbf -d\nt '0==1\\\\x0ax01' --base2lsbf -d -i\nt '111=01=10' --base2lsbf -d\nt '00000*1\\\\x0a101x00' --base2lsbf -d\nt '01' --base2lsbf -d\nt '\\\\x0a110101' --base2lsbf -d\nt '01110' --base2lsbf -d -i\nt '100110x1' --base2lsbf -d -i\nt '=0==1011x\\\\x0a00=0' --base2lsbf -d -i\nt '\\\\xe9' --base2lsbf -d\nt '==\\\\x0ay/<\\\\x0a' --z85 -d -i\nt 'ix= #' --z85 -d\nt ':\\\\xe9x=gcUkD0==' --z85 -d\nt 'i\\\\x0a*x=*3\\\\x0a' --z85 -d\nt 'f\\\\x0a\\\\x0a..=' --z85 -d\nt ' Eo=+m' --z85 -d\nt '' --z85 -d -i\nt 'l' --z85 -d\nt '' --z85 -d\nt '=k+mW(d=#7=g6=' --z85 -d -i\nt '#5]*=N=L' --z85 -d\nt '@0nx3nN]' --z85 -d -i\nt '' --z85 -d\nt 'Mc' --z85 -d\nt 'q\\\\x0ac>\\\\x0a' --z85 -d -i\nt '=qdr' --z85 -d\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-mixed-input-4",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '$*&S}' --z85 -d -i\nt 'd' --z85 -d\nt '&\\\\x00}9=d<hX' --z85 -d\nt 'x!)\\\\xe9' --z85 -d\nt 'qRU' --z85 -d\nt 'H*G' --z85 -d -i\nt '\\\\x0aQgx\\\\x0a' --z85 -d -i\nt '\\\\x5a\\\\xf6\\\\xf2' --base64 -w 1\nt '\\\\x5f\\\\x5d\\\\xe7' --base64 -w 76\nt '\\\\xb0\\\\xb3\\\\x53\\\\xe7\\\\xd5\\\\xca\\\\x3e\\\\x06\\\\x7b\\\\xc9\\\\x42\\\\xe8\\\\x57\\\\x9b\\\\x7e\\\\x70\\\\x13\\\\xab\\\\x7d\\\\x4f\\\\x2f\\\\x7e\\\\x0f\\\\xec\\\\x07\\\\x6d\\\\x38\\\\x7d\\\\x16\\\\xe7\\\\x97\\\\x1f\\\\xb0\\\\xa7\\\\x80\\\\xb7\\\\x01\\\\x93\\\\x9e\\\\xc0\\\\xed\\\\x28\\\\x56\\\\x48\\\\xdb\\\\x6c\\\\x70\\\\x1f\\\\xd7\\\\x19\\\\x19\\\\xce\\\\x6f\\\\xf3\\\\xbd\\\\x03\\\\x28' --base64\nt '\\\\xe9\\\\x68\\\\xb3\\\\x29\\\\x89\\\\x9b\\\\x53\\\\xd3\\\\xd3\\\\xec\\\\x06\\\\x54' --base64 -w 5\nt '\\\\x6c\\\\xc0\\\\xe2\\\\x26\\\\xb1\\\\xda\\\\xa3\\\\xaf\\\\xbf\\\\xea\\\\x5c\\\\xde\\\\x43\\\\x5a\\\\xd2\\\\x86\\\\x58\\\\x8a\\\\x27\\\\x88\\\\xa4\\\\x55\\\\x51\\\\xe6\\\\x96\\\\x09\\\\x5d\\\\x95\\\\xd8\\\\xb2\\\\xcf\\\\x82\\\\xd9\\\\x63\\\\x72\\\\x41\\\\x9e\\\\xfd\\\\x83\\\\x41\\\\xb9\\\\x18\\\\xe6\\\\x84\\\\xff\\\\xb5\\\\x82\\\\x06\\\\x4d\\\\x89\\\\x3e\\\\x65\\\\xe9\\\\xe2\\\\x2f\\\\x8b\\\\x78' --base64\nt '\\\\xad\\\\x09\\\\x8f\\\\x98' --base64 -w 1\nt '\\\\xc4\\\\xd4\\\\xba\\\\xc9\\\\x09\\\\x64\\\\x3a\\\\xc3\\\\x7e\\\\x2a\\\\xdd\\\\xde\\\\xe9\\\\x2b\\\\x34\\\\xff\\\\x9f\\\\xa1\\\\x52\\\\x48\\\\x91\\\\x2a\\\\x66\\\\x97\\\\x6b\\\\x7d\\\\x83\\\\xad\\\\xe1\\\\x27\\\\x4b\\\\x7b\\\\xfe\\\\xf9\\\\x8e\\\\x93\\\\x64\\\\x81\\\\x71\\\\x34\\\\xb3\\\\xa9\\\\x7f\\\\xb3\\\\xce\\\\xd5\\\\xa7\\\\x3a\\\\xf1\\\\xb0\\\\x51\\\\xf7\\\\x76\\\\xad\\\\xeb\\\\x84\\\\xbf' --base64 -w 0\nt '\\\\xc6\\\\x10\\\\xb4\\\\xcf\\\\x0c\\\\x42\\\\x46\\\\x5f\\\\xca\\\\x41\\\\xff\\\\x24' --base64url -w 5\nt '\\\\xbb' --base64url -w 5\nt '\\\\xc5\\\\x26\\\\x73\\\\x1e\\\\x0f\\\\xe1\\\\x30\\\\x4a\\\\x63\\\\x8a\\\\x7a\\\\x4c' --base64url -w 5\nt '\\\\x6d' --base64url -w 1\nt '\\\\xea\\\\x5f' --base64url -w 1\nt '\\\\xd8\\\\x29\\\\xfd' --base64url -w 76\nt '' --base32 -w 5\nt '\\\\xa3\\\\x8f\\\\x85\\\\x5b\\\\xe3\\\\xdf\\\\x51\\\\x13' --base32 -w 3\nt '\\\\xed\\\\xf9\\\\xd7\\\\x5b\\\\xfc\\\\x7c\\\\x64\\\\xfc' --base32 -w 7\nt '\\\\xbe\\\\x78\\\\x0f\\\\xc9\\\\xad\\\\xfd\\\\x9f\\\\xd0' --base32\nt '\\\\x2b\\\\x21\\\\xea\\\\xce\\\\x86\\\\x95\\\\xa0\\\\x54' --base32 -w 76\nt '\\\\x42' --base32 -w 0\nt '\\\\x70\\\\xcb\\\\x11' --base32 -w 7\nt '\\\\x6a\\\\xde\\\\xdf\\\\xb8\\\\xb4\\\\xae\\\\x14\\\\x71\\\\xff\\\\xa4\\\\x54\\\\x3f\\\\xfb\\\\x26\\\\x0e\\\\x80\\\\x8c\\\\x99\\\\xf9\\\\x0c\\\\xc1\\\\x94\\\\x93\\\\x9e\\\\x60\\\\x4c\\\\xf8\\\\x74\\\\x1b\\\\xe9\\\\xa7\\\\x49\\\\x58\\\\x4b\\\\xea\\\\x1e\\\\x4d\\\\xe8\\\\x61\\\\xfa\\\\x3d\\\\xcc\\\\xd1\\\\x7b\\\\xec\\\\xcb\\\\x4d\\\\xe4\\\\xf7\\\\x0d\\\\x21\\\\x1a\\\\x00\\\\x1f\\\\x4d\\\\xa0\\\\x10' --base32hex -w 1\nt '\\\\xa7\\\\x54\\\\x7a' --base32hex -w 0\nt '\\\\x07\\\\xd1\\\\x57\\\\xe0\\\\x54' --base32hex -w 5\nt '\\\\x9b\\\\x3a\\\\x81\\\\x0a\\\\xbe\\\\xff\\\\x97\\\\x84\\\\x7b\\\\xe8\\\\x1b\\\\x13\\\\xce\\\\x6b\\\\x9a\\\\xaf\\\\x53\\\\x54\\\\x6d\\\\x85\\\\xd1\\\\xf8\\\\x70\\\\x93\\\\x83\\\\xf7\\\\xb9\\\\x43\\\\xd4\\\\x49\\\\x3c\\\\xc7\\\\x2f\\\\x66\\\\x1d\\\\xd0\\\\x23\\\\x42\\\\xe6\\\\x73\\\\xd6\\\\xa7\\\\xee\\\\xa6\\\\xc1\\\\xf1\\\\x1c\\\\x7e\\\\x1a\\\\xc1\\\\x9d\\\\xd0\\\\x0f\\\\xb8\\\\x15\\\\x89\\\\x3e' --base32hex -w 0\nt '\\\\x70\\\\xba\\\\x41\\\\x80\\\\xd8\\\\x52\\\\xeb\\\\x43' --base32hex\nt '\\\\x30\\\\x2a\\\\xdf\\\\xf0\\\\xfd\\\\x7b\\\\x01\\\\x82' --base32hex -w 7\nt '\\\\x7e\\\\xe2\\\\x54\\\\x18\\\\x6d\\\\x99\\\\xc5\\\\x11\\\\xc6\\\\x0c\\\\xe6\\\\x30\\\\x4c\\\\x92\\\\xda\\\\x0b' --base32hex -w 76\nt '\\\\x38\\\\xb8\\\\x42\\\\xa7\\\\x9b\\\\x1a\\\\x6f\\\\x86' --base16 -w 7\nt '\\\\x6e\\\\x5a\\\\x37' --base16 -w 7\nt '\\\\x73\\\\x48\\\\x48\\\\x90\\\\x58\\\\x72\\\\xb7\\\\xda\\\\x05\\\\x7a\\\\x22\\\\xd0\\\\x5f\\\\xa5\\\\x3c\\\\x71\\\\x2c\\\\xce\\\\xc9\\\\xe4\\\\xa8\\\\x02\\\\x34\\\\x3a\\\\x0c\\\\xd4\\\\xce\\\\x57\\\\x60\\\\x27\\\\x0c\\\\xb3\\\\xa3\\\\xc1\\\\x3d\\\\xc7\\\\x39\\\\xa5\\\\xb7\\\\xa1\\\\x47\\\\xf6\\\\xcb\\\\x78\\\\x91\\\\x53\\\\x65\\\\x51\\\\x1f\\\\x21\\\\x32\\\\xac\\\\x9e\\\\xcd\\\\x34\\\\xc1\\\\xe3' --base16 -w 3\nt '\\\\xed\\\\x23\\\\xad' --base16\nt '\\\\x6f\\\\x22\\\\x5a\\\\xf7\\\\x27\\\\xd7\\\\x1b\\\\x3a\\\\x30\\\\xcf\\\\xd5\\\\xfa\\\\xbe\\\\xf8\\\\x5d\\\\xc3\\\\xde\\\\x99\\\\xb7\\\\x2e\\\\xb8\\\\x58\\\\x15\\\\x27\\\\x55\\\\x18\\\\xb9\\\\x3f\\\\xb1\\\\x90\\\\x92\\\\x9e\\\\xaa\\\\xc5\\\\x87\\\\x19\\\\x23\\\\x17\\\\xe2\\\\x9c' --base16 -w 5\nt '\\\\x04\\\\xd5\\\\xe9\\\\x7d\\\\x3a\\\\x60\\\\x6c\\\\x3d\\\\xf5\\\\xcf\\\\x98\\\\x0b' --base16\nt '\\\\x74' --base2msbf -w 3\nt '\\\\xb9\\\\xcf\\\\xe2' --base2msbf -w 76\nt '' --base2msbf -w 76\nt '\\\\x45\\\\xaa\\\\x8c' --base2msbf -w 1\nt '\\\\xa2\\\\xa6' --base2msbf\nt '\\\\xd5\\\\x68\\\\xb0\\\\xd9\\\\xfd\\\\x28\\\\x31\\\\xeb\\\\xe1\\\\xf4\\\\xdb\\\\x94\\\\x87\\\\x3f\\\\x82\\\\xb4\\\\xdb\\\\xc6\\\\xde\\\\xbe\\\\x29\\\\x6a\\\\xcd\\\\x0d\\\\x16\\\\x73\\\\x41\\\\x86\\\\xc5\\\\x28\\\\xb0\\\\x0c\\\\xda\\\\x67\\\\x89\\\\x7d\\\\xb8\\\\x9f\\\\xad\\\\x8c' --base2msbf -w 7\nt '\\\\xa1\\\\x70\\\\x9b' --base2msbf -w 76\nt '\\\\xca\\\\xb3\\\\xe4\\\\xf3\\\\x13\\\\x88\\\\x50\\\\x13' --base2lsbf -w 7\nt '\\\\xa5\\\\x66\\\\xef\\\\xae\\\\x9f\\\\x48\\\\xa8\\\\xe1\\\\x54\\\\x4a\\\\xb3\\\\x07' --base2lsbf -w 0\nt '\\\\x14\\\\x92\\\\x0e\\\\x3e\\\\x5b' --base2lsbf -w 7\nt '\\\\x37\\\\xdb' --base2lsbf\nt '\\\\x49\\\\xbe\\\\x17\\\\x28\\\\x90\\\\xe9\\\\x72\\\\xd8\\\\x41\\\\x7f\\\\x73\\\\x64\\\\x30\\\\x6f\\\\x73\\\\x03\\\\x09\\\\x01\\\\x87\\\\xc2\\\\x53\\\\x66\\\\x8f\\\\x10\\\\xfe\\\\x63\\\\x22\\\\x88\\\\xbf\\\\x34\\\\x10\\\\xad\\\\x17\\\\x6c\\\\x1d\\\\xbf\\\\x45\\\\x6b\\\\x77\\\\x36\\\\xea\\\\x7b\\\\x83\\\\xe7\\\\x74\\\\xfe\\\\xfe\\\\x99\\\\x99\\\\x8c\\\\x24\\\\x9a\\\\x7a\\\\xfd\\\\x0b\\\\x48\\\\x41' --base2lsbf -w 76\nt '\\\\x26\\\\x23\\\\x3a\\\\x1b\\\\x20\\\\x06\\\\x10\\\\x37\\\\x09\\\\x88\\\\x20\\\\xb6\\\\x38\\\\x8c\\\\xf1\\\\x1c' --base2lsbf\nt '\\\\x71\\\\x13\\\\xad\\\\xdb' --base2lsbf -w 1\nt '\\\\x7b\\\\xc3\\\\x0f\\\\xd9\\\\x85\\\\xfa\\\\x42\\\\xad\\\\x6d\\\\x11\\\\x64\\\\x1f\\\\x38\\\\xab\\\\x31\\\\xe5\\\\x99\\\\x67\\\\xae\\\\xbd\\\\xbe\\\\x2c\\\\x6a\\\\x23\\\\x92\\\\x6e\\\\x18\\\\x6d\\\\x2e\\\\x2c\\\\x39\\\\xfc\\\\x80\\\\x4a\\\\xfb\\\\x13\\\\x8a\\\\x63\\\\xe0\\\\xc7' --z85 -w 3\nt '\\\\x04\\\\xea\\\\x2e\\\\x54\\\\xf2\\\\xb2\\\\xd1\\\\xe3\\\\xf5\\\\xd9\\\\x7a\\\\x57' --z85 -w 1\nt '\\\\x36\\\\x7d\\\\x1b\\\\xbe' --z85 -w 76\nt '\\\\xc7\\\\x80\\\\x08\\\\x77\\\\x5c\\\\x16\\\\x72\\\\x0f\\\\xc2\\\\xdc\\\\x4a\\\\x2f\\\\xb6\\\\x48\\\\x23\\\\x02\\\\x4a\\\\x01\\\\x17\\\\x15\\\\xbb\\\\x3f\\\\xf3\\\\x77\\\\x6b\\\\xb5\\\\xe4\\\\x16\\\\x13\\\\xb3\\\\xdc\\\\xf2\\\\x34\\\\x9e\\\\xc0\\\\x14\\\\x43\\\\x21\\\\x33\\\\x52' --z85 -w 3\nt '\\\\xaa\\\\x20\\\\x89\\\\x14\\\\xa5\\\\x76\\\\xbe\\\\x03\\\\x58\\\\xfe\\\\x24\\\\x76\\\\x08\\\\xb7\\\\x5d\\\\x8a' --z85 -w 76\nt '\\\\x5a\\\\xb8\\\\x3e\\\\x2b\\\\xff\\\\x2a\\\\x73\\\\x12\\\\x2a\\\\x52\\\\x6b\\\\x6e' --z85 -w 3\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-base32-mixed-input-1",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 base32 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'T#L3\\n\\nVF7L=5=UMJU34ZFP' --base32 -d\nt 'ZF=7!A=xK4CW=BKUE=*S2W\\n*6' --base32 -d\nt '=x2' --base32 -d\nt '=' --base32 -d\nt '!TH=6CNA6=4=C\\nEWMNBE' --base32 -d -i\nt 'IOK\\n\\n4=5E=Y!6W\\n!=6=VI2V#UH6\\n' --base32 -d -i\nt 'H=#F52UVLY=*=32Z' --base32 -d\nt '3=WK~5Y7R6=3\\nF#UY=\\nK3X' --base32 -d\nt '=TB*5BQ' --base32 -d -i\nt '==QLUJ*TSxB26D\\n#XAFLY6' --base32 -d\nt 'XPB=WIZS=JHS55KEC\\n=FQ4ZK*' --base32 -d\nt '=O#HV' --base32 -d -i\nt 'AC\\nBUBBMZ=U7DEX7XS' --base32 -d\nt 'IJNPJ2' --base32 -d\nt '=XYVT73IZB=44=2JBVP' --base32 -d\nt 'TACRU~BL\\n' --base32 -d\nt '=!T#EOZA5NG\\n==\\nJ7X46==HNY' --base32 -d -i\nt '7ET=KXJ3~D=4\\nYCLH\\nF\\nBE=' --base32 -d\nt 'R=xI!Y3SOG\\nV' --base32 -d\nt '\\n\\n\\n\\nLQNMY==xH=H\\nCH' --base32 -d\nt 'BT=H3N=5=A=BAAO\\n=' --base32 -d -i\nt '26IP!\\n=\\n\\nT6=UEJH\\nYJKI=PIDCT=' --base32 -d -i\nt 'BHQKLOLOD33YDB\\nC7ZD*=JZPYK=A=~' --base32 -d\nt '7=JLR' --base32 -d -i\nt 'A##K=QL24!DZ=\\nHEU!4==G\\n=SX' --base32 -d\nt '~=FZIMVY!7B=R=TC4' --base32 -d -i\nt '3KK2PKA#D\\nNIV\\nO!YW=TIGF54*QWFU' --base32 -d\nt 'H2\\n=HKMJ\\nYE43~=#===L7JACM=C' --base32 -d\nt '==P\\nCD=M3IORZYE' --base32 -d -i\nt '=xCS*=T=G=FRAN7B4L=XEGMJ' --base32 -d\nt 'ZJ~UFPQMDR6' --base32 -d -i\nt '#====M=P' --base32 -d\nt 'JC=D=' --base32 -d -i\nt '~DZ' --base32 -d\nt '==57=\\n===EJ5OMBE2V' --base32 -d\nt 'DCM=EVPF===OQ5Y=MC=' --base32 -d -i\nt 'AO5\\n6NU3QDPXZ#3E7' --base32 -d -i\nt '=~U\\n' --base32 -d -i\nt 'Z=E3AUY=2' --base32 -d\nt 'BTO' --base32 -d\nt '7V32L=UPP5KOxL6~H*F7=\\n=XM' --base32 -d -i\nt 'GZO2XE4=x#DI7N\\n=3MP37\\n\\nJ\\n' --base32 -d\nt 'E' --base32 -d\nt '7Y=7=ZPHB==R=L\\nI*KASMS' --base32 -d -i\nt 'W=##=\\nQ#6A\\n==' --base32 -d\nt 'W#\\nCI=\\nQ=L' --base32 -d\nt '#=HN=QX2QQDPMNF' --base32 -d\nt 'C\\nDMJ7GR=X\\nQ\\nQ4O#x=' --base32 -d -i\nt 'LKBX=SWX25=QW32W##' --base32 -d -i\nt 'WZYFP#' --base32 -d\nt '3LE23==GO44R' --base32 -d -i\nt 'X\\n*IQ7TSEQR' --base32 -d -i\nt 'OZM42\\nJCR46*IQxU!x4Q5\\n=E' --base32 -d\nt 'WJQWNC=N\\nB' --base32 -d -i\nt 'D===~\\n=' --base32 -d -i\nt '=7' --base32 -d\nt '=F6UxE5C==xLG\\nSJYA' --base32 -d\nt '=\\n2T6=TJ=6TV' --base32 -d\nt 'KHYIPV=~=*V2UWYW7' --base32 -d\nt '=' --base32 -d\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-base32-mixed-input-2",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 base32 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '4P' --base32 -d\nt '\\n5=*=GJ2WSG' --base32 -d\nt 'ETX5' --base32 -d\nt 'F5~LZJ#6SY~=CN7T5*\\n=A=3xQBL' --base32 -d\nt '=W\\n==2VQE=ZNS=\\n#!DC\\nV' --base32 -d\nt 'LM=BU*\\nBO\\nH\\n7EBG*' --base32 -d\nt 'BJE\\n' --base32 -d -i\nt 'HWZDIELW=AN=\\nD*\\nE5WI5OP' --base32 -d -i\nt 'Q~RYCC2G*=7' --base32 -d\nt 'RJ5WLNxR*R=K6S5\\nPZ#W6=ZM==CA' --base32 -d\nt '0RJJE0=V9=\\n~FG6HQQ\\n\\nN=8ISV7' --base32hex -d\nt 'NO2QR0S=J9=U8R94==80V62UADE7' --base32hex -d -i\nt '3' --base32hex -d\nt '=\\n=2=71=14==4=x' --base32hex -d\nt '1CR~D=T6\\n' --base32hex -d -i\nt 'NPS4K=F*==\\n==V=\\n0M4' --base32hex -d -i\nt '06\\nP\\n=' --base32hex -d\nt '~=~NDEVSAN8M5N\\nI' --base32hex -d\nt '=LKI==2HQ' --base32hex -d\nt '\\nE' --base32hex -d\nt 'CG11=FxS=7RLN=L=HQT9P*1=' --base32hex -d\nt '\\nxMP8U~2=~PI3A\\n=E=0F\\n=\\n41R\\n7O' --base32hex -d -i\nt '\\n65!C4E6=O!GL' --base32hex -d -i\nt '\\n7CM==K4=O*H\\nF\\n6QR7' --base32hex -d -i\nt 'CULN\\n' --base32hex -d\nt 'U=KK#DDOQU6#!2=#\\nRO2CHP74G2' --base32hex -d -i\nt 'LNVR\\nA39P=C9' --base32hex -d\nt 'S2\\nAU=D\\n=US' --base32hex -d\nt 'BBG#!=T7GHJ787INF' --base32hex -d -i\nt '5GTP' --base32hex -d -i\nt '~I7M93\\nV=LR\\n=U=G\\n' --base32hex -d -i\nt '4O\\n~\\n\\n~=CBUI\\n3=19BNVH8NV=4' --base32hex -d -i\nt '=\\n\\n9DUD\\nQG8C5\\n1L1J#\\nEA*3' --base32hex -d -i\nt '4\\n65S=S16' --base32hex -d\nt '8E===AN\\n=P6~' --base32hex -d -i\nt '==!0MKD0=NRJ=' --base32hex -d\nt '9TQJ5=075RTTL\\nM3IxL83=U2D=C=' --base32hex -d -i\nt 'M3=3115TF\\n#J' --base32hex -d -i\nt '=0#P#GPOU7M\\nP=\\nI' --base32hex -d\nt '\\nTMV\\nVG==\\nE=#L\\nPFU3STPx8AEV=E' --base32hex -d -i\nt 'H3\\n\\nE9M#3*BD=M69=4B~' --base32hex -d -i\nt 'MB4CA0===\\n=ILCB' --base32hex -d\nt 'SL3!=' --base32hex -d -i\nt 'CID2\\n6P' --base32hex -d -i\nt 'R5PR7' --base32hex -d -i\nt 'GC95NC=C11T3=R=V' --base32hex -d\nt 'AK1BKE\\nP\\n0A\\n=!8EP' --base32hex -d\nt 'I1BxI5=6G\\n4HM\\nAD38R55C!=RxN62~' --base32hex -d\nt '9\\n6\\n5HISOH\\nUN=1\\n61VV' --base32hex -d\nt 'Q=6\\nVL*' --base32hex -d\nt 'F15=' --base32hex -d -i\nt '0GP=12GIBxR2S=V=EUVFGNP2=NK==' --base32hex -d\nt 'E4INB\\nJMCKRC1VFSIP9\\n=U' --base32hex -d\nt 'QN\\n9\\n=0N=E368A=CM4=7~OH==\\n#5' --base32hex -d -i\nt '8=#SV\\nA=B*T\\n4~=G7N#B\\n4L=F=U' --base32hex -d -i\nt 'PD\\n=FGM\\n5NL\\nEV=17FVMDR=' --base32hex -d\nt 'IFDE=5=EGLC71\\nO1\\nOx~IM\\n=4F1' --base32hex -d\nt 'KIP=J=H0U05EU2=O=L2\\nPI=' --base32hex -d\nt '58BQOSMGAO' --base32hex -d\nt 'T4#\\nx=M===7=HN!=I7' --base32hex -d\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-base32-mixed-input-3",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 base32 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
-      "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '=R\\nTQ==\\nL0JFA2J3==MD6=5=' --base32hex -d\nt 'N\\n6=4DA\\n\\nV\\n2=NN#' --base32hex -d -i\nt 'P98B1CG' --base32hex -d\nt 'SFR=3#DJ6A574' --base32hex -d -i\nt 'ANUK*82=' --base32hex -d\nt '5=H8J~G\\n5Q06SLBGITM' --base32hex -d -i\nt 'JF8UA31x=5Q9H6=6K=2UU~=' --base32hex -d -i\nt '=PV=QMCSNN*RVCMQR=A==TDU' --base32hex -d\nt '088==QS88I=H6\\nBQV=3EKI' --base32hex -d -i\nt '\\n\\nV=SAPR=NN7K=' --base32hex -d -i\nt '6O9M8' --base32hex -d -i\nt 'R5R' --base32hex -d\nt '\\nT=JN=B1NPA8x=3BN' --base32hex -d -i\nt 'F#H=J~xV7H=6JB9=2B' --base32hex -d -i\nt 'A=5\\n7JP0S630745ER=2=P=U=D=K\\n=' --base32hex -d\nt '=M~Ox\\n0#LD0\\n0' --base32hex -d -i\nt 'S7\\n\\n==JEBI' --base32hex -d -i\nt 'Q=FF9E' --base32hex -d\nt 'T9LDI=BM\\n20P#IA~T=A==' --base32hex -d -i\nt 'Tx0' --base32hex -d -i\nrm -f o e",
-      "requires": [
-        "basenc",
-        "od",
-        "tr",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-encode",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 encoding in every alphabet: padding, wrapping, the Z85 length rule, and a 200,000-byte round trip across read blocks.",
-      "script": "for e in base64 base64url base32 base32hex base16 base2msbf base2lsbf z85; do\n  for s in '' a ab abc abcd abcde 'hello world'; do printf '%s' \"$s\" | basenc --$e 2>&1 || echo rc=$?; done\n  head -c 1000 /dev/zero | tr '\\0' q | basenc --$e -w 33 2>&1 | cksum\n  head -c 200000 /dev/zero | tr '\\0' q | basenc --$e -w 0 | basenc --$e -d | cksum\ndone",
-      "requires": [
-        "basenc",
-        "head",
-        "tr",
-        "cksum"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    },
-    {
-      "id": "basenc-operands-and-usage",
-      "kind": "parity",
-      "purpose": "GNU basenc 9.7 file operands and usage errors: extra operands, missing files, directories, no or several encodings, ambiguous options, --base58 (absent in 9.7) and wrap sizes.",
-      "script": "printf abc > f\nbasenc --base32 f\nbasenc --base32 f f 2>&1 || echo rc=$?\nbasenc --base32 nosuch 2>&1 || echo rc=$?\nbasenc --base16 . 2>&1 || echo rc=$?\nprintf hi | basenc --base16 -\nprintf abc | basenc 2>&1 || echo rc=$?\nprintf abc | basenc --base64 --base32\nprintf abc | basenc --b 2>&1 || echo rc=$?\nprintf abc | basenc --base3 2>&1 || echo rc=$?\nprintf abc | basenc --base58 2>&1 || echo rc=$?\nprintf abc | basenc --base64 -w -1 2>&1 || echo rc=$?\nprintf abc | basenc --base64 -w x 2>&1 || echo rc=$?\nprintf abc | basenc --base64 -w 99999999999999999999999\nprintf abc | basenc --base64 -w ' 3'\nprintf abc | basenc -x 2>&1 || echo rc=$?\nrm f",
-      "requires": [
-        "basenc",
-        "rm"
-      ],
-      "expected_status": 0,
-      "stderr": "empty"
-    }
-  ]
+ "version": 1,
+ "loadable": "basenc",
+ "reference": "GNU coreutils 9.7 basenc (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "basenc as on Debian: all eight encodings both ways, wrapping, -i, file operands, usage errors, and which decoded bytes are written before 'invalid input', including base32's group rules and base64url's block check, from about 5,000 randomized comparisons.",
+  "Encode or decode Base64, Base32, hexadecimal, bit strings or Z85."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "basenc-decode-and-options-1",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 decode and options: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'abcdabcd' --z85; t '' --z85; t 'abcd' --z85 -w 2; t 'abc' --base64 -w 0; t 'abc' --base64 -w 00; t 'abc' --base64 -w +3; t 'abc' --base64 -w ' 3'; t 'abc' --base64 -w 99999999999999999999999; t 'abc' --base64 -w2 --wrap 3; t 'abc' -d --base16; t 'abc' --base16 --decode --ignore-garbage; t 'abc' --z8; t 'abc' --base16 -w 3 -d\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-base32-padding-1",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 base32 padding: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'MFR#' --base32 -d\nt 'MFR#' --base32 -d -i\nt 'MF=#' --base32 -d\nt 'MF=#' --base32 -d -i\nt 'MF==' --base32 -d\nt 'MF==' --base32 -d -i\nt 'MF==\\n' --base32 -d\nt 'MF==\\n' --base32 -d -i\nt 'ME====' --base32 -d\nt 'ME====' --base32 -d -i\nt 'ME=====' --base32 -d\nt 'ME=====' --base32 -d -i\nt 'ME======' --base32 -d\nt 'ME======' --base32 -d -i\nt 'ME=======' --base32 -d\nt 'ME=======' --base32 -d -i\nt 'ME=====\\nX' --base32 -d\nt 'ME=====\\nX' --base32 -d -i\nt 'MFRGG=#' --base32 -d\nt 'MFRGG=#' --base32 -d -i\nt 'MFRGG=' --base32 -d\nt 'MFRGG=' --base32 -d -i\nt 'MFRGG===' --base32 -d\nt 'MFRGG===' --base32 -d -i\nt 'MFRGGZA#' --base32 -d\nt 'MFRGGZA#' --base32 -d -i\nt 'ME======ME' --base32 -d\nt 'ME======ME' --base32 -d -i\nt 'ME==\\nME======' --base32 -d\nt 'ME==\\nME======' --base32 -d -i\nt 'ME==ME======' --base32 -d\nt 'ME==ME======' --base32 -d -i\nt 'MFRGGZDFME==' --base32 -d\nt 'MFRGGZDFME==' --base32 -d -i\nt 'MFRGGZDFMFR' --base32 -d\nt 'MFRGGZDFMFR' --base32 -d -i\nt 'MFRGGZDF#' --base32 -d\nt 'MFRGGZDF#' --base32 -d -i\nt 'MFRG#' --base32 -d\nt 'MFRG#' --base32 -d -i\nt 'ME=M====' --base32 -d\nt 'ME=M====' --base32 -d -i\nt 'MFRA===' --base32 -d\nt 'MFRA===' --base32 -d -i\nt 'MFRA=====' --base32 -d\nt 'MFRA=====' --base32 -d -i\nt 'MFRA===X' --base32 -d\nt 'MFRA===X' --base32 -d -i\nt 'MFRGGZA==' --base32 -d\nt 'MFRGGZA==' --base32 -d -i\nt 'YQ=#' --base64 -d\nt 'YWJ#' --base64 -d\nt 'Y#' --base64 -d\nt 'YQ=x=' --base64 -d\nt 'MFR!=' --base32 -d\nt 'MFR#=' --base32 -d\nt 'MFR#A' --base32 -d\nt 'MF#=' --base32 -d\nt 'MF#' --base32 -d\nt 'MFRGG#=' --base32 -d\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-base32-padding-2",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 base32 padding: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'MFRGGZDF#=' --base32 -d\nt 'ME#=' --base32 -d\nt 'MFR#\\n=' --base32 -d\nt 'MFR##' --base32 -d\nt 'MFR#AAAAA' --base32 -d\nt 'MFRGG#AAAAAAAA' --base32 -d\nt 'MFRGGZA#=' --base32 -d\nt '61=' --base16 -d -i\nt '6=1' --base16 -d -i\nt '=' --base16 -d -i\nt '01100001=' --base2msbf -d -i\nt '0110=0001' --base2msbf -d -i\nt 'YQ#=' --base64 -d\nt 'YWJ#=' --base64 -d\nt 'YQ==#=' --base64 -d\nt 'Y#=' --base64 -d\nt 'YQ=\\\\x0a' --base64 -d\nt 'vpA.S=' --z85 -d -i\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-base64url-alphabet-1",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 base64url alphabet: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '/YQ' --base64url -d\nt '/YQ' --base64url -d -i\nt 'YQ/' --base64url -d\nt 'YQ/' --base64url -d -i\nt 'YQ==/' --base64url -d\nt 'YQ==/' --base64url -d -i\nt 'YQ+' --base64url -d\nt 'YQ+' --base64url -d -i\nt 'Y-Q' --base64url -d\nt 'Y-Q' --base64url -d -i\nt 'YWJj/' --base64url -d\nt 'YWJj/' --base64url -d -i\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-mixed-input-1",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'y' --base64 -d -i\nt '' --base64 -d -i\nt 'Gf=P' --base64 -d -i\nt 'bC' --base64 -d\nt '\\\\x0aW=bujhO\\\\x0a/cJq' --base64 -d\nt 'GxCb8' --base64 -d\nt 'J+LawQ4x' --base64 -d\nt 'b=\\\\x0aj#4cj!enF3' --base64 -d\nt '' --base64 -d\nt 'i2H=1+qFQ\\\\x0a' --base64 -d\nt 'i=n=zO\\\\x0a\\\\x0akwml' --base64 -d\nt '\\\\x0adkW=0zio' --base64 -d\nt 'qGSM5\\\\xe9vUOK' --base64 -d\nt 'S=\\\\x0aO*fpdqA8UVU' --base64 -d\nt '#V2sx=sfYl+*f' --base64 -d\nt '\\\\x0a' --base64 -d\nt '##Dz8l25+vZl#D' --base64 -d\nt 'vKMw' --base64 -d\nt '#\\\\x0a#Zjwa!+\\\\xe9R' --base64 -d\nt '1J =\\\\xe9J\\\\x0a' --base64 -d -i\nt '+p\\\\x00=#=X0s\\\\x0a0\\\\x0a=R' --base64 -d\nt '\\\\x0adI' --base64 -d\nt 'wva3KpxlC\\\\xe9' --base64 -d\nt '' --base64 -d\nt '=EAX5E' --base64url -d -i\nt 'hR\\\\x0afH5E8Aa' --base64url -d\nt 'F#p fo' --base64url -d -i\nt 'TU=\\\\xe9=Bx' --base64url -d\nt 'zK' --base64url -d\nt '=Qd1_M1=0!' --base64url -d\nt ' =#\\\\x0a' --base64url -d\nt '*x!K==!xcU' --base64url -d -i\nt 'G8CJ-=#qv6X' --base64url -d -i\nt 'W\\\\xe9QOeV' --base64url -d -i\nt '4GM==I\\\\x0a k' --base64url -d\nt 'g=' --base64url -d\nt 'Gezo0xsJ=hvh' --base64url -d -i\nt 'Qkm3e\\\\x0aH8X=AS' --base64url -d\nt 'JgQ! k h=Eto!' --base64url -d\nt '\\\\x0aWT6B' --base64url -d\nt 'Q9TmHZ8Np' --base64url -d -i\nt 'F=!' --base64url -d\nt '\\\\x0aV=\\\\xe9rb95' --base64url -d -i\nt '=w\\\\x0aj*KpL' --base64url -d -i\nt 'BdK X' --base64url -d -i\nt '\\\\x0a0EFZ' --base64url -d -i\nt 'C3xPkx=9=U!KC1' --base64url -d -i\nt 'Y\\\\x0a= QxPX' --base32 -d\nt 'FFIP\\\\x0a' --base32 -d -i\nt '6HI' --base32 -d -i\nt 'IK== ' --base32 -d\nt '==YPL5UYB=3==X' --base32 -d\nt '#=T=V3=xJ\\\\x0a' --base32 -d -i\nt 'WHJ2V' --base32 -d -i\nt 'ILV' --base32 -d -i\nt 'FO' --base32 -d -i\nt 'Kx' --base32 -d -i\nt '7T*\\\\x0aSVSUGB ' --base32 -d -i\nt '\\\\xe9E==IXW' --base32 -d -i\nt 'Y' --base32 -d\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-mixed-input-2",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '\\\\x0aS' --base32 -d -i\nt 'BVV2#SGE\\\\x0aBP' --base32 -d\nt '' --base32 -d\nt 'X=EDZTEx' --base32 -d\nt 'X=TR5\\\\x0aK=4JN=' --base32 -d\nt 'D\\\\x0aVAPOSI' --base32 -d -i\nt '\\\\x0a\\\\x0aMZIPT=Z4' --base32 -d -i\nt '\\\\x0aV2' --base32 -d -i\nt 'NMRG' --base32 -d -i\nt '=I\\\\x0aCYLS\\\\x0aY6' --base32 -d -i\nt 'CH\\\\x0a=R8HH9\\\\xe9N2C=' --base32hex -d\nt '8P\\\\x0a\\\\xe9J\\\\x00O' --base32hex -d\nt '' --base32hex -d\nt 'ME=EB\\\\x0a=' --base32hex -d\nt '=8=V89' --base32hex -d\nt '1K# =BL9' --base32hex -d\nt 'F8OB\\\\x0aB7\\\\x00!N=E77' --base32hex -d -i\nt 'ITE6=##' --base32hex -d -i\nt '\\\\xe98P9\\\\x0aR' --base32hex -d\nt 'O\\\\x0aR3#NT8!' --base32hex -d\nt 'E=HU==GxTE=52H' --base32hex -d\nt '\\\\xe9' --base32hex -d\nt 'J\\\\xe9\\\\x0a1' --base32hex -d\nt '5R53OC6F!JL' --base32hex -d\nt '1A9M\\\\x0aPG\\\\x0aPxGL\\\\x0a4' --base32hex -d -i\nt 'N=1#KP82FJ=' --base32hex -d\nt '\\\\x0aQG=UH6OP' --base32hex -d\nt '' --base32hex -d -i\nt '\\\\x0a S\\\\x0aL0K' --base32hex -d -i\nt '85ILMG9H' --base32hex -d\nt 'JA82M' --base32hex -d\nt 'ID3\\\\x0aM6\\\\x0a=7SN' --base32hex -d\nt '\\\\x0aN\\\\x0a' --base32hex -d -i\nt '\\\\x0a\\\\xe9D8J=1' --base32hex -d\nt 'c' --base16 -d -i\nt '2bF=639775x f=' --base16 -d -i\nt '9' --base16 -d\nt '' --base16 -d -i\nt '\\\\x0aBAd0d8' --base16 -d\nt '=' --base16 -d\nt '=' --base16 -d\nt '\\\\xe9==f\\\\x0a' --base16 -d -i\nt 'fx9B!E=bB' --base16 -d\nt 'b\\\\x0a8b=8e75fcA\\\\x0a' --base16 -d\nt '\\\\xe9abCcA' --base16 -d\nt '=C==' --base16 -d -i\nt '' --base16 -d -i\nt '7===' --base16 -d\nt 'b\\\\xe9=B 0D' --base16 -d -i\nt '20*bE' --base16 -d\nt 'B===1' --base16 -d\nt '=1Acb' --base16 -d\nt '0b7E915\\\\x0a30D9d' --base16 -d\nt 'f8ECa6A= 3e' --base16 -d -i\nt '4\\\\x0aaFc3' --base16 -d\nt '\\\\x0ab\\\\xe9A1' --base16 -d\nt 'C\\\\xe95=\\\\x0aEC\\\\x0aBB=!0d' --base16 -d -i\nt '=1\\\\x0a0' --base2msbf -d\nt '11\\\\x0a00=\\\\x0a1=0' --base2msbf -d\nt '110=110x' --base2msbf -d -i\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-mixed-input-3",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '001\\\\x0a1=\\\\x0a\\\\x0a000' --base2msbf -d -i\nt '11' --base2msbf -d\nt '11=0' --base2msbf -d -i\nt '0\\\\x0a=1\\\\x0a10010=000' --base2msbf -d\nt '1\\\\xe90011100001!1' --base2msbf -d\nt '11010' --base2msbf -d\nt '10x001x1=0 ' --base2msbf -d -i\nt '\\\\x0a1!11=001x0011' --base2msbf -d -i\nt '\\\\x0a' --base2msbf -d -i\nt '0\\\\x0a100=0\\\\x0a0=011' --base2msbf -d\nt 'x1*0' --base2msbf -d\nt '0\\\\xe901111' --base2msbf -d -i\nt '' --base2msbf -d\nt '=\\\\x0a00\\\\x0a1\\\\x0a1' --base2msbf -d -i\nt '010==11\\\\xe9\\\\x0a' --base2msbf -d -i\nt '011\\\\x0001\\\\x0a!x' --base2msbf -d -i\nt '011010=' --base2msbf -d\nt '1!0' --base2msbf -d -i\nt '0=00\\\\x00\\\\xe9' --base2msbf -d\nt '10=10' --base2msbf -d -i\nt '01' --base2lsbf -d\nt '11\\\\x0a*' --base2lsbf -d\nt '00\\\\x0a!1' --base2lsbf -d\nt '\\\\x0a0\\\\x00=101' --base2lsbf -d -i\nt '\\\\x0a100111\\\\x0a' --base2lsbf -d\nt '0\\\\x0a01=0011\\\\x0a=0' --base2lsbf -d -i\nt '\\\\x0a\\\\x0a' --base2lsbf -d\nt '0 0x0' --base2lsbf -d\nt '1\\\\x0a1110=\\\\x0a0' --base2lsbf -d\nt '\\\\x0000' --base2lsbf -d\nt '*01\\\\x0a100\\\\x0a=\\\\xe9' --base2lsbf -d -i\nt '#000110*111\\\\x0a00' --base2lsbf -d\nt '001\\\\x0a\\\\x0a11#=#' --base2lsbf -d\nt '11\\\\x000!000' --base2lsbf -d\nt '**=11' --base2lsbf -d\nt '0==1\\\\x0ax01' --base2lsbf -d -i\nt '111=01=10' --base2lsbf -d\nt '00000*1\\\\x0a101x00' --base2lsbf -d\nt '01' --base2lsbf -d\nt '\\\\x0a110101' --base2lsbf -d\nt '01110' --base2lsbf -d -i\nt '100110x1' --base2lsbf -d -i\nt '=0==1011x\\\\x0a00=0' --base2lsbf -d -i\nt '\\\\xe9' --base2lsbf -d\nt '==\\\\x0ay/<\\\\x0a' --z85 -d -i\nt 'ix= #' --z85 -d\nt ':\\\\xe9x=gcUkD0==' --z85 -d\nt 'i\\\\x0a*x=*3\\\\x0a' --z85 -d\nt 'f\\\\x0a\\\\x0a..=' --z85 -d\nt ' Eo=+m' --z85 -d\nt '' --z85 -d -i\nt 'l' --z85 -d\nt '' --z85 -d\nt '=k+mW(d=#7=g6=' --z85 -d -i\nt '#5]*=N=L' --z85 -d\nt '@0nx3nN]' --z85 -d -i\nt '' --z85 -d\nt 'Mc' --z85 -d\nt 'q\\\\x0ac>\\\\x0a' --z85 -d -i\nt '=qdr' --z85 -d\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-mixed-input-4",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '$*&S}' --z85 -d -i\nt 'd' --z85 -d\nt '&\\\\x00}9=d<hX' --z85 -d\nt 'x!)\\\\xe9' --z85 -d\nt 'qRU' --z85 -d\nt 'H*G' --z85 -d -i\nt '\\\\x0aQgx\\\\x0a' --z85 -d -i\nt '\\\\x5a\\\\xf6\\\\xf2' --base64 -w 1\nt '\\\\x5f\\\\x5d\\\\xe7' --base64 -w 76\nt '\\\\xb0\\\\xb3\\\\x53\\\\xe7\\\\xd5\\\\xca\\\\x3e\\\\x06\\\\x7b\\\\xc9\\\\x42\\\\xe8\\\\x57\\\\x9b\\\\x7e\\\\x70\\\\x13\\\\xab\\\\x7d\\\\x4f\\\\x2f\\\\x7e\\\\x0f\\\\xec\\\\x07\\\\x6d\\\\x38\\\\x7d\\\\x16\\\\xe7\\\\x97\\\\x1f\\\\xb0\\\\xa7\\\\x80\\\\xb7\\\\x01\\\\x93\\\\x9e\\\\xc0\\\\xed\\\\x28\\\\x56\\\\x48\\\\xdb\\\\x6c\\\\x70\\\\x1f\\\\xd7\\\\x19\\\\x19\\\\xce\\\\x6f\\\\xf3\\\\xbd\\\\x03\\\\x28' --base64\nt '\\\\xe9\\\\x68\\\\xb3\\\\x29\\\\x89\\\\x9b\\\\x53\\\\xd3\\\\xd3\\\\xec\\\\x06\\\\x54' --base64 -w 5\nt '\\\\x6c\\\\xc0\\\\xe2\\\\x26\\\\xb1\\\\xda\\\\xa3\\\\xaf\\\\xbf\\\\xea\\\\x5c\\\\xde\\\\x43\\\\x5a\\\\xd2\\\\x86\\\\x58\\\\x8a\\\\x27\\\\x88\\\\xa4\\\\x55\\\\x51\\\\xe6\\\\x96\\\\x09\\\\x5d\\\\x95\\\\xd8\\\\xb2\\\\xcf\\\\x82\\\\xd9\\\\x63\\\\x72\\\\x41\\\\x9e\\\\xfd\\\\x83\\\\x41\\\\xb9\\\\x18\\\\xe6\\\\x84\\\\xff\\\\xb5\\\\x82\\\\x06\\\\x4d\\\\x89\\\\x3e\\\\x65\\\\xe9\\\\xe2\\\\x2f\\\\x8b\\\\x78' --base64\nt '\\\\xad\\\\x09\\\\x8f\\\\x98' --base64 -w 1\nt '\\\\xc4\\\\xd4\\\\xba\\\\xc9\\\\x09\\\\x64\\\\x3a\\\\xc3\\\\x7e\\\\x2a\\\\xdd\\\\xde\\\\xe9\\\\x2b\\\\x34\\\\xff\\\\x9f\\\\xa1\\\\x52\\\\x48\\\\x91\\\\x2a\\\\x66\\\\x97\\\\x6b\\\\x7d\\\\x83\\\\xad\\\\xe1\\\\x27\\\\x4b\\\\x7b\\\\xfe\\\\xf9\\\\x8e\\\\x93\\\\x64\\\\x81\\\\x71\\\\x34\\\\xb3\\\\xa9\\\\x7f\\\\xb3\\\\xce\\\\xd5\\\\xa7\\\\x3a\\\\xf1\\\\xb0\\\\x51\\\\xf7\\\\x76\\\\xad\\\\xeb\\\\x84\\\\xbf' --base64 -w 0\nt '\\\\xc6\\\\x10\\\\xb4\\\\xcf\\\\x0c\\\\x42\\\\x46\\\\x5f\\\\xca\\\\x41\\\\xff\\\\x24' --base64url -w 5\nt '\\\\xbb' --base64url -w 5\nt '\\\\xc5\\\\x26\\\\x73\\\\x1e\\\\x0f\\\\xe1\\\\x30\\\\x4a\\\\x63\\\\x8a\\\\x7a\\\\x4c' --base64url -w 5\nt '\\\\x6d' --base64url -w 1\nt '\\\\xea\\\\x5f' --base64url -w 1\nt '\\\\xd8\\\\x29\\\\xfd' --base64url -w 76\nt '' --base32 -w 5\nt '\\\\xa3\\\\x8f\\\\x85\\\\x5b\\\\xe3\\\\xdf\\\\x51\\\\x13' --base32 -w 3\nt '\\\\xed\\\\xf9\\\\xd7\\\\x5b\\\\xfc\\\\x7c\\\\x64\\\\xfc' --base32 -w 7\nt '\\\\xbe\\\\x78\\\\x0f\\\\xc9\\\\xad\\\\xfd\\\\x9f\\\\xd0' --base32\nt '\\\\x2b\\\\x21\\\\xea\\\\xce\\\\x86\\\\x95\\\\xa0\\\\x54' --base32 -w 76\nt '\\\\x42' --base32 -w 0\nt '\\\\x70\\\\xcb\\\\x11' --base32 -w 7\nt '\\\\x6a\\\\xde\\\\xdf\\\\xb8\\\\xb4\\\\xae\\\\x14\\\\x71\\\\xff\\\\xa4\\\\x54\\\\x3f\\\\xfb\\\\x26\\\\x0e\\\\x80\\\\x8c\\\\x99\\\\xf9\\\\x0c\\\\xc1\\\\x94\\\\x93\\\\x9e\\\\x60\\\\x4c\\\\xf8\\\\x74\\\\x1b\\\\xe9\\\\xa7\\\\x49\\\\x58\\\\x4b\\\\xea\\\\x1e\\\\x4d\\\\xe8\\\\x61\\\\xfa\\\\x3d\\\\xcc\\\\xd1\\\\x7b\\\\xec\\\\xcb\\\\x4d\\\\xe4\\\\xf7\\\\x0d\\\\x21\\\\x1a\\\\x00\\\\x1f\\\\x4d\\\\xa0\\\\x10' --base32hex -w 1\nt '\\\\xa7\\\\x54\\\\x7a' --base32hex -w 0\nt '\\\\x07\\\\xd1\\\\x57\\\\xe0\\\\x54' --base32hex -w 5\nt '\\\\x9b\\\\x3a\\\\x81\\\\x0a\\\\xbe\\\\xff\\\\x97\\\\x84\\\\x7b\\\\xe8\\\\x1b\\\\x13\\\\xce\\\\x6b\\\\x9a\\\\xaf\\\\x53\\\\x54\\\\x6d\\\\x85\\\\xd1\\\\xf8\\\\x70\\\\x93\\\\x83\\\\xf7\\\\xb9\\\\x43\\\\xd4\\\\x49\\\\x3c\\\\xc7\\\\x2f\\\\x66\\\\x1d\\\\xd0\\\\x23\\\\x42\\\\xe6\\\\x73\\\\xd6\\\\xa7\\\\xee\\\\xa6\\\\xc1\\\\xf1\\\\x1c\\\\x7e\\\\x1a\\\\xc1\\\\x9d\\\\xd0\\\\x0f\\\\xb8\\\\x15\\\\x89\\\\x3e' --base32hex -w 0\nt '\\\\x70\\\\xba\\\\x41\\\\x80\\\\xd8\\\\x52\\\\xeb\\\\x43' --base32hex\nt '\\\\x30\\\\x2a\\\\xdf\\\\xf0\\\\xfd\\\\x7b\\\\x01\\\\x82' --base32hex -w 7\nt '\\\\x7e\\\\xe2\\\\x54\\\\x18\\\\x6d\\\\x99\\\\xc5\\\\x11\\\\xc6\\\\x0c\\\\xe6\\\\x30\\\\x4c\\\\x92\\\\xda\\\\x0b' --base32hex -w 76\nt '\\\\x38\\\\xb8\\\\x42\\\\xa7\\\\x9b\\\\x1a\\\\x6f\\\\x86' --base16 -w 7\nt '\\\\x6e\\\\x5a\\\\x37' --base16 -w 7\nt '\\\\x73\\\\x48\\\\x48\\\\x90\\\\x58\\\\x72\\\\xb7\\\\xda\\\\x05\\\\x7a\\\\x22\\\\xd0\\\\x5f\\\\xa5\\\\x3c\\\\x71\\\\x2c\\\\xce\\\\xc9\\\\xe4\\\\xa8\\\\x02\\\\x34\\\\x3a\\\\x0c\\\\xd4\\\\xce\\\\x57\\\\x60\\\\x27\\\\x0c\\\\xb3\\\\xa3\\\\xc1\\\\x3d\\\\xc7\\\\x39\\\\xa5\\\\xb7\\\\xa1\\\\x47\\\\xf6\\\\xcb\\\\x78\\\\x91\\\\x53\\\\x65\\\\x51\\\\x1f\\\\x21\\\\x32\\\\xac\\\\x9e\\\\xcd\\\\x34\\\\xc1\\\\xe3' --base16 -w 3\nt '\\\\xed\\\\x23\\\\xad' --base16\nt '\\\\x6f\\\\x22\\\\x5a\\\\xf7\\\\x27\\\\xd7\\\\x1b\\\\x3a\\\\x30\\\\xcf\\\\xd5\\\\xfa\\\\xbe\\\\xf8\\\\x5d\\\\xc3\\\\xde\\\\x99\\\\xb7\\\\x2e\\\\xb8\\\\x58\\\\x15\\\\x27\\\\x55\\\\x18\\\\xb9\\\\x3f\\\\xb1\\\\x90\\\\x92\\\\x9e\\\\xaa\\\\xc5\\\\x87\\\\x19\\\\x23\\\\x17\\\\xe2\\\\x9c' --base16 -w 5\nt '\\\\x04\\\\xd5\\\\xe9\\\\x7d\\\\x3a\\\\x60\\\\x6c\\\\x3d\\\\xf5\\\\xcf\\\\x98\\\\x0b' --base16\nt '\\\\x74' --base2msbf -w 3\nt '\\\\xb9\\\\xcf\\\\xe2' --base2msbf -w 76\nt '' --base2msbf -w 76\nt '\\\\x45\\\\xaa\\\\x8c' --base2msbf -w 1\nt '\\\\xa2\\\\xa6' --base2msbf\nt '\\\\xd5\\\\x68\\\\xb0\\\\xd9\\\\xfd\\\\x28\\\\x31\\\\xeb\\\\xe1\\\\xf4\\\\xdb\\\\x94\\\\x87\\\\x3f\\\\x82\\\\xb4\\\\xdb\\\\xc6\\\\xde\\\\xbe\\\\x29\\\\x6a\\\\xcd\\\\x0d\\\\x16\\\\x73\\\\x41\\\\x86\\\\xc5\\\\x28\\\\xb0\\\\x0c\\\\xda\\\\x67\\\\x89\\\\x7d\\\\xb8\\\\x9f\\\\xad\\\\x8c' --base2msbf -w 7\nt '\\\\xa1\\\\x70\\\\x9b' --base2msbf -w 76\nt '\\\\xca\\\\xb3\\\\xe4\\\\xf3\\\\x13\\\\x88\\\\x50\\\\x13' --base2lsbf -w 7\nt '\\\\xa5\\\\x66\\\\xef\\\\xae\\\\x9f\\\\x48\\\\xa8\\\\xe1\\\\x54\\\\x4a\\\\xb3\\\\x07' --base2lsbf -w 0\nt '\\\\x14\\\\x92\\\\x0e\\\\x3e\\\\x5b' --base2lsbf -w 7\nt '\\\\x37\\\\xdb' --base2lsbf\nt '\\\\x49\\\\xbe\\\\x17\\\\x28\\\\x90\\\\xe9\\\\x72\\\\xd8\\\\x41\\\\x7f\\\\x73\\\\x64\\\\x30\\\\x6f\\\\x73\\\\x03\\\\x09\\\\x01\\\\x87\\\\xc2\\\\x53\\\\x66\\\\x8f\\\\x10\\\\xfe\\\\x63\\\\x22\\\\x88\\\\xbf\\\\x34\\\\x10\\\\xad\\\\x17\\\\x6c\\\\x1d\\\\xbf\\\\x45\\\\x6b\\\\x77\\\\x36\\\\xea\\\\x7b\\\\x83\\\\xe7\\\\x74\\\\xfe\\\\xfe\\\\x99\\\\x99\\\\x8c\\\\x24\\\\x9a\\\\x7a\\\\xfd\\\\x0b\\\\x48\\\\x41' --base2lsbf -w 76\nt '\\\\x26\\\\x23\\\\x3a\\\\x1b\\\\x20\\\\x06\\\\x10\\\\x37\\\\x09\\\\x88\\\\x20\\\\xb6\\\\x38\\\\x8c\\\\xf1\\\\x1c' --base2lsbf\nt '\\\\x71\\\\x13\\\\xad\\\\xdb' --base2lsbf -w 1\nt '\\\\x7b\\\\xc3\\\\x0f\\\\xd9\\\\x85\\\\xfa\\\\x42\\\\xad\\\\x6d\\\\x11\\\\x64\\\\x1f\\\\x38\\\\xab\\\\x31\\\\xe5\\\\x99\\\\x67\\\\xae\\\\xbd\\\\xbe\\\\x2c\\\\x6a\\\\x23\\\\x92\\\\x6e\\\\x18\\\\x6d\\\\x2e\\\\x2c\\\\x39\\\\xfc\\\\x80\\\\x4a\\\\xfb\\\\x13\\\\x8a\\\\x63\\\\xe0\\\\xc7' --z85 -w 3\nt '\\\\x04\\\\xea\\\\x2e\\\\x54\\\\xf2\\\\xb2\\\\xd1\\\\xe3\\\\xf5\\\\xd9\\\\x7a\\\\x57' --z85 -w 1\nt '\\\\x36\\\\x7d\\\\x1b\\\\xbe' --z85 -w 76\nt '\\\\xc7\\\\x80\\\\x08\\\\x77\\\\x5c\\\\x16\\\\x72\\\\x0f\\\\xc2\\\\xdc\\\\x4a\\\\x2f\\\\xb6\\\\x48\\\\x23\\\\x02\\\\x4a\\\\x01\\\\x17\\\\x15\\\\xbb\\\\x3f\\\\xf3\\\\x77\\\\x6b\\\\xb5\\\\xe4\\\\x16\\\\x13\\\\xb3\\\\xdc\\\\xf2\\\\x34\\\\x9e\\\\xc0\\\\x14\\\\x43\\\\x21\\\\x33\\\\x52' --z85 -w 3\nt '\\\\xaa\\\\x20\\\\x89\\\\x14\\\\xa5\\\\x76\\\\xbe\\\\x03\\\\x58\\\\xfe\\\\x24\\\\x76\\\\x08\\\\xb7\\\\x5d\\\\x8a' --z85 -w 76\nt '\\\\x5a\\\\xb8\\\\x3e\\\\x2b\\\\xff\\\\x2a\\\\x73\\\\x12\\\\x2a\\\\x52\\\\x6b\\\\x6e' --z85 -w 3\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-base32-mixed-input-1",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 base32 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt 'T#L3\\n\\nVF7L=5=UMJU34ZFP' --base32 -d\nt 'ZF=7!A=xK4CW=BKUE=*S2W\\n*6' --base32 -d\nt '=x2' --base32 -d\nt '=' --base32 -d\nt '!TH=6CNA6=4=C\\nEWMNBE' --base32 -d -i\nt 'IOK\\n\\n4=5E=Y!6W\\n!=6=VI2V#UH6\\n' --base32 -d -i\nt 'H=#F52UVLY=*=32Z' --base32 -d\nt '3=WK~5Y7R6=3\\nF#UY=\\nK3X' --base32 -d\nt '=TB*5BQ' --base32 -d -i\nt '==QLUJ*TSxB26D\\n#XAFLY6' --base32 -d\nt 'XPB=WIZS=JHS55KEC\\n=FQ4ZK*' --base32 -d\nt '=O#HV' --base32 -d -i\nt 'AC\\nBUBBMZ=U7DEX7XS' --base32 -d\nt 'IJNPJ2' --base32 -d\nt '=XYVT73IZB=44=2JBVP' --base32 -d\nt 'TACRU~BL\\n' --base32 -d\nt '=!T#EOZA5NG\\n==\\nJ7X46==HNY' --base32 -d -i\nt '7ET=KXJ3~D=4\\nYCLH\\nF\\nBE=' --base32 -d\nt 'R=xI!Y3SOG\\nV' --base32 -d\nt '\\n\\n\\n\\nLQNMY==xH=H\\nCH' --base32 -d\nt 'BT=H3N=5=A=BAAO\\n=' --base32 -d -i\nt '26IP!\\n=\\n\\nT6=UEJH\\nYJKI=PIDCT=' --base32 -d -i\nt 'BHQKLOLOD33YDB\\nC7ZD*=JZPYK=A=~' --base32 -d\nt '7=JLR' --base32 -d -i\nt 'A##K=QL24!DZ=\\nHEU!4==G\\n=SX' --base32 -d\nt '~=FZIMVY!7B=R=TC4' --base32 -d -i\nt '3KK2PKA#D\\nNIV\\nO!YW=TIGF54*QWFU' --base32 -d\nt 'H2\\n=HKMJ\\nYE43~=#===L7JACM=C' --base32 -d\nt '==P\\nCD=M3IORZYE' --base32 -d -i\nt '=xCS*=T=G=FRAN7B4L=XEGMJ' --base32 -d\nt 'ZJ~UFPQMDR6' --base32 -d -i\nt '#====M=P' --base32 -d\nt 'JC=D=' --base32 -d -i\nt '~DZ' --base32 -d\nt '==57=\\n===EJ5OMBE2V' --base32 -d\nt 'DCM=EVPF===OQ5Y=MC=' --base32 -d -i\nt 'AO5\\n6NU3QDPXZ#3E7' --base32 -d -i\nt '=~U\\n' --base32 -d -i\nt 'Z=E3AUY=2' --base32 -d\nt 'BTO' --base32 -d\nt '7V32L=UPP5KOxL6~H*F7=\\n=XM' --base32 -d -i\nt 'GZO2XE4=x#DI7N\\n=3MP37\\n\\nJ\\n' --base32 -d\nt 'E' --base32 -d\nt '7Y=7=ZPHB==R=L\\nI*KASMS' --base32 -d -i\nt 'W=##=\\nQ#6A\\n==' --base32 -d\nt 'W#\\nCI=\\nQ=L' --base32 -d\nt '#=HN=QX2QQDPMNF' --base32 -d\nt 'C\\nDMJ7GR=X\\nQ\\nQ4O#x=' --base32 -d -i\nt 'LKBX=SWX25=QW32W##' --base32 -d -i\nt 'WZYFP#' --base32 -d\nt '3LE23==GO44R' --base32 -d -i\nt 'X\\n*IQ7TSEQR' --base32 -d -i\nt 'OZM42\\nJCR46*IQxU!x4Q5\\n=E' --base32 -d\nt 'WJQWNC=N\\nB' --base32 -d -i\nt 'D===~\\n=' --base32 -d -i\nt '=7' --base32 -d\nt '=F6UxE5C==xLG\\nSJYA' --base32 -d\nt '=\\n2T6=TJ=6TV' --base32 -d\nt 'KHYIPV=~=*V2UWYW7' --base32 -d\nt '=' --base32 -d\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-base32-mixed-input-2",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 base32 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '4P' --base32 -d\nt '\\n5=*=GJ2WSG' --base32 -d\nt 'ETX5' --base32 -d\nt 'F5~LZJ#6SY~=CN7T5*\\n=A=3xQBL' --base32 -d\nt '=W\\n==2VQE=ZNS=\\n#!DC\\nV' --base32 -d\nt 'LM=BU*\\nBO\\nH\\n7EBG*' --base32 -d\nt 'BJE\\n' --base32 -d -i\nt 'HWZDIELW=AN=\\nD*\\nE5WI5OP' --base32 -d -i\nt 'Q~RYCC2G*=7' --base32 -d\nt 'RJ5WLNxR*R=K6S5\\nPZ#W6=ZM==CA' --base32 -d\nt '0RJJE0=V9=\\n~FG6HQQ\\n\\nN=8ISV7' --base32hex -d\nt 'NO2QR0S=J9=U8R94==80V62UADE7' --base32hex -d -i\nt '3' --base32hex -d\nt '=\\n=2=71=14==4=x' --base32hex -d\nt '1CR~D=T6\\n' --base32hex -d -i\nt 'NPS4K=F*==\\n==V=\\n0M4' --base32hex -d -i\nt '06\\nP\\n=' --base32hex -d\nt '~=~NDEVSAN8M5N\\nI' --base32hex -d\nt '=LKI==2HQ' --base32hex -d\nt '\\nE' --base32hex -d\nt 'CG11=FxS=7RLN=L=HQT9P*1=' --base32hex -d\nt '\\nxMP8U~2=~PI3A\\n=E=0F\\n=\\n41R\\n7O' --base32hex -d -i\nt '\\n65!C4E6=O!GL' --base32hex -d -i\nt '\\n7CM==K4=O*H\\nF\\n6QR7' --base32hex -d -i\nt 'CULN\\n' --base32hex -d\nt 'U=KK#DDOQU6#!2=#\\nRO2CHP74G2' --base32hex -d -i\nt 'LNVR\\nA39P=C9' --base32hex -d\nt 'S2\\nAU=D\\n=US' --base32hex -d\nt 'BBG#!=T7GHJ787INF' --base32hex -d -i\nt '5GTP' --base32hex -d -i\nt '~I7M93\\nV=LR\\n=U=G\\n' --base32hex -d -i\nt '4O\\n~\\n\\n~=CBUI\\n3=19BNVH8NV=4' --base32hex -d -i\nt '=\\n\\n9DUD\\nQG8C5\\n1L1J#\\nEA*3' --base32hex -d -i\nt '4\\n65S=S16' --base32hex -d\nt '8E===AN\\n=P6~' --base32hex -d -i\nt '==!0MKD0=NRJ=' --base32hex -d\nt '9TQJ5=075RTTL\\nM3IxL83=U2D=C=' --base32hex -d -i\nt 'M3=3115TF\\n#J' --base32hex -d -i\nt '=0#P#GPOU7M\\nP=\\nI' --base32hex -d\nt '\\nTMV\\nVG==\\nE=#L\\nPFU3STPx8AEV=E' --base32hex -d -i\nt 'H3\\n\\nE9M#3*BD=M69=4B~' --base32hex -d -i\nt 'MB4CA0===\\n=ILCB' --base32hex -d\nt 'SL3!=' --base32hex -d -i\nt 'CID2\\n6P' --base32hex -d -i\nt 'R5PR7' --base32hex -d -i\nt 'GC95NC=C11T3=R=V' --base32hex -d\nt 'AK1BKE\\nP\\n0A\\n=!8EP' --base32hex -d\nt 'I1BxI5=6G\\n4HM\\nAD38R55C!=RxN62~' --base32hex -d\nt '9\\n6\\n5HISOH\\nUN=1\\n61VV' --base32hex -d\nt 'Q=6\\nVL*' --base32hex -d\nt 'F15=' --base32hex -d -i\nt '0GP=12GIBxR2S=V=EUVFGNP2=NK==' --base32hex -d\nt 'E4INB\\nJMCKRC1VFSIP9\\n=U' --base32hex -d\nt 'QN\\n9\\n=0N=E368A=CM4=7~OH==\\n#5' --base32hex -d -i\nt '8=#SV\\nA=B*T\\n4~=G7N#B\\n4L=F=U' --base32hex -d -i\nt 'PD\\n=FGM\\n5NL\\nEV=17FVMDR=' --base32hex -d\nt 'IFDE=5=EGLC71\\nO1\\nOx~IM\\n=4F1' --base32hex -d\nt 'KIP=J=H0U05EU2=O=L2\\nPI=' --base32hex -d\nt '58BQOSMGAO' --base32hex -d\nt 'T4#\\nx=M===7=HN!=I7' --base32hex -d\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-base32-mixed-input-3",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 base32 mixed input: bytes written, diagnostics and exit status of each command, the output as hex.",
+   "script": "t() { printf \"%b\" \"$1\" | basenc \"${@:2}\" >o 2>e && r=0 || r=$?; printf \"%s|%s|%s|%s\\n\" \"${*:2}\" \"$(od -An -tx1 <o | tr -d \" \\n\")\" \"$(tr \"\\n\" \"~\" <e)\" $r; }\nt '=R\\nTQ==\\nL0JFA2J3==MD6=5=' --base32hex -d\nt 'N\\n6=4DA\\n\\nV\\n2=NN#' --base32hex -d -i\nt 'P98B1CG' --base32hex -d\nt 'SFR=3#DJ6A574' --base32hex -d -i\nt 'ANUK*82=' --base32hex -d\nt '5=H8J~G\\n5Q06SLBGITM' --base32hex -d -i\nt 'JF8UA31x=5Q9H6=6K=2UU~=' --base32hex -d -i\nt '=PV=QMCSNN*RVCMQR=A==TDU' --base32hex -d\nt '088==QS88I=H6\\nBQV=3EKI' --base32hex -d -i\nt '\\n\\nV=SAPR=NN7K=' --base32hex -d -i\nt '6O9M8' --base32hex -d -i\nt 'R5R' --base32hex -d\nt '\\nT=JN=B1NPA8x=3BN' --base32hex -d -i\nt 'F#H=J~xV7H=6JB9=2B' --base32hex -d -i\nt 'A=5\\n7JP0S630745ER=2=P=U=D=K\\n=' --base32hex -d\nt '=M~Ox\\n0#LD0\\n0' --base32hex -d -i\nt 'S7\\n\\n==JEBI' --base32hex -d -i\nt 'Q=FF9E' --base32hex -d\nt 'T9LDI=BM\\n20P#IA~T=A==' --base32hex -d -i\nt 'Tx0' --base32hex -d -i\nrm -f o e",
+   "requires": [
+    "basenc",
+    "od",
+    "tr",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-encode",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 encoding in every alphabet: padding, wrapping, the Z85 length rule, and a 200,000-byte round trip across read blocks.",
+   "script": "for e in base64 base64url base32 base32hex base16 base2msbf base2lsbf z85; do\n  for s in '' a ab abc abcd abcde 'hello world'; do printf '%s' \"$s\" | basenc --$e 2>&1 || echo rc=$?; done\n  head -c 1000 /dev/zero | tr '\\0' q | basenc --$e -w 33 2>&1 | cksum\n  head -c 200000 /dev/zero | tr '\\0' q | basenc --$e -w 0 | basenc --$e -d | cksum\ndone",
+   "requires": [
+    "basenc",
+    "head",
+    "tr",
+    "cksum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "basenc-operands-and-usage",
+   "kind": "parity",
+   "purpose": "GNU basenc 9.7 file operands and usage errors: extra operands, missing files, directories, no or several encodings, ambiguous options, --base58 (absent in 9.7) and wrap sizes.",
+   "script": "printf abc > f\nbasenc --base32 f\nbasenc --base32 f f 2>&1 || echo rc=$?\nbasenc --base32 nosuch 2>&1 || echo rc=$?\nbasenc --base16 . 2>&1 || echo rc=$?\nprintf hi | basenc --base16 -\nprintf abc | basenc 2>&1 || echo rc=$?\nprintf abc | basenc --base64 --base32\nprintf abc | basenc --b 2>&1 || echo rc=$?\nprintf abc | basenc --base3 2>&1 || echo rc=$?\nprintf abc | basenc --base58 2>&1 || echo rc=$?\nprintf abc | basenc --base64 -w -1 2>&1 || echo rc=$?\nprintf abc | basenc --base64 -w x 2>&1 || echo rc=$?\nprintf abc | basenc --base64 -w 99999999999999999999999\nprintf abc | basenc --base64 -w ' 3'\nprintf abc | basenc -x 2>&1 || echo rc=$?\nrm f",
+   "requires": [
+    "basenc",
+    "rm"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base64",
+   "kind": "parity",
+   "purpose": "Compare base64 behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base64",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base64-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base64-roundtrip behavior.",
+   "script": "printf abcd | basenc --base64 | basenc -d --base64",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base64url",
+   "kind": "parity",
+   "purpose": "Compare base64url behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base64url",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base64url-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base64url-roundtrip behavior.",
+   "script": "printf abcd | basenc --base64url | basenc -d --base64url",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base32",
+   "kind": "parity",
+   "purpose": "Compare base32 behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base32",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base32-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base32-roundtrip behavior.",
+   "script": "printf abcd | basenc --base32 | basenc -d --base32",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base32hex",
+   "kind": "parity",
+   "purpose": "Compare base32hex behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base32hex",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base32hex-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base32hex-roundtrip behavior.",
+   "script": "printf abcd | basenc --base32hex | basenc -d --base32hex",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base16",
+   "kind": "parity",
+   "purpose": "Compare base16 behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base16",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base16-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base16-roundtrip behavior.",
+   "script": "printf abcd | basenc --base16 | basenc -d --base16",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base2msbf",
+   "kind": "parity",
+   "purpose": "Compare base2msbf behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base2msbf",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base2msbf-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base2msbf-roundtrip behavior.",
+   "script": "printf abcd | basenc --base2msbf | basenc -d --base2msbf",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base2lsbf",
+   "kind": "parity",
+   "purpose": "Compare base2lsbf behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --base2lsbf",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "base2lsbf-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare base2lsbf-roundtrip behavior.",
+   "script": "printf abcd | basenc --base2lsbf | basenc -d --base2lsbf",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "z85",
+   "kind": "parity",
+   "purpose": "Compare z85 behavior.",
+   "script": "printf \"\\377\\000ab\" | basenc --z85",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "z85-roundtrip",
+   "kind": "parity",
+   "purpose": "Compare z85-roundtrip behavior.",
+   "script": "printf abcd | basenc --z85 | basenc -d --z85",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "z85-short",
+   "kind": "parity",
+   "purpose": "Compare z85-short behavior.",
+   "script": "printf abc | basenc --z85",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "missing",
+   "kind": "parity",
+   "purpose": "Compare missing behavior.",
+   "script": "basenc </dev/null",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "short-z85-block",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "basenc"
+   ],
+   "script": "printf abcde | basenc --z85",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "partial-base32",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "basenc"
+   ],
+   "script": "printf MZXW6= | basenc --base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
+  }
+ ]
 }

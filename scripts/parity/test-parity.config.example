@@ -1,0 +1,16 @@
+# Save your completed copy as ~/.local/projects/bash-os/config with permissions 600.
+# Replace the example values in your private copy. Environment variables take precedence.
+export TWIN_HOST="${TWIN_HOST:-docker.example.org}"
+
+# The clean bash-os checkout must be at $GATE/merge/os.
+export GATE="${GATE:-/path/to/gate}"
+export TWIN_LOGS="${TWIN_LOGS:-$HOME/.local/projects/bash-os/logs}"
+
+# Optional time in seconds to wait for the twin prompt.
+TWIN_READY_TIMEOUT="${TWIN_READY_TIMEOUT:-3600}"
+
+# Optional size limit of each container's /work tmpfs (default 2g; also 512m or 10%).
+TWIN_WORK_SIZE="${TWIN_WORK_SIZE:-2g}"
+
+# Optional default per-command timeout in seconds (default 60).
+TWIN_TIMEOUT="${TWIN_TIMEOUT:-60}"

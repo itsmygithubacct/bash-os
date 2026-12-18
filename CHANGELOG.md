@@ -10,6 +10,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `ncal`, `ul` and `colcrt`.
 - Command `numfmt` on its own, as on Debian, where it was only `coreutils numfmt`.
 - Command `basenc`: base64, base64url, base32, base32hex, base16, base2 and Z85, as on Debian.
+- Commands `sum`, `sha1sum`, `sha224sum`, `sha384sum`, `sha512sum`, `b2sum` and `base32`, as on Debian, sharing the cksum, sha256sum and basenc code.
+- Command `xxd`: hex, bits, little-endian, plain and C-array dumps and `-r`, as on Debian.
 - `passwd serve` and `su --serve`, root services with which ordinary users use `passwd`, `su`, `chsh`, `chfn`, `newgrp`, `sg` and `gpasswd` as on Debian, without setuid programs. Wrong passwords are counted per caller and target, and lock out only that caller.
 - `dmesg` has all options of util-linux: levels, facilities, time formats, colours, `--json`, `--since` and `--until`.
 - `top` has four windows, filters, saved colours and Debian's argument checks. Batch mode shows every window.
@@ -63,6 +65,27 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `groups` runs directly in full builds and reports missing group names while printing numeric IDs.
+- `namei` lists pathname components, modes, owners and symbolic link targets.
+- `stat` prints `UNKNOWN` for unmapped user and group names.
+- Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
+- Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
+- Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
+- Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.
+- `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.
+- Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
+- `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
+- `xxd` supports EBCDIC display with `-E` and color selection with `-R`.
+- The full build exposes `install`, `shred` and `mknod` as builtins.
+- The full build now runs `nproc`, `fmt`, `tsort` and `yes` directly.
+- `xxd -r -b` decodes bit dumps and `xxd -a` abbreviates runs of zero rows.
+- `xxd` reads fresh input after a previous invocation reached end of file.
+- Core and larger profiles include `xxd` for hex dumps and binary reconstruction.
+- Desktop and full builds now accept `getopt` as a name for the `opt` parser.
+- The full build exposes `numfmt` and `shuf` directly as builtins.
+
+- `fold` honors `--help` after flags such as `-s` and `-b`.
+- `paste` now prints help to stdout when `--help` follows other options.
 - `ln -sf FILE FILE` refuses, as GNU ln does. It replaced the file with a link to itself, and the contents were lost. `-f` also keeps the old destination when the new link cannot be made, accepts names that are already hard links to one file, and does not let a second source replace a hard link it just made.
 - `tar --listed-incremental` starts each snapshot after every earlier file time on Linux 6.13 and later, where a file time can be ahead of the kernel's coarse clock. A file changed just before a dump is no longer stored again at the next level.
 - `dmesg -T` shows the time since boot when the boot time is too large to hold in microseconds.

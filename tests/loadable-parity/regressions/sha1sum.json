@@ -1,0 +1,72 @@
+{
+ "version": 1,
+ "loadable": "sha1sum",
+ "reference": "GNU coreutils 9.7 sha1sum (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "sha1sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file.",
+  "Standard input, tagged output and checksum verification."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "sha1sum-1",
+   "kind": "parity",
+   "purpose": "GNU sha1sum 9.7 output, checking and errors.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt sha1sum abc\nt sha1sum --tag abc\nsha1sum < abc\nsha1sum -z abc | od -An -c | head -3\nsha1sum abc > s; t sha1sum -c s\nprintf '%064d  abc\\n' 0 > bad; t sha1sum -c bad\nt sha1sum /nosuch",
+   "requires": [
+    "sha1sum",
+    "od",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "stdin",
+   "kind": "parity",
+   "purpose": "Compare SHA1 stdin behavior.",
+   "script": "printf abc | sha1sum",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "tag",
+   "kind": "parity",
+   "purpose": "Compare SHA1 tag behavior.",
+   "script": "sha1sum --tag /dev/null",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify",
+   "kind": "parity",
+   "purpose": "Compare SHA1 verify behavior.",
+   "script": "printf abc > data; sha1sum data > sums; sha1sum -c sums",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "mismatch",
+   "kind": "parity",
+   "purpose": "Compare SHA1 mismatch behavior.",
+   "script": "printf abc > data; sha1sum --tag data > sums; printf x > data; sha1sum -c --status sums",
+   "requires": [
+    "sha1sum"
+   ],
+   "expected_status": 1,
+   "stderr": "empty"
+  }
+ ]
+}

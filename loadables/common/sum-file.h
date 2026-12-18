@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* GNU/BSD checksum files shared by sha256sum and md5sum. The includer
-   defines SUM_NAME, SUM_TAG, SUM_HEX and the SUM_CTX/SUM_* hash calls. */
+/* GNU/BSD checksum files shared by md5sum and the sha*sum commands. The includer
+   defines SUM_NAME, SUM_TAG, SUM_HEX and the SUM_CTX/SUM_* hash calls.
+   SUM_TAG and SUM_HEX may be run-time values. Optional hooks, for b2sum's
+   -l: SUM_SHORTOPTS, SUM_EXTRA_LONGOPTS (entries), SUM_EXTRA_CASES (switch
+   cases) and SUM_LINE_SETUP(p), called on each checksum line before it is
+   parsed so the line can choose its own length. */
 #ifndef BASHOS_SUM_FILE_H
 #define BASHOS_SUM_FILE_H
 #include <unistd.h>
@@ -17,7 +21,10 @@
 #include "name-error.h"
 #include "gnu-longopt.h"
 
-#define SUM_MAX_HEX 64
+#define SUM_MAX_HEX 128
+#ifndef SUM_SHORTOPTS
+#define SUM_SHORTOPTS "bctwz"
+#endif
 
 /* GNU's name for a checksum list or a listed file in a diagnostic: quoted
    only when needed, and standard input (a list read from "-") called
@@ -137,6 +144,9 @@ static int sum_verify(const char *file, const struct sum_options *o)
         char *name = NULL, *digest = NULL;
         int escape = *p == '\\';
         if (escape) p++;
+#ifdef SUM_LINE_SETUP
+        SUM_LINE_SETUP(p);
+#endif
         size_t tag_len = strlen(SUM_TAG);
         int tagged = 0;
         if (!strncmp(p, SUM_TAG, tag_len)) {
@@ -230,6 +240,9 @@ static const struct bos_longopt sum_longopts[] = {
     { "tag", BOS_NO_ARG, SUM_OPT_TAG },
     { "text", BOS_NO_ARG, 't' },
     { "zero", BOS_NO_ARG, 'z' },
+#ifdef SUM_EXTRA_LONGOPTS
+    SUM_EXTRA_LONGOPTS
+#endif
     { "help", BOS_NO_ARG, BOS_OPT_HELP },
     { "version", BOS_NO_ARG, BOS_OPT_VERSION },
     { NULL, 0, 0 }
@@ -246,7 +259,7 @@ static int sum_main(WORD_LIST *list)
     const char *verbosity = NULL;
     bos_getopt g;
 
-    bos_getopt_init(&g, bos_shim_prog_name(SUM_NAME), "bctwz", sum_longopts, list);
+    bos_getopt_init(&g, bos_shim_prog_name(SUM_NAME), SUM_SHORTOPTS, sum_longopts, list);
     while ((c = bos_getopt_next(&g)) != -1) switch (c) {
         case 'b': o.binary = 1; break;
         case 't': o.binary = 0; break;
@@ -258,6 +271,9 @@ static int sum_main(WORD_LIST *list)
         case SUM_OPT_STATUS: o.status = 1; verbosity = "status"; break;
         case SUM_OPT_STRICT: o.strict = 1; break;
         case SUM_OPT_IGNORE: o.ignore = 1; break;
+#ifdef SUM_EXTRA_CASES
+        SUM_EXTRA_CASES
+#endif
         case BOS_OPT_HELP:
             printf("Usage: %s [-bctwz] [--tag] [FILE...]\nCheck options: --quiet --status --strict --warn --ignore-missing\nWith no FILE, or FILE '-', read standard input.\n", SUM_NAME);
             goto done;
@@ -293,7 +309,7 @@ static int sum_main(WORD_LIST *list)
         if (sum_digest(files[i], hex, 0, &missing)) { rc = 1; continue; }
         int escape = !o.zero && sum_needs_escape(files[i]);
         if (escape) putchar('\\');
-        if (o.tag) fputs(SUM_TAG " (", stdout);
+        if (o.tag) { fputs(SUM_TAG, stdout); fputs(" (", stdout); }
         else printf("%s %c", hex, o.binary > 0 ? '*' : ' ');
         sum_name(files[i], escape);
         if (o.tag) printf(") = %s", hex);

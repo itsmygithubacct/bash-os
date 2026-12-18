@@ -3,6 +3,7 @@
  * All decoding, filtering, PID lookup and rendering remain production code.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,10 +31,22 @@ static int mode(const char *s) {
   const char *m = getenv("SOL_NETSTAT_TRANSPORT");
   return m && strcmp(m, s) == 0;
 }
+/* /proc/<pid>/stat is remapped only when this fixture owns that file.
+ * A missing fixture stat stays missing, so a netlink name lookup cannot
+ * read a live host pid and flake. */
+static int proc_pid_stat(const char *path) {
+  if (strncmp(path, "/proc/", 6) != 0) return 0;
+  const char *rest = path + 6, *slash = strchr(rest, '/');
+  if (!slash || slash == rest || strcmp(slash, "/stat") != 0) return 0;
+  for (const char *p = rest; p < slash; p++)
+    if (!isdigit((unsigned char)*p)) return 0;
+  return 1;
+}
 static const char *mapped(const char *path, char *buf, size_t size) {
   const char *r = root();
   if (r && (strcmp(path, "/proc") == 0 || strncmp(path, "/proc/net/", 10) == 0 ||
-            strncmp(path, "/proc/4242/", 11) == 0 || strncmp(path, "/proc/9999/", 11) == 0)) {
+            strncmp(path, "/proc/4242/", 11) == 0 || strncmp(path, "/proc/9999/", 11) == 0 ||
+            proc_pid_stat(path))) {
     snprintf(buf, size, "%s%s", r, path);
     return buf;
   }

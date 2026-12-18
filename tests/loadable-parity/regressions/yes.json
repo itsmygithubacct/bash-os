@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "loadable": "yes",
+  "reference": "Host yes from GNU coreutils.",
+  "coverage": [
+    "Check bounded output and SIGPIPE under pipefail."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Check bounded output and SIGPIPE under pipefail.",
+      "script": "yes ok | head -2",
+      "requires": [
+        "yes",
+        "head"
+      ],
+      "expected_status": 141,
+      "stderr": "empty"
+    },
+    {
+      "id": "variant",
+      "kind": "parity",
+      "purpose": "Check bounded output and SIGPIPE under pipefail.",
+      "script": "yes | head -1",
+      "requires": [
+        "yes",
+        "head"
+      ],
+      "expected_status": 141,
+      "stderr": "empty"
+    }
+  ]
+}

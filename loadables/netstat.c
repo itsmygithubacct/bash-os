@@ -44,6 +44,8 @@ struct bss_opts
   int numeric;
   int legacy_columns;
   int no_header;
+  int show_netlink;  /* ss only; left 0 */
+  int nl_names;      /* ss only; left 0 */
 };
 
 extern int bss_run (struct bss_opts *o);

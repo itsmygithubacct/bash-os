@@ -288,7 +288,8 @@ fold_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "--help") == 0) {
-            builtin_usage ();
+            if (!bos_gnu_help ("fold"))
+                builtin_usage ();
             free (files.v);
             return EXECUTION_SUCCESS;
         }

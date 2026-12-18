@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "tsort",
+  "reference": "Host tsort from GNU coreutils.",
+  "coverage": [
+    "Order items according to pairs of dependencies."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Order items according to pairs of dependencies.",
+      "script": "printf \"a b\\nb c\\n\" | tsort",
+      "requires": [
+        "tsort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "variant",
+      "kind": "parity",
+      "purpose": "Order items according to pairs of dependencies.",
+      "script": "printf \"1 2\\n\" | tsort",
+      "requires": [
+        "tsort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

@@ -2,17 +2,27 @@
 
 `ss` and `netstat` share `loadables/ss.c`. This work builds on the integrated
 netstat backend fixes; integrate it after those changes and run both entry
-points together. The `bss_opts` layout and exported `bss_run` interface are
-unchanged. Build selection explicitly includes `ss,netstat`, matching the
+points together. `bss_run` is still the shared entry. `show_netlink` and
+`nl_names` are appended to `bss_opts`; netstat leaves both zero and keeps
+its own columns. Build selection explicitly includes `ss,netstat`, matching the
 netstat companion declared in `config/helpers.json`.
 
 The supported surface is numeric TCP/UDP/Unix snapshots (`-t`, `-u`, `-x`),
-listening or all states (`-l`, `-a`), and process annotations (`-p`). No family
-flag means TCP, and no state flag means all states. `-l` takes precedence over
-`-a`. This is the documented subset, not full iproute2 compatibility: `-4`,
-`-6`, expression filters, name resolution, extended information and JSON are
-not implemented. IPv4 and IPv6 records are both exercised through `-t` and
-`-u`.
+listening or all states (`-l`, `-a`), netlink rows, and process annotations
+(`-p`). No family flag means TCP, and no state flag means all states, except
+`ss -l` with no family flag: that lists netlink, unix, udp, and tcp, netlink
+first. `-l` takes precedence over `-a`. Inet `-l` keeps LISTEN and CLOSE.
+Unix `-l` stays listeners only. Inet ports stay numeric. `-n` prints netlink
+port ids as numbers instead of `kernel` or `comm/pid`.
+
+ss columns follow iproute2's compact field layout. Netid is omitted when one
+table group is selected. Unix counts as three groups, so `ss -x` keeps Netid.
+Address and port are separate fields and the colon stays on the address, so
+the port abuts it. A pipe with `COLUMNS` unset uses content width. A set `COLUMNS` spreads fields the way iproute2 does, including a break onto the next line when the row is wider than the screen. This is
+still a subset, not full iproute2 compatibility: `-4`, `-6`, expression
+filters, service names, extended information and JSON are not implemented.
+IPv4 and IPv6 records are both exercised through `-t` and `-u`. IPv6 stays
+bracketed.
 
 The ss frontend now flushes stdout, reports buffered write errors (including
 `--version`), and clears the previous invocation's stdio error indicator.

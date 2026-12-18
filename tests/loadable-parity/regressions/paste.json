@@ -18,6 +18,15 @@
   ],
   "cases": [
     {
+      "id": "help-after-serial",
+      "purpose": "Check the usage line and output stream after an earlier option.",
+      "kind": "parity",
+      "requires": ["paste", "head"],
+      "script": "paste -s --help | head -1",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "parallel-uneven-records",
       "purpose": "Compare default parallel tabs across unequal files, including a final record without a newline and blank columns after one input ends.",
       "kind": "parity",

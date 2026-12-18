@@ -1,0 +1,127 @@
+{
+ "version": 1,
+ "loadable": "base32",
+ "reference": "GNU coreutils 9.7 base32 (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "base32 as on Debian, through basenc's base32 code: wrapping, decoding, -i, invalid input and option errors.",
+  "Encode or decode Base32."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "base32-1",
+   "kind": "parity",
+   "purpose": "GNU base32 9.7 encoding, decoding and errors.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt base32 abc\nt base32 -w 4 x1\nbase32 x1 | base32 -d | od -An -c\nprintf MFRGGCQ= | base32 -d | od -An -c\nprintf 'MFRGG!' > bad; t base32 -d bad\nprintf 'MF RGG CQ=' | base32 -di | od -An -c\nt base32 --base64 abc\nt base32 a b",
+   "requires": [
+    "base32",
+    "od",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "encode",
+   "kind": "parity",
+   "purpose": "Compare encode behavior.",
+   "script": "printf foo | base32",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "decode",
+   "kind": "parity",
+   "purpose": "Compare decode behavior.",
+   "script": "printf MZXW6=== | base32 -d",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "unpadded",
+   "kind": "parity",
+   "purpose": "Compare unpadded behavior.",
+   "script": "printf MZXW6 | base32 -d",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "garbage",
+   "kind": "parity",
+   "purpose": "Compare garbage behavior.",
+   "script": "printf MZX!W6=== | base32 -di",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "wrap",
+   "kind": "parity",
+   "purpose": "Compare wrap behavior.",
+   "script": "printf abcdefgh | base32 -w3",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "fill-bits",
+   "kind": "parity",
+   "purpose": "Compare fill-bits behavior.",
+   "script": "printf MZ====== | base32 -d",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "incomplete",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "base32"
+   ],
+   "script": "printf MY= | base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "prefix",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "base32"
+   ],
+   "script": "printf MY======MY= | base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "unpadded-invalid",
+   "kind": "parity",
+   "purpose": "Check output retained before an incomplete record.",
+   "requires": [
+    "base32"
+   ],
+   "script": "printf MY! | base32 -d",
+   "expected_status": 1,
+   "stderr": "exact"
+  }
+ ]
+}

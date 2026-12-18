@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "install",
+  "reference": "Host install from GNU coreutils.",
+  "coverage": [
+    "Copy files or create directories with selected modes."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Copy files or create directories with selected modes.",
+      "script": "install -d -m 755 parity-install-dir && install -m 644 /dev/null parity-installed",
+      "requires": [
+        "install"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

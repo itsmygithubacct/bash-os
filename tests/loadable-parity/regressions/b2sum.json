@@ -1,0 +1,159 @@
+{
+ "version": 1,
+ "loadable": "b2sum",
+ "reference": "GNU coreutils 9.7 b2sum (Debian 13), invoked by system Bash on the reference side.",
+ "coverage": [
+  "b2sum as on Debian: -l lengths (0 and past 512 meaning 512, multiples of 8, errors), --tag, and -c taking each line's length from its tag or digest.",
+  "Standard input, tagged output and checksum verification."
+ ],
+ "exclusions": [
+  "--version and --help print bash-os text, as the other loadables do."
+ ],
+ "cases": [
+  {
+   "id": "b2sum-1",
+   "kind": "parity",
+   "purpose": "GNU b2sum 9.7 lengths, tags and checking.",
+   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt b2sum abc\nt b2sum --tag abc\nt b2sum -l 256 abc\nt b2sum --tag -l 256 abc\nt b2sum -l 7 abc\nt b2sum -l 520 abc\nt b2sum -l abc abc\nt b2sum -l 0 abc\nt b2sum -l 8 abc\nt b2sum -l -8 abc\nb2sum -l 256 abc > s; t b2sum -c s\nb2sum -l 256 --tag abc > s; t b2sum -c s\nb2sum abc > s; t b2sum -l 256 -c s\nprintf 'BLAKE2b-264 (abc) = 00\\n' > s; t b2sum -c s",
+   "requires": [
+    "b2sum",
+    "tr",
+    "head"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "stdin",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b stdin behavior.",
+   "script": "printf abc | b2sum",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "tag",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b tag behavior.",
+   "script": "b2sum --tag /dev/null",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "verify",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b verify behavior.",
+   "script": "printf abc > data; b2sum data > sums; b2sum -c sums",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "mismatch",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b mismatch behavior.",
+   "script": "printf abc > data; b2sum --tag data > sums; printf x > data; b2sum -c --status sums",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 1,
+   "stderr": "empty"
+  },
+  {
+   "id": "length",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b length handling.",
+   "script": "printf abc | b2sum -l 128",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "mixed",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b mixed handling.",
+   "script": "printf abc > data; b2sum -l8 data > sums; b2sum --length=256 --tag data >> sums; b2sum data >> sums; b2sum -c sums",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "reset",
+   "kind": "parity",
+   "purpose": "Compare BLAKE2b reset handling.",
+   "script": "b2sum -l128 /dev/null; b2sum /dev/null",
+   "requires": [
+    "b2sum"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "length-cluster",
+   "kind": "parity",
+   "script": "printf abc | b2sum -bl128",
+   "requires": [
+    "b2sum"
+   ],
+   "purpose": "Compare option handling for length-cluster.",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "length-large",
+   "kind": "parity",
+   "script": "printf abc | b2sum -l513",
+   "requires": [
+    "b2sum"
+   ],
+   "purpose": "Compare option handling for length-large.",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "length-unaligned",
+   "kind": "parity",
+   "script": "b2sum -l3",
+   "requires": [
+    "b2sum"
+   ],
+   "purpose": "Compare option handling for length-unaligned.",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "length-missing",
+   "kind": "parity",
+   "script": "b2sum --length",
+   "requires": [
+    "b2sum"
+   ],
+   "purpose": "Compare option handling for length-missing.",
+   "expected_status": 1,
+   "stderr": "exact"
+  },
+  {
+   "id": "length-short",
+   "kind": "parity",
+   "script": "b2sum -l",
+   "requires": [
+    "b2sum"
+   ],
+   "purpose": "Compare option handling for length-short.",
+   "expected_status": 1,
+   "stderr": "exact"
+  }
+ ]
+}
