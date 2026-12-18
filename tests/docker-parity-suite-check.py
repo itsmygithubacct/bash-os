@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration checks for scripts/docker-parity-suite.py against the real images.
+"""Integration checks for scripts/parity/docker-parity-suite.py against the real images.
 
 A planted suite holds a matching case, a failing case, known differences that
 still differ, that now match, that differ in an undeclared way or that break
@@ -14,7 +14,7 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = ROOT / 'scripts/docker-parity-suite.py'
+DRIVER = ROOT / 'scripts/parity/docker-parity-suite.py'
 
 
 def main():

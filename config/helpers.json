@@ -1,5 +1,14 @@
 {
   "commands": {
+    "getopt": { "requires": ["opt"] },
+    "nproc": { "requires": ["coreutils"] },
+    "fmt": { "requires": ["coreutils"] },
+    "tsort": { "requires": ["coreutils"] },
+    "yes": { "requires": ["coreutils"] },
+    "install": { "requires": ["coreutils"] },
+    "shred": { "requires": ["coreutils"] },
+    "mknod": { "requires": ["coreutils"] },
+    "shuf": { "requires": ["coreutils"] },
     "jq": {
       "libs": ["-ljq", "-lonig", "-lm"]
     },

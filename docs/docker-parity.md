@@ -1,6 +1,6 @@
 # Docker parity
 
-`scripts/docker-parity.py` runs the same inputs in two existing Docker images. It supports scripts with separate stdin data, the GNU fixture suite, interactive event replay, and live terminal input mirrored to both shells. It records image IDs, Bash versions, executable hashes, inputs, output, exit status, and filesystem changes for reproduction.
+`scripts/parity/docker-parity.py` runs the same inputs in two existing Docker images. It supports scripts with separate stdin data, the GNU fixture suite, interactive event replay, and live terminal input mirrored to both shells. It records image IDs, Bash versions, executable hashes, inputs, output, exit status, and filesystem changes for reproduction.
 
 The default images are `bash-os:parity-debian` and `bash-os:parity-bash-os`. Both must be installed locally and have a Bash-compatible shell entrypoint. The reference must report Bash 5.3.20. Select alternatives with `--reference IMAGE` and `--candidate IMAGE`. The runner resolves tags to immutable image IDs before starting tests; it does not build, pull, or modify images. A Python 3.11 or newer host and Docker CLI are required.
 
@@ -23,7 +23,7 @@ The host workspace holds fixtures, input captures, and logs. Docker still uses i
 Start with the hello-world case, which prints `Hello, world!` followed by a newline:
 
 ```sh
-python3 scripts/docker-parity.py run \
+python3 scripts/parity/docker-parity.py run \
   --workspace "$PARITY_WORKSPACE" \
   --script tests/docker-parity/hello-world.sh
 ```
@@ -31,7 +31,7 @@ python3 scripts/docker-parity.py run \
 For a script with arguments and separate input data:
 
 ```sh
-python3 scripts/docker-parity.py run \
+python3 scripts/parity/docker-parity.py run \
   --workspace "$PARITY_WORKSPACE" \
   --script my-test.sh --stdin input.bin --arg='two words'
 ```
@@ -47,7 +47,7 @@ The runner compares raw stdout and stderr bytes, exit status, and the `/work` tr
 ## Existing GNU fixture suite
 
 ```sh
-python3 scripts/docker-parity.py suite \
+python3 scripts/parity/docker-parity.py suite \
   --workspace "$PARITY_WORKSPACE" --timeout 120
 ```
 
@@ -58,7 +58,7 @@ The suite retains its established diagnostic policy: cases marked as diagnostic 
 ## Interactive replay
 
 ```sh
-python3 scripts/docker-parity.py replay \
+python3 scripts/parity/docker-parity.py replay \
   --workspace "$PARITY_WORKSPACE" \
   --events tests/docker-parity/interactive.json
 ```
@@ -85,7 +85,7 @@ PTY stdout/stderr form a single terminal stream. The runner compares it byte for
 ## Live input mirroring
 
 ```sh
-python3 scripts/docker-parity.py live --workspace "$PARITY_WORKSPACE"
+python3 scripts/parity/docker-parity.py live --workspace "$PARITY_WORKSPACE"
 ```
 
 Type once and both container shells receive the same bytes. The reference terminal is displayed; both outputs are recorded. Window resizes are delivered to both; a terminal that reports no size leaves both shells at Docker's default. Shell state persists within each session. Enter `exit` to finish and compare; **Ctrl-]** aborts the session, restores the host terminal, and removes the containers without reporting a parity pass.
@@ -123,13 +123,13 @@ This checks matching execution, saved-input reproduction, deliberate stdout/stde
 
 ## Parity suite
 
-`scripts/docker-parity-suite.py` runs every case in `tests/docker-parity/suite` through this runner, one `run` (or `replay`) invocation per case, and classifies the results against `tests/docker-parity/suite/known-differences.json`:
+`scripts/parity/docker-parity-suite.py` runs every case in `tests/docker-parity/suite` through this runner, one `run` (or `replay`) invocation per case, and classifies the results against `tests/docker-parity/suite/known-differences.json`:
 
 ```sh
-python3 scripts/docker-parity-suite.py --workspace "$PARITY_WORKSPACE"            # all cases
-python3 scripts/docker-parity-suite.py --workspace "$PARITY_WORKSPACE" --area text --area sed
-python3 scripts/docker-parity-suite.py --workspace "$PARITY_WORKSPACE" 'errors/*' --case 'files/ls-*'
-python3 scripts/docker-parity-suite.py --list                                    # show the selection
+python3 scripts/parity/docker-parity-suite.py --workspace "$PARITY_WORKSPACE"            # all cases
+python3 scripts/parity/docker-parity-suite.py --workspace "$PARITY_WORKSPACE" --area text --area sed
+python3 scripts/parity/docker-parity-suite.py --workspace "$PARITY_WORKSPACE" 'errors/*' --case 'files/ls-*'
+python3 scripts/parity/docker-parity-suite.py --list                                    # show the selection
 ```
 
 `--workspace` defaults to `$PARITY_WORKSPACE`. `--jobs N` (default 6) runs that many cases at once; each case starts two containers, so keep it well below the host's core count when other work shares the machine. The image tags are resolved once and every case runs against the same immutable image IDs, which the driver prints at the start and end and records in the summary. `--timeout`, `--memory` and `--cpus` are passed to the runner. `--compare EARLIER/summary.json` lists every case whose result changed since an earlier run, which is the check for flaky cases.

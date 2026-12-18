@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the Docker parity case suite through scripts/docker-parity.py.
+"""Run the Docker parity case suite through scripts/parity/docker-parity.py.
 
 Every case is one runner invocation (`run` for a .sh case, `replay` for a
 .replay.json case) against the two images' immutable IDs, resolved once at
@@ -29,8 +29,8 @@ import sys
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-RUNNER = ROOT / "scripts/docker-parity.py"
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER = ROOT / "scripts/parity/docker-parity.py"
 SUITE = ROOT / "tests/docker-parity/suite"
 CATEGORIES = {
     "version-string": "a --version/--help text that does not claim to be GNU",

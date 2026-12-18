@@ -28,7 +28,7 @@ Three uses drive it:
 
 ## Build
 
-The full 0.1.8 build includes 301 injected builtins. Optional Perl, Python
+The full 0.1.8 build includes 320 injected builtins. Optional Perl, Python
 and uv integrations are separate.
 
 Find prebuilt Linux x86-64 binaries on the
@@ -154,19 +154,20 @@ rendering and system interfaces. Its default user is numeric ID 2000. The
 the command path, runtime inventory and fixture requirements.
 
 To compare the two images, use the [Docker parity runner](docs/docker-parity.md).
+For interactive comparisons over SSH, see the [twin setup guide](scripts/parity/test-parity.md).
 It mirrors scripts or live terminal input into independent containers, records
 replayable inputs, and compares output, exit status, and filesystem changes:
 
 ```sh
-python3 scripts/docker-parity.py suite --workspace /path/on/nvme/bash-os-parity --timeout 120
-python3 scripts/docker-parity.py live --workspace /path/on/nvme/bash-os-parity
+python3 scripts/parity/docker-parity.py suite --workspace /path/on/nvme/bash-os-parity --timeout 120
+python3 scripts/parity/docker-parity.py live --workspace /path/on/nvme/bash-os-parity
 ```
 
 The defaults are `bash-os:parity-debian` and `bash-os:parity-bash-os`; override
 them with `--reference` and `--candidate`. The reference must run Bash 5.3.20.
 The [parity suite](docs/docker-parity.md#parity-suite) runs the cases in
 `tests/docker-parity/suite` through the runner with
-`scripts/docker-parity-suite.py` and checks them against its known differences.
+`scripts/parity/docker-parity-suite.py` and checks them against its known differences.
 
 Build a minimal local image from the static binary:
 
@@ -253,7 +254,7 @@ config/
   loadables.sh                  shell interface to the parser
   profiles.json                 named inclusion profiles
   dependencies.json             pinned external libraries
-  bash-loadables.list           the full set (NAME|short-doc per line), 301 entries
+  bash-loadables.list           the full set (NAME|short-doc per line), 320 entries
   bash-loadables-pure.list      the curated 28-command baseline
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer

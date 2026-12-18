@@ -80,6 +80,7 @@ fsfreeze
 fstrim
 genl
 getconf
+getopt
 getfacl
 grep
 gzip
@@ -176,8 +177,16 @@ swapoff
 swapon
 sync
 sysctl
-tac
 numfmt
+nproc
+fmt
+tsort
+yes
+install
+shred
+mknod
+shuf
+tac
 tail
 tar
 taskset

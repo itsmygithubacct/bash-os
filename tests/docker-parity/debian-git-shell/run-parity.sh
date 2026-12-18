@@ -15,7 +15,7 @@ fail=0
 for case in "$root"/tests/docker-parity/debian-git-shell/cases/*.sh; do
     name=$(basename "$case" .sh)
     printf '==== %s ====\n' "$name"
-    if python3 scripts/docker-parity.py run --candidate "$candidate" --workspace "$ws" --fixture "$fix" --script "$case" --timeout 90; then
+    if python3 scripts/parity/docker-parity.py run --candidate "$candidate" --workspace "$ws" --fixture "$fix" --script "$case" --timeout 90; then
         printf 'PASS %s\n' "$name"
     else
         printf 'FAIL %s\n' "$name"

@@ -80,7 +80,15 @@
         "sum",
         "base32",
         "md5sum",
-        "ptx"
+        "ptx",
+        "fmt",
+        "install",
+        "mknod",
+        "nproc",
+        "shred",
+        "shuf",
+        "tsort",
+        "yes"
       ],
       "kind": "cli",
       "packages": [
@@ -103,6 +111,7 @@
         "flock",
         "fsfreeze",
         "fstrim",
+        "getopt",
         "hwclock",
         "ionice",
         "ipcmk",
@@ -135,6 +144,16 @@
         "login"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "xxd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "xxd"
+      ],
+      "notes": "Compare byte dumps and reverse conversion using the options covered by each fixture."
     },
     {
       "loadables": [
@@ -2313,16 +2332,6 @@
       "kind": "cli",
       "packages": [
         "bsdextrautils"
-      ],
-      "notes": "Compare only the common operations and options selected by each fixture."
-    },
-    {
-      "loadables": [
-        "xxd"
-      ],
-      "kind": "cli",
-      "packages": [
-        "xxd"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     },

@@ -26,7 +26,7 @@ def main():
     args = p.parse_args()
     work = args.workspace.resolve() / 'results' / ('validation-' + uuid.uuid4().hex[:8])
     work.mkdir(parents=True)
-    runner = [sys.executable, str(ROOT / 'scripts/docker-parity.py')]
+    runner = [sys.executable, str(ROOT / 'scripts/parity/docker-parity.py')]
     common = ['--workspace', str(args.workspace.resolve()), '--reference', args.reference,
               '--candidate', args.candidate]
     records = []
@@ -132,12 +132,12 @@ def main():
           expected=1, difference='terminal bytes', mode='replay')
 
     incomplete = work / 'incomplete-suite-source'
-    (incomplete / 'scripts').mkdir(parents=True)
+    (incomplete / 'scripts/parity').mkdir(parents=True)
     (incomplete / 'tests').mkdir()
-    shutil.copyfile(ROOT / 'scripts/docker-parity.py', incomplete / 'scripts/docker-parity.py')
+    shutil.copyfile(ROOT / 'scripts/parity/docker-parity.py', incomplete / 'scripts/parity/docker-parity.py')
     shutil.copyfile(ROOT / 'tests/compare-parity.py', incomplete / 'tests/compare-parity.py')
     (incomplete / 'tests/bash-gnu-parity.sh').write_text('exit 0\n')
-    result = subprocess.run([sys.executable, str(incomplete / 'scripts/docker-parity.py'),
+    result = subprocess.run([sys.executable, str(incomplete / 'scripts/parity/docker-parity.py'),
                              'suite', *common, '--output', str(work / 'incomplete-suite')],
                             capture_output=True, timeout=60)
     assert result.returncode == 2, (result.stdout, result.stderr)

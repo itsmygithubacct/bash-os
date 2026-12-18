@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "shuf",
+  "reference": "Host shuf from GNU coreutils.",
+  "coverage": [
+    "Shuffle records, arguments (-e), or a range (-i LO-HI)."
+  ],
+  "exclusions": [
+    "The coreutils suite covers additional options."
+  ],
+  "cases": [
+    {
+      "id": "direct-command",
+      "kind": "parity",
+      "purpose": "Shuffle records, arguments (-e), or a range (-i LO-HI).",
+      "script": "shuf -i 1-1 && shuf -e foo",
+      "requires": [
+        "shuf"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

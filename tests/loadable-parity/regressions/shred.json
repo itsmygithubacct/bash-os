@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "shred",
+  "reference": "Host shred from GNU coreutils.",
+  "coverage": [
+    "Overwrite file contents and optionally remove the file."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Overwrite file contents and optionally remove the file.",
+      "script": "printf abc > parity-shred; shred -n 0 -z -x parity-shred; xxd -p parity-shred",
+      "requires": [
+        "shred",
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

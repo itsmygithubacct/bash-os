@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "fmt",
+  "reference": "Host fmt from GNU coreutils.",
+  "coverage": [
+    "Wrap paragraphs to a chosen width."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Wrap paragraphs to a chosen width.",
+      "script": "printf \"alpha beta gamma\\n\" | fmt -w 10",
+      "requires": [
+        "fmt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "variant",
+      "kind": "parity",
+      "purpose": "Wrap paragraphs to a chosen width.",
+      "script": "printf \"one two\\n\" | fmt -w 5",
+      "requires": [
+        "fmt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

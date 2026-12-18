@@ -282,13 +282,14 @@ fold_builtin (WORD_LIST *list)
     if (list && list->word && strcmp (list->word->word, "--help") == 0
         && bos_gnu_help ("fold"))
         return EXECUTION_SUCCESS;
-    bf_opts o = { .width = 80, .bflag = 0, .sflag = 0 };
+    bf_opts o = { .width = 80, .bflag = 0, .sflag = 0, .cflag = 0 };
     bf_files files = {0};
 
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "--help") == 0) {
-            builtin_usage ();
+            if (!bos_gnu_help ("fold"))
+                builtin_usage ();
             free (files.v);
             return EXECUTION_SUCCESS;
         }

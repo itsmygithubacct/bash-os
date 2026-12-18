@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "nproc",
+  "reference": "Host nproc from GNU coreutils.",
+  "coverage": [
+    "Report the available processor count."
+  ],
+  "exclusions": [
+    "Additional option combinations."
+  ],
+  "cases": [
+    {
+      "id": "direct",
+      "kind": "parity",
+      "purpose": "Report the available processor count.",
+      "script": "nproc --ignore=999999",
+      "requires": [
+        "nproc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "variant",
+      "kind": "parity",
+      "purpose": "Report the available processor count.",
+      "script": "OMP_NUM_THREADS=2 nproc",
+      "requires": [
+        "nproc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

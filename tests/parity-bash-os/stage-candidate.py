@@ -51,7 +51,7 @@ for name in manifest['names']:
 # as bashy-box's wrappers do.
 verb = '/usr/lib/bash-os/coreutils-verb'
 copy(ROOT / 'tests/parity-bash-os/coreutils-verb.sh', verb).chmod(0o755)
-VERBS = ('factor', 'fmt', 'groups', 'install', 'mknod', 'nproc', 'shred', 'shuf', 'tsort', 'yes')
+VERBS = ('factor', 'groups')
 # Debian commands that are another builtin with options: arch (uname -m),
 # dir (ls -C -b) and vdir (ls -l -b).
 alias = '/usr/lib/bash-os/command-alias'
