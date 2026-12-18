@@ -24,11 +24,12 @@ xx_digit (int c)
 /* Addressed rows may patch an existing file. On a pipe, fill forward
    gaps with zero bytes and reject backwards movement. */
 static int
-xx_reverse (FILE *in, FILE *out, int plain, int cols, long base)
+xx_reverse (FILE *in, FILE *out, enum dump_mode mode, int cols, long base)
 {
   char *line = NULL;
   size_t cap = 0;
-  int high = -1, status = 0;
+  int plain = mode == PLAIN, bits = mode == BITS ? 1 : 4;
+  int value = 0, width = 0, status = 0;
   long pos = 0;
   while (getline (&line, &cap, in) >= 0)
     {
@@ -50,22 +51,23 @@ xx_reverse (FILE *in, FILE *out, int plain, int cols, long base)
           pos = target;
           p = end + 1;
           while (*p == ' ') p++;
-          high = -1;
+          width = value = 0;
         }
       for (; *p && (plain || count < cols); p++)
         {
           int d = xx_digit (*p);
-          if (d < 0)
+          if (d < 0 || (bits == 1 && d > 1))
             {
               if (!plain && (*p != ' ' || p[1] == ' ')) break;
               continue;
             }
-          if (high < 0) high = d;
-          else
+          value = (value << bits) | d;
+          width += bits;
+          if (width == 8)
             {
               if (pos == LONG_MAX) { status = 5; break; }
-              fputc (high * 16 + d, out);
-              high = -1;
+              fputc (value, out);
+              width = value = 0;
               count++;
               pos++;
             }
@@ -101,7 +103,7 @@ int
 xxd_builtin (WORD_LIST *list)
 {
   enum dump_mode mode = HEX_ROWS;
-  int reverse = 0, upper = 0, decimal = 0, status = 0;
+  int autoskip = 0, reverse = 0, upper = 0, decimal = 0, status = 0;
   long cols = -1, group = -1, offset = 0, limit = LONG_MAX, bias = 0;
   const char *name = NULL;
   while (list)
@@ -115,6 +117,7 @@ xxd_builtin (WORD_LIST *list)
       if (!strcmp (w, "-v")) { puts ("xxd (bash-os)"); return 0; }
       switch (w[1])
         {
+        case 'a': autoskip = !autoskip; break;
         case 'p': mode = PLAIN; break;
         case 'i': mode = INCLUDE; break;
         case 'b': mode = BITS; break;
@@ -152,7 +155,7 @@ xxd_builtin (WORD_LIST *list)
         }
     }
   if (list && list->next && list->next->next) goto usage;
-  if (reverse && mode != HEX_ROWS && mode != PLAIN) goto usage;
+  if (reverse && mode != HEX_ROWS && mode != PLAIN && mode != BITS) goto usage;
   if (cols < 0 || (!cols && mode != PLAIN))
     cols = mode == PLAIN ? 30 : mode == BITS ? 6 : mode == INCLUDE ? 12 : 16;
   if (cols > 256 && mode != PLAIN && mode != INCLUDE) goto usage;
@@ -192,7 +195,7 @@ xxd_builtin (WORD_LIST *list)
     }
   if (reverse)
     {
-      status = xx_reverse (in, out, mode == PLAIN, mode == PLAIN ? 0 : cols, offset);
+      status = xx_reverse (in, out, mode, mode == PLAIN ? 0 : cols, offset);
       goto done;
     }
   if (offset && fseek (in, offset, offset < 0 ? SEEK_END : SEEK_SET))
@@ -238,16 +241,35 @@ xxd_builtin (WORD_LIST *list)
     }
   else
     {
-      unsigned char row[256];
+      unsigned char row[256], zero[256] = {0};
+      int zeros = 0;
       unsigned long addr = (unsigned long)offset + bias;
       while (limit && !ferror (out))
         {
           size_t n = fread (row, 1, limit < cols ? limit : cols, in);
           if (!n) break;
-          xx_row (out, row, n, cols, group, mode, addr, upper, decimal);
+          if (autoskip && n == (size_t)cols && !memcmp (row, zero, n))
+            {
+              if (!zeros) xx_row (out, row, n, cols, group, mode, addr, upper, decimal);
+              if (zeros < 4) zeros++;
+            }
+          else
+            {
+              if (zeros >= 3) fputs ("*\n", out);
+              else if (zeros == 2)
+                xx_row (out, zero, cols, cols, group, mode, addr - cols, upper, decimal);
+              zeros = 0;
+              xx_row (out, row, n, cols, group, mode, addr, upper, decimal);
+            }
           addr += n;
           limit -= n;
         }
+      /* A final zero row carries the file length for reverse mode. */
+      if (zeros >= 4) fputs ("*\n", out);
+      else if (zeros == 3)
+        xx_row (out, zero, cols, cols, group, mode, addr - 2 * cols, upper, decimal);
+      if (zeros >= 2)
+        xx_row (out, zero, cols, cols, group, mode, addr - cols, upper, decimal);
     }
 done:
   if (ferror (in)) status = 2;
@@ -264,6 +286,7 @@ usage:
 char *xxd_doc[] = {
   "Dump bytes as grouped hex and printable text, or decode with -r.",
   "Use -p for plain hex, -b for bits, -e for little endian or -i for C.",
+  "Use -a to abbreviate runs of zero rows or -r -b to read bit dumps.",
   "Set columns with -c, group size with -g, start with -s and length with -l.",
   (char *)0
 };
