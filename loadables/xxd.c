@@ -79,23 +79,77 @@ xx_reverse (FILE *in, FILE *out, enum dump_mode mode, int cols, long base)
   return status;
 }
 
+struct xx_style {
+  int upper, decimal, ebcdic, color;
+};
+
+/* Display the printable subset of EBCDIC. The three letter ranges in
+   each case are separated by gaps in the encoding. */
+static int
+xx_display (unsigned char c, int ebcdic)
+{
+  if (!ebcdic) return c >= 32 && c <= 126 ? c : 0;
+  if (c >= 0xf0 && c <= 0xf9) return '0' + c - 0xf0;
+  int start = c & 0x40 ? 'A' : 'a';
+  int code = c & ~0x40;
+  if (code >= 0x81 && code <= 0x89) return start + code - 0x81;
+  if (code >= 0x91 && code <= 0x99) return start + 9 + code - 0x91;
+  if (code >= 0xa2 && code <= 0xa9) return start + 18 + code - 0xa2;
+  static const char punct[256] = {
+    [0x40]=' ', [0x4b]='.', [0x4c]='<', [0x4d]='(', [0x4e]='+', [0x4f]='|',
+    [0x50]='&', [0x5a]='!', [0x5b]='$', [0x5c]='*', [0x5d]=')', [0x5e]=';', [0x5f]='~',
+    [0x60]='-', [0x61]='/', [0x6b]=',', [0x6c]='%', [0x6d]='_', [0x6e]='>', [0x6f]='?',
+    [0x79]='`', [0x7a]=':', [0x7b]='#', [0x7c]='@', [0x7d]='\'', [0x7e]='=', [0x7f]='"',
+    [0x9a]='^', [0xad]='[', [0xbd]=']', [0xc0]='{', [0xd0]='}', [0xe0]='\\'
+  };
+  return punct[c];
+}
+
+static void
+xx_color (FILE *out, unsigned char c, int ebcdic)
+{
+  int whitespace = c == '\r' || (ebcdic ? c == 0x05 || c == 0x25 : c == '\t' || c == '\n');
+  int color = xx_display (c, ebcdic) ? 32 : c == 0 ? 37 : c == 255 ? 34
+              : whitespace ? 33 : 31;
+  fprintf (out, "\033[1;%dm", color);
+}
+
 static void
 xx_row (FILE *out, const unsigned char *data, int len, int cols,
-        int group, enum dump_mode mode, unsigned long addr, int upper, int decimal)
+        int group, enum dump_mode mode, unsigned long addr, struct xx_style style)
 {
-  fprintf (out, decimal ? "%08lu: " : "%08lx: ", addr);
-  for (int j = 0; j < cols; j++)
+  fprintf (out, style.decimal ? "%08lu: " : "%08lx: ", addr);
+  int tail = style.color && mode == HEX_ROWS && len < cols;
+  for (int j = 0; j < (tail ? len : cols); j++)
     {
       if (j && j % group == 0) fputc (' ', out);
       int k = mode == LITTLE ? j - j % group + group - 1 - j % group : j;
       if (k >= len) fputs (mode == BITS ? "        " : "  ", out);
       else if (mode == BITS)
         for (int bit = 7; bit >= 0; bit--) fputc ('0' + ((data[k] >> bit) & 1), out);
-      else fprintf (out, upper ? "%02X" : "%02x", data[k]);
+      else
+        {
+          if (style.color) xx_color (out, data[k], style.ebcdic);
+          fprintf (out, style.upper ? "%02X" : "%02x", data[k]);
+          if (style.color) fputs ("\033[0m", out);
+        }
     }
-  fputs ("  ", out);
+  if (tail)
+    {
+      int gaps = (cols - 1) / group - (len - 1) / group;
+      int boundary = len % group == 0;
+      fprintf (out, "%*s", cols - len + gaps + boundary, "");
+      for (int j = len; j < cols; j++) fputs ("\033[1;31m \033[0m", out);
+      if (boundary) fputc (' ', out);
+    }
+  if (!tail || len % group) fputs ("  ", out);
   for (int j = 0; j < len; j++)
-    fputc (data[j] >= 32 && data[j] <= 126 ? data[j] : '.', out);
+    {
+      int c = xx_display (data[j], style.ebcdic);
+      if (style.color) xx_color (out, data[j], style.ebcdic);
+      fputc (c ? c : '.', out);
+      if (style.color) fputs ("\033[0m", out);
+    }
   fputc ('\n', out);
 }
 
@@ -103,7 +157,8 @@ int
 xxd_builtin (WORD_LIST *list)
 {
   enum dump_mode mode = HEX_ROWS;
-  int autoskip = 0, reverse = 0, upper = 0, decimal = 0, status = 0;
+  struct xx_style style = {0};
+  int autoskip = 0, reverse = 0, status = 0;
   long cols = -1, group = -1, offset = 0, limit = LONG_MAX, bias = 0;
   const char *name = NULL;
   while (list)
@@ -122,10 +177,11 @@ xxd_builtin (WORD_LIST *list)
         case 'i': mode = INCLUDE; break;
         case 'b': mode = BITS; break;
         case 'e': mode = LITTLE; break;
-        case 'u': upper = 1; break;
+        case 'E': style.ebcdic = 1; break;
+        case 'u': style.upper = 1; break;
         case 'r': reverse = 1; break;
-        case 'd': decimal = 1; break;
-        case 'c': case 'g': case 'l': case 's': case 'o': case 'n':
+        case 'd': style.decimal = 1; break;
+        case 'R': case 'c': case 'g': case 'l': case 's': case 'o': case 'n':
           {
             const char *arg = w + 2;
             if (!*arg || !strcmp (w, "-cols") || !strcmp (w, "-seek")
@@ -135,6 +191,14 @@ xxd_builtin (WORD_LIST *list)
                 if (!list) goto usage;
                 arg = list->word->word;
                 list = list->next;
+              }
+            if (w[1] == 'R')
+              {
+                if (!strcmp (arg, "always")) style.color = 1;
+                else if (!strcmp (arg, "never")) style.color = 0;
+                else if (!strcmp (arg, "auto")) style.color = -1;
+                else goto usage;
+                break;
               }
             if (w[1] == 'n') { name = arg; break; }
             char *end;
@@ -193,6 +257,7 @@ xxd_builtin (WORD_LIST *list)
           return 3;
         }
     }
+  if (style.color < 0) style.color = isatty (fileno (out)) && !getenv ("NO_COLOR");
   if (reverse)
     {
       status = xx_reverse (in, out, mode, mode == PLAIN ? 0 : cols, offset);
@@ -228,7 +293,7 @@ xxd_builtin (WORD_LIST *list)
               if (n && n % cols == 0) fputc ('\n', out);
               fputs (n % cols ? " 0x" : "  0x", out);
             }
-          fprintf (out, upper ? "%02X" : "%02x", c);
+          fprintf (out, style.upper ? "%02X" : "%02x", c);
           n++;
           if (mode == PLAIN && cols && n % cols == 0) fputc ('\n', out);
         }
@@ -250,16 +315,16 @@ xxd_builtin (WORD_LIST *list)
           if (!n) break;
           if (autoskip && n == (size_t)cols && !memcmp (row, zero, n))
             {
-              if (!zeros) xx_row (out, row, n, cols, group, mode, addr, upper, decimal);
+              if (!zeros) xx_row (out, row, n, cols, group, mode, addr, style);
               if (zeros < 4) zeros++;
             }
           else
             {
               if (zeros >= 3) fputs ("*\n", out);
               else if (zeros == 2)
-                xx_row (out, zero, cols, cols, group, mode, addr - cols, upper, decimal);
+                xx_row (out, zero, cols, cols, group, mode, addr - cols, style);
               zeros = 0;
-              xx_row (out, row, n, cols, group, mode, addr, upper, decimal);
+              xx_row (out, row, n, cols, group, mode, addr, style);
             }
           addr += n;
           limit -= n;
@@ -267,9 +332,9 @@ xxd_builtin (WORD_LIST *list)
       /* A final zero row carries the file length for reverse mode. */
       if (zeros >= 4) fputs ("*\n", out);
       else if (zeros == 3)
-        xx_row (out, zero, cols, cols, group, mode, addr - 2 * cols, upper, decimal);
+        xx_row (out, zero, cols, cols, group, mode, addr - 2 * cols, style);
       if (zeros >= 2)
-        xx_row (out, zero, cols, cols, group, mode, addr - cols, upper, decimal);
+        xx_row (out, zero, cols, cols, group, mode, addr - cols, style);
     }
 done:
   if (ferror (in)) status = 2;
@@ -287,6 +352,7 @@ char *xxd_doc[] = {
   "Dump bytes as grouped hex and printable text, or decode with -r.",
   "Use -p for plain hex, -b for bits, -e for little endian or -i for C.",
   "Use -a to abbreviate runs of zero rows or -r -b to read bit dumps.",
+  "Use -E for EBCDIC text and -R always, never or auto for color.",
   "Set columns with -c, group size with -g, start with -s and length with -l.",
   (char *)0
 };

@@ -6,7 +6,7 @@
     "Hex and binary rows, reverse conversion, C output and offsets."
   ],
   "exclusions": [
-    "Color and EBCDIC."
+    "Terminal-dependent automatic color selection."
   ],
   "cases": [
     {
@@ -201,6 +201,50 @@
       "kind": "parity",
       "purpose": "Compare trailing-zeros behavior with host xxd.",
       "script": "printf \"\\0\\0\\0\\0\" | xxd -a -c1",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "ebcdic",
+      "kind": "parity",
+      "purpose": "Compare ebcdic display with host xxd.",
+      "script": "printf \"\\301\\302\\303\\100\\361\" | xxd -E",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "color",
+      "kind": "parity",
+      "purpose": "Compare color display with host xxd.",
+      "script": "printf abc | xxd -c4 -R always",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "no-color",
+      "kind": "parity",
+      "purpose": "Compare no-color display with host xxd.",
+      "script": "printf abc | xxd -R never",
+      "requires": [
+        "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "ebcdic-color",
+      "kind": "parity",
+      "purpose": "Check EBCDIC whitespace coloring.",
+      "script": "printf \"\\005\\045\\015\\301\" | xxd -c4 -E -R always",
       "requires": [
         "xxd"
       ],
