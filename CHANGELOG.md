@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `tar -a` and `--auto-compress` choose gzip, bzip2, or xz from the archive suffix when creating. A recognized suffix replaces `-z`, `-j`, or `-J`. A name without one of those suffixes keeps an explicit compressor, or is stored uncompressed.
 - `tar -J` and `--xz` read and write xz archives. An xz file is recognized when it is read, as gzip and bzip2 files are.
 - `shred` extends a regular file to the next multiple of its block size. `-x` keeps the exact length, and `-s` writes the given number of bytes.
 - `uptime -p` counts weeks, years, and decades and omits a unit that is not present, including a leftover of exactly 60 seconds.

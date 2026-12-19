@@ -94,6 +94,30 @@
       ]
     },
     {
+      "id": "auto-compress-by-suffix",
+      "kind": "parity",
+      "purpose": "tar -a and --auto-compress select gzip, bzip2 or xz from the archive suffix on create. A recognized suffix replaces an explicit compressor. Other names stay uncompressed, or keep an explicit compressor. Archive bytes are removed because the encodings may differ.",
+      "script": "mkdir source sub\nprintf 'auto\\n' > source/data\ntar -caf archive.tar.xz -C source data\ntar -tf archive.tar.xz\ntar -xOf archive.tar.xz data\nrm archive.tar.xz\ntar --auto-compress -cf archive.tgz -C source data\ntar -tf archive.tgz\nrm archive.tgz\ntar -caf archive.tar.bz2 -C source data\ntar -tjf archive.tar.bz2\nrm archive.tar.bz2\ntar -caf archive.tar -C source data\ntar -tf archive.tar\ntar -xOf archive.tar data\nrm archive.tar\ntar -caf plain.dat -C source data\ntar -tf plain.dat\nrm plain.dat\ntar -caf UPPER.TAR.GZ -C source data\ntar -tf UPPER.TAR.GZ\nrm UPPER.TAR.GZ\ntar -caf sub/nested.tar.gz -C source data\ntar -tzf sub/nested.tar.gz\nrm sub/nested.tar.gz\ntar -caJf forced.gz -C source data\ntar -tzf forced.gz\nrm forced.gz\ntar -cazf kept.dat -C source data\ntar -tzf kept.dat\nrm kept.dat\ntar -caf archive.lzma -C source data\ntar -tJf archive.lzma\nrm archive.lzma",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "mkdir",
+        "rm",
+        "tar"
+      ]
+    },
+    {
+      "id": "auto-compress-rejects-argument",
+      "kind": "parity",
+      "purpose": "--auto-compress takes no value. GNU tar rejects --auto-compress=1 with status 64.",
+      "script": "tar --auto-compress=1 -cf archive.tar f",
+      "expected_status": 64,
+      "stderr": "exact",
+      "requires": [
+        "tar"
+      ]
+    },
+    {
       "id": "xz-create-list-extract",
       "kind": "parity",
       "purpose": "tar -J and --xz write and read an xz archive. A file is recognized without -J. The archive bytes are removed because the xz encoding may differ.",
