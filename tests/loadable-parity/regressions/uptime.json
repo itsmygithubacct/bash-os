@@ -3,7 +3,8 @@
   "loadable": "uptime",
   "reference": "procps-ng uptime, run by the harness with Bash as the reference shell and LC_ALL=C; only usage errors are compared (status recorded on stdout, stderr bytes), since the uptime itself differs between runs.",
   "coverage": [
-    "Pass 8 (G119, G120): unknown options and operands print the procps message and usage with status 1."
+    "Pass 8 (G119, G120): unknown options and operands print the procps message and usage with status 1.",
+    "Pretty form: a unit counts only when the seconds left are longer than it, a zero count is omitted, and exactly 60 leftover seconds is not a minute."
   ],
   "exclusions": [],
   "cases": [
@@ -39,6 +40,15 @@
       "script": "rc=0\nuptime x 2> err.out || rc=$?\nhead -n 3 err.out >&2; rm -f err.out\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "pretty-strict-units",
+      "kind": "contract",
+      "purpose": "A unit counts only when the seconds left are longer than that unit. Exactly 60 seconds is 'up ' with no duration. An exact hour is 60 minutes, an exact day is 24 hours, and an exact week is not a week. Years and decades follow the same rule, and a zero count is omitted except leftover seconds under 60.",
+      "script": "export BASHOS_PROC_ROOT=.\nshow() { printf '%s 0\\n' \"$1\" > uptime; uptime -p; }\nshow 60\nshow 60.1\nshow 3600\nshow 3600.1\nshow 3660\nshow 3661\nshow 86400\nshow 86400.9\nshow 86460\nshow 172800\nshow 604800\nshow 691200\nshow 691260\nshow 694800\nshow 31536000\nshow 31536001\nshow 315360000\nshow 315360001\nshow 630720000",
+      "expected_status": 0,
+      "stdout": "up \nup 1 minute\nup 60 minutes\nup 1 hour, 0 minutes\nup 1 hour\nup 1 hour, 1 minute\nup 24 hours, 0 minutes\nup 1 day, 0 minutes\nup 1 day\nup 2 days, 0 minutes\nup 7 days, 0 minutes\nup 1 week, 24 hours, 0 minutes\nup 1 week, 1 day\nup 1 week, 1 day, 60 minutes\nup 52 weeks, 24 hours, 0 minutes\nup 1 year, 0 minutes\nup 10 years, 0 minutes\nup 1 decade, 0 minutes\nup 2 decades, 0 minutes\n",
+      "stderr": "empty"
     }
   ]
 }

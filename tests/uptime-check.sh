@@ -36,6 +36,31 @@ gotp=$(BASHOS_PROC_ROOT=$d/proc "$BX" -c 'PATH=; uptime -p')
   && ok "uptime -p pretty from fixture 90061s" \
   || no "uptime -p '$gotp'"
 
+# A unit counts only when the seconds left are longer than that unit.
+# Exactly 60 seconds left is not a minute. A zero count is omitted,
+# except leftover seconds under 60, which are "0 minutes".
+checkp() {
+  printf '%s 0\n' "$1" > "$d/proc/uptime"
+  gotp=$(BASHOS_PROC_ROOT=$d/proc "$BX" -c 'PATH=; uptime -p')
+  [[ $gotp == "$2" ]] && ok "uptime -p $1" || no "uptime -p $1 '$gotp' want '$2'"
+}
+checkp 60 'up '
+checkp 60.1 'up 1 minute'
+checkp 3600 'up 60 minutes'
+checkp 3660 'up 1 hour'
+checkp 86400 'up 24 hours, 0 minutes'
+checkp 86460 'up 1 day'
+checkp 172800 'up 2 days, 0 minutes'
+checkp 604800 'up 7 days, 0 minutes'
+checkp 691200 'up 1 week, 24 hours, 0 minutes'
+checkp 691260 'up 1 week, 1 day'
+checkp 694800 'up 1 week, 1 day, 60 minutes'
+checkp 31536000 'up 52 weeks, 24 hours, 0 minutes'
+checkp 31536001 'up 1 year, 0 minutes'
+checkp 315360000 'up 10 years, 0 minutes'
+checkp 315360001 'up 1 decade, 0 minutes'
+checkp 630720000 'up 2 decades, 0 minutes'
+
 BASHOS_PROC_ROOT=$d/proc "$BX" -c 'PATH=; uptime' >"$d/def" 2>"$d/def.err"; rc=$?
 [[ $rc == 0 && -s $d/def ]] && grep -q 'load average:' "$d/def" \
   && ok "default uptime exits 0 with load average" \

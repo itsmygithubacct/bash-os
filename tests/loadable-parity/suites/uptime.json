@@ -5,7 +5,7 @@
   "coverage": [
     "GNU uptime -s parity in UTC",
     "Bash builtin type and help metadata, plus the documented version string",
-    "Pretty output at minute/hour boundaries and for singular/plural day forms",
+    "Pretty output at minute, hour, day and week boundaries, omitting a unit that is not present",
     "Fixture btime parsing after a long /proc/stat line and the missing-btime fallback",
     "Missing uptime input, unknown option, and unexpected operand errors"
   ],
@@ -46,19 +46,19 @@
     {
       "id": "pretty-unit-boundaries",
       "kind": "contract",
-      "purpose": "Check seconds below a minute, singular and plural minute labels, and the transition to one hour using small deterministic proc uptime fixtures.",
+      "purpose": "Check seconds below a minute, an exact minute (no duration), 59 minutes, and an exact hour (60 minutes).",
       "script": "export BASHOS_PROC_ROOT=.\nprintf '59.99 0.00\\n' > uptime\nuptime -p\nprintf '60.00 0.00\\n' > uptime\nuptime -p\nprintf '3599.99 0.00\\n' > uptime\nuptime -p\nprintf '3600.00 0.00\\n' > uptime\nuptime -p",
       "expected_status": 0,
-      "stdout": "up 0 minutes\nup 1 minute\nup 59 minutes\nup 1 hour, 0 minutes\n",
+      "stdout": "up 0 minutes\nup \nup 59 minutes\nup 60 minutes\n",
       "stderr": "empty"
     },
     {
       "id": "pretty-day-forms",
       "kind": "contract",
-      "purpose": "Check day, hour, and minute fields including singular day wording and plural days with zero-valued smaller units.",
+      "purpose": "Check a day with an hour and a minute, and two exact days, which keep the zero minutes and omit the zero hours.",
       "script": "export BASHOS_PROC_ROOT=.\nprintf '90061.00 10.00\\n' > uptime\nuptime -p\nprintf '172800.00 20.00\\n' > uptime\nuptime -p",
       "expected_status": 0,
-      "stdout": "up 1 day, 1 hour, 1 minute\nup 2 days, 0 hours, 0 minutes\n",
+      "stdout": "up 1 day, 1 hour, 1 minute\nup 2 days, 0 minutes\n",
       "stderr": "empty"
     },
     {

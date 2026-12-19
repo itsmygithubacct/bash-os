@@ -3,7 +3,7 @@
  *
  *   uptime [-p] [-s] [-h|--help|-V|--version]
  *
- *   -p   pretty: "up X hours, Y minutes"
+ *   -p   pretty: "up 1 week, 2 days, 3 hours, 4 minutes"
  *   -s   since: print boot time as YYYY-MM-DD HH:MM:SS
  *   -h   help
  *   -V   version
@@ -202,17 +202,46 @@ uptime_builtin (WORD_LIST *list)
         return EXECUTION_SUCCESS;
     }
     if (pretty) {
-        if (days > 0)
-            printf ("up %ld day%s, %ld hour%s, %ld minute%s\n",
-                    days, days == 1 ? "" : "s",
-                    hh, hh == 1 ? "" : "s",
-                    mm, mm == 1 ? "" : "s");
-        else if (hh > 0)
-            printf ("up %ld hour%s, %ld minute%s\n",
-                    hh, hh == 1 ? "" : "s",
-                    mm, mm == 1 ? "" : "s");
-        else
-            printf ("up %ld minute%s\n", mm, mm == 1 ? "" : "s");
+        /* A unit is counted only when the seconds still left are longer
+           than that unit, and those seconds are then removed. A count of
+           zero is left out. Less than 60 seconds left, with no minute
+           counted, is "0 minutes". Exactly 60 seconds left is not a
+           minute, so 60 seconds alone is "up ". */
+        static const double unit[] = {
+            60.0 * 60 * 24 * 365 * 10,
+            60.0 * 60 * 24 * 365,
+            60.0 * 60 * 24 * 7,
+            60.0 * 60 * 24,
+            60.0 * 60,
+            60.0
+        };
+        static const char *one[] = {
+            "decade", "year", "week", "day", "hour", "minute"
+        };
+        static const char *many[] = {
+            "decades", "years", "weeks", "days", "hours", "minutes"
+        };
+        double left = up_secs;
+        long count[6];
+        int i, any = 0;
+
+        for (i = 0; i < 6; i++) {
+            count[i] = 0;
+            if (left > unit[i]) {
+                count[i] = (long) (left / unit[i]);
+                left -= (double) count[i] * unit[i];
+            }
+        }
+        fputs ("up ", stdout);
+        for (i = 0; i < 6; i++) {
+            int show = count[i] > 0 || (i == 5 && left < 60.0);
+            if (!show)
+                continue;
+            printf ("%s%ld %s", any ? ", " : "", count[i],
+                    count[i] == 1 ? one[i] : many[i]);
+            any = 1;
+        }
+        putchar ('\n');
         return EXECUTION_SUCCESS;
     }
 

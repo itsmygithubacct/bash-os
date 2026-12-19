@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `uptime -p` counts weeks, years, and decades and omits a unit that is not present, including a leftover of exactly 60 seconds.
 - `cp` to a trailing-slash path keeps "No such file or directory" when an earlier component is missing. "Not a directory" is only for a parent that exists.
 - `mv` across file systems reports a destination it cannot remove, including a name that is not there on a read-only file system, with Debian's message and status.
 - `chroot` runs a command with a new root directory. A missing root, a root that is not the old `/` with `--skip-chdir`, and a missing command use Debian's messages and status.
