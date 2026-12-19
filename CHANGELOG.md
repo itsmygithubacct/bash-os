@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `shred` extends a regular file to the next multiple of its block size. `-x` keeps the exact length, and `-s` writes the given number of bytes.
 - `uptime -p` counts weeks, years, and decades and omits a unit that is not present, including a leftover of exactly 60 seconds.
 - `cp` to a trailing-slash path keeps "No such file or directory" when an earlier component is missing. "Not a directory" is only for a parent that exists.
 - `mv` across file systems reports a destination it cannot remove, including a name that is not there on a read-only file system, with Debian's message and status.

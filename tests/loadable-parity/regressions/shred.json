@@ -3,7 +3,8 @@
   "loadable": "shred",
   "reference": "Host shred from GNU coreutils.",
   "coverage": [
-    "Overwrite file contents and optionally remove the file."
+    "Overwrite file contents and optionally remove the file.",
+    "A regular file grows to the next multiple of its block size unless -x or -s says otherwise."
   ],
   "exclusions": [
     "Additional option combinations."
@@ -17,6 +18,18 @@
       "requires": [
         "shred",
         "xxd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "round-to-block",
+      "kind": "parity",
+      "purpose": "Without -x, a regular file is overwritten out to the next multiple of its block size. -x keeps the exact length, an empty file stays empty, and -s writes that many bytes without rounding.",
+      "script": "printf secret > f\nshred -n 0 -z f\nwc -c < f\nprintf secret > g\nshred -n 0 -z -x g\nwc -c < g\n: > e\nshred -n 0 -z e\nwc -c < e\nprintf secret > h\nshred -n 0 -z -s 10 h\nwc -c < h\ndd if=/dev/zero of=big bs=1 count=1 seek=4096 status=none\nshred -n 0 -z big\nwc -c < big",
+      "requires": [
+        "shred",
+        "dd"
       ],
       "expected_status": 0,
       "stderr": "empty"

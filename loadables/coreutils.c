@@ -4485,8 +4485,8 @@ bcu_nproc_cmd (WORD_LIST *list)
  *                          the directory after each rename)
  *   -v, --verbose          report each pass and removal step on stderr
  *   -f, --force            make the file writable first if needed
- *   -x, --exact            exact size (also the default)
- *   -s SZ, --size=SZ       treat file as SZ bytes long
+ *   -x, --exact            do not round a regular file up to its block size
+ *   -s SZ, --size=SZ       write SZ bytes; this length is not rounded
  * =================================================================== */
 
 /* GNU's plain "shred: message" (see bcu_bad_option). */
@@ -4563,7 +4563,7 @@ bcu_shred_remove (const char *path, int how, int verbose)
 
 static int
 bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
-               long long fixed_size, int verbose, int force)
+               long long fixed_size, int verbose, int force, int exact)
 {
   int fd = open (path, O_WRONLY);
   if (fd < 0 && force && errno == EACCES)
@@ -4582,6 +4582,18 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
       struct stat st;
       if (fstat (fd, &st) < 0) { close (fd); builtin_error ("fstat: %s", strerror (errno)); return EXECUTION_FAILURE; }
       sz = st.st_size;
+      /* A regular file is overwritten out to the next multiple of its
+         block size, unless -x says to keep the exact length. A size
+         given with -s is already final. Zero is already a multiple. */
+      if (!exact && S_ISREG (st.st_mode) && st.st_blksize > 1 && sz > 0)
+        {
+          off_t blk = (off_t) st.st_blksize;
+          off_t rem = sz % blk;
+          off_t add = blk - rem;
+          if (rem && (unsigned long long) sz
+                     <= (unsigned long long) LLONG_MAX - (unsigned long long) add)
+            sz += add;
+        }
     }
   unsigned char *buf = xmalloc (BUFSZ);
   if (!buf) { close (fd); return EXECUTION_FAILURE; }
@@ -4631,7 +4643,7 @@ static int
 bcu_shred_run (WORD_LIST *list)
 {
   int passes = 3, zero_pass = 0, remove_how = BCU_RM_NONE, verbose = 0, force = 0;
-  int options_done = 0;
+  int exact = 0, options_done = 0;
   long long fixed_size = -1;
   WORD_LIST *files __attribute__((cleanup(bcu_free_nodes))) = NULL;
   WORD_LIST *files_tail = NULL;
@@ -4659,7 +4671,7 @@ bcu_shred_run (WORD_LIST *list)
               puts ("-u or --remove[=unlink|wipe|wipesync] removes them; -v reports progress.");
               return EXECUTION_SUCCESS;
             }
-          if (!eq && strcmp (a, "--exact") == 0) continue;
+          if (!eq && strcmp (a, "--exact") == 0) { exact = 1; continue; }
           if (!eq && strcmp (a, "--zero") == 0) { zero_pass = 1; continue; }
           if (!eq && strcmp (a, "--verbose") == 0) { verbose = 1; continue; }
           if (!eq && strcmp (a, "--force") == 0) { force = 1; continue; }
@@ -4688,7 +4700,7 @@ bcu_shred_run (WORD_LIST *list)
         {
           switch (*p)
             {
-            case 'x': continue;
+            case 'x': exact = 1; continue;
             case 'z': zero_pass = 1; continue;
             case 'u': remove_how = BCU_RM_WIPESYNC; continue;
             case 'v': verbose = 1; continue;
@@ -4719,7 +4731,7 @@ bcu_shred_run (WORD_LIST *list)
 
   int rc = EXECUTION_SUCCESS;
   for (WORD_LIST *w = files; w; w = w->next)
-    if (bcu_shred_one (w->word->word, passes, zero_pass, remove_how, fixed_size, verbose, force) != EXECUTION_SUCCESS)
+    if (bcu_shred_one (w->word->word, passes, zero_pass, remove_how, fixed_size, verbose, force, exact) != EXECUTION_SUCCESS)
       rc = EXECUTION_FAILURE;
 
   return rc;
