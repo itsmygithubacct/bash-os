@@ -58,6 +58,7 @@ bashmount|bashmount [-t TYPE] [-o OPTS] [-B|-R|--remount|-u|-l|--mountpoint|--fi
 bashlogger|bashlogger [-i] [-t TAG] [-p PRI] [MESSAGE...]
 bashsyslogd|bashsyslogd
 ls|ls [OPTION]... [FILE]...
+dircolors|dircolors [OPTION]... [FILE]
 cp|cp [-abdfilnprRsTuvx] [-HLP] [-S SUFFIX] SRC... DST
 mv|mv SRC... DST
 touch|touch FILE...

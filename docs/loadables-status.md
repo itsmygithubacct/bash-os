@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **325 loadables** (302 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 325 full-catalog entries.
+Full catalog: **326 loadables** (303 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 326 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 77 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 78 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **77 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **78 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 111 |
-| device | 186 |
-| server | 246 |
-| desktop | 185 |
-| full | 325 |
+| core | 112 |
+| device | 187 |
+| server | 247 |
+| desktop | 186 |
+| full | 326 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -253,6 +253,7 @@ separate package. Fixture tests use a stand-in
 | [`dhcpd6`](../loadables/dhcpd6.c) | S F | [Contract](../tests/network-smoke.py) | —; kea-dhcp6 (missing) | 20.798 / — / —; [dhcpd6-respond](#case-dhcpd6-respond), 110 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`dialog`](../loadables/dialog.c) | T F | [Contract](../tests/helper-smoke.py); [S](../tests/helper-sanitize.sh) | —; dialog (missing) | 101.396 / — / —; [dialog](#case-dialog), 4 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`diff`](../loadables/diff.c) | C D S T F | [Parity](../tests/diff-safety.py); [limited](#scope-notes); [S](../tests/core-io-sanitize.sh) | diff; diff | 53.559 / 45.836 / 30.127; [diff](#case-diff), 24 passes | P3 | Retain whole-input and quadratic worst-case time/saved-trace limits; directory comparisons and broader GNU options remain outside this scope. |
+| [`dircolors`](../loadables/dircolors.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/dircolors.json) | —; dircolors (missing) | N/M | P3 | Add a matched workload and timing. |
 | `dirname`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/dirname.json) | dirname; dirname | 4.278 / 89.054 / 80.979; [dirname](#case-dirname), 118 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`dmesg`](../loadables/dmesg.c) | D S F | [Contract](../tests/dmesg-fixture.py); [S](../tests/system-process-sanitize.sh) | dmesg; dmesg | 67.456 / — / —; [dmesg-kmsgfixture](#case-dmesg-kmsgfixture), 21 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`dmsetup`](../loadables/dmsetup.c) | D S F | [Contract](../docs/opus-dmsetup.md); [limited](#scope-notes); [S](../tests/opus-dmsetup-ioctl.py) | —; dmsetup | N/M | P3 | The suite issues no ioctl on a host device-mapper node; actual-device qualification remains. Historical measurements keep their original source provenance. |

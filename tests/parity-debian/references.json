@@ -51,6 +51,7 @@
         "nl",
         "od",
         "date",
+        "dircolors",
         "env",
         "truncate",
         "fold",

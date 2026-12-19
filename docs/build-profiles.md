@@ -9,11 +9,11 @@ choice, not a runtime disable list.
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,364,160 | GNU Bash alone |
 | 1 | `pure` | 28 | 1,447,520 | Small baseline of POSIX utilities |
-| 2 | `core` | 111 | 2,067,616 | Everyday files, text processing and processes |
-| 3 | `device` | 186 | 2,734,528 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 246 | — | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 185 | — | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 325 | — | Standard collection; optional integrations selected separately |
+| 2 | `core` | 112 | 2,067,616 | Everyday files, text processing and processes |
+| 3 | `device` | 187 | 2,734,528 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 247 | — | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 186 | — | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 326 | — | Standard collection; optional integrations selected separately |
 
 Sizes are historical stripped x86-64 builds with GCC 14.2 and the default flags. See the
 [benchmarks](../bench/README.md) for static sizes, startup and resident memory.

@@ -22,6 +22,7 @@ date: date= file= reference= resolution set= universal utc version help
 dd: version help
 df: portability
 diff: context[=] exclude= exclude-from= ifdef= ignore-file-name-case ignore-matching-lines= label no-ignore-file-name-case palette= show-function-line= starting-file= tabsize= unified[=] width=
+dircolors: bourne-shell c-shell sh csh print-database print-ls-colors help version
 dirname: version zero help
 dmesg: decode file version help
 du: apparent-size block-size= bytes dereference dereference-args exclude-from= human-readable max-depth= no-dereference null one-file-system si summarize threshold= time= total

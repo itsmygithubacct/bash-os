@@ -16,6 +16,7 @@
       "bashclear",
       "clear",
       "ls",
+      "dircolors",
       "cp",
       "mv",
       "touch",
