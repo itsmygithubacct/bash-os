@@ -86,6 +86,15 @@
       "stderr": "exact"
     },
     {
+      "id": "signed-size",
+      "kind": "parity",
+      "purpose": "A leading plus is part of the size. A leading minus is not a size.",
+      "requires": ["stdbuf", "true", "printenv"],
+      "script": "stdbuf -o +1 printenv _STDBUF_O\nstdbuf -o +1K true\nset +e\nstdbuf -o -1 true\nst=$?\nset -e\ntest \"$st\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "stdin-line",
       "kind": "parity",
       "purpose": "Line buffering is rejected for standard input.",

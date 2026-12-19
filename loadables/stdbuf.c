@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include <string.h>
 #include <errno.h>
+#include <locale.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -59,8 +60,9 @@ stdbuf_power (char unit)
     }
 }
 
-/* 0 and a decimal size, or -1 when MODE is not a size. *overflow is set
-   when the size does not fit in uintmax_t. "L" is handled by the caller. */
+/* 0 and a decimal size, or -1 when MODE is not a size. A single leading
+   '+' is allowed. *overflow is set when the size does not fit in
+   uintmax_t. "L" and a leading '-' are handled by the caller. */
 static int
 stdbuf_size (const char *text, char *out, size_t outlen, int *overflow)
 {
@@ -69,7 +71,11 @@ stdbuf_size (const char *text, char *out, size_t outlen, int *overflow)
     int digits = 0, power, binary = 1, big = 0;
     uintmax_t scale = 1, base;
     *overflow = 0;
-    if (!p || *p < '0' || *p > '9')
+    if (!p)
+        return -1;
+    if (*p == '+')
+        p++;
+    if (*p < '0' || *p > '9')
         return -1;
     while (*p >= '0' && *p <= '9') {
         unsigned d = (unsigned) (*p - '0');
@@ -119,14 +125,42 @@ stdbuf_size (const char *text, char *out, size_t outlen, int *overflow)
     return 0;
 }
 
+/* Debian stdbuf is a new process. Selecting C.UTF-8 opens the locale
+   directory of that spelling, misses it, and then uses C.utf8. The
+   missed open stays in errno, and a mode that starts with '-' is
+   reported with that error. Other locales do not leave it behind. */
+static int
+stdbuf_dash_errno (void)
+{
+    const char *loc = setlocale (LC_CTYPE, NULL);
+
+    if (!loc || strcmp (loc, "C.UTF-8") != 0)
+        return 0;
+    if (access ("/usr/lib/locale/C.UTF-8/LC_CTYPE", R_OK) == 0)
+        return 0;
+    if (access ("/usr/lib/locale/C.utf8/LC_CTYPE", R_OK) != 0)
+        return 0;
+    return ENOENT;
+}
+
 static int
 stdbuf_mode (const char *text, char *out, size_t outlen)
 {
     int overflow = 0;
-    char *quoted;
+    const char *quoted;
     if (text && text[0] == 'L' && text[1] == '\0') {
         snprintf (out, outlen, "L");
         return 0;
+    }
+    if (text && text[0] == '-') {
+        int err = stdbuf_dash_errno ();
+        quoted = bos_q (text);
+        if (err)
+            builtin_error ("invalid mode %s: %s", quoted ? quoted : text,
+                           strerror (err));
+        else
+            builtin_error ("invalid mode %s", quoted ? quoted : text);
+        return -1;
     }
     if (stdbuf_size (text, out, outlen, &overflow) == 0)
         return 0;
@@ -136,7 +170,6 @@ stdbuf_mode (const char *text, char *out, size_t outlen)
                        strerror (EOVERFLOW));
     else
         builtin_error ("invalid mode %s", quoted ? quoted : text);
-    free (quoted);
     return -1;
 }
 
