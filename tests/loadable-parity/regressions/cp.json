@@ -809,6 +809,17 @@
         "ln",
         "readlink"
       ]
+    },
+    {
+      "id": "trailing-slash-missing-component",
+      "kind": "parity",
+      "purpose": "A trailing slash is 'Not a directory' when the parent exists, and 'No such file or directory' when an earlier component is missing.",
+      "requires": [
+        "cp"
+      ],
+      "script": "printf x > f\ncp f /no/such/ || e1=$?\ncp f no/such/x/ || e2=$?\ncp f missing/ || e3=$?\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

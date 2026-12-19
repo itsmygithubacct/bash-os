@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `cp` to a trailing-slash path keeps "No such file or directory" when an earlier component is missing. "Not a directory" is only for a parent that exists.
 - `mv` across file systems reports a destination it cannot remove, including a name that is not there on a read-only file system, with Debian's message and status.
 - `chroot` runs a command with a new root directory. A missing root, a root that is not the old `/` with `--skip-chdir`, and a missing command use Debian's messages and status.
 - `stdbuf` accepts a size written with a leading plus. A mode that starts with '-' is rejected, and in the C.UTF-8 locale the message includes the error left by selecting that locale, as on Debian.

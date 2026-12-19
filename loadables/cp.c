@@ -872,7 +872,10 @@ cp_regular (cp_ctx *c, const char *src, const char *dst, const struct stat *ss,
         if (dfd < 0) {
             int e = errno;
             size_t len = strlen (dst);
-            if (len && dst[len - 1] == '/' && (e == EISDIR || e == ENOENT))
+            /* Creating "name/" fails with EISDIR when the parent exists;
+               that is "not a directory". A missing earlier component is
+               ENOENT and stays "no such file". */
+            if (len && dst[len - 1] == '/' && e == EISDIR)
                 e = ENOTDIR;
             cp_err (e, "cannot create regular file %s", cp_q (dst));
             close (sfd);
