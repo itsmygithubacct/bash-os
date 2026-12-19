@@ -26,6 +26,7 @@
         "sleep",
         "stat",
         "stdbuf",
+        "stty",
         "sync",
         "tee",
         "tty",

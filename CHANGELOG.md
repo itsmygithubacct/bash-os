@@ -10,6 +10,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `ncal`, `ul` and `colcrt`.
 - Command `users`: the login names on one sorted line, from a utmp file or the current login list, as on Debian.
 - Command `stdbuf`: run a command with its input, output or error buffering chosen, as on Debian.
+- Command `stty`: show or change terminal settings, as on Debian. The same code remains available as `bashtermraw stty`.
 - Command `numfmt` on its own, as on Debian, where it was only `coreutils numfmt`.
 - Command `basenc`: base64, base64url, base32, base32hex, base16, base2 and Z85, as on Debian.
 - Commands `sum`, `sha1sum`, `sha224sum`, `sha384sum`, `sha512sum`, `b2sum` and `base32`, as on Debian, sharing the cksum, sha256sum and basenc code.

@@ -77,6 +77,7 @@ sort: batch-size= check[=] compress-program= dictionary-order field-separator= f
 split: bytes= line-bytes= lines= number= separator= suffix-length= version help
 stat: format= version help
 stdbuf: input= output= error= help version
+stty: all save file= help version
 strings: bytes= encoding= output-separator= radix= unicode=
 swapoff: all verbose version help
 swapon: bytes noheadings priority raw show[=] summary version help

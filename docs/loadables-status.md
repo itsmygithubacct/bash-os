@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **324 loadables** (301 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 324 full-catalog entries.
+Full catalog: **325 loadables** (302 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 325 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 76 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 77 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **76 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **77 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 111 |
-| device | 185 |
-| server | 245 |
+| device | 186 |
+| server | 246 |
 | desktop | 185 |
-| full | 324 |
+| full | 325 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -432,6 +432,7 @@ separate package. Fixture tests use a stand-in
 | `strftime`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/strftime.json) | date; date / Bash printf | 3.884 / 95.763 / 77.586; [strftime](#case-strftime), 127 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`strings`](../loadables/strings.c) | C D S T F | [Parity](../tests/text-tools-parity.sh) | strings; strings | 31.086 / 89.794 / 135.007; [strings](#case-strings), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | `strptime`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/strptime.json) | —; Python datetime.strptime | 6.371 / 100.038 / 81.646; [strptime](#case-strptime), 99 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`stty`](../loadables/stty.c) | D S F | [Parity](../tests/loadable-parity/regressions/stty.json) | stty; stty | N/M | P3 | Add a matched workload and timing. |
 | [`su`](../loadables/su.c) | S F | [Contract](../docs/sol-doas.md); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | su; su | N/M | P3 | Do not report an authentication result that did not run. Live /dev/bashos-auth mint/consume and the privileged target transition were not performed. No new timing claim. |
 | [`sudo`](../loadables/sudo.c) | S F | [Contract](../docs/sol-doas.md); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | —; sudo | N/M | P3 | No new performance result. Live authority, kernel authentication, and host policy remain unqualified. |
 | [`sum`](../loadables/sum.c) | S F | [Parity](../tests/loadable-parity/regressions/sum.json) | —; sum (missing) | N/M | P3 | Add a matched workload and timing. |

@@ -169,6 +169,7 @@ split
 ss
 stat
 stdbuf
+stty
 strace
 strings
 su

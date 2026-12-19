@@ -1374,7 +1374,8 @@ bst_check (const char **modes, int nmodes)
   return 0;
 }
 
-static int
+/* Also the body of the stty command. Not static: stty.c calls it. */
+int
 btr_stty (WORD_LIST *args)
 {
   int all = 0, save = 0, nmodes = 0;

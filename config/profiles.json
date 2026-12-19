@@ -117,6 +117,7 @@
       "binhex",
       "bashbase64",
       "bashtermraw",
+      "stty",
       "bashkmod",
       "bashmount",
       "bashlogger",
