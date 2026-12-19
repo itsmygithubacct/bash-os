@@ -253,6 +253,8 @@ struct bashos_pax_write_context {
 int bashos_pax_bzip2(int in, int out, int encode);
 /* tar -J: copy IN to OUT through liblzma. Returns 0, or -1 (reported). */
 int bashos_pax_xz(int in, int out, int encode);
+/* tar --zstd: copy IN to OUT through libzstd. Returns 0, or -1 (reported). */
+int bashos_pax_zstd(int in, int out, int encode);
 /* Position OUT (opened r+) at the end-of-archive marker for appending; with
    ctx->update also remember each member's name and time. Returns 0, -1, or
    -2 when the last member is cut short (reported; nothing may be added). */

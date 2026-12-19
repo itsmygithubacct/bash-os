@@ -118,6 +118,30 @@
       ]
     },
     {
+      "id": "zstd-create-list-extract",
+      "kind": "parity",
+      "purpose": "tar --zstd writes and reads a zstd archive. A file is recognized without --zstd, and -a selects zstd for .zst and .tzst names. The archive bytes are removed because the zstd encoding may differ.",
+      "script": "mkdir source\nprintf 'zstd fixture\\n' > source/data\ntar --zstd -cf archive.tar.zst -C source data\ntar --zstd -tf archive.tar.zst\ntar -tf archive.tar.zst\ntar --zstd -xOf archive.tar.zst data\nrm archive.tar.zst\ntar -caf bysuffix.tar.zst -C source data\ntar -tf bysuffix.tar.zst\nrm bysuffix.tar.zst\ntar -caf bysuffix.tzst -C source data\ntar -tf bysuffix.tzst\nrm bysuffix.tzst",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "mkdir",
+        "rm",
+        "tar"
+      ]
+    },
+    {
+      "id": "zstd-rejects-argument-and-conflict",
+      "kind": "parity",
+      "purpose": "--zstd takes no value, and it conflicts with another compressor. GNU tar exits 64 for the value and 2 for the conflict.",
+      "script": "printf data > f\nrc=0\ntar --zstd=1 -cf archive.tar f || rc=$?\nprintf 'eq:%s\\n' \"$rc\"\nrc=0\ntar -c --zstd -z -f both.tar f || rc=$?\nprintf 'both:%s\\n' \"$rc\"\nexit 0",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "tar"
+      ]
+    },
+    {
       "id": "xz-create-list-extract",
       "kind": "parity",
       "purpose": "tar -J and --xz write and read an xz archive. A file is recognized without -J. The archive bytes are removed because the xz encoding may differ.",

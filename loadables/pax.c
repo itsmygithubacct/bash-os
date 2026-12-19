@@ -42,6 +42,7 @@
 #include <zlib.h>
 #include <bzlib.h>
 #include <lzma.h>
+#include <zstd.h>
 #include <sys/xattr.h>
 #include <sys/wait.h>
 #include <signal.h>
@@ -4765,6 +4766,72 @@ static FILE *pax_bz_open(int fd, int writing){
     FILE *f = fopencookie(b, writing ? "w" : "r", io);
     if(!f){ if(writing) BZ2_bzCompressEnd(&b->s); else BZ2_bzDecompressEnd(&b->s); close(fd); free(b); }
     return f;
+}
+
+/* tar --zstd: copy IN to OUT through libzstd. Returns 0, or -1 after an
+   error has been reported. Level 3 and a content checksum match zstd's
+   own defaults. */
+int bashos_pax_zstd(int in, int out, int encode){
+    unsigned char inbuf[65536], outbuf[65536];
+    int rc = 0;
+    if(encode){
+        ZSTD_CStream *cctx = ZSTD_createCStream();
+        size_t set;
+        if(!cctx){ builtin_error("zstd archive: %s", strerror(ENOMEM)); return -1; }
+        set = ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, ZSTD_CLEVEL_DEFAULT);
+        if(!ZSTD_isError(set)) set = ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 1);
+        if(ZSTD_isError(set)){
+            builtin_error("zstd archive: I/O error"); ZSTD_freeCStream(cctx); return -1;
+        }
+        for(;;){
+            ssize_t n;
+            ZSTD_inBuffer input;
+            ZSTD_EndDirective how;
+            size_t rem = 1;
+            do n = read(in, inbuf, sizeof inbuf); while(n < 0 && errno == EINTR);
+            if(n < 0){ builtin_error("zstd archive: %s", strerror(errno)); rc = -1; break; }
+            input = (ZSTD_inBuffer){ inbuf, (size_t)n, 0 };
+            how = n ? ZSTD_e_continue : ZSTD_e_end;
+            do {
+                ZSTD_outBuffer output = { outbuf, sizeof outbuf, 0 };
+                rem = ZSTD_compressStream2(cctx, &output, &input, how);
+                if(ZSTD_isError(rem)){ builtin_error("zstd archive: I/O error"); rc = -1; break; }
+                if(output.pos && pax_write_all(out, (char *)outbuf, output.pos) < 0){
+                    builtin_error("write: %s", strerror(errno)); rc = -1; break;
+                }
+            } while(!rc && (how == ZSTD_e_end ? rem != 0 : input.pos < input.size));
+            if(rc || n == 0) break;
+        }
+        ZSTD_freeCStream(cctx);
+        return rc;
+    }
+    ZSTD_DStream *dctx = ZSTD_createDStream();
+    size_t hint = 1;
+    if(!dctx){ builtin_error("zstd archive: %s", strerror(ENOMEM)); return -1; }
+    for(;;){
+        ssize_t n;
+        ZSTD_inBuffer input;
+        do n = read(in, inbuf, sizeof inbuf); while(n < 0 && errno == EINTR);
+        if(n < 0){ builtin_error("zstd archive: %s", strerror(errno)); rc = -1; break; }
+        if(n == 0) break;
+        input = (ZSTD_inBuffer){ inbuf, (size_t)n, 0 };
+        while(input.pos < input.size){
+            size_t before = input.pos;
+            ZSTD_outBuffer output = { outbuf, sizeof outbuf, 0 };
+            hint = ZSTD_decompressStream(dctx, &output, &input);
+            if(ZSTD_isError(hint)){ builtin_error("zstd archive: data is corrupt"); rc = -1; break; }
+            if(output.pos && pax_write_all(out, (char *)outbuf, output.pos) < 0){
+                builtin_error("write: %s", strerror(errno)); rc = -1; break;
+            }
+            if(input.pos == before && output.pos == 0){
+                builtin_error("zstd archive: data is corrupt"); rc = -1; break;
+            }
+        }
+        if(rc) break;
+    }
+    if(!rc && hint){ builtin_error("zstd archive: data is corrupt"); rc = -1; }
+    ZSTD_freeDStream(dctx);
+    return rc;
 }
 
 /* tar -J: copy IN to OUT through liblzma. Returns 0, or -1 after an error
