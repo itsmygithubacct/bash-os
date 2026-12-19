@@ -66,6 +66,7 @@ passwd: delete expire help lock status unlock
 patch: backup prefix context directory ifdef ed remove-empty-files force fuzz get input ignore-whitespace merge normal forward output strip reject-file reverse quiet silent batch set-time unified version version-control basename-prefix suffix set-utc dry-run verbose binary help backup-if-mismatch no-backup-if-mismatch posix quoting-style reject-format read-only follow-symlinks
 pathchk: portability help version
 pgrep: signal ignore-ancestors count cgroup delimiter list-name list-full full pgroup group ignore-case newest oldest older parent session terminal euid uid inverse lightweight exact pidfile logpidfile ns nslist runstates help version
+pinky: lookup help version
 pkill: signal ignore-ancestors require-handler count cgroup full pgroup group ignore-case newest oldest older parent session terminal euid uid exact pidfile logpidfile echo ns nslist queue runstates help version
 pr: pages columns across show-control-chars double-space date-format expand-tabs form-feed header output-tabs join-lines length merge number-lines first-line-number indent no-file-warnings separator sep-string omit-header omit-pagination show-nonprinting width page-width help version
 printenv: null help version

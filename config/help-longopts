@@ -61,6 +61,7 @@ paste: delimiters= serial version help
 patch: backup backup-if-mismatch basename-prefix= batch binary context directory= dry-run ed force forward fuzz get= ifdef= ignore-whitespace input= merge no-backup-if-mismatch normal output= posix prefix= quiet quoting-style= read-only= reject-file= reject-format= remove-empty-files reverse set-time set-utc silent strip= suffix= unified version version-control= help
 pathchk: portability version
 pgrep: cgroup delimiter full ignore-ancestors ignore-case inverse lightweight list-full list-name logpidfile ns nslist older oldest pidfile runstates signal terminal version help
+pinky: lookup help version
 pkill: cgroup echo euid full group ignore-ancestors ignore-case logpidfile ns nslist older oldest parent pgroup pidfile queue require-handler runstates session signal terminal uid version help
 pr: across columns= date-format= double-space expand-tabs[=] first-line-number= form-feed header= indent= join-lines length= merge no-file-warnings number-lines[=] omit-header omit-pagination output-tabs[=] page-width= pages= sep-string[=] separator[=] show-control-chars show-nonprinting width=
 prlimit: as core cpu data fsize locks memlock nice nofile noheadings nproc output pid raw rss rtprio sigpending stack version help

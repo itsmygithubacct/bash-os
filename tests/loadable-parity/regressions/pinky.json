@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "loadable": "pinky",
+  "reference": "Runnable cases compare the builtin with Debian pinky. The sandbox has no login sessions and one password entry, runner, with an empty real name and home /tmp. Project and plan files are created there.",
+  "coverage": [
+    "The short heading, including columns left out by -w, -i, -q and -f.",
+    "A named user from the password file, a missing name, and -b.",
+    "Project and plan files, including a directory, a symlink and a file the owner cannot read.",
+    "The last of -l and -s, options after operands, and option errors."
+  ],
+  "exclusions": [
+    "The short report does not list seats. These cases have none, so only the heading is compared.",
+    "pinky --version names bash-os.",
+    "A non-C time locale widens the When column. The fixture locale is C."
+  ],
+  "cases": [
+    {
+      "id": "short-heading",
+      "kind": "parity",
+      "purpose": "With no sessions, the short report is the heading. A user name does not add a row, and --lookup is accepted.",
+      "requires": ["pinky"],
+      "script": "pinky\npinky -s\npinky --lookup\npinky --look\npinky runner\npinky --",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "omitted-columns",
+      "kind": "parity",
+      "purpose": "Flags that drop columns accumulate, and -f drops the heading.",
+      "requires": ["pinky"],
+      "script": "pinky -w\npinky -i\npinky -q\npinky -wi\npinky -q -w\npinky -iwq\npinky -f\npinky -fw",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "long-runner",
+      "kind": "parity",
+      "purpose": "An existing user prints the login line, the directory line and a blank line. -b keeps the blank line and drops the directory.",
+      "requires": ["pinky"],
+      "script": "pinky -l runner\npinky -lb runner\npinky -bl runner",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-user",
+      "kind": "parity",
+      "purpose": "An unknown name prints ??? and no directory line or blank line. A known user on either side still ends with a blank line.",
+      "requires": ["pinky"],
+      "script": "pinky -l missing\npinky -l -\npinky -l ''\npinky -l runner missing runner",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mode-switch",
+      "kind": "parity",
+      "purpose": "The last of -l and -s selects the report. -f does not turn a long report into a short one.",
+      "requires": ["pinky"],
+      "script": "pinky -l -s\npinky -s -l -s runner\npinky -fl runner",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "permute",
+      "kind": "parity",
+      "purpose": "An option after a user still applies, and -- ends options.",
+      "requires": ["pinky"],
+      "script": "pinky runner -l\npinky runner -lb\npinky -l -- runner\npinky -l -- --help",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "posixly-correct",
+      "kind": "parity",
+      "purpose": "With POSIXLY_CORRECT, a word after the first user is another user, not an option.",
+      "requires": ["pinky"],
+      "script": "POSIXLY_CORRECT=1 pinky -l runner -b",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "plan-files",
+      "kind": "parity",
+      "purpose": "A project file and a plan file are copied after the password lines. -h and -p each leave one out.",
+      "requires": ["pinky"],
+      "script": "printf 'one line project\\n' > /tmp/.project\nprintf 'plan line 1\\nplan line 2\\n' > /tmp/.plan\npinky -l runner\npinky -lh runner\npinky -lp runner\npinky -lhp runner\npinky -lb runner",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "plan-no-newline",
+      "kind": "parity",
+      "purpose": "A plan file with no final newline is finished with one newline and no extra blank line. A project with no newline is joined to the plan heading.",
+      "requires": ["pinky"],
+      "script": "printf 'hello' > /tmp/.project\nprintf 'foo\\nbar' > /tmp/.plan\npinky -l runner\nrm -f /tmp/.plan\npinky -l runner",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "plan-skipped",
+      "kind": "parity",
+      "purpose": "A directory prints only the heading, a symlink is followed, and a file without owner read permission is skipped.",
+      "requires": ["pinky"],
+      "script": "mkdir /tmp/.project /tmp/.plan\npinky -l runner\nrmdir /tmp/.project /tmp/.plan\nln -s /etc/passwd /tmp/.plan\nprintf 'secret\\n' > /tmp/.project\npinky -l runner\nrm -f /tmp/.plan /tmp/.project\nprintf 'secret\\n' > /tmp/.plan\nchmod 000 /tmp/.plan\npinky -l runner",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "no-username",
+      "kind": "parity",
+      "purpose": "A long report with no user name is an error, including when -l comes last.",
+      "requires": ["pinky"],
+      "script": "set +e\npinky -l\ne1=$?\npinky -s -l\ne2=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "bad-short",
+      "kind": "parity",
+      "purpose": "An unknown short option is rejected, including one glued to -l.",
+      "requires": ["pinky"],
+      "script": "pinky -a",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "bad-cluster",
+      "kind": "parity",
+      "purpose": "The first unknown letter in a cluster is the one reported.",
+      "requires": ["pinky"],
+      "script": "pinky -lroot",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "bad-long",
+      "kind": "parity",
+      "purpose": "An unknown long option is rejected.",
+      "requires": ["pinky"],
+      "script": "pinky --bogus",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "lookup-argument",
+      "kind": "parity",
+      "purpose": "lookup takes no argument.",
+      "requires": ["pinky"],
+      "script": "pinky --lookup=x",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "help-before-bad",
+      "kind": "parity",
+      "purpose": "An unknown option before --help is still an error.",
+      "requires": ["pinky"],
+      "script": "pinky -a --help",
+      "expected_status": 1,
+      "stderr": "exact"
+    }
+  ]
+}

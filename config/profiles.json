@@ -172,6 +172,7 @@
       "lsof",
       "who",
       "users",
+      "pinky",
       "w",
       "signal",
       "hostid",
@@ -256,6 +257,7 @@
       "lsof",
       "who",
       "users",
+      "pinky",
       "w",
       "signal",
       "hostid"
@@ -328,6 +330,7 @@
       "lsof",
       "who",
       "users",
+      "pinky",
       "w",
       "zlib",
       "zcat",

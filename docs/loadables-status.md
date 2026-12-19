@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **326 loadables** (303 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 326 full-catalog entries.
+Full catalog: **327 loadables** (304 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 327 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 78 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 79 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **78 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **79 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 112 |
-| device | 187 |
-| server | 247 |
-| desktop | 186 |
-| full | 326 |
+| device | 188 |
+| server | 248 |
+| desktop | 187 |
+| full | 327 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -376,6 +376,7 @@ separate package. Fixture tests use a stand-in
 | [`pgrep`](../loadables/pgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/pgrep.json); [limited](#scope-notes); [S](../tests/sol-pgrep-tools-build.sh) | —; pgrep | 55.789 / — / 536.619; [pgrep-kthreadd](#case-pgrep-kthreadd), 34 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`pidof`](../loadables/pidof.c) | C D S T F | [Bench checked](#case-pidof-kthreadd) | pidof; pidof | 70.167 / 145.782 / 188.382; [pidof-kthreadd](#case-pidof-kthreadd), 26 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ping`](../loadables/ping.c) | D S F | [Contract](../docs/sol-ping.md); [limited](#scope-notes); [S](../tests/sol-ping-build.sh) | ping; ping | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
+| [`pinky`](../loadables/pinky.c) | D S T F | [Parity](../tests/loadable-parity/regressions/pinky.json) | —; pinky (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`pkg`](../loadables/pkg.c) | S F | [Contract](../tests/pkg-safety.py); [S](../tests/pkg-sanitize.sh) | —; API fixture | 71.074 / — / —; [pkg-search](#case-pkg-search), 10 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`pkill`](../loadables/pkill.c) | C D S T F | [Contract](../tests/sol-pgrep-check.py); [limited](#scope-notes); [S](../tests/sol-pgrep-tools-build.sh) | —; pkill | N/M | P3 | Retain documented platform and deployment qualification limits; historical measurements keep their original source provenance. |
 | [`pkt`](../loadables/pkt.c) | D S F | [Contract](../tests/network-smoke.py) | —; scapy (missing) | 73.685 / — / —; [pkt-refs](#case-pkt-refs), 10 passes; self-timed; 2 cases total | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |

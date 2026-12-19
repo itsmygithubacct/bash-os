@@ -184,6 +184,7 @@ uudecode|Decode traditional uuencode and base64-uuencode streams
 # Process and system tools
 who|who [-abdHlmpqrstTu] [--help|--version] [FILE]
 users|users [--help|--version] [FILE]
+pinky|pinky [OPTION]... [USER]...
 w|w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]
 uptime|uptime
 lsof|lsof
