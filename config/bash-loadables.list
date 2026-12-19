@@ -104,6 +104,7 @@ ip|ip addr|link|route ...
 bashdhcp|DHCPv4 client (RFC2131 DISCOVER/OFFER/REQUEST/ACK + parse-message)
 nice|nice [-n N] CMD
 nohup|nohup CMD
+stdbuf|stdbuf [-i MODE] [-o MODE] [-e MODE] COMMAND
 link|link TARGET NAME
 blkid|blkid [-p] [-o FORMAT] [-s TAG] [DEV...]
 lsblk|lsblk

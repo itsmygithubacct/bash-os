@@ -54,6 +54,7 @@
       "grep",
       "nice",
       "nohup",
+      "stdbuf",
       "link",
       "diff",
       "pax",

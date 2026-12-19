@@ -76,6 +76,7 @@ sleep: version help
 sort: batch-size= check[=] compress-program= dictionary-order field-separator= files0-from= general-numeric-sort human-numeric-sort ignore-case ignore-leading-blanks ignore-nonprinting key= month-sort numeric-sort output= random-sort reverse sort= stable unique version version-sort help
 split: bytes= line-bytes= lines= number= separator= suffix-length= version help
 stat: format= version help
+stdbuf: input= output= error= help version
 strings: bytes= encoding= output-separator= radix= unicode=
 swapoff: all verbose version help
 swapon: bytes noheadings priority raw show[=] summary version help

@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "loadable": "stdbuf",
+  "reference": "Runnable cases compare the builtin with GNU stdbuf from coreutils. Modes, missing operands and a command that cannot be run are compared byte for byte. Buffering of a long-lived pipe is covered by the commands that read _STDBUF_O.",
+  "coverage": [
+    "Line buffering and no buffering run the command and keep its status.",
+    "K is 1024 bytes and KB is 1000 bytes, published in _STDBUF_O.",
+    "Input and error modes are published in _STDBUF_I and _STDBUF_E.",
+    "A missing operand, a missing mode, a bad mode, line-buffered input, an unknown option and a command that cannot be executed."
+  ],
+  "exclusions": [
+    "Help and version text identify the implementation.",
+    "The timing of a line-buffered pipe is checked with the commands that honor _STDBUF_O, not by comparing scheduler delays."
+  ],
+  "cases": [
+    {
+      "id": "line-echo",
+      "kind": "parity",
+      "purpose": "stdbuf -oL runs echo and exits with its status.",
+      "requires": ["stdbuf", "echo"],
+      "script": "stdbuf -oL echo hi",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "unbuffered-printf",
+      "kind": "parity",
+      "purpose": "stdbuf -o0 runs printf and writes its bytes.",
+      "requires": ["stdbuf", "printf"],
+      "script": "stdbuf -o0 printf x",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "size-k",
+      "kind": "parity",
+      "purpose": "K means 1024 and is the value stored for the output stream.",
+      "requires": ["stdbuf", "printenv"],
+      "script": "stdbuf -o1K printenv _STDBUF_O",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "size-kb",
+      "kind": "parity",
+      "purpose": "KB means 1000.",
+      "requires": ["stdbuf", "printenv"],
+      "script": "stdbuf -o1KB printenv _STDBUF_O",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "input-and-error",
+      "kind": "parity",
+      "purpose": "Input and error modes are stored for those streams.",
+      "requires": ["stdbuf", "printenv"],
+      "script": "stdbuf -i0 -eL printenv _STDBUF_I _STDBUF_E",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-operand",
+      "kind": "parity",
+      "purpose": "No command is a usage error.",
+      "requires": ["stdbuf"],
+      "script": "stdbuf",
+      "expected_status": 125,
+      "stderr": "exact"
+    },
+    {
+      "id": "missing-mode",
+      "kind": "parity",
+      "purpose": "A command with no buffering option is a usage error.",
+      "requires": ["stdbuf", "true"],
+      "script": "stdbuf true",
+      "expected_status": 125,
+      "stderr": "exact"
+    },
+    {
+      "id": "invalid-mode",
+      "kind": "parity",
+      "purpose": "A mode that is not L, 0 or a size is rejected.",
+      "requires": ["stdbuf", "true"],
+      "script": "stdbuf -o x true",
+      "expected_status": 125,
+      "stderr": "exact"
+    },
+    {
+      "id": "stdin-line",
+      "kind": "parity",
+      "purpose": "Line buffering is rejected for standard input.",
+      "requires": ["stdbuf", "true"],
+      "script": "stdbuf -i L true",
+      "expected_status": 125,
+      "stderr": "exact"
+    },
+    {
+      "id": "not-found",
+      "kind": "parity",
+      "purpose": "A missing command fails with status 127.",
+      "requires": ["stdbuf"],
+      "script": "stdbuf -oL nosuchcmd",
+      "expected_status": 127,
+      "stderr": "exact"
+    },
+    {
+      "id": "not-executable",
+      "kind": "parity",
+      "purpose": "A file that cannot be executed fails with status 126.",
+      "requires": ["stdbuf", "chmod"],
+      "script": "printf 'x\\n' > cmd\nchmod 644 cmd\nstdbuf -oL ./cmd",
+      "expected_status": 126,
+      "stderr": "exact"
+    },
+    {
+      "id": "unknown-option",
+      "kind": "parity",
+      "purpose": "An unknown long option is a usage error.",
+      "requires": ["stdbuf"],
+      "script": "stdbuf --bogus",
+      "expected_status": 125,
+      "stderr": "exact"
+    }
+  ]
+}
