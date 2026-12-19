@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **327 loadables** (304 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 327 full-catalog entries.
+Full catalog: **328 loadables** (305 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 328 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 79 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 80 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **79 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **80 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 112 |
-| device | 188 |
-| server | 248 |
-| desktop | 187 |
-| full | 327 |
+| core | 113 |
+| device | 189 |
+| server | 249 |
+| desktop | 188 |
+| full | 328 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -221,6 +221,7 @@ separate package. Fixture tests use a stand-in
 | [`caps`](../loadables/caps.c) | S F | [Smoke](../tests/system-smoke.sh) | —; capsh / setpriv | 4.926 / — / —; [caps-probe](#case-caps-probe), 98 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`cat`](../loadables/cat.c) | P C D S T F | [Parity](../tests/gnu-command-compat.py); [S](../tests/gnu-command-sanitize.sh) | cat; cat | 7.979 / 58.076 / 57.517; [cat](#case-cat), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`chattr`](../loadables/chattr.c) | D S F | [Contract](../tests/loadable-parity/regressions/chattr.json) | —; chattr | 72.971 / — / 136.683; [chattr](#case-chattr), 23 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`chcon`](../loadables/chcon.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/chcon.json) | —; chcon (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`chgrp`](../loadables/chgrp.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/chgrp.json) | chgrp; chgrp | 6.706 / 96.560 / 96.715; [chgrp](#case-chgrp), 113 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`chmod`](../loadables/chmod.c) | P C D S T F | [Parity](../tests/chmod-check.sh) | chmod; chmod | 4.131 / 94.122 / 72.522; [chmod](#case-chmod), 112 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`chown`](../loadables/chown.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/chown.json) | chown; chown | 6.185 / 116.742 / 100.327; [chown](#case-chown), 139 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

@@ -37,6 +37,7 @@ cal
 ncal
 cat
 chattr
+chcon
 chgrp
 chmod
 chown

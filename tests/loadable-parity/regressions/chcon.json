@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "loadable": "chcon",
+  "reference": "Runnable cases compare the builtin with Debian chcon. The fixture has no SELinux, so a request to set a label fails and the file is unchanged.",
+  "coverage": [
+    "Missing operands, unknown options, and conflicting link options.",
+    "A full label, one part of a label, and a label copied from another file.",
+    "Recursive names, symbolic links, and the refusal to enter the root directory."
+  ],
+  "exclusions": [
+    "A successful label change needs SELinux, which this fixture does not have.",
+    "chcon --version names bash-os.",
+    "The wording of --help is not compared."
+  ],
+  "cases": [
+    {
+      "id": "missing-operand",
+      "kind": "parity",
+      "purpose": "With no file, and with only a context, chcon reports the missing operand.",
+      "requires": ["chcon"],
+      "script": "set +e\nchcon\ne1=$?\nchcon -v\ne2=$?\nchcon x\ne3=$?\nchcon -u user\ne4=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1 && test \"$e4\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "bad-option",
+      "kind": "parity",
+      "purpose": "An unknown short option, an ambiguous long prefix, and a value on a flag are rejected.",
+      "requires": ["chcon"],
+      "script": "set +e\nchcon -a\ne1=$?\nchcon --r\ne2=$?\nchcon --verbose=1\ne3=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "link-flags",
+      "kind": "parity",
+      "purpose": "Recursive --dereference needs -H or -L, and -h with -R needs -P.",
+      "requires": ["chcon"],
+      "script": "set +e\nchcon -R --dereference\ne1=$?\nchcon -R -L -h\ne2=$?\nchcon -R --no-dereference -H\ne3=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "set-file",
+      "kind": "parity",
+      "purpose": "Setting a label on a file fails without SELinux, and a missing path is a different error.",
+      "requires": ["chcon"],
+      "script": "touch f\nchcon x f missing 'a b'",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "verbose",
+      "kind": "parity",
+      "purpose": "Verbose mode names the file before the failed change, and not when the path is absent.",
+      "requires": ["chcon"],
+      "script": "touch f\nset +e\nchcon -v x f\ne1=$?\nchcon -v x missing\ne2=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "partial",
+      "kind": "parity",
+      "purpose": "Changing one part of a label needs a label the file does not have.",
+      "requires": ["chcon"],
+      "script": "touch f\nln -s missing gone\nset +e\nchcon -ux f\ne1=$?\nchcon -t type gone\ne2=$?\nchcon -h -t type gone\ne3=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "reference",
+      "kind": "parity",
+      "purpose": "The reference file is read before any target, and a symbolic link is followed.",
+      "requires": ["chcon"],
+      "script": "touch f\nln -s missing gone\nset +e\nchcon --reference=f f\ne1=$?\nchcon --reference=nosuch f\ne2=$?\nchcon -h --reference=gone f\ne3=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "recurse-physical",
+      "kind": "parity",
+      "purpose": "A physical recursive walk names each file in the error and keeps the path on the verbose line. A link is not followed.",
+      "requires": ["chcon"],
+      "script": "mkdir -p d/sub\nprintf b > d/sub/b\nmkdir s\nln -s missing s/gone\nset +e\nchcon -v -R x d/\ne1=$?\nchcon -R x s\ne2=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "recurse-logical",
+      "kind": "parity",
+      "purpose": "-L follows a directory link and names the path from the argument. A link back to its own directory is not entered again.",
+      "requires": ["chcon"],
+      "script": "mkdir -p real\nprintf b > real/b\nmkdir t\nln -s ../real t/link\nmkdir c\nln -s . c/cyc\nset +e\nchcon -R -L x t\ne1=$?\nchcon -R -L x c\ne2=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "follow-command",
+      "kind": "parity",
+      "purpose": "-H follows a command-line link to a directory, and --dereference follows a link inside without entering it.",
+      "requires": ["chcon"],
+      "script": "mkdir -p real\nprintf b > real/b\nln -s real dlink\nmkdir inner\nln -s missing inner/gone\nset +e\nchcon -R -H x dlink\ne1=$?\nchcon -R -H --dereference x inner\ne2=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "preserve-root",
+      "kind": "parity",
+      "purpose": "--preserve-root refuses '/' and a link to it when the walk would enter them.",
+      "requires": ["chcon"],
+      "script": "ln -s / rootlink\nset +e\nchcon -R --preserve-root x /\ne1=$?\nchcon -R --preserve-root x //\ne2=$?\nchcon -R -H --preserve-root x rootlink\ne3=$?\nchcon -R --preserve-root x rootlink\ne4=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1 && test \"$e4\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "unreadable-dir",
+      "kind": "parity",
+      "purpose": "A directory that cannot be read is reported, and its own label is not requested.",
+      "requires": ["chcon"],
+      "script": "mkdir nodir\nchmod 000 nodir\nset +e\nchcon -R -v x nodir\nst=$?\nset -e\nchmod 755 nodir\ntest \"$st\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "operands",
+      "kind": "parity",
+      "purpose": "An option after a file still applies, unless POSIXLY_CORRECT has already stopped the scan. -- ends options.",
+      "requires": ["chcon"],
+      "script": "touch f\nset +e\nchcon x f -v\ne1=$?\nPOSIXLY_CORRECT=1 chcon x f -v\ne2=$?\nchcon -- --help f\ne3=$?\nset -e\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}

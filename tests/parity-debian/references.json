@@ -7,6 +7,7 @@
         "basename",
         "cat",
         "chmod",
+        "chcon",
         "cut",
         "dirname",
         "head",

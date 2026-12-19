@@ -34,6 +34,7 @@
       "du",
       "chown",
       "chgrp",
+      "chcon",
       "tr",
       "uniq",
       "nl",

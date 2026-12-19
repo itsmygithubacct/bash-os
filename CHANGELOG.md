@@ -13,6 +13,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `stty`: show or change terminal settings, as on Debian. The same code remains available as `bashtermraw stty`.
 - Command `dircolors`: print a command that sets LS_COLORS from a color database, as on Debian.
 - Command `pinky`: a short login heading, or the name, real name, home and shell of named users, as on Debian.
+- Command `chcon`: set the SELinux security context of files, as on Debian.
 - Command `numfmt` on its own, as on Debian, where it was only `coreutils numfmt`.
 - Command `basenc`: base64, base64url, base32, base32hex, base16, base2 and Z85, as on Debian.
 - Commands `sum`, `sha1sum`, `sha224sum`, `sha384sum`, `sha512sum`, `b2sum` and `base32`, as on Debian, sharing the cksum, sha256sum and basenc code.
