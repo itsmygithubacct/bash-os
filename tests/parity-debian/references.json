@@ -47,6 +47,7 @@
         "df",
         "du",
         "chown",
+        "chroot",
         "chgrp",
         "tr",
         "uniq",

@@ -14,6 +14,7 @@ chgrp: recursive changes dereference from no-dereference no-preserve-root preser
 chmod: changes dereference recursive no-dereference no-preserve-root preserve-root quiet=silent reference silent verbose help version
 chcon: dereference no-dereference user type recursive reference role range no-preserve-root preserve-root verbose help version
 chown: recursive changes dereference from no-dereference no-preserve-root preserve-root quiet=silent silent reference verbose help version
+chroot: groups userspec skip-chdir help version
 chrt: all-tasks batch deadline fifo idle pid help max other rr sched-runtime sched-period sched-deadline reset-on-fork verbose version
 cksum: length check ignore-missing quiet status warn strict tag zero algorithm base64 debug raw untagged help version
 cmp: print-bytes ignore-initial verbose bytes silent=quiet quiet version help

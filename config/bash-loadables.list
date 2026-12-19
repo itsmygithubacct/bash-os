@@ -80,6 +80,7 @@ reboot|reboot [-f] [-n]
 halt|halt [-f] [-n]
 poweroff|poweroff [-f] [-n]
 chown|chown OWNER[:GROUP] FILE...
+chroot|chroot [OPTION]... NEWROOT [COMMAND [ARG]...]
 rngseed|rngseed load|save FILE
 rtspcat|rtspcat URL [-o FD] [-n COUNT] [-k SECS] [-t SECS] [-v]
 httpd|HTTP server primitive: listen, accept one request, reply

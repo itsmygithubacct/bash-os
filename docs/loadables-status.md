@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **329 loadables** (306 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 329 full-catalog entries.
+Full catalog: **330 loadables** (307 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 330 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 81 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 82 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **81 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **82 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 114 |
-| device | 190 |
-| server | 250 |
-| desktop | 189 |
-| full | 329 |
+| core | 115 |
+| device | 191 |
+| server | 251 |
+| desktop | 190 |
+| full | 330 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -225,6 +225,7 @@ separate package. Fixture tests use a stand-in
 | [`chgrp`](../loadables/chgrp.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/chgrp.json) | chgrp; chgrp | 6.706 / 96.560 / 96.715; [chgrp](#case-chgrp), 113 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`chmod`](../loadables/chmod.c) | P C D S T F | [Parity](../tests/chmod-check.sh) | chmod; chmod | 4.131 / 94.122 / 72.522; [chmod](#case-chmod), 112 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`chown`](../loadables/chown.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/chown.json) | chown; chown | 6.185 / 116.742 / 100.327; [chown](#case-chown), 139 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`chroot`](../loadables/chroot.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/chroot.json) | chroot; chroot (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`chrt`](../loadables/chrt.c) | D S F | [Parity](../tests/loadable-parity/regressions/chrt.json); [S](../tests/system-process-sanitize.sh) | —; chrt | 4.512 / — / 66.058; [chrt](#case-chrt), 102 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`cksum`](../loadables/cksum.c) | S F | [Parity](../tests/loadable-parity/regressions/cksum.json); [S](../tests/final-sanitize.sh) | —; cksum | 51.604 / — / 87.076; [cksum](#case-cksum), 47 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`claude`](../loadables/claude.c) | F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | —; API fixture | 73.361 / — / 99.722; [claude-unescape](#case-claude-unescape), 11 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |

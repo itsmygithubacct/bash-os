@@ -41,6 +41,7 @@ chcon
 chgrp
 chmod
 chown
+chroot
 chrt
 cksum
 clear

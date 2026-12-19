@@ -11,6 +11,7 @@ chgrp: quiet version help
 chmod: quiet version help
 chcon: dereference no-dereference user= role= type= range= no-preserve-root preserve-root reference= recursive verbose help version
 chown: quiet version help
+chroot: groups= userspec= skip-chdir help version
 chrt: all-tasks batch deadline fifo idle max other pid reset-on-fork rr sched-deadline sched-period sched-runtime verbose version help
 cksum: ignore-missing quiet status untagged version warn help
 cmp: bytes= ignore-initial= silent version help

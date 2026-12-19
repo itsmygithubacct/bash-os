@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `chroot` runs a command with a new root directory. A missing root, a root that is not the old `/` with `--skip-chdir`, and a missing command use Debian's messages and status.
 - `stdbuf` accepts a size written with a leading plus. A mode that starts with '-' is rejected, and in the C.UTF-8 locale the message includes the error left by selecting that locale, as on Debian.
 - `stat` names an owner or group that is missing from the passwd or group database `UNKNOWN`, in `%U`, `%G` and the default output, as GNU `stat` does, instead of printing the number.
 - `sudo` and `doas` run by a user with no passwd entry stop with Debian's messages ("you do not exist in the passwd database", "no passwd entry for self") instead of trying an authority or a delegate.

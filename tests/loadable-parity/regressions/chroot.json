@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "loadable": "chroot",
+  "reference": "Runnable cases compare the builtin with Debian chroot. This sandbox cannot change its root, so the cases stop at that refusal or earlier.",
+  "coverage": [
+    "A missing operand and rejected options.",
+    "The refusal to change to a missing path, a file, or a directory.",
+    "--skip-chdir is accepted only when the new root is the current root."
+  ],
+  "exclusions": [
+    "A successful root change is not compared here; the sandbox cannot chroot.",
+    "chroot --version names bash-os.",
+    "The wording of --help is not compared."
+  ],
+  "cases": [
+    {
+      "id": "missing-operand",
+      "kind": "parity",
+      "purpose": "No new root is an error from chroot itself.",
+      "requires": ["chroot"],
+      "script": "set +e\nchroot\nchroot --userspec=0:0\nchroot --groups=0",
+      "expected_status": 125,
+      "stderr": "exact"
+    },
+    {
+      "id": "bad-option",
+      "kind": "parity",
+      "purpose": "An unknown short or long option is refused before the root is used.",
+      "requires": ["chroot"],
+      "script": "set +e\nchroot --bogus\ne1=$?\nchroot -x /\ne2=$?\nchroot --groups\ne3=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "cannot-change",
+      "kind": "parity",
+      "purpose": "The root is refused when it is missing, not a directory, or the call is not permitted.",
+      "requires": ["chroot", "true"],
+      "script": "echo x > f\nset +e\nchroot /no/such true\ne1=$?\nchroot f true\ne2=$?\nchroot / true\ne3=$?\nchroot /tmp --skip-chdir true\ne4=$?\nchroot -- / true\ne5=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125 && test \"$e4\" = 125 && test \"$e5\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "skip-chdir",
+      "kind": "parity",
+      "purpose": "--skip-chdir is only for a new root that is the current root, including a path that does not exist.",
+      "requires": ["chroot", "true"],
+      "script": "set +e\nchroot --skip-chdir /tmp true\ne1=$?\nchroot --skip-chdir /no/such true\ne2=$?\nchroot --skip-chdir . true\ne3=$?\nchroot --skip-chdir / true\ne4=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125 && test \"$e4\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "quoted-root",
+      "kind": "parity",
+      "purpose": "The refused path is quoted the way a file name is quoted.",
+      "requires": ["chroot", "true"],
+      "script": "set +e\nchroot 'a b' true\nchroot \"it's\" true",
+      "expected_status": 125,
+      "stderr": "exact"
+    }
+  ]
+}

@@ -33,6 +33,7 @@
       "df",
       "du",
       "chown",
+      "chroot",
       "chgrp",
       "chcon",
       "runcon",
