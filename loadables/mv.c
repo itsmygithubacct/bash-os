@@ -14,7 +14,9 @@
  * --update[=all|none|none-fail|older]/-u, -v, -Z (accepted; there are no
  * SELinux contexts to set), --help and --version.
  *
- * A rename(2) that fails with EXDEV becomes a copy that keeps file types
+ * A rename(2) that fails with EXDEV removes the destination name, then
+ * copies. A missing name is not an error. A read-only filesystem rejects
+ * that removal, and the move stops with that error. The copy keeps file types
  * (regular files, directories, symbolic links, FIFOs, sockets and device
  * nodes), modes, owners where permitted, timestamps, extended attributes
  * and hard links between moved files, followed by removal of exactly the
@@ -891,14 +893,17 @@ static int
 mv_xdev (const char *src, const char *dst, const struct stat *sst, mv_opts *o,
          const char *backup)
 {
-    /* A destination still present (no backup was made) is removed first;
-       rename's rules hold, so only an empty directory goes. */
+    /* Remove the destination before copying, even when the name is absent.
+       On a read-only filesystem that removal fails with EROFS rather than
+       ENOENT, and the move stops. A directory source is removed as a
+       directory, so a non-empty one is left in place. ENOENT means there
+       was nothing to remove. */
     struct stat ds;
     int present = lstat (dst, &ds) == 0;
     if (present && (o->prompt == MV_NO_CLOBBER || o->update == MV_UPDATE_NONE ||
                     o->update == MV_UPDATE_NONE_FAIL))
         return 1;       /* it appeared after the no-clobber check */
-    if (present && (S_ISDIR (ds.st_mode) ? rmdir (dst) : unlink (dst)) < 0) {
+    if ((S_ISDIR (sst->st_mode) ? rmdir (dst) : unlink (dst)) < 0 && errno != ENOENT) {
         int error = errno;
         char *qs = mv_q (src), *qd = mv_q (dst);
         MV_ERROR ("inter-device move failed: %s to %s; unable to remove target: %s",

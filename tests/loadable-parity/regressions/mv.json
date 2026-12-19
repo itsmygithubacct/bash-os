@@ -333,6 +333,17 @@
       "stderr": "empty"
     },
     {
+      "id": "ro-cross-device",
+      "kind": "parity",
+      "purpose": "A cross-device move onto a read-only filesystem fails while removing the destination, even when that name is absent.",
+      "requires": [
+        "mv"
+      ],
+      "script": "printf x > /tmp/f\nmkdir -p /tmp/d\nprintf y > /tmp/d/y\nmv /tmp/f /usr/bos-mv-ro-probe || e1=$?\nmv /tmp/d /usr/bos-mv-ro-dir || e2=$?\ntest \"$e1\" = 1 && test \"$e2\" = 1\ntest -f /tmp/f && test -d /tmp/d",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "g78-backup-across-file-systems",
       "kind": "parity",
       "purpose": "A cross-device move with -b keeps the replaced destination as its backup and -v names it.",
