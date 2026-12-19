@@ -27,6 +27,7 @@ printenv|printenv [-0|--null] [--] [VARIABLE...]
 realpath|realpath [-a varname] [-cemqsvzLP] [--relative-to=DIR] [--relative-base=DIR] pathname [pathname...]
 rm|rm
 rmdir|rmdir [-p] [--ignore-fail-on-non-empty] DIRECTORY...
+runcon|runcon CONTEXT COMMAND [args]
 seq|seq [-w] [-s STRING] [-f FORMAT] [FIRST [INCREMENT]] LAST
 sleep|sleep NUMBER[SUFFIX]...
 stat|stat

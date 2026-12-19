@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "loadable": "runcon",
+  "reference": "Runnable cases compare the builtin with Debian runcon. The kernel here has no SELinux, so a request to run a command stops before the command is looked up.",
+  "coverage": [
+    "Printing the current context when no command is given.",
+    "A context with no command, repeated context parts, and rejected options.",
+    "The refusal to run a command when the kernel has no SELinux."
+  ],
+  "exclusions": [
+    "A real SELinux transition is not compared; this kernel does not provide one.",
+    "runcon --version names bash-os.",
+    "The wording of --help is not compared."
+  ],
+  "cases": [
+    {
+      "id": "show",
+      "kind": "parity",
+      "purpose": "With no command, runcon prints the current context, including after a part or -c that has nothing to run.",
+      "requires": ["runcon"],
+      "script": "runcon\nruncon -c\nruncon --user=a\nruncon --\nruncon --compute",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "no-command",
+      "kind": "parity",
+      "purpose": "One word and no context option is a context, so the command is missing.",
+      "requires": ["runcon"],
+      "script": "set +e\nruncon x\ne1=$?\nruncon -- true\ne2=$?\nruncon -- --help\ne3=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "bad-option",
+      "kind": "parity",
+      "purpose": "An unknown short option, an ambiguous prefix, a missing value, and a value on a flag are rejected.",
+      "requires": ["runcon"],
+      "script": "set +e\nruncon -a\ne1=$?\nruncon --r\ne2=$?\nruncon -u\ne3=$?\nruncon --compute=1\ne4=$?\nruncon --bogus\ne5=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125 && test \"$e4\" = 125 && test \"$e5\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "repeated",
+      "kind": "parity",
+      "purpose": "Each part of a context may be named only once, and that is reported before a later bad option.",
+      "requires": ["runcon"],
+      "script": "set +e\nruncon --user=a --user=b\ne1=$?\nruncon --role=a --role=b true\ne2=$?\nruncon --type=a --type=b\ne3=$?\nruncon --range=a --range=b true\ne4=$?\nruncon --user=a --user=b --bogus\ne5=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125 && test \"$e4\" = 125 && test \"$e5\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "no-selinux",
+      "kind": "parity",
+      "purpose": "Running a command needs SELinux, which this kernel does not have. The command name is not checked.",
+      "requires": ["runcon"],
+      "script": "set +e\nruncon x true\ne1=$?\nruncon -c true\ne2=$?\nruncon -c nosuch-cmd-zz\ne3=$?\nruncon --user=u true\ne4=$?\nruncon true -c\ne5=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125 && test \"$e4\" = 125 && test \"$e5\" = 125",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}

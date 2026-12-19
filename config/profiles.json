@@ -35,6 +35,7 @@
       "chown",
       "chgrp",
       "chcon",
+      "runcon",
       "tr",
       "uniq",
       "nl",

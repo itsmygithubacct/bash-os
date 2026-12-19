@@ -152,6 +152,7 @@ renice
 rev
 rm
 rmdir
+runcon
 rsync
 scp
 sed

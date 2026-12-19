@@ -23,6 +23,7 @@
         "realpath",
         "rm",
         "rmdir",
+        "runcon",
         "seq",
         "sleep",
         "stat",

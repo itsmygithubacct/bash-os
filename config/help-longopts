@@ -71,6 +71,7 @@ readlink: silent version
 realpath: canonicalize-existing canonicalize-missing logical no-symlinks physical quiet relative-base= strip version zero
 rm: version help
 rmdir: version help
+runcon: compute type= user= role= range= help version
 seq: format= separator= version help
 setfacl: logical mask modify= modify-file= physical remove= remove-all remove-default remove-file= restore= set= set-file= version help
 setsid: version help
