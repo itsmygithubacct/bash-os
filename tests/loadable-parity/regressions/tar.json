@@ -94,6 +94,19 @@
       ]
     },
     {
+      "id": "xz-create-list-extract",
+      "kind": "parity",
+      "purpose": "tar -J and --xz write and read an xz archive. A file is recognized without -J. The archive bytes are removed because the xz encoding may differ.",
+      "script": "mkdir source restored\nprintf 'compressed fixture\\n' > source/data\ntar -cJf archive.tar.xz -C source data\ntar -tJf archive.tar.xz\ntar -tf archive.tar.xz\ntar --xz -xOf archive.tar.xz data\ntar -xJf archive.tar.xz -C restored\nrm archive.tar.xz",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "mkdir",
+        "rm",
+        "tar"
+      ]
+    },
+    {
       "id": "gzip-create-list-extract",
       "kind": "parity",
       "purpose": "Creates, lists and extracts a gzip-compressed tar stream with a NUL-containing payload; GNU tar plus its gzip dependency is the reference, while archive bytes are removed because compression encodings may differ.",

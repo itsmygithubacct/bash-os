@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `tar -J` and `--xz` read and write xz archives. An xz file is recognized when it is read, as gzip and bzip2 files are.
 - `shred` extends a regular file to the next multiple of its block size. `-x` keeps the exact length, and `-s` writes the given number of bytes.
 - `uptime -p` counts weeks, years, and decades and omits a unit that is not present, including a leftover of exactly 60 seconds.
 - `cp` to a trailing-slash path keeps "No such file or directory" when an earlier component is missing. "Not a directory" is only for a parent that exists.

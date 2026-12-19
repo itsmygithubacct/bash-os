@@ -41,6 +41,7 @@
 #include <stdint.h>
 #include <zlib.h>
 #include <bzlib.h>
+#include <lzma.h>
 #include <sys/xattr.h>
 #include <sys/wait.h>
 #include <signal.h>
@@ -4764,6 +4765,45 @@ static FILE *pax_bz_open(int fd, int writing){
     FILE *f = fopencookie(b, writing ? "w" : "r", io);
     if(!f){ if(writing) BZ2_bzCompressEnd(&b->s); else BZ2_bzDecompressEnd(&b->s); close(fd); free(b); }
     return f;
+}
+
+/* tar -J: copy IN to OUT through liblzma. Returns 0, or -1 after an error
+   has been reported. */
+int bashos_pax_xz(int in, int out, int encode){
+    lzma_stream strm = LZMA_STREAM_INIT;
+    lzma_ret init = encode ? lzma_easy_encoder(&strm, 6, LZMA_CHECK_CRC64)
+                           : lzma_stream_decoder(&strm, UINT64_MAX, LZMA_CONCATENATED);
+    if(init != LZMA_OK){
+        builtin_error("xz archive: %s", init == LZMA_MEM_ERROR ? strerror(ENOMEM) : "not in xz format");
+        return -1;
+    }
+    unsigned char inbuf[65536], outbuf[65536];
+    lzma_action action = LZMA_RUN;
+    int rc = 0;
+    for(;;){
+        if(!strm.avail_in && action != LZMA_FINISH){
+            ssize_t n;
+            do n = read(in, inbuf, sizeof inbuf); while(n < 0 && errno == EINTR);
+            if(n < 0){ builtin_error("xz archive: %s", strerror(errno)); rc = -1; break; }
+            strm.next_in = inbuf; strm.avail_in = (size_t)n;
+            if(n == 0) action = LZMA_FINISH;
+        }
+        strm.next_out = outbuf; strm.avail_out = sizeof outbuf;
+        lzma_ret ret = lzma_code(&strm, action);
+        size_t produced = sizeof outbuf - strm.avail_out;
+        if(produced && pax_write_all(out, (char *)outbuf, produced) < 0){
+            builtin_error("write: %s", strerror(errno)); rc = -1; break;
+        }
+        if(ret == LZMA_STREAM_END) break;
+        if(ret != LZMA_OK){
+            builtin_error("xz archive: %s",
+                ret == LZMA_FORMAT_ERROR || ret == LZMA_DATA_ERROR || ret == LZMA_BUF_ERROR
+                    ? "data is corrupt" : "I/O error");
+            rc = -1; break;
+        }
+    }
+    lzma_end(&strm);
+    return rc;
 }
 
 /* tar -j: copy IN to OUT through libbz2. Returns 0, or -1 after an error
