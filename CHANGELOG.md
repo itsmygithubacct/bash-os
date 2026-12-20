@@ -30,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `tar -a` runs `lzop` for a name ending in `.lzo`. Reading a file that is not a tar archive and ends in `.lzo`, or that starts with the lzop magic, runs `lzop -d`.
 - `tar -a` runs `lzip` for a name ending in `.lz`. Reading a file that is not a tar archive and ends in `.lz`, or that starts with the lzip magic, runs `lzip -d`.
 - `at`: a bare number is a clock time (`at 930`), not seconds since 1970, and `+5m` is refused.
 - `cal`: `-m` names a month and `-M` starts weeks on Monday. Errors have status 64.

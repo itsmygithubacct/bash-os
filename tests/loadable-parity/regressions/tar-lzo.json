@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. The host has no lzop, so .lzo creation and listing fail the same way on both sides. A ustar archive that merely ends in .lzo is still a tar archive. A name ending in .lzop is not lzop.",
+  "coverage": [
+    "tar -a -cf NAME.lzo runs lzop and, when lzop is absent, reports the shell's not-found status and then the list failure.",
+    "An empty .lzo file is not a tar archive, and the list then runs lzop -d.",
+    "A file that starts with the lzop magic runs lzop -d without the not-a-tar line.",
+    "A ustar archive named .lzo is listed without calling lzop.",
+    "A name ending in .lzop is stored uncompressed and listed."
+  ],
+  "exclusions": [
+    "compress, lzip, and a successful lzop round trip are not part of this case.",
+    "The archive left behind is empty on both sides and is removed before the case ends."
+  ],
+  "cases": [
+    {
+      "id": "tar-lzo-missing",
+      "kind": "parity",
+      "purpose": "tar -a on a .lzo name runs lzop. With no lzop, create and list fail as GNU tar does.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.lzo f\nrun tar -tf a.tar.lzo\n: > empty.lzo\nrun tar -tf empty.lzo\nprintf '\\211LZO' > magic.lzo\nrun tar -tf magic.lzo\ntar -cf plain.tar f\ncp plain.tar named.lzo\ntar -tf named.lzo\ntar -a -cf a.tar.lzop f\ntar -tf a.tar.lzop\nrm -f a.tar.lzo empty.lzo magic.lzo plain.tar named.lzo a.tar.lzop f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "cp",
+        "rm"
+      ]
+    }
+  ]
+}
