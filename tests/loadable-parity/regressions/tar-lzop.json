@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. The host has no lzop, so --lzop creation fails the same way on both sides, and listing the empty .lzo archive then runs lzop -d.",
+  "coverage": [
+    "tar --lzop -cf runs lzop and, when lzop is absent, reports the shell's not-found status.",
+    "Listing that empty .lzo archive says it is not a tar archive and then runs lzop -d.",
+    "--lzop twice is the same request.",
+    "--lzop with -z conflicts, and --lzop=VALUE is refused."
+  ],
+  "exclusions": [
+    "A successful lzop round trip is not part of this case.",
+    "lzip and compress options are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "tar-lzop-missing",
+      "kind": "parity",
+      "purpose": "tar --lzop runs lzop. With no lzop, create and the following list fail as GNU tar does.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar --lzop -cf a.tar.lzo f\nrun tar -tf a.tar.lzo\nrun tar --lzop --lzop -cf b.tar.lzo f\nrun tar --lzop -z -cf c.tar.lzo f\nrun tar --lzop=1 -cf e.tar.lzo f\nrm -f a.tar.lzo b.tar.lzo c.tar.lzo e.tar.lzo f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "rm"
+      ]
+    }
+  ]
+}
