@@ -515,6 +515,14 @@
         "-llzma"
       ]
     },
+    "unxz": {
+      "libs": [
+        "-llzma"
+      ],
+      "requires": [
+        "xz"
+      ]
+    },
     "tar": {
       "requires": [
         "pax"

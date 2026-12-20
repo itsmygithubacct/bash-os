@@ -101,7 +101,7 @@ measured workloads and remaining option limits.
 `clear` (also named `bashclear`) clears the terminal from `core` upward,
 including static builds without terminfo files. Use `clear -x` to preserve
 scrollback or `clear -T xterm` to override `TERM`.
-`base32`, `base64`, `basenc`, `b2sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `md5sum`, `gzip`, `bzip2`, `bunzip2`, `bzcat`, `xz`, and `tar` are also builtins from `core` upward.
+`base32`, `base64`, `basenc`, `b2sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `md5sum`, `gzip`, `bzip2`, `bunzip2`, `bzcat`, `xz`, `unxz`, and `tar` are also builtins from `core` upward.
 The GNU interfaces and supported options are documented in
 [GNU command compatibility](docs/gnu-compatibility.md).
 

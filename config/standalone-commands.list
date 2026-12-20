@@ -233,6 +233,7 @@ wipefs
 write
 xargs
 xz
+unxz
 zcat
 zstd
 zstdcat

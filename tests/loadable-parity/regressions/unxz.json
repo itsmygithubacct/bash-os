@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "unxz",
+  "reference": "Parity cases run the same script under system Bash and Debian xz. unxz restores the bytes xz wrote. The compressed file is removed so only the restored text is compared.",
+  "coverage": [
+    "unxz -c writes the original bytes of an xz stream to standard output.",
+    "unxz FILE.xz replaces the compressed file with the original and removes FILE.xz.",
+    "unxz FILE.txz writes FILE.tar and removes FILE.txz."
+  ],
+  "exclusions": [
+    "xzcat is not part of this case.",
+    "Help text is not compared."
+  ],
+  "cases": [
+    {
+      "id": "unxz-roundtrip",
+      "kind": "parity",
+      "purpose": "unxz decompresses an xz stream to standard output and restores a named file.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nxz -c f > f.xz\nunxz -c f.xz\necho\nprintf hello > g\nxz g\ntest ! -e g\nunxz g.xz\ncat g\ntest ! -e g.xz && echo gone\nprintf hello > t.tar\nxz -c t.tar > t.txz\nrm -f t.tar\nunxz t.txz\ncat t.tar\ntest ! -e t.txz && echo txz-gone\nrm -f f f.xz g t.tar\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "unxz",
+        "xz",
+        "rm"
+      ]
+    }
+  ]
+}

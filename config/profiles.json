@@ -103,6 +103,7 @@
       "bunzip2",
       "bzcat",
       "xz",
+      "unxz",
       "tar"
     ]
   },
