@@ -241,4 +241,5 @@ unlz4
 lz4cat
 bzip2
 bunzip2
+bzcat
 bzip2recover

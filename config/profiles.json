@@ -101,6 +101,7 @@
       "gzip",
       "bzip2",
       "bunzip2",
+      "bzcat",
       "xz",
       "tar"
     ]
