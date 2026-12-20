@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `bunzip2`: decompress a bzip2 file or stream, as on Debian.
 - Command `xz`: compress and decompress files and standard input, as on Debian.
 - Command `bzip2`: compress and decompress files and standard input, as on Debian.
 - Commands `ncal`, `ul` and `colcrt`.

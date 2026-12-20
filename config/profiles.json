@@ -100,6 +100,7 @@
       "patch",
       "gzip",
       "bzip2",
+      "bunzip2",
       "xz",
       "tar"
     ]

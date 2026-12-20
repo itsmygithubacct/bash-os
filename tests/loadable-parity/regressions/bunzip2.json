@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "bunzip2",
+  "reference": "Parity cases run the same script under system Bash and Debian bzip2. bunzip2 restores the bytes bzip2 wrote. The compressed file is removed so only the restored text is compared.",
+  "coverage": [
+    "bunzip2 -c writes the original bytes of a bzip2 stream to standard output.",
+    "bunzip2 FILE.bz2 replaces the compressed file with the original and removes FILE.bz2."
+  ],
+  "exclusions": [
+    "bzcat is not part of this case.",
+    "Help text is not compared."
+  ],
+  "cases": [
+    {
+      "id": "bunzip2-roundtrip",
+      "kind": "parity",
+      "purpose": "bunzip2 decompresses a bzip2 stream to standard output and restores a named file.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nbzip2 -c f > f.bz2\nbunzip2 -c f.bz2\necho\nprintf hello > g\nbzip2 g\ntest ! -e g\nbunzip2 g.bz2\ncat g\ntest ! -e g.bz2 && echo gone\nrm -f f f.bz2 g\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bunzip2",
+        "bzip2",
+        "rm"
+      ]
+    }
+  ]
+}

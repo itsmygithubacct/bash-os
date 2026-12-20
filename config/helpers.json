@@ -494,6 +494,14 @@
         "-lbz2"
       ]
     },
+    "bunzip2": {
+      "libs": [
+        "-lbz2"
+      ],
+      "requires": [
+        "bzip2"
+      ]
+    },
     "xz": {
       "libs": [
         "-llzma"

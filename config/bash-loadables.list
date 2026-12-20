@@ -128,6 +128,7 @@ lz4|lz4 [arg] [input] [output]
 unlz4|unlz4 [arg] [input] [output]
 lz4cat|lz4cat [FILE...]
 bzip2|bzip2 [-cdfkqst123456789] [FILE...]
+bunzip2|bunzip2 [-fkqsc] [FILE...]
 bzip2recover|bzip2recover damaged_file_name
 xz|xz [-cdfkqt0123456789] [FILE...]
 
