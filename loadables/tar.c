@@ -834,6 +834,20 @@ static char tar_suffix_zip(const char *archive)
     return 0;
 }
 
+/* External compressor for a suffix this tar does not implement itself.
+   .lz is lzip. .lzma and .tlz do not end in ".lz". */
+static const char *tar_suffix_program(const char *archive)
+{
+    const char *base;
+    size_t n;
+    if (!archive || !*archive || !strcmp(archive, "-")) return NULL;
+    base = strrchr(archive, '/');
+    base = base ? base + 1 : archive;
+    n = strlen(base);
+    if (n > 3 && !memcmp(base + n - 3, ".lz", 3)) return "lzip";
+    return NULL;
+}
+
 /* GNU tar accepts -z with the program name "gzip", -j with "bzip2", -J with
    "xz", and --zstd with "zstd". Any other program string conflicts with an
    explicit compressor. The whole string must match, so "gzip -1" does not. */
@@ -1267,7 +1281,9 @@ int tar_builtin(WORD_LIST *list)
        bytes, an explicit compressor, or that program. */
     if (auto_zip && mode == 'c') {
         char from_suffix = tar_suffix_zip(archive);
+        const char *external = tar_suffix_program(archive);
         if (from_suffix) { zip = from_suffix; compress_program = NULL; }
+        else if (external) compress_program = external;
     }
     if (derive_top) {
         const char *base = strrchr(archive, '/');
@@ -1396,6 +1412,7 @@ int tar_builtin(WORD_LIST *list)
             else if (n >= 6 && magic[0] == 0xfd && !memcmp(magic + 1, "7zXZ", 4) && magic[5] == 0) zip = 'J';
             else if (magic[0] == 0x1f && magic[1] == 0x8b) zip = 'z';
             else if (!memcmp(magic, "BZh", 3) && magic[3] >= '1' && magic[3] <= '9') zip = 'j';
+            else if (!memcmp(magic, "LZIP", 4)) compress_program = "lzip";
         }
         if (zip && mode == 'D') {
             builtin_error("Cannot update compressed archives"); builtin_error("Error is not recoverable: exiting now");
@@ -1571,7 +1588,30 @@ int tar_builtin(WORD_LIST *list)
         read_options.compare = mode == 'd';
         read_options.differences = &differences;
         int read_failed = bashos_pax_read(payload, &read_options);
-        if (read_failed) rc = read_failed == 141 ? 141 : 2;
+        /* A name ending in .lz that is not a tar is given to lzip -d after
+           the "not a tar archive" line, as GNU tar does. A ustar file keeps
+           that name and is listed as it is. */
+        if (read_failed && !zip && !compress_program && tar_suffix_program(archive) &&
+            strcmp(archive, "-") && fseek(stream, 0, SEEK_SET) == 0) {
+            FILE *decoded = tmpfile();
+            if (!decoded) rc = 2;
+            else {
+                int z = bashos_pax_program(fileno(stream), fileno(decoded), tar_suffix_program(archive), 1);
+                if (z < 0) {
+                    rc = 2;
+                    member_errors = 0;
+                    fclose(decoded);
+                } else if (fseek(decoded, 0, SEEK_SET)) {
+                    rc = 2;
+                    fclose(decoded);
+                } else {
+                    member_errors = 0;
+                    read_failed = bashos_pax_read(decoded, &read_options);
+                    fclose(decoded);
+                    rc = read_failed ? (read_failed == 141 ? 141 : 2) : 0;
+                }
+            }
+        } else if (read_failed) rc = read_failed == 141 ? 141 : 2;
         if (mode == 't' && (fflush(stdout) || ferror(stdout))) {
             clearerr(stdout);
             builtin_error("stdout: write error");
@@ -1652,8 +1692,9 @@ char *tar_doc[] = {
     "Preserves regular-file hardlinks with nonconflicting member names; supports FIFOs and devices.",
     "gzip, bzip2, xz and zstd archives are recognized when read from a file. On create, -a and",
     "--auto-compress choose gzip (.gz, .tgz, .taz), bzip2 (.bz2, .tbz2, .tbz, .tz2), xz",
-    "(.xz, .txz, .lzma) or zstd (.zst, .tzst) from the archive name; that suffix replaces -z, -j or -J. A name",
-    "without one of those suffixes keeps an explicit compressor, or is stored uncompressed.",
+    "(.xz, .txz, .lzma), zstd (.zst, .tzst) or lzip (.lz) from the archive name. A built-in",
+    "suffix replaces -z, -j or -J. .lz runs the lzip program. A name without one of those",
+    "suffixes keeps an explicit compressor, or is stored uncompressed.",
     "--use-compress-program=COMMAND runs COMMAND to write an archive and COMMAND -d to read one.",
     "No append or update",
     "(the tar command adds those). HOST:FILE is a remote archive and is refused;",

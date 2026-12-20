@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. The host has no lzip, so .lz creation and listing fail the same way on both sides. A ustar archive that merely ends in .lz is still a tar archive.",
+  "coverage": [
+    "tar -a -cf NAME.lz runs lzip and, when lzip is absent, reports the shell's not-found status and then the list failure.",
+    "An empty .lz file is not a tar archive, and the list then runs lzip -d.",
+    "A file that starts with the lzip magic runs lzip -d without the not-a-tar line.",
+    "A ustar archive named .lz is listed without calling lzip."
+  ],
+  "exclusions": [
+    "lzop, compress, and a successful lzip round trip are not part of this case.",
+    "The archive left behind is empty on both sides and is removed before the case ends."
+  ],
+  "cases": [
+    {
+      "id": "tar-lz-missing",
+      "kind": "parity",
+      "purpose": "tar -a on a .lz name runs lzip. With no lzip, create and list fail as GNU tar does.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.lz f\nrun tar -tf a.tar.lz\n: > empty.lz\nrun tar -tf empty.lz\nprintf 'LZIPxxxx' > magic.lz\nrun tar -tf magic.lz\ntar -cf plain.tar f\ncp plain.tar named.lz\ntar -tf named.lz\nrm -f a.tar.lz empty.lz magic.lz plain.tar named.lz f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "cp",
+        "rm"
+      ]
+    }
+  ]
+}
