@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. The host has no lzip, so --lzip creation fails the same way on both sides, and listing the empty .lz archive then runs lzip -d.",
+  "coverage": [
+    "tar --lzip -cf runs lzip and, when lzip is absent, reports the shell's not-found status.",
+    "Listing that empty .lz archive says it is not a tar archive and then runs lzip -d.",
+    "--lzip twice is the same request.",
+    "--lzip with -z or with a different program conflicts, and --lzip=VALUE is refused."
+  ],
+  "exclusions": [
+    "A successful lzip round trip is not part of this case.",
+    "lzop and compress options are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "tar-lzip-missing",
+      "kind": "parity",
+      "purpose": "tar --lzip runs lzip. With no lzip, create and the following list fail as GNU tar does.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar --lzip -cf a.tar.lz f\nrun tar -tf a.tar.lz\nrun tar --lzip --lzip -cf b.tar.lz f\nrun tar --lzip -z -cf c.tar.lz f\nrun tar --lzip --use-compress-program=gzip -cf d.tar.lz f\nrun tar --lzip=1 -cf e.tar.lz f\nrm -f a.tar.lz b.tar.lz c.tar.lz d.tar.lz e.tar.lz f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "rm"
+      ]
+    }
+  ]
+}
