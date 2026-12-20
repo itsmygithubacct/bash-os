@@ -99,6 +99,7 @@
       "iconv",
       "patch",
       "gzip",
+      "bzip2",
       "tar"
     ]
   },

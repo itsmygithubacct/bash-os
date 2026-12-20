@@ -489,6 +489,11 @@
         "-lz"
       ]
     },
+    "bzip2": {
+      "libs": [
+        "-lbz2"
+      ]
+    },
     "tar": {
       "requires": [
         "pax"

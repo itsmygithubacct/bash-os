@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "loadable": "bzip2",
+  "reference": "Parity cases run the same script under system Bash and Debian bzip2. Compressed bytes are removed after a round trip because only the restored text and the reported errors are compared.",
+  "coverage": [
+    "Standard input and -c round trip at the default block size and at -1.",
+    "A kept file decompresses with -dc, and a replaced file comes back with its mode.",
+    "A missing file, a plain file passed to -d, an existing output, and a directory use Debian's messages and statuses."
+  ],
+  "exclusions": [
+    "bunzip2 and bzcat names, -s, -v, -q, and the help text are not compared.",
+    "Recovery of a damaged block is bzip2recover, not bzip2."
+  ],
+  "cases": [
+    {
+      "id": "bzip2-roundtrip",
+      "kind": "parity",
+      "purpose": "bzip2 compresses standard input and a file, and -d restores the bytes. The compressed file is removed so only the text and the restored mode are compared.",
+      "script": "export PATH=/usr/bin:/bin\nprintf 'hello\\n' > f\nbzip2 -c f | bzip2 -dc\nbzip2 -1 -c f | bzip2 -dc\nbzip2 -k f\nbzip2 -dc f.bz2\nrm -f f.bz2\nchmod 640 f\nbzip2 f\nbzip2 -d f.bz2\ncat f\nstat -c %a f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzip2",
+        "chmod",
+        "rm",
+        "stat"
+      ]
+    },
+    {
+      "id": "bzip2-errors",
+      "kind": "parity",
+      "purpose": "A missing file, decompressing a plain file, an output that already exists, and a directory report Debian's messages and statuses.",
+      "script": "export PATH=/usr/bin:/bin\nprintf 'hello\\n' > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun bzip2 missing\nrun bzip2 -d f\nprintf x > f.bz2\nrun bzip2 f\nmkdir d\nrun bzip2 d\nrm -f f.bz2",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzip2",
+        "cat",
+        "mkdir",
+        "rm"
+      ]
+    }
+  ]
+}
