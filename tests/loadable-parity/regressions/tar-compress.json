@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. The host has no compress, so -Z and --compress fail the same way on both sides. -Z is not zstd.",
+  "coverage": [
+    "tar -Z -cf runs compress and, when compress is absent, reports the shell's not-found status.",
+    "Listing that empty .Z archive says it is not a tar archive and then runs compress -d.",
+    "tar --compress is the same request, and -Z twice is too.",
+    "-Z with -z conflicts, and --compress=VALUE is refused."
+  ],
+  "exclusions": [
+    "A successful compress round trip is not part of this case.",
+    "--zstd remains the zstd option."
+  ],
+  "cases": [
+    {
+      "id": "tar-Z-option",
+      "kind": "parity",
+      "purpose": "tar -Z runs compress. With no compress, create and the following list fail as GNU tar does.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -Z -cf a.tar.Z f\nrun tar -tf a.tar.Z\nrun tar --compress -cf b.tar.Z f\nrun tar -Z -Z -cf c.tar.Z f\nrun tar -Z -z -cf d.tar.Z f\nrun tar --compress=1 -cf e.tar.Z f\nrm -f a.tar.Z b.tar.Z c.tar.Z d.tar.Z e.tar.Z f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "rm"
+      ]
+    }
+  ]
+}

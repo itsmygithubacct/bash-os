@@ -30,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `tar -Z` and `tar --compress` run the compress program. This is not zstd.
 - `tar --lzop` runs the lzop program to write an archive and `lzop -d` to read one.
 - `tar --lzip` runs the lzip program to write an archive and `lzip -d` to read one.
 - `tar --lzma` reads and writes an xz archive, the same stream `-J` uses.
