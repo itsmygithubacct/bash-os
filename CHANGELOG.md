@@ -39,6 +39,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `tar --use-compress-program=COMMAND` compresses and decompresses an archive with COMMAND. A recognized `-a` suffix replaces that command.
 - `tar --zstd` reads and writes zstd archives. A zstd file is recognized when it is read, and `tar -a` selects zstd for a `.zst` or `.tzst` name.
 - `tar -a` and `--auto-compress` choose gzip, bzip2, or xz from the archive suffix when creating. A recognized suffix replaces `-z`, `-j`, or `-J`. A name without one of those suffixes keeps an explicit compressor, or is stored uncompressed.
 - `tar -J` and `--xz` read and write xz archives. An xz file is recognized when it is read, as gzip and bzip2 files are.

@@ -118,6 +118,33 @@
       ]
     },
     {
+      "id": "use-compress-program",
+      "kind": "parity",
+      "purpose": "tar --use-compress-program runs the named program to write an archive and the same program with -d to read it. A file written by gzip is recognized without the option. A recognized -a suffix replaces the program. Archive bytes are removed because the compressor output may differ.",
+      "script": "export PATH=/usr/bin:/bin\nmkdir source\nprintf 'filtered\\n' > source/data\ntar --use-compress-program=gzip -cf archive.tar.gz -C source data\ntar -tf archive.tar.gz\ntar --use-compress-program=gzip -xOf archive.tar.gz data\nrm archive.tar.gz\ntar --use-compress-program bzip2 -cf archive.tar.bz2 -C source data\ntar --use-compress-program=bzip2 -xOf archive.tar.bz2 data\nrm archive.tar.bz2\ntar --use-compress-program='gzip -1' -cf level.tar.gz -C source data\ntar --use-compress-program='gzip -1' -xOf level.tar.gz data\nrm level.tar.gz\ntar -c -a --use-compress-program=bzip2 -f suffix.tar.gz -C source data\ntar -tzf suffix.tar.gz\nrm suffix.tar.gz\nprintf data > plain\ntar --use-compress-program=bzip2 -cf plain.dat plain\ntar --use-compress-program=bzip2 -xOf plain.dat\nrm plain.dat",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzip2",
+        "gzip",
+        "mkdir",
+        "rm",
+        "tar"
+      ]
+    },
+    {
+      "id": "use-compress-program-failures",
+      "kind": "parity",
+      "purpose": "A missing compressor, a compressor that exits 1, a compressor killed by signal 9, a missing --use-compress-program argument, -z with the program name gzip, and -z with a different program use GNU tar's messages and statuses. Archives are removed because a failed create leaves an empty file and a successful gzip archive is not byte-identical.",
+      "script": "export PATH=/usr/bin:/bin\nprintf data > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar --use-compress-program=no-such-bin -cf a.tar f\nrun tar --use-compress-program=false -cf b.tar f\nrun tar --use-compress-program='kill -9 $$' -cf c.tar f\nrun tar --use-compress-program\nrun tar -c -z --use-compress-program=gzip -f d.tar f\nrun tar -c -z --use-compress-program=bzip2 -f e.tar f\nrm -f a.tar b.tar c.tar d.tar e.tar",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "cat",
+        "tar"
+      ]
+    },
+    {
       "id": "zstd-create-list-extract",
       "kind": "parity",
       "purpose": "tar --zstd writes and reads a zstd archive. A file is recognized without --zstd, and -a selects zstd for .zst and .tzst names. The archive bytes are removed because the zstd encoding may differ.",

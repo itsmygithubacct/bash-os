@@ -4768,6 +4768,82 @@ static FILE *pax_bz_open(int fd, int writing){
     return f;
 }
 
+/* tar --use-compress-program: copy IN to OUT through an external program.
+   Writing runs `/bin/sh -c PROGRAM`. Reading splits PROGRAM on spaces and
+   runs it with -d added. Returns 0, or -1 after the failure is reported. */
+int bashos_pax_program(int in, int out, const char *program, int decode){
+    bos_child_wait waiting;
+    pid_t pid;
+    int status;
+    if(bos_child_wait_begin(&waiting) < 0){
+        builtin_error("cannot run compressor: %s", strerror(errno));
+        return -1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    pid = fork();
+    if(pid < 0){
+        int err = errno;
+        bos_child_wait_end(&waiting);
+        builtin_error("cannot run compressor: %s", strerror(err));
+        return -1;
+    }
+    if(pid == 0){
+        bos_child_wait_child(&waiting);
+        if(dup2(in, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0) _exit(2);
+        if(in > STDERR_FILENO) close(in);
+        if(out > STDERR_FILENO && out != in) close(out);
+        if(!decode){
+            execl("/bin/sh", "/bin/sh", "-c", program, (char *)NULL);
+            fprintf(stderr, "tar (child): /bin/sh: Cannot exec: %s\n", strerror(errno));
+            fprintf(stderr, "tar (child): Error is not recoverable: exiting now\n");
+            _exit(2);
+        } else {
+            char *copy = strdup(program ? program : "");
+            char *argv[64];
+            int argc = 0;
+            char *p;
+            if(!copy) _exit(2);
+            for(p = copy; *p && argc < 62; ){
+                while(*p == ' ' || *p == '\t') p++;
+                if(!*p) break;
+                argv[argc++] = p;
+                while(*p && *p != ' ' && *p != '\t') p++;
+                if(*p) *p++ = 0;
+            }
+            if(!argc){
+                fprintf(stderr, "tar (child): %s: Cannot exec: %s\n", program, strerror(ENOENT));
+                fprintf(stderr, "tar (child): Error is not recoverable: exiting now\n");
+                _exit(2);
+            }
+            argv[argc++] = "-d";
+            argv[argc] = NULL;
+            execvp(argv[0], argv);
+            fprintf(stderr, "tar (child): %s: Cannot exec: %s\n", program, strerror(errno));
+            fprintf(stderr, "tar (child): Error is not recoverable: exiting now\n");
+            _exit(2);
+        }
+    }
+    int waited;
+    while((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) ;
+    bos_child_wait_end(&waiting);
+    if(waited < 0){
+        builtin_error("cannot run compressor: %s", strerror(errno));
+        return -1;
+    }
+    if(WIFSIGNALED(status)){
+        builtin_error("Child died with signal %d", WTERMSIG(status));
+        builtin_error("Error is not recoverable: exiting now");
+        return -1;
+    }
+    if(WEXITSTATUS(status) != 0){
+        builtin_error("Child returned status %d", WEXITSTATUS(status));
+        builtin_error("Error is not recoverable: exiting now");
+        return -1;
+    }
+    return 0;
+}
+
 /* tar --zstd: copy IN to OUT through libzstd. Returns 0, or -1 after an
    error has been reported. Level 3 and a content checksum match zstd's
    own defaults. */
