@@ -234,6 +234,7 @@ write
 xargs
 xz
 unxz
+xzcat
 zcat
 zstd
 zstdcat

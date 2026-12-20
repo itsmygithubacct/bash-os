@@ -133,6 +133,7 @@ bzcat|bzcat [FILE...]
 bzip2recover|bzip2recover damaged_file_name
 xz|xz [-cdfkqt0123456789] [FILE...]
 unxz|unxz [-cfkqt0123456789] [FILE...]
+xzcat|xzcat [FILE...]
 
 # util-linux family (imported 2026-09-06 from the upstream collection)
 flock|flock [-sxun] [-w SECONDS] [-E N] FD | FILE [command [args] | -c CMD]

@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `xzcat`: write an xz file to standard output, as on Debian.
 - Command `unxz`: decompress an xz file or stream, as on Debian.
 - Command `bzcat`: write a bzip2 file to standard output, as on Debian.
 - Command `bunzip2`: decompress a bzip2 file or stream, as on Debian.

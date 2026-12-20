@@ -523,6 +523,14 @@
         "xz"
       ]
     },
+    "xzcat": {
+      "libs": [
+        "-llzma"
+      ],
+      "requires": [
+        "xz"
+      ]
+    },
     "tar": {
       "requires": [
         "pax"

@@ -394,6 +394,10 @@ int xz_builtin(WORD_LIST *list)
     struct xz_opt o = { .level = 6 };
     if (this_command_name && !strcmp(this_command_name, "unxz"))
         o.decode = 1;
+    if (this_command_name && !strcmp(this_command_name, "xzcat")) {
+        o.decode = 1;
+        o.to_stdout = 1;
+    }
     WORD_LIST *start = list;
     int end = 0, help = 0, version = 0, any = 0;
     for (; list; list = list->next) {

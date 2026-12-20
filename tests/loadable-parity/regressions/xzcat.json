@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "xzcat",
+  "reference": "Parity cases run the same script under system Bash and Debian xz. xzcat writes the original bytes and leaves the compressed file in place.",
+  "coverage": [
+    "xzcat writes the original bytes of an xz file to standard output.",
+    "The compressed file is still there after xzcat."
+  ],
+  "exclusions": [
+    "Help text is not compared."
+  ],
+  "cases": [
+    {
+      "id": "xzcat-stdout",
+      "kind": "parity",
+      "purpose": "xzcat decompresses an xz file to standard output and keeps the file.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nxz -c f > f.xz\nxzcat f.xz\necho\ntest -f f.xz && echo kept\nrm -f f f.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzcat",
+        "xz",
+        "rm"
+      ]
+    }
+  ]
+}

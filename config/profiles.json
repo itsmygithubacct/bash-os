@@ -104,6 +104,7 @@
       "bzcat",
       "xz",
       "unxz",
+      "xzcat",
       "tar"
     ]
   },
