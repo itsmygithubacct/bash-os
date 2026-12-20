@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. The host has no compress, so .Z and .taZ creation and listing fail the same way on both sides. A ustar archive that merely ends in .Z is still a tar archive. .z and .taz are not compress.",
+  "coverage": [
+    "tar -a -cf NAME.Z runs compress and, when compress is absent, reports the shell's not-found status and then the list failure.",
+    "An empty .Z or .taZ file is not a tar archive, and the list then runs compress -d.",
+    "A file named .Z is the same suffix.",
+    "A ustar archive named .Z is listed without calling compress.",
+    "A lowercase .z name is not compress, and .taz remains gzip."
+  ],
+  "exclusions": [
+    "lzip, lzop, and a successful compress round trip are not part of this case.",
+    "A file that starts with compress magic is left to the reader.",
+    "The empty archives are removed before the case ends."
+  ],
+  "cases": [
+    {
+      "id": "tar-Z-missing",
+      "kind": "parity",
+      "purpose": "tar -a on a .Z name runs compress. With no compress, create and list fail as GNU tar does.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.Z f\nrun tar -tf a.tar.Z\n: > empty.Z\nrun tar -tf empty.Z\n: > empty.taZ\nrun tar -tf empty.taZ\nrun tar -a -cf .Z f\ntar -cf plain.tar f\ncp plain.tar named.Z\ntar -tf named.Z\nprintf 'garbage!!' > junk.z\nrun tar -tf junk.z\ntar -a -cf a.taz f\ntar -tf a.taz\nrm -f a.tar.Z empty.Z empty.taZ .Z plain.tar named.Z junk.z a.taz f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "cp",
+        "rm"
+      ]
+    }
+  ]
+}

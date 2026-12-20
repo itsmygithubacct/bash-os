@@ -836,7 +836,8 @@ static char tar_suffix_zip(const char *archive)
 
 /* External compressor for a suffix this tar does not implement itself.
    .lzo is lzop, including a file named ".lzo". .lzop does not end in ".lzo".
-   .lz is lzip. .lzma and .tlz do not end in ".lz". */
+   .lz is lzip. .lzma and .tlz do not end in ".lz".
+   .Z and .taZ are compress. .z and .taz are not. */
 static const char *tar_suffix_program(const char *archive)
 {
     const char *base;
@@ -847,6 +848,8 @@ static const char *tar_suffix_program(const char *archive)
     n = strlen(base);
     if (n >= 4 && !memcmp(base + n - 4, ".lzo", 4)) return "lzop";
     if (n > 3 && !memcmp(base + n - 3, ".lz", 3)) return "lzip";
+    if (n >= 4 && !memcmp(base + n - 4, ".taZ", 4)) return "compress";
+    if (n >= 2 && base[n - 2] == '.' && base[n - 1] == 'Z') return "compress";
     return NULL;
 }
 
@@ -1406,9 +1409,14 @@ int tar_builtin(WORD_LIST *list)
         builtin_error("Cannot update compressed archives"); builtin_error("Error is not recoverable: exiting now");
         rc = 2; goto done;
     }
+    /* Compress magic is still reported by the reader. Do not also run
+       compress -d for that file: a missing compress is not the same as the
+       "not a tar archive" path, and gzip is the other reader of those bytes. */
+    int compress_magic = 0;
     if (!zip && !compress_program && mode != 'c') {
         unsigned char magic[262];
         ssize_t n = pread(fileno(stream), magic, sizeof magic, 0);
+        if (n >= 2 && magic[0] == 0x1f && magic[1] == 0x9d) compress_magic = 1;
         if (n >= 4 && !(n == (ssize_t)sizeof magic && !memcmp(magic + 257, "ustar", 5))) {
             if (magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) zip = 'Z';
             else if (n >= 6 && magic[0] == 0xfd && !memcmp(magic + 1, "7zXZ", 4) && magic[5] == 0) zip = 'J';
@@ -1591,10 +1599,11 @@ int tar_builtin(WORD_LIST *list)
         read_options.compare = mode == 'd';
         read_options.differences = &differences;
         int read_failed = bashos_pax_read(payload, &read_options);
-        /* A name ending in .lz or .lzo that is not a tar is given to lzip -d
-           or lzop -d after the "not a tar archive" line, as GNU tar does.
-           A ustar file keeps that name and is listed as it is. */
-        if (read_failed && !zip && !compress_program && tar_suffix_program(archive) &&
+        /* A name ending in .lz, .lzo, .Z or .taZ that is not a tar is given
+           to that program's -d after the "not a tar archive" line, as GNU
+           tar does. A ustar file keeps that name and is listed as it is.
+           Compress magic stays with the reader. */
+        if (read_failed && !zip && !compress_program && !compress_magic && tar_suffix_program(archive) &&
             strcmp(archive, "-") && fseek(stream, 0, SEEK_SET) == 0) {
             FILE *decoded = tmpfile();
             if (!decoded) rc = 2;
@@ -1695,8 +1704,9 @@ char *tar_doc[] = {
     "Preserves regular-file hardlinks with nonconflicting member names; supports FIFOs and devices.",
     "gzip, bzip2, xz and zstd archives are recognized when read from a file. On create, -a and",
     "--auto-compress choose gzip (.gz, .tgz, .taz), bzip2 (.bz2, .tbz2, .tbz, .tz2), xz",
-    "(.xz, .txz, .lzma), zstd (.zst, .tzst), lzip (.lz) or lzop (.lzo) from the archive name.",
-    "A built-in suffix replaces -z, -j or -J. .lz runs lzip and .lzo runs lzop. A name without",
+    "(.xz, .txz, .lzma), zstd (.zst, .tzst), lzip (.lz), lzop (.lzo) or compress (.Z, .taZ)",
+    "from the archive name. A built-in suffix replaces -z, -j or -J. .lz runs lzip, .lzo runs",
+    "lzop, and .Z or .taZ runs compress. .z and .taz are not compress. A name without",
     "one of those suffixes keeps an explicit compressor, or is stored uncompressed.",
     "--use-compress-program=COMMAND runs COMMAND to write an archive and COMMAND -d to read one.",
     "No append or update",
