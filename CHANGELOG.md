@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `xz`: compress and decompress files and standard input, as on Debian.
 - Command `bzip2`: compress and decompress files and standard input, as on Debian.
 - Commands `ncal`, `ul` and `colcrt`.
 - Command `users`: the login names on one sorted line, from a utmp file or the current login list, as on Debian.

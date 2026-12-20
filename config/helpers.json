@@ -494,6 +494,11 @@
         "-lbz2"
       ]
     },
+    "xz": {
+      "libs": [
+        "-llzma"
+      ]
+    },
     "tar": {
       "requires": [
         "pax"

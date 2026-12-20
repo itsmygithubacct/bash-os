@@ -232,6 +232,7 @@ whoami
 wipefs
 write
 xargs
+xz
 zcat
 zstd
 zstdcat

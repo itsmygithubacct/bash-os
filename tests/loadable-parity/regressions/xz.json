@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "loadable": "xz",
+  "reference": "Parity cases run the same script under system Bash and Debian xz. Compressed bytes are removed after a round trip because only the restored text and the reported errors are compared.",
+  "coverage": [
+    "Standard input and -c round trip at the default level, at -0, and at --fast.",
+    "A kept file decompresses with -dc, a replaced file comes back with its mode, and FILE.txz decompresses to FILE.tar.",
+    "-f replaces an existing output.",
+    "A missing file, an unknown option, a plain file passed to -d, a bad or truncated or corrupt .xz file, an existing output, a directory, a hard link, a symbolic link, a name that already ends in .xz, and an unknown suffix use Debian's messages and statuses."
+  ],
+  "exclusions": [
+    "unxz and xzcat names, -T, -e, -v, and the help text are not compared.",
+    "The raw .lzma format is not part of this command."
+  ],
+  "cases": [
+    {
+      "id": "xz-roundtrip",
+      "kind": "parity",
+      "purpose": "xz compresses standard input and a file, and -d restores the bytes. The compressed file is removed so only the text and the restored mode are compared.",
+      "script": "export PATH=/usr/bin:/bin\nprintf 'hello\\n' > f\nxz -c f | xz -dc\nxz -0 -c f | xz -dc\nxz --fast -c f | xz -dc\nxz -k f\nxz -dc f.xz\nrm -f f.xz\ntest -f f\necho kept\nchmod 640 f\nxz f\nxz -d f.xz\ncat f\nstat -c %a f\nprintf 'payload\\n' > t.tar\nxz -c t.tar > t.txz\nrm -f t.tar\nxz -d t.txz\ncat t.tar\ntest ! -e t.txz\necho txz-gone\nprintf 'stream\\n' | xz | xz -d\nprintf 'old\\n' > g.xz\nprintf 'new\\n' > g\nxz -f g\nxz -dc g.xz\nrm -f g.xz\nxz -k f\nxz -t f.xz\nrm -f f.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xz",
+        "chmod",
+        "rm",
+        "stat"
+      ]
+    },
+    {
+      "id": "xz-errors",
+      "kind": "parity",
+      "purpose": "Missing files, bad options, format errors, an existing output, and the skips Debian reports use Debian's messages and statuses. Status 1 wins over a skip.",
+      "script": "export PATH=/usr/bin:/bin\nprintf 'hello\\n' > plain\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun xz missing\nrun xz --not-an-option\nrun xz -W\nrun xz -q --not-an-option\nrun xz -q -W\nrun xz -d plain\nprintf nope > bad.xz\nrun xz -t bad.xz\nrun xz -d bad.xz\nprintf 'hello\\n' | xz > cut.xz\ndd if=cut.xz of=short.xz bs=1 count=8 status=none\nrm -f cut.xz\nrun xz -d short.xz\nrm -f short.xz\nprintf 'hello\\n' | xz > body.xz\nprintf '\\377' | dd of=body.xz bs=1 seek=20 conv=notrunc status=none\nrun xz -d body.xz\nrm -f body.xz\nprintf 'hello\\n' > e\nprintf x > e.xz\nrun xz e\nrm -f e.xz\nmkdir d\nrun xz d\nprintf 'hello\\n' > a\nmkdir dir2\nrun xz a dir2\nrm -f a.xz\nrun xz missing dir2\nprintf 'hello\\n' > hl\nln hl hl2\nrun xz hl\nprintf 'hello\\n' | xz > h.xz\nln h.xz h2.xz\nrun xz -d h.xz\nrm -f h.xz h2.xz\nprintf 'hello\\n' > target\nln -s target slink\nrun xz slink\nprintf 'hello\\n' > already.xz\nrun xz already.xz\nprintf 'hello\\n' > nos\nxz nos\nmv nos.xz nos\nrun xz -d nos\nrun xz -df nos\nrm -f nos\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xz",
+        "cat",
+        "dd",
+        "ln",
+        "mkdir",
+        "mv",
+        "rm"
+      ]
+    }
+  ]
+}
