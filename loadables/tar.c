@@ -836,7 +836,7 @@ static char tar_suffix_zip(const char *archive)
 
 /* External compressor for a suffix this tar does not implement itself.
    .lzo is lzop, including a file named ".lzo". .lzop does not end in ".lzo".
-   .lz is lzip. .lzma and .tlz do not end in ".lz".
+   .lz is lzip, including a file named ".lz". .lzma and .tlz do not end in ".lz".
    .Z and .taZ are compress. .z and .taz are not. */
 static const char *tar_suffix_program(const char *archive)
 {
@@ -847,7 +847,7 @@ static const char *tar_suffix_program(const char *archive)
     base = base ? base + 1 : archive;
     n = strlen(base);
     if (n >= 4 && !memcmp(base + n - 4, ".lzo", 4)) return "lzop";
-    if (n > 3 && !memcmp(base + n - 3, ".lz", 3)) return "lzip";
+    if (n >= 3 && !memcmp(base + n - 3, ".lz", 3)) return "lzip";
     if (n >= 4 && !memcmp(base + n - 4, ".taZ", 4)) return "compress";
     if (n >= 2 && base[n - 2] == '.' && base[n - 1] == 'Z') return "compress";
     return NULL;
