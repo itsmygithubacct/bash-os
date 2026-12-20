@@ -30,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `tar --lzma` reads and writes an xz archive, the same stream `-J` uses.
 - `tar -a` runs `compress` for a name ending in `.Z` or `.taZ`. Reading a file that is not a tar archive and has one of those names runs `compress -d`.
 - `tar -a` runs `lzop` for a name ending in `.lzo`. Reading a file that is not a tar archive and ends in `.lzo`, or that starts with the lzop magic, runs `lzop -d`.
 - `tar -a` runs `lzip` for a name ending in `.lz`. Reading a file that is not a tar archive and ends in `.lz`, or that starts with the lzip magic, runs `lzip -d`.

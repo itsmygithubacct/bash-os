@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "loadable": "tar",
+  "reference": "Parity cases run the same script under system Bash and GNU tar. --lzma writes an xz stream, the same one -J writes, and a later list reads that stream without the option. The archive bytes are removed so only the member name and the restored text are compared.",
+  "coverage": [
+    "tar --lzma -cf creates an archive and tar -tf lists the member.",
+    "Extracting that archive restores the file bytes.",
+    "--lzma twice, --lzma with -J, and --lzma with --xz are the same compressor.",
+    "--lzma with -z conflicts, and --lzma=VALUE is refused."
+  ],
+  "exclusions": [
+    "The legacy lzma byte format is not what this option writes.",
+    "Help text is not compared."
+  ],
+  "cases": [
+    {
+      "id": "tar-lzma-roundtrip",
+      "kind": "parity",
+      "purpose": "tar --lzma creates an xz archive that lists and extracts, and it conflicts with a different compressor.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\ntar --lzma -cf a.tar.lzma f\necho create:$?\ntar -tf a.tar.lzma\necho list:$?\nrm -f out\nmkdir out && tar --lzma -C out -xf a.tar.lzma\ncat out/f\nrm -rf out a.tar.lzma\ntar --lzma --lzma -cf c.tar.lzma f\ntar -tf c.tar.lzma\ntar --lzma -J -cf d.tar.lzma f\ntar -tf d.tar.lzma\ntar --lzma --xz -cf e.tar.lzma f\ntar -tf e.tar.lzma\nrun tar --lzma -z -cf b.tar.lzma f\nrun tar --lzma=1 -cf q.tar.lzma f\nrm -f c.tar.lzma d.tar.lzma e.tar.lzma b.tar.lzma q.tar.lzma f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "rm",
+        "mkdir"
+      ]
+    }
+  ]
+}
