@@ -634,6 +634,16 @@
         "xz"
       ]
     },
+    "xzgrep": {
+      "libs": [
+        "-llzma",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "xz",
+        "grep"
+      ]
+    },
     "tar": {
       "requires": [
         "pax"

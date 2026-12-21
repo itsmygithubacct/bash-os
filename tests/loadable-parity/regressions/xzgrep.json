@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "xzgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian xzgrep. xzgrep prints lines from an xz file that match a basic regular expression.",
+  "coverage": [
+    "xzgrep prints the matching line from an xz file and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files and grep options other than the pattern are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "xzgrep-line",
+      "kind": "parity",
+      "purpose": "xzgrep finds a line in an xz file and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu33\nmkdir tu33\nprintf 'aa\\nb\\n' | xz > tu33/t.xz\nxzgrep '^a' tu33/t.xz\necho rc:$?\nrm -rf tu33\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzgrep",
+        "xz"
+      ]
+    }
+  ]
+}

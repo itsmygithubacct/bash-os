@@ -114,6 +114,7 @@
       "xz",
       "unxz",
       "xzcat",
+      "xzgrep",
       "tar"
     ]
   },

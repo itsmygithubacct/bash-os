@@ -243,6 +243,7 @@ xargs
 xz
 unxz
 xzcat
+xzgrep
 zcat
 zstd
 zstdcat
