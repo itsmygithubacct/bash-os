@@ -87,6 +87,7 @@ getopt
 getfacl
 grep
 egrep
+fgrep
 gzip
 gunzip
 uncompress

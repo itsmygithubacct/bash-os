@@ -57,6 +57,7 @@
       "pkill",
       "grep",
       "egrep",
+      "fgrep",
       "nice",
       "nohup",
       "stdbuf",

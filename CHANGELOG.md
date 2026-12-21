@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `fgrep`: search for a fixed string, as on Debian.
 - Command `egrep`: search with an extended regular expression, as on Debian.
 - Command `hd`: show bytes in the canonical hex-and-text layout, as on Debian.
 - Command `uncompress`: decompress a gzip file or stream, as on Debian.

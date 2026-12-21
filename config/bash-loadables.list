@@ -106,6 +106,7 @@ killall5|killall5 -SIG
 pkill|pkill PATTERN
 grep|grep [-EFivwcnrl] PATTERN [FILE]
 egrep|egrep [OPTION]... PATTERNS [FILE...]
+fgrep|fgrep [OPTION]... PATTERNS [FILE...]
 ip|ip addr|link|route ...
 bashdhcp|DHCPv4 client (RFC2131 DISCOVER/OFFER/REQUEST/ACK + parse-message)
 nice|nice [-n N] CMD

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "fgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian fgrep. fgrep treats the pattern as a fixed string.",
+  "coverage": [
+    "fgrep selects the line that contains the pattern as literal text."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Extended regular expressions are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "fgrep-fixed",
+      "kind": "parity",
+      "purpose": "fgrep matches a fixed string and leaves a metacharacter unmatched.",
+      "script": "export PATH=/usr/bin:/bin\nprintf 'a.c\\naXc\\n' | fgrep 'a.c'\necho rc:$?\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "fgrep"
+      ]
+    }
+  ]
+}
