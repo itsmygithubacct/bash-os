@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "xzfgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian xzfgrep. xzfgrep searches an xz file for a fixed string.",
+  "coverage": [
+    "xzfgrep prints the line that contains the fixed string and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "xzfgrep-fixed",
+      "kind": "parity",
+      "purpose": "xzfgrep matches a.c and does not match aXc.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu35\nmkdir tu35\nprintf 'a.c\\naXc\\n' | xz > tu35/f.xz\nxzfgrep 'a.c' tu35/f.xz\necho rc:$?\nrm -rf tu35\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzfgrep",
+        "xz"
+      ]
+    }
+  ]
+}

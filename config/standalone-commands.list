@@ -245,6 +245,7 @@ unxz
 xzcat
 xzgrep
 xzegrep
+xzfgrep
 zcat
 zstd
 zstdcat

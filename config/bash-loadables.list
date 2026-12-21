@@ -148,6 +148,7 @@ unxz|unxz [-cfkqt0123456789] [FILE...]
 xzcat|xzcat [FILE...]
 xzgrep|xzgrep PATTERN FILE
 xzegrep|xzegrep PATTERN FILE
+xzfgrep|xzfgrep PATTERN FILE
 
 # util-linux family (imported 2026-09-06 from the upstream collection)
 flock|flock [-sxun] [-w SECONDS] [-E N] FD | FILE [command [args] | -c CMD]
