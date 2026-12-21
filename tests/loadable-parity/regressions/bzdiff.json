@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "bzdiff",
+  "reference": "Parity cases run the same script under system Bash and Debian bzdiff. bzdiff compares the decompressed text of two bzip2 files.",
+  "coverage": [
+    "bzdiff prints a line change and exits 1."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Options and a single file are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "bzdiff-lines",
+      "kind": "parity",
+      "purpose": "bzdiff reports that the decompressed lines differ and exits 1.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu36\nmkdir tu36\nprintf 'aa\\n' | bzip2 > tu36/a.bz2\nprintf 'ab\\n' | bzip2 > tu36/b.bz2\nbzdiff tu36/a.bz2 tu36/b.bz2\n",
+      "expected_status": 1,
+      "stderr": "empty",
+      "requires": [
+        "bzdiff",
+        "bzip2"
+      ]
+    }
+  ]
+}

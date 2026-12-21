@@ -142,6 +142,7 @@ bzcat|bzcat [FILE...]
 bzgrep|bzgrep PATTERN FILE
 bzegrep|bzegrep PATTERN FILE
 bzfgrep|bzfgrep PATTERN FILE
+bzdiff|bzdiff FILE1 FILE2
 bzip2recover|bzip2recover damaged_file_name
 xz|xz [-cdfkqt0123456789] [FILE...]
 unxz|unxz [-cfkqt0123456789] [FILE...]

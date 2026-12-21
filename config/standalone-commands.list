@@ -262,4 +262,5 @@ bzcat
 bzgrep
 bzegrep
 bzfgrep
+bzdiff
 bzip2recover

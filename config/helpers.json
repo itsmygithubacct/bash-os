@@ -613,6 +613,15 @@
         "bzgrep"
       ]
     },
+    "bzdiff": {
+      "libs": [
+        "-lbz2"
+      ],
+      "requires": [
+        "bzip2",
+        "diff"
+      ]
+    },
     "xz": {
       "libs": [
         "-llzma"
