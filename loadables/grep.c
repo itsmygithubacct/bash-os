@@ -68,6 +68,8 @@ static int bg_repeat_anchors = 1;
 #endif
 
 #include "loadables.h"
+
+extern char *this_command_name;
 #include "text-ctype.h"
 #include "bracket-class.h"
 #include "gnu-longopt.h"
@@ -2692,6 +2694,9 @@ grep_main (WORD_LIST *list)
     const char *after_digit = NULL;     /* where a -NUM goes on */
     int digits = 0;
     int matcher = 0, c;
+    /* egrep is grep -E. A later matcher option conflicts, as grep -E -F does. */
+    if (this_command_name && !strcmp (this_command_name, "egrep"))
+        matcher = 'E';
     bos_getopt_init (&opts, "grep", BG_SHORT_OPTIONS, bg_long_options, list);
     opts.no_hint = 1;
     while ((c = bos_getopt_next (&opts)) != -1)

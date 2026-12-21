@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "egrep",
+  "reference": "Parity cases run the same script under system Bash and Debian egrep. egrep treats the pattern as an extended regular expression.",
+  "coverage": [
+    "egrep selects a line that an extended one-or-more pattern matches."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Recursive search and fixed-string search are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "egrep-extended",
+      "kind": "parity",
+      "purpose": "egrep matches an extended regular expression and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nprintf 'aa\\nb\\n' | egrep '^a+$'\necho rc:$?\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "egrep"
+      ]
+    }
+  ]
+}
