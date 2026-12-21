@@ -126,6 +126,7 @@ pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 
 # compression (libzstd loaded at run time; no link-time dependency)
 zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]
+unzstd|unzstd [-cdfq] [FILE...]
 zstdcat|zstdcat [FILE...]
 lz4|lz4 [arg] [input] [output]
 unlz4|unlz4 [arg] [input] [output]

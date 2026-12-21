@@ -39,6 +39,8 @@
 #include <time.h>
 #include "loadables.h"
 
+extern char *this_command_name;
+
 #define ZS_CHUNK (128 * 1024)
 #define ZS_WINDOW_LOG_MAX 27
 #define ZS_DEFAULT_LEVEL 3
@@ -1406,6 +1408,11 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         fprintf (stderr, "Ignore environment variable setting ZSTD_CLEVEL=%s: not a valid integer value \n", env_level);
       else o.level = lv > 22 ? 22 : (int) lv;
     }
+
+  /* unzstd is zstd -d. It does not force standard output; -c still does.
+     A later --compress selects compression. */
+  if (this_command_name && !strcmp (this_command_name, "unzstd"))
+    o.decompress = 1;
 
   /* Options count wherever they are, up to "--". The operands go into a
      list of their own, which the next run reuses. */

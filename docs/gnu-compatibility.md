@@ -84,7 +84,9 @@ The `lsattr` interface matches e2fsprogs' short flag columns, symlink errors,
 dot entries, recursive headings and invalid-option status on ordinary private files. Attribute-setting
 operations and enabled rendering of unobserved flag bits remain unqualified.
 `zstdcat` now follows the zstd alias's forced pass-through and default-stdin
-behavior within the [supported decoder subset](zstd.md).
+behavior within the [supported decoder subset](zstd.md). `unzstd` is `zstd -d`.
+It writes a named file back and keeps the compressed input unless asked to
+remove it. `-c` writes standard output.
 
 `column` preserves ragged-row padding and accepts zero output width. `colrm`
 counts display columns, including tabs, backspaces and wide characters;

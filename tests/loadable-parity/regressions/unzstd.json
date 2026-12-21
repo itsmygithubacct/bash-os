@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "unzstd",
+  "reference": "Parity cases run the same script under system Bash and Debian unzstd. unzstd -c writes the bytes zstd compressed.",
+  "coverage": [
+    "unzstd -c writes the original bytes of a zstd stream and leaves the compressed file in place."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "zstdcat and file replacement are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "unzstd-stdout",
+      "kind": "parity",
+      "purpose": "unzstd -c decompresses a zstd stream to standard output.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nzstd -q -c f > f.zst\nunzstd -c f.zst\necho\ntest -f f.zst && echo kept\nrm -f f f.zst\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "unzstd",
+        "zstd",
+        "rm"
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `unzstd`: decompress a zstd file or stream, as on Debian.
 - Command `rgrep`: search a directory tree, as on Debian.
 - Command `fgrep`: search for a fixed string, as on Debian.
 - Command `egrep`: search with an extended regular expression, as on Debian.

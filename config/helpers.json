@@ -88,6 +88,14 @@
         "zstd"
       ]
     },
+    "unzstd": {
+      "libs": [
+        "-lzstd"
+      ],
+      "requires": [
+        "zstd"
+      ]
+    },
     "zlib": {
       "libs": [
         "-lz",
