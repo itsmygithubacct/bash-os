@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "bzgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian bzgrep. bzgrep prints lines from a bzip2 file that match a basic regular expression.",
+  "coverage": [
+    "bzgrep prints the matching line from a bzip2 file and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files and grep options other than the pattern are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "bzgrep-line",
+      "kind": "parity",
+      "purpose": "bzgrep finds a line in a bzip2 file and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu30\nmkdir tu30\nprintf 'aa\\nb\\n' | bzip2 > tu30/t.bz2\nbzgrep '^a' tu30/t.bz2\necho rc:$?\nrm -rf tu30\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzgrep",
+        "bzip2"
+      ]
+    }
+  ]
+}

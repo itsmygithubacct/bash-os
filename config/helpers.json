@@ -585,6 +585,16 @@
         "bzip2"
       ]
     },
+    "bzgrep": {
+      "libs": [
+        "-lbz2",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "bzip2",
+        "grep"
+      ]
+    },
     "xz": {
       "libs": [
         "-llzma"

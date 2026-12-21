@@ -256,4 +256,5 @@ lz4cat
 bzip2
 bunzip2
 bzcat
+bzgrep
 bzip2recover

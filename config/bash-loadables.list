@@ -139,6 +139,7 @@ lz4cat|lz4cat [FILE...]
 bzip2|bzip2 [-cdfkqst123456789] [FILE...]
 bunzip2|bunzip2 [-fkqsc] [FILE...]
 bzcat|bzcat [FILE...]
+bzgrep|bzgrep PATTERN FILE
 bzip2recover|bzip2recover damaged_file_name
 xz|xz [-cdfkqt0123456789] [FILE...]
 unxz|unxz [-cfkqt0123456789] [FILE...]
