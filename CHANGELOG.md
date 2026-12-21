@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `bzegrep`: search a bzip2 file with an extended regular expression, as on Debian.
 - Command `bzgrep`: search a bzip2 file, as on Debian.
 - Command `pzstd`: compress a file or stream with zstd, as on Debian.
 - Command `ping6`: send an IPv6 echo request, as on Debian.

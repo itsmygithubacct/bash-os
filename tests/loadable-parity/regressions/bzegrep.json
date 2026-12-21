@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "bzegrep",
+  "reference": "Parity cases run the same script under system Bash and Debian bzegrep. bzegrep uses an extended regular expression on the decompressed text.",
+  "coverage": [
+    "bzegrep prints the line matched by an extended regular expression and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "bzegrep-extended",
+      "kind": "parity",
+      "purpose": "bzegrep matches one or more leading a characters and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu31\nmkdir tu31\nprintf 'aa\\nb\\n' | bzip2 > tu31/t.bz2\nbzegrep '^a+$' tu31/t.bz2\necho rc:$?\nrm -rf tu31\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzegrep",
+        "bzip2"
+      ]
+    }
+  ]
+}

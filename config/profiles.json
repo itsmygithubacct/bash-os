@@ -109,6 +109,7 @@
       "bunzip2",
       "bzcat",
       "bzgrep",
+      "bzegrep",
       "xz",
       "unxz",
       "xzcat",
