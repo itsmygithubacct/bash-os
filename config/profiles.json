@@ -110,6 +110,7 @@
       "bzcat",
       "bzgrep",
       "bzegrep",
+      "bzfgrep",
       "xz",
       "unxz",
       "xzcat",

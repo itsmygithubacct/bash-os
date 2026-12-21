@@ -604,6 +604,15 @@
         "bzgrep"
       ]
     },
+    "bzfgrep": {
+      "libs": [
+        "-lbz2",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "bzgrep"
+      ]
+    },
     "xz": {
       "libs": [
         "-llzma"

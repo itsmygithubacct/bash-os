@@ -258,4 +258,5 @@ bunzip2
 bzcat
 bzgrep
 bzegrep
+bzfgrep
 bzip2recover

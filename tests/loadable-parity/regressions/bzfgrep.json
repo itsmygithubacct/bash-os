@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "bzfgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian bzfgrep. bzfgrep treats the pattern as a fixed string.",
+  "coverage": [
+    "bzfgrep prints the line that contains the fixed string and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "bzfgrep-fixed",
+      "kind": "parity",
+      "purpose": "bzfgrep matches a.c and does not match aXc.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu32\nmkdir tu32\nprintf 'a.c\\naXc\\n' | bzip2 > tu32/f.bz2\nbzfgrep 'a.c' tu32/f.bz2\necho rc:$?\nrm -rf tu32\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzfgrep",
+        "bzip2"
+      ]
+    }
+  ]
+}
