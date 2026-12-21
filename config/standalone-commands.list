@@ -247,6 +247,7 @@ zstdcat
 unzstd
 zstdmt
 lz4
+lz4c
 unlz4
 lz4cat
 bzip2

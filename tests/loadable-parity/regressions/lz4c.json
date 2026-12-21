@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "lz4c",
+  "reference": "Parity cases run the same script under system Bash and Debian lz4c. lz4c -c writes an LZ4 frame that lz4 -d reads back.",
+  "coverage": [
+    "lz4c -c compresses a short stream and lz4 -d restores the bytes."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "File replacement is not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "lz4c-roundtrip",
+      "kind": "parity",
+      "purpose": "lz4c compresses standard input and lz4 restores the original bytes.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello | lz4c -c | lz4 -d -c\necho rc:$?\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lz4c",
+        "lz4"
+      ]
+    }
+  ]
+}

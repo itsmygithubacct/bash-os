@@ -70,6 +70,14 @@
         "_lz4"
       ]
     },
+    "lz4c": {
+      "helpers": [
+        "_lz4"
+      ],
+      "requires": [
+        "lz4"
+      ]
+    },
     "lz4cat": {
       "helpers": [
         "_lz4"
