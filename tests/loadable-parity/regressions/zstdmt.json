@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "zstdmt",
+  "reference": "Parity cases run the same script under system Bash and Debian zstdmt. zstdmt -c writes a zstd frame that zstd -d reads back.",
+  "coverage": [
+    "zstdmt -c compresses a short stream and zstd -d restores the bytes."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Thread count is not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "zstdmt-roundtrip",
+      "kind": "parity",
+      "purpose": "zstdmt compresses standard input and zstd restores the original bytes.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello | zstdmt -c | zstd -d -c\necho rc:$?\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstdmt",
+        "zstd"
+      ]
+    }
+  ]
+}

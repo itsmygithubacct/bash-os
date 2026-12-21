@@ -245,6 +245,7 @@ zcat
 zstd
 zstdcat
 unzstd
+zstdmt
 lz4
 unlz4
 lz4cat

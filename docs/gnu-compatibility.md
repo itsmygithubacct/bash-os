@@ -86,7 +86,7 @@ operations and enabled rendering of unobserved flag bits remain unqualified.
 `zstdcat` now follows the zstd alias's forced pass-through and default-stdin
 behavior within the [supported decoder subset](zstd.md). `unzstd` is `zstd -d`.
 It writes a named file back and keeps the compressed input unless asked to
-remove it. `-c` writes standard output.
+remove it. `-c` writes standard output. `zstdmt` compresses like `zstd`.
 
 `column` preserves ragged-row padding and accepts zero output width. `colrm`
 counts display columns, including tabs, backspaces and wide characters;

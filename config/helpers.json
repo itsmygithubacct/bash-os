@@ -96,6 +96,14 @@
         "zstd"
       ]
     },
+    "zstdmt": {
+      "libs": [
+        "-lzstd"
+      ],
+      "requires": [
+        "zstd"
+      ]
+    },
     "zlib": {
       "libs": [
         "-lz",
