@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `xzegrep`: search an xz file with an extended regular expression, as on Debian.
 - Command `xzgrep`: search an xz file, as on Debian.
 - Command `bzfgrep`: search a bzip2 file for a fixed string, as on Debian.
 - Command `bzegrep`: search a bzip2 file with an extended regular expression, as on Debian.

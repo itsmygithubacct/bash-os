@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "xzegrep",
+  "reference": "Parity cases run the same script under system Bash and Debian xzegrep. xzegrep uses an extended regular expression on the decompressed text.",
+  "coverage": [
+    "xzegrep prints the line matched by an extended regular expression and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "xzegrep-extended",
+      "kind": "parity",
+      "purpose": "xzegrep matches one or more leading a characters and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu34\nmkdir tu34\nprintf 'aa\\nb\\n' | xz > tu34/t.xz\nxzegrep '^a+$' tu34/t.xz\necho rc:$?\nrm -rf tu34\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzegrep",
+        "xz"
+      ]
+    }
+  ]
+}
