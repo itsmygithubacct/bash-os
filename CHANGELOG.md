@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `uncompress`: decompress a gzip file or stream, as on Debian.
 - Command `gunzip`: decompress a gzip file or stream, as on Debian.
 - Command `xzcat`: write an xz file to standard output, as on Debian.
 - Command `unxz`: decompress an xz file or stream, as on Debian.

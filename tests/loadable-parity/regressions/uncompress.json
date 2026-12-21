@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "uncompress",
+  "reference": "Parity cases run the same script under system Bash and Debian gzip. uncompress restores the bytes gzip wrote. The compressed file is removed so only the restored text is compared.",
+  "coverage": [
+    "uncompress -c writes the original bytes of a gzip stream to standard output.",
+    "uncompress FILE.gz replaces the compressed file with the original and removes FILE.gz.",
+    "uncompress FILE.tgz writes FILE.tar and removes FILE.tgz."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "gunzip and zcat are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "uncompress-roundtrip",
+      "kind": "parity",
+      "purpose": "uncompress decompresses a gzip stream to standard output and restores a named file.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\ngzip -c f > f.gz\nuncompress -c f.gz\necho\nprintf hello > g\ngzip g\ntest ! -e g\nuncompress g.gz\ncat g\ntest ! -e g.gz && echo gone\nprintf hello > t.tar\ngzip -c t.tar > t.tgz\nrm -f t.tar\nuncompress t.tgz\ncat t.tar\ntest ! -e t.tgz && echo tgz-gone\nrm -f f f.gz g t.tar\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "uncompress",
+        "gzip",
+        "rm"
+      ]
+    }
+  ]
+}

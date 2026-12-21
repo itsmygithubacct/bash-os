@@ -497,6 +497,14 @@
         "gzip"
       ]
     },
+    "uncompress": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "gzip"
+      ]
+    },
     "bzip2": {
       "libs": [
         "-lbz2"

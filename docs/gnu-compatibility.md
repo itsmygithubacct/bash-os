@@ -1,6 +1,6 @@
 # GNU command compatibility
 
-The `core` profile and its descendants include `base64`, `sha256sum`, `gzip`, `gunzip`,
+The `core` profile and its descendants include `base64`, `sha256sum`, `gzip`, `gunzip`, `uncompress`,
 `bzip2`, `bunzip2`, `bzcat`, `xz`, `unxz`, `xzcat`, and `tar`. They are native builtins, including in static and scratch Docker
 builds. No host utility is invoked. `clear` and `bashclear` are described in
 [clearing the terminal](clear.md).
@@ -11,7 +11,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `base64` | Encode or decode a file or stdin with `-d`, `-i`, `-w`, their long names, clustered short options, and `--`. Encoding wraps at 76 columns by default. `-w0` disables wrapping and the final newline. Decoding accepts concatenated padded groups, reports invalid input, and preserves binary bytes. |
 | `b2sum` | BLAKE2b checksums with configurable digest length, tagged output and verification. |
 | `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum` | Files or stdin; text/binary markers, `--tag`, `-z`, escaped filenames, and `-c` verification of GNU and BSD checksum files. Check mode supports `--quiet`, `--status`, `--warn`, `--strict`, and `--ignore-missing`. |
-| `gzip`, `gunzip` | File compression/decompression and stdin/stdout filters; `-c`, `-d`, `-k`, `-f`, `-t`, `-n`, `-q`, `-1` through `-9`, and `-S`. Checks CRCs and truncation and decodes concatenated members. File output is published only after a complete stream; failed decompression retains its input. `gunzip` is `gzip -d`. |
+| `gzip`, `gunzip`, `uncompress` | File compression/decompression and stdin/stdout filters; `-c`, `-d`, `-k`, `-f`, `-t`, `-n`, `-q`, `-1` through `-9`, and `-S`. Checks CRCs and truncation and decodes concatenated members. File output is published only after a complete stream; failed decompression retains its input. `gunzip` and `uncompress` are `gzip -d`. |
 | `bzip2`, `bunzip2`, `bzcat` | Compress and decompress files or standard input. `-d` decompresses, `-c` writes to standard output, `-k` keeps the input, `-f` replaces an existing output, and `-t` tests a stream. `-1` through `-9` select the block size. A file becomes `FILE.bz2`; `FILE.tbz2` decompresses to `FILE.tar`. `bunzip2` is `bzip2 -d`. `bzcat` writes the bytes to standard output and leaves the file in place. |
 | `xz`, `unxz`, `xzcat` | Compress and decompress files or standard input. `-d` decompresses, `-c` writes to standard output, `-k` keeps the input, `-f` replaces an existing output, and `-t` tests a stream. `-0` through `-9` select the level. A file becomes `FILE.xz`; `FILE.txz` decompresses to `FILE.tar`. `unxz` is `xz -d`. `xzcat` writes the bytes to standard output and leaves the file in place. |
 | `tar` | Create, list, and extract ustar/PAX archives; `-c`, `-t`, `-x`, `-f`, `-C`, `-z`, `-v`, `-O`, `-p`, `--strip-components`, and `--no-recursion`. Supports traditional `tar cf archive files` syntax. `-C` affects member paths and restores the caller's working directory on success and failure. |
