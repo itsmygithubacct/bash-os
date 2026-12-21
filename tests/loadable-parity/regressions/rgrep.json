@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "rgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian rgrep. rgrep searches a directory tree the way grep -r does.",
+  "coverage": [
+    "rgrep prints the path and the matching line under a directory."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Symlinks and binary files are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "rgrep-tree",
+      "kind": "parity",
+      "purpose": "rgrep finds a line in a nested file and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu19\nmkdir -p tu19/sub\nprintf 'hit\\n' > tu19/sub/a\nrgrep hit tu19\necho rc:$?\nrm -rf tu19\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "rgrep",
+        "rm"
+      ]
+    }
+  ]
+}

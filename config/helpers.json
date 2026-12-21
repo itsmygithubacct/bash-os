@@ -39,6 +39,14 @@
         "grep"
       ]
     },
+    "rgrep": {
+      "libs": [
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "grep"
+      ]
+    },
     "pcre": {
       "libs": [
         "-lpcre2-8"

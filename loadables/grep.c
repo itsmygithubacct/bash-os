@@ -2694,11 +2694,18 @@ grep_main (WORD_LIST *list)
     const char *after_digit = NULL;     /* where a -NUM goes on */
     int digits = 0;
     int matcher = 0, c;
-    /* egrep is grep -E. fgrep is grep -F. A later matcher option conflicts. */
+    /* egrep is grep -E. fgrep is grep -F. A later matcher option conflicts.
+       rgrep is grep -r. A later directory action can still replace it. */
     if (this_command_name && !strcmp (this_command_name, "egrep"))
         matcher = 'E';
     else if (this_command_name && !strcmp (this_command_name, "fgrep"))
         matcher = 'F';
+    if (this_command_name && !strcmp (this_command_name, "rgrep"))
+    {
+        o.rflag = 1;
+        o.skip_dirs = 0;
+        o.Rflag = 0;
+    }
     bos_getopt_init (&opts, "grep", BG_SHORT_OPTIONS, bg_long_options, list);
     opts.no_hint = 1;
     while ((c = bos_getopt_next (&opts)) != -1)

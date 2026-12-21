@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `rgrep`: search a directory tree, as on Debian.
 - Command `fgrep`: search for a fixed string, as on Debian.
 - Command `egrep`: search with an extended regular expression, as on Debian.
 - Command `hd`: show bytes in the canonical hex-and-text layout, as on Debian.

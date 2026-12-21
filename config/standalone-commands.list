@@ -88,6 +88,7 @@ getfacl
 grep
 egrep
 fgrep
+rgrep
 gzip
 gunzip
 uncompress

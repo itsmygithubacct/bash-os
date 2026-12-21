@@ -58,6 +58,7 @@
       "grep",
       "egrep",
       "fgrep",
+      "rgrep",
       "nice",
       "nohup",
       "stdbuf",
