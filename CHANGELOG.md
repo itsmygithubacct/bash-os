@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `pzstd`: compress a file or stream with zstd, as on Debian.
 - Command `ping6`: send an IPv6 echo request, as on Debian.
 - Command `ping4`: send an IPv4 echo request, as on Debian.
 - Command `lz4c`: compress or decompress an LZ4 frame, as on Debian.

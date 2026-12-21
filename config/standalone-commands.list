@@ -248,6 +248,7 @@ zstd
 zstdcat
 unzstd
 zstdmt
+pzstd
 lz4
 lz4c
 unlz4

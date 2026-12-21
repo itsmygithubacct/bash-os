@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "pzstd",
+  "reference": "Parity cases run the same script under system Bash and Debian pzstd. pzstd -c writes a zstd frame that zstd -d reads back.",
+  "coverage": [
+    "pzstd -c compresses a short stream and zstd -d restores the bytes."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Thread count is not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "pzstd-roundtrip",
+      "kind": "parity",
+      "purpose": "pzstd compresses standard input and zstd restores the original bytes.",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello | pzstd -c | zstd -d -c\necho rc:$?\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "pzstd",
+        "zstd"
+      ]
+    }
+  ]
+}
