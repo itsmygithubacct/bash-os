@@ -92,6 +92,7 @@ uncompress
 halt
 head
 hexdump
+hd
 hostid
 hostname
 hwclock

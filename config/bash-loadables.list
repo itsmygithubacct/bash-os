@@ -179,6 +179,7 @@ colrm|colrm [START [END]]
 colcrt|colcrt [-] [-2] [FILE...]
 expr|Evaluate POSIX expr(1) expressions
 hexdump|hexdump [OPTION]... [FILE]...
+hd|hd [OPTION]... [FILE]...
 xxd|xxd [OPTIONS] [INFILE [OUTFILE]]
 bashclear|bashclear [-x] [-T TERM] | -V | --version | --help
 clear|clear [-x] [-T TERM] | -V | --version | --help

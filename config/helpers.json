@@ -1,5 +1,6 @@
 {
   "commands": {
+    "hd": { "requires": ["hexdump"] },
     "stty": { "requires": ["bashtermraw"] },
     "getopt": { "requires": ["opt"] },
     "nproc": { "requires": ["coreutils"] },

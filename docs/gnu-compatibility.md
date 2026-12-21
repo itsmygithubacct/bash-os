@@ -89,7 +89,8 @@ behavior within the [supported decoder subset](zstd.md).
 `column` preserves ragged-row padding and accepts zero output width. `colrm`
 counts display columns, including tabs, backspaces and wide characters;
 `col` decodes multibyte text before filtering C1 controls. `hexdump` emits no
-offset for empty input or a zero byte count. These comparisons use util-linux.
+offset for empty input or a zero byte count. `hd` is `hexdump` with the
+canonical layout as its default. These comparisons use util-linux.
 `tput -T TERM` supports the seven curated terminal profiles, including common
 boolean queries and profile-specific strings. It retains its custom text
 sidecar format; arbitrary compiled terminfo databases remain unsupported.

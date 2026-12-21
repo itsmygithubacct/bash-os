@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "hd",
+  "reference": "Parity cases run the same script under system Bash and Debian hd. hd prints the canonical hex-and-text layout. hexdump keeps its two-byte word layout.",
+  "coverage": [
+    "hd writes the canonical layout of a short byte string on standard input.",
+    "hd FILE writes the same layout.",
+    "hexdump of the same bytes keeps the two-byte word layout."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Display width, color, and repeated-row folding are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "hd-canonical",
+      "kind": "parity",
+      "purpose": "hd prints a canonical hex dump, and hexdump of the same bytes stays the word layout.",
+      "script": "export PATH=/usr/bin:/bin\nprintf abcd | hd\nprintf abcd > f\necho ---\nhd f\necho ---\nprintf abcd | hexdump\nrm -f f\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "hd",
+        "hexdump",
+        "rm"
+      ]
+    }
+  ]
+}

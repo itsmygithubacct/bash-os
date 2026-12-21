@@ -1039,9 +1039,12 @@ hexdump_builtin (WORD_LIST *list)
     }
 
     if (pg.nfs == 0) {
-        /* Run as hd, the default is the canonical layout. */
+        /* Run as hd, the default is the canonical layout. The shim
+           variable is unset for a builtin named hd, so the command name
+           selects that layout as well as a display name of hd. */
         const char *self = bos_shim_prog_name ("hexdump");
-        if (self && !strcmp (self, "hd"))
+        if ((self && !strcmp (self, "hd"))
+            || (this_command_name && !strcmp (this_command_name, "hd")))
             r = hd_add_canonical (&pg);
         else
             r = hd_add_format (&pg, hd_fmt_offset7) < 0
