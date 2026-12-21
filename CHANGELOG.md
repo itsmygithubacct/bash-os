@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `ping4`: send an IPv4 echo request, as on Debian.
 - Command `lz4c`: compress or decompress an LZ4 frame, as on Debian.
 - Command `zstdmt`: compress a file or stream with zstd, as on Debian.
 - Command `unzstd`: decompress a zstd file or stream, as on Debian.

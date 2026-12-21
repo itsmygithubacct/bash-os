@@ -143,6 +143,7 @@ pax
 pgrep
 pidof
 ping
+ping4
 pinky
 pkill
 poweroff

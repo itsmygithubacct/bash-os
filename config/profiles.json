@@ -147,6 +147,7 @@
       "ss",
       "netstat",
       "ping",
+      "ping4",
       "blockdev",
       "blkid",
       "lsblk",

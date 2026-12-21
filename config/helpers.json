@@ -1,6 +1,7 @@
 {
   "commands": {
     "hd": { "requires": ["hexdump"] },
+    "ping4": { "requires": ["ping"] },
     "stty": { "requires": ["bashtermraw"] },
     "getopt": { "requires": ["opt"] },
     "nproc": { "requires": ["coreutils"] },

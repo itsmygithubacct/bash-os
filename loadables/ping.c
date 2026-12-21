@@ -82,6 +82,8 @@
 #include <poll.h>
 
 #include "loadables.h"
+
+extern char *this_command_name;
 #include "unwind_prot.h"
 #include "trap.h"
 
@@ -1057,6 +1059,9 @@ ping_builtin (WORD_LIST *list)
   int probes_per_hop = 3;
   int quiet = 0;
   int family = AF_UNSPEC;
+  /* ping4 is ping -4. A later -6 still selects IPv6. */
+  if (this_command_name && !strcmp (this_command_name, "ping4"))
+    family = AF_INET;
   double interval_ms = 1000.0;
   int interval_set = 0;
   double timeout_ms = 1000.0;

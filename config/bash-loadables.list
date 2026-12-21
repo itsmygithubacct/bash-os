@@ -120,6 +120,7 @@ diff|diff [-abBcdeinNpqrstTuwyZ] [-C N|-U N|-D NAME] [-x PAT] [-X FILE] FILE1 FI
 ss|ss [-tuln]
 netstat|netstat -tuln (via ss backend)
 ping|ping [-c N] HOST
+ping4|ping4 [-c N] HOST
 
 # archives
 pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy

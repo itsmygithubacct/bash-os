@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "ping4",
+  "reference": "Parity cases run the same script under system Bash and Debian ping4. A count of zero is rejected before a packet is sent, and the diagnostic is named ping4.",
+  "coverage": [
+    "ping4 rejects a zero count with the same diagnostic Debian prints."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Round-trip time and reachable hosts are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "ping4-zero-count",
+      "kind": "parity",
+      "purpose": "ping4 rejects -c 0 and names itself in the diagnostic.",
+      "script": "export PATH=/usr/bin:/bin\nping4 -c 0 127.0.0.1\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "ping4"
+      ]
+    }
+  ]
+}
