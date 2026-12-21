@@ -1059,9 +1059,11 @@ ping_builtin (WORD_LIST *list)
   int probes_per_hop = 3;
   int quiet = 0;
   int family = AF_UNSPEC;
-  /* ping4 is ping -4. A later -6 still selects IPv6. */
+  /* ping4 is ping -4. ping6 is ping -6. A later family option still wins. */
   if (this_command_name && !strcmp (this_command_name, "ping4"))
     family = AF_INET;
+  else if (this_command_name && !strcmp (this_command_name, "ping6"))
+    family = AF_INET6;
   double interval_ms = 1000.0;
   int interval_set = 0;
   double timeout_ms = 1000.0;

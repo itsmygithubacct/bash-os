@@ -148,6 +148,7 @@
       "netstat",
       "ping",
       "ping4",
+      "ping6",
       "blockdev",
       "blkid",
       "lsblk",
