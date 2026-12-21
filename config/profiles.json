@@ -99,6 +99,7 @@
       "iconv",
       "patch",
       "gzip",
+      "gunzip",
       "bzip2",
       "bunzip2",
       "bzcat",

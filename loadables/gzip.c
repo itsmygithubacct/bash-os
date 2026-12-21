@@ -765,6 +765,8 @@ out:
 int gzip_builtin(WORD_LIST *list)
 {
     struct gzip_options o = { .level = 6, .suffix = ".gz", .name = -1 };
+    if (this_command_name && !strcmp(this_command_name, "gunzip"))
+        o.decode = 1;
     struct gzip_list_state ls = { .first = 1 };
     size_t count = 0;
     for (WORD_LIST *p = list; p; p = p->next) count++;

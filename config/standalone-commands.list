@@ -87,6 +87,7 @@ getopt
 getfacl
 grep
 gzip
+gunzip
 halt
 head
 hexdump
