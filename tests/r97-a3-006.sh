@@ -51,7 +51,7 @@ check 'pax -w of a small archive to /dev/full ends' 'rc=1' "$(R 'pax -w -- t >/d
 # Archives that can be written are the same bytes as before.
 "$bash" --noprofile --norc -c 'enable tar pax; tar cf - s t' | cmp -s - a.tar \
   && ok 'cf - output unchanged' || no 'cf - output unchanged'
-"$bash" --noprofile --norc -c 'enable pax; BASHOS_PAX_AS=tar pax -w -b 10240 -f p.tar -- s t' && cmp -s p.tar a.tar \
+"$bash" --noprofile --norc -c 'enable pax; BASHOS_PAX_AS=tar pax -w -x gnu -b 10240 -f p.tar -- s t' && cmp -s p.tar a.tar \
   && ok 'pax -w as tar output unchanged' || no 'pax -w as tar output unchanged'
 echo "r97-a3-006: $pass passed, $fail failed"
 (( fail == 0 ))

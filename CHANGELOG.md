@@ -52,6 +52,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `tar -c` writes GNU's archive format when no `--format` is given, as GNU tar does: long names, numbers that do not fit and sparse members (`-S`) are stored its way. `--acls` chooses the posix format. `--format=ustar` and `v7` refuse `-S`, `--acls` and times they cannot hold.
 - `dircolors` has the names and colours of Debian's database, so `LS_COLORS` is the same.
 - `tar` does not detect the compression of an archive on standard input: it names the option to use, as GNU tar does.
 - `tar -a` compresses an archive named `.tlz`. `tar` has `-I` and `--no-auto-compress`.

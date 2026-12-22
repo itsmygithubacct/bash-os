@@ -96,6 +96,14 @@ static int pax_numeric_ext(const struct stat *st, int regular){
     if(st->st_mtime < 0 || (unsigned long long)st->st_mtime > 077777777777ULL) f |= PAX_EXT_MTIME;
     return f;
 }
+/* GNU format: V in octal when it fits N-1 digits, or else in base-256, a
+   negative number in two's complement. */
+static void put_gnu_number(unsigned char *dst, size_t n, long long v){
+    if(v >= 0 && (unsigned long long)v < 1ULL << (3 * (n - 1))){ put_octal((char *)dst, n, (unsigned long)v); return; }
+    unsigned long long u = (unsigned long long)v;
+    for(size_t i = n; i-- > 1; u >>= 8) dst[i] = i + 8 >= n ? (unsigned char)(u & 0xff) : v < 0 ? 0xff : 0;
+    dst[0] = v < 0 ? 0xff : 0x80;
+}
 /* Skip N bytes of the archive. fseek only works on a seekable file; on a
    pipe (cat x.tar | pax -r, ssh host cat x.tar | pax) it fails and leaves
    the stream where it was, so every later header read is misaligned. */
@@ -552,7 +560,7 @@ static int sparse_add(struct sparse_map *m, unsigned long long off, unsigned lon
 
 /* The data segments of FD (size SIZE) when it has holes; 0 when it is
    stored whole, 1 with MAP filled (ending, as GNU's does, with a
-   zero-length segment at SIZE when the file ends in a hole). */
+   zero-length segment at SIZE). */
 static int sparse_scan(int fd, off_t size, struct sparse_map *m){
     off_t pos = 0;
     while(pos < size){
@@ -565,8 +573,7 @@ static int sparse_scan(int fd, off_t size, struct sparse_map *m){
     }
     lseek(fd, 0, SEEK_SET);
     if(m->n == 1 && m->v[0].off == 0 && m->v[0].len == (unsigned long long)size){ m->n = 0; return 0; }
-    if(!m->n || m->v[m->n-1].off + m->v[m->n-1].len < (unsigned long long)size)
-        if(sparse_add(m, (unsigned long long)size, 0) < 0) return -1;
+    if(sparse_add(m, (unsigned long long)size, 0) < 0) return -1;
     return 1;
 }
 
@@ -3039,6 +3046,17 @@ static const char *hdr_uname, *hdr_gname;
 static int hdr_format;
 /* tar -g/-G: GNU headers carry the atime and ctime too, as GNU tar's do. */
 static int hdr_incremental;
+/* tar -S in GNU's format: the map and the full size of the file whose 'S'
+   header is written. */
+static const struct sparse_map *hdr_sparse;
+static off_t hdr_sparse_size;
+/* Up to MAX map entries from the one at FROM, 24 bytes each. */
+static void put_sparse_entries(unsigned char *dst, size_t max, const struct sparse_map *m, size_t from){
+    for(size_t i = 0; i < max && from + i < m->n; i++, dst += 24){
+        put_gnu_number(dst, 12, (long long)m->v[from + i].off);
+        put_gnu_number(dst + 12, 12, (long long)m->v[from + i].len);
+    }
+}
 /* tar --format=posix: a number the header cannot hold is 0 there (its
    extended record has it), as GNU tar writes it. */
 static int hdr_posix;
@@ -3079,7 +3097,7 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
     if(hdr_format == BASHOS_PAX_FMT_OLDGNU) h[99] = 0;
     int v7 = hdr_format == BASHOS_PAX_FMT_V7, gnu = hdr_format == BASHOS_PAX_FMT_GNU || hdr_format == BASHOS_PAX_FMT_OLDGNU;
 
-    unsigned long body_size = (typeflag=='0' || typeflag=='x' || typeflag=='g' || typeflag=='L' || typeflag=='K' || typeflag=='D') ? (unsigned long)st->st_size : 0UL;
+    unsigned long body_size = (typeflag=='0' || typeflag=='x' || typeflag=='g' || typeflag=='L' || typeflag=='K' || typeflag=='D' || typeflag=='S') ? (unsigned long)st->st_size : 0UL;
     put_octal((char*)h+100, 8, (unsigned long)(st->st_mode & 07777));
     /* GNU format stores an id over 7 octal digits in base-256, as GNU tar
        does; the others clamp it after a pax uid=/gid= record. */
@@ -3088,8 +3106,13 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
     else put_octal((char*)h+108, 8, zero && (unsigned long)st->st_uid > 07777777UL ? 0UL : (unsigned long)st->st_uid);
     if(gnu && (unsigned long)st->st_gid > 07777777UL) put_base256(h+116, 8, (unsigned long)st->st_gid);
     else put_octal((char*)h+116, 8, zero && (unsigned long)st->st_gid > 07777777UL ? 0UL : (unsigned long)st->st_gid);
+    if(gnu){
+        put_gnu_number(h+124, 12, (long long)body_size);
+        put_gnu_number(h+136, 12, (long long)st->st_mtime);
+    } else {
     put_octal((char*)h+124, 12, zero && body_size > 077777777777UL ? 0UL : body_size);
     put_octal((char*)h+136, 12, zero && (st->st_mtime < 0 || (unsigned long long)st->st_mtime > 077777777777ULL) ? 0UL : (unsigned long)st->st_mtime);
+    }
     memset(h+148, ' ', 8);
     h[156] = v7 && typeflag == '0' ? '\0' : typeflag;   /* v7: regular files have no type */
     if(linktarget && (typeflag=='2' || typeflag=='1')){
@@ -3108,8 +3131,13 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
     if(gnu) memcpy(h+257, "ustar  ", 8);        /* GNU magic and version */
     else if(!v7){ memcpy(h+257, "ustar", 6); memcpy(h+263, "00", 2); }
     if(gnu && hdr_incremental && typeflag != 'L' && typeflag != 'K'){
-        put_octal((char *)h+345, 12, (unsigned long)st->st_atime);
-        put_octal((char *)h+357, 12, (unsigned long)st->st_ctime);
+        put_gnu_number(h+345, 12, (long long)st->st_atime);
+        put_gnu_number(h+357, 12, (long long)st->st_ctime);
+    }
+    if(gnu && typeflag == 'S' && hdr_sparse){
+        put_sparse_entries(h+386, 4, hdr_sparse, 0);
+        h[482] = hdr_sparse->n > 4;
+        put_gnu_number(h+483, 12, (long long)hdr_sparse_size);
     }
     if(typeflag != 'x' && typeflag != 'g' && !v7){
         if(hdr_uname) memcpy(h+265, hdr_uname, strnlen(hdr_uname, 31));
@@ -3888,8 +3916,8 @@ static int emit_ext(struct bashos_pax_write_context *ctx, FILE *out, int fmt, co
                     const struct stat *st, int numext, const char *extra, size_t extra_len, size_t times_len){
     int has_extra = extra_len != 0 || (ctx && ctx->keywords);
     if(fmt == BASHOS_PAX_FMT_V7) return 0;
-    /* GNU: ids go in base-256 in the header itself. */
-    if(fmt != BASHOS_PAX_FMT_DEFAULT) numext &= ~(PAX_EXT_UID | PAX_EXT_GID);
+    /* GNU: big numbers go in base-256 in the header itself. */
+    if(fmt != BASHOS_PAX_FMT_DEFAULT) numext &= ~(PAX_EXT_UID | PAX_EXT_GID | PAX_EXT_SIZE | PAX_EXT_MTIME);
     /* pax (not --format=ustar, which truncates them as GNU does): an
        owner or group name longer than its 32-byte field. */
     else if(ctx && !ctx->strict_ustar){
@@ -4130,6 +4158,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         else builtin_error("value %lu out of gid_t range 0..%lu", (unsigned long)st.st_gid, 07777777UL);
         free(extra); return 1;
     }
+    if((ctx->strict_ustar || (ctx->tar_words && fmt == BASHOS_PAX_FMT_V7)) && !skip_header && (numext & PAX_EXT_MTIME)){
+        builtin_error("value %lld out of time_t range 0..%llu", (long long)st.st_mtime, 077777777777ULL);
+        free(extra); return 1;
+    }
     if(numext && fmt == BASHOS_PAX_FMT_V7 && !skip_header){
         builtin_error("%s: value out of range for the v7 format; not dumped", pax_diag(ctx, path)); free(extra); return 1;
     }
@@ -4279,16 +4311,37 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         }
         builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", pax_diag(ctx, path), strerror(errno)); free(extra); return 1;
     }
-    /* -S: a file with holes is stored as a GNU PAX 1.0 sparse member: the
+    /* -S: a file with holes is stored in GNU's format as an 'S' member, the
+       map in its header and in the blocks after it, then the data. Otherwise
+       it is stored as a GNU PAX 1.0 sparse member: the
        real name and size in GNU.sparse.* records, a map, then only the data. */
     struct sparse_map map = {0};
     int sparse = 0;
-    if(ctx->sparse && fmt != BASHOS_PAX_FMT_V7 && (unsigned long long)st.st_blocks * 512ULL < (unsigned long long)st.st_size)
+    if(ctx->sparse && fmt != BASHOS_PAX_FMT_V7 && st.st_size >= 512 && (unsigned long long)st.st_blocks * 512ULL < (unsigned long long)st.st_size)
         sparse = sparse_scan(fileno(in), st.st_size, &map);
     if(sparse < 0){ builtin_error("out of memory"); fclose(in); free(extra); free(map.v); return 1; }
     int failed = 0;
     unsigned before = ctx->changed;
-    if(sparse){
+    if(sparse && fmt != BASHOS_PAX_FMT_DEFAULT){
+        struct stat sst = st;
+        unsigned long long data = 0;
+        for(size_t i = 0; i < map.n; i++) data += map.v[i].len;
+        sst.st_size = (off_t)data;
+        hdr_sparse = &map; hdr_sparse_size = st.st_size;
+        failed = emit_ext(ctx, out, fmt, named, need_path_ext, NULL, 0, &sst, numext, extra, el, tl) < 0 ||
+                 (hdr_format = fmt, write_header(out, stored_path, &sst, 'S', NULL) < 0);
+        hdr_sparse = NULL;
+        for(size_t i = 4; i < map.n && !failed; i += 21){
+            unsigned char x[512] = {0};
+            put_sparse_entries(x, 21, &map, i);
+            x[504] = map.n > i + 21;
+            failed = fwrite(x, 1, sizeof x, out) != sizeof x;
+        }
+        for(size_t i = 0; i < map.n && !failed; i++)
+            if(ctx->changed != before) failed = put_zeros(out, map.v[i].len);
+            else if(map.v[i].len) failed = copy_range(in, out, path, (off_t)map.v[i].off, map.v[i].len, ctx);
+        if(!failed) failed = put_zeros(out, (512 - data % 512) % 512);
+    } else if(sparse){
         char *mapbuf = NULL, *recs = NULL; size_t ml = 0, mc = 0, rl = 0, rcap = 0;
         char num[64];
         unsigned long long data = 0;
@@ -4315,6 +4368,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         sst.st_size = (off_t)(mapblocks + data);
         int snumext = pax_numeric_ext(&sst, 1);
         int sneed = !ustar_name_ok(sname);
+        /* tar: GNU.sparse.name has the real name, so the header's is cut. */
+        if(ctx->posix && strlen(sname) > 100){ sname[100] = '\0'; sneed = 0; }
         if(failed || write_pax_ext_n(ctx, out, sname, sneed, NULL, &sst, snumext, recs, rl, 0) < 0 ||
            write_header(out, sneed ? pax_fallback_name(sname) : sname, &sst, '0', NULL) < 0) failed = 1;
         if(!failed){

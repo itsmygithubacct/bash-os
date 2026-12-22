@@ -914,7 +914,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) ustar/PAX archives. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -1353,6 +1353,10 @@ int tar_builtin(WORD_LIST *list)
         if (!tar_format_name) tar_set_format(&writer, "pax");
         if (!writer.posix) { builtin_error("--pax-option requires POSIX format"); rc = 2; goto done; }
     }
+    if (mode == 'c' && writer.acls && !tar_format_name) tar_set_format(&writer, "pax");
+    if (mode == 'c' && writer.acls && !writer.posix) {
+        builtin_error("--acls can be used only on POSIX archives"); fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
     if (mode == 'c' && writer.xattrs && !writer.posix) {
         builtin_error("--xattrs can be used only on POSIX archives"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
@@ -1364,7 +1368,7 @@ int tar_builtin(WORD_LIST *list)
         builtin_error("'--listed-incremental' cannot be used with '--newer'"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     int incremental_create = mode == 'c' && (incr.listed || incr.old);
-    if (incremental_create && tar_format_name &&
+    if ((incremental_create || writer.sparse) && tar_format_name &&
         (!strcmp(tar_format_name, "ustar") || !strcmp(tar_format_name, "v7"))) {
         builtin_error("GNU features wanted on incompatible archive format"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
@@ -1376,10 +1380,11 @@ int tar_builtin(WORD_LIST *list)
     if (newer.set && mode != 'c') {
         read_options.newer_set = 1; read_options.newer_sec = newer.sec; read_options.newer_nsec = newer.nsec;
     }
+    /* GNU tar's own format unless --format names one. */
+    if (mode == 'c' && !tar_format_name) writer.format = BASHOS_PAX_FMT_GNU;
     if (incremental_create) {
-        /* GNU tar's own format unless --format names one; a dumpdir needs
-           the gnu or posix format. -N does not apply inside new directories. */
-        if (!tar_format_name) writer.format = BASHOS_PAX_FMT_GNU;
+        /* A dumpdir needs the gnu or posix format. -N does not apply inside
+           new directories. */
         writer.incremental = 1;
         incr.verbose = verbose;
     } else if (newer.set && mode == 'c') {
@@ -1731,7 +1736,7 @@ char *tar_doc[] = {
     "--mtime=DATE gives every archived file that modification time (a DATE starting with",
     "'/' or '.' is a file whose time is used); --clamp-mtime only lowers later ones.",
     "--exclude=PATTERN, --wildcards, --no-anchored, --transform=s/RE/REPL/FLAGS, -P/--absolute-names,",
-    "-S/--sparse (GNU PAX 1.0 sparse members) and --acls (SCHILY.acl.* records) as in GNU tar;",
+    "-S/--sparse (GNU's own sparse members, or PAX 1.0 ones with --format=posix) and --acls (SCHILY.acl.* records) as in GNU tar;",
     "a leading '/' is removed from member names unless -P. --delete removes members;",
     "--to-command=CMD pipes each regular member to CMD (TAR_FILENAME, TAR_SIZE, ...).",
     "Uses the pax engine. Unsupported options fail instead of being ignored.",

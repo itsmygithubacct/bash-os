@@ -18,7 +18,8 @@
     "G111: -g/--listed-incremental level-0 and increments (GNU snapshot format 2, dumpdir members, renamed and swapped directories, deletion on -g /dev/null extraction), GNU-made incremental archives, -N/--newer/--after-date/--newer-mtime on create and list, and the incremental option diagnostics.",
     "Pass 9 (docker suite AN): pass9-ustar-record-bytes; pass9-errors",
     "Round 134 a3: -j and recognized bzip2 and gzip files, input that is no archive, left-out prefixes, --overwrite in place, --delete without a match, files that shrink or change, quoted names in messages.",
-    "-I PROG, --no-auto-compress, the .tlz suffix, and a compressed archive on standard input."
+    "-I PROG, --no-auto-compress, the .tlz suffix, and a compressed archive on standard input.",
+    "The default format is GNU's: the header mark, long names, numbers in base-256, sparse members with their map, and what the ustar and v7 formats refuse."
   ],
   "exclusions": [
     "Append/update, sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
@@ -1461,6 +1462,68 @@
         "xz",
         "gzip",
         "cat"
+      ]
+    },
+    {
+      "id": "default-format-gnu",
+      "kind": "parity",
+      "purpose": "With no --format the archive is in GNU format; long names and link targets go in ././@LongLink members.",
+      "script": "set +e\numask 022\ns() { \"$@\" 2>&1; echo \"rc:$?\"; }\nm() { od -An -c -j \"$2\" -N \"$3\" \"$1\"; }\necho hi > a\ntouch -d @1000000000 a\nn=$(printf 'n%.0s' {1..130})\nln -s \"$n\" l\ntouch -h -d @1000000000 l\ncp -p a \"$n\"\ntar --owner=u:7 --group=g:8 -cf x.tar a l \"$n\"\ncksum < x.tar\nm x.tar 257 8\ntar -tf x.tar\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "od",
+        "cksum",
+        "touch",
+        "cp",
+        "ln"
+      ]
+    },
+    {
+      "id": "gnu-numbers-base256",
+      "kind": "parity",
+      "purpose": "GNU format keeps a time before 1970 or after 2242 and a large owner in the header itself.",
+      "script": "set +e\numask 022\ns() { \"$@\" 2>&1; echo \"rc:$?\"; }\nm() { od -An -c -j \"$2\" -N \"$3\" \"$1\"; }\ntouch -d @-315619200 old\ntouch -d @10413792000 far\ntar --owner=u:9999999 --group=g:8888888 -cf x.tar old far\ncksum < x.tar\nTZ=UTC tar -tvf x.tar\nfor f in ustar v7; do s tar --format=$f --owner=u:7 --group=g:8 -cf y.tar old; s tar --format=$f -cf y.tar far; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "od",
+        "cksum",
+        "touch"
+      ]
+    },
+    {
+      "id": "gnu-sparse-members",
+      "kind": "parity",
+      "purpose": "-S stores a file with holes as an S member: four map entries in the header, more in the blocks after it, a closing entry of length zero; a file under 512 bytes is stored whole.",
+      "script": "set +e\numask 022\ns() { \"$@\" 2>&1; echo \"rc:$?\"; }\nm() { od -An -c -j \"$2\" -N \"$3\" \"$1\"; }\nfor i in 0 1 2 3 4 5 6; do printf 'data %s' $i | dd of=s bs=1 seek=$((i * 40960 + 8192)) conv=notrunc status=none; done\ncp --sparse=always s t\ntruncate -s 700001 t\ntruncate -s 100000 hole\ntruncate -s 511 small\ntruncate -s 512 block\ntouch -d @1000000000 s t hole small block\ntar -S --owner=u:7 --group=g:8 -cf x.tar s t hole small block\ncksum < x.tar\ntar -tvf x.tar | wc -l\nmkdir o\ntar -xf x.tar -C o\nfor f in s t hole small block; do cmp \"$f\" \"o/$f\" && echo same; done\nfor f in ustar v7; do s tar -S --format=$f -cf y.tar s; done\ns tar -S --format=v7 -tf x.tar\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "od",
+        "cksum",
+        "touch",
+        "dd",
+        "truncate",
+        "cmp",
+        "cp",
+        "wc",
+        "mkdir"
+      ]
+    },
+    {
+      "id": "acls-need-posix",
+      "kind": "parity",
+      "purpose": "--acls chooses the posix format, and no other format can be named with it.",
+      "script": "set +e\numask 022\ns() { \"$@\" 2>&1; echo \"rc:$?\"; }\nm() { od -An -c -j \"$2\" -N \"$3\" \"$1\"; }\necho hi > a\ntar --acls -cf x.tar a\nm x.tar 257 8\nfor f in gnu oldgnu ustar v7; do s tar --acls --format=$f -cf y.tar a; done\nrm -f x.tar y.tar\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "od"
       ]
     }
   ]
