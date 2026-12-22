@@ -55,6 +55,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `partx` | As util-linux 2.41, with the same library for the tables. `-u` reports a partition that could not be added again, and an image whose loop device cannot be set up is refused; Debian stays silent there. |
 | `blkdiscard` | As util-linux 2.41. |
 | `zramctl` | As util-linux 2.41. When the kernel offers a device that is in use, `--find` reports that none is free; Debian tries for ever. |
+| `wdctl` | As util-linux 2.41. |
 | `swaplabel` | As util-linux 2.41, also the status 0 for a UUID that is not one. |
 | `envsubst`, `gettext`, `ngettext` | All options of gettext-runtime 0.23. Like the programs they use only exported variables. `gettext` and `ngettext` read catalogs with the code of `bashgettext`, so they show the same translations as `$"..."`. |
 | `ldd` | All options of glibc 2.41. As with Debian's script a loader of the system reads the file and the file itself is never run. Files made for musl are shown by musl's loader, which has no `-u` and `-v`; a loader that such a file names in another folder is used only when it and its folders belong to root. |

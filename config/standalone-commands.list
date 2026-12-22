@@ -78,6 +78,7 @@ lastlog
 last
 lastb
 rtcwake
+wdctl
 zramctl
 blkdiscard
 swaplabel

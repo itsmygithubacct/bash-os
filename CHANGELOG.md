@@ -68,6 +68,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `partx`: show the partitions of a disk or image, or tell the kernel about them.
 - Command `blkdiscard`: tell a block device that sectors are not in use, which loses their data.
 - Command `zramctl`: show and set up zram devices.
+- Command `wdctl`: show hardware watchdogs and set their timeouts.
 - Command `swaplabel`: show or change the label and UUID of a swap area.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.

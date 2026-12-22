@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "wdctl",
+  "reference": "The same script runs with the wdctl of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Real watchdogs: opening one starts it, so no case names a device.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "refuse",
+      "kind": "parity",
+      "purpose": "Wrong use and devices that are not there.",
+      "requires": [
+        "wdctl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in nofile 'nofile nofile2' '-x nofile' '-O nofile' '-s x nofile' '-s 5x nofile' '-s 99999999999 nofile' '-p x nofile' '-s 5 nofile' '-g x nofile' '-f BAD nofile' '-f SETTIMEOUT,BAD nofile' '-f settimeout nofile' '-f SETTIMEOUT, nofile' '-o BAD nofile' '-o +FLAG nofile' '-f OVERHEAT -F nofile' '-X' '--bogus' '-g' '--setpre 5 nofile'; do t wdctl $o; done\nt wdctl .; t wdctl -s '' nofile; t wdctl -o '' nofile\n"
+    }
+  ]
+}
