@@ -3,7 +3,7 @@
   "loadable": "logname",
   "reference": "GNU coreutils logname from the isolated runner's /usr/bin:/bin PATH, invoked by stock Bash. Metadata expectations are based on Bash type/help builtins and the stock loadable's documented help text; no expectation is derived from the candidate output.",
   "coverage": [
-    "GNU no-argument login-name output in the runner\u2019s fixed passwd environment",
+    "The runner account for a mapped audit login UID, or the no-login diagnostic in an isolated session without one",
     "Documented independence from LOGNAME and USER environment variables",
     "GNU rejection of extra non-option operands compared with the loadable contract",
     "GNU unsupported-option, --help, and --version behavior",
@@ -19,24 +19,26 @@
     {
       "id": "default-login-name",
       "kind": "parity",
-      "purpose": "The runner supplies a fixed synthetic passwd entry for runner, and GNU logname resolves that login name in this fixture. Checks the normal no-argument output and status path.",
+      "purpose": "Check normal output and status against the audit login UID and the single account in the private passwd file. The sandbox has no terminal login records.",
       "requires": [
-        "logname"
+        "logname",
+        "cat"
       ],
-      "script": "logname",
+      "script": "login=\nif [[ -r /proc/self/loginuid ]]; then login=$(</proc/self/loginuid); fi\nrc=0\nlogname >name 2>err || rc=$?\nif [[ $login == \"$UID\" ]]; then\n  [[ $rc == 0 && $(<name) == runner && ! -s err ]]\nelse\n  [[ $rc == 1 && ! -s name && -s err ]]\nfi\ncat name\ncat err >&2\nprintf 'status=%s\\n' \"$rc\"",
       "expected_status": 0,
-      "stderr": "empty"
+      "stderr": "exact"
     },
     {
       "id": "ignore-login-environment",
       "kind": "parity",
-      "purpose": "The documented contract ignores LOGNAME and USER; spoofed values must not replace the runner login name exposed by the isolated fixture.",
+      "purpose": "LOGNAME and USER must neither replace an existing login nor supply a missing one.",
       "requires": [
-        "logname"
+        "logname",
+        "cat"
       ],
-      "script": "LOGNAME=claimed USER=claimed logname",
+      "script": "login=\nif [[ -r /proc/self/loginuid ]]; then login=$(</proc/self/loginuid); fi\nrc=0\nLOGNAME=claimed USER=claimed logname >name 2>err || rc=$?\nif [[ $login == \"$UID\" ]]; then\n  [[ $rc == 0 && $(<name) == runner && ! -s err ]]\nelse\n  [[ $rc == 1 && ! -s name && -s err ]]\nfi\ncat name\ncat err >&2\nprintf 'status=%s\\n' \"$rc\"",
       "expected_status": 0,
-      "stderr": "empty"
+      "stderr": "exact"
     },
     {
       "id": "reject-nonoption-operands",
@@ -100,13 +102,14 @@
     {
       "id": "end-of-options",
       "kind": "parity",
-      "purpose": "Compare GNU option parsing, output and status for this bounded invocation.",
-      "script": "logname --",
+      "purpose": "Check that -- ends option parsing and leaves the normal login lookup and its status intact.",
+      "script": "login=\nif [[ -r /proc/self/loginuid ]]; then login=$(</proc/self/loginuid); fi\nrc=0\nlogname -- >name 2>err || rc=$?\nif [[ $login == \"$UID\" ]]; then\n  [[ $rc == 0 && $(<name) == runner && ! -s err ]]\nelse\n  [[ $rc == 1 && ! -s name && -s err ]]\nfi\ncat name\ncat err >&2\nprintf 'status=%s\\n' \"$rc\"",
       "requires": [
-        "logname"
+        "logname",
+        "cat"
       ],
       "expected_status": 0,
-      "stderr": "empty"
+      "stderr": "exact"
     },
     {
       "id": "operand-after-end",
@@ -261,6 +264,18 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "login-identity-in-subshell",
+      "kind": "parity",
+      "script": "login=\nif [[ -r /proc/self/loginuid ]]; then login=$(</proc/self/loginuid); fi\nrc=0\n( export LOGNAME=claimed USER=other; logname -- ) >name 2>err || rc=$?\nif [[ $login == \"$UID\" ]]; then\n  [[ $rc == 0 && $(<name) == runner && ! -s err ]]\nelse\n  [[ $rc == 1 && ! -s name && -s err ]]\nfi\ncat name\ncat err >&2\nprintf 'status=%s\\n' \"$rc\"",
+      "requires": [
+        "logname",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "purpose": "A subshell inherits the login state even with conflicting LOGNAME and USER values."
     }
   ]
 }

@@ -148,6 +148,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The bc option tests read the full response before checking the first diagnostic so a closed pipe cannot change the exit status.
 - The sysctl tests drain multi-line usage messages so that an early reader exit cannot interrupt the command.
 - The `id -Gn` test checks for unnamed supplementary groups in the sandbox before deciding which exit status and diagnostics to expect.
+- The logname tests check the inherited login ID and verify the no-login error in containers without a login session.
 
 ## 0.1.7 — 2026-12-15
 
