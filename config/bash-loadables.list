@@ -134,6 +134,7 @@ lastlog|lastlog [-b DAYS] [-t DAYS] [-u USER]
 last|last [OPTION]... [USER|TTY]...
 lastb|lastb [OPTION]... [USER|TTY]...
 rtcwake|rtcwake [-n] [-m MODE] [-s SECONDS|-t TIME|--date TIME] | --list-modes
+lsns|lsns [-JlPnruW] [-t TYPE]... [-p PID] [-Q EXPR] [-T[BY]] [-o LIST] [NAMESPACE]
 lslocks|lslocks [-biJnru] [-p PID] [-o LIST]
 lsmem|lsmem [-abnJPr] [-S LIST] [-o LIST] [-s DIR]
 lsirq|lsirq [-JPnS] [-C LIST] [-t N] [-s COLUMN] [-o LIST]
