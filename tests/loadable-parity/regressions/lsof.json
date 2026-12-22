@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "lsof",
-  "reference": "GNU lsof is used only for a safe missing-option-argument exit-status comparison. Help and version cases assert documented Bash builtin contracts; live /proc queries are deferred.",
+  "reference": "Debian lsof supplies the option and descriptor comparisons. Process queries use only the runner's private PID and network namespaces. Help and version checks assert Bash builtin contracts.",
   "coverage": [
     "Bash builtin type and help metadata",
     "--help usage and --version/-v aliases",
@@ -14,11 +14,12 @@
     "Round 86 (r86-a3-003): +L/+L1 NLINK column and unlinked files; -L rejects a number.",
     "Round 86 (r86-a3-004): -U selects UNIX sockets only, including with -a -p; -N misses NFS with status 1 and -V names that.",
     "Round 86 (r86-a3-005): -r/+r repeat with a cycle marker; +r stops when a cycle lists nothing.",
-    "Round 86 (r86-a3-006): -g PGID column, -T/-S/-E/+E/-M/-O/-Q/-V/+fg accepted, -x with +d."
+    "Round 86 (r86-a3-006): -g PGID column, -T/-S/-E/+E/-M/-O/-Q/-V/+fg accepted, -x with +d.",
+    "Inherited files in a command substitution under a file size limit, with and without a following command."
   ],
   "exclusions": [
     "PID descriptor listing, user filtering, and whole-table enumeration require a disposable VM or an independently reviewed procfs mock with controlled processes.",
-    "The round 77 cases read /proc only inside the runner's private PID and network namespaces, where every process is the fixture's own; whole-system enumeration stays in the parity VM suites."
+    "Queries here cover fixture-owned processes and descriptors, including holders in command substitutions. Whole-system enumeration stays in the parity VM suites."
   ],
   "cases": [
     {
@@ -224,6 +225,15 @@
       "script": ": > held\nexec 5>held\npids=$(lsof -w -t held)\nif [[ $pids == \"$$\" ]]; then echo terse-ok; else echo \"terse: $pids (shell $$)\"; fi\nrows=$(lsof -w -F pf held)\nif [[ $rows == \"p$$\"$'\\n'f5 ]]; then echo fields-ok; else echo \"fields: $rows (shell $$)\"; fi\n( exec 7>own; pids=$(lsof -w -t own); if [[ $pids == \"$BASHPID\" ]]; then echo nested-ok; else echo \"nested: $pids (subshell $BASHPID)\"; fi )\nexec 5>&-",
       "expected_status": 0,
       "stdout": "terse-ok\nfields-ok\nnested-ok\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "substitution-holders-under-limit",
+      "kind": "parity",
+      "purpose": "The substitution is a second holder only when it has to run another command after lsof. Check the exact PID sets in both positions.",
+      "requires": ["lsof"],
+      "script": "ulimit -S -f 1024\nexec 6>held\nlast=$(printf '%s\\n' \"$BASHPID\"; lsof -w -t held)\nreadarray -t rows <<< \"$last\"\n[[ ${#rows[@]} == 2 && ${rows[0]} != \"$$\" && ${rows[1]} == \"$$\" ]]\necho final\nmiddle=$(printf '%s\\n' \"$BASHPID\"; lsof -w -t held; echo end)\nreadarray -t rows <<< \"$middle\"\n[[ ${#rows[@]} == 4 && ${rows[0]} != \"$$\" && ${rows[3]} == end ]]\n[[ ${rows[1]} == \"$$\" && ${rows[2]} == \"${rows[0]}\" || ${rows[2]} == \"$$\" && ${rows[1]} == \"${rows[0]}\" ]]\necho middle",
+      "expected_status": 0,
       "stderr": "empty"
     },
     {

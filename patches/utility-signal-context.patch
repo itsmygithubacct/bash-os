@@ -37,17 +37,21 @@
  /* A file size, processor time or memory limit is in force. */
  static int
  bashos_limits_set (void)
-@@ -5125,7 +5141,8 @@
+@@ -5125,7 +5155,12 @@
        /* Under a limit whose signal or failure would end the shell itself, a
           utility gets a process of its own, as the program has. */
        if (builtin && already_forked == 0 && bashos_standalone_command (this_command_name) &&
 -          bashos_limits_set () && bashos_sets_variable (words) == 0)
-+          (bashos_limits_set () || bashos_utility_needs_child (this_command_name)) &&
++          /* A final command can use the substitution's process. Forking
++             again would keep a second copy of inherited files open. */
++          ((bashos_limits_set () &&
++            !((subshell_environment & SUBSHELL_COMSUB) && (cmdflags & CMD_NO_FORK))) ||
++           bashos_utility_needs_child (this_command_name)) &&
 +          bashos_sets_variable (words) == 0)
          {
            char *label = savestring (the_printed_command_except_trap ?
                                      the_printed_command_except_trap : this_command_name);
-@@ -5137,7 +5154,7 @@
+@@ -5137,7 +5172,7 @@
  #if defined (PROCESS_SUBSTITUTION)
            clear_fifo_list ();
  #endif
@@ -56,7 +60,7 @@
          }
        if (already_forked)
  	{
-@@ -5148,6 +5165,9 @@
+@@ -5148,6 +5183,9 @@
  	    {
  	      bashos_sole_builtin = builtin;
  	      bashos_sole_depth = executing_builtin + 1;
@@ -66,7 +70,7 @@
  	    }
  	  /* A utility run in a child of its own, in the background
  	     ("sleep 5 &") or as a pipeline element ("sleep 5 | tail -n1",
-@@ -6207,8 +6227,10 @@
+@@ -6207,8 +6245,10 @@
  	set_signal_handler (SIGINT, SIG_IGN);
        if (bashos_util_child)
  	{

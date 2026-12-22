@@ -33,6 +33,12 @@ check 'the EXIT trap runs' "$xfsz"$'\n''trap'$'\n''status 0' 'ulimit -f 1; trap 
 check 'set -e ends the shell with the status' "status $xfsz" 'ulimit -f 1; set -e; seq 5000 >big; echo no'
 check 'in a function' "f $xfsz"$'\n''status 0' 'ulimit -f 1; f() { seq 5000 >big; echo f $?; }; f'
 check 'through an open descriptor' "$xfsz"$'\n''status 0' 'ulimit -f 1; exec 5>big; seq 5000 >&5; echo $?'
+check 'last command in a substitution' "last $xfsz"$'\n''status 0' \
+  'ulimit -f 1; x=$(cp in big); echo "last $?"'
+check 'another command follows in the substitution' "middle $xfsz"$'\n''status 0' \
+  'ulimit -f 1; x=$(cp in big; echo "$?"); echo "middle $x"'
+check 'substitution with an EXIT trap' "trap $xfsz exit"$'\n''status 0' \
+  'ulimit -f 1; x=$(trap "echo exit" EXIT; cp in big); echo "trap $? $x"'
 check 'small output is untouched' $'3\n1\n2\nstatus 0' 'ulimit -f 1; seq 3 | tail -1; x=$(seq 2); echo "$x"'
 check 'variables set by a builtin stay' $'set\nstatus 0' 'ulimit -f 1; mktemp -v V -p . >/dev/null; echo "${V:+set}"'
 check 'cd and shell builtins act on the shell' $'/\nstatus 0' 'ulimit -f 1; cd /; pwd'
