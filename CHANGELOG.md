@@ -30,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `findmnt` and `mountpoint`, as on Debian: `findmnt` lists the mounted file systems or fstab as a tree, list, JSON, `KEY="value"` pairs or raw text, finds the file system of a device or path (`-T`, `-S`, `-M`, `-t`, `-O`, and `-Q` with an expression), waits for changes (`--poll`) and checks fstab (`--verify`).
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
+- Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
 - Command `sftp-server`, and a new `internal-sftp` in `sshd`: all requests and extensions of OpenSSH's server, with its options and log. Uploads with the `scp` and `sftp` of Debian work now, and links are made the right way round.

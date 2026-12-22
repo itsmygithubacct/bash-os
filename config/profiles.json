@@ -241,6 +241,7 @@
       "logger",
       "mountpoint",
       "findmnt",
+      "fallocate",
       "getent",
       "gettext",
       "ngettext",

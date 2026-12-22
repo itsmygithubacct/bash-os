@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "loadable": "fallocate",
+  "reference": "The expected output was recorded from the fallocate of Debian 13, util-linux 2.41.5. Random files and ranges were compared with it on ext4 and tmpfs as well.",
+  "coverage": [
+    "Lengths and offsets with units, --keep-size, --posix, --punch-hole, --dig-holes, --verbose, messages and statuses."
+  ],
+  "exclusions": [
+    "--collapse-range, --insert-range and --zero-range need ext4 or XFS; only their messages are here."
+  ],
+  "cases": [
+    {
+      "id": "sizes",
+      "kind": "contract",
+      "purpose": "Units of the length and the offset, and sizes that are not one.",
+      "script": "set +e\nexec 2>&1\nf() { fallocate \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nz() { [[ -e $1 ]] && stat -c '%n %s %b' \"$1\"; }\na() { printf '%04096d' 7 > \"$1\"; printf '%04096d' 8 >> \"$1\"; }\nfor s in 8K 8KiB 8KB 8kb 1.5K 0x1000 010 +5 1M 1.05M; do rm -f x; f -v -l \"$s\" x; stat -c %s x; done\nfor s in 0 -1 1.5 .5M 5Q 5B 8KIB '5 K' '' abc 9E 99999999999999999999; do f -l \"$s\" y; done\nf -o -4K -l 4K y; f -o x -l 4K y; f -l 100 -o 8K x; stat -c %s x; [[ -e y ]] || echo none\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "x: 8 KiB (8192 bytes) allocated.\nrc:0\n8192\nx: 8 KiB (8192 bytes) allocated.\nrc:0\n8192\nx: 7.8 KiB (8000 bytes) allocated.\nrc:0\n8000\nx: 7.8 KiB (8000 bytes) allocated.\nrc:0\n8000\nx: 1.5 KiB (1536 bytes) allocated.\nrc:0\n1536\nx: 4 KiB (4096 bytes) allocated.\nrc:0\n4096\nx: 8 B (8 bytes) allocated.\nrc:0\n8\nx: 5 B (5 bytes) allocated.\nrc:0\n5\nx: 1 MiB (1048576 bytes) allocated.\nrc:0\n1048576\nx: 1 MiB (1101004 bytes) allocated.\nrc:0\n1101004\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid length value specified\nrc:1\nfallocate: invalid offset value specified\nrc:1\nfallocate: invalid offset value specified\nrc:1\nrc:0\n1101004\nnone\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "holes",
+      "kind": "contract",
+      "purpose": "Bytes that become a hole read as zeros, and the size stays.",
+      "script": "set +e\nexec 2>&1\nf() { fallocate \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nz() { [[ -e $1 ]] && stat -c '%n %s %b' \"$1\"; }\na() { printf '%04096d' 7 > \"$1\"; printf '%04096d' 8 >> \"$1\"; }\na x; f -v -p -l 4K x; z x; cksum < x\na x; f -p -o 100 -l 4096 x; z x; cksum < x\na x; f -p -l 1M x; z x; cksum < x\na x; f -n -l 64K x; stat -c %s x; cksum < x\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "x: 4 KiB (4096 bytes) hole created.\nrc:0\nx 8192 8\n3895845530 8192\nrc:0\nx 8192 16\n2455618453 8192\nrc:0\nx 8192 0\n1742489887 8192\nrc:0\n8192\n4250729703 8192\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "dig",
+      "kind": "contract",
+      "purpose": "Blocks of zeros become holes, others stay.",
+      "script": "set +e\nexec 2>&1\nf() { fallocate \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nz() { [[ -e $1 ]] && stat -c '%n %s %b' \"$1\"; }\na() { printf '%04096d' 7 > \"$1\"; printf '%04096d' 8 >> \"$1\"; }\na x; truncate -s 24K x; a y; cat y >> x; cat x > w; f -v -d w; z w; cmp x w && echo same\ntruncate -s 5000 v; cat v > u; f -d -v u; z u\na t; f -d -v t; z t; : > e; f -d -v e\ncat x > w; f -d -v -o 8K -l 8K w; cmp x w && echo same\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "w: 16 KiB (16384 bytes) converted to sparse holes.\nrc:0\nw 32768 32\nsame\nu: 4.9 KiB (5000 bytes) converted to sparse holes.\nrc:0\nu 5000 0\nt: 0 B (0 bytes) converted to sparse holes.\nrc:0\nt 8192 16\ne: 0 B (0 bytes) converted to sparse holes.\nrc:0\nw: 8 KiB (8192 bytes) converted to sparse holes.\nrc:0\nsame\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "dig-range",
+      "kind": "contract",
+      "purpose": "The bytes after the range keep their data; the program of Debian 13 loses 100 of them here.",
+      "script": "set +e\nexec 2>&1\nf() { fallocate \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nz() { [[ -e $1 ]] && stat -c '%n %s %b' \"$1\"; }\na() { printf '%04096d' 7 > \"$1\"; printf '%04096d' 8 >> \"$1\"; }\na x; truncate -s 4K o; cat x >> o; cat o > w; f -d -v -l 100 w; cmp o w && echo same\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "w: 100 B (100 bytes) converted to sparse holes.\nrc:0\nsame\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "messages",
+      "kind": "contract",
+      "purpose": "What cannot be done, and wrong options.",
+      "script": "set +e\nexec 2>&1\nf() { fallocate \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nz() { [[ -e $1 ]] && stat -c '%n %s %b' \"$1\"; }\na() { printf '%04096d' 7 > \"$1\"; printf '%04096d' 8 >> \"$1\"; }\nf; f -l 4K; f x; f -l 4K x y; f -p -d x; f -c -n -l 1 x; f -x -n -l 1 x; f -i -z -l 1 x\nf -p -l 4K none; f -n -l 4K none; f -d none; f -c -l 4K none; f -l 4K no/x; mkdir d; f -l 4K d\nf -l 4K /dev/null; f -V; f --posix --length=4K p; z p; [[ -e x ]] || echo none\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "fallocate: no filename specified\nrc:1\nfallocate: no filename specified\nrc:1\nfallocate: no length argument specified\nrc:1\nfallocate: unexpected number of arguments\nrc:1\nfallocate: mutually exclusive arguments: --collapse-range --dig-holes --insert-range --punch-hole --posix --zero-range\nrc:1\nfallocate: mutually exclusive arguments: --collapse-range --insert-range --keep-size --posix\nrc:1\nfallocate: mutually exclusive arguments: --collapse-range --insert-range --keep-size --posix\nrc:1\nfallocate: mutually exclusive arguments: --collapse-range --dig-holes --insert-range --punch-hole --posix --zero-range\nrc:1\nfallocate: cannot open none: No such file or directory\nrc:1\nfallocate: cannot open none: No such file or directory\nrc:1\nfallocate: cannot open none: No such file or directory\nrc:1\nfallocate: cannot open none: No such file or directory\nrc:1\nfallocate: cannot open no/x: No such file or directory\nrc:1\nfallocate: cannot open d: Is a directory\nrc:1\nfallocate: fallocate failed: No such device\nrc:1\nfallocate from util-linux 2.41.5\nrc:0\nrc:0\np 4096 8\nnone\n",
+      "stderr": "empty"
+    }
+  ]
+}
