@@ -3610,6 +3610,46 @@
         "iproute2"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "kmod"
+      ],
+      "kind": "cli",
+      "packages": [
+        "kmod"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lsmod"
+      ],
+      "kind": "cli",
+      "packages": [
+        "kmod"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "modinfo"
+      ],
+      "kind": "cli",
+      "packages": [
+        "kmod"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "depmod"
+      ],
+      "kind": "cli",
+      "packages": [
+        "kmod"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

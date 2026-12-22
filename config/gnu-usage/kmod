@@ -1,0 +1,3 @@
+Usage: kmod [options] command [command_options]
+       kmod list [options]
+       kmod static-nodes [options]

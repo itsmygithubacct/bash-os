@@ -68,6 +68,10 @@ wget
 make
 openssl
 logger
+lsmod
+kmod
+modinfo
+depmod
 ifconfig
 route
 arp

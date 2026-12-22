@@ -786,6 +786,18 @@
         "pgrep"
       ]
     },
+    "modinfo": {
+      "libs": [
+        "-lzstd",
+        "-llzma"
+      ]
+    },
+    "depmod": {
+      "libs": [
+        "-lzstd",
+        "-llzma"
+      ]
+    },
     "nstat": {
       "libs": [
         "-lm"

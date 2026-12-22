@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "loadable": "modinfo",
+  "reference": "The same script runs with the modinfo of the package kmod 34.2 of Debian 13.",
+  "coverage": [
+    "Modules by file, name and alias; packed, 32 bits, other byte order, built in.",
+    "Damaged files and wrong use."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Signed modules are not part of the cases.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "fields",
+      "kind": "parity",
+      "purpose": "Files, names, aliases and single fields.",
+      "requires": [
+        "modinfo",
+        "depmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; }\nbase64 -d <<< /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4E//BFddADuLyYbTrc0UsiYVPpqRsr0bVrYqhwcP7Brhv1jFgmDDhBjWwuGBRqMyogZq0yPdgyEPJ2NlVDY/4wM2yyICKaz3ng71ZFG5AWcWk+45v12ILxkzKfTDwD0gbr9Kt8cTJoLK/bC8V4HfIc9bibOzdV/uvKY3bi2knxqiK3oDXGHBnI0MvYqOM7B2PvrnZPspIrv4hVSLz/nePb1jQBedEx3zTq+HYD19xXCJS8V1/np5LLjA3UqZhlq/PuyiugDfsIhDUFWXz7oMirQwyb+MxnjAQEFI79ZHMojj2PtBLdyX4T74IjhJuivO9FJkjYEiGxKfN+q6NtZxUgwadyEOwbHFQz1u7HOiUcvmA4aD9piWUmHx/Nu5Yw6lzNJbcKIvK0/fyAc8vsT7AroPQ1HHxLKDpZoGa2tWt4PVZSLWLgw0yNYwU22I4Ww2M4PomYRWRKZux44rNPjLa5A5C3JcwqWsm9xPAV4VzuvqWQhVGueXeaydC06oF6SBgUrcGuWkYMUFkXQUb/IrDY3HtHJxBRjRCmFukFlgTlzyp73xU/zccTLyslCpicmiCx5Ef5dQYGVkxl/q1w3gIP/wB8oyOLTtXz9WbRwbooJj+HzPPm1YS8tZku5S/U3dlt1j242xrZiCBKdoatFQTA/JKHfnQeNsftxwaExu4WE/MunkKKo+SFbb+k0k6yEPbOvPU5j1funEtP8R+WJtfXGoASFmwDDd41K5oTvGFdhfYsnYph/DnqD9e4FZfgBBg0z3KBI/iqg2fmB/tnw7PY272+N1GlcPuH0hhnuOZ/N5IxMk//RMIgUMbJWUBDnWV4sTk9FKNDVVmyKTUSqtY7NOcgMQcTgSdTd7pbQIUQNWCxoQ0BjH/uNQhnKYgxeb04ixNjwEMeFHxIP1W47HFxTWW4aD+gKo9Dx8KwsUl5H0VpAZKEH/rZUIJsf+OzJ8aMUvbc6Ro+4RCvt7GVII6PwoD5LbOoHeIrVEMlvh6++HfhpKQJQHMIMSmr+Y7iwj7uls05dXzwZm4Mof4LVrLng2qhiMPTtpUTayxpE4am4rWl/cl8FtX8/MQSeTCGI1LM7ULmEh7VEA/vsnEZF2c9rqpauim7yqzalkViN2KCSek6DR3zDmqxVzyhmOjj2ROB8Gwa/0lmYbbsNl7KMz2Od9gJI/4yL1SBHXyliRtuc+MhpDWPgdGAu2qkEljqq1gA07pgdqZW15EaKxWLIUanIFz7p+W4zQCyO70Ff3b7db0C6K/3cgo49n77fYnI8XGoxIlFL5lPUrbK2lCfwx10/tIPgsUBgoDY2he/lx6OG3lyh1q75PuSDofp70RWYAfhe34k63INA0t5+TnYIapp+vgpVmdfvfI6Nks7IqLeMRjuOw7y1WVyMJtYbPaRTADD29zdQNc4ao3nug3gwuchiBLwv6IbzKXZBK/ElwIquTg9a1U/wOPet9aj2ueOhz/IFqcwwAb+EhPmRuBQAAAAFKyUV6LianAAHzCICgAQCxLhlNscRn+wIAAAAABFla | xz -d | tar -xf -\nV=1.2.3-t; L=lib/modules/$V\ndepmod -b w $V\nfor f in kernel/one.ko kernel/two-b.ko.xz updates/big32.ko; do t modinfo w/$L/$f; done; for o in -a -d -l -p -n -0 '-F alias' '-F nosuch' '--field=parm'; do t modinfo $o ./w/$L/kernel/one.ko | tr '\\0' '@'; done\nfor n in one two-b built-one pci:v00001d9 usb-x3y usb-xzy symbol:two_a nosuch 'one nosuch big32'; do t modinfo -b w -k $V $n; t modinfo -b w -k $V -n $n; done\nrm -rf ./w ./c ./cut.ko ./names.ko ./text.ko .o .e\n"
+    },
+    {
+      "id": "damaged",
+      "kind": "parity",
+      "purpose": "Damaged files and wrong use.",
+      "requires": [
+        "modinfo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; }\nbase64 -d <<< /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4E//BFddADuLyYbTrc0UsiYVPpqRsr0bVrYqhwcP7Brhv1jFgmDDhBjWwuGBRqMyogZq0yPdgyEPJ2NlVDY/4wM2yyICKaz3ng71ZFG5AWcWk+45v12ILxkzKfTDwD0gbr9Kt8cTJoLK/bC8V4HfIc9bibOzdV/uvKY3bi2knxqiK3oDXGHBnI0MvYqOM7B2PvrnZPspIrv4hVSLz/nePb1jQBedEx3zTq+HYD19xXCJS8V1/np5LLjA3UqZhlq/PuyiugDfsIhDUFWXz7oMirQwyb+MxnjAQEFI79ZHMojj2PtBLdyX4T74IjhJuivO9FJkjYEiGxKfN+q6NtZxUgwadyEOwbHFQz1u7HOiUcvmA4aD9piWUmHx/Nu5Yw6lzNJbcKIvK0/fyAc8vsT7AroPQ1HHxLKDpZoGa2tWt4PVZSLWLgw0yNYwU22I4Ww2M4PomYRWRKZux44rNPjLa5A5C3JcwqWsm9xPAV4VzuvqWQhVGueXeaydC06oF6SBgUrcGuWkYMUFkXQUb/IrDY3HtHJxBRjRCmFukFlgTlzyp73xU/zccTLyslCpicmiCx5Ef5dQYGVkxl/q1w3gIP/wB8oyOLTtXz9WbRwbooJj+HzPPm1YS8tZku5S/U3dlt1j242xrZiCBKdoatFQTA/JKHfnQeNsftxwaExu4WE/MunkKKo+SFbb+k0k6yEPbOvPU5j1funEtP8R+WJtfXGoASFmwDDd41K5oTvGFdhfYsnYph/DnqD9e4FZfgBBg0z3KBI/iqg2fmB/tnw7PY272+N1GlcPuH0hhnuOZ/N5IxMk//RMIgUMbJWUBDnWV4sTk9FKNDVVmyKTUSqtY7NOcgMQcTgSdTd7pbQIUQNWCxoQ0BjH/uNQhnKYgxeb04ixNjwEMeFHxIP1W47HFxTWW4aD+gKo9Dx8KwsUl5H0VpAZKEH/rZUIJsf+OzJ8aMUvbc6Ro+4RCvt7GVII6PwoD5LbOoHeIrVEMlvh6++HfhpKQJQHMIMSmr+Y7iwj7uls05dXzwZm4Mof4LVrLng2qhiMPTtpUTayxpE4am4rWl/cl8FtX8/MQSeTCGI1LM7ULmEh7VEA/vsnEZF2c9rqpauim7yqzalkViN2KCSek6DR3zDmqxVzyhmOjj2ROB8Gwa/0lmYbbsNl7KMz2Od9gJI/4yL1SBHXyliRtuc+MhpDWPgdGAu2qkEljqq1gA07pgdqZW15EaKxWLIUanIFz7p+W4zQCyO70Ff3b7db0C6K/3cgo49n77fYnI8XGoxIlFL5lPUrbK2lCfwx10/tIPgsUBgoDY2he/lx6OG3lyh1q75PuSDofp70RWYAfhe34k63INA0t5+TnYIapp+vgpVmdfvfI6Nks7IqLeMRjuOw7y1WVyMJtYbPaRTADD29zdQNc4ao3nug3gwuchiBLwv6IbzKXZBK/ElwIquTg9a1U/wOPet9aj2ueOhz/IFqcwwAb+EhPmRuBQAAAAFKyUV6LianAAHzCICgAQCxLhlNscRn+wIAAAAABFla | xz -d | tar -xf -\nV=1.2.3-t; L=lib/modules/$V\nfor f in cut.ko text.ko nosuch.ko ./nosuch.ko; do t modinfo $f; done; t modinfo; t modinfo -x; t modinfo --bogus; t modinfo -F; t modinfo -V\nrm -rf ./w ./c ./cut.ko ./names.ko ./text.ko .o .e\n"
+    }
+  ]
+}

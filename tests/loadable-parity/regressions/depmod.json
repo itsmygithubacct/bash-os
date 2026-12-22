@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "depmod",
+  "reference": "The same script runs with the depmod of the package kmod 34.2 of Debian 13.",
+  "coverage": [
+    "All files that it writes, byte for byte.",
+    "Unknown symbols and checksums, circles, depmod.d settings, wrong use."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Circles that share a module, on which Debian's program does not end.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "The files, written and shown.",
+      "requires": [
+        "depmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; }\nbase64 -d <<< /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4E//BFddADuLyYbTrc0UsiYVPpqRsr0bVrYqhwcP7Brhv1jFgmDDhBjWwuGBRqMyogZq0yPdgyEPJ2NlVDY/4wM2yyICKaz3ng71ZFG5AWcWk+45v12ILxkzKfTDwD0gbr9Kt8cTJoLK/bC8V4HfIc9bibOzdV/uvKY3bi2knxqiK3oDXGHBnI0MvYqOM7B2PvrnZPspIrv4hVSLz/nePb1jQBedEx3zTq+HYD19xXCJS8V1/np5LLjA3UqZhlq/PuyiugDfsIhDUFWXz7oMirQwyb+MxnjAQEFI79ZHMojj2PtBLdyX4T74IjhJuivO9FJkjYEiGxKfN+q6NtZxUgwadyEOwbHFQz1u7HOiUcvmA4aD9piWUmHx/Nu5Yw6lzNJbcKIvK0/fyAc8vsT7AroPQ1HHxLKDpZoGa2tWt4PVZSLWLgw0yNYwU22I4Ww2M4PomYRWRKZux44rNPjLa5A5C3JcwqWsm9xPAV4VzuvqWQhVGueXeaydC06oF6SBgUrcGuWkYMUFkXQUb/IrDY3HtHJxBRjRCmFukFlgTlzyp73xU/zccTLyslCpicmiCx5Ef5dQYGVkxl/q1w3gIP/wB8oyOLTtXz9WbRwbooJj+HzPPm1YS8tZku5S/U3dlt1j242xrZiCBKdoatFQTA/JKHfnQeNsftxwaExu4WE/MunkKKo+SFbb+k0k6yEPbOvPU5j1funEtP8R+WJtfXGoASFmwDDd41K5oTvGFdhfYsnYph/DnqD9e4FZfgBBg0z3KBI/iqg2fmB/tnw7PY272+N1GlcPuH0hhnuOZ/N5IxMk//RMIgUMbJWUBDnWV4sTk9FKNDVVmyKTUSqtY7NOcgMQcTgSdTd7pbQIUQNWCxoQ0BjH/uNQhnKYgxeb04ixNjwEMeFHxIP1W47HFxTWW4aD+gKo9Dx8KwsUl5H0VpAZKEH/rZUIJsf+OzJ8aMUvbc6Ro+4RCvt7GVII6PwoD5LbOoHeIrVEMlvh6++HfhpKQJQHMIMSmr+Y7iwj7uls05dXzwZm4Mof4LVrLng2qhiMPTtpUTayxpE4am4rWl/cl8FtX8/MQSeTCGI1LM7ULmEh7VEA/vsnEZF2c9rqpauim7yqzalkViN2KCSek6DR3zDmqxVzyhmOjj2ROB8Gwa/0lmYbbsNl7KMz2Od9gJI/4yL1SBHXyliRtuc+MhpDWPgdGAu2qkEljqq1gA07pgdqZW15EaKxWLIUanIFz7p+W4zQCyO70Ff3b7db0C6K/3cgo49n77fYnI8XGoxIlFL5lPUrbK2lCfwx10/tIPgsUBgoDY2he/lx6OG3lyh1q75PuSDofp70RWYAfhe34k63INA0t5+TnYIapp+vgpVmdfvfI6Nks7IqLeMRjuOw7y1WVyMJtYbPaRTADD29zdQNc4ao3nug3gwuchiBLwv6IbzKXZBK/ElwIquTg9a1U/wOPet9aj2ueOhz/IFqcwwAb+EhPmRuBQAAAAFKyUV6LianAAHzCICgAQCxLhlNscRn+wIAAAAABFla | xz -d | tar -xf -\nV=1.2.3-t; L=lib/modules/$V\nt depmod -b w -v $V; (cd w/$L; md5sum modules.*; cat modules.dep modules.alias modules.symbols modules.devname; stat -c '%a %n' modules.*)\nt depmod -b w -A $V; t depmod -b w -o out $V; cmp w/$L/modules.alias.bin out/$L/modules.alias.bin && echo same; t depmod -n -b w $V; rm -rf ./out\nrm -rf ./w ./c ./cut.ko ./names.ko ./text.ko .o .e\n"
+    },
+    {
+      "id": "checks",
+      "kind": "parity",
+      "purpose": "Symbols, checksums, circles, settings and wrong use.",
+      "requires": [
+        "depmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; }\nbase64 -d <<< /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4E//BFddADuLyYbTrc0UsiYVPpqRsr0bVrYqhwcP7Brhv1jFgmDDhBjWwuGBRqMyogZq0yPdgyEPJ2NlVDY/4wM2yyICKaz3ng71ZFG5AWcWk+45v12ILxkzKfTDwD0gbr9Kt8cTJoLK/bC8V4HfIc9bibOzdV/uvKY3bi2knxqiK3oDXGHBnI0MvYqOM7B2PvrnZPspIrv4hVSLz/nePb1jQBedEx3zTq+HYD19xXCJS8V1/np5LLjA3UqZhlq/PuyiugDfsIhDUFWXz7oMirQwyb+MxnjAQEFI79ZHMojj2PtBLdyX4T74IjhJuivO9FJkjYEiGxKfN+q6NtZxUgwadyEOwbHFQz1u7HOiUcvmA4aD9piWUmHx/Nu5Yw6lzNJbcKIvK0/fyAc8vsT7AroPQ1HHxLKDpZoGa2tWt4PVZSLWLgw0yNYwU22I4Ww2M4PomYRWRKZux44rNPjLa5A5C3JcwqWsm9xPAV4VzuvqWQhVGueXeaydC06oF6SBgUrcGuWkYMUFkXQUb/IrDY3HtHJxBRjRCmFukFlgTlzyp73xU/zccTLyslCpicmiCx5Ef5dQYGVkxl/q1w3gIP/wB8oyOLTtXz9WbRwbooJj+HzPPm1YS8tZku5S/U3dlt1j242xrZiCBKdoatFQTA/JKHfnQeNsftxwaExu4WE/MunkKKo+SFbb+k0k6yEPbOvPU5j1funEtP8R+WJtfXGoASFmwDDd41K5oTvGFdhfYsnYph/DnqD9e4FZfgBBg0z3KBI/iqg2fmB/tnw7PY272+N1GlcPuH0hhnuOZ/N5IxMk//RMIgUMbJWUBDnWV4sTk9FKNDVVmyKTUSqtY7NOcgMQcTgSdTd7pbQIUQNWCxoQ0BjH/uNQhnKYgxeb04ixNjwEMeFHxIP1W47HFxTWW4aD+gKo9Dx8KwsUl5H0VpAZKEH/rZUIJsf+OzJ8aMUvbc6Ro+4RCvt7GVII6PwoD5LbOoHeIrVEMlvh6++HfhpKQJQHMIMSmr+Y7iwj7uls05dXzwZm4Mof4LVrLng2qhiMPTtpUTayxpE4am4rWl/cl8FtX8/MQSeTCGI1LM7ULmEh7VEA/vsnEZF2c9rqpauim7yqzalkViN2KCSek6DR3zDmqxVzyhmOjj2ROB8Gwa/0lmYbbsNl7KMz2Od9gJI/4yL1SBHXyliRtuc+MhpDWPgdGAu2qkEljqq1gA07pgdqZW15EaKxWLIUanIFz7p+W4zQCyO70Ff3b7db0C6K/3cgo49n77fYnI8XGoxIlFL5lPUrbK2lCfwx10/tIPgsUBgoDY2he/lx6OG3lyh1q75PuSDofp70RWYAfhe34k63INA0t5+TnYIapp+vgpVmdfvfI6Nks7IqLeMRjuOw7y1WVyMJtYbPaRTADD29zdQNc4ao3nug3gwuchiBLwv6IbzKXZBK/ElwIquTg9a1U/wOPet9aj2ueOhz/IFqcwwAb+EhPmRuBQAAAAFKyUV6LianAAHzCICgAQCxLhlNscRn+wIAAAAABFla | xz -d | tar -xf -\nV=1.2.3-t; L=lib/modules/$V\nprintf '0x0\\tprintk\\tvmlinux\\tE\\n0x7\\tgone\\tvmlinux\\tE\\n' > sv; printf '1 T __ksymtab_printk\\nx\\n' > sm; printf 'search kernel updates\\nexclude kernel\\nbogus x\\n' > conf\nfor a in '-e -E sv' '-e -F sm' -e '-F nosuch' '-P xx' -w; do t depmod -n -b w $a $V; done; t depmod -n -b w -C nosuch $V; t depmod -b c $V; ls c/$L\nfor a in x 9.9.9 '1.2.3-t a.ko' '1.2.3-t /nosuch.ko' -x --bogus -V; do t depmod -n -b w $a; done; for f in cut text; do t depmod -n -b w $V $PWD/$f.ko; done; rm -f sv sm conf\nrm -rf ./w ./c ./cut.ko ./names.ko ./text.ko .o .e\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "kmod",
+  "reference": "The same script runs with the kmod of the package kmod 34.2 of Debian 13.",
+  "coverage": [
+    "list and static-nodes, their formats and wrong use."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "The device nodes depend on the modules of the machine; they are compared in tests/kmod-tools-smoke.py.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "The version, list and wrong use.",
+      "requires": [
+        "kmod",
+        "lsmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; }\n[ \"$(kmod list 2> /dev/null | awk '{print $1, $2}')\" = \"$(lsmod 2> /dev/null | awk '{print $1, $2}')\" ] && echo same\nt kmod -V; t kmod --version; t kmod list x; t kmod static-nodes -f x 2>&1 | sed -n '/^[#s2]/p'\nrm -f .o .e\n"
+    }
+  ]
+}

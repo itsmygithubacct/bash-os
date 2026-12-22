@@ -44,6 +44,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `ifconfig`, `route` and `arp`, as in net-tools 2.10: show and set interfaces, addresses, routes and neighbours in the old words.
 - Command `nstat`, as in iproute2 6.15: shows what the counters of the network protocols gained since the last call.
 - Command `bridge`, as in iproute2 6.15: shows and changes the ports, addresses, multicast groups, VLANs, VNIs and MST states of bridges, with JSON, batches and `bridge monitor`.
+- Commands `lsmod` and `kmod` (`list`, `static-nodes`), as in kmod 34: show the loaded kernel modules and the device nodes of modules.
+- Command `modinfo`, as in kmod 34: shows the fields, parameters and signature of kernel modules, by file, name or alias, also of packed and built-in ones.
+- Command `depmod`, as in kmod 34: writes `modules.dep`, the alias, symbol and other lists of kernel modules and their index files, byte for byte as Debian does.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `mount` and `umount`: attach, detach and list file systems with the options, `/etc/fstab`, bind mounts, propagation and messages of Debian's; `bashmount` still works.
 - Commands `unshare` and `nsenter`: run a program in new namespaces or in those of a process.
