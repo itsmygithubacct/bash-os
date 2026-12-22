@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "lastb",
+  "reference": "Debian 13 has no program of this name; the layout is that of its last (wtmpdb 0.73.0) where that applies.",
+  "coverage": [
+    "Failed logins, whose control characters do not reach the terminal."
+  ],
+  "exclusions": [
+    "Comparison with a program of Debian 13."
+  ],
+  "cases": [
+    {
+      "id": "records",
+      "kind": "contract",
+      "purpose": "Failed logins, whose control characters do not reach the terminal.",
+      "script": "set +e\nexport TZ=UTC LC_ALL=C\nbase64 -d <<< H4sIAAAAAAAC/2NjYGBgBOLi4gyrvPySkkoG3KAoP78EjzSDoYEeCBoyjHTwrSSdWKVsJIR/YkpuZh7h8Dca6cFvS6vwl4428sIjX6GXWpGYW5CTOsLDv4pG4U8IjJY/ELCdhPAHAHuv7LAABgAA | gzip -d > btmp\nlastb -f btmp; lastb -f btmp root -a; lastb -f btmp -2 -j; lastb -f none 2> err; echo $?; read -r l < err; echo \"${l#*: line *: }\"",
+      "expected_status": 0,
+      "stdout": "         ssh:notty    10.0.0.1         Wed Jan  1 08:03 - 08:03  (00:00)\na?[2J    ssh:notty    x.example        Wed Jan  1 08:02 - 08:02  (00:00)\nadmin    ssh:notty    10.0.0.2         Wed Jan  1 08:01 - 08:01  (00:00)\nroot     ssh:notty    10.0.0.1         Wed Jan  1 08:00 - 08:00  (00:00)\n\nbtmp begins Wed Jan  1 08:00:00 2025\nroot     ssh:notty    Wed Jan  1 08:00 - 08:00  (00:00)     10.0.0.1\n\nbtmp begins Wed Jan  1 08:00:00 2025\n{\n   \"entries\": [\n     { \"user\": \"\",\n       \"tty\": \"ssh:notty\",\n       \"hostname\": \"10.0.0.1\",\n       \"login\": \"Wed Jan  1 08:03\",\n       \"logout\": \"08:03\",\n       \"length\": \"00:00\"\n     },\n     { \"user\": \"a\\u001b[2J\",\n       \"tty\": \"ssh:notty\",\n       \"hostname\": \"x.example\",\n       \"login\": \"Wed Jan  1 08:02\",\n       \"logout\": \"08:02\",\n       \"length\": \"00:00\"\n     }\n   ],\n   \"start\": \"Wed Jan  1 08:02:02 2025\"\n}\n1\nlastb: cannot open none: No such file or directory\n",
+      "stderr": "empty"
+    }
+  ]
+}

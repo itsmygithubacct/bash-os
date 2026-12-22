@@ -736,7 +736,8 @@
     },
     {
       "loadables": [
-        "login"
+        "login",
+        "lastlog"
       ],
       "kind": "cli",
       "packages": [
@@ -3172,6 +3173,17 @@
       "kind": "cli",
       "packages": [
         "adduser"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "last",
+        "lastb"
+      ],
+      "kind": "cli",
+      "packages": [
+        "wtmpdb"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

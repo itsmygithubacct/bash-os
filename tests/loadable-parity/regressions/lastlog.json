@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "lastlog",
+  "reference": "Debian 13 has no program of this name; the layout is that of its last (wtmpdb 0.73.0) where that applies.",
+  "coverage": [
+    "Options that are wrong or not supported."
+  ],
+  "exclusions": [
+    "Comparison with a program of Debian 13."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Options that are wrong or not supported.",
+      "script": "set +e\nfor x in '-t x' '-b -1' '-u no.such.user' '-u -' '-u 3-1' -C -Z 'x y'; do lastlog $x 2> err; echo $?; while IFS= read -r l; do echo \"${l#*: line *: }\"; done < err; done",
+      "expected_status": 0,
+      "stdout": "1\nlastlog: invalid numeric argument 'x'\n1\nlastlog: invalid numeric argument '-1'\n1\nlastlog: Unknown user or range: no.such.user\n1\nlastlog: Unknown user or range: -\n1\nlastlog: Unknown user or range: 3-1\n1\nlastlog: option -C is not supported\n1\nlastlog: invalid option -- 'Z'\nTry 'lastlog --help' for more information.\n1\nlastlog: unexpected argument: x\n",
+      "stderr": "empty"
+    }
+  ]
+}

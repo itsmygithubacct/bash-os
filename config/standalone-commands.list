@@ -68,6 +68,9 @@ wget
 make
 openssl
 logger
+lastlog
+last
+lastb
 rtcwake
 mountpoint
 findmnt

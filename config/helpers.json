@@ -248,6 +248,15 @@
         "-lpthread"
       ]
     },
+    "last": {
+      "helpers": [
+        "_sqlite"
+      ],
+      "libs": [
+        "-ldl",
+        "-lpthread"
+      ]
+    },
     "sqlite": {
       "helpers": [
         "_sqlite"

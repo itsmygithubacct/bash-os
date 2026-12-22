@@ -16,6 +16,7 @@
 #define BOS_UTMP_H
 
 #include <utmp.h>
+#include <lastlog.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -36,10 +37,21 @@ struct bos_utmp
 };
 #undef utmp
 #define utmp bos_utmp
+
+/* Likewise /var/log/lastlog: glibc has 32 bits for the time, musl 64. */
+struct bos_lastlog
+{
+  int32_t ll_time;
+  char ll_line[32];
+  char ll_host[256];
+};
+#undef lastlog
+#define lastlog bos_lastlog
 #endif
 
 #if !defined (__GLIBC__) || defined (__x86_64__)
 _Static_assert (sizeof (struct utmp) == 384, "utmp record must be glibc's 384 bytes");
+_Static_assert (sizeof (struct lastlog) == 292, "lastlog record must be glibc's 292 bytes");
 #endif
 
 #endif
