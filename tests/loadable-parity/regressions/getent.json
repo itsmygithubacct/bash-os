@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "loadable": "getent",
+  "reference": "The same script runs with the getent of glibc 2.41 of Debian.",
+  "coverage": [
+    "Lookups by name and number and whole lists in the databases that the machine has, service configurations, exit statuses and the messages for wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Host names are only looked up in the hosts file.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "accounts",
+      "kind": "parity",
+      "purpose": "Users and groups by name and number, and the groups of a user.",
+      "requires": [
+        "getent"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt getent passwd root 0 +0 ' 0' 0x0 nosuch ''; t getent passwd -- -1; t getent passwd; t getent group root 0 nosuch; t getent group; t getent initgroups root nosuch\n"
+    },
+    {
+      "id": "numbers",
+      "kind": "parity",
+      "purpose": "Services, protocols, rpc and networks by name, alias and number.",
+      "requires": [
+        "getent"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor k in ssh ssh/tcp ssh/ ssh/udp 22 22/tcp 022 22/xx 0x16 22x www 80 70000 ' 22' '' / domain domain/udp 53/udp; do t getent services \"$k\"; done\nfor k in tcp TCP 6 06 6x ip 0 udp 17 nosuch ''; do t getent protocols \"$k\"; done\nfor k in portmapper sunrpc 100000 100000x nfs nosuch; do t getent rpc \"$k\"; done\nt getent networks loopback 127.0.0.0 127 nosuch; t getent services; t getent protocols; t getent rpc; t getent networks\n"
+    },
+    {
+      "id": "hosts",
+      "kind": "parity",
+      "purpose": "Addresses and names of the machine itself.",
+      "requires": [
+        "getent"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt getent -s files hosts localhost 127.0.0.1 ::1 127.1; t getent hosts 1 010.1.1.1; t getent -A ahosts 127.0.0.1 127.1 ::1 ::ffff:10.1.2.3; t getent -A ahostsv4 ::ffff:10.1.2.3 ::1; t getent -A ahostsv6 10.1.2.3 ::1; t getent -s files -A ahostsv4 localhost\n"
+    },
+    {
+      "id": "options",
+      "kind": "parity",
+      "purpose": "Service configurations, wrong use and exit statuses.",
+      "requires": [
+        "getent"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt getent; t getent nosuch; t getent nosuch x; t getent -x; t getent passwd -1; t getent -s; t getent --serv; t getent --x; t getent --no; t getent --no-idn=3 passwd root; t getent ethers; t getent netgroup; t getent initgroups; t getent PASSWD root\nt getent -s files passwd root; t getent -s passwd:files passwd root; t getent -s nosuch passwd root; t getent -s foo:files passwd root; t getent -s passwd:x -s files passwd root; t getent -s group:x passwd root; t getent -s passwd:x passwd root; t getent passwd root -s files\nt getent -s 'x files' passwd root; t getent -s 'x [NOTFOUND=return] files' passwd root; t getent -s 'x [UNAVAIL=return] files' passwd root; t getent -s x passwd; t getent netgroup nosuch; t getent netgroup nosuch h u; t getent ethers nosuch; t getent aliases nosuch\n"
+    }
+  ]
+}
