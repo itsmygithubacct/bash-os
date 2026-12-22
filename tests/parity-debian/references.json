@@ -2447,7 +2447,8 @@
     {
       "loadables": [
         "hexdump",
-        "hd"
+        "hd",
+        "look"
       ],
       "kind": "cli",
       "packages": [

@@ -44,6 +44,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `choom`: show and set the score with which the kernel chooses processes when memory runs out.
 - Commands `ipcs` and `ipcrm`: show and remove message queues, shared memory and semaphores.
 - Command `mcookie`: make a random number for xauth.
+- Command `look`: show the lines of a sorted file that begin with a string.
 - Command `findfs`: find the device of a file system by label or UUID.
 - Command `isosize`: show the length of an ISO 9660 file system.
 - Command `fadvise`: tell the kernel how a file will be read, or drop it from the cache.

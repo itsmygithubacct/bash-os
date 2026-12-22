@@ -36,6 +36,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `choom` | All of util-linux 2.41. |
 | `ipcs`, `ipcrm` | All options, tables, messages and statuses of util-linux 2.41. `ipcrm --all=psem` also removes files that are no valid semaphore, where Debian's can crash. |
 | `mcookie`, `findfs`, `isosize`, `fadvise`, `exch`, `waitpid` | All options, messages and statuses of util-linux 2.41. |
+| `look` | All options of util-linux 2.41, with its search and word lists. |
 | `envsubst`, `gettext`, `ngettext` | All options of gettext-runtime 0.23. Like the programs they use only exported variables. `gettext` and `ngettext` read catalogs with the code of `bashgettext`, so they show the same translations as `$"..."`. |
 | `ldd` | All options of glibc 2.41. As with Debian's script a loader of the system reads the file and the file itself is never run. Files made for musl are shown by musl's loader, which has no `-u` and `-v`; a loader that such a file names in another folder is used only when it and its folders belong to root. |
 | `logger` | All options of the logger of util-linux 2.41: the local socket, UDP and TCP servers, the forms of RFC 3164 and RFC 5424 with structured data, priorities before lines, and entries for the journal. `-i` gives the number of the shell when `logger` runs as a builtin. |
