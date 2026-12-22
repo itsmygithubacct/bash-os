@@ -70,6 +70,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `zramctl`: show and set up zram devices.
 - Command `wdctl`: show hardware watchdogs and set their timeouts.
 - Command `sfdisk`: show, create, change, save and check DOS and GPT partition tables from scripts.
+- Command `mkfs.minix`: make a Minix file system of version 1, 2 or 3 on a device or in an image file.
+- Command `fsck.minix`: check and repair a Minix file system, also with a question for each mistake.
 - Command `swaplabel`: show or change the label and UUID of a swap area.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.

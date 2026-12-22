@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "mkfs.minix",
+  "reference": "The same script runs with the mkfs.minix of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Layout and written bytes for many sizes."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Block devices.",
+    "Nine or more bad blocks with versions 2 and 3, which the original writes to wrong places.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "layout",
+      "kind": "parity",
+      "purpose": "All versions, sizes and numbers of inodes.",
+      "requires": [
+        "mkfs.minix"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt () { echo \"## $*\"; { \"$@\" 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; } | sed 's/2\\.41[.0-9]*/2.41/; s/ (bash-os)//'; }\nget () { printf %s \"$1\" | base64 -d | gzip -d > a; }\nput () { local x; cp a b; for x; do printf \"${x#*:}\" | dd of=b bs=1 seek=\"${x%%:*}\" conv=notrunc 2> /dev/null; done; }\n# the times are left out: at 8 of an inode of 32 bytes, at 12 to 23 of one of 64\nsum () { local i=$((2 + $(od -An -tu2 -j$((1024 + $1)) -N2 a) + $(od -An -tu2 -j$((1026 + $1)) -N2 a))) n; for n in 0 1; do head -c $3 /dev/zero | dd of=a bs=1 seek=$((i * 1024 + n * ($3 == 4 ? 32 : 64) + $2)) conv=notrunc 2> /dev/null; done; cksum < a; }\nm () { truncate -s 0 a; truncate -s \"$1\" a; shift; t mkfs.minix \"$@\"; case \"$*\" in *-3*) sum 6 12 12 ;; *-2*) sum 4 12 12 ;; *) sum 4 8 4 ;; esac; }\nfor v in -1 -2 -3 '-1 -n14' '-2 -n14'; do for s in 10K 97K 300K 1M 7000K; do m $s $v a; done; done\nfor o in '-i 1' '-i 33' '-i 8192' '-2 -i 8191' '-3 -i 8192' '-n 30 -3' -c --lock '--lock=nonblock'; do m 5M $o a; done; m 1M a 100; m 1M -3 a 10; m 1M a 0\nprintf '100\\n101\\n2000\\n' > l; m 1M -l l a; m 1M -2 -l l a; m 1M -3 -l l a; for ((i = 100; i < 900; i++)); do echo $i; done > l; m 1M -l l a\nrm -f a l\n"
+    },
+    {
+      "id": "refuse",
+      "kind": "parity",
+      "purpose": "Wrong use.",
+      "requires": [
+        "mkfs.minix"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt () { echo \"## $*\"; { \"$@\" 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; } | sed 's/2\\.41[.0-9]*/2.41/; s/ (bash-os)//'; }\nget () { printf %s \"$1\" | base64 -d | gzip -d > a; }\nput () { local x; cp a b; for x; do printf \"${x#*:}\" | dd of=b bs=1 seek=\"${x%%:*}\" conv=notrunc 2> /dev/null; done; }\ntruncate -s 1M a; printf '100 200 x\\n' > l; : > n\nfor o in '' nofile 'a b' 'a x' 'a 9' 'a 5000' '-n 15 a' '-n 60 a' '-3 -n 14 a' '-3 -2 a' '-n x a' '-n 99999 a' '-i x a' '-i -5 a' '-i 65535 a' '-i 1.5 a' '-3 -i 70000 a' '-l nofile a' '-l l a' '-l n a' '--lock=x a' '-x a' '--bogus a' '-i' '-1 -2 -3 -v a' /dev/null . '-V'; do t mkfs.minix $o; done; cksum < a\nLOCK_BLOCK_DEVICE=x t mkfs.minix a; LOCK_BLOCK_DEVICE=0 t mkfs.minix a; for s in 0 1K 9K; do truncate -s 0 a; truncate -s $s a; t mkfs.minix a; done\nrm -f a l n\n"
+    }
+  ]
+}

@@ -57,6 +57,8 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `zramctl` | As util-linux 2.41. When the kernel offers a device that is in use, `--find` reports that none is free; Debian tries for ever. |
 | `wdctl` | As util-linux 2.41. |
 | `sfdisk` | As util-linux 2.41, for DOS and GPT tables of disks and images, with the same bytes written. The help of a terminal session is worded differently. Not there: tables of other kinds (`sun`, `sgi`), nested tables (`-Y`) and colors. A chain of logical partitions that returns to itself is read once, and a logical partition with no room is refused instead of made with an impossible size. |
+| `mkfs.minix` | As util-linux 2.41, with the same bytes written. A bad block in the area of the tables is refused, where the original crashes, and with versions 2 and 3 the ninth and later bad blocks are noted in the right places. |
+| `fsck.minix` | As util-linux 2.41. A repair of version 3 is written to its place; the original writes it over data. Directories that contain each other are not followed without end. |
 | `swaplabel` | As util-linux 2.41, also the status 0 for a UUID that is not one. |
 | `envsubst`, `gettext`, `ngettext` | All options of gettext-runtime 0.23. Like the programs they use only exported variables. `gettext` and `ngettext` read catalogs with the code of `bashgettext`, so they show the same translations as `$"..."`. |
 | `ldd` | All options of glibc 2.41. As with Debian's script a loader of the system reads the file and the file itself is never run. Files made for musl are shown by musl's loader, which has no `-u` and `-v`; a loader that such a file names in another folder is used only when it and its folders belong to root. |

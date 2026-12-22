@@ -78,6 +78,8 @@ lastlog
 last
 lastb
 rtcwake
+fsck.minix
+mkfs.minix
 sfdisk
 wdctl
 zramctl

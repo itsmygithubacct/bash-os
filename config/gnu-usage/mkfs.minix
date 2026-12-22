@@ -1,0 +1,2 @@
+Usage:
+ mkfs.minix [options] /dev/name [blocks]

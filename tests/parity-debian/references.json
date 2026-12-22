@@ -3444,6 +3444,26 @@
         "fdisk"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fsck.minix"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mkfs.minix"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

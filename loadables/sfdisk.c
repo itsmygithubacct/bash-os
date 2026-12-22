@@ -1697,7 +1697,7 @@ sf_lock (struct dl_disk *d)
 {
     const char *how = sf.lock ? sf.lock : bos_exported ("LOCK_BLOCK_DEVICE");
     int operation = LOCK_EX;
-    if (!how || !*how || !strcasecmp (how, "no") || !strcmp (how, "0"))
+    if (!how || !strcasecmp (how, "no") || !strcmp (how, "0"))
         return;
     if (!strcasecmp (how, "nonblock"))
         operation |= LOCK_NB;
