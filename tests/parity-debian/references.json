@@ -3354,6 +3354,16 @@
         "util-linux-extra"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "setterm"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

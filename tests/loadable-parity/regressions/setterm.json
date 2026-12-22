@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "setterm",
+  "reference": "The same script runs with the setterm of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Sequences for the Linux console and for terminals of terminfo, tab stops, option errors."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Requests to the console, the kernel log and console dumps are not made: they need a console or privileges.",
+    "--powerdown without a value: Debian prints an invalid sequence.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "sequences",
+      "kind": "parity",
+      "purpose": "What options print, and in which order.",
+      "requires": [
+        "setterm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport TERM=linux\ns () { echo \"## $*\"; setterm \"$@\" < /dev/null > out 2> err; echo \"rc=$?\"; od -An -c out; cat err; }\nfor T in linux xterm vt100 dumb; do export TERM=$T; for o in --reset --default --store '--cursor off' '--repeat on' '--linewrap off' '--bold off' '--half-bright on' '--underline off' '--foreground red' '--background default' '--ulcolor bright red' '--hbcolor grey' --clear --clear=rest '--tabs 5 10' '--clrtabs 5' '--regtabs 40' '--blank 5' '--powerdown 3' '--blength 100' '--bfreq 440'; do s $o; done; done\nexport TERM=linux; s --bfreq 7 --blength 6 --clear --underline off --bold on --background red --foreground blue --cursor on --reset; COLUMNS=30 s --tabs; s -bold on -cur off\n"
+    },
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Refusals.",
+      "requires": [
+        "setterm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport TERM=linux\nfor o in '' x '--cursor' '--cursor x' '--cursor on --cursor off' '--b on' '-b on' '-cursor' '--bogus' '-x' '--foreground grey' '--foreground 9' '--ulcolor=red' '--ulcolor bright' '--ulcolor bright black' '--ulcolor default' '--clear=x' '--tabs x' '--regtabs 0' '--regtabs 161' '--blank 61' '--blank x' '--powersave x' '--powerdown 61' '--blength 2001' '--bfreq 99999999999' '--msglevel 9' '--msg x' '--store --default' '--tabs --clrtabs' '--msg on --msglevel 3' '--dump 0' '--dump x' '--term nosuch --bold on' '--store=x' '--resize'; do t setterm $o; done\nTERM= t setterm --bold on; unset TERM; t setterm --bold on\n"
+    }
+  ]
+}

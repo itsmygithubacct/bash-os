@@ -50,6 +50,7 @@ typedef struct
     int no_hint;                        /* the caller prints the help hint */
     int silent;                         /* ... and the diagnostics too */
     int posix;
+    int long_only;                      /* "-name" is "--name", as for getopt_long_only */
     char **operands;                    /* operands, in order; NULL-terminated */
     int noperands, cap;
 } bos_getopt;
@@ -116,7 +117,8 @@ bos_getopt_operand (bos_getopt *g, char *word)
 static inline int
 bos_getopt_long (bos_getopt *g, const char *word)
 {
-    const char *name = word + 2, *eq = strchr (name, '=');
+    const char *dash = word[1] == '-' ? "--" : "-";
+    const char *name = word + strlen (dash), *eq = strchr (name, '=');
     size_t len = eq ? (size_t) (eq - name) : strlen (name);
     const struct bos_longopt *found = NULL, *o;
     int ambiguous = 0;
@@ -153,7 +155,7 @@ bos_getopt_long (bos_getopt *g, const char *word)
         for (o = g->longopts; o->name; o++)
             if (strncmp (o->name, name, len) == 0
                 && (o == found || found->has_arg != o->has_arg || found->val != o->val))
-                at += (size_t) snprintf (text + at, size - at, " '--%s'", o->name);
+                at += (size_t) snprintf (text + at, size - at, " '%s%s'", dash, o->name);
         bos_getopt_wrong (g, "", text, "");
         free (text);
         return BOS_OPT_ERROR;
@@ -165,13 +167,13 @@ bos_getopt_long (bos_getopt *g, const char *word)
     if (eq)
     {
         if (found->has_arg == BOS_NO_ARG)
-            return bos_getopt_wrong (g, "option '--", found->name, "' doesn't allow an argument");
+            return bos_getopt_wrong (g, dash[1] ? "option '--" : "option '-", found->name, "' doesn't allow an argument");
         g->optarg = eq + 1;
     }
     else if (found->has_arg == BOS_REQ_ARG)
     {
         if (g->next == NULL)
-            return bos_getopt_wrong (g, "option '--", found->name, "' requires an argument");
+            return bos_getopt_wrong (g, dash[1] ? "option '--" : "option '-", found->name, "' requires an argument");
         g->optarg = g->next->word->word;
         g->next = g->next->next;
     }
@@ -217,6 +219,8 @@ bos_getopt_next (bos_getopt *g)
             }
             return bos_getopt_long (g, word);
         }
+        if (g->long_only)
+            return bos_getopt_long (g, word);
         g->cluster = word + 1;
     }
     c = (unsigned char) *g->cluster++;
