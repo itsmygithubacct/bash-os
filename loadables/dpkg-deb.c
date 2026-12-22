@@ -536,30 +536,6 @@ dd_skip (struct dd_deb *d, long long n, const char *what)
     }
 }
 
-/* A version MAJOR.MINOR at S, up to a newline; NULL, or what is wrong. */
-static const char *
-dd_format_version (const char *s, long *major, long *minor)
-{
-    char *end;
-    if (!isdigit ((unsigned char) *s))
-        return "format version with empty major component";
-    errno = 0;
-    *major = strtol (s, &end, 10);
-    if (errno || *major > INT_MAX)
-        return "format version with too big major component";
-    if (*end != '.')
-        return "format version has no dot";
-    s = end + 1;
-    if (!isdigit ((unsigned char) *s))
-        return "format version with empty minor component";
-    *minor = strtol (s, &end, 10);
-    if (errno || *minor > INT_MAX)
-        return "format version with too big minor component";
-    if (*end && *end != '\n')
-        return "format version followed by junk";
-    return NULL;
-}
-
 /* Read a line into LINE, DD_LINE bytes, the first FIRST bytes at once; what
    comes after a newline in them is lost, as dpkg-deb does it. The line may
    be cut. 0 if the file ends before the line does, -1 for an error. */
@@ -629,7 +605,7 @@ dd_member (struct dd_deb *d, const char *path, int data)
         long major, minor;
         if (!strchr (text, '\n'))
             dp_error ("archive has no newlines in header");
-        const char *why = dd_format_version (text, &major, &minor);
+        const char *why = dp_format_version (text, &major, &minor);
         if (why)
             dp_error ("archive has invalid format version: %s", why);
         if (!(n = dd_line (d, line, 1)))
@@ -700,7 +676,7 @@ dd_member (struct dd_deb *d, const char *path, int data)
             if (!newline)
                 dp_error ("archive has no newlines in header");
             long major = 0, minor = 0;
-            const char *why = dd_format_version (text.text, &major, &minor);
+            const char *why = dp_format_version (text.text, &major, &minor);
             if (why)
                 dp_error ("archive has invalid format version: %s", why);
             if (major != 2)
@@ -1564,7 +1540,7 @@ dd_set (const struct dd_option *o, const char *value)
     case DD_LEVEL: dd.packing.level = (int) dd_number (o->name, value); break;
     case DD_DEB_FORMAT: {
         long major = 0, minor = 0;
-        const char *why = dd_format_version (value, &major, &minor);
+        const char *why = dp_format_version (value, &major, &minor);
         if (why)
             dp_usage ("invalid deb format version: %s", why);
         if (!(major == 2 && !minor) && !(!major && minor == 939000))

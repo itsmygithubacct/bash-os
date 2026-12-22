@@ -217,6 +217,11 @@
         "tar"
       ]
     },
+    "dpkg-split": {
+      "requires": [
+        "dpkg-deb"
+      ]
+    },
     "zcat": {
       "libs": [
         "-lz"

@@ -263,6 +263,7 @@
       "ssh-add",
       "ssh-agent",
       "ssh-keyscan",
+      "dpkg-split",
       "dpkg-realpath",
       "dpkg-trigger",
       "dpkg-statoverride",

@@ -206,17 +206,14 @@ dp_begin (const char *program, int pipe_ignored)
         bashos_stdout_begin (program);
 }
 
-/* The whole of file PATH with a NUL after it; NULL if it is not there. */
+/* All that comes from FD, with a NUL after it; NULL if it cannot be read. */
 static char *
-dp_read_file (const char *path, size_t *size)
+dp_read_all (int fd, size_t *size)
 {
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
     size_t n = 0, room = 65536;
     struct stat st;
     ssize_t got;
 
-    if (fd < 0)
-        return NULL;
     if (!fstat (fd, &st) && S_ISREG (st.st_mode) && st.st_size > 0)
         room = (size_t) st.st_size + 2;
     char *text = xmalloc (room);
@@ -224,16 +221,27 @@ dp_read_file (const char *path, size_t *size)
         if ((n += (size_t) got) + 1 >= room)
             text = xrealloc (text, room *= 2);
     if (got < 0) {
-        int e = errno;
-        close (fd);
         free (text);
-        errno = e;
         return NULL;
     }
-    close (fd);
     text[n] = '\0';
     if (size)
         *size = n;
+    return text;
+}
+
+/* The whole of file PATH with a NUL after it; NULL if it is not there. */
+static char *
+dp_read_file (const char *path, size_t *size)
+{
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0)
+        return NULL;
+    char *text = dp_read_all (fd, size);
+    int e = errno;
+    close (fd);
+    errno = e;
     return text;
 }
 
@@ -262,6 +270,32 @@ dp_folder (const char *path)
         return full ? full : savestring (path);
     here = getcwd (NULL, 0);
     return here ? dp_text ("%s/%s", here, path) : savestring (path);
+}
+
+/* ---- the formats of packages ---- */
+
+/* A version MAJOR.MINOR at S, up to a newline; NULL, or what is wrong. */
+static __attribute__ ((unused)) const char *
+dp_format_version (const char *s, long *major, long *minor)
+{
+    char *end;
+    if (!isdigit ((unsigned char) *s))
+        return "format version with empty major component";
+    errno = 0;
+    *major = strtol (s, &end, 10);
+    if (errno || *major > INT_MAX)
+        return "format version with too big major component";
+    if (*end != '.')
+        return "format version has no dot";
+    s = end + 1;
+    if (!isdigit ((unsigned char) *s))
+        return "format version with empty minor component";
+    *minor = strtol (s, &end, 10);
+    if (errno || *minor > INT_MAX)
+        return "format version with too big minor component";
+    if (*end && *end != '\n')
+        return "format version followed by junk";
+    return NULL;
 }
 
 /* ---- names ---- */
@@ -498,6 +532,7 @@ struct dp_db {
     const char *dir;                    /* the directory of all databases */
     int available;                      /* it is the one of what is available */
     int single;                         /* the control file of one package */
+    int fd;                             /* it comes from there, if not 0 */
     struct dp_set *bin[DP_SETS];
     struct dp_set **sets;               /* by name, after dp_sort */
     size_t nsets;
@@ -1040,7 +1075,7 @@ dp_load (struct dp_db *db, const char *path, int updated)
 {
     struct dp_parse in = { .db = db, .path = path };
     size_t size;
-    char *text = dp_read_file (path, &size);
+    char *text = db->fd ? dp_read_all (db->fd, &size) : dp_read_file (path, &size);
 
     if (!text) {
         if (errno == EISDIR)
@@ -1164,14 +1199,16 @@ dp_load (struct dp_db *db, const char *path, int updated)
 #undef DP_LAST
 }
 
-/* The entry in PATH, the control file of a package. */
-static __attribute__ ((unused)) struct dp_pkg *
-dp_read_control (const char *path)
+/* The entry in PATH, the control file of a package. With FD, it comes from
+   there and PATH is what it is called. */
+static struct dp_pkg *
+dp_read_control_from (const char *path, int fd)
 {
     struct dp_db *db = xmalloc (sizeof *db);
 
     memset (db, 0, sizeof *db);
     db->available = db->single = 1;
+    db->fd = fd;
     dp_load (db, path, 0);
     for (size_t i = 0; i < DP_SETS; i++)
         if (db->bin[i] && db->bin[i]->count)
@@ -1179,7 +1216,13 @@ dp_read_control (const char *path)
     dp_error ("no package information in '%s'", path);
 }
 
-static int
+static __attribute__ ((unused)) struct dp_pkg *
+dp_read_control (const char *path)
+{
+    return dp_read_control_from (path, 0);
+}
+
+static int __attribute__ ((unused))
 dp_cmp_names (const void *a, const void *b)
 {
     return strcmp (*(char *const *) a, *(char *const *) b);
