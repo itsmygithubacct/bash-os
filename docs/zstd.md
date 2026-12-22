@@ -44,6 +44,10 @@ The decoder runs in one thread. It accepts `-T#`, `--threads=#`,
 counts above one produce the same decompression warning as the CLI. The
 streaming implementation does not start a worker pool.
 
+Use `-v` to see per-input results, including warnings about input retention
+with `--rm -c` and the loss of filenames with several inputs on stdout.
+`-vv` adds the thread count, stream choices and automatic sparse decisions.
+
 Testing checks the same frames and discards the decoded bytes. Among
 `-d`, `-z`, `-l` and `-t`, the last operation wins, even inside a single
 short option group.

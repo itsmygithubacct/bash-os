@@ -30,7 +30,8 @@
     "Skip zero blocks in regular files and report a seek failure when sparse output is forced through a pipe.",
     "Keep the last operation in groups that include --test or --list.",
     "Recognize decoder scheduling options and the warning for a requested worker count above one.",
-    "Determine the automatic sparse setting from the original destination."
+    "Determine the automatic sparse setting from the original destination.",
+    "Report stream choices and concatenation warnings with verbose decoding."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -795,6 +796,17 @@
       "script": "help=$(zstd --help)\n[[ $'\\n'$help$'\\n' == *$'\\nUsage: zstd [OPTIONS...] [INPUT... | -] [-o OUTPUT]\\n'* && $help == *'--[no-]sparse'* && $help == *'--output-dir-mirror'* ]]",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "verbose-mixed-files",
+      "kind": "parity",
+      "purpose": "Describe stdout once for several inputs, preserve both with --rm and select sparse writes by destination.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf 'abc\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\nprintf 'def\\n' | /usr/bin/zstd -qc --format=lzma > b.lzma\nzstd -dcvv --rm a.gz b.lzma\nzstd -dvv - < a.gz\nzstd -tvv a.gz - < b.lzma\nzstd -dvv a.gz b.lzma\nzstd -dfvv -o named a.gz b.lzma\nzstd -dcvv --no-sparse missing",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }

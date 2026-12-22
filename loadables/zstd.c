@@ -1122,6 +1122,7 @@ zs_open_input (const char *src, struct stat *st)
       if (zs_not_regular (src)) return -1;
       while ((fd = open (src, O_RDONLY)) < 0 && errno == EINTR) QUIT;
     }
+  else if (zs_display >= 4) fprintf (stderr, "Using stdin for input \n");
   if (fd >= 0 && fstat (fd, st) == 0) return fd;
   if (errno == ENOENT) ZS_ERR ("can't stat %s : %s -- ignored \n", src, strerror (errno));
   else ZS_ERR ("%s: %s \n", src, strerror (errno));
@@ -1185,6 +1186,18 @@ zs_mirror_dir (char *dest, size_t room, const char *root, const char *src, int d
 too_long:
   ZS_ERR ("%s: %s\n", src, strerror (ENAMETOOLONG));
   return -1;
+}
+
+/* A shared destination gets one set of messages, even when some
+   sources fail to open. Individual targets are reported as opened. */
+static void
+zs_describe_output (const struct zs_opts *o, int to_stdout, int regular)
+{
+  if (zs_display < 4 || o->test) return;
+  if (to_stdout) fprintf (stderr, "Using stdout for output \n");
+  if (!o->decompress || o->sparse || regular) return;
+  if (to_stdout) fprintf (stderr, "Sparse File Support is automatically disabled on stdout ; try --sparse \n");
+  else fprintf (stderr, "Sparse File Support is disabled when output is not a file \n");
 }
 
 /* Compress or decompress one input to its target. Returns 0 or -1, or less
@@ -1257,6 +1270,7 @@ zs_one (const char *src, struct zs_opts *o)
   if (!from_stdin && lstat (src, &source_path) < 0)
     { ZS_ERR ("%s: %s \n", src, strerror (errno)); goto out; }
   if (!to_stdout && (zs_same_file (&st, target) || zs_out_open (&out, o) < 0)) goto out;
+  if (!o->to_stdout || zs_nfiles == 1) zs_describe_output (o, to_stdout, out.regular);
   /* Once automatic sparse writes are turned off for a non-file or
      a new path, they stay off for the remaining inputs in this run. */
   if (!o->sparse && !out.regular) o->sparse = -1;
@@ -1328,6 +1342,7 @@ zs_concat (const struct zs_opts *o)
     if ((zs_names[i] != zs_stdin_arg ? stat (zs_names[i], &st) : fstat (0, &st)) == 0 && zs_same_file (&st, out.name))
       return EXECUTION_FAILURE;
   if (zs_out_open (&out, o) < 0) return EXECUTION_FAILURE;
+  zs_describe_output (o, 0, out.regular);
   for (int i = 0; i < zs_nnames; i++)
     {
       const char *src = zs_names[i]; int stdin_src = src == zs_stdin_arg, in, r;
@@ -2282,6 +2297,9 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           return 11;
         }
     }
+  if (!o.test && o.remove && zs_display >= 3
+      && (o.to_stdout || (!o.outname && zs_stdin_input && nfiles <= 1)))
+    fprintf (stderr, "Note: src files are not removed when output is stdout \n");
   if (dict_file)
     {
       if (zs_prefix && nfiles > 1)
@@ -2301,6 +2319,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (!(zs_prefix ? zs.CCtx_refPrefix && zs.DCtx_refPrefix : zs.CCtx_loadDictionary && zs.DCtx_loadDictionary))
         { builtin_error ("%s: dictionaries are not in this zstd library", dict_file); return EXECUTION_FAILURE; }
       if (zs_slurp (dict_file, &zs_dict, &zs_dict_size) < 0) return EXECUTION_FAILURE;
+    }
+  if (o.to_stdout && nfiles > 1 && !o.test)
+    {
+      if (zs_display >= 3)
+        fprintf (stderr, "zstd: WARNING: all input files will be processed and concatenated into stdout. \n"
+                 "The concatenated output CANNOT regenerate original file names nor directory structure. \n");
+      zs_describe_output (&o, 1, 0);
     }
   if (o.outname && !o.to_stdout && nfiles > 1 && !o.test)
     status = zs_concat (&o);
