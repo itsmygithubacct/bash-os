@@ -546,6 +546,16 @@
     {
       "loadables": [
         "findmnt"
+        "ldd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "libc-bin"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "run-parts"
       ],
       "kind": "cli",

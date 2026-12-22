@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "loadable": "ldd",
+  "reference": "The expected output was recorded from the ldd of Debian 13, glibc 2.41.",
+  "coverage": [
+    "Missing files, folders, scripts, empty and cut files, wrong options and shortened long options."
+  ],
+  "exclusions": [
+    "Lists of libraries: they depend on the machine that runs the case."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "Files that are no dynamic programs.",
+      "script": "set +e\nexec 2>&1\nr() { ldd \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nmkdir d; : > empty; printf '#!/bin/sh\\necho ran > ran\\n' > script; printf 'text\\n' > 'a b'; ln -s none dang; printf '\\177ELF\\2\\1\\1' > cut; printf x > -v\nr empty; r script; r ./script; r 'a b'; r dang; r cut; r d; r d/; r none; r ./none; r /none/x; r script/x; r ''; r -- -v; r /dev/null\nr script none d; r none script -v; r -v script; r -u script; r -r -d script; [[ -e ran ]] || echo \"not run\"\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "\tnot a dynamic executable\nrc:1\n\tnot a dynamic executable\nrc:1\n\tnot a dynamic executable\nrc:1\n\tnot a dynamic executable\nrc:1\nldd: ./dang: No such file or directory\nrc:1\n\tnot a dynamic executable\nrc:1\nldd: ./d: not regular file\nrc:1\nldd: d/: not regular file\nrc:1\nldd: ./none: No such file or directory\nrc:1\nldd: ./none: No such file or directory\nrc:1\nldd: /none/x: No such file or directory\nrc:1\nldd: script/x: No such file or directory\nrc:1\nldd: ./: not regular file\nrc:1\n\tnot a dynamic executable\nrc:1\nldd: /dev/null: not regular file\nrc:1\nscript:\n\tnot a dynamic executable\nnone:\nldd: ./none: No such file or directory\nd:\nldd: ./d: not regular file\nrc:1\nnone:\nldd: ./none: No such file or directory\nscript:\n\tnot a dynamic executable\n-v:\n\tnot a dynamic executable\nrc:1\n\tnot a dynamic executable\nrc:1\n\tnot a dynamic executable\nrc:1\n\tnot a dynamic executable\nrc:1\nnot run\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Options stand alone, and long ones can be cut.",
+      "script": "set +e\nexec 2>&1\nr() { ldd \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nr; r -v; r --; r -x a; r -vr a; r -; r --foo; r --v a; r --ve; r --ver; r --verb none; r --d none; r --f none; r --u none; r --data=1 none; r --helpx; r -V\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "ldd: missing file arguments\nTry `ldd --help' for more information.\nrc:1\nldd: missing file arguments\nTry `ldd --help' for more information.\nrc:1\nldd: missing file arguments\nTry `ldd --help' for more information.\nrc:1\nldd: unrecognized option `-x'\nTry `ldd --help' for more information.\nrc:1\nldd: unrecognized option `-vr'\nTry `ldd --help' for more information.\nrc:1\nldd: unrecognized option `-'\nTry `ldd --help' for more information.\nrc:1\nldd: unrecognized option `--foo'\nTry `ldd --help' for more information.\nrc:1\nldd: option `--v' is ambiguous\nrc:1\nldd: option `--ve' is ambiguous\nrc:1\nldd: option `--ver' is ambiguous\nrc:1\nldd: ./none: No such file or directory\nrc:1\nldd: ./none: No such file or directory\nrc:1\nldd: ./none: No such file or directory\nrc:1\nldd: ./none: No such file or directory\nrc:1\nldd: unrecognized option `--data=1'\nTry `ldd --help' for more information.\nrc:1\nldd: unrecognized option `--helpx'\nTry `ldd --help' for more information.\nrc:1\nldd: unrecognized option `-V'\nTry `ldd --help' for more information.\nrc:1\n",
+      "stderr": "empty"
+    }
+  ]
+}

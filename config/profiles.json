@@ -241,6 +241,7 @@
       "logger",
       "mountpoint",
       "findmnt",
+      "ldd",
       "run-parts",
       "fallocate",
       "getent",
