@@ -531,6 +531,7 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-x509.h"
 #include "openssl-client.h"
 #include "openssl-ca.h"
+#include "openssl-pkcs12.h"
 
 /* ---- enc ---- */
 
@@ -1919,14 +1920,15 @@ static int os_list (void);
 static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "ca", os_ca }, { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
-    { "passwd", os_passwd }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl }, { "prime", os_prime }, { "rand", os_rand },
+    { "passwd", os_passwd }, { "pkcs12", os_pkcs12 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
+    { "prime", os_prime }, { "rand", os_rand },
     { "req", os_req }, { "rsa", os_rsa }, { "s_client", os_s_client }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
 
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
     "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
-    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
+    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs7", "pkcs8",
     "pkeyparam", "rehash", "rsautl", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
 };
@@ -2139,6 +2141,8 @@ char *openssl_doc[] = {
     "  pkey, rsa, ec, ecparam   show, check or convert keys; -pubout, -text, -aes256",
     "  pkeyutl, dgst -sign      sign, verify, encrypt and share secrets with keys",
     "  mac, kdf                 HMAC and CMAC; PBKDF2 and HKDF",
+    "  pkcs12                   read or write a PKCS#12 file: -export, -inkey,",
+    "                           -certfile, -name, -keypbe, -certpbe, -macalg",
     "  x509                     show a certificate: -text, -subject, -dates,",
     "                           -fingerprint, -checkend SECONDS, -checkhost NAME",
     "  req                      make a certificate request, or with -x509 a",
