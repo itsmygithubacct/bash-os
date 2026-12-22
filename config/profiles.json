@@ -241,6 +241,7 @@
       "logger",
       "mountpoint",
       "findmnt",
+      "lscpu",
       "ldd",
       "run-parts",
       "fallocate",

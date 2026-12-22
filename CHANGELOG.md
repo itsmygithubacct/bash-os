@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `run-parts`: run the programs of a folder one after the other, as on Debian.
 - Command `ldd`: show the shared libraries that a program needs, without running it.
 - Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.
+- Command `lscpu`: show the processors, their caches and NUMA nodes, as a summary, a table or JSON.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
 - Command `sftp-server`, and a new `internal-sftp` in `sshd`: all requests and extensions of OpenSSH's server, with its options and log. Uploads with the `scp` and `sftp` of Debian work now, and links are made the right way round.
 - `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
