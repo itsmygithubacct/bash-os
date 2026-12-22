@@ -20,6 +20,14 @@
     "blkid": {
       "libs": ["-lblkid"]
     },
+    "mount": {
+      "libs": [
+        "-lblkid"
+      ],
+      "requires": [
+        "blkid"
+      ]
+    },
     "findmnt": {
       "libs": ["-lblkid"]
     },

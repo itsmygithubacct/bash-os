@@ -2983,6 +2983,26 @@
         "passwd"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mount"
+      ],
+      "kind": "cli",
+      "packages": [
+        "mount"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "umount"
+      ],
+      "kind": "cli",
+      "packages": [
+        "mount"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

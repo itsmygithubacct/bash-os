@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "loadable": "mount",
+  "reference": "The same script runs with the mount of util-linux 2.41 of Debian.",
+  "coverage": [
+    "The listing and its filter, wrong use, fstab files with damaged lines, dry runs, and refusals without rights."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Real mounts need a mount namespace with rights in it; tests/mount-namespace.py compares them.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "list",
+      "kind": "parity",
+      "purpose": "All mounts, and those of some types.",
+      "requires": [
+        "mount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt mount; t mount -t tmpfs; t mount -t notmpfs,proc; t mount -t nosuchtype; t mount -l -t proc\n"
+    },
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and operands.",
+      "requires": [
+        "mount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt mount -x; t mount --bogus; t mount --ma; t mount -o; t mount a b c; t mount -B -M a b; t mount --all=3; t mount -t; t mount --target\n"
+    },
+    {
+      "id": "fstab",
+      "kind": "parity",
+      "purpose": "Lookups in an fstab, damaged lines and missing files.",
+      "requires": [
+        "mount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir b c\nprintf '# c\\n\\nnone %s tmpfs size=8k 0 0\\nbad line\\nnone %s ramfs noauto 0 x\\nnone swap swap sw 0 0\\n' \"$PWD/b\" \"$PWD/c\" > tab\nt mount -f -a -T tab; t mount -f -T tab nosuch; t mount -f -T tab --target nosuch; t mount -f -T tab --source nosuch; t mount -T nosuch b; t mount -a -T nosuch; t mount -T /dev/null b; t mount -f -T tab \"$PWD/b\"; t mount -f -T tab b\n"
+    },
+    {
+      "id": "refused",
+      "kind": "parity",
+      "purpose": "Mounts without the right to make them, and dry runs.",
+      "requires": [
+        "mount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir b\nt mount LABEL=nosuch b; t mount -U nosuch b; t mount -f -t tmpfs none b; t mount -f -v -t tmpfs none b; t mount -f -v --bind b b\n"
+    }
+  ]
+}

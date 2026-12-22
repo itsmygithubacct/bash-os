@@ -115,6 +115,7 @@ check 'GNU command compatibility and archive interoperability' python3 tests/gnu
 check 'tar incremental dumps round-trip with GNU tar' python3 tests/tar-incremental-gnu.py out/bash
 check 'account commands beside those of Debian' python3 tests/accounts-smoke.py out/bash
 check 'ramdisk mounts in a private user namespace' python3 tests/ramdisk-smoke.py out/bash
+check 'mount and umount in a private user namespace' python3 tests/mount-namespace.py out/bash
 check 'clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash
 check 'clip contract' python3 tests/sol-clip-check.py out/bash
 check 'lpr list readdir error' python3 tests/sol-lpr-list-readdir.py out/bash

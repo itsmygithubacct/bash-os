@@ -276,6 +276,8 @@
       "newusers",
       "userdel",
       "usermod",
+      "umount",
+      "mount",
       "getent",
       "gettext",
       "ngettext",

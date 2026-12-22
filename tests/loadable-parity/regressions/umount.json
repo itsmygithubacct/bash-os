@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "umount",
+  "reference": "The same script runs with the umount of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use and names that are not mounted."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Real mounts need a mount namespace with rights in it; tests/mount-namespace.py compares them.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and operands.",
+      "requires": [
+        "umount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\n# What follows may search a whole system: end unless this is a sandbox.\nset -- /dev/shm/*; [ \"$1\" = '/dev/shm/*' ] || exit 98\nif ( : > /usr/local/check ) 2>/dev/null || ( cd /home && : > check ) 2>/dev/null; then exit 98; fi\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt umount; t umount -x; t umount --re; t umount -aA; t umount -aR b; t umount -a b; t umount -t; t umount --lazy=1; t umount -N nosuch b; t umount -N 999999999 b\n"
+    },
+    {
+      "id": "missing",
+      "kind": "parity",
+      "purpose": "Names that are not mounted.",
+      "requires": [
+        "umount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\n# What follows may search a whole system: end unless this is a sandbox.\nset -- /dev/shm/*; [ \"$1\" = '/dev/shm/*' ] || exit 98\nif ( : > /usr/local/check ) 2>/dev/null || ( cd /home && : > check ) 2>/dev/null; then exit 98; fi\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir a; : > file; ln -s a la\nt umount a; t umount la; t umount file; t umount file/x; t umount nosuch; t umount a nosuch; t umount -q a; t umount -R a; t umount -A a; t umount -R nosuch; t umount -vA nosuch; t umount --fake nosuch\n"
+    }
+  ]
+}

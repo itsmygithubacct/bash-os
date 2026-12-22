@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: MIT */
+/* The end of a command's output: a failed write is an error, a reader that has
+   gone ends the command as it ends any other one. */
+#ifndef BASHOS_FINISH_OUTPUT_H
+#define BASHOS_FINISH_OUTPUT_H
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include "run-apart.h"
+
+/* RC, or 1 with a message when standard output could not be written. */
+static inline int
+bos_finish_output (int rc)
+{
+    errno = 0;
+    if (!fflush (stdout) && !ferror (stdout))
+        return rc;
+    int error = errno;
+    clearerr (stdout);
+    if (error == EPIPE || error == EBADF)
+        return rc;
+    if (error)
+        builtin_error ("write error: %s", strerror (error));
+    else
+        builtin_error ("write error");
+    return EXECUTION_FAILURE;
+}
+
+static void (*bos_output_main) (int, char **);
+static struct sigaction bos_output_pipe;
+static char bos_output_space[1 << 16];
+
+static inline void
+bos_output_start (int argc, char **argv)
+{
+    if (bos_output_pipe.sa_handler == SIG_DFL)
+        signal (SIGPIPE, SIG_DFL);
+    /* The shell writes line by line, which would hide why a write failed. */
+    clearerr (stdout);
+    if (!isatty (STDOUT_FILENO)) {
+        setvbuf (stdout, bos_output_space, _IOFBF, sizeof bos_output_space);
+#if defined (__GLIBC__)
+        /* On a stream in use (0x800, _IO_CURRENTLY_PUTTING) glibc sees no
+           room in the new buffer and would send the first piece at once. */
+        if (stdout->_flags & 0x800)
+            stdout->_IO_write_end = stdout->_IO_buf_end;
+#endif
+    }
+    bos_output_main (argc, argv);
+    _exit (bos_finish_output (0));
+}
+
+/* bos_run_apart for a command that prints: SIGPIPE stays as it was. */
+static inline int
+bos_run_apart_output (WORD_LIST *list, void (*main_part) (int, char **))
+{
+    bos_output_main = main_part;
+    sigaction (SIGPIPE, NULL, &bos_output_pipe);
+    return bos_run_apart (list, bos_output_start);
+}
+#endif
