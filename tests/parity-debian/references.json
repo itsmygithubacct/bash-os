@@ -3364,6 +3364,16 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "scriptlive"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bsdutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "scriptlive",
+  "reference": "The same script runs with the scriptlive of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Typing kept input into a command, choice of files, delays and refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The echo and the prompts of an interactive shell come in no fixed order and are not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "session",
+      "kind": "parity",
+      "purpose": "Input typed into a shell loop, from the classic and the advanced timing file.",
+      "requires": [
+        "scriptlive"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport SHELL=/bin/sh; mkfifo f; exec 9<> f\nprintf 'Script started\\none\\ntwo\\necho $((3+4))\\n' > in; printf 'H 0.000000 TERM x\\nI 0.000001 4\\nI 0.050000 4\\n' > adv; printf '0.000001 4\\n0.050000 4\\n' > old; printf 'I 0.000001 4\\nO 0.000001 4\\nS 0.1 WINCH x\\nI 0.050000 14\\n' > mix\ns () { echo \"## $*\"; scriptlive -E never \"$@\" <&9 2>&1 | tr -d '\\r'; echo \"rc=${PIPESTATUS[0]}\"; }\nC='while read -r l; do echo \"got $l\"; done'; s -c \"$C\" adv in; s -c \"$C\" old in; s -c \"$C\" -t adv -I in; s -c \"$C\" -T mix -B in; s -c \"$C\" -d 100 -m 0.01 -t adv -I in; s -c 'echo hi; exit 5' adv in\n"
+    },
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Refusals.",
+      "requires": [
+        "scriptlive"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport SHELL=/bin/sh; echo x > in; echo 'I 0.1 2' > t\nfor o in '' '-t t' '-I in' 'nofile in' 't nofile' t '-t t -I in -B in' '-d x t in' '-d nan t in' '-m x t in' '-E x t in' '-t t -I in extra' 't in x' '-x' '--bogus' '--echo' '-t . -I in' '-t t -I .'; do t scriptlive $o < /dev/null; done\n"
+    }
+  ]
+}

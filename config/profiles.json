@@ -249,6 +249,7 @@
       "last",
       "lastb",
       "rtcwake",
+      "scriptlive",
       "setterm",
       "lsfd",
       "lslogins",
