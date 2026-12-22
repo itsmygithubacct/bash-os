@@ -83,7 +83,11 @@ static struct {
 static WORD_LIST *ln_words;
 static const char *ln_prog;
 
-typedef struct { const ln_space *space; const ln_process *process; char *space_text; } ln_line;
+typedef struct {
+    const ln_space *space;
+    const ln_process *process;
+    char *text[LN_COUNT];               /* what the filter looked at */
+} ln_line;
 
 static char *
 ln_command (int dir)
@@ -364,17 +368,20 @@ ln_filter_value (void *row, int column, int *is_number)
 {
     ln_line *l = row;
     *is_number = (ln_cols[column].flags & TT_NUMBER) != 0;
-    free (l->space_text);
-    return l->space_text = ln_text (l->space, l->process, column);
+    /* A comparison looks at the texts of two columns. */
+    if (!l->text[column])
+        l->text[column] = ln_text (l->space, l->process, column);
+    return l->text[column];
 }
 
 static int
 ln_add (struct tt *t, ln_space *s, const ln_process *p, int parent)
 {
     if (ln.filtered) {
-        ln_line l = { s, p, NULL };
+        ln_line l = { .space = s, .process = p };
         int r = tf_test (&ln.filter, &l);
-        free (l.space_text);
+        for (int i = 0; i < LN_COUNT; i++)
+            free (l.text[i]);
         if (r < 1)
             return parent;
     }

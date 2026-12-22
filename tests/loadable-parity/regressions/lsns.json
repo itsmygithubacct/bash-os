@@ -3,7 +3,7 @@
   "loadable": "lsns",
   "reference": "The same script runs with the lsns of util-linux 2.41 of Debian.",
   "coverage": [
-    "The namespaces of one process, columns and wrong use."
+    "The namespaces of one process, columns, filters and wrong use."
   ],
   "exclusions": [
     "The usage text is worded differently.",
@@ -22,6 +22,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nlsns -n -p $$ -o TYPE | sort; lsns -n -r -p $$ -t mnt -o NS,TYPE | sed \"s/$(readlink /proc/$$/ns/mnt | tr -dc 0-9)/NS/\"; lsns -p $$ -t uts -t ipc -o TYPE; lsns -J -p $$ -t uts -o TYPE\nfor o in '-t x' '-p x' '-p 999999999' '-o x' 'x' '1 2' '-J -r' '-T=x' -x -H; do t lsns $o; done\n"
+    },
+    {
+      "id": "filter",
+      "kind": "parity",
+      "purpose": "Filters, also of two columns.",
+      "requires": [
+        "lsns"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt lsns -Q 'TYPE == COMMAND'; t lsns -p $$ -Q 'TYPE == \"uts\" or TYPE == \"ipc\"' -o TYPE; t lsns -p $$ -Q 'TYPE != COMMAND and TYPE == \"uts\"' -o TYPE; t lsns -Q '('; t lsns -Q 'x == 1'\n"
     }
   ]
 }
