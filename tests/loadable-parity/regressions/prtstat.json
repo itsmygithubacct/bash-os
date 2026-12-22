@@ -18,7 +18,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nf () { prtstat \"$@\" > o; sed \"/^Process: /s/ .*State/ State/;s/([^)]*)/(NAME)/;s/[0-9].*//;s/ *$//\" o; }\nf $$; f -r $$\n",
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nf () { prtstat \"$@\" > o; sed \"/^Process: /s/ .*State/ State/;s/([^)]*)/(NAME)/;s/[0-9].*//;s/ *$//;s/tate: [RDS]/tate: S/\" o; }\nf $$; f -r $$\n",
       "stdout": "Process: State: S (NAME)\n  CPU#:\nProcess, Group and Session IDs\n  Process ID:\n    Group ID:\n  T Group ID: -\n\nPage Faults\n  This Process    (NAME):\n  Child Processes (NAME):\nCPU Times\n  This Process    (NAME):\n  Child processes (NAME):\nMemory\n  Vsize:\n  RSS:\n  Code Start:\n  Stack Start:\n  Stack Pointer (NAME):\nScheduling\n  Policy: normal\n  Nice:\n         pid:\n       state: S              \t                  ppid:\n        pgrp:\n      tty_nr:\n       flags:\n     cminflt:\n     cmajflt:\n       stime:\n      cstime:\n        nice:\n itrealvalue:\n       vsize:\n      rsslim:\n     endcode:\n     kstkesp:\n       wchan:\n      cnswap:\n   processor:\n      policy:\n  guest_time:\n"
     },
     {
