@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "addgroup",
+  "reference": "The same script runs with the addgroup of the package adduser of Debian 13 (3.152).",
+  "coverage": [
+    "Wrong use, and no rights.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changes of accounts need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, and no rights.",
+      "requires": [
+        "addgroup"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/^/2: /' .e; }\n: > c\nt addgroup --bogus x; t addgroup --gid; t addgroup --gid x y; t addgroup --conf $PWD/c zz; t addgroup --conf $PWD/c --system zz; t addgroup --conf $PWD/c a b\nrm -f .o .e c\n"
+    }
+  ]
+}

@@ -85,6 +85,10 @@ pslog
 peekfd
 fuser
 pstree
+delgroup
+deluser
+addgroup
+adduser
 useradd
 expiry
 vigr

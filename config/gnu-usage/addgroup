@@ -1,0 +1,2 @@
+Usage: addgroup [options] group
+       addgroup --system [options] group

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "adduser",
+  "reference": "The same script runs with the adduser of the package adduser of Debian 13 (3.152).",
+  "coverage": [
+    "Wrong use, and no rights.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changes of accounts need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, and no rights.",
+      "requires": [
+        "adduser"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/^/2: /' .e; }\n: > c\nt adduser --bogus x; t adduser --home; t adduser --ingroup; t adduser --firstuid x y; t adduser --conf $PWD/c zz; t adduser --conf $PWD/c --system zz; t adduser --conf $PWD/c root users; t adduser --conf $PWD/c a b c; t adduser --conf $PWD/c 1a\nrm -f .o .e c\n"
+    }
+  ]
+}

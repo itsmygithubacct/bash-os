@@ -141,6 +141,10 @@ pslog|pslog PID...
 peekfd|peekfd [-8cdnqh] [-V] PID [FD]...
 fuser|fuser [OPTION]... NAME...
 pstree|pstree [OPTION]... [PID|USER]
+delgroup|delgroup [OPTION]... GROUP
+deluser|deluser [OPTION]... USER [GROUP]
+addgroup|addgroup [OPTION]... GROUP
+adduser|adduser [OPTION]... USER [GROUP]
 useradd|useradd [OPTION]... LOGIN
 expiry|expiry -c|-f
 vigr|vigr [-gpqs] [-R DIR]

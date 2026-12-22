@@ -317,6 +317,26 @@
         "_monocypher"
       ]
     },
+    "adduser": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "addgroup": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "deluser": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "delgroup": {
+      "requires": [
+        "useradd"
+      ]
+    },
     "usermod": {
       "requires": [
         "useradd"

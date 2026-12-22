@@ -1,6 +1,7 @@
 # Debian packages for the full reference scope. One package per line.
 # Versions come from the signed snapshot selected by Dockerfile.parity.
 acl
+adduser
 argon2
 at
 attr

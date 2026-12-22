@@ -1,0 +1,2 @@
+Usage: deluser [options] user
+       deluser user group

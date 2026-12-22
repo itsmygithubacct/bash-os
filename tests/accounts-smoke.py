@@ -19,7 +19,8 @@ import sys
 import tempfile
 
 BINARY = str(Path(sys.argv[1] if len(sys.argv) > 1 else "out/bash").resolve())
-COMMANDS = ("useradd usermod userdel groupadd groupmod groupdel chpasswd chgpasswd chage gpasswd newusers "
+COMMANDS = ("adduser addgroup deluser delgroup "
+            "useradd usermod userdel groupadd groupmod groupdel chpasswd chgpasswd chage gpasswd newusers "
             "pwck grpck pwconv pwunconv grpconv grpunconv vipw vigr").split()
 FILES = {
     "passwd": "root:x:0:0:root:/root:/bin/bash\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\n"
@@ -34,6 +35,8 @@ FILES = {
                   "HOME_MODE 0700\nUSERGROUPS_ENAB yes\nENCRYPT_METHOD SHA512\nPASS_MAX_DAYS 99999\n"
                   "PASS_MIN_DAYS 0\nPASS_WARN_AGE 7\n",
     "default/useradd": "HOME=/srv\n",
+    "adduser.conf": "DHOME=/srv\n",
+    "deluser.conf": "",
     "pam.d/newusers": "password required pam_unix.so sha512\n",
 }
 SCENARIOS = {
@@ -71,6 +74,17 @@ SCENARIOS = {
     "prefix": """mkdir -p /tmp/p; cp -a /etc /tmp/p/; t useradd -P /tmp/p -M pat; t groupadd -P /tmp/p gg
         t usermod -P /tmp/p -aG gg pat; t userdel -P /tmp/p pat; t useradd -P rel z; t useradd -R rel z
         (cd /tmp/p/etc; cat passwd shadow group gshadow)""",
+    "adduser": """mkdir -p /etc/skel; echo hi > /etc/skel/.rc; V="--verbose --disabled-password --comment"
+        t adduser $V Dora dora; t adduser $V x dora; t adduser $V y --uid 1000 y; t adduser $V z --ingroup nosuch z
+        t adduser $V e --shell /bin/sh --home /srv/e2 --ingroup proj eve; t adduser $V n 1abc; t adduser $V n 'a b'
+        t adduser --verbose --system s1; t adduser --verbose --system --group s2; t adduser --system ann
+        t adduser --verbose bob users; t adduser bob users; t adduser bob nosuch; t adduser nosuch users
+        t addgroup --verbose g1; t addgroup g1; t addgroup --verbose --system g2; t addgroup --gid 1500 g3""",
+    "deluser": """mkdir -p /srv/bob/d /srv/ann; echo x > /srv/bob/d/f; chown -R bob /srv/bob; echo m > /var/mail/bob
+        t deluser --verbose ann proj; t deluser ann proj; t deluser ann ann; t deluser --system ann
+        t deluser --verbose --remove-home --backup --backup-to /tmp bob; tar tzf /tmp/bob.tar.gz | sort
+        t deluser --verbose ann; t deluser ann; t delgroup --only-if-empty users; t delgroup --verbose proj
+        t delgroup --system users; t delgroup nosuch; t deluser --system nosuch""",
 }
 INNER = r"""
 # Whatever a command does, nothing outside the scratch folders can be written.
@@ -130,6 +144,12 @@ def main():
                       capture_output=True).returncode:
         print("SKIP accounts smoke: user namespaces with a range of ids are not available")
         return 0
+    # A missing one would fall back to Debian's program and compare it with itself.
+    known = subprocess.run([BINARY, "--norc", "--noprofile", "-c", "compgen -b"], capture_output=True, text=True).stdout.split()
+    missing = sorted(set(COMMANDS) - set(known))
+    if missing:
+        print("FAIL not in this shell:", *missing)
+        return 1
     jobs = [(side, name) for name in SCENARIOS for side in ("ref", "new")]
     with ThreadPoolExecutor(4) as pool:
         results = dict(zip(jobs, pool.map(lambda job: run(job[0], job[1], SCENARIOS[job[1]]), jobs)))

@@ -3133,6 +3133,46 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "adduser"
+      ],
+      "kind": "cli",
+      "packages": [
+        "adduser"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "addgroup"
+      ],
+      "kind": "cli",
+      "packages": [
+        "adduser"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "deluser"
+      ],
+      "kind": "cli",
+      "packages": [
+        "adduser"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "delgroup"
+      ],
+      "kind": "cli",
+      "packages": [
+        "adduser"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

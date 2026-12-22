@@ -1,0 +1,4 @@
+Usage: adduser [options] user
+       adduser --system [options] user
+       adduser --group [options] group
+       adduser user group

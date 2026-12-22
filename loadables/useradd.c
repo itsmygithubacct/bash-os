@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* useradd, and the work of the other commands for accounts: usermod, userdel,
    newusers, chage, groupadd, groupmod, groupdel, gpasswd, chpasswd, chgpasswd,
-   pwck, grpck, pwconv, pwunconv, grpconv, grpunconv, vipw, vigr and expiry.
+   pwck, grpck, pwconv, pwunconv, grpconv, grpunconv, vipw, vigr, expiry,
+   adduser, addgroup, deluser and delgroup.
    Written for bash-os from the manual pages, the formats of the files and the
    observed behaviour of the programs of Debian 13.
 
@@ -27,6 +28,7 @@
 #include "accounts-users.h"
 #include "accounts-groups.h"
 #include "accounts-check.h"
+#include "accounts-adduser.h"
 
 static WORD_LIST *ac_words;
 
@@ -40,7 +42,8 @@ ac_main (int argc, char **argv)
         { "chpasswd", ac_chpasswd }, { "chgpasswd", ac_chpasswd }, { "pwck", ac_check },
         { "grpck", ac_check }, { "pwconv", ac_convert }, { "pwunconv", ac_convert },
         { "grpconv", ac_convert }, { "grpunconv", ac_convert }, { "vipw", ac_vipw },
-        { "vigr", ac_vipw }, { "expiry", ac_expiry }
+        { "vigr", ac_vipw }, { "expiry", ac_expiry }, { "adduser", ac_adduser },
+        { "addgroup", ac_adduser }, { "deluser", ac_deluser }, { "delgroup", ac_deluser }
     };
     (void) argc, (void) argv;
     signal (SIGPIPE, SIG_DFL);
