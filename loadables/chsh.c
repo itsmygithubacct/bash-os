@@ -20,7 +20,7 @@ char *chsh_doc[] = {
     "  -s, --shell SHELL   the new shell; empty for the usual one of the system",
     "",
     "Except for root, the shell has to be in /etc/shells, the old one too, and the",
-    "change is made by the service `passwd serve', which asks for your password.",
+    "change is made by the service passwd serve, which asks for your password.",
     (char *) NULL
 };
 

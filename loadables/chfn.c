@@ -24,7 +24,7 @@ char *chfn_doc[] = {
     "  -w, --work-phone NUMBER    the telephone number at work",
     "",
     "Except for root, CHFN_RESTRICT in /etc/login.defs names the values that may be",
-    "changed, and the service `passwd serve' makes the change after it has asked for",
+    "changed, and the service passwd serve makes the change after it has asked for",
     "your password.",
     (char *) NULL
 };
