@@ -33,12 +33,13 @@
     "Determine the automatic sparse setting from the original destination.",
     "Report stream choices and concatenation warnings with verbose decoding.",
     "Handle forced, suppressed and redirected progress in test and decode modes.",
-    "Trace successful native frame boundaries while decoding mixed inputs."
+    "Trace successful native frame boundaries while decoding mixed inputs.",
+    "Require explicit force for terminal input and an explicit request for compressed output on a terminal."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
     "Encoder bytes differ from the CLI; interoperability checks compare decoded bytes.",
-    "No large allocations, stress/crash cases, terminal interaction, injected I/O failures or dynamic override library ABI fixtures.",
+    "No large allocations, stress/crash cases, interactive sessions outside a private pseudo-terminal, injected I/O failures or dynamic override library ABI fixtures.",
     "The compared subset places options before file operands. GNU option permutation after operands remains unqualified; the first private header-check fixture attempt used that unsupported ordering and is retained as evidence."
   ],
   "cases": [
@@ -832,6 +833,19 @@
       ],
       "script": "printf 'abc\\n' > plain\n/usr/bin/zstd -qc plain > sized\n/usr/bin/zstd -qc < plain > pipe\n/usr/bin/zstd -qc --format=gzip plain > gzip\nprintf '\\120\\052\\115\\030\\0\\0\\0\\0' > skip\ncat gzip pipe skip sized gzip > mix\nzstd --trace log -dc mix\nzstd -tq --trace=log gzip pipe\n/usr/bin/cut -d, -f1-9,11 log\nrm log\nzstd --trace log -tq gzip\ncat log\nzstd -dc --trace=missing/dir mix\nzstd -dc --trace",
       "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "console-streams",
+      "kind": "parity",
+      "purpose": "Use private pseudo-terminals with queued EOF to test console checks, including the input after a named file and zstdcat defaults.",
+      "requires": [
+        "zstd",
+        "zstdcat",
+        "python3"
+      ],
+      "script": "printf 'text\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\n/usr/bin/python3 - \"$BASH\" <<'END'\nimport os, subprocess, sys\nfor args in ('zstd -dc', 'zstd -tq', 'zstd -dc a.gz -', 'zstd -d -o out',\n             'zstdcat', 'zstdcat --force', 'zstd -dfc', 'zstd -qq'):\n    master, slave = os.openpty()\n    try:\n        os.write(master, b'\\x04\\x04')\n        p = subprocess.run([sys.argv[1], '-c', args], stdin=slave,\n                           stdout=subprocess.PIPE, timeout=3)\n        print(args, p.returncode, p.stdout)\n    finally:\n        os.close(master)\n        os.close(slave)\nmaster, slave = os.openpty()\ntry:\n    for args in ('zstd', 'zstd -c', 'zstd -dc a.gz'):\n        p = subprocess.run([sys.argv[1], '-c', args], input=b'text',\n                           stdout=slave, timeout=3)\n        print(args, p.returncode)\nfinally:\n    os.close(master)\n    os.close(slave)\nfor args in ('zstd -t a.gz', 'zstd -t --no-progress a.gz'):\n    master, slave = os.openpty()\n    try:\n        p = subprocess.run([sys.argv[1], '-c', args], stderr=slave, timeout=3)\n        os.close(slave)\n        print(args, p.returncode, os.read(master, 1024))\n    finally:\n        os.close(master)\nEND",
+      "expected_status": 0,
       "stderr": "exact"
     }
   ]

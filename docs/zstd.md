@@ -6,7 +6,9 @@ stdin to stdout, `--rm` removes the source after success, and `-f` overwrites
 an existing target. The target takes the source's mode and mtime. With no file
 operand, both commands read stdin. `zstdcat` defaults to `zstd -dcf`: it passes
 ordinary uncompressed input through. Incomplete recognized frames fail.
-`zstd -dc` remains strict. See [provenance](PROVENANCE.md).
+`zstd -dc` remains strict. Reading from a terminal requires `-f` or
+`--force`, even with `zstdcat`. Compression to a terminal also needs
+explicit `-c` or `-f`. See [provenance](PROVENANCE.md).
 
 `zstd -d`, `-t`, `zstdcat` and `zstdgrep` recognize Zstandard, gzip, XZ,
 LZMA and LZ4 by their headers. A stream can switch formats at every frame.
@@ -73,8 +75,10 @@ out/bash-zstd -c 'PATH=; zstd -d -c -' < input.zst
 Output uses a 128 KiB buffer. Decoding reads up to one libzstd input block
 at a time. The default Zstandard window limit is 128 MiB. XZ and LZMA allow
 a 128 MiB dictionary plus decoder overhead. Larger explicit memory limits
-also raise that bound. Named output is published only after successful decoding
-or encoding. `BASHOS_ZSTD_LIB` can override the linked library; an unavailable
+also raise that bound. A single input is published to a regular file only
+after successful decoding or encoding. When combining several inputs with
+`-o`, a failure on one input can leave a partial result.
+`BASHOS_ZSTD_LIB` can override the linked library. An unavailable
 override fails without affecting the shell.
 
 ## Compatibility

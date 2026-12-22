@@ -1966,7 +1966,7 @@ zs_run (WORD_LIST *list, int cat_mode)
      and returns (r86-a3-001). */
   int display = cat_mode ? 1 : 2, benchmark = 0, progress = 0;
   unsigned threads = 1;
-  int single_thread = 0, thread_option = 0, logical = 0;
+  int single_thread = 0, thread_option = 0, logical = 0, force_console = 0;
   const char *encode_tuning = NULL;
   zs_name = cat_mode ? "zstdcat" : this_command_name && (!strcmp (this_command_name, "unzstd")
             || !strcmp (this_command_name, "zstdmt")) ? this_command_name : "zstd";
@@ -2019,7 +2019,7 @@ zs_run (WORD_LIST *list, int cat_mode)
         }
       if (strcmp (w, "--rm") == 0) { o.remove = 1; continue; }
       if (strcmp (w, "--keep") == 0) { o.remove = 0; continue; }
-      if (strcmp (w, "--force") == 0) { o.force = 1; continue; }
+      if (strcmp (w, "--force") == 0) { o.force = force_console = 1; continue; }
       if (strcmp (w, "--stdout") == 0) { o.to_stdout = 1; continue; }
       if (strcmp (w, "--decompress") == 0 || strcmp (w, "--uncompress") == 0)
         { list_mode = o.test = 0; o.decompress = 1; continue; }
@@ -2204,7 +2204,7 @@ zs_run (WORD_LIST *list, int cat_mode)
           case 'd': list_mode = o.test = 0; o.decompress = 1; break;
           case 'z': list_mode = o.test = o.decompress = 0; break;
           case 'c': o.to_stdout = 1; break;
-          case 'f': o.force = 1; break;
+          case 'f': o.force = force_console = 1; break;
           case 'k': o.remove = 0; break;
           case 'q': o.quiet = 1; display--; break;
           case 'v': verbose++; display++; break;
@@ -2347,6 +2347,19 @@ zs_run (WORD_LIST *list, int cat_mode)
       int max = ultra ? 22 : 19;
       if (!o.quiet || env_level) fprintf (stderr, "Warning : compression level higher than max, reduced to %d \n", max);
       o.level = max;
+    }
+  /* zstdcat follows links and passes plain input through by default,
+     but console input still needs an explicit force option. Reject it
+     before opening any output, even when '-' follows named inputs. */
+  if (!force_console && zs_stdin_input && !list_mode && !train && !benchmark)
+    {
+      int console_in = isatty (STDIN_FILENO);
+      if (console_in || (!o.decompress && !o.test && !o.to_stdout && !o.outname && isatty (STDOUT_FILENO)))
+        {
+          if (zs_display >= 1)
+            fprintf (stderr, "%s is a console, aborting\n", console_in ? "stdin" : "stdout");
+          return EXECUTION_FAILURE;
+        }
     }
   zs_ldm_log = long_log;
   if (!zs_cwlog && zs_ldm) zs_cwlog = long_log;

@@ -5,11 +5,12 @@ The [supported formats](zstd.md) can be mixed within a stream.
 Compression uses a fresh libzstd streaming context for each input, with levels
 1 through 19 and default level 3. Memory depends on the selected compression
 level or decoder window, rather than total file size. The decoder explicitly
-limits windows to 128 MiB and reads concatenated frames, including unknown-size
-and skippable frames. Larger-window streams fail with a library diagnostic.
+limits native windows to 128 MiB by default and reads concatenated frames,
+including unknown-size and skippable frames. Use `--long=N` or `-M` to
+adjust the native limit.
 There is no total input or decompressed-output size cap.
 
-Named destinations are written to a private temporary file in the destination
+Ordinary single-file output goes to a private temporary file in the destination
 directory. After the codec, input close, metadata, and output close succeed,
 `-f` publishes with `rename`; the default uses `link` to prevent overwriting a
 destination created during processing. Failed processing preserves the source
@@ -20,12 +21,16 @@ path mutation between that check and `unlink` is outside this guarantee.
 Publication is atomic visibility, without an fsync/power-loss durability claim.
 
 `-o OUT -` reads stdin into a named destination. Use `-c` to select stdout.
+A terminal on stdin requires explicit `-f` or `--force`, including with
+`zstdcat`. Writing compressed data to a terminal needs `-c` or `-f`.
 `-o` and `-D` take their filename in the next word. A leading dash in that
 word is an error, so prefix such filenames with `./`.
 Stdout receives bytes incrementally, so a failing decode may already have
 written a valid prefix. `--rm` does not remove sources when output is stdout.
-Forced destinations must be regular files; symlinks, devices, and directories
-are refused. Same-inode input/output aliases are refused. The source's mode
+Directories and same-inode input/output aliases are refused. With `-f`,
+a symlink to another regular file is replaced. Devices and pipes receive
+output directly. When combining several inputs into one named output,
+successful inputs can be kept even if another input fails. The source's mode
 and timestamps are preserved for named-file inputs; stdin destinations use
 0666 filtered through the shell's umask.
 
