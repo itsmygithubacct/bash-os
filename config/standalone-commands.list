@@ -247,6 +247,7 @@ xzgrep
 xzegrep
 xzfgrep
 xzdiff
+lzgrep
 zcat
 zstd
 zstdcat

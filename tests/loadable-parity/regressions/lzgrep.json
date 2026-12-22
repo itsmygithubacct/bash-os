@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "lzgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian lzgrep. lzgrep prints lines from an xz file that match a basic regular expression.",
+  "coverage": [
+    "lzgrep prints the matching line from an xz file and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Formats other than xz are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "lzgrep-line",
+      "kind": "parity",
+      "purpose": "lzgrep finds a line in an xz file and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu39\nmkdir tu39\nprintf 'aa\\nb\\n' | xz > tu39/t.xz\nlzgrep '^a' tu39/t.xz\necho rc:$?\nrm -rf tu39\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzgrep",
+        "xz"
+      ]
+    }
+  ]
+}

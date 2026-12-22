@@ -119,6 +119,7 @@
       "xzegrep",
       "xzfgrep",
       "xzdiff",
+      "lzgrep",
       "tar"
     ]
   },

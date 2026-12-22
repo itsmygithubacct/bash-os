@@ -152,6 +152,7 @@ xzgrep|xzgrep PATTERN FILE
 xzegrep|xzegrep PATTERN FILE
 xzfgrep|xzfgrep PATTERN FILE
 xzdiff|xzdiff FILE1 FILE2
+lzgrep|lzgrep PATTERN FILE
 
 # util-linux family (imported 2026-09-06 from the upstream collection)
 flock|flock [-sxun] [-w SECONDS] [-E N] FD | FILE [command [args] | -c CMD]
