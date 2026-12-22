@@ -1226,6 +1226,32 @@ ox_do_ia5 (struct ok_der in, int indent, int show)
     return 0;
 }
 
+/* Of an entry of a revocation list. */
+static int
+ox_do_hold (struct ok_der in, int indent, int show)
+{
+    struct ok_der oid;
+    char number[300];
+    if (ok_take (&in, OK_OID, &oid) < 0 || in.n || !oid.n)
+        return -1;
+    if (show)
+        fprintf (os_out, "%*s%s", indent, "", oa_object (oid, OA_FULL, number, sizeof number));
+    return 0;
+}
+
+static int
+ox_do_since (struct ok_der in, int indent, int show)
+{
+    struct ox_time t;
+    if (!in.n || in.p[0] != OA_GENTIME || ox_take_time (&in, &t) < 0 || in.n)
+        return -1;
+    if (show) {
+        fprintf (os_out, "%*s", indent, "");
+        ox_show_time (&t, 0);
+    }
+    return 0;
+}
+
 static int
 ox_do_nothing (struct ok_der in, int indent, int show)
 {
@@ -1341,7 +1367,8 @@ ox_do_timestamps (struct ok_der in, int indent, int show)
 
 static const struct { const char *number; ox_shower *run; } ox_showers[] = {
     { "2.5.29.14", ox_do_key_id }, { "2.5.29.15", ox_do_usage }, { "2.5.29.16", ox_do_period }, { "2.5.29.17", ox_do_names },
-    { "2.5.29.18", ox_do_names }, { "2.5.29.19", ox_do_basic }, { "2.5.29.20", ox_do_number }, { "2.5.29.27", ox_do_number },
+    { "2.5.29.18", ox_do_names }, { "2.5.29.19", ox_do_basic }, { "2.5.29.20", ox_do_number },
+    { "2.5.29.23", ox_do_hold }, { "2.5.29.24", ox_do_since }, { "2.5.29.27", ox_do_number },
     { "2.5.29.30", ox_do_constraints }, { "2.5.29.31", ox_do_points }, { "2.5.29.32", ox_do_policies }, { "2.5.29.33", ox_do_mappings },
     { "2.5.29.35", ox_do_authority }, { "2.5.29.36", ox_do_policy_limits }, { "2.5.29.37", ox_do_purposes }, { "2.5.29.46", ox_do_points },
     { "2.5.29.54", ox_do_number }, { "1.3.6.1.5.5.7.1.1", ox_do_access }, { "1.3.6.1.5.5.7.1.11", ox_do_access },

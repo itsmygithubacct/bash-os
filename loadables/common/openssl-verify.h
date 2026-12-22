@@ -1090,17 +1090,17 @@ static int
 ov_digest_option (const struct od_digest **digest, const char **name)
 {
     const struct od_digest *d = od_find (os_opt.other);
-    if (*name)
+    if (*name) {
         fprintf (stderr, "%s: Multiple digest or unknown options: -%s and -%s\n", os_prog, *name, os_opt.other);
-    else if (!d || (!d->size && d->kind != OD_SHAKE) || d->kind == OD_NONE)
-        fprintf (stderr, "%s: Unknown option or message digest: %s\n", os_prog, os_opt.other);
-    else {
-        *digest = d;
-        *name = os_opt.other;
-        return 0;
+        os_usage ();
+        return -1;
     }
-    os_usage ();
-    return -1;
+    *name = os_opt.other;
+    if (!d || (!d->size && d->kind != OD_SHAKE) || d->kind == OD_NONE)
+        os_opt.wrong = "message digest";    /* os_no_extra says so */
+    else
+        *digest = d;
+    return 0;
 }
 
 static void

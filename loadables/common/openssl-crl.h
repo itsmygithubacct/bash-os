@@ -66,7 +66,8 @@ ol_show_integer (struct ok_der x)
     int minus = x.n && x.p[0] & 0x80;
     struct ok_buf b = { 0 };
     if (!minus) {
-        ol_hex_bytes (x.p, x.n);
+        int zero = x.n > 1 && !x.p[0];      /* only there to keep the sign */
+        ol_hex_bytes (x.p + zero, x.n - zero);
         return;
     }
     ok_put (&b, x.p, x.n);

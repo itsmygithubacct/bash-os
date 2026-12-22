@@ -25,17 +25,18 @@ static const char *const ok_encoding_names[] = { "named_curve", "explicit", NULL
 static int
 ok_cipher_option (struct oc_cipher *cipher)
 {
+    if (os_opt.first != os_opt.other) {
+        fprintf (stderr, "%s: Multiple cipher or unknown options: -%s and -%s\n", os_prog, os_opt.first, os_opt.other);
+        os_usage ();
+        return -1;
+    }
     if (oc_find (os_opt.other, cipher))
         return 0;
+    /* os_no_extra tells what is wrong, after the operands. */
     size_t n = strlen (os_opt.other);
-    if (!strncasecmp (os_opt.other, "aes", 3) && n > 4 &&
-        (!strcasecmp (os_opt.other + n - 4, "-gcm") || !strcasecmp (os_opt.other + n - 4, "-ccm")))
-        fprintf (stderr, "%s: AEAD ciphers not supported\n", os_prog);
-    else
-        fprintf (stderr, "%s: Unknown option or cipher: %s\n", os_prog, os_opt.other);
-    if (strcmp (os_prog, "genrsa"))
-        os_usage ();
-    return -1;
+    os_opt.wrong = !strncasecmp (os_opt.other, "aes", 3) && n > 4 &&
+        (!strcasecmp (os_opt.other + n - 4, "-gcm") || !strcasecmp (os_opt.other + n - 4, "-ccm")) ? "" : "cipher";
+    return 0;
 }
 
 /* The passwords that SOURCES name, into PASSWORDS. */
@@ -136,6 +137,9 @@ os_genrsa (void)
             fprintf (stderr, "Warning: It is not recommended to use more than 16384 bit for RSA keys.\n"
                      "         Your key size is %ld! Larger key size may behave not as expected.\n", bits);
     }
+    os_opt.at = os_opt.argc;
+    if (os_no_extra ())
+        return 1;
     if (ok_passwords (NULL, passout, &unused, &password, "Error getting password") < 0 || ok_open_out (out, 1) < 0)
         return 1;
     if (bits < 512) {
@@ -215,8 +219,8 @@ os_rsa (void)
         case KO_TRADITIONAL: how = how == OW_PRIVATE ? OW_OLD : how; break;
         default: break;
         }
-    if (os_opt.at < os_opt.argc)
-        return os_no_extra ();
+    if (os_no_extra ())
+        return 1;
     if (ok_passwords (passin, passout, &password_in, &password_out, "Error getting passwords") < 0)
         return 1;
     if (check && public) {
@@ -326,8 +330,8 @@ os_pkey (void)
             break;
         default: break;
         }
-    if (os_opt.at < os_opt.argc)
-        return os_no_extra ();
+    if (os_no_extra ())
+        return 1;
     if (text && text_public)
         fputs ("Warning: The -text option is ignored with -text_pub\n", stderr);
     if (!noout && out_form == OF_DER && (text || text_public)) {
@@ -445,8 +449,8 @@ os_ec (void)
             break;
         default: break;
         }
-    if (os_opt.at < os_opt.argc)
-        return os_no_extra ();
+    if (os_no_extra ())
+        return 1;
     if (ok_passwords (passin, passout, &password_in, &password_out, "Error getting passwords") < 0)
         return 1;
     struct ok_key k;
@@ -566,8 +570,8 @@ os_ecparam (void)
             break;
         default: break;
         }
-    if (os_opt.at < os_opt.argc)
-        return os_no_extra ();
+    if (os_no_extra ())
+        return 1;
     if (ok_open_out (out, make) < 0)
         return 1;
     struct ok_key k;
@@ -716,8 +720,8 @@ os_genpkey (void)
         case KO_VERBOSE: quiet = 0; break;
         default: break;
         }
-    if (os_opt.at < os_opt.argc)
-        return os_no_extra ();
+    if (os_no_extra ())
+        return 1;
     if (file && ok_load_parameters (&k, file, OF_ANY) < 0) {
         fprintf (stderr, "Error reading parameter file %s\n", file);
         return 1;
@@ -926,8 +930,8 @@ os_pkeyutl (void)
             return 1;
         default: break;
         }
-    if (os_opt.at < os_opt.argc)
-        return os_no_extra ();
+    if (os_no_extra ())
+        return 1;
     if (!key) {
         fprintf (stderr, "%s: no private key given (-inkey parameter).\n", os_prog);
         return os_usage ();

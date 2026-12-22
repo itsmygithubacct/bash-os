@@ -1276,6 +1276,10 @@ os_pkcs12 (void)
             return os_help (op_options, "", "Read or write a PKCS#12 file.");
         if (option == OS_OTHER) {
             struct oc_cipher found;
+            if (os_opt.first != os_opt.other) {
+                fprintf (stderr, "%s: Multiple cipher or unknown options: -%s and -%s\n", os_prog, os_opt.first, os_opt.other);
+                return os_usage ();
+            }
             enc_name = os_opt.other;
             nodes = 0;
             if (oc_find (os_opt.other, &found) && found.kind != OC_NONE) {

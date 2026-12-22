@@ -60,7 +60,7 @@ struct os_option { const char *name; int id; char type; const char *text; };
 
 enum { OS_END = -1, OS_WRONG = -2, OS_HELP = 1, OS_OTHER = 2 };
 
-static struct { char **argv; int argc, at; char *arg; long number; const char *other; } os_opt;
+static struct { char **argv; int argc, at; char *arg; long number; const char *other, *first, *wrong; } os_opt;
 
 static int
 os_usage (void)
@@ -151,6 +151,8 @@ os_next (const struct os_option *options, int others)
     }
     if (others) {
         os_opt.other = name;
+        if (!os_opt.first)
+            os_opt.first = name;
         return OS_OTHER;
     }
     fprintf (stderr, "%s: Unknown option: %s\n", os_prog, word);
@@ -173,13 +175,24 @@ os_help (const struct os_option *options, const char *operands, const char *what
     return 0;
 }
 
-/* No operand is allowed here. */
+/* No operand is allowed here. A word that names no digest or cipher is
+   reported now too, after the operands. */
 static int
 os_no_extra (void)
 {
-    if (os_opt.at >= os_opt.argc)
+    if (os_opt.at < os_opt.argc && os_opt.first)
+        fprintf (stderr, "%s: Extra (unknown) options: \"%s\" \"%s\"\n", os_prog, os_opt.first, os_opt.argv[os_opt.at]);
+    else if (os_opt.at < os_opt.argc)
+        fprintf (stderr, "%s: Extra option: \"%s\"\n", os_prog, os_opt.argv[os_opt.at]);
+    else if (os_opt.wrong) {
+        if (*os_opt.wrong)
+            fprintf (stderr, "%s: Unknown option or %s: %s\n", os_prog, os_opt.wrong, os_opt.first);
+        else
+            fprintf (stderr, "%s: AEAD ciphers not supported\n", os_prog);
+        if (!strcmp (os_prog, "genrsa"))
+            return 1;
+    } else
         return 0;
-    fprintf (stderr, "%s: Extra option: \"%s\"\n", os_prog, os_opt.argv[os_opt.at]);
     return os_usage ();
 }
 
@@ -2073,6 +2086,7 @@ os_run (int argc, char **argv)
     os_opt.argv = argv;
     os_opt.argc = argc;
     os_opt.at = 1;
+    os_opt.first = os_opt.wrong = NULL;
     return run ();
 }
 
