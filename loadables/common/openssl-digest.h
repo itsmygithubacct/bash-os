@@ -48,6 +48,14 @@ od_find (const char *name)
     for (const struct od_digest *d = od_digests; d->name; d++)
         if (!strcasecmp (d->name, name) || !strcasecmp (d->shown, name))
             return d;
+    static const struct { const char *name, *is; } others[] = {
+        { "SHA-1", "sha1" }, { "SHA-224", "sha224" }, { "SHA-256", "sha256" }, { "SHA-384", "sha384" }, { "SHA-512", "sha512" },
+        { "SHA-512/224", "sha512-224" }, { "SHA-512/256", "sha512-256" }, { "RSA-MD5", "md5" }, { "RSA-SHA1", "sha1" },
+        { "RSA-SHA224", "sha224" }, { "RSA-SHA256", "sha256" }, { "RSA-SHA384", "sha384" }, { "RSA-SHA512", "sha512" }
+    };
+    for (size_t i = 0; i < sizeof others / sizeof *others; i++)
+        if (!strcasecmp (others[i].name, name))
+            return od_find (others[i].is);
     return NULL;
 }
 

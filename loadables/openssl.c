@@ -217,6 +217,7 @@ os_next (const struct os_option *options, int others)
     if (shared)
         return shared < 0 ? shared : os_next (options, others);
     if (others) {
+        name[strcspn (name, "=")] = '\0';
         os_opt.other = name;
         if (!os_opt.first)
             os_opt.first = name;
@@ -230,14 +231,14 @@ os_next (const struct os_option *options, int others)
 static int
 os_help (const struct os_option *options, const char *operands, const char *what)
 {
-    printf ("Usage: %s [options]%s%s\n%s\n\nOptions:\n %-19s Show this summary\n", os_prog, *operands ? " " : "",
+    fprintf (stderr, "Usage: %s [options]%s%s\n%s\n\nOptions:\n %-19s Show this summary\n", os_prog, *operands ? " " : "",
             operands, what, "-help");
     for (const struct os_option *o = options; o->name; o++)
         if (o->text) {
             char left[40];
             snprintf (left, sizeof left, "-%s%s", o->name, !o->type ? "" : o->type == 's' ? " val" : o->type == 'p' || o->type == 'n' ? " int"
                       : " form");
-            printf (" %-19s %s\n", left, o->text);
+            fprintf (stderr, " %-19s %s\n", left, o->text);
         }
     return 0;
 }
@@ -494,89 +495,118 @@ os_encode_end (struct os_encoder *e)
         fwrite (e->line, 1, e->column + !e->one_line, os_out);
 }
 
-/* Decoding. A stretch with anything wrong in it gives nothing, and ends it. */
-struct os_decoder { uint32_t bits; int n, fill, over; };
+/* Decoding, 64 characters at a time as OpenSSL does. */
+struct os_decoder { char held[64]; int n; };
 
-/* Returns the number of bytes, or -1 for characters that do not belong. */
+/* What is held, as bytes; -1 when it has more than two equals signs. */
 static ssize_t
-os_decode (struct os_decoder *d, const uint8_t *in, size_t n, uint8_t *out)
+os_decode_held (struct os_decoder *d, uint8_t *out)
 {
-    ssize_t made = 0;
-    for (size_t i = 0; i < n && !d->over; i++) {
+    int fill = 0;
+    while (fill < d->n && d->held[d->n - 1 - fill] == '=')
+        fill++;
+    if (fill > 2)
+        return -1;
+    for (int i = 0; i < d->n; i += 4) {
+        uint32_t bits = 0;
+        for (int j = 0; j < 4; j++)
+            bits = bits << 6 | (d->held[i + j] == '=' ? 0 : strchr (os_letters, d->held[i + j]) - os_letters);
+        *out++ = bits >> 16;
+        *out++ = bits >> 8;
+        *out++ = bits;
+    }
+    ssize_t made = d->n / 4 * 3 - fill;
+    d->n = 0;
+    return made;
+}
+
+/* Returns 1 when more may follow, 0 at the end of the data, -1 when something
+   is wrong; then nothing of this stretch counts. */
+static int
+os_decode (struct os_decoder *d, const uint8_t *in, size_t n, uint8_t *out, ssize_t *made)
+{
+    int filled = d->n && d->held[d->n - 1] == '=', over = 0;
+    ssize_t got;
+    *made = 0;
+    for (size_t i = 0; i < n; i++) {
         int c = in[i];
         if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
             continue;
         if (c == '-') {                 /* as at the end of a PEM block */
-            d->over = 1;
+            over = 1;
             break;
         }
-        const char *at = c ? strchr (os_letters, c) : NULL;
-        if (c == '=') {
-            if (d->n < 2)
-                return -1;
-            d->fill++;
-        } else if (!at || d->fill)
+        if (!c || (c == '=' ? 0 : filled || !strchr (os_letters, c)))
             return -1;
-        d->bits = d->bits << 6 | (at && c != '=' ? at - os_letters : 0);
-        if (++d->n < 4)
-            continue;
-        out[made] = d->bits >> 16;
-        out[made + 1] = d->bits >> 8;
-        out[made + 2] = d->bits;
-        made += 3 - d->fill;
-        d->n = d->bits = 0;
-        if (d->fill)
-            d->fill = 4;                /* only blanks may follow */
+        filled |= c == '=';
+        d->held[d->n++] = c;
+        if (d->n == 64) {
+            if ((got = os_decode_held (d, out + *made)) < 0)
+                return -1;
+            *made += got;
+        }
     }
-    return made;
+    if (d->n % 4 == 0) {
+        if ((got = os_decode_held (d, out + *made)) < 0)
+            return -1;
+        *made += got;
+    } else if (over)
+        return -1;
+    return !over && !(filled && !d->n);
 }
 
 /* Reading, through base64 when asked for. */
-static struct { int decode, one_line, started, ended; struct os_decoder d; uint8_t left[768]; size_t n_left, at; } os_from;
+static struct { int decode, one_line, started, ended; struct os_decoder d; uint8_t left[1024]; size_t n_left, at; } os_from;
 
 static size_t
 os_read_decoded (uint8_t *out)
 {
     static uint8_t block[1024];
-    size_t n = 0;
-    while (!os_from.ended) {
-        if (os_from.started || os_from.one_line)
-            n = fread (block, 1, sizeof block, os_in);
-        else {
-            /* The data starts with the first whole line that is base64. */
-            char *line = NULL;
-            size_t room = 0;
-            ssize_t len = getline (&line, &room, os_in);
-            if (len <= 0 || line[len - 1] != '\n') {
-                os_from.ended = 1;
-                free (line);
-                return 0;
-            }
-            if (len > 1024) {
-                free (line);
+    ssize_t made;
+    size_t n = 0, at = 0;
+    int in_long = 0;                    /* within a line that is too long */
+    /* The data starts with the first line that is base64 or blank. */
+    while (!os_from.started && !os_from.one_line) {
+        size_t more = fread (block + n, 1, sizeof block - n, os_in);
+        n += more;
+        const uint8_t *end;
+        for (at = 0; (end = memchr (block + at, '\n', n - at)); at = end + 1 - block) {
+            os_from.d.n = 0;
+            if (in_long) {
+                in_long = 0;
                 continue;
             }
-            struct os_decoder trial = { 0 };
-            if (os_decode (&trial, (uint8_t *) line, len, out) < 0 || strspn (line, " \t\r\n") == (size_t) len) {
-                free (line);
-                continue;
+            int state = os_decode (&os_from.d, block + at, end + 1 - block - at, out, &made);
+            if (state > 0 || made) {
+                os_from.started = 1;
+                break;
             }
-            os_from.started = 1;
-            memcpy (block, line, len);
-            free (line);
-            n = len + fread (block + len, 1, sizeof block - len, os_in);
         }
-        int last = n < sizeof block;
-        ssize_t made = os_decode (&os_from.d, block, n, out);
-        if (made < 0 || (last && !os_from.d.over && os_from.d.n)) {
+        os_from.d.n = 0;
+        if (os_from.started)
+            break;
+        if (!more) {
             os_from.ended = 1;
             return 0;
         }
-        if (last || os_from.d.over)
+        if (at || n < sizeof block)
+            memmove (block, block + at, n -= at);
+        else
+            n = 0, in_long = 1;
+    }
+    while (!os_from.ended) {
+        if (n == 0)
+            n = fread (block, 1, sizeof block, os_in);
+        if (!n)
+            break;
+        int state = os_decode (&os_from.d, block + at, n - at, out, &made);
+        n = at = 0;
+        if (state <= 0)
             os_from.ended = 1;
-        if (made)
+        if (state >= 0 && made)
             return made;
     }
+    os_from.ended = 1;
     return 0;
 }
 
@@ -635,6 +665,7 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-storeutl.h"
 #include "openssl-ciphers.h"
 #include "openssl-rehash.h"
+#include "openssl-rsautl.h"
 
 /* ---- enc ---- */
 
@@ -673,16 +704,16 @@ static const char *const os_cipher_names[] = {
 
 /* Names in columns, as wide as they need. */
 static void
-os_columns (const char *const *names, const char *before, int per_line, int width)
+os_columns (FILE *to, const char *const *names, const char *before, int per_line, int width)
 {
     int i = 0;
     for (; names[i]; i++) {
-        printf ("%s%-*s", before, width - (int) strlen (before), names[i]);
+        fprintf (to, "%s%-*s", before, width - (int) strlen (before), names[i]);
         if (i % per_line == per_line - 1)
-            putchar ('\n');
+            putc ('\n', to);
     }
     if (i % per_line)
-        putchar ('\n');
+        putc ('\n', to);
 }
 
 /* A value of SIZE bytes from hexadecimal, filled up or cut. */
@@ -739,7 +770,7 @@ os_enc (void)
         case OS_HELP: return os_help (os_enc_options, "", "Encrypt or decrypt, or convert to and from base64.");
         case OE_LIST:
             puts ("Supported ciphers:");
-            os_columns (os_cipher_names, "-", 3, 27);
+            os_columns (stdout, os_cipher_names, "-", 3, 27);
             putchar ('\n');
             return 0;
         case OE_IN: in = os_opt.arg; break;
@@ -1049,7 +1080,9 @@ os_cmac_final (struct os_cmac *m, uint8_t *out)
     oc_one_block (&m->c, 1, m->sum, out);
 }
 
-/* What a MAC is made with, from the options -macopt, -digest and -cipher. */
+/* What a MAC is made with, from the options -macopt, -digest and -cipher. An
+   option gives 0, -1 for a value that is not possible, or, after a message,
+   -2 for one that is not known or has a wrong form. */
 struct os_mac {
     const char *kind;
     uint8_t *key;
@@ -1061,18 +1094,24 @@ struct os_mac {
 static int
 os_mac_option (struct os_mac *m, const char *text)
 {
+    int hmac = !strcasecmp (m->kind, "HMAC"), cmac = !strcasecmp (m->kind, "CMAC");
+    if (!strchr (text, ':')) {
+        fprintf (stderr, "Parameter error '%s'\n", text);
+        return -2;
+    }
     if (!strncmp (text, "key:", 4)) {
         m->key = (uint8_t *) savestring (text + 4);
         m->n_key = strlen (text + 4);
         return 0;
     }
     if (!strncmp (text, "hexkey:", 7))
-        return (m->key = os_hex (text + 7, &m->n_key)) ? 0 : -1;
-    if (!strncmp (text, "digest:", 7))
+        return (m->key = os_hex (text + 7, &m->n_key)) ? 0 : (fprintf (stderr, "Parameter error '%s'\n", text), -2);
+    if (hmac && !strncmp (text, "digest:", 7))
         return (m->digest = od_find (text + 7)) && m->digest->kind != OD_NONE && m->digest->size ? 0 : -1;
-    if (!strncmp (text, "cipher:", 7))
+    if (cmac && !strncmp (text, "cipher:", 7))
         return oc_find (text + 7, &m->cipher) && m->cipher.kind != OC_NONE && m->cipher.mode == OC_CBC ? 0 : -1;
-    return -1;
+    fprintf (stderr, "Parameter unknown '%s'\n", text);
+    return -2;
 }
 
 /* Whether the MAC can be made with what is there. */
@@ -1083,10 +1122,12 @@ os_mac_ready (const struct os_mac *m)
         return 0;
     if (!strcasecmp (m->kind, "HMAC"))
         return m->digest != NULL;
+    if (!strcasecmp (m->kind, "POLY1305"))
+        return m->n_key == 32;
     return m->cipher.key && m->n_key == (size_t) m->cipher.key;
 }
 
-struct os_sum { struct od_ctx digest; struct od_hmac hmac; struct os_cmac cmac; };
+struct os_sum { struct od_ctx digest; struct od_hmac hmac; struct os_cmac cmac; crypto_poly1305_ctx poly; };
 
 /* The digest or MAC of what os_in holds; the number of bytes, or -1. */
 static ssize_t
@@ -1094,21 +1135,29 @@ os_sum_input (const struct od_digest *digest, const struct os_mac *mac, long len
 {
     static struct os_sum sum;
     static uint8_t data[65536];
-    int cmac = mac && !strcasecmp (mac->kind, "CMAC");
+    int cmac = mac && !strcasecmp (mac->kind, "CMAC"), poly = mac && !strcasecmp (mac->kind, "POLY1305");
     size_t n;
-    if (cmac)
+    if (poly)
+        crypto_poly1305_init (&sum.poly, mac->key);
+    else if (cmac)
         os_cmac_start (&sum.cmac, &mac->cipher, mac->key);
     else if (mac)
         od_hmac_key (&sum.hmac, digest, mac->key, mac->n_key);
     else
         od_init (&sum.digest, digest);
     while ((n = fread (data, 1, sizeof data, os_in)) > 0)
-        if (cmac)
+        if (poly)
+            crypto_poly1305_update (&sum.poly, data, n);
+        else if (cmac)
             os_cmac_update (&sum.cmac, data, n);
         else
             od_update (mac ? &sum.hmac.inner : &sum.digest, data, n);
     if (ferror (os_in))
         return -1;
+    if (poly) {
+        crypto_poly1305_final (&sum.poly, out);
+        return 16;
+    }
     if (cmac) {
         os_cmac_final (&sum.cmac, out);
         return mac->cipher.block;
@@ -1249,7 +1298,7 @@ os_dgst (void)
                     names[n++] = d->name;
             names[n] = NULL;
             puts ("Supported digests:");
-            os_columns (names, "-", 3, 27);
+            os_columns (stdout, names, "-", 3, 27);
             putchar ('\n');
             return 0;
         }
@@ -1289,6 +1338,15 @@ os_dgst (void)
             return os_usage ();
         }
         shown = digest->shown;
+        if (!strncasecmp (word, "RSA-", 4)) {   /* names of signatures show the older name */
+            static char name[24];
+            os_older_name (digest, name);
+            shown = name;
+            if (mac.kind) {
+                fputs ("Error setting context\n", stderr);
+                return 1;
+            }
+        }
     }
     /* A dash alone before the files counts as an option without a name, and
        then the digest is shown under its older name. */
@@ -1447,15 +1505,26 @@ os_mac (void)
         fprintf (stderr, "%s: Extra argument after MAC name: \"%s\"\n", os_prog, os_opt.argv[os_opt.at]);
         return os_usage ();
     }
-    if (strcasecmp (mac.kind, "HMAC") && strcasecmp (mac.kind, "CMAC")) {
+    int poly = !strcasecmp (mac.kind, "POLY1305");
+    if (strcasecmp (mac.kind, "HMAC") && strcasecmp (mac.kind, "CMAC") && !poly) {
         fprintf (stderr, "Invalid MAC name %s\n", mac.kind);
         return os_usage ();
     }
-    for (int i = 0; i < n_options; i++)
-        if (os_mac_option (&mac, options[i]) < 0) {
+    for (int i = 0; i < n_options; i++) {
+        int bad = os_mac_option (&mac, options[i]);
+        if (bad == -1)
             fputs ("MAC parameter error\n", stderr);
+        if (bad)
             return 1;
-        }
+    }
+    if (poly && mac.key && mac.n_key != 32) {
+        fputs ("MAC parameter error\n", stderr);
+        return 1;
+    }
+    if (!strcasecmp (mac.kind, "CMAC") && mac.key && mac.n_key != (size_t) mac.cipher.key) {
+        fputs ("MAC parameter error\n", stderr);
+        return 1;
+    }
     if (n_options && !strcasecmp (mac.kind, "HMAC") && !mac.digest) {
         fputs ("MAC parameter error\n", stderr);
         return 1;
@@ -1463,7 +1532,7 @@ os_mac (void)
     if (os_open_in (in) < 0 || os_open_out (out) < 0)
         return 1;
     if (!os_mac_ready (&mac)) {
-        fputs ("EVP_MAC_Init failed\n", stderr);
+        fputs (poly ? "EVP_MAC_update failed\n" : "EVP_MAC_Init failed\n", stderr);
         return 1;
     }
     uint8_t sum[64];
@@ -1504,7 +1573,7 @@ os_kdf (void)
     while ((option = os_next (os_kdf_options, 0)) != OS_END)
         switch (option) {
         case OS_WRONG: return 1;
-        case OS_HELP: return os_help (os_kdf_options, "PBKDF2|HKDF", "Make a key from a password or another key.");
+        case OS_HELP: return os_help (os_kdf_options, "PBKDF2|HKDF|SCRYPT", "Make a key from a password or another key.");
         case OM_KEYLEN: length = os_opt.number; break;
         case OM_OUT: out = os_opt.arg; break;
         case OM_BINARY: binary = 1; break;
@@ -1520,31 +1589,60 @@ os_kdf (void)
     if (os_opt.at + 1 != os_opt.argc)
         return os_usage ();
     const char *kind = os_opt.argv[os_opt.at];
-    int hkdf = !strcasecmp (kind, "HKDF");
-    if (!hkdf && strcasecmp (kind, "PBKDF2")) {
+    int hkdf = !strcasecmp (kind, "HKDF"), scrypt = !strcasecmp (kind, "SCRYPT") || !strcasecmp (kind, "id-scrypt");
+    struct oh_cost cost = { 1048576, 8, 1 };
+    uint64_t most = 1025ULL * 1024 * 1024;
+    if (!hkdf && !scrypt && strcasecmp (kind, "PBKDF2")) {
         fprintf (stderr, "Invalid KDF name %s\n", kind);
         return os_usage ();
     }
     for (int i = 0; i < n_options; i++) {
         char *value = strchr (options[i], ':');
-        int good = 0;
+        int good = 0, known = 0;
         if (value) {
+            static const char *const numbers[] = { "n", "r", "p", "maxmem_bytes", "iter" };
+            uint64_t *const to[] = { &cost.n, &cost.r, &cost.p, &most, NULL };
             *value++ = '\0';
-            if (!strcmp (options[i], "digest"))
-                good = (digest = od_find (value)) && digest->size;
-            else if (!strcmp (options[i], "iter"))
+            for (int j = 0; j < 5; j++) {
+                char *end;
+                if (strcmp (options[i], numbers[j]) || (j < 4 ? !scrypt : scrypt || hkdf))
+                    continue;
+                uint64_t x = strtoull (value, &end, 0);
+                if (!*value || *end || *value == '-') {
+                    fprintf (stderr, "Parameter error '%s:%s'\n", options[i], value);
+                    return 1;
+                }
+                if (to[j])
+                    *to[j] = x;
+                known = 1;
+                good = j == 0 ? x > 1 && !(x & (x - 1)) : x > 0;
+            }
+            if (scrypt)
+                ;
+            else if (!strcmp (options[i], "digest"))
+                good = (known = 1, digest = od_find (value)) && digest->size;
+            else if (!hkdf && !strcmp (options[i], "iter"))
                 good = (rounds = atol (value)) > 0;
-            else if (!strcmp (options[i], "mode"))
-                good = !strcasecmp (value, "EXTRACT_AND_EXPAND");
+            else if (hkdf && !strcmp (options[i], "mode"))
+                known = 1, good = !strcasecmp (value, "EXTRACT_AND_EXPAND");
             for (int k = 0; k < 4; k++) {
                 int hex = !strncmp (options[i], "hex", 3);
-                if (strcmp (options[i] + 3 * hex, part[k].name))
+                if (strcmp (options[i] + 3 * hex, part[k].name) || (k == 0 ? hkdf : k != 2 && !hkdf))
                     continue;
+                known = 1;
                 part[k].data = hex ? os_hex (value, &part[k].n) : (uint8_t *) value;
                 if (!hex)
                     part[k].n = strlen (value);
                 good = part[k].data != NULL;
+                if (!good)
+                    fprintf (stderr, "Parameter error '%s:%s'\n", options[i], value);
+                if (!good)
+                    return 1;
             }
+        }
+        if (!known) {
+            fprintf (stderr, value ? "Parameter unknown '%s:%s'\n" : "Parameter error '%s'\n", options[i], value);
+            return 1;
         }
         if (!good) {
             fputs ("KDF parameter error\n", stderr);
@@ -1557,12 +1655,17 @@ os_kdf (void)
     }
     if (os_open_out (out) < 0)
         return 1;
-    if (!digest || (hkdf ? !part[1].data || length > 255L * digest->size : !part[0].data || !part[2].data)) {
+    if (scrypt ? !part[0].data || !part[2].data || !oh_good_cost (&cost, most) : !digest || (hkdf ? !part[1].data || length > 255L * digest->size : !part[0].data || !part[2].data)) {
         fputs ("EVP_KDF_derive failed\n", stderr);
         return 1;
     }
     uint8_t *key = xmalloc (length);
-    if (hkdf)
+    if (scrypt) {
+        if (oh_scrypt ((char *) part[0].data, part[0].n, part[2].data, part[2].n, &cost, key, length) < 0) {
+            fputs ("EVP_KDF_derive failed\n", stderr);
+            return 1;
+        }
+    } else if (hkdf)
         od_hkdf (digest, part[1].data, part[1].n, part[2].data, part[2].n, part[3].data, part[3].n, key, length);
     else
         od_pbkdf2 (digest, part[0].data, part[0].n, part[2].data, part[2].n, rounds, key, length);
@@ -2050,7 +2153,7 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "ca", os_ca }, { "crl", os_crl },
     { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
-    { "passwd", os_passwd }, { "ciphers", os_ciphers }, { "info", os_info }, { "rehash", os_rehash }, { "crl2pkcs7", os_crl2pkcs7 }, { "storeutl", os_storeutl }, { "pkcs12", os_pkcs12 }, { "pkcs7", os_pkcs7 }, { "pkcs8", os_pkcs8 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
+    { "passwd", os_passwd }, { "ciphers", os_ciphers }, { "info", os_info }, { "rehash", os_rehash }, { "rsautl", os_rsautl }, { "crl2pkcs7", os_crl2pkcs7 }, { "storeutl", os_storeutl }, { "pkcs12", os_pkcs12 }, { "pkcs7", os_pkcs7 }, { "pkcs8", os_pkcs8 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
     { "prime", os_prime }, { "rand", os_rand },
     { "req", os_req }, { "rsa", os_rsa }, { "s_client", os_s_client }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
@@ -2059,7 +2162,7 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
 static const char *const os_missing[] = {
     "cmp", "cms", "dhparam", "dsa", "dsaparam",
     "engine", "errstr", "fipsinstall", "gendsa", "nseq", "ocsp",
-    "pkeyparam", "rsautl", "s_server", "s_time", "sess_id",
+    "pkeyparam", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "ts", NULL
 };
 
@@ -2114,7 +2217,7 @@ os_list (void)
             for (; *names; names++)
                 puts (*names);
         else {
-            os_columns (names, "", per_line, 18);
+            os_columns (stdout, names, "", per_line, 18);
             putchar ('\n');
         }
     }
@@ -2128,13 +2231,13 @@ os_front_help (void)
 {
     const char *names[sizeof os_commands / sizeof *os_commands];
     os_command_names (names);
-    puts ("help:\n\nStandard commands");
-    os_columns (names, "", 4, 18);
-    puts ("\nMessage Digest commands (see the `dgst' command for more details)");
-    os_columns (os_digest_commands, "", 4, 18);
-    puts ("\nCipher commands (see the `enc' command for more details)");
-    os_columns (os_cipher_commands, "", 4, 18);
-    putchar ('\n');
+    fputs ("help:\n\nStandard commands\n", stderr);
+    os_columns (stderr, names, "", 4, 18);
+    fputs ("\nMessage Digest commands (see the `dgst' command for more details)\n", stderr);
+    os_columns (stderr, os_digest_commands, "", 4, 18);
+    fputs ("\nCipher commands (see the `enc' command for more details)\n", stderr);
+    os_columns (stderr, os_cipher_commands, "", 4, 18);
+    putc ('\n', stderr);
     return 0;
 }
 

@@ -827,7 +827,7 @@ ok_next_pem (const char **at, const char *end, struct ok_block *block)
         char last[96];
         int n_last = snprintf (last, sizeof last, "-----END %s-----", block->label);
         struct os_decoder d = { 0 };
-        int headers = 0;
+        int headers = 0, over = 0;
         for (line = next; line < end; line = next) {
             stop = memchr (line, '\n', end - line);
             next = stop ? stop + 1 : end;
@@ -847,10 +847,14 @@ ok_next_pem (const char **at, const char *end, struct ok_block *block)
             }
             if (!n && headers)
                 continue;
-            ok_room (&block->der, n + 3);
-            ssize_t made = d.over ? -1 : os_decode (&d, (const uint8_t *) line, n, block->der.p + block->der.n);
-            if (made < 0 || d.over)
+            if (!n)
+                continue;
+            ok_room (&block->der, n + 64);
+            ssize_t made;
+            /* Nothing may follow an equals sign, and no dash may be there. */
+            if (over || memchr (line, '-', n) || (over = os_decode (&d, (const uint8_t *) line, n, block->der.p + block->der.n, &made)) < 0)
                 return -1;
+            over = !over;
             block->der.n += made;
         }
         return -1;

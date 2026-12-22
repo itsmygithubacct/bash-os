@@ -948,7 +948,7 @@ bad:
     return NULL;
 }
 
-enum { OY_IN = 10, OY_INFORM, OY_OUT, OY_NOOUT, OY_OFFSET, OY_LENGTH, OY_STRPARSE, OY_GENSTR, OY_GENCONF, OY_STRICT, OY_ITEM,
+enum { OY_IN = 10, OY_B64, OY_INFORM, OY_OUT, OY_NOOUT, OY_OFFSET, OY_LENGTH, OY_STRPARSE, OY_GENSTR, OY_GENCONF, OY_STRICT, OY_ITEM,
        OY_INDENT, OY_DUMP, OY_LIMIT, OY_OID };
 
 static const struct os_option oa_options[] = {
@@ -1002,7 +1002,7 @@ os_asn1parse (void)
         case OS_WRONG: return 1;
         case OS_HELP: return os_help (oa_options, "", "Show the elements of ASN.1 data.");
         case OY_IN: in = os_opt.arg; break;
-        case OY_INFORM: form = os_opt.number; break;
+        case OY_INFORM: form = *os_opt.arg == 'b' || *os_opt.arg == 'B' ? OY_B64 : os_opt.number; break;
         case OY_OUT: out = os_opt.arg; break;
         case OY_NOOUT: noout = 1; break;
         case OY_OFFSET: offset = os_opt.number; break;
@@ -1047,6 +1047,13 @@ os_asn1parse (void)
         }
         if (oa_generate (&conf, text, &data, 0) < 0)
             goto out;
+    } else if (form == OY_B64) {
+        uint8_t part[4096];
+        size_t n;
+        memset (&os_from, 0, sizeof os_from);
+        os_from.decode = 1;
+        while ((n = os_read (part, sizeof part)) > 0)
+            ok_put (&data, part, n);
     } else if (ok_read_all (os_in, form == OF_PEM ? &text_in : &data) < 0)
         goto out;
     else if (form == OF_PEM) {

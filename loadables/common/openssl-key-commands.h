@@ -71,7 +71,7 @@ enum { OK_IGNORED = 10, KO_IN, KO_OUT, KO_INFORM, KO_OUTFORM, KO_PASSIN, KO_PASS
        KO_TEXT_PUB, KO_CHECK, KO_PUBCHECK, KO_TRADITIONAL, KO_MODULUS, KO_RSA_OUT, KO_FORM, KO_ENCODING, KO_NO_PUBLIC,
        KO_PARAM_OUT, KO_THREE, KO_F4, KO_PRIMES, KO_VERBOSE, KO_QUIET, KO_ALGORITHM, KO_OPTION, KO_PARAMFILE, KO_GENPARAM,
        KO_OUTPUBKEY, KO_NAME, KO_GENKEY, KO_LIST, KO_NO_SEED, KO_SIGN, KO_VERIFY, KO_RECOVER, KO_ENCRYPT, KO_DECRYPT,
-       KO_DERIVE, KO_ELSEWHERE, KO_KEY, KO_PEER, KO_PEERFORM, KO_SIGFILE, KO_HEXDUMP, KO_RAWIN, KO_DIGEST, KO_REV };
+       KO_DERIVE, KO_ELSEWHERE, KO_KEY, KO_PEER, KO_PEERFORM, KO_SIGFILE, KO_HEXDUMP, KO_RAWIN, KO_DIGEST, KO_REV, KO_CERT };
 
 /* ---- genrsa ---- */
 
@@ -891,17 +891,19 @@ static const struct os_option ok_pkeyutl_options[] = {
     { "peerform", KO_PEERFORM, 'f', "The form of that key" },
     { "pkeyopt", KO_OPTION, 's', "NAME:VALUE, such as digest:sha256 or rsa_padding_mode:pss" },
     { "out", KO_OUT, 's', "Write this file" }, { "hexdump", KO_HEXDUMP, 0, "Show the output in hexadecimal" },
-    { "rev", KO_REV, 0, "Turn the input around" }, { "asn1parse", KO_ELSEWHERE, 0, NULL }, { "certin", KO_ELSEWHERE, 0, NULL },
+    { "rev", KO_REV, 0, "Turn the input around" }, { "asn1parse", KO_ELSEWHERE, 0, NULL }, { "certin", KO_CERT, 0, "The key is in this certificate" },
     { "encap", KO_ELSEWHERE, 0, NULL }, { "decap", KO_ELSEWHERE, 0, NULL }, { "kdf", KO_ELSEWHERE, 's', NULL },
     { "kdflen", KO_ELSEWHERE, 'p', NULL }, { "kemop", KO_ELSEWHERE, 's', NULL }, { "secret", KO_ELSEWHERE, 's', NULL },
     { "pkeyopt_passin", KO_ELSEWHERE, 's', NULL }, { "engine_impl", OK_IGNORED, 0, NULL }, { "config", OK_IGNORED, 's', NULL },
     OK_COMMON_OPTIONS
 };
 
+static int or_cert_key (const char *name, int form, struct ok_key *k);
+
 static int
 os_pkeyutl (void)
 {
-    int option, work = KO_SIGN, form = OF_ANY, peer_form = OF_ANY, public = 0, hexdump = 0, raw = 0, reverse = 0, n_options = 0;
+    int option, work = KO_SIGN, form = OF_ANY, peer_form = OF_ANY, public = 0, cert = 0, hexdump = 0, raw = 0, reverse = 0, n_options = 0;
     const char *in = NULL, *out = NULL, *key = NULL, *peer = NULL, *passin = NULL, *signature = NULL, *digest = NULL;
     char **options = xmalloc (os_opt.argc * sizeof *options), *password;
     while ((option = os_next (ok_pkeyutl_options, 0)) != OS_END)
@@ -923,6 +925,7 @@ os_pkeyutl (void)
         case KO_RAWIN: raw = 1; break;
         case KO_DIGEST: digest = os_opt.arg; break;
         case KO_REV: reverse = 1; break;
+        case KO_CERT: cert = 1; break;
         case KO_ELSEWHERE:
             fprintf (stderr, "%s: Option %s is not supported\n", os_prog, os_opt.argv[os_opt.at - 1 - (os_opt.arg != NULL)]);
             return 1;
@@ -944,11 +947,11 @@ os_pkeyutl (void)
     struct ok_buf data = { 0 }, sig = { 0 }, made = { 0 };
     int status = 1, encryption = work == KO_ENCRYPT || work == KO_DECRYPT;
     ok_key_init (&other);
-    if (public && (work == KO_SIGN || work == KO_DECRYPT || work == KO_DERIVE)) {
+    if ((public || cert) && (work == KO_SIGN || work == KO_DECRYPT || work == KO_DERIVE)) {
         fprintf (stderr, "A private key is needed for this operation\n%s: Error loading key\n", os_prog);
         return 1;
     }
-    if (ok_load (&k, key, form, public, password, public ? "public key" : "") < 0) {
+    if (cert ? or_cert_key (key, form, &k) < 0 : ok_load (&k, key, form, public, password, public ? "public key" : "") < 0) {
         fprintf (stderr, "%s: Error loading key\n", os_prog);
         return 1;
     }
