@@ -124,7 +124,9 @@ static int zs_stdin_input;          /* standard input is one of them */
 /* Standard streams as zstd names them. */
 #define ZS_STDIN "/*stdin*\\"
 #define ZS_STDOUT "/*stdout*\\"
-#define ZS_SRC(name) (strcmp (name, "-") ? (name) : ZS_STDIN)
+/* Only a command-line dash denotes stdin. File lists may name a file
+   literally called "-", so identify stdin by pointer. */
+static char zs_stdin_arg[] = ZS_STDIN;
 
 /* The window size a zstd frame header declares, as ZSTD_getFrameHeader
    reports it; 0 when H (N bytes) is not a whole zstd frame header. */
@@ -586,7 +588,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
       while (!eof && pending < capacity)
         {
           do n = read (input, in + pending, capacity - pending); while (n < 0 && errno == EINTR);
-          if (n < 0) { rc = -1; ZS_ERR ("%s: %s \n", ZS_SRC (src), strerror (errno)); goto done; }
+          if (n < 0) { rc = -1; ZS_ERR ("%s: %s \n", src, strerror (errno)); goto done; }
           if (!n) { eof = 1; break; }
           consumed += (size_t) n;
           pending += (size_t) n;
@@ -608,7 +610,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
                   pending = left;
                   break;
                 }
-              if (zs_decoder_start (&decoder, in + ib.pos, left, ZS_SRC (src), pass_through) < 0)
+              if (zs_decoder_start (&decoder, in + ib.pos, left, src, pass_through) < 0)
                 { rc = -1; goto done; }
               hdr_want = decoder.format == ZS_ZSTD;
               hdr_len = 0;
@@ -634,7 +636,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
             }
           else
             {
-              int more = zs_decode_other (&decoder, &ib, &ob, ZS_SRC (src));
+              int more = zs_decode_other (&decoder, &ib, &ob, src);
               if (more < 0) { rc = -1; goto done; }
               r = (size_t) more;
             }
@@ -669,12 +671,12 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
       if (decoder.format != ZS_RAW && r != 0)
         {
           rc = -1;
-          if (!consumed) ZS_ERR ("%s: unexpected end of file \n", ZS_SRC (src));
-          else if (decoder.format == ZS_GZIP) ZS_ERR ("%s: premature gz end \n", ZS_SRC (src));
+          if (!consumed) ZS_ERR ("%s: unexpected end of file \n", src);
+          else if (decoder.format == ZS_GZIP) ZS_ERR ("%s: premature gz end \n", src);
           else if (decoder.format == ZS_XZ || decoder.format == ZS_LZMA)
-            ZS_ERR ("%s: premature lzma end \n", ZS_SRC (src));
-          else if (decoder.format == ZS_LZ4) ZS_ERR ("%s: unfinished lz4 stream \n", ZS_SRC (src));
-          else if (zs_display >= 1) fprintf (stderr, "%s : Read error (39) : premature end \n", ZS_SRC (src));
+            ZS_ERR ("%s: premature lzma end \n", src);
+          else if (decoder.format == ZS_LZ4) ZS_ERR ("%s: unfinished lz4 stream \n", src);
+          else if (zs_display >= 1) fprintf (stderr, "%s : Read error (39) : premature end \n", src);
           goto done;
         }
     }
@@ -701,7 +703,7 @@ liberr:
   if (decompress && strcmp (zs.getErrorName (r), "Frame requires too much memory for decoding") == 0)
     {
       /* As zstd: the window, the limit, and the options that allow it. */
-      const char *name = ZS_SRC (src);
+      const char *name = src;
       unsigned long long ws = zs_header_window (hdr, hdr_len);
       fprintf (stderr, "%s : Decoding error (36) : %s \n", name, zs.getErrorName (r));
       if (ws)
@@ -724,7 +726,7 @@ liberr:
       rc = -11;
     }
   else if (zs_display >= 1)
-    fprintf (stderr, "%s : Decoding error (36) : %s \n", ZS_SRC (src), zs.getErrorName (r));
+    fprintf (stderr, "%s : Decoding error (36) : %s \n", src, zs.getErrorName (r));
 done:
   zs_decoder_end (&decoder);
   zs_last_in = consumed; zs_last_out = zs_passed ? 0 : produced;
@@ -772,7 +774,6 @@ zs_summary_one (const char *src, int decompress, const char *dst)
   int pi, po; double vi, vo; const char *ui, *uo;
   zs_tot_in += zs_last_in; zs_tot_out += zs_last_out; zs_tot_files++;
   if (zs_passed || zs_display < 2 || (zs_nfiles > 1 && zs_display < 3)) return;
-  src = ZS_SRC (src);
   if (decompress) { fprintf (stderr, "%-20s: %llu bytes \n", src, zs_last_out); return; }
   zs_human (zs_last_in, &pi, &vi, &ui);
   zs_human (zs_last_out, &po, &vo, &uo);
@@ -934,7 +935,7 @@ static int
 zs_open_input (const char *src, struct stat *st)
 {
   int fd = 0;
-  if (strcmp (src, "-"))
+  if (src != zs_stdin_arg)
     {
       if (zs_not_regular (src)) return -1;
       while ((fd = open (src, O_RDONLY)) < 0 && errno == EINTR) QUIT;
@@ -1009,7 +1010,7 @@ too_long:
 static int
 zs_one (const char *src, const struct zs_opts *o)
 {
-  int in_fd = -1, from_stdin = strcmp (src, "-") == 0;
+  int in_fd = -1, from_stdin = src == zs_stdin_arg;
   int to_stdout = o->test || o->to_stdout || (from_stdin && !o->outname)
                   || (o->outname && strcmp (o->outname, "-") == 0);
   int sink = -1;
@@ -1138,12 +1139,12 @@ zs_concat (const struct zs_opts *o)
     { builtin_error ("%s: target name too long", o->outname); return EXECUTION_FAILURE; }
   /* zstd truncates OUT even when it is one of the inputs, which loses it. */
   for (int i = 0; i < zs_nnames; i++)
-    if ((strcmp (zs_names[i], "-") ? stat (zs_names[i], &st) : fstat (0, &st)) == 0 && zs_same_file (&st, out.name))
+    if ((zs_names[i] != zs_stdin_arg ? stat (zs_names[i], &st) : fstat (0, &st)) == 0 && zs_same_file (&st, out.name))
       return EXECUTION_FAILURE;
   if (zs_out_open (&out, o) < 0) return EXECUTION_FAILURE;
   for (int i = 0; i < zs_nnames; i++)
     {
-      const char *src = zs_names[i]; int stdin_src = !strcmp (src, "-"), in, r;
+      const char *src = zs_names[i]; int stdin_src = src == zs_stdin_arg, in, r;
       if ((in = zs_open_input (src, &st)) < 0) { status = EXECUTION_FAILURE; continue; }
       done++;
       r = zs_stream (in, out.fd, o->decompress, o->level, o->decompress && o->pass_through > 0, o->no_content_size, o->check,
@@ -1338,7 +1339,8 @@ zs_add_name (const char *name)
       if (!names) { builtin_error ("%s", strerror (ENOMEM)); return -1; }
       zs_names = names; zs_names_size = size;
     }
-  if (!(zs_names[zs_nnames] = strdup (name))) { builtin_error ("%s", strerror (ENOMEM)); return -1; }
+  if (name == zs_stdin_arg) zs_names[zs_nnames] = zs_stdin_arg;
+  else if (!(zs_names[zs_nnames] = strdup (name))) { builtin_error ("%s", strerror (ENOMEM)); return -1; }
   zs_nnames++;
   return 0;
 }
@@ -1346,7 +1348,8 @@ zs_add_name (const char *name)
 static void
 zs_free_names (void)
 {
-  while (zs_nnames > 0) free (zs_names[--zs_nnames]);
+  while (zs_nnames > 0)
+    if (zs_names[--zs_nnames] != zs_stdin_arg) free (zs_names[zs_nnames]);
 }
 
 /* -r: add the regular files below DIR. Symbolic links are skipped with
@@ -1382,6 +1385,37 @@ zs_walk (const char *dir, const struct zs_opts *o)
     }
   closedir (d);
   return rc;
+}
+
+/* File lists follow the command line operands. Each entry is a literal
+   filename, including leading dashes, spaces and carriage returns. */
+static int
+zs_read_list (const char *file, const struct zs_opts *o)
+{
+  FILE *fp = fopen (file, "r");
+  size_t cap = 0;
+  char *line = NULL;
+  int any = 0, failed = 0;
+  ssize_t n;
+  if (!fp) goto bad;
+  while ((n = getline (&line, &cap, fp)) > 0)
+    {
+      struct stat st;
+      char *nul = memchr (line, 0, (size_t) n);
+      if (nul == line) break;
+      if (line[n - 1] == '\n') line[n - 1] = 0;
+      any = 1;
+      if (o->recursive && !stat (line, &st) && S_ISDIR (st.st_mode))
+        failed = zs_walk (line, o) < 0;
+      else failed = zs_add_name (line) < 0;
+      if (failed || nul) break;
+    }
+  free (line);
+  int error = ferror (fp) || (n < 0 && !feof (fp));
+  if (fclose (fp) == 0 && !error && any) return failed ? -1 : 0;
+bad:
+  ZS_ERR ("error reading %s \n", file);
+  return -1;
 }
 
 /* zstd's unsigned option value: digits, then K or M with an optional i
@@ -1420,7 +1454,7 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
     "ZSTD_lazy", "ZSTD_lazy2", "ZSTD_btlazy2", "ZSTD_btopt", "ZSTD_btultra", "ZSTD_btultra2" };
   unsigned long long size = ZSTD_CONTENTSIZE_UNKNOWN;
   struct stat st;
-  int from_stdin = strcmp (name, "-") == 0;
+  int from_stdin = name == zs_stdin_arg;
   if (!from_stdin && stat (name, &st) == 0 && S_ISREG (st.st_mode)) size = (unsigned long long) st.st_size;
   if (!zs.getCParams) return;
   ZSTD_compressionParameters cp = zs.getCParams (level, size, dict_size);
@@ -1455,6 +1489,7 @@ zs_help (void)
           "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
           "  -f, --force       replace outputs and read links\n"
           "  -k, --keep        keep the input (the default); --rm removes it\n"
+          "  --filelist FILE   read more input names, one per line\n"
           "  -r                go through directories\n"
           "  -l, --list        show what compressed files hold\n"
           "  -D DICT           use a dictionary; --train FILES makes one\n"
@@ -1658,19 +1693,19 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
 
   /* Options count wherever they are, up to "--". The operands go into a
      list of their own, which the next run reuses. */
-  static WORD_LIST *words;
-  int nwords = 1, nops = 0;
+  static const char **words;
+  int nwords = 1, nops = 0, nlists = 0;
   for (l = list; l; l = l->next) nwords++;
-  WORD_LIST *more = realloc (words, (size_t) nwords * sizeof *words);
+  const char **more = realloc (words, (size_t) nwords * sizeof *words);
   if (!more) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
   words = more;
   for (l = list; l; l = l->next)
     {
       char *w = l->word->word, *p; int done = 0;
-      if (w[0] != '-' || w[1] == 0) { words[nops++].word = l->word; continue; }
+      if (w[0] != '-' || w[1] == 0) { words[nops++] = l->word->word; continue; }
       if (strcmp (w, "--") == 0)
         {
-          while ((l = l->next)) words[nops++].word = l->word;
+          while ((l = l->next)) words[nops++] = l->word->word;
           break;
         }
       if (strcmp (w, "--rm") == 0) { o.remove = 1; continue; }
@@ -1686,6 +1721,16 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--no-check") == 0) { o.check = 0; continue; }
       if (strcmp (w, "--test") == 0) { o.test = 1; continue; }
       if (strcmp (w, "--list") == 0) { list_mode = 1; continue; }
+      if (!strcmp (w, "--filelist") || !strncmp (w, "--filelist=", 11))
+        {
+          const char *file;
+          if (w[10]) file = w + 11;
+          else if (zs_following_arg (&l, &file, display)) return EXECUTION_FAILURE;
+          /* List paths use the far end of the vector until all options
+             have been read. Explicit operands always come first. */
+          words[nwords - ++nlists] = file;
+          continue;
+        }
       if (!strcmp (w, "--exclude-compressed")) { o.exclude_compressed = 1; continue; }
       if (!strcmp (w, "--output-dir-flat") || !strncmp (w, "--output-dir-flat=", 18)
           || !strcmp (w, "--output-dir-mirror") || !strncmp (w, "--output-dir-mirror=", 20))
@@ -1842,18 +1887,16 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           default: return zs_bad_option ((char[]) { '-', *p, 0 }, display);
           }
     }
-  for (int i = 0; i < nops; i++) words[i].next = i + 1 < nops ? &words[i + 1] : NULL;
-  l = nops ? words : NULL;
   zs_display = display;
   /* zstd 1.5 skips a symbolic-link operand unless -f says to follow it
      (zstdcat implies -f): a warning each, and status 1 when no operand is
      left (r79-a3-010). A link to a FIFO is still read, as zstd reads it. */
   zs_free_names ();
-  zs_stdin_input = l == NULL;
+  zs_stdin_input = !nops && !nlists;
   int operands = 0;
-  for (WORD_LIST *m = l; m; m = m->next)
+  for (int i = 0; i < nops; i++)
     {
-      struct stat ls, fs; const char *w = m->word->word;
+      struct stat ls, fs; const char *w = words[i];
       int is_stdin = !strcmp (w, "-"), r;
       if (!o.force && !is_stdin && lstat (w, &ls) == 0 && S_ISLNK (ls.st_mode)
           && !(stat (w, &fs) == 0 && S_ISFIFO (fs.st_mode)))
@@ -1865,11 +1908,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       operands++;
       if (is_stdin) zs_stdin_input = 1;
       if (o.recursive && !is_stdin && stat (w, &fs) == 0 && S_ISDIR (fs.st_mode)) r = zs_walk (w, &o);
-      else r = zs_add_name (w);
+      else r = zs_add_name (is_stdin ? zs_stdin_arg : w);
       if (r < 0) status = EXECUTION_FAILURE;
     }
-  if (l && !operands) return EXECUTION_FAILURE;
-  if (l && !zs_nnames)
+  for (int i = 1; i <= nlists; i++)
+    if (zs_read_list (words[nwords - i], &o) < 0) return EXECUTION_FAILURE;
+  if (nops && !operands && !nlists) return EXECUTION_FAILURE;
+  if ((nops || nlists) && !zs_nnames)
     {
       if (zs_display >= 1) fprintf (stderr, "please provide correct input file(s) or non-empty directories -- ignored \n");
       return status;
@@ -1926,7 +1971,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
     {
       struct stat ds;
       size_t dict_size = dict_file && stat (dict_file, &ds) == 0 ? (size_t) ds.st_size : 0;
-      if (!nfiles) zs_show_cparams ("-", o.level, dict_size);
+      if (!nfiles) zs_show_cparams (zs_stdin_arg, o.level, dict_size);
       for (int i = 0; i < nfiles; i++) zs_show_cparams (zs_names[i], o.level, dict_size);
     }
   if (!o.decompress && !o.test && (zs_ldm || zs_ncpar))
@@ -1969,7 +2014,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
     {
       int r = 0;
       for (int i = 0; r >= -1 && i < (nfiles ? nfiles : 1); i++)
-        if ((r = zs_one (nfiles ? zs_names[i] : "-", &o)) < 0) status = -r;
+        if ((r = zs_one (nfiles ? zs_names[i] : zs_stdin_arg, &o)) < 0) status = -r;
       if (r >= -1 && o.output_dir && !o.mirror && nfiles > 1) zs_same_names (nfiles);
       if (r >= -1) zs_summary_total (o.decompress || o.test);
     }
@@ -2022,6 +2067,7 @@ char *zstd_doc[] = {
   "ZSTD_CLEVEL in the environment sets the default level.",
   "  -t, --test   decode each FILE and discard the output",
   "  -l, --list   print a table of the frames in each FILE",
+  "  --filelist FILE  read input names from FILE after the named operands",
   "  -r           compress (or with -d decompress) the files below a directory",
   "  -C, --[no-]check  write or verify zstd checksums (the default)",
   "  -MLIMIT, --memory=LIMIT  decode no window larger than LIMIT bytes",

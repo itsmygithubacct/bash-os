@@ -20,6 +20,10 @@ existing directory using just the last component of each input path.
 the directories in an absolute path. It refuses parent steps (`..`)
 and symlinks in the subdirectories it would create.
 
+With `--filelist FILE` or `--filelist=FILE`, inputs named in FILE follow
+all explicit operands. Each line supplies one literal filename. In a list,
+`-` is a filename. On the command line, it selects standard input.
+
 Testing checks the same frames and discards the decoded bytes.
 `--no-check` ignores the Zstandard content checksum. Other formats keep
 their normal integrity checks. On a damaged

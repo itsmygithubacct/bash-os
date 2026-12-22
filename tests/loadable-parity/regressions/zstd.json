@@ -23,7 +23,8 @@
     "Apply the checksum switch to native frames during testing and decompression.",
     "Keep parsing option groups after -o and -D, and reject missing or misplaced arguments.",
     "Strip suffixes independently of the decoder. Derive flat output names from the last path component.",
-    "Mirror source paths when decoding into a separate tree."
+    "Mirror source paths when decoding into a separate tree.",
+    "Append literal filenames from --filelist after explicit operands and check list read failures."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -627,6 +628,29 @@
         "mkdir"
       ],
       "script": "mkdir paths\nprintf text | /usr/bin/zstd -qc --format=lz4 > text.lz4\ns=0; zstd -d --output-dir-mirror=out paths/../text.lz4 text.lz4 || s=$?; echo \"$s\"\ns=0; zstd -d --output-dir-mirror || s=$?; echo \"$s\"\ns=0; zstd -qd --recursive paths || s=$?; echo \"$s\"\nzstd -d --output-dir-mirror= text.lz4",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "file-lists",
+      "kind": "parity",
+      "purpose": "Process multiple lists in order, with spaces, a literal dash, a file whose name resembles an option, and a directory.",
+      "requires": [
+        "zstd",
+        "mkdir"
+      ],
+      "script": "mkdir dir\nprintf 'one\\n' | /usr/bin/zstd -qc --format=gzip > 'one item.gz'\nprintf 'two\\n' | /usr/bin/zstd -qc --format=lzma > dir/two.lzma\nprintf 'three\\n' | /usr/bin/zstd -qc > --test\nprintf 'four\\n' | /usr/bin/zstd -qc --format=xz > ./-\nprintf '%s\\n' 'one item.gz' dir/two.lzma > names\nprintf '%s\\n' --test - > more\nprintf 'dir' > last\nzstd -dc --filelist names dir/two.lzma --filelist=more\nzstd -dcr --filelist=last\nzstd --test --filelist=names\nzstd --decompress --filelist names",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "file-list-errors",
+      "kind": "parity",
+      "purpose": "Report unreadable and empty lists before writing data. Keep the valid lines of a list with a missing file.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf body | /usr/bin/zstd -qc > file.zst\n: > empty\nprintf 'file.zst\\n\\nabsent\\n' > names\nfor f in missing empty names; do\n  s=0; zstd -dc file.zst --filelist=\"$f\" || s=$?; echo \"$f=$s\"\ndone\nzstd -dc --filelist -",
       "expected_status": 1,
       "stderr": "exact"
     }

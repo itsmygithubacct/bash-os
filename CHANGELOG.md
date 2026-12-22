@@ -84,6 +84,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd --filelist` reads extra filenames after explicit operands, including literal dashes, names with spaces and directories with `-r`.
 - `zstd --output-dir-mirror` preserves input subdirectories under the output directory for named files and recursive runs.
 - `zstd -d` recognizes the additional `.zstd` suffix and accepts `--output-dir-flat DIR` when deriving file and tar archive names.
 - `zstd -o` and `-D` read the next word as the filename in grouped options. A later `-c` selects stdout even for several files.
