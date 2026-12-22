@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "lslogins",
+  "reference": "The same script runs with the lslogins of util-linux 2.41 of Debian.",
+  "coverage": [
+    "The account root, output formats, columns and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Logins, processes and other accounts differ between systems.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "root",
+      "kind": "parity",
+      "purpose": "One account in all formats.",
+      "requires": [
+        "lslogins"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '' -c -n -r -e '-e -y' --noheadings; do t lslogins -l root $o -o USER,UID,GID,HOMEDIR,GECOS; done\nt lslogins -l 0 -o +SHELL,UID --noheadings -r -o USER; t lslogins root -o USER,UID,HOMEDIR | sed '/^Last logs/,$d'; t lslogins -l nosuch,, ; t lslogins -g nosuch\n"
+    },
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Refusals.",
+      "requires": [
+        "lslogins"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in nosuch 4000000000 99999999999999999999 'root root' '-o x' '-o USER -L' '-a -o USER' '-c -n' '-r -z' '--time-format x' -x --bogus '-o' '-l'; do t lslogins $o; done\n"
+    }
+  ]
+}
