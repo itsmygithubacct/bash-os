@@ -11,12 +11,15 @@
     "--delete removes destination entries absent from the source",
     "Partial source failure returns rsync status 23 while copying surviving sources",
     "Default transfer preserves an existing destination file mode",
-    "Bash type/help metadata for the rsync builtin"
+    "Bash type/help metadata for the rsync builtin",
+    "Listing, itemized changes, --stats, --progress and --out-format",
+    "Selection by rules, age, size, checksum and names from a file; deletion, backups and alternate folders",
+    "Remote shell push and pull with a shell script in place of ssh; the other side is the builtin itself"
   ],
   "exclusions": [
-    "Remote rsh/SSH push and pull require a disposable peer or transport mock; no network activity is performed.",
-    "Native protocol and rsync daemon transfers require a disposable rsync server/mock and are not executed.",
-    "This suite does not qualify delta/compression wire transfers, hard-link preservation, ACLs, xattrs, special files, nanosecond mtime preservation, or atomic-write interruption behavior."
+    "Transfers with the other program on the far side (both directions, protocols 30 to 32, all sums and compressions) are compared in tests/opus-rsync-check.py and tests/rsync-pairs.py.",
+    "Daemon transfers need a server and are in the parity VM suites.",
+    "Ownership, devices and ACLs need privilege."
   ],
   "cases": [
     {
@@ -25,7 +28,7 @@
       "purpose": "Confirm builtin registration and the documented one-line description using Bash help -d; the first line of full help is a synopsis header.",
       "script": "type -t rsync\nhelp -d rsync",
       "expected_status": 0,
-      "stdout": "builtin\nrsync - Minimal rsync subset: push, pull, native proto-27 and daemon transfers.\n",
+      "stdout": "builtin\nrsync - Copy files and folders, sending only what differs.\n",
       "stderr": "empty"
     },
     {
@@ -118,22 +121,292 @@
       "stderr": "empty"
     },
     {
-      "id": "rsh-push-requires-peer",
-      "kind": "deferred",
-      "purpose": "Exercise remote push and pull through an rsh command using a disposable transport peer.",
-      "reason": "Requires a reviewed disposable RSH/SSH peer or protocol mock so transfer and quoting behavior can be checked without a real network target or installed credentials. The mandated runner provides no peer fixture, and network activity is out of scope."
+      "id": "listing-and-summary",
+      "kind": "parity",
+      "purpose": "The names, the heading and the summary go to standard output, on the first run and on a second one with a changed file.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -av s/ d/; r -av s/ d/; echo more >>s/a; touch -d \"2021-01-02 UTC\" s/a; r -av s/ d/; r -a s/ d; r -avq s/ e; t d",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     },
     {
-      "id": "native-protocol-requires-server",
-      "kind": "deferred",
-      "purpose": "Exercise rsync --native interoperability against a disposable stock rsync server process.",
-      "reason": "Requires a future disposable protocol peer/server fixture to verify proto-27 negotiation and file transfer; this suite does not start server processes or contact a network endpoint."
+      "id": "itemized-changes",
+      "kind": "parity",
+      "purpose": "-i shows what is new and what changed, -ii also what did not, and --out-format takes its own layout.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -ai s/ d; chmod 640 d/b.txt; touch -d 2021-01-01 d/sub; echo x >d/a; ln -sf nowhere d/link; r -ain s/ d; r -aii s/ d; r -a --out-format=\"%o|%n|%l|%M|%B\" --exclude=empty s/ f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     },
     {
-      "id": "daemon-protocol-requires-server",
-      "kind": "deferred",
-      "purpose": "Exercise rsync daemon URL/module transfers against a disposable rsync daemon mock.",
-      "reason": "Requires a future isolated rsync-daemon mock with a controlled module and protocol responses. No real or loopback network activity is allowed for this run."
+      "id": "stats-and-human-sizes",
+      "kind": "parity",
+      "purpose": "--stats counts by kind, -h shortens sizes.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nrsync -a --stats s/ d | grep -v \"^Total bytes\\|^File list\\|^sent\"; rsync -ah --stats s/ e | grep \"^Total file\\|^total size\\|^Literal\"; rsync -a --stats --no-h s/ g | grep \"^Total file\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "progress",
+      "kind": "parity",
+      "purpose": "--progress and -P show one line for each file.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -a --progress s/big s/a d; r -aP --no-i-r s/ e | tr \"\\r\" \"\\n\" | grep -v \"%\" ",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "dry-run-shows-the-same",
+      "kind": "parity",
+      "purpose": "-n lists what would be done, also deletions and a new folder, and changes nothing.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -avn s/ d; ls; mkdir d; echo x >d/old; r -avn --delete s/ d | sort; ls d",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "delete-variants",
+      "kind": "parity",
+      "purpose": "The deleting options, protected and excluded names, and the limit.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\np() { mkdir -p $1/sub/old/x; echo 1 >$1/old.o; echo 2 >$1/sub/old/x/f; echo 3 >$1/keep.txt; }; for o in --delete --delete-before --delete-after --delete-delay \"--delete --exclude=*.o\" \"--delete-excluded --exclude=*.o\" \"--delete --filter=P_keep*\" \"--delete --max-delete=1\"; do n=$((n+1)); p d$n; r -a $o s/ d$n; t d$n | cut -d\" \" -f1; done; mkdir i; p i; r -ai --delete s/ i | sort",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "filters",
+      "kind": "parity",
+      "purpose": "Include and exclude rules, a file of rules, rules in the tree, and -C.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf \"*.o\\nempty/\\n# note\\n\" >ex; echo \"- b.*\" >s/.rsync-filter; echo o >s/x~; r -av --exclude-from=ex s/ d; r -av --include=\"*/\" --include=\"*.o\" --exclude=\"*\" s/ e; r -avm --include=\"*/\" --include=\"*.o\" --exclude=\"*\" s/ f; r -av -F s/ g; r -avC s/ h; r -av --filter=\"- /sub\" --filter=\"show a\" s/ i; r -a --filter=\"bad rule\" s/ j",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "choice-of-files",
+      "kind": "parity",
+      "purpose": "-u, -c, --size-only, --ignore-existing, --existing, and the limits of size.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\np() { rm -rf d; mkdir d; echo A >d/a; echo bb >d/b.txt; touch -d \"2020-01-02 03:04:05 UTC\" d/a; touch -d 2022-02-02 d/b.txt; }; for o in \"\" -u -c --size-only --ignore-existing --existing --max-size=1k --min-size=1k --max-size=48893 -I --modify-window=1; do p; echo \"## $o\"; r -ai $o s/ d; cat d/a; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "files-from",
+      "kind": "parity",
+      "purpose": "The names come from a file, with comments, empty lines and a missing one.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf \"a\\n\\n# c\\nsub/deep/d.o\\nempty\\nnone\\n\" >l; r -av --files-from=l s d; t d; printf \"a\\0b.txt\\0\" >z; r -av -0 --files-from=z s e; r -avr --files-from=- s f; echo sub >l2; r -avr --files-from=l2 s g",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "backups",
+      "kind": "parity",
+      "purpose": "Old files are kept with a suffix or in a folder.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nmkdir d; echo old >d/a; echo old >d/gone; touch -d \"2021-01-02 UTC\" d/a d/gone; cp -a d e; cp -a d f; r -aib s/ d; r -aib --suffix=.was --delete s/ e | sort; r -ai --backup --backup-dir=../kept --delete s/ f | sort; t d; t e; t kept",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "alternate-folders",
+      "kind": "parity",
+      "purpose": "--link-dest, --copy-dest and --compare-dest with a changed file.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -a s/ old; echo new >s/a; chmod 644 s/b.txt; r -ai --link-dest=../old s/ d; [ d/big -ef old/big ] && echo same; r -ai --copy-dest=../old s/ e; [ e/big -ef old/big ] || echo own; r -ai --compare-dest=../old s/ f; find f -type f | sort",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "alternate-folders-and-a-file-here",
+      "kind": "parity",
+      "purpose": "Each state of a file here (absent, the same, other content, mode or time) with each state in the other folder.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nT=\"touch -d @1577934245\"; for t in compare copy link; do rm -rf w; mkdir w w/s w/d w/o; for d in no same old mode time; do for a in no same old mode time; do f=$d-$a; echo data >w/s/$f; $T w/s/$f; for x in d:$d o:$a; do g=w/${x%%:*}/$f; case ${x#*:} in same) cp -p w/s/$f $g;; old) echo older >$g; $T $g;; mode) cp -p w/s/$f $g; chmod 600 $g;; time) cp -p w/s/$f $g; touch -d @5 $g;; esac; done; done; done; $T w/s w/d; echo \"## $t\"; r -aii --$t-dest=../o w/s/ w/d; find w/d -type f -printf \"%P %m %n %s %Ts\\n\" | sort; done; for o in \"\" --delete-excluded; do mkdir c$o; echo >c$o/x.o; echo >c$o/z; r -aC --delete $o s/ c$o; ls c$o; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "links",
+      "kind": "parity",
+      "purpose": "Links as links, followed, safe only, and hard links kept.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nln -s ../../out s/far; ln -s sub s/dir; ln -s none s/dead; for o in -a -aL -ak \"-a --safe-links\" \"-a --copy-unsafe-links\" -aH \"-r\"; do n=$((n+1)); echo \"## $o\"; r $o -v s/ d$n; find d$n -printf \"%P %y %l\\n\" | sort; [ d$n/a -ef d$n/hard ] && echo one; done; true",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "relative-names",
+      "kind": "parity",
+      "purpose": "-R makes the folders above, \"/./\" cuts them.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -avR s/sub/deep/d.o d; t d; r -avR s/./sub/deep e; t e; r -aviR --no-implied-dirs s/sub/deep/ f; t f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "folders-without-recursion",
+      "kind": "parity",
+      "purpose": "-d copies folders and one level of what is in them; -R makes no way to what is skipped.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf 'shift\\neval \"$*\"\\n' >sh.txt; E=\"$BASH $PWD/sh.txt\"\nfor o in -dlptv \"-dv --delete\" -v -lptvR -dvR; do for a in s s/ s/sub/deep/ \"s/sub s/empty\"; do n=$((n+1)); mkdir -p d$n/sub e$n; echo >d$n/sub/x; r $o $a d$n | sort; r $o -e \"$E\" $a h:$PWD/e$n | sort; find d$n e$n | sort; done; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "in-place-and-append",
+      "kind": "parity",
+      "purpose": "--inplace, --append, --append-verify, -S and -W give the same bytes.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nhead -c 20000 s/big >part; for o in --inplace --append --append-verify -W --no-W -S \"-B 700 --no-W\" \"--partial --inplace\"; do n=$((n+1)); mkdir d$n; cp part d$n/big; touch -d 2019-01-01 d$n/big; r -a $o --stats s/big d$n | grep \"^Literal\\|^Matched\\|^=\"; cmp s/big d$n/big && echo right; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "log-and-munge",
+      "kind": "parity",
+      "purpose": "A log of what was done, here and on the other side, and links made harmless.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf 'shift\\neval \"$*\"\\n' >sh.txt; E=\"$BASH $PWD/sh.txt\"\nl() { sed -E \"s/^[0-9/]+ [0-9:]+ .[0-9]+. //; s/^sent .*total/sent total/\" $1; rm $1; }; r -a --log-file=lg s/ d; l lg; r -a --log-file=lg --log-file-format=\"%n %l\" --delete s/sub/ d; l lg; r -a -e \"$E\" --remote-option=--log-file=$PWD/lg s/ h:$PWD/e; l lg; r -ai --munge-links -e \"$E\" h:$PWD/s/ f; r -a --munge-links f/ g; readlink f/link g/link; r -av --mkpath s/a x/y/z; r -av --mkpath s/a x/y/w/; r -avn --mkpath s/a q/r/",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "modes-and-sources",
+      "kind": "parity",
+      "purpose": "--chmod and --remove-source-files.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -a --chmod=D750,F-w,o+r s/ d; t d; r -ai --chmod=u=rwX,go= s/ e; r -av --remove-source-files s/ f; find s | sort",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "list-only",
+      "kind": "parity",
+      "purpose": "A source without a place to go to is listed.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nexport TZ=UTC; touch -d \"2020-01-02 03:04:05 UTC\" s; r s/; r -r --list-only s/ | grep -v \"^d\"; r -r s",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "over-a-remote-shell",
+      "kind": "parity",
+      "purpose": "Push and pull through -e, with compression, deletion and names with spaces and quotes.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf 'shift\\neval \"$*\"\\n' >sh.txt; E=\"$BASH $PWD/sh.txt\"\necho q >\"s/a b'c\"; echo w >'s/w*'; touch -d \"2020-01-02 03:04:05 UTC\" s/a* s/w* s; r -av -e \"$E\" s/ \"h:$PWD/d/\"; t d; echo old >d/old; echo ch >>s/big; touch -d \"2021-01-02 UTC\" s/big; r -aviz --delete --rsh=\"$E\" s/ \"h:$PWD/d\" | sort; r -av -e \"$E\" \"h:$PWD/s/\" e; t e; echo ch2 >>s/big; r -avzi -e \"$E\" \"h:$PWD/s/big\" \":$PWD/s/a b'c\" e; cmp s/big e/big && echo right; r -a -e \"$E\" \"h:$PWD/none\" e; r -a -e \"$E\" --rsync-path=\"cd s \\&\\& rsync\" h:a h:sub f; r -a -e \"$E\" --files-from=\":$PWD/l\" h:s g",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "remote-shell-fails",
+      "kind": "parity",
+      "purpose": "The remote shell ends early or says something else.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\necho \"exit 7\" >x.txt; echo \"echo hello there friend\" >y.txt; r -a -e \"$BASH $PWD/x.txt\" s/ h:d; r -a -e \"$BASH $PWD/y.txt\" h:s/ d; r -a h:s i:d",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "errors",
+      "kind": "parity",
+      "purpose": "Wrong use and missing things.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nr -a s/a \"\"; r -a \"\" d; r -a none d; r -a none s/a d; r s d; r --nope s d; r --rec s d; r --bwlimit=x s d; r -a s/a d/x/y; r -a s/a s/b.txt s/big s/a; r --delete s/ d; r -a --delete-before --delete-after s/ d; r --suffix; r -a s/ s/a",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "many-names",
+      "kind": "parity",
+      "purpose": "Several hundred files with long names, over two calls.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nmkdir -p m/{1,2,3}; for i in {1..400}; do echo $i >\"m/$((i%3+1))/a rather long file name to look at, number $i of all the names that there are.txt\"; done; touch -d \"2020-01-01 UTC\" m/*/* m/* m; r -a --stats m/ d | grep \"^Number\\|^Total [ft]\\|^=\"; diff -r m d && echo same; rm m/2/*1*; echo 5 >\"m/1/a rather long file name to look at, number 3 of all the names that there are.txt\"; touch -d \"2021-01-02 UTC\" m/2; r -ai --delete m/ d | sort | md5sum; diff -r m d && echo same",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "protected-from-the-sender",
+      "kind": "parity",
+      "purpose": "A sender that names a file outside is refused.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf \"%s\\n\" \"printf '\\\\037\\\\0\\\\0\\\\0\\\\002\\\\007\\\\0\\\\0\\\\0\\\\030\\\\0\\\\0\\\\007\\\\001\\\\013../escaped!\\\\002\\\\0\\\\0'\" \"sleep .2\" >x.txt; mkdir box; cd box; rsync -r --checksum-choice=md5 -e \"$BASH ../x.txt\" h:x/ d >/dev/null 2>&1 || echo refused; cd ..; ls; ls box",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

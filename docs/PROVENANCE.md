@@ -609,9 +609,10 @@ model and permits an environment override; live provider access is not part
 of the tests. Mail delivery, system clock changes, privileged network setup,
 and appliance kernel authorization are not exercised by the host suite.
 SSH offers separate native command-stream and encrypted libssh transports.
-Rsync's local shell transport uses an explicit `-e "$BASH -c"`; its documented
-subset does not implement all stock rsync options. These requirements apply
-even though every listed command is compiled into the full executable.
+Rsync is written from the protocol and from observed behaviour, without source
+of the reference program; `docs/opus-rsync.md` lists what it does not support.
+These requirements apply even though every listed command is compiled into the
+full executable.
 
 The selected libssh profile disables NIST ECDH and hybrid-MLKEM key exchange;
 its fail-closed ECDH shim is built instead of the incomplete alternate ECDH

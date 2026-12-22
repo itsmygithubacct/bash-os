@@ -1517,8 +1517,7 @@ def fixtures(root, needed=None):
     if sh and not (root/'rshshim').exists():
         # One rsh shim serving both implementations. rsync.c:50-60 documents
         # `-e RSH` -> argv = rsh_argv + [host?] + [cmd] with an empty host dropped,
-        # so DEST=':rdest/' makes the 'remote' local. bash-os rsync issues
-        # mkdir/stat/cat-shaped remote commands and GNU rsync issues
+        # so DEST=':rdest/' makes the 'remote' local. Both issue
         # `rsync --server`; the shim gives both the same peer-side PATH, and the
         # command under test still runs with an empty PATH.
         (root/'rshshim').write_text(

@@ -14,9 +14,9 @@ scenario over stdin with an empty PATH, so the checks also cover repeated
 calls in one shell; the shell's open descriptors are compared before and
 after. Two transports are checked:
 
-  local  `rsync ARGS SRC... DEST`: the builtin's native syscall copy
-  rsh    `rsync -e ./rshshim ARGS SRC... :DEST`: the shell-command
-         transport (stock rsync runs `rsync --server` through the same shim)
+  local  `rsync ARGS SRC... DEST`: a copy on this machine
+  rsh    `rsync -e ./rshshim ARGS SRC... :DEST`: both start the stock
+         `rsync --server` through the same shim
 
 Usage: tests/opus-rsync-check.py BASH [--load RSYNC.so] [--stock rsync]
 """
@@ -220,9 +220,8 @@ SCENARIOS = [
     ('interrupted-new', BIGFIX, [limited(256, '-a', 'big', 'f', '@new/')]),
 ]
 
-# Exit statuses that knowingly differ: usage errors return 2 like every bash
-# builtin, where stock rsync returns 1.
-STATUS_MAP = {'empty-dest': {1: 2}}
+# Exit statuses that knowingly differ: none.
+STATUS_MAP = {}
 # ':' is not an empty destination (it names the remote's working directory).
 LOCAL_ONLY = {'empty-dest'}
 

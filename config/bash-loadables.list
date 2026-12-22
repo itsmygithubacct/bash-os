@@ -385,7 +385,7 @@ pkg|pkg
 uv|uv [UV-ARGS ...]
 ntp|ntp
 mail|mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]
-rsync|rsync [-a] [-v] [-n] [-e RSH] SRC [SRC...] [HOST]:DEST
+rsync|rsync [OPTION]... SRC... [[USER@]HOST:]DEST
 wg|wg
 acme|acme
 uuidgen|uuidgen

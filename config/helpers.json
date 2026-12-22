@@ -418,10 +418,13 @@
     },
     "rsync": {
       "helpers": [
+        "_lz4",
+        "_mbedtls",
         "_md4"
       ],
       "libs": [
-        "-lz"
+        "-lz",
+        "-lzstd"
       ]
     },
     "wg": {

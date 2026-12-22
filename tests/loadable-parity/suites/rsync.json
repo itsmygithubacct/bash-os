@@ -25,7 +25,7 @@
       "purpose": "Confirm builtin registration and the documented one-line description using Bash help -d; the first line of full help is a synopsis header.",
       "script": "type -t rsync\nhelp -d rsync",
       "expected_status": 0,
-      "stdout": "builtin\nrsync - Minimal rsync subset: push, pull, native proto-27 and daemon transfers.\n",
+      "stdout": "builtin\nrsync - Copy files and folders, sending only what differs.\n",
       "stderr": "empty"
     },
     {

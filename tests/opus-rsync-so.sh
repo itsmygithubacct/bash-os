@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build loadables/rsync.c (with its _md4 helper) as a loadable object for
+# Build loadables/rsync.c (with its helpers) as a loadable object for
 # `enable -f`, optionally under ASan/UBSan. Compiles, so run it through the
 # campaign build gate. Usage: tests/opus-rsync-so.sh OUT.so [asan]
 # RSYNC_SRC=FILE builds another copy of the source (e.g. a baseline).
@@ -15,5 +15,5 @@ flags=(-O2 -g -fPIC -Wall -Wno-unused-function -DHAVE_CONFIG_H
        -I"$BT" -I"$BT/include" -I"$d/helpers/builtins" -Iloadables/common
        -I"$BT/builtins" -I"$BT/examples/loadables")
 [[ $mode == asan ]] && flags+=(-O1 -fno-omit-frame-pointer -fsanitize=address,undefined)
-"$CC" "${flags[@]}" -shared -Wl,-Bsymbolic "$d/helpers/builtins/"*.c "${RSYNC_SRC:-loadables/rsync.c}" -lz -o "$out"
+"$CC" "${flags[@]}" -shared -Wl,-Bsymbolic "$d/helpers/builtins/"*.c "${RSYNC_SRC:-loadables/rsync.c}" -lz -lzstd -o "$out"
 echo "built $out ($mode)"

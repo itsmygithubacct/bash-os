@@ -142,6 +142,8 @@ check 'coreutils dispatcher contracts' python3 tests/sol-coreutils-check.py out/
 check 'grep PCRE2 and persistent state' python3 tests/sol-grep-check.py out/bash
 check 'ptybroker bounded streams and ownership' env TMPDIR=/tmp python3 tests/sol-ptybroker-streams.py --bash out/bash --output "$scratch/ptybroker-streams.json"
 check 'rsync isolated push parity' python3 tests/opus-rsync-check.py out/bash
+check 'rsync with the reference on the other side' python3 tests/rsync-pairs.py out/bash
+check 'rsync damaged streams' python3 tests/rsync-damage.py out/bash --seconds 20
 check 'rsync merged source deletion' python3 tests/astra-rsync-delete.py out/bash
 check 'sv owned readiness and backpressure' python3 tests/astra-sv-readiness.py out/bash
 check 'RTSP private loopback protocol' python3 tests/sol-rtspcat-loopback.py --binary out/bash --report "$scratch/rtspcat-native.json"
@@ -560,6 +562,7 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
   check 'ptybroker create under ASan+UBSan' bash tests/secreview-ptybroker-sanitize.sh out/bash
   check 'rsync sanitizer module' bash tests/opus-rsync-so.sh "$scratch/rsync-contracts.so" asan
   check 'rsync push under ASan+UBSan' python3 tests/opus-rsync-check.py out/bash --load "$scratch/rsync-contracts.so" --preload "$($CC -print-file-name=libasan.so)"
+  check 'rsync damaged streams under ASan+UBSan' python3 tests/rsync-damage.py out/bash --load "$scratch/rsync-contracts.so" --preload "$($CC -print-file-name=libasan.so)"
   check 'sv fault and sanitizer modules' bash tests/sol-sv-build-fixtures.sh "$scratch/sv-contracts"
   check 'sv native lifecycle and write faults' env SV_TEST_WRITE_SHIM="$scratch/sv-contracts/write-shim.so" python3 tests/sol-sv-check.py out/bash
   check 'sv lifecycle under ASan+UBSan' env BASH_ENV="$scratch/sv-contracts/asan-env.sh" LD_PRELOAD="$(cat "$scratch/sv-contracts/asan-library.txt")" ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 python3 tests/sol-sv-check.py out/bash
