@@ -34,6 +34,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt nsenter sh -c \"exit 3\"; t nsenter echo a b; t nsenter nosuch; t nsenter /etc/passwd; t nsenter --uts=/nosuch true; t nsenter --wd=/usr pwd; t nsenter --wd=/nosuch pwd; t nsenter -t 99999999 -u true\n"
+    },
+    {
+      "id": "of-a-process",
+      "kind": "parity",
+      "purpose": "Namespaces of a process, all through one descriptor.",
+      "requires": [
+        "nsenter"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in -U -m -n -u -i -p -C -a \"-m -n\" \"-a -U\" \"-U -r\"; do t nsenter -t $$ $o true; done; t nsenter -m true; t nsenter -N 5 true; t nsenter -t $$ true\n"
     }
   ]
 }

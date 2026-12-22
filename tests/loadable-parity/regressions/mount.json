@@ -58,6 +58,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir b\nt mount LABEL=nosuch b; t mount -U nosuch b; t mount -f -t tmpfs none b; t mount -f -v -t tmpfs none b; t mount -f -v --bind b b\n"
+    },
+    {
+      "id": "one-name",
+      "kind": "parity",
+      "purpose": "Options for binding and moving with only one name.",
+      "requires": [
+        "mount"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nW=$PWD; m () { t \"$@\" | sed \"s#$W#@#g\"; }; mkdir a b; : > f\nm mount --bind a; m mount -B f; m mount --rbind nosuch; m mount -M a; m mount --bind LABEL=x; m mount --bind --target a; m mount --bind --source a b; m mount --bind -t tmpfs a; m mount -f --bind a; m mount -f -v --bind a\nm mount -o bind a; m mount -o ro a; m mount -t tmpfs a; m mount a; m mount --make-shared nosuch; m mount -o remount,bind a; m mount --bind -r a\n"
     }
   ]
 }

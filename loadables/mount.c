@@ -80,9 +80,10 @@ struct mn_opts {
 };
 
 static struct {
-    int all, fake, fork, internal, labels, verbose, exact, once, force_fstab;
+    int all, fake, fork, internal, labels, verbose, exact, once, force_fstab, own_fstab;
     int from_fstab;                     /* the options of fstab: 0 ignore, 1 append, 2 prepend, 3 replace */
     const char *fstab, *types, *wanted, *prefix;
+    char *was;                          /* the source of what is remounted */
     char *options;
 } mn;
 
@@ -241,7 +242,9 @@ mn_failure (const char *source, const char *target, const char *type, const stru
         mn_more ();
         return MN_FAILED;
     }
-    if (geteuid ())
+    if (geteuid () && !source && access (target, F_OK) && errno == ENOENT)
+        builtin_error ("%s: mount point does not exist.", target);
+    else if (geteuid ())
         builtin_error ("%s: must be superuser to use mount.", target);
     else if (error == EPERM || error == EACCES)
         builtin_error ("%s: permission denied.", target);
@@ -591,6 +594,10 @@ mn_one (const char *given, const char *where, const char *type, const char *opti
             call = "open_tree";
         else if (!(o.op & MO_MOVE))
             call = mn_finish_flags (fd, &o, 0);
+    } else if (o.op & MO_REMOUNT && o.op & MO_BIND && !mn.was && !o.shares && !access (target, F_OK)
+               && !(o.set | o.clear | o.rset | o.rclear)) {
+        /* No mount, and nothing to change. */
+        return 0;
     } else if (o.op & MO_REMOUNT || !source) {
         fd = (int) syscall (MN_OPEN_TREE, AT_FDCWD, target, O_CLOEXEC);
         if (fd < 0)
@@ -669,7 +676,9 @@ bad:
 good:
     if (mn.verbose && !mn.all) {
         const char *s = source ? source : "none";
-        if (o.op & MO_REMOUNT)
+        if (o.op & MO_REMOUNT && o.op & MO_BIND)
+            printf ("mount: %s bound on %s.\n", mn.was ? mn.was : "(null)", target);
+        else if (o.op & MO_REMOUNT)
             printf ("mount: %s remounted.\n", target);
         else if (o.op & (MO_BIND | MO_RBIND))
             printf ("mount: %s bound on %s.\n", s, target);
@@ -785,6 +794,8 @@ static int
 mn_read_fstab (struct mt_table *t)
 {
     struct stat st;
+    if (!mn.own_fstab && access (mn.fstab, F_OK) && errno == ENOENT)
+        return 0;                       /* as an empty one */
     if (stat (mn.fstab, &st) || !(S_ISREG (st.st_mode) || S_ISDIR (st.st_mode)) || mt_read (t, mn.fstab, mn_bad_line)) {
         builtin_error ("%s: failed to parse", mn.fstab);
         return MN_USAGE;
@@ -818,6 +829,38 @@ mn_mounted (const struct mt_table *now, const char *source, const char *target)
     return found;
 }
 
+/* Whether the directory SOURCE is bound on TARGET: the mount there then
+   shows the same part of the same device as the one that SOURCE is in. */
+static int
+mn_bound (const struct mt_table *now, const char *source, const char *target)
+{
+    char *dir = mn_real (target), *from = mn_real (source);
+    const struct mt_row *in = NULL;
+    size_t length = 0;
+    int found = 0;
+    for (size_t i = 0; i < now->count; i++) {
+        const char *t = now->row[i].target;
+        size_t n = !strcmp (t, "/") ? 0 : strlen (t);
+        if ((!in || n >= length) && !strncmp (t, from, n) && (from[n] == '/' || !from[n])) {
+            in = &now->row[i];
+            length = n;
+        }
+    }
+    if (in) {
+        const char *root = !strcmp (in->root, "/") ? "" : in->root, *rest = !strcmp (from + length, "/") ? "" : from + length;
+        size_t n = strlen (root);
+        for (size_t i = 0; !found && i < now->count; i++) {
+            const struct mt_row *r = &now->row[i];
+            const char *there = !strcmp (r->root, "/") ? "" : r->root;
+            found = !strcmp (r->target, dir) && r->major == in->major && r->minor == in->minor && !strncmp (there, root, n)
+                    && !strcmp (there + n, rest);
+        }
+    }
+    free (dir);
+    free (from);
+    return found;
+}
+
 static int
 mn_all (void)
 {
@@ -833,7 +876,8 @@ mn_all (void)
             || mt_has_option (r->vfs, "noauto", 6) || !strcmp (r->target, "/")
             || !mt_type_wanted (r->type, mn.types) || !mt_options_wanted (r->vfs, mn.wanted))
             state = "ignored";
-        else if (mn_mounted (&now, r->source, r->target))
+        else if (mt_has_option (r->vfs, "bind", 4) || mt_has_option (r->vfs, "rbind", 5)
+                 ? mn_bound (&now, r->source, r->target) : mn_mounted (&now, r->source, r->target))
             state = "already mounted";
         if (!state) {
             char *all = mn_merge (r->vfs);
@@ -879,7 +923,7 @@ mn_from_table (const char *source, const char *target)
     char *real = mn_real (name);
     if (rc)
         return rc;
-    if (geteuid ())
+    if (geteuid () && !mn.options && !mn.types)
         name = real;
     for (int by_source = 0; by_source < 2 && !found; by_source++)
         for (size_t i = 0; i < t.count && !found; i++) {
@@ -895,6 +939,7 @@ mn_from_table (const char *source, const char *target)
                 found = &t.row[i];
         if (found) {
             char *all = NULL;
+            mn.was = found->source;
             mn_join (&all, found->super);
             mn_join (&all, found->vfs);
             rc = mn_one (NULL, found->target, found->type, mn_merge (all));
@@ -1017,7 +1062,7 @@ mn_command (void)
         case 'r': mn_join (&mn.options, "ro"); break;
         case 'w': mn_join (&mn.options, "rw"); break;
         case 't': mn.types = g.optarg; break;
-        case 'T': mn.fstab = g.optarg; break;
+        case 'T': mn.fstab = g.optarg; mn.own_fstab = 1; break;
         case 'N': space = g.optarg; break;
         case 'v': mn.verbose = 1; break;
         case ML_SOURCE: source = g.optarg; break;
@@ -1072,6 +1117,27 @@ mn_command (void)
         builtin_error ("bad usage");
         bos_try_help (mn_prog);
         return MN_USAGE;
+    }
+    if (op && (source || mn.types)) {
+        builtin_error ("bad usage");
+        bos_try_help (mn_prog);
+        return MN_USAGE;
+    }
+    if (op && n + (target != NULL) == 1 && kr_tag (target ? target : name[0]) < 0) {
+        /* --bind and the others need two names; fstab is not searched. */
+        const char *real = mn_real (target ? target : name[0]);
+        struct mt_table t = { 0 };
+        int rc = mn.own_fstab ? mn_read_fstab (&t) : 0;
+        mt_free (&t);
+        if (rc)
+            return rc;
+        if (!mn.fake) {
+            builtin_error ("%s: mount failed: %s.", real, strerror (EINVAL));
+            return MN_USAGE;
+        }
+        if (mn.verbose)
+            printf ("mount: (null) bound on %s.\n", real);
+        return 0;
     }
     if (n == 2) {
         source = name[0];

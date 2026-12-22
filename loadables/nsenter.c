@@ -87,7 +87,7 @@ ne_join_cgroup (void)
     snprintf (path, sizeof path, "/sys/fs/cgroup%s/cgroup.procs", own);
     fd = open (path, O_WRONLY | O_CLOEXEC);
     if (fd < 0)
-        ne_end ("failed to open %s: %s", path, strerror (errno));
+        ne_end ("failed to open cgroup.procs: %s", strerror (errno));
     int k = snprintf (number, sizeof number, "%ld", (long) getpid ());
     if (write (fd, number, (size_t) k) != k)
         ne_end ("failed to join cgroup %s: %s", path, strerror (errno));
@@ -162,6 +162,9 @@ ne_main (int argc, char **unused)
             _exit (bos_finish_output (0));
         }
     }
+    /* What belongs to the target is entered through one descriptor for the
+       process; that needs no right to read its /proc entries. */
+    int pid_fd = ne_target ? (int) syscall (434 /* pidfd_open */, (pid_t) ne_target, 0) : -1;
     if (all)
         for (int i = 0; i < NR_COUNT; i++) {
             char theirs[64], ours[64];
@@ -170,9 +173,9 @@ ne_main (int argc, char **unused)
                 continue;
             snprintf (theirs, sizeof theirs, "/proc/%ld/%s", ne_target, nr_spaces[i].file);
             snprintf (ours, sizeof ours, "/proc/self/%s", nr_spaces[i].file);
-            if (stat (theirs, &a)) {
-                if (errno == ENOENT && i != NR_USER)
-                    continue;
+            if (stat (i == NR_USER ? theirs : ours, &a)) {
+                if (i != NR_USER)
+                    continue;           /* the kernel has no such namespaces */
                 ne_end ("stat of %s failed: %s", theirs, strerror (errno));
             }
             /* The user namespace cannot be entered a second time. */
@@ -180,7 +183,7 @@ ne_main (int argc, char **unused)
             any = 1;
         }
     for (int i = 0; i < NR_COUNT; i++) {
-        fd[i] = wanted[i] ? ne_open (given[i], nr_spaces[i].file, NULL) : -1;
+        fd[i] = wanted[i] && (given[i] || pid_fd < 0) ? ne_open (given[i], nr_spaces[i].file, NULL) : -1;
         any |= wanted[i];
     }
     if (parent) {
@@ -201,7 +204,6 @@ ne_main (int argc, char **unused)
     if (socket_fd >= 0) {
         if (!ne_target)
             ne_end ("no target PID specified");
-        int pid_fd = (int) syscall (434 /* pidfd_open */, (pid_t) ne_target, 0);
         int copy = pid_fd < 0 ? -1 : (int) syscall (438 /* pidfd_getfd */, pid_fd, (int) socket_fd, 0);
         if (copy < 0)
             nr_fail ("cannot duplicate file descriptor of the target");
@@ -211,6 +213,8 @@ ne_main (int argc, char **unused)
         given[NR_NET] = "";
         wanted[NR_NET] = any = 1;
     }
+    if (cgroup)
+        ne_join_cgroup ();
     if (!any)
         ne_end ("no namespace specified");
     if (own_uid || own_gid) {
@@ -224,8 +228,6 @@ ne_main (int argc, char **unused)
         uid = own_uid ? (long) st.st_uid : uid;
         gid = own_gid ? (long) st.st_gid : gid;
     }
-    if (cgroup)
-        ne_join_cgroup ();
 
     /* All at once where they are those of one process; that needs rights only
        in its user namespace. */
@@ -233,17 +235,15 @@ ne_main (int argc, char **unused)
     for (int i = 0; i < NR_COUNT; i++)
         if (wanted[i] && !given[i])
             flags |= nr_spaces[i].flag;
-    if (flags) {
-        int pid_fd = (int) syscall (434 /* pidfd_open */, (pid_t) ne_target, 0);
-        if (pid_fd >= 0 && !setns (pid_fd, flags)) {
-            for (int i = 0; i < NR_COUNT; i++)
-                if (flags & nr_spaces[i].flag)
-                    wanted[i] = -1;
-        } else if (pid_fd >= 0 && errno != EINVAL)
+    if (flags && pid_fd >= 0) {
+        if (setns (pid_fd, flags))
             nr_fail ("reassociate to namespaces failed");
-        if (pid_fd >= 0)
-            close (pid_fd);
+        for (int i = 0; i < NR_COUNT; i++)
+            if (flags & nr_spaces[i].flag)
+                wanted[i] = -1;
     }
+    if (pid_fd >= 0)
+        close (pid_fd);
     /* One by one: the user namespace first when that is allowed, else last. */
     int late = 0;
     for (int i = 0; i <= NR_COUNT; i++) {

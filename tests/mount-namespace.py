@@ -22,7 +22,7 @@ t mount -r -t ramfs none b; t mount -o remount,rw,noexec b; l; t umount b
 printf 'none %s ramfs nofail 0 0\nnone %s ramfs noauto 0 0\nbad line\nnone swap swap sw 0 0\n' "$W/b" "$W/c" > tab
 t mount -a -T tab; t mount -a -T tab; t mount -T tab "$W/c"; l; t umount b c
 M -t ramfs one b; M -t ramfs one c; t umount -v -A one; l; mkdir -p b/s; t umount -v b
-M -t ramfs x b; mkdir b/s b/t; M -t ramfs y b/s; M -t ramfs y b/t; t umount b; t umount -q b; t umount -v -R b; l
+M -t ramfs x b; mkdir b/s b/t; M -t ramfs y b/s; M -t ramfs y b/t; t umount b; t umount -q b; t umount -v -R b | sort; l
 M -t ramfs one b; t umount -v lb; M -t ramfs one b; t umount -v "$W/./b/"; M -t ramfs one b
 exec 5< b; t umount b; t umount -r -v b; l; t umount -l -v b; exec 5<&-
 t umount a b nosuch; t umount file/x; t umount ''; t umount -t ramfs b

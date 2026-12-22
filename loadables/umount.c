@@ -171,10 +171,20 @@ um_unknown (const char *name)
 static int
 um_tree (struct mt_table *t, struct mt_row *r)
 {
+    /* From the highest number down. The kernel gives a number out again, so
+       that is not always the reverse order of the table. */
     int rc = 0;
-    for (size_t i = t->count; !rc && i-- > 0;)
-        if (t->row[i].parent == r->id && t->row[i].id != r->id)
-            rc = um_tree (t, &t->row[i]);
+    for (int last = INT_MAX;;) {
+        struct mt_row *next = NULL;
+        for (size_t i = 0; i < t->count; i++) {
+            struct mt_row *c = &t->row[i];
+            if (c->parent == r->id && c->id != r->id && c->id < last && (!next || c->id > next->id))
+                next = c;
+        }
+        if (!next || (rc = um_tree (t, next)))
+            break;
+        last = next->id;
+    }
     return rc ? rc : um_one (r->target, r, 0);
 }
 
