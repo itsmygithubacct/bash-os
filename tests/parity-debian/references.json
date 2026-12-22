@@ -3324,6 +3324,16 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lsipc"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

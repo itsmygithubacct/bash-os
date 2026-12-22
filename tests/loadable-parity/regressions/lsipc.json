@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "lsipc",
+  "reference": "The same script runs with the lsipc of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Limits, views without objects, and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Objects of the system are not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "views",
+      "kind": "parity",
+      "purpose": "Limits of the system, missing objects and refusals.",
+      "requires": [
+        "lsipc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '-o RESOURCE,DESCRIPTION' '--noheadings -r -o RESOURCE,DESCRIPTION' '-J -o RESOURCE'; do t lsipc $o; done\nfor o in '-m -i 999999999' '-q -i 999999999' '-s -i 999999999' '-m -i x' '-Q -N /nosuch' '-M -N nosuch' '-i 1' '-m -q -i 1' '-o x' '-m -o x' '-J -r' '-J -e' x -x -H; do t lsipc $o; done\n"
+    }
+  ]
+}
