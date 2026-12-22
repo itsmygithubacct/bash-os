@@ -48,6 +48,10 @@ Use `-v` to see per-input results, including warnings about input retention
 with `--rm -c` and the loss of filenames with several inputs on stdout.
 `-vv` adds the thread count, stream choices and automatic sparse decisions.
 
+Decoding shows progress on a terminal at the normal display level or
+higher. `--progress` also shows it when stderr is redirected and `--no-progress`
+disables the updates. `-qq` remains silent even with `--progress`.
+
 Testing checks the same frames and discards the decoded bytes. Among
 `-d`, `-z`, `-l` and `-t`, the last operation wins, even inside a single
 short option group.

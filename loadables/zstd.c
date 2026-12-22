@@ -111,6 +111,8 @@ static int zs_display = 2;
    wrote, the run's totals, and how many inputs the run has. */
 static unsigned long long zs_last_in, zs_last_out, zs_tot_in, zs_tot_out;
 static int zs_tot_files, zs_nfiles, zs_passed;
+static int zs_progress, zs_current;
+static double zs_next_update;
 
 /* The files of this run: the operands, less the symbolic links zstd skips
    and with -r the files below each directory. */
@@ -670,6 +672,8 @@ done:
   return rc;
 }
 
+static void zs_update (const char *, enum zs_format, unsigned long long);
+
 static int
 zs_stream (int input, int output, int decompress, int level, int pass_through, int no_content_size,
            int check, long long pledged, const char *src, const char *target, enum zs_format format, int sparse)
@@ -681,7 +685,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   struct zs_sparse holes = { .enabled = decompress && sparse > 0 };
   size_t capacity = decompress ? ZSTD_DStreamInSize () : ZS_CHUNK;
   int rc = -1, eof = 0;
-  unsigned long long consumed = 0, produced = 0;
+  unsigned long long consumed = 0, produced = 0, frame_out = 0;
   unsigned char hdr[18]; size_t hdr_len = 0; int hdr_want = decompress;
   zs_passed = 0;
   in = malloc (capacity); out = malloc (ZS_CHUNK);
@@ -784,6 +788,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
                 }
               if (zs_decoder_start (&decoder, in + ib.pos, left, src, pass_through) < 0)
                 { rc = -1; goto done; }
+              frame_out = produced;
               hdr_want = decoder.format == ZS_ZSTD;
               hdr_len = 0;
             }
@@ -812,6 +817,10 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               if (more < 0) { rc = -1; goto done; }
               r = (size_t) more;
             }
+          if (zs_progress && decoder.format == ZS_ZSTD)
+            zs_update (src, decoder.format, produced);
+          else if (zs_progress && decoder.format == ZS_LZ4 && ob.pos)
+            zs_update (src, decoder.format, produced + ob.pos - frame_out);
           if ((rc = zs_store (&holes, output, out, ob.pos, target)) < 0) goto done;
           produced += ob.pos;
           if (decompress && r == 0) zs_decoder_end (&decoder);
@@ -942,6 +951,38 @@ zs_human (unsigned long long n, int *prec, double *v, const char **unit)
   *prec = x >= 100 || (unsigned long long) x == n ? 0 : x >= 10 ? 1 : x > 1 ? 2 : 3;
 }
 
+static double
+zs_now (void)
+{
+  struct timespec ts;
+  clock_gettime (CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Report the current native frame offset or the bytes emitted by the
+   current LZ4 frame. At -vv the CLI shows each decoder step. */
+static void
+zs_update (const char *src, enum zs_format format, unsigned long long bytes)
+{
+  double now = zs_now (), amount;
+  const char *unit;
+  int prec;
+  if (zs_display < 4 && now < zs_next_update) return;
+  zs_next_update = now + 1.0 / 6;
+  if (zs_display < 4 && strlen (src) > 20) src += strlen (src) - 20;
+  zs_human (bytes, &prec, &amount, &unit);
+  if (format == ZS_LZ4) fprintf (stderr, "\rDecompressed : %.*f%s  ", prec, amount, unit);
+  else if (zs_nfiles == 1) fprintf (stderr, "\r%-20s : %.*f%s...     ", src, prec, amount, unit);
+  else fprintf (stderr, "\rDecompress: %2d/%2d files. Current: %s : %.*f%s...    ",
+                zs_current, zs_nfiles, src, prec, amount, unit);
+}
+
+static void
+zs_clear_progress (void)
+{
+  if (zs_progress) fprintf (stderr, "\r%79s\r", "");
+}
+
 /* The line zstd 1.5.7 prints on stderr for each input it finishes, from
    display level 2 when the run has one input and from -v with several:
    "f                    : 43.36%   (  47.7 KiB =>   20.7 KiB, f.zst) " or
@@ -952,7 +993,9 @@ zs_summary_one (const char *src, int decompress, const char *dst)
 {
   int pi, po; double vi, vo; const char *ui, *uo;
   zs_tot_in += zs_last_in; zs_tot_out += zs_last_out; zs_tot_files++;
-  if (zs_passed || zs_display < 2 || (zs_nfiles > 1 && zs_display < 3)) return;
+  if (zs_passed || (zs_display < 2 && !zs_progress)) return;
+  zs_clear_progress ();
+  if (zs_nfiles > 1 && zs_display < 3) return;
   if (decompress) { fprintf (stderr, "%-20s: %llu bytes \n", src, zs_last_out); return; }
   zs_human (zs_last_in, &pi, &vi, &ui);
   zs_human (zs_last_out, &po, &vo, &uo);
@@ -968,7 +1011,8 @@ static void
 zs_summary_total (int decompress)
 {
   int pi, po; double vi, vo; const char *ui, *uo;
-  if (zs_nfiles <= 1 || zs_tot_files < 1 || zs_display < 2) return;
+  if (zs_nfiles <= 1 || zs_tot_files < 1 || (zs_display < 2 && !zs_progress)) return;
+  zs_clear_progress ();
   if (decompress)
     {
       fprintf (stderr, "%d files decompressed : %6llu bytes total \n", zs_tot_files, zs_tot_out);
@@ -1346,6 +1390,7 @@ zs_concat (const struct zs_opts *o)
   for (int i = 0; i < zs_nnames; i++)
     {
       const char *src = zs_names[i]; int stdin_src = src == zs_stdin_arg, in, r;
+      zs_current = i + 1;
       if ((in = zs_open_input (src, &st)) < 0) { status = EXECUTION_FAILURE; continue; }
       done++;
       r = zs_stream (in, out.fd, o->decompress, o->level, o->decompress && o->pass_through > 0, o->no_content_size, o->check,
@@ -1700,6 +1745,7 @@ zs_help (void)
           "  --long[=#], --zstd=..., -T#, -M#\n"
           "                    window, parameters, threads and memory limit\n"
           "  -C, --[no-]check  write or verify zstd checksums\n"
+          "  --[no-]progress   turn decoder progress messages on or off\n"
           "  -q, -v            fewer or more messages\n"
           "  -T#, --threads=#, --single-thread  choose the requested worker count\n"
           "  -h, -H, --help    this help\n"
@@ -1794,14 +1840,6 @@ zs_same_names (int n)
   free (base);
 }
 
-static double
-zs_bench_time (void)
-{
-  struct timespec ts;
-  clock_gettime (CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
 static int
 zs_benchmark (int first, int last, unsigned seconds)
 {
@@ -1832,14 +1870,14 @@ zs_benchmark (int first, int last, unsigned seconds)
           size_t size;
           do
             {
-              double start = zs_bench_time ();
+              double start = zs_now ();
               size = ZSTD_compress (encoded, capacity, src, len, level);
-              double middle = zs_bench_time ();
+              double middle = zs_now ();
               if (ZSTD_isError (size) ||
                   ZSTD_decompress (decoded, len, encoded, size) != len)
                 break;
               enc += middle - start;
-              dec += zs_bench_time () - middle;
+              dec += zs_now () - middle;
               iterations++;
             }
           while (enc + dec < seconds);
@@ -1871,7 +1909,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
      and returns (r86-a3-001). */
-  int display = cat_mode ? 1 : 2, benchmark = 0;
+  int display = cat_mode ? 1 : 2, benchmark = 0, progress = 0;
   unsigned threads = 1;
   int single_thread = 0, thread_option = 0, logical = 0;
   const char *encode_tuning = NULL;
@@ -1924,6 +1962,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         { list_mode = o.test = 0; o.decompress = 1; continue; }
       if (strcmp (w, "--compress") == 0) { list_mode = o.test = o.decompress = 0; continue; }
       if (strcmp (w, "--quiet") == 0) { o.quiet = 1; display--; continue; }
+      if (!strcmp (w, "--progress")) { progress = 1; continue; }
+      if (!strcmp (w, "--no-progress")) { progress = -1; continue; }
       if (strcmp (w, "--no-content-size") == 0) { o.no_content_size = 1; continue; }
       if (strcmp (w, "--content-size") == 0) { o.no_content_size = 0; continue; }
       if (strcmp (w, "--check") == 0) { o.check = 1; continue; }
@@ -2205,6 +2245,9 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       && (o.to_stdout || (o.outname && !strcmp (o.outname, "-"))
           || (!o.outname && (nfiles == 0 || (nfiles == 1 && zs_stdin_input)))))
     zs_display = 1;
+  zs_progress = zs_display >= 1 && (progress > 0 ||
+                (!progress && (o.decompress || o.test) && zs_display >= 2 && isatty (STDERR_FILENO)));
+  zs_next_update = 0;
   if (display >= 3 && !list_mode) zs_welcome ();
   if (threads > 1 && o.decompress && !o.test && !list_mode && display >= 2)
     fprintf (stderr, "Warning : decompression does not support multi-threading\n");
@@ -2333,7 +2376,10 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
     {
       int r = 0;
       for (int i = 0; r >= -1 && i < (nfiles ? nfiles : 1); i++)
-        if ((r = zs_one (nfiles ? zs_names[i] : zs_stdin_arg, &o)) < 0) status = -r;
+        {
+          zs_current = i + 1;
+          if ((r = zs_one (nfiles ? zs_names[i] : zs_stdin_arg, &o)) < 0) status = -r;
+        }
       if (r >= -1 && o.output_dir && !o.mirror && nfiles > 1) zs_same_names (nfiles);
       if (r >= -1) zs_summary_total (o.decompress || o.test);
     }
@@ -2378,6 +2424,7 @@ char *zstd_doc[] = {
   "  -lv          per-file details: frames, window, sizes, checksum",
   "  -f           overwrite an existing target",
   "  -k, --rm     keep (the default) or remove the source after success",
+  "  --[no-]progress  turn decoder progress messages on or off",
   "  -q, -v       quieter or more verbose. Each finished file is reported",
   "               on stderr (one total for several; with -c only with -v);",
   "               -q prints only errors",

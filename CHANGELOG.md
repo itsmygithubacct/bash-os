@@ -85,6 +85,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd -d` and `-t` show progress on a terminal and honor `--progress` and `--no-progress` on redirected streams.
 - Verbose `zstd` decoding describes standard streams, sparse output and the effect of concatenating several files on stdout.
 - Automatic sparse output in `zstd -d` now uses the destination type before opening the file, including when replacing an existing regular file.
 - `zstd -d` accepts long thread and scheduling options, including `--threads` and `--single-thread`. Automatic worker selection no longer triggers a multithreading warning.

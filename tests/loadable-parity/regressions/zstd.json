@@ -31,7 +31,8 @@
     "Keep the last operation in groups that include --test or --list.",
     "Recognize decoder scheduling options and the warning for a requested worker count above one.",
     "Determine the automatic sparse setting from the original destination.",
-    "Report stream choices and concatenation warnings with verbose decoding."
+    "Report stream choices and concatenation warnings with verbose decoding.",
+    "Handle forced, suppressed and redirected progress in test and decode modes."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -806,6 +807,17 @@
       ],
       "script": "printf 'abc\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\nprintf 'def\\n' | /usr/bin/zstd -qc --format=lzma > b.lzma\nzstd -dcvv --rm a.gz b.lzma\nzstd -dvv - < a.gz\nzstd -tvv a.gz - < b.lzma\nzstd -dvv a.gz b.lzma\nzstd -dfvv -o named a.gz b.lzma\nzstd -dcvv --no-sparse missing",
       "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "decode-progress",
+      "kind": "parity",
+      "purpose": "Compare progress lines for each kind of input, redirected output, totals and quiet modes.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "for fmt in gzip lzma xz lz4 zstd; do\n  printf 'data' | /usr/bin/zstd --format=\"$fmt\" -qc > \"$fmt\"\n  zstd -dc --progress \"$fmt\"\n  zstd -t --no-progress \"$fmt\"\ndone\nzstd --progress -dc gzip lzma xz\nzstd --progress -tq gzip\nzstd -tqq --progress xz\nzstd --progress --no-progress -dc lz4\nzstd -dc --no-progress --progress gzip",
+      "expected_status": 0,
       "stderr": "exact"
     }
   ]
