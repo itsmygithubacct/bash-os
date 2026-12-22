@@ -282,6 +282,8 @@ struct op_view {
     const char *pass, *passout;
     int info, nokeys, nocerts, clcerts, cacerts;
     int bad_cipher;                     /* one that cannot encrypt a key */
+    struct ok_key *to_key;              /* where op_unpack collects, in place of output */
+    struct ox_list *to_certs;
     const struct oc_cipher *cipher;     /* NULL to write keys as they are */
 };
 
@@ -341,6 +343,13 @@ op_show_key (struct ok_der data, const struct op_view *v)
         ok_next (&rest, &x, NULL);
         if (rest.n && rest.p[0] == 0xa0 && (ok_take (&rest, 0xa0, &attributes) < 0 || !op_good_attributes (attributes)))
             attributes = (struct ok_der) { NULL, 0 };
+        if (v->to_key) {
+            if (!v->to_key->type) {
+                *v->to_key = key;
+                ok_key_init (&key);
+            }
+            return 0;
+        }
         op_show_attributes ("Key Attributes", attributes);
         if (!v->bad_cipher)
             status = ok_write (&key, OW_PRIVATE, 0, v->cipher, v->passout) < 0 ? -1 : 0;
@@ -349,8 +358,39 @@ op_show_key (struct ok_der data, const struct op_view *v)
     return status;
 }
 
+/* The name and the identifier of a certificate, as those in a TRUSTED
+   CERTIFICATE are kept. */
+static void
+op_keep_attributes (struct ox_cert *c, struct ok_der set)
+{
+    struct ok_der name = { NULL, 0 }, id = { NULL, 0 }, one, oid, values, x;
+    while (set.n) {
+        ok_take (&set, OK_SEQUENCE, &one);
+        ok_take (&one, OK_OID, &oid);
+        if (ok_take (&one, OA_SET, &values) < 0)
+            continue;
+        if (OK_IS (oid, OP_OID_KEYID) && !ok_take (&values, OK_OCTETS, &x))
+            id = x;
+        else if (OK_IS (oid, OP_OID_FNAME) && !ok_take (&values, 30, &x))
+            name = x;
+    }
+    if (!name.p && !id.p)
+        return;
+    ok_free (&c->aux);
+    if (name.p) {
+        struct ok_buf text = { 0 };
+        for (size_t i = 0; i + 1 < name.n; i += 2)
+            oa_put_utf8 (&text, name.p[i] << 8 | name.p[i + 1]);
+        ok_put_tlv (&c->aux, 12, text.p, text.n);
+        ok_free (&text);
+    }
+    if (id.p)
+        ok_put_tlv (&c->aux, OK_OCTETS, id.p, id.n);
+    ok_wrap (&c->aux, 0, OK_SEQUENCE);
+}
+
 static int
-op_show_cert (struct ok_der value)
+op_show_cert (struct ok_der value, struct ok_der attributes, const struct op_view *v)
 {
     struct ok_der seq, oid, wrap, data;
     struct ox_cert cert;
@@ -360,6 +400,16 @@ op_show_cert (struct ok_der value)
         return 0;
     if (ok_take (&seq, 0xa0, &wrap) < 0 || ok_take (&wrap, OK_OCTETS, &data) < 0 || ox_cert_parse (&cert, data.p, data.n, 0))
         return -1;
+    if (v->to_certs) {
+        /* The one that belongs to the key comes first. */
+        struct ox_list *l = v->to_certs;
+        int at = op_has_id (attributes) ? 0 : l->n;
+        op_keep_attributes (&cert, attributes);
+        l->c = xrealloc (l->c, (l->n + 1) * sizeof *l->c);
+        memmove (l->c + at + 1, l->c + at, (l->n++ - at) * sizeof *l->c);
+        l->c[at] = cert;
+        return 0;
+    }
     oz_show_name ("subject", cert.subject, OX_DEFAULT);
     oz_show_name ("issuer", cert.issuer, OX_DEFAULT);
     struct ok_buf der = { 0 };
@@ -378,13 +428,17 @@ op_show_bag (const struct op_bag *b, const struct op_view *v)
     struct ok_der value = b->value, body, x;
     char number[300];
     int status = 0;
+    if ((v->to_key || v->to_certs) && b->kind != OP_BAG_KEY && b->kind != OP_BAG_SHROUDED && b->kind != OP_BAG_CERT &&
+        b->kind != OP_BAG_SAFE)
+        return 0;
     switch (b->kind) {
     case OP_BAG_KEY:
         if (v->info)
             fputs ("Key bag\n", stderr);
         if (v->nokeys)
             return 0;
-        op_show_attributes ("Bag Attributes", b->attributes);
+        if (!v->to_key)
+            op_show_attributes ("Bag Attributes", b->attributes);
         return op_show_key (value, v);
     case OP_BAG_SHROUDED: {
         struct ow_pbe p;
@@ -395,7 +449,8 @@ op_show_bag (const struct op_bag *b, const struct op_view *v)
             fprintf (stderr, "Shrouded Keybag: %s\n", known ? p.text : "");
         if (v->nokeys)
             return 0;
-        op_show_attributes ("Bag Attributes", b->attributes);
+        if (!v->to_key)
+            op_show_attributes ("Bag Attributes", b->attributes);
         if (!known || ok_take (&body, OK_OCTETS, &x) < 0 || ow_crypt (&plain, &p, v->pass, 0, x.p, x.n) < 0)
             status = -1;
         else {
@@ -412,8 +467,9 @@ op_show_bag (const struct op_bag *b, const struct op_view *v)
         int own = op_has_id (b->attributes);
         if (v->nocerts || (own ? v->cacerts : v->clcerts))
             return 0;
-        op_show_attributes ("Bag Attributes", b->attributes);
-        return op_show_cert (value);
+        if (!v->to_certs)
+            op_show_attributes ("Bag Attributes", b->attributes);
+        return op_show_cert (value, b->attributes, v);
     }
     case OP_BAG_SECRET: {
         struct ok_der oid;
@@ -430,7 +486,8 @@ op_show_bag (const struct op_bag *b, const struct op_view *v)
     case OP_BAG_SAFE:
         if (v->info)
             fputs ("Safe Contents bag\n", stderr);
-        op_show_attributes ("Bag Attributes", b->attributes);
+        if (!v->to_key && !v->to_certs)
+            op_show_attributes ("Bag Attributes", b->attributes);
         return op_show_safe (value, v);
     default: {
         const char *name = oa_object (b->oid, OA_FULL, number, sizeof number);
@@ -564,24 +621,62 @@ op_older_password (const char *pass)
     return (char *) b.p;
 }
 
+/* Take apart the outer form: AUTH is what the MAC protects. */
+static int
+op_outside (struct ok_der top, struct ok_der *auth, struct op_mac *mac)
+{
+    struct ok_der body, part, oid, wrap, x;
+    long version;
+    return ok_take (&top, OK_SEQUENCE, &body) < 0 || ok_take_small (&body, &version) < 0 || ok_take (&body, OK_SEQUENCE, &part) < 0 ||
+           ok_take (&part, OK_OID, &oid) < 0 || !OK_IS (oid, OP_OID_DATA) || ok_take (&part, 0xa0, &wrap) < 0 ||
+           ok_take (&wrap, OK_OCTETS, auth) < 0 || wrap.n || part.n ||
+           (body.n && (ok_take (&body, OK_SEQUENCE, &x) < 0 || body.n || op_take_mac (x, mac) < 0)) ? -1 : 0;
+}
+
+static int
+op_unpack (const struct ok_buf *all, char **password, struct ok_key *k, struct ox_list *l)
+{
+    struct ok_buf held = { 0 }, tidy = { 0 };
+    struct ok_der top = op_tidy ((struct ok_der) { all->p, all->n }, &held), auth;
+    struct op_mac mac = { 0 };
+    struct op_view v = { .pass = "", .to_key = k, .to_certs = l, .nokeys = !k, .nocerts = !l };
+    int status = op_outside (top, &auth, &mac);
+    if (!status && mac.there) {
+        /* First without a password. */
+        if (!op_mac_fits (&mac, "", auth)) {
+            if (op_mac_fits (&mac, NULL, auth))
+                v.pass = NULL;
+            else if (!(v.pass = ok_need_password (password, "PKCS12 import pass phrase")) || !op_mac_fits (&mac, v.pass, auth))
+                goto done;
+        }
+        status = op_show_all (op_tidy (auth, &tidy), &v) >= 0;
+        if (!status && k) {
+            ok_key_free (k);
+            ok_key_init (k);
+        }
+        if (!status && l)
+            ox_list_free (l);
+    }
+done:
+    ok_free (&held);
+    ok_free (&tidy);
+    return status;
+}
+
 static int
 op_import (const char *in_name, const char *out_name, const char *mac_pass, int two, int check, struct op_view *v)
 {
     struct ok_buf all = { 0 }, held = { 0 }, tidy = { 0 };
     char *asked = NULL, *asked_mac = NULL, *older = NULL;
     int status = 1;
-    long version;
-    struct ok_der top, body, part, oid, wrap, auth, inner, x;
+    struct ok_der top, auth, inner;
     struct op_mac mac = { 0 };
     if (op_read_file (in_name, &all) < 0) {
         ok_free (&all);
         return 1;
     }
     top = op_tidy ((struct ok_der) { all.p, all.n }, &held);
-    if (ok_take (&top, OK_SEQUENCE, &body) < 0 || ok_take_small (&body, &version) < 0 || ok_take (&body, OK_SEQUENCE, &part) < 0 ||
-        ok_take (&part, OK_OID, &oid) < 0 || !OK_IS (oid, OP_OID_DATA) || ok_take (&part, 0xa0, &wrap) < 0 ||
-        ok_take (&wrap, OK_OCTETS, &auth) < 0 || wrap.n || part.n ||
-        (body.n && (ok_take (&body, OK_SEQUENCE, &x) < 0 || body.n || op_take_mac (x, &mac) < 0))) {
+    if (op_outside (top, &auth, &mac) < 0) {
         fputs ("pkcs12:error: this is no PKCS#12 file\n", stderr);
         goto done;
     }

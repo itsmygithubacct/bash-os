@@ -376,6 +376,7 @@ oz_run (struct oz_state *z)
         oz_show_name ("subject", c->subject, view.names);
         os_out = before;
     } else if (!new) {
+        ox_password = z->password;
         if (ox_load (in, in_form, 1, "certificate", &z->input) < 0)
             return 1;
         c = z->input.c;

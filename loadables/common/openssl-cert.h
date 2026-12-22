@@ -1810,6 +1810,9 @@ ox_list_free (struct ox_list *l)
     memset (l, 0, sizeof *l);
 }
 
+/* Where x509 has the password from, for a PKCS#12 file. */
+static const char *ox_password;
+
 /* Add the certificates in F to L, at most MOST of them. -1 after a failure to
    read. */
 static int
@@ -1838,6 +1841,18 @@ ox_read_certs (FILE *f, int form, int most, struct ox_list *l)
     if (l->n == before && form != OF_PEM && !ox_cert_parse (&c, all.p, all.n, 1)) {
         l->c = xrealloc (l->c, (l->n + 1) * sizeof *l->c);
         l->c[l->n++] = c;
+    }
+    if (l->n == before && form != OF_PEM && all.n) {
+        struct ox_list found = { 0 };
+        char *password = ox_password ? savestring (ox_password) : NULL;
+        if (op_unpack (&all, &password, NULL, &found) > 0)
+            for (int i = 0; i < found.n && i < most; i++) {
+                l->c = xrealloc (l->c, (l->n + 1) * sizeof *l->c);
+                l->c[l->n++] = found.c[i];
+                memset (&found.c[i], 0, sizeof found.c[i]);
+            }
+        ox_list_free (&found);
+        free (password);
     }
     ok_free (&all);
     return l->n - before;

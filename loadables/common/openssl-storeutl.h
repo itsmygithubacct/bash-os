@@ -164,9 +164,32 @@ or_store_list (struct or_store *s, const char *name, int indent)
             ok_free (&block.der);
         }
         if (!blocks && all.n) {
-            int good = or_store_one (s, indent, 0, "", &all, name);
-            n = good == 1;
-            failed = !good;
+            struct ok_key key;
+            struct ox_list certs = { 0 };
+            ok_key_init (&key);
+            int open = op_unpack (&all, &s->password, &key, &certs);
+            if (open < 0) {
+                int good = or_store_one (s, indent, 0, "", &all, name);
+                n = good == 1;
+                failed = !good;
+            }
+            if (open > 0 && key.type && (!s->only || s->only == OST_KEYS)) {
+                or_store_head (indent, n++, "Pkey", NULL);
+                if (s->text)
+                    ok_show (&key, 1, 0);
+                if (!s->noout)
+                    ok_write (&key, OW_PRIVATE, 0, NULL, NULL);
+            }
+            for (int i = 0; open > 0 && i < certs.n && (!s->only || s->only == OST_CERTS); i++) {
+                or_store_head (indent, n++, "Certificate", NULL);
+                if (s->text)
+                    ox_show_cert (&certs.c[i], 0, 0);
+                if (!s->noout)
+                    o7_write_block ("CERTIFICATE", &certs.c[i].der);
+            }
+            failed |= !open;
+            ok_key_free (&key);
+            ox_list_free (&certs);
         }
         ok_free (&all);
     }
@@ -182,7 +205,7 @@ static int
 os_storeutl (void)
 {
     struct or_store s = { 0 };
-    const char *out = NULL, *passin = NULL, *subject = NULL, *issuer = NULL, *serial = NULL;
+    const char *word = NULL, *out = NULL, *passin = NULL, *subject = NULL, *issuer = NULL, *serial = NULL;
     char hash[12];
     int option, other = 0, status = 1;
     while ((option = os_next (or_store_options, 1)) != OS_END)
@@ -190,10 +213,7 @@ os_storeutl (void)
         case OS_WRONG: return 1;
         case OS_HELP: return os_help (or_store_options, "file", "List what a file or folder holds.");
         case OS_OTHER:
-            if (!od_find (os_opt.other)) {
-                fprintf (stderr, "%s: Unknown option or message digest: %s\n", os_prog, os_opt.other);
-                return os_usage ();
-            }
+            word = os_opt.other;
             break;
         case OST_CERTS: case OST_KEYS: case OST_CRLS:
             if (s.only) {
@@ -222,6 +242,10 @@ os_storeutl (void)
         return os_usage ();
     }
     const char *name = os_opt.argv[os_opt.at];
+    if (word && !od_find (word)) {
+        fprintf (stderr, "%s: Unknown option or message digest: %s\n", os_prog, word);
+        return os_usage ();
+    }
     if (!issuer != !serial) {
         fprintf (stderr, "%s: both -issuer and -serial must be given.\n", os_prog);
         return 1;

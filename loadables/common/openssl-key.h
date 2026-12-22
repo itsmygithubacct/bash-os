@@ -917,6 +917,12 @@ ok_need_password (char **password, const char *name)
     return *password;
 }
 
+/* Take the private key K and the certificates L, either of them unless it is
+   NULL, out of a PKCS#12 file. 1 when ALL is one and could be opened, 0 when
+   it could not, -1 when it is something else. */
+struct ox_list;
+static int op_unpack (const struct ok_buf *all, char **password, struct ok_key *k, struct ox_list *l);
+
 /* A key in DER of any of the known kinds. 0, or -1 when it is not one. */
 static int
 ok_from_der (struct ok_key *k, const uint8_t *data, size_t n, int public, char **password, const char *name)
@@ -999,6 +1005,12 @@ ok_load (struct ok_key *k, const char *name, int format, int public, const char 
     }
     if (!bad && status < 0 && format != OF_PEM && all.n && all.p[0] == OK_SEQUENCE)
         status = ok_from_der (k, all.p, all.n, public, &password, shown);
+    if (!bad && status < 0 && format != OF_PEM && all.n && all.p[0] == OK_SEQUENCE) {
+        ok_key_free (k);
+        ok_key_init (k);
+        if (op_unpack (&all, &password, k, NULL) > 0 && k->type)
+            status = 0;
+    }
     ok_free (&all);
     if (password) {
         explicit_bzero (password, strlen (password));
