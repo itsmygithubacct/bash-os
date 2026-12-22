@@ -5,10 +5,10 @@
 #ifndef OPENSSL_CRL_DATA_H
 #define OPENSSL_CRL_DATA_H
 
-enum { OL_MAX_FILE = 8 * 1024 * 1024, OL_MAX_REVOKED = 100000, OL_MAX_EXT = 64, OL_MAX_CERTS = 4096 };
+enum { OL_MAX_FILE = 8 * 1024 * 1024, OL_MAX_REVOKED = 100000, OL_MAX_EXT = 64 };
 
 struct ol_revoked {
-    struct ok_der serial;
+    struct ok_der serial, all;
     struct ox_time when;
     struct ox_ext *ext;
     int n_ext;
@@ -91,13 +91,14 @@ ol_parse (struct ol_crl *c, const uint8_t *data, size_t n)
         if (ok_take (&tbs, OK_SEQUENCE, &list) < 0)
             goto bad;
         while (list.n) {
-            struct ok_der one;
+            struct ok_der one, whole;
             struct ox_cert held = { 0 };
-            if (c->n_revoked >= OL_MAX_REVOKED || ok_take (&list, OK_SEQUENCE, &one) < 0)
+            if (c->n_revoked >= OL_MAX_REVOKED || ok_next (&list, &one, &whole) != OK_SEQUENCE)
                 goto bad;
             c->revoked = xrealloc (c->revoked, (c->n_revoked + 1) * sizeof *c->revoked);
             struct ol_revoked *e = &c->revoked[c->n_revoked];
             memset (e, 0, sizeof *e);
+            e->all = whole;
             if (ok_take (&one, OK_INTEGER, &e->serial) < 0 || !ox_good_integer (e->serial) || ox_take_time (&one, &e->when) < 0)
                 goto bad;
             if (one.n) {

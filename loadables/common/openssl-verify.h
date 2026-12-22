@@ -679,6 +679,33 @@ ov_find_trusted (struct ov_store *s, const struct ov_chain *chain, const struct 
     return x;
 }
 
+/* Copy a certificate of the store with this name to C. Returns whether there
+   is one. */
+static int
+ov_find_named (struct ov_store *s, struct ok_der name, struct ox_cert *c)
+{
+    struct ov_store extra = *s;
+    const struct ox_list *lists[] = { &s->certs, &extra.certs };
+    int found = 0;
+    memset (&extra.certs, 0, sizeof extra.certs);
+    for (int i = 0; i < 2 && !found; i++) {
+        if (i) {
+            ov_fetch (&extra, name);
+            const char *file = getenv ("SSL_CERT_FILE");
+            FILE *f = s->no_file ? NULL : fopen (file ? file : "/usr/lib/ssl/cert.pem", "rb");
+            if (f) {
+                ox_read_certs (f, OF_PEM, 100000, &extra.certs);
+                fclose (f);
+            }
+        }
+        for (int j = 0; j < lists[i]->n && !found; j++)
+            if (ox_same_name (lists[i]->c[j].subject, name))
+                found = !ox_cert_parse (c, lists[i]->c[j].der.p, lists[i]->c[j].der.n, 0);
+    }
+    ox_list_free (&extra.certs);
+    return found;
+}
+
 static int
 ov_is_trusted (struct ov_store *s, const struct ox_cert *c)
 {
