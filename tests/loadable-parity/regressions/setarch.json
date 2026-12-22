@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "loadable": "setarch",
+  "reference": "The same script runs with the setarch of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, the list, the names of personalities, flags and running a program."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "setarch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt setarch; t setarch -x; t setarch --bogus; t setarch nosuch; t setarch nosuch true; t setarch \"\" true; t setarch - true; t setarch -- true; t setarch --4gb; t setarch --show=x; t setarch --show=; t setarch --show=fffffffff; t setarch --s; t setarch -v true\n"
+    },
+    {
+      "id": "show",
+      "kind": "parity",
+      "purpose": "Names of architectures and personalities.",
+      "requires": [
+        "setarch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt setarch --list; for v in 0 1 5 6 8 c 10 11 20000 80000 800000 8000008 fff0000 -1 10000 7000003; do t setarch --show=$v; done; t setarch --show; t setarch -R --show\n"
+    },
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Programs with flags and their status.",
+      "requires": [
+        "setarch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt setarch linux32 uname -m; t setarch linux64 uname -m; t setarch -R cat /proc/self/personality; t setarch linux32 -v -R3 cat /proc/self/personality; t setarch --uname-2.6 cat /proc/self/personality; t setarch linux32 /bin/sh -c \"exit 3\"; t setarch linux64 nosuch; t setarch linux64 /etc/passwd; t setarch linux32 setarch --show; t setarch -v -B -- true; t setarch linux32\n"
+    }
+  ]
+}

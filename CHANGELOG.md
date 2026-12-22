@@ -37,6 +37,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `whereis`: find the program, manual pages and sources of a command.
 - Command `setpriv`: run a program with other users, groups, capabilities or restrictions, or show the present ones.
 - Command `runuser`: as root, run a program or a shell as another user.
+- Commands `setarch`, `linux32`, `linux64`, `i386` and `x86_64`: run a program with another architecture or personality.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `run-parts`: run the programs of a folder one after the other, as on Debian.

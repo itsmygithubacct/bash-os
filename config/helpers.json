@@ -36,6 +36,26 @@
         "su"
       ]
     },
+    "linux32": {
+      "requires": [
+        "setarch"
+      ]
+    },
+    "linux64": {
+      "requires": [
+        "setarch"
+      ]
+    },
+    "i386": {
+      "requires": [
+        "setarch"
+      ]
+    },
+    "x86_64": {
+      "requires": [
+        "setarch"
+      ]
+    },
     "findmnt": {
       "libs": ["-lblkid"]
     },

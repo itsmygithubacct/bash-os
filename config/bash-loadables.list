@@ -162,6 +162,11 @@ newusers|newusers [-b] [-r] [-R DIR] [FILE]
 userdel|userdel [-f] [-r] [-R DIR] [-P DIR] LOGIN
 usermod|usermod [OPTION]... LOGIN
 runuser|runuser -u USER [--] PROGRAM [ARGUMENT]... | runuser [OPTION]... [-] [USER [ARGUMENT]...]
+x86_64|x86_64 [OPTION]... [PROGRAM [ARGUMENT]...]
+i386|i386 [OPTION]... [PROGRAM [ARGUMENT]...]
+linux64|linux64 [OPTION]... [PROGRAM [ARGUMENT]...]
+linux32|linux32 [OPTION]... [PROGRAM [ARGUMENT]...]
+setarch|setarch [ARCH] [OPTION]... [PROGRAM [ARGUMENT]...]
 setpriv|setpriv [OPTION]... PROGRAM [ARGUMENT]...
 whereis|whereis [OPTION]... [-BMS DIR... -f] NAME...
 nsenter|nsenter [OPTION]... [PROGRAM [ARGUMENT]...]

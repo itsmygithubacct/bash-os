@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "i386",
+  "reference": "The same script runs with the i386 of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Options, wrong use and running a program."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Programs, flags and options of setarch only.",
+      "requires": [
+        "i386"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt i386 uname -m; t i386 -R cat /proc/self/personality; t i386 -v true; t i386 nosuch; t i386 /bin/sh -c \"exit 3\"; t i386; t i386 --list; t i386 --show; t i386 -x; t i386 --4gb true\n"
+    }
+  ]
+}

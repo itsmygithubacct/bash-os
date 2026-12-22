@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "x86_64",
+  "reference": "The same script runs with the x86_64 of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Options, wrong use and running a program."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Programs, flags and options of setarch only.",
+      "requires": [
+        "x86_64"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt x86_64 uname -m; t x86_64 -R cat /proc/self/personality; t x86_64 -v true; t x86_64 nosuch; t x86_64 /bin/sh -c \"exit 3\"; t x86_64; t x86_64 --list; t x86_64 --show; t x86_64 -x; t x86_64 --4gb true\n"
+    }
+  ]
+}

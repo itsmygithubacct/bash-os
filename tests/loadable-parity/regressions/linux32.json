@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "linux32",
+  "reference": "The same script runs with the linux32 of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Options, wrong use and running a program."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Programs, flags and options of setarch only.",
+      "requires": [
+        "linux32"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt linux32 uname -m; t linux32 -R cat /proc/self/personality; t linux32 -v true; t linux32 nosuch; t linux32 /bin/sh -c \"exit 3\"; t linux32; t linux32 --list; t linux32 --show; t linux32 -x; t linux32 --4gb true\n"
+    }
+  ]
+}

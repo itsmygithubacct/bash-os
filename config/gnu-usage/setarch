@@ -1,0 +1,2 @@
+Usage:
+ setarch [<arch>] [options] [<program> [<argument>...]]
