@@ -99,6 +99,65 @@ os_form (const char *text, int only_two, const char *option, long *out)
     return -1;
 }
 
+static int os_named_provider;           /* there was one, so others do not count */
+static const char *os_random_file;      /* gets random bytes at the end */
+
+/* The options that most commands share. Returns 0 when NAME is none of them for
+   this command, 1 when it was dealt with, or OS_WRONG. */
+static int
+os_shared_option (const char *name)
+{
+    static const char *const names[] = { "provider", "provider-path", "provparam", "propquery", "engine", "rand", "writerand" };
+    static const char *const without[] = { "asn1parse", "help", "version", NULL };
+    static const char *const providers[] = { "crl", "kdf", "list", "mac", "prime", NULL };
+    static const char *const engines[] = { "ec", "pkey", "rsa", "verify", NULL };
+    int which = 0, most = 7;
+    size_t n = strcspn (name, "=");
+    while (which < 7 && (strlen (names[which]) != n || strncmp (names[which], name, n)))
+        which++;
+    for (int i = 0; without[i]; i++)
+        most = strcmp (without[i], os_prog) ? most : 0;
+    for (int i = 0; providers[i]; i++)
+        most = strcmp (providers[i], os_prog) ? most : 4;
+    for (int i = 0; engines[i]; i++)
+        most = strcmp (engines[i], os_prog) ? most : 5;
+    if (which >= most || (which == 4 && !strcmp (os_prog, "passwd")))
+        return 0;
+    const char *value = name[n] ? name + n + 1 : os_opt.at < os_opt.argc ? os_opt.argv[os_opt.at++] : NULL;
+    if (!value) {
+        fprintf (stderr, "%s: Option -%s needs a value\n", os_prog, name);
+        os_usage ();
+        return OS_WRONG;
+    }
+    os_named_provider |= which == 0;
+    if (which == 0 && !strcmp (value, "legacy"))
+        oc_legacy = 1;
+    else if (which == 0 && strcmp (value, "default") && strcmp (value, "base") && strcmp (value, "null")) {
+        fprintf (stderr, "%s: unable to load provider %s\n"
+                 "Hint: use -provider-path option or OPENSSL_MODULES environment variable.\n", os_prog, value);
+        return OS_WRONG;
+    } else if (which == 2 && !strchr (value, '=')) {
+        fprintf (stderr, "%s: malformed '-provparam' option value: '%s'\n", os_prog, value);
+        return OS_WRONG;
+    } else if (which == 4) {
+        fprintf (stderr, "Invalid engine \"%s\"\n", value);
+        if (!strcmp (os_prog, "verify"))
+            return OS_WRONG;
+    } else if (which == 5) {
+        char *all = savestring (value), *rest = all, *one;
+        int bad = 0;
+        while (!bad && (one = strsep (&rest, ":"))) {
+            bad = access (one, R_OK) != 0;
+            if (bad)
+                fprintf (stderr, "Can't load %s into RNG\n", one);
+        }
+        free (all);
+        return bad ? OS_WRONG : 1;
+    } else if (which == 6)
+        os_random_file = value;
+    return 1;
+}
+
 /* The next option. An unknown one is OS_OTHER when the command takes names of
    digests or ciphers there. */
 static int
@@ -149,13 +208,16 @@ os_next (const struct os_option *options, int others)
         }
         return o->id;
     }
+    int shared = os_shared_option (name);
+    if (shared)
+        return shared < 0 ? shared : os_next (options, others);
     if (others) {
         os_opt.other = name;
         if (!os_opt.first)
             os_opt.first = name;
         return OS_OTHER;
     }
-    fprintf (stderr, "%s: Unknown option: %s\n", os_prog, word);
+    fprintf (stderr, "%s: Unknown option: -%.*s\n", os_prog, (int) strcspn (name, "="), name);
     os_usage ();
     return OS_WRONG;
 }
@@ -317,10 +379,13 @@ os_ask (const char *what, int verify)
     if (!first || !verify)
         return first;
     snprintf (prompt, sizeof prompt, "Verifying - %s:", what);
+    if (!strncmp (what, "Enter PEM", 9) && strlen (first) < 4)
+        return NULL;
     char *second = os_ask_once (prompt);
     if (second && !strcmp (first, second))
         return first;
-    fputs ("Verify failure\n", stderr);
+    if (second)
+        fputs ("Verify failure\n", stderr);
     return NULL;
 }
 
@@ -743,7 +808,7 @@ os_enc (void)
             return os_usage ();
         }
         have = oc_find (cipher_word, &cipher);
-        if (!have) {
+        if (!have || (cipher.kind == OC_NONE && os_named_provider && !oc_legacy)) {
             fprintf (stderr, "%s: Unknown option or cipher: %s\n", os_prog, cipher_word);
             return os_usage ();
         }
@@ -908,7 +973,7 @@ static const struct os_option os_dgst_options[] = {
     { "keyform", OG_KEYFORM, 'f', "The form of the key: PEM or DER" },
     { "passin", OG_PASSIN, 's', "Where the password of the key comes from" },
     { "list", OG_LIST, 0, "List the digests" }, { "d", OG_NOTHING, 0, NULL }, { "debug", OG_NOTHING, 0, NULL },
-    { "engine_impl", OG_NOTHING, 0, NULL }, { "rand", OG_NOTHING, 's', NULL }, { NULL, 0, 0, NULL }
+    { "engine_impl", OG_NOTHING, 0, NULL }, { NULL, 0, 0, NULL }
 };
 
 /* CMAC, RFC 4493, with any of the block ciphers. */
@@ -1451,26 +1516,23 @@ os_kdf (void)
 
 /* ---- rand ---- */
 
-enum { OR_OUT = 60, OR_BASE64, OR_HEX, OR_RAND, OR_WRITE };
+enum { OR_OUT = 60, OR_BASE64, OR_HEX };
 
 static const struct os_option os_rand_options[] = {
     { "out", OR_OUT, 's', "Write this file" }, { "base64", OR_BASE64, 0, "As base64" },
-    { "hex", OR_HEX, 0, "In hexadecimal" }, { "rand", OR_RAND, 's', NULL },
-    { "writerand", OR_WRITE, 's', "Write random data to this file too" }, { NULL, 0, 0, NULL }
+    { "hex", OR_HEX, 0, "In hexadecimal" }, { NULL, 0, 0, NULL }
 };
 
 static int
 os_rand (void)
 {
-    const char *out = NULL, *write_to = NULL;
+    const char *out = NULL;
     int form = 0, option;
     while ((option = os_next (os_rand_options, 0)) != OS_END)
         switch (option) {
         case OS_WRONG: return 1;
         case OS_HELP: return os_help (os_rand_options, "num[K|M|G|T]", "Write random bytes.");
         case OR_OUT: out = os_opt.arg; break;
-        case OR_WRITE: write_to = os_opt.arg; break;
-        case OR_RAND: break;
         default: form = option;
         }
     unsigned long long left = 0;
@@ -1520,14 +1582,6 @@ os_rand (void)
         os_encode_end (&encoder);
     else if (form == OR_HEX)
         putc ('\n', os_out);
-    if (write_to) {
-        FILE *f = fopen (write_to, "wb");
-        os_random (NULL, data, 1024);
-        if (!f || fwrite (data, 1, 1024, f) != 1024 || fclose (f)) {
-            fprintf (stderr, "Cannot write random bytes:\n");
-            return 1;
-        }
-    }
     return 0;
 }
 
@@ -1542,7 +1596,7 @@ static const struct os_option os_passwd_options[] = {
     { "stdin", OP_STDIN, 0, "Read the passwords from standard input" },
     { "noverify", OP_NOVERIFY, 0, "Ask for the password only once" },
     { "quiet", OP_QUIET, 0, "No warnings" }, { "table", OP_TABLE, 0, "Show the password before the hash" },
-    { "reverse", OP_REVERSE, 0, "With -table: the hash first" }, { "rand", OR_RAND, 's', NULL }, { NULL, 0, 0, NULL }
+    { "reverse", OP_REVERSE, 0, "With -table: the hash first" }, { NULL, 0, 0, NULL }
 };
 
 static const char os_crypt_letters[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -1726,7 +1780,6 @@ os_passwd (void)
         case OP_TABLE: table = 1; break;
         case OP_REVERSE: reverse = 1; break;
         case OP_SALT: salt = os_opt.arg; break;
-        case OR_RAND: break;
         default:
             if (kind)
                 return os_usage ();
@@ -1991,7 +2044,7 @@ os_list (void)
         if (option == OL_NOTHING)
             continue;
         if (option == OL_ONE) {
-            per_line = 1;
+            any = per_line = 1;
             continue;
         }
         any = 1;
@@ -2087,7 +2140,20 @@ os_run (int argc, char **argv)
     os_opt.argc = argc;
     os_opt.at = 1;
     os_opt.first = os_opt.wrong = NULL;
-    return run ();
+    oc_legacy = os_named_provider = 0;
+    os_random_file = NULL;
+    int status = run ();
+    if (os_random_file) {
+        uint8_t bytes[1024];
+        FILE *f = os_random (NULL, bytes, sizeof bytes) ? NULL : fopen (os_random_file, "wb");
+        if (!f || fwrite (bytes, 1, sizeof bytes, f) != sizeof bytes) {
+            fputs ("Cannot write random bytes:\n", stderr);
+            status = 1;
+        }
+        if (f)
+            fclose (f);
+    }
+    return status;
 }
 
 int

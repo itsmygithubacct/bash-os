@@ -1526,9 +1526,8 @@ static const struct os_option oq_options[] = {
     { "nameopt", OQ_NAMEOPT, 's', "How to show names" }, { "reqopt", OQ_REQOPT, 's', "What to leave out of the text" },
     { "newhdr", OQ_NEWHDR, 0, "Write NEW into the first and last line" }, { "verbose", OQ_VERBOSE, 0, "Tell more" },
     { "quiet", OQ_QUIET, 0, "Show no dots while a key is made" },
-    { "rand", OQ_NOTHING_VALUE, 's', NULL }, { "writerand", OQ_NOTHING_VALUE, 's', NULL }, { "engine", OQ_NOTHING_VALUE, 's', NULL },
-    { "keygen_engine", OQ_NOTHING_VALUE, 's', NULL }, { "provider", OQ_NOTHING_VALUE, 's', NULL }, { "provider-path", OQ_NOTHING_VALUE, 's', NULL },
-    { "propquery", OQ_NOTHING_VALUE, 's', NULL }, { "provparam", OQ_NOTHING_VALUE, 's', NULL }, { "vfyopt", OQ_REFUSED_VALUE, 's', NULL },
+    { "keygen_engine", OQ_NOTHING_VALUE, 's', NULL },
+    { "vfyopt", OQ_REFUSED_VALUE, 's', NULL },
     { NULL, 0, 0, NULL }
 };
 

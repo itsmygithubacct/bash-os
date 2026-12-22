@@ -874,8 +874,7 @@ static const struct os_option ov_options[] = {
     { "policy_print", OV_NOTHING, 0, NULL }, { "policy", OV_NOTHING_VALUE, 's', NULL }, { "extended_crl", OV_REFUSED, 0, NULL },
     { "use_deltas", OV_REFUSED, 0, NULL }, { "suiteB_128_only", OV_REFUSED, 0, NULL }, { "suiteB_128", OV_REFUSED, 0, NULL },
     { "suiteB_192", OV_REFUSED, 0, NULL }, { "CRLfile", OV_REFUSED_VALUE, 's', NULL }, { "crl_download", OV_REFUSED, 0, NULL },
-    { "vfyopt", OV_REFUSED_VALUE, 's', NULL }, { "engine", OV_NOTHING_VALUE, 's', NULL }, { "provider", OV_NOTHING_VALUE, 's', NULL },
-    { "provider-path", OV_NOTHING_VALUE, 's', NULL }, { "propquery", OV_NOTHING_VALUE, 's', NULL }, { "provparam", OV_NOTHING_VALUE, 's', NULL },
+    { "vfyopt", OV_REFUSED_VALUE, 's', NULL },
     { NULL, 0, 0, NULL }
 };
 

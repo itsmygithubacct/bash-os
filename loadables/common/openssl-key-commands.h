@@ -65,9 +65,7 @@ ok_curve_elsewhere (const char *name)
 }
 
 #define OK_COMMON_OPTIONS \
-    { "engine", OK_IGNORED, 's', NULL }, { "provider", OK_IGNORED, 's', NULL }, { "provider-path", OK_IGNORED, 's', NULL }, \
-    { "provparam", OK_IGNORED, 's', NULL }, { "propquery", OK_IGNORED, 's', NULL }, { "rand", OK_IGNORED, 's', NULL }, \
-    { "writerand", OK_IGNORED, 's', NULL }, { NULL, 0, 0, NULL }
+    { NULL, 0, 0, NULL }
 
 enum { OK_IGNORED = 10, KO_IN, KO_OUT, KO_INFORM, KO_OUTFORM, KO_PASSIN, KO_PASSOUT, KO_PUBIN, KO_PUBOUT, KO_NOOUT, KO_TEXT,
        KO_TEXT_PUB, KO_CHECK, KO_PUBCHECK, KO_TRADITIONAL, KO_MODULUS, KO_RSA_OUT, KO_FORM, KO_ENCODING, KO_NO_PUBLIC,
@@ -509,7 +507,7 @@ static const struct os_option ok_ecparam_options[] = {
 static int
 ok_load_parameters (struct ok_key *k, const char *name, int form)
 {
-    int standard = !name || !strcmp (name, "-"), status = -1, found;
+    int standard = !name, status = -1, found;
     FILE *f = standard ? stdin : fopen (name, "rb");
     struct ok_buf all = { 0 };
     ok_key_init (k);

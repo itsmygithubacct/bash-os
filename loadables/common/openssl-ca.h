@@ -396,7 +396,6 @@ static const struct os_option ou_options[] = {
     { "crl_CA_compromise", OU_CA_COMPROMISE, 's', "The same of the key of an authority" },
     { "valid", OU_VALID, 's', "Put the certificate in this file into the database" }, { "status", OU_STATUS, 's', "Tell what the database says of a serial number" },
     { "updatedb", OU_UPDATE, 0, "Mark the certificates that are over" }, { "msie_hack", OU_REFUSED, 0, NULL },
-    { "engine", OU_NOTHING_VALUE, 's', NULL }, { "rand", OU_NOTHING_VALUE, 's', NULL }, { "writerand", OU_NOTHING_VALUE, 's', NULL },
     { NULL, 0, 0, NULL }
 };
 

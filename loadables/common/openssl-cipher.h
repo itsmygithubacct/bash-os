@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 /* The ciphers of the openssl builtin: AES and ChaCha20 of the bundled mbed
    TLS and Triple DES written from FIPS 46-3, in the modes ECB, CBC, CTR, CFB
-   and OFB, with the padding of PKCS #7. */
+   and OFB, with the padding of PKCS #7. DES, RC2 (RFC 2268) and RC4 are only
+   for files that still use them: they work when oc_legacy is set. */
 #ifndef OPENSSL_CIPHER_H
 #define OPENSSL_CIPHER_H
 
 #include "_mbedtls_aes.h"
 #include "_mbedtls_chacha20.h"
 
-enum oc_kind { OC_NONE, OC_AES, OC_DES3, OC_CHACHA };
+static int oc_legacy;                   /* the old ciphers may be used */
+
+enum oc_kind { OC_NONE, OC_AES, OC_DES3, OC_CHACHA, OC_RC2, OC_RC4 };
 enum oc_mode { OC_ECB, OC_CBC, OC_CTR, OC_CFB, OC_CFB8, OC_CFB1, OC_OFB };
 
 struct oc_cipher {
@@ -17,6 +20,95 @@ struct oc_cipher {
     enum oc_mode mode;
     int key, iv, block;
 };
+
+
+/* ---- RC2, with as many effective bits as the key has ---- */
+
+static void
+oc_rc2_key (uint16_t *words, const uint8_t *key, int n)
+{
+    static const uint8_t pi[257] =
+        "\xd9\x78\xf9\xc4\x19\xdd\xb5\xed\x28\xe9\xfd\x79\x4a\xa0\xd8\x9d\xc6\x7e\x37\x83\x2b\x76\x53\x8e\x62\x4c\x64\x88\x44\x8b\xfb\xa2"
+        "\x17\x9a\x59\xf5\x87\xb3\x4f\x13\x61\x45\x6d\x8d\x09\x81\x7d\x32\xbd\x8f\x40\xeb\x86\xb7\x7b\x0b\xf0\x95\x21\x22\x5c\x6b\x4e\x82"
+        "\x54\xd6\x65\x93\xce\x60\xb2\x1c\x73\x56\xc0\x14\xa7\x8c\xf1\xdc\x12\x75\xca\x1f\x3b\xbe\xe4\xd1\x42\x3d\xd4\x30\xa3\x3c\xb6\x26"
+        "\x6f\xbf\x0e\xda\x46\x69\x07\x57\x27\xf2\x1d\x9b\xbc\x94\x43\x03\xf8\x11\xc7\xf6\x90\xef\x3e\xe7\x06\xc3\xd5\x2f\xc8\x66\x1e\xd7"
+        "\x08\xe8\xea\xde\x80\x52\xee\xf7\x84\xaa\x72\xac\x35\x4d\x6a\x2a\x96\x1a\xd2\x71\x5a\x15\x49\x74\x4b\x9f\xd0\x5e\x04\x18\xa4\xec"
+        "\xc2\xe0\x41\x6e\x0f\x51\xcb\xcc\x24\x91\xaf\x50\xa1\xf4\x70\x39\x99\x7c\x3a\x85\x23\xb8\xb4\x7a\xfc\x02\x36\x5b\x25\x55\x97\x31"
+        "\x2d\x5d\xfa\x98\xe3\x8a\x92\xae\x05\xdf\x29\x10\x67\x6c\xba\xc9\xd3\x00\xe6\xcf\xe1\x9e\xa8\x2c\x63\x16\x01\x3f\x58\xe2\x89\xa9"
+        "\x0d\x38\x34\x1b\xab\x33\xff\xb0\xbb\x48\x0c\x5f\xb9\xb1\xcd\x2e\xc5\xf3\xdb\x47\xe5\xa5\x9c\x77\x0a\xa6\x20\x68\xfe\x7f\xc1\xad";
+    uint8_t x[128];
+    memcpy (x, key, n);
+    for (int i = n; i < 128; i++)
+        x[i] = pi[(x[i - 1] + x[i - n]) & 255];
+    x[128 - n] = pi[x[128 - n]];
+    for (int i = 127 - n; i >= 0; i--)
+        x[i] = pi[x[i + 1] ^ x[i + n]];
+    for (int i = 0; i < 64; i++)
+        words[i] = x[2 * i] | x[2 * i + 1] << 8;
+    explicit_bzero (x, sizeof x);
+}
+
+/* Sixteen rounds that mix, and one that mashes after the 5th and the 11th. */
+static void
+oc_rc2_block (const uint16_t *k, int encrypt, const uint8_t *in, uint8_t *out)
+{
+    static const int turn[4] = { 1, 2, 3, 5 };
+    uint16_t r[4];
+    for (int i = 0; i < 4; i++)
+        r[i] = in[2 * i] | in[2 * i + 1] << 8;
+    for (int step = 0; step < 16; step++) {
+        int round = encrypt ? step : 15 - step;
+        for (int j = 0; j < 4 && encrypt; j++) {
+            r[j] += k[4 * round + j] + (r[(j + 3) & 3] & r[(j + 2) & 3]) + (~r[(j + 3) & 3] & r[(j + 1) & 3]);
+            r[j] = r[j] << turn[j] | r[j] >> (16 - turn[j]);
+        }
+        for (int j = 3; j >= 0 && !encrypt; j--) {
+            r[j] = r[j] >> turn[j] | r[j] << (16 - turn[j]);
+            r[j] -= k[4 * round + j] + (r[(j + 3) & 3] & r[(j + 2) & 3]) + (~r[(j + 3) & 3] & r[(j + 1) & 3]);
+        }
+        if (encrypt && (round == 4 || round == 10))
+            for (int j = 0; j < 4; j++)
+                r[j] += k[r[(j + 3) & 3] & 63];
+        if (!encrypt && (round == 5 || round == 11))
+            for (int j = 3; j >= 0; j--)
+                r[j] -= k[r[(j + 3) & 3] & 63];
+    }
+    for (int i = 0; i < 4; i++) {
+        out[2 * i] = r[i];
+        out[2 * i + 1] = r[i] >> 8;
+    }
+}
+
+/* ---- RC4 ---- */
+
+struct oc_rc4 { uint8_t s[256], i, j; };
+
+static void
+oc_rc4_key (struct oc_rc4 *c, const uint8_t *key, int n)
+{
+    uint8_t j = 0;
+    for (int i = 0; i < 256; i++)
+        c->s[i] = i;
+    for (int i = 0; i < 256; i++) {
+        uint8_t x = c->s[i];
+        j += x + key[i % n];
+        c->s[i] = c->s[j];
+        c->s[j] = x;
+    }
+    c->i = c->j = 0;
+}
+
+static void
+oc_rc4_stream (struct oc_rc4 *c, const uint8_t *in, size_t n, uint8_t *out)
+{
+    while (n--) {
+        uint8_t x = c->s[++c->i];
+        c->j += x;
+        c->s[c->i] = c->s[c->j];
+        c->s[c->j] = x;
+        *out++ = *in++ ^ c->s[(uint8_t) (x + c->s[c->i])];
+    }
+}
 
 /* ---- DES ---- */
 
@@ -136,6 +228,8 @@ struct oc_ctx {
     mbedtls_aes_context aes;
     mbedtls_chacha20_context chacha;
     struct oc_des des;
+    uint16_t rc2[64];
+    struct oc_rc4 rc4;
     uint8_t iv[16], stream[16], held[16];
     int stream_used, n_held, pad;
 };
@@ -145,6 +239,10 @@ oc_one_block (struct oc_ctx *c, int encrypt, const uint8_t *in, uint8_t *out)
 {
     if (c->cipher->kind == OC_AES) {
         mbedtls_aes_crypt_ecb (&c->aes, encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT, in, out);
+        return;
+    }
+    if (c->cipher->kind == OC_RC2) {
+        oc_rc2_block (c->rc2, encrypt, in, out);
         return;
     }
     uint64_t x = 0;
@@ -174,8 +272,12 @@ oc_start (struct oc_ctx *c, const struct oc_cipher *cipher, const uint8_t *key, 
     } else if (cipher->kind == OC_DES3) {
         oc_des_tables ();
         for (int i = 0; i < 3; i++)
-            oc_des_key (c->des.keys[i], key + (cipher->key == 16 && i == 2 ? 0 : 8 * i));
-    } else {
+            oc_des_key (c->des.keys[i], key + (cipher->key == 8 || (cipher->key == 16 && i == 2) ? 0 : 8 * i));
+    } else if (cipher->kind == OC_RC2)
+        oc_rc2_key (c->rc2, key, cipher->key);
+    else if (cipher->kind == OC_RC4)
+        oc_rc4_key (&c->rc4, key, cipher->key);
+    else {
         mbedtls_chacha20_init (&c->chacha);
         mbedtls_chacha20_setkey (&c->chacha, key);
         mbedtls_chacha20_starts (&c->chacha, iv + 4, od_le32 (iv));
@@ -213,6 +315,10 @@ oc_stream (struct oc_ctx *c, const uint8_t *in, size_t n, uint8_t *out)
     enum oc_mode mode = c->cipher->mode;
     if (c->cipher->kind == OC_CHACHA) {
         mbedtls_chacha20_update (&c->chacha, n, in, out);
+        return;
+    }
+    if (c->cipher->kind == OC_RC4) {
+        oc_rc4_stream (&c->rc4, in, n, out);
         return;
     }
     for (size_t at = 0; at < n; at++) {
@@ -259,7 +365,7 @@ static size_t
 oc_update (struct oc_ctx *c, const uint8_t *in, size_t n, uint8_t *out)
 {
     size_t made = 0, size = c->cipher->block;
-    if (c->cipher->mode > OC_CBC || c->cipher->kind == OC_CHACHA) {
+    if (c->cipher->mode > OC_CBC) {
         oc_stream (c, in, n, out);
         return n;
     }
@@ -288,7 +394,7 @@ static int
 oc_end (struct oc_ctx *c, uint8_t *out)
 {
     int size = c->cipher->block;
-    if (c->cipher->mode > OC_CBC || c->cipher->kind == OC_CHACHA)
+    if (c->cipher->mode > OC_CBC)
         return 0;
     if (c->encrypt && c->pad) {
         memset (c->held + c->n_held, size - c->n_held, size - c->n_held);
@@ -311,8 +417,8 @@ oc_end (struct oc_ctx *c, uint8_t *out)
 
 /* ---- names ---- */
 
-/* The cipher NAME; 1 when found. Known names of ciphers that do not work here
-   have the kind OC_NONE. */
+/* The cipher NAME; 1 when found. Known names of ciphers that do not work here,
+   or only with -legacy, have the kind OC_NONE. */
 static int
 oc_find (const char *name, struct oc_cipher *c)
 {
@@ -320,12 +426,24 @@ oc_find (const char *name, struct oc_cipher *c)
         { "aes128", "aes-128-cbc" }, { "aes192", "aes-192-cbc" }, { "aes256", "aes-256-cbc" },
         { "des3", "des-ede3-cbc" }, { "des-ede", "des-ede-ecb" }, { "des-ede3", "des-ede3-ecb" }
     };
-    static const struct { const char *name, *shown; } old[] = {
-        { "des", "DES-CBC" }, { "des-cbc", "DES-CBC" }, { "des-ecb", "DES-ECB" }, { "des-cfb", "DES-CFB" },
-        { "des-ofb", "DES-OFB" }, { "bf", "BF-CBC" }, { "blowfish", "BF-CBC" }, { "bf-cbc", "BF-CBC" },
-        { "bf-ecb", "BF-ECB" }, { "bf-cfb", "BF-CFB" }, { "bf-ofb", "BF-OFB" }, { "rc4", "RC4" }, { "rc4-40", "RC4-40" },
-        { "rc2", "RC2-CBC" }, { "rc2-cbc", "RC2-CBC" }, { "rc2-ecb", "RC2-ECB" }, { "cast", "CAST5-CBC" },
-        { "cast5-cbc", "CAST5-CBC" }, { "seed", "SEED-CBC" }, { "seed-cbc", "SEED-CBC" }
+    static const struct { const char *name, *shown; enum oc_kind kind; enum oc_mode mode; int key, iv, block; } old[] = {
+        { "des", "DES-CBC", OC_DES3, OC_CBC, 8, 8, 8 }, { "des-cbc", "DES-CBC", OC_DES3, OC_CBC, 8, 8, 8 },
+        { "des-ecb", "DES-ECB", OC_DES3, OC_ECB, 8, 0, 8 }, { "des-cfb", "DES-CFB", OC_DES3, OC_CFB, 8, 8, 8 },
+        { "des-cfb1", "DES-CFB1", OC_DES3, OC_CFB1, 8, 8, 8 }, { "des-cfb8", "DES-CFB8", OC_DES3, OC_CFB8, 8, 8, 8 },
+        { "des-ofb", "DES-OFB", OC_DES3, OC_OFB, 8, 8, 8 },
+        { "rc4", "RC4", OC_RC4, OC_CTR, 16, 0, 1 }, { "rc4-40", "RC4-40", OC_RC4, OC_CTR, 5, 0, 1 },
+        { "rc2", "RC2-CBC", OC_RC2, OC_CBC, 16, 8, 8 }, { "rc2-128", "RC2-CBC", OC_RC2, OC_CBC, 16, 8, 8 },
+        { "rc2-cbc", "RC2-CBC", OC_RC2, OC_CBC, 16, 8, 8 },
+        { "rc2-ecb", "RC2-ECB", OC_RC2, OC_ECB, 16, 0, 8 }, { "rc2-cfb", "RC2-CFB", OC_RC2, OC_CFB, 16, 8, 8 },
+        { "rc2-ofb", "RC2-OFB", OC_RC2, OC_OFB, 16, 8, 8 }, { "rc2-40", "RC2-40-CBC", OC_RC2, OC_CBC, 5, 8, 8 },
+        { "rc2-40-cbc", "RC2-40-CBC", OC_RC2, OC_CBC, 5, 8, 8 }, { "rc2-64", "RC2-64-CBC", OC_RC2, OC_CBC, 8, 8, 8 },
+        { "rc2-64-cbc", "RC2-64-CBC", OC_RC2, OC_CBC, 8, 8, 8 },
+        { "bf", "BF-CBC", OC_NONE, OC_CBC, 16, 8, 8 }, { "blowfish", "BF-CBC", OC_NONE, OC_CBC, 16, 8, 8 },
+        { "bf-cbc", "BF-CBC", OC_NONE, OC_CBC, 16, 8, 8 }, { "bf-ecb", "BF-ECB", OC_NONE, OC_ECB, 16, 0, 8 },
+        { "bf-cfb", "BF-CFB", OC_NONE, OC_CFB, 16, 8, 8 }, { "bf-ofb", "BF-OFB", OC_NONE, OC_OFB, 16, 8, 8 },
+        { "cast", "CAST5-CBC", OC_NONE, OC_CBC, 16, 8, 8 }, { "cast-cbc", "CAST5-CBC", OC_NONE, OC_CBC, 16, 8, 8 },
+        { "cast5-cbc", "CAST5-CBC", OC_NONE, OC_CBC, 16, 8, 8 }, { "seed", "SEED-CBC", OC_NONE, OC_CBC, 16, 16, 16 },
+        { "seed-cbc", "SEED-CBC", OC_NONE, OC_CBC, 16, 16, 16 }
     };
     static const char *const modes[] = { "ecb", "cbc", "ctr", "cfb", "cfb8", "cfb1", "ofb" };
     memset (c, 0, sizeof *c);
@@ -340,7 +458,9 @@ oc_find (const char *name, struct oc_cipher *c)
     for (size_t i = 0; i < sizeof old / sizeof *old; i++)
         if (!strcasecmp (old[i].name, name)) {
             strcpy (c->name, old[i].shown);
-            c->key = 16, c->iv = 8, c->block = 8;
+            c->kind = oc_legacy ? old[i].kind : OC_NONE;
+            c->mode = old[i].mode;
+            c->key = old[i].key, c->iv = old[i].iv, c->block = old[i].block;
             return 1;
         }
     static const struct { const char *start; enum oc_kind kind; int key, block; } families[] = {

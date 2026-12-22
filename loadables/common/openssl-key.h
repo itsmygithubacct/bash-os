@@ -784,119 +784,7 @@ ok_take_private (struct ok_der body, struct ok_key *k)
     return ok_derive_public (k);
 }
 
-/* ---- encryption with a password ---- */
-
-#define OK_OID_PBES2 "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0d"
-#define OK_OID_PBKDF2 "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0c"
-
-static const struct { const char *cipher; int n; const char *oid; } ok_cipher_oids[] = {
-    { "aes-128-cbc", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x02" }, { "aes-192-cbc", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x16" },
-    { "aes-256-cbc", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x2a" }, { "des-ede3-cbc", 8, "\x2a\x86\x48\x86\xf7\x0d\x03\x07" },
-    { "aes-128-ofb", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x03" }, { "aes-192-ofb", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x17" },
-    { "aes-256-ofb", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x2b" }, { "aes-128-cfb", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x04" },
-    { "aes-192-cfb", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x18" }, { "aes-256-cfb", 9, "\x60\x86\x48\x01\x65\x03\x04\x01\x2c" }
-};
-
-static const struct { const char *digest; int last; } ok_prfs[] = {     /* 1.2.840.113549.2.LAST */
-    { "sha1", 7 }, { "sha224", 8 }, { "sha256", 9 }, { "sha384", 10 }, { "sha512", 11 }, { "sha512-224", 12 },
-    { "sha512-256", 13 }
-};
-
-/* Encrypt or decrypt the N bytes at IN with a key of a cipher, onto OUT. */
-static int
-ok_crypt (struct ok_buf *out, const struct oc_cipher *cipher, const uint8_t *key, const uint8_t *iv, int encrypt,
-          const uint8_t *in, size_t n)
-{
-    static struct oc_ctx c;
-    ok_room (out, n + 32);
-    oc_start (&c, cipher, key, iv, encrypt, 1);
-    out->n += oc_update (&c, in, n, out->p + out->n);
-    int last = oc_end (&c, out->p + out->n);
-    explicit_bzero (&c, sizeof c);
-    if (last < 0)
-        return -1;
-    out->n += last;
-    return 0;
-}
-
-/* EncryptedPrivateKeyInfo with PBES2 around what DER holds. */
-static int
-ok_encrypt (struct ok_buf *b, const struct oc_cipher *cipher, const char *password, const struct ok_buf *der)
-{
-    size_t which = 0;
-    while (which < sizeof ok_cipher_oids / sizeof *ok_cipher_oids && strcasecmp (ok_cipher_oids[which].cipher, cipher->name))
-        which++;
-    if (which == sizeof ok_cipher_oids / sizeof *ok_cipher_oids || cipher->kind == OC_NONE)
-        return -1;
-    uint8_t salt[16], iv[16], key[32];
-    os_random (NULL, salt, sizeof salt);
-    os_random (NULL, iv, sizeof iv);
-    od_pbkdf2 (od_find ("sha256"), password, strlen (password), salt, sizeof salt, 2048, key, cipher->key);
-    size_t start = b->n, scheme, both, one, two;
-    scheme = b->n;
-    ok_put_tlv (b, OK_OID, OK_OID_PBES2, 9);
-    both = b->n;
-    one = b->n;
-    ok_put_tlv (b, OK_OID, OK_OID_PBKDF2, 9);
-    two = b->n;
-    ok_put_tlv (b, OK_OCTETS, salt, sizeof salt);
-    ok_put_small (b, 2048);
-    ok_put (b, "\x30\x0c\x06\x08\x2a\x86\x48\x86\xf7\x0d\x02\x09\x05\x00", 14);
-    ok_wrap (b, two, OK_SEQUENCE);
-    ok_wrap (b, one, OK_SEQUENCE);
-    one = b->n;
-    ok_put_tlv (b, OK_OID, ok_cipher_oids[which].oid, ok_cipher_oids[which].n);
-    ok_put_tlv (b, OK_OCTETS, iv, cipher->iv);
-    ok_wrap (b, one, OK_SEQUENCE);
-    ok_wrap (b, both, OK_SEQUENCE);
-    ok_wrap (b, scheme, OK_SEQUENCE);
-    one = b->n;
-    int status = ok_crypt (b, cipher, key, iv, 1, der->p, der->n);
-    ok_wrap (b, one, OK_OCTETS);
-    ok_wrap (b, start, OK_SEQUENCE);
-    explicit_bzero (key, sizeof key);
-    return status;
-}
-
-/* The key inside EncryptedPrivateKeyInfo, whose content is BODY. */
-static int
-ok_decrypt (struct ok_buf *out, struct ok_der body, const char *password)
-{
-    struct ok_der scheme, oid, both, kdf, inner, salt, iv, data;
-    long rounds, length;
-    const struct od_digest *digest = od_find ("sha1");
-    struct oc_cipher cipher = { .kind = OC_NONE };
-    if (ok_take (&body, OK_SEQUENCE, &scheme) < 0 || ok_take (&body, OK_OCTETS, &data) < 0 ||
-        ok_take (&scheme, OK_OID, &oid) < 0 || !OK_IS (oid, OK_OID_PBES2) || ok_take (&scheme, OK_SEQUENCE, &both) < 0 ||
-        ok_take (&both, OK_SEQUENCE, &kdf) < 0 || ok_take (&kdf, OK_OID, &oid) < 0 || !OK_IS (oid, OK_OID_PBKDF2) ||
-        ok_take (&kdf, OK_SEQUENCE, &inner) < 0 || ok_take (&inner, OK_OCTETS, &salt) < 0 ||
-        ok_take_small (&inner, &rounds) < 0 || rounds < 1)
-        return -1;
-    int with_length = !ok_take_small (&inner, &length);
-    struct ok_der prf;
-    if (!ok_take (&inner, OK_SEQUENCE, &prf)) {
-        if (ok_take (&prf, OK_OID, &oid) < 0 || oid.n != 8 || memcmp (oid.p, "\x2a\x86\x48\x86\xf7\x0d\x02", 7))
-            return -1;
-        digest = NULL;
-        for (size_t i = 0; i < sizeof ok_prfs / sizeof *ok_prfs; i++)
-            if (ok_prfs[i].last == oid.p[7])
-                digest = od_find (ok_prfs[i].digest);
-        if (!digest)
-            return -1;
-    }
-    if (ok_take (&both, OK_SEQUENCE, &inner) < 0 || ok_take (&inner, OK_OID, &oid) < 0 || ok_take (&inner, OK_OCTETS, &iv) < 0)
-        return -1;
-    for (size_t i = 0; i < sizeof ok_cipher_oids / sizeof *ok_cipher_oids; i++)
-        if (oid.n == (size_t) ok_cipher_oids[i].n && !memcmp (oid.p, ok_cipher_oids[i].oid, oid.n))
-            oc_find (ok_cipher_oids[i].cipher, &cipher);
-    if (cipher.kind == OC_NONE || iv.n != (size_t) cipher.iv || (with_length && length != cipher.key))
-        return -1;
-    uint8_t key[32];
-    od_pbkdf2 (digest, password, strlen (password), salt.p, salt.n, rounds, key, cipher.key);
-    int status = ok_crypt (out, &cipher, key, iv.p, 0, data.p, data.n);
-    explicit_bzero (key, sizeof key);
-    return status;
-}
+#include "openssl-pbe.h"
 
 /* ---- PEM ---- */
 
@@ -1057,12 +945,12 @@ ok_from_der (struct ok_key *k, const uint8_t *data, size_t n, int public, char *
     return -1;
 }
 
-/* Read the key in the file NAME, or standard input. A public key will do when
+/* Read the key in the file NAME, or standard input without one. A public key will do when
    PUBLIC is set. WHAT is how the command names the key in messages. */
 static int
 ok_load (struct ok_key *k, const char *name, int format, int public, const char *source, const char *what)
 {
-    int standard = !name || !strcmp (name, "-"), status = -1;
+    int standard = !name, status = -1;
     const char *shown = standard ? "<stdin>" : name;
     if (!standard && !strncmp (name, "file:", 5))
         name += 5;

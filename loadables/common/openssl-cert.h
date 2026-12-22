@@ -1691,11 +1691,12 @@ ox_read_certs (FILE *f, int form, int most, struct ox_list *l)
     return l->n - before;
 }
 
-/* Read one certificate, or as many as there are. WHAT is for the messages. */
+/* Read one certificate, or as many as there are. WHAT is for the messages.
+   "-" is the name of a file here. */
 static int
 ox_load (const char *name, int form, int most, const char *what, struct ox_list *l)
 {
-    int standard = !name || !strcmp (name, "-");
+    int standard = !name;
     const char *shown = standard ? "<stdin>" : name;
     if (!standard && !strncmp (name, "file:", 5))
         name += 5;

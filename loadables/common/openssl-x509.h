@@ -55,9 +55,7 @@ static const struct os_option oz_options[] = {
     { "clrext", OZ_CLREXT, 0, "Drop the extensions that are there" },
     { "sigopt", OZ_SIGOPT, 's', "NAME:VALUE for the signature; may be given again" },
     { "CAkeyopt", OZ_REFUSED_VALUE, 's', NULL }, { "vfyopt", OZ_REFUSED_VALUE, 's', NULL }, { "badsig", OZ_REFUSED, 0, NULL },
-    { "multi", OZ_REFUSED, 0, NULL }, { "rand", OZ_NOTHING_VALUE, 's', NULL }, { "writerand", OZ_NOTHING_VALUE, 's', NULL },
-    { "engine", OZ_NOTHING_VALUE, 's', NULL }, { "provider", OZ_NOTHING_VALUE, 's', NULL }, { "provider-path", OZ_NOTHING_VALUE, 's', NULL },
-    { "propquery", OZ_NOTHING_VALUE, 's', NULL }, { "provparam", OZ_NOTHING_VALUE, 's', NULL },
+    { "multi", OZ_REFUSED, 0, NULL },
     { "trustout", OZ_REFUSED, 0, NULL }, { "setalias", OZ_REFUSED_VALUE, 's', NULL }, { "clrtrust", OZ_REFUSED, 0, NULL },
     { "clrreject", OZ_REFUSED, 0, NULL }, { "addtrust", OZ_REFUSED_VALUE, 's', NULL }, { "addreject", OZ_REFUSED_VALUE, 's', NULL },
     { NULL, 0, 0, NULL }
