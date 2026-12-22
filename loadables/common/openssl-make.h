@@ -1841,6 +1841,33 @@ om_copy_way (const char *text, const char *quote)
     return way;
 }
 
+/* Take the names of objects from the section that oid_section names. */
+static int
+om_add_names (const struct oa_conf *c)
+{
+    const char *text = oa_conf_get (c, NULL, "oid_section");
+    if (!text)
+        return 0;
+    if (!oa_conf_has (c, text)) {
+        fprintf (stderr, "problem loading oid section %s\n", text);
+        return -1;
+    }
+    for (int i = 0; i < c->n; i++) {
+        const struct oa_value *v = &c->values[i];
+        if (!v->name || strcmp (v->section, text))
+            continue;
+        struct ok_buf oid = { 0 };
+        int bad = !isdigit ((unsigned char) *v->value) || oa_oid_bytes (v->value, &oid) < 0;
+        ok_free (&oid);
+        if (bad) {
+            fprintf (stderr, "problem creating object %s=%s\n", v->name, v->value);
+            return -1;
+        }
+        oa_add_name (v->value, v->name, v->name);
+    }
+    return 0;
+}
+
 struct oq_state {
     struct oa_conf conf, added;
     struct ok_key key, ca_key;
@@ -1999,26 +2026,8 @@ oq_run (struct oq_state *q)
         else
             oa_read_names (text);
     }
-    if ((text = oa_conf_get (&q->conf, NULL, "oid_section"))) {
-        if (!oa_conf_has (&q->conf, text)) {
-            fprintf (stderr, "problem loading oid section %s\n", text);
-            goto out;
-        }
-        for (int i = 0; i < q->conf.n; i++) {
-            const struct oa_value *v = &q->conf.values[i];
-            if (!v->name || strcmp (v->section, text))
-                continue;
-            struct ok_buf oid = { 0 };
-            int bad = !isdigit ((unsigned char) *v->value) || oa_oid_bytes (v->value, &oid) < 0;
-            if (!bad)
-                oa_add_name (v->value, v->name, v->name);
-            ok_free (&oid);
-            if (bad) {
-                fprintf (stderr, "problem creating object %s=%s\n", v->name, v->value);
-                goto out;
-            }
-        }
-    }
+    if (om_add_names (&q->conf) < 0)
+        goto out;
     if (om_add_lines (q) < 0)
         goto out;
     if (!digest) {

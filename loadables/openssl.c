@@ -530,6 +530,7 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-make.h"
 #include "openssl-x509.h"
 #include "openssl-client.h"
+#include "openssl-ca.h"
 
 /* ---- enc ---- */
 
@@ -1916,7 +1917,7 @@ os_version (void)
 static int os_list (void);
 
 static const struct { const char *name; int (*run) (void); } os_commands[] = {
-    { "asn1parse", os_asn1parse }, { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
+    { "asn1parse", os_asn1parse }, { "ca", os_ca }, { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
     { "passwd", os_passwd }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl }, { "prime", os_prime }, { "rand", os_rand },
     { "req", os_req }, { "rsa", os_rsa }, { "s_client", os_s_client }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
@@ -1924,7 +1925,7 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
 
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
-    "ca", "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
+    "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
     "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
     "pkeyparam", "rehash", "rsautl", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
@@ -2144,6 +2145,8 @@ char *openssl_doc[] = {
     "                           certificate: -new, -newkey rsa:2048, -nodes,",
     "                           -keyout FILE, -subj /CN=NAME, -addext, -days",
     "  x509 -req                sign a request: -CA FILE, -CAkey FILE, -extfile",
+    "  ca                       be a small authority with a database: -in, -out,",
+    "                           -revoke FILE, -gencrl, -updatedb, -config FILE",
     "  verify                   check certificates: -CAfile FILE, -untrusted FILE",
     "  s_client                 connect to a TLS server and show its certificates",
     "  asn1parse                show the elements of ASN.1 data",
@@ -2152,6 +2155,7 @@ char *openssl_doc[] = {
     "",
     "`openssl COMMAND -help' lists the options of a command. The commands",
     "for revocation lists, bundles and others (crl, pkcs12, ca, s_server)",
+    "for connections, revocation lists and others (s_client, crl, pkcs12)",
     "are not built in; the crypto builtin has its own commands for some of that.",
     "",
     "Exit Status:",
