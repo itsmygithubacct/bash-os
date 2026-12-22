@@ -4,7 +4,8 @@
   "reference": "The same script runs with OpenSSL 3.5 of Debian.",
   "coverage": [
     "Digests, HMAC and CMAC, key derivation, ciphers in all their modes, base64, password hashes, primes, random data, and the messages and exit statuses for wrong use.",
-    "Keys: RSA, the curves P-256, P-384 and P-521, Ed25519 and X25519; their forms as text, PEM and DER, encryption with a password, signatures, RSA encryption and shared secrets."
+    "Keys: RSA, the curves P-256, P-384 and P-521, Ed25519 and X25519; their forms as text, PEM and DER, encryption with a password, signatures, RSA encryption and shared secrets.",
+    "asn1parse, with data made from descriptions and configuration files."
   ],
   "exclusions": [
     "The internal error lines (with `:error:') of OpenSSL are not printed.",
@@ -145,6 +146,54 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C; unset OPENSSL_CONF\n# Keys that were made for these tests only, as DER in base64.\nkey () { printf %s \"$2\" | openssl base64 -d -A | openssl pkey -inform DER -out $1; }\nkey rsa MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAL+P/16Ap036UghS4JXkkSqfFDGF5qjkZGBjVmrBo03+EBIpmaQJAFWgKJ3HImdZPa83++9PRofUbwy76rWhj7nxNs+TUlM/qLcnvvQcD2uM/a8N3Cpmi8FiAFKn1iW/ZlaLlUUY+h1mis0SrFfZBBImjTOef6HQB9s18g3J515ZAgMBAAECgYAgxzT9KKp4D1MmFXhUba3hSyMbbjwPvjTmwViyH7wfxk9drDyb8uZZwHPyu3ZJlN2XM88qHbiF2XW/ChCZT7HV5WuLO4kZnVxOG5Cj2i2HPvdxTANHPllY9/KD5qe/LIn7K3prLc4Vso6akISqIpXIT1K7P4eXZU7lNqZux+bHeQJBAOkqwDWg0qZux0pb4d5lMiwK/oSVH48aAux4IOyAi444tMAIfjx70vVgq8S3QCT95Cvqo47V5DHkXGZ7PgHwJQMCQQDSUkQTT2eFr9YGmTA4EDCZ6ZkJA2U0qbCMvNcqs0t4+H5goU67aJ1upYQUxDl2BgWvI84mJyPS3bge3r2OZupzAkARWts/op7LQIeY40nmkcWwPYlAORFGR3tcOnzI3bCFf3cErB0pR1YmaXGfjLw7hKJNGoPeB9GaXRL7lcTBxCwdAkEAptpM12TvI8fTa3isIE33wKLpnZTr/VOBlKVbrax/+4BoAhD2fQcJnnYAytjBHTi52a/2I555dRggsZzTlN1gsQJAbu+JyiylnebNDah6G6R+9jLQDpsUPKHZpptJb4yglyi46twETgF/B8Gz6G8TYnKRDjm40N38qFA/PJ8CH0HkHw==\nkey p256 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGiAt94j4rZOQdQVA2+zjIEQVlnbRwYNloDvkDYnhYgqhRANCAART8yTrb+Q4XR8xBM/YOGq4S9ZXmQypR6TGoCNzl9OlOkCgbZxOzIVrbz7iTkeOT3sRXuXYnBEua60YkT4vYzEd\nkey p384 MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDBRBDQhwsk+dPLBC0B6u3RF6MgGjwCjp4RPCotteiWDxX9vRlNsz884cW+3EFHKv0ChZANiAAQsudp1Dc4z9B0bNuIeFGQZY9y07Vc77+y8M5ys+1nU0PPZXInOZBGrWEpeWZ3IoAUQ7TlYnwidkdQ++UVfNuPVpGs/72ku033oEUHkQ1kMB91HeK0XpUup+lrQZjxGlTc=\nkey p521 MIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIAV+aqL31lcuGjLJdGRKHulR8liFW/eQPZyc5L5ccz62xgEdcr/xq+1X+kg9elCsykvkdeq1GfE0rRLnOYR3UExlihgYkDgYYABAHdsS2I55GIAOwnIohC7Q9VdSJYQXOHk96UugBrA8+7L0dSCpWrTn5/rdMFo+2Z/0Gp8s1AnGUvlSNg4iDlh4/MtgHsPYN4gGE1oi46BZE7e0UrdBSuZGNFbPmfIkxus5YC8Cyp3szxmnXHp/O+mav+L9Lgb6tonFgtKaYp6h1bBv7zfw==\nkey ed MC4CAQAwBQYDK2VwBCIEIH0R71EDwvcwynyihyQIs2eZZIQuC1sbmIKBwCh1g0Js\nkey x MC4CAQAwBQYDK2VuBCIEIBiR4DjYO7us/dPg+H0V/kC6UaJJvHiXS9wbc+sverdj\nopenssl pkey -in rsa -pubout -out rsa.pub; openssl pkey -in p256 -pubout -out p256.pub; openssl pkey -in ed -pubout -out ed.pub\nprintf 'hello\\n' > f; printf 'junk\\n' > junk; : > none\nt () { echo \"## $*\"; { openssl \"$@\" < none && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nb () { echo \"## $*\"; { openssl \"$@\" < none && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' | od -An -tx1 || :; }\ng () { openssl genpkey \"$@\" -out k -outpubkey p; openssl pkey -in k -check -noout; openssl pkey -in k -pubout | cmp - p; openssl pkey -in k -text_pub -noout | grep -a -i -e bit -e ':$' -e nist | head -n 2; stat -c %a k p; }\numask 022\ng -algorithm RSA -quiet -pkeyopt rsa_keygen_bits:512; g -algorithm RSA -quiet -pkeyopt rsa_keygen_bits:1025 -pkeyopt rsa_keygen_pubexp:3; for c in P-256 P-384 P-521; do g -algorithm EC -pkeyopt ec_paramgen_curve:$c; g -algorithm EC -pkeyopt group:$c -pkeyopt ec_param_enc:explicit; done; g -algorithm ED25519; g -algorithm X25519\nopenssl genrsa -out k 1024; t rsa -in k -check -noout; openssl genrsa -3 -traditional -out k 512; t rsa -in k -check -noout; grep -a BEGIN k | tr -d -; openssl rsa -in k -text -noout | grep publicExponent\nopenssl ecparam -name P-384 -genkey -out k; grep -a BEGIN k | tr -d -; t ec -in k -check -noout; openssl ecparam -name P-256 -genkey -noout | openssl pkey -check -noout\nfor k in rsa p521 ed; do for c in aes128 aes-256-cbc des3 aes-192-cfb; do openssl pkey -in $k -$c -passout pass:abcd -out e; head -n 1 e | tr -d -; openssl pkey -in e -passin pass:abcd | cmp - $k; done; done\nfor k in rsa p256; do openssl pkey -in $k -traditional -aes256 -passout pass:abcd -out e; sed -n 's/,[0-9A-F]*$//; 1,3p' e | tr -d -; openssl pkey -in e -passin pass:abcd | cmp - $k; done\necho abcd > w; { openssl rsa -in rsa -aes128 -passout file:w -out e; stat -c %a e; W=abcd openssl rsa -in e -passin env:W | cmp - rsa; openssl rsa -in e -passin fd:3 3< w | cmp - rsa; openssl rsa -in e -passin stdin < w | cmp - rsa; } 2>&1 | grep -v \"^writing RSA key$\"\n: > e; : > k; : > p\n"
+    },
+    {
+      "id": "asn1_elements",
+      "kind": "parity",
+      "purpose": "Elements of every type and class, and data that is cut or wrong.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nfor h in 0201ff 02020080 0200 0202ff00 0a0105 0a01ff 010100 010101 01020101 03020001 0403616263 0403610a63 04026101 0400 0c03610963 0c02c3a9 1303616263 1603616263 1e0400610062 1403616263 1a026162 1b026162 12023132 1c0400000061 180f32303236303130313030303030305a 170d7a7a 06032a0304 060180 0600 800161 a003020101 7f810103020101 400161 c50161 30800201010000 0000 090101 050161 3005020101 3003020501 30 2403040161 0403020105 080161 1d0161 3100 3000 0201016a756e6b 020101020102 300404026162 30050403020105 04146161616161616161616161616161616161616161 0500 020101 02020001 0100 0a020001 02 0c0161ff 7fffffffff01 3080 3080020101 a0800201010000 0603883703 060a82b9e3f5a1b2c3d4e508 0e00 1f0100 9f1f0161 5f8101016100 0482000161 04850000000001 300606012a020100 030100 0302ff00 0a00 13020a09 0408ff00ff00ff00ff00; do echo \"== $h\"; printf \"$(sed 's/../\\\\x&/g' <<< \"$h\")\" > x; t asn1parse -inform DER -in x; t asn1parse -inform DER -in x -i -dump; done\n"
+    },
+    {
+      "id": "asn1_descriptions",
+      "kind": "parity",
+      "purpose": "Data made from descriptions, good and bad.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nt asn1parse -dump -genstr INT:\nt asn1parse -dump -genstr INT:-0\nt asn1parse -dump -genstr INT:-128\nt asn1parse -dump -genstr INT:-129\nt asn1parse -dump -genstr INT:128\nt asn1parse -dump -genstr INT:99999999999999999999999999\nt asn1parse -dump -genstr INT:-0x100\nt asn1parse -dump -genstr OID:2.999.1\nt asn1parse -dump -genstr OID:3.1\nt asn1parse -dump -genstr OID:1\nt asn1parse -dump -genstr OID:1.40\nt asn1parse -dump -genstr OID:1.2.\nt asn1parse -dump -genstr ENUM:x\nt asn1parse -dump -genstr IMP:x,INT:1\nt asn1parse -dump -genstr EXP:1\nt asn1parse -dump -genstr SEQWRAP\nt asn1parse -dump -genstr PRINTABLE:a@\nt asn1parse -dump -genstr FORMAT:x,UTF8:a\nt asn1parse -dump -genstr FORMAT:HEX,UTF8:6162\nt asn1parse -dump -genstr FORMAT:HEX,OCT:zz\nt asn1parse -dump -genstr FORMAT:BITLIST,BITSTR:\nt asn1parse -dump -genstr FORMAT:BITLIST,BITSTR:300\nt asn1parse -dump -genstr FORMAT:BITLIST,BITSTR:0,9\nt asn1parse -dump -genstr NUMERIC:a\nt asn1parse -dump -genstr UTC:20260101000000Z\nt asn1parse -dump -genstr UTC:260230000000Z\nt asn1parse -dump -genstr GENTIME:260101000000Z\nt asn1parse -dump -genstr IMP:0,SEQWRAP,INT:1\nt asn1parse -dump -genstr IMP:0,EXP:1,INT:1\nt asn1parse -dump -genstr EXP:1,IMP:0,INT:1\nt asn1parse -dump -genstr BOOL:False\nt asn1parse -dump -genstr NULL:x\nt asn1parse -dump -genstr ' INT:1'\nt asn1parse -dump -genstr 'EXP:0, INT:1'\nt asn1parse -dump -genstr INT:0x\nt asn1parse -genstr UTF8:$'\\303\\251'; t asn1parse -genstr FORMAT:UTF8,BMP:$'\\303\\251' -dump\n"
+    },
+    {
+      "id": "asn1_config",
+      "kind": "parity",
+      "purpose": "The syntax of configuration files.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nc () { echo \"== $1\"; printf %s \"$1\" > c; t asn1parse -genconf c; }\nprintf 'asn1=INT:7\\n' > inc; mkdir dir; printf 'asn1=INT:8\\n' > dir/a.cnf; printf 'asn1=INT:9\\n' > dir/b.txt\nc 'asn1=INT:5\n'\nc 'asn1 = SEQUENCE:s\n[s]\na=INT:1\nb=UTF8:x y  \nc=SET:s2\n[ s2 ]\nz=BOOL:true\ny=INT:3\n'\nc 'x=1\n'\nc 'asn1=UTF8:a#b\n'\nc 'asn1=UTF8:a\\#b\n'\nc 'asn1=UTF8:\"a # b\" c\n'\nc 'asn1=UTF8:'\"'\"'a $b'\"'\"'\n'\nc 'v=zz\nasn1=UTF8:$v-${v}-$(v)\n'\nc 'asn1=UTF8:$nope\n'\nc 'asn1=UTF8:$s::q\n[s]\nq=1\n'\nc '[s]\nq=1\n[default]\nasn1=UTF8:$s::q.\n'\nc 'asn1=UTF8:$ENV::FOO\n'\nc 'asn1=UTF8:a\\\nb\n'\nc 'asn1=UTF8:a\\nb\\tc\\\\d\n'\nc 'asn1\n'\nc '[s\nasn1=INT:1\n'\nc '=x\n'\nc 'asn1=INT:1\nasn1=INT:2\n'\nc 'asn1=INT:1\n[s]\nasn1=INT:2\n'\nc ';c\nasn1=UTF8:a;b\n'\nc '# c\n\n  asn1 = UTF8:a = b\n'\nc asn1=INT:1\nc 'a b=INT:1\n'\nc 'a,b=1\nasn1=INT:1\n'\nc 'a.b-c!d=1\nasn1=INT:1\n'\nc '0.asn1=INT:1\n'\nc 'x::asn1=INT:3\n'\nc 'default::asn1=INT:3\n'\nc '.include d\nasn1=INT:1\n'\nc '.include inc\n'\nc '.include = inc\n'\nc '.pragma dollarid:true\nasn1=UTF8:a$b\n'\nc 'asn1=UTF8:\"abc\n'\nc 'asn1=UTF8:\n'\nc 'asn1=SEQUENCE:\n'\nc 'asn1=SEQUENCE:none\n'\nc 'asn1=SEQUENCE:e\n[e]\n'\nc 'asn1=EXP:1,SEQ:e\n[e]\na=IMP:0,INT:4\n'\nc 'asn1=SET:e\n[e]\na=SEQUENCE:e\n'\nc 'asn1=SEQWRAP,SEQWRAP,OID:sha256\n'\nc 'asn1 = INT:1 \\\n , x\n'\nc '[s] # c\nq=1\n[ default ]x\nasn1=INT:1\n'\nc 'asn1=UTF8:a\\r\\x\n'\nc 'asn1=UTF8:$$v\n'\nc 'v=1\nasn1=UTF8:${v\n'\nc 'asn1=SEQUENCE:s\n[s]\na=UTF8:1\n[t]\n[s]\nb=UTF8:2\na=UTF8:3\n'\nc 'asn1=UTF8:a\\ \nx=1\n'\nc 'asn1=UTF8:\"a\\\"b\"\n'\nc 'asn1=UTF8:a\"b#c\"d # e\n'\nc 'a=1\\\n2\nasn1=UTF8:$a\n'\nc 'asn1=SET:s\n[s]\na=UTF8:b\nb=UTF8:a\nc=INT:9\n'\nc 'x=$ENV::HOMEX\n'\nc 'asn1 INT:1\n'\nc '[ a b ]\nasn1=INT:1\n'\nc '[]\n'\nc 'asn1=UTF8:${ENV::NONE}\n'\nc '.include /nonexist\n'\nc '\\\nasn1=INT:1\n'\nc '(=1\n'\nc '.include dir'\n"
+    },
+    {
+      "id": "asn1_options",
+      "kind": "parity",
+      "purpose": "Options and messages of asn1parse.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nprintf 'asn1=EXP:1,SEQ:s\\n[s]\\na=OID:commonName\\nb=UTF8:text\\nc=OCTWRAP,SEQ:t\\n[t]\\nx=INT:5\\ny=BITWRAP,INT:6\\n' > c\nt asn1parse -genconf c -out d; { echo '-----BEGIN THING-----'; openssl base64 -in d; echo '-----END THING-----'; } > p\nt asn1parse -in p; t asn1parse -in p -i; t asn1parse -in p -strparse 15; t asn1parse -in p -strparse 15 -strparse 5; t asn1parse -in p -strparse 4; t asn1parse -in p -strparse 99; t asn1parse -in p -offset 4 -length 5; t asn1parse -in p -offset 99; t asn1parse -in p -noout -out e; cmp d e; t asn1parse -in d; t asn1parse -in nofile; t asn1parse; t asn1parse x; t asn1parse -offset 0; t asn1parse -strparse x; t asn1parse -nope; t asn1parse -out /nodir/x -in p; t asn1parse -genconf nofile\n"
     }
   ]
 }
