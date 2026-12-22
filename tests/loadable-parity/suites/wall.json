@@ -36,7 +36,7 @@
       "id": "wall-help-option",
       "kind": "contract",
       "purpose": "Both help spellings succeed, document the supported interface and its timeout limitation, and return before any system accounting or terminal access.",
-      "script": "a=$(wall --help)\nb=$(wall -h)\n[[ $a == \"$b\" ]]\n[[ $a == *\"Broadcast a message to every logged-in terminal\"* ]]\n[[ $a == *\"wall -h|--help\"* ]]\n[[ $a == *\"synchronous writes have no deadline\"* ]]\nprintf \"help ok\\n\"",
+      "script": "a=$(wall --help)\nb=$(wall -h)\n[[ $a == \"$b\" ]]\n[[ $a == *\"Broadcast a message to every logged-in terminal\"* ]]\n[[ $a == *\"-t, --timeout N\"* ]]\n[[ $a == *\"what one operand that names a file has in it\"* ]]\nprintf \"help ok\\n\"",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help ok\n"

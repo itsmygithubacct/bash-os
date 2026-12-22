@@ -36,7 +36,7 @@
       "id": "wall-help-option",
       "kind": "contract",
       "purpose": "Both help spellings succeed, document the supported interface and its timeout limitation, and return before any system accounting or terminal access.",
-      "script": "a=$(wall --help)\nb=$(wall -h)\n[[ $a == \"$b\" ]]\n[[ $a == *\"Broadcast a message to every logged-in terminal\"* ]]\n[[ $a == *\"wall -h|--help\"* ]]\n[[ $a == *\"synchronous writes have no deadline\"* ]]\nprintf \"help ok\\n\"",
+      "script": "a=$(wall --help)\nb=$(wall -h)\n[[ $a == \"$b\" ]]\n[[ $a == *\"Broadcast a message to every logged-in terminal\"* ]]\n[[ $a == *\"-t, --timeout N\"* ]]\n[[ $a == *\"what one operand that names a file has in it\"* ]]\nprintf \"help ok\\n\"",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help ok\n"
@@ -143,6 +143,15 @@
       "script": "set +e\nfor a in \"-g nosuchgroup x\" \"-g 99999 x\" \"-g\" \"-t 0 x\" \"-t 5x x\" \"-t -1 x\" \"-t 99999999999 x\" \"-t\" \"-x\" \"--nosuch\"; do echo \"-- $a\"; wall $a 2>&1 </dev/null; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "What terminals receive from words, a file and standard input: Debian's layout with lines of 79 columns.",
+      "script": "set +e\n# e TYPE LINE USER: one record of utmp\ne() { printf \"\\\\$(printf %o \"$1\")\\\\0\\\\0\\\\0\\\\1\\\\0\\\\0\\\\0\"; printf '%s' \"$2\"; head -c $((32 - ${#2})) /dev/zero; printf 'id\\0\\0%s' \"$3\"; head -c $((32 - ${#3} + 256 + 4 + 4 + 8 + 16 + 20)) /dev/zero; }\nmkdir -p dev/pts; for f in 1 2 3 4; do : > dev/pts/$f; chmod 620 dev/pts/$f; done; chmod 600 dev/pts/4\n{ e 2 '~' reboot; e 7 pts/1 ann; e 7 pts/1 ann; e 8 pts/2 bob; e 7 pts/3 cat; e 7 pts/4 dan; e 7 pts/9 eve; e 7 :0 fay; e 7 ../x gus; } > utmp\nprintf 'staff:x:500:cat,dan\\n' > group; printf 'ann:x:1:1::/:\\ncat:x:2:2::/:\\n' > passwd; printf 'line one\\nline two\\n' > note\nexport BASHWALL_UTMP=$PWD/utmp BASHWALL_DEV_DIR=$PWD/dev BASHWALL_USER=op BASHWALL_HOST=host BASHWALL_GROUP_FILE=$PWD/group BASHWALL_PASSWD_FILE=$PWD/passwd BASHWALL_FORCE_MESG=1\nshow() { local f; for f in dev/pts/?; do [[ ! -s $f ]] || { printf '%s\\n' \"-- $f\"; while IFS= read -r l; do l=${l//$'\\r'/<CR>}; l=${l//$'\\a'/<BEL>}; [[ $l =~ ^(.*\\(somewhere\\)\\ \\()[^\\)]*(\\):)(.*)$ ]] && l=\"${BASH_REMATCH[1]}DATE${BASH_REMATCH[2]}${BASH_REMATCH[3]}\"; printf '%s|\\n' \"$l\"; done < $f; : > $f; }; done; }\nwall 'two  words' $'and \\e[1mmore\\x7f'; echo \"rc $?\"; show\nexport BASHWALL_NOBANNER=1\nwall note; echo \"rc $?\"; show\nprintf '%s\\n' \"$(printf '%0100d' 0)\" $'tab\\there' '' | wall -g staff; echo \"rc $?\"; show\nunset BASHWALL_UTMP; BASHWALL_UTMP=$PWD/none wall x; echo \"rc $?\"; show\nexit 0",
+      "expected_status": 0,
+      "stdout": "rc 0\n-- dev/pts/1\n<CR>                                                                               <CR>|\nBroadcast message from op@host (somewhere) (DATE):         <BEL><BEL><CR>|\n                                                                               <CR>|\ntwo  words and ^[[1mmore^?<CR>|\n                                                                               <CR>|\n-- dev/pts/3\n<CR>                                                                               <CR>|\nBroadcast message from op@host (somewhere) (DATE):         <BEL><BEL><CR>|\n                                                                               <CR>|\ntwo  words and ^[[1mmore^?<CR>|\n                                                                               <CR>|\nrc 0\n-- dev/pts/1\n                                                                               <CR>|\nline one                                                                       <CR>|\nline two                                                                       <CR>|\n                                                                               <CR>|\n-- dev/pts/3\n                                                                               <CR>|\nline one                                                                       <CR>|\nline two                                                                       <CR>|\n                                                                               <CR>|\nrc 0\n-- dev/pts/3\n                                                                               <CR>|\n0000000000000000000000000000000000000000000000000000000000000000000000000000000<CR>|\n000000000000000000000                                                          <CR>|\ntab\there                                                                    <CR>|\n                                                                               <CR>|\n                                                                               <CR>|\nrc 0\n",
+      "stderr": "empty"
     }
   ]
 }

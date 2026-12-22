@@ -10,18 +10,13 @@
  *
  * Subcommands / verbs:
  *
- *   wall MSG [MSG ...]
- *       Read the message either from the joined positional args, or
- *       from stdin when no args are given. Walk utmp; for every
- *       USER_PROCESS entry whose ut_line is a usable terminal name,
- *       write a wall(1)-style banner ("Broadcast message from
- *       USER@HOST (ttyN) (DATE):") followed by the message and a
- *       trailing CRLF.  Each distinct ut_line is touched at most once.
- *       Terminals whose mode lacks both S_IWGRP and S_IWOTH are
- *       skipped (matches the rootfs/bash-os/mesg.sh "messages
- *       disabled" gate), UNLESS the caller is root — root broadcasts
- *       always reach.
- *       -g GROUP / --group GROUP restricts delivery to users in GROUP.
+ *   wall [options] [FILE | MESSAGE...]
+ *       Send the words, a file or standard input to the terminal of every
+ *       USER_PROCESS entry in utmp, each terminal once, as util-linux's
+ *       wall lays it out: lines of 79 columns between blank ones, after a
+ *       line that names the sender. A terminal that takes nothing more is
+ *       left to a process of its own, which gives up after --timeout.
+ *       -g GROUP restricts delivery to users in GROUP.
  *
  *   write TTY MSG [MSG ...]
  *       Read the message from the joined positional args, or from
@@ -36,7 +31,8 @@
  *
  *   BASHWALL_UTMP        Alternate utmp file (default /var/run/utmp).
  *   BASHWALL_DEV_DIR     Base dir prepended to non-absolute ut_line
- *                        / TTY arguments (default /dev).
+ *                        / TTY arguments (default /dev). When it is set,
+ *                        wall also writes to files that are no terminal.
  *   BASHWALL_NOBANNER    Set to "1" to suppress the leading banner
  *                        (matches `wall --nobanner`).
  *   BASHWALL_HOST        Override hostname in the banner (default
@@ -52,10 +48,7 @@
  *                        by the test fixture so the gate is
  *                        exercisable without dropping privileges.
  *
- * Source counterparts:
- *   util-linux term-utils/wall.c   — banner shape + utmp loop
- *   util-linux term-utils/write.c  — banner shape + check_tty gate
- *   util-linux term-utils/mesg.c   — messages-enabled bit semantics
+ * Written from wall(1), write(1), utmp(5) and observed output.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -78,13 +71,21 @@
 #include <grp.h>
 #include <limits.h>
 #include <ctype.h>
+#include <poll.h>
+#include <signal.h>
+#include <wchar.h>
+#include <wctype.h>
+#include <sys/wait.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <utmp.h>
 #include "bos-utmp.h"
 
 #include "loadables.h"
+#include "bos-gnu-help.h"
+#include "child-wait.h"
 #include "gnu-longopt.h"
+#include "ucs-width.h"
 #include "shim-prog-name.h"
 
 #define BW_UTMP_DEFAULT     "/var/run/utmp"
@@ -143,18 +144,14 @@ bw_resolve_tty (const char *raw, char *out, size_t outsz)
 }
 
 /* Resolve the calling username for the banner, preferring (in order)
-   $BASHWALL_USER, getlogin(), $USER, $LOGNAME, getpwuid(getuid()), or
-   the literal "<someone>" (matches util-linux wall.c). */
+   $BASHWALL_USER, getlogin(), getpwuid(getuid()), or the literal
+   "<someone>". */
 static const char *
 bw_user_name (void)
 {
   const char *u = getenv ("BASHWALL_USER");
   if (u && *u) return u;
   u = getlogin ();
-  if (u && *u) return u;
-  u = getenv ("USER");
-  if (u && *u) return u;
-  u = getenv ("LOGNAME");
   if (u && *u) return u;
   struct passwd *pw = getpwuid (getuid ());
   if (pw && pw->pw_name && *pw->pw_name) return pw->pw_name;
@@ -346,7 +343,7 @@ bw_src_tty (char *buf, size_t cap)
    becomes CRLF on output so terminals don't show stair-step indent.
    Output may contain embedded NUL bytes; *out_len is authoritative. */
 static int
-bw_compose_message (WORD_LIST *args, char **out, size_t *out_len, int in)
+bw_compose_message (WORD_LIST *args, char **out, size_t *out_len)
 {
   *out = NULL;
   *out_len = 0;
@@ -380,7 +377,7 @@ bw_compose_message (WORD_LIST *args, char **out, size_t *out_len, int in)
       *out_len = off;
       return 0;
     }
-  /* A file or standard input. Read up to hardcap; reject larger. */
+  /* Standard input. Read up to hardcap; reject larger. */
   size_t cap = 4096, len = 0;
   char *m = (char *) malloc (cap);
   if (!m) { builtin_error ("malloc: %s", strerror (errno)); return -1; }
@@ -396,7 +393,7 @@ bw_compose_message (WORD_LIST *args, char **out, size_t *out_len, int in)
           if (!n) { free (m); builtin_error ("realloc: %s", strerror (errno)); return -1; }
           m = n; cap = newcap;
         }
-      ssize_t r = read (in, m + len, cap - len - 1);
+      ssize_t r = read (STDIN_FILENO, m + len, cap - len - 1);
       if (r < 0) { if (errno == EINTR) continue; free (m); builtin_error ("read: %s", strerror (errno)); return -1; }
       if (r == 0) break;
       len += (size_t) r;
@@ -419,30 +416,143 @@ bw_compose_message (WORD_LIST *args, char **out, size_t *out_len, int in)
  *  Banner emit
  * ------------------------------------------------------------------- */
 
-static size_t
-bw_banner_wall (char *buf, size_t cap, int nobanner)
+/* Text on its way to terminals. */
+struct bw_text { char *s; size_t n, room; int col; };
+
+#define BW_COLUMNS 79
+
+static void
+bw_add (struct bw_text *t, const char *s, size_t n)
 {
-  if (nobanner) return 0;
-  char hostbuf[256] = {0};
-  char ttybuf[64] = {0};
-  const char *user = bw_user_name ();
-  const char *host = bw_host_name (hostbuf, sizeof hostbuf);
-  const char *tty  = bw_src_tty  (ttybuf,  sizeof ttybuf);
+  if (t->n + n > t->room)
+    {
+      t->room = (t->n + n) * 2 + 256;
+      t->s = xrealloc (t->s, t->room);
+    }
+  memcpy (t->s + t->n, s, n);
+  t->n += n;
+}
+
+/* End a line, with blanks to column 79 over what the terminal had there. A
+   character that went past it leaves as many blanks as it is too far. */
+static void
+bw_end_line (struct bw_text *t)
+{
+  char blanks[BW_COLUMNS + 1];
+  int n = abs (BW_COLUMNS - t->col);
+  n = snprintf (blanks, sizeof blanks, "%*s", n, "");
+  bw_add (t, blanks, n < BW_COLUMNS ? (size_t) n : BW_COLUMNS);
+  bw_add (t, "\r\n", 2);
+  t->col = 0;
+}
+
+/* Add S so that it cannot steer a terminal: control characters as ^X, bytes
+   that are no character of the locale as \NNN. FOLD: lines of 79 columns,
+   filled with blanks; otherwise a newline becomes CR LF. */
+static void
+bw_add_careful (struct bw_text *t, const char *s, size_t len, int fold)
+{
+  mbstate_t state;
+  memset (&state, 0, sizeof state);
+  for (size_t i = 0; i < len;)
+    {
+      unsigned char c = (unsigned char) s[i];
+      char buf[8];
+      const char *out = buf;
+      size_t used = 1, n = 1;
+      int width = 1;
+
+      if (c == '\n')
+        {
+          if (fold)
+            bw_end_line (t);
+          else if (t->n && t->s[t->n - 1] == '\r')
+            bw_add (t, "\n", 1);
+          else
+            bw_add (t, "\r\n", 2);
+          i++;
+          continue;
+        }
+      if (fold && c == '\t' && t->col > BW_COLUMNS)
+        {
+          /* as Debian's does it after a character that went past the end */
+          t->col = BW_COLUMNS + 7;
+          bw_end_line (t);
+          bw_add (t, "\t", 1);
+          t->col = 1;
+          i++;
+          continue;
+        }
+      if (c == '\r' || c == '\a' || c == '\t')
+        {
+          bw_add (t, s + i++, 1);
+          t->col = c == '\r' ? 0 : c == '\t' ? t->col + 7 - t->col % 8 : t->col;
+          continue;
+        }
+      if (c < 0x20 || c == 0x7f)
+        {
+          buf[0] = '^';
+          buf[1] = (char) (c ^ 0x40);
+          n = 2;
+          width = 2;
+        }
+      else if (c < 0x80)
+        buf[0] = (char) c;
+      else
+        {
+          wchar_t wc;
+          used = MB_CUR_MAX > 1 ? mbrtowc (&wc, s + i, len - i, &state) : (size_t) -1;
+          if (used != (size_t) -1 && used != (size_t) -2 && used && iswprint (wc))
+            {
+              out = s + i;
+              n = used;
+              width = bos_wcwidth (wc);
+              if (width < 0)
+                width = 0;
+            }
+          else
+            {
+              memset (&state, 0, sizeof state);
+              used = 1;
+              n = (size_t) (width = snprintf (buf, sizeof buf, "\\%03o", c));
+            }
+        }
+      if (fold && t->col >= BW_COLUMNS)
+        bw_end_line (t);
+      bw_add (t, out, n);
+      t->col += width;
+      i += used;
+    }
+}
+
+/* The line that names the sender, between blank ones. */
+static void
+bw_add_sender (struct bw_text *t)
+{
+  char hostbuf[256] = {0}, ttybuf[64] = {0}, date[40] = {0}, *line;
+  const char *tty = ttyname (STDOUT_FILENO);
   time_t now = time (NULL);
   struct tm tm;
-  char date[32] = {0};
+
+  if (tty)
+    {
+      snprintf (ttybuf, sizeof ttybuf, "%s", !strncmp (tty, "/dev/", 5) ? tty + 5 : tty);
+      tty = ttybuf;
+    }
+  else
+    tty = "somewhere";
   localtime_r (&now, &tm);
-  /* ctime(3)-style date with a space-padded day-of-month (%e, not %d):
-     util-linux wall.c builds the banner date via ctime_r(), which renders
-     e.g. "Sun Jun  3 ..." not "Sun Jun 03 ...". */
   strftime (date, sizeof date, "%a %b %e %H:%M:%S %Y", &tm);
-  /* util-linux ends the broadcast banner line with two BEL bytes
-     ("...):\007\007\r\n") so the message audibly alerts each terminal. */
-  int n = snprintf (buf, cap,
-                    "\r\nBroadcast message from %s@%s (%s) (%s):\007\007\r\n",
-                    user, host, tty, date);
-  if (n < 0) return 0;
-  return (size_t) ((size_t) n < cap ? (size_t) n : cap - 1);
+  if (asprintf (&line, "Broadcast message from %s@%s (%s) (%s):", bw_user_name (),
+                bw_host_name (hostbuf, sizeof hostbuf), tty, date) < 0)
+    return;
+  bw_add (t, "\r", 1);
+  bw_end_line (t);
+  bw_add (t, line, strlen (line));
+  for (size_t n = strlen (line); n < BW_COLUMNS; n++)
+    bw_add (t, " ", 1);
+  bw_add (t, "\a\a\r\n", 4);
+  free (line);
 }
 
 static size_t
@@ -466,47 +576,15 @@ bw_banner_write (char *buf, size_t cap)
   return (size_t) ((size_t) n < cap ? (size_t) n : cap - 1);
 }
 
-/* Escape a message body the way util-linux fputs_careful() does (with
-   soft_width=0, cr_lf=true, ctrl='^') before sending it to a terminal:
-     - control bytes (0x00-0x1f except \t \r \a) and DEL → ^X  (X = c ^ 0x40)
-     - high bytes (>= 0x80, non-printable in C locale)      → \NNN octal
-     - a bare newline                                        → \r\n
-     - everything else printable, \t, \r, \a                → unchanged
-   This blocks a sender from injecting raw escape sequences (e.g. ESC →
-   "^[") into the recipient's terminal. Writes the escaped bytes to FD;
-   returns 0 on success, -1 on write error. */
 static int bw_write_all (int, const char *, size_t);
 
 static int
 bw_careful_write (int fd, const char *msg, size_t msg_len)
 {
-  /* Worst case is 4 bytes out per input byte ("\NNN"); +2 for a final \r\n. */
-  char *out = (char *) xmalloc (msg_len * 4 + 3);
-  size_t o = 0;
-  for (size_t i = 0; i < msg_len; i++)
-    {
-      unsigned char c = (unsigned char) msg[i];
-      if (c == '\n')
-        {
-          /* \n -> \r\n, but stay idempotent: don't double the \r when the
-             input already has CRLF pairs (callers may pre-terminate). */
-          if (o == 0 || out[o - 1] != '\r')
-            out[o++] = '\r';
-          out[o++] = '\n';
-        }
-      else if (isprint (c) || c == '\a' || c == '\t' || c == '\r')
-        out[o++] = (char) c;
-      else if (c >= 0x80)
-        o += (size_t) sprintf (out + o, "\\%03o", c);
-      else
-        { out[o++] = '^'; out[o++] = (char) (c ^ 0x40); }
-    }
-  int rc = 0;
-  if (o)
-    {
-      if (bw_write_all (fd, out, o) < 0) rc = -1;
-    }
-  free (out);
+  struct bw_text t = { 0 };
+  bw_add_careful (&t, msg, msg_len, 0);
+  int rc = t.n ? bw_write_all (fd, t.s, t.n) : 0;
+  free (t.s);
   return rc;
 }
 
@@ -529,30 +607,110 @@ bw_write_all (int fd, const char *buf, size_t len)
   return 0;
 }
 
-/* Write banner + message to one tty path. Returns 0 on success,
-   -1 on open/write error (errno preserved), 1 on mesg-gate skip
-   (caller may want to suppress that as not-fatal). */
+/* Open a utmp tty relative to the configured device directory without
+   following symlinks. It does not block, and is a terminal unless ANY. */
 static int
-bw_emit_one (const char *path, const char *banner, size_t banner_len,
-             const char *msg, size_t msg_len)
+bw_open_utmp_tty (const char *line, struct stat *st, int any)
 {
-  int gate = bw_messages_enabled (path);
-  if (gate == 0) return 1; /* messages disabled — skip */
-  if (gate < 0) return -1; /* stat error */
-  int fd = open (path, O_WRONLY | O_APPEND | O_NOCTTY);
-  if (fd < 0) return -1;
-  if (banner_len)
+  if (!line || !*line || *line == '/') { errno = EINVAL; return -1; }
+  char *copy = strdup (line), *save = NULL;
+  if (!copy) return -1;
+  int dir = open (bw_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT),
+                  O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  int fd = -1, saved;
+  if (dir < 0) goto out;
+  char *part = strtok_r (copy, "/", &save);
+  while (part)
     {
-      if (bw_write_all (fd, banner, banner_len) < 0)
-        { int saved = errno; close (fd); errno = saved; return -1; }
+      if (!strcmp (part, ".") || !strcmp (part, ".."))
+        { errno = EINVAL; goto out; }
+      char *next = strtok_r (NULL, "/", &save);
+      if (next)
+        {
+          int child = openat (dir, part, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+          if (child < 0) goto out;
+          close (dir); dir = child;
+        }
+      else
+        {
+          fd = openat (dir, part, O_WRONLY | O_NOCTTY | O_CLOEXEC | (any ? O_APPEND : 0) | O_NOFOLLOW | O_NONBLOCK);
+          if (fd < 0) goto out;
+          if (fstat (fd, st) < 0 || (!any && (!S_ISCHR (st->st_mode) || !isatty (fd))))
+            { saved = errno ? errno : ENOTTY; close (fd); fd = -1; errno = saved; goto out; }
+        }
+      part = next;
     }
-  if (msg_len)
+out:
+  saved = errno; if (dir >= 0) close (dir); free (copy); errno = saved; return fd;
+}
+
+/* Give FD, which does not block, the LEN bytes at S within SECONDS. */
+static int
+bw_write_within (int fd, const char *s, size_t len, unsigned seconds)
+{
+  time_t end = time (NULL) + (time_t) seconds;
+  while (len)
     {
-      if (bw_careful_write (fd, msg, msg_len) < 0)
-        { int saved = errno; close (fd); errno = saved; return -1; }
+      ssize_t n = write (fd, s, len);
+      if (n > 0)
+        {
+          s += n;
+          len -= (size_t) n;
+        }
+      else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
+          struct pollfd p = { .fd = fd, .events = POLLOUT };
+          time_t now = time (NULL);
+          if (now >= end)
+            return -1;
+          (void) poll (&p, 1, end - now > 60 ? 60000 : (int) (end - now) * 1000);
+        }
+      else if (n == 0 || errno != EINTR)
+        return -1;
     }
-  close (fd);
   return 0;
+}
+
+/* Send T to the terminal at FD. What it does not take at once is left to a
+   process that nobody waits for. */
+static int
+bw_send (int fd, const struct bw_text *t, unsigned seconds)
+{
+  size_t at = 0;
+  bos_child_wait guard;
+  while (at < t->n)
+    {
+      ssize_t n = write (fd, t->s + at, t->n - at);
+      if (n > 0)
+        at += (size_t) n;
+      else if (n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+        return -1;
+      else if (errno != EINTR)
+        break;
+    }
+  if (at == t->n)
+    return 0;
+  if (bos_child_wait_begin (&guard) < 0)
+    return -1;
+  pid_t pid = fork ();
+  if (!pid)
+    {
+      if (fork () == 0)
+        {
+          /* no open pipe of the caller may stay open for this long */
+          for (int i = 0; i < 3; i++)
+            if (i != fd)
+              close (i);
+          signal (SIGINT, SIG_IGN);
+          signal (SIGHUP, SIG_IGN);
+          (void) bw_write_within (fd, t->s + at, t->n - at, seconds);
+        }
+      _exit (0);
+    }
+  while (pid > 0 && waitpid (pid, NULL, 0) < 0 && errno == EINTR)
+    ;
+  bos_child_wait_end (&guard);
+  return pid < 0 ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------- *
@@ -578,13 +736,11 @@ bw_seen_add (char ***seen, size_t *n, size_t *cap, const char *line)
   return (*seen)[*n - 1] ? 0 : -1;
 }
 
-extern char *wall_doc[];
-
 int
 wall_builtin (WORD_LIST *list)
 {
-  char *msg = NULL;
-  size_t msg_len = 0;
+  struct bw_text text = { 0 };
+  unsigned timeout = 300;
   static const struct bos_longopt longopts[] = {
     { "group", BOS_REQ_ARG, 'g' }, { "nobanner", BOS_NO_ARG, 'n' },
     { "timeout", BOS_REQ_ARG, 't' }, { "version", BOS_NO_ARG, 'V' },
@@ -592,7 +748,8 @@ wall_builtin (WORD_LIST *list)
   };
   const char *group = NULL;
   char group_name[256];
-  int nobanner = bw_env_bool ("BASHWALL_NOBANNER"), c, rc = 0, in = STDIN_FILENO;
+  int nobanner = bw_env_bool ("BASHWALL_NOBANNER"), c, n_targets = 0, n_failed = 0;
+  FILE *in = NULL;
   bos_getopt g;
 
   bos_getopt_init (&g, "wall", "g:nt:Vh", longopts, list);
@@ -600,7 +757,7 @@ wall_builtin (WORD_LIST *list)
     switch (c)
       {
       case 'h':
-        for (char **p = wall_doc; *p; p++) puts (*p);
+        bos_gnu_help ("wall");
         bos_getopt_free (&g);
         return sh_chkwrite (EXECUTION_SUCCESS);
       case 'V':
@@ -635,7 +792,6 @@ wall_builtin (WORD_LIST *list)
         break;
       case 't':
         {
-          /* Checked only: the writes to each terminal do not wait. */
           char *end;
           errno = 0;
           unsigned long seconds = strtoul (g.optarg, &end, 10);
@@ -645,6 +801,7 @@ wall_builtin (WORD_LIST *list)
                              !*end && wide ? ": Numerical result out of range" : ""); goto refused; }
           if (!seconds)
             { builtin_error ("invalid timeout argument: %s", g.optarg); goto refused; }
+          timeout = (unsigned) seconds;
           break;
         }
       default:
@@ -653,123 +810,102 @@ wall_builtin (WORD_LIST *list)
         return EXECUTION_FAILURE;
       }
 
-  /* One operand that names a file: the message is in it. */
-  if (g.noperands == 1)
+  if (nobanner)
+    bw_end_line (&text);
+  else
     {
-      struct stat file;
-      if (stat (g.operands[0], &file) == 0 && S_ISREG (file.st_mode))
-        {
-          int fd = open (g.operands[0], O_RDONLY | O_CLOEXEC);
-          if (fd >= 0) in = fd;
-        }
+      bw_add_sender (&text);
+      bw_end_line (&text);
     }
-  WORD_LIST *words = NULL;
-  if (in == STDIN_FILENO)
-    for (int i = g.noperands - 1; i >= 0; i--)
-      words = make_word_list (make_word (g.operands[i]), words);
+
+  /* One operand may name a file with the message. */
+  if (g.noperands == 1)
+    in = fopen (g.operands[0], "re");
+  if (g.noperands && !in)
+    {
+      for (int i = 0; i < g.noperands; i++)
+        {
+          if (i)
+            bw_add_careful (&text, " ", 1, 1);
+          bw_add_careful (&text, g.operands[i], strlen (g.operands[i]), 1);
+        }
+      bw_add (&text, "\r\n", 2);
+    }
+  else
+    {
+      /* a line ends at a NUL in it, as with Debian's */
+      char *line = NULL;
+      size_t room = 0;
+      ssize_t n;
+      int fd = in ? -1 : fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
+      if (!in && (fd < 0 || !(in = fdopen (fd, "r"))))
+        {
+          if (fd >= 0) close (fd);
+          fd = -1;
+        }
+      while (in && (n = getline (&line, &room, in)) >= 0 && text.n < BW_MSG_HARDCAP)
+        {
+          QUIT;
+          bw_add_careful (&text, line, strlen (line), 1);
+        }
+      free (line);
+      if (in) fclose (in);
+    }
+  text.col = 0;
+  bw_end_line (&text);
   bos_getopt_free (&g);
-  rc = bw_compose_message (words, &msg, &msg_len, in);
-  if (words) dispose_words (words);
-  if (in != STDIN_FILENO) close (in);
-  if (rc < 0)
-    return EXECUTION_FAILURE;
 
-  char banner[512];
-  size_t banner_len = bw_banner_wall (banner, sizeof banner, nobanner);
-
-  const char *utmp_path = bw_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT);
-  int fd = open (utmp_path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
-    { builtin_error ("open %s: %s", utmp_path, strerror (errno));
-      free (msg); return EXECUTION_FAILURE; }
-
+  FILE *utmp = fopen (bw_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT), "re");
   char **seen = NULL;
   size_t seen_n = 0, seen_cap = 0;
-  int n_targets = 0, n_skipped = 0, n_failed = 0;
   struct utmp u;
-  ssize_t r;
-  while ((r = read (fd, &u, sizeof u)) == sizeof u)
+  while (utmp && fread (&u, sizeof u, 1, utmp) == 1)
     {
-      if (u.ut_type != USER_PROCESS) continue;
-      if (!u.ut_line[0]) continue;
-      if (u.ut_line[0] == ':') continue; /* X session pseudo-entries */
-      char line[UT_LINESIZE + 1];
+      char line[UT_LINESIZE + 1], user[UT_NAMESIZE + 1];
+      struct stat st;
+      if (u.ut_type != USER_PROCESS || !u.ut_line[0] || u.ut_line[0] == ':' || !u.ut_user[0])
+        continue;
       memcpy (line, u.ut_line, UT_LINESIZE);
       line[UT_LINESIZE] = '\0';
-      /* Strip any embedded NUL padding past the first NUL boundary. */
-      line[strnlen (line, UT_LINESIZE)] = '\0';
-      char user[UT_NAMESIZE + 1];
       memcpy (user, u.ut_user, UT_NAMESIZE);
       user[UT_NAMESIZE] = '\0';
-      user[strnlen (user, UT_NAMESIZE)] = '\0';
       if (group && !bw_group_matches_user (group, user))
         continue;
-
       int dup = bw_seen_add (&seen, &seen_n, &seen_cap, line);
-      if (dup < 0) { close (fd); free (msg); return EXECUTION_FAILURE; }
-      if (dup) continue;
-
-      char path[PATH_MAX] = {0};
-      bw_resolve_tty (line, path, sizeof path);
-      int rc = bw_emit_one (path, banner, banner_len, msg, msg_len);
-      if (rc == 0) n_targets++;
-      else if (rc == 1 || errno == ENOENT) n_skipped++;   /* a session without a terminal */
-      else { n_failed++; builtin_error ("write %s: %s", path, strerror (errno)); }
+      if (dup)
+        {
+          if (dup < 0) break;
+          continue;
+        }
+      /* A terminal that is gone, or closed to messages, is no failure. */
+      int fd = bw_open_utmp_tty (line, &st, getenv ("BASHWALL_DEV_DIR") != NULL);
+      if (fd < 0)
+        continue;
+      if ((geteuid () || bw_env_bool ("BASHWALL_FORCE_MESG")) && !(st.st_mode & (S_IWGRP | S_IWOTH)))
+        {
+          close (fd);
+          continue;
+        }
+      if (bw_send (fd, &text, timeout) == 0)
+        n_targets++;
+      else if (errno != EIO && errno != ENXIO)
+        {
+          n_failed++;
+          builtin_error ("%s: %s", line, strerror (errno));
+        }
+      close (fd);
     }
-  close (fd);
+  if (utmp) fclose (utmp);
   for (size_t i = 0; i < seen_n; i++) free (seen[i]);
   free (seen);
-  free (msg);
-  /* Don't fail the whole broadcast if at least one tty took it. wall(1)
-     does the same — per-tty write errors are warnings, not failure. */
-  (void) n_targets; (void) n_skipped;
-  return n_failed && n_targets == 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+  free (text.s);
+  return n_failed && !n_targets ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 /* ------------------------------------------------------------------- *
  *  write builtin (single-target)
  * ------------------------------------------------------------------- */
 
-
-/* Open a utmp tty relative to the configured device directory without
-   following symlinks. The returned fd is verified to be a terminal. */
-static int
-bw_open_utmp_tty (const char *line, struct stat *st)
-{
-  if (!line || !*line || *line == '/') { errno = EINVAL; return -1; }
-  char *copy = strdup (line), *save = NULL;
-  if (!copy) return -1;
-  int dir = open (bw_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT),
-                  O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-  int fd = -1, saved;
-  if (dir < 0) goto out;
-  char *part = strtok_r (copy, "/", &save);
-  while (part)
-    {
-      if (!strcmp (part, ".") || !strcmp (part, ".."))
-        { errno = EINVAL; goto out; }
-      char *next = strtok_r (NULL, "/", &save);
-      if (next)
-        {
-          int child = openat (dir, part, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-          if (child < 0) goto out;
-          close (dir); dir = child;
-        }
-      else
-        {
-          fd = openat (dir, part, O_WRONLY | O_NOCTTY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-          if (fd < 0) goto out;
-          if (fstat (fd, st) < 0 || !S_ISCHR (st->st_mode) || !isatty (fd))
-            { saved = errno ? errno : ENOTTY; close (fd); fd = -1; errno = saved; goto out; }
-          int flags = fcntl (fd, F_GETFL);
-          if (flags < 0 || fcntl (fd, F_SETFL, flags & ~O_NONBLOCK) < 0)
-            { saved = errno; close (fd); fd = -1; errno = saved; goto out; }
-        }
-      part = next;
-    }
-out:
-  saved = errno; if (dir >= 0) close (dir); free (copy); errno = saved; return fd;
-}
 
 /* Match user and optional line in utmp, choosing the least idle enabled tty.
    Keep the checked fd open so the final write cannot follow a changed path. */
@@ -788,7 +924,7 @@ bw_find_user_tty (const char *name, const char *requested, char *path, size_t pa
       memcpy (line, u.ut_line, UT_LINESIZE); line[UT_LINESIZE] = 0;
       if (strcmp (user, name) || !*line || (requested && strcmp (line, requested))) continue;
       found = 1;
-      int fd = bw_open_utmp_tty (line, &st);
+      int fd = bw_open_utmp_tty (line, &st, 0);
       if (fd < 0) continue;
       if (!(geteuid () == 0 && !bw_env_bool ("BASHWALL_FORCE_MESG")) &&
           !(st.st_mode & (S_IWGRP | S_IWOTH))) { close (fd); continue; }
@@ -796,6 +932,7 @@ bw_find_user_tty (const char *name, const char *requested, char *path, size_t pa
         {
           if (best >= 0) close (best);
           best = fd; newest = st.st_atime;
+          (void) fcntl (fd, F_SETFL, fcntl (fd, F_GETFL) & ~O_NONBLOCK);
           bw_resolve_tty (line, path, pathsz);
         }
       else close (fd);
@@ -813,6 +950,17 @@ write_builtin (WORD_LIST *list)
   if (!list) { builtin_error ("usage: write TTY [MSG ...]"); return EX_USAGE; }
   const char *raw = list->word->word;
   WORD_LIST *args = list->next;
+
+  if (!strcmp (raw, "-h") || !strcmp (raw, "--help"))
+    {
+      bos_gnu_help ("write");
+      return sh_chkwrite (EXECUTION_SUCCESS);
+    }
+  if (!strcmp (raw, "-V") || !strcmp (raw, "--version"))
+    {
+      puts ("write from util-linux 2.41.5");
+      return sh_chkwrite (EXECUTION_SUCCESS);
+    }
 
   char path[PATH_MAX] = {0};
   bw_resolve_tty (raw, path, sizeof path);
@@ -842,7 +990,7 @@ write_builtin (WORD_LIST *list)
 
   char *msg = NULL;
   size_t msg_len = 0;
-  if (bw_compose_message (args, &msg, &msg_len, STDIN_FILENO) < 0)
+  if (bw_compose_message (args, &msg, &msg_len) < 0)
     { if (fd >= 0) close (fd); return EXECUTION_FAILURE; }
 
   char banner[512];
@@ -874,22 +1022,18 @@ write_builtin (WORD_LIST *list)
 char *wall_doc[] = {
   "Broadcast a message to every logged-in terminal (wall(1)).",
   "",
-  "    wall MSG [MSG ...]   join args (space-separated) into the message",
-  "    wall -g GROUP MSG     send only to users in GROUP",
-  "    wall -n|--nobanner   suppress the banner (root only, like wall(1))",
-  "    wall -t|--timeout N  per-tty write timeout in seconds (accepted)",
-  "    wall -h|--help      show this documentation without broadcasting",
-  "    wall                 read message from stdin",
-  "Timeout values are checked, but synchronous writes have no deadline.",
+  "The message is the words, or what one operand that names a file has in it,",
+  "or what comes on standard input.",
   "",
-  "Walks utmp ($BASHWALL_UTMP or /var/run/utmp), and writes a banner",
-  "(\"Broadcast message from USER@HOST (TTY) (DATE):\") followed by the",
-  "message to every USER_PROCESS line. Terminals with group/other write",
-  "bits cleared are skipped (messages disabled). Root bypasses the gate.",
+  "Options:",
+  "  -g, --group GROUP    only to users in GROUP, a name or number",
+  "  -n, --nobanner       without the line that names the sender (only root)",
+  "  -t, --timeout N      give up a terminal that takes nothing for N seconds (300)",
+  "  -h, --help           show this help",
+  "  -V, --version        show the version",
   "",
-  "Env: BASHWALL_UTMP, BASHWALL_DEV_DIR, BASHWALL_NOBANNER,",
-  "     BASHWALL_HOST, BASHWALL_USER, BASHWALL_GROUP_FILE,",
-  "     BASHWALL_PASSWD_FILE, BASHWALL_FORCE_MESG.",
+  "A terminal that others may not write to (see mesg) gets nothing, except from",
+  "root. The users are those in /var/run/utmp.",
   (char *) NULL
 };
 

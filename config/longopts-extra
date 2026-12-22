@@ -103,7 +103,6 @@ unlink: help version
 uuidgen: count help hex md5 name namespace random sha1 time time-v6 time-v7 version
 vmstat: active forks slabs one-header stats disk disk-sum partition unit wide timestamp help version no-first
 w: no-header no-current short terminal from old-style ip-addr pids help version
-wall: nobanner timeout group version help
 watch: color no-color differences help interval beep errexit chgexit equexit exec precise no-rerun no-title no-wrap version
 wc: bytes chars lines words files0-from max-line-length total help version
 whatis: debug verbose regex wildcard long sections section=sections systems manpath locale config-file help usage version
