@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "loadable": "reset",
+  "reference": "The same script runs with the reset of ncurses 6.5 of Debian.",
+  "coverage": [
+    "Strings, modes and messages on a terminal, and use without one."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "terminal",
+      "kind": "parity",
+      "purpose": "Strings and modes by terminal type.",
+      "requires": [
+        "reset"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\ncat > c <<'C'\nreset\nreset xterm\nreset -Q\nreset -r linux\nreset -c\nreset -w\nreset -q\nreset -s\nC\nunset TERMINFO TERMINFO_DIRS\n/usr/bin/python3 - \"$BASH\" <<'PY'\nimport fcntl, os, select, struct, subprocess, sys, termios, time\nfor line in open('c').read().splitlines():\n    master, slave = os.openpty()\n    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('4H', 24, 80, 0, 0))\n    mode = termios.tcgetattr(slave)\n    mode[0] = termios.ICRNL; mode[1] = 0; mode[3] = termios.ICANON\n    mode[6][termios.VERASE] = b'\\x08'\n    termios.tcsetattr(slave, termios.TCSANOW, mode)\n    env = dict(os.environ, TERM='vt100')\n    if '<' in line:\n        line, text = line.split('<')\n        os.write(master, text.encode() + b'\\n')\n    p = subprocess.Popen([sys.argv[1], '-c', 'exec 2>&1; ' + line], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))\n    out = b''\n    while p.poll() is None or select.select([master], [], [], 0)[0]:\n        if select.select([master], [], [], 0.05)[0]:\n            out += os.read(master, 65536)\n    new = termios.tcgetattr(slave)\n    print('##', line); print(ascii(out)); print(p.returncode, new[0], new[1], new[3] & 0xffff, new[6][termios.VERASE], new[6][termios.VINTR], new[6][termios.VKILL])\n    os.close(master); os.close(slave)\nPY\nrm -f c\nrm -f o e\n"
+    },
+    {
+      "id": "modes",
+      "kind": "parity",
+      "purpose": "Unusual modes become the usual ones.",
+      "requires": [
+        "reset"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\ncat > c <<'C'\nstty raw -echo; reset\nstty olcuc xcase erase x; reset -e^H\nstty intr undef kill undef; reset -I\nC\nunset TERMINFO TERMINFO_DIRS\n/usr/bin/python3 - \"$BASH\" <<'PY'\nimport fcntl, os, select, struct, subprocess, sys, termios, time\nfor line in open('c').read().splitlines():\n    master, slave = os.openpty()\n    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('4H', 24, 80, 0, 0))\n    mode = termios.tcgetattr(slave)\n    mode[0] = termios.ICRNL; mode[1] = 0; mode[3] = termios.ICANON\n    mode[6][termios.VERASE] = b'\\x08'\n    termios.tcsetattr(slave, termios.TCSANOW, mode)\n    env = dict(os.environ, TERM='vt100')\n    if '<' in line:\n        line, text = line.split('<')\n        os.write(master, text.encode() + b'\\n')\n    p = subprocess.Popen([sys.argv[1], '-c', 'exec 2>&1; ' + line], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))\n    out = b''\n    while p.poll() is None or select.select([master], [], [], 0)[0]:\n        if select.select([master], [], [], 0.05)[0]:\n            out += os.read(master, 65536)\n    new = termios.tcgetattr(slave)\n    print('##', line); print(ascii(out)); print(p.returncode, new[0], new[1], new[3] & 0xffff, new[6][termios.VERASE], new[6][termios.VINTR], new[6][termios.VKILL])\n    os.close(master); os.close(slave)\nPY\nrm -f c\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "No terminal and wrong options.",
+      "requires": [
+        "reset"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nt reset vt100; t reset -q vt100; u reset -x; u reset a b\nrm -f o e\n"
+    }
+  ]
+}

@@ -490,12 +490,12 @@ tp_size_fd (void)
 }
 
 static int
-tp_baud (void)
+tp_baud (int fd)
 {
   struct termios tio;
   speed_t speed;
 
-  if (tcgetattr (STDOUT_FILENO, &tio) < 0)
+  if (tcgetattr (fd, &tio) < 0)
     return 0;
   speed = cfgetospeed (&tio);
   switch (speed)
@@ -536,6 +536,7 @@ struct tp_out {
   long pad_ms;      /* padding already applied for this capability */
   int pad_all;      /* clear: non-mandatory delays apply too */
   long affcnt;      /* clear: lines affected, for proportional '*' delays */
+  FILE *to;         /* where delays flush to; NULL: stdout */
 };
 
 static int
@@ -585,21 +586,22 @@ tp_out_pad (struct tp_out *o, const char *var, int npc, long ms)
   if (npc)
     {
       struct timespec ts;
-      if (!isatty (STDOUT_FILENO))
+      FILE *to = o->to ? o->to : stdout;
+      if (!isatty (fileno (to)))
         return 0;
       if (o->len)
         {
-          fwrite (o->data, 1, o->len, stdout);
+          fwrite (o->data, 1, o->len, to);
           o->len = 0;
           if (o->data) o->data[0] = '\0';
         }
-      fflush (stdout);
+      fflush (to);
       ts.tv_sec = ms / 1000;
       ts.tv_nsec = (ms % 1000) * 1000000L;
       nanosleep (&ts, NULL);
       return 0;
     }
-  baud = tp_baud ();
+  baud = tp_baud (o->to ? fileno (o->to) : STDOUT_FILENO);
   nuls = (ms * (long) baud) / 9000L;
   while (nuls-- > 0)
     if (tp_out_add (o, "", 1) < 0)
@@ -895,57 +897,60 @@ tp_tty_fd (int *owned)
   return -1;
 }
 
-static int
-tp_restore_specials (const char *term, int do_reset, int fd)
+/* Usual modes for a terminal in an unknown state. */
+static void
+tp_modes_reset (struct termios *mode, int fd)
 {
-  struct termios tio;
-
-  if (fd < 0 || tcgetattr (fd, &tio) < 0)
-    return -1;
-  if (do_reset)
-    {
-      /* Restore cooked input/output while preserving the configured baud.
-         A real modem keeps CLOCAL; PTYs have no modem-control interface. */
-      tio.c_iflag &= ~(IGNBRK | PARMRK | INPCK | ISTRIP | INLCR | IGNCR |
-                       IUCLC | IXANY | IXOFF);
-      tio.c_iflag |= BRKINT | IGNPAR | ICRNL | IXON | IMAXBEL;
-      tio.c_oflag &= ~(OLCUC | OCRNL | ONOCR | ONLRET | OFILL | OFDEL |
-                       NLDLY | CRDLY | TABDLY | BSDLY | VTDLY | FFDLY);
-      tio.c_oflag |= OPOST | ONLCR;
-      tio.c_cflag &= ~(CSIZE | CSTOPB | PARENB | PARODD);
-      int modem;
-      if (ioctl (fd, TIOCMGET, &modem) < 0) tio.c_cflag &= ~CLOCAL;
-      tio.c_cflag |= CS8 | CREAD;
-      tio.c_lflag &= ~(ECHONL | NOFLSH | TOSTOP | ECHOPRT | XCASE);
-      tio.c_lflag |= ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE;
+  struct termios tio = *mode;
+  /* Restore cooked input/output while preserving the configured baud.
+     A real modem keeps CLOCAL; PTYs have no modem-control interface. */
+  tio.c_iflag &= ~(IGNBRK | PARMRK | INPCK | ISTRIP | INLCR | IGNCR |
+                   IUCLC | IXANY | IXOFF);
+  tio.c_iflag |= BRKINT | IGNPAR | ICRNL | IXON | IMAXBEL;
+  tio.c_oflag &= ~(OLCUC | OCRNL | ONOCR | ONLRET | OFILL | OFDEL |
+                   NLDLY | CRDLY | TABDLY | BSDLY | VTDLY | FFDLY);
+  tio.c_oflag |= OPOST | ONLCR;
+  tio.c_cflag &= ~(CSIZE | CSTOPB | PARENB | PARODD);
+  int modem;
+  if (ioctl (fd, TIOCMGET, &modem) < 0) tio.c_cflag &= ~CLOCAL;
+  tio.c_cflag |= CS8 | CREAD;
+  tio.c_lflag &= ~(ECHONL | NOFLSH | TOSTOP | ECHOPRT | XCASE);
+  tio.c_lflag |= ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE;
 #ifdef VDISCARD
-      tp_set_if_disabled (&tio, VDISCARD, CDISCARD);
+  tp_set_if_disabled (&tio, VDISCARD, CDISCARD);
 #endif
-      tp_set_if_disabled (&tio, VEOF, CEOF);
-      tp_set_if_disabled (&tio, VERASE, CERASE);
-      tp_set_if_disabled (&tio, VINTR, CINTR);
-      tp_set_if_disabled (&tio, VKILL, CKILL);
+  tp_set_if_disabled (&tio, VEOF, CEOF);
+  tp_set_if_disabled (&tio, VERASE, CERASE);
+  tp_set_if_disabled (&tio, VINTR, CINTR);
+  tp_set_if_disabled (&tio, VKILL, CKILL);
 #ifdef VLNEXT
-      tp_set_if_disabled (&tio, VLNEXT, CLNEXT);
+  tp_set_if_disabled (&tio, VLNEXT, CLNEXT);
 #endif
-      tp_set_if_disabled (&tio, VQUIT, CQUIT);
+  tp_set_if_disabled (&tio, VQUIT, CQUIT);
 #ifdef VREPRINT
-      tp_set_if_disabled (&tio, VREPRINT, CREPRINT);
+  tp_set_if_disabled (&tio, VREPRINT, CREPRINT);
 #endif
 #ifdef VSTART
-      tp_set_if_disabled (&tio, VSTART, CSTART);
+  tp_set_if_disabled (&tio, VSTART, CSTART);
 #endif
 #ifdef VSTOP
-      tp_set_if_disabled (&tio, VSTOP, CSTOP);
+  tp_set_if_disabled (&tio, VSTOP, CSTOP);
 #endif
 #ifdef VSUSP
-      tp_set_if_disabled (&tio, VSUSP, CSUSP);
+  tp_set_if_disabled (&tio, VSUSP, CSUSP);
 #endif
 #ifdef VWERASE
-      tp_set_if_disabled (&tio, VWERASE, CWERASE);
+  tp_set_if_disabled (&tio, VWERASE, CWERASE);
 #endif
-    }
-  else
+  *mode = tio;
+}
+
+/* The keys and the newline and echo conversions that TERM wants. */
+static void
+tp_modes_init (struct termios *mode, const char *term, int keys)
+{
+  struct termios tio = *mode;
+  if (keys)
     {
       if (VERASE >= 0 && VERASE < NCCS && tp_cc_disabled (tio.c_cc[VERASE]))
         tio.c_cc[VERASE] = (cc_t) tp_default_erase (term);
@@ -961,6 +966,19 @@ tp_restore_specials (const char *term, int do_reset, int fd)
       newline && newline[0] == '\n' && newline[1] == '\0')
     { tio.c_iflag &= ~ICRNL; tio.c_oflag &= ~ONLCR; }
   free (newline);
+  *mode = tio;
+}
+
+static int
+tp_restore_specials (const char *term, int do_reset, int fd)
+{
+  struct termios tio;
+
+  if (fd < 0 || tcgetattr (fd, &tio) < 0)
+    return -1;
+  if (do_reset)
+    tp_modes_reset (&tio, fd);
+  tp_modes_init (&tio, term, !do_reset);
   return tcsetattr (fd, TCSADRAIN, &tio);
 }
 
@@ -1008,15 +1026,68 @@ tp_init_file (struct tp_out *out, const char *path)
   return rc;
 }
 
+enum { TP_IS1, TP_IS2, TP_IS3, TP_RS1, TP_RS2, TP_RS3, TP_IF, TP_RF, TP_IP, TP_MGC, TP_SMLR,
+       TP_SMLP, TP_SMRP, TP_SML, TP_SMR, TP_CUF, TP_CR, TP_TBC, TP_HTS, TP_NSTR };
+
+static const char *const tp_init_names[TP_NSTR] = {"is1","is2","is3","rs1","rs2","rs3",
+  "if","rf","iprog","mgc","smglr","smglp","smgrp","smgl","smgr",
+  "cuf","cr","tbc","hts"};
+
+/* The strings that set up a terminal of so many columns. BADFILE gets the
+   name of a file that cannot be read; the rest is added nevertheless. */
+static int
+tp_init_build (struct tp_out *out, char **strings, int reset, const char *var,
+               int npc, int columns, int32_t tabs, const char **badfile, int *problem)
+{
+#define TP_INIT_ADD(s,n,a,b) do { \
+  if (tp_init_string (out,(s),var,npc,(n),(a),(b)) < 0) \
+    return 2; \
+} while (0)
+  TP_INIT_ADD (reset && strings[TP_RS1] ? strings[TP_RS1] : strings[TP_IS1],0,0,0);
+  TP_INIT_ADD (reset && strings[TP_RS2] ? strings[TP_RS2] : strings[TP_IS2],0,0,0);
+  if (strings[TP_MGC]) TP_INIT_ADD (strings[TP_MGC],0,0,0);
+  else if (strings[TP_SMLR]) TP_INIT_ADD (strings[TP_SMLR],2,0,columns-1);
+  else if (strings[TP_SMLP] && strings[TP_SMRP])
+    { TP_INIT_ADD (strings[TP_SMLP],1,0,0); TP_INIT_ADD (strings[TP_SMRP],1,columns-1,0); }
+  else if (strings[TP_SML] && strings[TP_SMR])
+    {
+      TP_INIT_ADD (strings[TP_CR] ? strings[TP_CR] : "\r",0,0,0);
+      TP_INIT_ADD (strings[TP_SML],0,0,0);
+      if (strings[TP_CUF]) TP_INIT_ADD (strings[TP_CUF],1,columns-1,0);
+      else for (int col = 1; col < columns; ++col)
+        if (tp_out_add (out," ",1) < 0) return 2;
+      TP_INIT_ADD (strings[TP_SMR],0,0,0);
+      TP_INIT_ADD (strings[TP_CR] ? strings[TP_CR] : "\r",0,0,0);
+    }
+  /* An entry declaring eight-column hardware tabs needs no programming,
+     matching tput's init_tabs contract. Other valid intervals are explicit. */
+  if (tabs >= 0 && tabs != 8 && strings[TP_TBC] && strings[TP_HTS])
+    {
+      TP_INIT_ADD (strings[TP_CR] ? strings[TP_CR] : "\r",0,0,0);
+      TP_INIT_ADD (strings[TP_TBC],0,0,0);
+      if (tabs > 1)
+        {
+          for (int col = tabs; col < columns; col += tabs)
+            {
+              for (int i = 0; i < tabs; ++i)
+                if (tp_out_add (out," ",1) < 0) return 2;
+              TP_INIT_ADD (strings[TP_HTS],0,0,0);
+            }
+          TP_INIT_ADD (strings[TP_CR] ? strings[TP_CR] : "\r",0,0,0);
+        }
+    }
+  const char *file = reset && strings[TP_RF] ? strings[TP_RF] : strings[TP_IF];
+  if (tp_init_file (out, file) < 0)
+    { *problem = errno; *badfile = file; }
+  TP_INIT_ADD (reset && strings[TP_RS3] ? strings[TP_RS3] : strings[TP_IS3],0,0,0);
+#undef TP_INIT_ADD
+  return 0;
+}
+
 static int
 tp_initialize (const char *term, int reset, const char *var)
 {
-  enum { IS1, IS2, IS3, RS1, RS2, RS3, IF, RF, IP, MGC, SMLR,
-         SMLP, SMRP, SML, SMR, CUF, CR, TBC, HTS, NSTR };
-  const char *names[NSTR] = {"is1","is2","is3","rs1","rs2","rs3",
-    "if","rf","iprog","mgc","smglr","smglp","smgrp","smgl","smgr",
-    "cuf","cr","tbc","hts"};
-  char *strings[NSTR] = {0};
+  char *strings[TP_NSTR] = {0};
   int fd = -1, owned = 0, rc = 0, npc = 0;
   struct tp_out out = {0};
   struct termios before, final_modes;
@@ -1035,17 +1106,17 @@ tp_initialize (const char *term, int reset, const char *var)
         }
     }
   if (!safe_term_name (term) ||
-      bt_compiled_lookup (term, "is1", NULL, NULL, &strings[IS1], &npc) < 0)
+      bt_compiled_lookup (term, "is1", NULL, NULL, &strings[TP_IS1], &npc) < 0)
     {
       fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
       rc = 3;
       goto done;
     }
-  for (int i = 1; i < NSTR; ++i)
-    bt_compiled_lookup (term, names[i], NULL, NULL, &strings[i], NULL);
+  for (int i = 1; i < TP_NSTR; ++i)
+    bt_compiled_lookup (term, tp_init_names[i], NULL, NULL, &strings[i], NULL);
   /* Executing arbitrary init_prog shell commands is a separate capability;
      report it instead of silently claiming that initialization succeeded. */
-  if (strings[IP] && *strings[IP])
+  if (strings[TP_IP] && *strings[TP_IP])
     { builtin_error ("init_prog is unsupported"); rc = 2; goto done; }
   int32_t columns = 80, tabs = -1;
   bt_compiled_lookup (term, "cols", NULL, &columns, NULL, NULL);
@@ -1087,48 +1158,12 @@ tp_initialize (const char *term, int reset, const char *var)
             { rc = 4 + errno; goto done; }
         }
     }
-#define TP_INIT_ADD(s,n,a,b) do { \
-  if (tp_init_string (&out,(s),var,npc,(n),(a),(b)) < 0) \
-    { rc = 2; goto done; } \
-} while (0)
-  TP_INIT_ADD (reset && strings[RS1] ? strings[RS1] : strings[IS1],0,0,0);
-  TP_INIT_ADD (reset && strings[RS2] ? strings[RS2] : strings[IS2],0,0,0);
-  if (strings[MGC]) TP_INIT_ADD (strings[MGC],0,0,0);
-  else if (strings[SMLR]) TP_INIT_ADD (strings[SMLR],2,0,columns-1);
-  else if (strings[SMLP] && strings[SMRP])
-    { TP_INIT_ADD (strings[SMLP],1,0,0); TP_INIT_ADD (strings[SMRP],1,columns-1,0); }
-  else if (strings[SML] && strings[SMR])
-    {
-      TP_INIT_ADD (strings[CR] ? strings[CR] : "\r",0,0,0);
-      TP_INIT_ADD (strings[SML],0,0,0);
-      if (strings[CUF]) TP_INIT_ADD (strings[CUF],1,columns-1,0);
-      else for (int col = 1; col < columns; ++col)
-        if (tp_out_add (&out," ",1) < 0) { rc = 2; goto done; }
-      TP_INIT_ADD (strings[SMR],0,0,0);
-      TP_INIT_ADD (strings[CR] ? strings[CR] : "\r",0,0,0);
-    }
-  /* An entry declaring eight-column hardware tabs needs no programming,
-     matching tput's init_tabs contract. Other valid intervals are explicit. */
-  if (tabs >= 0 && tabs != 8 && strings[TBC] && strings[HTS])
-    {
-      TP_INIT_ADD (strings[CR] ? strings[CR] : "\r",0,0,0);
-      TP_INIT_ADD (strings[TBC],0,0,0);
-      if (tabs > 1)
-        {
-          for (int col = tabs; col < columns; col += tabs)
-            {
-              for (int i = 0; i < tabs; ++i)
-                if (tp_out_add (&out," ",1) < 0) { rc = 2; goto done; }
-              TP_INIT_ADD (strings[HTS],0,0,0);
-            }
-          TP_INIT_ADD (strings[CR] ? strings[CR] : "\r",0,0,0);
-        }
-    }
-  const char *file = reset && strings[RF] ? strings[RF] : strings[IF];
-  if (tp_init_file (&out, file) < 0)
-    { int saved = errno; builtin_error ("%s: %s", file, strerror (saved)); rc = 4 + saved; goto done; }
-  TP_INIT_ADD (reset && strings[RS3] ? strings[RS3] : strings[IS3],0,0,0);
-#undef TP_INIT_ADD
+  const char *badfile = NULL;
+  int problem = 0;
+  rc = tp_init_build (&out, strings, reset, var, npc, columns, tabs, &badfile, &problem);
+  if (rc) goto done;
+  if (badfile)
+    { builtin_error ("%s: %s", badfile, strerror (problem)); rc = 4 + problem; goto done; }
   if (var) rc = bind_or_print (var, out.data ? out.data : "", 0);
   else if ((out.len && fwrite (out.data,1,out.len,stdout) != out.len) || fflush (stdout) == EOF)
     rc = 2;
@@ -1144,9 +1179,71 @@ done:
   if (rc && modes_changed) (void) tcsetattr (fd, TCSADRAIN, &before);
   if (rc && size_changed) (void) ioctl (fd, TIOCSWINSZ, &before_size);
   if (owned) close (fd);
-  for (int i = 0; i < NSTR; ++i) free (strings[i]);
+  for (int i = 0; i < TP_NSTR; ++i) free (strings[i]);
   free (out.data);
   return rc;
+}
+
+/* For tset, reset and tabs. */
+
+int
+bashos_term_tty (int *owned)
+{
+  return tp_tty_fd (owned);
+}
+
+/* With RESET usual modes, else what TERM wants. */
+void
+bashos_term_modes (struct termios *mode, const char *term, int reset)
+{
+  if (reset)
+    {
+      int owned = 0, fd = tp_tty_fd (&owned);
+      tp_modes_reset (mode, fd);
+      if (owned) close (fd);
+    }
+  else
+    tp_modes_init (mode, term, 1);
+}
+
+/* Send the strings that set up TERM to stderr. *SENT: there were any. */
+int
+bashos_term_init (const char *term, int reset, int columns, int *sent)
+{
+  char *strings[TP_NSTR] = {0};
+  struct tp_out out = {0};
+  const char *badfile = NULL;
+  int npc = 0, problem = 0, rc;
+  int32_t tabs = -1;
+
+  *sent = 0;
+  if (!safe_term_name (term) ||
+      bt_compiled_lookup (term, "is1", NULL, NULL, &strings[TP_IS1], &npc) < 0)
+    return -1;
+  for (int i = 1; i < TP_NSTR; ++i)
+    bt_compiled_lookup (term, tp_init_names[i], NULL, NULL, &strings[i], NULL);
+  bt_compiled_lookup (term, "it", NULL, &tabs, NULL, NULL);
+  out.to = stderr;
+  out.pad_all = 1;
+  rc = tp_init_build (&out, strings, reset, NULL, npc, columns, tabs, &badfile, &problem);
+  if (out.len)
+    fwrite (out.data, 1, out.len, stderr);
+  fflush (stderr);
+  *sent = out.len || out.pad_ms;
+  for (int i = 0; i < TP_NSTR; ++i) free (strings[i]);
+  free (out.data);
+  return rc;
+}
+
+/* TEXT without delays, with COUNT parameters filled in, in *OUT. */
+int
+bashos_term_expand (const char *text, int count, int first, char **result)
+{
+  struct tp_out out = {0};
+  if (tp_init_string (&out, text, "", 0, count, first, 0) < 0)
+    { free (out.data); return -1; }
+  *result = out.data;
+  return 0;
 }
 
 extern char *tput_doc[];   /* forward decl */

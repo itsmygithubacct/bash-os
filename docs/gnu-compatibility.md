@@ -37,6 +37,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `setarch`, `linux32`, `linux64`, `i386`, `x86_64` | All options of util-linux 2.41. The architectures are those of x86, ARM and RISC-V. |
 | `choom` | All of util-linux 2.41. |
 | `ipcs`, `ipcrm` | All options, tables, messages and statuses of util-linux 2.41. `ipcrm --all=psem` also removes files that are no valid semaphore, where Debian's can crash. |
+| `tset`, `reset`, `tabs` | All options of ncurses 6.5. `reset` is `tset` under its other name and gives the terminal its usual modes first. Set-up strings come from the compiled terminal descriptions, as with `tput init`. |
 | `mcookie`, `findfs`, `isosize`, `fadvise`, `exch`, `waitpid` | All options, messages and statuses of util-linux 2.41. |
 | `look` | All options of util-linux 2.41, with its search and word lists. |
 | `rename.ul` | All options, messages and statuses of util-linux 2.41. |

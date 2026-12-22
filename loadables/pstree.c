@@ -457,7 +457,7 @@ pt_link (void)
 static int
 pt_same (const struct pt_node *a, const struct pt_node *b)
 {
-    if (strcmp (a->comm, b->comm) || a->nkids != b->nkids 
+    if (strcmp (a->comm, b->comm) || a->nkids != b->nkids
         || (pt.uids && a->uid != b->uid) || (pt.pgids && a->pgid != b->pgid)
         || (pt.labels && strcmp (a->label ? a->label : "", b->label ? b->label : "")))
         return 0;

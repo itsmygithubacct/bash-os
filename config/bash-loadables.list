@@ -197,6 +197,9 @@ lscpu|lscpu [OPTION]...
 ldd|ldd [OPTION]... FILE...
 run-parts|run-parts [OPTION]... FOLDER...
 fallocate|fallocate [OPTION]... [-o OFFSET] -l LENGTH FILE
+tabs|tabs [-0..9acdfnpsu] [-T NAME] [-V] [+mN] [LIST]
+reset|reset [-cIQqrSsVw] [-e CHAR] [-i CHAR] [-k CHAR] [-m MAP] [TERMINAL]
+tset|tset [-cIQqrSsVw] [-e CHAR] [-i CHAR] [-k CHAR] [-m MAP] [TERMINAL]
 tload|tload [-d SECS] [-s NUM] [TTY]
 snice|snice [+PRIORITY|-PRIORITY] [OPTION]... EXPRESSION
 skill|skill [-SIGNAL] [OPTION]... EXPRESSION

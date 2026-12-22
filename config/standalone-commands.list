@@ -141,6 +141,9 @@ lscpu
 ldd
 run-parts
 fallocate
+tabs
+reset
+tset
 tload
 snice
 skill

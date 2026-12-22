@@ -3690,6 +3690,18 @@
         "e2fsprogs"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "tabs",
+        "reset",
+        "tset"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ncurses-bin"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

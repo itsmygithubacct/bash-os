@@ -776,6 +776,21 @@
         "skill"
       ]
     },
+    "tset": {
+      "requires": [
+        "tput"
+      ]
+    },
+    "tabs": {
+      "requires": [
+        "tput"
+      ]
+    },
+    "reset": {
+      "requires": [
+        "tset"
+      ]
+    },
     "pmap": {
       "requires": [
         "procstat"
