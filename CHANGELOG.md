@@ -85,6 +85,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Automatic sparse output in `zstd -d` now uses the destination type before opening the file, including when replacing an existing regular file.
 - `zstd -d` accepts long thread and scheduling options, including `--threads` and `--single-thread`. Automatic worker selection no longer triggers a multithreading warning.
 - `zstd` uses the last of `-d`, `-z`, `-t` and `-l` in combined short options and long forms.
 - `zstd -d` can seek over zero blocks when writing a regular file. `--sparse` and `--no-sparse` select this behavior explicitly.

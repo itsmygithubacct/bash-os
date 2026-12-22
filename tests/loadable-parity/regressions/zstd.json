@@ -29,7 +29,8 @@
     "Treat a dash after -- like any other filename.",
     "Skip zero blocks in regular files and report a seek failure when sparse output is forced through a pipe.",
     "Keep the last operation in groups that include --test or --list.",
-    "Recognize decoder scheduling options and the warning for a requested worker count above one."
+    "Recognize decoder scheduling options and the warning for a requested worker count above one.",
+    "Determine the automatic sparse setting from the original destination."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -755,6 +756,45 @@
       "script": "printf 'hello\\n' | /usr/bin/zstd -qc --format=gzip > file.gz\nzstd -T0dc file.gz\nzstd -dc --threads 1 file.gz\nzstd --threads=2 -dc file.gz\nzstd -dc --no-asyncio --threads=3 --single-thread file.gz\nzstd --asyncio -dT2c file.gz\nzstd -dc --size-hint=3K --maxdict=3 --adapt=min=1,max=2 --rsyncable file.gz\nzstd --test --threads=2 file.gz\nzstd -dc --threads=bad file.gz",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "automatic-sparse-output",
+      "kind": "parity",
+      "purpose": "Compare the allocation of a new file and a replacement while checking their full contents.",
+      "requires": [
+        "zstd",
+        "stat",
+        "cmp",
+        "rm"
+      ],
+      "script": "/usr/bin/head -c 400000 /dev/zero > plain\n/usr/bin/zstd -qc --format=gzip plain > output.gz\nzstd -dq output.gz\ncmp plain output\nfirst=$(stat -c %b output)\nzstd -dfq output.gz\ncmp plain output\n(( $(stat -c %b output) < first ))\nrm plain output",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "sparse-multiple-outputs",
+      "kind": "parity",
+      "purpose": "Test automatic sparse selection before and after creating a new output in the same run.",
+      "requires": [
+        "zstd",
+        "stat",
+        "cmp",
+        "rm"
+      ],
+      "script": "/usr/bin/head -c 300000 /dev/zero > plain\nfor f in a b c; do /usr/bin/zstd -qc --format=xz plain > \"$f.xz\"; done\n: > a; : > c\nzstd -dfq a.xz b.xz c.xz\nfor f in a b c; do cmp plain \"$f\"; done\n(( $(stat -c %b a) < $(stat -c %b b) ))\n(( $(stat -c %b b) == $(stat -c %b c) ))\nrm plain a b c",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "sparse-help",
+      "kind": "parity",
+      "purpose": "Keep sparse and directory controls in the full help with the correct command name.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "help=$(zstd --help)\n[[ $'\\n'$help$'\\n' == *$'\\nUsage: zstd [OPTIONS...] [INPUT... | -] [-o OUTPUT]\\n'* && $help == *'--[no-]sparse'* && $help == *'--output-dir-mirror'* ]]",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

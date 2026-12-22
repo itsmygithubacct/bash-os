@@ -678,11 +678,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
   size_t r = 1, pending = 0;
   struct zs_decoder decoder = { .xz = LZMA_STREAM_INIT };
-  struct stat st;
-  struct zs_sparse holes = {
-    .enabled = decompress && (sparse > 0 || (!sparse && output != STDOUT_FILENO
-                                             && !fstat (output, &st) && S_ISREG (st.st_mode)))
-  };
+  struct zs_sparse holes = { .enabled = decompress && sparse > 0 };
   size_t capacity = decompress ? ZSTD_DStreamInSize () : ZS_CHUNK;
   int rc = -1, eof = 0;
   unsigned long long consumed = 0, produced = 0;
@@ -1017,7 +1013,7 @@ zs_confirm (const char *abort_message)
 /* An output file. What is written goes to a temporary file beside it, which
    takes its place only when all is well; a FIFO or a device is written
    directly. */
-struct zs_out { int fd, direct, replace; char name[PATH_MAX + 8], temp[PATH_MAX + 32]; };
+struct zs_out { int fd, direct, replace, regular; char name[PATH_MAX + 8], temp[PATH_MAX + 32]; };
 
 /* Follow a symbolic link to a file that is not there yet: zstd writes
    through it. A link to an existing file is replaced, as zstd does. */
@@ -1054,6 +1050,9 @@ zs_out_open (struct zs_out *out, const struct zs_opts *o)
           if (out->fd < 0) { ZS_ERR ("%s: %s\n", out->name, strerror (errno)); return -1; }
           return 0;
         }
+      /* zstd decides the automatic sparse setting from the destination
+         before opening it. A newly created temporary is always regular. */
+      out->regular = 1;
       if (!o->force)
         {
           if (zs_display <= 1) { ZS_ERR ("%s already exists; not overwritten  \n", out->name); return -1; }
@@ -1191,7 +1190,7 @@ too_long:
 /* Compress or decompress one input to its target. Returns 0 or -1, or less
    than -1 for an error which ends the run with that status. */
 static int
-zs_one (const char *src, const struct zs_opts *o)
+zs_one (const char *src, struct zs_opts *o)
 {
   int in_fd = -1, from_stdin = src == zs_stdin_arg;
   int to_stdout = o->test || o->to_stdout || (from_stdin && !o->outname)
@@ -1258,6 +1257,9 @@ zs_one (const char *src, const struct zs_opts *o)
   if (!from_stdin && lstat (src, &source_path) < 0)
     { ZS_ERR ("%s: %s \n", src, strerror (errno)); goto out; }
   if (!to_stdout && (zs_same_file (&st, target) || zs_out_open (&out, o) < 0)) goto out;
+  /* Once automatic sparse writes are turned off for a non-file or
+     a new path, they stay off for the remaining inputs in this run. */
+  if (!o->sparse && !out.regular) o->sparse = -1;
   /* -t decodes and discards (x3-034). */
   if (o->test && (sink = open ("/dev/null", O_WRONLY)) < 0)
     { builtin_error ("/dev/null: %s", strerror (errno)); goto out; }
@@ -1267,7 +1269,8 @@ zs_one (const char *src, const struct zs_opts *o)
                         : !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
                       o->no_content_size, o->check,
                       !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                      src, to_stdout ? ZS_STDOUT : target, o->format->format, o->test ? -1 : o->sparse)) < 0) { rc = n; goto out; }
+                      src, to_stdout ? ZS_STDOUT : target, o->format->format,
+                      !o->test && o->sparse >= 0)) < 0) { rc = n; goto out; }
   /* Close input before publication/removal so delayed input errors also keep
      the old destination and source. Never close the shell's stdin. */
   if (!from_stdin)
@@ -1332,7 +1335,7 @@ zs_concat (const struct zs_opts *o)
       done++;
       r = zs_stream (in, out.fd, o->decompress, o->level, o->decompress && o->pass_through > 0, o->no_content_size, o->check,
                      o->decompress ? -1 : !stdin_src && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                     src, out.name, o->format->format, o->sparse);
+                     src, out.name, o->format->format, o->sparse ? o->sparse : out.regular);
       if (!stdin_src) close (in);
       /* As zstd, what came before an error that ends the run stays. */
       if (r < -1) { status = -r; break; }
@@ -1669,8 +1672,7 @@ zs_help (void)
           "  -c, --stdout      write to standard output\n"
           "  -o OUTPUT         write to OUTPUT\n"
           "  --[no-]sparse     skip runs of zeros while decoding to a file\n"
-          "  --[no-]sparse  seek over zeros when decoding (default for regular files)",
-  "  --output-dir-flat DIR  put each result in DIR\n"
+          "  --output-dir-flat DIR  put each result in DIR\n"
           "  --output-dir-mirror DIR  keep the input paths below DIR\n"
           "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
           "  -f, --force       replace outputs and read links\n"
@@ -2342,6 +2344,7 @@ char *zstd_doc[] = {
   "  --format=FORMAT   select one of those formats for compression",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; several inputs all go into OUT, with -f or a yes",
+  "  --[no-]sparse  seek over zeros when decoding (automatic on existing regular files)",
   "  --output-dir-flat DIR   collect output files in DIR",
   "  --output-dir-mirror DIR   recreate input subdirectories in DIR",
   "  -D DICT      compress or decompress with a dictionary",

@@ -33,7 +33,9 @@ status comes from grep, including its error status when `-f FILE` is the
 only source of patterns and grep also receives an empty filename.
 `--label=NAME` overrides the input label even when searching several files.
 
-Decoding to a regular file normally skips long runs of zeros. Use
+When replacing a regular file, decoding normally skips long runs of zeros.
+Creating a new file or writing to stdout turns off automatic sparse writes
+for that destination and the remaining files. Use `--sparse` to force them or
 `--no-sparse` for a densely allocated result. `--sparse` also enables
 seeking on stdout, which needs a seekable destination.
 
