@@ -111,21 +111,30 @@ D -d '2026-12-08 10:00' +%F
 # A number of 13 or more digits is no item: the trace ends, the string is
 # invalid, and the notes stay short (round-99 review H1: the scanner did
 # not move past it and wrote to stderr without end).
+bounded_debug() {
+  # A foreground pipeline waits for head to finish writing the trace.
+  # A bare wait after a process substitution can return before that.
+  local -a status
+  timeout 5 "$bash" --noprofile --norc -c 'date "$@"' date --debug "$@" +%F \
+    2>&1 > "$d/out" | head -c 65536 > "$d/err"
+  status=("${PIPESTATUS[@]}")
+  (( status[1] == 0 )) || return 125
+  return "${status[0]}"
+}
+
 for s in 1234567890123 2026/1234567890123 2026/12/1234567890123 '+1234567890123 day' \
          '1234567890123 friday' 'TZ="UTC" 99999999999999' '2026-12-08T1234567890123:00' \
          '12/1234567890123/2026'; do
-  timeout 5 "$bash" --noprofile --norc -c 'date "$@"' date --debug -d "$s" +%F \
-    > "$d/out" 2> >(head -c 65536 > "$d/err"); rc=$?
-  wait
+  bounded_debug -d "$s"; rc=$?
   [[ $rc == 1 && ! -s $d/out && $(wc -l < "$d/err") -lt 20 &&
      $(tail -1 "$d/err") == "date: invalid date '$s'" ]] \
     && ok "--debug $s: invalid, trace ends" || no "--debug $s: rc $rc, $(wc -c < "$d/err") bytes"
 done
 printf '1234567890123\n' > "$d/f"
-timeout 5 "$bash" --noprofile --norc -c 'date "$@"' date --debug -f "$d/f" +%F \
-  > "$d/out" 2> >(head -c 65536 > "$d/err"); rc=$?
-wait
-[[ $rc == 1 && $(wc -l < "$d/err") -lt 20 ]] && ok '--debug -f: a long number ends' \
+bounded_debug -f "$d/f"; rc=$?
+[[ $rc == 1 && ! -s $d/out && $(wc -l < "$d/err") -lt 20 &&
+   $(tail -1 "$d/err") == "date: invalid date '1234567890123'" ]] \
+  && ok '--debug -f: a long number ends' \
   || no "--debug -f long number: rc $rc, $(wc -c < "$d/err") bytes"
 
 echo "r99-a1-002: $pass passed, $fail failed"

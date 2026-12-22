@@ -454,6 +454,15 @@
       "stderr": "exact"
     },
     {
+      "id": "bounded-debug-diagnostic",
+      "kind": "parity",
+      "purpose": "Check the exit status, empty stdout, bounded trace and final diagnostic for oversized invalid dates from an argument and a file. Intermediate parser notes differ.",
+      "requires": ["date", "head", "tail", "wc", "rm"],
+      "script": "trace() {\n  rc=0\n  date --debug \"$@\" +%F 2>&1 >out | head -c 65536 >notes || rc=$?\n  [[ $rc == 1 && ! -s out && -s notes && $(wc -l <notes) -lt 20 ]]\n  tail -n 1 notes\n}\ntrace -d '1234567890123 friday'\ntrace -d 'TZ=\"UTC\" 99999999999999'\nprintf '99999999999999\\n' > dates\ntrace -f dates\nrm notes",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "r106-locale-quote",
       "kind": "parity",
       "purpose": "Invalid date operands and batch lines use locale quotation marks.",
