@@ -958,7 +958,7 @@ bashsftp_private_wanted (WORD_LIST *list)
 int
 sftp_builtin (WORD_LIST *list)
 {
-  return bashsftp_private_wanted (list) ? sftp_private (list) : sf_run (list, sx_main);
+  return bashsftp_private_wanted (list) ? sftp_private (list) : bos_run_apart (list, sx_main);
 }
 
 char *sftp_doc[] = {

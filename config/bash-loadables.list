@@ -372,6 +372,7 @@ pack|pack
 git|git plumbing: objects, refs, config
 ssh|ssh [OPTION]... [USER@]HOST [COMMAND [ARG]...]
 ssh-keygen|ssh-keygen [OPTION]... [FILE]...
+sftp-server|sftp-server [-ehR] [-d start_directory] [-f log_facility] [-l log_level] [-P denied_requests] [-p allowed_requests] [-u umask] | sftp-server -Q protocol_feature
 pkg|pkg
 uv|uv [UV-ARGS ...]
 ntp|ntp

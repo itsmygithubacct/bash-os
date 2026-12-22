@@ -81,6 +81,16 @@
       "kind": "deferred",
       "purpose": "Check SFTP file requests and direct/reverse TCP and agent forwarding after authentication, including denied-policy cases.",
       "reason": "Requires a future disposable VM with a protocol client, disposable fixture files, and private loopback-only endpoint mocks. No network, credential, or filesystem transfer operation is run in this suite."
+    },
+    {
+      "id": "sftp-and-early-ends",
+      "kind": "contract",
+      "purpose": "sftp and scp work with internal-sftp; a command may end, or a reader stop, before all is sent",
+      "script": "umask 022; mkdir -m 700 h h/.ssh; export HOME=$PWD/h\nssh-keygen -q -t ed25519 -N '' -f hk; ssh-keygen -q -t ed25519 -N '' -f id; cp id.pub h/.ssh/authorized_keys; chmod 600 h/.ssh/authorized_keys\nprintf '%s\\n' \"Port 2299\" \"ListenAddress 127.0.0.1\" \"HostKey $PWD/hk\" \"AuthorizedKeysFile $PWD/h/.ssh/authorized_keys\" \"Subsystem sftp internal-sftp\" > cf\nsshd run --encrypted --auth-method publickey -F $PWD/cf > sshd.log 2>&1 &\nfor ((i = 0; i < 80; i++)); do : 2> /dev/null < /dev/tcp/127.0.0.1/2299 && break; read -t .1 < <(:) || :; done\nO=(-q -i \"$PWD/id\" -o StrictHostKeyChecking=no -o \"UserKnownHostsFile=$PWD/kh\"); D=$PWD/there; S=(ssh \"${O[@]}\" -p 2299 127.0.0.1)\nmkdir there; echo one > a; ln -s a l\nprintf 'cd %s\\nput a b\\nrename b c\\nmkdir q\\nrmdir q\\nchmod 640 c\\nln c hard\\nln -s c soft\\ncp c z\\nls -1\\nput l up\\nget soft got\\n' \"$D\" | sftp \"${O[@]}\" -b - -P 2299 127.0.0.1 | grep -v '^sftp>\\|^Changing\\|^Uploading\\|^Fetching' || :\nstat -c '%n %A %h %s' there/{c,hard,z}; readlink there/soft; cat got there/up\nseq 200000 > big; scp \"${O[@]}\" -P 2299 big \"127.0.0.1:$D/big\"; scp -p \"${O[@]}\" -P 2299 \"127.0.0.1:$D/big\" back; cmp big back && echo same\nseq 300000 | \"${S[@]}\" 'exec <&-; read -t .2 < <(:); echo deaf; exit 6' || echo \"status $?\"\n\"${S[@]}\" 'for ((i = 0; i < 60000; i++)); do echo $i; done' | cksum; \"${S[@]}\" 'while :; do echo x; done' | head -n 1 || :; \"${S[@]}\" 'kill -TERM $$' || echo \"status $?\"\nkill %1; wait || :\n",
+      "stdout": "c\nhard\nsoft\nz\nthere/c -rw-r----- 2 4\nthere/hard -rw-r----- 2 4\nthere/z -rw-r----- 1 4\nc\none\none\nsame\ndeaf\nstatus 6\n2736288784 348890\nx\nstatus 255\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

@@ -23,6 +23,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `openssl` with `dgst`, `enc`, `base64`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `list` and `version`, and the names of digests and ciphers as commands, as on Debian. For keys it has `genrsa`, `genpkey`, `rsa`, `pkey`, `ec`, `ecparam` and `pkeyutl`, and `dgst` signs and verifies. `asn1parse` shows ASN.1 data, `req` makes certificate requests and self-signed certificates, `x509` shows, checks and signs certificates, and `verify` checks chains of them. The commands for connections, revocation lists and PKCS#12 are not there yet.
 - Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
+- Command `sftp-server`, and a new `internal-sftp` in `sshd`: all requests and extensions of OpenSSH's server, with its options and log. Uploads with the `scp` and `sftp` of Debian work now, and links are made the right way round.
 - `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
 - Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.
 - `ssh` logs in with certificates of users, found beside a key or named by `CertificateFile`, and tries keys in the order of OpenSSH. With `IdentitiesOnly` it offers no other keys of the agent. It reads encrypted RSA and ECDSA keys in every format of OpenSSH, and the lists of key types take patterns such as `ssh-*`.
@@ -99,6 +100,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `sshd` sends the output of a command as fast as it comes, not 8 KB every 10 ms. A command that ends without reading its input no longer breaks the connection, and one ended by a signal is reported so.
+- `ssh HOST COMMAND | head` tells the server that nobody reads any more, so the command can end, as with OpenSSH.
 - `git log`, `git show` and `git reflog` read `format:`, `tformat:` and all named formats, with colour, padding, wrapping, trailers and `pretty.<name>`; before, the word `format:` itself was printed. An unknown option is an error with status 128.
 - `git diff` calls a file that became a link `T`, `git merge` names tags and earlier commits of a branch as git does, and `git rm` removes a file in conflict without `-f`. `git log --reverse` with a limit shows the newest commits.
 - `zstd -p` prompts on completion, including after a decoder error. The numeric form leaves stdin untouched.

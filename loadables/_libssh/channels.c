@@ -942,6 +942,12 @@ SSH_PACKET_CALLBACK(channel_rcv_request)
 
         return SSH_PACKET_USED;
     }
+    if (strcmp(request, "eow@openssh.com") == 0) {
+        SAFE_FREE(request);
+        channel->remote_eow = 1;
+        return SSH_PACKET_USED;
+    }
+
     if (strcmp(request, "keepalive@openssh.com") == 0) {
         SAFE_FREE(request);
         SSH_LOG(SSH_LOG_DEBUG, "Responding to Openssh's keepalive");
@@ -4084,5 +4090,42 @@ error:
 }
 
 #endif
+
+/**
+ * @brief Handle what has arrived, without waiting. ssh_channel_poll does not
+ *        any more once the peer has sent its last data.
+ *
+ * @return 0, or -1 when the channel or the connection has ended.
+ */
+int bashos_channel_service(ssh_channel channel)
+{
+    ssh_session session = channel->session;
+
+    if (ssh_handle_packets(session, SSH_TIMEOUT_NONBLOCKING) == SSH_ERROR ||
+        session->session_state == SSH_SESSION_STATE_ERROR ||
+        session->session_state == SSH_SESSION_STATE_DISCONNECTED ||
+        channel->state == SSH_CHANNEL_STATE_CLOSED) {
+        return -1;
+    }
+    return 0;
+}
+
+/**
+ * @brief Tell whether the peer said that it reads no more on this channel.
+ */
+int bashos_channel_is_eow(ssh_channel channel)
+{
+    return channel != NULL && channel->remote_eow;
+}
+
+/**
+ * @brief Tell the peer that nobody reads this side of the channel any more,
+ *        as OpenSSH does, so that it can stop its command.
+ */
+int bashos_channel_send_eow(ssh_channel channel)
+{
+    return channel == NULL ? SSH_ERROR
+                           : channel_request(channel, "eow@openssh.com", NULL, 0);
+}
 
 /** @} */

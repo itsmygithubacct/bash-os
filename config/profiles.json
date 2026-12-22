@@ -250,6 +250,7 @@
       "ssh-keygen",
       "sshd",
       "sftp",
+      "sftp-server",
       "scp",
       "crypto",
       "cksum",

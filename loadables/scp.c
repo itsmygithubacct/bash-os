@@ -27,7 +27,7 @@ scp_builtin (WORD_LIST *list)
   for (WORD_LIST *l = list; l; l = l->next)
     remote |= *l->word->word != '-' && sf_colon (l->word->word);
   if (!remote || !bashsftp_private_wanted (list))
-    return sf_run (list, sn_main);
+    return bos_run_apart (list, sn_main);
   int rc = bashsftp_scp_dispatch (list);
   return rc == EX_USAGE ? EXECUTION_FAILURE : rc;
 }

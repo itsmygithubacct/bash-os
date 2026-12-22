@@ -42,12 +42,16 @@ struct sc_buffer {
 enum { SC_SESSION, SC_STREAM, SC_SOCKS, SC_REMOTE_SOCKS };
 
 /* A channel and the files here that it is joined to. */
+/* In the bundled libssh, for a side that reads no more. */
+extern int bashos_channel_is_eow (ssh_channel);
+extern int bashos_channel_send_eow (ssh_channel);
+
 struct sc_channel {
     struct sc_channel *next;
     ssh_channel ch;
     int kind, in, out, err;             /* files; out may be the same as in */
     int own;                            /* the files are closed at the end */
-    int in_open, eof_sent, opening, dead, out_gone;
+    int in_open, eof_sent, opening, dead, out_gone, eow_sent;
     int out_step, err_step;             /* the most to write at once */
     int id, tty, escape, line_start, escaped;
     int status;                         /* of the command; -1: none came */
@@ -2491,7 +2495,12 @@ sc_serve (struct sc_channel *c, int readable, int out_ready, int err_ready)
         if (c->opening || c->dead)
             return !c->dead;
     }
-    /* From here to the server. */
+    /* From here to the server, unless the command reads no more. */
+    if (!c->eof_sent && bashos_channel_is_eow (c->ch)) {
+        c->in_open = 0;
+        c->up.at = c->up.n = 0;
+        c->eof_sent = 1;
+    }
     if (readable && c->in_open && !c->up.n) {
         size_t most = c->escape >= 0 ? 4096 : sizeof c->up.data;
         ssize_t got = read (c->in, c->up.data, most);
@@ -2531,8 +2540,14 @@ sc_serve (struct sc_channel *c, int readable, int out_ready, int err_ready)
     if (c->down_err.n && err_ready && !sc_drain (&c->down_err, c->err, c->err_step))
         c->down_err.n = 0;
     if (c->out_gone) {
+        /* The command may stop now, and is waited for. */
         c->down.n = 0;
-        return 0;
+        if (!c->main)
+            return 0;
+        if (!c->eow_sent) {
+            bashos_channel_send_eow (c->ch);
+            c->eow_sent = 1;
+        }
     }
     if (!c->down.n) {
         int got = ssh_channel_read_nonblocking (c->ch, c->down.data, sizeof c->down.data, 0);

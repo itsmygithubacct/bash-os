@@ -73,6 +73,7 @@ struct ssh_channel_struct {
     uint32_t remote_channel;
     uint32_t remote_window;
     int remote_eof; /* end of file received */
+    int remote_eow; /* eow@openssh.com received: the peer reads no more */
     uint32_t remote_maxpacket;
     enum ssh_channel_state_e state;
     int delayed_close;

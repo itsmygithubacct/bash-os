@@ -37,39 +37,30 @@
 #include <arpa/inet.h>
 #include <grp.h>
 
+#include <sys/resource.h>
+#include <sys/syscall.h>
+
 #include "loadables.h"
 #include "bashcred_privdrop.h"
 #include "auth-v2-client.h"
 #include "authority-route.h"
+#include "sftp-server.h"
 
 #if defined (__has_include)
 # if __has_include ("_libssh_libssh.h")
 #  include "_libssh_libssh.h"
 #  include "_libssh_server.h"
 #  include "_libssh_callbacks.h"
-#  if __has_include ("_libssh_sftp.h") && __has_include ("_libssh_sftpserver.h")
-#   include "_libssh_sftp.h"
-#   include "_libssh_sftpserver.h"
-#   define BSSHD_HAVE_LIBSSH_SFTP_SERVER 1
-#  endif
 #  define BSSHD_HAVE_LIBSSH_SERVER 1
 # elif __has_include ("_libssh/libssh.h")
 #  include "_libssh/libssh.h"
 #  include "_libssh/server.h"
 #  include "_libssh/callbacks.h"
-#  if __has_include ("_libssh/sftp.h") && __has_include ("_libssh/sftpserver.h")
-#   include "_libssh/sftp.h"
-#   include "_libssh/sftpserver.h"
-#   define BSSHD_HAVE_LIBSSH_SFTP_SERVER 1
-#  endif
 #  define BSSHD_HAVE_LIBSSH_SERVER 1
 # endif
 #endif
 #ifndef BSSHD_HAVE_LIBSSH_SERVER
 # define BSSHD_HAVE_LIBSSH_SERVER 0
-#endif
-#ifndef BSSHD_HAVE_LIBSSH_SFTP_SERVER
-# define BSSHD_HAVE_LIBSSH_SFTP_SERVER 0
 #endif
 
 #if BSSHD_HAVE_LIBSSH_SERVER
@@ -86,14 +77,12 @@ bsshd_libssh_ensure_initialized (void)
 }
 static int bsshd_channel_write_all (ssh_channel ch, const void *data,
                                     size_t n, int stderr_stream);
+extern int bashos_channel_service (ssh_channel);
+extern int bashos_channel_is_eow (ssh_channel);
+extern int bashos_channel_send_eow (ssh_channel);
 static void bsshd_fwd_service (ssh_session session, int wait_ms);
+static int g_n_rfwd, g_n_relay;         /* listeners and connections that are forwarded */
 static int bsshd_forward_request (ssh_session session, ssh_message msg);
-#endif
-
-#if BSSHD_HAVE_LIBSSH_SFTP_SERVER
-/* The vendored libssh server object exports this even when the local
- * compatibility header hides it behind libssh's WITH_SERVER guard. */
-extern void sftp_server_free (sftp_session sftp);
 #endif
 
 typedef struct {
@@ -1305,8 +1294,54 @@ static int run_local (const char *cmd, const char *infile,
    it has been told so far and then waits, so a far end whose output is
    only sent when the command exits can never take part in one: both sides
    wait for each other. Returns the command's status. */
-/* direct is non-zero for a Subsystem command, which is exec'd as given.
-   Zero runs cmd through the user's shell, as an exec channel does. */
+/* Close the descriptors from FD up, which the child shares with sshd. */
+static void
+bsshd_close_from (int fd)
+{
+  struct rlimit files;
+#ifdef SYS_close_range
+  if (syscall (SYS_close_range, (unsigned) fd, ~0U, 0) == 0)
+    return;
+#endif
+  long top = getrlimit (RLIMIT_NOFILE, &files) == 0
+             && files.rlim_cur < 65536 ? (long) files.rlim_cur : 65536;
+  for (; fd < top; fd++)
+    close (fd);
+}
+
+/* A configuration of Debian names a program that a system with this shell
+   alone does not have. The server built in does the same. */
+static int
+bsshd_debian_sftp_server (const char *path)
+{
+  return (!strcmp (path, "/usr/lib/openssh/sftp-server")
+          || !strcmp (path, "/usr/lib/sftp-server"))
+         && access (path, X_OK) < 0 && errno == ENOENT;
+}
+
+/* Tell the client how the command ended: with a status, or by a signal when
+   RC is BSSHD_BY_SIGNAL and its number. */
+enum { BSSHD_BY_SIGNAL = 1000 };
+static int
+bsshd_send_status (ssh_channel ch, int rc)
+{
+  static const struct { int number; const char *name; } known[] = {
+    { SIGABRT, "ABRT" }, { SIGALRM, "ALRM" }, { SIGFPE, "FPE" }, { SIGHUP, "HUP" }, { SIGILL, "ILL" },
+    { SIGINT, "INT" }, { SIGKILL, "KILL" }, { SIGPIPE, "PIPE" }, { SIGQUIT, "QUIT" }, { SIGSEGV, "SEGV" },
+    { SIGTERM, "TERM" }, { SIGUSR1, "USR1" }, { SIGUSR2, "USR2" }
+  };
+  const char *name = "SIG@openssh.com";
+  if (rc < BSSHD_BY_SIGNAL)
+    return ssh_channel_request_send_exit_status (ch, rc);
+  for (size_t i = 0; i < sizeof known / sizeof *known; i++)
+    if (known[i].number == rc - BSSHD_BY_SIGNAL)
+      name = known[i].name;
+  return ssh_channel_request_send_exit_signal (ch, name, 0, "", "");
+}
+
+/* direct is 1 for a Subsystem command, which is exec'd as given, and 2 for
+   internal-sftp, which runs in the child itself. Zero runs cmd through the
+   user's shell, as an exec channel does. */
 static int run_local_stream (const char *cmd, const bsshd_target_user *target,
                              ssh_channel ch, int direct)
 {
@@ -1365,8 +1400,16 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
           char storage[512];
           char *argv[16];
           snprintf (storage, sizeof storage, "%s", cmd ? cmd : "");
-          if (bsshd_split_command (storage, argv, 16) < 1)
+          int argc = bsshd_split_command (storage, argv, 16);
+          if (argc < 1)
             _exit (127);
+          if (direct == 2 || bsshd_debian_sftp_server (argv[0]))
+            {
+              bsshd_session_child_signals ();
+              bsshd_close_from (3);
+              sv.from = g_ssh_have_conn ? g_ssh_connection_env : "";
+              sv_main (argc, argv);
+            }
           bsshd_exec_direct (argv, target);
           _exit (127);
         }
@@ -1378,8 +1421,11 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
      what has arrived for it waits here instead of in a blocking write. */
   int flags = fcntl (ip[1], F_GETFL, 0);
   if (flags >= 0) fcntl (ip[1], F_SETFL, flags | O_NONBLOCK);
+  /* Nor must one that ends without reading take the connection with it. */
+  struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
+  sigaction (SIGPIPE, &ignore, &before);
 
-  char pending[16384];
+  char pending[65536];
   size_t pending_len = 0, pending_at = 0;
   int in_open = 1, client_done = 0;
   int done[2] = { 0, 0 };                     /* stdout, then stderr */
@@ -1396,72 +1442,81 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
                              pending_len - pending_at);
           if (w > 0) { pending_at += (size_t) w; moved = 1; }
           else if (w < 0 && errno == EINTR) continue;
-          else break;                         /* full for now, or gone */
+          else if (w < 0 && errno == EAGAIN) break;   /* full for now */
+          else                                  /* it reads no more */
+            {
+              close (ip[1]);
+              in_open = 0;
+              bashos_channel_send_eow (ch);
+            }
         }
       if (pending_at == pending_len) pending_at = pending_len = 0;
       if (in_open && !pending_len && client_done)
         { close (ip[1]); in_open = 0; }       /* the command sees the end */
 
       /* Then whatever the client has said since. */
-      if (in_open && !pending_len)
+      if (!pending_len && !client_done)
         {
-          int avail = ssh_channel_poll_timeout (ch, moved ? 0 : 10, 0);
+          int avail = ssh_channel_poll_timeout (ch, 0, 0);
           if (avail == SSH_EOF || avail == SSH_ERROR)
-            client_done = 1;
+            client_done = moved = 1;
           else if (avail > 0)
             {
               uint32_t chunk = (uint32_t) (avail < (int) sizeof pending
                                            ? avail : (int) sizeof pending);
               int r = ssh_channel_read (ch, pending, chunk, 0);
-              if (r > 0) { pending_len = (size_t) r; moved = 1; }
+              moved = 1;
+              if (r > 0) pending_len = in_open ? (size_t) r : 0;
               else client_done = 1;
             }
         }
 
-      /* And whatever the command has written goes back the same way. */
-      fd_set readers;
-      int top = -1;
-      FD_ZERO (&readers);
-      for (int is_err = 0; is_err < 2; is_err++)
+      if (client_done && bashos_channel_service (ch) < 0)
+        break;                                /* the connection is lost */
+      /* The client reads no more: the command finds out by writing. */
+      if (!done[0] && bashos_channel_is_eow (ch))
         {
-          int fd = is_err ? ep[0] : op[0];
-          if (done[is_err]) continue;
-          FD_SET (fd, &readers);
-          if (fd > top) top = fd;
+          close (op[0]);
+          op[0] = -1;
+          done[0] = moved = 1;
         }
-      struct timeval wait = { 0, moved ? 0 : 10000 };
-      int ready = top >= 0 ? select (top + 1, &readers, NULL, NULL, &wait) : 0;
+
+      /* And whatever the command has written goes back the same way. Wait
+         only when there was nothing to do, for either side; forwards have
+         descriptors of their own, which are looked at often instead. */
+      struct pollfd fds[4] = {
+        { done[0] ? -1 : op[0], POLLIN, 0 },
+        { done[1] ? -1 : ep[0], POLLIN, 0 },
+        { pending_len ? -1
+          : ssh_get_fd (ssh_channel_get_session (ch)), POLLIN, 0 },
+        { in_open && pending_len ? ip[1] : -1, POLLOUT, 0 }
+      };
+      int ready = poll (fds, 4, moved ? 0 : g_n_rfwd || g_n_relay ? 10 : 1000);
       if (ready < 0 && errno != EINTR) break;
-      if (ready > 0)
+      for (int is_err = 0; ready > 0 && is_err < 2; is_err++)
         {
-          char buf[8192];
-          for (int is_err = 0; is_err < 2; is_err++)
+          static char buf[65536];
+          if (!fds[is_err].revents) continue;
+          ssize_t r = read (fds[is_err].fd, buf, sizeof buf);
+          if (r > 0)
             {
-              int fd = is_err ? ep[0] : op[0];
-              if (done[is_err] || !FD_ISSET (fd, &readers)) continue;
-              ssize_t r = read (fd, buf, sizeof buf);
-              if (r > 0)
-                {
-                  if (bsshd_channel_write_all (ch, buf, (size_t) r,
-                                               is_err) < 0)
-                    { done[0] = done[1] = 1; break; }
-                  moved = 1;
-                }
-              else if (r == 0)
-                done[is_err] = 1;
-              else if (errno != EINTR && errno != EAGAIN)
-                done[is_err] = 1;
+              if (bsshd_channel_write_all (ch, buf, (size_t) r, is_err) < 0)
+                { done[0] = done[1] = 1; break; }
             }
+          else if (r == 0 || (errno != EINTR && errno != EAGAIN))
+            done[is_err] = 1;
         }
     }
-  close (op[0]); close (ep[0]);
+  if (op[0] >= 0) close (op[0]);
+  close (ep[0]);
   if (in_open) close (ip[1]);
+  sigaction (SIGPIPE, &before, NULL);
   int st = 0;
   pid_t w;
   while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
   bsshd_child_guard_parent_end (&guard);
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
-  if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
+  if (w == pid && WIFSIGNALED (st)) return BSSHD_BY_SIGNAL + WTERMSIG (st);
   return 127;
 }
 
@@ -1577,9 +1632,7 @@ typedef struct { int fd; char *addr; int port; } bsshd_rfwd;
 typedef struct { int fd; ssh_channel ch; int sock_eof, chan_eof; } bsshd_relay;
 
 static bsshd_rfwd g_rfwd[BSSHD_MAX_RFWD];
-static int g_n_rfwd;
 static bsshd_relay g_relay[BSSHD_MAX_RELAY];
-static int g_n_relay;
 static int g_fwd_allowed;
 
 /* A forwarded peer may be gone: report that, rather than die of SIGPIPE. */
@@ -2371,66 +2424,12 @@ bsshd_encrypted_handle_shell (ssh_session session, ssh_channel ch,
   close (mfd);
   int rc = 1;
   if (WIFEXITED (status)) rc = WEXITSTATUS (status);
-  else if (WIFSIGNALED (status)) rc = 128 + WTERMSIG (status);
-  ssh_channel_request_send_exit_status (ch, rc);
+  else if (WIFSIGNALED (status)) rc = BSSHD_BY_SIGNAL + WTERMSIG (status);
+  bsshd_send_status (ch, rc);
   ssh_channel_send_eof (ch);
   ssh_channel_close (ch);
   return rc;
 }
-
-#if BSSHD_HAVE_LIBSSH_SFTP_SERVER
-static int
-bsshd_encrypted_handle_sftp (ssh_session session, ssh_channel ch,
-                             const bsshd_target_user *target)
-{
-  char target_err[256];
-  sftp_session sftp = NULL;
-  char buf[32768];
-
-  target_err[0] = '\0';
-  if (bsshd_apply_target_current_process (target, target_err,
-                                          sizeof target_err) < 0)
-    {
-      if (target_err[0])
-        bsshd_channel_write_all (ch, target_err, strlen (target_err), 1);
-      ssh_channel_request_send_exit_status (ch, 127);
-      ssh_channel_send_eof (ch);
-      ssh_channel_close (ch);
-      return 127;
-    }
-
-  if (sftp_channel_default_subsystem_request (session, ch, "sftp",
-                                              &sftp) != SSH_OK || !sftp)
-    {
-      ssh_channel_request_send_exit_status (ch, 1);
-      ssh_channel_send_eof (ch);
-      ssh_channel_close (ch);
-      return 1;
-    }
-
-  for (;;)
-    {
-      int n = ssh_channel_read_timeout (ch, buf, sizeof buf, 0, 250);
-      if (n == SSH_ERROR)
-        break;
-      if (n > 0)
-        {
-          if (sftp_channel_default_data_callback (session, ch, buf,
-                                                  (uint32_t) n, 0,
-                                                  &sftp) == SSH_ERROR)
-            break;
-          continue;
-        }
-      if (ssh_channel_is_closed (ch) || ssh_channel_is_eof (ch))
-        break;
-    }
-
-  sftp_server_free (sftp);
-  ssh_channel_send_eof (ch);
-  ssh_channel_close (ch);
-  return 0;
-}
-#endif
 
 static void
 bsshd_agent_proxy_close (int *afd, ssh_channel *ach)
@@ -3632,29 +3631,12 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	                      ssh_message_free (msg);
 	                      continue;
 	                    }
-	                  if (ss->internal_sftp)
-	                    {
-#if BSSHD_HAVE_LIBSSH_SFTP_SERVER
-	                      if (strcmp (ss->name, "sftp") == 0)
-	                        {
-	                          ssh_message_channel_request_reply_success (msg);
-	                          ssh_message_free (msg);
-	                          int rc = bsshd_encrypted_handle_sftp (session, sch, target);
-	                          ssh_channel_free (sch);
-	                          if (rc < 0) return -1;
-	                          completed_session = 1;
-	                          goto bsshd_next_request;
-	                        }
-#endif
-	                      ssh_message_reply_default (msg);
-	                      ssh_message_free (msg);
-	                      continue;
-	                    }
 	                  ssh_message_channel_request_reply_success (msg);
 	                  ssh_message_free (msg);
-	                  int rc = run_local_stream (ss->command, target, sch, 1);
+	                  int rc = run_local_stream (ss->command, target, sch,
+	                                             ss->internal_sftp ? 2 : 1);
 	                  int finished = (rc >= 0 &&
-	                                  ssh_channel_request_send_exit_status (sch, rc) == SSH_OK &&
+	                                  bsshd_send_status (sch, rc) == SSH_OK &&
 	                                  ssh_channel_send_eof (sch) == SSH_OK &&
 	                                  ssh_channel_close (sch) == SSH_OK);
 	                  ssh_channel_free (sch);
@@ -3712,7 +3694,7 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
           else
             rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0);
           int finished = (rc >= 0 &&
-                          ssh_channel_request_send_exit_status (sch, rc) == SSH_OK &&
+                          bsshd_send_status (sch, rc) == SSH_OK &&
                           ssh_channel_send_eof (sch) == SSH_OK &&
                           ssh_channel_close (sch) == SSH_OK);
           ssh_channel_free (sch);

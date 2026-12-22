@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: MIT */
+/* Run a whole command in a process of its own, where every error may end it. */
+#ifndef BASHOS_RUN_APART_H
+#define BASHOS_RUN_APART_H
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "child-wait.h"
+#include "command-run.h"
+
+/* Run MAIN in a process of its own, which ends with the shell. When the
+   builtin already has a process for itself, that one is used. */
+static int
+bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
+{
+    extern char **environ;
+    int argc = 1;
+    for (WORD_LIST *w = list; w; w = w->next)
+        argc++;
+    char **argv = xmalloc ((argc + 1) * sizeof *argv);
+    argv[0] = this_command_name;
+    argc = 1;
+    for (WORD_LIST *w = list; w; w = w->next)
+        argv[argc++] = w->word->word;
+    argv[argc] = NULL;
+    fflush (stdout);
+    fflush (stderr);
+    int own = bos_owns_process ();
+    bos_child_wait guard;
+    if (!own && bos_child_wait_begin (&guard) < 0) {
+        builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
+        free (argv);
+        return EXECUTION_FAILURE;
+    }
+    pid_t shell = getpid (), pid = own ? 0 : fork ();
+    if (!pid) {
+        if (!own) {
+            bos_child_wait_child (&guard);
+            if (prctl (PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid () != shell)
+                _exit (128 + SIGTERM);
+        }
+        bos_prepare_child ();
+        signal (SIGPIPE, SIG_IGN);
+        signal (SIGCHLD, SIG_DFL);
+        /* The programs that this one starts get the variables as they are now. */
+        maybe_make_export_env ();
+        environ = export_env;
+        main_part (argc, argv);
+        fflush (stdout);
+        _exit (0);
+    }
+    int status = 1 << 8;
+    /* ^C is for the child, which may go on after it. When it ends the child,
+       this shell gets the signal too, as after any other command. */
+    struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
+    sigaction (SIGINT, &ignore, &before);
+    if (pid < 0)
+        builtin_error ("fork: %s", strerror (errno));
+    else
+        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    sigaction (SIGINT, &before, NULL);
+    bos_child_wait_end (&guard);
+    free (argv);
+    if (pid > 0 && WIFSIGNALED (status) && WTERMSIG (status) == SIGINT)
+        raise (SIGINT);
+    return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
+}
+#endif
