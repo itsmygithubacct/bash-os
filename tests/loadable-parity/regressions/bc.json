@@ -297,8 +297,19 @@
       "requires": [
         "bc"
       ],
-      "script": "set +e\nfor a in -x --nosuch --interactive=x; do bc $a </dev/null 2>&1 | head -n 1; echo \"${PIPESTATUS[0]}\"; done\necho 1/3 | bc -ql; echo 2+2 > f; bc f -q </dev/null; bc -- f </dev/null\n",
+      "script": "for a in -x --nosuch --interactive=x; do\n  rc=0\n  text=$(bc \"$a\" </dev/null 2>&1) || rc=$?\n  [[ $rc == 1 ]]\n  printf '%s\\n%d\\n' \"${text%%$'\\n'*}\" \"$rc\"\ndone\necho 1/3 | bc -ql; echo 2+2 > f; bc f -q </dev/null; bc -- f </dev/null\n",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "quiet-mathlib-option-error",
+      "kind": "parity",
+      "purpose": "Capture the entire response before comparing the first diagnostic. The invalid math library argument must still return status 1 in quiet mode.",
+      "requires": [
+        "bc"
+      ],
+      "script": "rc=0\ntext=$(bc -q --mathlib=x </dev/null 2>&1) || rc=$?\nprintf '%s\\n' \"${text%%$'\\n'*}\"\nexit \"$rc\"",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

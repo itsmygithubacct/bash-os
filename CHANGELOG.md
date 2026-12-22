@@ -145,6 +145,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The rm comparisons for `--one-file-system` and `--preserve-root=all` now run on separate private filesystems.
 - The awk tests explicitly select mawk for the default dialect and gawk for GNU extensions, independent of the system's awk alternative.
 - The Debian reference image declares `debianutils`, the package that supplies `which`.
+- The bc option tests read the full response before checking the first diagnostic so a closed pipe cannot change the exit status.
 
 ## 0.1.7 — 2026-12-15
 
