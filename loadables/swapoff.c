@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* swapoff.c — disable a swap area, as a bash builtin.
+/* swapoff.c: disable swap areas, as a bash builtin.
  *
- * Status bits match util-linux 2.41: 0 ok, 2 ENOMEM, 4 swapoff(2) failure,
- * 16 usage or EPERM, 32 every -a entry failed, 64 some -a entries failed.
- * cannot-find returns -1, which leaves the process status 255.
+ * Status, as in swapoff(8): 0 ok, 2 no memory, 4 swapoff(2) failed, 16 wrong
+ * usage or no permission, 32 every area of -a failed, 64 some of them failed;
+ * 255 when a device is not found.
  *
- * --- LICENSE --- MIT, same boilerplate as the other bash-os loadables.
+ * Written for bash-os from swapoff(8), swapoff(2) and observed behaviour of
+ * util-linux 2.41. What it shares with swapon is in common/swap-areas.h.
  */
 
 #include <config.h>
@@ -17,423 +18,202 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <limits.h>
 #include <sys/swap.h>
 
 #include "loadables.h"
+#include "bos-gnu-help.h"
+#include "gnu-longopt.h"
+#include "swap-areas.h"
 
-#define SWAPOFF_EX_OK       0
-#define SWAPOFF_EX_ENOMEM   2
-#define SWAPOFF_EX_FAILURE  4
-#define SWAPOFF_EX_USAGE    16
-#define SWAPOFF_EX_ALLERR   32
-#define SWAPOFF_EX_SOMEOK   64
+enum { SO_NO_MEMORY = 2, SO_FAILED = 4, SO_USAGE = 16, SO_ALL_FAILED = 32, SO_SOME_FAILED = 64 };
 
-/* Existing path → realpath. LABEL=/UUID=/PARTLABEL=/PARTUUID= →
- * /dev/disk/by-*. A missing plain path is copied. Empty and an unresolved
- * tag return NULL. Same rule as swapon. */
+struct so_state { struct sa_areas areas; int have_areas, verbose; };
+
+static const struct sa_areas *
+so_areas (struct so_state *so)
+{
+    if (!so->have_areas++)
+        (void) sa_read_areas (&so->areas);
+    return &so->areas;
+}
+
+/* The path of SPEC. A label or UUID without a link in /dev/disk may be the
+   one of an active file. */
 static char *
-so_resolve (const char *spec)
+so_resolve (struct so_state *so, const char *spec)
 {
-    const char *kind = NULL;
-    size_t skip = 0;
-    if (!spec || !*spec)
-        return NULL;
-    if (!strncmp (spec, "UUID=", 5)) { kind = "uuid"; skip = 5; }
-    else if (!strncmp (spec, "LABEL=", 6)) { kind = "label"; skip = 6; }
-    else if (!strncmp (spec, "PARTUUID=", 9)) { kind = "partuuid"; skip = 9; }
-    else if (!strncmp (spec, "PARTLABEL=", 10)) { kind = "partlabel"; skip = 10; }
-    if (kind) {
-        char by[PATH_MAX];
-        int n = snprintf (by, sizeof by, "/dev/disk/by-%s/%s", kind, spec + skip);
-        if (n < 0 || (size_t) n >= sizeof by)
-            return NULL;
-        return realpath (by, NULL);
+    char *path = sa_resolve (spec);
+    int uuid = !strncmp (spec, "UUID=", 5);
+
+    if (path || kr_tag (spec) < 0)
+        return path;
+    const struct sa_areas *t = so_areas (so);
+    for (size_t i = 0; i < t->n && (uuid || !strncmp (spec, "LABEL=", 6)); i++) {
+        struct sa_header h;
+        if (strcmp (t->v[i].type, "file"))
+            continue;
+        if (sa_probe (t->v[i].path, &h) < 0)
+            builtin_error ("%s: unable to probe device: %s", t->v[i].path, strerror (errno));
+        else if (*h.label && !uuid && !strcmp (h.label, spec + 6))
+            return savestring (t->v[i].path);
+        else if (*h.uuid && uuid && !strcmp (h.uuid, spec + 5))
+            return savestring (t->v[i].path);
     }
-    char *rp = realpath (spec, NULL);
-    return rp ? rp : strdup (spec);
+    return NULL;
 }
 
-static void
-so_unmangle (char *s)
-{
-    char *d = s;
-    while (*s) {
-        if (s[0] == '\\' && s[1] >= '0' && s[1] <= '7' && s[2] >= '0' && s[2] <= '7'
-            && s[3] >= '0' && s[3] <= '7') {
-            *d++ = (char) (64 * (s[1] & 7) + 8 * (s[2] & 7) + (s[3] & 7));
-            s += 4;
-        } else
-            *d++ = *s++;
-    }
-    *d = '\0';
-}
-
-static void
-so_tryhelp (void)
-{
-    fprintf (stderr, "Try '%s --help' for more information.\n", "swapoff");
-}
-
-/* quiet: -a suppresses the swapoff-failed warning (except ENOMEM).
- * canonic: the path is already the one swapoff(2) should see.
- * 16 means stop the whole command (EPERM). */
+/* Disable PATH, which messages call NAME. -a (QUIET) says nothing of a
+   failure other than missing memory or permission. */
 static int
-do_swapoff (const char *orig, int quiet, int canonic, int verbose)
+so_path (struct so_state *so, const char *path, const char *name, int quiet)
 {
-    char *owned = NULL;
-    const char *special = orig;
-    if (verbose)
-        printf ("swapoff %s\n", orig);
-    if (!canonic) {
-        owned = so_resolve (orig);
-        if (!owned) {
-            builtin_error ("cannot find the device for %s", orig);
-            return -1;
-        }
-        special = owned;
-    }
-    if (swapoff (special) == 0) {
-        free (owned);
-        return SWAPOFF_EX_OK;
-    }
+    if (so->verbose)
+        printf ("swapoff %s\n", name);
+    if (swapoff (path) == 0)
+        return 0;
     if (errno == EPERM) {
-        free (owned);
         builtin_error ("Not superuser.");
-        return SWAPOFF_EX_USAGE;
+        return SO_USAGE;
     }
-    if (errno == ENOMEM) {
-        builtin_error ("%s: swapoff failed: %s", orig, strerror (errno));
-        free (owned);
-        return SWAPOFF_EX_ENOMEM;
-    }
-    if (!quiet)
-        builtin_error ("%s: swapoff failed: %s", orig, strerror (errno));
-    free (owned);
-    return SWAPOFF_EX_FAILURE;
-}
-
-struct so_ent { char *path; };
-
-/* libmount reads two unsigned sizes and a signed priority. Only the path is
- * needed for swapoff, but an out-of-range field invalidates the row. */
-static int
-so_valid_swap_numbers (const char *s)
-{
-    for (int field = 0; field < 3; field++) {
-        char *end;
-        errno = 0;
-        if (field == 2)
-            strtol (s, &end, 10);
-        else
-            strtoull (s, &end, 10);
-        if (end == s || errno == ERANGE)
-            return 0;
-        s = end;
-    }
-    return 1;
-}
-
-/* Snapshot /proc/swaps. Parse errors are reported and skipped. An unreadable
- * table yields no entries (util-linux then still walks fstab). A read error
- * discards the snapshot. *saw is 1 when the file opened. */
-static int
-so_read_swaps (struct so_ent **out, size_t *count)
-{
-    FILE *fp = fopen ("/proc/swaps", "r");
-    char *line = NULL;
-    size_t cap = 0, n = 0, alloc = 0, lineno = 0;
-    struct so_ent *v = NULL;
-    *out = NULL;
-    *count = 0;
-    if (!fp)
-        return 0;
-    ssize_t length;
-    while ((length = getline (&line, &cap, fp)) >= 0) {
-        char *s = line, *nl = strchr (line, '\n');
-        char *src = NULL, *type = NULL;
-        int numbers = 0;
-        lineno++;
-        if (memchr (line, 0, (size_t) length)) {
-            builtin_error ("%s: parse error at line %zu -- ignored", "/proc/swaps", lineno);
-            continue;
-        }
-        if (nl)
-            *nl = '\0';
-        while (*s == ' ' || *s == '\t')
-            s++;
-        if (!*s || *s == '#' || !strncmp (s, "Filename\t", 9))
-            continue;
-        if (sscanf (s, "%ms %ms %n", &src, &type, &numbers) != 2
-            || !so_valid_swap_numbers (s + numbers)) {
-            free (src);
-            free (type);
-            builtin_error ("%s: parse error at line %zu -- ignored", "/proc/swaps", lineno);
-            continue;
-        }
-        free (type);
-        so_unmangle (src);
-        {
-            size_t sl = strlen (src);
-            if (sl > 10 && !strcmp (src + sl - 10, " (deleted)"))
-                src[sl - 10] = '\0';
-        }
-        if (n == alloc) {
-            alloc = alloc ? alloc * 2 : 8;
-            v = xrealloc (v, alloc * sizeof *v);
-        }
-        v[n++].path = src;
-    }
-    free (line);
-    if (ferror (fp)) {
-        for (size_t i = 0; i < n; i++)
-            free (v[i].path);
-        free (v);
-        v = NULL;
-        n = 0;
-    }
-    fclose (fp);
-    *out = v;
-    *count = n;
-    return 0;
+    if (errno == ENOMEM || !quiet)
+        builtin_error ("%s: swapoff failed: %s", name, strerror (errno));
+    return errno == ENOMEM ? SO_NO_MEMORY : SO_FAILED;
 }
 
 static int
-so_active (struct so_ent *v, size_t n, const char *path)
+so_operand (struct so_state *so, const char *spec)
 {
-    for (size_t i = 0; i < n; i++)
-        if (!strcmp (v[i].path, path))
-            return 1;
-    return 0;
-}
+    char *path = so_resolve (so, spec);
 
-/* fstab swap entries that are not in the snapshot. Return value is ignored
- * by util-linux except that EPERM still aborts. */
-static int
-so_fstab (struct so_ent *active, size_t nactive, int verbose)
-{
-    FILE *fp = fopen ("/etc/fstab", "r");
-    char *line = NULL;
-    size_t cap = 0;
-    if (!fp)
-        return 0;
-    while (getline (&line, &cap, fp) >= 0) {
-        char *hash = strchr (line, '#');
-        char *spec, *mnt, *type, *save = NULL;
-        if (hash)
-            *hash = '\0';
-        spec = strtok_r (line, " \t\n", &save);
-        mnt = strtok_r (NULL, " \t\n", &save);
-        type = strtok_r (NULL, " \t\n", &save);
-        (void) mnt;
-        if (!spec || !type || strcmp (type, "swap"))
-            continue;
-        char *resolved = so_resolve (spec);
-        if (!resolved) {
-            builtin_error ("cannot find the device for %s", spec);
-            continue;
-        }
-        if (!so_active (active, nactive, resolved)) {
-            int rc = do_swapoff (spec, 1, 0, verbose);
-            free (resolved);
-            if (rc == SWAPOFF_EX_USAGE) {
-                free (line);
-                fclose (fp);
-                return rc;
-            }
-        } else
-            free (resolved);
+    if (!path) {
+        if (so->verbose)
+            printf ("swapoff %s\n", spec);
+        builtin_error ("cannot find the device for %s", spec);
+        return -1;
     }
-    free (line);
-    fclose (fp);
-    return 0;
+    int rc = so_path (so, path, spec, 0);
+    free (path);
+    return rc;
 }
 
+/* -L and -U: messages have the path that was found. */
 static int
-swapoff_all (int verbose)
+so_tagged (struct so_state *so, const char *tag, const char *value)
 {
-    struct so_ent *v = NULL;
-    size_t n = 0, nsucc = 0, nerrs = 0;
+    char *spec = sa_join (tag, value), *path = so_resolve (so, spec);
+    int rc = -1;
+
+    if (path)
+        rc = so_path (so, path, path, 0);
+    else
+        builtin_error ("cannot find the device for %s", value);
+    free (path);
+    free (spec);
+    return rc;
+}
+
+/* The active areas, the last one first, then what else fstab has. */
+static int
+so_all (struct so_state *so)
+{
+    const struct sa_areas *t = so_areas (so);
+    struct sa_entries fstab;
+    size_t good = 0, bad = 0;
     int rc;
-    so_read_swaps (&v, &n);
-    for (size_t i = n; i-- > 0; ) {
-        rc = do_swapoff (v[i].path, 1, 1, verbose);
-        if (rc == SWAPOFF_EX_USAGE) {
-            for (size_t k = 0; k < n; k++)
-                free (v[k].path);
-            free (v);
-            return rc;
-        }
-        if (rc == SWAPOFF_EX_OK)
-            nsucc++;
-        else
-            nerrs++;
-    }
-    rc = so_fstab (v, n, verbose);
-    for (size_t k = 0; k < n; k++)
-        free (v[k].path);
-    free (v);
-    if (rc == SWAPOFF_EX_USAGE)
-        return rc;
-    if (nerrs == 0)
-        return SWAPOFF_EX_OK;
-    if (nsucc == 0)
-        return SWAPOFF_EX_ALLERR;
-    return SWAPOFF_EX_SOMEOK;
-}
 
-static int
-so_help (void)
-{
-    builtin_help ();
-    return EXECUTION_SUCCESS;
+    for (size_t i = t->n; i-- > 0;) {
+        QUIT;
+        rc = so_path (so, t->v[i].path, t->v[i].path, 1);
+        if (rc == SO_USAGE)
+            return rc;
+        if (rc)
+            bad++;
+        else
+            good++;
+    }
+    rc = 0;
+    if (sa_read_entries (&fstab, "/etc/fstab") == 0) {
+        for (size_t i = 0; i < fstab.n && rc != SO_USAGE; i++) {
+            char *path = so_resolve (so, fstab.v[i].source);
+            if (!path)
+                continue;
+            /* only a missing permission counts here */
+            if (!sa_active (t, path))
+                rc = so_path (so, path, fstab.v[i].source, 1);
+            free (path);
+        }
+        sa_free_entries (&fstab);
+    }
+    return rc == SO_USAGE ? rc : !bad ? 0 : good ? SO_SOME_FAILED : SO_ALL_FAILED;
 }
 
 int
 swapoff_builtin (WORD_LIST *list)
 {
-    int all = 0, verbose = 0, status = 0;
-    const char **operands = NULL, **labels = NULL, **uuids = NULL;
-    size_t nops = 0, nl = 0, nu = 0, cap = 0;
+    static const struct bos_longopt longopts[] = {
+        { "all", BOS_NO_ARG, 'a' }, { "help", BOS_NO_ARG, 'h' }, { "verbose", BOS_NO_ARG, 'v' },
+        { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    };
+    struct so_state so = { .verbose = 0 };
+    struct { int kind; const char *name; } *tags = NULL;
+    size_t ntags = 0;
+    int c, all = 0, status = SO_USAGE, rc = 0;
+    bos_getopt g;
 
-    while (list) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) {
-            list = list->next;
+    bos_getopt_init (&g, "swapoff", "ahvVL:U:", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'a': all = 1; break;
+        case 'v': so.verbose = 1; break;
+        case 'L': case 'U':
+            tags = xrealloc (tags, (ntags + 1) * sizeof *tags);
+            tags[ntags].kind = c;
+            tags[ntags++].name = g.optarg;
             break;
+        case 'h': bos_gnu_help ("swapoff"); status = 0; goto done;
+        case 'V': puts ("swapoff from util-linux 2.41.5"); status = 0; goto done;
+        default: goto done;
         }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version"))
-            return puts ("swapoff from util-linux 2.41.5") == EOF || fflush (stdout) == EOF
-                ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        if (w[0] != '-' || !w[1]) {
-            if (nops == cap) {
-                cap = cap ? cap * 2 : 8;
-                operands = xrealloc (operands, cap * sizeof *operands);
-            }
-            operands[nops++] = w;
-            list = list->next;
-            continue;
-        }
-        if (w[1] == '-') {
-            if (!strcmp (w, "--all")) all = 1;
-            else if (!strcmp (w, "--verbose")) verbose = 1;
-            else if (!strcmp (w, "--help")) {
-                free (operands); free (labels); free (uuids);
-                return so_help ();
-            }
-            else {
-                builtin_error ("unrecognized option '%s'", w);
-                so_tryhelp ();
-                free (operands);
-                return SWAPOFF_EX_USAGE;
-            }
-            list = list->next;
-            continue;
-        }
-        for (const char *p = w + 1; *p; p++) {
-            const char *arg = NULL;
-            if (*p == 'a') { all = 1; continue; }
-            if (*p == 'v') { verbose = 1; continue; }
-            if (*p == 'h') { free (operands); free (labels); free (uuids); return so_help (); }
-            if (*p == 'L' || *p == 'U') {
-                if (p[1])
-                    arg = p + 1;
-                else if (list->next) {
-                    list = list->next;
-                    arg = list->word->word;
-                }
-                if (!arg) {
-                    builtin_error ("option requires an argument -- '%c'", *p);
-                    so_tryhelp ();
-                    free (operands); free (labels); free (uuids);
-                    return SWAPOFF_EX_USAGE;
-                }
-                if (*p == 'L') {
-                    labels = xrealloc (labels, (nl + 1) * sizeof *labels);
-                    labels[nl++] = arg;
-                } else {
-                    uuids = xrealloc (uuids, (nu + 1) * sizeof *uuids);
-                    uuids[nu++] = arg;
-                }
-                break;
-            }
-            builtin_error ("invalid option -- '%c'", *p);
-            so_tryhelp ();
-            free (operands); free (labels); free (uuids);
-            return SWAPOFF_EX_USAGE;
-        }
-        list = list->next;
-    }
-    while (list) {
-        if (nops == cap) {
-            cap = cap ? cap * 2 : 8;
-            operands = xrealloc (operands, cap * sizeof *operands);
-        }
-        operands[nops++] = list->word->word;
-        list = list->next;
-    }
-
-    if (!all && !nl && !nu && !nops) {
+    if (!all && !ntags && !g.noperands) {
         builtin_error ("bad usage");
-        so_tryhelp ();
-        free (operands);
-        return SWAPOFF_EX_USAGE;
+        bos_try_help ("swapoff");
+        goto done;
     }
 
-    for (size_t i = 0; i < nl; i++) {
-        char spec[PATH_MAX];
-        snprintf (spec, sizeof spec, "LABEL=%s", labels[i]);
-        int rc = do_swapoff (spec, 0, 0, verbose);
-        if (rc == SWAPOFF_EX_USAGE) {
-            free (operands); free (labels); free (uuids);
-            return rc;
-        }
-        status |= rc;
+    status = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (size_t i = 0; i < ntags && rc != SO_USAGE; i++)
+            if (tags[i].kind == "LU"[pass])
+                status |= rc = so_tagged (&so, pass ? "UUID=" : "LABEL=", tags[i].name);
+    for (int i = 0; i < g.noperands && rc != SO_USAGE; i++) {
+        QUIT;
+        status |= rc = so_operand (&so, g.operands[i]);
     }
-    for (size_t i = 0; i < nu; i++) {
-        char spec[PATH_MAX];
-        snprintf (spec, sizeof spec, "UUID=%s", uuids[i]);
-        int rc = do_swapoff (spec, 0, 0, verbose);
-        if (rc == SWAPOFF_EX_USAGE) {
-            free (operands); free (labels); free (uuids);
-            return rc;
-        }
-        status |= rc;
-    }
-    for (size_t i = 0; i < nops; i++) {
-        int rc = do_swapoff (operands[i], 0, 0, verbose);
-        if (rc == SWAPOFF_EX_USAGE) {
-            free (operands); free (labels); free (uuids);
-            return rc;
-        }
-        status |= rc;
-    }
-    if (all) {
-        int rc = swapoff_all (verbose);
-        if (rc == SWAPOFF_EX_USAGE) {
-            free (operands); free (labels); free (uuids);
-            return rc;
-        }
-        status |= rc;
-    }
-    free (operands);
-    free (labels);
-    free (uuids);
-    return status < 0 ? 255 : status;
+    if (all && rc != SO_USAGE)
+        status |= rc = so_all (&so);
+    /* without permission nothing else counts */
+    status = rc == SO_USAGE ? rc : status & 255;
+done:
+    free (tags);
+    sa_free_areas (&so.areas);
+    bos_getopt_free (&g);
+    return status ? status : sh_chkwrite (EXECUTION_SUCCESS);
 }
 
 char *swapoff_doc[] = {
     "Disable a swap area.",
     "",
-    "    swapoff [-a|--all] [spec...]",
+    "Options:",
+    "  -a, --all        every active area, the last one first, and what fstab lists",
+    "  -L LABEL         the area with this label",
+    "  -U UUID          the area with this UUID",
+    "  -v, --verbose    name each area",
+    "  -h, --help       show this help",
+    "  -V, --version    show the version",
     "",
-    "Each spec is resolved before swapoff(2). An existing path is canonicalized.",
-    "LABEL=/UUID=/PARTLABEL=/PARTUUID= use /dev/disk/by-*. A missing path is passed through.",
-    "An empty spec does not call swapoff.",
-    "-a reads /proc/swaps backwards, keeps duplicates, then walks fstab swap entries.",
-    "A parse error is reported and the rest of the table is still attempted.",
-    "-a may be combined with specs; the specs are disabled first.",
-    "Requires root.",
+    "A device is a path, or LABEL=, UUID=, PARTLABEL=, PARTUUID= or ID= with a value.",
+    "Status: 0 ok, 2 no memory for the pages, 4 it failed, 16 wrong usage or not",
+    "root, 32 all of -a failed, 64 some of -a failed, 255 no such device.",
     (char *) NULL
 };
 

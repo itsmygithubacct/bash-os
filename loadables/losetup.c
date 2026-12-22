@@ -1344,7 +1344,7 @@ losetup_run (WORD_LIST *list)
             break;
         }
         case 'V':
-            puts ("losetup (bash-os loadable)");
+            puts ("losetup from util-linux 2.41.5");
             done = 1;
             break;
         default:

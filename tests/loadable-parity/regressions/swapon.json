@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "loadable": "swapon",
+  "reference": "The expected output was recorded from the swapon of Debian 13, util-linux 2.41.5.",
+  "coverage": [
+    "Files that are no swap space, holes, page sizes and saved systems.",
+    "The swap entries of an fstab file and their options.",
+    "Wrong options."
+  ],
+  "exclusions": [
+    "Enabling an area, which only root can do.",
+    "The list of the active areas, which differs between machines."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "Files without a swap header, holes, permissions, page size and a saved system.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': swapon: '* ]] && x=\"swapon: ${x#*: swapon: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nv() { local x; \"$@\" 2>&1 | while IFS= read -r x; do x=${x#*: line *: }; case $x in *'insecure file owner'*|*'swapon failed: '*) ;; *) printf '%s\\n' \"${x//\"$PWD\"/.}\";; esac; done; printf 'rc:%s\\n' \"${PIPESTATUS[0]}\"; }\n# mk NAME PAGE LAST: a swap header at the end of a page of PAGE bytes, all of it written\nmk() { printf '%*s' 1024 '' > \"$1\"; printf '\\1\\0\\0\\0\\'\"$(printf %o \"$3\")\"'\\0\\0\\0' >> \"$1\"; printf '%*s' $(($2 - 1042)) '' >> \"$1\"; printf '%s' \"${4:-SWAPSPACE2}\" >> \"$1\"; printf '%*s' $((65536 - $2)) '' >> \"$1\"; chmod 600 \"$1\"; }\nmk good 4096 15; mk long 4096 99; mk old 4096 15 'S1SUSPEND '; mk page 65536 0; mk open 4096 15; chmod 644 open; printf x > small; chmod 600 small; ln -s good link\nfor f in good link long open small . none ''; do v swapon -v \"$f\"; done\nv swapon -v old; v swapon -v old\n[[ $(getconf PAGESIZE) != 4096 ]] || v swapon page\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "swapon: ./good: found signature [pagesize=4096, signature=swap]\nswapon: ./good: pagesize=4096, swapsize=65536, devsize=65536\nswapon ./good\nrc:255\nswapon: ./good: found signature [pagesize=4096, signature=swap]\nswapon: ./good: pagesize=4096, swapsize=65536, devsize=65536\nswapon ./good\nrc:255\nswapon: ./long: found signature [pagesize=4096, signature=swap]\nswapon: ./long: pagesize=4096, swapsize=409600, devsize=65536\nswapon: ./long: last_page 0x00064000 is larger than actual size of swapspace\nswapon ./long\nrc:255\nswapon: ./open: insecure permissions 0644, 0600 suggested.\nswapon: ./open: found signature [pagesize=4096, signature=swap]\nswapon: ./open: pagesize=4096, swapsize=65536, devsize=65536\nswapon ./open\nrc:255\nswapon: ./small: read swap header failed\nrc:255\nswapon: .: read swap header failed\nrc:255\nswapon: cannot open none: No such file or directory\nrc:255\nswapon: cannot find the device for \nrc:255\nswapon: ./old: found signature [pagesize=4096, signature=suspend]\nswapon: ./old: software suspend data detected. Rewriting the swap signature.\nswapon ./old\nrc:255\nswapon: ./old: found signature [pagesize=4096, signature=swap]\nswapon: ./old: pagesize=4096, swapsize=65536, devsize=65536\nswapon ./old\nrc:255\nswapon: ./page: swap format pagesize does not match. (Use --fixpgsz to reinitialize it.)\nrc:255\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "fstab",
+      "kind": "contract",
+      "purpose": "The entries of a file like fstab: nofail, noauto, missing devices and lines that are wrong.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': swapon: '* ]] && x=\"swapon: ${x#*: swapon: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nv() { local x; \"$@\" 2>&1 | while IFS= read -r x; do x=${x#*: line *: }; printf '%s\\n' \"${x//\"$PWD\"/.}\"; done; printf 'rc:%s\\n' \"${PIPESTATUS[0]}\"; }\nprintf '%s\\n' '# comment' '' '/none/a none swap sw 0 0' '/none/b none swap nofail,pri=3 0 0' '/none/c none swap noauto' 'LABEL=none-x none swap sw 0 0' 'UUID=none-y none swap nofail 0 0' 'short line' '/none/d\\040e none swap' '/none/f / ext4 defaults 0 1' '/none/g none swap sw x' > tab\nv swapon -a -T tab; v swapon -a -v -T tab; v swapon --all --ifexists --fstab=tab; v swapon -aev -T tab; v swapon -a -T none; v swapon -a -p 5 -T tab /none/z LABEL=none-z\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "swapon: tab: parse error at line 8 -- ignored\nswapon: tab: parse error at line 11 -- ignored\nswapon: cannot open /none/a: No such file or directory\nswapon: cannot find the device for LABEL=none-x\nswapon: cannot open /none/d e: No such file or directory\nrc:255\nswapon: tab: parse error at line 8 -- ignored\nswapon: tab: parse error at line 11 -- ignored\nswapon: cannot open /none/a: No such file or directory\nswapon: /none/b: inaccessible -- ignored\nswapon: /none/c: noauto option -- ignored\nswapon: cannot find the device for LABEL=none-x\nswapon: cannot open /none/d e: No such file or directory\nrc:255\nswapon: tab: parse error at line 8 -- ignored\nswapon: tab: parse error at line 11 -- ignored\nrc:0\nswapon: tab: parse error at line 8 -- ignored\nswapon: tab: parse error at line 11 -- ignored\nswapon: /none/a: inaccessible -- ignored\nswapon: /none/b: inaccessible -- ignored\nswapon: /none/c: noauto option -- ignored\nswapon: /none/d e: inaccessible -- ignored\nrc:0\nswapon: failed to parse /etc/fstab: No such file or directory\nrc:1\nswapon: tab: parse error at line 8 -- ignored\nswapon: tab: parse error at line 11 -- ignored\nswapon: cannot open /none/a: No such file or directory\nswapon: cannot find the device for LABEL=none-x\nswapon: cannot open /none/d e: No such file or directory\nswapon: cannot open /none/z: No such file or directory\nswapon: cannot find the device for LABEL=none-z\nrc:255\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong options and columns.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': swapon: '* ]] && x=\"swapon: ${x#*: swapon: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nv() { local x; \"$@\" 2>&1 | while IFS= read -r x; do printf '%s\\n' \"${x#*: line *: }\"; done; printf 'rc:%s\\n' \"${PIPESTATUS[0]}\"; }\nfor x in '-p x a' '-p 32768 a' '-p' '-d=foo a' '-dfoo a' '--discard= a' '-e a' '--show -a' '-s -o x' '--raw -a' '--bytes -o x' '--noheadings -a' '--show=foo' '--show=NAME,' '--show=NAME,foo,x' '--show=,NAME' '-L none-a -U none-b' '-U none-b /none/c' 'PARTLABEL=none-x' '--s' '--bogus' '-Z'; do v swapon $x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "swapon: failed to parse priority: 'x'\nrc:1\nswapon: failed to parse priority: '32768': Numerical result out of range\nrc:1\nswapon: option requires an argument -- 'p'\nTry 'swapon --help' for more information.\nrc:1\nswapon: unsupported discard policy: foo\nrc:1\nswapon: unsupported discard policy: foo\nrc:1\nswapon: unsupported discard policy: \nrc:1\nswapon: bad usage\nTry 'swapon --help' for more information.\nrc:1\nswapon: mutually exclusive arguments: --all --options --summary --show\nrc:1\nswapon: mutually exclusive arguments: --all --options --summary --show\nrc:1\nswapon: mutually exclusive arguments: --all --options --raw\nrc:1\nswapon: mutually exclusive arguments: --all --options --bytes\nrc:1\nswapon: mutually exclusive arguments: --all --options --noheadings\nrc:1\nswapon: unknown column: foo\nrc:1\nswapon: unknown column: NAME,\nrc:1\nswapon: unknown column: foo,x\nrc:1\nrc:1\nswapon: cannot find the device for none-a\nswapon: cannot find the device for none-b\nrc:255\nswapon: cannot find the device for none-b\nswapon: cannot open /none/c: No such file or directory\nrc:255\nswapon: cannot find the device for PARTLABEL=none-x\nrc:255\nswapon: option '--s' is ambiguous; possibilities: '--summary' '--show'\nTry 'swapon --help' for more information.\nrc:1\nswapon: unrecognized option '--bogus'\nTry 'swapon --help' for more information.\nrc:1\nswapon: invalid option -- 'Z'\nTry 'swapon --help' for more information.\nrc:1\n",
+      "stderr": "empty"
+    }
+  ]
+}

@@ -686,6 +686,9 @@ bd_drain (bd_view *v, int fd, const char *path, int fixture_file, unsigned long 
         char *line = pending, *nl;
         while ((nl = memchr (line, '\n', pending_len - (size_t) (line - pending)))) {
             *nl = '\0';
+            /* a saved record may start after the NUL that ended the last one */
+            while (line < nl && !*line)
+                line++;
             *emitted += bd_process_record (v, line);
             line = nl + 1;
         }
@@ -1078,7 +1081,7 @@ dmesg_builtin (WORD_LIST *list)
                 rc = bd_show_syslog (&v, size);
         }
         if (v.json_records) puts ("\n   ]\n}");
-        if (seen['c'] && !fixture && bd_klogctl (SYSLOG_ACTION_CLEAR, 0) != EXECUTION_SUCCESS)
+        if (seen['c'] && !fixture && rc == EXECUTION_SUCCESS && bd_klogctl (SYSLOG_ACTION_CLEAR, 0) != EXECUTION_SUCCESS)
             rc = EXECUTION_FAILURE;
     }
     if (rc == EXECUTION_SUCCESS) rc = sh_chkwrite (rc);

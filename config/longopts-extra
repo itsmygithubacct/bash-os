@@ -27,7 +27,6 @@ df: all block-size inodes human-readable si local output portability print-type 
 diff: binary brief changed-group-format color context ed exclude exclude-from expand-tabs forward-ed from-file help horizon-lines ifdef ignore-all-space ignore-blank-lines ignore-case ignore-file-name-case ignore-matching-lines ignore-space-change ignore-tab-expansion ignore-trailing-space inhibit-hunk-merge initial-tab label left-column line-format minimal new-file new-group-format new-line-format no-dereference no-ignore-file-name-case normal old-group-format old-line-format paginate palette rcs recursive report-identical-files sdiff-merge-assist show-c-function show-function-line side-by-side speed-large-files starting-file strip-trailing-cr suppress-blank-empty suppress-common-lines tabsize text to-file unchanged-group-format unchanged-line-format unidirectional-new-file unified version width
 dircolors: bourne-shell c-shell sh=bourne-shell csh=c-shell print-database print-ls-colors help version
 dirname: zero help version
-dmesg: buffer-size clear color console-level console-off console-on decode file facility follow follow-new human help json kernel kmsg-file level since syslog raw read-clear reltime show-delta ctime noescape notime nopager until userspace version time-format force-prefix
 du: all apparent-size block-size bytes count-links dereference dereference-args exclude exclude-from files0-from human-readable inodes si max-depth null no-dereference one-file-system separate-dirs summarize total threshold time time-style help version
 env: argv0 ignore-environment null unset chdir default-signal ignore-signal block-signal list-signal-handling debug split-string help version
 expand: tabs initial help version
@@ -132,7 +131,5 @@ mkfs: help type verbose version
 mkswap: check force quiet pagesize label swapversion uuid endianness offset size file version help lock verbose
 poweroff: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 reboot: force halt help no-wall no-wtmp poweroff reboot wtmp-only
-swapoff: all help verbose version
-swapon: priority discard ifexists options summary fixpgsz all help verbose version show noheadings raw bytes fstab
 sysctl: all deprecated dry-run binary ignore names values load quiet write system pattern help version
 wipefs: all backup force help lock no-act offset parsable quiet types version json noheadings output

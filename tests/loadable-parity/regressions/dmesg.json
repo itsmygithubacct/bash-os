@@ -116,6 +116,15 @@
       "script": "set +e\nexport TZ=UTC0\nprintf '<5>[ 1.0] a\\n<5>[90000000.0] b\\n' > k\nfor s in yesterday now tomorrow -5min \"+5 min\" \"2 hours ago\" \"1h 5 min ago\" @100 12:00 \"2020-01-01 10:00\" 2020-01-01T10:00:00 \"2020-01-01 10:00:00.5\" 20200101100000 \"Wed 2020-01-01\" \"Mon 2020-01-01\" -1y -1M \"-1h5\"; do echo \"-- $s\"; dmesg -F k -t --since \"$s\" 2>&1; dmesg -F k -t --until \"$s\" 2>&1; done; true\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "saved-records",
+      "kind": "contract",
+      "purpose": "Records of /dev/kmsg that were saved with a NUL after each.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': dmesg: '* ]] && x=\"dmesg: ${x#*: dmesg: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nprintf '6,1,1000000,-;first line\\n\\0003,2,1500000,-;second: more\\n SUBSYSTEM=pci\\n\\00030,3,61500000,-;daemon: hi\\n\\000' > log\nfor x in '' -x -r -t -d '-l err' '-f daemon' -J; do printf '== %s\\n' \"$x\"; dmesg -K log $x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "== \n[    1.000000] first line\n[    1.500000] second: more\n[   61.500000] daemon: hi\n== -x\nkern  :info  : [    1.000000] first line\nkern  :err   : [    1.500000] second: more\ndaemon:info  : [   61.500000] daemon: hi\n== -r\n<6>[    1.000000] first line\n<3>[    1.500000] second: more\n<30>[   61.500000] daemon: hi\n== -t\nfirst line\nsecond: more\ndaemon: hi\n== -d\n[    1.000000 <    0.000000>] first line\n[    1.500000 <    0.500000>] second: more\n[   61.500000 <   60.000000>] daemon: hi\n== -l err\n[    1.500000] second: more\n== -f daemon\n[   61.500000] daemon: hi\n== -J\n{\n   \"dmesg\": [\n      {\n         \"pri\": 6,\n         \"time\":     1.000000,\n         \"msg\": \"first line\"\n      },{\n         \"pri\": 3,\n         \"time\":     1.500000,\n         \"msg\": \"second: more\"\n      },{\n         \"pri\": 30,\n         \"time\":    61.500000,\n         \"msg\": \"daemon: hi\"\n      }\n   ]\n}\n",
+      "stderr": "empty"
     }
   ]
 }

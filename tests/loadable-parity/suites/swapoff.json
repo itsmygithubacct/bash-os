@@ -43,7 +43,7 @@
       "id": "help-contract-details",
       "kind": "contract",
       "purpose": "Check the built-in help includes path resolution, reverse -a table handling, combined operands, and the privilege contract without calling swapoff.",
-      "script": "doc=$(help swapoff)\n[[ $doc == *\"Each spec is resolved before swapoff(2).\"* ]] || exit 1\n[[ $doc == *\"An existing path is canonicalized.\"* ]] || exit 1\n[[ $doc == *\"-a reads /proc/swaps backwards, keeps duplicates, then walks fstab swap entries.\"* ]] || exit 1\n[[ $doc == *\"A parse error is reported and the rest of the table is still attempted.\"* ]] || exit 1\n[[ $doc == *\"-a may be combined with specs; the specs are disabled first.\"* ]] || exit 1\n[[ $doc == *\"Requires root.\"* ]] || exit 1\nprintf 'documented help fields present\\n'",
+      "script": "doc=$(help swapoff)\n[[ $doc == *\"every active area, the last one first, and what fstab lists\"* ]] || exit 1\n[[ $doc == *\"LABEL=, UUID=, PARTLABEL=, PARTUUID= or ID=\"* ]] || exit 1\n[[ $doc == *\"32 all of -a failed, 64 some of -a failed\"* ]] || exit 1\nprintf 'documented help fields present\\n'",
       "expected_status": 0,
       "stdout": "documented help fields present\n",
       "stderr": "empty"

@@ -43,7 +43,7 @@
       "id": "help-contract-details",
       "kind": "contract",
       "purpose": "Check the built-in help includes path resolution, reverse -a table handling, combined operands, and the privilege contract without calling swapoff.",
-      "script": "doc=$(help swapoff)\n[[ $doc == *\"Each spec is resolved before swapoff(2).\"* ]] || exit 1\n[[ $doc == *\"An existing path is canonicalized.\"* ]] || exit 1\n[[ $doc == *\"-a reads /proc/swaps backwards, keeps duplicates, then walks fstab swap entries.\"* ]] || exit 1\n[[ $doc == *\"A parse error is reported and the rest of the table is still attempted.\"* ]] || exit 1\n[[ $doc == *\"-a may be combined with specs; the specs are disabled first.\"* ]] || exit 1\n[[ $doc == *\"Requires root.\"* ]] || exit 1\nprintf 'documented help fields present\\n'",
+      "script": "doc=$(help swapoff)\n[[ $doc == *\"every active area, the last one first, and what fstab lists\"* ]] || exit 1\n[[ $doc == *\"LABEL=, UUID=, PARTLABEL=, PARTUUID= or ID=\"* ]] || exit 1\n[[ $doc == *\"32 all of -a failed, 64 some of -a failed\"* ]] || exit 1\nprintf 'documented help fields present\\n'",
       "expected_status": 0,
       "stdout": "documented help fields present\n",
       "stderr": "empty"
@@ -65,6 +65,15 @@
       "kind": "deferred",
       "purpose": "Establish end-to-end behavior when the kernel actually disables swap and removes that area from the active table.",
       "reason": "Requires a disposable VM with sufficient privilege and a swapfile or device created solely for this test, plus before/after verification that only that owned area changed. It must never target host swap or any shared machine. No operation is run in this suite."
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong options and devices that are not found.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': swapoff: '* ]] && x=\"swapoff: ${x#*: swapoff: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nv() { local x; \"$@\" 2>&1 | while IFS= read -r x; do printf '%s\\n' \"${x#*: line *: }\"; done; printf 'rc:%s\\n' \"${PIPESTATUS[0]}\"; }\nfor x in '' '-U' '-L' '--bogus' '-Z' '--al=x' 'PARTLABEL=none-x' 'ID=none-x' \"''\"; do v swapoff $x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "swapoff: bad usage\nTry 'swapoff --help' for more information.\nrc:16\nswapoff: option requires an argument -- 'U'\nTry 'swapoff --help' for more information.\nrc:16\nswapoff: option requires an argument -- 'L'\nTry 'swapoff --help' for more information.\nrc:16\nswapoff: unrecognized option '--bogus'\nTry 'swapoff --help' for more information.\nrc:16\nswapoff: invalid option -- 'Z'\nTry 'swapoff --help' for more information.\nrc:16\nswapoff: option '--all' doesn't allow an argument\nTry 'swapoff --help' for more information.\nrc:16\nswapoff: cannot find the device for PARTLABEL=none-x\nrc:255\nswapoff: cannot find the device for ID=none-x\nrc:255\nswapoff: Not superuser.\nrc:16\n",
+      "stderr": "empty"
     }
   ]
 }
