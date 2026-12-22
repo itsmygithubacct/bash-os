@@ -1,0 +1,3 @@
+Usage:
+ pipesz [options] [--set <size>] [--] [command]
+ pipesz [options] --get

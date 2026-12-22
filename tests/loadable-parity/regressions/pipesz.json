@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "pipesz",
+  "reference": "The same script runs with the pipesz of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Showing and setting sizes, errors, and the program that is run."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "sizes",
+      "kind": "parity",
+      "purpose": "Pipes and other files.",
+      "requires": [
+        "pipesz"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkfifo p; exec 5<> p; : > f; T () { echo \"## $*\"; \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nT pipesz -g -n 5; T pipesz -gv -n 5; T pipesz -s 8192 -n 5; T pipesz -v -s 8K -n 5; T pipesz -g -n 5; printf abc >&5; T pipesz -g -f p; T pipesz -v -s 5000 -f p; T pipesz -g -f p; T pipesz -g -f f -f nosuch\nT pipesz -g < f; T pipesz -g -c -n 9 -n 5; T pipesz -g -q -n 9; T pipesz -c -q -s 4096 -f f; T pipesz -v -s 4096 -n 5 echo ran; T pipesz -s 4096 -n 5 nosuch; T pipesz -s 4096 -n 5 .; T pipesz -c -f nosuch echo ran; T pipesz -f nosuch echo ran\nT pipesz -s x; T pipesz -g -s 1; T pipesz -g echo; T pipesz -n x; pipesz -v -s 65536 -o 2>&1 | cat; pipesz -g -i < p < /dev/null 2>&1 || echo \"rc=$?\"\n"
+    }
+  ]
+}

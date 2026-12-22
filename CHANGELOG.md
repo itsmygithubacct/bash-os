@@ -49,6 +49,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `findfs`: find the device of a file system by label or UUID.
 - Command `isosize`: show the length of an ISO 9660 file system.
 - Command `fadvise`: tell the kernel how a file will be read, or drop it from the cache.
+- Command `pipesz`: show and set the size of pipes.
 - Command `exch`: exchange two files in one step.
 - Command `waitpid`: wait for the end of any processes.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.

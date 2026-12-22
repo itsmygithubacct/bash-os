@@ -251,6 +251,7 @@
       "rtcwake",
       "waitpid",
       "exch",
+      "pipesz",
       "fadvise",
       "isosize",
       "findfs",
