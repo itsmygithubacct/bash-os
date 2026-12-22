@@ -237,6 +237,7 @@
       "curl",
       "wget",
       "make",
+      "openssl",
       "dns",
       "ntp",
       "sv",

@@ -524,6 +524,16 @@
     },
     {
       "loadables": [
+        "openssl"
+      ],
+      "kind": "cli",
+      "packages": [
+        "openssl"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "sftp",
         "scp",
         "ssh"

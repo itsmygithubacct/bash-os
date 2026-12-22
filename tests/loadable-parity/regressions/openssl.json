@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "loadable": "openssl",
+  "reference": "The same script runs with OpenSSL 3.5 of Debian.",
+  "coverage": [
+    "Digests, HMAC and CMAC, key derivation, ciphers in all their modes, base64, password hashes, primes, random data, and the messages and exit statuses for wrong use."
+  ],
+  "exclusions": [
+    "The internal error lines (with `:error:') of OpenSSL are not printed.",
+    "The help texts are worded differently.",
+    "ARIA, Camellia, SM4, key wrapping and compression are not supported.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "digests",
+      "kind": "parity",
+      "purpose": "Every digest over short, empty and long files, the forms of the output, and the messages.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nprintf abc > f; printf 'hello world\\n' > g; : > e; printf 'x%.0s' {1..20000} > big\nt () { echo \"## $*\"; { openssl \"$@\" < f && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nfor a in md5 md5-sha1 sha1 sha224 sha256 sha384 sha512 sha512-224 sha512-256 sha3-224 sha3-256 sha3-384 sha3-512 blake2b512 blake2s256 rmd160 ripemd160 ripemd sm3 ssl3-md5 ssl3-sha1; do t dgst -$a f e big; done\nfor n in 1 32 168 400; do t dgst -shake128 -xoflen $n f big; t dgst -shake256 -xoflen $n f big; done\nt dgst; t dgst -sha256; t sha256; t sha1 -r f g; t dgst -r; t md5 -c f; t md5 -c -r f; t dgst -sha256 -binary f | od -An -tx1\nt dgst -SHA256 f; t dgst --sha3-256 -hex f; t sha256 -sha1 f; t dgst -sha256 -; t dgst -sha256 -out o f; cat o\nt dgst -shake128 f; t dgst -sha256 -xoflen 8 f; t dgst -md4 f; t dgst -nope f; t dgst -sha1 -sha256 f; t sha256 nofile f; t dgst -sha256 .; t dgst -out /nodir/x f; t dgst -hmac; t dgst -xoflen 0 f; t dgst -xoflen x f; t nope; t no-dgst; t no-nope\n"
+    },
+    {
+      "id": "codes_and_derivations",
+      "kind": "parity",
+      "purpose": "HMAC and CMAC through dgst and mac, PBKDF2 and HKDF through kdf.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nprintf abc > f; printf 'hello world\\n' > g; : > e; printf 'x%.0s' {1..20000} > big\nt () { echo \"## $*\"; { openssl \"$@\" < f && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nL=$(printf 'k%.0s' {1..150})\nfor a in md5 sha1 sha256 sha512 sha3-256 blake2s256; do t dgst -$a -hmac key f; t dgst -$a -hmac \"$L\" f big; done\nt dgst -sha256 -hmac key; t md5 -r -hmac k f; t dgst -sha256 -mac HMAC -macopt hexkey:0102 f; t dgst -sha256 -mac HMAC -macopt key:ab f\nK=000102030405060708090a0b0c0d0e0f\nfor c in AES-128-CBC; do t dgst -mac CMAC -macopt cipher:$c -macopt hexkey:$K f; t mac -cipher $c -macopt hexkey:$K -in big CMAC; done\nt mac -cipher DES-EDE3-CBC -macopt hexkey:$K$'0102030405060708' -in g CMAC\nt mac -digest SHA256 -macopt key:abc -in f HMAC; t mac -digest SHA256 -macopt key:abc -binary -in f HMAC | od -An -tx1; t mac -digest SHA1 -macopt key:abc -out - -in f HMAC; t mac FOO\nt dgst -sha256 -mac HMAC -macopt hexkey:0g f; t dgst -sha256 -mac FOO f; t dgst -sha256 -mac HMAC f; t dgst -mac HMAC -macopt key:a f; t dgst -sha256 -mac CMAC -macopt cipher:aes-128-cbc -macopt hexkey:$K f\nt kdf -keylen 40 -kdfopt digest:SHA256 -kdfopt pass:password -kdfopt salt:salt -kdfopt iter:3 PBKDF2\nt kdf -keylen 100 -kdfopt digest:SHA256 -kdfopt key:secret -kdfopt salt:salt -kdfopt info:label HKDF\nt kdf -keylen 10 -kdfopt digest:SHA512 -kdfopt hexkey:0102 -kdfopt hexsalt:0304 -kdfopt hexinfo:05 HKDF\n"
+    },
+    {
+      "id": "ciphers",
+      "kind": "parity",
+      "purpose": "Each cipher both ways, with keys given or made from a password, and the padding.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nprintf abc > f; printf 'hello world\\n' > g; : > e; printf 'x%.0s' {1..20000} > big\nt () { echo \"## $*\"; { openssl \"$@\" < f && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nK=000102030405060708090a0b0c0d0e0f1011121314151617202122232425262728; I=f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff\nr () { local c=$1 k=$2 i=$3; for x in e f g; do openssl enc -$c -K ${K:0:k} ${i:+-iv ${I:0:i}} -in $x > out; echo \"$c $x $(openssl sha256 -r < out)\"; openssl enc -d -$c -K ${K:0:k} ${i:+-iv ${I:0:i}} -in out | cmp - $x; done; }\nfor b in 128 192 256; do for m in cbc cfb cfb1 cfb8 ctr ofb; do r aes-$b-$m $((b/4)) 32; done; r aes-$b-ecb $((b/4)); done\nfor m in cbc cfb cfb1 cfb8 ofb; do r des-ede3-$m 48 16; done; r des-ede3 48; r des-ede-cbc 32 16; r des-ede 32; r chacha20 64 32\nfor o in '' -pbkdf2 '-iter 5' '-pbkdf2 -md sha512' '-md md5' -nosalt '-pbkdf2 -saltlen 12 -S 010203040506070809101112'; do\n  t enc -aes-256-cbc -k secret -S 0102030405060708 $o -p -a -in g\ndone\necho secret > pw; export PW=secret; openssl aes-256-cbc -pbkdf2 -pass file:pw -in big -out s\nfor p in 'pass:secret' 'env:PW' 'file:pw' 'fd:7'; do openssl enc -d -aes-256-cbc -pbkdf2 -pass $p -in s 7< pw | cmp - big; done\nhead -c 8 s; echo; openssl enc -aes-128-cbc -pbkdf2 -k a -a -in big | openssl enc -aes-128-cbc -pbkdf2 -k a -a -d | cmp - big\n: > s\n"
+    },
+    {
+      "id": "cipher_messages",
+      "kind": "parity",
+      "purpose": "Wrong keys, start values, options and data.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nprintf abc > f; printf 'hello world\\n' > g; : > e; printf 'x%.0s' {1..20000} > big\nt () { echo \"## $*\"; { openssl \"$@\" < f && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nt enc -aes-128-cbc -K 01 -iv 02 -a; t enc -aes-128-cbc -K 01 -a; t enc -aes-128-cbc -K 0102030405060708090a0b0c0d0e0f101112 -iv 0 -a; t enc -aes-128-ecb -K 0102030405060708090a0b0c0d0e0f10 -iv 01 -a\nt enc -aes-128-cbc -K xx -iv 02; t enc -aes-128-cbc -K 01 -iv zz; t enc -aes-128-cbc -k a -S 0z; t enc -aes-128-cbc -K 0102030405060708090a0b0c0d0e0f10 -iv 0102030405060708090a0b0c0d0e0f10 -d\nt enc -d -aes-128-cbc -k a -pbkdf2; t enc -d -aes-128-cbc -k a -pbkdf2 -in g; t enc -aes-128-cbc -nopad -K 0102030405060708090a0b0c0d0e0f10 -iv 0102030405060708090a0b0c0d0e0f10\nt enc -nope; t enc -aes-128-gcm; t enc -aes-128-xts; t enc -aes-128-cbc -bogus; t enc -aes-128-cbc extra; t enc extra; t enc -iter 0; t enc -iter x; t enc -in nofile; t enc -out /nodir/x; t enc -in\nt enc -aes-128-cbc -pass a -in f; t enc -aes-128-cbc -pass env:NOPE -in f; t enc -aes-128-cbc -pass file:nofile -in f; t enc -des-cbc -K 01 -iv 02; t enc -v; t enc -v -a; t enc\n"
+    },
+    {
+      "id": "base64",
+      "kind": "parity",
+      "purpose": "Encoding and decoding with line breaks, on one line, and data that is not clean.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nprintf abc > f; printf 'hello world\\n' > g; : > e; printf 'x%.0s' {1..20000} > big\nt () { echo \"## $*\"; { openssl \"$@\" < f && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nfor n in 0 1 2 3 47 48 49 1000 5000; do head -c $n big > x; openssl base64 -in x > y; openssl md5 y; openssl base64 -d -in y | cmp - x; openssl base64 -A -in x > y; openssl md5 y; openssl base64 -d -A -in y | cmp - x; done\nd () { printf \"$1\" > x; echo \"== $1\"; openssl base64 -d -in x | od -An -c; openssl base64 -d -A -in x | od -An -c; }\nd 'YWJj\\n'; d YWJj; d 'YWI=\\n'; d 'YQ==\\n'; d 'junk!\\nYWJj\\n'; d 'YWJj\\nYW\\nJj\\n'; d 'YWJj\\n!!\\n'; d 'YW Jj\\n'; d 'YWJj\\r\\nYWJj\\r\\n'; d 'YWJj-YWJj\\n'; d 'YQ==YWJj\\n'; d 'YWJ\\n'; d '=\\n'; d '\\n\\nYWJj\\n'\nt base64; t enc -a; t enc -base64 -A; t base64 -e -in g; t base64 f; t base64 -in nofile; t base64 -d -in g\n"
+    },
+    {
+      "id": "passwords_and_primes",
+      "kind": "parity",
+      "purpose": "Password hashes with given salts, numbers and random data.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nprintf abc > f; printf 'hello world\\n' > g; : > e; printf 'x%.0s' {1..20000} > big\nt () { echo \"## $*\"; { openssl \"$@\" < f && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nfor p in a secret 'a b$' \"$(printf 'long%.0s' {1..20})\"; do for k in 1 5 6 apr1 aixmd5; do t passwd -$k -salt abcdefgh -- \"$p\"; t passwd -$k -salt 0123456789abcdefXYZ \"$p\"; done; done\nt passwd -6 -salt 'rounds=1000$ab' x; t passwd -salt ab one two; printf 'one\\n\\ntwo\\n' > l; t passwd -1 -salt ab -in l; t passwd -1 -salt ab -in l -table; t passwd -1 -salt ab -in l -table -reverse; t passwd -5 -stdin -salt ab; t passwd -6 -salt ab ''\nt passwd -1 -5 x; t passwd -stdin x; t passwd -nope; t passwd -in nofile\nopenssl passwd -6 x | grep -c '^\\$6\\$[./0-9A-Za-z]\\{16\\}\\$[./0-9A-Za-z]\\{86\\}$'; openssl passwd x | grep -c '^\\$1\\$.\\{8\\}\\$.\\{22\\}$'\nt prime 0 1 2 3 4 17 561 65537 2147483647 170141183460469231731687303715884105727; t prime -hex ff fb 0011; t prime x; t prime; t prime -generate; t prime -generate -bits 0; t prime -generate -bits 3 -safe\np=$(openssl prime -generate -bits 200 -hex); echo ${#p}; openssl prime -hex $p | grep -c 'is prime'\nopenssl rand 10 | wc -c; openssl rand -hex 5 | grep -c '^[0-9a-f]\\{10\\}$'; openssl rand -base64 60 | wc; openssl rand 3K | wc -c; openssl rand -out r 7; wc -c < r; : > r\nt rand; t rand -hex; t rand 0; t rand x; t rand 4x; t rand 3 4; t rand 99999999999999999999; t rand -nope\nt version x; t version -x; t version -d; t version -r; t list -digest-commands; t list; t list x\n"
+    }
+  ]
+}

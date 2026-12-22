@@ -66,6 +66,7 @@ diff3
 which
 wget
 make
+openssl
 dircolors
 dirname
 dmesg
