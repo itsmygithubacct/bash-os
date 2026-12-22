@@ -3732,6 +3732,16 @@
         "dpkg"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "deb-systemd-helper"
+      ],
+      "kind": "cli",
+      "packages": [
+        "init-system-helpers"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
