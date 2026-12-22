@@ -424,7 +424,7 @@ def main():
             if f'{name}_struct' not in tools.defined(objects[0], dynamic=False):
                 # enable -f looks up NAME_struct; give it build.sh's table entry.
                 shim = work/'obj'/f'{name}-struct.c'
-                word = name.replace('-', '_')
+                word = re.sub('[-.]', '_', name)
                 shim.write_text(
                     '#include <config.h>\n#include "loadables.h"\n\n'
                     f'extern int {word}_builtin (WORD_LIST *);\n'

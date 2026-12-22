@@ -131,7 +131,7 @@ def populate_release(signer, out, sources, asset_url):
             origin = f'{index}:{number}'
             fields = parse_record(line, origin)
             package = fields['package']
-            for field, pattern in (('name', r'[a-z_][a-z0-9_]*(?:-[a-z0-9_]+)*'),
+            for field, pattern in (('name', r'[a-z_][a-z0-9_]*(?:[-.][a-z0-9_]+)*'),
                                    ('version', r'[0-9A-Za-z][0-9A-Za-z.+~-]*'),
                                    ('arch', r'[0-9A-Za-z][0-9A-Za-z_+.-]*')):
                 if not re.fullmatch(pattern, fields[field]):

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 
-NAME = re.compile(r'[a-z_][a-z0-9_]*(?:-[a-z0-9_]+)*\Z')
+NAME = re.compile(r'[a-z_][a-z0-9_]*(?:[-.][a-z0-9_]+)*\Z')
 
 
 def parse_list(path):

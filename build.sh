@@ -492,8 +492,8 @@ for n in "${NAMES[@]}"; do
       -e 's|#include "bashansi.h"|#include "../bashansi.h"|' \
       -e 's|#include "arrayfunc.h"|#include "../arrayfunc.h"|' \
       -e 's|#include "array.h"|#include "../array.h"|' \
-      -e "s|^static \\(int ${n//-/_}_builtin\\)|\\1|" \
-      -e "s|^static \\(char \\*${n//-/_}_doc\\)|\\1|" \
+      -e "s|^static \\(int ${n//[-.]/_}_builtin\\)|\\1|" \
+      -e "s|^static \\(char \\*${n//[-.]/_}_doc\\)|\\1|" \
       "$src" > "builtins/$stem.c"
   is_stock "$n" || continue
   if [[ -n ${STOCK_PATCHES[$n]:-} ]]; then
@@ -557,7 +557,7 @@ say "mkbuiltins"
 make -C builtins builtins.c >>"$LOG" 2>&1 || { tail -30 "$LOG"; die "mkbuiltins failed"; }
 {
   echo "/* bash-os loadables injected */"
-  for n in "${NAMES[@]}"; do n=${n//-/_}; echo "extern int ${n}_builtin (WORD_LIST *);"; echo "extern char * const ${n}_doc[];"; done
+  for n in "${NAMES[@]}"; do n=${n//[-.]/_}; echo "extern int ${n}_builtin (WORD_LIST *);"; echo "extern char * const ${n}_doc[];"; done
 } >> builtins/builtext.h
 BASHOS_HERE="$HERE" python3 - <<'PYTABLE'
 import json, os, re
@@ -573,7 +573,7 @@ def list_names(path):
         line = line.strip()
         if line and not line.startswith('#'):
             name = line.partition('|')[0].strip()
-            assert re.fullmatch(r'[a-z_][a-z0-9_]*(?:-[a-z0-9_]+)*', name), f'{path}:{number}: invalid name {name!r}'
+            assert re.fullmatch(r'[a-z_][a-z0-9_]*(?:[-.][a-z0-9_]+)*', name), f'{path}:{number}: invalid name {name!r}'
             found.append(name)
     return found
 catalog = set(list_names(here/'config/bash-loadables.list')) | set(list_names(here/'config/bash-loadables-optional.list'))
@@ -584,8 +584,8 @@ assert len(set(standalone)) == len(standalone), 'config/standalone-commands.list
 p = Path('builtins/builtins.c'); text = p.read_text()
 anchor = '  { (char *)0x0,'
 assert text.count(anchor) == 1, 'builtin table anchor not found'
-# ssh-keygen is ssh_keygen_builtin and ssh_keygen_doc in C.
-rows = ''.join('  { '+json.dumps(n)+', '+n.replace('-', '_')+'_builtin, BUILTIN_ENABLED | STATIC_BUILTIN, '+n.replace('-', '_')+'_doc, '
+# ssh-keygen is ssh_keygen_builtin and ssh_keygen_doc in C; rename.ul is rename_ul_builtin.
+rows = ''.join('  { '+json.dumps(n)+', '+re.sub('[-.]', '_', n)+'_builtin, BUILTIN_ENABLED | STATIC_BUILTIN, '+re.sub('[-.]', '_', n)+'_doc, '
                +json.dumps(doc, ensure_ascii=False)+', 0 },\n' for n, doc in entries.items())
 names = ''.join('  '+json.dumps(n)+',\n' for n in entries)
 # pkg load may replace these with a package build, never Bash's own builtins.
