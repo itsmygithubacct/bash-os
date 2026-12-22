@@ -85,6 +85,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd -tvv` derives the default worker count from the machine and honors `ZSTD_NBTHREADS` when no thread option overrides it.
 - Two grouped-option checks for `zstd -q -0x` now compare the exact diagnostic, status and empty stdout with Debian zstd 1.5.7.
 - `zstd` and `zstdcat` reject terminal input without an explicit force option. Compression to a terminal requires `-c` or `-f`.
 - `zstd --trace FILE` records completed native frames and their byte counts even when other codecs occur between them.

@@ -1718,31 +1718,78 @@ bad:
   return -1;
 }
 
-/* zstd's unsigned option value: digits, then K or M with an optional i
-   and B. Returns 0, or 1 after zstd's message. An empty value is 0. */
+/* Parse a count for an option or ZSTD_NBTHREADS. Short options can
+   continue after the number. An omitted count is zero. */
 static int
-zs_u32 (const char *p, unsigned *out)
+zs_count (const char *p, unsigned *out, const char **end)
 {
-  unsigned long long v = 0; int shift = 0;
+  unsigned long long v = 0;
+  int shift = 0;
   for (; *p >= '0' && *p <= '9'; p++)
-    if ((v = v * 10 + (unsigned) (*p - '0')) > UINT_MAX) goto big;
+    if ((v = v * 10 + (unsigned) (*p - '0')) > UINT_MAX) return 2;
   if (*p == 'K' || *p == 'M')
     {
       shift = *p++ == 'K' ? 10 : 20;
-      if ((v << shift) > UINT_MAX) goto big;
+      if ((v << shift) > UINT_MAX) return 2;
       if (*p == 'i') p++;
       if (*p == 'B') p++;
     }
-  if (*p)
-    {
-      fprintf (stderr, "error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed \n");
-      return 1;
-    }
+  if (end) *end = p;
+  else if (*p) return 1;
   *out = (unsigned) (v << shift);
   return 0;
-big:
-  fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
-  return 1;
+}
+
+static int
+zs_u32 (const char *p, unsigned *out)
+{
+  int error = zs_count (p, out, NULL);
+  if (error == 1)
+    fprintf (stderr, "error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed \n");
+  if (error == 2)
+    fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
+  return error != 0;
+}
+
+static unsigned
+zs_cpus (int logical)
+{
+  long n = sysconf (_SC_NPROCESSORS_ONLN);
+  unsigned cpus = n > 0 ? (unsigned) n : 1;
+  if (logical) return cpus;
+  /* /proc also works inside a container without a mounted sysfs. */
+  FILE *fp = fopen ("/proc/cpuinfo", "r");
+  if (fp)
+    {
+      unsigned siblings = 0, cores = 0;
+      char line[1024];
+      while ((!siblings || !cores) && fgets (line, sizeof line, fp))
+        {
+          if (sscanf (line, "siblings : %u", &siblings) != 1)
+            sscanf (line, "cpu cores : %u", &cores);
+        }
+      fclose (fp);
+      if (cores && siblings >= cores && cpus >= siblings / cores)
+        cpus /= siblings / cores;
+    }
+  return cpus;
+}
+
+static unsigned
+zs_default_workers (int display)
+{
+  const char *env = getenv ("ZSTD_NBTHREADS");
+  if (env)
+    {
+      unsigned count;
+      int error = *env >= '0' && *env <= '9' ? zs_count (env, &count, NULL) : 1;
+      if (!error) return count;
+      if (display >= 2)
+        fprintf (stderr, "Ignore environment variable setting ZSTD_NBTHREADS=%s: %s \n", env,
+                 error == 2 ? "numeric value too large" : "not a valid unsigned value");
+    }
+  unsigned n = zs_cpus (1) / 4;
+  return n < 1 ? 1 : n > 4 ? 4 : n;
 }
 
 /* --show-default-cparams (r83-a3-007): the parameters libzstd picks for
@@ -1970,6 +2017,7 @@ zs_run (WORD_LIST *list, int cat_mode)
   const char *encode_tuning = NULL;
   zs_name = cat_mode ? "zstdcat" : this_command_name && (!strcmp (this_command_name, "unzstd")
             || !strcmp (this_command_name, "zstdmt")) ? this_command_name : "zstd";
+  if (!strcmp (zs_name, "zstdmt")) { thread_option = 1; threads = 0; }
   unsigned bench_end = 0, bench_seconds = 3;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
@@ -2314,28 +2362,13 @@ zs_run (WORD_LIST *list, int cat_mode)
   if (display >= 3 && !list_mode) zs_welcome ();
   if (threads > 1 && o.decompress && !o.test && !list_mode && display >= 2)
     fprintf (stderr, "Warning : decompression does not support multi-threading\n");
+  if (!thread_option && (!o.decompress || o.test || list_mode))
+    threads = zs_default_workers (display);
   if (display >= 4 && !list_mode)
     {
-      if (!thread_option && (!o.decompress || o.test)) threads = 3;
-      if (!threads && !single_thread)
+      if (thread_option && !threads && !single_thread)
         {
-          long online = sysconf (_SC_NPROCESSORS_ONLN);
-          threads = online > 0 ? (unsigned) online : 1;
-          if (!logical)
-            {
-              FILE *fp = fopen ("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list", "r");
-              if (fp)
-                {
-                  char buf[1024];
-                  if (fgets (buf, sizeof buf, fp))
-                    {
-                      unsigned siblings = 1;
-                      for (char *s = buf; *s; s++) if (*s == ',') siblings++;
-                      if (threads >= siblings) threads /= siblings;
-                    }
-                  fclose (fp);
-                }
-            }
+          threads = zs_cpus (logical);
           fprintf (stderr, "Note: %u %s core(s) detected \n", threads, logical ? "logical" : "physical");
         }
       fprintf (stderr, "Compressing with %u worker threads \n", threads);

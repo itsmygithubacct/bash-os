@@ -35,7 +35,8 @@
     "Handle forced, suppressed and redirected progress in test and decode modes.",
     "Trace successful native frame boundaries while decoding mixed inputs.",
     "Require explicit force for terminal input and an explicit request for compressed output on a terminal.",
-    "Reject unknown option letters after a compression level, also in decoder groups."
+    "Reject unknown option letters after a compression level, also in decoder groups.",
+    "Report CPU-dependent default worker counts and handle ZSTD_NBTHREADS in test mode."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -858,6 +859,17 @@
       ],
       "script": "printf 'test' > in\nstatus=0\nzstd -q -0x in || status=$?\n[[ $status == 1 && ! -e in.zst ]]\nzstd -qd1cx in",
       "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "test-worker-count",
+      "kind": "parity",
+      "purpose": "Distinguish default, automatic physical and logical, explicit and environment settings. Verify invalid values and overrides.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf 'workers\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\nzstd -tvv a.gz\nzstd -tvv -T0 a.gz\nzstd -tvv --auto-threads=logical --threads=0 a.gz\nZSTD_NBTHREADS=0 zstd -tvv a.gz\nZSTD_NBTHREADS=7 zstd -tvv a.gz\nZSTD_NBTHREADS=bad zstd -t a.gz\nZSTD_NBTHREADS=8192M zstd -t a.gz\nZSTD_NBTHREADS=bad zstd -t -T2 a.gz\nZSTD_NBTHREADS=bad zstd -tq a.gz\nZSTD_NBTHREADS=bad zstd -dcvv a.gz",
+      "expected_status": 0,
       "stderr": "exact"
     }
   ]

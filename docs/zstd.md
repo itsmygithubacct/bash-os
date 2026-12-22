@@ -44,7 +44,9 @@ seeking on stdout, which needs a seekable destination.
 The decoder runs in one thread. It accepts `-T#`, `--threads=#`,
 `--single-thread` and scheduling options such as `--no-asyncio`. Explicit
 counts above one produce the same decompression warning as the CLI. The
-streaming implementation does not start a worker pool.
+streaming implementation does not start a worker pool. In test mode,
+`-vv` reports the CLI worker setting from `ZSTD_NBTHREADS` or the number
+of online CPUs. A command-line thread option takes precedence.
 
 Use `-v` to see per-input results, including warnings about input retention
 with `--rm -c` and the loss of filenames with several inputs on stdout.
