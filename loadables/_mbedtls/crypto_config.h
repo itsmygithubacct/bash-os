@@ -205,7 +205,7 @@
  * yet still referenced by the generated PSA driver-wrappers, so a -rdynamic
  * (enable -f capable) bash fails to link. Define it + the CTR alg builtin to match
  * PSA_WANT_ALG_CTR above. */
-#define MBEDTLS_PSA_BUILTIN_CIPHER
+#define MBEDTLS_PSA_BUILTIN_CIPHER  1
 #define MBEDTLS_PSA_BUILTIN_ALG_CTR              1
 #define MBEDTLS_PSA_BUILTIN_ALG_RSA_PKCS1V15_VERIFY
 #define MBEDTLS_PSA_BUILTIN_ALG_RSA_PKCS1V15_SIGN

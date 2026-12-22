@@ -98,6 +98,7 @@
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_HAVE_AEAD
 #define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_SSL_TLS1_2_SOME_ECC /* advertise supported_groups with TLS 1.2 alone */
 #define MBEDTLS_SSL_PROTO_TLS1_3
 
 /* TLS 1.3 specifics. */

@@ -12,7 +12,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS 1
 #endif
 #ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
-#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #endif
 #include <sys/types.h>
 #include <sys/random.h>
@@ -529,6 +529,7 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-verify.h"
 #include "openssl-make.h"
 #include "openssl-x509.h"
+#include "openssl-client.h"
 
 /* ---- enc ---- */
 
@@ -1918,14 +1919,14 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
     { "passwd", os_passwd }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl }, { "prime", os_prime }, { "rand", os_rand },
-    { "req", os_req }, { "rsa", os_rsa }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
+    { "req", os_req }, { "rsa", os_rsa }, { "s_client", os_s_client }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
 
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
     "ca", "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
     "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
-    "pkeyparam", "rehash", "rsautl", "s_client", "s_server", "s_time", "sess_id",
+    "pkeyparam", "rehash", "rsautl", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
 };
 
@@ -2144,12 +2145,13 @@ char *openssl_doc[] = {
     "                           -keyout FILE, -subj /CN=NAME, -addext, -days",
     "  x509 -req                sign a request: -CA FILE, -CAkey FILE, -extfile",
     "  verify                   check certificates: -CAfile FILE, -untrusted FILE",
+    "  s_client                 connect to a TLS server and show its certificates",
     "  asn1parse                show the elements of ASN.1 data",
     "  prime                    check numbers, or make a prime",
     "  list, version, help      what there is",
     "",
     "`openssl COMMAND -help' lists the options of a command. The commands",
-    "for connections, revocation lists and others (s_client, crl, pkcs12, ca)",
+    "for revocation lists, bundles and others (crl, pkcs12, ca, s_server)",
     "are not built in; the crypto builtin has its own commands for some of that.",
     "",
     "Exit Status:",

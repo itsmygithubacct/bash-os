@@ -529,6 +529,8 @@ struct ov_rules {
     int partial, no_time, ignore_critical, check_top, crl, crl_all, purpose, depth, level;
     const char *host, *mail, *ip;
     unsigned long names;
+    int (*report) (const struct ox_cert *, int, int, const void *);
+    const void *report_arg;
 };
 
 enum { OV_MOST = 100 };
@@ -562,6 +564,8 @@ ov_error (struct ov_chain *chain, const struct ov_rules *r, int depth, int error
 {
     FILE *before = os_out;
     chain->failed = error;
+    if (r->report)
+        return r->report (chain->c[depth], depth, error, r->report_arg);
     os_out = stderr;
     ox_show_name (chain->c[depth]->subject, r->names, 0);
     os_out = before;

@@ -339,6 +339,30 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C; unset OPENSSL_CONF SSL_CERT_FILE; export SSL_CERT_DIR=/nodir\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\ni () { echo \"## $* <<< ${in@Q}\"; { printf \"$in\" | openssl \"$@\" && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nprintf '\\060\\056\\002\\001\\000\\060\\005\\006\\003\\053\\145\\160\\004\\042\\004\\040%s' kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk | openssl pkey -inform DER -out k\nprintf '\\060\\056\\002\\001\\000\\060\\005\\006\\003\\053\\145\\160\\004\\042\\004\\040%s' llllllllllllllllllllllllllllllll | openssl pkey -inform DER -out l\ncat () { while IFS= read -r l; do printf '%s\\n' \"$l\"; done; }\ncat > c <<'END'\n[req]\ndistinguished_name=d\nreq_extensions=x\nattributes=a\nprompt=no\n[a]\nchallengePassword=chal\nunstructuredName=un\n[d]\nCN=full\nO=o\nemailAddress=u@a.test\n[x]\nsubjectKeyIdentifier=01:02\nkeyUsage=keyCertSign\nsubjectAltName=DNS:q,email:copy\n[v]\nauthorityKeyIdentifier=keyid,issuer\n[w]\nsubjectAltName=DNS:w\n[m]\nsubjectAltName=email:move\n[nk]\nsubjectKeyIdentifier=none\nauthorityKeyIdentifier=keyid,issuer\n[ka]\nauthorityKeyIdentifier=keyid:always,issuer:always\n[bad]\nbasicConstraints=x\n[none]\nauthorityKeyIdentifier=none\nsubjectKeyIdentifier=none\nEND\n: > empty; printf 'keyUsage=digitalSignature\\nbasicConstraints=CA:FALSE\\n' > e1\nopenssl req -config c -new -key l -out r; openssl req -config empty -new -key l -subj /CN=plain -out rp; openssl req -config c -x509 -key k -subj /CN=ca -addext basicConstraints=critical,CA:TRUE -not_before 20260101000000Z -not_after 20460101000000Z -set_serial 7 -out ca; openssl req -config c -x509 -key k -subj /CN=noid -extensions none -not_before 20260101000000Z -not_after 20460101000000Z -set_serial 9 -out noid; { cat < ca; cat < k; } > cak; openssl x509 -req -in r -CA ca -CAkey k -not_before 20260101000000Z -not_after 20460101000000Z -set_serial 11 -copy_extensions copy -out leaf 2> /dev/null; openssl pkey -in l -pubout -out lp\nt req -config c -newkey rsa:1024 -nodes -subj /CN=a -keyout nk -out no0 -quiet; read -r a < nk; echo \"$a\"; t req -config c -in no0 -noout -verify -subject; t x509 -req -in no0 -key nk -out nc -days 3; t verify -CAfile nc nc; t x509 -in nc -checkend 172800 -noout; t x509 -in nc -checkend 345600 -noout\nt req -config c -newkey rsa:2048 -sha512 -nodes -subj /CN=a -keyout nk -out no1 -quiet; read -r a < nk; echo \"$a\"; t req -config c -in no1 -noout -verify -subject; t x509 -req -in no1 -key nk -out nc -days 3; t verify -CAfile nc nc; t x509 -in nc -checkend 172800 -noout; t x509 -in nc -checkend 345600 -noout\nt req -config c -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=a -keyout nk -out no2 -quiet; read -r a < nk; echo \"$a\"; t req -config c -in no2 -noout -verify -subject; t x509 -req -in no2 -key nk -out nc -days 3; t verify -CAfile nc nc; t x509 -in nc -checkend 172800 -noout; t x509 -in nc -checkend 345600 -noout\nt req -config c -newkey ec -pkeyopt group:P-384 -sha384 -nodes -subj /CN=a -keyout nk -out no3 -quiet; read -r a < nk; echo \"$a\"; t req -config c -in no3 -noout -verify -subject; t x509 -req -in no3 -key nk -out nc -days 3; t verify -CAfile nc nc; t x509 -in nc -checkend 172800 -noout; t x509 -in nc -checkend 345600 -noout\nt req -config c -newkey ed25519 -nodes -subj /CN=a -keyout nk -out no4 -quiet; read -r a < nk; echo \"$a\"; t req -config c -in no4 -noout -verify -subject; t x509 -req -in no4 -key nk -out nc -days 3; t verify -CAfile nc nc; t x509 -in nc -checkend 172800 -noout; t x509 -in nc -checkend 345600 -noout\nt req -config c -newkey ed25519 -passout pass:abcd -subj /CN=a -keyout nk -out no; read -r a < nk; echo \"$a\"; t pkey -in nk -passin pass:abcd -noout; t req -config c -new -key nk -passin pass:abcd -out no -verify; t req -config c -new -key nk -passin pass:no -out no; t req -config c -x509 -newkey rsa:1024 -quiet -nodes -subj /CN=a -keyout nk -out nk -days 2; t verify -CAfile nk nk; t x509 -req -in rp -CA nk -sha512 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:20 -noout -text -set_serial 1 -certopt no_sigdump,no_issuer,no_validity -out no; t req -config c -newkey rsa:100 -nodes; t req -config c -newkey nope -nodes; t req -config c -new -key l -days 4 -out no; for f in nk nc no no?; do : > $f; done\n"
+    },
+    {
+      "id": "s-client-options",
+      "kind": "parity",
+      "purpose": "Report conflicting protocol, address and name options.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nopenssl s_client -4 -6 </dev/null 2>&1 || echo rc=$?\nopenssl s_client -tls1_2 -tls1_3 </dev/null 2>&1 || echo rc=$?\nopenssl s_client -tls1_2 -no_tls1_3 </dev/null 2>&1 || echo rc=$?\nopenssl s_client -servername localhost -noservername </dev/null 2>&1 || echo rc=$?\nopenssl s_client -connect 127.0.0.1:1 127.0.0.1:2 </dev/null 2>&1 || echo rc=$?\n"
+    },
+    {
+      "id": "s-client-inputs",
+      "kind": "parity",
+      "purpose": "Reject invalid targets, depth and trust directories before connecting.",
+      "requires": [
+        "openssl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nopenssl s_client -connect a:b:c </dev/null 2>&1 || echo rc=$?\nopenssl s_client -verify 0 </dev/null 2>&1 || echo rc=$?\nopenssl s_client -verify -1 </dev/null 2>&1 || echo rc=$?\nopenssl s_client -CApath ./missing </dev/null 2>&1 || echo rc=$?\nopenssl s_client -verify_hostname </dev/null 2>&1 || echo rc=$?\nopenssl s_client -unknown </dev/null 2>&1 || echo rc=$?\n"
     }
   ]
 }
