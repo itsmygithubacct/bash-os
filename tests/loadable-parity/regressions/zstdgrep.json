@@ -7,7 +7,8 @@
     "Matching options, several files, file names, context, standard input and uncompressed files.",
     "Statuses for no pattern, a refused option, a missing file and damaged input.",
     "Search mixed streams, ordinary files and damaged input through zstdcat.",
-    "Decompress a literal dash filename through zstdcat."
+    "Decompress a literal dash filename through zstdcat.",
+    "Forward label overrides and preserve the grep status for stdin searches with a pattern file."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os.",
@@ -74,6 +75,17 @@
       ],
       "script": "printf 'match file\\n' | /usr/bin/zstd -qc --format=gzip > ./-\nprintf 'match pipe\\n' | /usr/bin/zstd -qc --format=xz > stream\nzstdgrep match < stream\nzstdgrep -H match - < stream\nrm ./-\nzstdgrep match - < stream",
       "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "labels-and-pattern-list",
+      "kind": "parity",
+      "purpose": "Use custom and default labels for several inputs. Match the extra empty filename and exit status of -f without files.",
+      "requires": [
+        "zstdgrep"
+      ],
+      "script": "printf 'first\\nhit\\n' | /usr/bin/zstd -qc --format=gzip > one\nprintf 'hit\\nlast\\n' | /usr/bin/zstd -qc --format=xz > two\nprintf 'hit\\n' > patterns\nzstdgrep --label=custom -n hit one two\nzstdgrep --label=custom -H hit one\nzstdgrep -f patterns one two\nzstdgrep -f patterns < one",
+      "expected_status": 2,
       "stderr": "exact"
     }
   ]

@@ -85,6 +85,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstdgrep` honors an explicit grep label and returns the grep status for searches on stdin with a pattern file.
 - `zstd` and `zstdcat` open a literal dash after `--`. `zstdgrep` now distinguishes an explicit dash filename from omitted input.
 - `zstd --filelist` reads extra filenames after explicit operands, including literal dashes, names with spaces and directories with `-r`.
 - `zstd --output-dir-mirror` preserves input subdirectories under the output directory for named files and recursive runs.

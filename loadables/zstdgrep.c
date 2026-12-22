@@ -63,14 +63,16 @@ zstdgrep_builtin (WORD_LIST *list)
         bos_args_add (&grep, "grep");
         if (several && !no_filename)
             bos_args_add (&grep, "-H");
-        bos_args_copy (&grep, &args);
         if (!stream) {
             bos_args_add (&grep, "--label");
             bos_args_add (&grep, file);
         }
+        bos_args_copy (&grep, &args);
         bos_args_add (&grep, "--");
-        if (pattern)
-            bos_args_add (&grep, pattern);
+        /* With only -f and no named input, Debian passes an empty
+           operand as well as stdin to grep. Keep grep's status. */
+        if (pattern || stream)
+            bos_args_add (&grep, pattern ? pattern : "");
         bos_args_add (&grep, "-");
         struct bos_unpack u = { .first = unpack.v, .tool = grep.v, .out_fd = -1 };
         int one = bos_unpack_run (&u);
@@ -96,7 +98,9 @@ char *zstdgrep_doc[] = {
     "several files each line starts with the name of its file, unless -h is",
     "given. The other options are those of grep and come before the pattern.",
     "",
-    "Exit status: 0 when every file has a match, else 1.",
+    "A --label=NAME option overrides the default file labels.",
+    "Exit status: 0 when every file has a match, else 1. With no file",
+    "operands the exit status is that of grep.",
     (char *) NULL
 };
 

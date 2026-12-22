@@ -28,7 +28,10 @@ With `--filelist FILE` or `--filelist=FILE`, inputs named in FILE follow
 all explicit operands. Each line supplies one literal filename. In a list,
 `-` is a filename. On the command line, it selects standard input before
 `--` and names a file after it. `zstdgrep` passes operands as literal
-filenames. To search stdin, omit the file operand.
+filenames. To search stdin, omit the file operand. In that mode the exit
+status comes from grep, including its error status when `-f FILE` is the
+only source of patterns and grep also receives an empty filename.
+`--label=NAME` overrides the input label even when searching several files.
 
 Testing checks the same frames and discards the decoded bytes.
 `--no-check` ignores the Zstandard content checksum. Other formats keep
