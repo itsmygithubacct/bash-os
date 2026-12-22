@@ -68,6 +68,10 @@ wget
 make
 openssl
 logger
+dpkg-realpath
+dpkg-trigger
+dpkg-statoverride
+dpkg-divert
 dpkg-deb
 dpkg-query
 lastlog

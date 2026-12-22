@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "loadable": "dpkg-trigger",
+  "reference": "The expected output was recorded from the dpkg-trigger of Debian 13, dpkg 1.22.22, on amd64.",
+  "coverage": [
+    "The list of what waits for triggers, by packages or nobody, and messages for wrong names and lines."
+  ],
+  "cases": [
+    {
+      "id": "deferred-list",
+      "kind": "contract",
+      "purpose": "Who waits for which trigger, and lines that are not right",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': dpkg-trigger: '* ]] && x=\"dpkg-trigger: ${x#*: dpkg-trigger: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022; mkdir -p r/var/lib/dpkg/info r/var/lib/dpkg/updates r/var/lib/dpkg/triggers r/usr/bin; echo 1 > r/var/lib/dpkg/info/format\np() { printf 'Package: %s\\nStatus: install ok installed\\nVersion: 1\\nArchitecture: all\\nMaintainer: M\\nDescription: d\\n%s\\n' \"$1\" \"$2\" >> r/var/lib/dpkg/status; }\nq() { local x c=$1; shift; while IFS= read -r x; do [[ $x == *\": $c: \"* ]] && x=\"$c: ${x#*\": $c: \"}\"; printf '%s\\n' \"${x//\"$PWD\"/PWD}\"; done < <(\"$c\" --root=r \"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nu=r/var/lib/dpkg/triggers/Unincorp; T() { q dpkg-trigger \"$@\"; [ ! -e $u ] || cat $u; }; T --check-supported; T --by-package=pa x; : > $u; T --check-supported; T --by-package=pa x; T --by-package=pb:amd64 x; T --no-await x; T --no-act --by-package=pb y; T --by-package=pb /usr/lib; T x; export DPKG_MAINTSCRIPT_PACKAGE=pc DPKG_MAINTSCRIPT_ARCH=all; T y; T a b; T 'a b'; T --by-package=_ x; for l in 'x pa# c' 'x  ' '# c' 'x _' 'x -a' ' y pb'; do printf '%s\\n' \"$l\" > $u; T x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "dpkg-trigger: trigger records not yet in existence\nrc:1\nrc:0\nrc:0\nrc:0\nx pa\nrc:0\nx pb pa\nrc:0\nx - pb pa\nrc:0\nx - pb pa\nrc:0\nx - pb pa\n/usr/lib pb\ndpkg-trigger: error: must be called from a maintainer script (or with a --by-package option)\n\nType dpkg-trigger --help for help about this utility.\nrc:2\nx - pb pa\n/usr/lib pb\nrc:0\nx - pb pa\n/usr/lib pb\ny pc\ndpkg-trigger: error: takes one argument, the trigger name\n\nType dpkg-trigger --help for help about this utility.\nrc:2\nx - pb pa\n/usr/lib pb\ny pc\ndpkg-trigger: error: invalid trigger name 'a b': trigger name contains invalid character\n\nType dpkg-trigger --help for help about this utility.\nrc:2\nx - pb pa\n/usr/lib pb\ny pc\ndpkg-trigger: error: illegal awaited package name '_': illegal package name in specifier '_': must start with an alphanumeric character\n\nType dpkg-trigger --help for help about this utility.\nrc:2\nx - pb pa\n/usr/lib pb\ny pc\nrc:0\nx pc pa c\ndpkg-trigger: error: syntax error in triggers deferred file 'PWD/r/var/lib/dpkg/triggers/Unincorp' at line 1 character 4 ''\nrc:2\nx  \nrc:0\nx pc\ndpkg-trigger: error: syntax error in triggers deferred file 'PWD/r/var/lib/dpkg/triggers/Unincorp' at line 1 character 3 '_'\nrc:2\nx _\ndpkg-trigger: error: invalid package name '-a' in triggers deferred file 'PWD/r/var/lib/dpkg/triggers/Unincorp'\nrc:2\nx -a\nrc:0\ny pb\nx pc\n",
+      "stderr": "empty"
+    }
+  ]
+}

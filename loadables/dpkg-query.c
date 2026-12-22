@@ -628,7 +628,7 @@ dq_main (int argc, char **argv)
             }
             switch (o->id) {
             case DQ_ADMINDIR: dir = value; break;
-            case DQ_ROOT: root = value; root_given = 1; break;
+            case DQ_ROOT: root = value; root_given = 1; dir = NULL; break;
             case DQ_AVAILABLE: dq.available = 1; break;
             case DQ_NO_PAGER: dq.no_pager = 1; break;
             case DQ_FORMAT: dq.format = value; break;

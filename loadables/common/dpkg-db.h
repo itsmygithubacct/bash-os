@@ -1417,8 +1417,11 @@ dp_info_path (const struct dp_db *db, const struct dp_pkg *p, const char *kind)
 static const char *
 dp_path (const char *name)
 {
-    size_t slashes = strspn (name, "/");
-    return slashes ? name + slashes - 1 : dp_text ("/%s", name);
+    const char *rest = name;
+
+    while (*rest == '/' || (*rest == '.' && rest[1] == '/'))
+        rest++;
+    return rest > name && rest[-1] == '/' ? rest - 1 : dp_text ("/%s", rest);
 }
 
 /* Read the list of the files of P. */
@@ -1444,11 +1447,10 @@ dp_load_files (const struct dp_db *db, struct dp_pkg *p)
                         dp_name (p));
         return;
     }
-    if (size && text[size - 1] != '\n')
-        dp_fatal ("files list file for package '%s' is missing final newline", dp_name (p));
     for (char *s = text, *end = text + size; s < end;) {
         char *line = s;
-        s = memchr (s, '\n', (size_t) (end - s));
+        if (!(s = memchr (s, '\n', (size_t) (end - s))))
+            dp_fatal ("files list file for package '%s' is missing final newline", dp_name (p));
         *s++ = '\0';
         size_t n = (size_t) (s - line) - 1;
         if (n && line[n - 1] == '/')
@@ -1528,15 +1530,18 @@ static void __attribute__ ((unused))
 dp_load_diversions (const struct dp_db *db)
 {
     const char *path = dp_text ("%s/diversions", db->dir);
-    char *text = dp_read_file (path, NULL), *line[3];
+    size_t size = 0;
+    char *text = dp_read_file (path, &size), *end = text + size, *line[3];
 
     if (!text && errno == EISDIR)
         dp_fatal ("read error in '%s': %s", path, strerror (errno));
     if (!text && errno != ENOENT)
         dp_fatal ("cannot open %s file: %s", path, strerror (errno));
-    while (text && *text) {
+    while (text < end) {
         for (int i = 0; i < 3; i++) {
-            if (!*text)
+            if (text < end && !*text)
+                dp_fatal ("fgets gave an empty string from '%s'", path);
+            if (text >= end)
                 dp_fatal ("unexpected end of file reading '%s'", path);
             if (!(line[i] = dp_next_line (&text)))
                 dp_fatal ("too-long line or missing newline in '%s'", path);

@@ -1,0 +1,2 @@
+Usage: dpkg-trigger [<option>...] <trigger-name>
+       dpkg-trigger [<option>...] <command>

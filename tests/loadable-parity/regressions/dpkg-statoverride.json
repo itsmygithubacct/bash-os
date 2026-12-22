@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "loadable": "dpkg-statoverride",
+  "reference": "The expected output was recorded from the dpkg-statoverride of Debian 13, dpkg 1.22.22, on amd64.",
+  "coverage": [
+    "Entries with names and numbers of users and groups of another root, patterns, replacing and removing.",
+    "Messages for wrong values, options and damaged tables."
+  ],
+  "cases": [
+    {
+      "id": "entries-and-messages",
+      "kind": "contract",
+      "purpose": "Entries, replacing, removing, users of another root, wrong values and damaged tables",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': dpkg-statoverride: '* ]] && x=\"dpkg-statoverride: ${x#*: dpkg-statoverride: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022; mkdir -p r/var/lib/dpkg/info r/var/lib/dpkg/updates r/var/lib/dpkg/triggers r/usr/bin; echo 1 > r/var/lib/dpkg/info/format\np() { printf 'Package: %s\\nStatus: install ok installed\\nVersion: 1\\nArchitecture: all\\nMaintainer: M\\nDescription: d\\n%s\\n' \"$1\" \"$2\" >> r/var/lib/dpkg/status; }\nq() { local x c=$1; shift; while IFS= read -r x; do [[ $x == *\": $c: \"* ]] && x=\"$c: ${x#*\": $c: \"}\"; printf '%s\\n' \"${x//\"$PWD\"/PWD}\"; done < <(\"$c\" --root=r \"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nS() { q dpkg-statoverride \"$@\"; }; mkdir r/etc; printf 'root:x:0:0::/:\\nzed:x:77:88::/:\\n' > r/etc/passwd; printf 'root:x:0:\\nzgrp:x:88:\\n' > r/etc/group\nS --add root root 755 /usr/bin/a; S --add zed zgrp 04711 usr/bin/b/; S --add '#77' '#5' 600 /etc/c; S --list; S --list '/usr/*'; S --list /none; S --add root root 1 /etc/c; S --force-statoverride-add --add root root 640 /etc/c; S --update --add root root 1 /nofile; S --remove /usr/bin/a; S --remove /usr/bin/a; S --quiet --force-statoverride-remove --remove /usr/bin/a; cat r/var/lib/dpkg/statoverride\nS; S --add a b; S --add who root 1 /x; S --add root '#x' 1 /x; S --add root root 9 /x; S --force-foo --list; S --force --list; S --remove; for l in 'root root 1 /a' '\\n' 'root root /a\\n' 'root root 1 /a\\nroot root 2 /a\\n'; do printf \"$l\" > r/var/lib/dpkg/statoverride; S --list; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc:0\ndpkg-statoverride: warning: stripping trailing /\nrc:0\nrc:0\nroot root 755 /usr/bin/a\nzed zgrp 4711 /usr/bin/b\nzed #5 600 /etc/c\nrc:0\nroot root 755 /usr/bin/a\nzed zgrp 4711 /usr/bin/b\nrc:0\nrc:1\ndpkg-statoverride: error: an override for '/etc/c' already exists; aborting\nrc:2\ndpkg-statoverride: warning: an override for '/etc/c' already exists, but --force specified so will be ignored\nrc:0\ndpkg-statoverride: warning: --update given but PWD/r/nofile does not exist\nrc:0\nrc:0\ndpkg-statoverride: warning: no override present\nrc:2\nrc:0\nzed zgrp 4711 /usr/bin/b\nroot root 640 /etc/c\nroot root 1 /nofile\ndpkg-statoverride: error: need an action option\n\nUse --help for help about overriding file stat information.\nrc:2\ndpkg-statoverride: error: --add needs four arguments\n\nUse --help for help about overriding file stat information.\nrc:2\ndpkg-statoverride: error: user 'who' does not exist\nrc:2\ndpkg-statoverride: error: invalid statoverride gid #x\nrc:2\ndpkg-statoverride: error: invalid statoverride mode 9\nrc:2\ndpkg-statoverride: error: unknown force/refuse option 'foo'\n\nUse --help for help about overriding file stat information.\nrc:2\ndpkg-statoverride: warning: deprecated --force option; use --force-all instead\nzed zgrp 4711 /usr/bin/b\nroot root 640 /etc/c\nroot root 1 /nofile\nrc:0\ndpkg-statoverride: error: --remove needs a single argument\n\nUse --help for help about overriding file stat information.\nrc:2\ndpkg-statoverride: unrecoverable fatal error, aborting:\n statoverride file is missing final newline\nrc:2\ndpkg-statoverride: unrecoverable fatal error, aborting:\n statoverride file contains empty line\nrc:2\ndpkg-statoverride: unrecoverable fatal error, aborting:\n syntax error in statoverride file\nrc:2\ndpkg-statoverride: unrecoverable fatal error, aborting:\n multiple statoverrides present for file '/a'\nrc:2\n",
+      "stderr": "empty"
+    }
+  ]
+}

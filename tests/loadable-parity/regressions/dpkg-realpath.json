@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "loadable": "dpkg-realpath",
+  "reference": "The expected output was recorded from the dpkg-realpath of Debian 13, dpkg 1.22.22, on amd64.",
+  "coverage": [
+    "Links, loops and relative paths inside of another root."
+  ],
+  "cases": [
+    {
+      "id": "links",
+      "kind": "contract",
+      "purpose": "Links, loops, relative paths and the root of another system",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': dpkg-realpath: '* ]] && x=\"dpkg-realpath: ${x#*: dpkg-realpath: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022; mkdir -p r/var/lib/dpkg/info r/var/lib/dpkg/updates r/var/lib/dpkg/triggers r/usr/bin; echo 1 > r/var/lib/dpkg/info/format\np() { printf 'Package: %s\\nStatus: install ok installed\\nVersion: 1\\nArchitecture: all\\nMaintainer: M\\nDescription: d\\n%s\\n' \"$1\" \"$2\" >> r/var/lib/dpkg/status; }\nq() { local x c=$1; shift; while IFS= read -r x; do [[ $x == *\": $c: \"* ]] && x=\"$c: ${x#*\": $c: \"}\"; printf '%s\\n' \"${x//\"$PWD\"/PWD}\"; done < <(\"$c\" --root=r \"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nmkdir -p r/a/b r/usr/lib r/c; ln -s /usr/lib r/lib; ln -s ../a r/c/up; ln -s /a/b/f r/c/abs; ln -s loop r/loop; ln -s ../../../../a r/a/out; echo f > r/a/b/f\nfor x in / /a/b/f /lib/x /c/up/b/f /c/abs /loop /a/out/b/ /none/x /a/../lib /lib/.. a; do q dpkg-realpath \"$x\"; done; q dpkg-realpath; q dpkg-realpath --nosuch; dpkg-realpath --root=r -z /lib | tr '\\0' '|'; echo; cd r/c; dpkg-realpath --root=.. up; DPKG_ROOT=.. dpkg-realpath up/b\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "\nrc:0\n/a/b/f\nrc:0\n/usr/lib/x\nrc:0\n/a/b/f\nrc:0\n/a/b/f\nrc:0\ndpkg-realpath: error: too many levels of symbolic links\nrc:2\n/a/b\nrc:0\n/none/x\nrc:0\n/usr/lib\nrc:0\n/usr\nrc:0\nPWD/a\nrc:0\ndpkg-realpath: error: need a pathname argument\n\nUse --help for help about this utility.\nrc:2\ndpkg-realpath: error: unknown option --nosuch\n\nUse --help for help about this utility.\nrc:2\n/usr/lib|\n/a\n/a/b\n",
+      "stderr": "empty"
+    }
+  ]
+}
