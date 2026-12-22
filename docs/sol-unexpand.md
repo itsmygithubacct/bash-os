@@ -19,7 +19,9 @@ regular-file input, initial/all conversion, option precedence, stop forms,
 backspaces and other controls, all byte values, long records, buffer edges,
 multiple operands and repeated stdin. It also checks invalid arguments,
 empty PATH, output failure recovery, closed output, ignored-SIGPIPE failures,
-terminal line delivery, shell state and descriptor cleanup.
+terminal line delivery, shell state and descriptor cleanup. The terminal
+test requires the full line before it closes the input, even when the
+terminal returns the bytes in several reads. Extra output at exit fails.
 `tests/sol-unexpand-sanitize.sh` compiles the production source as an
 ASan/UBSan module and runs the same cases; run it through the build gate.
 

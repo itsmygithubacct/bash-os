@@ -184,6 +184,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The `id -Gn` test checks for unnamed supplementary groups in the sandbox before deciding which exit status and diagnostics to expect.
 - The logname tests check the inherited login ID and verify the no-login error in containers without a login session.
 - The interactive signal test waits for the next prompt before sending a command, so terminal echo cannot hide the start of the test.
+- The expand and unexpand tests check the full terminal line before closing input even when it arrives in several reads.
 - `jq` takes all of jq's options (`-S`, `-R`, `-j`, `-a`, `-C`, `--argjson`,
   `--slurpfile`, `--rawfile`, `--args`, `--seq`, `-L` and the rest, also run
   together), any number of files, and every filter libjq has. A filter that

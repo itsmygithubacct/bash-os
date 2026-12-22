@@ -9,14 +9,13 @@ input, backspaces and continuation across unterminated files.
 """
 from pathlib import Path
 import os
-import pty
 import random
-import select
 import shutil
 import subprocess
 import sys
 import tempfile
-import termios
+
+from terminal_line import check_terminal_line
 
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'out/bash-core').resolve())
 environment = dict(os.environ, LC_ALL='C', PATH='')
@@ -210,23 +209,7 @@ after=(/proc/$$/fd/*)
     assert p.returncode == 0, p
     checks['state/error'] += 1
 
-    # Terminal output must arrive before EOF, even below the output block size.
-    master, slave = pty.openpty()
-    settings = termios.tcgetattr(slave)
-    settings[1] &= ~termios.ONLCR
-    termios.tcsetattr(slave, termios.TCSANOW, settings)
-    try:
-        with subprocess.Popen([binary, '-c', prefix + 'expand'], env=environment,
-                              stdin=subprocess.PIPE, stdout=slave, stderr=subprocess.PIPE) as proc:
-            proc.stdin.write(b'a\tb\n')
-            proc.stdin.flush()
-            assert select.select([master], [], [], 10)[0], 'terminal output waited for EOF'
-            assert os.read(master, 1024) == b'a       b\n'
-            _, errors = proc.communicate(timeout=10)
-            assert proc.returncode == 0 and not errors, (proc.returncode, errors)
-        checks['state/error'] += 1
-    finally:
-        os.close(master)
-        os.close(slave)
+    check_terminal_line([binary, '-c', prefix + 'expand'], environment, b'a\tb\n', b'a       b\n')
+    checks['state/error'] += 1
 
 print('expand: ' + ', '.join(f'{value} {key}' for key, value in checks.items()) + ' checks passed')

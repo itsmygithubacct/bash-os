@@ -4,6 +4,7 @@
   "reference": "GNU coreutils expand, invoked through PATH in the reference run, provides independent byte-for-byte output and status comparisons. Invalid-option usage status and builtin metadata use the documented Bash-OS/Bash contract; help availability is checked with Bash's help builtin.",
   "coverage": [
     "Default eight-column stops and newline resets",
+    "Complete terminal output across short reads before the input closes",
     "Initial-only conversion, explicit stops, and backspace behavior",
     "Finite stops, /N extension, +N extension, and repeated -t options",
     "Column state across multiple files and unterminated file boundaries",
@@ -16,7 +17,6 @@
     "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status. Pass 8 follow-up: -t TAB-LIST diagnostics (zero, invalid characters, ascending, too large, the \"/\" and \"+\" rules) and the accepted forms, with GNU status 1."
   ],
   "exclusions": [
-    "Terminal newline flush while input remains open is deferred because this runner has no PTY driver or synchronized producer/consumer fixture.",
     "Very large records, output-device failures, signal behavior, and cross-libc behavior are outside this compact suite."
   ],
   "cases": [
@@ -139,9 +139,15 @@
     },
     {
       "id": "terminal-newline-flush",
-      "kind": "deferred",
-      "purpose": "Check terminal output delivery at newline while expand input remains open.",
-      "reason": "Requires a PTY and a synchronized producer/consumer that can write one line, observe output before EOF, then close the input. The declarative fixture runner captures stdout in a regular file and has no PTY driver; perform this in a future disposable VM with an isolated PTY harness."
+      "kind": "parity",
+      "purpose": "Read the expanded line one byte at a time from a private terminal with stdin still open. Check the exact spaces and newline before EOF, then check for extra bytes and a clean exit.",
+      "requires": [
+        "expand",
+        "python3"
+      ],
+      "script": "/usr/bin/python3 - \"$BASH\" <<'PY'\nimport os, pty, select, subprocess, sys, termios\nmaster, slave = pty.openpty()\nmode = termios.tcgetattr(slave)\nmode[1] &= ~termios.ONLCR\ntermios.tcsetattr(slave, termios.TCSANOW, mode)\nwith subprocess.Popen([sys.argv[1], '-c', 'expand'], stdin=subprocess.PIPE, stdout=slave) as child:\n    child.stdin.write(b'a\\tb\\n')\n    child.stdin.flush()\n    line = b''.join(os.read(master, 1) for _ in range(10))\n    assert line == b'a       b\\n', line\n    child.communicate()\n    assert child.returncode == 0\n    assert not select.select([master], [], [], 0)[0]\n    sys.stdout.buffer.write(line)\nos.close(master)\nos.close(slave)\nPY",
+      "expected_status": 0,
+      "stderr": "empty"
     },
     {
       "id": "invalid-tablist-gnu",

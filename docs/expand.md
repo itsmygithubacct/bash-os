@@ -54,7 +54,8 @@ empty/unterminated input, NULs and all byte values, explicit and extended stops,
 input/output boundaries, a 1.2 MB record, padding across several output blocks,
 multiple files/stdin, repeated redirections, missing files, directories,
 closed descriptors, `/dev/full`, an ignored SIGPIPE, descriptor/state stability
-and terminal delivery before EOF.
+and terminal delivery before EOF. The terminal check compares every byte
+of the line across reads and rejects extra output when the command exits.
 
 For the sanitizer run, build a module against this worktree's configured
 headers and load it into the core binary:

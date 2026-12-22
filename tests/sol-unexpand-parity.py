@@ -4,13 +4,12 @@
 import os
 from itertools import product
 from pathlib import Path
-import pty
 import random
-import select
 import subprocess
 import sys
 import tempfile
-import termios
+
+from terminal_line import check_terminal_line
 
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'out/bash').resolve())
 env = dict(os.environ, LC_ALL='C', PATH='')
@@ -234,21 +233,8 @@ unexpand -a < "$1" || exit 12
                 errors = proc.stderr.read()
                 assert code == 1 and b'write error' in errors, (implementation, code, errors)
         checks += 1
-    master, slave = pty.openpty()
-    settings = termios.tcgetattr(slave)
-    settings[1] &= ~termios.ONLCR
-    termios.tcsetattr(slave, termios.TCSANOW, settings)
-    try:
-        with subprocess.Popen([binary, '-c', prefix + 'unexpand -a'], stdin=subprocess.PIPE,
-                              stdout=slave, stderr=subprocess.PIPE, env=env) as proc:
-            proc.stdin.write(b'        X\n'); proc.stdin.flush()
-            assert select.select([master], [], [], 10)[0], 'terminal output waited for EOF'
-            assert os.read(master, 1024) == b'\tX\n'
-            _, errors = proc.communicate(timeout=10)
-            assert proc.returncode == 0 and not errors, (proc.returncode, errors)
-        checks += 1
-    finally:
-        os.close(master); os.close(slave)
+    check_terminal_line([binary, '-c', prefix + 'unexpand -a'], env, b'        X\n', b'\tX\n')
+    checks += 1
 
 for f in failures:
     print('FAIL', f)

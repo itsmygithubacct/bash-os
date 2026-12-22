@@ -4,6 +4,7 @@
   "reference": "GNU Coreutils unexpand(1), invoked by the harness with system Bash and GNU tools. This is an independent CLI oracle for byte output and status; the documented POSIX leading-blank behavior and Coreutils tab-stop options define the exercised semantics.",
   "coverage": [
     "Default conversion of leading blanks from standard input",
+    "Complete terminal output across short reads before the input closes",
     "-a conversion and --first-only precedence in either option order",
     "Regular-file input with explicit, repeating, /N, +N, and repeated tab lists",
     "C-locale byte handling for tabs, backspaces, CR, VT, FF, NUL, and a high byte",
@@ -298,6 +299,18 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt unexpand dir; t unexpand f 'd r' f; t unexpand 'no such' f; t unexpand < dir\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "terminal-line-in-small-reads",
+      "kind": "parity",
+      "purpose": "Keep stdin open while reading one byte at a time from the private terminal. Require the tab, text and newline before EOF and no additional output at exit.",
+      "requires": [
+        "unexpand",
+        "python3"
+      ],
+      "script": "/usr/bin/python3 - \"$BASH\" <<'PY'\nimport os, pty, select, subprocess, sys, termios\nmaster, slave = pty.openpty()\nmode = termios.tcgetattr(slave)\nmode[1] &= ~termios.ONLCR\ntermios.tcsetattr(slave, termios.TCSANOW, mode)\nwith subprocess.Popen([sys.argv[1], '-c', 'unexpand -a'], stdin=subprocess.PIPE, stdout=slave) as child:\n    child.stdin.write(b'        X\\n')\n    child.stdin.flush()\n    line = b''.join(os.read(master, 1) for _ in range(3))\n    assert line == b'\\tX\\n', line\n    child.communicate()\n    assert child.returncode == 0\n    assert not select.select([master], [], [], 0)[0]\n    sys.stdout.buffer.write(line)\nos.close(master)\nos.close(slave)\nPY",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
