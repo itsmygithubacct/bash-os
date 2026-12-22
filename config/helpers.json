@@ -273,6 +273,109 @@
         "_monocypher"
       ]
     },
+    "useradd": {
+      "libs": [
+        "-lcrypt"
+      ],
+      "helpers": [
+        "_monocypher"
+      ]
+    },
+    "usermod": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "userdel": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "newusers": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "chage": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "groupadd": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "groupmod": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "groupdel": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "gpasswd": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "chpasswd": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "chgpasswd": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "pwck": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "grpck": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "pwconv": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "pwunconv": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "grpconv": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "grpunconv": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "vipw": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "vigr": {
+      "requires": [
+        "useradd"
+      ]
+    },
+    "expiry": {
+      "requires": [
+        "useradd"
+      ]
+    },
     "crypto": {
       "libs": [
         "-lcrypt"

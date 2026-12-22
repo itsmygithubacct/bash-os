@@ -113,6 +113,7 @@ check 'SIGQUIT as an exec leaves it (r76-a3-006)' bash tests/exec-sigquit.sh out
 check 'blkid low-level probe on image files' python3 tests/blkid-probe.py out/bash
 check 'GNU command compatibility and archive interoperability' python3 tests/gnu-command-compat.py out/bash
 check 'tar incremental dumps round-trip with GNU tar' python3 tests/tar-incremental-gnu.py out/bash
+check 'account commands beside those of Debian' python3 tests/accounts-smoke.py out/bash
 check 'ramdisk mounts in a private user namespace' python3 tests/ramdisk-smoke.py out/bash
 check 'clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash
 check 'clip contract' python3 tests/sol-clip-check.py out/bash

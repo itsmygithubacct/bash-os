@@ -2783,6 +2783,206 @@
         "procps"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "useradd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "expiry"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "vigr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "vipw"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "grpunconv"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "grpconv"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pwunconv"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pwconv"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "grpck"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pwck"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chgpasswd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chpasswd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "gpasswd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "groupdel"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "groupmod"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "groupadd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chage"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "newusers"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "userdel"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "usermod"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

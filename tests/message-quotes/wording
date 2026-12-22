@@ -47,6 +47,8 @@ each 'vmstat @'
 each 'watch -n @ true'
 expect -Z
 expect nosuch
+expiry
+expiry --bogus
 fdisk
 fdisk --bogus
 fdisk -b x f
@@ -56,6 +58,8 @@ getfacl
 getfacl --bogus
 git init -q r; cd r; git add --bogus; git log --bogus; git -c x log; git rm nosuch; git mv a b; git tag -d nosuch; git remote rm nosuch; git merge nosuch; git reset nosuch; git stash pop; git config nosuch
 git init -q r; cd r; git log; git checkout nosuch; git add nosuch; git show nosuch; git branch -d nosuch; git commit -m x
+gpasswd
+gpasswd --bogus
 grep --color=x a f
 hwclock --date=x --set
 ip -bogus
@@ -156,6 +160,8 @@ tar rf a.tar.gz -z f
 timeout -v -k 0.1 0.1 sh -c 'trap "" TERM; sleep 1; sleep 1'
 tput
 tput --bogus
+useradd
+useradd --bogus
 uudecode --bogus
 uudecode -o
 uuencode --bogus

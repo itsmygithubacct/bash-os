@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "groupadd",
+  "reference": "The same script runs with the groupadd of the packages passwd and login.defs of Debian 13 (shadow 4.17).",
+  "coverage": [
+    "Wrong use, names and numbers.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changes of accounts need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, names and numbers.",
+      "requires": [
+        "groupadd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nmkdir -p p/etc; cat > p/etc/passwd <<'X'\nroot:x:0:0:root:/root:/bin/bash\nann:x:1000:1000:Ann:/nonexistent:/bin/bash\nbob:x:1001:1001::/nonexistent:/bin/sh\nX\ncat > p/etc/shadow <<'X'\nroot:*:20000:0:99999:7:::\nann:!:20001:1:90:7:14:21000:\nbob:x:0:0:99999:7:::\nX\nprintf 'root:x:0:\\nann:x:1000:\\nbob:x:1001:ann\\nproj:x:1500:ann,bob\\n' > p/etc/group\nprintf 'root:*::\\nann:!::\\nbob:!::ann\\nproj:!:ann:ann,bob\\n' > p/etc/gshadow\nt groupadd; t groupadd -Y; t groupadd -o x; t groupadd -g x y; t groupadd 'a b'; t groupadd 12; t groupadd -P $PWD/p proj; t groupadd -P $PWD/p -g 1500 q; t groupadd -P $PWD/p new; cat p/etc/group p/etc/gshadow\nrm -f .o .e\n"
+    }
+  ]
+}

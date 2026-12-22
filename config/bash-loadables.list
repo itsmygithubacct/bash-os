@@ -141,6 +141,26 @@ pslog|pslog PID...
 peekfd|peekfd [-8cdnqh] [-V] PID [FD]...
 fuser|fuser [OPTION]... NAME...
 pstree|pstree [OPTION]... [PID|USER]
+useradd|useradd [OPTION]... LOGIN
+expiry|expiry -c|-f
+vigr|vigr [-gpqs] [-R DIR]
+vipw|vipw [-gpqs] [-R DIR]
+grpunconv|grpunconv [-R DIR]
+grpconv|grpconv [-R DIR]
+pwunconv|pwunconv [-R DIR]
+pwconv|pwconv [-R DIR]
+grpck|grpck [-r] [-s] [-S] [-R DIR] [GROUP [GSHADOW]]
+pwck|pwck [-bqr] [-s] [-R DIR] [PASSWD [SHADOW]]
+chgpasswd|chgpasswd [OPTION]...
+chpasswd|chpasswd [OPTION]...
+gpasswd|gpasswd [OPTION] GROUP
+groupdel|groupdel [-f] [-R DIR] [-P DIR] GROUP
+groupmod|groupmod [OPTION]... GROUP
+groupadd|groupadd [OPTION]... GROUP
+chage|chage [OPTION]... LOGIN
+newusers|newusers [-b] [-r] [-R DIR] [FILE]
+userdel|userdel [-f] [-r] [-R DIR] [-P DIR] LOGIN
+usermod|usermod [OPTION]... LOGIN
 getent|getent [OPTION]... DATABASE [KEY]...
 gettext|gettext [OPTION]... [[TEXTDOMAIN] MSGID] | gettext [OPTION]... -s [MSGID]...
 ngettext|ngettext [OPTION]... [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT

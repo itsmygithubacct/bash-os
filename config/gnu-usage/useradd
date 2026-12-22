@@ -1,0 +1,3 @@
+Usage: useradd [options] LOGIN
+       useradd -D
+       useradd -D [options]

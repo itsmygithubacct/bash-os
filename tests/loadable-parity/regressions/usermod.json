@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "usermod",
+  "reference": "The same script runs with the usermod of the packages passwd and login.defs of Debian 13 (shadow 4.17).",
+  "coverage": [
+    "Wrong use and values, and no change.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changes of accounts need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use and values, and no change.",
+      "requires": [
+        "usermod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nmkdir -p p/etc; cat > p/etc/passwd <<'X'\nroot:x:0:0:root:/root:/bin/bash\nann:x:1000:1000:Ann:/nonexistent:/bin/bash\nbob:x:1001:1001::/nonexistent:/bin/sh\nX\ncat > p/etc/shadow <<'X'\nroot:*:20000:0:99999:7:::\nann:!:20001:1:90:7:14:21000:\nbob:x:0:0:99999:7:::\nX\nprintf 'root:x:0:\\nann:x:1000:\\nbob:x:1001:ann\\nproj:x:1500:ann,bob\\n' > p/etc/group\nprintf 'root:*::\\nann:!::\\nbob:!::ann\\nproj:!:ann:ann,bob\\n' > p/etc/gshadow\nt usermod; t usermod -Y; t usermod -P $PWD/p ann; t usermod -P $PWD/p -c Ann ann; t usermod -P $PWD/p -a ann; t usermod -P $PWD/p -L -U ann; t usermod -P $PWD/p -o ann; t usermod -P $PWD/p -m ann; t usermod -P $PWD/p -l bob ann; t usermod -P $PWD/p -u 1001 ann; t usermod -P $PWD/p -u x ann; t usermod -P $PWD/p -G nosuch ann; t usermod -P $PWD/p -v 5 ann; t usermod -c x nosuch\nrm -f .o .e\n"
+    }
+  ]
+}

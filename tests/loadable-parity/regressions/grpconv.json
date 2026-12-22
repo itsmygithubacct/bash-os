@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "grpconv",
+  "reference": "The same script runs with the grpconv of the packages passwd and login.defs of Debian 13 (shadow 4.17).",
+  "coverage": [
+    "Wrong use.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changes of accounts need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use.",
+      "requires": [
+        "grpconv"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt grpconv -Y; t grpconv x; t grpconv -R rel; t grpconv -R /nosuch\nrm -f .o .e\n"
+    }
+  ]
+}
