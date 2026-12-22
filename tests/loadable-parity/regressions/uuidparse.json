@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "uuidparse",
+  "reference": "The same script runs with the uuidparse of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Variants, types, times, invalid ids, columns and output formats."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "ids",
+      "kind": "parity",
+      "purpose": "Each type and variant, from words and standard input.",
+      "requires": [
+        "uuidparse"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nA=\"13814000-1dd2-11b2-8000-000000000000 6ba7b810-9dad-11d1-80b4-00c04fd430c8 00000000-0000-0000-0000-000000000000 ffffffff-ffff-ffff-ffff-ffffffffffff 017f22e2-79b0-7cc3-98c4-dc0c0c07398f 1ec9414c-232a-6b00-b3c8-9e6bdeced846 a3bb189e-8bf9-3888-9912-ace4e6543002 886313e1-3b8a-5372-9b90-0c9aee199e5d 9b2f3c1e-1b2c-4d5e-8f60-112233445566 9b2f3c1e-1b2c-4d5e-cf60-112233445566 x\"\nt uuidparse $A; for o in -J -n -r '-o TYPE,UUID' '-o x' '-r -J' '-o VARIANT -n' -x; do t uuidparse $o $A; done\nprintf '%s\\n' $A | uuidparse; echo \"rc=$?\"\n"
+    }
+  ]
+}

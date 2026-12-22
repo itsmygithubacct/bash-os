@@ -529,6 +529,7 @@ tt_json_row (struct tt *t, int r, int in, int joined)
         printf ("%*s\"%s\": ", in + 3, "", name);
         if (!v || !*v)
             fputs (t->col[c].flags & TT_LIST ? "[]" : "null", stdout);
+            fputs (t->col[c].flags & TT_LINES ? "[]" : "null", stdout);
         else if (t->col[c].flags & TT_LINES) {
             printf ("[\n%*s", in + 7, "");
             for (;;) {
@@ -537,9 +538,10 @@ tt_json_row (struct tt *t, int r, int in, int joined)
                 fputs (v[n] ? ", " : "\n", stdout);
                 if (!v[n])
                     break;
+                fputs (", ", stdout);
                 v += n + 1;
             }
-            printf ("%*s]", in + 3, "");
+            printf ("\n%*s]", in + 3, "");
         } else if (t->col[c].flags & TT_NUMBER)
             fputs (v, stdout);
         else
