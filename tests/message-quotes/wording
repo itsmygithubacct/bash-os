@@ -3,6 +3,7 @@ bc --bogus
 blockdev --setra x f
 bzip2 --bogus
 cal --bogus
+chfn --bogus
 chgrp -v "$(id -g)" f
 chgrp -v 0 f
 chown "$(id -un)":nosuchgroup f
