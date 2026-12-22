@@ -22,9 +22,10 @@
 #include "loadables.h"
 
 /* ---- the bash runtime, stubbed -------------------------------------------- */
+char *this_command_name;
 static char last_error[512];
 void builtin_error (const char *fmt, ...)
-{ va_list a; va_start (a, fmt); vsnprintf (last_error, sizeof last_error, fmt, a); va_end (a); fprintf (stderr, "zstd: %s\n", last_error); }
+{ va_list a; va_start (a, fmt); vsnprintf (last_error, sizeof last_error, fmt, a); va_end (a); fprintf (stderr, "%s: %s\n", this_command_name, last_error); }
 volatile sig_atomic_t interrupt_state, terminating_signal;
 sighandler termsig_handler (int sig) { exit (128 + sig); }
 void throw_to_top_level (void) { exit (130); }
@@ -45,6 +46,7 @@ run (int cat_mode, const char *first, ...)
   /* the builtin writes to fd 1 (-c, zstdcat): send that to /dev/null, keep ours */
   fflush (stdout);
   int saved = dup (1), devnull = open ("/dev/null", O_WRONLY); dup2 (devnull, 1); close (devnull);
+  this_command_name = cat_mode ? "zstdcat" : "zstd";
   int rc = bashos_zstd_run (head, cat_mode);
   fflush (stdout); dup2 (saved, 1); close (saved);
   while ((l = head)) { head = l->next; free (l->word); free (l); }

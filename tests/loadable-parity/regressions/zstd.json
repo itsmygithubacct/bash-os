@@ -17,7 +17,8 @@
     "A missing operand and a recognized incomplete frame both fail; continue to decode the subsequent valid input, returning aggregate failure.",
     "Restored all original encoding, binary/empty stdin, named multi-input, source retention/removal, force/no-clobber, option-gap and unavailable encoder-library cases; independent CLI decoding checks format interoperability.",
     "--no-content-size acceptance, independent frame-header flag inspection and decoded bytes for named, stdin and empty inputs.",
-    "Round 134 a3-008 and a3-033: the overwrite and concatenation questions, targets of every kind, -r with one output, and the messages for damaged input."
+    "Round 134 a3-008 and a3-033: the overwrite and concatenation questions, targets of every kind, -r with one output, and the messages for damaged input.",
+    "Default modes when alternating zstd, unzstd and zstdcat."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: other formats, legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -470,6 +471,15 @@
       "script": "printf data >sample\nzstd -b1 -e2 -i0 sample 2>bench\ngrep -q 'MB/s.*1#' bench\ngrep -q 'MB/s.*2#' bench\n[[ ! -e sample.zst ]]",
       "expected_status": 0,
       "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "command-name-defaults",
+      "kind": "parity",
+      "purpose": "Both decoder names select decompression, then plain zstd compresses again. Compare the decoded bytes.",
+      "requires": ["zstd", "unzstd", "zstdcat", "rm"],
+      "script": "printf 'one\\ntwo\\n' | zstd -q > data.zst\nunzstd -c data.zst\nzstdcat data.zst\nprintf 'three\\n' | zstd -q | zstdcat\nrm data.zst",
+      "expected_status": 0,
       "stderr": "empty"
     }
   ]
