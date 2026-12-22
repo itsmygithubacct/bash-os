@@ -345,6 +345,7 @@ check 'split widens the suffix without -a (r99-a3-002)' bash tests/r99-a3-002.sh
 check 'sed reports a failed final flush of stdout (r99-a3-004)' bash tests/r99-a3-004.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'ssh tools beside those of Debian' python3 tests/ssh-tools-smoke.py out/bash
+check 'DNS tools beside those of Debian' python3 tests/dns-tools-smoke.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
 check 'index formats' python3 tests/sol-index-formats.py --binary out/bash

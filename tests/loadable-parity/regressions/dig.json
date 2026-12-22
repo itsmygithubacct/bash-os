@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "dig",
+  "reference": "The same script runs with the dig of bind9-dnsutils of Debian 13 (BIND 9.20).",
+  "coverage": [
+    "Wrong use, and servers that cannot be reached.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "Answers need a server and a network of its own: tests/dns-tools-smoke.py compares them.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, and servers that cannot be reached.",
+      "requires": [
+        "dig"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/^;; WHEN: .*/;; WHEN/; s/^2: //' .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nfor a in '+nosuch' '-p x x' '-p 70000 x' '-Z' '-t' '@127.0.0.1 a..b' '@127.0.0.1 -t nosuch -p 1 +tries=1 x' '-f nosuch' '-k nosuch x' '-y bad x' '-b 1.2.3 x' '-c nosuch @127.0.0.1 -p 1 +tries=1 x' '+tries=x x' '+ndots=x x' '+bufsize=x x' '+edns=300 x' '+ednsopt=x x' '+subnet=1.2.3.4/99 x' '+split=x x' '+opcode=x x' '+padding=x x' '+cookie=xyz @127.0.0.1 -p 1 +tries=1 x' '@127.0.0.1 -p 1 +tries=1 example.test' '@127.0.0.1 -p 1 +tries=2 +short example.test' '@127.0.0.1 -p 1 +tcp +tries=1 example.test' '@127.0.0.1 -p 1 +tries=1 -x 192.0.2.1 +noall' '-4 @::1 x'; do t dig $a; done\nprintf 'x.test +short\\n# no\\ny.test\\n' > b; t dig @127.0.0.1 -p 1 +tries=1 -f b\nrm -f .o .e b\n"
+    }
+  ]
+}

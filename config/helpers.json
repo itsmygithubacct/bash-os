@@ -586,6 +586,11 @@
         "_mbedtls"
       ]
     },
+    "dig": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
     "ssh-add": {
       "helpers": [
         "_libssh",

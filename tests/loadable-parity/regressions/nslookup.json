@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "nslookup",
+  "reference": "The same script runs with the nslookup of bind9-dnsutils of Debian 13 (BIND 9.20).",
+  "coverage": [
+    "Wrong use, and servers that cannot be reached.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "Answers need a server and a network of its own: tests/dns-tools-smoke.py compares them.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, and servers that cannot be reached.",
+      "requires": [
+        "nslookup"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < ${IN:-/dev/null} > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /' .e; }\nfor a in '-port=1 example.test 127.0.0.1' '-port=1 -vc -retry=2 example.test 127.0.0.1' '-port=1 -type=nosuch -class=nosuch -timeout=x -nosuch 192.0.2.1 127.0.0.1' '-retry=0 -port=1 x 127.0.0.1' 'a b c' '- 127.0.0.1' 'a..b 127.0.0.1'; do t nslookup $a; done\nprintf 'set port=1\\nset type=mx\\nset class=ch\\nset timeout=2\\nset retry=1\\nset ndots=300\\nset domain=example.test\\nset vc\\nset d2\\nset nod2\\nset norec\\nset nosea\\nset all\\nserver 127.0.0.2\\nx\\nroot\\nfinger\\n?\\nset debx\\n\\nexit\\nx\\n' > in\nIN=in t nslookup - 127.0.0.1\nrm -f .o .e in\n"
+    }
+  ]
+}

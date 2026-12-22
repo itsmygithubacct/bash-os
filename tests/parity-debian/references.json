@@ -3499,6 +3499,27 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "host"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bind9-host"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dig",
+        "nslookup"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bind9-dnsutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
