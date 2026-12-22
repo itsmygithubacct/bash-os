@@ -134,6 +134,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - The standalone grep sanitizer tests supply the command name that selects the matcher.
 - The zstd sanitizer tests set the command name for each compression and decompression check.
+- The su service test checks the session that started the command even when unrelated processes exit.
 
 ## 0.1.7 — 2026-12-15
 

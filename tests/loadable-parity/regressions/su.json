@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "su",
+  "reference": "Linux lists direct children in the parent's task directory. The private PID namespace and a FIFO keep the help process identifiable until the reader is ready.",
+  "coverage": [
+    "Identify a live su child after a second child exits and check the service help it produces."
+  ],
+  "exclusions": [
+    "Only help is requested here. The separate su-service.py fixture checks the session UID and ownership of its proc entry with multiple users."
+  ],
+  "cases": [
+    {
+      "id": "live-child-after-sibling-exits",
+      "kind": "contract",
+      "purpose": "Find the remaining child by its parent, even when a sibling has already been reaped. Drain the FIFO and verify the help names the service.",
+      "script": "mkfifo gate\nsu --help >gate & live=$!\n: & other=$!\nwait \"$other\"\nchildren=$(</proc/$$/task/$$/children)\ntext=$(<gate)\nwait \"$live\"\n[[ $children =~ ^[[:space:]]*$live[[:space:]]*$ ]]\n[[ $text == *'su --serve'* ]]\nprintf 'service help from live child\\n'",
+      "expected_status": 0,
+      "stdout": "service help from live child\n",
+      "stderr": "empty"
+    }
+  ]
+}

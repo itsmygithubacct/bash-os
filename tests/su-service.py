@@ -485,22 +485,23 @@ class SuService(harness.ServiceTest):
     def test_session_is_not_open_to_its_user(self):
         """The process between the two belongs to the target but cannot be
         traced, and holds nothing of the service."""
-        def look():
-            return [os.stat(f"/proc/{p}/status").st_uid for p in os.listdir("/proc") if p.isdigit()
-                    and Path(f"/proc/{p}/comm").read_text() not in ("sh\n", "sleep\n") and f"\nUid:\t{BOB}\t" in Path(f"/proc/{p}/status").read_text()]
-        p = subprocess.Popen([self.binary, "--norc", "-c", 'su -s /bin/sh bob -c "echo up; exec sleep 60"; exit $?'], env=self.env, cwd="/",
-                             user=ANN, group=ANN, extra_groups=[], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-        p.stdin.write(SECRET + b"\n")
-        p.stdin.flush()
-        self.assertEqual(p.stdout.readline(), b"up\n")
-        owners = look()
-        self.assertTrue(owners)
-        self.assertNotIn(BOB, owners)   # /proc entries of a process that is not dumpable are root's
-        p.kill()
-        p.wait()
-        p.stdin.close()
-        p.stdout.close()
+        with subprocess.Popen([self.binary, "--norc", "-c", 'su "$@"; exit $?', "_", "-s", "/bin/sh", "bob",
+                               "-c", 'echo "$PPID"; exec sleep 60'], env=self.env, cwd="/",
+                              user=ANN, group=ANN, extra_groups=[], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, start_new_session=True) as p:
+            try:
+                p.stdin.write(SECRET + b"\n")
+                p.stdin.flush()
+                # The command's parent is the session, a child of this service.
+                # Other processes can disappear at any point during a /proc scan.
+                session = p.stdout.readline().decode().strip()
+                self.assertTrue(session.isdecimal(), session)
+                self.assertEqual(self.children(1), [session])
+                status = Path(f"/proc/{session}/status")
+                self.assertIn(f"\nUid:\t{BOB}\t", status.read_text())
+                self.assertNotEqual(status.stat().st_uid, BOB)  # non-dumpable
+            finally:
+                p.kill()
 
     def test_only_root_serves(self):
         self.stop()
