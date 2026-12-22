@@ -394,11 +394,13 @@ struct ox_cert {
     struct ox_ext *ext;
     int n_ext, has_ext, has_key;
     struct ok_key key;
+    struct ok_buf aux;                  /* what a TRUSTED CERTIFICATE says of its use */
 };
 
 static void
 ox_free (struct ox_cert *c)
 {
+    ok_free (&c->aux);
     ok_free (&c->der);
     free (c->ext);
     if (c->has_key)
@@ -535,6 +537,63 @@ ox_take_name (struct ok_der *in, struct ok_der *body, struct ok_der *all)
     return n < 0 ? -1 : 0;
 }
 
+/* The trust settings after a certificate: for what it may and may not be
+   used, an alias and a key identifier. */
+struct ox_aux { struct ok_der trust, reject, alias, id, other; int has_trust, has_reject, has_alias, has_id; };
+
+static int
+ox_good_uses (struct ok_der list)
+{
+    struct ok_der oid;
+    while (list.n)
+        if (ok_take (&list, OK_OID, &oid) < 0)
+            return 0;
+    return 1;
+}
+
+static int
+ox_aux_read (struct ok_der in, struct ox_aux *a)
+{
+    struct ok_der body;
+    memset (a, 0, sizeof *a);
+    if (!in.n)
+        return 0;
+    if (ok_take (&in, OK_SEQUENCE, &body) < 0 || in.n)
+        return -1;
+    a->has_trust = body.n && body.p[0] == OK_SEQUENCE;
+    if (a->has_trust && (ok_take (&body, OK_SEQUENCE, &a->trust) < 0 || !ox_good_uses (a->trust)))
+        return -1;
+    a->has_reject = body.n && body.p[0] == 0xa0;
+    if (a->has_reject && (ok_take (&body, 0xa0, &a->reject) < 0 || !ox_good_uses (a->reject)))
+        return -1;
+    a->has_alias = body.n && body.p[0] == 0x0c;
+    if (a->has_alias && ok_take (&body, 0x0c, &a->alias) < 0)
+        return -1;
+    a->has_id = body.n && body.p[0] == OK_OCTETS;
+    if (a->has_id && ok_take (&body, OK_OCTETS, &a->id) < 0)
+        return -1;
+    a->other = body;
+    struct ok_der x;
+    return body.n && (ok_take (&body, 0xa1, &x) < 0 || body.n) ? -1 : 0;
+}
+
+static void
+ox_aux_write (struct ok_buf *b, const struct ox_aux *a)
+{
+    size_t start = b->n;
+    if (a->has_trust)
+        ok_put_tlv (b, OK_SEQUENCE, a->trust.p, a->trust.n);
+    if (a->has_reject)
+        ok_put_tlv (b, 0xa0, a->reject.p, a->reject.n);
+    if (a->has_alias)
+        ok_put_tlv (b, 0x0c, a->alias.p, a->alias.n);
+    if (a->has_id)
+        ok_put_tlv (b, OK_OCTETS, a->id.p, a->id.n);
+    if (a->other.n)
+        ok_put (b, a->other.p, a->other.n);
+    ok_wrap (b, start, OK_SEQUENCE);
+}
+
 /* Read a certificate from the start of N bytes. REST, when given, may stay. */
 static int
 ox_cert_parse (struct ox_cert *c, const uint8_t *data, size_t n, int rest)
@@ -545,6 +604,12 @@ ox_cert_parse (struct ox_cert *c, const uint8_t *data, size_t n, int rest)
     if (ok_next (&in, &body, &all) != OK_SEQUENCE || (in.n && !rest))
         goto bad;
     c->der.n = all.n;
+    if (rest == 2 && in.n) {
+        struct ox_aux aux;
+        if (ok_next (&in, &x, &inner) != OK_SEQUENCE || in.n || ox_aux_read (inner, &aux) < 0)
+            goto bad;
+        ok_put (&c->aux, inner.p, inner.n);
+    }
     if (!body.n || body.p[0] != OK_SEQUENCE || ok_next (&body, &tbs, &c->tbs) != OK_SEQUENCE || ox_take_signature (&body, c) < 0)
         goto bad;
     if (tbs.n && tbs.p[0] == 0xa0 && (ok_take (&tbs, 0xa0, &x) < 0 || ok_take_small (&x, &c->version) < 0 || x.n))
@@ -1629,6 +1694,40 @@ ox_show_extensions (const struct ox_cert *c, const char *title, int indent, unsi
 }
 
 static void
+ox_show_uses (const char *title, int has, struct ok_der list)
+{
+    struct ok_der oid;
+    char number[300];
+    if (!has) {
+        fprintf (os_out, "No %s Uses.\n", title);
+        return;
+    }
+    fprintf (os_out, "%s Uses:\n  ", title);
+    for (int i = 0; list.n && !ok_take (&list, OK_OID, &oid); i++) {
+        oa_oid_number (oid, number, sizeof number);
+        fprintf (os_out, "%s%s", i ? ", " : "", ox_full_name (number));
+    }
+    fputc ('\n', os_out);
+}
+
+static void
+ox_show_aux (const struct ox_cert *c)
+{
+    struct ox_aux a;
+    if (!c->aux.n || ox_aux_read ((struct ok_der) { c->aux.p, c->aux.n }, &a) < 0)
+        return;
+    ox_show_uses ("Trusted", a.has_trust, a.trust);
+    ox_show_uses ("Rejected", a.has_reject, a.reject);
+    if (a.has_alias)
+        fprintf (os_out, "Alias: %.*s\n", (int) a.alias.n, (const char *) a.alias.p);
+    if (a.has_id) {
+        fputs ("Key Id: ", os_out);
+        ox_hex_list (a.id.p, a.id.n, "%02X");
+        fputc ('\n', os_out);
+    }
+}
+
+static void
 ox_show_cert (const struct ox_cert *c, unsigned long names, unsigned long flags)
 {
     char number[300];
@@ -1688,6 +1787,8 @@ ox_show_cert (const struct ox_cert *c, unsigned long names, unsigned long flags)
         ox_show_extensions (c, "X509v3 extensions", 8, flags);
     if (!(flags & OX_NO_SIGDUMP))
         ox_show_signature (c);
+    if (!(flags & OX_NO_AUX))
+        ox_show_aux (c);
 }
 
 /* ---- files of certificates ---- */
@@ -1727,7 +1828,7 @@ ox_read_certs (FILE *f, int form, int most, struct ox_list *l)
         int found;
         while (l->n - before < most && (found = ok_next_pem (&at, end, &block)) != 0) {
             if (found > 0 && ox_is_cert_label (block.label) &&
-                !ox_cert_parse (&c, block.der.p, block.der.n, *block.label == 'T')) {
+                !ox_cert_parse (&c, block.der.p, block.der.n, *block.label == 'T' ? 2 : 0)) {
                 l->c = xrealloc (l->c, (l->n + 1) * sizeof *l->c);
                 l->c[l->n++] = c;
             }

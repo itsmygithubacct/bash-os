@@ -54,10 +54,12 @@ static const struct os_option oz_options[] = {
     { "copy_extensions", OZ_COPY, 's', "What to take over from the input: none, copy or copyall" },
     { "clrext", OZ_CLREXT, 0, "Drop the extensions that are there" },
     { "sigopt", OZ_SIGOPT, 's', "NAME:VALUE for the signature; may be given again" },
-    { "CAkeyopt", OZ_REFUSED_VALUE, 's', NULL }, { "vfyopt", OZ_REFUSED_VALUE, 's', NULL }, { "badsig", OZ_REFUSED, 0, NULL },
-    { "multi", OZ_REFUSED, 0, NULL },
-    { "trustout", OZ_REFUSED, 0, NULL }, { "setalias", OZ_REFUSED_VALUE, 's', NULL }, { "clrtrust", OZ_REFUSED, 0, NULL },
-    { "clrreject", OZ_REFUSED, 0, NULL }, { "addtrust", OZ_REFUSED_VALUE, 's', NULL }, { "addreject", OZ_REFUSED_VALUE, 's', NULL },
+    { "CAkeyopt", OZ_REFUSED_VALUE, 's', NULL }, { "vfyopt", OZ_REFUSED_VALUE, 's', NULL }, { "badsig", OZ_BADSIG, 0, "Damage the signature, for tests" },
+    { "trustout", OZ_TRUSTOUT, 0, "Write a trusted certificate, with its settings" },
+    { "setalias", OZ_SETALIAS, 's', "Give it an alias" }, { "clrtrust", OZ_CLRTRUST, 0, "Forget the uses it is trusted for" },
+    { "clrreject", OZ_CLRREJECT, 0, "Forget the uses it is rejected for" },
+    { "addtrust", OZ_ADDTRUST, 's', "Trust it for this use; may be given again" },
+    { "addreject", OZ_ADDREJECT, 's', "Reject it for this use; may be given again" },
     { NULL, 0, 0, NULL }
 };
 
@@ -143,16 +145,52 @@ struct oz_state {
     struct oa_conf conf;
     struct om_new new;
     struct om_signer signer;
-    struct ok_buf subject, issuer, serial, bytes, signer_spki, dates;
+    struct ok_buf subject, issuer, serial, bytes, signer_spki, dates, trust, reject;
     char *password, **sign_options;
     int n_sign_options;
 };
+
+/* Change the trust settings as the options say. */
+static void
+oz_set_aux (struct ox_cert *c, const char *alias, int clear_trust, int clear_reject, const struct ok_buf *trust, const struct ok_buf *reject)
+{
+    struct ox_aux a;
+    struct ok_buf t = { 0 }, r = { 0 }, b = { 0 };
+    if (!c->aux.n && !alias && !trust->n && !reject->n)
+        return;
+    ox_aux_read ((struct ok_der) { c->aux.p, c->aux.n }, &a);
+    if (alias) {
+        a.alias = (struct ok_der) { (const uint8_t *) alias, strlen (alias) };
+        a.has_alias = 1;
+    }
+    if (clear_trust)
+        a.has_trust = 0;
+    if (clear_reject)
+        a.has_reject = 0;
+    if (a.has_trust)
+        ok_put (&t, a.trust.p, a.trust.n);
+    if (a.has_reject)
+        ok_put (&r, a.reject.p, a.reject.n);
+    ok_put (&t, trust->p, trust->n);
+    ok_put (&r, reject->p, reject->n);
+    a.has_trust |= trust->n > 0;
+    a.has_reject |= reject->n > 0;
+    a.trust = (struct ok_der) { t.p, t.n };
+    a.reject = (struct ok_der) { r.p, r.n };
+    ox_aux_write (&b, &a);
+    ok_free (&c->aux);
+    ok_free (&t);
+    ok_free (&r);
+    c->aux = b;
+}
 
 static int
 oz_run (struct oz_state *z)
 {
     struct { int what; const char *argument; } shown[64];
     struct oz_view view = { .names = OX_DEFAULT };
+    const char *alias = NULL;
+    int trusted = 0, damage = 0, clear_trust = 0, clear_reject = 0;
     const char *in = NULL, *out = NULL, *host = NULL, *mail = NULL, *ip = NULL, *key = NULL, *forced = NULL, *ca = NULL, *ca_key = NULL,
                *ca_serial = NULL, *subject = NULL, *issuer = NULL, *extfile = NULL, *section = NULL, *pass_in = NULL;
     int option, in_form = OF_ANY, out_form = OF_PEM, noout = 0, n_shown = 0, check_end = 0, status = 1, req = 0, new = 0, to_request = 0,
@@ -226,6 +264,25 @@ oz_run (struct oz_state *z)
         case OZ_CHECKHOST: host = os_opt.arg; break;
         case OZ_CHECKEMAIL: mail = os_opt.arg; break;
         case OZ_CHECKIP: ip = os_opt.arg; break;
+        case OZ_TRUSTOUT: trusted = 1; break;
+        case OZ_BADSIG: damage = 1; break;
+        case OZ_SETALIAS: alias = os_opt.arg; trusted = 1; break;
+        case OZ_CLRTRUST: clear_trust = 1; break;
+        case OZ_CLRREJECT: clear_reject = 1; break;
+        case OZ_ADDTRUST:
+        case OZ_ADDREJECT: {
+            struct ok_buf oid = { 0 };
+            struct ok_buf *to = option == OZ_ADDTRUST ? &z->trust : &z->reject;
+            if (oa_oid_bytes (os_opt.arg, &oid) < 0) {
+                ok_free (&oid);
+                fprintf (stderr, "%s: Invalid %s object value %s\n", os_prog, option == OZ_ADDTRUST ? "trust" : "reject", os_opt.arg);
+                return os_usage ();
+            }
+            ok_put_tlv (to, OK_OID, oid.p, oid.n);
+            ok_free (&oid);
+            trusted = 1;
+            break;
+        }
         case OZ_REFUSED:
         case OZ_REFUSED_VALUE:
             fprintf (stderr, "%s: %s is not supported\n", os_prog, os_opt.argv[os_opt.at - 1 - (option == OZ_REFUSED_VALUE)]);
@@ -443,6 +500,10 @@ oz_run (struct oz_state *z)
             return 1;
         c = &z->made;
     }
+    if (c == &z->made && z->input.n && z->input.c->aux.n)
+        ok_put (&z->made.aux, z->input.c->aux.p, z->input.c->aux.n);
+    if (alias || clear_trust || clear_reject || z->trust.n || z->reject.n)
+        oz_set_aux (c, alias, clear_trust, clear_reject, &z->trust, &z->reject);
     if (to_request && !noout && (out_form == OF_DER || out_form == OF_PEM))
         om_write_request (&z->output, out_form == OF_DER, 0);
     for (int i = 0; i < n_shown; i++)
@@ -450,6 +511,8 @@ oz_run (struct oz_state *z)
             fputs ("Error getting public key\n", stderr);
             return 1;
         }
+    if (damage && c->signature.n)
+        ((uint8_t *) c->signature.p)[c->signature.n - 1] ^= 1;
     status = 0;
     for (int i = 0; i < n_shown; i++)
         oz_show (c, shown[i].what, shown[i].argument, &view);
@@ -474,7 +537,14 @@ oz_run (struct oz_state *z)
         ;                               /* written before the rest */
     else if (out_form == OF_DER)
         fwrite (c->der.p, 1, c->der.n, os_out);
-    else
+    else if (trusted) {
+        struct ok_buf both = { 0 };
+        ok_put (&both, c->der.p, c->der.n);
+        if (c->aux.n)
+            ok_put (&both, c->aux.p, c->aux.n);
+        ok_write_pem ("TRUSTED CERTIFICATE", NULL, &both);
+        ok_free (&both);
+    } else
         ok_write_pem ("CERTIFICATE", NULL, &c->der);
     return status;
 }
@@ -506,6 +576,8 @@ os_x509 (void)
     ok_free (&z.bytes);
     ok_free (&z.signer_spki);
     ok_free (&z.dates);
+    ok_free (&z.trust);
+    ok_free (&z.reject);
     om_forget (z.password);
     free (z.sign_options);
     return status;

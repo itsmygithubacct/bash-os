@@ -41,7 +41,7 @@ or_store_one (struct or_store *s, int indent, int n, const char *label, const st
     struct ol_crl list;
     struct ok_key key;
     int only = s->only, any = !*label;
-    if ((any || ox_is_cert_label (label)) && !ox_cert_parse (&cert, der->p, der->n, *label == 'T')) {
+    if ((any || ox_is_cert_label (label)) && !ox_cert_parse (&cert, der->p, der->n, *label == 'T' ? 2 : 0)) {
         if (only && only != OST_CERTS) {
             ox_free (&cert);
             return 2;

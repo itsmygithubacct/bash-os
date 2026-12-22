@@ -553,7 +553,7 @@ ov_error_text (int error)
         { 36, "unhandled critical CRL extension" }, { 44, "different CRL scope" }, { 54, "CRL path validation error" }, { 9, "certificate is not yet valid" },
         { 10, "certificate has expired" }, { 18, "self-signed certificate" }, { 19, "self-signed certificate in certificate chain" },
         { 20, "unable to get local issuer certificate" }, { 22, "certificate chain too long" },
-        { 25, "path length constraint exceeded" }, { 26, "unsuitable certificate purpose" },
+        { 25, "path length constraint exceeded" }, { 26, "unsuitable certificate purpose" }, { 28, "certificate rejected" },
         { 32, "key usage does not include certificate signing" }, { 34, "unhandled critical extension" }, { 41, "invalid or inconsistent certificate extension" },
         { 47, "permitted subtree violation" }, { 48, "excluded subtree violation" }, { 49, "name constraints minimum and maximum not supported" },
         { 51, "unsupported name constraint type" }, { 53, "unsupported or invalid name syntax" }, { 62, "hostname mismatch" },
@@ -671,6 +671,7 @@ ov_find_trusted (struct ov_store *s, const struct ov_chain *chain, const struct 
         /* Keep a copy of the one that is wanted. */
         struct ox_cert copy;
         if (!ox_cert_parse (&copy, x->der.p, x->der.n, 0)) {
+            ok_put (&copy.aux, x->aux.p, x->aux.n);
             more->c[more->n] = copy;
             x = &more->c[more->n++];
         }
@@ -706,12 +707,28 @@ ov_find_named (struct ov_store *s, struct ok_der name, struct ox_cert *c)
     return found;
 }
 
+/* Is C in LIST? Then its trust settings are those of the one there. */
 static int
-ov_is_trusted (struct ov_store *s, const struct ox_cert *c)
+ov_in_list (const struct ox_list *list, struct ox_cert *c)
 {
-    for (int i = 0; i < s->certs.n; i++)
-        if (s->certs.c[i].der.n == c->der.n && !memcmp (s->certs.c[i].der.p, c->der.p, c->der.n))
-            return 1;
+    for (int i = 0; i < list->n; i++) {
+        const struct ox_cert *x = &list->c[i];
+        if (x->der.n != c->der.n || memcmp (x->der.p, c->der.p, c->der.n))
+            continue;
+        if (x != c) {
+            ok_free (&c->aux);
+            ok_put (&c->aux, x->aux.p, x->aux.n);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int
+ov_is_trusted (struct ov_store *s, struct ox_cert *c)
+{
+    if (ov_in_list (&s->certs, c))
+        return 1;
     struct ov_store extra = *s;
     int found = 0;
     memset (&extra.certs, 0, sizeof extra.certs);
@@ -724,10 +741,45 @@ ov_is_trusted (struct ov_store *s, const struct ox_cert *c)
             fclose (f);
         }
     }
-    for (int i = 0; i < extra.certs.n && !found; i++)
-        found = extra.certs.c[i].der.n == c->der.n && !memcmp (extra.certs.c[i].der.p, c->der.p, c->der.n);
+    found = ov_in_list (&extra.certs, c);
     ox_list_free (&extra.certs);
     return found;
+}
+
+static int
+ov_has_use (struct ok_der list, const char *use)
+{
+    struct ok_der oid;
+    char number[300];
+    while (list.n && !ok_take (&list, OK_OID, &oid)) {
+        oa_oid_number (oid, number, sizeof number);
+        if (!strcmp (number, "2.5.29.37.0") || !strcmp (number, use))
+            return 1;
+    }
+    return 0;
+}
+
+/* What the trust settings of a certificate from the store say of the purpose:
+   1 when it ends a chain, -1 when it is rejected, 0 when they say nothing. */
+static int
+ov_trust (const struct ox_cert *c, int purpose)
+{
+    const char *use = "2.5.29.37.0";
+    struct ox_aux a;
+    switch (purpose) {
+    case OV_SSL_CLIENT: use = "1.3.6.1.5.5.7.3.2"; break;
+    case OV_SSL_SERVER: case OV_NS_SSL_SERVER: use = "1.3.6.1.5.5.7.3.1"; break;
+    case OV_MAIL_SIGN: case OV_MAIL_ENCRYPT: use = "1.3.6.1.5.5.7.3.4"; break;
+    case OV_CODE: use = "1.3.6.1.5.5.7.3.3"; break;
+    case OV_TIME: use = "1.3.6.1.5.5.7.3.8"; break;
+    case OV_CRL_SIGN: case OV_OCSP: return 0;
+    default: break;
+    }
+    if (!c->aux.n || ox_aux_read ((struct ok_der) { c->aux.p, c->aux.n }, &a) < 0)
+        return 0;
+    if (a.has_reject && ov_has_use (a.reject, use))
+        return -1;
+    return !a.has_trust ? 0 : ov_has_use (a.trust, use) ? 1 : -1;
 }
 
 static void
@@ -750,7 +802,10 @@ ov_build (struct ov_chain *chain, struct ov_store *s, const struct ox_list *betw
             trusted = 1;
             chain->untrusted--;
         }
-        if (trusted && (top || r->partial))
+        int trust = trusted ? ov_trust (chain->c[last], r->purpose) : 0;
+        if (trust < 0)
+            return ov_error (chain, r, last, 28);
+        if (trust || (trusted && (top || r->partial)))
             return 1;
         if (top)
             return ov_error (chain, r, last, last ? 19 : 18);
@@ -1144,6 +1199,7 @@ enum { OZ_IN = 10, OZ_INFORM, OZ_OUT, OZ_OUTFORM, OZ_NOOUT, OZ_NOCERT, OZ_PASSIN
        OZ_CHECKEMAIL, OZ_CHECKIP, OZ_REQ, OZ_NEW, OZ_TOREQ, OZ_KEY, OZ_KEYFORM, OZ_FORCE, OZ_CA, OZ_CAKEY, OZ_CAKEYFORM, OZ_CASERIAL,
        OZ_CREATE, OZ_SETSERIAL, OZ_DAYS, OZ_FROM, OZ_UNTIL, OZ_PRESERVE, OZ_SETSUBJECT, OZ_SETISSUER, OZ_EXTFILE, OZ_EXTENSIONS, OZ_COPY,
        OZ_CLREXT, OZ_SIGOPT, OZ_NOTHING, OZ_NOTHING_VALUE, OZ_REFUSED, OZ_REFUSED_VALUE,
+       OZ_TRUSTOUT, OZ_SETALIAS, OZ_CLRTRUST, OZ_CLRREJECT, OZ_ADDTRUST, OZ_ADDREJECT, OZ_BADSIG,
        /* What follows is shown in the order of the options. */
        OZ_TEXT, OZ_SUBJECT, OZ_ISSUER, OZ_SERIAL, OZ_NEXT_SERIAL, OZ_START, OZ_END, OZ_DATES, OZ_FINGERPRINT, OZ_PUBKEY, OZ_MODULUS, OZ_EMAIL,
        OZ_HASH, OZ_HASH_OLD, OZ_ISSUER_HASH, OZ_ISSUER_HASH_OLD, OZ_OCSPID, OZ_OCSP_URI, OZ_ALIAS, OZ_PURPOSE, OZ_EXT };
@@ -1366,7 +1422,14 @@ oz_show (const struct ox_cert *c, int what, const char *argument, const struct o
     case OZ_ISSUER_HASH_OLD: fprintf (os_out, "%08lx\n", ox_name_hash (c->issuer, c->issuer_all, 1)); break;
     case OZ_OCSPID: oz_show_ids (c); break;
     case OZ_OCSP_URI: oz_show_ocsp (c); break;
-    case OZ_ALIAS: fputs ("<No Alias>\n", os_out); break;
+    case OZ_ALIAS: {
+        struct ox_aux aux;
+        if (c->aux.n && !ox_aux_read ((struct ok_der) { c->aux.p, c->aux.n }, &aux) && aux.has_alias)
+            fprintf (os_out, "%.*s\n", (int) aux.alias.n, (const char *) aux.alias.p);
+        else
+            fputs ("<No Alias>\n", os_out);
+        break;
+    }
     case OZ_PURPOSE: oz_show_purposes (c); break;
     case OZ_EXT: oz_show_some (c, argument, v->parts); break;
     default: break;
