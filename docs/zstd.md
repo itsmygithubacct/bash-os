@@ -63,6 +63,9 @@ disables the updates. `-qq` remains silent even with `--progress`.
 It writes a header when creating the file. Skippable frames and the other
 codecs produce no rows. Durations and throughput measure this run.
 
+A bare `-p` prompts after processing and reads one byte from stdin, if
+available. A number immediately after `-p` suppresses that request.
+
 Testing checks the same frames and discards the decoded bytes. Among
 `-d`, `-z`, `-l` and `-t`, the last operation wins, even inside a single
 short option group.

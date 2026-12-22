@@ -37,7 +37,8 @@
     "Require explicit force for terminal input and an explicit request for compressed output on a terminal.",
     "Reject unknown option letters after a compression level, also in decoder groups.",
     "Report CPU-dependent default worker counts and handle ZSTD_NBTHREADS in test mode.",
-    "Parse decoder switches after counts with or without a size suffix."
+    "Parse decoder switches after counts with or without a size suffix.",
+    "Honor the single-byte completion prompt selected by a bare -p."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -881,6 +882,18 @@
         "zstd"
       ],
       "script": "printf 'group\\n' | /usr/bin/zstd -qc --format=xz > data.xz\nzstd -M128MiBdc data.xz\nzstd -M1KT0dc data.xz\nzstd -dMct data.xz\nzstd -di2e3B4Ksc data.xz\nzstd -eicdnSP30 data.xz\nstatus=0\nzstd -qM5000Mdc data.xz || status=$?\n[[ $status == 1 ]]\nzstd -qdcM1MBx data.xz",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "decode-pause",
+      "kind": "parity",
+      "purpose": "Keep the prompt after summaries, read just one byte and distinguish a numeric argument from an option group.",
+      "requires": [
+        "zstd",
+        "cat"
+      ],
+      "script": "printf 'pause\\n' | /usr/bin/zstd -qc --format=lz4 > input\nprintf 'ABC\\n' > keys\n{ zstd -dpc input; cat; } < keys\nzstd -dp0c input\nzstd -p1Kdc input\nzstd -tqp input < /dev/null\nzstd -tdc input\nzstd -dcp missing < /dev/null",
       "expected_status": 1,
       "stderr": "exact"
     }

@@ -85,6 +85,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd -p` prompts on completion, including after a decoder error. The numeric form leaves stdin untouched.
 - `zstd -M128MiBdc` and other short option groups keep parsing after a size, with the same overflow check as the long options.
 - `zstd -tvv` derives the default worker count from the machine and honors `ZSTD_NBTHREADS` when no thread option overrides it.
 - Two grouped-option checks for `zstd -q -0x` now compare the exact diagnostic, status and empty stdout with Debian zstd 1.5.7.

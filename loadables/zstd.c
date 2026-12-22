@@ -111,7 +111,7 @@ static int zs_display = 2;
    wrote, the run's totals, and how many inputs the run has. */
 static unsigned long long zs_last_in, zs_last_out, zs_tot_in, zs_tot_out;
 static int zs_tot_files, zs_nfiles, zs_passed;
-static int zs_progress, zs_current;
+static int zs_progress, zs_current, zs_pause;
 static double zs_next_update;
 
 /* The files of this run: the operands, less the symbolic links zstd skips
@@ -1744,6 +1744,7 @@ static int
 zs_u32 (const char *p, unsigned *out)
 {
   int error = zs_count (p, out, NULL);
+  if (error) zs_pause = 0;  /* A fatal numeric error bypasses -p. */
   if (error == 1)
     fprintf (stderr, "error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed \n");
   if (error == 2)
@@ -1848,6 +1849,7 @@ zs_help (void)
           "  -C, --[no-]check  write or verify zstd checksums\n"
           "  --trace FILE      append zstd frame statistics to FILE\n"
           "  --[no-]progress   turn decoder progress messages on or off\n"
+          "  -p                prompt and read one byte on completion\n"
           "  -q, -v            fewer or more messages\n"
           "  -T#, --threads=#, --single-thread  choose the requested worker count\n"
           "  -h, -H, --help    this help\n"
@@ -2006,7 +2008,7 @@ zs_run (WORD_LIST *list, int cat_mode)
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
-  zs_display = 2;
+  zs_display = 2; zs_pause = 0;
   zs_tot_in = zs_tot_out = 0; zs_tot_files = 0; zs_nfiles = 0;
   /* ZSTD_CLEVEL: the default level, below the command line's. */
   const char *env_level = cat_mode ? NULL : getenv ("ZSTD_CLEVEL");
@@ -2246,15 +2248,18 @@ zs_run (WORD_LIST *list, int cat_mode)
           case '0': case '1': case '2': case '3': case '4':
           case '5': case '6': case '7': case '8': case '9':
           case 'b': case 'e': case 'i': case 'B': case 'T': case 'M':
-          case 'P': case 's':
+          case 'P': case 's': case 'p':
             {
               /* Stop after the count and its optional suffix. In
                  -M1MiBdc, d and c are still separate options. */
+              if (*p == 'p' && (p[1] < '0' || p[1] > '9'))
+                { zs_pause = 1; break; }
               int level = *p >= '0' && *p <= '9';
               const char *end;
               unsigned value;
               if (zs_count (p + !level, &value, &end))
                 {
+                  zs_pause = 0;
                   fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
                   return EXECUTION_FAILURE;
                 }
@@ -2469,6 +2474,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
   int status = zs_run (list, cat_mode);
   if (zs_trace) { fclose (zs_trace); zs_trace = NULL; }
+  if (zs_pause && status <= 1)
+    {
+      char c;
+      fflush (stdout);
+      fprintf (stderr, "Press enter to continue... \n");
+      while (read (STDIN_FILENO, &c, 1) < 0 && errno == EINTR) QUIT;
+    }
   return status;
 }
 
@@ -2510,6 +2522,7 @@ char *zstd_doc[] = {
   "  -k, --rm     keep (the default) or remove the source after success",
   "  --trace FILE   append native frame statistics to FILE",
   "  --[no-]progress  turn decoder progress messages on or off",
+  "  -p           prompt and read one byte on completion",
   "  -q, -v       quieter or more verbose. Each finished file is reported",
   "               on stderr (one total for several; with -c only with -v);",
   "               -q prints only errors",
