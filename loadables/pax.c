@@ -2568,7 +2568,13 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             free(smap.v); pax_meta_free(&eff); no_dir = 1; rc = EXECUTION_FAILURE; break;
         }
         if(options->compare){
-            if(verbose) printf("%s%s\n", name, typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
+            if(verbose && options->verify) fputs("Verify ", stdout);
+            if(verbose > 1 && options->verify) {
+                char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
+                if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
+                tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, name, ql, &ugswidth);
+                free(qn); free(ql);
+            } else if(verbose) printf("%s%s\n", name, typeflag == '5' && *name && name[strlen(name)-1] != '/' ? "/" : "");
             if(options->tar_mode && !options->absolute_names){
                 name = tar_safe_name(&prefixes, &prefixes_len, name, 0);
                 if(typeflag == '1') ln = tar_safe_name(&prefixes, &prefixes_len, ln, 1);

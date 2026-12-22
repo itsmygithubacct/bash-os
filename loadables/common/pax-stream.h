@@ -82,7 +82,7 @@ struct bashos_pax_read_options {
        lines on stdout and counting them in *differences (a missing file
        counts too, after its warning). dereference (tar -h) compares what
        a symlink points to. */
-    int compare, dereference;
+    int compare, verify, dereference;
     int *differences;
     struct bashos_pax_scan *scan;
     /* incremental (tar -G, or -g on list/extract): a directory member's

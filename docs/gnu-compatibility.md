@@ -390,6 +390,10 @@ file against all stored copies. It adds missing files and files newer than
 all their copies. It still searches a directory already in the archive
 for new or changed entries. POSIX archives retain fractional seconds.
 
+Use `-W` or `--verify` with a named uncompressed output to compare all
+members with their files after creating, appending, updating or joining.
+A difference gives status 1. An archive error gives status 2.
+
 For an uncompressed archive, `tar -A` (`--catenate` or `--concatenate`) joins
 complete archives. Use `tar -itf` to list across their end markers.
 `tar --delete` removes named members, including local long-name records.

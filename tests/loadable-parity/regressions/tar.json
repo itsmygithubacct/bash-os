@@ -23,7 +23,8 @@
     "Join complete archives, read past their end blocks, filter deletions and keep the original on failed edits.",
     "Append with short, long and traditional syntax. Check duplicate names, positional directory changes, archive formats and safety on failure.",
     "Update compares all versions by modification time, including PAX fractions, and descends through archived directories.",
-    "Repeated names and transformed stored names are matched against pending update operands."
+    "Repeated names and transformed stored names are matched against pending update operands.",
+    "Verify named uncompressed archives after writing, including old members on update."
   ],
   "exclusions": [
     "Sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
@@ -1707,6 +1708,30 @@
       "script": "echo a > a; echo b > b; touch -d @1200000000 a b\ntar cf A a; tar uvf A a a; tar tf A\ntar cf B a; tar --update -vf B --transform=s/a/b/ b; tar tf B\ntar cf C b; tar --update -vf C --transform=s/a/b/ a; tar tf C\nrm A B C",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "verify-edits",
+      "kind": "parity",
+      "purpose": "-W compares all stored versions with disk, even after an empty update, and reports differences separately from I/O errors.",
+      "requires": [
+        "tar",
+        "touch",
+        "rm"
+      ],
+      "script": "echo first > a; echo other > b\ntouch -d @1200000000 a b\ntar -cWvf X a\ntar -rvWf X b\ntar --verify --update -vf X b\necho changed > a; touch -d @1200000000 a\ntar -uWvf X b || echo \"status=$?\"\ntar cf Y b; tar -AWvf X Y || echo \"status=$?\"\ntar tf X; rm X Y",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify-errors",
+      "kind": "parity",
+      "purpose": "Verification requires a seekable uncompressed output.",
+      "requires": [
+        "tar"
+      ],
+      "script": "echo a > a\ntar -Wrf - a || echo \"status=$?\"\ntar --verify -uzf A a || echo \"status=$?\"\ntar -cWf - a || echo \"status=$?\"\ntar -Wtf A || echo \"status=$?\"\ntar -r --verify=1 -f A a || echo \"status=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
