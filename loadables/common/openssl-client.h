@@ -460,8 +460,10 @@ osc_run (struct osc_client *c, char *host, const char *port)
     const char *sni = a[OSC_SERVERNAME], *alpn[256] = { NULL };
     unsigned char ip[16];
     int suites[128] = { 0 };
-    if (!sni && !a[OSC_NOSERVERNAME] && !ov_ip (host, ip))
-        sni = host;
+    /* A name without a dot inside, or of digits, is not sent, as in OpenSSL. */
+    const char *dot = host ? strrchr (host, '.') : NULL;
+    if (!sni && !a[OSC_NOSERVERNAME] && (!host || (dot && dot[1] && host[strspn (host, "0123456789.")] && !ov_ip (host, ip))))
+        sni = host ? host : "localhost";
     if (psa_crypto_init () != PSA_SUCCESS ||
         mbedtls_ssl_config_defaults (&c->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT))
         goto setup_error;
@@ -628,7 +630,7 @@ os_s_client (void)
             port = end + 1;
     }
     if (!host || !*host)
-        host = a[OSC_HOST] && *a[OSC_HOST] ? a[OSC_HOST] : "localhost";
+        host = a[OSC_HOST] && *a[OSC_HOST] ? a[OSC_HOST] : NULL;    /* this computer, without asking for its address */
     if (strchr (port, ':'))
         goto malformed;
     mbedtls_ssl_init (&c.ssl);
