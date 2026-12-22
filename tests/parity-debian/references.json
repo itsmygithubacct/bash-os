@@ -3670,6 +3670,26 @@
         "e2fsprogs"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "badblocks"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "filefrag"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

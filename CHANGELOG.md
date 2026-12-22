@@ -48,6 +48,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `modinfo`, as in kmod 34: shows the fields, parameters and signature of kernel modules, by file, name or alias, also of packed and built-in ones.
 - Command `depmod`, as in kmod 34: writes `modules.dep`, the alias, symbol and other lists of kernel modules and their index files, byte for byte as Debian does.
 - Commands `dumpe2fs` and `e2label`, as in e2fsprogs 1.47: show the superblock, journal and block groups of ext2, ext3 and ext4 filesystems, and show or change their label.
+- Command `filefrag`, as in e2fsprogs 1.47: show in how many pieces files lie on the disk.
+- Command `badblocks`, as in e2fsprogs 1.47: look for blocks that cannot be read or written; `-w` prints the right numbers of blocks whose content differs.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `mount` and `umount`: attach, detach and list file systems with the options, `/etc/fstab`, bind mounts, propagation and messages of Debian's; `bashmount` still works.
 - Commands `unshare` and `nsenter`: run a program in new namespaces or in those of a process.

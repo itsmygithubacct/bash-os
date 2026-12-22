@@ -336,7 +336,7 @@ de_main (int argc, char **argv)
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
     bos_getopt_init (&g, "dumpe2fs", "bfghimxVo:", none, words);
-    g.no_hint = 1;
+    g.no_hint = g.short_only = 1;
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c)
         {

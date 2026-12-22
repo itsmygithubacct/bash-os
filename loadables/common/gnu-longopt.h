@@ -49,6 +49,7 @@ typedef struct
     int ended;                          /* "--" seen, or POSIXLY_CORRECT stop */
     int no_hint;                        /* the caller prints the help hint */
     int silent;                         /* ... and the diagnostics too */
+    int short_only;                     /* as getopt(3): no long options at all */
     int posix;
     int long_only;                      /* "-name" is "--name", as for getopt_long_only */
     char **operands;                    /* operands, in order; NULL-terminated */
@@ -217,7 +218,8 @@ bos_getopt_next (bos_getopt *g)
                 g->ended = 1;
                 continue;
             }
-            return bos_getopt_long (g, word);
+            if (!g->short_only)
+                return bos_getopt_long (g, word);
         }
         if (g->long_only)
             return bos_getopt_long (g, word);

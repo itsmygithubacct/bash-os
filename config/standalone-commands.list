@@ -68,6 +68,8 @@ wget
 make
 openssl
 logger
+badblocks
+filefrag
 e2label
 dumpe2fs
 lsmod

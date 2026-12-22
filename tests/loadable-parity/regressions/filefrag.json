@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "filefrag",
+  "reference": "The same script runs with the filefrag of the package e2fsprogs 1.47.2 of Debian 13.",
+  "coverage": [
+    "Files with no and one extent, several files, options, wrong use."
+  ],
+  "exclusions": [
+    "Physical places differ from run to run; tests/ext-tools-smoke.py compares them on the same files.",
+    "The help is worded differently."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Wrong use, versions, files without extents.",
+      "requires": [
+        "filefrag"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; }\n: > empty; for o in '' -V -Vv -Z --bogus '-b4G empty' '-b2147483648 empty' nosuch 'nosuch empty' '/dev/null'; do t filefrag $o; done; rm -f empty .o .e\n"
+    }
+  ]
+}
