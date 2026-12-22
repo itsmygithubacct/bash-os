@@ -248,6 +248,9 @@
 #define MBEDTLS_ECP_LIGHT
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
 #define MBEDTLS_ECP_DP_SECP384R1_ENABLED
+/* P-521 is for keys and certificates (openssl). TLS does not offer it, as
+ * PSA_WANT_ECC_SECP_R1_521 stays off. */
+#define MBEDTLS_ECP_DP_SECP521R1_ENABLED
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 #define MBEDTLS_ECDH_C
 #define MBEDTLS_ECDSA_C

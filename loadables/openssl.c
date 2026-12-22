@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /* openssl — digests, message authentication, encryption, base64, random
-   data, password hashes and primes from the command line. Written for bash-os
+   data, password hashes, primes and keys from the command line. Written for bash-os
    from the manual pages, the standards and the observed behaviour of OpenSSL
    3.5; no code is copied from it.
 
    The work is done in a child process, which takes keys and passwords with
    it when it ends. Digests are in openssl-digest.h, ciphers in
-   openssl-cipher.h. */
+   openssl-cipher.h, keys in openssl-key.h and openssl-key-commands.h. */
 #include <config.h>
 #ifndef MBEDTLS_ALLOW_PRIVATE_ACCESS
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS 1
@@ -54,7 +54,8 @@ static char os_command[64];
 /* ---- options ---- */
 
 /* An option of a command. TYPE is 0 without a value, 's' with one, 'p' with a
-   number above zero, 'n' with one of zero or more; TEXT is for the help. */
+   number above zero, 'n' with one of zero or more, 'f' with the form of a
+   file and 'F' with PEM or DER only; TEXT is for the help. */
 struct os_option { const char *name; int id; char type; const char *text; };
 
 enum { OS_END = -1, OS_WRONG = -2, OS_HELP = 1, OS_OTHER = 2 };
@@ -81,6 +82,23 @@ os_number (const char *text, long *out)
     return 0;
 }
 
+/* The form of a file that TEXT names: 0 for one that is neither PEM nor DER,
+   which only stands for the form of the input. */
+static int
+os_form (const char *text, int only_two, const char *option, long *out)
+{
+    static const char others[] = "bBtThHeEmMsSnN";
+    *out = !strcmp (text, "PEM") || !strcmp (text, "pem") || !strcmp (text, "P") || !strcmp (text, "p") ? 1
+        : *text == 'D' || *text == 'd' ? 2 : 0;
+    int known = *out || (*text && strchr (others, *text)) || !strcasecmp (text, "P12") || !strcasecmp (text, "PKCS12") ||
+                !strcasecmp (text, "PVK");
+    if (known && (*out || !only_two))
+        return 0;
+    fprintf (stderr, "%s: Bad format \"%s\"%s\n%s: Invalid format \"%s\" for option -%s\n", os_prog, text,
+             known ? "; must be one of:  pem der" : "", os_prog, text, option);
+    return -1;
+}
+
 /* The next option. An unknown one is OS_OTHER when the command takes names of
    digests or ciphers there. */
 static int
@@ -101,6 +119,7 @@ os_next (const struct os_option *options, int others)
         size_t n = strlen (o->name);
         if (strncmp (o->name, name, n) || (name[n] && !(name[n] == '=' && o->type)))
             continue;
+        os_opt.arg = NULL;
         if (!o->type)
             return o->id;
         if (name[n])
@@ -112,7 +131,12 @@ os_next (const struct os_option *options, int others)
             os_usage ();
             return OS_WRONG;
         }
-        if (o->type != 's') {
+        if (o->type == 'f' || o->type == 'F') {
+            if (os_form (os_opt.arg, o->type == 'F', o->name, &os_opt.number) < 0) {
+                os_usage ();
+                return OS_WRONG;
+            }
+        } else if (o->type != 's') {
             if (os_number (os_opt.arg, &os_opt.number) < 0) {
                 os_usage ();
                 return OS_WRONG;
@@ -142,7 +166,8 @@ os_help (const struct os_option *options, const char *operands, const char *what
     for (const struct os_option *o = options; o->name; o++)
         if (o->text) {
             char left[40];
-            snprintf (left, sizeof left, "-%s%s", o->name, !o->type ? "" : o->type == 's' ? " val" : " int");
+            snprintf (left, sizeof left, "-%s%s", o->name, !o->type ? "" : o->type == 's' ? " val" : o->type == 'p' || o->type == 'n' ? " int"
+                      : " form");
             printf (" %-19s %s\n", left, o->text);
         }
     return 0;
@@ -228,8 +253,11 @@ os_hex (const char *text, size_t *n)
             continue;
         }
         int high = os_hex_digit (text[0]), low = high < 0 ? -1 : os_hex_digit (text[1]);
-        if (low < 0)
+        if (low < 0) {
+            explicit_bzero (out, *n);
+            free (out);
             return NULL;
+        }
         out[(*n)++] = high << 4 | low;
         text += 2;
     }
@@ -475,6 +503,27 @@ os_read (uint8_t *out, size_t n)
     }
     return got;
 }
+
+/* A number without zeros before it. */
+static int
+os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
+{
+    size_t n = 0;
+    mbedtls_mpi_write_string (x, radix, NULL, 0, &n);
+    char *text = xmalloc (n + 4), *p = text;
+    if (mbedtls_mpi_write_string (x, radix, text, n + 4, &n)) {
+        free (text);
+        return -1;
+    }
+    while (*p == '0' && p[1])
+        p++;
+    fputs (p, to);
+    free (text);
+    return 0;
+}
+
+#include "openssl-key.h"
+#include "openssl-key-commands.h"
 
 /* ---- enc ---- */
 
@@ -819,7 +868,8 @@ os_enc (void)
 
 /* ---- dgst ---- */
 
-enum { OG_C = 10, OG_R, OG_OUT, OG_HEX, OG_BINARY, OG_XOFLEN, OG_HMAC, OG_MAC, OG_MACOPT, OG_LIST, OG_NOTHING };
+enum { OG_C = 10, OG_R, OG_OUT, OG_HEX, OG_BINARY, OG_XOFLEN, OG_HMAC, OG_MAC, OG_MACOPT, OG_LIST, OG_SIGN, OG_VERIFY, OG_PRVERIFY,
+       OG_SIGNATURE, OG_SIGOPT, OG_KEYFORM, OG_PASSIN, OG_NOTHING };
 
 static const struct os_option os_dgst_options[] = {
     { "c", OG_C, 0, "Colons between the bytes" }, { "r", OG_R, 0, "One line for each file as sha256sum writes it" },
@@ -828,9 +878,15 @@ static const struct os_option os_dgst_options[] = {
     { "xoflen", OG_XOFLEN, 'p', "How many bytes shake128 and shake256 make" },
     { "hmac", OG_HMAC, 's', "An HMAC with this key" }, { "mac", OG_MAC, 's', "This kind of MAC: HMAC or CMAC" },
     { "macopt", OG_MACOPT, 's', "For -mac: key:TEXT, hexkey:HEX or cipher:NAME" },
+    { "sign", OG_SIGN, 's', "Sign the digest with the private key in this file" },
+    { "verify", OG_VERIFY, 's', "Check a signature with the public key in this file" },
+    { "prverify", OG_PRVERIFY, 's', "Check a signature with the private key in this file" },
+    { "signature", OG_SIGNATURE, 's', "The signature to check" },
+    { "sigopt", OG_SIGOPT, 's', "NAME:VALUE, such as rsa_padding_mode:pss" },
+    { "keyform", OG_KEYFORM, 'f', "The form of the key: PEM or DER" },
+    { "passin", OG_PASSIN, 's', "Where the password of the key comes from" },
     { "list", OG_LIST, 0, "List the digests" }, { "d", OG_NOTHING, 0, NULL }, { "debug", OG_NOTHING, 0, NULL },
-    { "engine_impl", OG_NOTHING, 0, NULL }, { "passin", OG_NOTHING, 's', NULL }, { "keyform", OG_NOTHING, 's', NULL },
-    { "rand", OG_NOTHING, 's', NULL }, { NULL, 0, 0, NULL }
+    { "engine_impl", OG_NOTHING, 0, NULL }, { "rand", OG_NOTHING, 's', NULL }, { NULL, 0, 0, NULL }
 };
 
 /* CMAC, RFC 4493, with any of the block ciphers. */
@@ -954,17 +1010,104 @@ os_sum_input (const struct od_digest *digest, const struct os_mac *mac, long len
     return digest->size ? digest->size : length;
 }
 
+/* What dgst is to sign or verify, and how. */
+struct os_signing {
+    int work, form, n_options, hex, colons, coreutils;
+    const char *key, *passin, *signature, *out;
+    char **options;
+    const struct od_digest *digest;     /* NULL when none was named */
+};
+
+static int
+os_sign (struct os_signing *s)
+{
+    char *password;
+    struct ok_key k;
+    struct ok_buf data = { 0 }, sig = { 0 };
+    int status = 1;
+    if (ok_passwords (s->passin, NULL, &password, NULL, "Error getting password") < 0 || os_open_out (s->out) < 0 ||
+        ok_load (&k, s->key, s->form, s->work == OG_VERIFY, password, s->work == OG_VERIFY ? "public key" : "") < 0)
+        return 1;
+    struct ok_use use = { .padding = OP_PKCS1, .salt = s->work == OG_SIGN ? OK_SALT_AUTO_DIGEST : OK_SALT_AUTO };
+    use.digest = k.type == OK_ED25519 ? s->digest : s->digest ? s->digest : od_find ("sha256");
+    if (k.type == OK_X25519 || (k.type == OK_ED25519 && use.digest) ||
+        (use.digest && (!use.digest->size || use.digest->kind == OD_NONE)) || (k.type == OK_RSA && ok_digest_oid (use.digest) == -1)) {
+        fputs ("Error setting context\n", stderr);
+        goto out;
+    }
+    for (int i = 0; i < s->n_options; i++)
+        if (ok_use_option (&use, &k, s->options[i], 0, 0) < 0) {
+            fprintf (stderr, "Signature parameter error \"%s\"\n", s->options[i]);
+            goto out;
+        }
+    if (s->work != OG_SIGN) {
+        FILE *f = fopen (s->signature, "rb");
+        if (!f || ok_read_all (f, &sig) < 0) {
+            fprintf (stderr, "Error %s signature file %s\n", f ? "reading" : "opening", s->signature);
+            goto out;
+        }
+        fclose (f);
+    }
+    const char *name = os_opt.at < os_opt.argc ? os_opt.argv[os_opt.at] : "-";
+    int standard = !strcmp (name, "-");
+    os_in = standard ? stdin : fopen (name, "rb");
+    if (!os_in) {
+        fprintf (stderr, "%s: %s\n", name, strerror (errno));
+        goto out;
+    }
+    uint8_t sum[128];
+    ssize_t n = use.digest ? os_sum_input (use.digest, NULL, 0, sum) : ok_read_all (os_in, &data);
+    if (n < 0) {
+        fprintf (stderr, "Read error in %s\n", standard ? "stdin" : name);
+        goto out;
+    }
+    if (use.digest)
+        ok_put (&data, sum, n);
+    if (s->work != OG_SIGN) {
+        int good = ok_verify (&k, &use, data.p, data.n, sig.p, sig.n);
+        status = good != 1;
+        if (good < 0)
+            fputs ("Error verifying data\n", stderr);
+        else
+            fputs (status ? "Verification failure\n" : "Verified OK\n", os_out);
+        goto out;
+    }
+    if (ok_sign (&k, &use, data.p, data.n, &sig) < 0) {
+        fputs ("Error signing data\n", stderr);
+        goto out;
+    }
+    status = 0;
+    if (!s->hex) {
+        fwrite (sig.p, 1, sig.n, os_out);
+        goto out;
+    }
+    if (!s->coreutils) {
+        if (!standard)
+            fprintf (os_out, "%s%s", ok_type_name (&k), use.digest ? "-" : "");
+        fprintf (os_out, "%s(%s)= ", use.digest ? use.digest->shown : "", standard ? "stdin" : name);
+    }
+    for (size_t i = 0; i < sig.n; i++)
+        fprintf (os_out, "%s%02x", i && s->colons && !s->coreutils ? ":" : "", sig.p[i]);
+    fprintf (os_out, s->coreutils ? " *%s\n" : "\n", standard ? "stdin" : name);
+out:
+    ok_free (&data);
+    ok_free (&sig);
+    ok_key_free (&k);
+    return status;
+}
+
 static int
 os_dgst (void)
 {
-    int colons = 0, coreutils = 0, binary = 0, option, own = strcmp (os_prog, "dgst") != 0;
+    int colons = 0, coreutils = 0, binary = -1, option, own = strcmp (os_prog, "dgst") != 0;
     long length = 0;
     const char *out = NULL, *word = NULL;
     const struct od_digest *digest = own ? od_find (os_prog) : NULL;
     const char *shown = digest ? digest->shown : "SHA256";
     struct os_mac mac = { 0 };
-    char *options[32];
-    int n_options = 0;
+    char *options[32], **sign_options = xmalloc (os_opt.argc * sizeof *sign_options);
+    int n_options = 0, n_sign_options = 0, sign = 0, key_form = OF_ANY;
+    const char *key_name = NULL, *signature = NULL, *passin = NULL;
     while ((option = os_next (os_dgst_options, 1)) != OS_END)
         switch (option) {
         case OS_WRONG: return 1;
@@ -997,6 +1140,11 @@ os_dgst (void)
             if (n_options < 32)
                 options[n_options++] = os_opt.arg;
             break;
+        case OG_SIGN: case OG_VERIFY: case OG_PRVERIFY: sign = option; key_name = os_opt.arg; break;
+        case OG_SIGNATURE: signature = os_opt.arg; break;
+        case OG_SIGOPT: sign_options[n_sign_options++] = os_opt.arg; break;
+        case OG_KEYFORM: key_form = os_opt.number; break;
+        case OG_PASSIN: passin = os_opt.arg; break;
         case OG_NOTHING: break;
         default:
             if (word) {
@@ -1013,6 +1161,26 @@ os_dgst (void)
         }
         shown = digest->shown;
     }
+    if (sign) {
+        if (os_opt.argc - os_opt.at > 1) {
+            fprintf (stderr, "%s: Can only sign or verify one file.\n", os_prog);
+            return 1;
+        }
+        if (sign != OG_SIGN && !signature) {
+            fputs ("No signature to verify: use the -signature option\n", stderr);
+            return 1;
+        }
+        if (mac.kind) {
+            fputs ("MAC and signing key cannot both be specified\n", stderr);
+            return 1;
+        }
+        struct os_signing s = { .work = sign, .key = key_name, .form = key_form, .passin = passin, .signature = signature,
+                                .options = sign_options, .n_options = n_sign_options, .digest = digest, .out = out,
+                                .hex = !binary, .colons = colons, .coreutils = coreutils };
+        return os_sign (&s);
+    }
+    free (sign_options);
+    binary = binary == 1;
     if (!digest)
         digest = od_find ("sha256");
     if (os_open_out (out) < 0)
@@ -1592,21 +1760,6 @@ static const struct os_option os_prime_options[] = {
 };
 
 static int
-os_prime_print (const mbedtls_mpi *x, int radix)
-{
-    size_t n = 0;
-    mbedtls_mpi_write_string (x, radix, NULL, 0, &n);
-    char *text = xmalloc (n + 4), *p = text;
-    if (mbedtls_mpi_write_string (x, radix, text, n + 4, &n))
-        return -1;
-    while (*p == '0' && p[1])
-        p++;
-    fputs (p, stdout);
-    free (text);
-    return 0;
-}
-
-static int
 os_prime_make (long bits, int safe, int hex)
 {
     size_t n = (bits + 7) / 8;
@@ -1634,7 +1787,7 @@ os_prime_make (long bits, int safe, int hex)
         if (!mbedtls_mpi_is_prime_ext (&half, 30, os_random, NULL))
             break;
     }
-    os_prime_print (&x, hex ? 16 : 10);
+    os_number_print (&x, hex ? 16 : 10, stdout);
     putchar ('\n');
     return 0;
 }
@@ -1651,7 +1804,7 @@ os_prime_check (const char *text, int hex)
     }
     int prime = mbedtls_mpi_cmp_int (&x, 1) > 0 &&
                 (!mbedtls_mpi_cmp_int (&x, 2) || !mbedtls_mpi_is_prime_ext (&x, 40, os_random, NULL));
-    os_prime_print (&x, 16);
+    os_number_print (&x, 16, stdout);
     printf (" (%s) %s prime\n", text, prime ? "is" : "is not");
     mbedtls_mpi_free (&x);
     return 0;
@@ -1757,15 +1910,17 @@ os_version (void)
 static int os_list (void);
 
 static const struct { const char *name; int (*run) (void); } os_commands[] = {
-    { "dgst", os_dgst }, { "enc", os_enc }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
-    { "passwd", os_passwd }, { "prime", os_prime }, { "rand", os_rand }, { "version", os_version }, { NULL, NULL }
+    { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc }, { "genpkey", os_genpkey },
+    { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
+    { "passwd", os_passwd }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl }, { "prime", os_prime }, { "rand", os_rand },
+    { "rsa", os_rsa }, { "version", os_version }, { NULL, NULL }
 };
 
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
-    "asn1parse", "ca", "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam", "ec", "ecparam",
-    "engine", "errstr", "fipsinstall", "gendsa", "genpkey", "genrsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
-    "pkey", "pkeyparam", "pkeyutl", "rehash", "req", "rsa", "rsautl", "s_client", "s_server", "s_time", "sess_id",
+    "asn1parse", "ca", "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
+    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
+    "pkeyparam", "rehash", "req", "rsautl", "s_client", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", "verify", "x509", NULL
 };
 
@@ -1801,7 +1956,7 @@ os_list (void)
 {
     int option, per_line = 4, any = 0;
     while ((option = os_next (os_list_options, 0)) != OS_END) {
-        const char *own[16];
+        const char *own[sizeof os_commands / sizeof *os_commands];
         os_command_names (own);
         const char *const *names = option == OL_COMMANDS ? own : option == OL_DIGESTS ? os_digest_commands
             : os_cipher_commands;
@@ -1832,7 +1987,7 @@ os_list (void)
 static int
 os_front_help (void)
 {
-    const char *names[16];
+    const char *names[sizeof os_commands / sizeof *os_commands];
     os_command_names (names);
     puts ("help:\n\nStandard commands");
     os_columns (names, "", 4, 18);
@@ -1932,6 +2087,13 @@ openssl_builtin (WORD_LIST *list)
             argv[argc++] = l->word->word;
         argv[argc] = NULL;
         static char room[65536];
+#ifdef __GLIBC__
+        /* The shell's stream has been in use by lines, and glibc would still
+           send the first piece of output at once after setvbuf. */
+        FILE *fresh = fdopen (STDOUT_FILENO, "w");
+        if (fresh)
+            stdout = fresh;
+#endif
         if (!isatty (STDOUT_FILENO))
             setvbuf (stdout, room, _IOFBF, sizeof room);
         int status = os_run (argc, argv);
@@ -1954,7 +2116,7 @@ openssl_builtin (WORD_LIST *list)
 }
 
 char *openssl_doc[] = {
-    "Digests, encryption, base64, random data and password hashes.",
+    "Digests, encryption, keys, base64, random data and password hashes.",
     "",
     "Commands:",
     "  dgst [-NAME] [FILE]...   digests: -sha256, -sha512, -sha1, -md5, -sha3-256,",
@@ -1966,13 +2128,16 @@ char *openssl_doc[] = {
     "  base64 [-d] [-A]         convert to and from base64",
     "  rand [-hex|-base64] NUM  random bytes",
     "  passwd [-6|-5|-1|-apr1]  the hash of a password; -salt TEXT, -stdin",
+    "  genpkey, genrsa          make a key: -algorithm RSA, EC, ED25519 or X25519",
+    "  pkey, rsa, ec, ecparam   show, check or convert keys; -pubout, -text, -aes256",
+    "  pkeyutl, dgst -sign      sign, verify, encrypt and share secrets with keys",
     "  mac, kdf                 HMAC and CMAC; PBKDF2 and HKDF",
     "  prime                    check numbers, or make a prime",
     "  list, version, help      what there is",
     "",
-    "`openssl COMMAND -help' lists the options of a command. Keys, certificates",
-    "and connections (genrsa, req, x509, s_client and others) are not built in;",
-    "the crypto builtin has its own commands for some of that.",
+    "`openssl COMMAND -help' lists the options of a command. Certificates and",
+    "connections (req, x509, s_client and others) are not built in; the crypto",
+    "builtin has its own commands for some of that.",
     "",
     "Exit Status:",
     "0 when all went well, 1 after an error.",
