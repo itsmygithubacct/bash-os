@@ -70,6 +70,7 @@ openssl
 logger
 mountpoint
 findmnt
+run-parts
 fallocate
 getent
 gettext

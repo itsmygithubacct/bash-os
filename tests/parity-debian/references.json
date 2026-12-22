@@ -546,6 +546,16 @@
     {
       "loadables": [
         "findmnt"
+        "run-parts"
+      ],
+      "kind": "cli",
+      "packages": [
+        "debianutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "fallocate"
       ],
       "kind": "cli",

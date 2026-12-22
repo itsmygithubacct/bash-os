@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "loadable": "run-parts",
+  "reference": "The expected output was recorded from the run-parts of Debian 13, debianutils 5.23.1.",
+  "coverage": [
+    "Names, --lsbsysinit, --regex, several folders, order, --test, --list, --debug, --reverse, messages and statuses.",
+    "Programs that the kernel cannot start, with --report, --verbose and --exit-on-error."
+  ],
+  "exclusions": [
+    "Programs that do something: the cases run without a shell or programs in PATH."
+  ],
+  "cases": [
+    {
+      "id": "names",
+      "kind": "contract",
+      "purpose": "Which names count, in the order of their bytes.",
+      "script": "set +e\nexec 2>&1\nr() { run-parts \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nm() { local d=$1 x; shift; [[ -d $d ]] || mkdir \"$d\"; for x; do printf '#!/no/such\\n' > \"$d/$x\"; chmod 755 \"$d/$x\"; done; }\nm d b a B 10 9 _x a-b a_b x.sh y~ -z \"a b\"; printf x > d/plain; mkdir d/sub; ln -s none d/link; ln -s a d/good\nr --test d; r --list d; r --reverse --test d; r --test d/; r --list --regex '^a' d; r --list --regex . d\nm l abc a-b _a-b a.b-c X a.dpkg-old a-b.dpkg-new a.b _b 0cron abc- a--b\nr --lsbsysinit --list l; r --list l; r --lsbsysinit --regex b --list l\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "d/-z\nd/10\nd/9\nd/B\nd/_x\nd/a\nd/a-b\nd/a_b\nd/b\nd/good\nrc:0\nd/-z\nd/10\nd/9\nd/B\nd/_x\nd/a\nd/a-b\nd/a_b\nd/b\nd/good\nd/plain\nrc:0\nd/good\nd/b\nd/a_b\nd/a-b\nd/a\nd/_x\nd/B\nd/9\nd/10\nd/-z\nrc:0\nd//-z\nd//10\nd//9\nd//B\nd//_x\nd//a\nd//a-b\nd//a_b\nd//b\nd//good\nrc:0\nd/a\nd/a b\nd/a-b\nd/a_b\nrc:0\nd/-z\nd/10\nd/9\nd/B\nd/_x\nd/a\nd/a b\nd/a-b\nd/a_b\nd/b\nd/good\nd/plain\nd/x.sh\nd/y~\nrc:0\nl/0cron\nl/_a-b\nl/a--b\nl/a-b\nl/a.b-c\nl/abc\nl/abc-\nrc:0\nl/0cron\nl/X\nl/_a-b\nl/_b\nl/a--b\nl/a-b\nl/abc\nl/abc-\nrc:0\nl/_a-b\nl/_b\nl/a--b\nl/a-b\nl/a-b.dpkg-new\nl/a.b\nl/a.b-c\nl/abc\nl/abc-\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "folders",
+      "kind": "contract",
+      "purpose": "The first folder that has a name counts.",
+      "script": "set +e\nexec 2>&1\nr() { run-parts \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nm() { local d=$1 x; shift; [[ -d $d ]] || mkdir \"$d\"; for x; do printf '#!/no/such\\n' > \"$d/$x\"; chmod 755 \"$d/$x\"; done; }\nm one a b; m two a c; mkdir one/c two/d; r --test one two; r --test two one; r --list one one; r --test none two; r --test none; mkdir e; r e\nm k a; r --debug --test k; r --debug --regex b --test k; r --debug --lsbsysinit --test k\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "one/a\none/b\nrc:0\ntwo/a\none/b\ntwo/c\nrc:0\none/a\none/b\nrc:0\ntwo/a\ntwo/c\nrc:0\nrc:0\nrc:0\n\"a\": classicalre pass\nlist of unique basenames:\n - a\nchecking k/a... found\nprocessing: k/a\nk/a\nrc:0\n\"a\": customre fail\nrc:0\n\"a\": tradre pass\nlist of unique basenames:\n - a\nchecking k/a... found\nprocessing: k/a\nk/a\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "failures",
+      "kind": "contract",
+      "purpose": "Programs that do not start, and what is said of them.",
+      "script": "set +e\nexec 2>&1\nr() { run-parts \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nm() { local d=$1 x; shift; [[ -d $d ]] || mkdir \"$d\"; for x; do printf '#!/no/such\\n' > \"$d/$x\"; chmod 755 \"$d/$x\"; done; }\nm d a b; printf 'text\\n' > d/c; chmod 755 d/c\nr d; r -v -a x --arg='y z' d; r --report d; r --exit-on-error d; r --reverse --exit-on-error -v d; r --new-session d; r --stdin d < /dev/null; r --stdin d <&-; r --stdin e\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "run-parts: failed to exec d/a: No such file or directory\nrun-parts: d/a exited with return code 1\nrun-parts: failed to exec d/b: No such file or directory\nrun-parts: d/b exited with return code 1\nrun-parts: failed to exec d/c: Exec format error\nrun-parts: d/c exited with return code 1\nrc:1\nrun-parts: executing d/a x y z\nrun-parts: failed to exec d/a: No such file or directory\nrun-parts: d/a exited with return code 1\nrun-parts: executing d/b x y z\nrun-parts: failed to exec d/b: No such file or directory\nrun-parts: d/b exited with return code 1\nrun-parts: executing d/c x y z\nrun-parts: failed to exec d/c: Exec format error\nrun-parts: d/c exited with return code 1\nrc:1\nd/a:\nrun-parts: failed to exec d/a: No such file or directory\nrun-parts: d/a exited with return code 1\nd/b:\nrun-parts: failed to exec d/b: No such file or directory\nrun-parts: d/b exited with return code 1\nd/c:\nrun-parts: failed to exec d/c: Exec format error\nrun-parts: d/c exited with return code 1\nrc:1\nrun-parts: failed to exec d/a: No such file or directory\nrun-parts: d/a exited with return code 1\nrc:1\nrun-parts: executing d/c\nrun-parts: failed to exec d/c: Exec format error\nrun-parts: d/c exited with return code 1\nrc:1\nrun-parts: failed to exec d/a: No such file or directory\nrun-parts: d/a exited with return code 1\nrun-parts: failed to exec d/b: No such file or directory\nrun-parts: d/b exited with return code 1\nrun-parts: failed to exec d/c: Exec format error\nrun-parts: d/c exited with return code 1\nrc:1\nrun-parts: failed to exec d/a: No such file or directory\nrun-parts: d/a exited with return code 1\nrun-parts: failed to exec d/b: No such file or directory\nrun-parts: d/b exited with return code 1\nrun-parts: failed to exec d/c: Exec format error\nrun-parts: d/c exited with return code 1\nrc:1\nrun-parts: run-parts: failed to read from stdin\n\nrun-parts: run-parts: failed to copy content of stdin\n\nrc:1\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong options and numbers.",
+      "script": "set +e\nexec 2>&1\nr() { run-parts \"$@\"; printf 'rc:%s\\n' \"$?\"; }\nm() { local d=$1 x; shift; [[ -d $d ]] || mkdir \"$d\"; for x; do printf '#!/no/such\\n' > \"$d/$x\"; chmod 755 \"$d/$x\"; done; }\nmkdir d; r; r --test; r --list --test d; r --re d; r -d d; r --foo d; r -a; r --test=1 d\nfor u in 022 8 abc '' 7777 10000 22x -1 ' 22'; do r -u \"$u\" d; done\nfor x in '(' 'a{1' 'a{2,1}' '*' '[[:foo:]]' '[z-a]'; do r --regex \"$x\" --list d; done; r --test -- -x; r -V x >/dev/null\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "run-parts: missing operand\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: missing operand\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: --list and --test can not be used together\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: option '--re' is ambiguous; possibilities: '--report' '--reverse' '--regex'\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: invalid option -- 'd'\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: unrecognized option '--foo'\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: option requires an argument -- 'a'\nTry `run-parts --help' for more information.\nrc:1\nrun-parts: option '--test' doesn't allow an argument\nTry `run-parts --help' for more information.\nrc:1\nrc:0\nrun-parts: bad umask value\nrc:1\nrun-parts: bad umask value\nrc:1\nrun-parts: bad umask value\nrc:1\nrc:0\nrun-parts: bad umask value\nrc:1\nrc:0\nrun-parts: bad umask value\nrc:1\nrc:0\nUnable to build regexp: Unmatched ( or \\(\nrc:1\nUnable to build regexp: Unmatched \\{\nrc:1\nUnable to build regexp: Invalid content of \\{\\}\nrc:1\nUnable to build regexp: Invalid preceding regular expression\nrc:1\nUnable to build regexp: Invalid character class name\nrc:1\nUnable to build regexp: Invalid range end\nrc:1\nrc:0\n",
+      "stderr": "empty"
+    }
+  ]
+}
