@@ -200,6 +200,15 @@
         "_tomlc17"
       ]
     },
+    "sqlite3": {
+      "helpers": [
+        "_sqlite"
+      ],
+      "libs": [
+        "-ldl",
+        "-lpthread"
+      ]
+    },
     "sqlite": {
       "helpers": [
         "_sqlite"

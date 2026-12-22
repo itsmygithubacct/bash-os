@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "loadable": "sqlite3",
+  "reference": "Debian 13 sqlite3 3.46.1",
+  "coverage": [
+    "Batch SQL, output formats, shell commands, file operations, diagnostics and statuses."
+  ],
+  "exclusions": [
+    "Library versions and elapsed times vary. Database file comparisons use SQL results because the header records the writing version."
+  ],
+  "cases": [
+    {
+      "id": "formats",
+      "kind": "parity",
+      "purpose": "Format numbers, strings, blobs and null values in the command-line modes.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "for mode in list tabs ascii csv quote json line html column box markdown table; do\n  sqlite3 -batch -header -nullvalue NA \"-$mode\" :memory: \"select 1 as id, 'one, two' as txt, NULL as n union all select -2, 'Jack & Jill', x'4142'\"\ndone\n"
+    },
+    {
+      "id": "changes",
+      "kind": "parity",
+      "purpose": "Stream multiline SQL, trigger definitions and statements with embedded semicolons.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: <<'SQL'\n.echo on\ncreate table t(x text);\ncreate table log(i integer);\ncreate trigger tr after insert on t begin\n  insert into log values(length(new.x));\nend;\n.changes on\ninsert into t values('a;b'),('longer');\nselect * from log;\n.changes off\nselect 'last'\nSQL\n"
+    },
+    {
+      "id": "layout",
+      "kind": "parity",
+      "purpose": "Switch modes, align and wrap columns, change separators and show settings.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 <<'SQL'\n.show\n.mode column\n.width 7 -4\nselect 'long value' as word,42 as n;\n.headers off\n.mode tabs\nselect 'a',2;\n.separator \"::\" \"\\n\"\n.nullvalue NONE\nselect 1,null,3;\n.show\n.mode csv\n.headers on\nselect 'a\"b' as name, null as blank;\nSQL\n"
+    },
+    {
+      "id": "catalog",
+      "kind": "parity",
+      "purpose": "List tables, indexes and definitions, then dump data and triggers.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: <<'SQL'\ncreate table users(id integer primary key, name text unique);\ncreate table notes(user_id integer, note text);\ncreate index ix on notes(user_id);\ncreate view people as select name from users;\ninsert into users values(7,'Jo''s'),(9,NULL);\ninsert into notes values(7,char(10)),(9,x'00ab');\n.tables\n.indexes\n.indexes notes\n.schema users\n.schema\n.fullschema\n.dump\n.databases\nSQL\n"
+    },
+    {
+      "id": "plans",
+      "kind": "parity",
+      "purpose": "Query plans and explicit EXPLAIN mode.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: 'create table t(k integer primary key, v);' '.eqp on' 'select v from t where k=1;' '.eqp off' 'explain query plan select * from t;' 'explain select 1;'\n"
+    },
+    {
+      "id": "parameters",
+      "kind": "parity",
+      "purpose": "Bind named, numbered, numeric and textual parameters across statements.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: <<'SQL'\n.param init\n.param set :name 'green apple'\n.param set @n \"20+22\"\n.param set ?3 7\n.param list\nselect :name, @n, ?3;\n.param unset :name\nselect :name, @n;\n.param clear\nselect @n is null;\nSQL\n"
+    },
+    {
+      "id": "csv_import",
+      "kind": "parity",
+      "purpose": "Import quoted records with embedded newlines and uneven column counts.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 12,
+      "script": "printf 'id,name,note\\r\\n1,Alice,\"hi, there\"\\r\\n2,Bob,\"a\\nb\"\\r\\n3,Eve\\r\\n4,Kay,x,y\\r\\n' > data.csv\nsqlite3 :memory: '.import --csv data.csv t' '.schema' 'select * from t;' 'create table u(id,name,note);' '.import --csv --skip 1 data.csv u' 'select count(*) from u;'\n"
+    },
+    {
+      "id": "backup",
+      "kind": "parity",
+      "purpose": "Save, restore, reopen read-only, and verify a database after a write.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: 'create table t(x);insert into t values(1),(2);' '.save a.db' 'delete from t;' '.restore a.db' '.backup b.db' '.open b.db' 'select * from t;'\nsqlite3 -readonly a.db 'pragma integrity_check; select sum(x) from t;'\n",
+      "compare_tree": false
+    },
+    {
+      "id": "startup",
+      "kind": "parity",
+      "purpose": "Run startup files, repeated commands and nested input with output redirection.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "printf 'create table t(i);\\n' > init\nprintf 'insert into t values(3);\\nselect count(*) from t;\\n' > more\nsqlite3 -init init -cmd 'insert into t values(1);' -cmd '.print started' :memory: <<'SQL'\n.read more\n.once first\nselect * from t;\n.print done\n.output second\n.print hello\nselect sum(i) from t;\n.output\nselect 9;\nSQL\n"
+    },
+    {
+      "id": "batch_errors",
+      "kind": "parity",
+      "purpose": "Continue after a parse error, then stop at a constraint violation with bail on.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 1,
+      "stderr": "exact",
+      "timeout": 12,
+      "script": "sqlite3 -batch :memory: <<'SQL'\nselect missing;\nselect 123;\n.bail on\ncreate table t(i unique);\ninsert into t values(1),(1);\nselect 456;\nSQL\n"
+    },
+    {
+      "id": "operand_errors",
+      "kind": "parity",
+      "purpose": "Show the statement, caret and result codes for failures in operands.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 12,
+      "script": "sqlite3 :memory: 'select 2; select 1 + ;' || echo \"$?\"\nsqlite3 :memory: 'create table t(x unique); insert into t values(1),(1);' || echo \"$?\"\nsqlite3 :memory: '.unknown' || echo \"$?\"\nsqlite3 :memory: '.exit 7' || echo \"$?\"\n"
+    },
+    {
+      "id": "safe",
+      "kind": "parity",
+      "purpose": "Block indirect file access, shell commands and ATTACH in safe mode.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 12,
+      "script": "sqlite3 -safe :memory: '.shell echo unsafe' || echo \"$?\"\nsqlite3 -safe :memory: \"select readfile('blocked');\" || echo \"$?\"\nsqlite3 -safe :memory: \"attach 'blocked' as other;\" || echo \"$?\"\n"
+    },
+    {
+      "id": "shell_files",
+      "kind": "parity",
+      "purpose": "Write and read binary data, use .cd in the child and execute shell commands.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "mkdir data\nsqlite3 :memory: '.cd data' \"select writefile('file',x'0001ff'),hex(readfile('file'));\" '.shell echo shell' '.system echo system'\ntest -f data/file\n"
+    },
+    {
+      "id": "many_rows",
+      "kind": "parity",
+      "purpose": "Run a recursive query and export a large ordered result.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 -batch :memory: <<'SQL'\n.timeout 1500\npragma busy_timeout;\ncreate table t as with recursive c(x) as (values(1) union all select x+1 from c where x<12000) select x,printf('part-%08d',x) as label from c;\n.mode csv\n.once rows\nselect * from t order by x;\n.mode list\nselect count(*),sum(x),min(label),max(label) from t;\nSQL\n"
+    },
+    {
+      "id": "hashes",
+      "kind": "parity",
+      "purpose": "Hash mixed SQLite values, tables, schema, and a blob using SHA3.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: <<'SQL'\ncreate table t(x);\ninsert into t values (1),(-2),(3.25),('abc'),(NULL),(x'ff00');\ncreate table a(k);\n.sha3sum\n.sha3sum --schema\n.sha3sum --sha3-256 %\nselect hex(sha3(x'000102',384));\nSQL\n"
+    },
+    {
+      "id": "attached",
+      "kind": "parity",
+      "purpose": "Qualify attached and temporary schemas and show plan bytecode.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 :memory: <<'SQL'\ncreate table t(v);\ncreate temp table u(j);\nattach ':memory:' as aux;\ncreate table aux.a(x);\ncreate index aux.ix on a(x);\n.tables\n.indexes\n.schema\n.databases\n.eqp full\nselect 1;\nSQL\n"
+    },
+    {
+      "id": "multiline",
+      "kind": "parity",
+      "purpose": "Display embedded newlines and user widths in aligned modes.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "for mode in column table box markdown; do\n  sqlite3 -header \"-$mode\" :memory: \"select 1 as id,'line'||char(10)||'two' as txt union all select 2,'short'\"\ndone\n"
+    },
+    {
+      "id": "rollback",
+      "kind": "parity",
+      "purpose": "Roll back changes without executing a trailing statement after .quit.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 -batch :memory: <<'SQL'\ncreate table counts(x integer);\nbegin;\ninsert into counts values(1);\nrollback;\nselect count(*) from counts;\n.quit\nselect 99;\nSQL\n"
+    },
+    {
+      "id": "interactive",
+      "kind": "parity",
+      "purpose": "Compare prompts and continuation input after the library version banner.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "printf 'select\\n1+2;\\n.print done\\n.quit\\n' | sqlite3 -interactive :memory: | tail -n +2\n"
+    },
+    {
+      "id": "read_only",
+      "kind": "parity",
+      "purpose": "Reject an update on a read-only database and check the original content.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 12,
+      "script": "sqlite3 sample.db 'create table t(i); insert into t values(1);'\nsqlite3 -readonly sample.db 'update t set i=2;' || echo rc=$?\nsqlite3 -readonly sample.db 'select i from t;'\n",
+      "compare_tree": false
+    },
+    {
+      "id": "safe_parameters",
+      "kind": "parity",
+      "purpose": "Bind parameters in safe mode and retain restrictions afterwards.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 12,
+      "script": "sqlite3 -safe :memory: '.param set :x 42' 'select :x;' \"select writefile('blocked','data');\" || echo rc=$?\n"
+    },
+    {
+      "id": "subscripts",
+      "kind": "parity",
+      "purpose": "Return from nested scripts, then redirect one result and check row separators.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "printf '.print before\\n.quit\\n.print never\\n' > sub\nsqlite3 -noheader -separator ':' -newline '!' :memory: '.read sub' 'select 1,2;' '.once saved' 'select 3,4;' 'select 5,6;'\n"
+    },
+    {
+      "id": "binary_json",
+      "kind": "parity",
+      "purpose": "Format binary values, embedded zeroes and Unicode for the JSON mode.",
+      "requires": [
+        "sqlite3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "sqlite3 -json :memory: \"select x'410042' as data, x'ff00' as bytes, char(10) as nl, char(233) as name;\"\n"
+    }
+  ]
+}

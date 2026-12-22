@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `sqlite3` runs SQL and dot commands, imports delimited files and exports or backs up databases. The `sqlite` handle interface stays available.
 - `openssl s_client` connects with TLS 1.2 or 1.3, displays the peer chain and checks certificates with the same rules as `openssl verify`.
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
 - `tar -T`, `--files-from` and `-X` read file lists and exclusions. Append and update accept NUL-separated names from standard input.

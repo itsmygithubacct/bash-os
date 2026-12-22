@@ -345,6 +345,7 @@ tui|tui
 vmstat|vmstat [-afstnwy] [-S UNIT] [-d|-D|-p DEV|-m] [DELAY [COUNT]]
 toml|toml
 sqlite|sqlite
+sqlite3|sqlite3
 vi|vi
 vt|vt
 utf8|utf8

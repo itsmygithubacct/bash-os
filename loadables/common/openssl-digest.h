@@ -7,6 +7,7 @@
 #define OPENSSL_DIGEST_H
 
 #include <stdint.h>
+#include "bos-sha3.h"
 #include <string.h>
 #include "_mbedtls_md5.h"
 #include "_mbedtls_sha1.h"
@@ -58,14 +59,13 @@ struct od_ctx {
         mbedtls_sha256_context sha256;
         mbedtls_sha512_context sha512;
         crypto_blake2b_ctx blake2b;
-        uint64_t lanes[25];
+        struct bos_sponge sponge;
         uint32_t words[8];
     } u;
     mbedtls_sha1_context second;        /* of MD5-SHA1 */
     uint8_t buffer[168];
     size_t used;
     uint64_t total;
-    int squeezing;
 };
 
 static uint32_t od_left (uint32_t x, int n) { n &= 31; return n ? x << n | x >> (32 - n) : x; }
@@ -73,86 +73,6 @@ static uint32_t od_le32 (const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 1
 static uint32_t od_be32 (const uint8_t *p) { return (uint32_t) p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static void od_put_le32 (uint8_t *p, uint32_t x) { p[0] = x, p[1] = x >> 8, p[2] = x >> 16, p[3] = x >> 24; }
 static void od_put_be32 (uint8_t *p, uint32_t x) { p[3] = x, p[2] = x >> 8, p[1] = x >> 16, p[0] = x >> 24; }
-
-/* Keccak-f[1600], FIPS 202. The round constants come from the shift register
-   the standard defines them by. */
-static void
-od_keccak (uint64_t *a)
-{
-    unsigned lfsr = 1;
-    for (int round = 0; round < 24; round++) {
-        uint64_t c[5], d[5], b[25];
-        for (int x = 0; x < 5; x++)
-            c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
-#define OD_D(x, before, after) d[x] = c[before] ^ (c[after] << 1 | c[after] >> 63)
-        OD_D (0, 4, 1); OD_D (1, 0, 2); OD_D (2, 1, 3); OD_D (3, 2, 4); OD_D (4, 3, 0);
-#undef OD_D
-        /* Lane FROM turned by N goes to lane TO. */
-#define OD_T(to, from, n) b[to] = (a[from] ^ d[from % 5]) << n | (a[from] ^ d[from % 5]) >> (64 - n)
-        b[0] = a[0] ^ d[0];
-        OD_T (10, 1, 1); OD_T (7, 10, 3); OD_T (11, 7, 6); OD_T (17, 11, 10); OD_T (18, 17, 15); OD_T (3, 18, 21);
-        OD_T (5, 3, 28); OD_T (16, 5, 36); OD_T (8, 16, 45); OD_T (21, 8, 55); OD_T (24, 21, 2); OD_T (4, 24, 14);
-        OD_T (15, 4, 27); OD_T (23, 15, 41); OD_T (19, 23, 56); OD_T (13, 19, 8); OD_T (12, 13, 25); OD_T (2, 12, 43);
-        OD_T (20, 2, 62); OD_T (14, 20, 18); OD_T (22, 14, 39); OD_T (9, 22, 61); OD_T (6, 9, 20); OD_T (1, 6, 44);
-#undef OD_T
-        for (int y = 0; y < 25; y += 5) {
-            a[y] = b[y] ^ (~b[y + 1] & b[y + 2]);
-            a[y + 1] = b[y + 1] ^ (~b[y + 2] & b[y + 3]);
-            a[y + 2] = b[y + 2] ^ (~b[y + 3] & b[y + 4]);
-            a[y + 3] = b[y + 3] ^ (~b[y + 4] & b[y]);
-            a[y + 4] = b[y + 4] ^ (~b[y] & b[y + 1]);
-        }
-        for (int j = 0; j < 7; j++) {
-            if (lfsr & 1)
-                a[0] ^= 1ULL << ((1 << j) - 1);
-            lfsr = lfsr & 0x80 ? (lfsr << 1 ^ 0x71) & 0xff : lfsr << 1;
-        }
-    }
-}
-
-static void
-od_sponge_in (struct od_ctx *c, const uint8_t *data, size_t n)
-{
-    size_t rate = c->digest->block;
-    while (n) {
-        if (c->used % 8 == 0 && n >= 8) {
-            c->u.lanes[c->used / 8] ^= od_le32 (data) | (uint64_t) od_le32 (data + 4) << 32;
-            data += 8, n -= 8;
-            if ((c->used += 8) == rate) {
-                od_keccak (c->u.lanes);
-                c->used = 0;
-            }
-            continue;
-        }
-        n--;
-        c->u.lanes[c->used / 8] ^= (uint64_t) *data++ << (c->used % 8 * 8);
-        if (++c->used == rate) {
-            od_keccak (c->u.lanes);
-            c->used = 0;
-        }
-    }
-}
-
-static void
-od_sponge_out (struct od_ctx *c, uint8_t *out, size_t n)
-{
-    size_t rate = c->digest->block;
-    if (!c->squeezing) {
-        c->u.lanes[c->used / 8] ^= (uint64_t) (c->digest->kind == OD_SHAKE ? 0x1f : 0x06) << (c->used % 8 * 8);
-        c->u.lanes[(rate - 1) / 8] ^= 0x8000000000000000ULL;
-        od_keccak (c->u.lanes);
-        c->squeezing = 1;
-        c->used = 0;
-    }
-    while (n--) {
-        if (c->used == rate) {
-            od_keccak (c->u.lanes);
-            c->used = 0;
-        }
-        *out++ = c->u.lanes[c->used / 8] >> (c->used % 8 * 8);
-        c->used++;
-    }
-}
 
 /* RIPEMD-160: the message order and the turns of the five rounds, left and
    right. */
@@ -316,6 +236,11 @@ od_init (struct od_ctx *c, const struct od_digest *d)
     case OD_BLAKE2B:
         crypto_blake2b_init (&c->u.blake2b, 64);
         break;
+    case OD_SHA3:
+    case OD_SHAKE:
+        c->u.sponge.rate = d->block;
+        c->u.sponge.shake = d->kind == OD_SHAKE;
+        break;
     case OD_BLAKE2S:
         memcpy (c->u.words, od_blake2s_iv, sizeof od_blake2s_iv);
         c->u.words[0] ^= 0x01010020;
@@ -374,7 +299,7 @@ od_update (struct od_ctx *c, const void *from, size_t n)
         return;
     case OD_SHA3:
     case OD_SHAKE:
-        od_sponge_in (c, data, n);
+        bos_sponge_in (&c->u.sponge, data, n);
         return;
     default:
         break;
@@ -421,10 +346,10 @@ od_final (struct od_ctx *c, uint8_t *out, size_t n)
         crypto_blake2b_final (&c->u.blake2b, out);
         return;
     case OD_SHA3:
-        od_sponge_out (c, out, size);
+        bos_sponge_out (&c->u.sponge, out, size);
         return;
     case OD_SHAKE:
-        od_sponge_out (c, out, n);
+        bos_sponge_out (&c->u.sponge, out, n);
         return;
     case OD_BLAKE2S:
         memset (c->buffer + c->used, 0, 64 - c->used);
