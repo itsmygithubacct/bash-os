@@ -1235,6 +1235,14 @@ ox_do_nothing (struct ok_der in, int indent, int show)
 }
 
 static int
+ox_do_poison (struct ok_der in, int indent, int show)
+{
+    if (show)
+        fprintf (os_out, "%*sNULL", indent, "");
+    return ox_do_nothing (in, indent, show);
+}
+
+static int
 ox_do_period (struct ok_der in, int indent, int show)
 {
     struct ok_der list;
@@ -1338,6 +1346,7 @@ static const struct { const char *number; ox_shower *run; } ox_showers[] = {
     { "2.5.29.35", ox_do_authority }, { "2.5.29.36", ox_do_policy_limits }, { "2.5.29.37", ox_do_purposes }, { "2.5.29.46", ox_do_points },
     { "2.5.29.54", ox_do_number }, { "1.3.6.1.5.5.7.1.1", ox_do_access }, { "1.3.6.1.5.5.7.1.11", ox_do_access },
     { "1.3.6.1.5.5.7.1.24", ox_do_features }, { "1.3.6.1.5.5.7.48.1.5", ox_do_nothing }, { "1.3.6.1.4.1.11129.2.4.2", ox_do_timestamps },
+    { "1.3.6.1.4.1.11129.2.4.3", ox_do_poison },
     { "2.16.840.1.113730.1.1", ox_do_ns_type }, { "2.16.840.1.113730.1.2", ox_do_ia5 }, { "2.16.840.1.113730.1.3", ox_do_ia5 },
     { "2.16.840.1.113730.1.4", ox_do_ia5 }, { "2.16.840.1.113730.1.7", ox_do_ia5 }, { "2.16.840.1.113730.1.8", ox_do_ia5 },
     { "2.16.840.1.113730.1.12", ox_do_ia5 }, { "2.16.840.1.113730.1.13", ox_do_ia5 }, { NULL, NULL }

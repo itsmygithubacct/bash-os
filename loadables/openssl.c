@@ -527,6 +527,8 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-asn1.h"
 #include "openssl-cert.h"
 #include "openssl-verify.h"
+#include "openssl-make.h"
+#include "openssl-x509.h"
 
 /* ---- enc ---- */
 
@@ -1916,14 +1918,14 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
     { "passwd", os_passwd }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl }, { "prime", os_prime }, { "rand", os_rand },
-    { "rsa", os_rsa }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
+    { "req", os_req }, { "rsa", os_rsa }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
 
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
     "ca", "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
     "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
-    "pkeyparam", "rehash", "req", "rsautl", "s_client", "s_server", "s_time", "sess_id",
+    "pkeyparam", "rehash", "rsautl", "s_client", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
 };
 
@@ -2137,14 +2139,18 @@ char *openssl_doc[] = {
     "  mac, kdf                 HMAC and CMAC; PBKDF2 and HKDF",
     "  x509                     show a certificate: -text, -subject, -dates,",
     "                           -fingerprint, -checkend SECONDS, -checkhost NAME",
+    "  req                      make a certificate request, or with -x509 a",
+    "                           certificate: -new, -newkey rsa:2048, -nodes,",
+    "                           -keyout FILE, -subj /CN=NAME, -addext, -days",
+    "  x509 -req                sign a request: -CA FILE, -CAkey FILE, -extfile",
     "  verify                   check certificates: -CAfile FILE, -untrusted FILE",
     "  asn1parse                show the elements of ASN.1 data",
     "  prime                    check numbers, or make a prime",
     "  list, version, help      what there is",
     "",
     "`openssl COMMAND -help' lists the options of a command. The commands",
-    "that make certificates or connections (req, s_client and others) are not",
-    "built in; the crypto builtin has its own commands for some of that.",
+    "for connections, revocation lists and others (s_client, crl, pkcs12, ca)",
+    "are not built in; the crypto builtin has its own commands for some of that.",
     "",
     "Exit Status:",
     "0 when all went well, 1 after an error.",

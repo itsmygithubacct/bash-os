@@ -1068,7 +1068,10 @@ ok_load (struct ok_key *k, const char *name, int format, int public, const char 
         name += 5;
     FILE *f = standard ? stdin : fopen (name, "rb");
     char kind[80];
-    snprintf (kind, sizeof kind, "private key%s%s", *what ? " of " : "", what);
+    if (strstr (what, "private key"))
+        snprintf (kind, sizeof kind, "%s", what);
+    else
+        snprintf (kind, sizeof kind, "private key%s%s", *what ? " of " : "", what);
     ok_key_init (k);
     if (!f) {
         fprintf (stderr, "Could not open file or uri for loading %s from %s: %s\n", kind, shown, strerror (errno));

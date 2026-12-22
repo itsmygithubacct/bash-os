@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* What a certificate may be used for, and chains of certificates up to one
-   that is trusted (RFC 5280, RFC 6125), with the commands x509 and verify of
-   the openssl builtin. */
+   that is trusted (RFC 5280, RFC 6125), with the command verify of the
+   openssl builtin and the parts that x509 shows. */
 #ifndef OPENSSL_VERIFY_H
 #define OPENSSL_VERIFY_H
 
@@ -1074,46 +1074,12 @@ out:
 /* ---- x509 ---- */
 
 enum { OZ_IN = 10, OZ_INFORM, OZ_OUT, OZ_OUTFORM, OZ_NOOUT, OZ_NOCERT, OZ_PASSIN, OZ_NAMEOPT, OZ_CERTOPT, OZ_DATEOPT, OZ_CHECKEND, OZ_CHECKHOST,
-       OZ_CHECKEMAIL, OZ_CHECKIP, OZ_NOTHING, OZ_NOTHING_VALUE, OZ_REFUSED, OZ_REFUSED_VALUE,
+       OZ_CHECKEMAIL, OZ_CHECKIP, OZ_REQ, OZ_NEW, OZ_TOREQ, OZ_KEY, OZ_KEYFORM, OZ_FORCE, OZ_CA, OZ_CAKEY, OZ_CAKEYFORM, OZ_CASERIAL,
+       OZ_CREATE, OZ_SETSERIAL, OZ_DAYS, OZ_FROM, OZ_UNTIL, OZ_PRESERVE, OZ_SETSUBJECT, OZ_SETISSUER, OZ_EXTFILE, OZ_EXTENSIONS, OZ_COPY,
+       OZ_CLREXT, OZ_SIGOPT, OZ_NOTHING, OZ_NOTHING_VALUE, OZ_REFUSED, OZ_REFUSED_VALUE,
        /* What follows is shown in the order of the options. */
        OZ_TEXT, OZ_SUBJECT, OZ_ISSUER, OZ_SERIAL, OZ_NEXT_SERIAL, OZ_START, OZ_END, OZ_DATES, OZ_FINGERPRINT, OZ_PUBKEY, OZ_MODULUS, OZ_EMAIL,
        OZ_HASH, OZ_HASH_OLD, OZ_ISSUER_HASH, OZ_ISSUER_HASH_OLD, OZ_OCSPID, OZ_OCSP_URI, OZ_ALIAS, OZ_PURPOSE, OZ_EXT };
-
-static const struct os_option oz_options[] = {
-    { "in", OZ_IN, 's', "Read the certificate from this file" },
-    { "inform", OZ_INFORM, 'f', "Form of the input, PEM or DER; both are tried" },
-    { "passin", OZ_PASSIN, 's', "Where the password of a key comes from" },
-    { "out", OZ_OUT, 's', "Write to this file" },
-    { "outform", OZ_OUTFORM, 'f', "Form of the output, PEM or DER" },
-    { "noout", OZ_NOOUT, 0, "Leave out the certificate itself" }, { "nocert", OZ_NOCERT, 0, NULL },
-    { "text", OZ_TEXT, 0, "Show all as text" },
-    { "certopt", OZ_CERTOPT, 's', "What to leave out of the text" },
-    { "nameopt", OZ_NAMEOPT, 's', "How to show names" },
-    { "dateopt", OZ_DATEOPT, 's', "How to show dates: rfc_822 or iso_8601" },
-    { "subject", OZ_SUBJECT, 0, "Show whom it is for" },
-    { "issuer", OZ_ISSUER, 0, "Show who signed it" },
-    { "serial", OZ_SERIAL, 0, "Show the serial number" }, { "next_serial", OZ_NEXT_SERIAL, 0, "Show the number after it" },
-    { "startdate", OZ_START, 0, "Show the first date" }, { "enddate", OZ_END, 0, "Show the last date" },
-    { "dates", OZ_DATES, 0, "Show both dates" },
-    { "fingerprint", OZ_FINGERPRINT, 0, "Show a digest of the certificate" },
-    { "pubkey", OZ_PUBKEY, 0, "Show the public key as PEM" }, { "modulus", OZ_MODULUS, 0, "Show the modulus of an RSA key" },
-    { "email", OZ_EMAIL, 0, "Show the mail addresses" },
-    { "hash", OZ_HASH, 0, "Show the hash of the subject" }, { "subject_hash", OZ_HASH, 0, "The same" },
-    { "subject_hash_old", OZ_HASH_OLD, 0, "The same as OpenSSL before 1.0 made it" },
-    { "issuer_hash", OZ_ISSUER_HASH, 0, "Show the hash of the issuer" }, { "issuer_hash_old", OZ_ISSUER_HASH_OLD, 0, "The old form of that" },
-    { "ext", OZ_EXT, 's', "Show these extensions, divided by commas" },
-    { "ocspid", OZ_OCSPID, 0, "Show the hashes that OCSP uses" }, { "ocsp_uri", OZ_OCSP_URI, 0, "Show where to ask with OCSP" },
-    { "purpose", OZ_PURPOSE, 0, "Show what it may be used for" }, { "alias", OZ_ALIAS, 0, NULL },
-    { "checkend", OZ_CHECKEND, 's', "Fail when it ends within so many seconds" },
-    { "checkhost", OZ_CHECKHOST, 's', "Tell whether it is for this host" },
-    { "checkemail", OZ_CHECKEMAIL, 's', "Tell whether it is for this mail address" },
-    { "checkip", OZ_CHECKIP, 's', "Tell whether it is for this IP address" },
-    { "engine", OZ_NOTHING_VALUE, 's', NULL }, { "provider", OZ_NOTHING_VALUE, 's', NULL }, { "provider-path", OZ_NOTHING_VALUE, 's', NULL },
-    { "propquery", OZ_NOTHING_VALUE, 's', NULL }, { "provparam", OZ_NOTHING_VALUE, 's', NULL },
-    { "trustout", OZ_REFUSED, 0, NULL }, { "setalias", OZ_REFUSED_VALUE, 's', NULL }, { "clrtrust", OZ_REFUSED, 0, NULL },
-    { "clrreject", OZ_REFUSED, 0, NULL }, { "addtrust", OZ_REFUSED_VALUE, 's', NULL }, { "addreject", OZ_REFUSED_VALUE, 's', NULL },
-    { NULL, 0, 0, NULL }
-};
 
 /* The digest or cipher word that os_next did not know. */
 static int
@@ -1338,103 +1304,6 @@ oz_show (const struct ox_cert *c, int what, const char *argument, const struct o
     case OZ_EXT: oz_show_some (c, argument, v->parts); break;
     default: break;
     }
-}
-
-static int
-os_x509 (void)
-{
-    struct { int what; const char *argument; } shown[64];
-    struct oz_view view = { .names = OX_DEFAULT };
-    struct ox_list one = { 0 };
-    const char *in = NULL, *out = NULL, *host = NULL, *mail = NULL, *ip = NULL;
-    int option, in_form = OF_ANY, out_form = OF_PEM, noout = 0, n_shown = 0, check_end = 0, status = 1;
-    long end = 0;
-    while ((option = os_next (oz_options, 1)) != OS_END)
-        switch (option) {
-        case OS_WRONG: return 1;
-        case OS_HELP: return os_help (oz_options, "", "Show or convert a certificate. -DIGEST is for the fingerprint, as -sha256.");
-        case OS_OTHER:
-            if (ov_digest_option (&view.digest, &view.digest_name) < 0)
-                return 1;
-            break;
-        case OZ_IN: in = os_opt.arg; break;
-        case OZ_INFORM: in_form = os_opt.number; break;
-        case OZ_OUT: out = os_opt.arg; break;
-        case OZ_OUTFORM: out_form = os_opt.number; break;
-        case OZ_NOCERT:
-        case OZ_NOOUT: noout = 1; break;
-        case OZ_NAMEOPT:
-            if (ox_name_flags (os_opt.arg, &view.names) < 0)
-                return os_usage ();
-            break;
-        case OZ_CERTOPT:
-            if (ox_cert_flags (os_opt.arg, &view.parts) < 0)
-                return os_usage ();
-            break;
-        case OZ_DATEOPT:
-            view.iso = !strcmp (os_opt.arg, "iso_8601");
-            if (!view.iso && strcmp (os_opt.arg, "rfc_822")) {
-                fprintf (stderr, "Invalid date format: %s\n", os_opt.arg);
-                return 1;
-            }
-            break;
-        case OZ_CHECKEND:
-            if (os_number (os_opt.arg, &end) < 0)
-                return os_usage ();
-            check_end = 1;
-            break;
-        case OZ_CHECKHOST: host = os_opt.arg; break;
-        case OZ_CHECKEMAIL: mail = os_opt.arg; break;
-        case OZ_CHECKIP: ip = os_opt.arg; break;
-        case OZ_REFUSED:
-        case OZ_REFUSED_VALUE:
-            fprintf (stderr, "%s: %s is not supported\n", os_prog, os_opt.argv[os_opt.at - 1 - (option == OZ_REFUSED_VALUE)]);
-            return 1;
-        default:
-            if (option >= OZ_TEXT && n_shown < 64) {
-                shown[n_shown].what = option;
-                shown[n_shown++].argument = os_opt.arg;
-            }
-        }
-    if (os_no_extra ())
-        return 1;
-    if (ox_load (in, in_form, 1, "certificate", &one) < 0)
-        return 1;
-    const struct ox_cert *c = one.c;
-    if (os_open_out (out) < 0)
-        goto out;
-    for (int i = 0; i < n_shown; i++)
-        if (!c->has_key && (shown[i].what == OZ_PUBKEY || shown[i].what == OZ_MODULUS)) {
-            fputs ("Error getting public key\n", stderr);
-            goto out;
-        }
-    status = 0;
-    for (int i = 0; i < n_shown; i++)
-        oz_show (c, shown[i].what, shown[i].argument, &view);
-    if (check_end) {
-        status = ov_seconds (&c->until) < time (NULL) + end;
-        fprintf (os_out, "Certificate will %sexpire\n", status ? "" : "not ");
-        goto out;
-    }
-    const struct { const char *title, *text; int kind; } checks[] = { { "Hostname", host, 'h' }, { "Email", mail, 'm' }, { "IP", ip, 'i' } };
-    for (int i = 0; i < 3; i++)
-        if (checks[i].text) {
-            int good = ov_is_for (c, checks[i].kind, checks[i].text);
-            fprintf (os_out, "%s %s does%s match certificate\n", checks[i].title, checks[i].text, good ? "" : " NOT");
-            status |= !good;
-        }
-    if (noout)
-        goto out;
-    if (out_form != OF_DER && out_form != OF_PEM) {
-        fputs ("Bad output format specified for outfile\n", stderr);
-        status = 1;
-    } else if (out_form == OF_DER)
-        fwrite (c->der.p, 1, c->der.n, os_out);
-    else
-        ok_write_pem ("CERTIFICATE", NULL, &c->der);
-out:
-    ox_list_free (&one);
-    return status;
 }
 
 #endif
