@@ -44,6 +44,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `ipcs` and `ipcrm`: show and remove message queues, shared memory and semaphores.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
+- Command `dpkg-query`: show the installed packages of a Debian system, their entries and files, and which package a file came from, as on Debian.
 - Command `run-parts`: run the programs of a folder one after the other, as on Debian.
 - Command `ldd`: show the shared libraries that a program needs, without running it.
 - Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.

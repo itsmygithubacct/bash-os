@@ -3186,6 +3186,16 @@
         "wtmpdb"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dpkg-query"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

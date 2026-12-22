@@ -68,6 +68,7 @@ wget
 make
 openssl
 logger
+dpkg-query
 lastlog
 last
 lastb
