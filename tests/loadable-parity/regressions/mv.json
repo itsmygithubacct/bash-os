@@ -508,6 +508,15 @@
       "script": "printf 'z new\\n' > zsource; printf 'z old\\n' > zdest; chmod 600 zsource; chmod 640 zdest\nmv -Z zsource zdest\nprintf 'long new\\n' > lsource; printf 'long old\\n' > ldest; chmod 600 lsource; chmod 640 ldest\nmv --context lsource ldest\nprintf 'kept source\\n' > nsource; printf 'kept dest\\n' > ndest; chmod 600 nsource; chmod 640 ndest\nif mv -n -Z nsource ndest; then rc=0; else rc=$?; fi\nprintf 'rc=%s\\n' \"$rc\"\ncat zdest ldest nsource ndest",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "quoted-trailing-slash-destinations",
+      "kind": "parity",
+      "purpose": "Compare quoted diagnostics for missing directories, the source directory and a private unwritable directory on the same filesystem. Each refusal must leave the source in place.",
+      "requires": ["mv", "mkdir", "chmod"],
+      "script": "printf data > f\nmkdir locked\nchmod 555 locked\nfor dest in 'no such' \"it's\" '' locked; do\n  rc=0; mv f \"./$dest/\" || rc=$?\n  [[ $rc == 1 && $(<f) == data ]]\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

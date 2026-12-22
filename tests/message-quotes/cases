@@ -779,7 +779,7 @@ mv d d
 mkdir d2/d; mv d d2; : >d2/d/z; mkdir d; mv d d2
 mv f e f
 each 'mv @ g'
-each 'mv f @/'
+each 'mv f ./@/'
 each ': >@; mv -v @ g'
 ## nice, nohup, stdbuf, timeout, chroot
 nice -n x true
