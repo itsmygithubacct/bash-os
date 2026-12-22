@@ -1,92 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* jq.c — jq-subset filter loadable for bash-os (Stage 48 v1).
- *
- * This ports the documented /bash-os/jq.sh functional subset into C:
- * paths, pipes, iteration, length/keys/type, select/map, comparisons,
- * boolean ops, arithmetic, default //, if/elif/else, literals, and -r/-e.
- * Slices, objects, named bindings, reductions, definitions, regular expressions
- * and format filters are compiled together by the embedded libjq.
- *
- * ──── Identifier-dispatch surface (parser table at line ~624) ────
- * Identifiers recognized by the parser:
- *   Core (7):    length, keys, type, not, has, select, map
- *   Wave 3 (20): first, last, reverse, add, min, max, sort, unique,
- *                to_entries, from_entries, tostring, tonumber,
- *                tojson, fromjson, ascii_downcase, ascii_upcase,
- *                floor, ceil, fabs, sqrt
- *   Wave 4: exp, log (0-arg math),
- *                ltrimstr, rtrimstr, startswith, endswith, contains,
- *                join (1-arg string/value form,
- *                parsed like has/select/map).
- *   Wave 5 (7):  range (1/2/3-arg via the new `;` call-arg form),
- *                nth (2-arg N;F filter), getpath (1-arg path array),
- *                setpath (2-arg P;V), delpaths (1-arg paths array),
- *                pow (2-arg X;Y math).
- *   Wave 6 (4):  recurse, recurse_down (jq-1.5 spelling, kept as a
- *                no-arg alias), paths, leaf_paths. Plus a top-level
- *                `..` operator (FT_RECURSE token / N_RECURSE node) that
- *                lex-produces a recurse call.
- *   Wave 7 (1):  path(F) for the supported exact path-expression subset.
- * Everything else falls through to "unknown identifier: %s".
- * Pinned counterparts live at
- * tests/bash-os/h01-jq-path-recurse-counterpart.sh.
- *
- * ──── Wave 5 parser changes (2026-05-26) ────
- *
- * `,` (comma operator): jq's value-stream concat. `E1,E2` evaluates
- *     E1 and E2 against the SAME input, concatenating the value
- *     streams. Binds TIGHTER than `|` (pipe) so `.a | .b, .c` is
- *     `.a | (.b, .c)`. Inserted between parse_pipe and parse_default
- *     in the precedence ladder. AST node: N_COMMA.
- *
- * `;` (call-arg separator): jq's multi-arg call form, distinct from
- *     `,`. Used in range(F;U;S), nth(N;F), setpath(P;V), pow(X;Y),
- *     etc. Filter dispatch entries that accept >1 arg consume
- *     `EXPR ; EXPR [; EXPR]` between `(` and `)`. The existing
- *     a/b/c slots on node_t carry args 0/1/2 without restructuring.
- *
- * ──── Wave 6 parser changes (2026-05-26) ────
- *
- * `..` (recursive descent): WAS lex-rejected with "use system+ jq",
- *     NOW tokenized as FT_RECURSE and parses to N_RECURSE — a top-
- *     level primary that emits the input value followed by every
- *     reachable sub-value (depth-first, source order). Treated as a
- *     no-arg primary, not a postfix; `.a..` is a parse error (matching
- *     jq, which also rejects that form).
- *
- * `recurse` / `recurse_down`: 0-arg identifier aliases for `..`. Note
- *     that jq-1.7 removed `recurse_down` (errors on it), so the
- *     counterpart sweep grep-asserts dispatch for `recurse_down` but
- *     does not try a parity comparison.
- *
- * `paths`: 0-arg filter that emits every path to a non-root sub-value
- *     of the input, each path as a JSON array of components. Scalars
- *     and empty containers emit nothing. Depth-first, source order;
- *     includes intermediate container paths.
- *
- * `leaf_paths`: like `paths` but only emits paths whose value is a
- *     scalar (non-container). Also dropped by jq-1.7 in favor of
- *     `paths(scalars)`; we keep it for source compat with older jq
- *     scripts that the operator may carry.
- *
- * ──── Wave 7 path(F) subset (2026-06-02) ───────────────────────────
- *
- * `path(F)` returns the path expression(s) matched by filter F (e.g.
- * `path(.a.b[0])` → `["a","b",0]`). The first supported slice covers
- * exact root / field / index expressions, comma streams, simple pipes
- * that extend one path context (`path(.a | .b)`), and postfix `?`.
- * Value-producing filters, iterators, recursive descent, calls such as
- * `length`/`paths`, arithmetic, and conditionals fail closed with
- * `path: unsupported path expression`.
- *
- * Ordinary JSON text streams and filter files are supported within
- * this subset. Postfix ? suppresses runtime type errors; + and add require
- * compatible JSON types (null is the identity). --stream retains the
- * documented leaf-tuple contract, without jq's container-end events. Input
- * and result streams are buffered, not an incremental-memory implementation.
- * JSON syntax is checked with a nesting limit of 256 containers.
- */
+/* jq — run a filter over JSON values, for bash-os.
 
+   libjq compiles and runs the filter, reads the input and writes the results;
+   this file is the command around it, and what lets it work with the shell's
+   variables. Starting libjq takes a few milliseconds, most of it spent on
+   compiling jq's own definitions, which a loop that takes one field at a time
+   pays again and again. So the plainest filters over a short input are worked
+   out here instead, over libjq's own values. That way writes nothing until it
+   has all the results, and hands everything it does not know, and every error,
+   to libjq from the start: it decides how fast an answer comes, never which. */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
@@ -94,3468 +16,1294 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <math.h>
+#include <fcntl.h>
 #include <jq.h>
-#include <float.h>
+#include <libgen.h>
+#include <limits.h>
+#include <poll.h>
 #include <stdio.h>
-#include <stdarg.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define JSMN_STATIC
-#define JSMN_PARENT_LINKS
-#include "_jsmn_jsmn.h"
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 
 #include "loadables.h"
+#include "command-run.h"
+#include "child-wait.h"
 
-typedef struct { char *p; size_t n, cap; } sbuf_t;
-typedef struct { char **v; int n, cap; } vals_t;
+/* ---- the quick way ------------------------------------------------------ */
 
+typedef enum {
+  N_DOT, N_CONST, N_GET, N_EACH, N_RECURSE, N_PIPE, N_COMMA, N_TRY, N_ALT,
+  N_AND, N_OR, N_NOT, N_COMPARE, N_ADD, N_COLLECT, N_EMPTY, N_LENGTH, N_KEYS,
+  N_TYPE, N_SELECT, N_MAP
+} jq_kind;
+
+typedef struct jq_node {
+  jq_kind kind;
+  int op;                         /* which comparison */
+  jv value;                       /* the constant, or the key of N_GET */
+  struct jq_node *a, *b;
+} jq_node;
+
+/* The filter as it is read. BAD is set at the first thing not known here. */
+typedef struct {
+  const char *at;
+  int depth, bad;
+} jq_source;
+
+static void
+jq_node_free (jq_node *n)
+{
+  if (!n) return;
+  jq_node_free (n->a);
+  jq_node_free (n->b);
+  jv_free (n->value);
+  free (n);
+}
+
+static jq_node *
+jq_node_new (jq_kind kind, jq_node *a, jq_node *b, jv value)
+{
+  jq_node *n = xmalloc (sizeof *n);
+  *n = (jq_node) { .kind = kind, .value = value, .a = a, .b = b };
+  return n;
+}
+
+#define JQ_NODE(kind, a, b) jq_node_new (kind, a, b, jv_null ())
+
+static void
+jq_blanks (jq_source *src)
+{
+  while (*src->at == ' ' || *src->at == '\t' || *src->at == '\n') src->at++;
+}
+
+/* Take the operator OP if it comes next and is not the start of a longer one,
+   whose next character would be one of NOT. */
 static int
-slurp_fd (int fd, char **out, size_t *out_len)
+jq_take (jq_source *src, const char *op, const char *not)
 {
-  size_t cap = 8192, n = 0;
-  char *buf = malloc (cap + 1);
-  if (!buf) return -1;
-  for (;;)
-    {
-      if (n + 4096 + 1 > cap)
-        {
-          cap *= 2;
-          char *nb = realloc (buf, cap + 1);
-          if (!nb) { free (buf); return -1; }
-          buf = nb;
-        }
-      ssize_t k = read (fd, buf + n, cap - n);
-      if (k < 0)
-        {
-          if (errno == EINTR) continue;
-          free (buf); return -1;
-        }
-      if (k == 0) break;
-      n += (size_t) k;
-    }
-  buf[n] = '\0';
-  *out = buf; *out_len = n;
-  return 0;
-}
-
-static int
-slurp_file (const char *path, char **out, size_t *out_len)
-{
-  FILE *f = fopen (path, "rb");
-  if (!f) return -1;
-  size_t cap = 8192, n = 0;
-  char *buf = malloc (cap + 1);
-  if (!buf) { fclose (f); return -1; }
-  for (;;)
-    {
-      if (n + 4096 + 1 > cap)
-        {
-          cap *= 2;
-          char *nb = realloc (buf, cap + 1);
-          if (!nb) { free (buf); fclose (f); return -1; }
-          buf = nb;
-        }
-      size_t k = fread (buf + n, 1, cap - n, f);
-      n += k;
-      if (k == 0)
-        {
-          if (ferror (f)) { free (buf); fclose (f); return -1; }
-          break;
-        }
-    }
-  fclose (f);
-  buf[n] = '\0';
-  *out = buf; *out_len = n;
-  return 0;
-}
-
-static int
-sb_putn (sbuf_t *b, const char *s, size_t n)
-{
-  if (b->n + n + 1 > b->cap)
-    {
-      size_t nc = b->cap ? b->cap * 2 : 128;
-      while (b->n + n + 1 > nc) nc *= 2;
-      char *np = realloc (b->p, nc);
-      if (!np) return -1;
-      b->p = np; b->cap = nc;
-    }
-  memcpy (b->p + b->n, s, n);
-  b->n += n; b->p[b->n] = '\0';
-  return 0;
-}
-
-static int sb_puts (sbuf_t *b, const char *s) { return sb_putn (b, s, strlen (s)); }
-static char *xstrndup (const char *s, size_t n) { char *p = malloc (n + 1); if (!p) return NULL; memcpy (p, s, n); p[n] = 0; return p; }
-static char *xstrdup (const char *s) { return xstrndup (s, strlen (s)); }
-
-static int
-vals_add_take (vals_t *vs, char *s)
-{
-  if (!s) return -1;
-  if (vs->n == vs->cap)
-    {
-      int nc = vs->cap ? vs->cap * 2 : 8;
-      char **nv = realloc (vs->v, sizeof *nv * (size_t) nc);
-      if (!nv) { free (s); return -1; }
-      vs->v = nv; vs->cap = nc;
-    }
-  vs->v[vs->n++] = s;
-  return 0;
-}
-
-static int vals_add (vals_t *vs, const char *s) { return vals_add_take (vs, xstrdup (s)); }
-static void vals_free (vals_t *vs) { for (int i = 0; i < vs->n; i++) free (vs->v[i]); free (vs->v); vs->v = NULL; vs->n = vs->cap = 0; }
-
-static int jq_validate_primitives (const char *src, jsmntok_t *toks, int ntoks);
-
-static jsmntok_t *
-jq_tokenize_json (const char *src, size_t len, int *out_ntoks)
-{
-  jsmn_parser p;
-  int cap = 256;
-  jsmntok_t *toks = malloc (sizeof *toks * (size_t) cap);
-  if (!toks) return NULL;
-  for (;;)
-    {
-      jsmn_init (&p);
-      int r = jsmn_parse (&p, src, len, toks, (unsigned int) cap);
-      if (r >= 0)
-        {
-          if (jq_validate_primitives (src, toks, r) < 0)
-            {
-              free (toks);
-              return NULL;
-            }
-          *out_ntoks = r;
-          return toks;
-        }
-      if (r == JSMN_ERROR_NOMEM)
-        {
-          cap *= 2;
-          jsmntok_t *nt = realloc (toks, sizeof *toks * (size_t) cap);
-          if (!nt) { free (toks); return NULL; }
-          toks = nt; continue;
-        }
-      free (toks); return NULL;
-    }
-}
-
-static int
-jq_skip (jsmntok_t *toks, int idx)
-{
-  jsmntok_t *t = &toks[idx];
-  if (t->type == JSMN_OBJECT)
-    {
-      int ni = idx + 1;
-      for (int i = 0; i < t->size; i++) { ni = jq_skip (toks, ni); ni = jq_skip (toks, ni); }
-      return ni;
-    }
-  if (t->type == JSMN_ARRAY)
-    {
-      int ni = idx + 1;
-      for (int i = 0; i < t->size; i++) ni = jq_skip (toks, ni);
-      return ni;
-    }
-  return idx + 1;
-}
-
-static int tok_eq (const char *src, jsmntok_t *t, const char *s)
-{
-  size_t n = (size_t)(t->end - t->start);
-  return strlen (s) == n && strncmp (src + t->start, s, n) == 0;
-}
-
-static int
-jq_valid_json_number (const char *s, size_t n)
-{
-  size_t i = 0;
-
-  if (i < n && s[i] == '-') i++;
-  if (i >= n) return 0;
-
-  if (s[i] == '0')
-    {
-      i++;
-      if (i < n && isdigit ((unsigned char) s[i])) return 0;
-    }
-  else if (s[i] >= '1' && s[i] <= '9')
-    {
-      while (i < n && isdigit ((unsigned char) s[i])) i++;
-    }
-  else
+  jq_blanks (src);
+  size_t len = strlen (op);
+  if (strncmp (src->at, op, len) || (src->at[len] && strchr (not, src->at[len])))
     return 0;
-
-  if (i < n && s[i] == '.')
-    {
-      i++;
-      if (i >= n || !isdigit ((unsigned char) s[i])) return 0;
-      while (i < n && isdigit ((unsigned char) s[i])) i++;
-    }
-
-  if (i < n && (s[i] == 'e' || s[i] == 'E'))
-    {
-      i++;
-      if (i < n && (s[i] == '+' || s[i] == '-')) i++;
-      if (i >= n || !isdigit ((unsigned char) s[i])) return 0;
-      while (i < n && isdigit ((unsigned char) s[i])) i++;
-    }
-
-  return i == n;
+  src->at += len;
+  return 1;
 }
 
-static int
-jq_validate_primitives (const char *src, jsmntok_t *toks, int ntoks)
-{
-  for (int i = 0; i < ntoks; i++)
-    {
-      jsmntok_t *t = &toks[i];
-      size_t n;
-      const char *s;
-
-      if (t->type != JSMN_PRIMITIVE)
-        continue;
-
-      n = (size_t)(t->end - t->start);
-      s = src + t->start;
-
-      if ((n == 4 && strncmp (s, "true", 4) == 0)
-          || (n == 4 && strncmp (s, "null", 4) == 0)
-          || (n == 5 && strncmp (s, "false", 5) == 0))
-        continue;
-
-      if (!jq_valid_json_number (s, n))
-        return -1;
-    }
-
-  return 0;
-}
-
-/* jsmn is a tokenizer, not a JSON grammar validator. Find one complete
-   text before tokenizing it, checking separators and quoted strings too. */
+/* The name that comes next, or "" when there is none. */
 static void
-json_space (const char **p)
+jq_take_name (jq_source *src, char *name, size_t size)
 {
-  while (**p == ' ' || **p == '\t' || **p == '\r' || **p == '\n') (*p)++;
+  size_t len = 0;
+  const char *at = src->at;
+  if (isalpha ((unsigned char) *at) || *at == '_')
+    while (isalnum ((unsigned char) at[len]) || at[len] == '_') len++;
+  if (len >= size || at[len] == ':') { src->bad = 1; len = 0; }
+  memcpy (name, at, len);
+  name[len] = '\0';
+  src->at += len;
 }
 
-static int
-json_scan_string (const char **p)
+/* A string without escapes or anything to work out, or a plain number. */
+static jv
+jq_take_constant (jq_source *src)
 {
-  if (*(*p)++ != '"') return -1;
-  while (**p && **p != '"')
+  const char *start = src->at;
+  if (*start == '"')
     {
-      unsigned char c = (unsigned char) *(*p)++;
-      if (c < 0x20) return -1;
-      if (c == '\\')
+      const char *end = strpbrk (start + 1, "\"\\");
+      if (end && *end == '"')
         {
-          c = (unsigned char) **p;
-          if (!c) return -1;
-          (*p)++;
-          if (c == 'u')
-            {
-              for (int i = 0; i < 4; i++)
-                { if (!isxdigit ((unsigned char) **p)) return -1; (*p)++; }
-            }
-          else if (!strchr ("\"\\/bfnrt", c)) return -1;
+          src->at = end + 1;
+          return jv_string_sized (start + 1, (int) (end - start - 1));
         }
     }
-  if (**p != '"') return -1;
-  (*p)++;
-  return 0;
-}
-
-static int
-json_scan_value (const char **p, int depth)
-{
-  json_space (p);
-  if (**p == '"') return json_scan_string (p);
-  if (**p == '[' || **p == '{')
+  else if (isdigit ((unsigned char) *start))
     {
-      if (depth >= 256) return -1;
-      int object = *(*p)++ == '{';
-      char close = object ? '}' : ']';
-      json_space (p);
-      if (**p == close) { (*p)++; return 0; }
-      for (;;)
+      char number[64];
+      size_t len = strspn (start, "0123456789.");
+      if (len < sizeof number && start[len - 1] != '.' && !isalpha ((unsigned char) start[len]))
         {
-          if (object)
-            {
-              if (**p != '"' || json_scan_string (p) < 0) return -1;
-              json_space (p);
-              if (**p != ':') return -1;
-              (*p)++;
-            }
-          if (json_scan_value (p, depth + 1) < 0) return -1;
-          json_space (p);
-          if (**p == close) { (*p)++; return 0; }
-          if (**p != ',') return -1;
-          (*p)++;
-          json_space (p);
+          memcpy (number, start, len);
+          number[len] = '\0';
+          src->at += len;
+          jv value = jv_number_with_literal (number);
+          if (jv_get_kind (value) == JV_KIND_NUMBER) return value;
+          jv_free (value);
         }
     }
-  const char *start = *p;
-  while (**p && !strchr (" \t\r\n,]}[{\"", **p)) (*p)++;
-  size_t n = (size_t) (*p - start);
-  return ((n == 4 && !strncmp (start, "null", n))
-          || (n == 4 && !strncmp (start, "true", n))
-          || (n == 5 && !strncmp (start, "false", n))
-          || jq_valid_json_number (start, n)) ? 0 : -1;
+  src->bad = 1;
+  return jv_null ();
 }
 
-/* 1 = value, 0 = end, -1 = invalid JSON or allocation failure. */
-static int
-json_next_text (const char **cursor, char **value)
+static jq_node *jq_read_pipe (jq_source *src);
+
+static jq_node *
+jq_read_term (jq_source *src)
 {
-  json_space (cursor);
-  if (!**cursor) return 0;
-  const char *start = *cursor;
-  if (json_scan_value (cursor, 0) < 0) return -1;
-  *value = xstrndup (start, (size_t) (*cursor - start));
-  return *value ? 1 : -1;
-}
-
-static int
-jq_validate_json_document (const char *doc)
-{
-  const char *p = doc;
-  if (json_scan_value (&p, 0) < 0) return -1;
-  json_space (&p);
-  return *p ? -1 : 0;
-}
-
-/* Optional evaluation suppresses runtime diagnostics, not subset limits. */
-static int jq_optional_depth;
-static int jq_unsupported;
-
-static void
-jq_eval_error (const char *fmt, ...)
-{
-  if (jq_optional_depth) return;
-  char msg[512];
-  va_list ap;
-  va_start (ap, fmt);
-  vsnprintf (msg, sizeof msg, fmt, ap);
-  va_end (ap);
-  builtin_error ("%s", msg);
-}
-
-static int
-emit_tok_to (sbuf_t *b, const char *src, jsmntok_t *t)
-{
-  if (t->type == JSMN_STRING && sb_puts (b, "\"") < 0) return -1;
-  if (sb_putn (b, src + t->start, (size_t)(t->end - t->start)) < 0) return -1;
-  if (t->type == JSMN_STRING && sb_puts (b, "\"") < 0) return -1;
-  return 0;
-}
-
-static char *
-tok_json (const char *src, jsmntok_t *t)
-{
-  sbuf_t b = {0};
-  if (emit_tok_to (&b, src, t) < 0) { free (b.p); return NULL; }
-  return b.p ? b.p : xstrdup ("");
-}
-
-static const char *
-json_type (const char *v)
-{
-  if (!v) return "unknown";
-  if (!strcmp (v, "null")) return "null";
-  if (!strcmp (v, "true") || !strcmp (v, "false")) return "boolean";
-  if (v[0] == '"') return "string";
-  if (v[0] == '[') return "array";
-  if (v[0] == '{') return "object";
-  char *end = NULL; strtod (v, &end);
-  return end && *end == 0 && end != v ? "number" : "unknown";
-}
-
-static int
-jq_key_string_cmp (const void *a, const void *b)
-{
-  const char *ka = *(const char * const *)a;
-  const char *kb = *(const char * const *)b;
-  return strcmp (ka ? ka : "", kb ? kb : "");
-}
-
-static int truthy (const char *v) { return v && strcmp (v, "false") && strcmp (v, "null"); }
-
-/* Append S (N bytes, NUL allowed) as a JSON string literal with jq's escape
-   set: \" \\ \b \f \n \r \t, \u00XX for other control bytes and DEL.
-   '/' and non-ASCII bytes are written as they are. */
-static int
-json_string_to (sbuf_t *b, const char *s, size_t n)
-{
-  if (sb_puts (b, "\"") < 0) return -1;
-  for (const unsigned char *p = (const unsigned char *)s; p < (const unsigned char *)s + n; p++)
+  jq_node *n = NULL;
+  char name[32];
+  jq_blanks (src);
+  int c = (unsigned char) *src->at, dot = c == '.';
+  if (src->at[0] == '.' && src->at[1] == '.')
+    { src->at += 2; n = JQ_NODE (N_RECURSE, NULL, NULL); dot = 0; }
+  else if (dot)
     {
-      char tmp[8];
-      const char *e = NULL;
-      switch (*p)
-        {
-        case '\\': e = "\\\\"; break;
-        case '"':  e = "\\\""; break;
-        case '\b': e = "\\b"; break;
-        case '\f': e = "\\f"; break;
-        case '\n': e = "\\n"; break;
-        case '\t': e = "\\t"; break;
-        case '\r': e = "\\r"; break;
-        default:
-          if (*p < 0x20 || *p == 0x7f) { snprintf (tmp, sizeof tmp, "\\u%04x", *p); e = tmp; }
-        }
-      if (e ? sb_puts (b, e) < 0 : sb_putn (b, (const char *)p, 1) < 0) return -1;
+      src->at++;
+      n = JQ_NODE (N_DOT, NULL, NULL);
+      if (isdigit ((unsigned char) *src->at)) src->bad = 1;
     }
-  return sb_puts (b, "\"");
-}
-
-static char *
-json_string (const char *s)
-{
-  sbuf_t b = {0};
-  if (json_string_to (&b, s, strlen (s)) < 0) { free (b.p); return NULL; }
-  return b.p;
-}
-
-static int
-utf8_put (sbuf_t *b, unsigned long c)
-{
-  char u[4];
-  size_t n;
-  if (c < 0x80) { u[0] = (char) c; n = 1; }
-  else if (c < 0x800) { u[0] = (char) (0xC0 | c >> 6); u[1] = (char) (0x80 | (c & 63)); n = 2; }
-  else if (c < 0x10000)
-    { u[0] = (char) (0xE0 | c >> 12); u[1] = (char) (0x80 | (c >> 6 & 63)); u[2] = (char) (0x80 | (c & 63)); n = 3; }
+  else if (c == '(')
+    {
+      src->at++;
+      n = jq_read_pipe (src);
+      if (!jq_take (src, ")", "")) src->bad = 1;
+    }
+  else if (c == '[')
+    {
+      src->at++;
+      jq_node *inside = jq_take (src, "]", "") ? JQ_NODE (N_EMPTY, NULL, NULL) : NULL;
+      if (!inside)
+        {
+          inside = jq_read_pipe (src);
+          if (!jq_take (src, "]", "")) src->bad = 1;
+        }
+      n = JQ_NODE (N_COLLECT, inside, NULL);
+    }
+  else if (c == '"' || isdigit (c))
+    {
+      jv value = jq_take_constant (src);
+      n = jq_node_new (N_CONST, NULL, NULL, value);
+    }
   else
     {
-      u[0] = (char) (0xF0 | c >> 18); u[1] = (char) (0x80 | (c >> 12 & 63));
-      u[2] = (char) (0x80 | (c >> 6 & 63)); u[3] = (char) (0x80 | (c & 63)); n = 4;
-    }
-  return sb_putn (b, u, n);
-}
-
-static int
-hex4 (const char *p, unsigned long *out)
-{
-  unsigned long v = 0;
-  for (int i = 0; i < 4; i++)
-    {
-      int c = (unsigned char) p[i];
-      if (!isxdigit (c)) return -1;
-      v = v * 16 + (unsigned long) (isdigit (c) ? c - '0' : (tolower (c) - 'a' + 10));
-    }
-  *out = v;
-  return 0;
-}
-
-/* Decode a JSON string literal V into its bytes, as jq does: every short
-   escape, \uXXXX as UTF-8, a surrogate pair as one character and a lone
-   surrogate as U+FFFD. *LEN receives the byte count, which can include NUL
-   from \u0000; the buffer is also NUL-terminated. */
-static char *
-json_unstring_n (const char *v, size_t *len)
-{
-  size_t n = strlen (v);
-  if (n < 2 || v[0] != '"' || v[n-1] != '"') return NULL;
-  sbuf_t b = {0};
-  for (size_t i = 1; i + 1 < n; i++)
-    {
-      char c = v[i];
-      if (c == '\\' && i + 1 < n - 1)
-        {
-          c = v[++i];
-          switch (c)
-            {
-            case 'n': c = '\n'; break;
-            case 't': c = '\t'; break;
-            case 'r': c = '\r'; break;
-            case 'b': c = '\b'; break;
-            case 'f': c = '\f'; break;
-            case 'u':
-              {
-                unsigned long cp, lo;
-                if (i + 4 >= n - 1 || hex4 (v + i + 1, &cp) < 0) break;
-                i += 4;
-                if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 < n - 1 && v[i+1] == '\\' && v[i+2] == 'u'
-                    && hex4 (v + i + 3, &lo) == 0 && lo >= 0xDC00 && lo <= 0xDFFF)
-                  { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); i += 6; }
-                else if (cp >= 0xD800 && cp <= 0xDFFF)
-                  cp = 0xFFFD;
-                if (utf8_put (&b, cp) < 0) { free (b.p); return NULL; }
-                continue;
-              }
-            default: break;   /* \" \\ \/ stand for themselves */
-            }
-        }
-      if (sb_putn (&b, &c, 1) < 0) { free (b.p); return NULL; }
-    }
-  if (len) *len = b.n;
-  return b.p ? b.p : xstrdup ("");
-}
-
-static char *
-json_unstring (const char *v)
-{
-  return json_unstring_n (v, NULL);
-}
-
-/* A JSON number literal in jq 1.7's spelling (decNumber's
-   to-scientific-string): the coefficient without leading zeros and the
-   exponent folded in, plain while the exponent is <= 0 and the adjusted
-   exponent >= -6, otherwise d.dddE+n. So 1e2 is 1E+2, 1.000 stays 1.000
-   and 1e-5 is 0.00001. */
-static int
-num_canon_to (sbuf_t *b, const char *s, size_t n)
-{
-  char dig[n + 2];
-  size_t nd = 0, i = 0;
-  long exp10 = 0, fexp = 0;
-  int neg = 0;
-  if (i < n && s[i] == '-') { neg = 1; i++; }
-  for (; i < n && isdigit ((unsigned char) s[i]); i++) dig[nd++] = s[i];
-  if (i < n && s[i] == '.')
-    for (i++; i < n && isdigit ((unsigned char) s[i]); i++) { dig[nd++] = s[i]; fexp--; }
-  if (i < n && (s[i] == 'e' || s[i] == 'E'))
-    {
-      int eneg = 0; long e = 0;
-      i++;
-      if (i < n && (s[i] == '+' || s[i] == '-')) eneg = s[i++] == '-';
-      for (; i < n && isdigit ((unsigned char) s[i]); i++) if (e < 100000000L) e = e * 10 + (s[i] - '0');
-      exp10 = eneg ? -e : e;
-    }
-  if (i != n || nd == 0) return sb_putn (b, s, n);
-  size_t z = 0;
-  while (z + 1 < nd && dig[z] == '0') z++;
-  const char *c = dig + z; nd -= z;
-  long e = exp10 + fexp, ae = e + (long) nd - 1;
-  if (neg && sb_puts (b, "-") < 0) return -1;
-  if (e <= 0 && ae >= -6)
-    {
-      if (e == 0) return sb_putn (b, c, nd);
-      long point = (long) nd + e;          /* digits before the point */
-      if (point > 0)
-        return sb_putn (b, c, (size_t) point) < 0 || sb_puts (b, ".") < 0
-               || sb_putn (b, c + point, nd - (size_t) point) < 0 ? -1 : 0;
-      if (sb_puts (b, "0.") < 0) return -1;
-      for (long k = point; k < 0; k++) if (sb_puts (b, "0") < 0) return -1;
-      return sb_putn (b, c, nd);
-    }
-  char eb[32];
-  snprintf (eb, sizeof eb, "E%c%ld", ae < 0 ? '-' : '+', ae < 0 ? -ae : ae);
-  if (sb_putn (b, c, 1) < 0) return -1;
-  if (nd > 1 && (sb_puts (b, ".") < 0 || sb_putn (b, c + 1, nd - 1) < 0)) return -1;
-  return sb_puts (b, eb);
-}
-
-static int jq_canon_numbers;   /* set while input values are canonicalized */
-
-/* Write compact JSON text V the way jq prints a value: strings re-encoded
-   with jq's escapes, and with INDENT > 0 (or TAB) one member per line, ": "
-   after keys and empty containers kept as {} and []. INDENT 0 is compact. */
-static int
-json_format_to (sbuf_t *b, const char *v, int indent, int tab)
-{
-  int depth = 0, pretty = indent > 0 || tab;
-  for (const char *p = v; *p; p++)
-    {
-      char c = *p;
-      if (c == '"')
-        {
-          const char *q = p + 1;
-          while (*q && *q != '"') q += *q == '\\' && q[1] ? 2 : 1;
-          size_t tl = (size_t) (q - p) + (*q ? 1 : 0), dl = 0;
-          char *lit = xstrndup (p, tl), *text = lit ? json_unstring_n (lit, &dl) : NULL;
-          int rc = text ? json_string_to (b, text, dl) : -1;
-          free (lit); free (text);
-          if (rc < 0) return -1;
-          p += tl - 1;
-          continue;
-        }
-      if (jq_canon_numbers && (c == '-' || isdigit ((unsigned char) c)))
-        {
-          size_t l = strspn (p, "-+.eE0123456789");
-          if (num_canon_to (b, p, l) < 0) return -1;
-          p += l - 1;
-          continue;
-        }
-      if (!pretty || !strchr ("{[]},:", c))
-        { if (sb_putn (b, &c, 1) < 0) return -1; continue; }
-      if (c == ':') { if (sb_puts (b, ": ") < 0) return -1; continue; }
-      if ((c == '{' && p[1] == '}') || (c == '[' && p[1] == ']'))
-        { if (sb_putn (b, p, 2) < 0) return -1; p++; continue; }
-      if (c == '}' || c == ']') depth--;
-      if (c != '}' && c != ']' && sb_putn (b, &c, 1) < 0) return -1;
-      if (c == '{' || c == '[') depth++;
-      if (sb_puts (b, "\n") < 0) return -1;
-      for (int d = 0; d < depth; d++)
-        if (tab ? sb_puts (b, "\t") < 0 : sb_putn (b, "        ", (size_t) indent) < 0) return -1;
-      if ((c == '}' || c == ']') && sb_putn (b, &c, 1) < 0) return -1;
-    }
-  return 0;
-}
-
-typedef enum {
-  FT_EOF, FT_DOT, FT_PIPE, FT_LP, FT_RP, FT_LB, FT_RB, FT_Q, FT_PLUS, FT_MINUS, FT_MUL, FT_DIV, FT_MOD,
-  FT_DEFAULT, FT_EQ, FT_NE, FT_LT, FT_LE, FT_GT, FT_GE, FT_IDENT, FT_NUMBER, FT_STRING,
-  FT_IF, FT_THEN, FT_ELIF, FT_ELSE, FT_END, FT_AND, FT_OR, FT_TRUE, FT_FALSE, FT_NULL,
-  /* Wave 5 (2026-05-26): comma value-stream operator + semicolon
-     multi-arg call separator. Previously both were lex-rejected. */
-  FT_COMMA, FT_SEMI,
-  /* Wave 6 (2026-05-26): recursive descent token `..`. Previously
-     lex-rejected with a "use system+ jq" diagnostic. */
-  FT_RECURSE
-} ftok_t;
-
-typedef struct { ftok_t t; char *v; } token_t;
-typedef struct { token_t *v; int n, cap, pos; char err[256]; } lexer_t;
-
-static int
-lex_add (lexer_t *lx, ftok_t t, const char *s, size_t n)
-{
-  if (lx->n == lx->cap)
-    {
-      int nc = lx->cap ? lx->cap * 2 : 32;
-      token_t *nv = realloc (lx->v, sizeof *nv * (size_t) nc);
-      if (!nv) return -1;
-      lx->v = nv; lx->cap = nc;
-    }
-  lx->v[lx->n].t = t;
-  lx->v[lx->n].v = s ? xstrndup (s, n) : NULL;
-  if (s && !lx->v[lx->n].v) return -1;
-  lx->n++;
-  return 0;
-}
-
-static int
-lex_err (lexer_t *lx, const char *msg)
-{
-  snprintf (lx->err, sizeof lx->err, "%s", msg);
-  return -1;
-}
-
-static int
-lex_filter (lexer_t *lx, const char *s)
-{
-  for (size_t i = 0; s[i]; )
-    {
-      unsigned char c = (unsigned char)s[i];
-      if (isspace (c)) { i++; continue; }
-      if (c == '#') { while (s[i] && s[i] != '\n') i++; continue; }
-      /* Wave 6 (2026-05-26): `..` recursive descent — was lex-rejected.
-         Now emits FT_RECURSE, which parse_primary lifts into N_RECURSE.
-         Must be checked BEFORE the single-dot case so `.` doesn't win. */
-      if (c == '.' && s[i+1] == '.') { if (lex_add (lx, FT_RECURSE, NULL, 0) < 0) return -1; i += 2; continue; }
-      if (strchr ("{:$@", c)) return 1;  /* libjq compiles the entire filter. */
-      switch (c)
-        {
-        case '.': if (lex_add (lx, FT_DOT, NULL, 0) < 0) return -1; i++; continue;
-        case '|': if (lex_add (lx, FT_PIPE, NULL, 0) < 0) return -1; i++; continue;
-        /* Wave 5 (2026-05-26): comma operator + semicolon call-arg
-           separator — were lex-rejected by pre-Wave-5 jq with a
-           "use system+ jq" diagnostic. */
-        case ',': if (lex_add (lx, FT_COMMA, NULL, 0) < 0) return -1; i++; continue;
-        case ';': if (lex_add (lx, FT_SEMI, NULL, 0) < 0) return -1; i++; continue;
-        case '(': if (lex_add (lx, FT_LP, NULL, 0) < 0) return -1; i++; continue;
-        case ')': if (lex_add (lx, FT_RP, NULL, 0) < 0) return -1; i++; continue;
-        case '[': if (lex_add (lx, FT_LB, NULL, 0) < 0) return -1; i++; continue;
-        case ']': if (lex_add (lx, FT_RB, NULL, 0) < 0) return -1; i++; continue;
-        case '?': if (lex_add (lx, FT_Q, NULL, 0) < 0) return -1; i++; continue;
-        case '+': if (lex_add (lx, FT_PLUS, NULL, 0) < 0) return -1; i++; continue;
-        case '-': if (lex_add (lx, FT_MINUS, NULL, 0) < 0) return -1; i++; continue;
-        case '*': if (lex_add (lx, FT_MUL, NULL, 0) < 0) return -1; i++; continue;
-        case '%': if (lex_add (lx, FT_MOD, NULL, 0) < 0) return -1; i++; continue;
-        case '/':
-          if (s[i+1] == '/') { if (lex_add (lx, FT_DEFAULT, NULL, 0) < 0) return -1; i += 2; }
-          else { if (lex_add (lx, FT_DIV, NULL, 0) < 0) return -1; i++; }
-          continue;
-        case '=':
-          if (s[i+1] != '=') return 1;  /* Assignment composes with slices and objects. */
-          if (lex_add (lx, FT_EQ, NULL, 0) < 0) return -1;
-          i += 2;
-          continue;
-        case '!':
-          if (s[i+1] != '=') return lex_err (lx, "expected !=");
-          if (lex_add (lx, FT_NE, NULL, 0) < 0) return -1;
-          i += 2;
-          continue;
-        case '<':
-          if (s[i+1] == '=') { if (lex_add (lx, FT_LE, NULL, 0) < 0) return -1; i += 2; }
-          else { if (lex_add (lx, FT_LT, NULL, 0) < 0) return -1; i++; }
-          continue;
-        case '>':
-          if (s[i+1] == '=') { if (lex_add (lx, FT_GE, NULL, 0) < 0) return -1; i += 2; }
-          else { if (lex_add (lx, FT_GT, NULL, 0) < 0) return -1; i++; }
-          continue;
-        case '"':
+      static const struct { const char *name; jq_kind kind; int takes; } known[] = {
+        { "empty", N_EMPTY, 0 }, { "keys", N_KEYS, 0 }, { "length", N_LENGTH, 0 },
+        { "not", N_NOT, 0 }, { "type", N_TYPE, 0 },
+        { "map", N_MAP, 1 }, { "select", N_SELECT, 1 }
+      };
+      jq_take_name (src, name, sizeof name);
+      jv value = !strcmp (name, "true") ? jv_true () : !strcmp (name, "false") ? jv_false ()
+               : !strcmp (name, "null") ? jv_null () : jv_invalid ();
+      if (jv_is_valid (value)) n = jq_node_new (N_CONST, NULL, NULL, value);
+      else jv_free (value);
+      for (size_t i = 0; !n && i < sizeof known / sizeof *known; i++)
+        if (!strcmp (name, known[i].name))
           {
-            size_t st = i++;
-            while (s[i])
+            jq_node *body = NULL;
+            if (known[i].takes)
               {
-                if (s[i] == '\\' && s[i+1] == '(') return 1;
-                if (s[i] == '\\' && s[i+1]) { i += 2; continue; }
-                if (s[i] == '"') { i++; break; }
-                i++;
+                if (!jq_take (src, "(", "")) src->bad = 1;
+                else body = jq_read_pipe (src);
+                if (!src->bad && !jq_take (src, ")", "")) src->bad = 1;
               }
-            char *literal = xstrndup (s + st, i - st);
-            int valid = literal && jq_validate_json_document (literal) == 0;
-            sbuf_t canon = {0};
-            /* The same single spelling as input strings get. */
-            if (valid && (json_format_to (&canon, literal, 0, 0) < 0 || !canon.p)) valid = -1;
-            free (literal);
-            if (valid < 0) { free (canon.p); return -1; }
-            if (!valid) return lex_err (lx, "invalid or unsupported string literal; use system+ jq");
-            int added = lex_add (lx, FT_STRING, canon.p, canon.n);
-            free (canon.p);
-            if (added < 0) return -1;
-            continue;
+            else if (*src->at == '(') src->bad = 1;
+            n = JQ_NODE (known[i].kind, body, NULL);
           }
-        default: break;
-        }
-      if (isdigit (c))
-        {
-          size_t st = i++;
-          while (isdigit ((unsigned char)s[i])) i++;
-          if (s[i] == '.' && isdigit ((unsigned char)s[i+1])) { i++; while (isdigit ((unsigned char)s[i])) i++; }
-          if (s[i] == 'e' || s[i] == 'E') { i++; if (s[i] == '+' || s[i] == '-') i++; while (isdigit ((unsigned char)s[i])) i++; }
-          if (!jq_valid_json_number (s + st, i - st)) return lex_err (lx, "invalid numeric literal");
-          {
-            sbuf_t nb = {0};
-            if (num_canon_to (&nb, s + st, i - st) < 0 || !nb.p) { free (nb.p); return -1; }
-            int ar = lex_add (lx, FT_NUMBER, nb.p, strlen (nb.p));
-            free (nb.p);
-            if (ar < 0) return -1;
-          }
-          continue;
-        }
-      if (isalpha (c) || c == '_')
-        {
-          size_t st = i++;
-          while (isalnum ((unsigned char)s[i]) || s[i] == '_') i++;
-          size_t n = i - st;
-          /* Regex functions take jq filters as arguments and may emit a stream.
-             Keep field names such as .match on the normal path. */
-          static const char *const functions[] = {
-            "test", "match", "capture", "scan", "split", "splits", "sub", "gsub", "def", "reduce", "input", "inputs"
-          };
-          if (!lx->n || lx->v[lx->n - 1].t != FT_DOT)
-            for (size_t k = 0; k < sizeof functions / sizeof functions[0]; k++)
-              if (n == strlen (functions[k]) && !strncmp (s + st, functions[k], n)) return 1;
-          ftok_t t = FT_IDENT;
-          if (n == 2 && !strncmp (s + st, "if", n)) t = FT_IF;
-          else if (n == 4 && !strncmp (s + st, "then", n)) t = FT_THEN;
-          else if (n == 4 && !strncmp (s + st, "elif", n)) t = FT_ELIF;
-          else if (n == 4 && !strncmp (s + st, "else", n)) t = FT_ELSE;
-          else if (n == 3 && !strncmp (s + st, "end", n)) t = FT_END;
-          else if (n == 3 && !strncmp (s + st, "and", n)) t = FT_AND;
-          else if (n == 2 && !strncmp (s + st, "or", n)) t = FT_OR;
-          else if (n == 4 && !strncmp (s + st, "true", n)) t = FT_TRUE;
-          else if (n == 5 && !strncmp (s + st, "false", n)) t = FT_FALSE;
-          else if (n == 4 && !strncmp (s + st, "null", n)) t = FT_NULL;
-          if (lex_add (lx, t, t == FT_IDENT ? s + st : NULL, t == FT_IDENT ? n : 0) < 0) return -1;
-          continue;
-        }
-      snprintf (lx->err, sizeof lx->err, "unexpected character '%c'", c);
-      return -1;
+      if (!n) { src->bad = 1; return JQ_NODE (N_DOT, NULL, NULL); }
     }
-  return lex_add (lx, FT_EOF, NULL, 0);
-}
 
-typedef enum {
-  N_ROOT, N_LITERAL, N_FIELD, N_INDEX, N_ITER, N_PIPE, N_DEFAULT, N_CALL_LENGTH, N_CALL_KEYS, N_CALL_TYPE,
-  N_CALL_HAS, N_CALL_SELECT, N_CALL_MAP, N_CALL_NOT, N_CMP_EQ, N_CMP_NE, N_CMP_LT, N_CMP_LE, N_CMP_GT, N_CMP_GE,
-  N_AND, N_OR, N_ADD, N_SUB, N_MUL, N_DIV, N_MOD, N_NEG, N_IF, N_TRY,
-  /* HOST-SAFE-RESIDUALS Wave 3 (2026-05-26): 0-arg filter dispatchers.
-     Each value below is a single identifier with no parsed args. */
-  N_CALL_FIRST, N_CALL_LAST, N_CALL_REVERSE, N_CALL_ADD,
-  N_CALL_MIN, N_CALL_MAX, N_CALL_SORT, N_CALL_UNIQUE,
-  N_CALL_TO_ENTRIES, N_CALL_FROM_ENTRIES,
-  N_CALL_TOSTRING, N_CALL_TONUMBER, N_CALL_TOJSON, N_CALL_FROMJSON,
-  N_CALL_ASCII_DOWNCASE, N_CALL_ASCII_UPCASE,
-  N_CALL_FLOOR, N_CALL_CEIL, N_CALL_FABS, N_CALL_SQRT,
-  /* HOST-SAFE-RESIDUALS Wave 4 (2026-05-26): 2 zero-arg math + 8 single-
-     arg string/value filters parsed with the has(EXPR) call form. */
-  N_CALL_EXP, N_CALL_LOG,
-  N_CALL_LTRIMSTR, N_CALL_RTRIMSTR, N_CALL_STARTSWITH, N_CALL_ENDSWITH,
-  N_CALL_CONTAINS, N_CALL_JOIN,
-  /* HOST-SAFE-RESIDUALS Wave 5 (2026-05-26): comma-stream + multi-arg
-     filter dispatchers. N_COMMA is the value-stream concat operator.
-     N_CALL_RANGE accepts 1/2/3 args (a/b/c slots — NULL = absent).
-     The others have fixed arities encoded by the slots they use.
-     N_ARRAY collects the value stream of its child filter into an
-     array literal (`[E]` syntax; empty `[]` ⇒ N_ARRAY with a NULL
-     child). Required to make path-array arguments to getpath/
-     setpath/delpaths usable. N_CALL_PATH is jq's path(F) for the
-     supported exact path-expression subset. */
-  N_COMMA, N_ARRAY,
-  N_CALL_RANGE, N_CALL_NTH, N_CALL_GETPATH, N_CALL_SETPATH,
-  N_CALL_DELPATHS, N_CALL_POW, N_CALL_PATH,
-  /* HOST-SAFE-RESIDUALS Wave 6 (2026-05-26): recursive descent +
-     path enumerators. N_RECURSE walks the input and yields every
-     reachable value; N_CALL_PATHS / N_CALL_LEAF_PATHS yield every
-     path-to-sub-value as a JSON array of components. recurse and
-     recurse_down map to N_RECURSE (no separate node — identical
-     semantics). */
-  N_RECURSE, N_CALL_PATHS, N_CALL_LEAF_PATHS
-} nkind_t;
-
-typedef struct node { nkind_t k; struct node *a, *b, *c; char *s; } node_t;
-
-static node_t *node_new (nkind_t k, node_t *a, node_t *b, node_t *c, const char *s)
-{
-  node_t *n = calloc (1, sizeof *n);
-  if (!n) return NULL;
-  n->k = k; n->a = a; n->b = b; n->c = c; n->s = s ? xstrdup (s) : NULL;
-  return n;
-}
-static void node_free (node_t *n) { if (!n) return; node_free (n->a); node_free (n->b); node_free (n->c); free (n->s); free (n); }
-
-typedef struct { lexer_t *lx; char err[256]; } parser_t;
-static token_t *peek (parser_t *p) { return &p->lx->v[p->lx->pos]; }
-static int accept (parser_t *p, ftok_t t) { if (peek (p)->t == t) { p->lx->pos++; return 1; } return 0; }
-static int expect (parser_t *p, ftok_t t) { if (accept (p, t)) return 1; snprintf (p->err, sizeof p->err, "unexpected token"); return 0; }
-
-static node_t *parse_expr (parser_t *p);
-
-/* Wave 5 (2026-05-26): parse a `;`-separated argument list at a call
-   site. Reads `( EXPR [; EXPR [; EXPR]] )` and stuffs args into
-   out[0..*nout]. min/max enforce the filter's documented arity. On
-   error returns -1 and frees any args already parsed. */
-static int
-parse_call_args (parser_t *p, int min_args, int max_args,
-                 node_t **out, int *nout)
-{
-  *nout = 0;
-  if (!expect (p, FT_LP)) return -1;
-  for (;;)
+  /* What follows a term: fields, indexes, iteration and "?". */
+  while (!src->bad)
     {
-      if (*nout >= max_args)
-        { snprintf (p->err, sizeof p->err, "too many args (max %d)", max_args);
-          for (int i = 0; i < *nout; i++) node_free (out[i]);
-          return -1; }
-      node_t *a = parse_expr (p);
-      if (!a)
-        { for (int i = 0; i < *nout; i++) node_free (out[i]); return -1; }
-      out[(*nout)++] = a;
-      if (accept (p, FT_SEMI)) continue;
-      break;
-    }
-  if (!expect (p, FT_RP) || *nout < min_args)
-    { if (*nout < min_args) snprintf (p->err, sizeof p->err, "too few args (min %d)", min_args);
-      for (int i = 0; i < *nout; i++) node_free (out[i]);
-      return -1; }
-  return 0;
-}
-
-/* PATH-KEY (2026-06-15): jq string-form field access (."k" and
-   .["k"]).  The FT_STRING token value is the RAW bytes between the
-   quotes INCLUDING the surrounding quote chars and WITHOUT escape
-   decoding (lexer line ~562).  N_FIELD's eval calls
-   json_resolve_field()->tok_eq(), which byte-compares against the
-   literal JSON key bytes, so the key we hand to node_new must be the
-   bare (unquoted) content.  Strip only the two outer quote chars;
-   the returned buffer is freshly malloc'd and owned by the caller
-   (node_new xstrdup's its `s` arg, exactly like the FT_IDENT path,
-   so the caller frees this temporary). */
-static char *
-jq_strkey (const char *tokval)
-{
-  size_t n = strlen (tokval);
-  if (n >= 2 && tokval[0] == '"' && tokval[n-1] == '"')
-    return xstrndup (tokval + 1, n - 2);
-  return xstrdup (tokval);
-}
-
-static node_t *
-parse_path_tail (parser_t *p, node_t *base)
-{
-  if (!base) return NULL;
-  for (;;)
-    {
-      if (accept (p, FT_DOT))
+      const char *before = src->at;
+      jq_blanks (src);
+      if (*src->at == '?')
         {
-          if (peek (p)->t == FT_IDENT)
-            { char *f = peek (p)->v; p->lx->pos++; base = node_new (N_FIELD, base, NULL, NULL, f); }
-          else if (peek (p)->t == FT_STRING)
-            { char *f = jq_strkey (peek (p)->v); p->lx->pos++; base = node_new (N_FIELD, base, NULL, NULL, f); free (f); }
-          else if (accept (p, FT_LB))
+          if (src->at[1] == '/') { src->bad = 1; break; }
+          src->at++;
+          n = JQ_NODE (N_TRY, n, NULL);
+        }
+      else if (*src->at == '[')
+        {
+          src->at++;
+          jq_blanks (src);
+          if (*src->at == ']') { src->at++; n = JQ_NODE (N_EACH, n, NULL); dot = 0; continue; }
+          int minus = *src->at == '-' && isdigit ((unsigned char) src->at[1]);
+          if (minus) src->at++;
+          jv key = jq_take_constant (src);
+          if (minus && !src->bad) key = jv_number (-jv_number_value (key));
+          if (!jq_take (src, "]", "")) src->bad = 1;
+          n = jq_node_new (N_GET, n, NULL, key);
+        }
+      else if (dot || (*src->at == '.' && src->at[1] != '.'))
+        {
+          /* A field straight after the first dot, or one more dot and it. */
+          if (!dot) src->at++;
+          else if (src->at != before) { src->at = before; dot = 0; continue; }
+          if (*src->at == '"') n = jq_node_new (N_GET, n, NULL, jq_take_constant (src));
+          else if (*src->at == '[' && !dot) { continue; }
+          else
             {
-              if (accept (p, FT_RB)) base = node_new (N_ITER, base, NULL, NULL, NULL);
-              else if (peek (p)->t == FT_STRING) { char *f = jq_strkey (peek (p)->v); p->lx->pos++; if (!expect (p, FT_RB)) { free (f); goto bad; } base = node_new (N_FIELD, base, NULL, NULL, f); free (f); }
-              else { if (peek (p)->t != FT_NUMBER) goto bad; char *idx = peek (p)->v; p->lx->pos++; if (!expect (p, FT_RB)) goto bad; base = node_new (N_INDEX, base, NULL, NULL, idx); }
+              jq_take_name (src, name, sizeof name);
+              if (*name) n = jq_node_new (N_GET, n, NULL, jv_string (name));
+              else if (!dot) src->bad = 1;
             }
-          else goto bad;
         }
-      else if (accept (p, FT_LB))
-        {
-          if (accept (p, FT_RB)) base = node_new (N_ITER, base, NULL, NULL, NULL);
-          else if (peek (p)->t == FT_STRING) { char *f = jq_strkey (peek (p)->v); p->lx->pos++; if (!expect (p, FT_RB)) { free (f); goto bad; } base = node_new (N_FIELD, base, NULL, NULL, f); free (f); }
-          else { if (peek (p)->t != FT_NUMBER) goto bad; char *idx = peek (p)->v; p->lx->pos++; if (!expect (p, FT_RB)) goto bad; base = node_new (N_INDEX, base, NULL, NULL, idx); }
-        }
-      else if (accept (p, FT_Q)) base = node_new (N_TRY, base, NULL, NULL, NULL);
-      else break;
-      if (!base) return NULL;
-    }
-  return base;
-bad:
-  snprintf (p->err, sizeof p->err, "bad path expression");
-  node_free (base); return NULL;
-}
-
-static node_t *
-parse_if_tail (parser_t *p)
-{
-  node_t *cond = parse_expr (p);
-  if (!cond || !expect (p, FT_THEN)) { node_free (cond); return NULL; }
-  node_t *tb = parse_expr (p), *eb = NULL;
-  if (!tb) { node_free (cond); return NULL; }
-  if (accept (p, FT_ELIF)) eb = parse_if_tail (p);
-  else if (accept (p, FT_ELSE)) { eb = parse_expr (p); if (!expect (p, FT_END)) { node_free (cond); node_free (tb); node_free (eb); return NULL; } }
-  else { snprintf (p->err, sizeof p->err, "expected else or elif"); node_free (cond); node_free (tb); return NULL; }
-  if (!eb) { node_free (cond); node_free (tb); return NULL; }
-  return node_new (N_IF, cond, tb, eb, NULL);
-}
-
-static node_t *
-parse_primary (parser_t *p)
-{
-  token_t *t = peek (p);
-  if (accept (p, FT_DOT))
-    {
-      node_t *base = node_new (N_ROOT, NULL, NULL, NULL, NULL);
-      if (peek (p)->t == FT_IDENT) { char *f = peek (p)->v; p->lx->pos++; base = node_new (N_FIELD, base, NULL, NULL, f); }
-      else if (peek (p)->t == FT_STRING) { char *f = jq_strkey (peek (p)->v); p->lx->pos++; base = node_new (N_FIELD, base, NULL, NULL, f); free (f); }
-      else if (accept (p, FT_LB))
-        {
-          if (accept (p, FT_RB)) base = node_new (N_ITER, base, NULL, NULL, NULL);
-          else if (peek (p)->t == FT_STRING) { char *f = jq_strkey (peek (p)->v); p->lx->pos++; if (!expect (p, FT_RB)) { free (f); goto bad; } base = node_new (N_FIELD, base, NULL, NULL, f); free (f); }
-          else { if (peek (p)->t != FT_NUMBER) goto bad; char *idx = peek (p)->v; p->lx->pos++; if (!expect (p, FT_RB)) goto bad; base = node_new (N_INDEX, base, NULL, NULL, idx); }
-        }
-      return parse_path_tail (p, base);
-    }
-  /* Wave 6 (2026-05-26): top-level `..` recursive descent. Standalone
-     primary — does NOT chain into parse_path_tail (jq rejects `.a..`
-     too). Equivalent to the `recurse` / `recurse_down` identifiers. */
-  if (accept (p, FT_RECURSE)) return node_new (N_RECURSE, NULL, NULL, NULL, NULL);
-  if (accept (p, FT_LP)) { node_t *n = parse_expr (p); if (!expect (p, FT_RP)) { node_free (n); return NULL; } return parse_path_tail (p, n); }
-  /* Wave 5 (2026-05-26): array construction `[E]` collects the value
-     stream of E into an array. Empty `[]` is the empty-array literal.
-     Required for path-array arguments to getpath/setpath/delpaths. */
-  if (accept (p, FT_LB))
-    {
-      if (accept (p, FT_RB))
-        return node_new (N_ARRAY, NULL, NULL, NULL, NULL);
-      node_t *inner = parse_expr (p);
-      if (!inner || !expect (p, FT_RB)) { node_free (inner); return NULL; }
-      return node_new (N_ARRAY, inner, NULL, NULL, NULL);
-    }
-  if (t->t == FT_NUMBER || t->t == FT_STRING) { p->lx->pos++; return node_new (N_LITERAL, NULL, NULL, NULL, t->v); }
-  if (accept (p, FT_TRUE)) return node_new (N_LITERAL, NULL, NULL, NULL, "true");
-  if (accept (p, FT_FALSE)) return node_new (N_LITERAL, NULL, NULL, NULL, "false");
-  if (accept (p, FT_NULL)) return node_new (N_LITERAL, NULL, NULL, NULL, "null");
-  if (accept (p, FT_IF)) return parse_if_tail (p);
-  if (t->t == FT_IDENT)
-    {
-      char *name = t->v; p->lx->pos++;
-      if (!strcmp (name, "length")) return node_new (N_CALL_LENGTH, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "keys")) return node_new (N_CALL_KEYS, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "type")) return node_new (N_CALL_TYPE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "not")) return node_new (N_CALL_NOT, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "has")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_HAS, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "select")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_SELECT, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "map")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_MAP, a, NULL, NULL, NULL); }
-      /* HOST-SAFE-RESIDUALS Wave 3 (2026-05-26): 0-arg jq filter dispatch. */
-      if (!strcmp (name, "first")) return node_new (N_CALL_FIRST, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "last")) return node_new (N_CALL_LAST, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "reverse")) return node_new (N_CALL_REVERSE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "add")) return node_new (N_CALL_ADD, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "min")) return node_new (N_CALL_MIN, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "max")) return node_new (N_CALL_MAX, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "sort")) return node_new (N_CALL_SORT, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "unique")) return node_new (N_CALL_UNIQUE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "to_entries")) return node_new (N_CALL_TO_ENTRIES, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "from_entries")) return node_new (N_CALL_FROM_ENTRIES, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "tostring")) return node_new (N_CALL_TOSTRING, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "tonumber")) return node_new (N_CALL_TONUMBER, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "tojson")) return node_new (N_CALL_TOJSON, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "fromjson")) return node_new (N_CALL_FROMJSON, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "ascii_downcase")) return node_new (N_CALL_ASCII_DOWNCASE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "ascii_upcase")) return node_new (N_CALL_ASCII_UPCASE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "floor")) return node_new (N_CALL_FLOOR, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "ceil")) return node_new (N_CALL_CEIL, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "fabs")) return node_new (N_CALL_FABS, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "sqrt")) return node_new (N_CALL_SQRT, NULL, NULL, NULL, NULL);
-      /* HOST-SAFE-RESIDUALS Wave 4 (2026-05-26): 0-arg math + 1-arg string filters. */
-      if (!strcmp (name, "exp")) return node_new (N_CALL_EXP, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "log")) return node_new (N_CALL_LOG, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "ltrimstr")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_LTRIMSTR, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "rtrimstr")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_RTRIMSTR, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "startswith")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_STARTSWITH, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "endswith")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_ENDSWITH, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "contains")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_CONTAINS, a, NULL, NULL, NULL); }
-      if (!strcmp (name, "join")) { if (!expect (p, FT_LP)) return NULL; node_t *a = parse_expr (p); if (!expect (p, FT_RP)) { node_free (a); return NULL; } return node_new (N_CALL_JOIN, a, NULL, NULL, NULL); }
-      /* HOST-SAFE-RESIDUALS Wave 5 (2026-05-26): multi-arg call form
-         using the new `;` separator. Each filter declares its arity
-         range; parse_call_args enforces. */
-      if (!strcmp (name, "range"))
-        {
-          node_t *args[3]; int na = 0;
-          if (parse_call_args (p, 1, 3, args, &na) < 0) return NULL;
-          return node_new (N_CALL_RANGE, args[0],
-                           na >= 2 ? args[1] : NULL,
-                           na >= 3 ? args[2] : NULL, NULL);
-        }
-      if (!strcmp (name, "nth"))
-        {
-          node_t *args[2]; int na = 0;
-          if (parse_call_args (p, 2, 2, args, &na) < 0) return NULL;
-          return node_new (N_CALL_NTH, args[0], args[1], NULL, NULL);
-        }
-      if (!strcmp (name, "getpath"))
-        {
-          node_t *args[1]; int na = 0;
-          if (parse_call_args (p, 1, 1, args, &na) < 0) return NULL;
-          return node_new (N_CALL_GETPATH, args[0], NULL, NULL, NULL);
-        }
-      if (!strcmp (name, "setpath"))
-        {
-          node_t *args[2]; int na = 0;
-          if (parse_call_args (p, 2, 2, args, &na) < 0) return NULL;
-          return node_new (N_CALL_SETPATH, args[0], args[1], NULL, NULL);
-        }
-      if (!strcmp (name, "delpaths"))
-        {
-          node_t *args[1]; int na = 0;
-          if (parse_call_args (p, 1, 1, args, &na) < 0) return NULL;
-          return node_new (N_CALL_DELPATHS, args[0], NULL, NULL, NULL);
-        }
-      if (!strcmp (name, "pow"))
-        {
-          node_t *args[2]; int na = 0;
-          if (parse_call_args (p, 2, 2, args, &na) < 0) return NULL;
-          return node_new (N_CALL_POW, args[0], args[1], NULL, NULL);
-        }
-      if (!strcmp (name, "path"))
-        {
-          node_t *args[1]; int na = 0;
-          if (parse_call_args (p, 1, 1, args, &na) < 0) return NULL;
-          return node_new (N_CALL_PATH, args[0], NULL, NULL, NULL);
-        }
-      /* HOST-SAFE-RESIDUALS Wave 6 (2026-05-26): recurse / recurse_down
-         are 0-arg aliases for `..`. paths / leaf_paths are 0-arg path
-         enumerators. None take a call-arg list. */
-      if (!strcmp (name, "recurse")) return node_new (N_RECURSE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "recurse_down")) return node_new (N_RECURSE, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "paths")) return node_new (N_CALL_PATHS, NULL, NULL, NULL, NULL);
-      if (!strcmp (name, "leaf_paths")) return node_new (N_CALL_LEAF_PATHS, NULL, NULL, NULL, NULL);
-      snprintf (p->err, sizeof p->err, "unknown identifier: %s (use system+ jq for full builtins)", name);
-      return NULL;
-    }
-bad:
-  snprintf (p->err, sizeof p->err, "unexpected token");
-  return NULL;
-}
-
-static node_t *parse_postfix (parser_t *p) { node_t *n = parse_primary (p); while (n && accept (p, FT_Q)) n = node_new (N_TRY, n, NULL, NULL, NULL); return n; }
-static node_t *parse_unary (parser_t *p) { if (accept (p, FT_MINUS)) return node_new (N_NEG, parse_unary (p), NULL, NULL, NULL); return parse_postfix (p); }
-
-static node_t *
-parse_mul (parser_t *p)
-{
-  node_t *n = parse_unary (p);
-  while (n)
-    {
-      nkind_t k; if (accept (p, FT_MUL)) k = N_MUL; else if (accept (p, FT_DIV)) k = N_DIV; else if (accept (p, FT_MOD)) k = N_MOD; else break;
-      n = node_new (k, n, parse_unary (p), NULL, NULL);
+      else { src->at = before; break; }
+      dot = 0;
     }
   return n;
 }
-static node_t *
-parse_add (parser_t *p)
+
+static jq_node *
+jq_read_sum (jq_source *src)
 {
-  node_t *n = parse_mul (p);
-  while (n)
-    {
-      nkind_t k; if (accept (p, FT_PLUS)) k = N_ADD; else if (accept (p, FT_MINUS)) k = N_SUB; else break;
-      n = node_new (k, n, parse_mul (p), NULL, NULL);
-    }
+  jq_node *n = jq_read_term (src);
+  while (!src->bad && jq_take (src, "+", "=")) n = JQ_NODE (N_ADD, n, jq_read_term (src));
   return n;
 }
-static node_t *
-parse_cmp (parser_t *p)
+
+enum { JQ_EQ, JQ_NE, JQ_LE, JQ_GE, JQ_LT, JQ_GT };
+
+static jq_node *
+jq_read_comparison (jq_source *src)
 {
-  node_t *n = parse_add (p); if (!n) return NULL;
-  nkind_t k;
-  if (accept (p, FT_EQ)) k = N_CMP_EQ; else if (accept (p, FT_NE)) k = N_CMP_NE; else if (accept (p, FT_LT)) k = N_CMP_LT;
-  else if (accept (p, FT_LE)) k = N_CMP_LE; else if (accept (p, FT_GT)) k = N_CMP_GT; else if (accept (p, FT_GE)) k = N_CMP_GE; else return n;
-  return node_new (k, n, parse_add (p), NULL, NULL);
-}
-static node_t *parse_and (parser_t *p) { node_t *n = parse_cmp (p); while (n && accept (p, FT_AND)) n = node_new (N_AND, n, parse_cmp (p), NULL, NULL); return n; }
-static node_t *parse_or (parser_t *p) { node_t *n = parse_and (p); while (n && accept (p, FT_OR)) n = node_new (N_OR, n, parse_and (p), NULL, NULL); return n; }
-static node_t *parse_default (parser_t *p) { node_t *n = parse_or (p); if (n && accept (p, FT_DEFAULT)) n = node_new (N_DEFAULT, n, parse_default (p), NULL, NULL); return n; }
-/* Wave 5 (2026-05-26): comma value-stream operator. Left-associative,
-   tighter than pipe (so `.a | .b, .c` is `.a | (.b, .c)`), looser than
-   the default `//` and below it. Right-recursion would also work but a
-   while-loop keeps the AST balanced. */
-static node_t *parse_comma (parser_t *p) { node_t *n = parse_default (p); while (n && accept (p, FT_COMMA)) n = node_new (N_COMMA, n, parse_default (p), NULL, NULL); return n; }
-static node_t *parse_pipe (parser_t *p) { node_t *n = parse_comma (p); while (n && accept (p, FT_PIPE)) n = node_new (N_PIPE, n, parse_comma (p), NULL, NULL); return n; }
-static node_t *parse_expr (parser_t *p) { return parse_pipe (p); }
-
-static int eval_node (node_t *n, const char *in, vals_t *out);
-
-static int
-json_resolve_field (const char *json, const char *field, char **out)
-{
-  int nt = 0; jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_OBJECT) { free (toks); return -1; }
-  int ci = 1, found = -1;
-  for (int i = 0; i < toks[0].size; i++)
-    {
-      int vi = ci + 1;
-      if (toks[ci].type == JSMN_STRING && tok_eq (json, &toks[ci], field)) { found = vi; break; }
-      ci = jq_skip (toks, vi);
-    }
-  if (found >= 0) *out = tok_json (json, &toks[found]);
-  free (toks);
-  return found >= 0 && *out ? 0 : -1;
-}
-
-static int
-json_resolve_index (const char *json, int want, char **out)
-{
-  int nt = 0; jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_ARRAY || want < 0 || want >= toks[0].size) { free (toks); return -1; }
-  int ci = 1; for (int i = 0; i < want; i++) ci = jq_skip (toks, ci);
-  *out = tok_json (json, &toks[ci]);
-  free (toks);
-  return *out ? 0 : -1;
-}
-
-static int
-json_array_each (const char *json, vals_t *out)
-{
-  int nt = 0; jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_ARRAY) { free (toks); return 0; }
-  int ci = 1;
-  for (int i = 0; i < toks[0].size; i++) { if (vals_add_take (out, tok_json (json, &toks[ci])) < 0) { free (toks); return -1; } ci = jq_skip (toks, ci); }
-  free (toks); return 0;
-}
-
-static int
-json_each (const char *json, vals_t *out)
-{
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0) { free (toks); return -1; }
-  int object = toks[0].type == JSMN_OBJECT;
-  if (!object && toks[0].type != JSMN_ARRAY)
-    { free (toks); jq_eval_error ("cannot iterate over %s", json_type (json)); return -1; }
-  int ci = 1, rc = 0;
-  for (int i = 0; i < toks[0].size && rc == 0; i++)
-    {
-      if (object) ci++;
-      rc = vals_add_take (out, tok_json (json, &toks[ci]));
-      ci = jq_skip (toks, ci);
-    }
-  free (toks);
-  return rc;
-}
-
-static int
-/* HOST-SAFE-RESIDUALS pass 4 fix (2026-05-26): jq parity for `length`.
- *   - numbers: return fabs(value) (jq: "5 | length" → 5; "-7 | length" → 7;
- *              "3.14 | length" → 3.14). Was: byte span of the literal.
- *   - booleans: ERROR (jq: "true | length" → "boolean has no length", rc=5).
- *              Was: byte span (4 or 5).
- *   - everything else: unchanged.
- * *out is now double so float values like 3.14 round-trip through
- * the caller's printf at N_CALL_LENGTH.
- */
-json_length (const char *json, double *out)
-{
-  int nt = 0; jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0) { free (toks); return -1; }
-  if (toks[0].type == JSMN_ARRAY || toks[0].type == JSMN_OBJECT) *out = (double) toks[0].size;
-  else if (toks[0].type == JSMN_STRING)
-    {
-      /* jq counts code points: decode, then skip UTF-8 continuation bytes. */
-      char *lit = xstrndup (json + toks[0].start - 1, (size_t) (toks[0].end - toks[0].start) + 2);
-      size_t dl = 0, cps = 0;
-      char *d = lit ? json_unstring_n (lit, &dl) : NULL;
-      free (lit);
-      if (!d) { free (toks); return -1; }
-      for (size_t i = 0; i < dl; i++) if (((unsigned char) d[i] & 0xC0) != 0x80) cps++;
-      free (d);
-      *out = (double) cps;
-    }
-  else if (toks[0].type == JSMN_PRIMITIVE)
-    {
-      char first = json[toks[0].start];
-      if (first == 'n') { *out = 0; }                  /* null → 0 */
-      else if (first == 't' || first == 'f')           /* true/false → error */
-        { jq_eval_error ("length: boolean has no length"); free (toks); return -1; }
-      else                                             /* number → abs(value) */
-        {
-          char *end;
-          double v = strtod (json + toks[0].start, &end);
-          *out = fabs (v);
-        }
-    }
-  else *out = (double) (toks[0].end - toks[0].start);
-  free (toks); return 0;
-}
-
-static char *
-json_keys_array (const char *json)
-{
-  int nt = 0; jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (toks && nt > 0 && toks[0].type == JSMN_ARRAY)
-    {                                   /* an array's keys are its indices */
-      sbuf_t ib = {0}; char nb[32];
-      sb_puts (&ib, "[");
-      for (int i = 0; i < toks[0].size; i++)
-        { snprintf (nb, sizeof nb, i ? ",%d" : "%d", i); sb_puts (&ib, nb); }
-      sb_puts (&ib, "]");
-      free (toks); return ib.p;
-    }
-  if (!toks || nt <= 0 || toks[0].type != JSMN_OBJECT) { free (toks); return NULL; }
-  char **keys = (char **)xmalloc ((size_t)toks[0].size * sizeof (char *));
-  int nkeys = 0;
-  int ci = 1;
-  for (int i = 0; i < toks[0].size; i++)
-    {
-      keys[nkeys++] = tok_json (json, &toks[ci]);
-      ci = jq_skip (toks, ci + 1);
-    }
-  qsort (keys, (size_t)nkeys, sizeof (keys[0]), jq_key_string_cmp);
-  sbuf_t b = {0}; sb_puts (&b, "[");
-  for (int i = 0; i < nkeys; i++)
-    {
-      if (i) sb_puts (&b, ",");
-      sb_puts (&b, keys[i] ? keys[i] : "\"\"");
-      free (keys[i]);
-    }
-  free (keys);
-  sb_puts (&b, "]");
-  free (toks); return b.p;
-}
-
-static int
-json_has (const char *json, const char *key, int *out)
-{
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0)
-    { free (toks); return -1; }
-
-  *out = 0;
-  if (toks[0].type == JSMN_OBJECT)
-    {
-      char *field = json_unstring (key);
-      if (!field)
-        { free (toks); return -1; }
-      int ci = 1;
-      for (int i = 0; i < toks[0].size; i++)
-        {
-          int vi = ci + 1;
-          char *key_json = toks[ci].type == JSMN_STRING ? tok_json (json, &toks[ci]) : NULL;
-          char *object_key = key_json ? json_unstring (key_json) : NULL;
-          int match = object_key && !strcmp (object_key, field);
-          free (object_key);
-          free (key_json);
-          if (match)
-            {
-              *out = 1;
-              break;
-            }
-          ci = jq_skip (toks, vi);
-        }
-      free (field);
-      free (toks);
-      return 0;
-    }
-
-  if (toks[0].type == JSMN_ARRAY)
-    {
-      char *end = NULL;
-      double d = strtod (key, &end);
-      long idx;
-      if (!end || *end != '\0')
-        { free (toks); return -1; }
-      idx = (long)d;
-      if (!isfinite (d))
-        { free (toks); return -1; }
-      *out = idx >= 0 && idx < toks[0].size;
-      free (toks);
-      return 0;
-    }
-
-  free (toks);
-  return -1;
-}
-
-static char *
-json_array_concat (const char *lhs, const char *rhs)
-{
-  int lnt = 0, rnt = 0;
-  jsmntok_t *lt = jq_tokenize_json (lhs, strlen (lhs), &lnt);
-  jsmntok_t *rt = jq_tokenize_json (rhs, strlen (rhs), &rnt);
-  if (!lt || !rt || lnt <= 0 || rnt <= 0 ||
-      lt[0].type != JSMN_ARRAY || rt[0].type != JSMN_ARRAY)
-    { free (lt); free (rt); return NULL; }
-  sbuf_t b = {0};
-  if (sb_puts (&b, "[") < 0) goto oom;
-  int first = 1;
-  int ci = 1;
-  for (int i = 0; i < lt[0].size; i++)
-    {
-      if (!first && sb_puts (&b, ",") < 0) goto oom;
-      if (emit_tok_to (&b, lhs, &lt[ci]) < 0) goto oom;
-      first = 0;
-      ci = jq_skip (lt, ci);
-    }
-  ci = 1;
-  for (int i = 0; i < rt[0].size; i++)
-    {
-      if (!first && sb_puts (&b, ",") < 0) goto oom;
-      if (emit_tok_to (&b, rhs, &rt[ci]) < 0) goto oom;
-      first = 0;
-      ci = jq_skip (rt, ci);
-    }
-  if (sb_puts (&b, "]") < 0) goto oom;
-  free (lt); free (rt);
-  return b.p;
-oom:
-  free (b.p); free (lt); free (rt);
-  return NULL;
-}
-
-static char *
-json_slurp_array (const char *src)
-{
-  const char *cursor = src;
-  sbuf_t b = {0};
-  int first = 1, rc;
-  char *value = NULL;
-  if (sb_puts (&b, "[") < 0) goto fail;
-  while ((rc = json_next_text (&cursor, &value)) > 0)
-    {
-      if ((!first && sb_puts (&b, ",") < 0) || sb_puts (&b, value) < 0)
-        { free (value); goto fail; }
-      free (value);
-      value = NULL;
-      first = 0;
-    }
-  if (rc < 0 || sb_puts (&b, "]") < 0) goto fail;
-  return b.p;
-fail:
-  free (b.p);
-  return NULL;
-}
-
-static char *
-json_path_append (const char *path, const char *seg)
-{
-  size_t n = strlen (path);
-  sbuf_t b = {0};
-  if (n == 0 || path[n - 1] != ']')
-    return NULL;
-  if (sb_putn (&b, path, n - 1) < 0) goto oom;
-  if (n > 2 && sb_puts (&b, ",") < 0) goto oom;
-  if (sb_puts (&b, seg) < 0) goto oom;
-  if (sb_puts (&b, "]") < 0) goto oom;
-  return b.p;
-oom:
-  free (b.p);
-  return NULL;
-}
-
-static char *
-json_path_concat (const char *left, const char *right)
-{
-  size_t ln = strlen (left), rn = strlen (right);
-  int left_empty = (ln == 2 && left[0] == '[' && left[1] == ']');
-  int right_empty = (rn == 2 && right[0] == '[' && right[1] == ']');
-  sbuf_t b = {0};
-
-  if (ln < 2 || rn < 2 || left[0] != '[' || left[ln - 1] != ']'
-      || right[0] != '[' || right[rn - 1] != ']')
-    return NULL;
-  if (left_empty)
-    return xstrdup (right);
-  if (right_empty)
-    return xstrdup (left);
-
-  if (sb_putn (&b, left, ln - 1) < 0) goto oom;
-  if (sb_puts (&b, ",") < 0) goto oom;
-  if (sb_putn (&b, right + 1, rn - 1) < 0) goto oom;
-  return b.p;
-oom:
-  free (b.p);
-  return NULL;
-}
-
-static int
-json_stream_add_tuple (vals_t *out, const char *path, const char *value)
-{
-  sbuf_t b = {0};
-  if (sb_puts (&b, "[") < 0) goto oom;
-  if (sb_puts (&b, path) < 0) goto oom;
-  if (sb_puts (&b, ",") < 0) goto oom;
-  if (sb_puts (&b, value) < 0) goto oom;
-  if (sb_puts (&b, "]") < 0) goto oom;
-  return vals_add_take (out, b.p);
-oom:
-  free (b.p);
-  return -1;
-}
-
-static int
-json_stream_walk (const char *src, jsmntok_t *toks, int idx,
-                  const char *path, vals_t *out)
-{
-  jsmntok_t *t = &toks[idx];
-  if (t->type == JSMN_OBJECT)
-    {
-      if (t->size == 0)
-        return json_stream_add_tuple (out, path, "{}");
-      int ci = idx + 1;
-      for (int i = 0; i < t->size; i++)
-        {
-          int key = ci;
-          int val = key + 1;
-          char *seg = tok_json (src, &toks[key]);
-          char *next_path = seg ? json_path_append (path, seg) : NULL;
-          free (seg);
-          if (!next_path)
-            return -1;
-          if (json_stream_walk (src, toks, val, next_path, out) < 0)
-            { free (next_path); return -1; }
-          free (next_path);
-          ci = jq_skip (toks, val);
-        }
-      return 0;
-    }
-  if (t->type == JSMN_ARRAY)
-    {
-      if (t->size == 0)
-        return json_stream_add_tuple (out, path, "[]");
-      int ci = idx + 1;
-      for (int i = 0; i < t->size; i++)
-        {
-          char seg[64];
-          snprintf (seg, sizeof seg, "%d", i);
-          char *next_path = json_path_append (path, seg);
-          if (!next_path)
-            return -1;
-          if (json_stream_walk (src, toks, ci, next_path, out) < 0)
-            { free (next_path); return -1; }
-          free (next_path);
-          ci = jq_skip (toks, ci);
-        }
-      return 0;
-    }
-  char *value = tok_json (src, t);
-  if (!value)
-    return -1;
-  int rc = json_stream_add_tuple (out, path, value);
-  free (value);
-  return rc;
-}
-
-static int
-json_stream_values (const char *doc, vals_t *out)
-{
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (doc, strlen (doc), &nt);
-  if (!toks || nt <= 0)
-    { free (toks); return -1; }
-  int rc = json_stream_walk (doc, toks, 0, "[]", out);
-  free (toks);
-  return rc;
-}
-
-static int
-eval_one (node_t *n, const char *in, char **out)
-{
-  vals_t vs = {0};
-  if (eval_node (n, in, &vs) < 0 || vs.n == 0) { vals_free (&vs); return -1; }
-  *out = xstrdup (vs.v[0]);
-  vals_free (&vs);
-  return *out ? 0 : -1;
-}
-
-/* HOST-SAFE-RESIDUALS Wave 3 helpers (2026-05-26) — jq value ordering,
-   array fold/sort/dedupe, object<->entries conversion. */
-
-/* jq's total order on JSON values:
-   null < false < true < numbers < strings < arrays < objects.
-   Returns <0, 0, >0 like strcmp. */
-static int json_value_cmp (const char *a, const char *b);
-
-static int
-json_type_rank (const char *v)
-{
-  const char *t = json_type (v);
-  if (!strcmp (t, "null"))    return 0;
-  if (!strcmp (t, "boolean")) return v[0] == 'f' ? 1 : 2;
-  if (!strcmp (t, "number"))  return 3;
-  if (!strcmp (t, "string"))  return 4;
-  if (!strcmp (t, "array"))   return 5;
-  if (!strcmp (t, "object"))  return 6;
-  return 7;
-}
-
-static int
-json_array_cmp (const char *a, const char *b)
-{
-  vals_t ea = {0}, eb = {0};
-  json_array_each (a, &ea);
-  json_array_each (b, &eb);
-  int n = ea.n < eb.n ? ea.n : eb.n;
-  int rc = 0;
-  for (int i = 0; i < n && rc == 0; i++)
-    rc = json_value_cmp (ea.v[i], eb.v[i]);
-  if (rc == 0) rc = ea.n - eb.n;
-  vals_free (&ea); vals_free (&eb);
-  return rc;
-}
-
-static int
-json_object_cmp (const char *a, const char *b)
-{
-  /* jq compares objects by sorted keys, then by values at those keys.
-     We approximate by sorting both keys arrays and walking. */
-  char *ka = json_keys_array (a), *kb = json_keys_array (b);
-  if (!ka || !kb) { free (ka); free (kb); return 0; }
-  vals_t kva = {0}, kvb = {0};
-  json_array_each (ka, &kva);
-  json_array_each (kb, &kvb);
-  int n = kva.n < kvb.n ? kva.n : kvb.n;
-  int rc = 0;
-  for (int i = 0; i < n && rc == 0; i++)
-    rc = strcmp (kva.v[i], kvb.v[i]);
-  if (rc == 0)
-    for (int i = 0; i < n && rc == 0; i++)
+  static const char *const ops[] = { "==", "!=", "<=", ">=", "<", ">" };
+  jq_node *n = jq_read_sum (src);
+  for (int i = 0; i < 6 && !src->bad; i++)
+    if (jq_take (src, ops[i], ""))
       {
-        char *uk = json_unstring (kva.v[i]);
-        if (!uk) continue;
-        char *va = NULL, *vb = NULL;
-        json_resolve_field (a, uk, &va);
-        json_resolve_field (b, uk, &vb);
-        if (va && vb) rc = json_value_cmp (va, vb);
-        free (va); free (vb); free (uk);
+        n = JQ_NODE (N_COMPARE, n, jq_read_sum (src));
+        n->op = i;
+        break;
       }
-  if (rc == 0) rc = kva.n - kvb.n;
-  vals_free (&kva); vals_free (&kvb);
-  free (ka); free (kb);
-  return rc;
+  return n;
 }
 
+/* The word operators, which are names as far as reading goes. */
 static int
-json_value_cmp (const char *a, const char *b)
+jq_take_word (jq_source *src, const char *word)
 {
-  int ra = json_type_rank (a), rb = json_type_rank (b);
-  if (ra != rb) return ra - rb;
-  const char *t = json_type (a);
-  if (!strcmp (t, "number"))
-    {
-      double da = strtod (a, NULL), db = strtod (b, NULL);
-      if (da < db) return -1;
-      if (da > db) return 1;
-      return 0;
-    }
-  if (!strcmp (t, "string"))
-    {
-      char *sa = json_unstring (a), *sb = json_unstring (b);
-      int rc = strcmp (sa ? sa : "", sb ? sb : "");
-      free (sa); free (sb);
-      return rc;
-    }
-  if (!strcmp (t, "array"))   return json_array_cmp (a, b);
-  if (!strcmp (t, "object"))  return json_object_cmp (a, b);
-  /* null/booleans are fully ordered by rank — equal within rank. */
-  return 0;
+  jq_blanks (src);
+  size_t len = strlen (word);
+  if (strncmp (src->at, word, len) || isalnum ((unsigned char) src->at[len]) ||
+      src->at[len] == '_' || src->at[len] == ':')
+    return 0;
+  src->at += len;
+  return 1;
 }
 
-static int
-json_value_cmp_qsort (const void *a, const void *b)
+static jq_node *
+jq_read_and (jq_source *src)
 {
-  return json_value_cmp (*(const char * const *)a, *(const char * const *)b);
+  jq_node *n = jq_read_comparison (src);
+  while (!src->bad && jq_take_word (src, "and")) n = JQ_NODE (N_AND, n, jq_read_comparison (src));
+  return n;
 }
 
-/* Build a JSON array literal from a vals_t of element JSON-text. */
-static char *
-vals_to_json_array (vals_t *vs)
+static jq_node *
+jq_read_or (jq_source *src)
 {
-  sbuf_t b = {0};
-  if (sb_puts (&b, "[") < 0) goto oom;
-  for (int i = 0; i < vs->n; i++)
-    {
-      if (i && sb_puts (&b, ",") < 0) goto oom;
-      if (sb_puts (&b, vs->v[i]) < 0) goto oom;
-    }
-  if (sb_puts (&b, "]") < 0) goto oom;
-  return b.p ? b.p : xstrdup ("[]");
-oom:
-  free (b.p);
+  jq_node *n = jq_read_and (src);
+  while (!src->bad && jq_take_word (src, "or")) n = JQ_NODE (N_OR, n, jq_read_and (src));
+  return n;
+}
+
+static jq_node *
+jq_read_alternative (jq_source *src)
+{
+  jq_node *n = jq_read_or (src);
+  if (!src->bad && jq_take (src, "//", "=")) n = JQ_NODE (N_ALT, n, jq_read_alternative (src));
+  return n;
+}
+
+static jq_node *
+jq_read_comma (jq_source *src)
+{
+  jq_node *n = jq_read_alternative (src);
+  while (!src->bad && jq_take (src, ",", "")) n = JQ_NODE (N_COMMA, n, jq_read_alternative (src));
+  return n;
+}
+
+static jq_node *
+jq_read_pipe (jq_source *src)
+{
+  if (++src->depth > 100) { src->bad = 1; return JQ_NODE (N_DOT, NULL, NULL); }
+  jq_node *n = jq_read_comma (src);
+  if (!src->bad && jq_take (src, "|", "=")) n = JQ_NODE (N_PIPE, n, jq_read_pipe (src));
+  src->depth--;
+  return n;
+}
+
+/* The filter as a tree, or NULL when libjq has to see to it. */
+static jq_node *
+jq_read_filter (const char *text)
+{
+  jq_source src = { .at = text };
+  jq_node *n = jq_read_pipe (&src);
+  jq_blanks (&src);
+  if (!src.bad && !*src.at) return n;
+  jq_node_free (n);
   return NULL;
 }
 
-/* Object → [{"key":K,"value":V},...] in source order (jq matches input
-   order for to_entries — verified against jq-1.7). */
-static char *
-json_to_entries (const char *json)
-{
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_OBJECT)
-    { free (toks); return NULL; }
-  sbuf_t b = {0};
-  if (sb_puts (&b, "[") < 0) { free (toks); free (b.p); return NULL; }
-  int ci = 1;
-  for (int i = 0; i < toks[0].size; i++)
-    {
-      int ki = ci, vi = ci + 1;
-      char *key = tok_json (json, &toks[ki]);
-      char *val = tok_json (json, &toks[vi]);
-      if (!key || !val) { free (key); free (val); free (toks); free (b.p); return NULL; }
-      if (i && sb_puts (&b, ",") < 0) goto oom;
-      if (sb_puts (&b, "{\"key\":") < 0) goto oom;
-      if (sb_puts (&b, key) < 0) goto oom;
-      if (sb_puts (&b, ",\"value\":") < 0) goto oom;
-      if (sb_puts (&b, val) < 0) goto oom;
-      if (sb_puts (&b, "}") < 0) goto oom;
-      free (key); free (val);
-      ci = jq_skip (toks, vi);
-    }
-  if (sb_puts (&b, "]") < 0) { free (toks); free (b.p); return NULL; }
-  free (toks);
-  return b.p;
-oom:
-  free (toks); free (b.p);
-  return NULL;
-}
-
-/* [{"key":K,"value":V},...] → {K:V,...}. Accepts "k"/"key"/"name" for
-   the key field and "v"/"value" for the value field, matching jq. */
-static char *
-json_from_entries (const char *json)
-{
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_ARRAY)
-    { free (toks); return NULL; }
-  sbuf_t b = {0};
-  if (sb_puts (&b, "{") < 0) { free (toks); free (b.p); return NULL; }
-  int ci = 1;
-  for (int i = 0; i < toks[0].size; i++)
-    {
-      char *elem = tok_json (json, &toks[ci]);
-      if (!elem) { free (toks); free (b.p); return NULL; }
-      char *key = NULL, *val = NULL;
-      json_resolve_field (elem, "key", &key);
-      if (!key) json_resolve_field (elem, "k", &key);
-      if (!key) json_resolve_field (elem, "name", &key);
-      json_resolve_field (elem, "value", &val);
-      if (!val) json_resolve_field (elem, "v", &val);
-      free (elem);
-      /* Missing fields default to null per jq. */
-      if (!key) key = xstrdup ("null");
-      if (!val) val = xstrdup ("null");
-      /* Key must be a string to be a valid object key — quote it if
-         it's already JSON-string form; otherwise emit the JSON-string
-         of its raw text (jq is forgiving on string-coercible keys). */
-      char *key_str = NULL;
-      if (key[0] == '"') key_str = xstrdup (key);
-      else
-        {
-          char *unstr = json_unstring (key);
-          key_str = json_string (unstr ? unstr : key);
-          free (unstr);
-        }
-      if (i && sb_puts (&b, ",") < 0) goto oom;
-      if (sb_puts (&b, key_str ? key_str : "\"\"") < 0) goto oom;
-      if (sb_puts (&b, ":") < 0) goto oom;
-      if (sb_puts (&b, val) < 0) goto oom;
-      free (key); free (val); free (key_str);
-      ci = jq_skip (toks, ci);
-    }
-  if (sb_puts (&b, "}") < 0) { free (toks); free (b.p); return NULL; }
-  free (toks);
-  return b.p;
-oom:
-  free (toks); free (b.p);
-  return NULL;
-}
-
-/* For tostring/tojson on non-string scalars/composites: produce a
-   JSON-string whose contents are the JSON text of the input. */
-static char *
-json_to_json_string (const char *v)
-{
-  /* json_string handles escaping including backslashes and quotes. */
-  return json_string (v);
-}
-
-/* Re-emit a JSON value as its textual form. For our representation
-   (everything's already a JSON-text string), this is identity except
-   for strings, which return their unquoted content as a raw string —
-   that's the "tostring" semantics for non-strings. */
-static char *
-json_tostring_value (const char *v)
-{
-  if (v[0] == '"')
-    return xstrdup (v);  /* strings unchanged */
-  /* Everything else: wrap raw JSON text in JSON-string quotes. */
-  return json_to_json_string (v);
-}
-
-/* ──── HOST-SAFE-RESIDUALS Wave 4 (2026-05-26) helpers ─────────────
-   contains(V) recursive containment + split/splits/join string helpers.
-   The contains() spec (matches jq-1.7 behavior — verified spot-check):
-     - mismatched types → false (booleans/numbers/null: byte-equal,
-       strings: substring, arrays: every elem of V is contained-by
-       SOME elem of input, objects: every key/value of V exists in
-       input AND value is recursively contained).
-     - non-comparable type pair (e.g. string vs array) → jq errors;
-       we return false for permissiveness, matching jq's broader
-       "no errors, just null/false" philosophy.
-   ───────────────────────────────────────────────────────────────── */
-static int json_contains (const char *in, const char *v);
-
 static int
-json_contains_string (const char *in, const char *v)
+jq_true (jv value)
 {
-  /* Both args are JSON-string text (with quotes). Unquote and strstr. */
-  char *a = json_unstring (in), *b = json_unstring (v);
-  int rc = 0;
-  if (a && b) rc = strstr (a, b) != NULL;
-  free (a); free (b);
-  return rc;
+  jv_kind kind = jv_get_kind (value);
+  jv_free (value);
+  return kind != JV_KIND_FALSE && kind != JV_KIND_NULL;
 }
 
-static int
-json_contains_array (const char *in, const char *v)
+/* Every value in IN, itself first. */
+static jv
+jq_all_of (jv in, jv out)
 {
-  vals_t ea = {0}, eb = {0};
-  json_array_each (in, &ea);
-  json_array_each (v, &eb);
-  int rc = 1;
-  for (int i = 0; i < eb.n && rc; i++)
-    {
-      int found = 0;
-      for (int j = 0; j < ea.n && !found; j++)
-        if (json_contains (ea.v[j], eb.v[i])) found = 1;
-      if (!found) rc = 0;
-    }
-  vals_free (&ea); vals_free (&eb);
-  return rc;
-}
-
-static int
-json_contains_object (const char *in, const char *v)
-{
-  /* For each key of V, input must have the same key AND input's value
-     at that key must contain V's value at that key (recursive). */
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (v, strlen (v), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_OBJECT) { free (toks); return 0; }
-  int rc = 1, ci = 1;
-  for (int i = 0; i < toks[0].size && rc; i++)
-    {
-      char *key_json = tok_json (v, &toks[ci]);
-      char *vval = tok_json (v, &toks[ci + 1]);
-      char *uk = key_json ? json_unstring (key_json) : NULL;
-      char *ival = NULL;
-      if (uk) json_resolve_field (in, uk, &ival);
-      if (!ival || !vval || !json_contains (ival, vval)) rc = 0;
-      free (key_json); free (vval); free (uk); free (ival);
-      ci = jq_skip (toks, ci + 1);
-    }
-  free (toks);
-  return rc;
-}
-
-static int
-json_contains (const char *in, const char *v)
-{
-  const char *ti = json_type (in), *tv = json_type (v);
-  if (strcmp (ti, tv) != 0) return 0;
-  if (!strcmp (ti, "string"))  return json_contains_string (in, v);
-  if (!strcmp (ti, "array"))   return json_contains_array (in, v);
-  if (!strcmp (ti, "object"))  return json_contains_object (in, v);
-  /* numbers / booleans / null: byte-equality (jq parity for these). */
-  return !strcmp (in, v);
-}
-
-/* Coerce a single JSON value to a raw string for join(). Numbers use
-   tostring-style format; null → ""; strings unquoted; arrays/objects
-   /booleans → tojson-style raw text (matches jq for booleans only —
-   jq errors on array/object elements, but jq's lenient posture
-   round-trips the JSON text instead of erroring). */
-static char *
-json_coerce_for_join (const char *v)
-{
-  if (!strcmp (v, "null")) return xstrdup ("");
-  if (v[0] == '"')
-    {
-      char *u = json_unstring (v);
-      return u ? u : xstrdup ("");
-    }
-  return xstrdup (v);
-}
-
-/* Parse a JSON-text string back into a JSON value. Input is the
-   JSON-string form (with quotes); output is the parsed JSON text. */
-static char *
-json_fromjson_value (const char *v)
-{
-  if (v[0] != '"') return NULL;
-  char *unstr = json_unstring (v);
-  if (!unstr) return NULL;
-  if (jq_validate_json_document (unstr) < 0) { free (unstr); return NULL; }
-  /* Re-tokenize to canonicalize whitespace away. */
-  int nt = 0;
-  jsmntok_t *toks = jq_tokenize_json (unstr, strlen (unstr), &nt);
-  if (!toks || nt <= 0) { free (toks); free (unstr); return NULL; }
-  char *out = tok_json (unstr, &toks[0]);
-  free (toks); free (unstr);
+  out = jv_array_append (out, jv_copy (in));
+  if (jv_get_kind (in) == JV_KIND_ARRAY)
+    { jv_array_foreach (in, i, value) out = jq_all_of (value, out); }
+  else if (jv_get_kind (in) == JV_KIND_OBJECT)
+    { jv_object_foreach (in, key, value) { jv_free (key); out = jq_all_of (value, out); } }
+  jv_free (in);
   return out;
 }
 
-/* A computed number as jq 1.7 prints a double: NaN is null, infinities
-   are clamped to the largest double, and the shortest digits that read
-   back to the same double are laid out like jq's dtoa formatter, plain
-   unless the decimal exponent is below -4 or the number would need more
-   than 15 zeros of padding (0.30000000000000004, 1e+16, 1e-05). */
-static char *
-fmt_num (double d)
+/* What becomes of a filter: it worked, it raised an error, or it met
+   something that is libjq's to do. */
+enum { JQ_DONE, JQ_RAISED, JQ_UNKNOWN };
+
+/* Add what N yields for IN, which is taken over, to the array *OUT. */
+static int
+jq_eval (const jq_node *n, jv in, jv *out)
 {
-  char buf[400], dg[40];
-  if (isnan (d)) return xstrdup ("null");
-  if (d > DBL_MAX) d = DBL_MAX;
-  if (d < -DBL_MAX) d = -DBL_MAX;
-  if (d == 0) return xstrdup (signbit (d) ? "-0" : "0");
-  char e[40];
-  int prec;
-  for (prec = 0; prec < 17; prec++)
+  int rc = JQ_DONE;
+  jv first, second, value;
+  switch (n->kind)
     {
-      snprintf (e, sizeof e, "%.*e", prec, d);
-      if (strtod (e, NULL) == d) break;
+    case N_DOT:
+      *out = jv_array_append (*out, in);
+      return JQ_DONE;
+    case N_CONST:
+      jv_free (in);
+      *out = jv_array_append (*out, jv_copy (n->value));
+      return JQ_DONE;
+    case N_EMPTY:
+      jv_free (in);
+      return JQ_DONE;
+    case N_RECURSE:
+      *out = jq_all_of (in, *out);
+      return JQ_DONE;
+    case N_COMMA:
+      rc = jq_eval (n->a, jv_copy (in), out);
+      if (rc == JQ_DONE) return jq_eval (n->b, in, out);
+      jv_free (in);
+      return rc;
+    case N_TRY:
+      rc = jq_eval (n->a, in, out);
+      return rc == JQ_RAISED ? JQ_DONE : rc;
+    case N_NOT:
+      *out = jv_array_append (*out, jv_bool (!jq_true (in)));
+      return JQ_DONE;
+    case N_TYPE:
+      *out = jv_array_append (*out, jv_string (jv_kind_name (jv_get_kind (in))));
+      jv_free (in);
+      return JQ_DONE;
+    case N_LENGTH:
+      switch (jv_get_kind (in))
+        {
+        case JV_KIND_ARRAY: value = jv_number (jv_array_length (in)); break;
+        case JV_KIND_OBJECT: value = jv_number (jv_object_length (in)); break;
+        case JV_KIND_STRING: value = jv_number (jv_string_length_codepoints (in)); break;
+        case JV_KIND_NULL: jv_free (in); value = jv_number (0); break;
+        default: jv_free (in); return JQ_UNKNOWN;
+        }
+      *out = jv_array_append (*out, value);
+      return JQ_DONE;
+    case N_KEYS:
+      if (jv_get_kind (in) != JV_KIND_ARRAY && jv_get_kind (in) != JV_KIND_OBJECT)
+        { jv_free (in); return JQ_RAISED; }
+      *out = jv_array_append (*out, jv_keys (in));
+      return JQ_DONE;
+    case N_SELECT:
+      first = jv_array ();
+      rc = jq_eval (n->a, jv_copy (in), &first);
+      { jv_array_foreach (first, i, yes) if (jq_true (yes)) *out = jv_array_append (*out, jv_copy (in)); }
+      jv_free (first);
+      jv_free (in);
+      return rc;
+    case N_COLLECT:
+      first = jv_array ();
+      rc = jq_eval (n->a, in, &first);
+      if (rc == JQ_DONE) *out = jv_array_append (*out, first);
+      else jv_free (first);
+      return rc;
+    case N_MAP:
+      {
+        jv_kind kind = jv_get_kind (in);
+        first = jv_array ();
+        if (kind == JV_KIND_ARRAY)
+          { jv_array_foreach (in, i, item) { if (rc == JQ_DONE) rc = jq_eval (n->a, item, &first); else jv_free (item); } }
+        else if (kind == JV_KIND_OBJECT)
+          { jv_object_foreach (in, key, item) { jv_free (key); if (rc == JQ_DONE) rc = jq_eval (n->a, item, &first); else jv_free (item); } }
+        else rc = JQ_RAISED;
+        jv_free (in);
+        if (rc == JQ_DONE) *out = jv_array_append (*out, first);
+        else jv_free (first);
+        return rc;
+      }
+    default: break;
     }
-  /* e is [-]D[.DDD]e[+-]XX: digits and decimal point position. */
-  const char *q = e;
-  int neg = *q == '-', nd = 0;
-  if (neg) q++;
-  for (; *q && *q != 'e'; q++) if (isdigit ((unsigned char) *q)) dg[nd++] = *q;
-  int decpt = atoi (q + 1) + 1;
-  while (nd > 1 && dg[nd - 1] == '0') nd--;
-  char *b = buf;
-  if (neg) *b++ = '-';
-  if (decpt <= -4 || decpt > nd + 15)
+
+  /* The rest work on what their first part yields, one value at a time. An
+     error in that part comes after the values before it. */
+  if (n->kind == N_COMPARE || n->kind == N_ADD)
     {
-      *b++ = dg[0];
-      if (nd > 1) { *b++ = '.'; memcpy (b, dg + 1, (size_t) nd - 1); b += nd - 1; }
-      int x = decpt - 1;
-      snprintf (b, sizeof buf - (size_t) (b - buf), "e%c%02d", x < 0 ? '-' : '+', x < 0 ? -x : x);
+      /* The right side varies slowest. */
+      first = jv_array ();
+      second = jv_array ();
+      int right = jq_eval (n->b, jv_copy (in), &second), left = JQ_DONE;
+      if (jv_array_length (jv_copy (second))) left = jq_eval (n->a, jv_copy (in), &first);
+      jv_free (in);
+      if (left == JQ_UNKNOWN || right == JQ_UNKNOWN) rc = JQ_UNKNOWN;
+      jv_array_foreach (second, i, r)
+        {
+          jv_array_foreach (first, j, l)
+            {
+              if (rc != JQ_DONE) { jv_free (l); continue; }
+              jv_kind kl = jv_get_kind (l), kr = jv_get_kind (r);
+              if (n->kind == N_COMPARE)
+                {
+                  int order = jv_cmp (l, jv_copy (r));
+                  value = jv_bool (n->op == JQ_EQ ? !order : n->op == JQ_NE ? order != 0
+                                   : n->op == JQ_LT ? order < 0 : n->op == JQ_GT ? order > 0
+                                   : n->op == JQ_LE ? order <= 0 : order >= 0);
+                }
+              else if (kl == JV_KIND_NUMBER && kr == JV_KIND_NUMBER)
+                { value = jv_number (jv_number_value (l) + jv_number_value (r)); jv_free (l); }
+              else if (kl == JV_KIND_STRING && kr == JV_KIND_STRING)
+                value = jv_string_concat (l, jv_copy (r));
+              else { jv_free (l); rc = JQ_UNKNOWN; continue; }
+              *out = jv_array_append (*out, value);
+            }
+          jv_free (r);
+          if (rc == JQ_DONE) rc = left;
+        }
+      jv_free (first);
+      jv_free (second);
+      return rc == JQ_DONE ? right : rc;
     }
-  else if (decpt <= 0)
+
+  first = jv_array ();
+  rc = jq_eval (n->a, jv_copy (in), &first);
+  if (rc == JQ_UNKNOWN) { jv_free (first); jv_free (in); return rc; }
+  int later = rc, any = 0;
+  rc = JQ_DONE;
+  jv_array_foreach (first, i, item)
     {
-      *b++ = '0'; *b++ = '.';
-      for (int k = decpt; k < 0; k++) *b++ = '0';
-      memcpy (b, dg, (size_t) nd); b[nd] = 0;
+      if (rc != JQ_DONE) { jv_free (item); continue; }
+      switch (n->kind)
+        {
+        case N_PIPE:
+          rc = jq_eval (n->b, item, out);
+          break;
+        case N_GET:
+          value = jv_get (item, jv_copy (n->value));
+          if (jv_is_valid (value)) *out = jv_array_append (*out, value);
+          else { jv_free (value); rc = JQ_RAISED; }
+          break;
+        case N_EACH:
+          if (jv_get_kind (item) == JV_KIND_ARRAY)
+            { jv_array_foreach (item, j, one) *out = jv_array_append (*out, one); }
+          else if (jv_get_kind (item) == JV_KIND_OBJECT)
+            { jv_object_foreach (item, key, one) { jv_free (key); *out = jv_array_append (*out, one); } }
+          else rc = JQ_RAISED;
+          jv_free (item);
+          break;
+        case N_ALT:
+          if (jq_true (jv_copy (item))) { *out = jv_array_append (*out, item); any = 1; }
+          else jv_free (item);
+          break;
+        case N_AND:
+        case N_OR:
+          if (jq_true (item) == (n->kind == N_OR))
+            { *out = jv_array_append (*out, jv_bool (n->kind == N_OR)); break; }
+          second = jv_array ();
+          rc = jq_eval (n->b, jv_copy (in), &second);
+          { jv_array_foreach (second, j, other) *out = jv_array_append (*out, jv_bool (jq_true (other))); }
+          jv_free (second);
+          break;
+        default:
+          jv_free (item);
+          rc = JQ_UNKNOWN;
+        }
+    }
+  jv_free (first);
+  if (n->kind == N_ALT)
+    {
+      /* What an error on the left comes to depends on what is around it. */
+      if (rc == JQ_DONE && later != JQ_DONE) rc = JQ_UNKNOWN;
+      if (rc == JQ_DONE && !any) return jq_eval (n->b, in, out);
+      jv_free (in);
+      return rc;
+    }
+  jv_free (in);
+  return rc == JQ_DONE ? later : rc;
+}
+
+/* Run FILTER over the values in TEXT, or over null when there is no text.
+   Returns every result in an array, or an invalid value when it takes libjq
+   to go on. */
+static jv
+jq_quick (const char *filter, const char *text, size_t len, int slurp)
+{
+  jq_node *root = len <= INT_MAX ? jq_read_filter (filter) : NULL;
+  if (!root) return jv_invalid ();
+  jv out = jv_array ();
+  int rc = JQ_DONE;
+  if (!text) rc = jq_eval (root, jv_null (), &out);
+  else
+    {
+      jv all = jv_array (), value;
+      jv_parser *parser = jv_parser_new (0);
+      jv_parser_set_buf (parser, text, (int) len, 0);
+      while (rc == JQ_DONE && jv_is_valid (value = jv_parser_next (parser)))
+        if (slurp) all = jv_array_append (all, value);
+        else rc = jq_eval (root, value, &out);
+      if (rc == JQ_DONE)
+        {
+          if (jv_invalid_has_msg (value)) rc = JQ_RAISED;
+          else if (slurp) rc = jq_eval (root, jv_copy (all), &out);
+        }
+      jv_free (all);
+      jv_parser_free (parser);
+    }
+  jq_node_free (root);
+  if (rc == JQ_DONE) return out;
+  jv_free (out);
+  return jv_invalid ();
+}
+
+/* ---- the jq command itself, over libjq ---------------------------------- */
+
+#define JQ_QUICK_MAX (1024 * 1024)
+/* libjq does not say which one it is; config/dependencies.json does. */
+#define JQ_LIBRARY_VERSION "1.8.2"
+
+typedef struct {
+  int raw, join, indent, tab, exit_status;
+  int slurp, null_input, raw_input, sort, ascii, color, unbuffered, zero, seq;
+  int stream;                     /* JV_PARSE_STREAMING and its errors */
+  int from_file, positional;      /* -f; --args is 1 and --jsonargs 2 */
+  const char *program;
+  const char **files;             /* room for every word of the command */
+  int n_files;
+  int held;                       /* standard input read already, or -1 */
+  jv named, args, libs;
+} jq_options;
+
+/* The end of a usage mistake: what is wrong has been said. */
+static int
+jq_see_help (void)
+{
+  fputs ("Use jq --help for help with command-line options,\n"
+         "or see the jq manpage, or online docs  at "
+         "https://jqlang.github.io/jq\n", stderr);
+  return 2;
+}
+
+/* Results go to libjq's own printer, whose flags these are. */
+static int
+jq_print_flags (const jq_options *opt)
+{
+  int flags = opt->tab ? JV_PRINT_TAB | JV_PRINT_PRETTY
+            : opt->indent ? JV_PRINT_INDENT_FLAGS (opt->indent) : 0;
+  if (opt->sort) flags |= JV_PRINT_SORTED;
+  if (opt->ascii) flags |= JV_PRINT_ASCII;
+  if (opt->color) flags |= JV_PRINT_COLOR;
+  return flags;
+}
+
+static void
+jq_say (void *unused, jv message)
+{
+  (void) unused;
+  message = jq_format_error (message);
+  fprintf (stderr, "%s\n", jv_string_value (message));
+  jv_free (message);
+}
+
+static void
+jq_say_input (void *unused, const char *message)
+{
+  (void) unused;
+  fprintf (stderr, "jq: error: Could not open file %s: %s\n", message, strerror (errno));
+}
+
+/* The debug filter, and the one named stderr. */
+static void
+jq_say_debug (void *unused, jv message)
+{
+  (void) unused;
+  message = JV_ARRAY (jv_string ("DEBUG:"), message);
+  jv_dumpf (message, stderr, 0);
+  fputc ('\n', stderr);
+}
+
+static void
+jq_say_stderr (void *unused, jv message)
+{
+  (void) unused;
+  if (jv_get_kind (message) == JV_KIND_STRING)
+    {
+      fwrite (jv_string_value (message), 1,
+              (size_t) jv_string_length_bytes (jv_copy (message)), stderr);
+      jv_free (message);
+    }
+  else jv_dumpf (message, stderr, 0);
+}
+
+/* What one input came to: an exit status, or one of these. */
+enum { JQ_FALSE = -1, JQ_NOTHING = -4 };
+
+/* Write one result, and return what it says about the exit status: 0, or
+   JQ_FALSE for false and null. */
+static int
+jq_write (jv result, const jq_options *opt, int flags, FILE *to)
+{
+  jv_kind kind = jv_get_kind (result);
+  if (opt->raw && kind == JV_KIND_STRING)
+    {
+      if (opt->ascii) jv_dumpf (jv_copy (result), to, JV_PRINT_ASCII);
+      else fwrite (jv_string_value (result), 1,
+                   (size_t) jv_string_length_bytes (jv_copy (result)), to);
     }
   else
     {
-      for (int k = 0; k < nd || k < decpt; k++)
-        {
-          if (k == decpt) *b++ = '.';
-          *b++ = k < nd ? dg[k] : '0';
-        }
-      *b = 0;
+      if (opt->seq) fputc ('\036', to);
+      jv_dumpf (jv_copy (result), to, flags);
     }
-  return xstrdup (buf);
+  jv_free (result);
+  if (!opt->join) fputc ('\n', to);
+  if (opt->zero) fputc ('\0', to);
+  return kind == JV_KIND_FALSE || kind == JV_KIND_NULL ? JQ_FALSE : 0;
 }
 
-/* ──── HOST-SAFE-RESIDUALS Wave 5 (2026-05-26) setpath/delpaths helpers ──
-   Recursive container rebuild for setpath; iterative delete-by-path for
-   delpaths. Both are O(depth × size-per-level) — fine for typical jq
-   workloads but not optimized for deep documents. ──────────────────── */
-
-/* Build a JSON array literal from a vals_t. Caller frees. */
-static char *vals_to_array (vals_t *vs) { return vals_to_json_array (vs); }
-
-/* Build a JSON object literal from parallel key/value vals_t arrays.
-   Keys are raw (unquoted) strings; values are JSON text. */
-static char *
-kv_to_object (char **keys, char **vals, int n)
-{
-  sbuf_t b = {0};
-  if (sb_puts (&b, "{") < 0) goto oom;
-  for (int i = 0; i < n; i++)
-    {
-      if (i && sb_puts (&b, ",") < 0) goto oom;
-      char *ks = json_string (keys[i] ? keys[i] : "");
-      if (!ks || sb_puts (&b, ks) < 0) { free (ks); goto oom; }
-      free (ks);
-      if (sb_puts (&b, ":") < 0) goto oom;
-      if (sb_puts (&b, vals[i] ? vals[i] : "null") < 0) goto oom;
-    }
-  if (sb_puts (&b, "}") < 0) goto oom;
-  return b.p ? b.p : xstrdup ("{}");
-oom:
-  free (b.p); return NULL;
-}
-
-/* Decompose a JSON object into parallel keys[] (raw) + values[] (JSON
-   text). Returns count, or -1 on error. Caller frees each entry and
-   the arrays. */
 static int
-object_decompose (const char *json, char ***okeys, char ***ovals)
+jq_process (jq_state *jq, jv value, const jq_options *opt, int flags)
 {
-  int nt = 0; jsmntok_t *toks = jq_tokenize_json (json, strlen (json), &nt);
-  if (!toks || nt <= 0 || toks[0].type != JSMN_OBJECT) { free (toks); return -1; }
-  int n = toks[0].size;
-  char **keys = calloc ((size_t) (n > 0 ? n : 1), sizeof *keys);
-  char **vals = calloc ((size_t) (n > 0 ? n : 1), sizeof *vals);
-  if (!keys || !vals) { free (keys); free (vals); free (toks); return -1; }
-  int ci = 1;
-  for (int i = 0; i < n; i++)
+  int rc = JQ_NOTHING;
+  jv result;
+  jq_start (jq, value, 0);
+  while (jv_is_valid (result = jq_next (jq)))
     {
-      char *kjson = tok_json (json, &toks[ci]);
-      keys[i] = kjson ? json_unstring (kjson) : NULL;
-      free (kjson);
-      vals[i] = tok_json (json, &toks[ci + 1]);
-      ci = jq_skip (toks, ci + 1);
+      if (opt->zero && jv_get_kind (result) == JV_KIND_STRING &&
+          memchr (jv_string_value (result), 0,
+                  (size_t) jv_string_length_bytes (jv_copy (result))))
+        {
+          jv_free (result);
+          result = jv_invalid_with_msg (jv_string
+            ("Cannot dump a string containing NUL with --raw-output0 option"));
+          break;
+        }
+      rc = jq_write (result, opt, flags, stdout);
+      if (opt->unbuffered) fflush (stdout);
     }
-  free (toks);
-  *okeys = keys; *ovals = vals;
-  return n;
-}
-
-/* Recursive setpath: walk comps[idx..] into cur, returning a new JSON
-   text with vstr installed at the path tip. Auto-vivifies objects for
-   string components and arrays for numeric components. */
-static char *
-json_setpath_helper (const char *cur, vals_t *comps, int idx, const char *vstr)
-{
-  if (idx >= comps->n) return xstrdup (vstr);
-  const char *comp = comps->v[idx];
-  const char *ct = json_type (comp);
-  if (!strcmp (ct, "string"))
+  if (jq_halted (jq))
     {
-      char *key = json_unstring (comp);
-      if (!key) return NULL;
-      const char *ctype = json_type (cur);
-      /* If cur is null or non-object, replace it with {}. */
-      char **keys = NULL, **vals = NULL;
-      int nk = 0;
-      if (!strcmp (ctype, "object"))
-        nk = object_decompose (cur, &keys, &vals);
-      if (nk < 0) nk = 0;
-      /* Locate existing key. */
-      int found = -1;
-      for (int i = 0; i < nk; i++)
-        if (keys[i] && !strcmp (keys[i], key)) { found = i; break; }
-      char *sub_in;
-      if (found >= 0) sub_in = xstrdup (vals[found]);
-      else            sub_in = xstrdup ("null");
-      char *new_sub = json_setpath_helper (sub_in, comps, idx + 1, vstr);
-      free (sub_in);
-      if (!new_sub) { for (int i = 0; i < nk; i++) { free (keys[i]); free (vals[i]); } free (keys); free (vals); free (key); return NULL; }
-      if (found >= 0) { free (vals[found]); vals[found] = new_sub; free (key); }
+      /* halt and halt_error say how to end. */
+      jv code = jq_get_exit_code (jq), message = jq_get_error_message (jq);
+      if (!jv_is_valid (code)) rc = 0;
+      else if (jv_get_kind (code) == JV_KIND_NUMBER) rc = (int) jv_number_value (code) & 255;
+      else rc = 5;
+      jv_free (code);
+      if (jv_get_kind (message) == JV_KIND_STRING) jq_say_stderr (NULL, message);
+      else if (jv_is_valid (message) && jv_get_kind (message) != JV_KIND_NULL)
+        {
+          jv_dumpf (message, stderr, 0);
+          fputc ('\n', stderr);
+        }
+      else jv_free (message);
+      jv_free (result);
+      return rc;
+    }
+  if (jv_invalid_has_msg (jv_copy (result)))
+    {
+      jv message = jv_invalid_get_msg (jv_copy (result));
+      jv where = jq_util_input_get_position (jq);
+      rc = 5;
+      if (jv_get_kind (message) == JV_KIND_STRING)
+        fprintf (stderr, "jq: error (at %s): %s\n", jv_string_value (where),
+                 jv_string_value (message));
       else
         {
-          /* Append new key/value. */
-          char **nk_arr = realloc (keys, sizeof (char *) * (size_t) (nk + 1));
-          char **nv_arr = realloc (vals, sizeof (char *) * (size_t) (nk + 1));
-          if (!nk_arr || !nv_arr) { free (key); free (new_sub); return NULL; }
-          keys = nk_arr; vals = nv_arr;
-          keys[nk] = key; vals[nk] = new_sub; nk++;
+          message = jv_dump_string (message, 0);
+          fprintf (stderr, "jq: error (at %s) (not a string): %s\n",
+                   jv_string_value (where), jv_string_value (message));
         }
-      char *res = kv_to_object (keys, vals, nk);
-      for (int i = 0; i < nk; i++) { free (keys[i]); free (vals[i]); }
-      free (keys); free (vals);
-      return res;
+      jv_free (where);
+      jv_free (message);
     }
-  else if (!strcmp (ct, "number"))
+  jv_free (result);
+  return rc;
+}
+
+/* All that FD has to give, with a NUL after it, or NULL. */
+static char *
+jq_read_all (int fd, size_t *len)
+{
+  size_t room = 4096, used = 0;
+  char *text = malloc (room);
+  while (text)
     {
-      long want = (long) strtod (comp, NULL);
-      const char *ctype = json_type (cur);
-      vals_t elems = {0};
-      if (!strcmp (ctype, "array"))
-        json_array_each (cur, &elems);
-      /* Extend with nulls if needed. */
-      while (elems.n <= want)
-        if (vals_add (&elems, "null") < 0) { vals_free (&elems); return NULL; }
-      char *new_sub = json_setpath_helper (elems.v[want], comps, idx + 1, vstr);
-      if (!new_sub) { vals_free (&elems); return NULL; }
-      free (elems.v[want]);
-      elems.v[want] = new_sub;
-      char *res = vals_to_array (&elems);
-      vals_free (&elems);
-      return res;
+      ssize_t got = read (fd, text + used, room - used - 1);
+      if (got < 0 && errno == EINTR) { QUIT; continue; }
+      if (got < 0) { int saved = errno; free (text); errno = saved; return NULL; }
+      if (!got) { text[used] = '\0'; *len = used; return text; }
+      used += (size_t) got;
+      if (used + 1 < room) continue;
+      char *more = realloc (text, room *= 2);
+      if (!more) free (text);
+      text = more;
     }
   return NULL;
 }
 
-/* Compare two path arrays for sort (descending by length, then
-   lexicographic on raw JSON). Used to delete deeper/later paths first
-   so earlier indices don't shift. */
+/* Run the command in this process, which is a child of the shell. */
 static int
-path_cmp_desc (const void *pa, const void *pb)
+jq_run (jq_options *opt)
 {
-  const char *a = *(const char * const *) pa;
-  const char *b = *(const char * const *) pb;
-  /* Decompose lengths via array_each — cheap for typical depth. */
-  vals_t ea = {0}, eb = {0};
-  json_array_each (a, &ea); json_array_each (b, &eb);
-  int na = ea.n, nb = eb.n;
-  vals_free (&ea); vals_free (&eb);
-  if (na != nb) return nb - na;     /* longer first */
-  return strcmp (b, a);             /* lex desc — later array indices first */
-}
+  /* The shell's stdio may hold input it read for something else. */
+  __fpurge (stdin);
+  clearerr (stdin);
+  maybe_make_export_env ();
+  environ = export_env;
 
-/* Delete a single path (array of components) from cur; returns new
-   JSON text. Missing intermediate paths are no-ops (jq parity). */
-static char *
-json_del_one_path (const char *cur, vals_t *comps, int idx)
-{
-  if (idx >= comps->n) { (void) cur; return NULL; /* whole-doc delete; caller-handled */ }
-  const char *comp = comps->v[idx];
-  const char *ct = json_type (comp);
-  const char *ctype = json_type (cur);
-  if (!strcmp (ct, "string") && !strcmp (ctype, "object"))
-    {
-      char *key = json_unstring (comp);
-      char **keys = NULL, **vals = NULL;
-      int nk = object_decompose (cur, &keys, &vals);
-      if (nk < 0) { free (key); return xstrdup (cur); }
-      int found = -1;
-      for (int i = 0; i < nk; i++)
-        if (keys[i] && !strcmp (keys[i], key)) { found = i; break; }
-      if (found < 0)
-        {
-          for (int i = 0; i < nk; i++) { free (keys[i]); free (vals[i]); } free (keys); free (vals); free (key);
-          return xstrdup (cur);
-        }
-      if (idx + 1 == comps->n)
-        {
-          /* Delete this key. */
-          char **nkeys = malloc (sizeof (char *) * (size_t) (nk - 1 > 0 ? nk - 1 : 1));
-          char **nvals = malloc (sizeof (char *) * (size_t) (nk - 1 > 0 ? nk - 1 : 1));
-          int nn = 0;
-          for (int i = 0; i < nk; i++)
-            if (i != found) { nkeys[nn] = keys[i]; nvals[nn] = vals[i]; nn++; }
-            else            { free (keys[i]); free (vals[i]); }
-          free (keys); free (vals); free (key);
-          char *res = kv_to_object (nkeys, nvals, nn);
-          for (int i = 0; i < nn; i++) { free (nkeys[i]); free (nvals[i]); }
-          free (nkeys); free (nvals);
-          return res;
-        }
-      char *new_sub = json_del_one_path (vals[found], comps, idx + 1);
-      if (new_sub) { free (vals[found]); vals[found] = new_sub; }
-      char *res = kv_to_object (keys, vals, nk);
-      for (int i = 0; i < nk; i++) { free (keys[i]); free (vals[i]); }
-      free (keys); free (vals); free (key);
-      return res;
-    }
-  if (!strcmp (ct, "number") && !strcmp (ctype, "array"))
-    {
-      long want = (long) strtod (comp, NULL);
-      vals_t elems = {0};
-      json_array_each (cur, &elems);
-      if (want < 0 || want >= elems.n) { vals_free (&elems); return xstrdup (cur); }
-      if (idx + 1 == comps->n)
-        {
-          /* Delete this index. */
-          vals_t kept = {0};
-          for (int i = 0; i < elems.n; i++)
-            if (i != want) vals_add (&kept, elems.v[i]);
-          char *res = vals_to_array (&kept);
-          vals_free (&elems); vals_free (&kept);
-          return res;
-        }
-      char *new_sub = json_del_one_path (elems.v[want], comps, idx + 1);
-      if (new_sub) { free (elems.v[want]); elems.v[want] = new_sub; }
-      char *res = vals_to_array (&elems);
-      vals_free (&elems);
-      return res;
-    }
-  /* Path type doesn't match container type → no-op. */
-  return xstrdup (cur);
-}
+  jq_state *jq = jq_init ();
+  if (!jq) { fputs ("jq: error: cannot start\n", stderr); return 2; }
+  jq_set_error_cb (jq, jq_say, NULL);
+  jq_set_debug_cb (jq, jq_say_debug, NULL);
+  jq_set_stderr_cb (jq, jq_say_stderr, NULL);
 
-static char *
-json_delpaths_helper (const char *in, const char *paths)
-{
-  /* paths is an array of path-arrays. Sort descending so deletes in
-     the same parent array don't shift earlier indices. */
-  vals_t plist = {0};
-  if (json_array_each (paths, &plist) < 0) return NULL;
-  if (plist.n > 1)
-    qsort (plist.v, (size_t) plist.n, sizeof plist.v[0], path_cmp_desc);
-  char *cur = xstrdup (in);
-  for (int i = 0; i < plist.n && cur; i++)
+  int flags = jq_print_flags (opt);
+  if (opt->color)
     {
-      if (json_type (plist.v[i])[0] != 'a') continue;
-      vals_t comps = {0};
-      if (json_array_each (plist.v[i], &comps) < 0) { vals_free (&plist); free (cur); return NULL; }
-      if (comps.n == 0) { vals_free (&comps); continue; }
-      char *next = json_del_one_path (cur, &comps, 0);
-      vals_free (&comps);
-      if (next) { free (cur); cur = next; }
+      const char *colors = getenv ("JQ_COLORS");
+      if (colors && !jq_set_colors (colors))
+        fputs ("Failed to set $JQ_COLORS\n", stderr);
     }
-  vals_free (&plist);
-  return cur;
-}
 
-/* ──── HOST-SAFE-RESIDUALS Wave 6 (2026-05-26) ──────────────────────
-   Recursive-descent + path-enumerator helpers backing N_RECURSE,
-   N_CALL_PATHS, N_CALL_LEAF_PATHS. The walk uses jsmn token offsets
-   directly so each sub-value is emitted as the canonical JSON text
-   (no re-tokenize per level — keeps cost O(n) for plain recurse).
-   ─────────────────────────────────────────────────────────────────── */
-
-/* Recursive descent at token idx, depth-first, source order. Emits the
-   value at idx, then if container, recurses into each child. */
-static int
-json_recurse_walk (const char *src, jsmntok_t *toks, int idx, vals_t *out)
-{
-  jsmntok_t *t = &toks[idx];
-  char *self = tok_json (src, t);
-  if (!self) return -1;
-  if (vals_add_take (out, self) < 0) return -1;
-  if (t->type == JSMN_OBJECT)
-    {
-      int ci = idx + 1;
-      for (int i = 0; i < t->size; i++)
-        {
-          int vi = ci + 1;
-          if (json_recurse_walk (src, toks, vi, out) < 0) return -1;
-          ci = jq_skip (toks, vi);
-        }
-    }
-  else if (t->type == JSMN_ARRAY)
-    {
-      int ci = idx + 1;
-      for (int i = 0; i < t->size; i++)
-        {
-          if (json_recurse_walk (src, toks, ci, out) < 0) return -1;
-          ci = jq_skip (toks, ci);
-        }
-    }
-  return 0;
-}
-
-/* Build a JSON array literal from a comps vals_t of components
-   (each comp is already JSON text: strings as "key", numbers as N). */
-static char *
-comps_to_json_array (vals_t *comps)
-{
-  sbuf_t b = {0};
-  if (sb_puts (&b, "[") < 0) goto oom;
-  for (int i = 0; i < comps->n; i++)
-    {
-      if (i && sb_puts (&b, ",") < 0) goto oom;
-      if (sb_puts (&b, comps->v[i]) < 0) goto oom;
-    }
-  if (sb_puts (&b, "]") < 0) goto oom;
-  return b.p ? b.p : xstrdup ("[]");
-oom:
-  free (b.p); return NULL;
-}
-
-/* Walk at token idx, emitting one path per non-root sub-value reached
-   from there. comps tracks the path-from-original-input. leaf_only=1
-   filters out container paths (matches jq leaf_paths). The root call
-   should pass comps with .n == 0 and the root token idx — the root
-   itself is never emitted (jq parity: `paths` on a bare scalar emits
-   nothing). */
-static int
-json_paths_walk (const char *src, jsmntok_t *toks, int idx,
-                 vals_t *comps, int leaf_only, vals_t *out)
-{
-  jsmntok_t *t = &toks[idx];
-  /* Emit path for THIS node — unless we're at the root (comps empty).
-     leaf_only suppresses container-typed sub-values. */
-  if (comps->n > 0)
-    {
-      int is_container = (t->type == JSMN_OBJECT || t->type == JSMN_ARRAY);
-      if (!leaf_only || !is_container)
-        {
-          char *path_json = comps_to_json_array (comps);
-          if (!path_json) return -1;
-          if (vals_add_take (out, path_json) < 0) return -1;
-        }
-    }
-  if (t->type == JSMN_OBJECT)
-    {
-      int ci = idx + 1;
-      for (int i = 0; i < t->size; i++)
-        {
-          int ki = ci, vi = ci + 1;
-          char *key_seg = tok_json (src, &toks[ki]);   /* keeps quotes */
-          if (!key_seg || vals_add_take (comps, key_seg) < 0) return -1;
-          int rc = json_paths_walk (src, toks, vi, comps, leaf_only, out);
-          /* Pop last component (matches push above). */
-          free (comps->v[--comps->n]);
-          if (rc < 0) return -1;
-          ci = jq_skip (toks, vi);
-        }
-    }
-  else if (t->type == JSMN_ARRAY)
-    {
-      int ci = idx + 1;
-      for (int i = 0; i < t->size; i++)
-        {
-          char buf[32];
-          snprintf (buf, sizeof buf, "%d", i);
-          char *seg = xstrdup (buf);
-          if (!seg || vals_add_take (comps, seg) < 0) return -1;
-          int rc = json_paths_walk (src, toks, ci, comps, leaf_only, out);
-          free (comps->v[--comps->n]);
-          if (rc < 0) return -1;
-          ci = jq_skip (toks, ci);
-        }
-    }
-  return 0;
-}
-
-/* Shallow object addition: preserve first key order, replace its value from
-   the right operand, then append new right-hand keys. */
-static char *
-json_object_add (const char *a, const char *b)
-{
-  vals_t keys = {0}, names = {0}, values = {0};
-  sbuf_t result = {0};
-  const char *src[2] = { a, b };
-  for (int side = 0; side < 2; side++)
-    {
-      int nt = 0;
-      jsmntok_t *t = jq_tokenize_json (src[side], strlen (src[side]), &nt);
-      if (!t || nt <= 0) { free (t); goto fail; }
-      int ci = 1;
-      for (int i = 0; i < t[0].size; i++)
-        {
-          char *key = tok_json (src[side], &t[ci]);
-          char *name = key ? json_unstring (key) : NULL;
-          char *value = tok_json (src[side], &t[ci + 1]);
-          if (!key || !name || !value)
-            { free (key); free (name); free (value); free (t); goto fail; }
-          int j;
-          for (j = 0; j < names.n; j++) if (!strcmp (names.v[j], name)) break;
-          if (j < names.n)
-            { free (values.v[j]); values.v[j] = value; free (key); free (name); }
-          else
-            {
-              /* Duplicate before insertion so every temporary has one owner. */
-              int rc = vals_add (&keys, key);
-              if (rc == 0) rc = vals_add (&names, name);
-              if (rc == 0) rc = vals_add (&values, value);
-              free (key); free (name); free (value);
-              if (rc < 0) { free (t); goto fail; }
-            }
-          ci = jq_skip (t, ci + 1);
-        }
-      free (t);
-    }
-  if (sb_puts (&result, "{") < 0) goto fail;
-  for (int i = 0; i < keys.n; i++)
-    if ((i && sb_puts (&result, ",") < 0)
-        || sb_puts (&result, keys.v[i]) < 0
-        || sb_puts (&result, ":") < 0
-        || sb_puts (&result, values.v[i]) < 0) goto fail;
-  if (sb_puts (&result, "}") < 0) goto fail;
-  vals_free (&keys); vals_free (&names); vals_free (&values);
-  return result.p;
-fail:
-  vals_free (&keys); vals_free (&names); vals_free (&values);
-  free (result.p);
-  return NULL;
-}
-
-static char *
-json_add (const char *a, const char *b)
-{
-  const char *ta = json_type (a), *tb = json_type (b);
-  if (!strcmp (ta, "null")) return xstrdup (b);
-  if (!strcmp (tb, "null")) return xstrdup (a);
-  if (!strcmp (ta, tb))
-    {
-      if (!strcmp (ta, "number")) return fmt_num (strtod (a, NULL) + strtod (b, NULL));
-      if (!strcmp (ta, "array")) return json_array_concat (a, b);
-      if (!strcmp (ta, "object")) return json_object_add (a, b);
-      if (!strcmp (ta, "string"))
-        {
-          char *sa = json_unstring (a), *sb = json_unstring (b), *res = NULL;
-          sbuf_t tmp = {0};
-          if (sa && sb && sb_puts (&tmp, sa) == 0 && sb_puts (&tmp, sb) == 0)
-            res = json_string (tmp.p);
-          free (sa); free (sb); free (tmp.p);
-          return res;
-        }
-    }
-  jq_eval_error ("cannot add %s and %s", ta, tb);
-  return NULL;
-}
-
-static int
-eval_paths (node_t *n, const char *in, vals_t *paths)
-{
-  (void) in;
-  if (!n) return -1;
-  switch (n->k)
-    {
-    case N_ROOT:
-      return vals_add (paths, "[]");
-    case N_FIELD:
-      {
-        vals_t base = {0};
-        char *seg = json_string (n->s ? n->s : "");
-        int rc = 0;
-        if (!seg || eval_paths (n->a, in, &base) < 0)
-          { free (seg); vals_free (&base); return -1; }
-        for (int i = 0; i < base.n && rc == 0; i++)
-          {
-            char *p = json_path_append (base.v[i], seg);
-            rc = vals_add_take (paths, p);
-          }
-        free (seg);
-        vals_free (&base);
-        return rc;
-      }
-    case N_INDEX:
-      {
-        vals_t base = {0};
-        int rc = 0;
-        if (eval_paths (n->a, in, &base) < 0)
-          { vals_free (&base); return -1; }
-        for (int i = 0; i < base.n && rc == 0; i++)
-          {
-            char *p = json_path_append (base.v[i], n->s ? n->s : "0");
-            rc = vals_add_take (paths, p);
-          }
-        vals_free (&base);
-        return rc;
-      }
-    case N_COMMA:
-      if (eval_paths (n->a, in, paths) < 0) return -1;
-      return eval_paths (n->b, in, paths);
-    case N_PIPE:
-      {
-        vals_t left = {0}, right = {0};
-        int rc = 0;
-        if (eval_paths (n->a, in, &left) < 0)
-          { vals_free (&left); return -1; }
-        if (eval_paths (n->b, in, &right) < 0)
-          { vals_free (&left); vals_free (&right); return -1; }
-        for (int i = 0; i < left.n && rc == 0; i++)
-          for (int j = 0; j < right.n && rc == 0; j++)
-            {
-              char *p = json_path_concat (left.v[i], right.v[j]);
-              rc = vals_add_take (paths, p);
-            }
-        vals_free (&left);
-        vals_free (&right);
-        return rc;
-      }
-    case N_TRY:
-      return eval_paths (n->a, in, paths);
-    default:
-      jq_unsupported = 1;
-      builtin_error ("path: unsupported path expression");
-      return -1;
-    }
-}
-
-static int
-eval_node (node_t *n, const char *in, vals_t *out)
-{
-  if (!n) return -1;
-  switch (n->k)
-    {
-    case N_ROOT: return vals_add (out, in);
-    case N_LITERAL: return vals_add (out, n->s);
-    case N_FIELD: case N_INDEX:
-      {
-        vals_t sub = {0};
-        int upstream = eval_node (n->a, in, &sub);
-        int rc = 0;
-        for (int i = 0; i < sub.n && rc == 0; i++)
-          {
-            const char *type = json_type (sub.v[i]);
-            const char *want = n->k == N_FIELD ? "object" : "array";
-            if (strcmp (type, want) && strcmp (type, "null"))
-              { jq_eval_error ("cannot index %s with %s", type,
-                               n->k == N_FIELD ? "string" : "number"); rc = -1; break; }
-            char *v = NULL;
-            int found = n->k == N_FIELD
-              ? json_resolve_field (sub.v[i], n->s, &v)
-              : json_resolve_index (sub.v[i], atoi (n->s), &v);
-            if (found < 0) v = xstrdup ("null");
-            rc = vals_add_take (out, v);
-          }
-        vals_free (&sub);
-        return rc < 0 ? rc : upstream;
-      }
-    case N_ITER:
-      {
-        vals_t sub = {0};
-        int upstream = eval_node (n->a, in, &sub);
-        int rc = 0;
-        for (int i = 0; i < sub.n && rc == 0; i++) rc = json_each (sub.v[i], out);
-        vals_free (&sub);
-        return rc < 0 ? rc : upstream;
-      }
-    case N_PIPE:
-      {
-        vals_t lhs = {0};
-        int upstream = eval_node (n->a, in, &lhs);
-        for (int i = 0; i < lhs.n; i++) if (eval_node (n->b, lhs.v[i], out) < 0) { vals_free (&lhs); return -1; }
-        vals_free (&lhs); return upstream;
-      }
-    case N_DEFAULT:
-      {
-        vals_t lhs = {0}; int saw = 0;
-        int upstream = eval_node (n->a, in, &lhs);
-        for (int i = 0; i < lhs.n; i++) if (strcmp (lhs.v[i], "null") && strcmp (lhs.v[i], "false")) { vals_add (out, lhs.v[i]); saw = 1; }
-        vals_free (&lhs);
-        if (upstream < 0) return upstream;
-        if (!saw) return eval_node (n->b, in, out); return 0;
-      }
-    case N_CALL_LENGTH: { double l = 0; if (json_length (in, &l) < 0) return -1; char buf[64];
-      (void) buf;
-      return vals_add_take (out, fmt_num (l)); }
-    case N_CALL_KEYS: return vals_add_take (out, json_keys_array (in));
-    case N_CALL_TYPE:
-      {
-        const char *t = json_type (in);
-        char *quoted = xmalloc (strlen (t) + 3);
-        sprintf (quoted, "\"%s\"", t);
-        return vals_add_take (out, quoted);
-      }
-    case N_CALL_NOT: return vals_add (out, truthy (in) ? "false" : "true");
-    case N_CALL_HAS:
-      {
-        char *key = NULL;
-        int has = 0;
-        if (eval_one (n->a, in, &key) < 0 || json_has (in, key, &has) < 0)
-          { free (key); return -1; }
-        free (key);
-        return vals_add (out, has ? "true" : "false");
-      }
-    case N_CALL_SELECT:
-      {
-        vals_t cond = {0};
-        int upstream = eval_node (n->a, in, &cond);
-        int rc = 0;
-        for (int i = 0; i < cond.n && rc == 0; i++)
-          if (truthy (cond.v[i])) rc = vals_add (out, in);
-        vals_free (&cond);
-        return rc < 0 ? rc : upstream;
-      }
-    case N_CALL_MAP:
-      {
-        vals_t elems = {0}, results = {0};
-        if (json_each (in, &elems) < 0) { vals_free (&elems); return -1; }
-        int rc = 0;
-        for (int i = 0; i < elems.n && rc == 0; i++)
-          rc = eval_node (n->a, elems.v[i], &results);
-        vals_free (&elems);
-        char *res = rc < 0 ? NULL : vals_to_json_array (&results);
-        vals_free (&results);
-        return res ? vals_add_take (out, res) : -1;
-      }
-    /* ──── HOST-SAFE-RESIDUALS Wave 3 (2026-05-26) ──── */
-    case N_CALL_FIRST:
-      {
-        /* jq: array → element 0 or null when empty; error on non-array. */
-        if (json_type (in)[0] != 'a') { jq_eval_error ("first: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        int rc = vals_add (out, elems.n > 0 ? elems.v[0] : "null");
-        vals_free (&elems); return rc;
-      }
-    case N_CALL_LAST:
-      {
-        if (json_type (in)[0] != 'a') { jq_eval_error ("last: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        int rc = vals_add (out, elems.n > 0 ? elems.v[elems.n - 1] : "null");
-        vals_free (&elems); return rc;
-      }
-    case N_CALL_REVERSE:
-      {
-        if (json_type (in)[0] != 'a') { jq_eval_error ("reverse: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        sbuf_t b = {0}; sb_puts (&b, "[");
-        for (int i = elems.n - 1; i >= 0; i--)
-          { if (i != elems.n - 1) sb_puts (&b, ","); sb_puts (&b, elems.v[i]); }
-        sb_puts (&b, "]");
-        vals_free (&elems);
-        return vals_add_take (out, b.p ? b.p : xstrdup ("[]"));
-      }
-    case N_CALL_ADD:
-      {
-        /* jq: fold + over the array; empty/null-input → null. */
-        if (!strcmp (in, "null")) return vals_add (out, "null");
-        if (json_type (in)[0] != 'a') { jq_eval_error ("add: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        if (elems.n == 0) { vals_free (&elems); return vals_add (out, "null"); }
-        char *acc = xstrdup (elems.v[0]);
-        for (int i = 1; i < elems.n && acc; i++)
-          {
-            char *next = json_add (acc, elems.v[i]);
-            free (acc); acc = next;
-          }
-        vals_free (&elems);
-        return vals_add_take (out, acc);
-      }
-    case N_CALL_MIN: case N_CALL_MAX:
-      {
-        if (!strcmp (in, "null")) return vals_add (out, "null");
-        if (json_type (in)[0] != 'a') { jq_eval_error ("min/max: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        if (elems.n == 0) { vals_free (&elems); return vals_add (out, "null"); }
-        int best = 0;
-        for (int i = 1; i < elems.n; i++)
-          {
-            int c = json_value_cmp (elems.v[i], elems.v[best]);
-            if ((n->k == N_CALL_MIN && c < 0) || (n->k == N_CALL_MAX && c > 0))
-              best = i;
-          }
-        int rc = vals_add (out, elems.v[best]);
-        vals_free (&elems); return rc;
-      }
-    case N_CALL_SORT:
-      {
-        if (json_type (in)[0] != 'a') { jq_eval_error ("sort: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        if (elems.n > 1)
-          qsort (elems.v, (size_t) elems.n, sizeof elems.v[0], json_value_cmp_qsort);
-        char *res = vals_to_json_array (&elems);
-        vals_free (&elems);
-        return vals_add_take (out, res);
-      }
-    case N_CALL_UNIQUE:
-      {
-        if (json_type (in)[0] != 'a') { jq_eval_error ("unique: input is not an array"); return -1; }
-        vals_t elems = {0}; if (json_array_each (in, &elems) < 0) return -1;
-        if (elems.n > 1)
-          qsort (elems.v, (size_t) elems.n, sizeof elems.v[0], json_value_cmp_qsort);
-        vals_t dedup = {0};
-        for (int i = 0; i < elems.n; i++)
-          {
-            if (dedup.n > 0 && json_value_cmp (dedup.v[dedup.n - 1], elems.v[i]) == 0) continue;
-            vals_add (&dedup, elems.v[i]);
-          }
-        char *res = vals_to_json_array (&dedup);
-        vals_free (&elems); vals_free (&dedup);
-        return vals_add_take (out, res);
-      }
-    case N_CALL_TO_ENTRIES:
-      {
-        if (json_type (in)[0] != 'o') { jq_eval_error ("to_entries: input is not an object"); return -1; }
-        char *res = json_to_entries (in);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_FROM_ENTRIES:
-      {
-        if (json_type (in)[0] != 'a') { jq_eval_error ("from_entries: input is not an array"); return -1; }
-        char *res = json_from_entries (in);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_TOSTRING:
-      {
-        char *res = json_tostring_value (in);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_TONUMBER:
-      {
-        const char *t = json_type (in);
-        if (!strcmp (t, "number")) return vals_add (out, in);
-        if (!strcmp (t, "string"))
-          {
-            char *raw = json_unstring (in);
-            if (!raw) return -1;
-            char *end = NULL;
-            double d = strtod (raw, &end);
-            /* jq accepts leading whitespace; reject if no digits parsed. */
-            if (end == raw) { free (raw); jq_eval_error ("tonumber: not a number"); return -1; }
-            (void) d;
-            /* jq keeps the literal: "1.50"|tonumber is 1.50, "1e2" is 1E+2. */
-            const char *st = raw;
-            while (isspace ((unsigned char) *st)) st++;
-            size_t sl = (size_t) (end - st);
-            sbuf_t nb = {0};
-            int nr = jq_valid_json_number (st, sl) ? num_canon_to (&nb, st, sl) : -1;
-            if (nr < 0 || !nb.p) { free (nb.p); nb.p = fmt_num (d); }
-            free (raw);
-            return vals_add_take (out, nb.p);
-          }
-        jq_eval_error ("tonumber: input is not a number or string");
-        return -1;
-      }
-    case N_CALL_TOJSON:
-      {
-        /* jq: any value → its JSON-text wrapped in a JSON string. */
-        char *res = json_to_json_string (in);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_FROMJSON:
-      {
-        if (json_type (in)[0] != 's') { jq_eval_error ("fromjson: input is not a string"); return -1; }
-        char *res = json_fromjson_value (in);
-        if (!res) { jq_eval_error ("fromjson: invalid JSON in string"); return -1; }
-        sbuf_t canon = {0};
-        jq_canon_numbers = 1;
-        int frc = json_format_to (&canon, res, 0, 0);
-        jq_canon_numbers = 0;
-        free (res);
-        if (frc < 0 || !canon.p) { free (canon.p); return -1; }
-        return vals_add_take (out, canon.p);
-      }
-    case N_CALL_ASCII_DOWNCASE: case N_CALL_ASCII_UPCASE:
-      {
-        if (json_type (in)[0] != 's') { jq_eval_error ("ascii_{down,up}case: input is not a string"); return -1; }
-        char *raw = json_unstring (in);
-        if (!raw) return -1;
-        for (char *p = raw; *p; p++)
-          {
-            if (n->k == N_CALL_ASCII_DOWNCASE && *p >= 'A' && *p <= 'Z') *p = (char) (*p + 32);
-            else if (n->k == N_CALL_ASCII_UPCASE && *p >= 'a' && *p <= 'z') *p = (char) (*p - 32);
-          }
-        char *res = json_string (raw);
-        free (raw);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_FLOOR: case N_CALL_CEIL: case N_CALL_FABS: case N_CALL_SQRT:
-      {
-        if (json_type (in)[0] != 'n')
-          { jq_eval_error ("math: input is not a number"); return -1; }
-        double d = strtod (in, NULL), r = 0;
-        if (n->k == N_CALL_FLOOR) r = floor (d);
-        else if (n->k == N_CALL_CEIL) r = ceil (d);
-        else if (n->k == N_CALL_FABS) r = fabs (d);
-        else /* SQRT */
-          { if (d < 0) return vals_add (out, "null"); r = sqrt (d); }
-        return vals_add_take (out, fmt_num (r));
-      }
-    /* ──── HOST-SAFE-RESIDUALS Wave 4 (2026-05-26) ──── */
-    case N_CALL_EXP: case N_CALL_LOG:
-      {
-        if (json_type (in)[0] != 'n')
-          { jq_eval_error ("exp/log: input is not a number"); return -1; }
-        double d = strtod (in, NULL), r = 0;
-        if (n->k == N_CALL_EXP) r = exp (d);
-        else /* LOG */
-          {
-            if (d < 0) return vals_add (out, "null");
-            /* log(0) = -inf; jq clamps inf to ±DBL_MAX per its JSON-double
-               printer. Match that so parity tests against jq pass. */
-            if (d == 0) { return vals_add (out, "-1.7976931348623157e+308"); }
-            r = log (d);
-          }
-        if (!isfinite (r))
-          {
-            /* Match jq: NaN → null. */
-            if (isnan (r)) return vals_add (out, "null");
-            /* ±inf → clamped ±DBL_MAX (jq parity). */
-            return vals_add (out, r < 0
-                                  ? "-1.7976931348623157e+308"
-                                  :  "1.7976931348623157e+308");
-          }
-        return vals_add_take (out, fmt_num (r));
-      }
-    case N_CALL_LTRIMSTR: case N_CALL_RTRIMSTR:
-      {
-        /* jq: input must be string for stripping; numbers/null/bool
-           pass through unchanged. Argument must be a string; non-string
-           arg with string input → return input unchanged (jq parity). */
-        if (json_type (in)[0] != 's') return vals_add (out, in);
-        char *arg = NULL;
-        if (eval_one (n->a, in, &arg) < 0) return -1;
-        if (json_type (arg)[0] != 's') { free (arg); return vals_add (out, in); }
-        char *raw = json_unstring (in), *sub = json_unstring (arg);
-        free (arg);
-        if (!raw || !sub) { free (raw); free (sub); return -1; }
-        size_t rlen = strlen (raw), slen = strlen (sub);
-        char *res = NULL;
-        if (n->k == N_CALL_LTRIMSTR)
-          {
-            if (slen && rlen >= slen && memcmp (raw, sub, slen) == 0)
-              res = json_string (raw + slen);
-            else res = json_string (raw);
-          }
-        else /* RTRIMSTR */
-          {
-            if (slen && rlen >= slen && memcmp (raw + rlen - slen, sub, slen) == 0)
-              {
-                char *trimmed = xstrndup (raw, rlen - slen);
-                res = trimmed ? json_string (trimmed) : NULL;
-                free (trimmed);
-              }
-            else res = json_string (raw);
-          }
-        free (raw); free (sub);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_STARTSWITH: case N_CALL_ENDSWITH:
-      {
-        if (json_type (in)[0] != 's')
-          { jq_eval_error ("startswith/endswith: input is not a string"); return -1; }
-        char *arg = NULL;
-        if (eval_one (n->a, in, &arg) < 0) return -1;
-        if (json_type (arg)[0] != 's')
-          { free (arg); jq_eval_error ("startswith/endswith: argument is not a string"); return -1; }
-        char *raw = json_unstring (in), *sub = json_unstring (arg);
-        free (arg);
-        if (!raw || !sub) { free (raw); free (sub); return -1; }
-        size_t rlen = strlen (raw), slen = strlen (sub);
-        int r = 0;
-        if (slen > rlen) r = 0;
-        else if (n->k == N_CALL_STARTSWITH) r = memcmp (raw, sub, slen) == 0;
-        else /* ENDSWITH */                 r = memcmp (raw + rlen - slen, sub, slen) == 0;
-        free (raw); free (sub);
-        return vals_add (out, r ? "true" : "false");
-      }
-    case N_CALL_CONTAINS:
-      {
-        char *arg = NULL;
-        if (eval_one (n->a, in, &arg) < 0) return -1;
-        int r = json_contains (in, arg);
-        free (arg);
-        return vals_add (out, r ? "true" : "false");
-      }
-    case N_CALL_JOIN:
-      {
-        if (json_type (in)[0] != 'a')
-          { jq_eval_error ("join: input is not an array"); return -1; }
-        char *arg = NULL;
-        if (eval_one (n->a, in, &arg) < 0) return -1;
-        if (json_type (arg)[0] != 's')
-          { free (arg); jq_eval_error ("join: separator is not a string"); return -1; }
-        char *sep = json_unstring (arg);
-        free (arg);
-        if (!sep) return -1;
-        vals_t elems = {0};
-        if (json_array_each (in, &elems) < 0) { free (sep); return -1; }
-        sbuf_t b = {0};
-        for (int i = 0; i < elems.n; i++)
-          {
-            if (i && sb_puts (&b, sep) < 0) { free (b.p); free (sep); vals_free (&elems); return -1; }
-            char *piece = json_coerce_for_join (elems.v[i]);
-            if (!piece || sb_puts (&b, piece) < 0) { free (piece); free (b.p); free (sep); vals_free (&elems); return -1; }
-            free (piece);
-          }
-        free (sep); vals_free (&elems);
-        char *res = json_string (b.p ? b.p : "");
-        free (b.p);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CMP_EQ: case N_CMP_NE: case N_CMP_LT: case N_CMP_LE: case N_CMP_GT: case N_CMP_GE:
-      {
-        char *a = NULL, *b = NULL; if (eval_one (n->a, in, &a) < 0 || eval_one (n->b, in, &b) < 0) { free (a); free (b); return -1; }
-        int r = 0; const char *ta = json_type (a), *tb = json_type (b);
-        /* jq equality is its ordering: 1E+2 == 100, and objects are equal
-           whatever order their keys were written in. */
-        if (n->k == N_CMP_EQ) r = json_value_cmp (a, b) == 0;
-        else if (n->k == N_CMP_NE) r = json_value_cmp (a, b) != 0;
-        else if (!strcmp (ta, "number") && !strcmp (tb, "number"))
-          { double da = strtod (a, NULL), db = strtod (b, NULL); if (n->k == N_CMP_LT) r = da < db; else if (n->k == N_CMP_LE) r = da <= db; else if (n->k == N_CMP_GT) r = da > db; else r = da >= db; }
-        else if (!strcmp (ta, "string") && !strcmp (tb, "string"))
-          { char *sa = json_unstring (a), *sb = json_unstring (b); int c = strcmp (sa ? sa : "", sb ? sb : ""); if (n->k == N_CMP_LT) r = c < 0; else if (n->k == N_CMP_LE) r = c <= 0; else if (n->k == N_CMP_GT) r = c > 0; else r = c >= 0; free (sa); free (sb); }
-        free (a); free (b); return vals_add (out, r ? "true" : "false");
-      }
-    case N_AND: case N_OR:
-      {
-        vals_t a = {0};
-        int upstream = eval_node (n->a, in, &a), rc = 0;
-        for (int i = 0; i < a.n && rc == 0; i++)
-          {
-            int av = truthy (a.v[i]);
-            if ((n->k == N_AND && !av) || (n->k == N_OR && av))
-              rc = vals_add (out, av ? "true" : "false");
-            else
-              {
-                vals_t b = {0};
-                int right = eval_node (n->b, in, &b);
-                for (int j = 0; j < b.n && rc == 0; j++)
-                  rc = vals_add (out, truthy (b.v[j]) ? "true" : "false");
-                vals_free (&b);
-                if (rc == 0) rc = right;
-              }
-          }
-        vals_free (&a);
-        return rc < 0 ? rc : upstream;
-      }
-    case N_ADD:
-      {
-        /* jq evaluates the right operand first and reruns the left stream
-           for each right value. Consume successful values before propagating
-           a later error from either buffered operand. */
-        vals_t b = {0};
-        int upstream = eval_node (n->b, in, &b), rc = 0;
-        for (int j = 0; j < b.n && rc == 0; j++)
-          {
-            vals_t a = {0};
-            int left = eval_node (n->a, in, &a);
-            for (int i = 0; i < a.n && rc == 0; i++)
-              rc = vals_add_take (out, json_add (a.v[i], b.v[j]));
-            vals_free (&a);
-            if (rc == 0) rc = left;
-          }
-        vals_free (&b);
-        return rc < 0 ? rc : upstream;
-      }
-    case N_SUB: case N_MUL: case N_DIV: case N_MOD:
-      {
-        char *a = NULL, *b = NULL;
-        if (eval_one (n->a, in, &a) < 0 || eval_one (n->b, in, &b) < 0)
-          { free (a); free (b); return -1; }
-        if (strcmp (json_type (a), "number") || strcmp (json_type (b), "number"))
-          { jq_eval_error ("arithmetic requires numbers in this subset"); free (a); free (b); return -1; }
-        double da = strtod (a, NULL), db = strtod (b, NULL), d = 0;
-        free (a); free (b);
-        if ((n->k == N_DIV || n->k == N_MOD) && db == 0)
-          { jq_eval_error ("division by zero"); return -1; }
-        if (n->k == N_SUB) d = da - db;
-        else if (n->k == N_MUL) d = da * db;
-        else if (n->k == N_DIV) d = da / db;
-        else
-          {
-            /* jq truncates operands for remainder; fmod avoids integer
-               conversion overflow and an integer zero-divisor trap. */
-            if (trunc (db) == 0) { jq_eval_error ("remainder divisor truncates to zero"); return -1; }
-            d = fmod (trunc (da), trunc (db));
-          }
-        return vals_add_take (out, fmt_num (d));
-      }
-    case N_NEG:
-      {
-        char *a = NULL;
-        if (eval_one (n->a, in, &a) < 0) return -1;
-        if (strcmp (json_type (a), "number"))
-          { jq_eval_error ("negation requires a number"); free (a); return -1; }
-        char *r = fmt_num (-strtod (a, NULL)); free (a);
-        return vals_add_take (out, r);
-      }
-    case N_IF:
-      {
-        vals_t cond = {0};
-        int upstream = eval_node (n->a, in, &cond), rc = 0;
-        for (int i = 0; i < cond.n && rc == 0; i++)
-          rc = eval_node (truthy (cond.v[i]) ? n->b : n->c, in, out);
-        vals_free (&cond);
-        return rc < 0 ? rc : upstream;
-      }
-    case N_TRY:
-      {
-        jq_optional_depth++;
-        int rc = eval_node (n->a, in, out);
-        jq_optional_depth--;
-        return rc < 0 && !jq_unsupported ? 0 : rc;
-      }
-    /* ──── HOST-SAFE-RESIDUALS Wave 5 (2026-05-26) ──── */
-    case N_COMMA:
-      {
-        /* jq: E1, E2 evaluates BOTH against the same input, emits the
-           combined value stream. Errors on either side bubble. */
-        if (eval_node (n->a, in, out) < 0) return -1;
-        if (eval_node (n->b, in, out) < 0) return -1;
-        return 0;
-      }
-    case N_ARRAY:
-      {
-        /* jq: [E] collects the value stream of E (against input `in`)
-           into a JSON array. Empty `[]` (n->a == NULL) is an empty
-           array literal — does NOT depend on input. */
-        vals_t elems = {0};
-        if (n->a && eval_node (n->a, in, &elems) < 0)
-          { vals_free (&elems); return -1; }
-        char *res = vals_to_json_array (&elems);
-        vals_free (&elems);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_RANGE:
-      {
-        /* range(N)        → 0,1,…,N-1
-           range(F;U)      → F,F+1,…,<U
-           range(F;U;S)    → F,F+S,…  (S>0: while <U; S<0: while >U)
-           Args are filters; each evaluates against `in` to a stream.
-           For range(N), iterate N's stream and emit a sub-range per. */
-        vals_t va = {0}, vb = {0}, vc = {0};
-        if (eval_node (n->a, in, &va) < 0) { vals_free (&va); return -1; }
-        if (n->b && eval_node (n->b, in, &vb) < 0) { vals_free (&va); vals_free (&vb); return -1; }
-        if (n->c && eval_node (n->c, in, &vc) < 0) { vals_free (&va); vals_free (&vb); vals_free (&vc); return -1; }
-        int rc = 0;
-        for (int i = 0; i < va.n && rc == 0; i++)
-          {
-            int jmax = n->b ? vb.n : 1;
-            for (int j = 0; j < jmax && rc == 0; j++)
-              {
-                int kmax = n->c ? vc.n : 1;
-                for (int k = 0; k < kmax && rc == 0; k++)
-                  {
-                    double from, upto, step;
-                    if (n->b)
-                      { from = strtod (va.v[i], NULL); upto = strtod (vb.v[j], NULL); }
-                    else
-                      { from = 0; upto = strtod (va.v[i], NULL); }
-                    step = n->c ? strtod (vc.v[k], NULL) : 1.0;
-                    if (step == 0) { jq_eval_error ("range: step cannot be 0"); rc = -1; break; }
-                    /* Safety cap to avoid runaway streams. jq itself has no
-                       cap, but 1e7 elements is way past any reasonable
-                       loadable invocation; surfaces faster than OOM. */
-                    long maxn = 10000000;
-                    for (double x = from;
-                         (step > 0 ? x < upto : x > upto) && maxn > 0;
-                         x += step, maxn--)
-                      {
-                        char *s = fmt_num (x);
-                        if (vals_add_take (out, s) < 0) { rc = -1; break; }
-                      }
-                  }
-              }
-          }
-        vals_free (&va); vals_free (&vb); vals_free (&vc);
-        return rc;
-      }
-    case N_CALL_NTH:
-      {
-        /* nth(N; F): evaluate F to a stream, return N-th value (0-indexed).
-           null if F yields fewer than N+1 values. N evaluates first; if it
-           yields multiple values, emit one nth result per N. */
-        vals_t va = {0};
-        if (eval_node (n->a, in, &va) < 0) { vals_free (&va); return -1; }
-        int rc = 0;
-        for (int i = 0; i < va.n && rc == 0; i++)
-          {
-            long idx = (long) strtod (va.v[i], NULL);
-            vals_t vb = {0};
-            if (eval_node (n->b, in, &vb) < 0) { vals_free (&va); vals_free (&vb); return -1; }
-            if (idx < 0 || idx >= vb.n) rc = vals_add (out, "null");
-            else                         rc = vals_add (out, vb.v[idx]);
-            vals_free (&vb);
-          }
-        vals_free (&va);
-        return rc;
-      }
-    case N_CALL_GETPATH:
-      {
-        /* getpath(P): P is an array of path components (strings for
-           object keys, numbers for array indices). Walks input and
-           returns the value at the path, or null on miss. */
-        char *parr = NULL;
-        if (eval_one (n->a, in, &parr) < 0) return -1;
-        if (json_type (parr)[0] != 'a')
-          { free (parr); jq_eval_error ("getpath: path must be an array"); return -1; }
-        vals_t comps = {0};
-        if (json_array_each (parr, &comps) < 0) { free (parr); return -1; }
-        free (parr);
-        char *cur = xstrdup (in);
-        for (int i = 0; i < comps.n && cur; i++)
-          {
-            char *next = NULL;
-            const char *t = json_type (comps.v[i]);
-            if (!strcmp (t, "string"))
-              {
-                char *key = json_unstring (comps.v[i]);
-                if (key) { json_resolve_field (cur, key, &next); free (key); }
-              }
-            else if (!strcmp (t, "number"))
-              {
-                long idx = (long) strtod (comps.v[i], NULL);
-                json_resolve_index (cur, (int) idx, &next);
-              }
-            free (cur);
-            cur = next ? next : xstrdup ("null");
-            /* If we hit null mid-walk, keep walking → keeps yielding null. */
-            if (!strcmp (cur, "null") && i + 1 < comps.n)
-              { /* allow null short-circuit */ }
-          }
-        vals_free (&comps);
-        return vals_add_take (out, cur);
-      }
-    case N_CALL_SETPATH:
-      {
-        /* setpath(P; V): return input with V set at path P. Implemented
-           via a recursive helper that rebuilds the containers along
-           the path. Auto-vivifies missing intermediate objects/arrays
-           (jq: missing object key → {}; missing array index → fills
-           with nulls then sets). */
-        char *parr = NULL;
-        if (eval_one (n->a, in, &parr) < 0) return -1;
-        if (json_type (parr)[0] != 'a')
-          { free (parr); jq_eval_error ("setpath: path must be an array"); return -1; }
-        char *vstr = NULL;
-        if (eval_one (n->b, in, &vstr) < 0) { free (parr); return -1; }
-        vals_t comps = {0};
-        if (json_array_each (parr, &comps) < 0) { free (parr); free (vstr); return -1; }
-        free (parr);
-        char *res = json_setpath_helper (in, &comps, 0, vstr);
-        vals_free (&comps); free (vstr);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_DELPATHS:
-      {
-        /* delpaths(PS): PS is an array of path arrays. Delete each
-           path from the input. Per jq spec, process longest-path-first
-           (actually jq sorts paths and processes in reverse) to avoid
-           index drift in arrays. */
-        char *parr = NULL;
-        if (eval_one (n->a, in, &parr) < 0) return -1;
-        if (json_type (parr)[0] != 'a')
-          { free (parr); jq_eval_error ("delpaths: paths must be an array"); return -1; }
-        char *res = json_delpaths_helper (in, parr);
-        free (parr);
-        if (!res) return -1;
-        return vals_add_take (out, res);
-      }
-    case N_CALL_POW:
-      {
-        /* pow(X; Y) → X**Y, math.h pow. */
-        char *xs = NULL, *ys = NULL;
-        if (eval_one (n->a, in, &xs) < 0) return -1;
-        if (eval_one (n->b, in, &ys) < 0) { free (xs); return -1; }
-        double x = strtod (xs, NULL), y = strtod (ys, NULL);
-        free (xs); free (ys);
-        double r = pow (x, y);
-        if (!isfinite (r))
-          {
-            if (isnan (r)) return vals_add (out, "null");
-            return vals_add (out, r < 0
-                                  ? "-1.7976931348623157e+308"
-                                  :  "1.7976931348623157e+308");
-          }
-        return vals_add_take (out, fmt_num (r));
-      }
-    case N_CALL_PATH:
-      return eval_paths (n->a, in, out);
-    /* ──── HOST-SAFE-RESIDUALS Wave 6 (2026-05-26) ──── */
-    case N_RECURSE:
-      {
-        /* Recursive descent: emit input, then depth-first every reachable
-           sub-value. Scalars degenerate to "just the input". */
-        int nt = 0;
-        jsmntok_t *toks = jq_tokenize_json (in, strlen (in), &nt);
-        if (!toks || nt <= 0)
-          { free (toks); return vals_add (out, in); }
-        int rc = json_recurse_walk (in, toks, 0, out);
-        free (toks);
-        return rc;
-      }
-    case N_CALL_PATHS: case N_CALL_LEAF_PATHS:
-      {
-        /* Emit every path-to-sub-value as a JSON array of components.
-           leaf_paths suppresses container-typed paths. Scalars / empty
-           containers at the root produce no output (jq parity). */
-        int nt = 0;
-        jsmntok_t *toks = jq_tokenize_json (in, strlen (in), &nt);
-        if (!toks || nt <= 0) { free (toks); return 0; }
-        vals_t comps = {0};
-        int rc = json_paths_walk (in, toks, 0, &comps,
-                                  n->k == N_CALL_LEAF_PATHS ? 1 : 0, out);
-        vals_free (&comps);
-        free (toks);
-        return rc;
-      }
-    }
-  return -1;
-}
-
-/* JSON values are retained as source slices. Compact them at emission without
-   altering whitespace or escaped quotation marks inside strings. */
-static void
-json_compact (char *text)
-{
-  char *out = text;
-  int quoted = 0, escaped = 0;
-  for (char *p = text; *p; p++)
-    {
-      unsigned char c = (unsigned char) *p;
-      if (quoted)
-        {
-          *out++ = *p;
-          if (escaped) escaped = 0;
-          else if (c == '\\') escaped = 1;
-          else if (c == '"') quoted = 0;
-        }
-      else if (!isspace (c))
-        { *out++ = *p; if (c == '"') quoted = 1; }
-    }
-  *out = 0;
-}
-
-/* libjq shares one input cursor between its outer loop and the input/inputs
-   filters. With -n, open the input only if the program actually asks for it. */
-typedef struct {
-  const char *cursor, *file;
-  char *buffer;
-  int lazy, slurp, stream, at;
-  vals_t leaves;
-} jq_reader;
-
-static jv
-jq_read_value (jq_state *jq, void *data)
-{
-  jq_reader *r = data;
-  if (r->lazy)
+  char *program = NULL;
+  jv origin = jv_string (".");
+  if (opt->from_file)
     {
       size_t len = 0;
-      r->lazy = 0;
-      int rc = r->file && strcmp (r->file, "-")
-        ? slurp_file (r->file, &r->buffer, &len)
-        : slurp_fd (STDIN_FILENO, &r->buffer, &len);
-      if (rc < 0) return jv_invalid_with_msg (jv_string ("cannot read input"));
-      if (r->slurp)
+      int fd = open (opt->program, O_RDONLY | O_CLOEXEC);
+      if (fd < 0 || !(program = jq_read_all (fd, &len)))
         {
-          char *array = json_slurp_array (r->buffer);
-          free (r->buffer);
-          r->buffer = array;
-          if (!array) return jv_invalid_with_msg (jv_string ("cannot slurp JSON input"));
+          fprintf (stderr, "jq: error: Could not open %s: %s\n", opt->program,
+                   strerror (errno));
+          return 2;
         }
-      r->cursor = r->buffer;
+      close (fd);
+      char path[PATH_MAX];
+      if (realpath (opt->program, path)) { jv_free (origin); origin = jv_string (dirname (path)); }
     }
-  while (r->at == r->leaves.n)
+  else program = strdup (opt->program);
+  if (!program) return 2;
+
+  if (jv_get_kind (opt->libs) != JV_KIND_ARRAY)
+    opt->libs = JV_ARRAY (jv_string ("~/.jq"), jv_string ("$ORIGIN/../lib/jq"),
+                          jv_string ("$ORIGIN/../lib"));
+  jq_set_attr (jq, jv_string ("JQ_LIBRARY_PATH"), opt->libs);
+  jq_set_attr (jq, jv_string ("JQ_ORIGIN"), jv_string ("/usr/bin"));
+  jq_set_attr (jq, jv_string ("PROGRAM_ORIGIN"), origin);
+
+  jv bindings = jv_object_set (jv_copy (opt->named), jv_string ("ARGS"),
+                               JV_OBJECT (jv_string ("positional"), opt->args,
+                                          jv_string ("named"), jv_copy (opt->named)));
+  if (!jq_compile_args (jq, program, bindings)) return 3;
+
+  jq_util_input_state *input = jq_util_input_init (jq_say_input, NULL);
+  if (opt->raw_input) jq_util_input_set_parser (input, NULL, opt->slurp);
+  else jq_util_input_set_parser (input, jv_parser_new (opt->stream | (opt->seq ? JV_PARSE_SEQ : 0)),
+                                 opt->slurp);
+  jq_set_input_cb (jq, jq_util_input_next_input_cb, input);
+  for (int i = 0; i < opt->n_files; i++) jq_util_input_add_input (input, opt->files[i]);
+  if (!opt->n_files) jq_util_input_add_input (input, "-");
+
+  /* LAST is what the last result was: 1 true, 0 false or null, -1 none. */
+  int rc = JQ_NOTHING, last = -1;
+  if (opt->null_input) rc = jq_process (jq, jv_null (), opt, flags);
+  else
+    for (;;)
+      {
+        if (jq_util_input_errors (input)) break;
+        jv value = jq_util_input_next_input (input);
+        if (jv_is_valid (value))
+          {
+            rc = jq_process (jq, value, opt, flags);
+            if (rc <= 0 && rc != JQ_NOTHING) last = rc != JQ_FALSE;
+            if (jq_halted (jq)) break;
+            continue;
+          }
+        if (!jv_invalid_has_msg (jv_copy (value))) { jv_free (value); break; }
+        jv message = jv_invalid_get_msg (value);
+        if (opt->seq)
+          {
+            fprintf (stderr, "jq: ignoring parse error: %s\n", jv_string_value (message));
+            jv_free (message);
+            continue;
+          }
+        fprintf (stderr, "jq: parse error: %s\n", jv_string_value (message));
+        jv_free (message);
+        rc = 5;
+        break;
+      }
+  if (opt->null_input && rc <= 0 && rc != JQ_NOTHING) last = rc != JQ_FALSE;
+  if (jq_util_input_errors (input)) rc = 2;
+  if (fflush (stdout) == EOF || ferror (stdout))
     {
-      vals_free (&r->leaves);
-      r->at = 0;
-      char *text = NULL;
-      int next = json_next_text (&r->cursor, &text);
-      if (!next) return jv_invalid ();
-      if (next < 0)
-        {
-          r->cursor = "";
-          return jv_invalid_with_msg (jv_string ("invalid JSON input"));
-        }
-      if (!r->stream)
-        {
-          jv value = jv_parse (text);
-          free (text);
-          return value;
-        }
-      int rc = json_stream_values (text, &r->leaves);
-      free (text);
-      if (rc < 0) return jv_invalid_with_msg (jv_string ("invalid stream input"));
+      fprintf (stderr, "jq: error: writing output failed: %s\n", strerror (errno));
+      return 2;
     }
-  return jv_parse (r->leaves.v[r->at++]);
+  if (rc > 0) return rc;
+  if (jq_halted (jq) || !opt->exit_status) return 0;
+  return last < 0 ? 4 : !last;
+}
+
+/* Whether standard input can be read whole without waiting for it: a short
+   file, or a pipe nobody writes to any more. A writer that is about to finish
+   gets a moment to do so. */
+static int
+jq_input_at_hand (int fd)
+{
+  struct stat st;
+  if (fstat (fd, &st) < 0) return 0;
+  if (S_ISREG (st.st_mode)) return st.st_size <= JQ_QUICK_MAX;
+  if (!S_ISFIFO (st.st_mode)) return 0;
+  for (int tries = 0; tries < 10; tries++)
+    {
+      struct pollfd wait = { .fd = fd, .events = POLLIN };
+      if (poll (&wait, 1, 0) >= 0 && (wait.revents & POLLHUP)) return 1;
+      nanosleep (&(struct timespec) { .tv_nsec = 200000 }, NULL);
+    }
+  return 0;
+}
+
+/* A file without a name that holds TEXT, at its start; -1 if there is none. */
+static int
+jq_hold_input (const char *text, size_t len)
+{
+  int fd = memfd_create ("bash-os-jq", MFD_CLOEXEC);
+  while (fd >= 0 && len)
+    {
+      ssize_t put = write (fd, text, len);
+      if (put < 0 && errno == EINTR) continue;
+      if (put <= 0) { close (fd); return -1; }
+      text += put;
+      len -= (size_t) put;
+    }
+  if (fd >= 0) lseek (fd, 0, SEEK_SET);
+  return fd;
+}
+
+/* Take the quick way if there is one, and write to TO. Returns -1, with the
+   input still to be read, when there is not. */
+static int
+jq_try_quick (jq_options *opt, FILE *to)
+{
+  if (opt->raw_input || opt->seq || opt->unbuffered || opt->zero || opt->stream ||
+      opt->from_file || opt->n_files > 1 || jv_get_kind (opt->libs) == JV_KIND_ARRAY)
+    return -1;
+  /* Definitions of the user's own may stand for anything in the filter. */
+  const char *home = get_string_value ("HOME");
+  char path[PATH_MAX];
+  if (home && snprintf (path, sizeof path, "%s/.jq", home) < (int) sizeof path &&
+      access (path, F_OK) == 0)
+    return -1;
+  jq_node *known = jq_read_filter (opt->program);
+  if (!known) return -1;
+  jq_node_free (known);
+
+  char *text = NULL;
+  size_t len = 0;
+  off_t start = -1;
+  int fd = -1, given = 0;
+  if (!opt->null_input)
+    {
+      struct stat st;
+      if (opt->held >= 0) fd = opt->held;
+      else if (opt->n_files && strcmp (opt->files[0], "-"))
+        {
+          fd = open (opt->files[0], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+          if (fd < 0) return -1;
+          given = 1;
+          if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_size > JQ_QUICK_MAX)
+            { close (fd); return -1; }
+        }
+      else if (jq_input_at_hand (STDIN_FILENO)) fd = STDIN_FILENO;
+      else return -1;
+      start = lseek (fd, 0, SEEK_CUR);
+      text = jq_read_all (fd, &len);
+      if (given) close (fd);
+      if (!text)
+        {
+          if (!given && start >= 0) lseek (fd, start, SEEK_SET);
+          return -1;
+        }
+    }
+
+  int rc = -1;
+  jv results = jq_quick (opt->program, text, len, opt->slurp);
+  if (jv_is_valid (results))
+    {
+      int flags = jq_print_flags (opt), last = JQ_NOTHING;
+      jv_array_foreach (results, i, result) last = jq_write (result, opt, flags, to);
+      rc = !opt->exit_status || !last ? 0 : last == JQ_FALSE ? 1 : 4;
+    }
+  else if (text && !given)
+    {
+      /* Give the input back: by position, or in a file that holds it. */
+      if (start >= 0) lseek (fd, start, SEEK_SET);
+      else if ((opt->held = jq_hold_input (text, len)) < 0)
+        { fprintf (stderr, "jq: error: cannot hold the input: %s\n", strerror (errno)); rc = 2; }
+    }
+  jv_free (results);
+  free (text);
+  return rc;
+}
+
+/* Run in a child: libjq reads and writes the standard streams for itself,
+   and a filter may take long enough to be interrupted. Results go to the
+   descriptor TO when there is one. */
+static int
+jq_in_child (jq_options *opt, int to)
+{
+  fflush (stdout);
+  fflush (stderr);
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
+    { builtin_error ("cannot guard SIGCHLD: %s", strerror (errno)); return 2; }
+  pid_t pid = fork ();
+  if (pid == 0)
+    {
+      bos_child_wait_child (&guard);
+      bos_prepare_child ();
+      if (opt->held >= 0) dup2 (opt->held, STDIN_FILENO);
+      if (to >= 0) dup2 (to, STDOUT_FILENO);
+      int rc = jq_run (opt);
+      fflush (stderr);
+      _exit (rc);
+    }
+  int status = 0;
+  if (pid < 0) builtin_error ("fork: %s", strerror (errno));
+  while (pid > 0 && waitpid (pid, &status, 0) < 0)
+    if (errno != EINTR) { pid = -1; break; }
+  bos_child_wait_end (&guard);
+  if (pid < 0) return 2;
+  return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
+}
+
+/* A filter over the value of a variable, or into one. */
+static int
+jq_with_variables (jq_options *opt, const char *input_var, const char *out_var)
+{
+  if (input_var)
+    {
+      const char *value = get_string_value (input_var);
+      if (opt->n_files)
+        { builtin_error ("extra arg: %s", opt->files[0]); return EX_USAGE; }
+      if (!value)
+        { builtin_error ("input variable not set: %s", input_var); return EXECUTION_FAILURE; }
+      opt->held = jq_hold_input (value, strlen (value));
+      if (opt->held < 0)
+        { builtin_error ("cannot hold the input: %s", strerror (errno)); return 2; }
+    }
+  if (!out_var)
+    {
+      int rc = jq_try_quick (opt, stdout);
+      return rc >= 0 ? sh_chkwrite (rc) : jq_in_child (opt, -1);
+    }
+
+  /* A variable always gets the compact text. */
+  opt->indent = opt->tab = opt->color = 0;
+  char *text = NULL;
+  size_t len = 0;
+  FILE *to = open_memstream (&text, &len);
+  int rc = to ? jq_try_quick (opt, to) : -1;
+  if (to) fclose (to);
+  if (rc < 0)
+    {
+      free (text);
+      text = NULL;
+      int fd = jq_hold_input ("", 0);
+      if (fd < 0) { builtin_error ("cannot hold the results: %s", strerror (errno)); return 2; }
+      rc = jq_in_child (opt, fd);
+      lseek (fd, 0, SEEK_SET);
+      text = jq_read_all (fd, &len);
+      close (fd);
+      if (!text) { builtin_error ("cannot read the results: %s", strerror (errno)); return 2; }
+    }
+  /* With -e, 1 and 4 say what the results were and not that it failed. */
+  if (!rc || (opt->exit_status && (rc == 1 || rc == 4)))
+    {
+      if (len && !opt->join && text[len - 1] == '\n') text[len - 1] = '\0';
+      builtin_bind_variable ((char *) out_var, text, 0);
+    }
+  free (text);
+  return rc;
 }
 
 static void
-jq_filter_diagnostic (void *unused, jv error)
+jq_help (void)
 {
-  if (jv_get_kind (error) != JV_KIND_STRING) error = jv_dump_string (error, 0);
-  builtin_error ("%s", jv_string_value (error));
-  jv_free (error);
+  puts ("Usage:\tjq [options] <jq filter> [file...]\n"
+        "\tjq [options] --args <jq filter> [strings...]\n"
+        "\tjq [options] --jsonargs <jq filter> [JSON_TEXTS...]\n\n"
+        "Run a filter over JSON values read from the files, or from standard\n"
+        "input, and write what it yields as JSON.\n\n"
+        "What is read:\n"
+        "  -n, --null-input          run once, on null, and read nothing\n"
+        "  -R, --raw-input           each line is a string, not JSON\n"
+        "  -s, --slurp               all the input as one array, or one string\n"
+        "      --seq                 values set apart by the RS character\n"
+        "      --stream              path and leaf pairs in place of values\n"
+        "      --stream-errors       the same, with mistakes among them\n\n"
+        "What is written:\n"
+        "  -c, --compact-output      one line for each result\n"
+        "      --tab                 indent with tabs\n"
+        "      --indent N            indent with N spaces, up to 7\n"
+        "  -r, --raw-output          strings as they are, without quotes\n"
+        "      --raw-output0         the same, with NUL after each\n"
+        "  -j, --join-output         the same, with nothing after each\n"
+        "  -a, --ascii-output        only ASCII, the rest escaped\n"
+        "  -S, --sort-keys           objects in order of their keys\n"
+        "  -C, --color-output        colors, also when not on a terminal\n"
+        "  -M, --monochrome-output   no colors\n"
+        "      --unbuffered          write out each result at once\n\n"
+        "The filter:\n"
+        "  -f, --from-file           the first argument names a file with it\n"
+        "  -L DIR                    look for modules in DIR\n"
+        "      --arg NAME VALUE      $NAME is the string VALUE\n"
+        "      --argjson NAME JSON   $NAME is this JSON value\n"
+        "      --slurpfile NAME F    $NAME is an array of the values in F\n"
+        "      --rawfile NAME F      $NAME is the text of F\n"
+        "      --args                the other arguments are $ARGS.positional\n"
+        "      --jsonargs            the same, as JSON values\n\n"
+        "  -e, --exit-status         status 1 when the last result is false or\n"
+        "                            null, 4 when there is none\n"
+        "  -V, --version             the version of libjq\n"
+        "  -h, --help                this text\n\n"
+        "In the shell:\n"
+        "  -i VARIABLE               read the input from a variable\n"
+        "  -V VARIABLE               put the results in a variable");
 }
 
+/* The options with a value or two after them. Returns how many words were
+   taken, 0 when W is none of these, or -1 once a mistake has been named. */
 static int
-jq_extended_filter (const char *filter, jv named, jq_reader *reader, vals_t *out)
+jq_take_binding (jq_options *opt, const char *w, WORD_LIST *rest)
 {
-  jq_state *jq = jq_init ();
-  if (!jq) return EXECUTION_FAILURE;
-  jq_set_error_cb (jq, jq_filter_diagnostic, NULL);
-  jq_set_input_cb (jq, jq_read_value, reader);
-  jq_set_attr (jq, jv_string ("PROGRAM_ORIGIN"), jv_string ("."));
-  jq_set_attr (jq, jv_string ("JQ_ORIGIN"), jv_string ("."));
-  jv args = JV_OBJECT (jv_string ("named"), jv_copy (named),
-                       jv_string ("positional"), jv_array ());
-  jv bindings = jv_object_set (jv_copy (named), jv_string ("ARGS"), args);
-  /* Preserve the two legacy function names when combined with new syntax. */
-  jv program = jv_string_concat (jv_string ("def recurse_down: recurse; "
-                                            "def leaf_paths: paths(type != \"array\" and type != \"object\");\n"),
-                                 jv_string (filter));
-  int compiled = jq_compile_args (jq, jv_string_value (program), bindings);
-  jv_free (program);
-  int rc = compiled ? EXECUTION_SUCCESS : 3;
-  int once = reader->lazy;
-  while (rc == EXECUTION_SUCCESS)
+  static const char *const names[] = { "--arg", "--argjson", "--slurpfile", "--rawfile" };
+  static const char *const example[] = { "value", "text", "filename", "filename" };
+  int which = 0;
+  while (which < 4 && strcmp (w, names[which])) which++;
+  if (which == 4) return 0;
+  if (!rest || !rest->next)
     {
-      jv value = once ? jv_null () : jq_read_value (jq, reader);
+      fprintf (stderr, "jq: %s takes two parameters (e.g. %s varname %s)\n", w, w,
+               example[which]);
+      jq_see_help ();
+      return -1;
+    }
+  const char *name = rest->word->word, *text = rest->next->word->word;
+  jv value;
+  if (which == 0) value = jv_string (text);
+  else if (which == 1)
+    {
+      value = jv_parse (text);
       if (!jv_is_valid (value))
         {
-          if (jv_invalid_has_msg (jv_copy (value)))
-            { jq_filter_diagnostic (NULL, jv_invalid_get_msg (value)); rc = 5; }
-          else jv_free (value);
-          break;
+          jv_free (value);
+          fputs ("jq: invalid JSON text passed to --argjson\n", stderr);
+          jq_see_help ();
+          return -1;
         }
-      jq_start (jq, value, 0);
-      jv result;
-      while (jv_is_valid (result = jq_next (jq)))
-        {
-          jv text = jv_dump_string (result, 0);
-          int saved = vals_add (out, jv_string_value (text));
-          jv_free (text);
-          if (saved < 0) { rc = EXECUTION_FAILURE; break; }
-        }
-      if (rc) break;
-      if (jv_invalid_has_msg (jv_copy (result)))
-        { jq_filter_diagnostic (NULL, jv_invalid_get_msg (result)); rc = 5; }
-      else jv_free (result);
-      if (jq_halted (jq))
-        {
-          jv code = jq_get_exit_code (jq);
-          if (jv_get_kind (code) == JV_KIND_NUMBER) rc = (int) jv_number_value (code);
-          jv_free (code);
-          jv msg = jq_get_error_message (jq);
-          if (jv_get_kind (msg) == JV_KIND_STRING)
-            fwrite (jv_string_value (msg), 1, jv_string_length_bytes (jv_copy (msg)), stderr);
-          else if (jv_is_valid (msg) && jv_get_kind (msg) != JV_KIND_NULL)
-            jq_filter_diagnostic (NULL, jv_copy (msg));
-          jv_free (msg);
-          break;
-        }
-      if (once) break;
     }
-  vals_free (&reader->leaves);
-  free (reader->buffer);
-  jq_teardown (&jq);
-  return rc;
-}
-
-/* Compile once, evaluate every ordinary JSON text independently. The custom
-   --stream mode transforms each text to leaf tuples before applying the filter.
-   Evaluation remains buffered, including output-variable binding. */
-static int
-run_filter (const char *filter, const char *doc, int raw, int exit_status,
-            const char *out_var, int stream, int indent, int tab, jv named,
-            int null_input, const char *file, int slurp)
-{
-  lexer_t lx = {0};
-  node_t *root = NULL;
-  vals_t out = {0};
-  sbuf_t bound = {0};
-  int rc = EXECUTION_SUCCESS;
-  jq_optional_depth = jq_unsupported = 0;
-  int syntax = lex_filter (&lx, filter);
-  if (syntax > 0)
+  else
     {
-      jq_reader reader = {.cursor = doc, .file = file, .lazy = null_input,
-                          .slurp = slurp, .stream = stream};
-      rc = jq_extended_filter (filter, named, &reader, &out);
-      goto emit;
-    }
-  if (syntax < 0)
-    { builtin_error ("%s", lx.err[0] ? lx.err : "lex failed"); rc = EX_USAGE; goto done; }
-  parser_t p = { .lx = &lx };
-  root = parse_expr (&p);
-  if (!root || p.err[0] || peek (&p)->t != FT_EOF)
-    { builtin_error ("%s", p.err[0] ? p.err : "parse failed"); rc = EX_USAGE; goto done; }
-
-  const char *cursor = doc;
-  char *value = NULL;
-  int next;
-  while ((next = json_next_text (&cursor, &value)) > 0)
-    {
-      json_compact (value);
-      /* One spelling per string ("\u00e9" and "é", "\/" and "/"), so that
-         comparison, length, keys and output see the text, not its escapes. */
-      {
-        sbuf_t canon = {0};
-        jq_canon_numbers = 1;
-        int frc = json_format_to (&canon, value, 0, 0);
-        jq_canon_numbers = 0;
-        if (frc < 0 || !canon.p)
-          { free (canon.p); free (value); value = NULL; rc = EXECUTION_FAILURE; break; }
-        free (value); value = canon.p;
-      }
-      int er = 0;
-      if (stream)
+      value = jv_load_file (text, which == 3);
+      if (!jv_is_valid (value))
         {
-          vals_t leaves = {0};
-          er = json_stream_values (value, &leaves);
-          for (int i = 0; i < leaves.n && er == 0; i++)
-            er = eval_node (root, leaves.v[i], &out);
-          vals_free (&leaves);
+          value = jv_invalid_get_msg (value);
+          fprintf (stderr, "jq: Bad JSON in --%s %s %s: %s\n", w + 2, name, text,
+                   jv_string_value (value));
+          jv_free (value);
+          return -1;
         }
-      else er = eval_node (root, value, &out);
-      free (value); value = NULL;
-      if (er < 0 || jq_unsupported) { rc = 5; break; }
     }
-  if (next < 0)
-    { builtin_error ("invalid JSON input (nesting limit: 256)"); rc = 5; }
-
-emit:
-  for (int i = 0; i < out.n; i++)
-    {
-      json_compact (out.v[i]);
-      /* Printed as jq prints: raw strings as their bytes (NUL included),
-         everything else re-encoded and, unless compact, indented. A bound
-         variable always gets the compact text. */
-      sbuf_t text = {0};
-      int fr;
-      if (raw && !strcmp (json_type (out.v[i]), "string"))
-        {
-          size_t dl = 0;
-          char *d = json_unstring_n (out.v[i], &dl);
-          fr = d ? sb_putn (&text, d, dl) : -1;
-          free (d);
-        }
-      else fr = json_format_to (&text, out.v[i], out_var ? 0 : indent, out_var ? 0 : tab);
-      if (fr < 0) { free (text.p); rc = EXECUTION_FAILURE; break; }
-      if (out_var)
-        {
-          if ((i && sb_puts (&bound, "\n") < 0) || sb_puts (&bound, text.p ? text.p : "") < 0)
-            rc = EXECUTION_FAILURE;
-        }
-      else if ((text.n && fwrite (text.p, 1, text.n, stdout) != text.n) || putchar ('\n') == EOF) rc = 2;
-      free (text.p);
-    }
-  /* stdio can defer a small write until flush. Use Bash's recovery helper
-     so a failed redirection cannot leave stdout poisoned for later builtins.
-     jq reports output failures as status 2. */
-  if (!out_var && sh_chkwrite (EXECUTION_SUCCESS) != EXECUTION_SUCCESS)
-    rc = 2;
-  if (out_var && rc == EXECUTION_SUCCESS)
-    builtin_bind_variable ((char *) out_var, bound.p ? bound.p : "", 0);
-  if (exit_status && rc == EXECUTION_SUCCESS)
-    {
-      if (out.n == 0) rc = 4;
-      else if (!strcmp (out.v[out.n-1], "null") || !strcmp (out.v[out.n-1], "false")) rc = 1;
-    }
-done:
-  free (bound.p);
-  vals_free (&out); node_free (root);
-  for (int i = 0; i < lx.n; i++) free (lx.v[i].v);
-  free (lx.v);
-  return rc;
+  /* The first of a name counts. */
+  if (jv_object_has (jv_copy (opt->named), jv_string (name))) jv_free (value);
+  else opt->named = jv_object_set (opt->named, jv_string (name), value);
+  return 2;
 }
 
 static int
-jq_command (WORD_LIST *list, jv *named)
+jq_command (WORD_LIST *list, jq_options *opt)
 {
-  int raw = 0, exit_status = 0, slurp = 0, stream = 0, null_input = 0, indent = 2, tab = 0;
-  const char *filter = NULL, *file = NULL, *filter_file = NULL;
   const char *input_var = NULL, *out_var = NULL;
+  int words_only = 0, color = -1;
   for (WORD_LIST *a = list; a; a = a->next)
     {
       const char *w = a->word->word;
-      if (w[0] == '-' && w[1] && strspn (w + 1, "recns") == strlen (w + 1))
+      /* "-1", "-.a" and "-(1)" are filters, not options. */
+      int option = !words_only && w[0] == '-' && (w[1] == '-' || isalpha ((unsigned char) w[1]));
+      if (!option)
         {
-          for (const char *p = w + 1; *p; p++)
-            switch (*p)
-              {
-              case 'r': raw = 1; break;
-              case 'e': exit_status = 1; break;
-              case 'c': indent = 0; tab = 0; break;
-              case 'n': null_input = 1; break;
-              case 's': slurp = 1; break;
-              }
+          if (!opt->program) opt->program = w;
+          else if (!opt->positional) opt->files[opt->n_files++] = w;
+          else
+            {
+              jv value = opt->positional == 1 ? jv_string (w) : jv_parse (w);
+              if (!jv_is_valid (value))
+                {
+                  jv_free (value);
+                  fputs ("jq: invalid JSON text passed to --jsonargs\n", stderr);
+                  return jq_see_help ();
+                }
+              opt->args = jv_array_append (opt->args, value);
+            }
+          continue;
         }
-      else if (!strcmp (w, "--raw-output")) raw = 1;
-      else if (!strcmp (w, "--exit-status")) exit_status = 1;
-      else if (!strcmp (w, "--compact-output")) { indent = 0; tab = 0; }
-      else if (!strcmp (w, "--tab")) tab = 1;
-      else if (!strcmp (w, "--indent"))
+      if (!strcmp (w, "--")) { words_only = 1; continue; }
+      if (w[1] == '-')
         {
-          char *end = NULL;
-          long v = a->next ? strtol (a->next->word->word, &end, 10) : -2;
-          if (!a->next || *end || end == a->next->word->word || v < 0 || v > 7)
-            { builtin_error ("--indent takes a number between 0 and 7"); return 2; }
-          a = a->next; indent = (int) v; tab = 0;
+          int taken = jq_take_binding (opt, w, a->next);
+          if (taken < 0) return 2;
+          for (; taken; taken--) a = a->next;
+          if (a->word->word != w) continue;
+          if (!strcmp (w, "--raw-output")) opt->raw = 1;
+          else if (!strcmp (w, "--raw-output0")) opt->raw = opt->join = opt->zero = 1;
+          else if (!strcmp (w, "--join-output")) opt->raw = opt->join = 1;
+          else if (!strcmp (w, "--ascii-output")) opt->ascii = 1;
+          else if (!strcmp (w, "--exit-status")) opt->exit_status = 1;
+          else if (!strcmp (w, "--compact-output")) opt->indent = opt->tab = 0;
+          else if (!strcmp (w, "--tab")) opt->tab = 1;
+          else if (!strcmp (w, "--indent"))
+            {
+              if (!a->next)
+                { fputs ("jq: --indent takes one parameter\n", stderr); return jq_see_help (); }
+              a = a->next;
+              int n = atoi (a->word->word);
+              if (n < -1 || n > 7)
+                {
+                  fputs ("jq: --indent takes a number between -1 and 7\n", stderr);
+                  return jq_see_help ();
+                }
+              opt->indent = n < 0 ? 0 : n;
+              opt->tab = n < 0;
+            }
+          else if (!strcmp (w, "--null-input")) opt->null_input = 1;
+          else if (!strcmp (w, "--raw-input")) opt->raw_input = 1;
+          else if (!strcmp (w, "--slurp")) opt->slurp = 1;
+          else if (!strcmp (w, "--sort-keys")) opt->sort = 1;
+          else if (!strcmp (w, "--color-output")) color = 1;
+          else if (!strcmp (w, "--monochrome-output")) color = 0;
+          else if (!strcmp (w, "--unbuffered")) opt->unbuffered = 1;
+          else if (!strcmp (w, "--from-file")) opt->from_file = 1;
+          else if (!strcmp (w, "--seq")) opt->seq = 1;
+          else if (!strcmp (w, "--stream")) opt->stream |= JV_PARSE_STREAMING;
+          else if (!strcmp (w, "--stream-errors"))
+            opt->stream |= JV_PARSE_STREAMING | JV_PARSE_STREAM_ERRORS;
+          else if (!strcmp (w, "--args")) opt->positional = 1;
+          else if (!strcmp (w, "--jsonargs")) opt->positional = 2;
+          else if (!strcmp (w, "--help")) { jq_help (); return sh_chkwrite (0); }
+          else if (!strcmp (w, "--version")) { puts ("jq-" JQ_LIBRARY_VERSION); return sh_chkwrite (0); }
+          else
+            { fprintf (stderr, "jq: Unknown option %s\n", w); return jq_see_help (); }
+          continue;
         }
-      else if (!strcmp (w, "--null-input")) null_input = 1;
-      else if (!strcmp (w, "--arg"))
+      if (w[1] == 'L')
         {
-          if (!a->next || !a->next->next)
-            { builtin_error ("--arg needs a name and a value"); return EX_USAGE; }
-          const char *name = a->next->word->word;
-          a = a->next->next;
-          if (!jv_object_has (jv_copy (*named), jv_string (name)))
-            *named = jv_object_set (*named, jv_string (name), jv_string (a->word->word));
+          const char *dir = w + 2;
+          if (!*dir && !a->next)
+            {
+              fputs ("-L takes a parameter: (e.g. -L /search/path or -L/search/path)\n", stderr);
+              return jq_see_help ();
+            }
+          if (!*dir) { a = a->next; dir = a->word->word; }
+          if (jv_get_kind (opt->libs) != JV_KIND_ARRAY) opt->libs = jv_array ();
+          opt->libs = jv_array_append (opt->libs, jv_string (dir));
+          continue;
         }
-      else if (!strcmp (w, "-f") || !strcmp (w, "--from-file")) { if (!a->next) { builtin_error ("-f needs file"); return EX_USAGE; } a = a->next; filter_file = a->word->word; }
-      else if (!strcmp (w, "-i")) { if (!a->next) { builtin_error ("-i needs INPUT_VAR"); return EX_USAGE; } a = a->next; input_var = a->word->word; }
-      else if (!strcmp (w, "-V")) { if (!a->next) { builtin_error ("-V needs OUT_VAR"); return EX_USAGE; } a = a->next; out_var = a->word->word; }
-      else if (!strcmp (w, "--slurp")) slurp = 1;
-      else if (!strcmp (w, "--stream")) stream = 1;
-      /* A leading '-' followed by a non-alphabetic char is a FILTER beginning
-         with unary minus (jq's `-.`, `-5`, `-(...)`), not a flag. Only treat
-         `-<alpha>...` and `--<long>` as flags, so typo'd alpha flags still
-         error while a unary-minus filter is accepted (jq parity). */
-      else if (w[0] == '-' && (isalpha ((unsigned char) w[1]) || w[1] == '-'))
-        { builtin_error ("unknown flag: %s", w); builtin_usage (); return EX_USAGE; }
-      else if (!filter && !filter_file) filter = w;
-      else if (!file) file = w;
-      else { builtin_error ("extra arg: %s", w); return EX_USAGE; }
+      if (!strcmp (w, "-i") && a->next) { a = a->next; input_var = a->word->word; continue; }
+      if (!strcmp (w, "-V") && a->next && legal_identifier (a->next->word->word))
+        { a = a->next; out_var = a->word->word; continue; }
+      for (const char *p = w + 1; *p; p++)
+        switch (*p)
+          {
+          case 'r': opt->raw = 1; break;
+          case 'j': opt->raw = opt->join = 1; break;
+          case 'a': opt->ascii = 1; break;
+          case 'e': opt->exit_status = 1; break;
+          case 'c': opt->indent = opt->tab = 0; break;
+          case 'n': opt->null_input = 1; break;
+          case 's': opt->slurp = 1; break;
+          case 'S': opt->sort = 1; break;
+          case 'R': opt->raw_input = 1; break;
+          case 'C': color = 1; break;
+          case 'M': color = 0; break;
+          case 'f': opt->from_file = 1; break;
+          case 'h': jq_help (); return sh_chkwrite (0);
+          case 'V': puts ("jq-" JQ_LIBRARY_VERSION); return sh_chkwrite (0);
+          default:
+            fprintf (stderr, "jq: Unknown option %s\n", w);
+            return jq_see_help ();
+          }
     }
-  char *filter_buf = NULL, *doc = NULL; size_t len = 0;
-  if (filter_file)
+  int to_terminal = isatty (STDOUT_FILENO);
+  /* With no filter, input that comes from somewhere is only laid out. */
+  if (!opt->program && (!to_terminal || !isatty (STDIN_FILENO))) opt->program = ".";
+  if (!opt->program)
     {
-      if (slurp_file (filter_file, &filter_buf, &len) < 0) { builtin_error ("cannot read %s", filter_file); return 2; }
-      filter = filter_buf;
+      fputs ("Usage:\tjq [options] <jq filter> [file...]\n", stderr);
+      return jq_see_help ();
     }
-  if (!filter) { builtin_error ("usage: jq [-r] [-e] FILTER [FILE]"); free (filter_buf); return EX_USAGE; }
-  if (input_var)
-    {
-      char *v = get_string_value (input_var);
-      if (!v) { builtin_error ("input variable not set: %s", input_var); free (filter_buf); return EXECUTION_FAILURE; }
-      doc = xstrdup (v);
-      if (!doc) { free (filter_buf); return EXECUTION_FAILURE; }
-    }
-  else if (null_input)
-    {
-      doc = xstrdup ("null");
-      if (!doc) { free (filter_buf); return EXECUTION_FAILURE; }
-    }
-  else
-    {
-      int sr = file && strcmp (file, "-") ? slurp_file (file, &doc, &len) : slurp_fd (STDIN_FILENO, &doc, &len);
-      if (sr < 0) { builtin_error ("cannot read input"); free (filter_buf); return 2; }
-    }
-  if (slurp && !(null_input && !input_var))
-    {
-      char *slurped = json_slurp_array (doc);
-      if (!slurped) { builtin_error ("cannot slurp JSON input"); free (filter_buf); free (doc); return 5; }
-      free (doc);
-      doc = slurped;
-    }
-  int rc = run_filter (filter, doc, raw, exit_status, out_var, stream, indent, tab,
-                       *named, null_input && !input_var, file, slurp);
-  free (filter_buf); free (doc);
-  return rc;
+  if (input_var || out_var) return jq_with_variables (opt, input_var, out_var);
+  const char *plain = color < 0 ? get_string_value ("NO_COLOR") : NULL;
+  opt->color = color > 0 || (color < 0 && to_terminal && !(plain && *plain));
+  int rc = jq_try_quick (opt, stdout);
+  if (rc < 0) return jq_in_child (opt, -1);
+  /* jq reports a failure to write as status 2. */
+  return sh_chkwrite (EXECUTION_SUCCESS) == EXECUTION_SUCCESS ? rc : 2;
 }
 
 int
 jq_builtin (WORD_LIST *list)
 {
-  jv named = jv_object ();
-  int rc = jq_command (list, &named);
-  jv_free (named);
+  size_t words = 1;
+  for (WORD_LIST *a = list; a; a = a->next) words++;
+  jq_options opt = { .indent = 2, .held = -1, .named = jv_object (),
+                     .args = jv_array (), .libs = jv_null () };
+  opt.files = xmalloc (words * sizeof *opt.files);
+  int rc = jq_command (list, &opt);
+  if (opt.held >= 0) close (opt.held);
+  jv_free (opt.named);
+  jv_free (opt.args);
+  jv_free (opt.libs);
+  free (opt.files);
   return rc;
 }
 
 char *jq_doc[] = {
-  "jq-subset filter evaluator for bash-os with embedded libjq.",
-  "    jq [-r] [-e] FILTER [FILE]",
-  "    jq -n [--arg NAME VALUE]... FILTER",
-  "    jq FILTER -i INPUT_VAR -V OUT_VAR",
-  "    jq -f FILTER_FILE [FILE]",
-  "    jq --slurp FILTER [FILE]",
-  "    jq --stream FILTER [FILE]",
-  "Supports paths, pipes, [], length/keys/type/has, select/map, comparisons,",
-  "boolean ops, arithmetic, //, if/elif/else, literals, postfix ?, and",
-  "streaming leaf tuples. Use slices, object constructors, --arg, reduce, def,",
-  "regular expressions and @ formats in ordinary jq programs.",
-  "Input and result streams are buffered. Output is indented by two spaces",
-  "as jq's is; -c (or --indent 0) prints compactly, --tab indents with tabs",
-  "and --indent N with N spaces (0-7). A -V variable gets compact text.",
-  "-f also accepts --from-file. At most one input FILE is supported.",
-  "--stream emits leaf tuples, not the full jq container-end events.",
-  "Unrecognized subset syntax exits 2. A libjq compile error exits 3.",
-  "Runtime errors exit 5. With -e,",
-  "no output returns 4 and a final false or null returns 1.",
+  "Run a jq filter over JSON values, with libjq.",
+  "",
+  "Takes jq's filters, modules and options; `jq --help' lists the options.",
+  "Two more work with the shell's own variables:",
+  "  -i VARIABLE   read the input from VARIABLE",
+  "  -V VARIABLE   put the results in VARIABLE, as compact text",
+  "",
+  "A simple filter over a short input is worked out without starting libjq.",
+  "",
+  "Exit Status:",
+  "0, 2 for a usage or file error, 3 for a filter that does not compile, or 5",
+  "for an error while it runs. With -e, 1 when the last result is false or",
+  "null and 4 when there is none.",
   (char *)NULL
 };
 
@@ -3564,6 +1312,6 @@ struct builtin jq_struct = {
   jq_builtin,
   BUILTIN_ENABLED,
   jq_doc,
-  "jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE]... [-i INPUT_VAR] [-V OUT_VAR] {FILTER|-f FILTER_FILE} [FILE]",
+  "jq [-acCeinMnrRsSjV] [--tab | --indent N] [--arg NAME VALUE]... [-i VAR] [-V VAR] {FILTER | -f FILE} [FILE...]",
   0
 };

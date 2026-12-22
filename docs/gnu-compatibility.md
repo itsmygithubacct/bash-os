@@ -197,13 +197,13 @@ integrity error. Its codec fixtures distinguish round-trip-result comparisons
 from independent fixed decoder vectors; self-generated compressed artifacts do
 not establish external format interoperability.
 
-The `jq` subset accepts ordinary JSON text streams and filter files, handles
-typed addition and optional type errors, and preserves successful outputs before
-later evaluation errors. Independent comparisons cover Cartesian output order,
-empty and multivalue conditions, and `-e` statuses. Input and output are buffered;
-only one input file is supported. Full jq syntax, Unicode/NUL semantics and
-general numeric precision remain unqualified. Compilation errors retain status
-2, and `--stream` retains its leaf-only custom contract.
+`jq` runs every filter through libjq 1.8.2 and takes the options of Debian's
+jq 1.7.1. Differences come from the newer library: compile errors also name the
+column, some runtime errors quote the value they are about, and colored output
+puts its escape sequences in other places. Filters made only of fields, indexes,
+iteration, `select`, `map`, simple comparisons and the like are worked out
+without starting libjq when the input is at hand; they give the same results or
+are passed on to it.
 
 `more` matches util-linux's named-file headers on nonterminal output, directory
 notices, skipped missing operands and option-error statuses. `ncdu` diagnoses

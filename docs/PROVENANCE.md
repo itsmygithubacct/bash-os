@@ -490,7 +490,8 @@ The builtin archive is revisited in a linker group for circular helper calls.
 
 Beginning with 0.1.5, the `jq` builtin compiles slices, object construction,
 variable bindings, reductions, definitions, regex functions and format filters
-with libjq 1.8.2. The release includes Oniguruma and the decNumber library.
+with libjq 1.8.2; since 0.1.8 it is a command line around that library, and the
+imported evaluator is gone. The release includes Oniguruma and the decNumber library.
 The build gives jq’s Bison parser private names so it can coexist with Bash's
 parser. The `blkid` builtin uses util-linux libblkid 2.41.6 for `-p`. A local
 patch preserves the ambiguous-signature return from the probe chain so the

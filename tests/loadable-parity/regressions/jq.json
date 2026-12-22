@@ -7,16 +7,13 @@
     "Paths, arrays, object iteration, collection, select, comparisons, arithmetic, null defaults, conditionals, sorting, strings, slurp and null input.",
     "Optional field/index/iteration type errors versus missing/null values, mixed addition failures, compatible scalar/container addition and add folds.",
     "Exit-status semantics, malformed ordinary JSON, missing and invalid filter files; private fixture output files are compared.",
-    "Custom variable input/output binding, leaf-only --stream tuples and explicit unsupported-language/path diagnostics.",
     "Distinct Cartesian order, empty and multivalue condition streams, earlier values before nested runtime errors, and output-error recovery with closed stdout.",
-    "Slices, constructed objects, named strings, reductions and functions in filter files, regular expressions and formatted output."
+    "Slices, constructed objects, named strings, reductions and functions in filter files, regular expressions and formatted output.",
+    "Variables of the shell as input and output (-i, -V), compiled modules, --stream, and every option of the command line except colors on a terminal."
   ],
   "exclusions": [
-    "This establishes selected bounded subset behavior only, not the full jq language or incremental streaming memory usage. Input nesting is limited to 256 containers; no stress or crash inputs are used.",
-    "The Bash builtin keeps the bounded exact-path and leaf-stream contracts checked below. The suite covers the named jq constructs and does not qualify every module or CLI option.",
-    "--stream is a documented custom leaf-tuple interface without jq container-end events; it is checked as a contract, not full jq stream parity.",
-    "Only one optional data FILE is supported; multiple data filenames, all jq CLI switches, full Unicode escape/NUL string semantics, arbitrary numeric precision and byte-identical diagnostics are not claimed.",
-    "No system/hardware operations are required. Metadata is not counted as operation coverage."
+    "libjq is 1.8.2 and the reference jq 1.7.1: compile errors name a column, some runtime errors quote the value, and colors are laid out differently. Cases avoid these texts.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
   ],
   "cases": [
     {
@@ -194,13 +191,15 @@
       "stdout": "2\n3\n<>\nkeep\n"
     },
     {
-      "id": "leaf_stream_contract",
-      "purpose": "The source-documented --stream contract emits leaf tuples in source order, including empty containers and scalar roots, for every text. It omits jq container-end events.",
-      "kind": "contract",
-      "script": "jq --stream -c '.' <<'JSON'\n{\"a\":[1,{}],\"b\":[]}\n\"x\"\nnull\nJSON\njq --stream -s -c '.' <<'JSON'\n1\n2\nJSON",
+      "id": "stream_events",
+      "kind": "parity",
+      "purpose": "--stream gives each leaf with its path and the end of each container; --stream-errors puts mistakes among them.",
+      "requires": [
+        "jq"
+      ],
+      "script": "jq --stream -c '.' <<'JSON'\n{\"a\":[1,{}],\"b\":[]}\n\"x\"\nnull\nJSON\njq --stream -s -c '.' <<'JSON'\n1\n2\nJSON\njq --stream -nc 'fromstream(1|truncate_stream(inputs))' <<<'{\"a\":[1,{\"b\":2}]}'\njq --stream-errors -c . <<<'[1,'\n",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "[[\"a\",0],1]\n[[\"a\",1],{}]\n[[\"b\"],[]]\n[[],\"x\"]\n[[],null]\n[[0],1]\n[[1],2]\n"
+      "stderr": "exact"
     },
     {
       "id": "slices_objects_args",
@@ -245,31 +244,37 @@
       "stdout": "3 original\n5 original\n{\"ok\":true}\n"
     },
     {
-      "id": "invalid_legacy_filters",
-      "purpose": "Invalid plain filters and files still give a subset diagnostic and status 2.",
-      "kind": "contract",
-      "script": "for f in '(unknown_filter)?' '1e' '\"unterminated'; do\n  if jq -n \"$f\"; then exit 91; else rc=$?; fi\n  printf '%s\\n' \"$rc\"\n  test \"$rc\" -eq 2\ndone\nprintf '%s\\n' 'unknown_filter' > unsupported.jq\nif jq -n -f unsupported.jq; then exit 92; else rc=$?; fi\nprintf '%s\\n' \"$rc\"\ntest \"$rc\" -eq 2",
+      "id": "invalid_filters",
+      "kind": "parity",
+      "purpose": "A filter that does not compile ends with status 3, given as an argument or in a file.",
+      "requires": [
+        "jq"
+      ],
+      "script": "for f in '(unknown_filter)?' '1e' '\"unterminated' '{' '1 +' '.a.'; do\n  jq -n \"$f\" 2>/dev/null && rc=0 || rc=$?\n  printf '%s %s\\n' \"$f\" \"$rc\"\ndone\nprintf '%s\\n' 'unknown_filter' > unsupported.jq\njq -n -f unsupported.jq 2>/dev/null || printf '%s\\n' \"$?\"\n",
       "expected_status": 0,
-      "stderr": "nonempty",
-      "stdout": "2\n2\n2\n2\n"
+      "stderr": "empty"
     },
     {
-      "id": "unsupported_exact_paths",
-      "purpose": "Preserve the documented exact path(F) subset and fail explicitly for iterator paths. Postfix ?, default, select and map must not mask the unsupported request.",
-      "kind": "contract",
-      "script": "jq -n -c 'path(.a[0]), path(.a | .b)'\nfor f in 'path(.[])' '(path(.[])?) // 9' 'select(path(.[])?)' 'map(path(.[])?)'; do\n  if jq -c \"$f\" <<<'[null]'; then exit 91; else rc=$?; fi\n  printf '%s\\n' \"$rc\"\n  test \"$rc\" -eq 5\ndone",
+      "id": "path_filters",
+      "kind": "parity",
+      "purpose": "path() of iteration, slices and nested filters, and what is built on it.",
+      "requires": [
+        "jq"
+      ],
+      "script": "jq -n -c 'path(.a[0]), path(.a | .b)'\nfor f in 'path(.[])' '(path(.[])?) // 9' 'select(path(.[])?)' 'map(path(.[]?))' '[paths]' '[leaf_paths]' 'del(.[0])' '.[0] = 5' 'to_entries' 'path(..)'; do\n  jq -c \"$f\" <<<'[null,{\"a\":[1]}]' 2>/dev/null && rc=0 || rc=$?\n  printf '%s\\n' \"$rc\"\ndone\n",
       "expected_status": 0,
-      "stderr": "nonempty",
-      "stdout": "[\"a\",0]\n[\"a\",\"b\"]\n5\n5\n5\n5\n"
+      "stderr": "empty"
     },
     {
-      "id": "empty_filter_file_contract",
-      "kind": "contract",
-      "purpose": "A comment-only filter file is an invalid subset program and returns the documented EX_USAGE status 2. The independent jq oracle also rejects it, using compile-error status 3; this status difference is an explicit custom limit.",
-      "script": "printf '%s\\n' '# comment only' > empty.jq\njq -c -f empty.jq <<<'null'",
-      "expected_status": 2,
-      "stderr": "nonempty",
-      "stdout": ""
+      "id": "empty_filter_file",
+      "kind": "parity",
+      "purpose": "A filter file with only a comment is no filter: status 3.",
+      "requires": [
+        "jq"
+      ],
+      "script": "printf '%s\\n' '# comment only' > empty.jq\njq -c -f empty.jq <<<'null'\n",
+      "expected_status": 3,
+      "stderr": "exact"
     },
     {
       "id": "cartesian_order",
@@ -336,6 +341,50 @@
       "script": "for f in '(.a,.b.x).x' '(.xs,.b.x)[]' '(.n,.b.x)//9' 'if (true,.b.x) then 1 else 2 end' '(true,.b.x) and true' '(false,.b.x) or true'; do\n if jq -c \"$f\" <<<'{\"a\":{\"x\":1},\"b\":2,\"xs\":[1],\"n\":1}'; then exit 91; else rc=$?; fi\n printf '%s\\n' \"$rc\"\n test \"$rc\" -eq 5\n jq -c \"($f)?\" <<<'{\"a\":{\"x\":1},\"b\":2,\"xs\":[1],\"n\":1}'\ndone",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "option_bundles",
+      "kind": "parity",
+      "purpose": "Short options run together, sorted keys, ASCII, joined and NUL-ended output, raw input, indentation and colors off.",
+      "requires": [
+        "jq"
+      ],
+      "script": "printf '%s\\n' '{\"b\":1,\"a\":[1,2,{\"é\":null}]}' > a.json; printf '%s\\n' '\"x\"' 'null' > b.json\njq -cS . a.json; jq -S . a.json; jq -rc '.a[0],.b' a.json; jq -ca . a.json; jq -j '.b,\"x\"' a.json; echo\njq --raw-output0 . b.json | od -An -c\njq -R . b.json; jq -Rs . a.json b.json; jq -Rnc '[inputs]' b.json; jq -sc . a.json b.json\njq --tab . a.json; jq --indent 3 . a.json; jq --indent 0 . a.json; jq -CM -c . a.json\njq . -- a.json; jq -n -- -1; jq -.b a.json; jq < a.json\njq -c 'input_filename,input_line_number' a.json b.json\njq -ec . b.json || echo \"$?\"; jq -en empty || echo \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "named_and_positional_arguments",
+      "kind": "parity",
+      "purpose": "--arg, --argjson, --slurpfile, --rawfile, --args and --jsonargs, and $ENV and env.",
+      "requires": [
+        "jq"
+      ],
+      "script": "printf '%s\\n' 1 '[2]' > v.json\njq -nc --arg a 1 --argjson b '{\"c\":2}' --slurpfile s v.json --rawfile r v.json '$a,$b,$s,$r,$ARGS'\njq -nc --arg a 1 --arg a 2 '$a'\njq -nc '$ARGS' --args a -- -b; jq -nc '$ARGS.positional' --jsonargs 1 '{\"x\":null}'\nV=set jq -nr '$ENV.V, env.V'\nprintf '%s\\n' 'def twice: .*2;' > m.jq; jq -n -L . 'import \"m\" as m; 4|m::twice'\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "usage_and_file_errors",
+      "kind": "parity",
+      "purpose": "What is wrong with options and files is said as jq says it, and the other files are still read.",
+      "requires": [
+        "jq"
+      ],
+      "script": "echo 1 > a.json\nt() { jq \"$@\" < /dev/null && rc=0 || rc=$?; echo \"rc=$rc\"; }\nt -X .; t --nope .; t -cX .; t --indent 8 .; t --indent; t --arg a; t --argjson a '{' .; t --rawfile a; t --slurpfile a none .\nt -n '$ARGS' --jsonargs '{'; t -L; t . none a.json\nprintf '%s' '{\"a\":1} {' | jq -c . || echo \"$?\"\nprintf '%s\\n' 1 2 | jq '.+\"a\"' || echo \"$?\"\nt -n '\"a\"|error'; t -n '{a:1}|error'; t -n '1,halt,2'; t -n '{a:1}|halt_error(3)'; t -n '\"x\\n\"|halt_error'; t -n '\"x\"|debug'; t -n '\"x\"|stderr'\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "duplicate_keys_and_numbers",
+      "kind": "parity",
+      "purpose": "The last of two equal keys counts, numbers keep how they were written, and values compare across types.",
+      "requires": [
+        "jq"
+      ],
+      "script": "jq -c '.,.a,length,keys' <<<'{\"a\":1,\"a\":2}'\njq -c '., .[0]+0, .[0]==1' <<<'[1.0,100000000000000000000,1.50,1e1000,0.1e-5,-0]'\njq -c '[.[]|.<2],[.[]|.>=\"a\"],sort' <<<'[null,false,0,3,\"a\",[],{}]'\njq -c '.[]|length' <<<'[\"é🍐\",null,[1],{\"a\":1}]'\njq -c 'getpath([\"a\"])' <<<'true' 2>/dev/null || echo \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
