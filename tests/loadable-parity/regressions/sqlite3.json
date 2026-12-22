@@ -1,291 +1,293 @@
 {
   "version": 1,
   "loadable": "sqlite3",
-  "reference": "Debian 13 sqlite3 3.46.1",
+  "reference": "sqlite3 3.46.1-7+deb13u2 of Debian 13. The expected text was printed by that program for the same scripts, as few hosts have it installed.",
   "coverage": [
-    "Batch SQL, output formats, shell commands, file operations, diagnostics and statuses."
+    "Batch SQL, all output modes, dot commands, file operations, options, extensions, diagnostics and statuses."
   ],
   "exclusions": [
-    "Library versions and elapsed times vary. Database file comparisons use SQL results because the header records the writing version."
+    "The terminal session, with line editing and history, and .excel, which opens a program of the desktop. Elapsed times vary."
   ],
   "cases": [
     {
       "id": "formats",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Format numbers, strings, blobs and null values in the command-line modes.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "for mode in list tabs ascii csv quote json line html column box markdown table; do\n  sqlite3 -batch -header -nullvalue NA \"-$mode\" :memory: \"select 1 as id, 'one, two' as txt, NULL as n union all select -2, 'Jack & Jill', x'4142'\"\ndone\n",
+      "stdout": "id|txt|n\n1|one, two|NA\n-2|Jack & Jill|AB\nid\ttxt\tn\n1\tone, two\tNA\n-2\tJack & Jill\tAB\nid\u001ftxt\u001fn\u001e1\u001fone, two\u001fNA\u001e-2\u001fJack & Jill\u001fAB\u001eid,txt,n\n1,\"one, two\",NA\n-2,\"Jack & Jill\",AB\n'id','txt','n'\n1,'one, two',NULL\n-2,'Jack & Jill',X'4142'\n[{\"id\":1,\"txt\":\"one, two\",\"n\":null},\n{\"id\":-2,\"txt\":\"Jack & Jill\",\"n\":\"AB\"}]\n   id = 1\n  txt = one, two\n    n = NA\n\n   id = -2\n  txt = Jack & Jill\n    n = AB\n<TR><TH>id</TH>\n<TH>txt</TH>\n<TH>n</TH>\n</TR>\n<TR><TD>1</TD>\n<TD>one, two</TD>\n<TD>NA</TD>\n</TR>\n<TR><TD>-2</TD>\n<TD>Jack &amp; Jill</TD>\n<TD>AB</TD>\n</TR>\nid  txt          n \n--  -----------  --\n1   one, two     NA\n-2  Jack & Jill  AB\n\u250c\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2510\n\u2502 id \u2502     txt     \u2502 n  \u2502\n\u251c\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2524\n\u2502 1  \u2502 one, two    \u2502 NA \u2502\n\u2502 -2 \u2502 Jack & Jill \u2502 AB \u2502\n\u2514\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2518\n| id |     txt     | n  |\n|----|-------------|----|\n| 1  | one, two    | NA |\n| -2 | Jack & Jill | AB |\n+----+-------------+----+\n| id |     txt     | n  |\n+----+-------------+----+\n| 1  | one, two    | NA |\n| -2 | Jack & Jill | AB |\n+----+-------------+----+\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "for mode in list tabs ascii csv quote json line html column box markdown table; do\n  sqlite3 -batch -header -nullvalue NA \"-$mode\" :memory: \"select 1 as id, 'one, two' as txt, NULL as n union all select -2, 'Jack & Jill', x'4142'\"\ndone\n"
+      "timeout": 15
     },
     {
       "id": "changes",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Stream multiline SQL, trigger definitions and statements with embedded semicolons.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: <<'SQL'\n.echo on\ncreate table t(x text);\ncreate table log(i integer);\ncreate trigger tr after insert on t begin\n  insert into log values(length(new.x));\nend;\n.changes on\ninsert into t values('a;b'),('longer');\nselect * from log;\n.changes off\nselect 'last'\nSQL\n",
+      "stdout": "create table t(x text);\ncreate table log(i integer);\ncreate trigger tr after insert on t begin\n  insert into log values(length(new.x));\nend;\n.changes on\ninsert into t values('a;b'),('longer');\nchanges: 2   total_changes: 4\nselect * from log;\n3\n6\nchanges: 2   total_changes: 4\n.changes off\nselect 'last'\nlast\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: <<'SQL'\n.echo on\ncreate table t(x text);\ncreate table log(i integer);\ncreate trigger tr after insert on t begin\n  insert into log values(length(new.x));\nend;\n.changes on\ninsert into t values('a;b'),('longer');\nselect * from log;\n.changes off\nselect 'last'\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "layout",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Switch modes, align and wrap columns, change separators and show settings.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 <<'SQL'\n.show\n.mode column\n.width 7 -4\nselect 'long value' as word,42 as n;\n.headers off\n.mode tabs\nselect 'a',2;\n.separator \"::\" \"\\n\"\n.nullvalue NONE\nselect 1,null,3;\n.show\n.mode csv\n.headers on\nselect 'a\"b' as name, null as blank;\nSQL\n",
+      "stdout": "        echo: off\n         eqp: off\n     explain: auto\n     headers: off\n        mode: list\n   nullvalue: \"\"\n      output: stdout\ncolseparator: \"|\"\nrowseparator: \"\\n\"\n       stats: off\n       width: \n    filename: :memory:\nword        n\n-------  ----\nlong va    42\nlue          \na\t2\n1::NONE::3\n        echo: off\n         eqp: off\n     explain: auto\n     headers: off\n        mode: list\n   nullvalue: \"NONE\"\n      output: stdout\ncolseparator: \"::\"\nrowseparator: \"\\n\"\n       stats: off\n       width: 7 -4 \n    filename: :memory:\nname,blank\r\n\"a\"\"b\",NONE\r\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 <<'SQL'\n.show\n.mode column\n.width 7 -4\nselect 'long value' as word,42 as n;\n.headers off\n.mode tabs\nselect 'a',2;\n.separator \"::\" \"\\n\"\n.nullvalue NONE\nselect 1,null,3;\n.show\n.mode csv\n.headers on\nselect 'a\"b' as name, null as blank;\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "catalog",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "List tables, indexes and definitions, then dump data and triggers.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: <<'SQL'\ncreate table users(id integer primary key, name text unique);\ncreate table notes(user_id integer, note text);\ncreate index ix on notes(user_id);\ncreate view people as select name from users;\ninsert into users values(7,'Jo''s'),(9,NULL);\ninsert into notes values(7,char(10)),(9,x'00ab');\n.tables\n.indexes\n.indexes notes\n.schema users\n.schema\n.fullschema\n.dump\n.databases\nSQL\n",
+      "stdout": "notes   people  users \nix                        sqlite_autoindex_users_1\nix\nCREATE TABLE users(id integer primary key, name text unique);\nCREATE TABLE users(id integer primary key, name text unique);\nCREATE TABLE notes(user_id integer, note text);\nCREATE INDEX ix on notes(user_id);\nCREATE VIEW people as select name from users\n/* people(name) */;\nCREATE TABLE users(id integer primary key, name text unique);\nCREATE TABLE notes(user_id integer, note text);\nCREATE INDEX ix on notes(user_id);\nCREATE VIEW people as select name from users;\n/* No STAT tables available */\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE users(id integer primary key, name text unique);\nINSERT INTO users VALUES(7,'Jo''s');\nINSERT INTO users VALUES(9,NULL);\nCREATE TABLE notes(user_id integer, note text);\nINSERT INTO notes VALUES(7,replace('\\n','\\n',char(10)));\nINSERT INTO notes VALUES(9,X'00ab');\nCREATE VIEW people as select name from users;\nCREATE INDEX ix on notes(user_id);\nCOMMIT;\nmain: \"\" r/w\ntemp: \"\" r/w\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: <<'SQL'\ncreate table users(id integer primary key, name text unique);\ncreate table notes(user_id integer, note text);\ncreate index ix on notes(user_id);\ncreate view people as select name from users;\ninsert into users values(7,'Jo''s'),(9,NULL);\ninsert into notes values(7,char(10)),(9,x'00ab');\n.tables\n.indexes\n.indexes notes\n.schema users\n.schema\n.fullschema\n.dump\n.databases\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "plans",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Query plans and explicit EXPLAIN mode.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: 'create table t(k integer primary key, v);' '.eqp on' 'select v from t where k=1;' '.eqp off' 'explain query plan select * from t;' 'explain select 1;'\n",
+      "stdout": "QUERY PLAN\n`--SEARCH t USING INTEGER PRIMARY KEY (rowid=?)\nQUERY PLAN\n`--SCAN t\naddr  opcode         p1    p2    p3    p4             p5  comment      \n----  -------------  ----  ----  ----  -------------  --  -------------\n0     Init           0     4     0                    0   \n1     Integer        1     1     0                    0   \n2     ResultRow      1     1     0                    0   \n3     Halt           0     0     0                    0   \n4     Goto           0     1     0                    0   \n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: 'create table t(k integer primary key, v);' '.eqp on' 'select v from t where k=1;' '.eqp off' 'explain query plan select * from t;' 'explain select 1;'\n"
+      "timeout": 15
     },
     {
       "id": "parameters",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Bind named, numbered, numeric and textual parameters across statements.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: <<'SQL'\n.param init\n.param set :name 'green apple'\n.param set @n \"20+22\"\n.param set ?3 7\n.param list\nselect :name, @n, ?3;\n.param unset :name\nselect :name, @n;\n.param clear\nselect @n is null;\nSQL\n",
+      "stdout": ":name 'green apple'\n?3    7\n@n    42\ngreen apple|42|7\n|42\n1\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: <<'SQL'\n.param init\n.param set :name 'green apple'\n.param set @n \"20+22\"\n.param set ?3 7\n.param list\nselect :name, @n, ?3;\n.param unset :name\nselect :name, @n;\n.param clear\nselect @n is null;\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "csv_import",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Import quoted records with embedded newlines and uneven column counts.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "exec 2>&1\nprintf 'id,name,note\\r\\n1,Alice,\"hi, there\"\\r\\n2,Bob,\"a\\nb\"\\r\\n3,Eve\\r\\n4,Kay,x,y\\r\\n' > data.csv\nsqlite3 :memory: '.import --csv data.csv t' '.schema' 'select * from t;' 'create table u(id,name,note);' '.import --csv --skip 1 data.csv u' 'select count(*) from u;'\n",
+      "stdout": "data.csv:5: expected 3 columns but found 2 - filling the rest with NULL\ndata.csv:6: expected 3 columns but found 4 - extras ignored\ndata.csv:5: expected 3 columns but found 2 - filling the rest with NULL\ndata.csv:6: expected 3 columns but found 4 - extras ignored\nCREATE TABLE IF NOT EXISTS \"t\"(\n\"id\" TEXT, \"name\" TEXT, \"note\" TEXT);\n1|Alice|hi, there\n2|Bob|a\nb\n3|Eve|\n4|Kay|x\n4\n",
       "expected_status": 0,
-      "stderr": "exact",
-      "timeout": 12,
-      "script": "printf 'id,name,note\\r\\n1,Alice,\"hi, there\"\\r\\n2,Bob,\"a\\nb\"\\r\\n3,Eve\\r\\n4,Kay,x,y\\r\\n' > data.csv\nsqlite3 :memory: '.import --csv data.csv t' '.schema' 'select * from t;' 'create table u(id,name,note);' '.import --csv --skip 1 data.csv u' 'select count(*) from u;'\n"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "backup",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Save, restore, reopen read-only, and verify a database after a write.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: 'create table t(x);insert into t values(1),(2);' '.save a.db' 'delete from t;' '.restore a.db' '.backup b.db' '.open b.db' 'select * from t;'\nsqlite3 -readonly a.db 'pragma integrity_check; select sum(x) from t;'\n",
+      "stdout": "1\n2\nok\n3\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: 'create table t(x);insert into t values(1),(2);' '.save a.db' 'delete from t;' '.restore a.db' '.backup b.db' '.open b.db' 'select * from t;'\nsqlite3 -readonly a.db 'pragma integrity_check; select sum(x) from t;'\n",
-      "compare_tree": false
+      "timeout": 15
     },
     {
       "id": "startup",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Run startup files, repeated commands and nested input with output redirection.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "printf 'create table t(i);\\n' > init\nprintf 'insert into t values(3);\\nselect count(*) from t;\\n' > more\nsqlite3 -init init -cmd 'insert into t values(1);' -cmd '.print started' :memory: <<'SQL'\n.read more\n.once first\nselect * from t;\n.print done\n.output second\n.print hello\nselect sum(i) from t;\n.output\nselect 9;\nSQL\n",
+      "stdout": "started\n2\ndone\n9\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "printf 'create table t(i);\\n' > init\nprintf 'insert into t values(3);\\nselect count(*) from t;\\n' > more\nsqlite3 -init init -cmd 'insert into t values(1);' -cmd '.print started' :memory: <<'SQL'\n.read more\n.once first\nselect * from t;\n.print done\n.output second\n.print hello\nselect sum(i) from t;\n.output\nselect 9;\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "batch_errors",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Continue after a parse error, then stop at a constraint violation with bail on.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "exec 2>&1\nsqlite3 -batch :memory: <<'SQL'\nselect missing;\nselect 123;\n.bail on\ncreate table t(i unique);\ninsert into t values(1),(1);\nselect 456;\nSQL\n",
+      "stdout": "Parse error near line 1: no such column: missing\n  select missing;\n         ^--- error here\n123\n",
       "expected_status": 1,
-      "stderr": "exact",
-      "timeout": 12,
-      "script": "sqlite3 -batch :memory: <<'SQL'\nselect missing;\nselect 123;\n.bail on\ncreate table t(i unique);\ninsert into t values(1),(1);\nselect 456;\nSQL\n"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "operand_errors",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Show the statement, caret and result codes for failures in operands.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "exec 2>&1\nsqlite3 :memory: 'select 2; select 1 + ;' || echo \"$?\"\nsqlite3 :memory: 'create table t(x unique); insert into t values(1),(1);' || echo \"$?\"\nsqlite3 :memory: '.unknown' || echo \"$?\"\nsqlite3 :memory: '.exit 7' || echo \"$?\"\n",
+      "stdout": "Error: in prepare, near \";\": syntax error\n  select 1 + ;\n             ^--- error here\n2\n1\nError: stepping, UNIQUE constraint failed: t.x (19)\n19\nError: unknown command or invalid arguments:  \"unknown\". Enter \".help\" for help\n1\n7\n",
       "expected_status": 0,
-      "stderr": "exact",
-      "timeout": 12,
-      "script": "sqlite3 :memory: 'select 2; select 1 + ;' || echo \"$?\"\nsqlite3 :memory: 'create table t(x unique); insert into t values(1),(1);' || echo \"$?\"\nsqlite3 :memory: '.unknown' || echo \"$?\"\nsqlite3 :memory: '.exit 7' || echo \"$?\"\n"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "safe",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Block indirect file access, shell commands and ATTACH in safe mode.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "exec 2>&1\nsqlite3 -safe :memory: '.shell echo unsafe' || echo \"$?\"\nsqlite3 -safe :memory: \"select readfile('blocked');\" || echo \"$?\"\nsqlite3 -safe :memory: \"attach 'blocked' as other;\" || echo \"$?\"\n",
+      "stdout": "line 0: cannot run .shell in safe mode\n1\nline 0: cannot use the readfile() function in safe mode\n1\nline 0: cannot run ATTACH in safe mode\n1\n",
       "expected_status": 0,
-      "stderr": "exact",
-      "timeout": 12,
-      "script": "sqlite3 -safe :memory: '.shell echo unsafe' || echo \"$?\"\nsqlite3 -safe :memory: \"select readfile('blocked');\" || echo \"$?\"\nsqlite3 -safe :memory: \"attach 'blocked' as other;\" || echo \"$?\"\n"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "shell_files",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Write and read binary data, use .cd in the child and execute shell commands.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "mkdir data\nsqlite3 :memory: '.cd data' \"select writefile('file',x'0001ff'),hex(readfile('file'));\" '.shell echo shell' '.system echo system'\ntest -f data/file\n",
+      "stdout": "shell\nsystem\n3|0001FF\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "mkdir data\nsqlite3 :memory: '.cd data' \"select writefile('file',x'0001ff'),hex(readfile('file'));\" '.shell echo shell' '.system echo system'\ntest -f data/file\n"
+      "timeout": 15
     },
     {
       "id": "many_rows",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Run a recursive query and export a large ordered result.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 -batch :memory: <<'SQL'\n.timeout 1500\npragma busy_timeout;\ncreate table t as with recursive c(x) as (values(1) union all select x+1 from c where x<12000) select x,printf('part-%08d',x) as label from c;\n.mode csv\n.once rows\nselect * from t order by x;\n.mode list\nselect count(*),sum(x),min(label),max(label) from t;\nSQL\n",
+      "stdout": "1500\n12000|72006000|part-00000001|part-00012000\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 -batch :memory: <<'SQL'\n.timeout 1500\npragma busy_timeout;\ncreate table t as with recursive c(x) as (values(1) union all select x+1 from c where x<12000) select x,printf('part-%08d',x) as label from c;\n.mode csv\n.once rows\nselect * from t order by x;\n.mode list\nselect count(*),sum(x),min(label),max(label) from t;\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "hashes",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Hash mixed SQLite values, tables, schema, and a blob using SHA3.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: <<'SQL'\ncreate table t(x);\ninsert into t values (1),(-2),(3.25),('abc'),(NULL),(x'ff00');\ncreate table a(k);\n.sha3sum\n.sha3sum --schema\n.sha3sum --sha3-256 %\nselect hex(sha3(x'000102',384));\nSQL\n",
+      "stdout": "1628cfc0e390c2f28cf2b73fb21006f497d3d4a6563d5b58ded20d2c\nec6fe82468d303a5c13ff040bbbeed688aca409a49ff6e989f3fe107\n1b1ca2f4086011df872df6433fbf05785cd15601923d62e48447fb398da16c4a|a\ndc1f3d8944dffc25126ee53e5007761b767d9720a6346d716fd61e679f0e54ba|t\n427EB9311DB30F28BC248174A913C1E5A7948ABF0859E522D5B99E29672B3DBBC45FB0F538EE3C98B728CC47396F6998\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: <<'SQL'\ncreate table t(x);\ninsert into t values (1),(-2),(3.25),('abc'),(NULL),(x'ff00');\ncreate table a(k);\n.sha3sum\n.sha3sum --schema\n.sha3sum --sha3-256 %\nselect hex(sha3(x'000102',384));\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "attached",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Qualify attached and temporary schemas and show plan bytecode.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 :memory: <<'SQL'\ncreate table t(v);\ncreate temp table u(j);\nattach ':memory:' as aux;\ncreate table aux.a(x);\ncreate index aux.ix on a(x);\n.tables\n.indexes\n.schema\n.databases\n.eqp full\nselect 1;\nSQL\n",
+      "stdout": "aux.a   t       temp.u\naux.ix\nCREATE TABLE t(v);\nCREATE TABLE temp.u(j);\nCREATE TABLE aux.a(x);\nCREATE INDEX aux.ix on a(x);\nmain: \"\" r/w\ntemp: \"\" r/w\naux: \"\" r/w\nQUERY PLAN\n`--SCAN CONSTANT ROW\naddr  opcode         p1    p2    p3    p4             p5  comment      \n----  -------------  ----  ----  ----  -------------  --  -------------\n0     Init           0     5     0                    0   \n1     Explain        1     0     0     SCAN CONSTANT ROW 0   \n2     Integer        1     1     0                    0   \n3     ResultRow      1     1     0                    0   \n4     Halt           0     0     0                    0   \n5     Goto           0     1     0                    0   \n1\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 :memory: <<'SQL'\ncreate table t(v);\ncreate temp table u(j);\nattach ':memory:' as aux;\ncreate table aux.a(x);\ncreate index aux.ix on a(x);\n.tables\n.indexes\n.schema\n.databases\n.eqp full\nselect 1;\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "multiline",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Display embedded newlines and user widths in aligned modes.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "for mode in column table box markdown; do\n  sqlite3 -header \"-$mode\" :memory: \"select 1 as id,'line'||char(10)||'two' as txt union all select 2,'short'\"\ndone\n",
+      "stdout": "id  txt  \n--  -----\n1   line \n    two  \n\n2   short\n+----+-------+\n| id |  txt  |\n+----+-------+\n| 1  | line  |\n|    | two   |\n+----+-------+\n| 2  | short |\n+----+-------+\n\u250c\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502 id \u2502  txt  \u2502\n\u251c\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 1  \u2502 line  \u2502\n\u2502    \u2502 two   \u2502\n\u251c\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 2  \u2502 short \u2502\n\u2514\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n| id |  txt  |\n|----|-------|\n| 1  | line  |\n|    | two   |\n| 2  | short |\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "for mode in column table box markdown; do\n  sqlite3 -header \"-$mode\" :memory: \"select 1 as id,'line'||char(10)||'two' as txt union all select 2,'short'\"\ndone\n"
+      "timeout": 15
     },
     {
       "id": "rollback",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Roll back changes without executing a trailing statement after .quit.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 -batch :memory: <<'SQL'\ncreate table counts(x integer);\nbegin;\ninsert into counts values(1);\nrollback;\nselect count(*) from counts;\n.quit\nselect 99;\nSQL\n",
+      "stdout": "0\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 -batch :memory: <<'SQL'\ncreate table counts(x integer);\nbegin;\ninsert into counts values(1);\nrollback;\nselect count(*) from counts;\n.quit\nselect 99;\nSQL\n"
+      "timeout": 15
     },
     {
       "id": "interactive",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Compare prompts and continuation input after the library version banner.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "printf 'select\\n1+2;\\n.print done\\n.quit\\n' | sqlite3 -interactive :memory: | tail -n +2\n",
+      "stdout": "Enter \".help\" for usage hints.\nsqlite> select\n   ...> 1+2;\n3\nsqlite> .print done\ndone\nsqlite> .quit\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "printf 'select\\n1+2;\\n.print done\\n.quit\\n' | sqlite3 -interactive :memory: | tail -n +2\n"
+      "timeout": 15
     },
     {
       "id": "read_only",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Reject an update on a read-only database and check the original content.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "exec 2>&1\nsqlite3 sample.db 'create table t(i); insert into t values(1);'\nsqlite3 -readonly sample.db 'update t set i=2;' || echo rc=$?\nsqlite3 -readonly sample.db 'select i from t;'\n",
+      "stdout": "Error: stepping, attempt to write a readonly database (8)\nrc=8\n1\n",
       "expected_status": 0,
-      "stderr": "exact",
-      "timeout": 12,
-      "script": "sqlite3 sample.db 'create table t(i); insert into t values(1);'\nsqlite3 -readonly sample.db 'update t set i=2;' || echo rc=$?\nsqlite3 -readonly sample.db 'select i from t;'\n",
-      "compare_tree": false
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "safe_parameters",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Bind parameters in safe mode and retain restrictions afterwards.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "exec 2>&1\nsqlite3 -safe :memory: '.param set :x 42' 'select :x;' \"select writefile('blocked','data');\" || echo rc=$?\n",
+      "stdout": "line 0: cannot use the writefile() function in safe mode\n42\nrc=1\n",
       "expected_status": 0,
-      "stderr": "exact",
-      "timeout": 12,
-      "script": "sqlite3 -safe :memory: '.param set :x 42' 'select :x;' \"select writefile('blocked','data');\" || echo rc=$?\n"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "subscripts",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Return from nested scripts, then redirect one result and check row separators.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "printf '.print before\\n.quit\\n.print never\\n' > sub\nsqlite3 -noheader -separator ':' -newline '!' :memory: '.read sub' 'select 1,2;' '.once saved' 'select 3,4;' 'select 5,6;'\n",
+      "stdout": "before\n1:2!",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "printf '.print before\\n.quit\\n.print never\\n' > sub\nsqlite3 -noheader -separator ':' -newline '!' :memory: '.read sub' 'select 1,2;' '.once saved' 'select 3,4;' 'select 5,6;'\n"
+      "timeout": 15
     },
     {
       "id": "binary_json",
-      "kind": "parity",
+      "kind": "contract",
       "purpose": "Format binary values, embedded zeroes and Unicode for the JSON mode.",
-      "requires": [
-        "sqlite3"
-      ],
+      "script": "sqlite3 -json :memory: \"select x'410042' as data, x'ff00' as bytes, char(10) as nl, char(233) as name;\"\n",
+      "stdout": "[{\"data\":\"Au0000B\",\"bytes\":\"uffffffffu0000\",\"nl\":\"\\n\",\"name\":\"\u00e9\"}]\n",
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 12,
-      "script": "sqlite3 -json :memory: \"select x'410042' as data, x'ff00' as bytes, char(10) as nl, char(233) as name;\"\n"
+      "timeout": 15
+    },
+    {
+      "id": "modes",
+      "kind": "contract",
+      "purpose": "Every output mode with NULL, reals, blobs, quotes and line breaks",
+      "script": "sqlite3 db <<'SQL'\ncreate table t(a integer primary key,b text,c real,d blob);\ninsert into t values(1,'one',1.5,x'00ff'),(2,'two, too',-2.25,NULL),(3,NULL,1e100,x''),(4,'qu\"ote''s',0.1,x'414243'),(5,'line\nbreak',NULL,'txt');\ncreate table \"odd name\"(x,\"select\" int,[a b] text default 'x');\ninsert into \"odd name\" values(1,2,'y');\ncreate view v as select a,b from t where a<3;\ncreate index i on t(b);\ncreate trigger tr after insert on t begin select 1; end;\ncreate table wr(k text primary key,v) without rowid;\ninsert into wr values('k1',1),('k2',2);\nSQL\nt () { printf '## %s\\n' \"$1\"; printf '%b\\n' \"$1\" | sqlite3 \"${2-db}\" 2>&1 || echo \"rc=$?\"; }\nfor m in list csv tabs ascii json html line quote insert column table markdown box tcl qbox; do\n  t \".mode $m\\\\n.headers on\\\\nselect * from t;\"\ndone\nt '.mode box --wrap 5\\nselect b from t;'\nt '.mode box --wrap 10 --ww\\nselect b,'\\''a long line of words here'\\'' as w from t;'\nt '.mode markdown --quote\\nselect * from t;'\nt '.mode insert \"odd name\"\\nselect * from t;'\nt '.mode column\\n.width 3 -8\\nselect a,b from t;'\nt '.mode nosuch'\n",
+      "stdout": "## .mode list\\n.headers on\\nselect * from t;\na|b|c|d\n1|one|1.5|\n2|two, too|-2.25|\n3||1.0e+100|\n4|qu\"ote's|0.1|ABC\n5|line\nbreak||txt\n## .mode csv\\n.headers on\\nselect * from t;\na,b,c,d\r\n1,one,1.5,\"\"\r\n2,\"two, too\",-2.25,\r\n3,,1.0e+100,\"\"\r\n4,\"qu\"\"ote's\",0.1,ABC\r\n5,\"line\nbreak\",,txt\r\n## .mode tabs\\n.headers on\\nselect * from t;\na\tb\tc\td\n1\tone\t1.5\t\n2\ttwo, too\t-2.25\t\n3\t\t1.0e+100\t\n4\tqu\"ote's\t0.1\tABC\n5\tline\nbreak\t\ttxt\n## .mode ascii\\n.headers on\\nselect * from t;\na\u001fb\u001fc\u001fd\u001e1\u001fone\u001f1.5\u001f\u001e2\u001ftwo, too\u001f-2.25\u001f\u001e3\u001f\u001f1.0e+100\u001f\u001e4\u001fqu\"ote's\u001f0.1\u001fABC\u001e5\u001fline\nbreak\u001f\u001ftxt\u001e## .mode json\\n.headers on\\nselect * from t;\n[{\"a\":1,\"b\":\"one\",\"c\":1.5,\"d\":\"u0000uffffffff\"},\n{\"a\":2,\"b\":\"two, too\",\"c\":-2.25,\"d\":null},\n{\"a\":3,\"b\":null,\"c\":1.000000000000000016e+100,\"d\":\"\"},\n{\"a\":4,\"b\":\"qu\\\"ote's\",\"c\":0.100000000000000005,\"d\":\"ABC\"},\n{\"a\":5,\"b\":\"line\\nbreak\",\"c\":null,\"d\":\"txt\"}]\n## .mode html\\n.headers on\\nselect * from t;\n<TR><TH>a</TH>\n<TH>b</TH>\n<TH>c</TH>\n<TH>d</TH>\n</TR>\n<TR><TD>1</TD>\n<TD>one</TD>\n<TD>1.5</TD>\n<TD></TD>\n</TR>\n<TR><TD>2</TD>\n<TD>two, too</TD>\n<TD>-2.25</TD>\n<TD></TD>\n</TR>\n<TR><TD>3</TD>\n<TD></TD>\n<TD>1.0e+100</TD>\n<TD></TD>\n</TR>\n<TR><TD>4</TD>\n<TD>qu&quot;ote&#39;s</TD>\n<TD>0.1</TD>\n<TD>ABC</TD>\n</TR>\n<TR><TD>5</TD>\n<TD>line\nbreak</TD>\n<TD></TD>\n<TD>txt</TD>\n</TR>\n## .mode line\\n.headers on\\nselect * from t;\n    a = 1\n    b = one\n    c = 1.5\n    d = \n\n    a = 2\n    b = two, too\n    c = -2.25\n    d = \n\n    a = 3\n    b = \n    c = 1.0e+100\n    d = \n\n    a = 4\n    b = qu\"ote's\n    c = 0.1\n    d = ABC\n\n    a = 5\n    b = line\nbreak\n    c = \n    d = txt\n## .mode quote\\n.headers on\\nselect * from t;\n'a','b','c','d'\n1,'one',1.5,X'00ff'\n2,'two, too',-2.25,NULL\n3,NULL,1.000000000000000016e+100,X''\n4,'qu\"ote''s',0.100000000000000005,X'414243'\n5,'line\nbreak',NULL,'txt'\n## .mode insert\\n.headers on\\nselect * from t;\nINSERT INTO \"table\"(a,b,c,d) VALUES(1,'one',1.5,X'00ff');\nINSERT INTO \"table\"(a,b,c,d) VALUES(2,'two, too',-2.25,NULL);\nINSERT INTO \"table\"(a,b,c,d) VALUES(3,NULL,1.000000000000000016e+100,X'');\nINSERT INTO \"table\"(a,b,c,d) VALUES(4,'qu\"ote''s',0.100000000000000005,X'414243');\nINSERT INTO \"table\"(a,b,c,d) VALUES(5,replace('line\\nbreak','\\n',char(10)),NULL,'txt');\n## .mode column\\n.headers on\\nselect * from t;\na  b         c         d  \n-  --------  --------  ---\n1  one       1.5          \n\n2  two, too  -2.25        \n\n3            1.0e+100     \n\n4  qu\"ote's  0.1       ABC\n\n5  line                txt\n   break                  \n## .mode table\\n.headers on\\nselect * from t;\n+---+----------+----------+-----+\n| a |    b     |    c     |  d  |\n+---+----------+----------+-----+\n| 1 | one      | 1.5      |     |\n+---+----------+----------+-----+\n| 2 | two, too | -2.25    |     |\n+---+----------+----------+-----+\n| 3 |          | 1.0e+100 |     |\n+---+----------+----------+-----+\n| 4 | qu\"ote's | 0.1      | ABC |\n+---+----------+----------+-----+\n| 5 | line     |          | txt |\n|   | break    |          |     |\n+---+----------+----------+-----+\n## .mode markdown\\n.headers on\\nselect * from t;\n| a |    b     |    c     |  d  |\n|---|----------|----------|-----|\n| 1 | one      | 1.5      |     |\n| 2 | two, too | -2.25    |     |\n| 3 |          | 1.0e+100 |     |\n| 4 | qu\"ote's | 0.1      | ABC |\n| 5 | line     |          | txt |\n|   | break    |          |     |\n## .mode box\\n.headers on\\nselect * from t;\n\u250c\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502 a \u2502    b     \u2502    c     \u2502  d  \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 1 \u2502 one      \u2502 1.5      \u2502     \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 2 \u2502 two, too \u2502 -2.25    \u2502     \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 3 \u2502          \u2502 1.0e+100 \u2502     \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 4 \u2502 qu\"ote's \u2502 0.1      \u2502 ABC \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 5 \u2502 line     \u2502          \u2502 txt \u2502\n\u2502   \u2502 break    \u2502          \u2502     \u2502\n\u2514\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2518\n## .mode tcl\\n.headers on\\nselect * from t;\n\"a\" \"b\" \"c\" \"d\"\n\"1\" \"one\" \"1.5\" \"\"\n\"2\" \"two, too\" \"-2.25\" \"\"\n\"3\" \"\" \"1.0e+100\" \"\"\n\"4\" \"qu\\\"ote's\" \"0.1\" \"ABC\"\n\"5\" \"line\\nbreak\" \"\" \"txt\"\n## .mode qbox\\n.headers on\\nselect * from t;\n\u250c\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502 a \u2502      b      \u2502    c     \u2502     d     \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 1 \u2502 'one'       \u2502 1.5      \u2502 x'00ff'   \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 2 \u2502 'two, too'  \u2502 -2.25    \u2502 NULL      \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 3 \u2502 NULL        \u2502 1.0e+100 \u2502 x''       \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 4 \u2502 'qu\"ote''s' \u2502 0.1      \u2502 x'414243' \u2502\n\u251c\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 5 \u2502 'line       \u2502 NULL     \u2502 'txt'     \u2502\n\u2502   \u2502 break'      \u2502          \u2502           \u2502\n\u2514\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n## .mode box --wrap 5\\nselect b from t;\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502   b   \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502       \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 line  \u2502\n\u2502 break \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 one   \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 qu\"ot \u2502\n\u2502 e's   \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 two,  \u2502\n\u2502 too   \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n## .mode box --wrap 10 --ww\\nselect b,'a long line of words here' as w from t;\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502    b     \u2502    w     \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502          \u2502 a long   \u2502\n\u2502          \u2502 line of  \u2502\n\u2502          \u2502 words    \u2502\n\u2502          \u2502 here     \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 line     \u2502 a long   \u2502\n\u2502 break    \u2502 line of  \u2502\n\u2502          \u2502 words    \u2502\n\u2502          \u2502 here     \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 one      \u2502 a long   \u2502\n\u2502          \u2502 line of  \u2502\n\u2502          \u2502 words    \u2502\n\u2502          \u2502 here     \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 qu\"ote's \u2502 a long   \u2502\n\u2502          \u2502 line of  \u2502\n\u2502          \u2502 words    \u2502\n\u2502          \u2502 here     \u2502\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u253c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 two, too \u2502 a long   \u2502\n\u2502          \u2502 line of  \u2502\n\u2502          \u2502 words    \u2502\n\u2502          \u2502 here     \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n## .mode markdown --quote\\nselect * from t;\n| a |      b      |    c     |     d     |\n|---|-------------|----------|-----------|\n| 1 | 'one'       | 1.5      | x'00ff'   |\n| 2 | 'two, too'  | -2.25    | NULL      |\n| 3 | NULL        | 1.0e+100 | x''       |\n| 4 | 'qu\"ote''s' | 0.1      | x'414243' |\n| 5 | 'line       | NULL     | 'txt'     |\n|   | break'      |          |           |\n## .mode insert \"odd name\"\\nselect * from t;\nINSERT INTO \"odd name\" VALUES(1,'one',1.5,X'00ff');\nINSERT INTO \"odd name\" VALUES(2,'two, too',-2.25,NULL);\nINSERT INTO \"odd name\" VALUES(3,NULL,1.000000000000000016e+100,X'');\nINSERT INTO \"odd name\" VALUES(4,'qu\"ote''s',0.100000000000000005,X'414243');\nINSERT INTO \"odd name\" VALUES(5,replace('line\\nbreak','\\n',char(10)),NULL,'txt');\n## .mode column\\n.width 3 -8\\nselect a,b from t;\na           b\n---  --------\n3            \n\n5        line\n        break\n\n1         one\n\n4    qu\"ote's\n\n2    two, too\n## .mode nosuch\nError: mode should be one of: ascii box column csv html insert json line list markdown qbox quote table tabs tcl\nrc=1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "dump_and_schema",
+      "kind": "contract",
+      "purpose": ".dump, .schema, .indexes, .clone, .recover and .fullschema",
+      "script": "sqlite3 db <<'SQL'\ncreate table t(a integer primary key,b text,c real,d blob);\ninsert into t values(1,'one',1.5,x'00ff'),(2,'two, too',-2.25,NULL),(3,NULL,1e100,x''),(4,'qu\"ote''s',0.1,x'414243'),(5,'line\nbreak',NULL,'txt');\ncreate table \"odd name\"(x,\"select\" int,[a b] text default 'x');\ninsert into \"odd name\" values(1,2,'y');\ncreate view v as select a,b from t where a<3;\ncreate index i on t(b);\ncreate trigger tr after insert on t begin select 1; end;\ncreate table wr(k text primary key,v) without rowid;\ninsert into wr values('k1',1),('k2',2);\nSQL\nt () { printf '## %s\\n' \"$1\"; printf '%b\\n' \"$1\" | sqlite3 \"${2-db}\" 2>&1 || echo \"rc=$?\"; }\nt '.dump'\nt '.dump --data-only t'\nt '.dump --newlines t'\nt '.dump --nosys --preserve-rowids odd%'\nt '.schema --indent'\nt '.schema --nosys v%'\nt '.fullschema'\nt '.indices wr'\nt '.clone copy'\nt '.recover'\nt '.sha3sum --schema'\nt '.lint fkey-indexes'\n",
+      "stdout": "## .dump\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE t(a integer primary key,b text,c real,d blob);\nINSERT INTO t VALUES(1,'one',1.5,X'00ff');\nINSERT INTO t VALUES(2,'two, too',-2.25,NULL);\nINSERT INTO t VALUES(3,NULL,1.000000000000000016e+100,X'');\nINSERT INTO t VALUES(4,'qu\"ote''s',0.100000000000000005,X'414243');\nINSERT INTO t VALUES(5,replace('line\\nbreak','\\n',char(10)),NULL,'txt');\nCREATE TABLE IF NOT EXISTS \"odd name\"(x,\"select\" int,[a b] text default 'x');\nINSERT INTO \"odd name\" VALUES(1,2,'y');\nCREATE TABLE wr(k text primary key,v) without rowid;\nINSERT INTO wr VALUES('k1',1);\nINSERT INTO wr VALUES('k2',2);\nCREATE VIEW v as select a,b from t where a<3;\nCREATE TRIGGER tr after insert on t begin select 1; end;\nCREATE INDEX i on t(b);\nCOMMIT;\n## .dump --data-only t\nINSERT INTO t VALUES(1,'one',1.5,X'00ff');\nINSERT INTO t VALUES(2,'two, too',-2.25,NULL);\nINSERT INTO t VALUES(3,NULL,1.000000000000000016e+100,X'');\nINSERT INTO t VALUES(4,'qu\"ote''s',0.100000000000000005,X'414243');\nINSERT INTO t VALUES(5,replace('line\\nbreak','\\n',char(10)),NULL,'txt');\n## .dump --newlines t\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE t(a integer primary key,b text,c real,d blob);\nINSERT INTO t VALUES(1,'one',1.5,X'00ff');\nINSERT INTO t VALUES(2,'two, too',-2.25,NULL);\nINSERT INTO t VALUES(3,NULL,1.000000000000000016e+100,X'');\nINSERT INTO t VALUES(4,'qu\"ote''s',0.100000000000000005,X'414243');\nINSERT INTO t VALUES(5,'line\nbreak',NULL,'txt');\nCOMMIT;\n## .dump --nosys --preserve-rowids odd%\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE IF NOT EXISTS \"odd name\"(x,\"select\" int,[a b] text default 'x');\nINSERT INTO \"odd name\"(rowid,x,\"select\",\"a b\") VALUES(1,1,2,'y');\nCOMMIT;\n## .schema --indent\nCREATE TABLE t(a integer primary key,b text,c real,d blob);\nCREATE TABLE IF NOT EXISTS \"odd name\"(x,\"select\" int,[a b] text default 'x');\nCREATE VIEW v as select a,b from t where a<3\n/* v(a,b) */;\nCREATE INDEX i on t(b);\nCREATE TRIGGER tr after insert on t begin select 1; end;\nCREATE TABLE wr(k text primary key,v) without rowid;\n## .schema --nosys v%\nCREATE VIEW v as select a,b from t where a<3\n/* v(a,b) */;\n## .fullschema\nCREATE TABLE t(a integer primary key,b text,c real,d blob);\nCREATE TABLE IF NOT EXISTS \"odd name\"(x,\"select\" int,[a b] text default 'x');\nCREATE VIEW v as select a,b from t where a<3;\nCREATE INDEX i on t(b);\nCREATE TRIGGER tr after insert on t begin select 1; end;\nCREATE TABLE wr(k text primary key,v) without rowid;\n/* No STAT tables available */\n## .indices wr\n## .clone copy\nt... done\nodd name... done\nwr... done\nv... done\ni... done\ntr... done\n## .recover\nBEGIN;\nPRAGMA writable_schema = on;\nPRAGMA encoding = 'UTF-8';\nPRAGMA page_size = '4096';\nPRAGMA auto_vacuum = '0';\nPRAGMA user_version = '0';\nPRAGMA application_id = '0';\nCREATE TABLE t(a integer primary key,b text,c real,d blob);\nCREATE TABLE \"odd name\"(x,\"select\" int,[a b] text default 'x');\nCREATE TABLE wr(k text primary key,v) without rowid;\nINSERT OR IGNORE INTO 't'('a', 'b', 'c', 'd') VALUES (1, 'one', 1.5, X'00FF');\nINSERT OR IGNORE INTO 't'('a', 'b', 'c', 'd') VALUES (2, 'two, too', -2.25, NULL);\nINSERT OR IGNORE INTO 't'('a', 'b', 'c', 'd') VALUES (3, NULL, 1.0e+100, X'');\nINSERT OR IGNORE INTO 't'('a', 'b', 'c', 'd') VALUES (4, 'qu\"ote''s', 0.1, X'414243');\nINSERT OR IGNORE INTO 't'('a', 'b', 'c', 'd') VALUES (5, replace('line\\nbreak','\\n', char(10)), NULL, 'txt');\nINSERT OR IGNORE INTO 'odd name'(_rowid_, 'x', 'select', 'a b') VALUES (1, 1, 2, 'y');\nINSERT OR IGNORE INTO 'wr'('k', 'v') VALUES ('k1', 1);\nINSERT OR IGNORE INTO 'wr'('k', 'v') VALUES ('k2', 2);\nCREATE VIEW v as select a,b from t where a<3;\nCREATE INDEX i on t(b);\nCREATE TRIGGER tr after insert on t begin select 1; end;\nPRAGMA writable_schema = off;\nCOMMIT;\n## .sha3sum --schema\n763264fda57e50396f556ae970846f709755dc887dab0aee12d4ec12\n## .lint fkey-indexes\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "modules",
+      "kind": "contract",
+      "purpose": "FTS5, FTS4, R-Tree, generate_series, dbstat, JSON, maths, decimal, regexp and the other functions of the shell",
+      "script": "t () { printf '## %s\\n' \"$1\"; printf '%b\\n' \"$1\" | sqlite3 \"${2-db}\" 2>&1 || echo \"rc=$?\"; }\nt 'create virtual table f using fts5(a);insert into f values('\\''hello world'\\''),('\\''foo'\\'');select * from f where f match '\\''hello'\\'';\\n.tables' :memory:\nt 'create virtual table g using fts4(a);insert into g values('\\''hello world'\\'');select snippet(g) from g where g match '\\''hello'\\'';' :memory:\nt 'create virtual table r using rtree(id,a,b);insert into r values(1,2,3);select * from r;' :memory:\nt 'select * from generate_series(1,3);' :memory:\nt 'select sqrt(4),pow(2,3),ceil(1.2),ln(1),pi()>3;' :memory:\nt 'select decimal_add('\\''1.1'\\'','\\''2.2'\\''),ieee754(2.0),base64(x'\\''0102'\\''),base85(x'\\''01020304'\\'');' :memory:\nt 'select regexp('\\''a.c'\\'','\\''xabcx'\\''),'\\''abc'\\'' regexp '\\''^a'\\'','\\''a10'\\'' < '\\''a9'\\'' collate uint;' :memory:\nt 'select soundex('\\''Robert'\\''),lsmode(33188),0.1+0.2,1e-7,9e999;' :memory:\nt '.mode quote\\nselect 0.1,0.1+0.2,123456789.123,1e100,-9e999;' :memory:\nt 'create table t(a);insert into t values(1),(2),(3);delete from t order by a desc limit 1;select * from t;' :memory:\nt 'select value,type from json_each('\\''[1,\"b\",null]'\\'');' :memory:\nt 'select edit('\\''a'\\'');' :memory:\nt 'select load_extension('\\''nosuch'\\'');' :memory:\n",
+      "stdout": "## create virtual table f using fts5(a);insert into f values('hello world'),('foo');select * from f where f match 'hello';\\n.tables\nhello world\nf          f_config   f_content  f_data     f_docsize  f_idx    \n## create virtual table g using fts4(a);insert into g values('hello world');select snippet(g) from g where g match 'hello';\n<b>hello</b> world\n## create virtual table r using rtree(id,a,b);insert into r values(1,2,3);select * from r;\n1|2.0|3.0\n## select * from generate_series(1,3);\n1\n2\n3\n## select sqrt(4),pow(2,3),ceil(1.2),ln(1),pi()>3;\n2.0|8.0|2.0|0.0|1\n## select decimal_add('1.1','2.2'),ieee754(2.0),base64(x'0102'),base85(x'01020304');\n3.3|ieee754(2,0)|AQI=\n|#ASD0\n\n## select regexp('a.c','xabcx'),'abc' regexp '^a','a10' < 'a9' collate uint;\n1|1|0\n## select soundex('Robert'),lsmode(33188),0.1+0.2,1e-7,9e999;\nR163|-rw-r--r--|0.3|1.0e-07|Inf\n## .mode quote\\nselect 0.1,0.1+0.2,123456789.123,1e100,-9e999;\n0.100000000000000005,0.300000000000000044,123456789.122999995,1.000000000000000016e+100,-Inf\n## create table t(a);insert into t values(1),(2),(3);delete from t order by a desc limit 1;select * from t;\n1\n2\n## select value,type from json_each('[1,\"b\",null]');\n1|integer\nb|text\n|null\n## select edit('a');\nRuntime error near line 1: no editor for edit()\nrc=1\n## select load_extension('nosuch');\nRuntime error near line 1: nosuch.so: cannot open shared object file: No such file or directory\nrc=1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "commands",
+      "kind": "contract",
+      "purpose": "Dot commands about files, pipes, limits, connections and tests",
+      "script": "sqlite3 db <<'SQL'\ncreate table t(a integer primary key,b text,c real,d blob);\ninsert into t values(1,'one',1.5,x'00ff'),(2,'two, too',-2.25,NULL),(3,NULL,1e100,x''),(4,'qu\"ote''s',0.1,x'414243'),(5,'line\nbreak',NULL,'txt');\ncreate table \"odd name\"(x,\"select\" int,[a b] text default 'x');\ninsert into \"odd name\" values(1,2,'y');\ncreate view v as select a,b from t where a<3;\ncreate index i on t(b);\ncreate trigger tr after insert on t begin select 1; end;\ncreate table wr(k text primary key,v) without rowid;\ninsert into wr values('k1',1),('k2',2);\nSQL\nt () { printf '## %s\\n' \"$1\"; printf '%b\\n' \"$1\" | sqlite3 \"${2-db}\" 2>&1 || echo \"rc=$?\"; }\nprintf 'p,q\\n1,\"a \"\"x\"\" b\"\\n2,\\n3,\"m\\nn\"\\n' > c.csv\nt '.import -v --csv c.csv z'\nt '.import --csv '\\''|printf \"a,b\\\\n1,2\\\\n\"'\\'' y\\nselect * from y;'\nt '.read '\\''|echo \"select 5;\"'\\'''\nt '.once '\\''|read x; echo \"[$x]\"'\\''\\nselect 1;\\nselect 2;'\nt '.limit'\nt '.limit length 100'\nt '.connection 1\\ncreate table a(b);\\n.connection\\n.connection 0\\n.tables'\nt '.trace stdout\\nselect 1;'\nt '.auth on\\nselect 1;'\nt '.log stderr\\nselect nosuch;'\nt '.selftest'\nt '.expert\\nselect * from t where c=1;'\nt '.dbinfo'\nt '.dbconfig'\nt '.archive'\nt '.ar -t'\nt '.he'\nt '.nosuch'\nt '.help mode'\nt '.help nosuch'\nt '.prompt \"a> \" \"b> \"\\nselect 1;'\nt '/\\nselect 1;'\nt 'select 1\\n/'\nt 'select 1\\ngo'\n",
+      "stdout": "## .import -v --csv c.csv z\nCREATE TABLE \"main\".\"z\"(\n\"p\" TEXT, \"q\" TEXT)\n\nAdded 3 rows with 0 errors using 5 lines of input\n## .import --csv '|printf \"a,b\\\\n1,2\\\\n\"' y\\nselect * from y;\n1|2\n## .read '|echo \"select 5;\"'\n5\n## .once '|read x; echo \"[$x]\"'\\nselect 1;\\nselect 2;\n[1]\n2\n## .limit\n              length 1000000000\n          sql_length 1000000000\n              column 2000\n          expr_depth 1000\n     compound_select 500\n             vdbe_op 250000000\n        function_arg 127\n            attached 10\n like_pattern_length 50000\n     variable_number 250000\n       trigger_depth 1000\n      worker_threads 0\n## .limit length 100\n              length 100\n## .connection 1\\ncreate table a(b);\\n.connection\\n.connection 0\\n.tables\n       0: db\nACTIVE 1: (memory)\nodd name  t         v         wr        y         z       \n## .trace stdout\\nselect 1;\nselect 1;\n1\n## .auth on\\nselect 1;\nauthorizer: SELECT NULL NULL NULL NULL\n1\n## .log stderr\\nselect nosuch;\n(1) no such column: nosuch in \"select nosuch;\"\nParse error near line 2: no such column: nosuch\n  select nosuch;\n         ^--- error here\nrc=1\n## .selftest\nMissing SELFTEST table - default checks only\n0 errors out of 1 tests\n## .expert\\nselect * from t where c=1;\nCREATE INDEX t_idx_00000063 ON t(c);\n\nSEARCH t USING INDEX t_idx_00000063 (c=?)\n\n## .dbinfo\ndatabase page size:  4096\nwrite format:        1\nread format:         1\nreserved bytes:      0\nfile change counter: 13\ndatabase page count: 7\nfreelist page count: 0\nschema cookie:       8\nschema format:       4\ndefault cache size:  0\nautovacuum top root: 0\nincremental vacuum:  0\ntext encoding:       1 (utf8)\nuser version:        0\napplication id:      0\nsoftware version:    3046001\nnumber of tables:    5\nnumber of indexes:   1\nnumber of triggers:  1\nnumber of views:     1\nschema size:         366\ndata version         1\n## .dbconfig\n          defensive on\n            dqs_ddl on\n            dqs_dml on\n        enable_fkey off\n        enable_qpsg off\n     enable_trigger on\n        enable_view on\n     fts3_tokenizer on\n legacy_alter_table off\n legacy_file_format off\n     load_extension on\n   no_ckpt_on_close off\n     reset_database off\n  reverse_scanorder off\n    stmt_scanstatus off\n        trigger_eqp off\n     trusted_schema off\n    writable_schema off\n## .archive\nWrong number of arguments.  Usage:\n.archive ...             Manage SQL archives\n   Each command must have exactly one of the following options:\n     -c, --create               Create a new archive\n     -u, --update               Add or update files with changed mtime\n     -i, --insert               Like -u but always add even if unchanged\n     -r, --remove               Remove files from archive\n     -t, --list                 List contents of archive\n     -x, --extract              Extract files from archive\n   Optional arguments:\n     -v, --verbose              Print each filename as it is processed\n     -f FILE, --file FILE       Use archive FILE (default is current db)\n     -a FILE, --append FILE     Open FILE using the apndvfs VFS\n     -C DIR, --directory DIR    Read/extract files from directory DIR\n     -g, --glob                 Use glob matching for names in archive\n     -n, --dryrun               Show the SQL that would have occurred\n   Examples:\n     .ar -cf ARCHIVE foo bar  # Create ARCHIVE from files foo and bar\n     .ar -tf ARCHIVE          # List members of ARCHIVE\n     .ar -xvf ARCHIVE         # Verbosely extract files from ARCHIVE\n   See also:\n      http://sqlite.org/cli.html#sqlite_archive_support\nrc=1\n## .ar -t\ndatabase does not contain an 'sqlar' table\nrc=1\n## .he\nUsage: .headers on|off\nrc=1\n## .nosuch\nError: unknown command or invalid arguments:  \"nosuch\". Enter \".help\" for help\nrc=1\n## .help mode\n.mode MODE ?OPTIONS?     Set output mode\n   MODE is one of:\n     ascii       Columns/rows delimited by 0x1F and 0x1E\n     box         Tables using unicode box-drawing characters\n     csv         Comma-separated values\n     column      Output in columns.  (See .width)\n     html        HTML <table> code\n     insert      SQL insert statements for TABLE\n     json        Results in a JSON array\n     line        One value per line\n     list        Values delimited by \"|\"\n     markdown    Markdown table format\n     qbox        Shorthand for \"box --wrap 60 --quote\"\n     quote       Escape answers as for SQL\n     table       ASCII-art table\n     tabs        Tab-separated values\n     tcl         TCL list elements\n   OPTIONS: (for columnar modes or insert mode):\n     --wrap N       Wrap output lines to no longer than N characters\n     --wordwrap B   Wrap or not at word boundaries per B (on/off)\n     --ww           Shorthand for \"--wordwrap 1\"\n     --quote        Quote output text as SQL literals\n     --noquote      Do not quote output text\n     TABLE          The name of SQL table used for \"insert\" mode\n## .help nosuch\nNothing matches 'nosuch'\n## .prompt \"a> \" \"b> \"\\nselect 1;\n1\n## /\\nselect 1;\n1\n## select 1\\n/\n1\n## select 1\\ngo\n1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Options of the command line, and what is said for wrong ones",
+      "script": "sqlite3 db <<'SQL'\ncreate table t(a integer primary key,b text,c real,d blob);\ninsert into t values(1,'one',1.5,x'00ff'),(2,'two, too',-2.25,NULL),(3,NULL,1e100,x''),(4,'qu\"ote''s',0.1,x'414243'),(5,'line\nbreak',NULL,'txt');\ncreate table \"odd name\"(x,\"select\" int,[a b] text default 'x');\ninsert into \"odd name\" values(1,2,'y');\ncreate view v as select a,b from t where a<3;\ncreate index i on t(b);\ncreate trigger tr after insert on t begin select 1; end;\ncreate table wr(k text primary key,v) without rowid;\ninsert into wr values('k1',1),('k2',2);\nSQL\nt () { echo \"## $*\"; sqlite3 \"$@\" < /dev/null 2>&1 || echo \"rc=$?\"; }\nt -help\nt --nosuch\nt -nullvalue\nt -vfs nosuch db .tables\nt -readonly db 'create table z(a)'\nt nodir/x 'select 1'\nt -A -t\nt -append db .tables\nt -deserialize db .tables\nt -nofollow db .tables\nt -unsafe-testing db 'select 1'\nt -- db .tables\nt db -json 'select 1 as a'\nt db 'select 1' -json\nt -cmd '.mode csv' -cmd 'select 9' db 'select a,b from t'\nt -stats :memory: 'select 1' | grep -c :\nprintf 'not a database, only some text\\n' > text\nt text .tables\nt text 'select 1 from t'\n",
+      "stdout": "## -help\nUsage: sqlite3 [OPTIONS] [FILENAME [SQL]]\nFILENAME is the name of an SQLite database. A new database is created\nif the file does not previously exist. Defaults to :memory:.\nOPTIONS include:\n   --                   treat no subsequent arguments as options\n   -A ARGS...           run \".archive ARGS\" and exit\n   -append              append the database to the end of the file\n   -ascii               set output mode to 'ascii'\n   -bail                stop after hitting an error\n   -batch               force batch I/O\n   -box                 set output mode to 'box'\n   -column              set output mode to 'column'\n   -cmd COMMAND         run \"COMMAND\" before reading stdin\n   -csv                 set output mode to 'csv'\n   -deserialize         open the database using sqlite3_deserialize()\n   -echo                print inputs before execution\n   -init FILENAME       read/process named file\n   -[no]header          turn headers on or off\n   -help                show this message\n   -html                set output mode to HTML\n   -interactive         force interactive I/O\n   -json                set output mode to 'json'\n   -line                set output mode to 'line'\n   -list                set output mode to 'list'\n   -lookaside SIZE N    use N entries of SZ bytes for lookaside memory\n   -markdown            set output mode to 'markdown'\n   -maxsize N           maximum size for a --deserialize database\n   -memtrace            trace all memory allocations and deallocations\n   -mmap N              default mmap size set to N\n   -newline SEP         set output row separator. Default: '\\n'\n   -nofollow            refuse to open symbolic links to database files\n   -nonce STRING        set the safe-mode escape nonce\n   -no-rowid-in-view    Disable rowid-in-view using sqlite3_config()\n   -nullvalue TEXT      set text string for NULL values. Default ''\n   -pagecache SIZE N    use N slots of SZ bytes each for page cache memory\n   -pcachetrace         trace all page cache operations\n   -quote               set output mode to 'quote'\n   -readonly            open the database read-only\n   -safe                enable safe-mode\n   -separator SEP       set output column separator. Default: '|'\n   -stats               print memory stats before each finalize\n   -table               set output mode to 'table'\n   -tabs                set output mode to 'tabs'\n   -unsafe-testing      allow unsafe commands and modes for testing\n   -version             show SQLite version\n   -vfs NAME            use NAME as the default VFS\n   -zip                 open the file as a ZIP Archive\n## --nosuch\nsqlite3: Error: unknown option: -nosuch\nUse -help for a list of options.\nrc=1\n## -nullvalue\nsqlite3: Error: missing argument to -nullvalue\nrc=1\n## -vfs nosuch db .tables\nno such VFS: \"nosuch\"\nrc=1\n## -readonly db create table z(a)\nError: stepping, attempt to write a readonly database (8)\nrc=8\n## nodir/x select 1\nError: unable to open database \"nodir/x\": unable to open database file\nrc=1\n## -A -t\ndatabase does not contain an 'sqlar' table\n## -append db .tables\nodd name  t         v         wr      \n## -deserialize db .tables\nodd name  t         v         wr      \n## -nofollow db .tables\nodd name  t         v         wr      \n## -unsafe-testing db select 1\n1\n## -- db .tables\nodd name  t         v         wr      \n## db -json select 1 as a\n[{\"a\":1}]\n## db select 1 -json\n[{\"1\":1}]\n## -cmd .mode csv -cmd select 9 db select a,b from t\n9\r\n3,\r\n5,\"line\nbreak\"\r\n1,one\r\n4,\"qu\"\"ote's\"\r\n2,\"two, too\"\r\n31\n## text .tables\nError: file is not a database\nrc=1\n## text select 1 from t\nError: in prepare, file is not a database (26)\nrc=26\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

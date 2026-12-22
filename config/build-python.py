@@ -120,7 +120,7 @@ def main():
     identity = dict(package=spec, target=target, cc=cc,
                     build_python=str(args.build_python) if cross else None,
                     compiler=subprocess.check_output([cc, '--version'], text=True),
-                    recipe=digest(Path(__file__)), sqlite=digest(sqlite/'sqlite3.c'),
+                    recipe=digest(Path(__file__)), sqlite=[digest(sqlite/name) for name in ('sqlite3.c', 'options.h')],
                     installation_recipe=digest(Path(installation_cache.__file__)),
                     deps={name: digest(deps/'lib'/name) for name in ('libz.a', 'libbz2.a', 'liblzma.a', 'libzstd.a')},
                     host={name: path and digest(path) for name, path in optional.items()})

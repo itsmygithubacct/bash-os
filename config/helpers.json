@@ -202,7 +202,7 @@
     },
     "sqlite3": {
       "helpers": [
-        "_sqlite"
+        "_sqlite_shell"
       ],
       "libs": [
         "-ldl",
@@ -975,6 +975,16 @@
     "_sqlite": {
       "license": "Public domain",
       "notice": "LICENSE.txt"
+    },
+    "_sqlite_shell": {
+      "license": "Public domain",
+      "notice": "LICENSE.txt",
+      "requires": [
+        "_sqlite"
+      ],
+      "libs": [
+        "-lz"
+      ]
     },
     "_libgrapheme": {
       "license": "ISC",

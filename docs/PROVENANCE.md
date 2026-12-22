@@ -107,6 +107,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `_jsmn`, `_bl_key`, `_bl_screen`, `_bl_proc`, `_tomlc17` helpers | MIT, per-tree notices |
 | `_libgrapheme` | ISC, per-tree notice |
 | `_sqlite` | Public domain, upstream disclaimer retained |
+| `_sqlite_shell` | Public domain, upstream disclaimer retained |
 | `_mbedtls` | Apache-2.0, selected from the upstream dual licence |
 | `_libssh` | LGPL-2.1, source notices retained |
 | `_monocypher` | BSD-2-Clause OR CC0-1.0 |
@@ -476,10 +477,24 @@ requires the crypto loadable. Tests exercise nft/iptables dry runs only.
 
 The key, screen, and slab helpers are MIT components of the upstream collection.
 The TOML parser is tomlc17 R260517 (commit cb9bba39f2e63a9e67fa61d6c7521a184eb5fc38),
-SQLite is the public-domain 3.47.2 amalgamation (Fossil 2aabe05e2e8cae4847a802ee2daddc1d7413),
+SQLite is the public-domain 3.46.1 (Fossil c9c2ab54ba1f5f46360f1b4f35d849cd3f080e6fc2b6c60e91b16c63f69a),
+since 0.1.8 the source of Debian 13's package 3.46.1-7+deb13u2,
 and libgrapheme carries its ISC notice and generated Unicode 17.0.0 tables.
 Only build inputs and notices are included; the Unicode generation corpus is
 not required to rebuild these already-generated tables.
+
+`_sqlite/sqlite3.c` and `sqlite3.h` are the amalgamation that `make sqlite3.c` writes from
+that Debian source with its patches, which include the fixes for CVE-2025-29087,
+CVE-2025-29088, CVE-2025-6965, CVE-2025-7709, CVE-2026-11822 and CVE-2026-11824, configured with
+`SQLITE_ENABLE_UPDATE_DELETE_LIMIT`. SHA-256 of `sqlite3_3.46.1.orig.tar.xz`:
+`d0cdd2ece271b29e7ce18095745d892517ee26d0f270065b3a25c2e9eb11639c`; of
+`sqlite3_3.46.1-7+deb13u2.debian.tar.xz`:
+`59d33bc436258603702bb051d645743ab03612b82f79e7c7d638c65127c21261`. `_sqlite_shell/shell.c`
+is SQLite's own command-line shell from the same source. It is the same file as in the archive
+`sqlite-amalgamation-3460100.zip` of sqlite.org (SHA3-256
+`af6aae8d3eccc608857c63cf56efbadc70da48b5c719446b353ed88dded1e288`). The only changes are a first
+line in both `.c` files, which includes `options.h` of this project, and example paths in
+comments of the library, which are now below `/u`.
 
 `config/stage-helpers.py` selects helper dependencies for the requested list,
 flattens their includes, and adds their objects to the builtin archive. The

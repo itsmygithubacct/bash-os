@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "sqlite",
-  "reference": "No matching GNU sqlite command-line program is available for this Bash builtin API. These are contract checks, not GNU parity: metadata stdout follows the builtin's documented help; SQL result expectations are derived from SQLite 3.47.2 SQL semantics and the documented tab-separated row contract. Error wording is deliberately checked only for nonempty stderr.",
+  "reference": "No matching GNU sqlite command-line program is available for this Bash builtin API. These are contract checks, not GNU parity: metadata stdout follows the builtin's documented help; SQL result expectations are derived from SQLite 3.46.1 SQL semantics and the documented tab-separated row contract. Error wording is deliberately checked only for nonempty stderr.",
   "coverage": [
     "Bash builtin availability and documented help text (metadata only).",
     "In-memory open/close, typed TEXT/INTEGER/REAL/NULL/BLOB bindings, and row conversion.",

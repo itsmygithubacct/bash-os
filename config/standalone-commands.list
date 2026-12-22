@@ -294,3 +294,4 @@ bzfgrep
 bzdiff
 bzcmp
 bzip2recover
+sqlite3
