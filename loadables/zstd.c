@@ -1417,13 +1417,22 @@ zs_bad_option (const char *option, int display)
   return EXECUTION_FAILURE;
 }
 
-/* -o or -D as the last word: zstd's message and status, before anything
-   is read or written (r99-a6-008). */
+/* A file argument occupies the next word even when other option
+   letters follow in the same group. */
 static int
-zs_missing_argument (void)
+zs_following_arg (WORD_LIST **words, const char **value, int display)
 {
-  fprintf (stderr, "error: missing command argument \n");
-  return EXECUTION_FAILURE;
+  WORD_LIST *next = (*words)->next;
+  if (!next || next->word->word[0] == '-')
+    {
+      if (display >= 1)
+        fputs (next ? "error: command cannot be separated from its argument by another command \n"
+                    : "error: missing command argument \n", stderr);
+      return -1;
+    }
+  *value = next->word->word;
+  *words = next;
+  return 0;
 }
 
 /* -T/-B take an optional count in the same word: digits, then K or M, then
@@ -1695,7 +1704,6 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
             return zs_bad_option (w, display);
           o.level = (int) -lv; continue;
         }
-      if (strncmp (w, "--output=", 9) == 0) { o.outname = w + 9; o.to_stdout = 0; continue; }
       if (w[1] == '-') return zs_bad_option (w, display);
       /* A leading number is a compression level, and the letters after it
          are more short options: -19c is -19 -c, as gzip and zstd 1.5 do
@@ -1744,10 +1752,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
             p = zs_skip_count (p + 1) - 1;
             break;
           case 'D':
-            if (p[1]) dict_file = p + 1;
-            else if (l->next) { l = l->next; dict_file = l->word->word; }
-            else return zs_missing_argument ();
-            zs_prefix = 0; done = 1; break;
+            if (zs_following_arg (&l, &dict_file, display)) return EXECUTION_FAILURE;
+            zs_prefix = 0; break;
           case 't': o.test = 1; break;
           case 'l': list_mode = 1; break;
           case 'r': o.recursive = 1; break;
@@ -1756,11 +1762,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
             if (zs_u32 (p + 1, &zs_memlimit)) return EXECUTION_FAILURE;
             done = 1; break;
           case 'o':
-            if (p[1]) o.outname = p + 1;
-            else if (l->next) { l = l->next; o.outname = l->word->word; }
-            else return zs_missing_argument ();
-            o.to_stdout = 0;
-            done = 1; break;
+            if (zs_following_arg (&l, &o.outname, display)) return EXECUTION_FAILURE;
+            o.to_stdout = 0; break;
           default: return zs_bad_option ((char[]) { '-', *p, 0 }, display);
           }
     }
@@ -1885,7 +1888,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         { builtin_error ("%s: dictionaries are not in this zstd library", dict_file); return EXECUTION_FAILURE; }
       if (zs_slurp (dict_file, &zs_dict, &zs_dict_size) < 0) return EXECUTION_FAILURE;
     }
-  if (o.outname && strcmp (o.outname, "-") && nfiles > 1 && !o.test)
+  if (o.outname && !o.to_stdout && nfiles > 1 && !o.test)
     status = zs_concat (&o);
   else
     {

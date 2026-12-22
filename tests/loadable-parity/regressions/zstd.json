@@ -20,7 +20,8 @@
     "Round 134 a3-008 and a3-033: the overwrite and concatenation questions, targets of every kind, -r with one output, and the messages for damaged input.",
     "Default modes when alternating zstd, unzstd and zstdcat.",
     "Read one frame at a time, including mixed codecs, short headers, checksums and truncation.",
-    "Apply the checksum switch to native frames during testing and decompression."
+    "Apply the checksum switch to native frames during testing and decompression.",
+    "Keep parsing option groups after -o and -D, and reject missing or misplaced arguments."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -562,6 +563,18 @@
       ],
       "script": "printf hello | /usr/bin/zstd -qc > good\n{ head -c -1 good; printf '\\x00'; } > bad\nprintf foreign | /usr/bin/zstd -qc --format=gzip > gzip\n{ head -c -1 gzip; printf '\\x01'; } > damaged\ncat gzip bad gzip > mixed\nzstd -dc --no-check mixed\nzstd -t --no-check mixed\ns=0; zstd -dc --no-check -C mixed || s=$?; echo \"$s\"\ns=0; zstd --test --no-check damaged || s=$?; echo \"$s\"\nzstd --no-check --check -t bad",
       "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "separate-output-arguments",
+      "kind": "parity",
+      "purpose": "Read the next word as the output name and obey the final output switch with one or several files.",
+      "requires": [
+        "zstd",
+        "cat"
+      ],
+      "script": "printf 'first\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\nprintf 'second\\n' | /usr/bin/zstd -qc --format=xz > b.xz\nzstd -dof output a.gz\ncat output\nzstd -doc unused a.gz b.xz\nzstd -d -o unused -c a.gz b.xz\n[[ ! -e unused ]]\nzstd -dcof joined a.gz b.xz\ncat joined\nfor args in '-d -o -' '-d -o -q' '-d -D -' '-qo-' '-d -o' '-qq -o' '-q --output=out'; do\n  s=0; zstd $args </dev/null || s=$?; echo \"$args=$s\"\ndone",
+      "expected_status": 0,
       "stderr": "exact"
     }
   ]

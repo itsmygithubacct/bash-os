@@ -19,7 +19,9 @@ the valid output. The command checks source identity before removal. Concurrent
 path mutation between that check and `unlink` is outside this guarantee.
 Publication is atomic visibility, without an fsync/power-loss durability claim.
 
-`-o OUT -` now supports stdin to a named destination; `-o -` selects stdout.
+`-o OUT -` reads stdin into a named destination. Use `-c` to select stdout.
+`-o` and `-D` take their filename in the next word. A leading dash in that
+word is an error, so prefix such filenames with `./`.
 Stdout receives bytes incrementally, so a failing decode may already have
 written a valid prefix. `--rm` does not remove sources when output is stdout.
 Forced destinations must be regular files; symlinks, devices, and directories

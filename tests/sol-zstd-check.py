@@ -83,7 +83,13 @@ def main():
             check(not Path('absent').exists() and not list(Path('.').glob('*.tmp.*')), 'failed decode never publishes a new target')
         run('-o', 'stdin.zst', '-', data=data)
         check(host(Path('stdin.zst').read_bytes(), '-dc', '-') == data, 'stdin supports a named destination')
-        check(host(run('-o', '-', 'input'), '-dc', '-') == data, '-o - writes stdout')
+        dash = subprocess.run([REF, '-o', '-', 'input'], capture_output=True, env=dict(ENV, PATH=os.defpath))
+        actual = subprocess.run([BINARY, '-c', SCRIPT, '_', 'zstd', '-o', '-', 'input'], capture_output=True, env=ENV)
+        check(dash.returncode == 1 and not dash.stdout and b'command cannot be separated' in dash.stderr
+              and (actual.returncode, actual.stdout, actual.stderr) == (dash.returncode, dash.stdout, dash.stderr),
+              '-o rejects a dash argument like Debian zstd')
+        check(host(run('-o', 'unused', '-c', 'input'), '-dc', '-') == data and not Path('unused').exists(),
+              '-c selects stdout even after -o')
         os.link('input', 'alias')
         run('-f', '--rm', '-o', 'alias', 'input', expected=1)
         check(Path('alias').read_bytes() == data and Path('input').exists(), 'same-inode destination rejected before --rm')
