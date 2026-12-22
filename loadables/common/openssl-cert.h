@@ -388,6 +388,7 @@ struct ox_ext { struct ok_der oid, value; int critical; char number[80]; };
 struct ox_cert {
     struct ok_buf der;                  /* the bytes the rest points into */
     struct ok_der tbs, serial, algorithm, issuer, issuer_all, subject, subject_all, spki, signature, attributes;
+    struct ok_der inner;                /* the algorithm in the signed part, which has to be the same */
     struct ox_time from, until;
     long version;
     struct ox_ext *ext;
@@ -548,7 +549,7 @@ ox_cert_parse (struct ox_cert *c, const uint8_t *data, size_t n, int rest)
         goto bad;
     if (tbs.n && tbs.p[0] == 0xa0 && (ok_take (&tbs, 0xa0, &x) < 0 || ok_take_small (&x, &c->version) < 0 || x.n))
         goto bad;
-    if (ok_take (&tbs, OK_INTEGER, &c->serial) < 0 || !ox_good_integer (c->serial) || ox_take_algorithm (&tbs, &x) < 0 ||
+    if (ok_take (&tbs, OK_INTEGER, &c->serial) < 0 || !ox_good_integer (c->serial) || ox_take_algorithm (&tbs, &c->inner) < 0 ||
         ox_take_name (&tbs, &c->issuer, &c->issuer_all) < 0 || ok_take (&tbs, OK_SEQUENCE, &x) < 0 ||
         ox_take_time (&x, &c->from) < 0 || ox_take_time (&x, &c->until) < 0 || x.n ||
         ox_take_name (&tbs, &c->subject, &c->subject_all) < 0 || ox_take_spki (&tbs, c) < 0)
@@ -1576,7 +1577,7 @@ ox_show_cert (const struct ox_cert *c, unsigned long names, unsigned long flags)
         ok_free (&b);
     }
     if (!(flags & OX_NO_SIGNAME)) {
-        ox_algorithm (c->algorithm, number, sizeof number, &parameters);
+        ox_algorithm (c->inner, number, sizeof number, &parameters);
         fprintf (os_out, "        Signature Algorithm: %s", ox_full_name (number));
         if (!strcmp (number, OX_OID_PSS))
             ox_show_pss (parameters);

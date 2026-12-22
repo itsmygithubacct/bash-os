@@ -203,9 +203,39 @@ ov_look (const struct ox_cert *c, struct ov_facts *f)
     }
 }
 
-/* Does the key of X, by the identifiers, belong to the issuer of C? */
+static const struct ov_algorithm { const char *number; enum ok_type type; const char *digest; } ov_algorithms[] = {
+    { "1.2.840.113549.1.1.4", OK_RSA, "md5" }, { "1.2.840.113549.1.1.5", OK_RSA, "sha1" }, { "1.2.840.113549.1.1.14", OK_RSA, "sha224" },
+    { "1.2.840.113549.1.1.11", OK_RSA, "sha256" }, { "1.2.840.113549.1.1.12", OK_RSA, "sha384" },
+    { "1.2.840.113549.1.1.13", OK_RSA, "sha512" }, { "1.2.840.113549.1.1.15", OK_RSA, "sha512-224" },
+    { "1.2.840.113549.1.1.16", OK_RSA, "sha512-256" }, { "1.3.36.3.3.1.2", OK_RSA, "ripemd160" },
+    { "2.16.840.1.101.3.4.3.13", OK_RSA, "sha3-224" }, { "2.16.840.1.101.3.4.3.14", OK_RSA, "sha3-256" },
+    { "2.16.840.1.101.3.4.3.15", OK_RSA, "sha3-384" }, { "2.16.840.1.101.3.4.3.16", OK_RSA, "sha3-512" },
+    { "1.2.840.10045.4.1", OK_EC, "sha1" }, { "1.2.840.10045.4.3.1", OK_EC, "sha224" }, { "1.2.840.10045.4.3.2", OK_EC, "sha256" },
+    { "1.2.840.10045.4.3.3", OK_EC, "sha384" }, { "1.2.840.10045.4.3.4", OK_EC, "sha512" },
+    { "2.16.840.1.101.3.4.3.9", OK_EC, "sha3-224" }, { "2.16.840.1.101.3.4.3.10", OK_EC, "sha3-256" },
+    { "2.16.840.1.101.3.4.3.11", OK_EC, "sha3-384" }, { "2.16.840.1.101.3.4.3.12", OK_EC, "sha3-512" },
+    { "1.3.101.112", OK_ED25519, NULL }, { NULL, OK_NOTHING, NULL }
+};
+
+/* The kind of key that an algorithm for signatures needs. */
+static enum ok_type
+ov_key_kind (struct ok_der algorithm)
+{
+    char number[300];
+    struct ok_der parameters;
+    const struct ov_algorithm *a = ov_algorithms;
+    ox_algorithm (algorithm, number, sizeof number, &parameters);
+    /* MD2 and MD4 count here too, though nothing can check them. */
+    if (!strcmp (number, OX_OID_PSS) || !strcmp (number, "1.2.840.113549.1.1.2") || !strcmp (number, "1.2.840.113549.1.1.3"))
+        return OK_RSA;
+    while (a->number && strcmp (a->number, number))
+        a++;
+    return a->type;
+}
+
+/* Can X, by the identifiers and the kind of its key, be the issuer of C? */
 static int
-ov_authority_fits (const struct ov_facts *of_c, const struct ox_cert *x, const struct ov_facts *of_x)
+ov_authority_fits (const struct ox_cert *c, const struct ov_facts *of_c, const struct ox_cert *x, const struct ov_facts *of_x)
 {
     const struct ox_authority *a = &of_c->authority;
     if (a->has_id && of_x->has_id && (a->id.n != of_x->id.n || memcmp (a->id.p, of_x->id.p, a->id.n)))
@@ -215,16 +245,19 @@ ov_authority_fits (const struct ov_facts *of_c, const struct ox_cert *x, const s
     if (a->has_issuer) {
         struct ok_der list = a->issuer, body, name;
         while (list.n)
-            if (ok_next (&list, &body, NULL) == 0xa4)
-                return !ok_take (&body, OK_SEQUENCE, &name) && ox_same_name (name, x->issuer);
+            if (ok_next (&list, &body, NULL) == 0xa4) {
+                if (ok_take (&body, OK_SEQUENCE, &name) < 0 || !ox_same_name (name, x->issuer))
+                    return 0;
+                break;
+            }
     }
-    return 1;
+    return !x->has_key || ov_key_kind (c->inner) == x->key.type;
 }
 
 static int
 ov_self_signed (const struct ox_cert *c, const struct ov_facts *f)
 {
-    return f->self_issued && ov_authority_fits (f, c, f);
+    return f->self_issued && ov_authority_fits (c, f, c, f);
 }
 
 /* 0 when it is no CA; another number says from what that is known. */
@@ -296,20 +329,6 @@ ov_check_purpose (const struct ox_cert *c, const struct ov_facts *f, int purpose
 
 /* ---- signatures ---- */
 
-static const struct ov_algorithm { const char *number; enum ok_type type; const char *digest; } ov_algorithms[] = {
-    { "1.2.840.113549.1.1.4", OK_RSA, "md5" }, { "1.2.840.113549.1.1.5", OK_RSA, "sha1" }, { "1.2.840.113549.1.1.14", OK_RSA, "sha224" },
-    { "1.2.840.113549.1.1.11", OK_RSA, "sha256" }, { "1.2.840.113549.1.1.12", OK_RSA, "sha384" },
-    { "1.2.840.113549.1.1.13", OK_RSA, "sha512" }, { "1.2.840.113549.1.1.15", OK_RSA, "sha512-224" },
-    { "1.2.840.113549.1.1.16", OK_RSA, "sha512-256" }, { "1.3.36.3.3.1.2", OK_RSA, "ripemd160" },
-    { "2.16.840.1.101.3.4.3.13", OK_RSA, "sha3-224" }, { "2.16.840.1.101.3.4.3.14", OK_RSA, "sha3-256" },
-    { "2.16.840.1.101.3.4.3.15", OK_RSA, "sha3-384" }, { "2.16.840.1.101.3.4.3.16", OK_RSA, "sha3-512" },
-    { "1.2.840.10045.4.1", OK_EC, "sha1" }, { "1.2.840.10045.4.3.1", OK_EC, "sha224" }, { "1.2.840.10045.4.3.2", OK_EC, "sha256" },
-    { "1.2.840.10045.4.3.3", OK_EC, "sha384" }, { "1.2.840.10045.4.3.4", OK_EC, "sha512" },
-    { "2.16.840.1.101.3.4.3.9", OK_EC, "sha3-224" }, { "2.16.840.1.101.3.4.3.10", OK_EC, "sha3-256" },
-    { "2.16.840.1.101.3.4.3.11", OK_EC, "sha3-384" }, { "2.16.840.1.101.3.4.3.12", OK_EC, "sha3-512" },
-    { "1.3.101.112", OK_ED25519, NULL }, { NULL, OK_NOTHING, NULL }
-};
-
 static const struct od_digest *
 ov_digest_by_number (const char *number)
 {
@@ -332,6 +351,10 @@ ov_signed_by (const struct ox_cert *c, struct ok_key *key)
     struct ok_der parameters;
     struct ok_use use = { .padding = OP_PKCS1, .salt = OK_SALT_AUTO };
     const struct ov_algorithm *a = ov_algorithms;
+    /* A certificate names its algorithm twice, and only one of them is signed.
+       A request has no inner one. */
+    if (c->inner.p && (c->inner.n != c->algorithm.n || memcmp (c->inner.p, c->algorithm.p, c->inner.n)))
+        return 0;
     ox_algorithm (c->algorithm, number, sizeof number, &parameters);
     if (!strcmp (number, OX_OID_PSS)) {
         struct ox_pss p;
@@ -578,7 +601,7 @@ ov_find_in (const struct ov_chain *chain, const struct ox_list *l, const struct 
         if (!ox_same_name (c->issuer, x->subject))
             continue;
         ov_look (x, &f);
-        if (!ov_authority_fits (&chain->f[chain->n - 1], x, &f))
+        if (!ov_authority_fits (chain->c[chain->n - 1], &chain->f[chain->n - 1], x, &f))
             continue;
         for (int j = 0; j < chain->n; j++)
             used |= chain->c[j]->der.n == x->der.n && !memcmp (chain->c[j]->der.p, x->der.p, x->der.n);
