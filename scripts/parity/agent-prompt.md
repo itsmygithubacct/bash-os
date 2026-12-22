@@ -49,5 +49,12 @@ builtin when it is a common tool, following how similar commands are
 registered (config/bash-loadables.list, config/standalone-commands.list,
 config/profiles.json, config/helpers.json and the docs that list commands).
 
+A new command, or an alias of one, is done when it works as people use it, not
+when one example matches. Before you commit it, read its manual page and run
+the common options on both sides: each option, combined and long forms, no
+operands, several files, standard input, a missing file, damaged input, bad
+options, and the names in its messages. Put these in its regression case. Do
+not commit a command that takes only the operands of your first probe.
+
 Never change the clock, signal processes you did not start, or touch services
 or cron on this host. Keep long outputs small: pipe probes through head.
