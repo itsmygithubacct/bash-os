@@ -1,45 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Certificate revocation lists of the openssl builtin, RFC 5280. Read with
-   the ASN.1 reader already in this program. The CRL parser of mbed TLS is
-   not used. An option this program does not implement is an error, including
-   one that would change how a signature is checked. */
+/* The command crl of the openssl builtin. openssl-crl-data.h reads the lists. */
 #ifndef OPENSSL_CRL_H
 #define OPENSSL_CRL_H
 
-enum { OL_MAX_FILE = 8 * 1024 * 1024, OL_MAX_REVOKED = 100000, OL_MAX_EXT = 64, OL_MAX_CERTS = 4096 };
-
 enum { OCL_IN = 10, OCL_INFORM, OCL_OUT, OCL_OUTFORM, OCL_NAMEOPT, OCL_DATEOPT, OCL_CAFILE, OCL_VERIFY, OCL_NOOUT, OCL_TEXT,
        OCL_ISSUER, OCL_NUMBER, OCL_HASH, OCL_HASH_OLD, OCL_LAST, OCL_NEXT, OCL_FINGER };
-
-struct ol_revoked {
-    struct ok_der serial;
-    struct ox_time when;
-    struct ox_ext *ext;
-    int n_ext;
-};
-
-struct ol_crl {
-    struct ok_buf der;
-    struct ok_der tbs, tbs_alg, algorithm, issuer, issuer_all, signature;
-    struct ox_time last, next;
-    long version;
-    int has_next;
-    struct ox_ext *ext;
-    int n_ext;
-    struct ol_revoked *revoked;
-    int n_revoked;
-};
-
-static void
-ol_free (struct ol_crl *c)
-{
-    for (int i = 0; i < c->n_revoked; i++)
-        free (c->revoked[i].ext);
-    free (c->revoked);
-    free (c->ext);
-    ok_free (&c->der);
-    memset (c, 0, sizeof *c);
-}
 
 /* Bytes of an integer as OpenSSL prints them: two hex digits each, and a
    break before every 35th byte. A negative value is a minus and its
@@ -80,168 +45,6 @@ ol_show_integer (struct ok_der x)
     fputc ('-', os_out);
     ol_hex_bytes (b.p + skip, b.n - skip);
     ok_free (&b);
-}
-
-/* Extensions, at most OL_MAX_EXT of them. The caller frees C->ext on failure. */
-static int
-ol_take_exts (struct ok_der list, struct ox_cert *c)
-{
-    struct ok_der look = list;
-    int n = 0;
-    while (look.n) {
-        struct ok_der one;
-        if (ok_take (&look, OK_SEQUENCE, &one) < 0 || ++n > OL_MAX_EXT)
-            return -1;
-    }
-    return ox_take_extensions (list, c);
-}
-
-/* Read one list from the start of N bytes. Bytes after that list may stay,
-   and are not kept: a fingerprint is of the list alone. */
-static int
-ol_parse (struct ol_crl *c, const uint8_t *data, size_t n)
-{
-    memset (c, 0, sizeof *c);
-    ok_put (&c->der, data, n);
-    struct ok_der in = { c->der.p, c->der.n }, body, all, tbs;
-    struct ox_cert signed_by = { 0 };
-    if (ok_next (&in, &body, &all) != OK_SEQUENCE)
-        goto bad;
-    c->der.n = all.n;
-    if (!body.n || body.p[0] != OK_SEQUENCE || ok_next (&body, &tbs, &c->tbs) != OK_SEQUENCE ||
-        ox_take_signature (&body, &signed_by) < 0)
-        goto bad;
-    c->algorithm = signed_by.algorithm;
-    c->signature = signed_by.signature;
-    if (tbs.n && tbs.p[0] == OK_INTEGER) {
-        struct ok_der ver;
-        if (ok_take (&tbs, OK_INTEGER, &ver) < 0 || !ox_good_integer (ver))
-            goto bad;
-        if (ver.p[0] & 0x80 || ver.n > sizeof (long))
-            c->version = -1;
-        else
-            for (size_t i = 0; i < ver.n; i++)
-                c->version = c->version << 8 | ver.p[i];
-    }
-    if (ox_take_algorithm (&tbs, &c->tbs_alg) < 0 || ox_take_name (&tbs, &c->issuer, &c->issuer_all) < 0 ||
-        ox_take_time (&tbs, &c->last) < 0)
-        goto bad;
-    if (tbs.n && (tbs.p[0] == OA_UTCTIME || tbs.p[0] == OA_GENTIME)) {
-        if (ox_take_time (&tbs, &c->next) < 0)
-            goto bad;
-        c->has_next = 1;
-    }
-    if (tbs.n && tbs.p[0] == OK_SEQUENCE) {
-        struct ok_der list;
-        if (ok_take (&tbs, OK_SEQUENCE, &list) < 0)
-            goto bad;
-        while (list.n) {
-            struct ok_der one;
-            struct ox_cert held = { 0 };
-            if (c->n_revoked >= OL_MAX_REVOKED || ok_take (&list, OK_SEQUENCE, &one) < 0)
-                goto bad;
-            c->revoked = xrealloc (c->revoked, (c->n_revoked + 1) * sizeof *c->revoked);
-            struct ol_revoked *e = &c->revoked[c->n_revoked];
-            memset (e, 0, sizeof *e);
-            if (ok_take (&one, OK_INTEGER, &e->serial) < 0 || !ox_good_integer (e->serial) || ox_take_time (&one, &e->when) < 0)
-                goto bad;
-            if (one.n) {
-                struct ok_der exts;
-                if (one.p[0] != OK_SEQUENCE || ok_take (&one, OK_SEQUENCE, &exts) < 0 || one.n || ol_take_exts (exts, &held) < 0) {
-                    free (held.ext);
-                    goto bad;
-                }
-                e->ext = held.ext;
-                e->n_ext = held.n_ext;
-            }
-            c->n_revoked++;
-        }
-    }
-    if (tbs.n && tbs.p[0] == 0xa0) {
-        struct ok_der x, inner;
-        struct ox_cert held = { 0 };
-        if (ok_take (&tbs, 0xa0, &x) < 0 || ok_take (&x, OK_SEQUENCE, &inner) < 0 || x.n || ol_take_exts (inner, &held) < 0 ||
-            tbs.n) {
-            free (held.ext);
-            goto bad;
-        }
-        c->ext = held.ext;
-        c->n_ext = held.n_ext;
-    } else if (tbs.n)
-        goto bad;
-    return 0;
-bad:
-    ol_free (c);
-    return -1;
-}
-
-/* Read at most one byte past the limit, so a huge file stops there. */
-static int
-ol_read_capped (FILE *f, struct ok_buf *b)
-{
-    while (b->n <= OL_MAX_FILE) {
-        size_t room = OL_MAX_FILE + 1 - b->n;
-        if (room > 65536)
-            room = 65536;
-        ok_room (b, room);
-        size_t got = fread (b->p + b->n, 1, room, f);
-        b->n += got;
-        if (got < room)
-            break;
-    }
-    if (ferror (f))
-        return -1;
-    if (b->n > OL_MAX_FILE) {
-        fputs ("crl: file is too large\n", stderr);
-        return -2;
-    }
-    return 0;
-}
-
-/* 0 when a list was read. -in with the name "-" is that file, not standard
-   input; standard input is the default when no name is given. */
-static int
-ol_load (const char *name, int form, struct ol_crl *c)
-{
-    int standard = !name;
-    const char *shown = standard ? "<stdin>" : name;
-    FILE *f = standard ? stdin : fopen (name, "rb");
-    if (!f) {
-        fprintf (stderr, "Could not open file or uri for loading CRL from %s: %s\n", shown, strerror (errno));
-        return -1;
-    }
-    struct ok_buf all = { 0 };
-    int status = ol_read_capped (f, &all);
-    if (!standard)
-        fclose (f);
-    if (status < 0) {
-        ok_free (&all);
-        if (status == -1)
-            fprintf (stderr, "Could not find CRL from %s\n", shown);
-        return -1;
-    }
-    int found = 0, bad = 0;
-    if (form != OF_DER) {
-        const char *at = (char *) all.p, *end = at + all.n;
-        struct ok_block block;
-        int got;
-        while (!found && !bad && (got = ok_next_pem (&at, end, &block)) != 0) {
-            if (got < 0)
-                bad = 1;
-            else if (!strcmp (block.label, "X509 CRL") && ol_parse (c, block.der.p, block.der.n) < 0)
-                bad = 1;
-            else if (!strcmp (block.label, "X509 CRL"))
-                found = 1;
-            ok_free (&block.der);
-        }
-    }
-    if (!found && !bad && form != OF_PEM && !ol_parse (c, all.p, all.n))
-        found = 1;
-    ok_free (&all);
-    if (found)
-        return 0;
-    fprintf (stderr, "Could not find CRL from %s\n", shown);
-    return -1;
 }
 
 /* Certificates from FILE. Empty, missing and unreadable are the same message:
@@ -538,9 +341,11 @@ os_crl (void)
         }
     if (os_no_extra ())
         return 1;
-    struct ol_crl crl;
-    if (ol_load (in, in_form, &crl) < 0)
+    struct ol_list lists = { 0 };
+    if (ol_load (in, in_form, 1, "CRL", &lists) < 0)
         return 1;
+    struct ol_crl crl = lists.c[0];
+    free (lists.c);
     if (verify && ol_verify (&crl, cafile)) {
         ol_free (&crl);
         return 1;

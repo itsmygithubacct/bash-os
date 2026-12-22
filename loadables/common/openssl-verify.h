@@ -5,6 +5,8 @@
 #ifndef OPENSSL_VERIFY_H
 #define OPENSSL_VERIFY_H
 
+#include "openssl-crl-data.h"
+
 /* ---- hosts, mail and IP addresses ---- */
 
 static int
@@ -521,12 +523,15 @@ ov_check_constraints (const struct ox_cert *c, struct ok_der value, int leaf)
 struct ov_store {
     struct ox_list certs;
     char *folders[16];
-    int n_folders, no_file, no_folder, file_read;
+    char *files[8];                     /* where revocation lists may be too */
+    int n_folders, n_files, no_file, no_folder;
 };
 
 struct ov_rules {
     long now;
-    int partial, no_time, ignore_critical, check_top, crl, crl_all, purpose, depth, level;
+    int partial, no_time, ignore_critical, check_top, purpose, depth, level;
+    int crl, crl_all, crl_extended, crl_changes, crl_download, inside;    /* inside the check of who signed a list */
+    const struct ol_list *crls;
     const char *host, *mail, *ip;
     unsigned long names;
     int (*report) (const struct ox_cert *, int, int, const void *);
@@ -535,14 +540,17 @@ struct ov_rules {
 
 enum { OV_MOST = 100 };
 
-struct ov_chain { struct ox_cert *c[OV_MOST + 4]; struct ov_facts f[OV_MOST + 4]; int n, untrusted; int failed; struct ox_list found; };
+struct ov_chain { struct ox_cert *c[OV_MOST + 4]; struct ov_facts f[OV_MOST + 4]; int n, untrusted, failed, stopped; struct ox_list found; };
 
 static const char *
 ov_error_text (int error)
 {
     static const struct { int error; const char *text; } texts[] = {
         { 2, "unable to get issuer certificate" }, { 3, "unable to get certificate CRL" },
-        { 6, "unable to decode issuer public key" }, { 7, "certificate signature failure" }, { 9, "certificate is not yet valid" },
+        { 6, "unable to decode issuer public key" }, { 7, "certificate signature failure" },
+        { 8, "CRL signature failure" }, { 11, "CRL is not yet valid" }, { 12, "CRL has expired" }, { 23, "certificate revoked" },
+        { 33, "unable to get CRL issuer certificate" }, { 35, "key usage does not include CRL signing" },
+        { 36, "unhandled critical CRL extension" }, { 44, "different CRL scope" }, { 54, "CRL path validation error" }, { 9, "certificate is not yet valid" },
         { 10, "certificate has expired" }, { 18, "self-signed certificate" }, { 19, "self-signed certificate in certificate chain" },
         { 20, "unable to get local issuer certificate" }, { 22, "certificate chain too long" },
         { 25, "path length constraint exceeded" }, { 26, "unsuitable certificate purpose" },
@@ -564,16 +572,19 @@ ov_error (struct ov_chain *chain, const struct ov_rules *r, int depth, int error
 {
     FILE *before = os_out;
     chain->failed = error;
-    if (r->report)
-        return r->report (chain->c[depth], depth, error, r->report_arg);
+    if (r->report) {
+        chain->stopped = !r->report (chain->c[depth], depth, error, r->report_arg);
+        return !chain->stopped;
+    }
     os_out = stderr;
     ox_show_name (chain->c[depth]->subject, r->names, 0);
     os_out = before;
-    fprintf (stderr, "\nerror %d at %d depth lookup: %s\n", error, depth, ov_error_text (error));
+    fprintf (stderr, "\n%serror %d at %d depth lookup: %s\n", r->inside ? "[CRL path] " : "", error, depth, ov_error_text (error));
     switch (error) {
     case 10: case 11: case 12: case 18: case 25: case 26: case 34: case 37: case 41: case 79:
         return 1;
     default:
+        chain->stopped = 1;
         return 0;
     }
 }
@@ -589,7 +600,7 @@ ov_seconds (const struct ox_time *t)
 static int
 ov_in_time (const struct ox_cert *c, const struct ov_rules *r)
 {
-    return r->no_time ? 0 : ov_seconds (&c->from) > r->now ? 9 : ov_seconds (&c->until) < r->now ? 10 : 0;
+    return r->no_time ? 0 : ov_seconds (&c->from) > r->now ? 9 : ov_seconds (&c->until) <= r->now ? 10 : 0;
 }
 
 /* The issuer of the last certificate in the chain among L. */
@@ -767,6 +778,8 @@ ov_signature_strength (const struct ox_cert *c)
     return !d ? 0 : d->size == 16 ? 39 : d->size == 20 ? 63 : d->size * 4;
 }
 
+#include "openssl-revoked.h"
+
 /* Verify C. Returns 0 when it is good. */
 static int
 ov_verify (struct ov_chain *chain, struct ox_cert *c, struct ov_store *s, const struct ox_list *between, const struct ov_rules *r)
@@ -808,7 +821,7 @@ ov_verify (struct ov_chain *chain, struct ox_cert *c, struct ov_store *s, const 
         (r->mail && !ov_is_for (c, 'm', r->mail) && !ov_error (chain, r, 0, 63)) ||
         (r->ip && !ov_is_for (c, 'i', r->ip) && !ov_error (chain, r, 0, 64)))
         return chain->failed;
-    if (r->crl && !ov_error (chain, r, 0, 3))
+    if (!oy_check (chain, s, between, r))
         return chain->failed;
     for (int i = chain->n - 1; i >= 0; i--) {
         int top = i == chain->n - 1, from = top ? i : i + 1;
@@ -841,7 +854,7 @@ ov_verify (struct ov_chain *chain, struct ox_cert *c, struct ov_store *s, const 
 
 enum { OV_VERBOSE = 10, OV_NAMEOPT, OV_TRUSTED, OV_CAFILE, OV_CAPATH, OV_CASTORE, OV_NO_CAFILE, OV_NO_CAPATH, OV_NO_CASTORE, OV_UNTRUSTED,
        OV_CHAIN, OV_PURPOSE, OV_VERIFY_NAME, OV_DEPTH, OV_LEVEL, OV_ATTIME, OV_HOST, OV_MAIL, OV_IP, OV_IGNORE_CRITICAL, OV_CRL_CHECK,
-       OV_CRL_ALL, OV_CHECK_TOP, OV_PARTIAL, OV_NO_TIME, OV_NOTHING, OV_NOTHING_VALUE, OV_REFUSED, OV_REFUSED_VALUE };
+       OV_CRL_ALL, OV_CRL_FILE, OV_CRL_EXTENDED, OV_CRL_CHANGES, OV_CRL_DOWNLOAD, OV_CHECK_TOP, OV_PARTIAL, OV_NO_TIME, OV_NOTHING, OV_NOTHING_VALUE, OV_REFUSED, OV_REFUSED_VALUE };
 
 static const struct os_option ov_options[] = {
     { "verbose", OV_VERBOSE, 0, "Tell more" },
@@ -866,14 +879,19 @@ static const struct os_option ov_options[] = {
     { "verify_ip", OV_IP, 's', "The certificate has to be for this IP address" },
     { "ignore_critical", OV_IGNORE_CRITICAL, 0, "Take critical extensions that are not known" },
     { "check_ss_sig", OV_CHECK_TOP, 0, "Check the signature of a certificate that signed itself" },
-    { "crl_check", OV_CRL_CHECK, 0, NULL }, { "crl_check_all", OV_CRL_ALL, 0, NULL },
+    { "crl_check", OV_CRL_CHECK, 0, "Look for the certificate on the revocation list of its issuer" },
+    { "crl_check_all", OV_CRL_ALL, 0, "The same for each certificate of the chain" },
+    { "CRLfile", OV_CRL_FILE, 's', "Revocation lists; may be given again" },
+    { "extended_crl", OV_CRL_EXTENDED, 0, "Take lists of other issuers, and lists for some reasons only" },
+    { "use_deltas", OV_CRL_CHANGES, 0, "Take lists of changes too" },
+    { "crl_download", OV_CRL_DOWNLOAD, 0, NULL },
     { "nameopt", OV_NAMEOPT, 's', "How to show names" },
     { "issuer_checks", OV_NOTHING, 0, NULL }, { "trusted_first", OV_NOTHING, 0, NULL }, { "no_alt_chains", OV_NOTHING, 0, NULL },
     { "allow_proxy_certs", OV_REFUSED, 0, NULL }, { "x509_strict", OV_REFUSED, 0, NULL }, { "policy_check", OV_REFUSED, 0, NULL },
     { "explicit_policy", OV_REFUSED, 0, NULL }, { "inhibit_any", OV_REFUSED, 0, NULL }, { "inhibit_map", OV_REFUSED, 0, NULL },
-    { "policy_print", OV_NOTHING, 0, NULL }, { "policy", OV_NOTHING_VALUE, 's', NULL }, { "extended_crl", OV_REFUSED, 0, NULL },
-    { "use_deltas", OV_REFUSED, 0, NULL }, { "suiteB_128_only", OV_REFUSED, 0, NULL }, { "suiteB_128", OV_REFUSED, 0, NULL },
-    { "suiteB_192", OV_REFUSED, 0, NULL }, { "CRLfile", OV_REFUSED_VALUE, 's', NULL }, { "crl_download", OV_REFUSED, 0, NULL },
+    { "policy_print", OV_NOTHING, 0, NULL }, { "policy", OV_NOTHING_VALUE, 's', NULL },
+    { "suiteB_128_only", OV_REFUSED, 0, NULL }, { "suiteB_128", OV_REFUSED, 0, NULL },
+    { "suiteB_192", OV_REFUSED, 0, NULL },
     { "vfyopt", OV_REFUSED_VALUE, 's', NULL },
     { NULL, 0, 0, NULL }
 };
@@ -896,6 +914,8 @@ ov_store_free (struct ov_store *s)
     ox_list_free (&s->certs);
     for (int i = 0; i < s->n_folders; i++)
         free (s->folders[i]);
+    for (int i = 0; i < s->n_files; i++)
+        free (s->files[i]);
     memset (s, 0, sizeof *s);
 }
 
@@ -907,6 +927,12 @@ ov_store_open (struct ov_store *s, const char *file, const char *folder, const c
     if (file) {
         FILE *f = fopen (file, "rb");
         int n = f ? ox_read_certs (f, OF_PEM, 100000, &s->certs) : -1;
+        if (f && n <= 0) {              /* there may be revocation lists only */
+            struct ol_list lists = { 0 };
+            rewind (f);
+            n = ol_read (f, OF_PEM, 1, &lists);
+            ol_list_free (&lists);
+        }
         if (f)
             fclose (f);
         if (n <= 0) {
@@ -914,6 +940,7 @@ ov_store_open (struct ov_store *s, const char *file, const char *folder, const c
             return -1;
         }
         s->no_file = 1;
+        s->files[s->n_files++] = savestring (file);
     }
     if (folder) {
         ov_add_folders (s, folder);
@@ -931,6 +958,7 @@ ov_store_open (struct ov_store *s, const char *file, const char *folder, const c
         } else {
             ox_read_certs (f, OF_ANY, 100000, &s->certs);
             fclose (f);
+            s->files[s->n_files++] = savestring (store);
         }
     }
     if (!s->no_folder) {
@@ -975,7 +1003,8 @@ os_verify (void)
 {
     struct ov_store store = { 0 };
     struct ox_list between = { 0 };
-    struct ov_rules r = { .now = time (NULL), .depth = OV_MOST, .names = OX_DEFAULT };
+    struct ol_list crls = { 0 };
+    struct ov_rules r = { .crls = &crls, .now = time (NULL), .depth = OV_MOST, .names = OX_DEFAULT };
     const char *file = NULL, *folder = NULL, *uri = NULL;
     int option, trusted = 0, show = 0, status = 1;
     os_out = stdout;
@@ -1044,8 +1073,15 @@ os_verify (void)
         }
         case OV_IGNORE_CRITICAL: r.ignore_critical = 1; break;
         case OV_CHECK_TOP: r.check_top = 1; break;
-        case OV_CRL_ALL:
+        case OV_CRL_ALL: r.crl = r.crl_all = 1; break;
         case OV_CRL_CHECK: r.crl = 1; break;
+        case OV_CRL_DOWNLOAD: r.crl_download = 1; break;
+        case OV_CRL_EXTENDED: r.crl_extended = 1; break;
+        case OV_CRL_CHANGES: r.crl_changes = 1; break;
+        case OV_CRL_FILE:
+            if (ol_load (os_opt.arg, OF_ANY, INT_MAX, "other CRLs", &crls) < 0)
+                goto out;
+            break;
         case OV_NAMEOPT:
             if (ox_name_flags (os_opt.arg, &r.names) < 0)
                 goto out;
@@ -1071,6 +1107,7 @@ os_verify (void)
 out:
     ov_store_free (&store);
     ox_list_free (&between);
+    ol_list_free (&crls);
     return status;
 }
 

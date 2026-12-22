@@ -931,10 +931,42 @@ ox_show_generals (struct ok_der list, int indent)
     }
 }
 
+/* A DistributionPointName, NAME. */
+static int
+ox_do_point_name (struct ok_der name, int indent, int show)
+{
+    struct ok_der full;
+    int tag = ok_next (&name, &full, NULL);
+    if (name.n || (tag == 0xa0 ? !ox_good_generals (full) : tag != 0xa1))
+        return -1;
+    if (tag == 0xa1) {
+        /* One set of a name, without its header. */
+        struct ok_buf b = { 0 };
+        struct ox_field *f;
+        ok_put_tlv (&b, OA_SET, full.p, full.n);
+        struct ok_der whole = { b.p, b.n };
+        int n = ox_name_fields (whole, &f);
+        free (f);
+        if (n >= 0 && show) {
+            fprintf (os_out, "%*sRelative Name:\n%*s", indent, "", indent + 2, "");
+            ox_show_name (whole, OX_ONELINE, 0);
+            fputc ('\n', os_out);
+        }
+        ok_free (&b);
+        if (n < 0)
+            return -1;
+    } else if (show) {
+        fprintf (os_out, "%*sFull Name:\n", indent, "");
+        ox_show_generals (full, indent + 2);
+        fputc ('\n', os_out);
+    }
+    return 0;
+}
+
 static int
 ox_do_points (struct ok_der in, int indent, int show)
 {
-    struct ok_der list, one, name, full, reasons, issuer;
+    struct ok_der list, one, name, reasons, issuer;
     if (ok_take (&in, OK_SEQUENCE, &list) < 0 || in.n)
         return -1;
     for (int first = 1; list.n; first = 0) {
@@ -943,32 +975,8 @@ ox_do_points (struct ok_der in, int indent, int show)
         if (show && !first)
             fputc ('\n', os_out);
         if (one.n && one.p[0] == 0xa0) {
-            if (ok_take (&one, 0xa0, &name) < 0)
+            if (ok_take (&one, 0xa0, &name) < 0 || ox_do_point_name (name, indent, show) < 0)
                 return -1;
-            int tag = ok_next (&name, &full, NULL);
-            if (name.n || (tag == 0xa0 ? !ox_good_generals (full) : tag != 0xa1))
-                return -1;
-            if (tag == 0xa1) {
-                /* One set of a name, without its header. */
-                struct ok_buf b = { 0 };
-                struct ox_field *f;
-                ok_put_tlv (&b, OA_SET, full.p, full.n);
-                struct ok_der whole = { b.p, b.n };
-                int n = ox_name_fields (whole, &f);
-                free (f);
-                if (n >= 0 && show) {
-                    fprintf (os_out, "%*sRelative Name:\n%*s", indent, "", indent + 2, "");
-                    ox_show_name (whole, OX_ONELINE, 0);
-                    fputc ('\n', os_out);
-                }
-                ok_free (&b);
-                if (n < 0)
-                    return -1;
-            } else if (show) {
-                fprintf (os_out, "%*sFull Name:\n", indent, "");
-                ox_show_generals (full, indent + 2);
-                fputc ('\n', os_out);
-            }
         }
         if (one.n && one.p[0] == 0x81) {
             if (ok_take (&one, 0x81, &reasons) < 0 || !ox_good_bits (reasons))
@@ -991,6 +999,49 @@ ox_do_points (struct ok_der in, int indent, int show)
         if (one.n)
             return -1;
     }
+    return 0;
+}
+
+/* Which certificates a revocation list is about. */
+static int
+ox_do_scope (struct ok_der in, int indent, int show)
+{
+    static const char *const only[] = { "Only User Certificates", "Only CA Certificates", NULL, "Indirect CRL", "Only Attribute Certificates" };
+    struct ok_der list, x;
+    int before = 0x9f, any = 0;
+    struct ok_der some = { NULL, 0 };
+    int yes[5] = { 0 };
+    if (ok_take (&in, OK_SEQUENCE, &list) < 0 || in.n)
+        return -1;
+    while (list.n) {
+        int tag = ok_next (&list, &x, NULL);
+        if (tag == 0xa0 && before == 0x9f) {
+            if (ox_do_point_name (x, indent, show) < 0)
+                return -1;
+            any = 1;
+        } else if (tag < 0x81 || tag > 0x85 || (before != 0x9f && tag <= before) || (tag == 0x83 ? !ox_good_bits (x) : x.n != 1))
+            return -1;
+        else if (tag == 0x83)
+            some = x;
+        else
+            any |= yes[tag - 0x81] = x.p[0] != 0;
+        before = tag == 0xa0 ? 0x80 : tag;
+    }
+    if (!show)
+        return 0;
+    static const int order[] = { 0, 1, 3, 2, 4 };
+    for (int i = 0; i < 5; i++) {
+        if (order[i] == 2 && some.p) {
+            fprintf (os_out, "%*sOnly Some Reasons:\n%*s", indent, "", indent + 2, "");
+            if (!ox_show_bits (some, ox_reasons, 9, ", "))
+                fputs ("<EMPTY>", os_out);
+            fputc ('\n', os_out);
+            any = 1;
+        } else if (yes[order[i]])
+            fprintf (os_out, "%*s%s\n", indent, "", only[order[i]]);
+    }
+    if (!any)
+        fprintf (os_out, "%*s<EMPTY>\n", indent, "");
     return 0;
 }
 
@@ -1369,7 +1420,7 @@ static const struct { const char *number; ox_shower *run; } ox_showers[] = {
     { "2.5.29.14", ox_do_key_id }, { "2.5.29.15", ox_do_usage }, { "2.5.29.16", ox_do_period }, { "2.5.29.17", ox_do_names },
     { "2.5.29.18", ox_do_names }, { "2.5.29.19", ox_do_basic }, { "2.5.29.20", ox_do_number },
     { "2.5.29.23", ox_do_hold }, { "2.5.29.24", ox_do_since }, { "2.5.29.27", ox_do_number },
-    { "2.5.29.30", ox_do_constraints }, { "2.5.29.31", ox_do_points }, { "2.5.29.32", ox_do_policies }, { "2.5.29.33", ox_do_mappings },
+    { "2.5.29.28", ox_do_scope }, { "2.5.29.29", ox_do_names }, { "2.5.29.30", ox_do_constraints }, { "2.5.29.31", ox_do_points }, { "2.5.29.32", ox_do_policies }, { "2.5.29.33", ox_do_mappings },
     { "2.5.29.35", ox_do_authority }, { "2.5.29.36", ox_do_policy_limits }, { "2.5.29.37", ox_do_purposes }, { "2.5.29.46", ox_do_points },
     { "2.5.29.54", ox_do_number }, { "1.3.6.1.5.5.7.1.1", ox_do_access }, { "1.3.6.1.5.5.7.1.11", ox_do_access },
     { "1.3.6.1.5.5.7.1.24", ox_do_features }, { "1.3.6.1.5.5.7.48.1.5", ox_do_nothing }, { "1.3.6.1.4.1.11129.2.4.2", ox_do_timestamps },
