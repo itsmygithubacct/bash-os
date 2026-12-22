@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "loadable": "sfdisk",
+  "reference": "The same script runs with the sfdisk of util-linux 2.41 of Debian.",
+  "coverage": [
+    "DOS and GPT tables of images: scripts, every command that changes a table and every listing, the bytes written, old signatures, damaged tables and refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Block devices.",
+    "The help of a session and its welcome.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "dos",
+      "kind": "parity",
+      "purpose": "Primary and logical partitions from a script, and the listings.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M\ns \"$D\"$',1M,L,*\\n,512K,S\\n,,Ex\\n,300K\\n5000,600,7\\n,,' sfdisk d; cksum < d\nfor o in -l -d -J -F -V -g -s; do t sfdisk $o d; done\nt sfdisk -l -o Device,Boot,Start-C/H/S,End-C/H/S,Attrs,Id d; t sfdisk -q -l --bytes d\ns \"$D\"$'2048,100\\n2100,100' sfdisk d; s \"$D\"$',9M' sfdisk d; s \"$D\"$'x=1' sfdisk d; s \"$D\"$'99999999,' sfdisk d; cksum < d\nrm -rf ./*\n"
+    },
+    {
+      "id": "gpt",
+      "kind": "parity",
+      "purpose": "The same with GPT, names and attributes.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M\ns \"$G\"$'size=1M,type=U,'$U'1,name=\"EFI System\"\\nsize=600,'$U'2,attrs=\"RequiredPartition GUID:48,63\"\\n'$U'3,type=S' sfdisk d; cksum < d\nfor o in -l -d -J -F -V -g -s; do t sfdisk $o d; done; t sfdisk -l -o +Name,Attrs,UUID,Type-UUID d\nfor a in '--part-label d 1 new' '--part-label d 1' '--part-type d 2 H' '--part-type d 2' '--part-attrs d 2 LegacyBIOSBootable' '--part-attrs d 2' \"--part-uuid d 3 ${U#uuid=}9\" '--part-uuid d 3' '--disk-id d' '--disk-id d 99999999-2222-3333-4444-555555555555' '-A d' '--part-label d 9' '--part-label d x' '--part-label d'; do t sfdisk $a; cksum < d; done\ns \"$G\"$'table-length: 8\\nfirst-lba: 100\\n,1M\\n,1M' sfdisk -q d; t sfdisk -V d; s \"$G\"$'first-lba: 1\\n,' sfdisk -q d; s \"$G\"$'last-lba: 99999\\n,' sfdisk -q d\nrm -rf ./*\n"
+    },
+    {
+      "id": "change",
+      "kind": "parity",
+      "purpose": "Add, change, delete and reorder.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M; s \"$D\"$'8000,400\\n2048,2900K,Ex\\n4096,200\\n6400,100\\n2200,300' sfdisk -q d; t sfdisk -d d\ns ',100' sfdisk -a d; s ',300,7' sfdisk -N 1 d; s '+50,' sfdisk -N 1 d; s ',+' sfdisk -N 3 d; s ',50' sfdisk -N 6 d; s ',9M' sfdisk -N 1 d; s ',' sfdisk -N 66 d; cksum < d\nt sfdisk -r d; t sfdisk -r d; t sfdisk -A d 1 3; t sfdisk -A d; t sfdisk -A d -; t sfdisk --part-type d 1 82; t sfdisk --part-type d 2 83\nt sfdisk --delete d 5; s ',60' sfdisk -N 7 d; t sfdisk --delete d 9; t sfdisk --delete d 1 2; t sfdisk -d d; t sfdisk --delete d; t sfdisk -d d\nrm -rf ./*\n"
+    },
+    {
+      "id": "keep",
+      "kind": "parity",
+      "purpose": "The boot loader, old signatures and backups.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M; printf 'boot code' > b; dd if=b of=d conv=notrunc 2> /dev/null; s \"$D\"',1M' sfdisk -q d; head -c 9 d; echo; cksum < d\ns \"$D\"',1M' sfdisk -q -w always d; head -c 9 d | tr '\\0' .; echo\nnew 6M; mkswap -q d 2> /dev/null; for w in never auto always; do s \"$D\"',1M' sfdisk -w $w d; head -c 4096 d | tail -c 10 | tr '\\0' .; echo; done\nnew 6M; s \"$D\"$'2048,1M' sfdisk -q d; truncate -s 1M w; mkswap -q w 2> /dev/null; dd if=w of=d bs=512 seek=2048 conv=notrunc 2> /dev/null\nfor w in never auto always; do s \"$D\"$'2048,1M' sfdisk -W $w d; head -c 1052672 d | tail -c 10 | tr '\\0' .; echo; done\ns \"$G\"',1M,L,'$'\\nwrite' sfdisk -q d > /dev/null; s \"$G\"'size=1M,'$U'1' sfdisk -q d; t sfdisk -B -O x d; cksum < x-d-0x00000200.bak | cut -d' ' -f2; ls x-*; cp d e; s \"$D\"',2M' sfdisk -q -w always d; \nfor f in x-*; do o=${f##*-}; dd if=$f of=d bs=512 seek=$((${o%.bak}/512)) conv=notrunc 2> /dev/null; done; t sfdisk -V d; cmp d e && echo same\nrm -rf ./*\n"
+    },
+    {
+      "id": "move",
+      "kind": "parity",
+      "purpose": "Move data with a partition, and a second header that is not at the end.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M; s \"$D\"$'2048,1000' sfdisk -q d; printf 'the data' | dd of=d bs=512 seek=2048 conv=notrunc 2> /dev/null; s '4096,' sfdisk --move-data -N 1 d; dd if=d bs=512 skip=4096 count=1 2> /dev/null | head -c 8; echo; cksum < d\ns '+100,50' sfdisk --move-data -N 1 d; s ',' sfdisk --move-data d\nnew 5M; s \"$G\"'size=1M,'$U'1' sfdisk -q d; truncate -s 6M d; t sfdisk -l d 2>&1 | id; t sfdisk --relocate gpt-bak-std d; t sfdisk -V d; t sfdisk --relocate gpt-bak-mini d; t sfdisk -V d; t sfdisk --relocate x d\nrm -rf ./*\n"
+    },
+    {
+      "id": "damage",
+      "kind": "parity",
+      "purpose": "Tables that are not right.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nput () { printf \"$1\" | dd of=d bs=1 seek=$2 conv=notrunc 2> /dev/null; }\nmk () { new 6M; printf '%s' \"$D\"$'8000,400\\n2048,2900K,Ex\\n4096,200\\n6400,100\\n2200,300' | sfdisk -q d; }\nfor e in '\\x01 474' '\\x05 450' '\\x05 1049058' '\\x00\\x00 1049038' '\\x00\\x00 1049086' '\\xff\\xff 1049048' '\\x00\\x00 1049050'; do mk; put $e; echo \"== $e\"; for o in -d -V -F; do t sfdisk $o d; done; s ',10' sfdisk -q -a d; t sfdisk -q --delete d 5; t sfdisk -d d; done\nfor e in 'x 520' 'x 600' 'x 1100' 'x 6291000'; do new 6M; printf '%s' \"$G\"$'size=1M,'$U'1' | sfdisk -q d; put $e; echo \"== $e\"; t sfdisk -d d; t sfdisk -V d; done\nrm -rf ./*\n"
+    },
+    {
+      "id": "refuse",
+      "kind": "parity",
+      "purpose": "Wrong use, types and other sector sizes.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M; for o in '-d' '-d nofile' '-d d' '-V d' '-F d' '-l d' '-s nofile' '-d d d' '-x' '--bogus' '--del' '--dis d' '-X x d' '-N x d' '-N 0 d' '-N 1 d' '-w x d' '-u M d' '-o' '-l -o BAD d' '-O x' '--sector-size 100 -d d' '--sector-size x -d d' '--part-type d' '-A d' '-r d' '--delete d' '--relocate x' '--color=x -d d' '--lock=x -d d' '-d .'; do t sfdisk $o; done\nfor y in dos gpt; do echo \"= $y\"; sfdisk -X $y -T | cksum; done; new 0; s , sfdisk d; t sfdisk -s d; new 100; t sfdisk -d d\nnew 6M; for n in 1024 4096; do for l in \"$D\" \"$G\"; do s \"$l\"$',1M\\n,100K' sfdisk --sector-size $n d; t sfdisk --sector-size $n -d d 2>&1 | id; done; done\nfor x in 'start=2048 size=1M bootable' 'START=2048,Size=1MiB,Id=82' ',1M,83,+' ',1M,83,*,5' ',1M,83,x' 'bootable=1' 'size=1MB' 'size=1.5M' 'size=-5' 'size=0x800' '2048 1M 83 *' 'type=linux' 'type=\"Linux swap\"' 'type=zz' 'name=\"x' ''; do s \"$D$x\" sfdisk -q d; t sfdisk -d d; done; s ',' sfdisk -n d\nrm -rf ./*\n"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+Usage:
+ sfdisk [options] <dev> [[-N] <part>]
+ sfdisk [options] <command>

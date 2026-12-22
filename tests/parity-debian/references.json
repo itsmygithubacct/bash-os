@@ -3434,6 +3434,16 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "sfdisk"
+      ],
+      "kind": "cli",
+      "packages": [
+        "fdisk"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

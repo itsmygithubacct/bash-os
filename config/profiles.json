@@ -249,6 +249,7 @@
       "last",
       "lastb",
       "rtcwake",
+      "sfdisk",
       "wdctl",
       "zramctl",
       "blkdiscard",
