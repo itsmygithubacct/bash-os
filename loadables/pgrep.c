@@ -51,6 +51,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <poll.h>
+#include <sys/syscall.h>
 #include <signal.h>
 #include <ctype.h>
 #include <sys/types.h>
@@ -98,6 +100,10 @@ extern int executing_builtin;
    -o omit PID list. */
 #define BP_MODE_KILLALL5 3
 
+/* BP_MODE_WAIT: pidwait, which waits for the processes to end. */
+#define BP_MODE_WAIT 4
+/* The programs of procps, which share their options. */
+#define BP_PROCPS(m) ((m) == BP_MODE_GREP || (m) == BP_MODE_KILL || (m) == BP_MODE_WAIT)
 #define BP_DELIVERS_SIGNAL(m) ((m) == BP_MODE_KILL || (m) == BP_MODE_KILLALL || (m) == BP_MODE_KILLALL5)
 #define BP_PATH_MAX 1024
 #define BP_OMIT_MAX 256
@@ -981,6 +987,46 @@ bp_deliver (int pid, int sig)
     return ok;
 }
 
+/* pidwait: the processes to wait for. This runs in a child process. */
+static struct bp_waiting { int pid, fd; char comm[64]; } *bp_waits;
+static int bp_nwaits;
+
+static void
+bp_wait_add (int pid)
+{
+    struct bp_waiting *more = realloc (bp_waits, ((size_t) bp_nwaits + 1) * sizeof *more);
+    if (!more)
+        return;
+    bp_waits = more;
+    more += bp_nwaits++;
+    more->pid = pid;
+    more->fd = (int) syscall (SYS_pidfd_open, pid, 0);
+    if (more->fd < 0 && errno != ESRCH)
+        builtin_error ("opening pid %d failed: %s", pid, strerror (errno));
+    if (bp_read_comm (pid, more->comm, sizeof more->comm) < 0)
+        more->comm[0] = '\0';
+}
+
+static void
+bp_wait_all (void)
+{
+    if (bp_x.echo)
+        for (int i = 0; i < bp_nwaits; i++)
+            printf ("waiting for %s (pid %d)\n", bp_waits[i].comm, bp_waits[i].pid);
+    fflush (stdout);
+    for (int i = 0; i < bp_nwaits; i++) {
+        struct pollfd one = { .fd = bp_waits[i].fd, .events = POLLIN };
+        if (one.fd < 0)
+            continue;
+        while (poll (&one, 1, -1) < 0 && errno == EINTR && !interrupt_state && !terminating_signal)
+            ;
+        close (one.fd);
+    }
+    free (bp_waits);
+    bp_waits = NULL;
+    bp_nwaits = 0;
+}
+
 static int
 bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
          int filter_uid_set, uid_t want_uid, int mode, int sig,
@@ -1077,7 +1123,7 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
             }
         }
 
-        if (selected && bp_x.active && (mode == BP_MODE_GREP || mode == BP_MODE_KILL))
+        if (selected && bp_x.active && BP_PROCPS (mode))
             selected = bp_extra_match (pid, sig);
 
         const char *hay = NULL;
@@ -1135,7 +1181,9 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
             matched += mode == BP_MODE_KILL ? bp_deliver (pid, sig) : bp_signal_pid (pid, sig);
         } else {
             matched++;
-            if (!count_only) {
+            if (mode == BP_MODE_WAIT)
+                bp_wait_add (pid);
+            else if (!count_only) {
                 if (bp_x.lightweight && !lflag && !aflag)
                     bp_print_tasks (pid, odelim, &first_print);
                 else
@@ -1149,7 +1197,9 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
             matched = mode == BP_MODE_KILL ? bp_deliver (best_pid, sig) : bp_signal_pid (best_pid, sig);
         else {
             matched = 1;
-            if (!count_only && bp_x.lightweight && !lflag && !aflag)
+            if (mode == BP_MODE_WAIT)
+                bp_wait_add (best_pid);
+            else if (!count_only && bp_x.lightweight && !lflag && !aflag)
                 bp_print_tasks (best_pid, odelim, &first_print);
             else if (!count_only)
                 bp_print_pid (best_pid, lflag, aflag, odelim, &first_print, &cmdline, &cmdcap);
@@ -1172,12 +1222,14 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
        no match, for both pgrep and pkill). */
     if (count_only)
         printf ("%d\n", matched);
-    else if (!delivers && matched > 0)
+    else if (!delivers && matched > 0 && mode != BP_MODE_WAIT)
         putchar ('\n');
     if (fflush (stdout) == EOF || ferror (stdout)) {
         builtin_error ("write error: %s", strerror (errno));
         return 3;
     }
+    if (mode == BP_MODE_WAIT)
+        bp_wait_all ();
     if (mode == BP_MODE_KILLALL5)
         return matched > 0 ? EXECUTION_SUCCESS : 2;
     if (names_missing)
@@ -1191,17 +1243,25 @@ extern char *pgrep_doc[];
 
 extern char *pkill_doc[] __attribute__ ((weak));
 
+static const char *
+bp_name (int mode)
+{
+    return mode == BP_MODE_KILL ? "pkill" : mode == BP_MODE_WAIT ? "pidwait" : "pgrep";
+}
+
 /* The options, for --help and for a usage error. */
 static void
 bp_usage (FILE *fp, int mode)
 {
-    const char *name = mode == BP_MODE_KILL ? "pkill" : "pgrep";
+    const char *name = bp_name (mode);
     fprintf (fp, "\nUsage:\n %s [options] <pattern>\n\nOptions:\n", name);
     if (mode == BP_MODE_KILL)
         fputs (" -<sig>                    the signal, by name or number (TERM)\n"
                " -H, --require-handler     only processes that handle the signal\n"
                " -q, --queue <value>       send this number along with the signal\n"
                " -e, --echo                name each process signalled\n", fp);
+    else if (mode == BP_MODE_WAIT)
+        fputs (" -e, --echo                name each process before waiting\n", fp);
     else
         fputs (" -d, --delimiter <string>  put this between the PIDs, not a newline\n"
                " -l, --list-name           print the name after each PID\n"
@@ -1233,13 +1293,20 @@ bp_usage (FILE *fp, int mode)
            "                           ipc, mnt, net, pid, user, uts\n\n"
            " -h, --help     print this help\n"
            " -V, --version  print the version\n", fp);
-    fprintf (fp, "\nFor more details see %s(1).\n", name);
+    fprintf (fp, "\nFor more details see %s(1).\n", mode == BP_MODE_WAIT ? "pgrep" : name);
 }
 
 static int
 bp_pkill_help (void)
 {
     bp_usage (stdout, BP_MODE_KILL);
+    return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
+static int
+bp_pidwait_help (void)
+{
+    bp_usage (stdout, BP_MODE_WAIT);
     return sh_chkwrite (EXECUTION_SUCCESS);
 }
 
@@ -1264,7 +1331,7 @@ bp_no_argument (const char *w, int c, int mode)
 {
     if (w[1] == '-') builtin_error ("option '%s' requires an argument", w);
     else builtin_error ("option requires an argument -- '%c'", c);
-    if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) bp_usage (stderr, mode);
+    if (BP_PROCPS (mode)) bp_usage (stderr, mode);
     else builtin_usage ();
     return EX_USAGE;
 }
@@ -1272,7 +1339,7 @@ bp_no_argument (const char *w, int c, int mode)
 static int
 bp_bad_option (const char *w, int c, int mode)
 {
-    if (mode != BP_MODE_GREP && mode != BP_MODE_KILL) {
+    if (!BP_PROCPS (mode)) {
         bos_shim_procps_usage (w, c, "[options] <pattern>", "1", this_command_name);
         return EX_USAGE;
     }
@@ -1380,7 +1447,7 @@ bp_dispatch (WORD_LIST *list, int mode)
     int rc;
     WORD_LIST *perm_nodes = NULL;
     bp_extra_reset ();
-    if (mode == BP_MODE_GREP || mode == BP_MODE_KILL)
+    if (BP_PROCPS (mode))
         list = bp_permute (list, mode, &perm_nodes);
     rc = bp_dispatch_perm (list, mode, &selection);
     bp_selection_free (&selection);
@@ -1444,6 +1511,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         case BP_MODE_KILL:    self = "bashpkill";    break;
         case BP_MODE_KILLALL: self = "bashkillall";  break;
         case BP_MODE_KILLALL5:self = "bashkillall5"; break;
+        case BP_MODE_WAIT:    self = "bashpidwait";  break;
         default:              self = "bashpgrep";    break;
     }
 
@@ -1452,6 +1520,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         const char *w = list->word->word;
         if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0) {
             if (mode == BP_MODE_GREP) return bp_pgrep_help ();
+            if (mode == BP_MODE_WAIT) return bp_pidwait_help ();
             return bp_pkill_help ();
         }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
@@ -1465,6 +1534,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             if (mode == BP_MODE_GREP) return bp_pgrep_help ();
+            if (mode == BP_MODE_WAIT) return bp_pidwait_help ();
             return bp_pkill_help ();
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
@@ -1481,7 +1551,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 continue;
             }
         }
-        if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) {
+        if (BP_PROCPS (mode)) {
             int kind = -1;
             const char *value = NULL;
             static const char *longopts[BP_SELECTORS] = {
@@ -1514,7 +1584,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 continue;
             }
         }
-        if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) {
+        if (BP_PROCPS (mode)) {
             /* procps 4.0.4 options (G163). Value options take "--opt=V",
                "-oV" or the next word. */
             static const struct { char s; const char *l; int val; } xo[] = {
@@ -1531,11 +1601,12 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             const char *value = NULL;
             for (int i = 0; i < (int)(sizeof xo / sizeof xo[0]); i++) {
                 size_t len = strlen (xo[i].l);
-                if ((xo[i].s == 'e' || xo[i].s == 'q') && mode != BP_MODE_KILL) continue;
+                if (xo[i].s == 'q' && mode != BP_MODE_KILL) continue;
+                if (xo[i].s == 'e' && mode == BP_MODE_GREP) continue;
                 if (!strncmp (w, xo[i].l, len) && (w[len] == '\0' || (w[len] == '=' && xo[i].val))) {
                     hit = i; if (w[len] == '=') value = w + len + 1; break;
                 }
-                if (xo[i].s && w[1] == xo[i].s && (w[2] == '\0' || xo[i].val)) {
+                if (xo[i].s && w[1] == xo[i].s && !(w[1] == 'w' && mode == BP_MODE_WAIT) && (w[2] == '\0' || xo[i].val)) {
                     hit = i; if (w[2]) value = w + 2; break;
                 }
             }
@@ -1598,7 +1669,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 continue;
             }
         }
-        if ((mode == BP_MODE_GREP || mode == BP_MODE_KILL) && (!strcmp (w, "-n") || !strcmp (w, "--newest") ||
+        if (BP_PROCPS (mode) && (!strcmp (w, "-n") || !strcmp (w, "--newest") ||
                                      !strcmp (w, "-o") || !strcmp (w, "--oldest"))) {
             int age = (!strcmp (w, "-n") || !strcmp (w, "--newest")) ? 1 : -1;
             if (selection->age && selection->age != age) return bp_bad_option (NULL, 0, mode);
@@ -1722,10 +1793,11 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         /* Shared short-option clusters. Whole pkill signal names were handled
            above, before selector parsing, so -USR1/-PIPE retain precedence.
            Listing, inversion and delimiter options remain pgrep-only. */
-        if ((mode == BP_MODE_GREP || mode == BP_MODE_KILL) && w[0] == '-' && w[1] && w[1] != '-') {
+        if (BP_PROCPS (mode) && w[0] == '-' && w[1] && w[1] != '-') {
             const char *c;
             for (c = w + 1; *c; c++) {
                 if (mode == BP_MODE_GREP && *c == 'h') return bp_pgrep_help ();
+                if (mode == BP_MODE_WAIT && *c == 'h') return bp_pidwait_help ();
                 if (mode == BP_MODE_GREP && *c == 'V') {
                     printf ("%s (bash-os) 1.0\n", self + 4);
                     return sh_chkwrite (EXECUTION_SUCCESS);
@@ -1733,9 +1805,9 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 if (*c == 'f') { by_cmdline = 1; continue; }
                 if (*c == 'i') { bp_x.icase = 1; bp_x.active = 1; continue; }
                 if (*c == 'A') { bp_x.ignore_ancestors = 1; bp_x.active = 1; continue; }
-                if (*c == 'w') { bp_x.lightweight = 1; bp_x.active = 1; continue; }
+                if (*c == 'w' && mode != BP_MODE_WAIT) { bp_x.lightweight = 1; bp_x.active = 1; continue; }
                 if (*c == 'H') { bp_x.require_handler = 1; bp_x.active = 1; continue; }
-                if (mode == BP_MODE_KILL && *c == 'e') { bp_x.echo = 1; bp_x.active = 1; continue; }
+                if (mode != BP_MODE_GREP && *c == 'e') { bp_x.echo = 1; bp_x.active = 1; continue; }
                 if (*c == 'c') { count_only = 1; continue; }
                 if (*c == 'x') { exact = 1; continue; }
                 if (mode == BP_MODE_GREP && *c == 'l') { lflag = 1; continue; }
@@ -1818,7 +1890,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
     /* Extra positional args are an error for pgrep/pkill/killall5. killall accepts
        NAME [NAME ...] and matches any exact name. */
     if (list) {
-        if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) {
+        if (BP_PROCPS (mode)) {
             builtin_error ("only one pattern can be provided");
             return bp_try_help ();
         }
@@ -1866,7 +1938,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
 
     regex_t regex;
     int compiled = 0;
-    if ((mode == BP_MODE_GREP || mode == BP_MODE_KILL) && pattern_count) {
+    if (BP_PROCPS (mode) && pattern_count) {
         const char *pattern = patterns->word->word;
         char *anchored = NULL;
         if (exact) {
@@ -1889,7 +1961,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
            alternatives finds nothing (r134-a6-029). */
         if (!by_cmdline && !vflag && strlen (patterns->word->word) > 15
             && !strpbrk (patterns->word->word, "|[")) {
-            const char *name = bos_shim_prog_name (mode == BP_MODE_KILL ? "pkill" : "pgrep");
+            const char *name = bos_shim_prog_name (bp_name (mode));
             fflush (stdout);
             builtin_error ("pattern that searches for process name longer than 15 characters"
                            " will result in zero matches");
@@ -1902,7 +1974,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
        the calling shell.  Fixture trees retain their established convention:
        their record for the invoking process represents self.  Signal modes
        must continue to exclude the shell that invoked them. */
-    int child_walk = mode == BP_MODE_GREP && !bp_using_proc_fixture ();
+    int child_walk = (mode == BP_MODE_GREP || mode == BP_MODE_WAIT) && !bp_using_proc_fixture ();
     /* Run as the external pgrep (the /bin shim or pgrep.sh names it in
        BASHOS_SHIM_COMMAND), this shell is the pgrep process: exclude it. */
     {
@@ -1963,7 +2035,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
     }
     int result = bp_walk (patterns, pattern_count, by_cmdline, filter_uid_set,
                           want_uid, mode, sig, count_only, compiled ? &regex : NULL,
-                          (mode == BP_MODE_GREP || mode == BP_MODE_KILL) ? selection : NULL,
+                          BP_PROCPS (mode) ? selection : NULL,
                           lflag, aflag, vflag, odelim,
                           killall5_dry_run, killall5_sid, omit_pids, omit_count);
     if (compiled) regfree (&regex);

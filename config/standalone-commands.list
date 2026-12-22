@@ -74,6 +74,12 @@ lscpu
 ldd
 run-parts
 fallocate
+tload
+snice
+skill
+pidwait
+pwdx
+pmap
 prtstat
 pslog
 peekfd

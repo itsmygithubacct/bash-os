@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "tload",
+  "reference": "The same script runs with the tload of procps 4.0.4 of Debian.",
+  "coverage": [
+    "The first output and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The graph is compared on terminals outside this suite.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "start",
+      "kind": "parity",
+      "purpose": "The screen starts with a move to the corner; a closed pipe ends it.",
+      "requires": [
+        "tload"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\n{ tload -d 1 || echo \"rc=$?\" >&2; } 2> e | head -c 3 | od -An -c; cat e\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "Wrong numbers, options and terminals.",
+      "requires": [
+        "tload"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nfor o in \"-d x\" \"-d 0\" \"-d -1\" \"-d 1x\" \"-d 4294967296\" \"-s x\" \"-s -1\" \"-x\" \"--foo\" \"-d\" \"nofile\" \"a b\"; do u tload $o; done\nrm -f o e\n"
+    }
+  ]
+}

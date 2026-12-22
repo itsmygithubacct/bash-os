@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "loadable": "skill",
+  "reference": "The same script runs with the skill of procps 4.0.4 of Debian.",
+  "coverage": [
+    "Signals by process number, lists of signals and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "signals",
+      "kind": "parity",
+      "purpose": "Signals reach the chosen process, and -n sends none.",
+      "requires": [
+        "skill"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\ntrap \"echo got\" USR1\nskill -USR1 -p $$; skill -USR1 $$; skill -SIGUSR1 -p $$; skill -n -USR1 -p $$ > o; sed \"s/^$$\\$/P/\" o; skill -v -0 -p $$ 2> o; tr -s \" \" < o | cut -d\" \" -f1,2,5-; skill -USR1 -p $$ -c nosuch; t skill -n -p 99999\nrm -f o e\n"
+    },
+    {
+      "id": "lists",
+      "kind": "parity",
+      "purpose": "Names and numbers of signals.",
+      "requires": [
+        "skill"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nt skill -l; t skill -L; t skill -lx\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "No choice, unknown options and values.",
+      "requires": [
+        "skill"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu skill; u skill -n; u skill -n -p x; u skill -NOSUCH; u skill -99 x; u skill -i -v x; u skill -n -u nosuch; u skill -n -t nosuch; u skill --foo\nrm -f o e\n"
+    }
+  ]
+}

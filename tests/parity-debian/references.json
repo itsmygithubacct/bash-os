@@ -2723,6 +2723,66 @@
         "psmisc"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "tload"
+      ],
+      "kind": "cli",
+      "packages": [
+        "procps"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "snice"
+      ],
+      "kind": "cli",
+      "packages": [
+        "procps"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "skill"
+      ],
+      "kind": "cli",
+      "packages": [
+        "procps"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pidwait"
+      ],
+      "kind": "cli",
+      "packages": [
+        "procps"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pwdx"
+      ],
+      "kind": "cli",
+      "packages": [
+        "procps"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pmap"
+      ],
+      "kind": "cli",
+      "packages": [
+        "procps"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

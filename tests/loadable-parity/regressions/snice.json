@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "snice",
+  "reference": "The same script runs with the snice of procps 4.0.4 of Debian.",
+  "coverage": [
+    "Priorities by process number and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "priority",
+      "kind": "parity",
+      "purpose": "The new priority of a process.",
+      "requires": [
+        "snice"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nname=$(cat /proc/$$/comm)\nmkfifo w; exec 9<>w\nw () { ( read -t 9 -u 9 x || : ) & }\nw; p=$!\nf () { snice \"$@\"; read -r x < /proc/$p/stat; set -- ${x##*) }; echo \"${17}\"; }\nf -p $p; f +7 -p $p; f $p +9; f +12 -n -p $p | sed \"s/^$p\\$/P/\"; f -p $p +30\nkill $p\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "No choice, unknown options and values.",
+      "requires": [
+        "snice"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu snice; u snice +5; u snice -n -p x; u snice -USR1 x; u snice -i -n x; u snice --foo\nrm -f o e\n"
+    }
+  ]
+}

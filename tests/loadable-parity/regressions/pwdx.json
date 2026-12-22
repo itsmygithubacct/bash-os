@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "pwdx",
+  "reference": "The same script runs with the pwdx of procps 4.0.4 of Debian.",
+  "coverage": [
+    "Working directories of processes, and wrong numbers."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "directories",
+      "kind": "parity",
+      "purpose": "Working directories with a space, by number and by path.",
+      "requires": [
+        "pwdx"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nmkdir \"a b\"; cd \"a b\"; f () { pwdx \"$@\" > ../o; sed \"s,^.*: /.*/,P: ,;s/$$/P/g\" ../o; }\nf $$; f /proc/$$; f $$ $$; f -- $$\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "Missing processes and wrong numbers.",
+      "requires": [
+        "pwdx"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nt pwdx 99999; for a in x 0 -1 1x \"\" /proc /proc/ /proc/x; do pwdx -- \"$a\" > o 2>&1 && r=0 || r=$?; sed \"s/^.*line [0-9]*: //\" o; echo \"rc=$r\"; done; u pwdx --foo\nrm -f o e\n"
+    }
+  ]
+}

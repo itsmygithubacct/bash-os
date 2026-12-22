@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "loadable": "pmap",
+  "reference": "The same script runs with the pmap of procps 4.0.4 of Debian.",
+  "coverage": [
+    "Report layouts, ranges, rc files, exit statuses and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Mappings and sizes depend on the process and are left out.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "layouts",
+      "kind": "parity",
+      "purpose": "Headers and totals of each report for an empty range.",
+      "requires": [
+        "pmap"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nf () { pmap \"$@\" > o; tail -n +2 o; }\nf -A 0,1 $$; f -d -A 0,1 $$; f -q -A 0,1 $$; pmap -x -A 0,1 $$ > o; sed -n \"2,3p\" o; f $$ -A 0,1; f --range=0,1 $$; pmap -A 0,1 -r $$ 2>&1 > o\npmap -X $$ > o; sed -n 2p o | tr -s \" \"; pmap -XX $$ > o; sed -n 2p o | tr -s \" \"\nrm -f o e\n"
+    },
+    {
+      "id": "rc-files",
+      "kind": "parity",
+      "purpose": "Fields from an rc file, its mistakes, and a new rc file.",
+      "requires": [
+        "pmap"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nr () { printf \"$1\" > rc; pmap -C rc $$ > o 2> e; cat e; sed -n 2p o | tr -s \" \"; }\nr \"[Fields Display]\\nMapping\\nRss\\nPerm\\n[Mapping]\\nShowPath\\n\"; r \"\"; r \"[Fields Display]\\nNosuch\\nRss\\n\"; r \"Rss\\n\"; r \"[Nosuch]\\nRss\\n[Fields Display]\\nPss\\n\"; r \"[Fields Display]\\n  Perm  # c\\nRss Pss\\n\"; r \"[Fields Display\\nRss\\n\"\nt pmap -N new; t pmap -N new; grep -v \"^#\" new; HOME=$PWD; export HOME; t pmap -c $$; t pmap -n; t pmap -n; rm -f rc new .pmaprc\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "Missing processes, wrong options and values.",
+      "requires": [
+        "pmap"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nt pmap 99999; u pmap; u pmap x; u pmap 0; u pmap -Z 1; u pmap -A; u pmap -A zz 1; u pmap -A 1,2,3 1; u pmap -xd 1; u pmap -c -x 1; u pmap -C nofile 1; u pmap -n 1; u pmap -x; u pmap --quiet=1 1\nrm -f o e\n"
+    }
+  ]
+}

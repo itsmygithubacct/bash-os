@@ -17,9 +17,12 @@
 #include <dirent.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 static const char *proc_root (void)
 {
@@ -344,21 +347,38 @@ static void proc_maps_header (const char *pid)
 {
   printf ("%s:", pid);
   FILE *fp = proc_open (pid, "cmdline", 1);
-  char buf[4096]; size_t n = 0;
-  if (fp) { n = fread (buf, 1, sizeof buf - 1, fp); fclose (fp); }
+  char *buf = xmalloc (131072); size_t n = 0;
+  if (fp) { n = fread (buf, 1, 131071, fp); fclose (fp); }
   while (n && buf[n - 1] == 0) n--;
   if (n) {
-    for (size_t i = 0; i < n; i++) if (!buf[i]) buf[i] = ' ';
-    buf[n] = 0;
-    printf ("   %s\n", buf);
+    /* Newlines are spaces. What cannot be printed is a dot in the C locale,
+       where all bytes above ASCII are question marks, else a question mark. */
+    int wide = MB_CUR_MAX > 1;
+    mbstate_t state;
+    memset (&state, 0, sizeof state);
+    fputs ("   ", stdout);
+    for (size_t i = 0; i < n; ) {
+      unsigned char c = (unsigned char) buf[i];
+      wchar_t w;
+      size_t len;
+      if (!c || c == '\n') putchar (' '), i++;
+      else if (c < 0x20 || c == 0x7f) putchar (wide ? '?' : '.'), i++;
+      else if (c < 0x80) putchar (c), i++;
+      else if (wide && (len = mbrtowc (&w, buf + i, n - i, &state)) != (size_t) -1 && len != (size_t) -2
+               && len && iswprint (w)) fwrite (buf + i, 1, len, stdout), i += len;
+      else { putchar ('?'); i++; memset (&state, 0, sizeof state); }
+    }
+    putchar ('\n');
+    free (buf);
     return;
   }
   fp = proc_open (pid, "comm", 1);
-  if (fp && fgets (buf, sizeof buf, fp)) {
+  if (fp && fgets (buf, 256, fp)) {
     buf[strcspn (buf, "\n")] = 0;
     printf ("   [%s]", buf);
   }
   if (fp) fclose (fp);
+  free (buf);
   putchar ('\n');
 }
 /* pldd: the mapped shared objects, each once, under "PID:". */
@@ -396,7 +416,7 @@ static int proc_maps (const char *pid)
    (status 42), an unreadable one leaves only its header line (status 1);
    both together give 43. Diagnostics name pmap, as procps does. */
 enum { PMAP_PLAIN, PMAP_X, PMAP_D, PMAP_XX };
-struct pmap_opts { int mode, level, quiet, path; uint64_t lo, hi; };
+struct pmap_opts { int mode, level, quiet, path; uint64_t lo, hi; int chosen; char **fields; size_t nfields; };
 struct pmap_map {
   uint64_t start, end, offset, inode; unsigned major, minor;
   char perms[5], dev[16]; char *name, *flags; uint64_t *v;
@@ -409,6 +429,8 @@ static void pmap_usage (FILE *fp)
          " -X                          add the main /proc/PID/smaps fields\n"
          "            (the columns follow what smaps provides)\n"
          " -XX                         add every smaps field there is\n"
+         " -c, --read-rc               show the fields that ~/.pmaprc names\n"
+         " -C, --read-rc-from=<file>   show the fields that this file names\n"
          " -n, --create-rc             write a default ~/.pmaprc\n"
          " -N, --create-rc-to=<file>   write a default configuration to file\n"
          "            (no PID operands with -n or -N)\n"
@@ -454,6 +476,50 @@ static const char *pmap_name (const char *name, int path, int smaps)
   if (slash) return path ? name : slash[1] ? slash + 1 : slash;
   if (smaps) return name;
   return !strcmp (name, "[stack]") ? "  [ stack ]" : "  [ anon ]";
+}
+/* Whether to print a column: all of them, or those that an rc file names. */
+static int pmap_wants (const struct pmap_opts *o, const char *field)
+{
+  if (!o->chosen) return 1;
+  for (size_t i = 0; i < o->nfields; i++) if (!strcmp (o->fields[i], field)) return 1;
+  return 0;
+}
+/* pmap -c / -C FILE: the fields to show, one on a line. */
+static int pmap_read_rc (const char *path, struct pmap_opts *o)
+{
+  enum { NONE, OTHER, FIELDS, MAPPING } section = NONE;
+  FILE *fp = fopen (path, "r");
+  if (!fp) return -1;
+  char *line = NULL; size_t cap = 0;
+  for (unsigned long number = 1; getline (&line, &cap, fp) >= 0; number++) {
+    line[strcspn (line, "#\n")] = 0;
+    char *w = line + strspn (line, " \t"), *end;
+    if (!*w) continue;
+    if (*w == '[') {
+      end = strchr (w, ']');
+      if (!end) { fprintf (stderr, "pmap: syntax error found in the config - line %lu\n", number); section = NONE; continue; }
+      *end++ = 0;
+      section = !strcmp (w + 1, "Fields Display") ? FIELDS : !strcmp (w + 1, "Mapping") ? MAPPING : OTHER;
+      if (section == OTHER) fprintf (stderr, "pmap: unsupported section found in the config - line %lu\n", number);
+      if (end[strspn (end, " \t")]) fprintf (stderr, "pmap: syntax error found in the config - line %lu\n", number);
+      continue;
+    }
+    end = w + strcspn (w, " \t");
+    if (*end) *end++ = 0;
+    if (section == NONE || end[strspn (end, " \t")])
+      fprintf (stderr, "pmap: syntax error found in the config - line %lu\n", number);
+    if (section == FIELDS) {
+      o->fields = xreallocarray (o->fields, o->nfields + 1, sizeof *o->fields);
+      o->fields[o->nfields++] = savestring (w);
+    } else if (section == MAPPING && !strcmp (w, "ShowPath"))
+      o->path = 1;
+  }
+  free (line);
+  fclose (fp);
+  o->mode = PMAP_XX;
+  o->level = 2;
+  o->chosen = 1;
+  return 0;
 }
 static int pmap_digits (uint64_t v) { int n = 1; while (v >= 10) v /= 10, n++; return n; }
 static int pmap_one (const char *pid, const struct pmap_opts *o)
@@ -538,6 +604,7 @@ static int pmap_one (const char *pid, const struct pmap_opts *o)
     for (size_t k = 0; k < nkeys; k++) {
       show[k] = 1;
       for (int b = 0; o->level < 2 && brief[b]; b++) if (!strcmp (keys[k], brief[b])) show[k] = 0;
+      if (!pmap_wants (o, keys[k])) show[k] = 0;
     }
     uint64_t *sum = xmalloc ((nkeys + 1) * sizeof *sum); memset (sum, 0, (nkeys + 1) * sizeof *sum);
     int *wk = xmalloc ((nkeys + 1) * sizeof *wk);
@@ -559,25 +626,37 @@ static int pmap_one (const char *pid, const struct pmap_opts *o)
       for (size_t i = 0; i < count; i++)
         if (keep[i] && pmap_digits (maps[i].v[k]) > wk[k]) wk[k] = pmap_digits (maps[i].v[k]);
     }
-    int flags_col = o->level >= 2 && has_flags;
+    int flags_col = o->level >= 2 && has_flags && pmap_wants (o, "VmFlags");
+    int perm_col = pmap_wants (o, "Perm"), off_col = pmap_wants (o, "Offset"), dev_col = pmap_wants (o, "Device");
+    int ino_col = pmap_wants (o, "Inode"), map_col = pmap_wants (o, "Mapping");
     if (!o->quiet) {
-      printf ("%*s %4s %*s %*s %*s", wa, "Address", "Perm", wo, "Offset", wd, "Device", wi, "Inode");
+      printf ("%*s", wa, "Address");
+      if (perm_col) printf (" %4s", "Perm");
+      if (off_col) printf (" %*s", wo, "Offset");
+      if (dev_col) printf (" %*s", wd, "Device");
+      if (ino_col) printf (" %*s", wi, "Inode");
       for (size_t k = 0; k < nkeys; k++) if (show[k]) printf (" %*s", wk[k], keys[k]);
       if (flags_col) printf (" %*s", wf, "VmFlags");
-      puts (" Mapping");
+      puts (map_col ? " Mapping" : " ");
     }
     for (size_t i = 0; i < count; i++) {
       if (!keep[i]) continue;
       snprintf (buf, sizeof buf, "%08"PRIx64, maps[i].start);
-      printf ("%*s %4s", wa, buf, maps[i].perms);
+      printf ("%*s", wa, buf);
+      if (perm_col) printf (" %4s", maps[i].perms);
       snprintf (buf, sizeof buf, "%08"PRIx64, maps[i].offset);
-      printf (" %*s %*s %*"PRIu64, wo, buf, wd, maps[i].dev, wi, maps[i].inode);
+      if (off_col) printf (" %*s", wo, buf);
+      if (dev_col) printf (" %*s", wd, maps[i].dev);
+      if (ino_col) printf (" %*"PRIu64, wi, maps[i].inode);
       for (size_t k = 0; k < nkeys; k++) if (show[k]) printf (" %*"PRIu64, wk[k], maps[i].v[k]);
       if (flags_col) printf (" %*s", wf, maps[i].flags ? maps[i].flags : "");
-      printf (" %s\n", pmap_name (maps[i].name, o->path, 1));
+      if (map_col) printf (" %s", pmap_name (maps[i].name, o->path, 1));
+      putchar ('\n');
     }
-    if (!o->quiet) {
-      int lead = wa + 4 + wo + wd + wi + 5;
+    int sums = 0;
+    for (size_t k = 0; k < nkeys; k++) sums |= show[k];
+    if (!o->quiet && sums) {
+      int lead = wa + 1 + (perm_col ? 5 : 0) + (off_col ? wo + 1 : 0) + (dev_col ? wd + 1 : 0) + (ino_col ? wi + 1 : 0);
       printf ("%*s", lead, "");
       for (size_t k = 0; k < nkeys; k++) if (show[k]) {
         for (int c = 0; c < wk[k]; c++) putchar ('=');
@@ -647,119 +726,130 @@ pmap_create_rc (const char *path, int home)
   struct stat st;
   if (stat (path, &st) == 0) {
     fputs ("pmap: the file already exists - delete or rename it first\n", stderr);
-    fputs ("pmap: couldn't create the rc file\n", stderr);
+    fprintf (stderr, "pmap: couldn't create %s\n", home ? "~/.pmaprc" : "the rc file");
     return 1;
   }
   FILE *f = fopen (path, "w");
   if (!f || fputs (rc, f) == EOF || fclose (f) == EOF) {
-    fputs ("pmap: couldn't create the rc file\n", stderr);
+    fprintf (stderr, "pmap: couldn't create %s\n", home ? "~/.pmaprc" : "the rc file");
     return 1;
   }
-  fprintf (stderr, "pmap: %src file successfully created, feel free to edit the content\n",
-           home ? "~/.pmaprc " : "");
+  fprintf (stderr, "pmap: %s file successfully created, feel free to edit the content\n",
+           home ? "~/.pmaprc" : "rc");
   return 0;
 }
 
-static int pmap_main (WORD_LIST *args)
+/* A home directory's .pmaprc. */
+static int pmap_home (char *path, size_t room)
 {
-  const char *create_rc = NULL;   /* -n: "~", -N FILE: FILE */
-  struct pmap_opts o = { PMAP_PLAIN, 0, 0, 0, 0, UINT64_MAX };
-  int any = args != NULL, modes = 0;
-  WORD_LIST *p = args;
-  for (; p; p = p->next) {
-    const char *w = p->word->word, *arg = NULL;
-    if (w[0] != '-' || !w[1]) break;
-    if (!strcmp (w, "--")) { p = p->next; break; }
-    if (w[1] == '-') {
-      const char *eq = strchr (w, '=');
-      size_t n = eq ? (size_t) (eq - w) : strlen (w);
-      static const char *const longs[] = { "--extended", "--device", "--quiet", "--show-path", "--range", "--help", "--version",
-                                           "--create-rc", "--create-rc-to", NULL };
-      static const char shorts[] = "xdqpAhVnN";
-      int which = -1;
-      for (int i = 0; longs[i]; i++) if (strlen (longs[i]) == n && !strncmp (w, longs[i], n)) which = i;
-      if (which < 0) { fprintf (stderr, "pmap: unrecognized option '%s'\n", w); pmap_usage (stderr); return 1; }
-      if (shorts[which] == 'N') {
-        arg = eq ? eq + 1 : p->next ? (p = p->next)->word->word : NULL;
-        if (!arg) { fprintf (stderr, "pmap: option '--create-rc-to' requires an argument\n"); pmap_usage (stderr); return 1; }
-        create_rc = arg;
-        continue;
-      }
-      if (shorts[which] == 'n') {
-        if (eq) { fprintf (stderr, "pmap: option '%.*s' doesn't allow an argument\n", (int) n, w); pmap_usage (stderr); return 1; }
-        create_rc = "~";
-        continue;
-      }
-      if (shorts[which] == 'A') {
-        arg = eq ? eq + 1 : p->next ? (p = p->next)->word->word : NULL;
-        if (!arg) { fprintf (stderr, "pmap: option '--range' requires an argument\n"); pmap_usage (stderr); return 1; }
-      } else if (eq) { fprintf (stderr, "pmap: option '%.*s' doesn't allow an argument\n", (int) n, w); pmap_usage (stderr); return 1; }
-      w = shorts[which] == 'x' ? "-x" : shorts[which] == 'd' ? "-d" : shorts[which] == 'q' ? "-q"
-        : shorts[which] == 'p' ? "-p" : shorts[which] == 'h' ? "-h" : shorts[which] == 'V' ? "-V" : NULL;
-      if (!w) { if (pmap_range (arg, &o)) return 1; continue; }
-    }
-    for (const char *q = w + 1; *q; q++) {
-      switch (*q) {
-      case 'x': if (o.mode != PMAP_X) modes++; o.mode = PMAP_X; break;
-      case 'd': if (o.mode != PMAP_D) modes++; o.mode = PMAP_D; break;
-      case 'X': if (o.mode != PMAP_XX) modes++; o.mode = PMAP_XX; o.level++; break;
-      case 'q': o.quiet = 1; break;
-      case 'p': o.path = 1; break;
-      case 'h': pmap_usage (stdout); return 0;
-      case 'V': puts ("pmap (bash-os procstat), procps-ng 4.0.4 report shapes"); return 0;
-      case 'A':
-        arg = q[1] ? q + 1 : p->next ? (p = p->next)->word->word : NULL;
-        if (!arg) { fprintf (stderr, "pmap: option requires an argument -- 'A'\n"); pmap_usage (stderr); return 1; }
-        if (pmap_range (arg, &o)) return 1;
-        q = " ";   /* the rest of the word was the argument */
-        break;
-      case 'n': create_rc = "~"; break;
-      case 'N':
-        arg = q[1] ? q + 1 : p->next ? (p = p->next)->word->word : NULL;
-        if (!arg) { fprintf (stderr, "pmap: option requires an argument -- 'N'\n"); pmap_usage (stderr); return 1; }
-        create_rc = arg;
-        q = " ";
-        break;
-      case 'c': case 'C':
-        fprintf (stderr, "pmap: option -%c (pmap rc files) is not supported\n", *q); return 1;
-      default:
-        fprintf (stderr, "pmap: invalid option -- '%c'\n", *q); pmap_usage (stderr); return 1;
-      }
-      if (*q == ' ') break;
-    }
-    if (modes > 1) { fprintf (stderr, "pmap: options -c, -C, -d, -n, -N, -x, -X are mutually exclusive\n"); return 1; }
-  }
+  const char *home = get_string_value ("HOME");
+  return home && snprintf (path, room, "%s/.pmaprc", home) < (int) room ? 0 : -1;
+}
+static int pmap_run (bos_getopt *g, struct pmap_opts *o, int any, int sun, int mixed,
+                     const char *create_rc, const char *read_rc)
+{
+  char path[PATH_MAX];
+  if (mixed) { fprintf (stderr, "pmap: options -c, -C, -d, -n, -N, -x, -X are mutually exclusive\n"); return 1; }
   if (create_rc) {
-    if (p) { fputs ("pmap: too many arguments\n", stderr); return 1; }
+    if (g->noperands) { fputs ("pmap: too many arguments\n", stderr); return 1; }
     if (strcmp (create_rc, "~")) return pmap_create_rc (create_rc, 0);
-    const char *home = getenv ("HOME");
-    char path[PATH_MAX];
-    if (!home || snprintf (path, sizeof path, "%s/.pmaprc", home) >= (int) sizeof path) {
-      fputs ("pmap: couldn't create the rc file\n", stderr);
-      return 1;
-    }
+    if (pmap_home (path, sizeof path) < 0) { fputs ("pmap: couldn't create ~/.pmaprc\n", stderr); return 1; }
     return pmap_create_rc (path, 1);
   }
-  if (!p) {
+  if (!g->noperands) {
     if (!any) pmap_usage (stderr);
     else fputs ("pmap: argument missing\n", stderr);
     return 1;
   }
-  for (WORD_LIST *q = p; q; q = q->next) {
-    const char *pid = q->word->word;
+  if (sun) fputs ("pmap: option -r is ignored as SunOS compatibility\n", stderr);
+  if (read_rc) {
+    int home = !strcmp (read_rc, "~");
+    if ((home && pmap_home (path, sizeof path) < 0) || pmap_read_rc (home ? path : read_rc, o) < 0) {
+      fprintf (stderr, "pmap: couldn't read %s\n", home ? "~/.pmaprc" : "the rc file");
+      return 1;
+    }
+  }
+  for (int i = 0; i < g->noperands; i++) {
+    const char *pid = g->operands[i];
     if (!strncmp (pid, "/proc/", 6)) pid += 6;
     if (!proc_pid (pid)) { pmap_usage (stderr); return 1; }
   }
   int missing = 0, failed = 0;
-  for (; p; p = p->next) {
-    const char *pid = p->word->word;
+  for (int i = 0; i < g->noperands; i++) {
+    const char *pid = g->operands[i];
     if (!strncmp (pid, "/proc/", 6)) pid += 6;
-    char path[PATH_MAX]; struct stat st;
+    struct stat st;
     snprintf (path, sizeof path, "%s/%s", proc_root (), pid);
     if (stat (path, &st) != 0) { missing = 1; continue; }
-    failed |= pmap_one (pid, &o);
+    fflush (stderr);
+    failed |= pmap_one (pid, o);
   }
   return (missing ? 42 : 0) + failed;
+}
+/* What is wrong with the option that was read last. */
+static void pmap_option_error (const bos_getopt *g)
+{
+  if (g->word[1] != '-') {
+    if (strchr ("CNA", g->optopt)) fprintf (stderr, "pmap: option requires an argument -- '%c'\n", g->optopt);
+    else fprintf (stderr, "pmap: invalid option -- '%c'\n", g->optopt);
+  } else if (!g->longname) fprintf (stderr, "pmap: unrecognized option '%s'\n", g->word);
+  else fprintf (stderr, strchr (g->word, '=') ? "pmap: option '--%s' doesn't allow an argument\n"
+                : "pmap: option '--%s' requires an argument\n", g->longname);
+}
+static int pmap_main (WORD_LIST *args)
+{
+  static const struct bos_longopt longs[] = {
+    { "extended", BOS_NO_ARG, 'x' }, { "rc", BOS_NO_ARG, 'c' }, { "read-rc", BOS_NO_ARG, 'c' },
+    { "rc-file", BOS_REQ_ARG, 'C' }, { "read-rc-from", BOS_REQ_ARG, 'C' },
+    { "create-rc", BOS_NO_ARG, 'n' }, { "create-rc-to", BOS_REQ_ARG, 'N' },
+    { "device", BOS_NO_ARG, 'd' }, { "quiet", BOS_NO_ARG, 'q' }, { "show-path", BOS_NO_ARG, 'p' },
+    { "range", BOS_REQ_ARG, 'A' }, { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'V' },
+    { NULL, 0, 0 }
+  };
+  const char *create_rc = NULL;   /* -n: "~", -N FILE: FILE */
+  const char *read_rc = NULL;     /* -c: "~", -C FILE: FILE */
+  struct pmap_opts o = { PMAP_PLAIN, 0, 0, 0, 0, UINT64_MAX, 0, NULL, 0 };
+  int c, sun = 0, first = 0, mixed = 0;
+  bos_getopt g;
+  bos_getopt_init (&g, "pmap", "rxXcC:nN:dqpA:hV", longs, args);
+  g.silent = 1;
+  while ((c = bos_getopt_next (&g)) != -1) {
+    if (strchr ("xXcCnNd", c)) {
+      if (first && first != c) mixed = 1;
+      first = c;
+    }
+    switch (c) {
+    case 'r': sun = 1; break;
+    case 'x': o.mode = PMAP_X; break;
+    case 'd': o.mode = PMAP_D; break;
+    case 'X': o.mode = PMAP_XX; o.level++; break;
+    case 'q': o.quiet = 1; break;
+    case 'p': o.path = 1; break;
+    case 'c': read_rc = "~"; break;
+    case 'C': read_rc = g.optarg; break;
+    case 'n': create_rc = "~"; break;
+    case 'N': create_rc = g.optarg; break;
+    case 'A':
+      if (pmap_range (g.optarg, &o)) { bos_getopt_free (&g); return 1; }
+      break;
+    case 'h': pmap_usage (stdout); bos_getopt_free (&g); return 0;
+    case 'V': puts ("pmap from procps-ng 4.0.4"); bos_getopt_free (&g); return 0;
+    default: pmap_option_error (&g); pmap_usage (stderr); bos_getopt_free (&g); return 1;
+    }
+  }
+  int status = pmap_run (&g, &o, args != NULL, sun, mixed, create_rc, read_rc);
+  for (size_t i = 0; i < o.nfields; i++) free (o.fields[i]);
+  free (o.fields);
+  bos_getopt_free (&g);
+  return status;
+}
+/* pmap by its own name (pmap.c). */
+int bashos_pmap (WORD_LIST *list)
+{
+  clearerr (stdout);
+  int status = pmap_main (list);
+  if (fflush (stdout) == EOF || ferror (stdout)) status = status ? status : 1;
+  return status;
 }
 static void proc_help (void)
 {
@@ -778,9 +868,7 @@ int procstat_builtin (WORD_LIST *list)
   if (!list) { proc_help (); return EX_USAGE; }
   const char *verb = list->word->word; WORD_LIST *args = list->next;
   if (!strcmp (verb, "pmap")) {
-    int status = pmap_main (args);
-    if (fflush (stdout) == EOF || ferror (stdout)) status = status ? status : 1;
-    return status;
+    return bashos_pmap (args);
   }
   if (!strcmp (verb, "--help") || (args && (!strcmp (args->word->word, "--help") || !strcmp (args->word->word, "-h")))) {
     proc_help (); return 0;

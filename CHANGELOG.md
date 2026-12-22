@@ -29,6 +29,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `script` takes the options of util-linux, such as `script -qec COMMAND FILE`, and the new command `scriptreplay` shows such a session again, as on Debian. `script record` and `script replay` still work.
 - Commands `findmnt` and `mountpoint`, as on Debian: `findmnt` lists the mounted file systems or fstab as a tree, list, JSON, `KEY="value"` pairs or raw text, finds the file system of a device or path (`-T`, `-S`, `-M`, `-t`, `-O`, and `-Q` with an expression), waits for changes (`--poll`) and checks fstab (`--verify`).
 - Commands `pstree`, `fuser`, `prtstat`, `pslog` and `peekfd`: show processes as a tree, find and signal the processes that use files, sockets or file systems, and show the figures, logs and traffic of a process, as on Debian.
+- Commands `pmap`, `pwdx`, `pidwait`, `skill`, `snice` and `tload`: show the memory map and working directory of processes, wait for them, signal them or change their priority, and draw the load average, as on Debian. `procstat pmap` now reads rc files with `-c` and `-C`.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.

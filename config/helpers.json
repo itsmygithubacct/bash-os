@@ -522,6 +522,21 @@
         "pgrep"
       ]
     },
+    "pidwait": {
+      "requires": [
+        "pgrep"
+      ]
+    },
+    "snice": {
+      "requires": [
+        "skill"
+      ]
+    },
+    "pmap": {
+      "requires": [
+        "procstat"
+      ]
+    },
     "pkill": {
       "requires": [
         "pgrep"

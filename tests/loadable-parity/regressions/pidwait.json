@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "pidwait",
+  "reference": "The same script runs with the pidwait of procps 4.0.4 of Debian.",
+  "coverage": [
+    "Waiting for processes by parent, counts and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "wait",
+      "kind": "parity",
+      "purpose": "It returns when the process has ended.",
+      "requires": [
+        "pidwait"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nname=$(cat /proc/$$/comm)\nmkfifo w; exec 9<>w\nw () { ( read -t 9 -u 9 x || : ) & }\n( read -t 0.5 -u 9 x || :; echo end > m ) &\npidwait -P $$; cat m\n( read -t 0.5 -u 9 x || :; echo end2 > m ) &\npidwait -c -P $$; cat m; t pidwait -e -x nosuch; t pidwait -c -x nosuch\nrm -f o e\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "parity",
+      "purpose": "Options of pgrep that it does not have, and bad values.",
+      "requires": [
+        "pidwait"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nfor o in -l -a -v -w -x --foo --lightweight \"-d,\"; do u pidwait $o; done; u pidwait; u pidwait a b; u pidwait -u nosuch; u pidwait -F nofile; u pidwait \"[\"; u pidwait averyveryverylongname\nrm -f o e\n"
+    }
+  ]
+}
