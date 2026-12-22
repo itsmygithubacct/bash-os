@@ -17,6 +17,24 @@
   ],
   "cases": [
     {
+      "id": "leaf_paths_compile_error",
+      "kind": "parity",
+      "purpose": "Debian jq rejects the former leaf_paths filter at compile time.",
+      "requires": ["jq"],
+      "script": "jq -c '{p:[leaf_paths]}' <<<'[false,null,[],{}]'",
+      "expected_status": 3,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "paths_including_false_and_null",
+      "kind": "parity",
+      "purpose": "Include paths to false and null, even inside objects, and exclude empty arrays and objects.",
+      "requires": ["jq"],
+      "script": "jq -c '{p:[paths(type != \"array\" and type != \"object\")]}' <<<'[false,null,[],{}] {\"a\":[0,null,{\"b\":false},[]],\"c\":{}}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "paths_and_stream",
       "kind": "parity",
       "purpose": "Check nested field/index access and comma-separated output values against jq.",

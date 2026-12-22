@@ -105,7 +105,12 @@ with tempfile.TemporaryDirectory() as tmp:
             parity(name, '-c', '--arg', 'name', 'rest', '-f', program_file, data=b'[1,2,3]')
             assert run('eval', 'v="[0,1,2]"; jq -i v -V out --arg k x \'{($k): .[1:]}\'; '
                        'printf "%s" "$out"') == b'{"x":[1,2]}'
-            assert run(name, '-c', '{p:[leaf_paths]}', data=b'[false,null,[],{}]') == b'{"p":[[0],[1]]}\n'
+            leaves = b'[false,null,[],{}]'
+            # Debian jq rejects the old filter. Test the paths separately
+            # with a predicate that accepts false and null as leaves.
+            assert run(name, '-c', '{p:[leaf_paths]}', data=leaves, rc=3) == b''
+            assert run(name, '-c', '{p:[paths(type != "array" and type != "object")]}',
+                       data=leaves) == b'{"p":[[0],[1]]}\n'
             parity(name, '.', data=b'{broken')
         elif name == 'bc':
             for expr in ['12345678901234567890+98765432109876543210', '2^100',
