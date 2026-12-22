@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "agetty",
+  "reference": "The same script runs with the agetty of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Options, list of speeds, wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The prompt, issue files with escapes, terminal modes, speeds, login records, reload and the start of login: compared by hand on terminals in a closed namespace.",
+    "Errors about the line itself, which go to the system log and take ten seconds.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "What ends before a line is opened.",
+      "requires": [
+        "agetty"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt () { echo \"## $*\"; { \"$@\" 2>&1 < /dev/null && echo \"rc=0\" || echo \"rc=$?\"; } | sed 's/2\\.41[.0-9]*.*/2.41/'; }\nt agetty --list-speeds\nfor o in '' 9600 '9600,300' '-t x tty' '-t -1 tty' '-t 1.5 tty' '--timeout= tty' '--delay x tty' '--delay -1 tty' '--nice x tty' '--nice 99999999999 tty' -r -x --bogus --no --lo=1 '-L=never' --local-line -8cEhiJmnNpRsUwL '-I \\101' '--list-speeds -x' '-x --list-speeds' --version '--vers x' '-n --version' --show-issue '--show-issue -f nofile' '-f nofile --show-issue x'; do t agetty $o; done; t agetty ''\n"
+    }
+  ]
+}

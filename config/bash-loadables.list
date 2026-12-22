@@ -134,6 +134,7 @@ lastlog|lastlog [-b DAYS] [-t DAYS] [-u USER]
 last|last [OPTION]... [USER|TTY]...
 lastb|lastb [OPTION]... [USER|TTY]...
 rtcwake|rtcwake [-n] [-m MODE] [-s SECONDS|-t TIME|--date TIME] | --list-modes
+agetty|agetty [OPTION]... LINE [SPEED,...] [TERM]
 sulogin|sulogin [OPTION]... [TTY]
 ctrlaltdel|ctrlaltdel [hard|soft]
 fsck.minix|fsck.minix [-larvsmf] DEVICE

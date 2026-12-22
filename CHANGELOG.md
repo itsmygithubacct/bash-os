@@ -74,6 +74,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `fsck.minix`: check and repair a Minix file system, also with a question for each mistake.
 - Command `ctrlaltdel`: shows or sets what the kernel does for the keys Ctrl-Alt-Del.
 - Command `sulogin`: asks for root's password on a terminal and starts a shell for repairs, with `-e`, `-p`, `-t`, `SUSHELL` and `CONSOLE`.
+- Command `agetty`: opens a terminal, shows the issue files, asks for a login name and starts `login`, with all options of util-linux.
 - Command `swaplabel`: show or change the label and UUID of a swap area.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.

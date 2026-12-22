@@ -16,17 +16,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/prctl.h>
-#include <termios.h>
 #include <unistd.h>
-#include <linux/kd.h>
 
 #include "loadables.h"
 #include "bos-gnu-help.h"
 #include "finish-output.h"
 #include "exported-env.h"
 #include "gnu-longopt.h"
+#include "login-terminal.h"
 #include "shim-prog-name.h"
 #include "_bashauth_pwverify.h"
 
@@ -38,11 +36,8 @@ static struct {
 } sl_root;
 static int sl_locked;
 
-static struct {
-    struct termios mode;
-    int is_tty, is_console, unicode, saw_cr;
-    cc_t erase;
-} sl_term;
+static struct lt_terminal sl_term;
+static int sl_is_tty;
 
 static void
 sl_wipe (void *data, size_t n)
@@ -139,7 +134,7 @@ sl_open (const char *tty)
         }
         free (path);
     }
-    if (tcgetattr (0, &sl_term.mode) < 0) {
+    if (lt_look (&sl_term) < 0) {
         /* Nobody to ask. */
         int error = errno == ENOTTY && !(tty && *tty) ? EINVAL : errno;
         builtin_error ("tcgetattr failed: %s", strerror (error));
@@ -150,7 +145,7 @@ sl_open (const char *tty)
         fflush (stdout);
         _exit (EXECUTION_SUCCESS);
     }
-    sl_term.is_tty = 1;
+    sl_is_tty = 1;
     dup2 (0, 1);
     dup2 (0, 2);
 
@@ -163,66 +158,8 @@ sl_open (const char *tty)
     if (tcgetpgrp (0) != getpgrp ())
         tcsetpgrp (0, getpgrp ());
 
-    int mode;
-    if (!ioctl (0, KDGKBMODE, &mode)) {
-        sl_term.is_console = 1;
-        sl_term.unicode = mode == K_UNICODE;
-    }
-    struct winsize size;
-    if (!ioctl (0, TIOCGWINSZ, &size) && !sl_term.is_console && (!size.ws_row || !size.ws_col)) {
-        if (!size.ws_row)
-            size.ws_row = 24;
-        if (!size.ws_col)
-            size.ws_col = 80;
-        ioctl (0, TIOCSWINSZ, &size);
-    }
+    sl_term.mode.c_cflag |= CREAD | HUPCL;
     tcflush (0, TCIFLUSH);
-}
-
-/* The terminal while a password is typed: every key comes at once, unseen. */
-static void
-sl_quiet (void)
-{
-    struct termios t = sl_term.mode;
-    if (!sl_term.is_tty)
-        return;
-    t.c_iflag = 0;
-    t.c_lflag = 0;
-    t.c_oflag = OPOST | ONLCR;
-    t.c_cflag |= CREAD | HUPCL;
-    t.c_cc[VMIN] = 1;
-    t.c_cc[VTIME] = 0;
-    tcsetattr (0, TCSAFLUSH, &t);
-}
-
-/* The terminal as the shell should find it. */
-static void
-sl_usual (void)
-{
-    struct termios t = sl_term.mode;
-    if (!sl_term.is_tty)
-        return;
-    t.c_iflag = IXON;
-    t.c_oflag = OPOST | ONLCR;
-    t.c_cflag |= CREAD | HUPCL;
-    t.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOKE;
-    if (sl_term.is_console) {
-        t.c_iflag |= ICRNL | (sl_term.unicode ? IUTF8 : 0);
-        t.c_lflag |= IEXTEN | ECHOCTL;
-    } else
-        t.c_iflag |= IXOFF | (sl_term.saw_cr ? ICRNL : 0);
-    t.c_cc[VINTR] = CTRL ('c');
-    t.c_cc[VQUIT] = CTRL ('\\');
-    t.c_cc[VERASE] = sl_term.erase;
-    t.c_cc[VKILL] = CTRL ('u');
-    t.c_cc[VEOF] = CTRL ('d');
-    t.c_cc[VSTART] = CTRL ('q');
-    t.c_cc[VSTOP] = CTRL ('s');
-    t.c_cc[VSUSP] = CTRL ('z');
-    t.c_cc[VEOL] = _POSIX_VDISABLE;
-    t.c_cc[VMIN] = 1;
-    t.c_cc[VTIME] = 0;
-    tcsetattr (0, TCSANOW, &t);
 }
 
 static void
@@ -230,7 +167,7 @@ sl_say (const char *text)
 {
     size_t n = strlen (text);
     while (n) {
-        ssize_t w = write (sl_term.is_tty ? 0 : 1, text, n);
+        ssize_t w = write (sl_is_tty ? 0 : 1, text, n);
         if (w <= 0)
             return;
         text += w;
@@ -252,7 +189,8 @@ sl_read (char *buf, size_t size, unsigned int seconds)
     int good = 0;
     struct sigaction act = { .sa_handler = sl_alarm };
     sigaction (SIGALRM, &act, NULL);
-    sl_quiet ();
+    if (sl_is_tty)
+        lt_quiet (&sl_term, TCSAFLUSH);
     alarm (seconds);
     for (;;) {
         unsigned char c;
@@ -281,7 +219,11 @@ sl_read (char *buf, size_t size, unsigned int seconds)
     }
     alarm (0);
     buf[n] = '\0';
-    sl_usual ();
+    if (sl_is_tty) {
+        struct termios m;
+        lt_usual (&sl_term, &m);
+        tcsetattr (0, TCSANOW, &m);
+    }
     sl_say ("\r\n");
     return good;
 }
@@ -397,7 +339,6 @@ sl_main (int argc, char **argv)
     signal (SIGTSTP, SIG_IGN);
     signal (SIGHUP, SIG_IGN);
     signal (SIGTTOU, SIG_IGN);
-    sl_term.erase = 0x7f;
 
     bos_getopt_init (&g, sl_prog, "ehpt:V", longs, sl_words);
     g.no_hint = 1;

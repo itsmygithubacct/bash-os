@@ -1,0 +1,3 @@
+Usage:
+ agetty [options] <line> [<baud_rate>,...] [<termtype>]
+ agetty [options] <baud_rate>,... <line> [<termtype>]

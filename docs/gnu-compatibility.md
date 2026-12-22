@@ -61,6 +61,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `fsck.minix` | As util-linux 2.41. A repair of version 3 is written to its place; the original writes it over data. Directories that contain each other are not followed without end. |
 | `ctrlaltdel` | As in util-linux: `hard`, `soft`, or the present setting. |
 | `sulogin` | As in util-linux; it reads `/etc/passwd` and `/etc/shadow` itself and knows the argon2id passwords of bash-os. Not there: a prompt on several consoles at once, SELinux and plymouth. |
+| `agetty` | As in util-linux 2.41. `--local-line=MODE` works as the manual says; the original takes only `-L=MODE`. Not there: plymouth and the notes about Num Lock and Caps Lock on a console. Unfinished escapes at the end of an issue file, and `\S{}`, do not stop it. |
 | `swaplabel` | As util-linux 2.41, also the status 0 for a UUID that is not one. |
 | `envsubst`, `gettext`, `ngettext` | All options of gettext-runtime 0.23. Like the programs they use only exported variables. `gettext` and `ngettext` read catalogs with the code of `bashgettext`, so they show the same translations as `$"..."`. |
 | `ldd` | All options of glibc 2.41. As with Debian's script a loader of the system reads the file and the file itself is never run. Files made for musl are shown by musl's loader, which has no `-u` and `-v`; a loader that such a file names in another folder is used only when it and its folders belong to root. |
