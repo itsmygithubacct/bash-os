@@ -51,7 +51,6 @@ link: help version
 ln: backup directory no-dereference no-target-directory force interactive suffix target-directory logical physical relative symbolic verbose help version
 locale: all-locales charmaps category-name keyword-name verbose help usage version
 logname: help version
-lsblk: all bytes nodeps noempty discard dedup zoned help json output output-all filter highlight merge perms noheadings list ascii raw inverse fs exclude include topology paths pairs scsi nvme virtio sort sysroot shell tree version width ct-filter ct properties-by list-columns
 man: config-file debug default warnings whatis apropos global-apropos where path location where-cat location-cat local-file catman recode locale systems manpath sections extension ignore-case match-case regex wildcard names-only all update no-subpages pager prompt ascii encoding no-hyphenation nh no-justification nj preprocessor troff troff-device html gxditview ditroff help usage version
 md5sum: check ignore-missing quiet status warn strict tag zero binary text help version
 mkdir: context mode parents verbose help version

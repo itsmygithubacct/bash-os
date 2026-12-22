@@ -115,7 +115,7 @@ nohup|nohup CMD
 stdbuf|stdbuf [-i MODE] [-o MODE] [-e MODE] COMMAND
 link|link TARGET NAME
 blkid|blkid [-p] [-o FORMAT] [-s TAG] [DEV...]
-lsblk|lsblk
+lsblk|lsblk [OPTION]... [DEVICE]...
 diff|diff [-abBcdeinNpqrstTuwyZ] [-C N|-U N|-D NAME] [-x PAT] [-X FILE] FILE1 FILE2
 sdiff|sdiff [OPTION]... FILE1 FILE2
 diff3|diff3 [OPTION]... MINE OLDER YOURS

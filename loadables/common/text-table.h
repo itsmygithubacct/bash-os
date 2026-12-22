@@ -27,10 +27,11 @@ enum {
     TT_TREE = 8,                /* shows the tree */
     TT_NUMBER = 16,             /* a plain number in JSON */
     TT_LINES = 32,              /* one value a line; an array in JSON */
-    TT_FULL = 64                /* always as wide as the hint */
+    TT_FULL = 64,               /* always as wide as the hint */
+    TT_LIST = 128               /* with TT_LINES: an empty array and not null */
 };
 enum { TT_TABLE, TT_RAW, TT_PAIRS, TT_JSON };
-#define TT_COLUMNS 64
+#define TT_COLUMNS 96
 
 struct tt_col {
     const char *name;
@@ -287,7 +288,7 @@ tt_fit (struct tt *t)
 {
     int n = t->ncols, order[TT_COLUMNS];
     size_t total = (size_t) (n - 1);
-#define TT_CAN(c) (t->col[c].flags & (TT_TRUNC | TT_NOEXT))
+#define TT_CAN(c) (t->col[c].flags & (TT_TRUNC | TT_NOEXT | TT_LINES))
 #define TT_KEY(c) (t->col[c].mean + 3 * t->col[c].spread)
 #define TT_UNEVEN(c, by) (t->col[c].mean < (by) * t->col[c].spread)
     for (int c = 0; c < n; c++) {
@@ -301,7 +302,7 @@ tt_fit (struct tt *t)
         return;
     for (int pass = 0; pass < 5; pass++)
         for (int k = 0; k < n && total > t->screen; k++) {
-            int c = order[k], noext = (t->col[c].flags & TT_NOEXT) != 0;
+            int c = order[k], noext = (t->col[c].flags & (TT_NOEXT | TT_LINES)) != 0;
             size_t target = (size_t) (t->col[c].mean + t->col[c].spread);
             if (!TT_CAN (c) || (pass == 0 && k > 0)
                 || (pass > 0 && noext != (pass < 3))
@@ -319,7 +320,7 @@ tt_fit (struct tt *t)
         }
     for (int k = 0; k < n && total < t->screen; k++) {
         struct tt_col *c = &t->col[order[k]];
-        if (c->flags & TT_NOEXT && c->width < c->widest) {
+        if (c->flags & (TT_NOEXT | TT_LINES) && c->width < c->widest) {
             size_t add = c->widest - c->width;
             if (add > t->screen - total)
                 add = t->screen - total;
@@ -441,7 +442,7 @@ tt_line (struct tt *t, int r, char **cell)
             free (art.s);
             if (last)
                 break;
-            if (w > col->width && !right && t->screen) {
+            if (w > col->width && !right && t->screen && !art.n && !line) {
                 putchar ('\n');
                 tt_skip (t, r, c);
                 continue;
@@ -527,14 +528,13 @@ tt_json_row (struct tt *t, int r, int in, int joined)
         tt_name (t, c, 1, name, sizeof name);
         printf ("%*s\"%s\": ", in + 3, "", name);
         if (!v || !*v)
-            fputs ("null", stdout);
+            fputs (t->col[c].flags & TT_LIST ? "[]" : "null", stdout);
         else if (t->col[c].flags & TT_LINES) {
-            fputs ("[\n", stdout);
+            printf ("[\n%*s", in + 7, "");
             for (;;) {
                 size_t n = strcspn (v, "\n");
-                printf ("%*s", in + 7, "");
                 tt_json_text (v, n);
-                puts (v[n] ? "," : "");
+                fputs (v[n] ? ", " : "\n", stdout);
                 if (!v[n])
                     break;
                 v += n + 1;
