@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "which.debianutils",
+  "reference": "The expected output was recorded from the which.debianutils of Debian 13, debianutils 5.23.2.",
+  "coverage": [
+    "All options, wrong options, several names, paths, files that cannot be executed, a relative folder in PATH."
+  ],
+  "exclusions": [
+    "The path of the program itself in the usage line."
+  ],
+  "cases": [
+    {
+      "id": "calls",
+      "kind": "contract",
+      "purpose": "Names, options and statuses",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': which.debianutils: '* ]] && x=\"which.debianutils: ${x#*: which.debianutils: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nexport PATH=$PATH:/usr/bin:/bin TMPDIR=$PWD; d=$(mktemp -d); cd \"$d\"; mkdir a b 'c d'; for f in a/x b/x b/y 'c d/z w'; do printf x > \"$f\"; chmod +x \"$f\"; done; chmod -x b/y; mkdir a/y\nt() { s which.debianutils \"$@\" | sed \"s#$d#DIR#; s#^Usage: .*which#Usage: which#\"; }\nPATH=$PATH:$d/a:$d/b:$d/c\\ d:b; t x; t -a x; t -s x; t -s x none; t y; t x none 'z w'; t ./b/x a/x a; t; t -q x; t -sq x; t -- x; t - x; t -as x; t ''\nw=which.debianutils; [ \"$(type -t $w)\" = builtin ] || w=/usr/bin/$w; for p in : :: b: b:: :b ::b b/ \"\"; do echo \"[$p]\"; PATH=$p s $w -a x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "DIR/a/x\nrc:0\nDIR/a/x\nDIR/b/x\nb/x\nrc:0\nrc:0\nrc:1\nrc:1\nDIR/a/x\nDIR/c d/z w\nrc:1\n./b/x\na/x\nrc:1\nrc:1\nIllegal option -q\nUsage: which.debianutils [-as] args\nrc:2\nIllegal option -q\nrc:2\nDIR/a/x\nrc:0\nDIR/a/x\nrc:1\nrc:0\nrc:1\n[:]\nrc:1\n[::]\nrc:1\n[b:]\nb/x\nrc:0\n[b::]\nb/x\nrc:0\n[:b]\nb/x\nrc:0\n[::b]\nb/x\nrc:0\n[b/]\nb//x\nrc:0\n[]\nrc:1\n",
+      "stderr": "empty"
+    }
+  ]
+}

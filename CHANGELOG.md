@@ -98,6 +98,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.
 - Command `dpkg-split`: cut a Debian package into parts and put them together again.
 - Command `update-alternatives`: say which of several programs stands behind a common name.
+- Command `which.debianutils`: `which` under the name of the file in Debian's package.
 - Command `deb-systemd-helper`: enable, disable and mask units of systemd from the scripts of packages, with the same records as on Debian.
 - Command `start-stop-daemon`: start a program unless it runs already, see whether it runs, or end it.
 - Commands `dpkg-divert`, `dpkg-statoverride`, `dpkg-trigger` and `dpkg-realpath` for the files of Debian packages.
