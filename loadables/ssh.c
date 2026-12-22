@@ -12,6 +12,13 @@
  *     when a real SSH client is present in the image or host environment.
  */
 #include <config.h>
+/* Keys are read with the number and cipher functions of mbed TLS. */
+#ifndef MBEDTLS_ALLOW_PRIVATE_ACCESS
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS 1
+#endif
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1
+#endif
 #if defined (HAVE_UNISTD_H)
 # include <unistd.h>
 #endif
@@ -3182,30 +3189,6 @@ static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile
   return 127;
 }
 
-static int keygen_cmd (WORD_LIST *args)
-{
-  const char *type = "ed25519", *path = NULL, *w;
-  while ((w = next_word (&args)))
-    {
-      if ((!strcmp (w, "-t") || !strcmp (w, "-T")) && args) type = next_word (&args);
-      else if ((!strcmp (w, "-f") || !strcmp (w, "-o")) && args) path = next_word (&args);
-      else if (!path) path = w;
-    }
-  if (!path) { builtin_error ("keygen: [-t TYPE] -f PATH"); return EX_USAGE; }
-  char pub[512];
-  snprintf (pub, sizeof pub, "%s.pub", path);
-  FILE *f = fopen (path, "w");
-  if (!f) { builtin_error ("keygen: %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-  chmod (path, 0600);
-  fprintf (f, "BASHSSH-PRIVATE %s\n", type);
-  fclose (f);
-  f = fopen (pub, "w");
-  if (!f) { builtin_error ("keygen: %s: %s", pub, strerror (errno)); return EXECUTION_FAILURE; }
-  fprintf (f, "ssh-%s AAAABASHOSPHASE3 %s\n", type, path);
-  fclose (f);
-  return EXECUTION_SUCCESS;
-}
-
 /* Match an OpenSSH HashKnownHosts (|1|salt_b64|hash_b64) host-field
  * against `host`. `field` is the first whitespace-delimited token of
  * a known_hosts line that we've already classified as starting with
@@ -4863,7 +4846,7 @@ int ssh_builtin (WORD_LIST *list)
 #if BASHSSH_HAVE_LIBSSH
   /* The words of the older form come first; all else is the command line of
      the OpenSSH client. */
-  static const char *const verbs[] = { "keygen", "keyscan", "known-hosts", "connect", "exec", "run", "sftp", "forward",
+  static const char *const verbs[] = { "keyscan", "known-hosts", "connect", "exec", "run", "sftp", "forward",
     "shell", "close", "master", "master-check", "master-exit", NULL };
   int verb = 0;
   for (int i = 0; list && verbs[i]; i++)
@@ -4873,11 +4856,10 @@ int ssh_builtin (WORD_LIST *list)
       && !strcmp (list->next->next->word->word, "-S") && list->next->next->next && !list->next->next->next->next)
     verb = 1;
   if (!verb)
-    return sc_command (list, oc_run);
+    return sk_command (list, oc_run);
 #endif
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = next_word (&list);
-  if (!strcmp (cmd, "keygen")) return keygen_cmd (list);
   if (!strcmp (cmd, "keyscan")) return keyscan_cmd (list);
   if (!strcmp (cmd, "known-hosts")) return known_hosts_cmd (list);
   if (!strcmp (cmd, "connect")) return connect_cmd (list);

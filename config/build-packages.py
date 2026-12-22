@@ -424,12 +424,13 @@ def main():
             if f'{name}_struct' not in tools.defined(objects[0], dynamic=False):
                 # enable -f looks up NAME_struct; give it build.sh's table entry.
                 shim = work/'obj'/f'{name}-struct.c'
+                word = name.replace('-', '_')
                 shim.write_text(
                     '#include <config.h>\n#include "loadables.h"\n\n'
-                    f'extern int {name}_builtin (WORD_LIST *);\n'
-                    f'extern char * const {name}_doc[];\n\n'
-                    f'struct builtin {name}_struct = {{ {json.dumps(name)}, {name}_builtin, '
-                    f'BUILTIN_ENABLED, {name}_doc, {json.dumps(catalog[name], ensure_ascii=False)}, 0 }};\n')
+                    f'extern int {word}_builtin (WORD_LIST *);\n'
+                    f'extern char * const {word}_doc[];\n\n'
+                    f'struct builtin {word}_struct __asm__ ("\\"{name}_struct\\"") = {{ {json.dumps(name)}, {word}_builtin, '
+                    f'BUILTIN_ENABLED, {word}_doc, {json.dumps(catalog[name], ensure_ascii=False)}, 0 }};\n')
                 objects.append(shim.with_suffix('.o'))
                 run([tools.cc, *compile_flags, shim, '-o', objects[-1]])
             helpers, flags = helpers_for(ROOT, closure)

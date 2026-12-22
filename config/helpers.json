@@ -356,7 +356,16 @@
     },
     "ssh": {
       "helpers": [
-        "_libssh"
+        "_libssh",
+        "_mbedtls",
+        "_monocypher"
+      ]
+    },
+    "ssh-keygen": {
+      "helpers": [
+        "_libssh",
+        "_mbedtls",
+        "_monocypher"
       ]
     },
     "pkg": {

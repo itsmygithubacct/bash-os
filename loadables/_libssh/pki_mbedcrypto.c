@@ -305,7 +305,7 @@ static int bssh_mbed4_ecdsa_from_pk(mbedtls_ecdsa_context *ecdsa,
                                     mbedtls_pk_context *pk)
 {
     int rc;
-    unsigned char d[MAX_KEY_SIZE];
+    unsigned char d[MBEDTLS_ECP_MAX_BYTES];
     size_t d_len = 0;
     mbedtls_ecp_group_id gid;
     mbedtls_ecp_keypair keypair;
@@ -327,9 +327,11 @@ static int bssh_mbed4_ecdsa_from_pk(mbedtls_ecdsa_context *ecdsa,
         psa_status_t status = psa_export_key(pk->priv_id, d, sizeof(d), &d_len);
         if (status == PSA_SUCCESS) {
             rc = mbedtls_mpi_read_binary(&keypair.d, d, d_len);
-            if (rc != 0) {
-                goto out;
-            }
+        } else if (status == PSA_ERROR_BUFFER_TOO_SMALL) {
+            rc = -1;
+        }
+        if (rc != 0) {
+            goto out;
         }
     }
     rc = mbedtls_ecdsa_from_keypair(ecdsa, &keypair);

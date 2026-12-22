@@ -23,7 +23,9 @@
 #include "_mbedtls_base64.h"
 #include "_mbedtls_hmac_sha1.h"
 #include "_mbedtls_md5.h"
+#include "_mbedtls_sha1.h"
 #include "_mbedtls_sha256.h"
+#include "_mbedtls_sha512.h"
 
 #define SK_BLOB 16384
 
@@ -169,23 +171,35 @@ sk_parse_public (const char *text, unsigned char *blob, size_t room, const char 
 
 /* ---- fingerprints ---- */
 
+/* SK_SHA256 is 0 and SK_MD5 is 1, so that "whether MD5" will do as well. */
+enum sk_hash { SK_SHA256, SK_MD5, SK_SHA1, SK_SHA384, SK_SHA512, SK_HASHES };
+static const char *const sk_hashes[] __attribute__ ((unused)) = { "SHA256", "MD5", "SHA1", "SHA384", "SHA512" };
+
 static size_t
-sk_digest (const unsigned char *blob, size_t len, int md5, unsigned char out[32])
+sk_digest (const unsigned char *blob, size_t len, int hash, unsigned char out[64])
 {
-    if (md5) {
+    if (hash == SK_MD5) {
         mbedtls_md5 (blob, len, out);
         return 16;
+    }
+    if (hash == SK_SHA1) {
+        mbedtls_sha1 (blob, len, out);
+        return 20;
+    }
+    if (hash == SK_SHA384 || hash == SK_SHA512) {
+        mbedtls_sha512 (blob, len, out, hash == SK_SHA384);
+        return hash == SK_SHA384 ? 48 : 64;
     }
     mbedtls_sha256 (blob, len, out, 0);
     return 32;
 }
 
 static char *
-sk_fingerprint (const unsigned char *blob, size_t len, int md5)
+sk_fingerprint (const unsigned char *blob, size_t len, int hash)
 {
-    unsigned char sum[32];
-    size_t n = sk_digest (blob, len, md5, sum);
-    if (md5) {
+    unsigned char sum[64];
+    size_t n = sk_digest (blob, len, hash, sum);
+    if (hash == SK_MD5) {
         char text[4 + 16 * 3 + 1] = "MD5";
         for (size_t i = 0; i < n; i++)
             sprintf (text + 3 + i * 3, ":%02x", sum[i]);
@@ -193,7 +207,7 @@ sk_fingerprint (const unsigned char *blob, size_t len, int md5)
     }
     char *code = sk_encode (sum, n);
     code[strcspn (code, "=")] = '\0';
-    char *text = sk_fmt ("SHA256:%s", code);
+    char *text = sk_fmt ("%s:%s", sk_hashes[hash], code);
     free (code);
     return text;
 }
@@ -201,13 +215,13 @@ sk_fingerprint (const unsigned char *blob, size_t len, int md5)
 /* The picture of a fingerprint: a walk over 17 by 9 squares, two bits a
    step, that counts the visits to each. */
 static char *
-sk_picture (const unsigned char *blob, size_t len, int md5)
+sk_picture (const unsigned char *blob, size_t len, int hash)
 {
     enum { WIDE = 17, HIGH = 9 };
     static const char marks[] = " .o+=*BOX@%&#/^SE";
     const int last = sizeof marks - 2;
-    unsigned char sum[32], seen[WIDE][HIGH] = { { 0 } };
-    size_t n = sk_digest (blob, len, md5, sum);
+    unsigned char sum[64], seen[WIDE][HIGH] = { { 0 } };
+    size_t n = sk_digest (blob, len, hash, sum);
     int x = WIDE / 2, y = HIGH / 2;
     for (size_t i = 0; i < n * 4; i++) {
         int step = sum[i / 4] >> i % 4 * 2;
@@ -224,7 +238,7 @@ sk_picture (const unsigned char *blob, size_t len, int md5)
     const char *name = algorithm ? sk_name (algorithm) : "UNKNOWN";
     if (snprintf (title[0], sizeof title[0], "[%s %d]", name, sk_bits (blob, len)) > WIDE)
         snprintf (title[0], sizeof title[0], "[%s]", name);
-    strcpy (title[1], md5 ? "[MD5]" : "[SHA256]");
+    snprintf (title[1], sizeof title[1], "[%s]", sk_hashes[hash]);
     free (algorithm);
     for (int row = -1; row <= HIGH; row++) {
         if (row < 0 || row == HIGH) {
@@ -485,7 +499,7 @@ sk_ask (const char *question, int flags)
         quiet.c_lflag &= ~(ECHO | ECHONL);
         tcsetattr (in, TCSAFLUSH, &quiet);
     }
-    dprintf (out, "%s%s", opened >= 0 ? "\r" : "", question);
+    dprintf (out, "%s%s", opened >= 0 && !(flags & SK_STDIN) ? "\r" : "", question);
     char text[1024];
     size_t at = 0;
     int end = 0;
@@ -529,6 +543,57 @@ sk_forget (char *secret)
         explicit_bzero (secret, strlen (secret));
         free (secret);
     }
+}
+
+/* ---- running as a builtin ---- */
+
+#include "child-wait.h"
+#include "trap.h"
+
+/* Run WORK on the words. A child does it, so that ^C ends it and not the
+   shell; a process that the shell started for this command alone does it
+   itself, so that a signal to it reaches the command. */
+static int
+sk_command (WORD_LIST *list, int (*work) (WORD_LIST *, int))
+{
+    static const int numbers[] = { SIGHUP, SIGINT, SIGTERM, SIGQUIT, SIGTSTP };
+    enum { COUNT = sizeof numbers / sizeof *numbers };
+    struct sigaction before[COUNT], usual = { .sa_handler = SIG_DFL };
+    int changed[COUNT] = { 0 };
+    int here = subshell_environment & (SUBSHELL_ASYNC | SUBSHELL_PIPE) || find_variable ("BASHOS_SHIM_COMMAND");
+    bos_child_wait guard;
+    fflush (stdout);
+    if (!here && bos_child_wait_begin (&guard) < 0) {
+        builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    pid_t pid = here ? 0 : fork ();
+    if (!pid) {
+        if (!here)
+            bos_child_wait_child (&guard);
+        for (int i = 0; i < COUNT; i++)
+            if (!sigaction (numbers[i], NULL, &before[i]) && before[i].sa_handler != SIG_IGN &&
+                !(here && signal_is_trapped (numbers[i])))
+                changed[i] = !sigaction (numbers[i], &usual, NULL);
+        struct sigaction child;
+        sigaction (SIGCHLD, &usual, &child);
+        int status = work (list, !here);
+        sigaction (SIGCHLD, &child, NULL);
+        for (int i = 0; i < COUNT; i++)
+            if (changed[i])
+                sigaction (numbers[i], &before[i], NULL);
+        if (!here)
+            _exit (status);
+        return status;
+    }
+    int status = 1 << 8;
+    if (pid < 0)
+        builtin_error ("fork: %s", strerror (errno));
+    else
+        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    bos_child_wait_end (&guard);
+    return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
 }
 
 #endif

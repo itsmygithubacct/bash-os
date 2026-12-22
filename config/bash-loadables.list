@@ -371,6 +371,7 @@ index|index
 pack|pack
 git|git plumbing: objects, refs, config
 ssh|ssh [OPTION]... [USER@]HOST [COMMAND [ARG]...]
+ssh-keygen|ssh-keygen [OPTION]... [FILE]...
 pkg|pkg
 uv|uv [UV-ARGS ...]
 ntp|ntp

@@ -377,23 +377,33 @@ oc_in_list (const char *name, size_t n, const char *list)
     return 0;
 }
 
-/* The names of LIST that are in ALL; those missing are left out, or make the
-   result NULL when STRICT. */
+/* The names of LIST that are in ALL, each once. With STRICT a name that is not
+   there makes it NULL; with STRICT 2 a name may be a pattern,
+   and with 3 one that takes no certificates. */
 static char *
 oc_filter (const char *list, const char *all, int strict)
 {
     char *out = sk_fmt ("%s", "");
     for (const char *p = list; *p; p += strcspn (p, ","), p += *p == ',') {
         size_t n = strcspn (p, ",");
-        int known = oc_in_list (p, n, all);
+        int pattern = strict >= 2 && strcspn (p, "*?") < n, known = 0;
+        for (const char *q = pattern ? all : p; *q; q += strcspn (q, ","), q += *q == ',') {
+            size_t k = strcspn (q, ",");
+            char *name = sk_dup (q, k);
+            int fits = pattern ? sk_glob (name, p, n) && !(strict == 3 && sk_is_cert (name)) : oc_in_list (q, k, all);
+            free (name);
+            known |= fits;
+            if (fits && !oc_in_list (q, k, out)) {
+                char *more = sk_fmt ("%s%s%.*s", out, *out ? "," : "", (int) k, q);
+                free (out);
+                out = more;
+            }
+            if (!pattern)
+                break;
+        }
         if (strict && !known) {
             free (out);
             return NULL;
-        }
-        if (known && !oc_in_list (p, n, out)) {
-            char *more = sk_fmt ("%s%s%.*s", out, *out ? "," : "", (int) n, p);
-            free (out);
-            out = more;
         }
     }
     return out;
@@ -1001,7 +1011,8 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
     case OK_NAMES: {
         int less = *word == '-' && key != O_GSSAPIKexAlgorithms;
         const char *plain = word + (less || *word == '+' || *word == '^');
-        char *known = less ? sk_fmt ("%s", "") : oc_filter (plain, oc_all_names (key), 1);
+        char *known = less ? sk_fmt ("%s", "") : oc_filter (plain, oc_all_names (key), key == O_Ciphers || key == O_MACs ||
+                                                      key == O_KexAlgorithms || key == O_GSSAPIKexAlgorithms ? 1 : key == O_CASignatureAlgorithms ? 3 : 2);
         if (!known || (!*plain && !less)) {
             if (key == O_KexAlgorithms || key == O_GSSAPIKexAlgorithms) {
                 const char *p = plain;
@@ -1015,8 +1026,10 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                    key == O_MACs ? oc_wrong (at, "Bad SSH2 MAC spec '%s'.", word) :
                    oc_wrong (at, "Bad key types '%s'.", word);
         }
+        char *whole = less ? sk_fmt ("%s", word) : sk_fmt ("%.*s%s", (int) (plain - word), word, known);
+        value = oc_combine (whole, o->usual);
+        free (whole);
         free (known);
-        value = oc_combine (word, o->usual);
         break;
     }
     case OK_OTHER:

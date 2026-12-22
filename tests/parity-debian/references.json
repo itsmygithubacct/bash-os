@@ -546,7 +546,8 @@
       "loadables": [
         "sftp",
         "scp",
-        "ssh"
+        "ssh",
+        "ssh-keygen"
       ],
       "kind": "cli",
       "packages": [

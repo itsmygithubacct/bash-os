@@ -22,6 +22,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `openssl` with `dgst`, `enc`, `base64`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `list` and `version`, and the names of digests and ciphers as commands, as on Debian. For keys it has `genrsa`, `genpkey`, `rsa`, `pkey`, `ec`, `ecparam` and `pkeyutl`, and `dgst` signs and verifies. The commands for certificates and connections are not there yet.
 - Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
+- Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.
+- `ssh` logs in with certificates of users, found beside a key or named by `CertificateFile`, and tries keys in the order of OpenSSH. With `IdentitiesOnly` it offers no other keys of the agent. It reads encrypted RSA and ECDSA keys in every format of OpenSSH, and the lists of key types take patterns such as `ssh-*`.
 - `nc` takes the options of Debian's nc, such as `nc -z HOST PORT`, `nc -l PORT`, `-u`, `-U`, `-k`, `-N`, `-w` and proxies. The words `connect`, `listen` and `scan` still work; any other first word is now a host name.
 - Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
 - Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.
@@ -68,6 +70,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `ssh keygen` no longer writes a made-up key: the word is a host name now, and `ssh-keygen` makes real keys.
 - `tar -c` writes GNU's archive format when no `--format` is given, as GNU tar does: long names, numbers that do not fit and sparse members (`-S`) are stored its way. `--acls` chooses the posix format. `--format=ustar` and `v7` refuse `-S`, `--acls` and times they cannot hold.
 - `dircolors` has the names and colours of Debian's database, so `LS_COLORS` is the same.
 - `tar` does not detect the compression of an archive on standard input: it names the option to use, as GNU tar does.

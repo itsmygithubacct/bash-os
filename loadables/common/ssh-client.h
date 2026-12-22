@@ -21,6 +21,7 @@
 #include "ssh-config.h"
 #include "child-wait.h"
 #include "command-run.h"
+#include "ssh-private.h"
 #include "gai-text.h"
 
 /* The headers with these need the configuration of libssh itself. */
@@ -87,7 +88,7 @@ static struct {
     int control;                        /* the socket for other ssh */
     char *control_path;
     int input;                          /* the shell's own, put aside; -1: none, -2: not moved */
-    int raw, forked, left, next_id, no_passwords, asked;
+    int raw, forked, left, next_id, no_passwords, usual_files, asked;
     struct termios before;
     long long last_heard, idle_since;
     struct ssh_counter_struct sent, heard;
@@ -804,6 +805,8 @@ sc_tried (int result)
         sc_lost ();
     if (result == SSH_AUTH_PARTIAL)
         oc_say (OC_VERBOSE, "Authenticated using \"%s\" with partial success.", "publickey");
+    if (result != SSH_AUTH_ERROR)
+        oc_say (OC_DEBUG, "Authentications that can continue: %s", sc_methods (ssh_userauth_list (sc.session, NULL)));
     return 0;
 }
 
@@ -824,114 +827,213 @@ sc_private_file (const char *path)
     return 0;
 }
 
-/* Whether the file is a private key that only a passphrase opens. */
+/* Read a private key. One that needs a passphrase, or another, is SP_PASSPHRASE. */
 static int
-sc_is_locked (const char *path)
+sc_load_key (const char *path, const char *passphrase, ssh_key *private)
 {
-    static char data[SK_BLOB];
-    static unsigned char blob[SK_BLOB];
-    FILE *f = fopen (path, "re");
-    size_t n = f ? fread (data, 1, sizeof data - 1, f) : 0;
-    if (f)
-        fclose (f);
-    data[n] = '\0';
-    char *p = strstr (data, "-----BEGIN ");
-    if (!p)
-        return 0;
-    if (strncmp (p, "-----BEGIN OPENSSH PRIVATE " "KEY-----", 35))
-        return strstr (p, "ENCRYPTED") != NULL;
-    p += 35;
-    size_t k = 0;
-    for (char *q = p; *q && *q != '-'; q++)
-        if (!isspace ((unsigned char) *q))
-            p[k++] = *q;
-    size_t len = sk_decode (p, k / 4 * 4 > 256 ? 256 : k / 4 * 4, blob, sizeof blob), at = 15;
-    const unsigned char *cipher = len > 15 ? sk_field (blob, len, &at, &n) : NULL;
-    int locked = cipher && !(n == 4 && !memcmp (cipher, "none", 4));
-    explicit_bzero (data, sizeof data);
-    explicit_bzero (blob, sizeof blob);
-    return locked;
+    struct sp_bytes text = { 0 };
+    struct sp_key key = { 0 };
+    int error = sp_read_file (path, &text) ? SP_ERRNO : sp_read_private ((char *) text.p, passphrase, &key);
+    if (!error && !(*private = sp_for_libssh (&key)))
+        error = SP_CRYPTO;
+    int saved = errno;
+    sp_drop (&text);
+    sp_key_drop (&key);
+    errno = saved;
+    return error;
 }
 
-static int
-sc_try_file (const char *text, int given)
+/* A key that may open the session: from a file, from a file named by
+   CertificateFile, or from the agent. */
+struct sc_identity {
+    struct sc_identity *next;
+    char *name;                 /* the path, or the comment in the agent */
+    ssh_key key;                /* the public half or certificate, NULL when not known */
+    ssh_key stored;             /* the same as the agent has it */
+    struct sp_bytes blob;       /* what KEY is made from */
+    int given, listed;          /* named by the user; by CertificateFile */
+};
+
+int ssh_agent_is_running (ssh_session session);
+ssh_key ssh_agent_get_first_ident (ssh_session session, char **comment);
+ssh_key ssh_agent_get_next_ident (ssh_session session, char **comment);
+int bssh_userauth_agent_key (ssh_session session, const char *username, ssh_key pubkey, ssh_key signer);
+
+static struct sc_identity *sc_files;
+
+static struct sc_identity **
+sc_end (struct sc_identity **at)
 {
-    char *path = oc_path (text), *public = sk_fmt ("%s.pub", path), *question = NULL, *mark = NULL;
-    ssh_key key = NULL, private = NULL;
-    int in = 0;
-    if (!strcasecmp (text, "none") || access (path, F_OK))
-        goto done;
-    /* The public half first: a key that the server does not take needs no
-       passphrase. */
-    if (ssh_pki_import_pubkey_file (public, &key) != SSH_OK)
-        key = NULL;
-    if (!key && ssh_pki_import_pubkey_file (path, &key) != SSH_OK)
-        key = NULL;
-    if (key) {
-        char *code = NULL;
+    while (*at)
+        at = &(*at)->next;
+    return at;
+}
+
+static char *
+sc_type (const struct sc_identity *id)
+{
+    return sk_algorithm (id->blob.p, id->blob.n);
+}
+
+/* The number that OpenSSH gives the type of a key. */
+static int
+sc_type_number (const struct sc_identity *id)
+{
+    static const char *const names[] = { "RSA", "DSA", "ECDSA", "ED25519", "RSA-CERT", "DSA-CERT", "ECDSA-CERT", "ED25519-CERT",
+        "ECDSA-SK", "ECDSA-SK-CERT", "ED25519-SK", "ED25519-SK-CERT" };
+    char *type = id->blob.n ? sc_type (id) : NULL;
+    int number = -1;
+    for (int i = 0; type && i < 12; i++)
+        if (!strcmp (sk_name (type), names[i]))
+            number = i;
+    free (type);
+    return number;
+}
+
+static void
+sc_forget_identity (struct sc_identity *id)
+{
+    ssh_key_free (id->key);
+    ssh_key_free (id->stored);
+    sp_drop (&id->blob);
+    free (id->name);
+    free (id);
+}
+
+/* Make the key of libssh from the blob. */
+static void
+sc_import (struct sc_identity *id)
+{
+    ssh_string text = id->blob.n ? ssh_string_from_data (id->blob.p, id->blob.n) : NULL;
+    char *type = text ? sc_type (id) : NULL;
+    if (type && (sk_is_cert (type) ? ssh_pki_import_cert_blob (text, &id->key) : ssh_pki_import_pubkey_blob (text, &id->key)) != SSH_OK)
+        id->key = NULL;
+    ssh_string_free (text);
+    free (type);
+}
+
+/* Read the public half of the key PATH, from PATH.pub or PATH. */
+static struct sc_identity *
+sc_read_identity (const char *path)
+{
+    struct sc_identity *id = xmalloc (sizeof *id);
+    memset (id, 0, sizeof *id);
+    id->name = sk_fmt ("%s", path);
+    for (int i = 0; i < 2 && !id->blob.n; i++) {
+        char *name = sk_fmt ("%s%s", path, i ? "" : ".pub");
+        struct sp_bytes text = { 0 };
         static unsigned char blob[SK_BLOB];
-        if (oc.level >= OC_DEBUG && ssh_pki_export_pubkey_base64 (key, &code) == SSH_OK) {
-            size_t len = sk_decode (code, strlen (code), blob, sizeof blob);
-            char *type = sk_algorithm (blob, len), *print = sk_fingerprint (blob, len, 0);
-            mark = sk_fmt ("%s %s%s", sk_name (type), print, given ? " explicit" : "");
-            ssh_string_free_char (code);
-            free (type);
-            free (print);
-        }
-        oc_say (OC_DEBUG, "Offering public key: %s %s", path, mark ? mark : "");
-        int result = ssh_userauth_try_publickey (sc.session, NULL, key);
-        sc_show_banner ();
-        if (result != SSH_AUTH_SUCCESS) {
-            sc_tried (result);
-            goto done;
-        }
-        oc_say (OC_DEBUG, "Server accepts key: %s %s", path, mark ? mark : "");
-    } else
-        oc_say (OC_DEBUG, "Trying private key: %s", path);
-    if (!sc_private_file (path))
-        goto done;
-    if (access (path, R_OK)) {
-        oc_say (OC_ERROR, "Load key \"%s\": %s", path, strerror (errno));
-        goto done;
+        const char *rest;
+        if (!sp_read_file (name, &text))
+            for (char *line = (char *) text.p; line && *line && !id->blob.n;) {
+                char *end = strchr (line, '\n');
+                if (end)
+                    *end = '\0';
+                size_t n = *line == '#' ? 0 : sk_parse_public (line, blob, sizeof blob, &rest);
+                if (n && sp_check_public (blob, n) == SP_OK)
+                    sp_put (&id->blob, blob, n);
+                line = end ? end + 1 : NULL;
+            }
+        sp_drop (&text);
+        free (name);
     }
-    int locked = sc_is_locked (path), loaded = 0;
-    if (!locked) {
-        loaded = ssh_pki_import_privkey_file (path, NULL, NULL, NULL, &private) == SSH_OK;
-        if (!loaded) {
-            oc_say (OC_ERROR, "Load key \"%s\": %s", path, key && !access (public, F_OK) ? "invalid format" : "error in libcrypto");
-            goto done;
+    sc_import (id);
+    return id;
+}
+
+/* Whether the certificate is one for users: after the name and the key come
+   a serial number and the kind. */
+static int
+sc_for_users (const struct sc_identity *id)
+{
+    char *type = sc_type (id);
+    size_t n = 0;
+    const unsigned char *last = sp_string (id->blob.p, id->blob.n, !strncmp (type, "ssh-ed25519", 11) ? 2 : 3, &n);
+    int good = last && last + n + 12 <= id->blob.p + id->blob.n && sp_number (last + n + 8, 4) == 1;
+    free (type);
+    return good;
+}
+
+/* Take ID into the list of files if it is a certificate. */
+static void
+sc_take_certificate (struct sc_identity *id, const char *path)
+{
+    char *type = id->blob.n ? sc_type (id) : NULL;
+    if (type && sk_is_cert (type)) {
+        *sc_end (&sc_files) = id;
+        id = NULL;
+    } else if (type)
+        oc_say (OC_DEBUG, "load_public_identity_files: key %s type %s is not a certificate", path, sk_name (type));
+    free (type);
+    if (id)
+        sc_forget_identity (id);
+}
+
+/* Read what there is of the keys that the configuration names. */
+static void
+sc_read_identities (void)
+{
+    const struct oc_values *files = &oc.value[O_IdentityFile], *certificates = &oc.value[O_CertificateFile];
+    for (struct sc_identity *id = sc_files, *next; id; id = next) {
+        next = id->next;
+        sc_forget_identity (id);
+    }
+    sc_files = NULL;
+    for (int i = 0; i < files->n; i++) {
+        const char *text = files->v[i];
+        if (!strcasecmp (text, "none"))
+            continue;
+        char *path = oc_path (text);
+        struct sc_identity *id = sc_read_identity (path);
+        id->given = !sc.usual_files;
+        oc_say (OC_DEBUG, "identity file %s type %d", path, sc_type_number (id));
+        *sc_end (&sc_files) = id;
+        if (!certificates->n) {
+            char *beside = sk_fmt ("%s-cert", path);
+            id = sc_read_identity (beside);
+            id->given = !sc.usual_files;
+            oc_say (OC_DEBUG, "identity file %s type %d", beside, sc_type_number (id));
+            free (id->name);
+            id->name = sk_fmt ("%s", path);
+            sc_take_certificate (id, beside);
+            free (beside);
         }
+        free (path);
     }
-    question = sk_fmt ("Enter passphrase for key '%s': ", path);
-    for (int i = 0; !loaded && i < atoi (oc_get (O_NumberOfPasswordPrompts)); i++) {
-        char *secret = oc_is (O_BatchMode, "yes") ? NULL : sk_ask (question, 0);
-        if (!secret || !*secret) {
-            sk_forget (secret);
-            break;
-        }
-        loaded = ssh_pki_import_privkey_file (path, secret, NULL, NULL, &private) == SSH_OK;
-        sk_forget (secret);
+    for (int i = 0; i < certificates->n; i++) {
+        if (!strcasecmp (certificates->v[i], "none"))
+            continue;
+        char *path = oc_path (certificates->v[i]);
+        struct sc_identity *id = sc_read_identity (path);
+        id->given = id->listed = 1;
+        oc_say (OC_DEBUG, "certificate file %s type %d", path, sc_type_number (id));
+        sc_take_certificate (id, path);
+        free (path);
     }
-    if (loaded) {
-        int result = ssh_userauth_publickey (sc.session, NULL, private);
-        sc_show_banner ();
-        in = sc_tried (result);
-    }
-done:
-    free (mark);
-    free (question);
-    free (path);
-    free (public);
-    ssh_key_free (key);
-    ssh_key_free (private);
-    return in;
+}
+
+/* Move ID from the list FROM to the end of TO. */
+static void
+sc_move_identity (struct sc_identity **from, struct sc_identity *id, struct sc_identity **to)
+{
+    while (*from != id)
+        from = &(*from)->next;
+    *from = id->next;
+    id->next = NULL;
+    *sc_end (to) = id;
 }
 
 static int
-sc_try_keys (void)
+sc_same_blob (const struct sp_bytes *a, const struct sp_bytes *b)
 {
-    static const char *const usual[] = { "~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ecdsa_sk", "~/.ssh/id_ed25519",
-        "~/.ssh/id_ed25519_sk", NULL };
+    return a->n == b->n && !memcmp (a->p, b->p, a->n);
+}
+
+/* Ask the agent for its keys. Those that are in FILES too go to CHOSEN, the
+   others to OTHERS. */
+static void
+sc_ask_agent (struct sc_identity **files, struct sc_identity **chosen, struct sc_identity **others)
+{
     const char *agent = oc_get (O_IdentityAgent);
     if (!agent || !strcmp (agent, "SSH_AUTH_SOCK"))
         agent = getenv ("SSH_AUTH_SOCK");
@@ -939,18 +1041,232 @@ sc_try_keys (void)
         agent = NULL;
     else if (*agent == '$')
         agent = getenv (agent + 1);
-    if (agent && *agent && !access (agent, F_OK)) {
-        ssh_options_set (sc.session, SSH_OPTIONS_IDENTITY_AGENT, agent);
-        int result = ssh_userauth_agent (sc.session, NULL);
-        sc_show_banner ();
-        if (sc_tried (result))
-            return 1;
+    if (!agent || !*agent || access (agent, F_OK))
+        return;
+    ssh_options_set (sc.session, SSH_OPTIONS_IDENTITY_AGENT, agent);
+    if (!ssh_agent_is_running (sc.session))
+        return;
+    char *comment = NULL;
+    int count = 0;
+    struct sc_identity *all = NULL;
+    for (ssh_key key = ssh_agent_get_first_ident (sc.session, &comment); key; key = ssh_agent_get_next_ident (sc.session, &comment)) {
+        struct sc_identity *id = xmalloc (sizeof *id);
+        memset (id, 0, sizeof *id);
+        id->name = sk_fmt ("%s", comment ? comment : "");
+        ssh_string_free_char (comment);
+        comment = NULL;
+        id->stored = key;
+        ssh_string text = NULL;
+        if (ssh_pki_export_pubkey_blob (key, &text) == SSH_OK)
+            sp_put (&id->blob, ssh_string_data (text), ssh_string_len (text));
+        ssh_string_free (text);
+        sc_import (id);
+        *sc_end (&all) = id;
+        count++;
     }
-    const struct oc_values *v = &oc.value[O_IdentityFile];
-    for (int i = 0; v->n ? i < v->n : usual[i] != NULL; i++)
-        if (sc_try_file (v->n ? v->v[i] : usual[i], v->n))
-            return 1;
-    return 0;
+    if (count)
+        oc_say (OC_DEBUG, "get_agent_identities: agent returned %d keys", count);
+    while (all) {
+        struct sc_identity *id = all, *same = *files;
+        while (same && !sc_same_blob (&same->blob, &id->blob))
+            same = same->next;
+        if (same) {
+            sc_move_identity (files, same, chosen);
+            ssh_key_free (same->stored);
+            same->stored = id->stored;
+            id->stored = NULL;
+            all = id->next;
+            sc_forget_identity (id);
+        } else
+            sc_move_identity (&all, id, others);
+    }
+}
+
+/* Whether PubkeyAcceptedAlgorithms has a signature for this key. */
+static int
+sc_accepted (const struct sc_identity *id)
+{
+    char *type = id->blob.n ? sc_type (id) : NULL, *list = oc_combine (oc_get (O_PubkeyAcceptedAlgorithms), OC_KEYS);
+    int good = !type || sk_match_list (type, list, strlen (list)) == 1;
+    if (type && !strncmp (type, "ssh-rsa", 7))
+        for (int bits = 256; bits <= 512 && !good; bits += 256) {
+            char *name = sk_fmt ("rsa-sha2-%d%s", bits, type + 7);
+            good = sk_match_list (name, list, strlen (list)) == 1;
+            free (name);
+        }
+    if (!good)
+        oc_say (OC_DEBUG, "Skipping %s key %s - corresponding algorithm not in PubkeyAcceptedAlgorithms", type, id->name);
+    free (type);
+    free (list);
+    return good;
+}
+
+/* The keys to try, in the order of OpenSSH: certificates that were named,
+   files that the agent has too, the rest of the agent, the rest of the files. */
+static struct sc_identity *
+sc_choose_identities (void)
+{
+    struct sc_identity *files = sc_files, *chosen = NULL, *others = NULL;
+    sc_files = NULL;
+    for (struct sc_identity *id = files, *next; id; id = next) {
+        next = id->next;
+        char *type = id->blob.n ? sc_type (id) : NULL;
+        if (type && sk_is_cert (type) && !sc_for_users (id)) {
+            oc_say (OC_DEBUG, "pubkey_prepare: ignoring certificate %s: not a user certificate", id->name);
+            struct sc_identity *out = NULL;
+            sc_move_identity (&files, id, &out);
+            sc_forget_identity (out);
+        } else if (id->listed)
+            sc_move_identity (&files, id, &chosen);
+        free (type);
+    }
+    sc_ask_agent (&files, &chosen, &others);
+    if (!oc_is (O_IdentitiesOnly, "yes")) {
+        *sc_end (&chosen) = others;
+        others = NULL;
+    }
+    *sc_end (&chosen) = files;
+    for (struct sc_identity *id = others, *next; id; id = next) {
+        next = id->next;
+        sc_forget_identity (id);
+    }
+    for (struct sc_identity *id = chosen, *next; id; id = next) {
+        next = id->next;
+        if (!sc_accepted (id)) {
+            struct sc_identity *out = NULL;
+            sc_move_identity (&chosen, id, &out);
+            sc_forget_identity (out);
+        }
+    }
+    return chosen;
+}
+
+/* How messages name ID: file, type, fingerprint and origin. */
+static char *
+sc_describe (const struct sc_identity *id)
+{
+    if (!id->blob.n)
+        return sk_fmt ("%s ", id->name);
+    struct sp_bytes plain = { 0 };
+    sp_plain (id->blob.p, id->blob.n, &plain);
+    char *type = sc_type (id), *print = sk_fingerprint (plain.p, plain.n, 0);
+    char *text = sk_fmt ("%s %s %s%s%s", id->name, sk_name (type), print, id->given ? " explicit" : "", id->stored ? " agent" : "");
+    free (type);
+    free (print);
+    sp_drop (&plain);
+    return text;
+}
+
+/* Read the private key of ID, asking for its passphrase. */
+static ssh_key
+sc_open_identity (const struct sc_identity *id)
+{
+    const char *path = id->name;
+    struct stat st;
+    ssh_key private = NULL;
+    if (stat (path, &st)) {
+        oc_say (id->given ? OC_INFO : OC_DEBUG3, "no such identity: %s: %s", path, strerror (errno));
+        return NULL;
+    }
+    if (!sc_private_file (path))
+        return NULL;
+    int error = sc_load_key (path, "", &private);
+    if (error && error != SP_PASSPHRASE) {
+        oc_say (OC_ERROR, "Load key \"%s\": %s", path, error == SP_CRYPTO && id->key ? "invalid format" : sp_error_text (error));
+        return NULL;
+    }
+    char *question = sk_fmt ("Enter passphrase for key '%s': ", path);
+    for (int i = 0; error && i < atoi (oc_get (O_NumberOfPasswordPrompts)); i++) {
+        char *secret = oc_is (O_BatchMode, "yes") ? NULL : sk_ask (question, 0);
+        if (!secret || !*secret) {
+            sk_forget (secret);
+            break;
+        }
+        error = sc_load_key (path, secret, &private);
+        sk_forget (secret);
+    }
+    free (question);
+    if (error)
+        return NULL;
+    if (id->key && ssh_key_cmp (id->key, private, SSH_KEY_CMP_PUBLIC)) {
+        oc_say (OC_ERROR, "identity_sign: private key %s contents do not match public", path);
+        ssh_key_free (private);
+        return NULL;
+    }
+    return private;
+}
+
+/* Try the key ID of the list ALL. */
+static int
+sc_try_identity (struct sc_identity *all, struct sc_identity *id)
+{
+    const struct sc_identity *with = id;
+    char *mark = sc_describe (id);
+    int result = SSH_AUTH_DENIED;
+    if (!id->key)
+        oc_say (OC_DEBUG, "Trying private key: %s", id->name);
+    else {
+        oc_say (OC_DEBUG, "Offering public key: %s", mark);
+        result = ssh_userauth_try_publickey (sc.session, NULL, id->key);
+        sc_show_banner ();
+        if (result != SSH_AUTH_SUCCESS) {
+            free (mark);
+            return sc_tried (result);
+        }
+        oc_say (OC_DEBUG, "Server accepts key: %s", mark);
+        char *type = sc_type (id);
+        /* A certificate is signed for with the key it belongs to. */
+        if (sk_is_cert (type) && !id->stored) {
+            struct sp_bytes plain = { 0 };
+            sp_plain (id->blob.p, id->blob.n, &plain);
+            for (with = all; with && !sc_same_blob (&with->blob, &plain); with = with->next)
+                ;
+            sp_drop (&plain);
+            if (!with) {
+                oc_say (OC_DEBUG, "sign_and_send_pubkey: no separate private key for certificate \"%s\"", id->name);
+                with = id;
+            }
+        }
+        free (type);
+    }
+    free (mark);
+    if (with->stored) {
+        result = bssh_userauth_agent_key (sc.session, NULL, id->key, with->stored);
+        if (result == SSH_AUTH_ERROR && ssh_is_connected (sc.session)) {
+            char *type = sc_type (id);
+            oc_say (OC_ERROR, "sign_and_send_pubkey: signing failed for %s \"%s\" from agent: agent refused operation", sk_name (type),
+                    id->name);
+            free (type);
+        }
+    } else {
+        ssh_key private = sc_open_identity (with);
+        if (!private)
+            return 0;
+        char *type = id->key ? sc_type (id) : NULL;
+        if (!type || !sk_is_cert (type) || ssh_pki_copy_cert_to_privkey (id->key, private) == SSH_OK)
+            result = ssh_userauth_publickey (sc.session, NULL, private);
+        free (type);
+        ssh_key_free (private);
+    }
+    sc_show_banner ();
+    return sc_tried (result);
+}
+
+static int
+sc_try_keys (void)
+{
+    struct sc_identity *all = sc_choose_identities ();
+    int in = 0;
+    for (struct sc_identity *id = all; id; id = id->next) {
+        char *mark = sc_describe (id);
+        oc_say (OC_DEBUG, "Will attempt key: %s", mark);
+        free (mark);
+    }
+    for (struct sc_identity *id = all; id && !in; id = id->next)
+        in = sc_try_identity (all, id);
+    /* A server may ask for a second key. */
+    sc_files = all;
+    return in;
 }
 
 static int
@@ -1042,8 +1358,10 @@ sc_log_in (void)
                 sc_lost ();
         }
     }
-    if (!in)
+    if (!in) {
+        oc_say (OC_DEBUG, "No more authentication methods to try.");
         oc_die ("%s@%s: Permission denied (%s).", oc.user, oc.host, sc_methods (methods));
+    }
     oc_say (OC_VERBOSE, "Authenticated to %s ([%s]:%d) using \"%s\".", oc.host, sc.address, sc.port, with);
 }
 
@@ -2819,7 +3137,8 @@ sc_canonicalize (void)
 static void
 sc_settle (void)
 {
-    if (!oc.value[O_IdentityFile].n) {
+    sc.usual_files = !oc.value[O_IdentityFile].n;
+    if (sc.usual_files) {
         static const char *const usual[] = { "id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss" };
         for (size_t i = 0; i < sizeof usual / sizeof *usual; i++) {
             char *path = sk_fmt ("~/.ssh/%s", usual[i]);
@@ -2896,7 +3215,7 @@ sc_prepare (void)
     };
     if (libssh_ensure_initialized () < 0 || !(sc.session = ssh_new ()))
         oc_die ("cannot start libssh");
-    bool no = false, only = oc_is (O_IdentitiesOnly, "yes");
+    bool no = false;
     int off = 0, strict = 1, bits = atoi (oc_get (O_RequiredRSASize));
     unsigned port = oc.port;
     ssh_options_set (sc.session, SSH_OPTIONS_PROCESS_CONFIG, &no);
@@ -2908,20 +3227,10 @@ sc_prepare (void)
     ssh_options_set (sc.session, SSH_OPTIONS_STRICTHOSTKEYCHECK, &strict);
     ssh_options_set (sc.session, SSH_OPTIONS_GLOBAL_KNOWNHOSTS, "/dev/null");
     ssh_options_set (sc.session, SSH_OPTIONS_KNOWNHOSTS, "/dev/null");
-    ssh_options_set (sc.session, SSH_OPTIONS_IDENTITIES_ONLY, &only);
     ssh_options_set (sc.session, SSH_OPTIONS_IDENTITY_AGENT, "/nonexistent/agent");
     ssh_options_set (sc.session, SSH_OPTIONS_COMPRESSION, oc_is (O_Compression, "no") ? "no" : "yes");
     if (bits >= 1024)
         ssh_options_set (sc.session, SSH_OPTIONS_RSA_MIN_SIZE, &bits);
-    for (int i = oc.value[O_IdentityFile].n; only && i--;) {
-        char *path = oc_path (oc.value[O_IdentityFile].v[i]);
-        size_t n = strlen (path);
-        /* The agent has the private half of a public key that is named. */
-        if (n > 4 && !strcmp (path + n - 4, ".pub"))
-            path[n - 4] = '\0';
-        ssh_options_set (sc.session, SSH_OPTIONS_ADD_IDENTITY, path);
-        free (path);
-    }
     uint64_t bytes = strtoull (oc_get (O_RekeyLimit), NULL, 10);
     if (bytes)
         ssh_options_set (sc.session, SSH_OPTIONS_REKEY_DATA, &bytes);
@@ -3305,6 +3614,7 @@ again:
         sc_connect_by_helper ();
     else
         sc_connect ();
+    sc_read_identities ();
     sc_check_banner ();
     sc_prepare ();
     oc_say (OC_DEBUG, "Authenticating to %s:%d as '%s'", oc.host, oc.port, oc.user);
@@ -3480,52 +3790,6 @@ oc_run (WORD_LIST *list, int in_child)
     if (sc.forked)
         _exit (oc.status);
     return oc.status;
-}
-
-/* Run WORK on the words. A child does it, so that ^C ends it and not the
-   shell; a process that the shell started for this command alone does it
-   itself, so that a signal to it reaches the command. */
-static int
-sc_command (WORD_LIST *list, int (*work) (WORD_LIST *, int))
-{
-    static const int numbers[] = { SIGHUP, SIGINT, SIGTERM, SIGQUIT, SIGTSTP };
-    enum { COUNT = sizeof numbers / sizeof *numbers };
-    struct sigaction before[COUNT], usual = { .sa_handler = SIG_DFL };
-    int changed[COUNT] = { 0 };
-    int here = subshell_environment & (SUBSHELL_ASYNC | SUBSHELL_PIPE) || find_variable ("BASHOS_SHIM_COMMAND");
-    bos_child_wait guard;
-    fflush (stdout);
-    if (!here && bos_child_wait_begin (&guard) < 0) {
-        builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    pid_t pid = here ? 0 : fork ();
-    if (!pid) {
-        if (!here)
-            bos_child_wait_child (&guard);
-        for (int i = 0; i < COUNT; i++)
-            if (!sigaction (numbers[i], NULL, &before[i]) && before[i].sa_handler != SIG_IGN &&
-                !(here && signal_is_trapped (numbers[i])))
-                changed[i] = !sigaction (numbers[i], &usual, NULL);
-        struct sigaction child;
-        sigaction (SIGCHLD, &usual, &child);
-        int status = work (list, !here);
-        sigaction (SIGCHLD, &child, NULL);
-        for (int i = 0; i < COUNT; i++)
-            if (changed[i])
-                sigaction (numbers[i], &before[i], NULL);
-        if (!here)
-            _exit (status);
-        return status;
-    }
-    int status = 1 << 8;
-    if (pid < 0)
-        builtin_error ("fork: %s", strerror (errno));
-    else
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
-            ;
-    bos_child_wait_end (&guard);
-    return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
 }
 
 #endif

@@ -193,6 +193,7 @@ sort
 split
 ss
 ssh
+ssh-keygen
 stat
 stdbuf
 stty

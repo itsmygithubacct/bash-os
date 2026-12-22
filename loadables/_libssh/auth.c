@@ -914,9 +914,24 @@ fail:
     return SSH_AUTH_ERROR;
 }
 
+/* bash-os: SIGNER is the key that the agent signs with. It differs from PUBKEY
+ * when that is a certificate which the agent does not hold. */
+int bssh_userauth_agent_key(ssh_session session,
+                            const char *username,
+                            ssh_key pubkey,
+                            ssh_key signer);
+
 static int ssh_userauth_agent_publickey(ssh_session session,
                                         const char *username,
                                         ssh_key pubkey)
+{
+    return bssh_userauth_agent_key(session, username, pubkey, pubkey);
+}
+
+int bssh_userauth_agent_key(ssh_session session,
+                            const char *username,
+                            ssh_key pubkey,
+                            ssh_key signer)
 {
     ssh_string pubkey_s = NULL;
     ssh_string sig_blob = NULL;
@@ -1006,7 +1021,7 @@ static int ssh_userauth_agent_publickey(ssh_session session,
     SSH_STRING_FREE(pubkey_s);
 
     /* sign the buffer with the private key */
-    sig_blob = ssh_pki_do_sign_agent(session, session->out_buffer, pubkey);
+    sig_blob = ssh_pki_do_sign_agent(session, session->out_buffer, signer);
     if (sig_blob == NULL) {
         goto fail;
     }

@@ -247,6 +247,7 @@
       "batch",
       "crontab",
       "ssh",
+      "ssh-keygen",
       "sshd",
       "sftp",
       "scp",
