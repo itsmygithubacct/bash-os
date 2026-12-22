@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "ifconfig",
+  "reference": "The expected text was printed by the ifconfig of the package net-tools 2.10 of Debian 13 for the same script in a namespace with only the loopback device and without rights.",
+  "coverage": [
+    "Wrong use and missing names.",
+    "Messages, their order and exit statuses.",
+    "The loopback device."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Changes need a network of one's own: tests/net-tools-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "contract",
+      "purpose": "Wrong use, missing devices, and the loopback device without its counters.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt ifconfig --bogus; t ifconfig -x; t ifconfig nosuch0; t ifconfig -s nosuch0; t ifconfig nosuch0 up; t ifconfig nosuch0 mtu x\nifconfig lo | sed '/[RT]X /d'; ifconfig -s lo | sed 's/  */ /g' | cut -d' ' -f1,2; ifconfig -s | head -n 1\nrm -f .o .e\n",
+      "stdout": "## ifconfig --bogus\nstatus 1\n2: ifconfig: option `--bogus' not recognised.\n2: ifconfig: `--help' gives usage information.\n## ifconfig -x\nstatus 1\n2: ifconfig: option `-x' not recognised.\n2: ifconfig: `--help' gives usage information.\n## ifconfig nosuch0\nstatus 1\n2: nosuch0: error fetching interface information: Device not found\n## ifconfig -s nosuch0\nstatus 1\nIface      MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\n2: nosuch0: error fetching interface information: Device not found\n## ifconfig nosuch0 up\nstatus 255\n2: nosuch0: ERROR while getting interface flags: No such device\n## ifconfig nosuch0 mtu x\nstatus 1\n2: SIOCSIFMTU: Operation not permitted\nlo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n        inet 127.0.0.1  netmask 255.0.0.0\n        inet6 ::1  prefixlen 128  scopeid 0x10<host>\n        loop  txqueuelen 1000  (Local Loopback)\n\nIface MTU\nlo 65536\nIface      MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\n"
+    }
+  ]
+}

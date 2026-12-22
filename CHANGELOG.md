@@ -41,6 +41,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `ssh-copy-id`, as in OpenSSH 10.0: installs public keys on a host through ssh or sftp, and leaves out those that can log in already.
 - ssh and the commands around it no longer crash on an RSA key whose numbers cannot belong together.
 - Commands `dig`, `host` and `nslookup`, as in BIND 9.20: ask name servers for every type of record, with EDNS, zone transfers, signed questions and the many forms of output. Encrypted DNS (`+tls`, `+https`) is not supported.
+- Commands `ifconfig`, `route` and `arp`, as in net-tools 2.10: show and set interfaces, addresses, routes and neighbours in the old words.
+- Command `nstat`, as in iproute2 6.15: shows what the counters of the network protocols gained since the last call.
+- Command `bridge`, as in iproute2 6.15: shows and changes the ports, addresses, multicast groups, VLANs, VNIs and MST states of bridges, with JSON, batches and `bridge monitor`.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `mount` and `umount`: attach, detach and list file systems with the options, `/etc/fstab`, bind mounts, propagation and messages of Debian's; `bashmount` still works.
 - Commands `unshare` and `nsenter`: run a program in new namespaces or in those of a process.

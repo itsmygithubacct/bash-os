@@ -1323,25 +1323,6 @@ im_vrf (void)
 /* ---- monitor ---- */
 
 static void
-im_time (void)
-{
-    struct timeval now;
-    struct tm tm;
-    char text[64];
-    if (!ip.stamp)
-        return;
-    gettimeofday (&now, NULL);
-    localtime_r (&now.tv_sec, &tm);
-    if (ip.stamp > 1) {
-        strftime (text, sizeof text, "%Y-%m-%dT%H:%M:%S", &tm);
-        printf ("[%s.%06ld] ", text, (long) now.tv_usec);
-    } else {
-        strftime (text, sizeof text, "%a %b %e %H:%M:%S %Y", &tm);
-        printf ("Timestamp: %s %ld usec\n", text, (long) now.tv_usec);
-    }
-}
-
-static void
 im_report (const struct nlmsghdr *h, unsigned index, int label)
 {
     ip_attrs tb[IFLA_MAX + 1];
@@ -1397,7 +1378,7 @@ im_report (const struct nlmsghdr *h, unsigned index, int label)
             return;
         head = ip_netns_name ((int) ip_value (tb[NETNSA_NSID]));
     }
-    im_time ();
+    ip_time ();
     if (label)
         fputs (kinds[k].label, stdout);
     if (del)

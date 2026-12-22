@@ -68,6 +68,11 @@ wget
 make
 openssl
 logger
+ifconfig
+route
+arp
+nstat
+bridge
 sg
 newgrp
 chfn

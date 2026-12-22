@@ -786,6 +786,11 @@
         "pgrep"
       ]
     },
+    "nstat": {
+      "libs": [
+        "-lm"
+      ]
+    },
     "netstat": {
       "requires": [
         "ss"

@@ -1,0 +1,6 @@
+Usage:
+  arp [-vn]  [<HW>] [-i <if>] [-a] [<hostname>]
+  arp [-v]          [-i <if>] -d  <host> [pub]
+  arp [-vnD] [<HW>] [-i <if>] -f  [<filename>]
+  arp [-v]   [<HW>] [-i <if>] -s  <host> <hwaddr> [temp]
+  arp [-v]   [<HW>] [-i <if>] -Ds <host> <if> [netmask <nm>] pub

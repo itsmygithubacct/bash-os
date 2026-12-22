@@ -3560,6 +3560,56 @@
         "passwd"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "ifconfig"
+      ],
+      "kind": "cli",
+      "packages": [
+        "net-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "route"
+      ],
+      "kind": "cli",
+      "packages": [
+        "net-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "arp"
+      ],
+      "kind": "cli",
+      "packages": [
+        "net-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "nstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "iproute2"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "bridge"
+      ],
+      "kind": "cli",
+      "packages": [
+        "iproute2"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

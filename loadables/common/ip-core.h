@@ -27,6 +27,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -991,6 +992,26 @@ ip_read_mac (const char *word, uint8_t *b, size_t most)
         if (!end)
             return n;
         part = end + 1;
+    }
+}
+
+/* The time before a message of monitor, with -t and -ts. */
+static void
+ip_time (void)
+{
+    struct timeval now;
+    struct tm tm;
+    char text[64];
+    if (!ip.stamp)
+        return;
+    gettimeofday (&now, NULL);
+    localtime_r (&now.tv_sec, &tm);
+    if (ip.stamp > 1) {
+        strftime (text, sizeof text, "%Y-%m-%dT%H:%M:%S", &tm);
+        printf ("[%s.%06ld] ", text, (long) now.tv_usec);
+    } else {
+        strftime (text, sizeof text, "%a %b %e %H:%M:%S %Y", &tm);
+        printf ("Timestamp: %s %ld usec\n", text, (long) now.tv_usec);
     }
 }
 

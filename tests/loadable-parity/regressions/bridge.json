@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "bridge",
+  "reference": "The same script runs with the bridge of the package iproute2 6.15 of Debian 13.",
+  "coverage": [
+    "Wrong use and missing names.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Changes need a network of one's own: tests/net-tools-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use and missing devices, where nothing is a bridge.",
+      "requires": [
+        "bridge"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt bridge -x; t bridge bogus; t bridge -b nosuch; t bridge link show dev nosuch0; t bridge link set cost 5; t bridge link set dev nosuch0 cost 5; t bridge link set dev lo state x; t bridge link set dev lo guard x; t bridge link set dev lo bogus; t bridge fdb show state x; t bridge fdb add; t bridge fdb add 02:0x dev lo; t bridge fdb add 02:aa:00:00:00:01 dev nosuch0; t bridge mdb add dev lo; t bridge mdb add dev lo port lo grp x; t bridge vlan add vid 5; t bridge vlan add vid x dev lo; t bridge vlan add vid 5-3 dev lo; t bridge vlan show vid 4096; t bridge mst set dev lo msti x state 1\nprintf 'link show dev nosuch0\\n# note\\nbogus\\n' > b; t bridge -b b; t bridge -force -b b; rm -f b\nrm -f .o .e\n"
+    }
+  ]
+}

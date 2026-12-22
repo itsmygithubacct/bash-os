@@ -1,0 +1,4 @@
+Usage: route [-nNvee] [-FC] [<AF>]
+       route [-v] [-FC] {add|del|flush} ...
+       route {-h|--help} [<AF>]
+       route {-V|--version}

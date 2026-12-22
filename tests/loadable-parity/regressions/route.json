@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "route",
+  "reference": "The expected text was printed by the route of the package net-tools 2.10 of Debian 13 for the same script in a namespace with only the loopback device and without rights.",
+  "coverage": [
+    "Wrong use and missing names.",
+    "Messages, their order and exit statuses.",
+    "Tables with and without names."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Changes need a network of one's own: tests/net-tools-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "contract",
+      "purpose": "The tables, wrong use and what the kernel refuses to an ordinary user.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt route -n; t route -n -e; t route -n -ee; t route bogus; t route add; t route add -net 10.0.0.0/33 lo; t route add -net 10.200.0.0 netmask 255.0.255.0 lo; t route add -net 10.200.1.0 netmask 255.255.0.0 lo; t route add -net 10.200.0.0/16 mss x lo; t route -A bogus; t route -A inet6 add 2001:db8::/200 lo\nrm -f .o .e\n",
+      "stdout": "## route -n\nstatus 0\nKernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n## route -n -e\nstatus 0\nKernel IP routing table\nDestination     Gateway         Genmask         Flags   MSS Window  irtt Iface\n## route -n -ee\nstatus 0\nKernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface    MSS   Window irtt\n## route bogus\nstatus 3\n## route add\nstatus 0\nUsage: inet_route [-vF] del {-host|-net} Target[/prefix] [gw Gw] [metric M] [[dev] If]\n       inet_route [-vF] add {-host|-net} Target[/prefix] [gw Gw] [metric M]\n                              [netmask N] [mss Mss] [window W] [irtt I]\n                              [mod] [dyn] [reinstate] [[dev] If]\n       inet_route [-vF] add {-host|-net} Target[/prefix] [metric M] reject\n       inet_route [-FC] flush      NOT supported\n## route add -net 10.0.0.0/33 lo\nstatus 3\n2: route: netmask doesn't match route address\n## route add -net 10.200.0.0 netmask 255.0.255.0 lo\nstatus 3\n2: route: bogus netmask 255.0.255.0\n## route add -net 10.200.1.0 netmask 255.255.0.0 lo\nstatus 3\n2: route: netmask doesn't match route address\n## route add -net 10.200.0.0/16 mss x lo\nstatus 3\n2: route: Invalid MSS/MTU.\n## route -A bogus\nstatus 1\n2: Unknown address family `bogus'.\n## route -A inet6 add 2001:db8::/200 lo\nstatus 3\n"
+    }
+  ]
+}

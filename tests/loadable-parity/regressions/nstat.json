@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "loadable": "nstat",
+  "reference": "The same script runs with the nstat of the package iproute2 6.15 of Debian 13.",
+  "coverage": [
+    "Counters from files, the history, gains and JSON.",
+    "Damaged histories.",
+    "Wrong use."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "The daemon of -d and its rates depend on the time.",
+    "Above 32 bits Debian's JSON cuts the numbers; here they are whole.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "counters",
+      "kind": "parity",
+      "purpose": "Counters, history, gains, patterns and JSON.",
+      "requires": [
+        "nstat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nexport PROC_NET_SNMP=$PWD/snmp PROC_NET_SNMP6=$PWD/snmp6 PROC_NET_NETSTAT=$PWD/netstat NSTAT_HISTORY=$PWD/h\nprintf 'Ip: Forwarding InReceives InHdrErrors\\nIp: 1 5555 0\\nTcp: MaxConn ActiveOpens\\nTcp: -1 50\\nUdp: InDatagrams NoPorts\\nUdp: 1000 0\\n' > snmp; printf 'Ip6InReceives \\t77\\nIp6InHdrErrors \\t0\\n' > snmp6; printf 'TcpExt: SyncookiesSent TW\\nTcpExt: 0 17\\nIpExt: InNoRoutes InOctets\\nIpExt: 0 123456789\\n' > netstat\nh () { sed 's/^#[0-9.]* /#N /' h; }\nt nstat; h; t nstat; sed -i 's/ 5555 / 5655 /' snmp; t nstat -s; t nstat; h; t nstat -z; t nstat -a; t nstat -aj; t nstat -ajp; t nstat -az 'Tcp*'; t nstat -a 'udp*'; t nstat -az '*Err?rs'; t nstat -a nosuch; t nstat -rn; h; t nstat -r; rm -f h snmp snmp6 netstat\nrm -f .o .e\n"
+    },
+    {
+      "id": "damaged",
+      "kind": "parity",
+      "purpose": "Damaged histories and files, and wrong use.",
+      "requires": [
+        "nstat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nexport PROC_NET_SNMP=$PWD/snmp PROC_NET_SNMP6=$PWD/snmp6 PROC_NET_NETSTAT=$PWD/netstat NSTAT_HISTORY=$PWD/h\nprintf 'Ip: Forwarding InReceives InHdrErrors\\nIp: 1 5555 0\\nTcp: MaxConn ActiveOpens\\nTcp: -1 50\\nUdp: InDatagrams NoPorts\\nUdp: 1000 0\\n' > snmp; printf 'Ip6InReceives \\t77\\nIp6InHdrErrors \\t0\\n' > snmp6; printf 'TcpExt: SyncookiesSent TW\\nTcpExt: 0 17\\nIpExt: InNoRoutes InOctets\\nIpExt: 0 123456789\\n' > netstat\nh () { sed 's/^#[0-9.]* /#N /' h; }\nfor w in 'garbage\\n' 'IpInReceives 5000\\n' 'IpInReceives x y\\n' 'IpInReceives 9999 0.0\\n' 'Other 5 0\\nIpInReceives 5000 0\\n' ''; do printf \"$w\" > h; t nstat; done; printf 'Ip: A B\\n' > snmp; t nstat -a; t nstat -x; t nstat --bogus; t nstat -t x; t nstat -d x; rm -f h snmp snmp6 netstat\nrm -f .o .e\n"
+    }
+  ]
+}
