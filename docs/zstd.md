@@ -11,6 +11,10 @@ ordinary uncompressed input through. Incomplete recognized frames fail.
 `zstd -d`, `-t`, `zstdcat` and `zstdgrep` recognize Zstandard, gzip, XZ,
 LZMA and LZ4 by their headers. A stream can switch formats at every frame.
 For example, `cat notes.gz notes.xz | zstd -dc` prints both texts in order.
+`--format=zstd`, `--format=gzip`, `--format=xz`, `--format=lzma` and
+`--format=lz4` select the encoder and its filename suffix. Decoding still
+identifies each frame from the input when this option is present.
+
 Unless `-o` names a destination, decoding removes `.zst`, `.zstd`, `.gz`,
 `.xz`, `.lzma` or `.lz4` from the name. The shorter archive suffixes
 `.tzst`, `.tgz`, `.txz` and `.tlz4` become `.tar`. An unknown suffix

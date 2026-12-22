@@ -24,7 +24,8 @@
     "Keep parsing option groups after -o and -D, and reject missing or misplaced arguments.",
     "Strip suffixes independently of the decoder. Derive flat output names from the last path component.",
     "Mirror source paths when decoding into a separate tree.",
-    "Append literal filenames from --filelist after explicit operands and check list read failures."
+    "Append literal filenames from --filelist after explicit operands and check list read failures.",
+    "Select an output format while recognizing all supported input formats in decode and test modes."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -653,6 +654,43 @@
       "script": "printf body | /usr/bin/zstd -qc > file.zst\n: > empty\nprintf 'file.zst\\n\\nabsent\\n' > names\nfor f in missing empty names; do\n  s=0; zstd -dc file.zst --filelist=\"$f\" || s=$?; echo \"$f=$s\"\ndone\nzstd -dc --filelist -",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "format-auto-decode",
+      "kind": "parity",
+      "purpose": "Switch formats inside one input despite an explicit encoder selection. Report a bad format option by name.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf '%s\\n' \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" >> stream\ndone\nzstd --decompress --format=gzip --stdout stream\nzstd --format=lzma -t stream\nzstd -qd --format=gz stream",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "format-stream-round-trip",
+      "kind": "parity",
+      "purpose": "Encode binary input in each format and have the independent CLI decode the result, using named files and pipes.",
+      "requires": [
+        "zstd",
+        "cat",
+        "cmp",
+        "rm"
+      ],
+      "script": "printf 'one\\0two\\n' > plain\nfor fmt in gzip xz lzma lz4 zstd; do\n  case $fmt in gzip) ext=gz;; zstd) ext=zst;; *) ext=$fmt;; esac\n  zstd -q --format=\"$fmt\" plain\n  /usr/bin/zstd -dc \"plain.$ext\" > back\n  cmp plain back\n  cat \"plain.$ext\" >> mixed\n  rm \"plain.$ext\"\n  zstd -1c --format=\"$fmt\" < plain | /usr/bin/zstd -dc\n  zstd -qc --format=\"$fmt\" </dev/null | /usr/bin/zstd -tq\ndone\nzstd -dc mixed\nrm mixed",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "format-blocks",
+      "kind": "parity",
+      "purpose": "Stream multiple blocks into each encoder without depending on the exact bytes chosen for compression.",
+      "requires": [
+        "zstd",
+        "cmp"
+      ],
+      "script": "/usr/bin/head -c 400000 /dev/zero > many\nfor fmt in gzip xz lzma lz4; do\n  zstd -c --no-check --format=\"$fmt\" many | /usr/bin/zstd -dc > check\n  cmp many check\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

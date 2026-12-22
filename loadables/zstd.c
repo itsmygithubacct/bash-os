@@ -506,9 +506,126 @@ zs_decode_other (struct zs_decoder *d, zs_inbuf *ib, zs_outbuf *ob, const char *
   return r != 0;
 }
 
+/* --format chooses the encoder and default suffix. The decoder always
+   identifies each frame from the input, even with an explicit format. */
+static const struct zs_format_choice {
+  const char *name, *suffix;
+  enum zs_format format;
+} zs_formats[] = {
+  { "zstd", ".zst", ZS_ZSTD }, { "gzip", ".gz", ZS_GZIP },
+  { "xz", ".xz", ZS_XZ }, { "lzma", ".lzma", ZS_LZMA }, { "lz4", ".lz4", ZS_LZ4 }
+};
+
+static int
+zs_encode_other (enum zs_format format, int input, int output, int level, int check, long long size,
+                 const char *src, const char *target, unsigned char *in, unsigned char *out)
+{
+  z_stream gz = { 0 };
+  lzma_stream xz = LZMA_STREAM_INIT;
+  LZ4F_cctx *lz4 = NULL;
+  int rc = -1, end = 0, preset = level > 9 ? 9 : level;
+  zs_last_in = zs_last_out = 0;
+  if (format == ZS_GZIP)
+    {
+      int r = deflateInit2 (&gz, preset, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY);
+      if (r != Z_OK)
+        { ZS_ERR ("error 71 : zstd: %s: deflateInit2 error %d \n", src, r); return -71; }
+    }
+  else if (format == ZS_LZ4)
+    {
+      LZ4F_preferences_t prefs = { 0 };
+      prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+      prefs.frameInfo.contentChecksumFlag = check ? LZ4F_contentChecksumEnabled : LZ4F_noContentChecksum;
+      prefs.frameInfo.contentSize = size > 0 ? (unsigned long long) size : 0;
+      prefs.compressionLevel = level;
+      if (LZ4F_isError (LZ4F_createCompressionContext (&lz4, LZ4F_VERSION))) goto fail;
+      size_t n = LZ4F_compressBegin (lz4, out, ZS_CHUNK, &prefs);
+      if (LZ4F_isError (n)) goto fail;
+      if ((rc = zs_write_all (output, out, n, target)) < 0) goto done;
+      zs_last_out = n;
+    }
+  else
+    {
+      lzma_ret r;
+      if (preset < 0) preset = 0;
+      if (format == ZS_XZ) r = lzma_easy_encoder (&xz, preset, LZMA_CHECK_CRC64);
+      else
+        {
+          lzma_options_lzma opts;
+          if (lzma_lzma_preset (&opts, preset)) goto fail;
+          r = lzma_alone_encoder (&xz, &opts);
+        }
+      if (r != LZMA_OK) goto fail;
+    }
+
+  while (!end)
+    {
+      /* LZ4 uses the previous block as a dictionary. Give it one whole
+         64 KiB block per call, independent of the size of pipe writes. */
+      size_t n = 0;
+      while (n < ZS_CHUNK / 2)
+        {
+          ssize_t got = read (input, in + n, ZS_CHUNK / 2 - n);
+          if (got < 0 && errno == EINTR) continue;
+          if (got < 0) { ZS_ERR ("%s: %s \n", src, strerror (errno)); rc = -1; goto done; }
+          if (!got) break;
+          n += (size_t) got;
+          if (format != ZS_LZ4) break;
+        }
+      zs_last_in += n;
+      size_t left = n;
+      do
+        {
+          size_t made, before = left;
+          if (format == ZS_GZIP)
+            {
+              gz.next_in = in + n - left; gz.avail_in = (uInt) left;
+              gz.next_out = out; gz.avail_out = ZS_CHUNK;
+              int r = deflate (&gz, n ? Z_NO_FLUSH : Z_FINISH);
+              if (r != Z_OK && r != Z_STREAM_END) goto fail;
+              end = r == Z_STREAM_END;
+              left = gz.avail_in;
+              made = ZS_CHUNK - gz.avail_out;
+            }
+          else if (format == ZS_LZ4)
+            {
+              made = n ? LZ4F_compressUpdate (lz4, out, ZS_CHUNK, in, left, NULL)
+                       : LZ4F_compressEnd (lz4, out, ZS_CHUNK, NULL);
+              if (LZ4F_isError (made)) goto fail;
+              left = 0;
+              end = !n;
+            }
+          else
+            {
+              xz.next_in = in + n - left; xz.avail_in = left;
+              xz.next_out = out; xz.avail_out = ZS_CHUNK;
+              lzma_ret r = lzma_code (&xz, n ? LZMA_RUN : LZMA_FINISH);
+              if (r != LZMA_OK && r != LZMA_STREAM_END) goto fail;
+              end = r == LZMA_STREAM_END;
+              left = xz.avail_in;
+              made = ZS_CHUNK - xz.avail_out;
+            }
+          if (!end && left == before && !made) goto fail;
+          if ((rc = zs_write_all (output, out, made, target)) < 0) goto done;
+          zs_last_out += made;
+        }
+      while (!end && (left || !n));
+    }
+  rc = 0;
+  goto done;
+fail:
+  ZS_ERR ("%s: compression failed \n", src);
+  rc = -1;
+done:
+  if (format == ZS_GZIP) deflateEnd (&gz);
+  if (lz4) LZ4F_freeCompressionContext (lz4);
+  lzma_end (&xz);
+  return rc;
+}
+
 static int
 zs_stream (int input, int output, int decompress, int level, int pass_through, int no_content_size,
-           int check, long long pledged, const char *src, const char *target)
+           int check, long long pledged, const char *src, const char *target, enum zs_format format)
 {
   unsigned char *in = NULL, *out = NULL;
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
@@ -521,6 +638,13 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   zs_passed = 0;
   in = malloc (capacity); out = malloc (ZS_CHUNK);
   if (!in || !out) goto nomem;
+  if (!decompress && format != ZS_ZSTD)
+    {
+      rc = zs_encode_other (format, input, output, level, check, src == zs_stdin_arg ? -1 : pledged,
+                            src, target, in, out);
+      free (in); free (out);
+      return rc;
+    }
   if (decompress)
     {
       ds = zs.createDStream ();
@@ -739,7 +863,13 @@ done:
 
 /* pass_through: 1 or 0 for --[no-]pass-through, -1 for zstd's default
    (on for -dcf to standard output). */
-struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed, pass_through; const char *outname, *output_dir, *mirror; long long stream_size; };
+struct zs_opts {
+  int level, decompress, to_stdout, force, remove, quiet, no_content_size, check;
+  int test, recursive, exclude_compressed, pass_through;
+  const char *outname, *output_dir, *mirror;
+  long long stream_size;
+  const struct zs_format_choice *format;
+};
 
 /* A size as zstd 1.5.7 shows it: in the largest binary unit it reaches,
    to three significant digits ("131 KiB", "47.7 KiB", "1.90 MiB",
@@ -1066,7 +1196,7 @@ zs_one (const char *src, const struct zs_opts *o)
           if (keep + 4 >= room) { builtin_error ("%s: target name too long", src); return -1; }
           n = snprintf (target, room, "%s%s%.*s%s", dir, sep, (int) keep, base, names[k].end);
         }
-      else n = snprintf (target, room, "%s%s%s.zst", dir, sep, base);
+      else n = snprintf (target, room, "%s%s%s%s", dir, sep, base, o->format->suffix);
       if (n < 0 || (size_t) n >= room)
         { builtin_error ("%s: target name too long", src); return -1; }
     }
@@ -1084,7 +1214,7 @@ zs_one (const char *src, const struct zs_opts *o)
                         : !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
                       o->no_content_size, o->check,
                       !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                      src, to_stdout ? ZS_STDOUT : target)) < 0) { rc = n; goto out; }
+                      src, to_stdout ? ZS_STDOUT : target, o->format->format)) < 0) { rc = n; goto out; }
   /* Close input before publication/removal so delayed input errors also keep
      the old destination and source. Never close the shell's stdin. */
   if (!from_stdin)
@@ -1149,7 +1279,7 @@ zs_concat (const struct zs_opts *o)
       done++;
       r = zs_stream (in, out.fd, o->decompress, o->level, o->decompress && o->pass_through > 0, o->no_content_size, o->check,
                      o->decompress ? -1 : !stdin_src && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                     src, out.name);
+                     src, out.name, o->format->format);
       if (!stdin_src) close (in);
       /* As zstd, what came before an error that ends the run stays. */
       if (r < -1) { status = -r; break; }
@@ -1482,6 +1612,7 @@ zs_help (void)
           "Compress or decompress the INPUT files, or standard input when there is none.\n\n"
           "  -d, --decompress  decode zstd, gzip, xz, lzma and lz4 frames in sequence\n"
           "  -t, --test        check all frames and discard the output\n"
+          "  --format=FORMAT   encode as zstd, gzip, xz, lzma or lz4\n"
           "  -c, --stdout      write to standard output\n"
           "  -o OUTPUT         write to OUTPUT\n"
           "  --output-dir-flat DIR  put each result in DIR\n"
@@ -1662,7 +1793,7 @@ zs_benchmark (int first, int last, unsigned seconds)
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
-  struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
+  struct zs_opts o = { .format = &zs_formats[0], .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = cat_mode ? 1 : -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
@@ -1721,6 +1852,14 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--no-check") == 0) { o.check = 0; continue; }
       if (strcmp (w, "--test") == 0) { o.test = 1; continue; }
       if (strcmp (w, "--list") == 0) { list_mode = 1; continue; }
+      if (!strncmp (w, "--format=", 9))
+        {
+          size_t k = 0;
+          while (k < sizeof zs_formats / sizeof *zs_formats && strcmp (w + 9, zs_formats[k].name)) k++;
+          if (k == sizeof zs_formats / sizeof *zs_formats) return zs_bad_option (w, display);
+          o.format = &zs_formats[k];
+          continue;
+        }
       if (!strcmp (w, "--filelist") || !strncmp (w, "--filelist=", 11))
         {
           const char *file;
@@ -2047,6 +2186,7 @@ char *zstd_doc[] = {
   "  -b[N]        benchmark compression and decompression at level N",
   "  -eN, -iN     benchmark through level N, for N seconds per level",
   "  -d           decompress zstd, gzip, xz, lzma and lz4, even in the same file",
+  "  --format=FORMAT   select one of those formats for compression",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; several inputs all go into OUT, with -f or a yes",
   "  --output-dir-flat DIR   collect output files in DIR",
