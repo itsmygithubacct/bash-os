@@ -429,16 +429,33 @@
     {
       "id": "c4-cross-device-tree",
       "kind": "parity",
-      "purpose": "A tree moved to the private /tmp tmpfs and back (rename reports EXDEV) keeps directories, modes (set-group-ID too), hard links, a symlink and a FIFO; -v lists directories created, files copied in inode order (new links to an already copied file are silent) and the sources removed in directory order.",
+      "purpose": "Move the tree to the private tmpfs and back, preserving modes, hard links, the symlink and FIFO. Require exactly the copy message for the first hard link in inode order on each source filesystem, then compare the sorted reports.",
       "requires": [
         "mv",
         "mkdir",
         "ln",
         "mkfifo",
         "chmod",
-        "cat"
+        "cat",
+        "sort",
+        "stat"
       ],
-      "script": "mkdir -p x/y/z; printf 1 > x/y/z/f; ln x/y/z/f x/l; ln -s ../f x/y/s; mkfifo -m 640 x/p; chmod 2750 x/y; chmod 604 x/y/z/f\nmv -v x /tmp/x | LC_ALL=C sort\n[ -p /tmp/x/p ] && [ ! -e x ] && echo moved-out\nmv -v /tmp/x back | LC_ALL=C sort\n[ ! -e /tmp/x ] && [ -p back/p ] && cat back/l back/y/z/f && echo\nprintf 1 > a; ln a b; mv -v a b /tmp/; mv -v /tmp/a /tmp/b .",
+      "script": "move_tree() {\n  local dir link first=l seen=0 line\n  dir=$(/usr/bin/stat -c %i \"$1/y\") || return 1\n  link=$(/usr/bin/stat -c %i \"$1/l\") || return 1\n  if ((dir < link)); then first=y/z/f; fi\n  mv -v \"$1\" \"$2\" | {\n    while IFS= read -r line; do\n      case $line in\n        \"copied '$1/$first' -> '$2/$first'\") ((++seen)); echo 'copied first hard link' ;;\n        \"copied '$1/l' \"*|\"copied '$1/y/z/f' \"*) exit 1 ;;\n        *) printf '%s\\n' \"$line\" ;;\n      esac\n    done\n    [[ $seen == 1 ]]\n  }\n}\nmkdir -p x/y/z; printf 1 > x/y/z/f; ln x/y/z/f x/l; ln -s ../f x/y/s; mkfifo -m 640 x/p; chmod 2750 x/y; chmod 604 x/y/z/f\nmove_tree x /tmp/x | LC_ALL=C sort\n[ -p /tmp/x/p ] && [ ! -e x ] && echo moved-out\nmove_tree /tmp/x back | LC_ALL=C sort\n[ ! -e /tmp/x ] && [ -p back/p ] && cat back/l back/y/z/f && echo\nprintf 1 > a; ln a b; mv -v a b /tmp/; mv -v /tmp/a /tmp/b .",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "cross-device-hard-link-order",
+      "kind": "parity",
+      "purpose": "Create both inode orders on the private tmpfs. Compare the unmodified verbose messages for the two paths and verify link identity after each move.",
+      "requires": [
+        "mv",
+        "mkdir",
+        "ln",
+        "sort",
+        "stat"
+      ],
+      "script": "mkdir -p /tmp/nested/y/z /tmp/direct\nprintf 1 >/tmp/nested/y/z/f\nln /tmp/nested/y/z/f /tmp/nested/l\nprintf 1 >/tmp/direct/l\nmkdir -p /tmp/direct/y/z\nln /tmp/direct/l /tmp/direct/y/z/f\nfor name in nested direct; do\n  src=/tmp/$name\n  dir=$(/usr/bin/stat -c %i \"$src/y\")\n  link=$(/usr/bin/stat -c %i \"$src/l\")\n  if [[ $name == nested ]]; then ((dir < link)); else ((link < dir)); fi\n  mv -v \"$src\" \"$name\" | LC_ALL=C sort\n  [[ ! -e $src && $name/l -ef $name/y/z/f ]]\ndone",
       "expected_status": 0,
       "stderr": "empty"
     },

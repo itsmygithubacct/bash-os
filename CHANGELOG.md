@@ -177,6 +177,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Both zstd sanitizer harnesses use the bundled LZ4 header even after a small build and check an LZ4 round trip across multiple buffers.
 - The su service test checks the session that started the command even when unrelated processes exit.
 - The mv quotation tests keep every destination on the fixture filesystem, including the empty name.
+- Cross-device `mv` tests verify which hard link is reported as copied from each tree's inode order and exercise both orders on a private filesystem.
 - The chmod quotation tests use the same initial modes as the Debian recordings under any caller umask.
 - The date debug tests wait for the complete bounded trace before checking the last diagnostic.
 - Standalone tar and pax packages and smaller builds now link the xz and Zstandard libraries used by the archive code.
