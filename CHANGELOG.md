@@ -33,6 +33,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands for accounts, as on Debian: `useradd`, `usermod`, `userdel`, `newusers`, `groupadd`, `groupmod`, `groupdel`, `gpasswd`, `chage`, `chpasswd`, `chgpasswd`, `pwck`, `grpck`, `pwconv`, `pwunconv`, `grpconv`, `grpunconv`, `vipw`, `vigr` and `expiry`. They take the same locks as Debian's programs, replace the files in one step and keep the old ones as `passwd-` and so on.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `mount` and `umount`: attach, detach and list file systems with the options, `/etc/fstab`, bind mounts, propagation and messages of Debian's; `bashmount` still works.
+- Commands `unshare` and `nsenter`: run a program in new namespaces or in those of a process.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `run-parts`: run the programs of a folder one after the other, as on Debian.

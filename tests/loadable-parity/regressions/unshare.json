@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "unshare",
+  "reference": "The same script runs with the unshare of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, running a program without new namespaces, and namespaces that are refused."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The test sandbox allows no new namespaces.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "unshare"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt unshare -x true; t unshare --bogus true; t unshare --map true; t unshare -S x true; t unshare -G -1 true; t unshare --propagation nosuch true; t unshare --setgroups maybe true; t unshare --monotonic=x true; t unshare --boottime 1 true; t unshare --map-users=a true; t unshare --map-users=1:2 true; t unshare --kill-child=NOSUCH true\n"
+    },
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Programs, their status and names that cannot be run.",
+      "requires": [
+        "unshare"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt unshare /bin/sh -c \"exit 3\"; t unshare -- echo -n a b; t unshare --wd=/usr pwd; t unshare --wd=/nosuch pwd; t unshare nosuch; t unshare /etc/passwd; t unshare -f /bin/sh -c \"exit 4\"; t unshare /bin/sh -c \"echo \\$0\" a; t unshare -U true; t unshare -n true; t unshare --uts=nosuch true\n"
+    }
+  ]
+}

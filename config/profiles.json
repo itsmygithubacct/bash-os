@@ -276,6 +276,8 @@
       "newusers",
       "userdel",
       "usermod",
+      "nsenter",
+      "unshare",
       "umount",
       "mount",
       "getent",

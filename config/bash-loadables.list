@@ -161,6 +161,8 @@ chage|chage [OPTION]... LOGIN
 newusers|newusers [-b] [-r] [-R DIR] [FILE]
 userdel|userdel [-f] [-r] [-R DIR] [-P DIR] LOGIN
 usermod|usermod [OPTION]... LOGIN
+nsenter|nsenter [OPTION]... [PROGRAM [ARGUMENT]...]
+unshare|unshare [OPTION]... [PROGRAM [ARGUMENT]...]
 umount|umount [OPTION]... SOURCE|DIRECTORY...
 mount|mount [OPTION]... [SOURCE] [DIRECTORY]
 getent|getent [OPTION]... DATABASE [KEY]...

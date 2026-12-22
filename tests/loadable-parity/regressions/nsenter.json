@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "nsenter",
+  "reference": "The same script runs with the nsenter of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, missing processes and files, and running a program without a namespace."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The test sandbox allows no namespaces to join.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "nsenter"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt nsenter -x; t nsenter --bogus; t nsenter -t; t nsenter -t x -u true; t nsenter -t 0 -u true; t nsenter -u true; t nsenter -a true; t nsenter -r true; t nsenter -t 1 -S x true; t nsenter -t 1 -G -5 true\n"
+    },
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Programs, their status and names that cannot be opened.",
+      "requires": [
+        "nsenter"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt nsenter sh -c \"exit 3\"; t nsenter echo a b; t nsenter nosuch; t nsenter /etc/passwd; t nsenter --uts=/nosuch true; t nsenter --wd=/usr pwd; t nsenter --wd=/nosuch pwd; t nsenter -t 99999999 -u true\n"
+    }
+  ]
+}
