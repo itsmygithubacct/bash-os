@@ -1117,13 +1117,36 @@ bashos_gettext_localetrans (const char *domain, const char *dir,
   return t;
 }
 
+/* The lookup for the gettext and ngettext builtins; see bgt_translate. */
+const char *
+bashos_gettext_find (const char *domain, const char *dir, const char *ctx,
+		     const char *msgid, int plural, unsigned long n)
+{
+  return bgt_locales_installed ()
+	 ? bgt_translate (bgt_message_locale (), domain, dir, ctx, msgid,
+			  plural, n)
+	 : 0;
+}
+
+/* COUNT as the ngettext program reads it. */
+unsigned long
+bashos_gettext_count (const char *count)
+{
+  unsigned long n;
+  char *ep;
+
+  errno = 0;
+  n = strtoul (count, &ep, 10);
+  return (errno != 0 || *count == '\0' || *ep != '\0') ? 99 : n;
+}
+
 int
 bashgettext_builtin (WORD_LIST *list)
 {
-  const char *var = 0, *ctx = 0, *domain, *msgid, *mplural = 0, *count;
+  const char *var = 0, *ctx = 0, *domain, *msgid, *mplural = 0;
   const char *r;
   unsigned long n = 1;
-  char *ep, *copy;
+  char *copy;
   SHELL_VAR *v;
   int opt;
 
@@ -1162,18 +1185,11 @@ bashgettext_builtin (WORD_LIST *list)
   if (list->next->next)
     {
       mplural = list->next->next->word->word;
-      count = list->next->next->next->word->word;
-      errno = 0;
-      n = strtoul (count, &ep, 10);
-      if (errno != 0 || *count == '\0' || *ep != '\0')
-	n = 99;
+      n = bashos_gettext_count (list->next->next->next->word->word);
     }
 
-  r = bgt_locales_installed ()
-	? bgt_translate (bgt_message_locale (), domain,
-			 get_string_value ("TEXTDOMAINDIR"), ctx, msgid,
-			 mplural != 0, n)
-	: 0;
+  r = bashos_gettext_find (domain, get_string_value ("TEXTDOMAINDIR"), ctx,
+			   msgid, mplural != 0, n);
   /* bgt_translate has freed what it allocated; nothing leaks if this
      longjmps. */
   QUIT;

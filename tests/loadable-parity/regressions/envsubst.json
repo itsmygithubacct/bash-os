@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "envsubst",
+  "reference": "The same script runs with the envsubst of gettext-runtime 0.23 of Debian.",
+  "coverage": [
+    "References in all their forms, the variables that SHELL-FORMAT names, --variables, and the messages for wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "references",
+      "kind": "parity",
+      "purpose": "What is a reference, and what stays as it is.",
+      "requires": [
+        "envsubst"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport A=1 B=2; unset C; X=5\nprintf '%s\\n' 'a $A ${A} ${A:-x} $B $$A \\$A ${A' '$A_b $1 ${1} $ {A} ${ A} ${A }${A$B}${$A}${A${B}}$C.' 'x${} ${1a} $1a ${a.b} $A.$A$ $' '$X ${X}$' '$' '$_x $A1 $A' > in\nenvsubst < in\nfor f in '' '$A' '${B}' '$A$B' x '${A' '$A1$C'; do echo \"f=$f\"; envsubst \"$f\" < in; done\nprintf 'no newline $A' | envsubst; echo; printf '${A' | envsubst; echo; printf '$' | envsubst; echo\necho '$A' | A='$B' envsubst; printf '$A' | A=$'x\\ny' envsubst; echo; printf 'nul\\0$A\\0$' | envsubst > out; IFS= read -r -d '' a < out; echo \"$a\"\n"
+    },
+    {
+      "id": "options",
+      "kind": "parity",
+      "purpose": "--variables, wrong use and errors of files.",
+      "requires": [
+        "envsubst"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt envsubst -v 'a $B ${C} ${D:-x} $1 ${E'; t envsubst --var '$A$A'; t envsubst -v -- '$q'; t envsubst '$q' -v; t envsubst -- -v; t envsubst -v; t envsubst -v a b; t envsubst a b; t envsubst -x; t envsubst --v; t envsubst --help=1\n{ echo x | envsubst > /dev/full || echo $?; envsubst -v '$A' > /dev/full || echo $?; envsubst < / || echo $?; envsubst <&- || echo $?; } 2>&1\n"
+    }
+  ]
+}

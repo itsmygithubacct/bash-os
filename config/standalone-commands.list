@@ -68,6 +68,9 @@ wget
 make
 openssl
 logger
+gettext
+ngettext
+envsubst
 dircolors
 dirname
 dmesg

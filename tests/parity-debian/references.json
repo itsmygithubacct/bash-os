@@ -545,6 +545,26 @@
     },
     {
       "loadables": [
+        "gettext"
+      ],
+      "kind": "cli",
+      "packages": [
+        "gettext-base"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "envsubst"
+      ],
+      "kind": "cli",
+      "packages": [
+        "gettext-base"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "sftp",
         "scp",
         "ssh",

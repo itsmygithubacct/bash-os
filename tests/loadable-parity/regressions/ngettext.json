@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "ngettext",
+  "reference": "The same script runs with the ngettext of gettext-runtime 0.23 of Debian.",
+  "coverage": [
+    "The forms of a number with and without a catalog, escapes, and the messages for wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "operands",
+      "kind": "parity",
+      "purpose": "Operands, numbers and wrong use without a catalog.",
+      "requires": [
+        "ngettext"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt ngettext; t ngettext a; t ngettext a b; t ngettext a b 1; t ngettext a b 1 2; t ngettext d a b 2; t ngettext d a b 2 3; t ngettext -d d a b 1; t ngettext a b -1; t ngettext -x; t ngettext -s; t ngettext -- a b 1\nt ngettext -e 'a\\n' 'b\\t.' 2; t ngettext -e 'a\\cb' 'c' 1; t ngettext -e 'a' 'c\\cd' 2\nfor n in 0 1 2 +1 ' 1' 1x 99999999999999999999 18446744073709551615 0x1 '' 01 -18446744073709551615; do t ngettext s p \"$n\"; done\n"
+    },
+    {
+      "id": "catalog",
+      "kind": "parity",
+      "purpose": "The plural forms of a catalog.",
+      "requires": [
+        "ngettext",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "if ! (export LC_ALL=en_US.UTF-8) 2>/dev/null || [ -n \"$( (LC_ALL=en_US.UTF-8; :) 2>&1)\" ]; then echo \"no locale\"; exit 0; fi\nmkdir -p dom/de/LC_MESSAGES\nprintf '\\336\\022\\004\\225\\000\\000\\000\\000\\005\\000\\000\\000\\034\\000\\000\\000D\\000\\000\\000\\007\\000\\000\\000l\\000\\000\\000\\000\\000\\000\\000\\210\\000\\000\\000\\002\\000\\000\\000\\211\\000\\000\\000\\006\\000\\000\\000\\214\\000\\000\\000\\012\\000\\000\\000\\223\\000\\000\\000\\002\\000\\000\\000\\236\\000\\000\\000a\\000\\000\\000\\241\\000\\000\\000\\005\\000\\000\\000\\003\\001\\000\\000\\006\\000\\000\\000\\011\\001\\000\\000\\014\\000\\000\\000\\020\\001\\000\\000\\006\\000\\000\\000\\035\\001\\000\\000\\001\\000\\000\\000\\002\\000\\000\\000\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\000\\000\\005\\000\\000\\000\\003\\000\\000\\000\\000a\\012\\000ctx\\004hi\\000file\\000files\\000hi\\000Content\\055Type\\072 text\\057plain\\073 charset\\075UTF\\0558\\012Plural\\055Forms\\072 nplurals\\0753\\073 plural\\075n\\075\\0751 \\077 0 \\072 n\\0745 \\077 1 \\072 2\\073\\012\\000A\\055nl\\012\\000ctx\\055hi\\000one\\000few\\000many\\000gr\\303\\274\\303\\237\\000' > dom/de/LC_MESSAGES/d.mo\nexport LC_ALL=en_US.UTF-8 LANGUAGE=de TEXTDOMAINDIR=$PWD/dom\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor n in 0 1 2 5 x ''; do t ngettext d file files \"$n\"; t ngettext d no nos \"$n\"; t ngettext -c ctx d file files \"$n\"; done\nTEXTDOMAIN=d t ngettext file files 5\n"
+    }
+  ]
+}
