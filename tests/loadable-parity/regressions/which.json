@@ -10,6 +10,17 @@
  ],
  "cases": [
   {
+   "id": "debian-reference-on-path",
+   "kind": "parity",
+   "purpose": "Locate the installed which command in each standard bin directory, including the merged /bin spelling, then check quiet lookup.",
+   "requires": [
+    "which"
+   ],
+   "script": "W=$(command -v which)\nPATH=/usr/bin:/bin\n\"$W\" -a which\n\"$W\" -s which\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
    "id": "search",
    "kind": "parity",
    "purpose": "The first match, every match and what is not a program.",

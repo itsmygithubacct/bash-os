@@ -143,6 +143,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The pidof test runs the command shim with `builtin` and checks real sleep processes separately under resource limits.
 - The rm comparisons for `--one-file-system` and `--preserve-root=all` now run on separate private filesystems.
 - The awk tests explicitly select mawk for the default dialect and gawk for GNU extensions, independent of the system's awk alternative.
+- The Debian reference image declares `debianutils`, the package that supplies `which`.
 
 ## 0.1.7 — 2026-12-15
 
