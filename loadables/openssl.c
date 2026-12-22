@@ -1081,8 +1081,8 @@ os_cmac_final (struct os_cmac *m, uint8_t *out)
 }
 
 /* What a MAC is made with, from the options -macopt, -digest and -cipher. An
-   option gives 0, -1 for a value that is not possible, or, after a message,
-   -2 for one that is not known or has a wrong form. */
+   option gives 0, -1 for a value that is not possible, or, after a message
+   when TELL is set, -2 for one that is not known or has a wrong form. */
 struct os_mac {
     const char *kind;
     uint8_t *key;
@@ -1092,11 +1092,12 @@ struct os_mac {
 };
 
 static int
-os_mac_option (struct os_mac *m, const char *text)
+os_mac_option (struct os_mac *m, const char *text, int tell)
 {
     int hmac = !strcasecmp (m->kind, "HMAC"), cmac = !strcasecmp (m->kind, "CMAC");
     if (!strchr (text, ':')) {
-        fprintf (stderr, "Parameter error '%s'\n", text);
+        if (tell)
+            fprintf (stderr, "Parameter error '%s'\n", text);
         return -2;
     }
     if (!strncmp (text, "key:", 4)) {
@@ -1104,13 +1105,18 @@ os_mac_option (struct os_mac *m, const char *text)
         m->n_key = strlen (text + 4);
         return 0;
     }
-    if (!strncmp (text, "hexkey:", 7))
-        return (m->key = os_hex (text + 7, &m->n_key)) ? 0 : (fprintf (stderr, "Parameter error '%s'\n", text), -2);
+    if (!strncmp (text, "hexkey:", 7)) {
+        m->key = os_hex (text + 7, &m->n_key);
+        if (!m->key && tell)
+            fprintf (stderr, "Parameter error '%s'\n", text);
+        return m->key ? 0 : -2;
+    }
     if (hmac && !strncmp (text, "digest:", 7))
         return (m->digest = od_find (text + 7)) && m->digest->kind != OD_NONE && m->digest->size ? 0 : -1;
     if (cmac && !strncmp (text, "cipher:", 7))
         return oc_find (text + 7, &m->cipher) && m->cipher.kind != OC_NONE && m->cipher.mode == OC_CBC ? 0 : -1;
-    fprintf (stderr, "Parameter unknown '%s'\n", text);
+    if (tell)
+        fprintf (stderr, "Parameter unknown '%s'\n", text);
     return -2;
 }
 
@@ -1286,6 +1292,7 @@ os_dgst (void)
     char *options[32], **sign_options = xmalloc (os_opt.argc * sizeof *sign_options);
     int n_options = 0, n_sign_options = 0, sign = 0, key_form = OF_ANY;
     const char *key_name = NULL, *signature = NULL, *passin = NULL;
+    int signature_name = 0, simple = 0;     /* a name such as RSA-SHA256; -hmac */
     while ((option = os_next (os_dgst_options, 1)) != OS_END)
         switch (option) {
         case OS_WRONG: return 1;
@@ -1309,7 +1316,7 @@ os_dgst (void)
         case OG_OUT: out = os_opt.arg; break;
         case OG_XOFLEN: length = os_opt.number; break;
         case OG_HMAC:
-            mac.kind = "HMAC";
+            simple = 1;
             mac.key = (uint8_t *) os_opt.arg;
             mac.n_key = strlen (os_opt.arg);
             break;
@@ -1331,6 +1338,12 @@ os_dgst (void)
             }
             word = os_opt.other;
         }
+    int both = simple && mac.kind;
+    if (simple && !both) {
+        mac.kind = "HMAC";
+        n_options = 0;                  /* they count for -mac only */
+    } else if (!both)
+        mac.key = NULL;
     if (word) {
         digest = od_find (word);
         if (!digest) {
@@ -1342,10 +1355,7 @@ os_dgst (void)
             static char name[24];
             os_older_name (digest, name);
             shown = name;
-            if (mac.kind) {
-                fputs ("Error setting context\n", stderr);
-                return 1;
-            }
+            signature_name = 1;
         }
     }
     /* A dash alone before the files counts as an option without a name, and
@@ -1379,35 +1389,45 @@ os_dgst (void)
         return os_sign (&s);
     }
     free (sign_options);
+    if (both) {
+        fputs ("MAC and signing key cannot both be specified\n", stderr);
+        return 1;
+    }
     binary = binary == 1;
     if (!digest)
         digest = od_find ("sha256");
     if (os_open_out (out) < 0)
         return 1;
     if (mac.kind) {
-        if (strcasecmp (mac.kind, "HMAC") && strcasecmp (mac.kind, "CMAC")) {
+        int hmac = !strcasecmp (mac.kind, "HMAC");
+        if (!hmac && strcasecmp (mac.kind, "CMAC") && strcasecmp (mac.kind, "POLY1305")) {
             fprintf (stderr, "Error initializing %s context\n", mac.kind);
             return 1;
         }
         for (int i = 0; i < n_options; i++)
-            if (os_mac_option (&mac, options[i]) < 0) {
+            if ((hmac && !strncmp (options[i], "digest:", 7)) || os_mac_option (&mac, options[i], 0) < 0) {
                 fprintf (stderr, "MAC parameter error \"%s\"\n", options[i]);
                 return 1;
             }
         if (!word && !own && n_options) {
-            if (!strcasecmp (mac.kind, "HMAC")) {
+            if (hmac) {
                 fputs ("Error setting context\n", stderr);
                 return 1;
             }
             shown = "";
         }
         mac.digest = digest;
-        if (!os_mac_ready (&mac)) {
+        if (!mac.key) {
             fprintf (stderr, "%s: Error generating %s key\n", os_prog, mac.kind);
             return 1;
         }
+        if (!os_mac_ready (&mac) || (hmac && signature_name)) {
+            fputs ("Error setting context\n", stderr);
+            return 1;
+        }
+        mac.kind = hmac ? "HMAC" : !strcasecmp (mac.kind, "CMAC") ? "CMAC" : "POLY1305";
     }
-    int no_hmac = mac.kind && !digest->size && strcasecmp (mac.kind, "CMAC");
+    int no_hmac = mac.kind && !digest->size && !strcasecmp (mac.kind, "HMAC");
     if (digest->kind == OD_NONE || no_hmac) {
         fputs (no_hmac ? "Error setting context\n" : "Error setting digest\n", stderr);
         return 1;
@@ -1416,7 +1436,7 @@ os_dgst (void)
         fputs ("Length can only be specified for XOF\n", stderr);
         return 1;
     }
-    if (!length && !digest->size) {     /* it has no length of its own */
+    if (!length && !digest->size && !mac.kind) {     /* it has no length of its own */
         for (; os_opt.at < os_opt.argc; os_opt.at++) {
             FILE *f = fopen (os_opt.argv[os_opt.at], "rb");
             if (f)
@@ -1511,7 +1531,7 @@ os_mac (void)
         return os_usage ();
     }
     for (int i = 0; i < n_options; i++) {
-        int bad = os_mac_option (&mac, options[i]);
+        int bad = os_mac_option (&mac, options[i], 1);
         if (bad == -1)
             fputs ("MAC parameter error\n", stderr);
         if (bad)
