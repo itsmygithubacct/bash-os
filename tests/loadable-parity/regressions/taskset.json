@@ -27,7 +27,7 @@
       "purpose": "Check the loadable's documented --help text, including supported query, set, wrapper and CPU-list forms.",
       "script": "taskset --help",
       "expected_status": 0,
-      "stdout": "Usage:\n taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-ac] -p PID\n    taskset [-ac] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3 or 0-7:2. With -a,\n-p shows or sets every thread of the process.\n\nLong options also accepted:\n      --all-tasks\n      --cpu-list\n      --pid\n      --version\n      --help\n",
+      "stdout": "Usage: taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-ac] -p PID\n    taskset [-ac] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3 or 0-7:2. With -a,\n-p shows or sets every thread of the process.\n\nLong options also accepted:\n      --all-tasks\n      --cpu-list\n      --pid\n      --version\n      --help\n",
       "stderr": "empty"
     },
     {
@@ -133,6 +133,15 @@
       "script": "set +e\nfor a in 0xFF, 1,0 ,1 1, 00000000,00000003 1,,3 g 0x '' -1; do echo \"-- $a\"; taskset \"$a\" nosuchcmd 2>&1 | sed 's/pid [0-9]*/pid N/'; echo \"${PIPESTATUS[0]}\"; done\nfor a in \"-p -1\" \"-ap x\" \"-p\" \"-p 1 2 3\" \"--nosuch\" \"-c 0\" \"-c 0 nosuchcmd\" \"-cx\"; do echo \"-- $a\"; taskset $a 2>&1; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong lists, masks and options as Debian's.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': taskset: '* ]] && x=\"taskset: ${x#*: taskset: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nfor x in '-c +1 true' '-c 1- true' '-c 3-1 true' '-c 0-3:0 true' 'z true' '-p x' '--bogus' '1' '-c 0 nosuch-command'; do s taskset $x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "taskset: failed to parse CPU list: +1\nrc:1\ntaskset: failed to parse CPU list: 1-\nrc:1\ntaskset: failed to parse CPU list: 3-1\nrc:1\ntaskset: failed to parse CPU list: 0-3:0\nrc:1\ntaskset: failed to parse CPU mask: z\nrc:1\ntaskset: invalid PID argument: 'x'\nrc:1\ntaskset: unrecognized option '--bogus'\nTry 'taskset --help' for more information.\nrc:1\ntaskset: bad usage\nTry 'taskset --help' for more information.\nrc:1\ntaskset: failed to execute nosuch-command: No such file or directory\nrc:127\n",
+      "stderr": "empty"
     }
   ]
 }

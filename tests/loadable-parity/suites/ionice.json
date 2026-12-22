@@ -29,7 +29,7 @@
       "id": "help-contract",
       "kind": "contract",
       "purpose": "Check help metadata remains available and contains the loadable's documented summary, invocation synopsis and option descriptions, without calling the ionice operation.",
-      "script": "help_text=$(help ionice)\n[[ $help_text == *'Get or set the I/O scheduling class and priority of a process.'* ]]\n[[ $help_text == *'ionice [-c CLASS] [-n LEVEL] -p PID...'* ]]\n[[ $help_text == *'-c CLASS  none|0, realtime|rt|1, best-effort|be|2, idle|3'* ]]\n[[ $help_text == *'-n LEVEL  0 (highest) .. 7 (lowest); default 4'* ]]\n[[ $help_text == *'-t        ignore set failures'* ]]\nprintf '%s\\n' 'documented help present'\n",
+      "script": "help_text=$(help ionice)\n[[ $help_text == *'Get or set the I/O scheduling class and priority of a process.'* ]]\n[[ $help_text == *'ionice [-c CLASS] [-n LEVEL] -p PID...'* ]]\n[[ $help_text == *'-c CLASS  none|0, realtime|1, best-effort|2, idle|3'* ]]\n[[ $help_text == *'-n LEVEL  0 (highest) .. 7 (lowest); default 4'* ]]\n[[ $help_text == *'-t        ignore set failures'* ]]\nprintf '%s\\n' 'documented help present'\n",
       "expected_status": 0,
       "stdout": "documented help present\n",
       "stderr": "empty"

@@ -141,6 +141,15 @@
       "script": "set +e\nfor a in \"-o 0 -- nosuchcmd\" \"-om\" \"-b 1 true\" \"-o x true\" \"-p x\" \"-pm\" \"--nosuch\" \"-T x -d 0 true\" \"-T 5 -o 0 nosuchcmd\" \"-T -1 -d 0 true\" \"-T\" \"\" \"-o 0 nosuchcmd\" \"--ver\" \"--pid\"; do\n  echo \"-- $a\"; chrt $a 2>&1 | head -n 2; echo \"${PIPESTATUS[0]}\"\ndone\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "The flag of --reset-on-fork and wrong options as Debian's.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': chrt: '* ]] && x=\"chrt: ${x#*: chrt: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\n( chrt -R -b -p 0 $BASHPID; chrt -p $BASHPID | while read -r a b c; do [[ $c == *runtime* ]] || echo \"$c\"; done )\ns chrt -b x true; s chrt --bogus; s chrt -p x; s chrt -b 5 true\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "current scheduling policy: SCHED_BATCH\ncurrent scheduling priority: 0\nchrt: invalid priority argument: 'x'\nrc:1\nchrt: unrecognized option '--bogus'\nTry 'chrt --help' for more information.\nrc:1\nchrt: invalid PID argument: 'x'\nrc:1\nchrt: unsupported priority value for the policy: 5: see --max for valid range\nrc:1\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -15,7 +15,6 @@ chmod: changes dereference recursive no-dereference no-preserve-root preserve-ro
 chcon: dereference no-dereference user type recursive reference role range no-preserve-root preserve-root verbose help version
 chown: recursive changes dereference from no-dereference no-preserve-root preserve-root quiet=silent silent reference verbose help version
 chroot: groups userspec skip-chdir help version
-chrt: all-tasks batch deadline fifo idle pid help max other rr sched-runtime sched-period sched-deadline reset-on-fork verbose version
 cksum: length check ignore-missing quiet status warn strict tag zero algorithm base64 debug raw untagged help version
 cmp: print-bytes ignore-initial verbose bytes silent=quiet quiet version help
 comm: check-order nocheck-order output-delimiter total zero-terminated help version
@@ -44,7 +43,6 @@ hostid: help version
 hostname: domain boot file fqdn all-fqdns help long=fqdn short version alias ip-address all-ip-addresses nis=yp yp
 iconv: from-code to-code list output silent verbose help usage version
 id: context group groups name real user zero help version
-ionice: classdata class help ignore pid pgid uid version
 ipcmk: shmem posix-shmem semaphore posix-semaphore queue posix-mqueue mode name version help
 less: auto-buffers buffers chop-long-lines clear-screen color dumb exit-follow-on-close file-size follow-name force header help hilite-search hilite-unread ignore-case incsearch intr jump-target lesskey-context lesskey-file lesskey-src line-num-width line-numbers log-file long-prompt match-shift max-back-scroll max-forw-scroll modelines mouse no-histdups no-init no-keypad no-lessopen no-number-headers no-search-header-columns no-search-header-lines no-search-headers no-vbell pattern proc-backspace proc-return proc-tab prompt quiet quit-at-eof quit-if-one-screen quit-on-intr quotes raw-control-chars redraw-on-quit rscroll save-marks search-options search-skip-screen shift show-preproc-errors silent squeeze-blank-lines status-col-width status-column status-line tabs tag tag-file tilde underline-special use-backslash use-color version wheel-lines window wordwrap
 link: help version
@@ -71,11 +69,9 @@ pinky: lookup help version
 pkill: signal ignore-ancestors require-handler count cgroup full pgroup group ignore-case newest oldest older parent session terminal euid uid exact pidfile logpidfile echo ns nslist queue runstates help version
 pr: pages columns across show-control-chars double-space date-format expand-tabs form-feed header output-tabs join-lines length merge number-lines first-line-number indent no-file-warnings separator sep-string omit-header omit-pagination show-nonprinting width page-width help version
 printenv: null help version
-prlimit: pid output as core cpu data fsize locks memlock msgqueue nice nofile nproc rss rtprio rttime sigpending stack version help noheadings raw verbose
 ptx: auto-reference break-file flag-truncation ignore-case gap-size ignore-file macro-name only-file references right-side-refs format sentence-regexp traditional typeset-mode width word-regexp help version
 readlink: canonicalize canonicalize-existing canonicalize-missing no-newline quiet silent verbose zero help version
 realpath: canonicalize-existing canonicalize-missing relative-to relative-base quiet strip no-symlinks=strip zero logical physical help version
-renice: help pgrp pid priority relative user version
 rev: zero version help
 rmdir: ignore-fail-on-non-empty parents verbose help version
 runcon: compute type user role range help version
@@ -95,7 +91,6 @@ sudo: background preserve-env edit set-home login remove-timestamp list preserve
 sync: data file-system help version
 tail: bytes follow lines max-unchanged-stats pid quiet retry silent=quiet sleep-interval verbose zero-terminated help version
 tar: list extract get create diff compare append update catenate concatenate delete test-label sparse hole-detection sparse-version incremental listed-incremental level ignore-failed-read occurrence seek no-seek no-check-device check-device verify remove-files keep-old-files skip-old-files keep-newer-files overwrite unlink-first recursive-unlink no-overwrite-dir overwrite-dir keep-directory-symlink one-top-level to-stdout to-command ignore-command-error no-ignore-command-error owner group owner-map group-map mtime clamp-mtime mode atime-preserve touch same-owner no-same-owner numeric-owner preserve-permissions same-permissions no-same-permissions preserve-order same-order delay-directory-restore no-delay-directory-restore sort xattrs no-xattrs xattrs-include xattrs-exclude selinux no-selinux acls no-acls file force-local rmt-command rsh-command multi-volume tape-length info-script new-volume-script volno-file blocking-factor record-size ignore-zeros read-full-records format old-archive portability posix pax-option label auto-compress no-auto-compress use-compress-program bzip2 gzip gunzip ungzip compress uncompress lzip lzma lzop xz zstd one-file-system absolute-names dereference hard-dereference starting-file newer after-date newer-mtime backup suffix strip-components transform xform checkpoint checkpoint-action check-links totals utc full-time index-file block-number show-defaults show-snapshot-field-ranges show-omitted-dirs show-transformed-names show-stored-names quoting-style quote-chars no-quote-chars interactive confirmation verbose warning restrict add-file directory files-from null no-null unquote no-unquote verbatim-files-from no-verbatim-files-from exclude exclude-from exclude-caches exclude-caches-under exclude-caches-all exclude-tag exclude-ignore exclude-ignore-recursive exclude-tag-under exclude-tag-all exclude-vcs exclude-vcs-ignores exclude-backups recursion no-recursion anchored no-anchored ignore-case no-ignore-case wildcards no-wildcards wildcards-match-slash no-wildcards-match-slash help usage version
-taskset: all-tasks pid cpu-list help version
 tee: append ignore-interrupts output-error help version
 top: batch-mode cmdline-toggle delay scale-summary-mem scale-task-mem threads-show help idle-toggle iterations list-fields sort-override pid accum-time-toggle secure-mode filter-any-user filter-only-euser version width single-cpu-toggle
 touch: time no-create date reference no-dereference help version

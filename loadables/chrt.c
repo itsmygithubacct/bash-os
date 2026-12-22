@@ -220,8 +220,11 @@ bchrt_print_pid_as (pid_t pid, const char *which)
       return EXECUTION_FAILURE;
     }
 
-  printf ("pid %ld's %s scheduling policy: %s\n",
-          (long) pid, which, bchrt_policy_name (policy));
+  if (pid == 0)
+    pid = getpid ();
+  printf ("pid %ld's %s scheduling policy: %s%s\n",
+          (long) pid, which, bchrt_policy_name (policy),
+          policy & SCHED_RESET_ON_FORK ? "|SCHED_RESET_ON_FORK" : "");
   printf ("pid %ld's %s scheduling priority: %d\n",
           (long) pid, which, sp.sched_priority);
 
@@ -487,7 +490,7 @@ chrt_builtin (WORD_LIST *list)
         }
       case 'm': rc = bchrt_print_max (); goto done;
       case 'h': bchrt_help (); rc = EXECUTION_SUCCESS; goto done;
-      case 'V': puts ("chrt 0.1"); rc = EXECUTION_SUCCESS; goto done;
+      case 'V': puts ("chrt from util-linux 2.41.5"); rc = EXECUTION_SUCCESS; goto done;
       default: goto done;
       }
 

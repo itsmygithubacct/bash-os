@@ -1,2 +1,3 @@
 Usage:
- prlimit [options] [-p PID]
+ prlimit [options] [--<resource>=<limit>] [-p PID]
+ prlimit [options] [--<resource>=<limit>] COMMAND

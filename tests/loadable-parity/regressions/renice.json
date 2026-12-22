@@ -97,6 +97,15 @@
       "kind": "deferred",
       "purpose": "Verify that invalid targets and injected ESRCH/EPERM failures set a failing status while later targets are still attempted, and that usage errors make no calls.",
       "reason": "Requires a reviewed setpriority mock that returns deterministic per-target errors and records all requests without forwarding them. Compare request order, final status, and silent-success output against GNU renice; do not use real process targets."
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong priorities and targets as Debian's.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': renice: '* ]] && x=\"renice: ${x#*: renice: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nfor x in '--prio 5 1' '-n x 1' 5 '-n 5 -p x' '-n 5 -u no-such-user' '-n 5 999999999' '--bogus'; do s renice $x; done; ( a=$(nice); renice --relative 1 -p $BASHPID >/dev/null; echo $(($(nice) - a)) )\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "renice: invalid priority '--prio'\nTry 'renice --help' for more information.\nrc:1\nrenice: invalid priority 'x'\nTry 'renice --help' for more information.\nrc:1\nrenice: not enough arguments\nTry 'renice --help' for more information.\nrc:1\nrenice: bad process ID value: x\nrc:1\nrenice: unknown user no-such-user\nrc:1\nrenice: failed to get priority for 999999999 (process ID): No such process\nrc:1\nrenice: not enough arguments\nTry 'renice --help' for more information.\nrc:1\n1\n",
+      "stderr": "empty"
     }
   ]
 }

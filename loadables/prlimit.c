@@ -24,6 +24,7 @@
 #  include <unistd.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,8 +37,9 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "output-columns.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
+#include "bos-gnu-help.h"
+#include "text-table.h"
 #include "child-wait.h"
 
 typedef struct bpl_res {
@@ -126,6 +128,18 @@ static const bpl_alias bpl_aliases[] = {
   { NULL,          0, NULL }
 };
 
+/* Errors go out at once, before what is still kept for standard output. */
+static void
+bpl_say (const char *format, ...)
+{
+  va_list args;
+  fputs ("prlimit: ", stderr);
+  va_start (args, format);
+  vfprintf (stderr, format, args);
+  va_end (args);
+  putc ('\n', stderr);
+}
+
 static int
 bpl_prlimit (pid_t pid, int resource, const struct rlimit *newlim,
              struct rlimit *oldlim)
@@ -143,15 +157,6 @@ bpl_find_res (const char *name)
   for (const bpl_res *r = bpl_resources; r->name; r++)
     if (strcasecmp (r->name, name) == 0)
       return r;
-  return NULL;
-}
-
-static const bpl_alias *
-bpl_find_long_alias (const char *name, size_t len)
-{
-  for (const bpl_alias *a = bpl_aliases; a->longopt; a++)
-    if (strlen (a->longopt) == len && strncmp (a->longopt, name, len) == 0)
-      return a;
   return NULL;
 }
 
@@ -211,7 +216,7 @@ bpl_parse_limit_value (const char *s, rlim_t *out)
   char *end = NULL;
   const unsigned char *p;
   unsigned long long v;
-  if (strcasecmp (s, "unlimited") == 0 || strcmp (s, "inf") == 0)
+  if (strcmp (s, "unlimited") == 0 || strcmp (s, "-1") == 0)
     { *out = RLIM_INFINITY; return 0; }
   if (*s == '\0')
     return -1;
@@ -289,7 +294,7 @@ bpl_fill_unspecified (pid_t pid, const bpl_res *res, struct rlimit *lim,
     return 0;
   if (bpl_prlimit (pid, res->resource, NULL, &cur) < 0)
     {
-      builtin_error ("pid %ld %s: %s", (long) pid, res->name, strerror (errno));
+      bpl_say ("failed to get old %s limit: %s", res->name, strerror (errno));
       return -1;
     }
   if (!(found & BPL_SOFT))
@@ -321,128 +326,48 @@ bpl_parse_pid (const char *s, pid_t *out)
   long v;
   errno = 0;
   v = strtol (s, &end, 10);
-  if (errno || !end || *end != '\0' || v <= 0 || v > INT_MAX)
-    return -1;
+  if (errno || !end || end == s || *end != '\0' || v < INT_MIN || v > INT_MAX)
+    {
+      if (v < INT_MIN || v > INT_MAX)
+        errno = ERANGE;
+      return -1;
+    }
   *out = (pid_t) v;
   return 0;
 }
 
-/* Non-tty libsmartcols (util-linux 2.41): columns stay at content width,
-   SOFT/HARD are right-aligned, the last column is not padded, and the
-   separator is a single space. --raw escapes blanks and '\\' as \\xNN
-   and does not pad. */
 #define BPL_COLS 5
-static const char *const headers[BPL_COLS] = { "RESOURCE", "DESCRIPTION", "SOFT", "HARD", "UNITS" };
+static const char *const bpl_heads[BPL_COLS] = { "RESOURCE", "DESCRIPTION", "SOFT", "HARD", "UNITS" };
 
-static void
-bpl_fputs_raw (const char *s)
+typedef struct {
+  int json, raw, no_heads, verbose;
+  int ncols, col[TT_COLUMNS];
+} bpl_view;
+
+/* Set the columns from LIST; more of them come from a second -o. */
+static int
+bpl_columns (bpl_view *view, const char *list)
 {
-  const unsigned char *p;
-  if (!s)
-    return;
-  for (p = (const unsigned char *) s; *p; p++)
+  view->ncols = 0;
+  if (!*list)
+    return -1;
+  while (*list)
     {
-      if (isblank (*p) || *p == '\\' || !isprint (*p))
-        printf ("\\x%02x", *p);
-      else
-        putchar (*p);
-    }
-}
-
-static size_t
-bpl_column_width (int headings, const char *header, char *const *cells, int n)
-{
-  size_t width_max = 0;
-  size_t width_min = 0;
-  size_t width;
-  int no_header = 1;
-  int i;
-
-  if (headings && header && *header)
-    {
-      width_min = strlen (header);
-      no_header = 0;
-    }
-  if (!width_min)
-    width_min = 1;
-  for (i = 0; i < n; i++)
-    {
-      size_t len = cells[i] ? strlen (cells[i]) : 0;
-      if (len > width_max)
-        width_max = len;
-    }
-  width = width_max;
-  if (width < width_min)
-    width = width_min;
-  /* Empty column with no header collapses, matching libsmartcols. */
-  if (width_max == 0 && no_header && width_min == 1 && width <= 1)
-    width = 0;
-  return width;
-}
-
-static void
-bpl_print_cell (const char *text, size_t width, int right, int last, int raw)
-{
-  size_t len;
-  size_t i;
-
-  if (!text)
-    text = "";
-  if (raw)
-    {
-      bpl_fputs_raw (text);
-      if (!last)
-        putchar (' ');
-      return;
-    }
-  len = strlen (text);
-  if (last && len < width && !right)
-    width = len;
-  if (right)
-    {
-      for (i = len; i < width; i++)
-        putchar (' ');
-      len = width;
-    }
-  fputs (text, stdout);
-  if (last)
-    return;
-  for (i = len; i < width; i++)
-    putchar (' ');
-  putchar (' ');
-}
-
-static void
-bpl_print_table (const bpl_res **rows, char soft[][64], char hard[][64],
-                 int n, int raw, int noheadings, const struct bos_columns *cols)
-{
-  char *cells[BPL_COLS][64];
-  size_t width[BPL_COLS];
-  int col, i;
-  int headings = !noheadings && n > 0;
-
-  if (n > 64)
-    n = 64;
-  for (i = 0; i < n; i++)
-    {
-      cells[0][i] = (char *) rows[i]->name;
-      cells[1][i] = (char *) (rows[i]->description ? rows[i]->description : "");
-      cells[2][i] = soft[i];
-      cells[3][i] = hard[i];
-      cells[4][i] = (char *) (rows[i]->units ? rows[i]->units : "");
-    }
-  for (col = 0; col < BPL_COLS; col++)
-    width[col] = bpl_column_width (headings, headers[col], cells[col], n);
-  for (i = -headings; i < n; i++)
-    {
-      for (int j = 0; j < cols->count; j++)
+      size_t n = strcspn (list, ",");
+      int c = 0;
+      while (c < BPL_COLS && (strlen (bpl_heads[c]) != n || strncasecmp (bpl_heads[c], list, n)))
+        c++;
+      if (c == BPL_COLS)
         {
-          col = cols->index[j];
-          bpl_print_cell (i < 0 ? headers[col] : cells[col][i], width[col],
-                          col == 2 || col == 3, j + 1 == cols->count, raw);
+          bpl_say ("unknown column: %.*s", (int) (n ? n : strlen (list)), list);
+          return -1;
         }
-      putchar ('\n');
+      if (view->ncols == TT_COLUMNS)
+        return -1;
+      view->col[view->ncols++] = c;
+      list += n + (list[n] == ',');
     }
+  return 0;
 }
 
 static void
@@ -455,77 +380,62 @@ bpl_print_json_one (pid_t pid, const bpl_res *res, const struct rlimit *lim)
           (long) pid, res->name, soft, hard);
 }
 
+/* Show the N limits in SELECTED that have no new value. */
 static int
-bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings, const struct bos_columns *cols)
+bpl_show (pid_t pid, const bpl_view *view, const bpl_request *selected, int n)
 {
-  struct rlimit oldlim;
-  const bpl_res *rows[1];
-  char soft[1][64], hard[1][64];
-  if (bpl_prlimit (pid, res->resource, NULL, &oldlim) < 0)
+  struct tt table = { 0 };
+  int shown = 0;
+  table.mode = view->raw ? TT_RAW : TT_TABLE;
+  table.no_heads = view->no_heads;
+  table.ncols = view->ncols;
+  table.screen = view->raw ? 0 : tt_screen ();
+  for (int i = 0; i < view->ncols; i++)
     {
-      builtin_error ("pid %ld %s: %s", (long) pid, res->name, strerror (errno));
-      return EXECUTION_FAILURE;
+      int c = view->col[i];
+      table.col[i].name = bpl_heads[c];
+      table.col[i].flags = c == 2 || c == 3 ? TT_RIGHT : TT_TRUNC;
     }
-  if (json)
-    {
-      bpl_print_json_one (pid, res, &oldlim);
-      putchar ('\n');
-      return EXECUTION_SUCCESS;
-    }
-  rows[0] = res;
-  bpl_format_limit (soft[0], sizeof soft[0], oldlim.rlim_cur);
-  bpl_format_limit (hard[0], sizeof hard[0], oldlim.rlim_max);
-  bpl_print_table (rows, soft, hard, 1, raw, noheadings, cols);
-  return EXECUTION_SUCCESS;
-}
-
-static int
-bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_columns *cols,
-              const bpl_request *selected, int nselected)
-{
-  int first = 1;
-  const bpl_res *rows[64];
-  char soft[64][64], hard[64][64];
-  int n = 0;
-  if (json)
+  if (view->json && n > 1)
     printf ("{\"pid\":%ld,\"limits\":[", (long) pid);
-  int total = nselected;
-  if (!selected)
-    for (total = 0; bpl_resources[total].name; total++)
-      ;
-  for (int k = 0; k < total; k++)
+  for (int k = 0; k < n; k++)
     {
-      const bpl_res *r = selected ? selected[k].res : &bpl_resources[k];
-      struct rlimit oldlim;
-      if (bpl_prlimit (pid, r->resource, NULL, &oldlim) < 0)
+      const bpl_res *res = selected[k].res;
+      struct rlimit lim;
+      char soft[64], hard[64];
+      if (selected[k].spec)
+        continue;
+      if (bpl_prlimit (pid, res->resource, NULL, &lim) < 0)
         {
-          builtin_error ("failed to get the %s resource limit: %s", r->name, strerror (errno));
+          bpl_say ("failed to get the %s resource limit: %s", res->name, strerror (errno));
+          tt_free (&table);
           return EXECUTION_FAILURE;
         }
-      if (json)
+      if (view->json)
         {
-          if (!first)
+          if (shown++)
             putchar (',');
-          first = 0;
-          bpl_print_json_one (pid, r, &oldlim);
+          bpl_print_json_one (pid, res, &lim);
+          continue;
         }
-      else if (n < 64)
-        {
-          rows[n] = r;
-          bpl_format_limit (soft[n], sizeof soft[n], oldlim.rlim_cur);
-          bpl_format_limit (hard[n], sizeof hard[n], oldlim.rlim_max);
-          n++;
-        }
+      bpl_format_limit (soft, sizeof soft, lim.rlim_cur);
+      bpl_format_limit (hard, sizeof hard, lim.rlim_max);
+      const char *text[BPL_COLS] = { res->name, res->description, soft, hard, res->units };
+      int row = tt_add (&table, -1);
+      for (int i = 0; i < view->ncols && row >= 0; i++)
+        table.row[row].cell[i] = text[view->col[i]] ? savestring (text[view->col[i]]) : NULL;
+      shown++;
     }
-  if (json)
-    puts ("]}");
-  else
-    bpl_print_table (rows, soft, hard, n, raw, noheadings, cols);
+  if (view->json)
+    puts (n > 1 ? "]}" : "");
+  else if (shown)
+    tt_print (&table);
+  tt_free (&table);
   return EXECUTION_SUCCESS;
 }
 
 static int
-bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
+bpl_set_one (pid_t pid, const bpl_res *res, const char *spec, int verbose)
 {
   struct rlimit newlim;
   int found;
@@ -541,55 +451,32 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
   /* util-linux 2.41 reports a refused limit this way and exits 1, both
    * for --pid and for COMMAND mode (where COMMAND is then not run);
    * 126 would read as "COMMAND found but not executable" (r97-a1-001). */
+  if (verbose)
+    {
+      char soft[64], hard[64];
+      bpl_format_limit (soft, sizeof soft, newlim.rlim_cur);
+      bpl_format_limit (hard, sizeof hard, newlim.rlim_max);
+      printf ("New %s limit for pid %ld: <%s:%s>\n", res->name, (long) (pid ? pid : getpid ()), soft, hard);
+    }
   if (bpl_prlimit (pid, res->resource, &newlim, NULL) < 0)
     {
-      builtin_error ("failed to set the %s resource limit: %s", res->name,
+      bpl_say ("failed to set the %s resource limit: %s", res->name,
                      strerror (errno));
       return EXECUTION_FAILURE;
     }
   return EXECUTION_SUCCESS;
 }
 
-static char **
-bpl_words_to_argv (WORD_LIST *cmd)
-{
-  WORD_LIST *p;
-  char **argv;
-  int argc = 0;
-  int i = 0;
-
-  for (p = cmd; p; p = p->next)
-    argc++;
-  if (argc == 0)
-    return NULL;
-  argv = (char **) malloc ((argc + 1) * sizeof *argv);
-  if (argv == NULL)
-    return NULL;
-  for (p = cmd; p; p = p->next)
-    argv[i++] = p->word->word;
-  argv[i] = NULL;
-  return argv;
-}
-
 static int
-bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
+bpl_spawn (const bpl_request *selected, int nselected, char **argv, int verbose)
 {
-  char **argv;
   pid_t child;
   int status;
-
-  argv = bpl_words_to_argv (cmd);
-  if (argv == NULL)
-    {
-      builtin_error ("missing command");
-      return EX_USAGE;
-    }
 
   bos_child_wait child_wait;
   if (bos_child_wait_begin (&child_wait) < 0)
     {
       builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      free (argv);
       return EXECUTION_FAILURE;
     }
   maybe_make_export_env ();
@@ -600,7 +487,6 @@ bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
     {
       builtin_error ("fork: %s", strerror (errno));
       bos_child_wait_end (&child_wait);
-      free (argv);
       return EXECUTION_FAILURE;
     }
   if (child == 0)
@@ -609,8 +495,12 @@ bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
       for (int i = 0; i < nselected; i++)
         if (selected[i].spec)
           {
-            int rc = bpl_set_one (0, selected[i].res, selected[i].spec);
-            if (rc != EXECUTION_SUCCESS) _exit (rc);
+            int rc = bpl_set_one (0, selected[i].res, selected[i].spec, verbose);
+            if (rc != EXECUTION_SUCCESS)
+              {
+                fflush (stdout);
+                _exit (rc);
+              }
           }
       execvp (argv[0], argv);
       int saved = errno;
@@ -618,7 +508,6 @@ bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
       _exit (saved == ENOENT ? 127 : 126);
     }
 
-  free (argv);
   while (waitpid (child, &status, 0) < 0)
     {
       if (errno == EINTR)
@@ -635,180 +524,121 @@ bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
   return EXECUTION_FAILURE;
 }
 
-static int
-bpl_help (void)
-{
-  puts ("prlimit — prlimit(8) subset over prlimit(2)");
-  puts ("usage: prlimit [--resource RES]            (no --pid: the calling process)");
-  puts ("       prlimit --pid PID");
-  puts ("       prlimit --pid PID --resource RES");
-  puts ("       prlimit --pid PID --resource RES SOFT[:HARD]");
-  puts ("       prlimit --pid PID --nofile[=SOFT[:HARD]]");
-  puts ("       prlimit --json --pid PID [--resource RES]");
-  puts ("       prlimit --raw --noheadings --pid PID [--resource RES]");
-  puts ("       prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]");
-  puts ("       prlimit --help | --version");
-  puts ("RES names: AS CORE CPU DATA FSIZE LOCKS MEMLOCK MSGQUEUE NICE");
-  puts ("           NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK");
-  puts ("Aliases: --as --core --cpu --data --fsize --locks --memlock");
-  puts ("         --msgqueue --nice --nofile --nproc --rss --rtprio");
-  puts ("         --rttime --sigpending --stack; short aliases, -r being --rtprio");
-  puts ("Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.");
-  puts ("Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.");
-  return EXECUTION_SUCCESS;
-}
-
 int
 prlimit_builtin (WORD_LIST *list)
 {
-  pid_t pid = -1;
-  int resource_operand = 0;
-  WORD_LIST *command = NULL;
-  int json = 0;
-  int raw = 0;
-  int noheadings = 0;
-  struct bos_columns cols = { 5, { 0, 1, 2, 3, 4 } };
+  enum { NOHEADINGS = BOS_OPT_FIRST, RAW, VERBOSE, JSON, RESOURCE };
+  static const struct bos_longopt longopts[] = {
+    { "pid", BOS_REQ_ARG, 'p' }, { "output", BOS_REQ_ARG, 'o' }, { "as", BOS_OPT_ARG, 'v' },
+    { "core", BOS_OPT_ARG, 'c' }, { "cpu", BOS_OPT_ARG, 't' }, { "data", BOS_OPT_ARG, 'd' },
+    { "fsize", BOS_OPT_ARG, 'f' }, { "locks", BOS_OPT_ARG, 'x' }, { "memlock", BOS_OPT_ARG, 'l' },
+    { "msgqueue", BOS_OPT_ARG, 'q' }, { "nice", BOS_OPT_ARG, 'e' }, { "nofile", BOS_OPT_ARG, 'n' },
+    { "nproc", BOS_OPT_ARG, 'u' }, { "rss", BOS_OPT_ARG, 'm' }, { "rtprio", BOS_OPT_ARG, 'r' },
+    { "rttime", BOS_OPT_ARG, 'y' }, { "sigpending", BOS_OPT_ARG, 'i' }, { "stack", BOS_OPT_ARG, 's' },
+    { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { "noheadings", BOS_NO_ARG, NOHEADINGS },
+    { "raw", BOS_NO_ARG, RAW }, { "verbose", BOS_NO_ARG, VERBOSE },
+    { "json", BOS_NO_ARG, JSON }, { "resource", BOS_REQ_ARG, RESOURCE }, { NULL, 0, 0 }
+  };
   bpl_request selected[BPL_MAX_SELECTED];
-  int nselected = 0;
+  bpl_view view = { .ncols = BPL_COLS, .col = { 0, 1, 2, 3, 4 } };
+  bos_getopt g;
+  pid_t pid = 0;
+  int nselected = 0, new_values = 0, c, rc = EXECUTION_FAILURE;
 
-  /* No args is not an error: prlimit(1) prints every limit of the
-   * calling process. The pid<0 default below routes there. */
-
-  for (WORD_LIST *p = list; p; p = p->next)
+  bos_getopt_init (&g, "prlimit", "p:o:v::c::t::d::f::x::l::q::e::n::u::m::r::y::i::s::Vh", longopts, list);
+  g.posix = 1;                  /* the command's own options are not ours */
+  while ((c = bos_getopt_next (&g)) != -1)
     {
-      const char *w = p->word->word;
-      if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
-        return bpl_help ();
-      if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
-        { puts ("prlimit from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "--json") == 0)
-        { json = 1; continue; }
-      if (strcmp (w, "--raw") == 0)
-        { raw = 1; continue; }
-      if (!strncmp (w, "-o", 2) || !strcmp (w, "--output") || !strncmp (w, "--output=", 9))
+      const char *spec = g.optarg;
+      const char *name = NULL;
+      switch (c)
         {
-          const char *arg;
-          if (w[1] == 'o' && w[2]) arg = w + 2;
-          else if (w[1] == '-' && w[8] == '=') arg = w + 9;
-          else if ((p = p->next)) arg = p->word->word;
-          else { bos_shim_missing_arg (w, 'o', "prlimit"); return EXECUTION_FAILURE; }
-          if (bos_select_columns (&cols, arg, headers, BPL_COLS) < 0) return EXECUTION_FAILURE;
-          continue;
-        }
-      if (strcmp (w, "--noheadings") == 0)
-        { noheadings = 1; continue; }
-      if (strcmp (w, "--") == 0)
-        {
-          command = p->next;
+        case 'p':
+          if (bpl_parse_pid (g.optarg, &pid) < 0)
+            {
+              bpl_say ("invalid PID argument: '%s'%s%s", g.optarg, errno ? ": " : "", errno ? strerror (errno) : "");
+              goto done;
+            }
           break;
-        }
-      if ((strcmp (w, "--pid") == 0 || strcmp (w, "-p") == 0) && p->next)
-        {
-          p = p->next;
-          if (bpl_parse_pid (p->word->word, &pid) < 0)
-            { builtin_error ("invalid PID argument: '%s'", p->word->word); return EXECUTION_FAILURE; }
-        }
-      else if (strcmp (w, "--pid") == 0 || strcmp (w, "-p") == 0)
-        {
-          /* util-linux: getopt's wording, the Try line, status 1. */
-          bos_shim_missing_arg (w, 'p', "prlimit");
-          return EXECUTION_FAILURE;
-        }
-      else if (strncmp (w, "-p", 2) == 0 && w[2] != '-')
-        {
-          if (bpl_parse_pid (w + 2, &pid) < 0)
-            { builtin_error ("invalid PID argument: '%s'", w + 2); return EXECUTION_FAILURE; }
-        }
-      else if (strncmp (w, "--pid=", 6) == 0)
-        {
-          if (bpl_parse_pid (w + 6, &pid) < 0)
-            { builtin_error ("invalid PID argument: '%s'", w + 6); return EXECUTION_FAILURE; }
-        }
-      /* --resource RES (a bash-os extension) shows RES alone; -r is
-         util-linux's --rtprio. */
-      else if (strcmp (w, "--resource") == 0 && p->next)
-        {
-          p = p->next;
-          if (bpl_select_resource (selected, &nselected,
-                                   p->word->word, NULL) != EXECUTION_SUCCESS)
-            return EX_USAGE;
-          resource_operand = 1;
-          continue;
-        }
-      else if (strcmp (w, "--resource") == 0)
-        { bos_shim_missing_arg (w, 'r', "prlimit"); return EXECUTION_FAILURE; }
-      else if (strncmp (w, "--resource=", 11) == 0)
-        {
-          if (bpl_select_resource (selected, &nselected,
-                                   w + 11, NULL) != EXECUTION_SUCCESS)
-            return EX_USAGE;
-          resource_operand = 1;
-          continue;
-        }
-      else if (strncmp (w, "--", 2) == 0)
-        {
-          const char *name = w + 2;
-          const char *eq = strchr (name, '=');
-          const bpl_alias *a = bpl_find_long_alias (name, eq ? (size_t)(eq - name) : strlen (name));
-          if (!a)
-            { bos_shim_bad_option (w, 0, "prlimit"); return EXECUTION_FAILURE; }
-          if (bpl_select_resource (selected, &nselected,
-                                   a->resource_name,
-                                   eq ? eq + 1 : NULL) != EXECUTION_SUCCESS)
-            return EX_USAGE;
-        }
-      else if (w[0] == '-' && w[1] != '\0' && w[1] != '-')
-        {
-          /* -X or -XLIMITS: a resource option takes its optional value
-             only attached, as getopt's "X::" does. */
-          const bpl_alias *a = bpl_find_short_alias (w[1]);
-          if (!a)
-            { bos_shim_bad_option (w, (unsigned char) w[1], "prlimit"); return EXECUTION_FAILURE; }
-          if (bpl_select_resource (selected, &nselected,
-                                   a->resource_name,
-                                   /* -n=SOFT:HARD as util-linux takes it */
-                                   w[2] ? w + 2 + (w[2] == '=') : NULL) != EXECUTION_SUCCESS)
-            return EX_USAGE;
-        }
-      else if (resource_operand)
-        selected[nselected - 1].spec = w;  /* --resource RES SOFT[:HARD] */
-      else
-        {
-          command = p;
+        case 'o':
+          if (bpl_columns (&view, g.optarg) < 0)
+            goto done;
           break;
+        case 'h': bos_gnu_help ("prlimit"); rc = EXECUTION_SUCCESS; goto done;
+        case 'V': puts ("prlimit from util-linux 2.41.5"); rc = EXECUTION_SUCCESS; goto done;
+        case NOHEADINGS: view.no_heads = 1; break;
+        case RAW: view.raw = 1; break;
+        case VERBOSE: view.verbose = 1; break;
+        case JSON: view.json = 1; break;
+        case RESOURCE:
+          /* not in Debian's: --resource NAME [LIMITS] */
+          name = g.optarg;
+          spec = NULL;
+          if (g.next && g.next->word->word[0] != '-')
+            {
+              spec = g.next->word->word;
+              g.next = g.next->next;
+            }
+          break;
+        case BOS_OPT_ERROR: goto done;
+        default:
+          name = bpl_find_short_alias ((char) c)->resource_name;
+          if (spec && *spec == '=' && !g.longname)
+            spec++;             /* -n=SOFT:HARD as util-linux takes it */
         }
-      resource_operand = 0;
+      if (name)
+        {
+          if (bpl_select_resource (selected, &nselected, name, spec) != EXECUTION_SUCCESS)
+            {
+              rc = EX_USAGE;
+              goto done;
+            }
+          if (spec)
+            {
+              struct rlimit lim;
+              int found;
+              if (bpl_parse_limit_pair (spec, &lim, &found) < 0)
+                {
+                  bpl_say ("failed to parse %s limit", selected[nselected - 1].res->name);
+                  goto done;
+                }
+              new_values++;
+            }
+        }
     }
-
-  if (command && pid > 0)
-    { builtin_error ("options --pid and COMMAND are mutually exclusive"); return EXECUTION_FAILURE; }
-  if (json && raw)
-    { builtin_error ("choose only one output mode"); return EX_USAGE; }
-  /* Without --pid (and without a command) operate on the calling
-   * process, matching prlimit(1). Using getpid() rather than 0 keeps
-   * --json's pid field meaningful; prlimit(2) treats them alike. */
-  if (!command && pid < 0)
+  if (g.noperands && pid)
+    {
+      bpl_say ("options --pid and COMMAND are mutually exclusive");
+      goto done;
+    }
+  if (view.json && view.raw)
+    {
+      bpl_say ("choose only one output mode");
+      rc = EX_USAGE;
+      goto done;
+    }
+  if (g.noperands)
+    {
+      rc = bpl_spawn (selected, nselected, g.operands, view.verbose);
+      goto done;
+    }
+  if (!pid && (view.json || new_values))
     pid = getpid ();
-  if (command)
-    return bpl_spawn (selected, nselected, command);
   if (!nselected)
-    return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
+    for (; bpl_resources[nselected].name; nselected++)
+      selected[nselected] = (bpl_request) { &bpl_resources[nselected], NULL };
   /* Set the limits that have a value, then show the ones that have none. */
-  int shown = 0;
   for (int i = 0; i < nselected; i++)
-    if (!selected[i].spec)
-      selected[shown++] = selected[i];
-    else if (bpl_set_one (pid, selected[i].res, selected[i].spec) != EXECUTION_SUCCESS)
-      return EXECUTION_FAILURE;
-  if (shown == 0)
-    return EXECUTION_SUCCESS;
-  if (shown > 1)
-    return bpl_show_all (pid, json, raw, noheadings, &cols, selected, shown);
-  return bpl_show_one (pid, selected[0].res, json, raw, noheadings, &cols);
+    if (selected[i].spec && bpl_set_one (pid, selected[i].res, selected[i].spec, view.verbose) != EXECUTION_SUCCESS)
+      goto done;
+  rc = bpl_show (pid, &view, selected, nselected);
+done:
+  bos_getopt_free (&g);
+  return rc;
 }
 
 char *prlimit_doc[] = {
-  "prlimit(8) subset over prlimit(2).",
+  "Show or set the resource limits of a process.",
   "",
   "    prlimit [--resource RES]            (no --pid: the calling process)",
   "    prlimit --pid PID",
@@ -820,13 +650,39 @@ char *prlimit_doc[] = {
   "    prlimit [--nofile=SOFT[:HARD]]... COMMAND [ARG...]",
   "    prlimit --help | --version",
   "",
-  "RES names: AS CORE CPU DATA FSIZE LOCKS MEMLOCK MSGQUEUE NICE",
-  "           NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK",
-  "Aliases: --as --core --cpu --data --fsize --locks --memlock",
-  "         --msgqueue --nice --nofile --nproc --rss --rtprio",
-  "         --rttime --sigpending --stack; short aliases, -r being --rtprio",
-  "Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.",
-  "Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.",
+  "Without a process it shows its own limits, or runs COMMAND with new ones.",
+  "",
+  "Options:",
+  "  -p, --pid PID           the process",
+  "  -o, --output LIST       columns: RESOURCE, DESCRIPTION, SOFT, HARD, UNITS",
+  "      --noheadings        no line with the names of the columns",
+  "      --raw               print words that are not aligned",
+  "      --json              print JSON (not in Debian's)",
+  "      --resource NAME     a limit by name (not in Debian's)",
+  "      --verbose           tell about each new limit",
+  "  -h, --help              show this help",
+  "  -V, --version           show the version",
+  "",
+  "Limits, each with an optional new value:",
+  "  -v, --as                address space",
+  "  -c, --core              size of a core file",
+  "  -t, --cpu               CPU time",
+  "  -d, --data              data segment",
+  "  -f, --fsize             size of a file",
+  "  -x, --locks             file locks",
+  "  -l, --memlock           memory locked in RAM",
+  "  -q, --msgqueue          bytes in POSIX message queues",
+  "  -e, --nice              highest nice priority",
+  "  -n, --nofile            open files",
+  "  -u, --nproc             processes",
+  "  -m, --rss               resident memory",
+  "  -r, --rtprio            real-time priority",
+  "  -y, --rttime            time of real-time tasks",
+  "  -i, --sigpending        waiting signals",
+  "  -s, --stack             stack",
+  "",
+  "A value is SOFT, SOFT:HARD, SOFT: (keep hard) or :HARD (keep soft);",
+  "each is a number, unlimited or -1.",
   (char *)0
 };
 

@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <pwd.h>
 
+#include "bos-gnu-help.h"
 #include "loadables.h"
 #include "child-wait.h"
 
@@ -91,27 +92,7 @@ renice_tryhelp (void)
 static void
 renice_help (void)
 {
-    fputs ("\nUsage:\n"
-           " renice [-n|--priority|--relative] <priority> [-p|--pid] <pid>...\n"
-           " renice [-n|--priority|--relative] <priority>  -g|--pgrp <pgid>...\n"
-           " renice [-n|--priority|--relative] <priority>  -u|--user <user>...\n"
-           "\n"
-           "Alter the priority of running processes.\n"
-           "\nOptions:\n"
-           " -n <num>               specify the nice value;\n"
-           "                          if POSIXLY_CORRECT flag is set in environment,\n"
-           "                          then the priority is 'relative' to current\n"
-           "                          process priority; otherwise it is 'absolute'\n"
-           " --priority <num>       specify the 'absolute' nice value\n"
-           " --relative <num>       specify the 'relative' nice value\n"
-           " -p, --pid              interpret arguments as process ID (default)\n"
-           " -g, --pgrp             interpret arguments as process group ID\n"
-           " -u, --user             interpret arguments as username or user ID\n"
-           "\n", stdout);
-    printf ("%-24s%s\n%-24s%s\n",
-            " -h, --help", "display this help",
-            " -V, --version", "display version");
-    fputs ("\nFor more details see renice(1).\n", stdout);
+    bos_gnu_help ("renice");
 }
 
 static int
@@ -320,6 +301,16 @@ char *renice_doc[] = {
     "Alter the priority of running processes.",
     "",
     "    renice [-n|--priority|--relative] PRIORITY [-p|--pid|-g|--pgrp|-u|--user] ID...",
+    "",
+    "Options:",
+    "  -n PRIORITY             the new nice value",
+    "      --priority NUMBER   the same, whatever the environment says",
+    "      --relative NUMBER   add NUMBER to the nice value",
+    "  -p, --pid               the numbers after it are processes (default)",
+    "  -g, --pgrp              the numbers after it are process groups",
+    "  -u, --user              names or numbers of users come after it",
+    "  -h, --help              show this help",
+    "  -V, --version           show the version",
     "",
     "The first argument is the priority. -n is absolute unless POSIXLY_CORRECT",
     "is set, when it is added to the current priority. --priority is always",

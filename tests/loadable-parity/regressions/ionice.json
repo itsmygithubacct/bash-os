@@ -13,6 +13,15 @@
       "expected_status": 0,
       "stdout": "run\nrc=3\ntwo\nionice: failed to execute nosuch: No such file or directory\nrc=127\nionice: unknown scheduling class: 'x'\nrc=1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Classes, several processes and wrong options as Debian's.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': ionice: '* ]] && x=\"ionice: ${x#*: ionice: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nfor x in '-c be true' '-c rt true' '-c 5 -p 999999999' '-n x true' '--cl idle true' '--class' '-p 5 -P 6' '-u x' '-c 3' '-n 2' '-c 3 nosuch-command' '-Z' '--bogus'; do s ionice $x; done\n( ionice -c 3 -p $BASHPID; ionice -p $BASHPID $BASHPID; s ionice -p $BASHPID x; ionice -n 6 -p $BASHPID; ionice -p $BASHPID )\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "ionice: unknown scheduling class: 'be'\nrc:1\nionice: unknown scheduling class: 'rt'\nrc:1\nionice: unknown prio class 5\nionice: ioprio_set failed: Invalid argument\nrc:1\nionice: invalid class data argument: 'x'\nrc:1\nionice: option '--cl' is ambiguous; possibilities: '--classdata' '--class'\nTry 'ionice --help' for more information.\nrc:1\nionice: option '--class' requires an argument\nTry 'ionice --help' for more information.\nrc:1\nionice: can handle only one of pid, pgid or uid at once\nrc:1\nionice: invalid UID argument: 'x'\nrc:1\nionice: bad usage\nTry 'ionice --help' for more information.\nrc:1\nionice: bad usage\nTry 'ionice --help' for more information.\nrc:1\nionice: failed to execute nosuch-command: No such file or directory\nrc:127\nionice: invalid option -- 'Z'\nTry 'ionice --help' for more information.\nrc:1\nionice: unrecognized option '--bogus'\nTry 'ionice --help' for more information.\nrc:1\nidle\nidle\nionice: invalid PID argument: 'x'\nidle\nrc:1\nbest-effort: prio 6\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -34,6 +34,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "bos-gnu-help.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
@@ -97,7 +98,7 @@ bts_parse_cpu_list (const char *s, cpu_set_t *set)
       char *end = NULL;
       errno = 0;
       long first = strtol (p, &end, 10);
-      if (errno || end == p || first < 0)
+      if (errno || end == p || first < 0 || *p < '0' || *p > '9')
         return -1;
       long last = first, stride = 1;
       if (*end == '-')
@@ -326,21 +327,6 @@ bts_task_order (const struct dirent **a, const struct dirent **b)
   return x < y ? -1 : x > y;
 }
 
-static void
-bts_help (void)
-{
-  puts ("taskset — taskset(1) subset over sched_getaffinity/sched_setaffinity");
-  puts ("usage: taskset [-ac] -p PID");
-  puts ("       taskset [-ac] -p MASK|LIST PID");
-  puts ("       taskset [-c] MASK|LIST COMMAND [ARG...]");
-  puts ("       taskset --help | --version");
-  puts ("");
-  puts ("MASK is a hexadecimal CPU affinity mask, with optional 0x prefix.");
-  puts ("-c/--cpu-list treats affinity values as CPU lists such as 0,2-3 or");
-  puts ("0-7:2 (every second CPU from 0 to 7). -a/--all-tasks with -p acts on");
-  puts ("every thread of the process.");
-}
-
 static int
 bts_bad_usage (void)
 {
@@ -381,7 +367,7 @@ taskset_builtin (WORD_LIST *list)
             }
           break;
         }
-      case 'h': bts_help (); rc = EXECUTION_SUCCESS; goto done;
+      case 'h': bos_gnu_help ("taskset"); rc = EXECUTION_SUCCESS; goto done;
       case 'V': puts ("taskset from util-linux 2.41.5"); rc = EXECUTION_SUCCESS; goto done;
       default: goto done;
       }

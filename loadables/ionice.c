@@ -5,7 +5,7 @@
  *   ionice [-c CLASS] [-n LEVEL] command [args] # set for a new process
  *   ionice -p PID                               # print PID's class/priority
  *
- *   -c CLASS  none|0, realtime|rt|1, best-effort|be|2, idle|3
+ *   -c CLASS  none|0, realtime|1, best-effort|2, idle|3
  *   -n LEVEL  priority within the class, 0 (highest) .. 7 (lowest)
  *   -p PID    act on an existing process (repeatable)
  *   -t        ignore failures when setting
@@ -33,6 +33,8 @@
 
 #include "loadables.h"
 #include "child-wait.h"
+#include "gnu-longopt.h"
+#include "bos-gnu-help.h"
 
 extern char *ionice_doc[];
 
@@ -84,8 +86,8 @@ static int
 parse_class (const char *s, int *out)
 {
     if (!strcasecmp (s, "none") || !strcmp (s, "0")) { *out = IOPRIO_CLASS_NONE; return 0; }
-    if (!strcasecmp (s, "realtime") || !strcmp (s, "rt") || !strcmp (s, "1")) { *out = IOPRIO_CLASS_RT; return 0; }
-    if (!strcasecmp (s, "best-effort") || !strcmp (s, "be") || !strcmp (s, "2")) { *out = IOPRIO_CLASS_BE; return 0; }
+    if (!strcasecmp (s, "realtime") || !strcmp (s, "1")) { *out = IOPRIO_CLASS_RT; return 0; }
+    if (!strcasecmp (s, "best-effort") || !strcmp (s, "2")) { *out = IOPRIO_CLASS_BE; return 0; }
     if (!strcasecmp (s, "idle") || !strcmp (s, "3")) { *out = IOPRIO_CLASS_IDLE; return 0; }
     return -1;
 }
@@ -169,92 +171,64 @@ ionice_builtin (WORD_LIST *list)
     int npid = 0, pcap = 0, who = 0;
     const char *bad_id = "invalid PID argument";
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        char *w = list->word->word;
-        const char *val = NULL;
-        const char *longname = NULL;
-        char opt = 0;
-
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            builtin_help ();
+    static const struct bos_longopt longopts[] = {
+        { "classdata", BOS_REQ_ARG, 'n' }, { "class", BOS_REQ_ARG, 'c' },
+        { "help", BOS_NO_ARG, 'h' }, { "ignore", BOS_NO_ARG, 't' },
+        { "pid", BOS_REQ_ARG, 'p' }, { "pgid", BOS_REQ_ARG, 'P' },
+        { "uid", BOS_REQ_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int opt, bad = 0;
+    bos_getopt_init (&g, "ionice", "+n:c:p:P:u:tVh", longopts, list);
+    g.posix = 1;                /* the command's own options are not ours */
+    while (!bad && (opt = bos_getopt_next (&g)) != -1) {
+        const char *val = g.optarg;
+        int id, kind;
+        switch (opt) {
+        case 'h':
+            bos_gnu_help ("ionice");
+            bos_getopt_free (&g);
             free (pids);
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("ionice 1.0 (bash-loadable)");
+        case 'V':
+            puts ("ionice from util-linux 2.41.5");
+            bos_getopt_free (&g);
             free (pids);
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-t") || !strcmp (w, "--ignore")) {
-            ignore_fail = 1; list = list->next; continue;
-        }
-        if (!strncmp (w, "--class=", 8)) { opt = 'c'; val = w + 8; }
-        else if (!strcmp (w, "--class")) { opt = 'c'; longname = "class"; }
-        else if (!strncmp (w, "--classdata=", 12)) { opt = 'n'; val = w + 12; }
-        else if (!strcmp (w, "--classdata")) { opt = 'n'; longname = "classdata"; }
-        else if (!strncmp (w, "--pid=", 6)) { opt = 'p'; val = w + 6; }
-        else if (!strcmp (w, "--pid")) { opt = 'p'; longname = "pid"; }
-        else if (!strncmp (w, "--pgid=", 7)) { opt = 'P'; val = w + 7; }
-        else if (!strcmp (w, "--pgid")) { opt = 'P'; longname = "pgid"; }
-        else if (!strncmp (w, "--uid=", 6)) { opt = 'u'; val = w + 6; }
-        else if (!strcmp (w, "--uid")) { opt = 'u'; longname = "uid"; }
-        else if (w[1] && strchr ("cnpPu", w[1])) {
-            opt = w[1];
-            if (w[2]) val = w + 2;
-        } else {
-            if (w[1] == '-')
-                fprintf (stderr, "ionice: unrecognized option '%s'\n", w);
-            else
-                fprintf (stderr, "ionice: invalid option -- '%c'\n", w[1]);
-            free (pids);
-            return ion_tryhelp ();
-        }
-        if (!val) {
-            if (!list->next) {
-                if (longname)
-                    fprintf (stderr, "ionice: option '--%s' requires an argument\n", longname);
-                else
-                    fprintf (stderr, "ionice: option requires an argument -- '%c'\n", opt);
-                free (pids);
-                return ion_tryhelp ();
-            }
-            list = list->next;
-            val = list->word->word;
-        }
-        if (opt == 'c') {
-            if (isdigit ((unsigned char) val[0])) {
-                if (ion_s32 (val, &klass, "invalid class argument") < 0) {
-                    free (pids); return EXECUTION_FAILURE;
-                }
-            } else if (parse_class (val, &klass) < 0) {
+        case 't': ignore_fail = 1; break;
+        case 'c':
+            if (isdigit ((unsigned char) val[0]))
+                bad = ion_s32 (val, &klass, "invalid class argument") < 0;
+            else if (parse_class (val, &klass) < 0) {
                 fprintf (stderr, "ionice: unknown scheduling class: '%s'\n", val);
-                free (pids);
-                return EXECUTION_FAILURE;
+                bad = 1;
             }
             class_set = 1;
-        } else if (opt == 'n') {
-            if (ion_s32 (val, &level, "invalid class data argument") < 0) {
-                free (pids); return EXECUTION_FAILURE;
-            }
+            break;
+        case 'n':
+            bad = ion_s32 (val, &level, "invalid class data argument") < 0;
             data_set = 1;
-        } else {
-            int id;
-            int kind = opt == 'p' ? IOPRIO_WHO_PROCESS : opt == 'P' ? IOPRIO_WHO_PGRP : IOPRIO_WHO_USER;
+            break;
+        case 'p': case 'P': case 'u':
+            kind = opt == 'p' ? IOPRIO_WHO_PROCESS : opt == 'P' ? IOPRIO_WHO_PGRP : IOPRIO_WHO_USER;
             if (who && who != kind) {
                 fprintf (stderr, "ionice: can handle only one of pid, pgid or uid at once\n");
-                free (pids);
-                return EXECUTION_FAILURE;
+                bad = 1;
+                break;
             }
             who = kind;
             bad_id = opt == 'p' ? "invalid PID argument" : opt == 'P' ? "invalid PGID argument" : "invalid UID argument";
-            if (ion_s32 (val, &id, bad_id) < 0
-                || ion_add_id (&pids, &npid, &pcap, id) < 0) {
-                free (pids);
-                return EXECUTION_FAILURE;
-            }
+            bad = ion_s32 (val, &id, bad_id) < 0 || ion_add_id (&pids, &npid, &pcap, id) < 0;
+            break;
+        default: bad = 1;
         }
-        list = list->next;
+    }
+    int argc = g.noperands;
+    char **argv = g.operands;           /* freed below */
+    if (bad) {
+        bos_getopt_free (&g);
+        free (pids);
+        return EXECUTION_FAILURE;
     }
 
     if (class_set && (klass < IOPRIO_CLASS_NONE || klass > IOPRIO_CLASS_IDLE) && !ignore_fail)
@@ -266,42 +240,34 @@ ionice_builtin (WORD_LIST *list)
         level = (klass == IOPRIO_CLASS_IDLE) ? 7 : 0;
     }
 
-    /* Ids after a -p are more targets (util-linux) as well as repeated -p.
-       There is no 256-id cap; every id is attempted. */
-    if (npid > 0) {
-        while (list) {
-            int id;
-            if (ion_s32 (list->word->word, &id, bad_id) < 0
-                || ion_add_id (&pids, &npid, &pcap, id) < 0) {
-                free (pids);
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-        }
-    }
-
     if (npid > 0) {
         int set_mode = class_set || data_set;
         int rc = EXECUTION_SUCCESS;
-        for (int i = 0; i < npid; i++) {
+        /* Words after the options are more targets, read one by one. */
+        for (int i = 0; i < npid + argc; i++) {
+            int id = i < npid ? pids[i] : 0;
+            if (i >= npid && ion_s32 (argv[i - npid], &id, bad_id) < 0) {
+                rc = EXECUTION_FAILURE;
+                break;
+            }
             if (set_mode) {
-                if (ioprio_set_id (who, pids[i], klass, level) < 0 && !ignore_fail) {
+                if (ioprio_set_id (who, id, klass, level) < 0 && !ignore_fail) {
                     fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
                     rc = EXECUTION_FAILURE;
                     break;
                 }
-            } else if (print_ioprio (who, pids[i]) != EXECUTION_SUCCESS) {
+            } else if (print_ioprio (who, id) != EXECUTION_SUCCESS) {
                 rc = EXECUTION_FAILURE;
                 break;
             }
         }
         free (pids);
+        bos_getopt_free (&g);
         return rc;
     }
-    free (pids);
-    pids = NULL;
 
-    if (!list) {
+    if (!argc) {
+        bos_getopt_free (&g);
         if (class_set || data_set) {
             fprintf (stderr, "ionice: bad usage\n");
             return ion_tryhelp ();
@@ -310,23 +276,17 @@ ionice_builtin (WORD_LIST *list)
     }
 
     /* Command form: set our intended class, then fork+exec it. */
-    int argc = 0; for (WORD_LIST *p = list; p; p = p->next) argc++;
-    char **argv = calloc ((size_t) argc + 1, sizeof *argv);
-    if (!argv) { builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    int i = 0; for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
-    argv[argc] = NULL;
-
     bos_child_wait child_wait;
     if (bos_child_wait_begin (&child_wait) < 0) {
         builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        free (argv); return EXECUTION_FAILURE;
+        bos_getopt_free (&g); return EXECUTION_FAILURE;
     }
 
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
     pid_t pid = fork ();
-    if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); bos_child_wait_end (&child_wait); free (argv); return EXECUTION_FAILURE; }
+    if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); bos_child_wait_end (&child_wait); bos_getopt_free (&g); return EXECUTION_FAILURE; }
     if (pid == 0) {
         bos_child_wait_child (&child_wait);
         if (ioprio_set_id (IOPRIO_WHO_PROCESS, 0, klass, level) < 0 && !ignore_fail) {
@@ -338,7 +298,7 @@ ionice_builtin (WORD_LIST *list)
         fprintf (stderr, "ionice: failed to execute %s: %s\n", argv[0], strerror (saved));
         _exit (saved == ENOENT ? 127 : 126);
     }
-    free (argv);
+    bos_getopt_free (&g);
     int wst = 0, status = EXECUTION_SUCCESS; pid_t w;
     while ((w = waitpid (pid, &wst, 0)) < 0 && errno == EINTR) ;
     bos_child_wait_end (&child_wait);
@@ -355,7 +315,7 @@ char *ionice_doc[] = {
     "    ionice [-c CLASS] [-n LEVEL] command [args] set for a new process",
     "    ionice -p PID                               print PID's class/priority",
     "",
-    "    -c CLASS  none|0, realtime|rt|1, best-effort|be|2, idle|3",
+    "    -c CLASS  none|0, realtime|1, best-effort|2, idle|3",
     "    -n LEVEL  0 (highest) .. 7 (lowest); default 4",
     "    -p PID    operate on an existing process (repeatable)",
     "    -P PGID   operate on a process group",

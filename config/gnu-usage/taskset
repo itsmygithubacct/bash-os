@@ -1,2 +1,1 @@
-Usage:
- taskset [options] [mask | cpu-list] [pid|cmd [args...]]
+Usage: taskset [options] [mask | cpu-list] [pid|cmd [args...]]
