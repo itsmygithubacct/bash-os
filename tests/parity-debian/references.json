@@ -514,6 +514,16 @@
     },
     {
       "loadables": [
+        "make"
+      ],
+      "kind": "cli",
+      "packages": [
+        "make"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "sftp",
         "scp",
         "ssh"

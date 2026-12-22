@@ -236,6 +236,7 @@
       "http",
       "curl",
       "wget",
+      "make",
       "dns",
       "ntp",
       "sv",

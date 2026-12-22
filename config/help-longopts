@@ -50,6 +50,7 @@ link: version help
 ln: directory version help
 logname: version
 losetup: all associated detach detach-all direct-io[=] find json list loop-ref noheadings nooverlap offset output output-all partscan raw read-only sector-size set-capacity show sizelimit verbose version help
+make: always-make assume-new= assume-old= check-symlink-times directory= dry-run environment-overrides file= help ignore-errors include-dir= jobs[=] just-print keep-going load-average[=] makefile= max-load[=] new-file= no-builtin-rules no-builtin-variables no-keep-going old-file= output-sync[=] print-data-base print-directory question quiet recon silent stop touch version what-if=
 md5sum: binary check ignore-missing quiet status strict tag text version warn zero help
 mkdir: version help
 mkfifo: context[=] mode= version help

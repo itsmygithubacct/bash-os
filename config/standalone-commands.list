@@ -65,6 +65,7 @@ sdiff
 diff3
 which
 wget
+make
 dircolors
 dirname
 dmesg
