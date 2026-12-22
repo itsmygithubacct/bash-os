@@ -1,0 +1,4 @@
+Usage:
+ zramctl [options] <device>
+ zramctl -r <device> [...]
+ zramctl [options] -f | <device> -s <size>

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "blkdiscard",
+  "reference": "The same script runs with the blkdiscard of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Discarding needs a block device and loses its data.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "refuse",
+      "kind": "parity",
+      "purpose": "Wrong use and files that are no device.",
+      "requires": [
+        "blkdiscard"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\n: > f\nfor o in '' f 'f f' nofile '-x' '--bogus' '-o x f' '-l x f' '-p x f' '-o -1 f' '-o 1ZiB f' '-o' '-f f' '-s -z f' '-l 1.5k f' '-o x nofile' '--s 1 f'; do t blkdiscard $o; done\n"
+    }
+  ]
+}

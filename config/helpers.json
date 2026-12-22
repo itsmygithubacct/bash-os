@@ -58,6 +58,8 @@
     },
     "findfs": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "partx": { "libs": ["-lblkid"], "requires": ["blkid"] },
+    "swaplabel": { "libs": ["-lblkid"], "requires": ["blkid"] },
+    "blkdiscard": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "findmnt": {
       "libs": ["-lblkid"]
     },

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "zramctl",
+  "reference": "The same script runs with the zramctl of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Real zram devices need a kernel module and privileges.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "refuse",
+      "kind": "parity",
+      "purpose": "Wrong use and devices that are not there.",
+      "requires": [
+        "zramctl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '-s 1M' -r '-r x' x /dev/null '-r /dev/null' zram99999 '-r zram99999 x' '-s 1M zram99999' 'a b' '-s x a' '-t x a' '-t -1 a' '-t 2 a' '-a lz4 a' '-p x a' '-f a' '-f -r' '-r -s 1M a' '-f -o NAME' '-o BAD' '-o BAD a' '-x' '--bogus' '-s' '-t 2 -r x'; do t zramctl $o; done\n"
+    }
+  ]
+}

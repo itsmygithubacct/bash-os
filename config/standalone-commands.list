@@ -78,6 +78,9 @@ lastlog
 last
 lastb
 rtcwake
+zramctl
+blkdiscard
+swaplabel
 partx
 switch_root
 pivot_root

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "swaplabel",
+  "reference": "The same script runs with the swaplabel of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Labels and UUIDs of a swap area in a file, and refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Swap areas on devices.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "change",
+      "kind": "parity",
+      "purpose": "Show, change and shorten.",
+      "requires": [
+        "swaplabel"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ntruncate -s 64K s e; mkswap -q -L first -U 11111111-2222-3333-4444-555555555555 s 2>/dev/null\nt swaplabel s\nfor l in new 123456789012345 1234567890123456 'two words' ''; do t swaplabel -L \"$l\" s; t swaplabel s; done\nt swaplabel -U AAAAAAAA-BBBB-3333-4444-555555555555 s; t swaplabel -L b --uuid 99999999-2222-3333-4444-555555555555 s; t swaplabel s; cksum < s\nfor u in x '' 99999999222233334444555555555555 99999999-2222-3333-4444-55555555555g; do t swaplabel -U \"$u\" s; done; t swaplabel -L y -U x s; t swaplabel s\nt swaplabel; t swaplabel e; t swaplabel nofile; t swaplabel -L; t swaplabel -x; t swaplabel -L a e; t swaplabel s e\n"
+    }
+  ]
+}

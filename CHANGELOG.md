@@ -66,6 +66,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `pivot_root`: change the root file system.
 - Command `switch_root`: leave an initramfs: make another file system the root and start its init.
 - Command `partx`: show the partitions of a disk or image, or tell the kernel about them.
+- Command `blkdiscard`: tell a block device that sectors are not in use, which loses their data.
+- Command `zramctl`: show and set up zram devices.
+- Command `swaplabel`: show or change the label and UUID of a swap area.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.

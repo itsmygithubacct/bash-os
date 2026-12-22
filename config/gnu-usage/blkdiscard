@@ -1,0 +1,2 @@
+Usage:
+ blkdiscard [options] <device>
