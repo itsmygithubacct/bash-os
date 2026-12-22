@@ -1,7 +1,9 @@
 #!/bin/sh
 set -eu
-mkdir -p /image/bin /image/etc /image/usr /image/root /image/tmp /image/work \
+mkdir -p /image/etc /image/usr/bin /image/usr/sbin /image/root /image/tmp /image/work \
     /image/dev /image/proc /image/sys /image/run
+ln -s usr/bin /image/bin
+ln -s usr/sbin /image/sbin
 chmod 0700 /image/root
 chmod 1777 /image/tmp /image/work
 for path in /usr/lib /usr/lib64 /usr/share/zoneinfo /usr/share/terminfo \

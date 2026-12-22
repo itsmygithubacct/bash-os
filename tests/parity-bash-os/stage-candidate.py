@@ -31,9 +31,10 @@ def copy(source, target):
     return target
 
 
-copy(binary, '/bin/bash-os').chmod(0o755)
+# /bin is a link to usr/bin, as on Debian (stage-libraries.sh makes it).
+copy(binary, '/usr/bin/bash-os').chmod(0o755)
 for name in ('bash', 'sh'):
-    (IMAGE / 'bin' / name).symlink_to('bash-os')
+    (IMAGE / 'usr/bin' / name).symlink_to('bash-os')
 commands = IMAGE / 'usr/lib/bash-os/bin'
 commands.mkdir(parents=True)
 for name in ('bash', 'sh', 'bash-os'):
@@ -42,8 +43,9 @@ for name in ('bash', 'sh', 'bash-os'):
 # file there. In bash the builtins still win over a system directory.
 shim = '/usr/lib/bash-os/exec-builtin'
 copy(ROOT / 'tests/parity-bash-os/exec-builtin.sh', shim).chmod(0o755)
-(IMAGE / 'usr/bin').mkdir(parents=True, exist_ok=True)
-for name in manifest['names']:
+# Bash's own builtins that are programs on Debian too.
+CORE = ('[', 'echo', 'false', 'kill', 'printf', 'pwd', 'test', 'true')
+for name in sorted({*manifest['names'], *CORE}):
     if name not in ('bash', 'sh'):
         (IMAGE / 'usr/bin' / name).symlink_to(shim)
 # The coreutils verbs that are not builtins of their own: the exec-builtin
@@ -60,7 +62,7 @@ ALIASES = ('arch', 'dir', 'vdir')
 for names, target in ((VERBS, verb), (ALIASES, alias)):
     for name in names:
         assert name not in manifest['names'], f'{name} is a builtin now; drop its path entry'
-        for dest in (IMAGE / 'usr/bin' / name, IMAGE / 'bin' / name, commands / name):
+        for dest in (IMAGE / 'usr/bin' / name, commands / name):
             if not dest.exists() and not dest.is_symlink():
                 dest.symlink_to(target)
 copy(ROOT / 'out/bash-parity-static.loadables.list', '/usr/share/bash-os/loadables.list')

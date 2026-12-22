@@ -50,4 +50,12 @@ bashperl -MIO::Uncompress::Gunzip=gunzip -e '
     die "cross-runtime gzip mismatch" unless $data eq "test\n";
 '
 gzip -dc python.gz | cmp -s - data
+# Commands by path, as programs with the environment they are given.
+[[ $(/bin/echo a) == a && $(/usr/bin/printf '%s\n' b) == b ]]
+/usr/bin/true
+! /bin/false
+/bin/test -d /work
+/usr/bin/[ -d /work ]
+[[ $(/usr/bin/env -i A=1 /usr/bin/env) == A=1 ]]
+[[ $(/bin/ls /none 2>&1) == "ls: cannot access '/none': No such file or directory" ]]
 printf '{"nonroot_userland_smoke":"PASS","uid":%s}\n' "$(id -u)"
