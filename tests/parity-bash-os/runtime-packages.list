@@ -11,4 +11,5 @@ libglx-mesa0
 locales
 ncurses-base
 ncurses-term
+netbase
 tzdata
