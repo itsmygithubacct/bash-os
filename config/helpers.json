@@ -581,6 +581,25 @@
         "_monocypher"
       ]
     },
+    "ssh-keyscan": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "ssh-add": {
+      "helpers": [
+        "_libssh",
+        "_mbedtls",
+        "_monocypher"
+      ]
+    },
+    "ssh-agent": {
+      "helpers": [
+        "_libssh",
+        "_mbedtls",
+        "_monocypher"
+      ]
+    },
     "ssh-keygen": {
       "helpers": [
         "_libssh",

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "ssh-copy-id",
+  "reference": "The same script runs with the ssh-copy-id of openssh-client of Debian 13 (OpenSSH 10.0).",
+  "coverage": [
+    "Which file is used, messages and statuses, and a dry run."
+  ],
+  "exclusions": [
+    "Logins need a server: tests/ssh-tools-smoke.py compares them, also with sftp and with an agent.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Options, the choice of the key, and a host that does not answer.",
+      "requires": [
+        "ssh-copy-id",
+        "ssh-keygen"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; tr -d '\\r' < .e | sed '/^Usage:/,$d; s/^/2: /'; }\nunset SSH_AUTH_SOCK; mkdir -m 700 .ssh; echo 'ssh-ed25519 AAAA made-up' > k.pub; echo x > k\nfor a in '' -Z -p '-i k' '-i nosuch h' '-i -i h' 'a b' h '-i h' '-f h'; do t ssh-copy-id $a; done\nt ssh-copy-id -n -f -i k -p 1 127.0.0.1; t ssh-copy-id -n -f -i k.pub -p 1 -o 'User=x y' 127.0.0.1; cp k.pub .ssh/id_x.pub; t ssh-copy-id h; t ssh-copy-id -n -f -p 1 127.0.0.1\nrm k; t ssh-copy-id -i k h; ls -A .ssh; rm -rf .ssh .o .e k.pub\n"
+    }
+  ]
+}

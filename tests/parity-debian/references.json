@@ -583,7 +583,11 @@
         "sftp",
         "scp",
         "ssh",
-        "ssh-keygen"
+        "ssh-keygen",
+        "ssh-add",
+        "ssh-agent",
+        "ssh-copy-id",
+        "ssh-keyscan"
       ],
       "kind": "cli",
       "packages": [

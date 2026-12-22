@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "ssh-add",
+  "reference": "The same script runs with the ssh-add of openssh-client of Debian 13 (OpenSSH 10.0).",
+  "coverage": [
+    "Plain keys, a certificate, lifetimes, confirmation, tests of a key, and errors."
+  ],
+  "exclusions": [
+    "Passphrases and the lock of the agent need SSH_ASKPASS: tests/ssh-tools-smoke.py compares them.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Adding, listing and removing keys, limits and wrong files.",
+      "requires": [
+        "ssh-add",
+        "ssh-keygen",
+        "ssh-agent"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/SHA256:[^ ]*/PRINT/g; s/[0-9]*; export SSH_AGENT_PID/N; export SSH_AGENT_PID/; s/pid [0-9]*/pid N/' .o; tr -d '\\r' < .e | sed '/^[Uu]sage:/,$d; s/^/2: /'; }\nend () { p=$SSH_AGENT_PID; ssh-agent -k | sed 's/[0-9][0-9]*/N/'; while kill -0 \"$p\" 2> /dev/null; do sleep .05; done; unset SSH_AGENT_PID SSH_AUTH_SOCK; }\nunset SSH_AGENT_PID SSH_AUTH_SOCK; ssh-keygen -q -t ed25519 -N '' -C made-up -f k; ssh-keygen -q -t rsa -N '' -C '' -f r\nt ssh-add -l; SSH_AUTH_SOCK=nosuch t ssh-add -l; eval \"$(ssh-agent)\" > /dev/null; ssh-keygen -q -s r -I id -n me k.pub 2> /dev/null\nt ssh-add -l; t ssh-add -L; t ssh-add k r; t ssh-add -l; ssh-add -L | cut -d' ' -f1,3; t ssh-add -T k.pub r.pub; t ssh-add -T k; t ssh-add -T\nt ssh-add -d k; t ssh-add -d k; t ssh-add -k k; t ssh-add -C k; t ssh-add -t 1m r; t ssh-add -q -t 1h -c r; t ssh-add -t x r; t ssh-add nosuch; t ssh-add -d nosuch\necho junk > j; chmod 600 j; t ssh-add j; t ssh-add -d j; chmod 644 r; t ssh-add r; t ssh-add -lL; t ssh-add -l -l; t ssh-add -Z; t ssh-add -E foo -l; t ssh-add -E\nssh-add - < k 2>&1; ssh-add -d - < k.pub 2>&1; t ssh-add -s /nosuch.so; t ssh-add -e /nosuch.so; t ssh-add -D; t ssh-add -l; end; rm -f .o .e j k k.pub k-cert.pub r r.pub\n"
+    }
+  ]
+}

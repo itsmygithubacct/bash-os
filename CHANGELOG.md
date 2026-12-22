@@ -34,6 +34,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `pmap`, `pwdx`, `pidwait`, `skill`, `snice` and `tload`: show the memory map and working directory of processes, wait for them, signal them or change their priority, and draw the load average, as on Debian. `procstat pmap` now reads rc files with `-c` and `-C`.
 - Commands for accounts, as on Debian: `useradd`, `usermod`, `userdel`, `newusers`, `groupadd`, `groupmod`, `groupdel`, `gpasswd`, `chage`, `chpasswd`, `chgpasswd`, `pwck`, `grpck`, `pwconv`, `pwunconv`, `grpconv`, `grpunconv`, `vipw`, `vigr` and `expiry`. They take the same locks as Debian's programs, replace the files in one step and keep the old ones as `passwd-` and so on.
 - `adduser`, `addgroup`, `deluser` and `delgroup`, with the settings of `/etc/adduser.conf` and `/etc/deluser.conf`. `deluser --remove-home` and `--remove-all-files` do not follow a symbolic link that is put into the path meanwhile, and leave a home directory on the list `NO_DEL_PATHS` alone with all it holds.
+- Command `ssh-keyscan`, as in OpenSSH 10.0: collects the host keys or certificates of many ssh servers at once, as lines for `known_hosts` or as SSHFP records.
+- Command `ssh-agent`, as in OpenSSH 10.0: holds RSA, ECDSA and Ed25519 keys and certificates for ssh, for a session or for one command, with lifetimes, a question before each use, and a lock.
+- Command `ssh-add`, as in OpenSSH 10.0: adds, lists, tests and removes keys of an agent, and locks it.
+- Command `ssh-copy-id`, as in OpenSSH 10.0: installs public keys on a host through ssh or sftp, and leaves out those that can log in already.
+- ssh and the commands around it no longer crash on an RSA key whose numbers cannot belong together.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `mount` and `umount`: attach, detach and list file systems with the options, `/etc/fstab`, bind mounts, propagation and messages of Debian's; `bashmount` still works.
 - Commands `unshare` and `nsenter`: run a program in new namespaces or in those of a process.

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "ssh-keyscan",
+  "reference": "The same script runs with the ssh-keyscan of openssh-client of Debian 13 (OpenSSH 10.0).",
+  "coverage": [
+    "Wrong use, and hosts that do not answer.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "Scans of a server need a network of their own: tests/ssh-tools-smoke.py compares them.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, and hosts that do not answer.",
+      "requires": [
+        "ssh-keyscan"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; tr -d '\\r' < .e | sed '/^usage:/,$d; s/^/2: /'; }\nfor a in '' -Z -p '-p x h' '-p 0 h' '-T x h' '-T 0 h' '-T 1x h' '-t bad h' '-t rsa,dsa h' '-O x h' '-f nosuch' '-4 -t rsa ::1' '-6 -t rsa 127.0.0.1' '-t ed25519 127.0.0.1/33'; do t ssh-keyscan $a; done\nt ssh-keyscan -p 1 -T 2 127.0.0.1\nrm -f .o .e\n"
+    }
+  ]
+}

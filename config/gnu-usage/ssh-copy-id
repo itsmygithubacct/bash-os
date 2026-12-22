@@ -1,0 +1,2 @@
+Usage: ssh-copy-id [-h|-?|-f|-n|-s|-x] [-i [identity_file]] [-t target_path]
+                   [-F ssh_config] [[-o ssh_option] ...] [-p port] [user@]hostname
