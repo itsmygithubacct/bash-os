@@ -1,0 +1,89 @@
+{
+ "version": 1,
+ "loadable": "sdiff",
+ "reference": "The same script runs with GNU sdiff 3.10. Random files, options and answers were compared as well.",
+ "coverage": [
+  "The side-by-side text with every option that changes it, and the merge with -o: every answer, the editor, the end of input.",
+  "Operands, directories, binary files, standard input and --diff-program."
+ ],
+ "exclusions": [
+  "The list of commands that a wrong answer shows is in other words, on standard error as from GNU sdiff.",
+  "--help and --version are in other words."
+ ],
+ "cases": [
+  {
+   "id": "columns",
+   "kind": "parity",
+   "purpose": "The columns and the options that change them.",
+   "requires": [
+    "sdiff"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > a\nprintf '%s\\n' 1 two 3 4 '5 x' 6 7 9 ten > b\nprintf 'x\\n\\ny\\tz  \\nQ\\n' > c\nprintf 'X\\ny z\\n\\nq' > d\nfor o in '' -s -l '-w 40' '-w 40 -l' -t '--tabsize=4' -i -E -Z -b -W -B '-I ^[0-9]*$' -a -d -H '-iBW -s'; do r sdiff $o a b; r sdiff $o c d; done\nr sdiff a a\nr sdiff -s a a\nprintf 'a\\r\\n' > cr\nprintf 'a\\n' > lf\nr sdiff --strip-trailing-cr cr lf\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "merge-left-right",
+   "kind": "parity",
+   "purpose": "Each answer takes the lines of one side.",
+   "requires": [
+    "sdiff",
+    "cat"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > a\nprintf '%s\\n' 1 two 3 4 '5 x' 6 7 9 ten > b\nm() { printf \"$1\" | sdiff $2 -o out a b; echo \"rc:${PIPESTATUS[1]}\"; cat out; }\nm 'l\\nr\\n1\\n2\\n'\nm 'r\\nl\\n2\\n1\\n'\nm 's\\nl\\nv\\nr\\nl\\nr\\n'\nm '  l  \\n l\\nr \\nr\\n' -s\nm 'l\\nl\\nl\\nl\\n' -l\nm 'l\\nq\\n'\nm 'l\\n'\nm ''\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "merge-editor",
+   "kind": "parity",
+   "purpose": "The answers that start an editor.",
+   "requires": [
+    "sdiff",
+    "cat",
+    "chmod"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > a\nprintf '%s\\n' 1 two 3 4 '5 x' 6 7 9 ten > b\ncat > ed1 <<'X'\n#!/bin/sh\nwhile read -r l; do printf '%s|' \"$l\"; done < \"$1\"\necho\necho edited >> \"$1\"\nX\nchmod +x ed1\nexport EDITOR=./ed1\nfor c in e eb el er ed e1 e2; do printf \"$c\\nr\\n$c\\n$c\\n\" | sdiff -s -o out a b; echo \"rc:${PIPESTATUS[1]}\"; cat out; done\nprintf '%s\\n' 1 x y 4 6 7 8 > c\nprintf 'ed\\ned\\ned\\ned\\n' | sdiff -s -o out a c\ncat out\nprintf 'e\\nl\\n' | EDITOR=false sdiff -s -o out a b; echo \"rc:$?\"\nprintf 'e\\nl\\n' | EDITOR=./none sdiff -s -o out a b; echo \"rc:$?\"\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "merge-wrong-answer",
+   "kind": "parity",
+   "purpose": "A wrong answer asks again and shows the commands on standard error.",
+   "requires": [
+    "sdiff",
+    "cat"
+   ],
+   "script": "set +e\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > a\nprintf '%s\\n' 1 two 3 4 '5 x' 6 7 9 ten > b\nfor c in x '' lx sx; do printf \"$c\\nl\\nl\\nl\\nl\\n\" | sdiff -o out a b 2> err; echo \"rc:${PIPESTATUS[1]}\"; test -s err && echo help; cat out; done\nrm -f err\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "merge-files",
+   "kind": "parity",
+   "purpose": "Directories, standard input, the output file and binary files with -o.",
+   "requires": [
+    "sdiff",
+    "mkdir",
+    "cp"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > a\nprintf '%s\\n' 1 two 3 4 '5 x' 6 7 9 ten > b\nmkdir d d2 e\ncp a d/b\nr sdiff -o out a none\nr sdiff -o out - b\nr sdiff -o none/x a b\nr sdiff -o e a b\nr sdiff -o out d d2\nr sdiff -o out e a\nprintf 'l\\nl\\nl\\nl\\n' | r sdiff -s -o out d b\nprintf 'a\\0' > b1\nprintf 'b\\0' > b2\nr sdiff -o out b1 b2\nr sdiff b1 b2\nr sdiff -o out -w x a b\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "operands",
+   "kind": "parity",
+   "purpose": "Operands and wrong options.",
+   "requires": [
+    "sdiff",
+    "mkdir",
+    "cp"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > a\nprintf '%s\\n' 1 two 3 4 '5 x' 6 7 9 ten > b\nmkdir d d2\ncp a d/b\ncp b d2/b\nr sdiff\nr sdiff a\nr sdiff a b b\nr sdiff a none\nr sdiff none none2\nr sdiff d b\nr sdiff b d\nr sdiff d d\nr sdiff d d2\nr sdiff -z a b\nr sdiff --foo a b\nr sdiff --s a b\nr sdiff -w x a b\nr sdiff -w 0 a b\nr sdiff -w\nr sdiff --tabsize=0 a b\nr sdiff -o\nr sdiff - b < a\nr sdiff a - < b\nr sdiff --diff-program=./none a b\nr sdiff --diff-program=./none -o out a b\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}

@@ -757,6 +757,16 @@
         "grep"
       ]
     },
+    "sdiff": {
+      "requires": [
+        "diff"
+      ]
+    },
+    "diff3": {
+      "requires": [
+        "diff"
+      ]
+    },
     "zdiff": {
       "libs": [
         "-lz"

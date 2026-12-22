@@ -1,0 +1,128 @@
+{
+ "version": 1,
+ "loadable": "diff3",
+ "reference": "The same script runs with GNU diff3 3.10. Random merges of small files were compared as well.",
+ "coverage": [
+  "The report, the ed scripts of -e -E -A -x -X -3 -i, the merges of -m, labels, tabs, dots and missing last newlines.",
+  "Option conflicts, operands, directories, binary files, standard input and --diff-program."
+ ],
+ "exclusions": [
+  "--help and --version are in other words.",
+  "diff3 -m with standard input as the first file works here; GNU diff3 3.10 stops with an error."
+ ],
+ "cases": [
+  {
+   "id": "report",
+   "kind": "parity",
+   "purpose": "The report names the file that differs; -T starts lines with a tab.",
+   "requires": [
+    "diff3"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nr diff3 m o y\nr diff3 -T m o y\nr diff3 m o o\nr diff3 o o o\nr diff3 -i m o y\nr diff3 y m o\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "ed-scripts",
+   "kind": "parity",
+   "purpose": "Every ed script option, with leading dots doubled and taken away again.",
+   "requires": [
+    "diff3"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nprintf '%s\\n' 1 .a .b 9 > e1\nprintf '%s\\n' 1 .c 9 > e2\nprintf '%s\\n' 1 x .y z 9 > e3\nfor a in -e -E -A -x -X -3 '-e -i' '-A -i' '-E -L one' -ee '--ed --initial-tab'; do r diff3 $a m o y; r diff3 $a e1 e2 e3; r diff3 $a o y m; done\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "merge",
+   "kind": "parity",
+   "purpose": "-m writes the merged file and marks conflicts.",
+   "requires": [
+    "diff3"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nfor a in '' -A -E -e -x -X -3 -T '-L a -L b -L c' '-L a'; do r diff3 -m $a m o y; done\nr diff3 -m o o o\nr diff3 -m m o o\n: > empty\nr diff3 -m empty o y\nr diff3 -m empty empty y\nr diff3 -m m empty y\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "no-last-newline",
+   "kind": "parity",
+   "purpose": "Files without a last newline.",
+   "requires": [
+    "diff3"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf 'a\\nb' > p\nprintf 'a\\nb\\nc' > q\nprintf 'a\\nb\\nd\\n' > s\nfor a in '' -m -e -A; do r diff3 $a p q s; r diff3 $a s q p; r diff3 $a q p s; done\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "carriage-return",
+   "kind": "parity",
+   "purpose": "--strip-trailing-cr.",
+   "requires": [
+    "diff3",
+    "od"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf 'a\\r\\nb\\r\\nc\\r\\n' > m\nprintf 'a\\nb\\r\\nd\\r\\n' > o\nprintf 'a\\nq\\r\\nd\\r\\n' > y\nfor a in '' -m -e; do r diff3 --strip-trailing-cr $a m o y | od -c; done\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "usage-errors",
+   "kind": "parity",
+   "purpose": "Wrong operands and options that do not go together.",
+   "requires": [
+    "diff3"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nr diff3\nr diff3 m\nr diff3 m o\nr diff3 m o y y\nr diff3 -z m o y\nr diff3 --foo m o y\nr diff3 --s m o y\nr diff3 -L\nr diff3 --label\nr diff3 -L a m o y\nr diff3 -m -i m o y\nr diff3 -m -e -L a m o y\nr diff3 -L a -L b -L c -L d m o y\nfor a in -A -e -E -x -X -3; do for b in -A -e -E -x -X -3; do diff3 $a $b m o y > out 2>&1; echo \"$a $b $?\"; done; done\nrm -f out\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "file-errors",
+   "kind": "parity",
+   "purpose": "Missing files, directories and binary files.",
+   "requires": [
+    "diff3",
+    "od",
+    "mkdir"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nmkdir dir\nprintf 'a\\0b\\n' > bin\nr diff3 m o none\nr diff3 none none2 y\nr diff3 m none y\nr diff3 dir o y\nr diff3 m o dir\nr diff3 dir dir dir\nr diff3 bin o y\nr diff3 -m bin o y\nr diff3 -a bin o y | od -c\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "standard-input",
+   "kind": "parity",
+   "purpose": "A file named - in each place.",
+   "requires": [
+    "diff3",
+    "cat"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nr diff3 - o y < m\nr diff3 m - y < o\nr diff3 m o - < y\nr diff3 -m m o - < y\nr diff3 -m m - y < o\ncat m | r diff3 -e - o y\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "diff-program",
+   "kind": "parity",
+   "purpose": "--diff-program names the program that compares.",
+   "requires": [
+    "diff3",
+    "chmod"
+   ],
+   "script": "set +e\nexec 2>&1\nr() { \"$@\"; echo \"rc:$?\"; }\nprintf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\nprintf '#!/bin/sh\\necho hello there\\n' > talk\nprintf '#!/bin/sh\\nexit 1\\n' > quiet\nprintf '#!/bin/sh\\nexit 5\\n' > fail\nchmod +x talk quiet fail\nr diff3 --diff-program=./talk m o y\nr diff3 --diff-program=./quiet m o y\nr diff3 --diff-program=./fail m o y\nr diff3 --diff-program=./none m o y\nr diff3 --diff-program=./o m o y\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "merge-standard-input",
+   "kind": "contract",
+   "purpose": "diff3 -m reads the first file from standard input.",
+   "script": "printf '%s\\n' 1 two-m 3 4 5 six-same 7 8 nine-m 10 11 12 > m\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 > o\nprintf '%s\\n' 1 2 3 four-y 5 six-same 7 8 .nine-y 10 12 > y\ncat m | builtin diff3 -m -E -L m - o y > a || test $? = 1\nbuiltin diff3 -m -E m o y > b || test $? = 1\ncmp a b\necho same\n",
+   "expected_status": 0,
+   "stdout": "same\n",
+   "stderr": "empty"
+  }
+ ]
+}

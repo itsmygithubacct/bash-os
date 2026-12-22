@@ -90,6 +90,8 @@ typedef struct {
     int fold_names;
     int no_deref;            /* --no-dereference */
     int left_column;         /* --left-column */
+    int assist;              /* --sdiff-merge-assist */
+    int no_directory;        /* ---no-directory, for diff3 */
     char *formats[BD_F_N];   /* format options as given; NULL for the default */
     long context;            /* -C/-U lines, -1 until set */
     long horizon;            /* --horizon-lines */
@@ -1720,7 +1722,7 @@ bd_sbs_line (bl_output *out, const bd_sbs *g, const bd_line *left, int left_nl,
         if (sep == '|' && newline != right_nl) sep = newline ? '/' : '\\';
         bl_output_byte (out, sep);
     }
-    if (sep == '(') right = NULL, newline |= right_nl;
+    if (sep == '(') right = NULL;
     if (right) {
         newline |= right_nl;
         if (right->len) {
@@ -1735,7 +1737,7 @@ static void
 bd_emit_side_by_side (bl_output *out, bd_line *A, int n, bd_line *B, int m,
                       bd_op *ops, int n_ops, long width,
                       int no_newline_a, int no_newline_b, int suppress_common,
-                      int left_column, const bd_change *changes)
+                      int left_column, int assist, const bd_change *changes)
 {
     bd_sbs g;
     /* GNU's column layout: tab stops of 1 with -t, else the tab size. */
@@ -1745,40 +1747,50 @@ bd_emit_side_by_side (bl_output *out, bd_line *A, int n, bd_line *B, int m,
     if (g.half < 0) g.half = 0;
     g.col2 = g.half ? off : width;
     g.multibyte = bd_multibyte_locale ();
-    int i = 0;
-    while (i < n_ops) {
-        if (ops[i].op == BDOP_EQ) {
-            int la = ops[i].la, lb = ops[i].lb;
-            if (!suppress_common)
-                bd_sbs_line (out, &g, &A[la], !(no_newline_a && la == n - 1),
+    /* Common lines, and the changes that -B or -I hide among them, wait in
+       [a0, a1) and [b0, b1) and are laid out as one run. */
+    int a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+    for (int i = 0; i <= n_ops;) {
+        if (i < n_ops && ops[i].op == BDOP_EQ) { a1++; b1++; i++; continue; }
+        int nd = 0, ni = 0, last = i == n_ops;
+        for (; i < n_ops && ops[i].op != BDOP_EQ; i++)
+            if (ops[i].op == BDOP_DEL) nd++; else ni++;
+        if (!last && (changes++)->ignore) { a1 += nd; b1 += ni; continue; }
+        if (!suppress_common) {
+            if (assist && (a1 > a0 || b1 > b0)) {
+                char head[64];
+                snprintf (head, sizeof head, "i%d,%d\n", a1 - a0, b1 - b0);
+                bd_text (out, head);
+            }
+            for (; a0 < a1 && b0 < b1; a0++, b0++)
+                bd_sbs_line (out, &g, &A[a0], !(no_newline_a && a0 == n - 1),
                              left_column ? '(' : ' ',
-                             &B[lb], !(no_newline_b && lb == m - 1));
-            i++;
-            continue;
+                             &B[b0], !(no_newline_b && b0 == m - 1));
+            for (; b0 < b1 && !left_column; b0++)
+                bd_sbs_line (out, &g, NULL, 0, ')', &B[b0], !(no_newline_b && b0 == m - 1));
+            for (; a0 < a1; a0++)
+                bd_sbs_line (out, &g, &A[a0], !(no_newline_a && a0 == n - 1), '(', NULL, 0);
         }
-        int j = i, nd = 0, ni = 0;
-        int dels[2] = { -1, -1 }, ins[2] = { -1, -1 };
-        while (j < n_ops && ops[j].op != BDOP_EQ) {
-            if (ops[j].op == BDOP_DEL) { if (dels[0] < 0) dels[0] = ops[j].la; dels[1] = ops[j].la; nd++; }
-            else { if (ins[0] < 0) ins[0] = ops[j].lb; ins[1] = ops[j].lb; ni++; }
-            j++;
-        }
-        if ((changes++)->ignore && suppress_common) {
-            i = j;
-            continue;
+        a0 = a1; b0 = b1;
+        if (last) break;
+        if (assist) {
+            char head[64];
+            snprintf (head, sizeof head, "c%d,%d\n", nd, ni);
+            bd_text (out, head);
         }
         /* GNU colours each "<" or ">" line from its start to after its
            newline. */
         for (int k = 0; k < nd || k < ni; k++) {
-            const bd_line *l = k < nd ? &A[dels[0] + k] : NULL;
-            const bd_line *r = k < ni ? &B[ins[0] + k] : NULL;
-            int lnl = l && !(no_newline_a && dels[0] + k == n - 1);
-            int rnl = r && !(no_newline_b && ins[0] + k == m - 1);
+            const bd_line *l = k < nd ? &A[a0 + k] : NULL;
+            const bd_line *r = k < ni ? &B[b0 + k] : NULL;
+            int lnl = l && !(no_newline_a && a0 + k == n - 1);
+            int rnl = r && !(no_newline_b && b0 + k == m - 1);
             if (!(l && r)) bd_color (out, l ? BD_C_DE : BD_C_AD);
             bd_sbs_line (out, &g, l, lnl, l && r ? '|' : l ? '<' : '>', r, rnl);
             if (!(l && r)) bd_color (out, BD_C_RS);
         }
-        i = j;
+        a0 = a1 += nd;
+        b0 = b1 += ni;
     }
 }
 
@@ -1881,7 +1893,8 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
             if (o->qflag)
                 printf ("Files %s and %s differ\n", name0, name1);
             else
-                printf ("Binary files %s and %s differ\n", name0, name1);
+                /* sdiff tells a message from a command by the space. */
+                printf ("%sBinary files %s and %s differ\n", o->assist ? " " : "", name0, name1);
             rc = 1;
         }
         free (da);
@@ -1952,7 +1965,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
         if (o->style == BD_SBS)
             bd_emit_side_by_side (&out, f.A, f.n, f.B, f.m, ops, n_ops, o->width,
                                   f.nonl_a, f.nonl_b, o->suppress_common,
-                                  o->left_column, ch);
+                                  o->left_column, o->assist, ch);
         else if (o->style == BD_NORMAL)
             bd_emit_ed (&out, &f, ch, nch);
         else if (o->style == BD_ED || o->style == BD_FORWARD_ED)
@@ -2223,8 +2236,9 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top, int
             bd_fatal = 1;
             return 2;
         }
-        /* The same directory on both sides is identical, as in GNU. */
-        if (!missing && s0.st_dev == s1.st_dev && s0.st_ino == s1.st_ino)
+        /* The same directory on both sides is identical, as in GNU; -y
+           still shows the files. */
+        if (!missing && o->style != BD_SBS && s0.st_dev == s1.st_dev && s0.st_ino == s1.st_ino)
             return bd_finish_output (0);
         if (top == 1 || o->rflag) {
             /* GNU stops where both sides re-enter a directory that is
@@ -2251,7 +2265,7 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top, int
         return bd_finish_output (0);
     }
     if (d0 != d1) {
-        if (top != 1) {
+        if (top != 1 || o->no_directory) {
             fflush (stdout);
             printf ("File %s is a %s while file %s is a %s\n", p0,
                     bd_file_type (&s0), p1, bd_file_type (&s1));
@@ -2632,7 +2646,7 @@ static const struct { const char *name; int c, arg; } bd_long[] = {
     { "normal", 0, 0 }, { "old-group-format", 16, 1 },
     { "old-line-format", 12, 1 }, { "paginate", 'l', 0 }, { "palette", 6, 1 },
     { "rcs", 'n', 0 }, { "recursive", 'r', 0 },
-    { "report-identical-files", 's', 0 }, { "sdiff-merge-assist", 1, 0 },
+    { "report-identical-files", 's', 0 }, { "sdiff-merge-assist", 23, 0 },
     { "show-c-function", 'p', 0 }, { "show-function-line", 'F', 1 },
     { "side-by-side", 'y', 0 }, { "speed-large-files", 1, 0 },
     { "starting-file", 'S', 1 }, { "strip-trailing-cr", 4, 0 },
@@ -2640,7 +2654,7 @@ static const struct { const char *name; int c, arg; } bd_long[] = {
     { "tabsize", 7, 1 }, { "text", 'a', 0 }, { "to-file", 9, 1 },
     { "unchanged-group-format", 18, 1 }, { "unchanged-line-format", 14, 1 },
     { "unidirectional-new-file", 'P', 0 }, { "unified", 'U', 2 },
-    { "width", 'W', 1 },
+    { "width", 'W', 1 }, { "-no-directory", 24, 0 },
 };
 
 /* Long option WORD, whose name has LEN characters, could be several. */
@@ -2761,6 +2775,7 @@ diff_builtin (WORD_LIST *list)
             goto done;
         }
         if (strcmp (w, "--") == 0) {
+            BD_SW (w);
             for (p = p->next; p; p = p->next) paths[npos++] = p->word->word;
             break;
         }
@@ -2813,6 +2828,8 @@ diff_builtin (WORD_LIST *list)
                 o.horizon = errno == ERANGE || v > INT_MAX ? INT_MAX : v;
                 continue;
             }
+            if (c == 23) { if (bd_style (&ps, BD_SBS) < 0) BD_USAGE_FAIL; o.assist = 1; continue; }
+            if (c == 24) { o.no_directory = 1; continue; }
             if (c == 22) { bd_out.suppress_blank_empty = 1; continue; }
             if (c == 3) { o.suppress_common = 1; continue; }
             if (c == 4) { o.strip_cr = 1; continue; }

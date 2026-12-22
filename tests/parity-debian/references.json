@@ -231,11 +231,23 @@
     {
       "loadables": [
         "cmp",
-        "diff"
+        "diff",
+        "diff3",
+        "sdiff"
       ],
       "kind": "cli",
       "packages": [
         "diffutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "which"
+      ],
+      "kind": "cli",
+      "packages": [
+        "debianutils"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     },

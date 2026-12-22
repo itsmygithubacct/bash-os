@@ -1,0 +1,45 @@
+{
+ "version": 1,
+ "loadable": "which",
+ "reference": "The same script runs with which of Debian debianutils.",
+ "coverage": [
+  "The first and every match in PATH, empty PATH elements, names with a slash, files that are not programs, -a, -s and wrong options."
+ ],
+ "exclusions": [
+  "A name in the usage line is the path of which itself."
+ ],
+ "cases": [
+  {
+   "id": "search",
+   "kind": "parity",
+   "purpose": "The first match, every match and what is not a program.",
+   "requires": [
+    "which",
+    "sed",
+    "mkdir",
+    "cp",
+    "chmod",
+    "ln"
+   ],
+   "script": "set +e\nexec 2>&1\nW=$(command -v which)\nmkdir x y\nprintf '#!/bin/sh\\n' > x/foo\ncp x/foo y/foo\nchmod +x x/foo y/foo\nln -s foo y/lnk\n: > x/plain\nmkdir x/adir\nw() { p=$1; shift; (PATH=$p; \"$W\" \"$@\") | sed 's|^Usage: .*which|Usage: which|'; echo \"rc:${PIPESTATUS[0]}\"; }\nw x:y foo\nw x:y -a foo\nw x:y -as foo\nw x:y -s nope\nw x:y foo nope lnk\nw x:y plain\nw x:y adir\nw x:y 'fo*'\nw x:y ''\nw x:y -\nw x:y\nw x:y x/foo ./x/foo x/plain /etc none/x\nw none:y/ foo\nw '' foo\ncd x\nw ':' foo\nw ../y: -a foo\nw :../y -a foo\nw ../y::../x -a foo\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "options",
+   "kind": "parity",
+   "purpose": "Options come before the names, and a wrong one is refused.",
+   "requires": [
+    "which",
+    "sed",
+    "mkdir",
+    "cp",
+    "chmod",
+    "ln"
+   ],
+   "script": "set +e\nexec 2>&1\nW=$(command -v which)\nmkdir x y\nprintf '#!/bin/sh\\n' > x/foo\ncp x/foo y/foo\nchmod +x x/foo y/foo\nln -s foo y/lnk\n: > x/plain\nmkdir x/adir\nw() { p=$1; shift; (PATH=$p; \"$W\" \"$@\") | sed 's|^Usage: .*which|Usage: which|'; echo \"rc:${PIPESTATUS[0]}\"; }\nw x:y -- foo\nw x:y foo -a\nw x:y -a -s foo\nw x:y -x foo\nw x:y -ax foo\nw x:y -sx foo\nw x:y --help\nw x:y --version\n",
+   "expected_status": 0,
+   "stderr": "empty"
+  }
+ ]
+}

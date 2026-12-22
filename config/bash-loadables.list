@@ -117,6 +117,9 @@ link|link TARGET NAME
 blkid|blkid [-p] [-o FORMAT] [-s TAG] [DEV...]
 lsblk|lsblk
 diff|diff [-abBcdeinNpqrstTuwyZ] [-C N|-U N|-D NAME] [-x PAT] [-X FILE] FILE1 FILE2
+sdiff|sdiff [OPTION]... FILE1 FILE2
+diff3|diff3 [OPTION]... MINE OLDER YOURS
+which|which [-as] NAME...
 ss|ss [-tuln]
 netstat|netstat -tuln (via ss backend)
 ping|ping [-c N] HOST

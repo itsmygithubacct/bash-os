@@ -11,6 +11,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tar -W` and `--verify` compare the finished archive with files on disk, including members stored before an append or update.
 - `tar -u` and `tar --update` append new and newer files, including changes below directories already stored.
 - `tar -r` and `tar --append` add files to a named, uncompressed archive. Earlier copies of the same name remain available.
+- Command `sdiff`: show two files side by side, or merge them by hand with `-o`, as on Debian.
+- Command `diff3`: compare three files, or merge two changed copies of a file (`-m`, and the ed scripts of `-e`, `-E`, `-A`, `-x`, `-X` and `-3`), as on Debian.
+- Command `which`: show the program file that a command name leads to, as on Debian.
 - Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
 - Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.
 - Commands `lzma`, `unlzma` and `lzcat`: the older `.lzma` format, as on Debian.
@@ -81,6 +84,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - When joining or deleting tar members, a failed read or write leaves the archive intact. `tar -A` keeps the end blocks of each input archive for `tar -i`.
+- `diff -y` shows changes that `-B` or `-I` ignores among the common lines, `diff -y DIR DIR` shows the files of a directory compared with itself, and `diff -r -- A B` keeps the `--` in its header lines, as GNU diff does.
 - `bzip2 -d`, `bunzip2` and `bzcat` decompress every stream of a file. They stopped after the first one and removed the input, which lost the rest. Files after the 256th on one command line are no longer left out, and the time of a file is kept.
 - `shred` first overwrites the bytes of a file that is smaller than a block, before it writes whole blocks.
 - `gunzip`, `uncompress`, `egrep`, `fgrep` and `rgrep` name `gzip` and `grep` in messages, `hd` names itself in its hint, and `b2sum -w` names BLAKE2b.

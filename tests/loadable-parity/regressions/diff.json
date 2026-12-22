@@ -722,6 +722,20 @@
       "script": "printf 'a\\n' > a\ndiff --new a missing >/dev/null 2>&1 || echo \"$?\"\ndiff --new-file a missing || echo \"$?\" ",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "side-by-side-ignored-changes",
+      "kind": "parity",
+      "purpose": "-y lays out changes that -B or -I hides as common lines; --sdiff-merge-assist writes the commands for sdiff.",
+      "requires": [
+        "diff",
+        "mkdir",
+        "cp",
+        "head"
+      ],
+      "script": "set +e\nexec 2>&1\nprintf 'a\\n\\nb\\nc\\nd\\n\\n\\n' > f\nprintf 'a\\nb\\n\\nc\\n\\nd\\n' > g\nprintf 'x' > h\nprintf 'x\\ny\\n' > i\nmkdir d e\ncp f d/n\ncp g e/n\nfor o in '' -B '-I ^b' '-B --left-column' '-B --suppress-common-lines' '-B --color=always'; do for s in -y --sdiff-merge-assist; do diff -W 40 $s $o f g; echo \"rc:$?\"; diff $s $o h i; echo \"rc:$?\"; done; done\ndiff -y d d\necho \"rc:$?\"\ndiff -r -- d e | head -n 1\ndiff -y -- d e | head -n 1\necho end\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
