@@ -5,6 +5,7 @@ several uids, a service in it, and clients with the uid of an account."""
 import os
 import pickle
 import pty
+import resource
 import select
 import shutil
 import signal
@@ -28,6 +29,10 @@ def enter_namespace(script):
     """Run SCRIPT again as root of a new user namespace; returns the bash to
     test, the script's first argument."""
     binary = os.path.abspath(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash")
+    # Not the caller's: the accounts must be able to read what is made here, and
+    # a namespace's root cannot give a client's higher limit to its session.
+    os.umask(0o022)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if os.environ.get("SERVICE_TEST_INNER") != "1":
         enter = ["unshare", "-r", "--map-auto"]
         if not shutil.which("unshare") or subprocess.run([*enter, "true"], capture_output=True).returncode:
