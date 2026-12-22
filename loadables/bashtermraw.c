@@ -1294,7 +1294,9 @@ bst_parse_ulong_arg (const char *name, const char *v, unsigned long max, unsigne
   if (errno || end == v || *end || x > max || v[0] == '-')
     {
       fflush (stdout);
-      fprintf (stderr, "stty: invalid integer argument: %s\n", bos_q (v));
+      fprintf (stderr, "stty: invalid integer argument: %s%s%s\n", bos_q (v),
+               errno || (end != v && !*end && v[0] != '-') ? ": " : "",
+               errno || (end != v && !*end && v[0] != '-') ? strerror (EOVERFLOW) : "");
       return -1;
     }
   *out = x;
@@ -1405,7 +1407,7 @@ btr_stty (WORD_LIST *args)
           else
             {
               fflush (stdout);
-              fprintf (stderr, "stty: option requires an argument -- 'F'\n");
+              fprintf (stderr, "stty: invalid argument %s\n", bos_q (w));
               bst_usage_hint ();
               free (modes);
               return 1;
@@ -1489,6 +1491,15 @@ btr_stty (WORD_LIST *args)
 
   want = t;
   int set_termios = 0, ws_rows = -1, ws_cols = -1;
+  int only_drain = 1;           /* no mode at all: show the settings */
+  for (int k = 0; k < nmodes; k++)
+    if (strcmp (modes[k], "drain") && strcmp (modes[k], "-drain"))
+      only_drain = 0;
+  if (only_drain)
+    {
+      bst_show (fd, &t, 0);
+      goto done;
+    }
   /* musl's cfsetispeed writes the output speed: track requests here. */
   long req_is = -1, req_os = -1;
   for (int k = 0; k < nmodes; k++)

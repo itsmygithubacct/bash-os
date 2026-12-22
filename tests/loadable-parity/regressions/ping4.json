@@ -3,7 +3,8 @@
   "loadable": "ping4",
   "reference": "Parity cases run the same script under system Bash and Debian ping4. A count of zero is rejected before a packet is sent, and the diagnostic is named ping4.",
   "coverage": [
-    "ping4 rejects a zero count with the same diagnostic Debian prints."
+    "ping4 rejects a zero count with the same diagnostic Debian prints.",
+    "No destination, and the option for the other family."
   ],
   "exclusions": [
     "Help text is not compared.",
@@ -17,6 +18,17 @@
       "script": "export PATH=/usr/bin:/bin\nping4 -c 0 127.0.0.1\n",
       "expected_status": 1,
       "stderr": "exact",
+      "requires": [
+        "ping4"
+      ]
+    },
+    {
+      "id": "ping4-usage",
+      "kind": "parity",
+      "purpose": "A missing destination and a second family are refused.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>&1 || s=$?; echo \"rc:$s\"; }\nr ping4\nr ping4 -6 localhost\n",
+      "expected_status": 0,
+      "stderr": "empty",
       "requires": [
         "ping4"
       ]

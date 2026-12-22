@@ -920,6 +920,13 @@ hd_option (hd_prog *pg, long long *limit, long long *skip, int *verbose,
     return hd_add_format (pg, hd_fmt_offset7) < 0 || hd_add_format (pg, preset) < 0 ? -1 : 0;
 }
 
+/* hd is hexdump -C, and its hints name hd. */
+static const char *
+hd_name (void)
+{
+    return this_command_name && !strcmp (this_command_name, "hd") ? "hd" : "hexdump";
+}
+
 int
 hexdump_builtin (WORD_LIST *list)
 {
@@ -976,7 +983,7 @@ hexdump_builtin (WORD_LIST *list)
                     builtin_error ("option '%.*s' is ambiguous", (int) (len + 2), w);
                 else
                     builtin_error ("unrecognized option '%s'", w);
-                bos_shim_try_help ("hexdump");
+                bos_shim_try_help (hd_name ());
                 hd_prog_free (&pg);
                 dispose_words (ops);
                 return EXECUTION_FAILURE;
@@ -984,7 +991,7 @@ hexdump_builtin (WORD_LIST *list)
             const char *arg = eq ? eq + 1 : NULL;
             if (!hd_long[found].arg && arg) {
                 builtin_error ("option '--%s' doesn't allow an argument", hd_long[found].name);
-                bos_shim_try_help ("hexdump");
+                bos_shim_try_help (hd_name ());
                 hd_prog_free (&pg);
                 dispose_words (ops);
                 return EXECUTION_FAILURE;
@@ -992,7 +999,7 @@ hexdump_builtin (WORD_LIST *list)
             if (hd_long[found].arg == 1 && !arg) {
                 if (!list->next) {
                     builtin_error ("option '--%s' requires an argument", hd_long[found].name);
-                    bos_shim_try_help ("hexdump");
+                    bos_shim_try_help (hd_name ());
                     hd_prog_free (&pg);
                     dispose_words (ops);
                     return EXECUTION_FAILURE;
@@ -1008,7 +1015,7 @@ hexdump_builtin (WORD_LIST *list)
         for (const char *cp = w + 1; *cp; cp++) {
             const char *arg = NULL;
             if (!strchr ("bcCdoxXvhefnsLV", *cp)) {
-                bos_shim_bad_option (w, (unsigned char) *cp, "hexdump");
+                bos_shim_bad_option (w, (unsigned char) *cp, hd_name ());
                 hd_prog_free (&pg);
                 dispose_words (ops);
                 return EXECUTION_FAILURE;
@@ -1019,7 +1026,7 @@ hexdump_builtin (WORD_LIST *list)
                 if (cp[1]) arg = cp + 1;
                 else if (list->next) { list = list->next; arg = list->word->word; }
                 else {
-                    bos_shim_missing_arg ("-", *cp, "hexdump");
+                    bos_shim_missing_arg ("-", *cp, hd_name ());
                     hd_prog_free (&pg);
                     dispose_words (ops);
                     return EXECUTION_FAILURE;

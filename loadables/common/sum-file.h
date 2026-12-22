@@ -16,6 +16,12 @@
 #include <ctype.h>
 #include <sys/stat.h>
 
+/* The checksum named in the report of a malformed line; SUM_TAG, unless
+   that changes from line to line. */
+#ifndef SUM_FORMAT_NAME
+#define SUM_FORMAT_NAME SUM_TAG
+#endif
+
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "name-error.h"
@@ -199,7 +205,7 @@ static int sum_verify(const char *file, const struct sum_options *o)
         continue;
 malformed:
         bad++;
-        if (o->warn && !o->status) builtin_error("%s: %zu: improperly formatted %s checksum line", sum_list_label(file), number, SUM_TAG);
+        if (o->warn && !o->status) builtin_error("%s: %zu: improperly formatted %s checksum line", sum_list_label(file), number, SUM_FORMAT_NAME);
     }
     int readable = !ferror(f);
     if (!readable) { if (!o->status) builtin_error("%s: read error", sum_list_label(file)); rc = 1; }

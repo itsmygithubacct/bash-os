@@ -6,10 +6,11 @@
     "An empty assignment for a dumb terminal, in Bourne and csh syntax, with the last shell option winning.",
     "TERM and COLORTERM clauses, including an empty or unset name and a clause closed by another keyword.",
     "Extensions, repeated codes, a hash comment in a value, and a single quote in a value.",
-    "A missing second token, an unknown keyword in a matching clause, a missing file, a directory, and option errors."
+    "A missing second token, an unknown keyword in a matching clause, a missing file, a directory, and option errors.",
+    "The assignment made from the built-in database, for both shells and for display."
   ],
   "exclusions": [
-    "With no FILE and a terminal that the built-in list marks as color, the text is this program's own short database. It is not compared with Debian's database, and neither is dircolors -p.",
+    "The comments and the order of dircolors -p are not those of Debian.",
     "dircolors --version names bash-os."
   ],
   "cases": [
@@ -17,7 +18,9 @@
       "id": "empty-bourne",
       "kind": "parity",
       "purpose": "A dumb terminal with no database file gets an empty Bourne assignment.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "TERM=dumb dircolors -b",
       "expected_status": 0,
       "stderr": "empty"
@@ -26,7 +29,9 @@
       "id": "empty-csh",
       "kind": "parity",
       "purpose": "The same empty result in csh syntax.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "TERM=dumb dircolors -c",
       "expected_status": 0,
       "stderr": "empty"
@@ -35,7 +40,9 @@
       "id": "last-cluster",
       "kind": "parity",
       "purpose": "In a cluster, the last of -b and -c selects the shell.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "TERM=dumb dircolors -bc\nTERM=dumb dircolors -cb",
       "expected_status": 0,
       "stderr": "empty"
@@ -44,7 +51,9 @@
       "id": "last-long",
       "kind": "parity",
       "purpose": "The last long shell option wins, including a unique prefix.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "TERM=dumb dircolors --sh --csh\nTERM=dumb dircolors --c --bo",
       "expected_status": 0,
       "stderr": "empty"
@@ -53,7 +62,9 @@
       "id": "clauses",
       "kind": "parity",
       "purpose": "Keys before the first terminal line always apply. Later lines apply only while that terminal matches.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'DIR 01;34' 'TERM nomatch' 'FILE zz' 'TERM dumb' 'LINK 01;36' 'TERM xterm*' 'EXEC 01;32' > db\nTERM=dumb dircolors -b db\nTERM=dumb dircolors -c db",
       "expected_status": 0,
       "stderr": "empty"
@@ -62,7 +73,9 @@
       "id": "empty-name",
       "kind": "parity",
       "purpose": "An unset terminal name matches * and does not match ?*.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'TERM *' 'DIR 01;34' 'COLORTERM ?*' 'FILE 01;32' > db\nunset TERM\nunset COLORTERM\ndircolors -b db",
       "expected_status": 0,
       "stderr": "empty"
@@ -71,7 +84,9 @@
       "id": "clause-closed",
       "kind": "parity",
       "purpose": "A recognized keyword ends a terminal group, so the next terminal line starts another.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'TERM dumb' 'COLOR yes' 'TERM xterm*' 'DIR 01;34' > db\nTERM=dumb dircolors -b db",
       "expected_status": 0,
       "stderr": "empty"
@@ -80,7 +95,9 @@
       "id": "codes",
       "kind": "parity",
       "purpose": "Extensions, a repeated code, a multi-word value, and a quote in the value.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' \"FILE o'brien\" 'LINK a\\b' '*.x y 01;31' '.tar.gz 01;31' '.* 01;35' '. 01;33' '*bar 01;32' 'DiR 01;31' 'DIR 01;34' > db\ndircolors -b db\ndircolors -c db",
       "expected_status": 0,
       "stderr": "empty"
@@ -89,7 +106,9 @@
       "id": "hash-comment",
       "kind": "parity",
       "purpose": "A hash ends the value, including mid-token, and stays when it is part of the key.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'FILE abc#def' '*.a#b 01;31' 'RESET 0 # comment' > db\ndircolors -b db",
       "expected_status": 0,
       "stderr": "empty"
@@ -98,7 +117,9 @@
       "id": "unknown-match",
       "kind": "parity",
       "purpose": "An unknown keyword inside a matching clause fails and prints nothing.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'TERM *' 'foo* 01' 'DIR 01;34' > db\ndircolors -b db",
       "expected_status": 1,
       "stderr": "exact"
@@ -107,7 +128,9 @@
       "id": "unknown-skip",
       "kind": "parity",
       "purpose": "An unknown keyword before any terminal line, or inside a clause that does not match, is skipped.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'FOO bar' 'DIR 01;34' > before\nprintf '%s\\n' 'TERM zz*' 'FOO bar' > nomatch\ndircolors -b before\nTERM=dumb dircolors -b nomatch",
       "expected_status": 0,
       "stderr": "empty"
@@ -116,7 +139,9 @@
       "id": "invalid-line",
       "kind": "parity",
       "purpose": "A line with one token fails, and the line number counts comments and blank lines.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' '# c' '' 'DIR' > db\ndircolors -b db",
       "expected_status": 1,
       "stderr": "exact"
@@ -125,7 +150,9 @@
       "id": "stdin-invalid",
       "kind": "parity",
       "purpose": "Standard input is reported as the name -.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf 'DIR\\n' | dircolors -b -",
       "expected_status": 1,
       "stderr": "exact"
@@ -134,7 +161,9 @@
       "id": "missing-file",
       "kind": "parity",
       "purpose": "A missing database is an error and the name is not quoted.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "SHELL=/bin/bash dircolors /no/such",
       "expected_status": 1,
       "stderr": "exact"
@@ -143,7 +172,9 @@
       "id": "directory",
       "kind": "parity",
       "purpose": "A directory cannot be read as a database.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "mkdir nest\nSHELL=/bin/bash dircolors nest",
       "expected_status": 1,
       "stderr": "exact"
@@ -152,7 +183,9 @@
       "id": "extra-operand",
       "kind": "parity",
       "purpose": "A second file is an extra operand.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors one two",
       "expected_status": 1,
       "stderr": "exact"
@@ -161,7 +194,9 @@
       "id": "print-database-file",
       "kind": "parity",
       "purpose": "A file cannot be combined with printing the database.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors -p db",
       "expected_status": 1,
       "stderr": "exact"
@@ -170,7 +205,9 @@
       "id": "short-option",
       "kind": "parity",
       "purpose": "An unknown short option is rejected.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors -a",
       "expected_status": 1,
       "stderr": "exact"
@@ -179,7 +216,9 @@
       "id": "unknown-long",
       "kind": "parity",
       "purpose": "An unknown long option is rejected.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors --bogus",
       "expected_status": 1,
       "stderr": "exact"
@@ -188,7 +227,9 @@
       "id": "option-argument",
       "kind": "parity",
       "purpose": "A shell-syntax option takes no argument.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors --sh=x",
       "expected_status": 1,
       "stderr": "exact"
@@ -197,7 +238,9 @@
       "id": "ambiguous-print",
       "kind": "parity",
       "purpose": "A prefix of both print options is ambiguous.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors --print",
       "expected_status": 1,
       "stderr": "exact"
@@ -206,7 +249,9 @@
       "id": "print-ls-colors",
       "kind": "parity",
       "purpose": "Display lines name each selected code and its value.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'DIR 01;34' \"FILE o'brien\" '.tgz 01;31' 'CAPABILITY 30;41' > db\ndircolors --print-ls-colors db",
       "expected_status": 0,
       "stderr": "empty"
@@ -215,7 +260,9 @@
       "id": "print-vs-shell",
       "kind": "parity",
       "purpose": "A display option and a shell option cannot be combined.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors --print-ls-colors -b",
       "expected_status": 1,
       "stderr": "exact"
@@ -224,7 +271,9 @@
       "id": "print-vs-database",
       "kind": "parity",
       "purpose": "The two display options cannot be combined.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "dircolors -p --print-ls-colors",
       "expected_status": 1,
       "stderr": "exact"
@@ -233,7 +282,9 @@
       "id": "posixly-correct",
       "kind": "parity",
       "purpose": "With POSIXLY_CORRECT, a later option word is another operand.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'DIR 01;34' > db\nPOSIXLY_CORRECT=1 dircolors db -c",
       "expected_status": 1,
       "stderr": "exact"
@@ -242,7 +293,9 @@
       "id": "option-after-file",
       "kind": "parity",
       "purpose": "Without POSIXLY_CORRECT, an option after the file still applies.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'DIR 01;34' > db\ndircolors db -c",
       "expected_status": 0,
       "stderr": "empty"
@@ -251,7 +304,9 @@
       "id": "end-of-options",
       "kind": "parity",
       "purpose": "A double dash ends options, so the next word is a file name.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "SHELL=/bin/bash dircolors -- -c",
       "expected_status": 1,
       "stderr": "exact"
@@ -260,7 +315,9 @@
       "id": "no-shell",
       "kind": "parity",
       "purpose": "Without a shell option, an unset SHELL is an error before any database is read.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "TERM=dumb dircolors",
       "expected_status": 1,
       "stderr": "exact"
@@ -269,7 +326,9 @@
       "id": "shell-name",
       "kind": "parity",
       "purpose": "csh and tcsh select csh syntax. Any other SHELL name selects Bourne syntax.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "printf '%s\\n' 'DIR 01;34' > db\nSHELL=/bin/csh dircolors db\nSHELL=/bin/tcsh dircolors db\nSHELL=/bin/bash dircolors db\nSHELL=/bin/bash/csh dircolors db\nSHELL=mycsh dircolors db",
       "expected_status": 0,
       "stderr": "empty"
@@ -278,10 +337,24 @@
       "id": "empty-display",
       "kind": "parity",
       "purpose": "Display mode with a dumb terminal and no file prints nothing.",
-      "requires": ["dircolors"],
+      "requires": [
+        "dircolors"
+      ],
       "script": "TERM=dumb dircolors --print-ls-colors",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "built-in",
+      "kind": "parity",
+      "purpose": "The built-in database gives the LS_COLORS of Debian.",
+      "script": "export PATH=/usr/bin:/bin TERM=xterm COLORTERM=\ndircolors -b\ndircolors -c\ndircolors --print-ls-colors\nTERM=con80x25 dircolors -b | cksum\nTERM=unknown dircolors -b\nCOLORTERM=1 TERM=unknown dircolors -b | cksum\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "dircolors",
+        "cksum"
+      ]
     }
   ]
 }

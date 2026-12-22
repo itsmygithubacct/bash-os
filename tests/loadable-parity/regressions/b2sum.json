@@ -4,7 +4,8 @@
  "reference": "GNU coreutils 9.7 b2sum (Debian 13), invoked by system Bash on the reference side.",
  "coverage": [
   "b2sum as on Debian: -l lengths (0 and past 512 meaning 512, multiples of 8, errors), --tag, and -c taking each line's length from its tag or digest.",
-  "Standard input, tagged output and checksum verification."
+  "Standard input, tagged output and checksum verification.",
+  "The warning for a malformed line."
  ],
  "exclusions": [
   "--version and --help print bash-os text, as the other loadables do."
@@ -154,6 +155,17 @@
    "purpose": "Compare option handling for length-short.",
    "expected_status": 1,
    "stderr": "exact"
+  },
+  {
+   "id": "b2sum-warn",
+   "kind": "parity",
+   "purpose": "b2sum -w -c names BLAKE2b.",
+   "script": "export PATH=/usr/bin:/bin\nprintf 'bogus\\n' > l\ns=0; b2sum -w -c l 2>&1 || s=$?\necho \"rc:$s\"\n",
+   "expected_status": 0,
+   "stderr": "empty",
+   "requires": [
+    "b2sum"
+   ]
   }
  ]
 }

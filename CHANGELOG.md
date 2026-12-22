@@ -12,7 +12,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `lzma`, `unlzma` and `lzcat`: the older `.lzma` format, as on Debian.
 - `xz` has `-l`, `-v`, `-T`, `-C`, `-F`, `-S`, `-M`, `-e`, `--files`, `--block-size`, `--robot`, filter chains and the other options of Debian's xz except `--block-list`, reads `XZ_DEFAULTS` and `XZ_OPT`, compresses on all processors, and decompresses `.lzma` and `.lz` files.
 - `bzip2` has `-v`, `-s`, `-L`, `-V`, the long options of Debian's bzip2, and reads the variables `BZIP2` and `BZIP`.
-- `lz4c` has the older options `-c0`, `-c1`, `-c2`, `-hc` and `-y`.
+- `shred --random-source=FILE`. `lz4c` has the older options `-c0`, `-c1`, `-c2`, `-hc` and `-y`.
 - Command `pzstd`: compress and decompress files in zstd frames that can be decompressed at the same time, with the options, reports and messages of Debian's pzstd.
 - Command `ping6`: send an IPv6 echo request, as on Debian.
 - Command `ping4`: send an IPv4 echo request, as on Debian.
@@ -36,7 +36,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `stdbuf`: run a command with its input, output or error buffering chosen, as on Debian.
 - Command `stty`: show or change terminal settings, as on Debian. The same code remains available as `bashtermraw stty`.
 - Command `dircolors`: print a command that sets LS_COLORS from a color database, as on Debian.
-- Command `pinky`: a short login heading, or the name, real name, home and shell of named users, as on Debian.
+- Command `pinky`: the login sessions, or the name, real name, home and shell of named users, as on Debian.
 - Command `chcon`: set the SELinux security context of files, as on Debian.
 - Command `runcon`: print the current security context, or run a command in another one, as on Debian.
 - Command `numfmt` on its own, as on Debian, where it was only `coreutils numfmt`.
@@ -52,8 +52,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `dircolors` has the names and colours of Debian's database, so `LS_COLORS` is the same.
 - `tar` does not detect the compression of an archive on standard input: it names the option to use, as GNU tar does.
 - `tar -a` compresses an archive named `.tlz`. `tar` has `-I` and `--no-auto-compress`.
+- `ping4 -6` and `ping6 -4` are refused.
 - `tar -a` runs `lzip` for an archive named `.lz`, as it does for any other name ending in `.lz`.
 - `tar -Z` and `tar --compress` run the compress program. This is not zstd.
 - `tar --lzop` runs the lzop program to write an archive and `lzop -d` to read one.
@@ -74,9 +76,11 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `bzip2 -d`, `bunzip2` and `bzcat` decompress every stream of a file. They stopped after the first one and removed the input, which lost the rest. Files after the 256th on one command line are no longer left out, and the time of a file is kept.
-- `gunzip`, `uncompress`, `egrep`, `fgrep` and `rgrep` name `gzip` and `grep` in messages.
+- `shred` first overwrites the bytes of a file that is smaller than a block, before it writes whole blocks.
+- `gunzip`, `uncompress`, `egrep`, `fgrep` and `rgrep` name `gzip` and `grep` in messages, `hd` names itself in its hint, and `b2sum -w` names BLAKE2b.
 - `gzip -q` reports an output file that already exists.
 - `zstdcat` prints no report unless `-v` is given, and the zstd commands have `-h`.
+- `stty` with only `drain` shows the settings, and `stty min 300` says that the value is too large.
 - `tar --use-compress-program=COMMAND` compresses and decompresses an archive with COMMAND. A recognized `-a` suffix replaces that command.
 - `tar --zstd` reads and writes zstd archives. A zstd file is recognized when it is read, and `tar -a` selects zstd for a `.zst` or `.tzst` name.
 - `tar -a` and `--auto-compress` choose gzip, bzip2, or xz from the archive suffix when creating. A recognized suffix replaces `-z`, `-j`, or `-J`. A name without one of those suffixes keeps an explicit compressor, or is stored uncompressed.

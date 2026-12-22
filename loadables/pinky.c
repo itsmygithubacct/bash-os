@@ -4,8 +4,7 @@
  * Written from the manual summary and the observed behaviour of Debian's
  * pinky (coreutils 9.7): the heading widths, which flags accumulate, the
  * password-file lines, an & in the real name, and the option errors.
- * The short report does not list seats. With none present it is only the
- * heading, which is what the empty case prints.
+ * The sessions come from systemd-logind, through the code of who.
  */
 
 #include <config.h>
@@ -20,11 +19,14 @@
 #include <locale.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
 extern char *dist_version;
+extern int bashos_who_iso_times (void);
+extern int bashos_login_sessions (int (*) (void *, const char *, const char *, const char *, time_t), void *);
 
 struct pinky_opts {
     int long_fmt;
@@ -212,11 +214,12 @@ done:
 /* The When column is the width of the login time plus one space.
    A C or POSIX time locale uses "Dec 10 14:51" (12). Any other locale
    uses "2026-12-10 14:51" (16). */
+static int pinky_wide;
+
 static int
 wide_time_column (void)
 {
-    const char *loc = setlocale (LC_TIME, NULL);
-    return loc && strcmp (loc, "C") != 0 && strcmp (loc, "POSIX") != 0;
+    return pinky_wide;
 }
 
 static int
@@ -240,6 +243,70 @@ print_heading (const struct pinky_opts *opt)
         line = wide ? "Login    Name                 TTY      Idle   When             Where\n"
                     : "Login    Name                 TTY      Idle   When         Where\n";
     return fputs (line, stdout) < 0 ? -1 : 0;
+}
+
+/* One line of the short report. */
+struct pinky_report {
+    const struct pinky_opts *opt;
+    const char **users;
+    size_t nusers;
+};
+
+static int
+print_session (void *data, const char *user, const char *line, const char *host, time_t when)
+{
+    const struct pinky_report *r = data;
+    const struct pinky_opts *opt = r->opt;
+    const char *space = strchr (line, ' '), *device = space ? space + 1 : line;
+    char path[4096], text[64] = "?";
+    struct stat st;
+    struct tm tm;
+    int have;
+
+    if (r->nusers) {
+        size_t i = 0;
+        while (i < r->nusers && strcmp (r->users[i], user))
+            i++;
+        if (i == r->nusers)
+            return 0;
+    }
+    snprintf (path, sizeof path, device[0] == '/' ? "%s" : "/dev/%s", device);
+    have = stat (path, &st) == 0;
+    printf ("%-8s", user);
+    if (!opt->omit_name) {
+        struct passwd *pw = getpwnam (user);
+        char *real = pw ? expand_gecos (pw->pw_gecos ? pw->pw_gecos : "", pw->pw_name) : NULL;
+        if (pw && !real) {
+            builtin_error ("memory exhausted");
+            return -1;
+        }
+        if (real)
+            printf (" %-19.19s", real);
+        else
+            printf (" %19s", "        ???");
+        free (real);
+    }
+    printf (" %c%-8s", !have ? '?' : st.st_mode & S_IWGRP ? ' ' : '*', line);
+    if (!opt->omit_idle) {
+        char idle[32] = "?????";
+        if (have) {
+            time_t age = time (NULL) - st.st_atime;
+            if (age < 60)
+                strcpy (idle, "     ");
+            else if (age < 24 * 60 * 60)
+                snprintf (idle, sizeof idle, "%02d:%02d", (int) (age / 3600), (int) (age / 60 % 60));
+            else
+                snprintf (idle, sizeof idle, "%lldd", (long long) (age / (24 * 60 * 60)));
+        }
+        printf (" %-6s", idle);
+    }
+    if (localtime_r (&when, &tm))
+        strftime (text, sizeof text, wide_time_column () ? "%Y-%m-%d %H:%M" : "%b %e %H:%M", &tm);
+    printf (" %s", text);
+    if (!opt->omit_where && host[0])
+        printf (" %s", host);
+    putchar ('\n');
+    return ferror (stdout) ? -1 : 0;
 }
 
 static int
@@ -332,6 +399,8 @@ pinky_builtin (WORD_LIST *list)
     const char *cur = setlocale (LC_ALL, NULL);
     char *saved_locale = cur ? dup_str (cur) : NULL;
 
+    /* as who does it, and before the locale of the process is set */
+    pinky_wide = bashos_who_iso_times ();
     memset (&opt, 0, sizeof opt);
     if (saved_locale)
         setlocale (LC_ALL, "");
@@ -391,6 +460,10 @@ pinky_builtin (WORD_LIST *list)
     } else if (print_heading (&opt) < 0) {
         rc = EXECUTION_FAILURE;
         goto done;
+    } else {
+        struct pinky_report report = { &opt, users, nusers };
+        if (bashos_login_sessions (print_session, &report) < 0)
+            rc = EXECUTION_FAILURE;
     }
     if (ferror (stdout))
         rc = EXECUTION_FAILURE;
@@ -406,7 +479,8 @@ done:
 char *pinky_doc[] = {
     "Print a short login report, or details for named users.",
     "",
-    "With no USER, print the heading of the short report.",
+    "With no USER, list the login sessions: name, terminal, idle time,",
+    "login time and remote host. With USERs, only theirs.",
     "-l prints each named user from the password file: the login",
     "name, the real name up to the first comma, the home directory",
     "and the shell. An & in the real name is the login name with",

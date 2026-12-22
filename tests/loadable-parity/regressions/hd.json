@@ -5,11 +5,11 @@
   "coverage": [
     "hd writes the canonical layout of a short byte string on standard input.",
     "hd FILE writes the same layout.",
-    "hexdump of the same bytes keeps the two-byte word layout."
+    "hexdump of the same bytes keeps the two-byte word layout.",
+    "The hint after a bad option names hd."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Display width, color, and repeated-row folding are not part of this case."
+    "Help text is not compared."
   ],
   "cases": [
     {
@@ -23,6 +23,17 @@
         "hd",
         "hexdump",
         "rm"
+      ]
+    },
+    {
+      "id": "hd-messages",
+      "kind": "parity",
+      "purpose": "hd names itself in the hint.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nr hd --bogus a\nr hd -Q a\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "hd"
       ]
     }
   ]

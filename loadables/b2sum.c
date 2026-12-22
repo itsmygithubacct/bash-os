@@ -55,6 +55,7 @@ enum { B2_OPT_LENGTH = 0x4000 };
 
 #define SUM_NAME "b2sum"
 #define SUM_TAG b2_tag
+#define SUM_FORMAT_NAME "BLAKE2b"
 #define SUM_HEX ((int) b2_bytes * 2)
 #define SUM_CTX crypto_blake2b_ctx
 #define SUM_INIT(c) b2_init (c)

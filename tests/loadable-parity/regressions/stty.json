@@ -4,7 +4,8 @@
   "reference": "Runnable cases compare the builtin with GNU stty from coreutils. Standard input is not a terminal, so display and change requests fail the same way on both sides.",
   "coverage": [
     "size and -g report that standard input is not a terminal.",
-    "An unknown word, a missing operand and -a with -g are rejected before the device is changed."
+    "An unknown word, a missing operand and -a with -g are rejected before the device is changed.",
+    "-F without a device."
   ],
   "exclusions": [
     "Help and version text identify the implementation.",
@@ -15,7 +16,9 @@
       "id": "size-notty",
       "kind": "parity",
       "purpose": "stty size on a non-terminal fails with the ioctl diagnostic.",
-      "requires": ["stty"],
+      "requires": [
+        "stty"
+      ],
       "script": "stty size",
       "expected_status": 1,
       "stderr": "exact"
@@ -24,7 +27,9 @@
       "id": "save-notty",
       "kind": "parity",
       "purpose": "stty -g on a non-terminal fails the same way.",
-      "requires": ["stty"],
+      "requires": [
+        "stty"
+      ],
       "script": "stty -g",
       "expected_status": 1,
       "stderr": "exact"
@@ -33,7 +38,9 @@
       "id": "invalid-word",
       "kind": "parity",
       "purpose": "An unknown setting is rejected.",
-      "requires": ["stty"],
+      "requires": [
+        "stty"
+      ],
       "script": "stty foo",
       "expected_status": 1,
       "stderr": "exact"
@@ -42,7 +49,9 @@
       "id": "missing-speed",
       "kind": "parity",
       "purpose": "ispeed without a number is a usage error.",
-      "requires": ["stty"],
+      "requires": [
+        "stty"
+      ],
       "script": "stty ispeed",
       "expected_status": 1,
       "stderr": "exact"
@@ -51,7 +60,9 @@
       "id": "both-styles",
       "kind": "parity",
       "purpose": "-a and -g cannot be combined.",
-      "requires": ["stty"],
+      "requires": [
+        "stty"
+      ],
       "script": "stty -a -g",
       "expected_status": 1,
       "stderr": "exact"
@@ -60,10 +71,23 @@
       "id": "unknown-long",
       "kind": "parity",
       "purpose": "An unknown long option is an invalid argument.",
-      "requires": ["stty"],
+      "requires": [
+        "stty"
+      ],
       "script": "stty --bogus",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "stty-no-device",
+      "kind": "parity",
+      "purpose": "-F without a device is an invalid argument.",
+      "script": "export PATH=/usr/bin:/bin\nstty -F\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "stty"
+      ]
     }
   ]
 }

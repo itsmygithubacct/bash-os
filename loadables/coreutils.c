@@ -4487,6 +4487,7 @@ bcu_nproc_cmd (WORD_LIST *list)
  *   -f, --force            make the file writable first if needed
  *   -x, --exact            do not round a regular file up to its block size
  *   -s SZ, --size=SZ       write SZ bytes; this length is not rounded
+ *   --random-source=FILE   take the random bytes from FILE
  * =================================================================== */
 
 /* GNU's plain "shred: message" (see bcu_bad_option). */
@@ -4563,7 +4564,8 @@ bcu_shred_remove (const char *path, int how, int verbose)
 
 static int
 bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
-               long long fixed_size, int verbose, int force, int exact)
+               long long fixed_size, int verbose, int force, int exact,
+               FILE *source, const char *source_name)
 {
   int fd = open (path, O_WRONLY);
   if (fd < 0 && force && errno == EACCES)
@@ -4575,8 +4577,14 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
         errno = EACCES;
     }
   if (fd < 0) { builtin_error ("%s: failed to open for writing: %s", bos_qf (path), strerror (errno)); return EXECUTION_FAILURE; }
-  off_t sz;
-  if (fixed_size >= 0) sz = (off_t) fixed_size;
+  off_t sz, small = 0;
+  if (fixed_size >= 0)
+    {
+      struct stat st;
+      sz = (off_t) fixed_size;
+      if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_size < st.st_blksize && st.st_size < sz)
+        small = st.st_size;
+    }
   else
     {
       struct stat st;
@@ -4590,6 +4598,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
           off_t blk = (off_t) st.st_blksize;
           off_t rem = sz % blk;
           off_t add = blk - rem;
+          if (sz < blk) small = sz;
           if (rem && (unsigned long long) sz
                      <= (unsigned long long) LLONG_MAX - (unsigned long long) add)
             sz += add;
@@ -4600,13 +4609,19 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
 
   int error = 0;
   int total = passes + (zero_pass ? 1 : 0);
-  FILE *rnd = passes ? fopen ("/dev/urandom", "rb") : NULL;
+  /* --random-source is read on from pass to pass and file to file. */
+  FILE *rnd = source ? source : passes ? fopen ("/dev/urandom", "rb") : NULL;
   if (passes && !rnd) error = errno;
+  /* A file smaller than a block may be stored next to its metadata: its own
+     bytes are overwritten first, before writes that may move it. */
+  off_t full = sz;
+  for (int round = small ? 0 : 1; round < 2 && !error; round++)
   for (int pass = 0; !error && pass < total; pass++)
     {
+      sz = round ? full : small;
       if (lseek (fd, 0, SEEK_SET) < 0) { error = errno; break; }
       int is_zero_pass = (pass == passes);
-      if (verbose)
+      if (verbose && round)
         fprintf (stderr, "shred: %s: pass %d/%d (%s)...\n", path, pass + 1, total,
                  is_zero_pass ? "000000" : "random");
       off_t remaining = sz;
@@ -4614,8 +4629,21 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
         {
           size_t chunk = remaining < BUFSZ ? (size_t) remaining : (size_t) BUFSZ;
           if (is_zero_pass) memset (buf, 0, chunk);
-          else if (fread (buf, 1, chunk, rnd) != chunk)
-            { error = errno ? errno : EIO; break; }
+          else if (errno = 0, fread (buf, 1, chunk, rnd) != chunk)
+            {
+              if (source)
+                {
+                  int err = errno;
+                  char *q = bcu_quote (source_name);
+                  builtin_error (feof (rnd) ? "%s: end of file" : "%s: read error: %s", q, strerror (err));
+                  free (q);
+                  free (buf);
+                  close (fd);
+                  return -1;
+                }
+              error = errno ? errno : EIO;
+              break;
+            }
           size_t written = 0;
           while (written < chunk)
             {
@@ -4628,7 +4656,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
         }
       if (!error && fsync (fd) < 0) error = errno;
     }
-  if (rnd) fclose (rnd);
+  if (rnd && !source) fclose (rnd);
   free (buf);
   if (close (fd) < 0 && !error) error = errno;
   /* Never unlink a file after an unsuccessful overwrite. */
@@ -4645,6 +4673,7 @@ bcu_shred_run (WORD_LIST *list)
   int passes = 3, zero_pass = 0, remove_how = BCU_RM_NONE, verbose = 0, force = 0;
   int exact = 0, options_done = 0;
   long long fixed_size = -1;
+  const char *source_name = NULL;
   WORD_LIST *files __attribute__((cleanup(bcu_free_nodes))) = NULL;
   WORD_LIST *files_tail = NULL;
   for (WORD_LIST *w = list; w; w = w->next)
@@ -4666,7 +4695,7 @@ bcu_shred_run (WORD_LIST *list)
           size_t n = eq ? (size_t) (eq - a) : strlen (a);
           if (!eq && strcmp (a, "--help") == 0)
             {
-              puts ("Usage: shred [-fuvxz] [-n N] [-s SIZE] [--remove[=HOW]] FILE...");
+              puts ("Usage: shred [-fuvxz] [-n N] [-s SIZE] [--remove[=HOW]] [--random-source=FILE] FILE...");
               puts ("Overwrite FILEs (3 random passes by default); -z adds a zero pass;");
               puts ("-u or --remove[=unlink|wipe|wipesync] removes them; -v reports progress.");
               return EXECUTION_SUCCESS;
@@ -4688,11 +4717,19 @@ bcu_shred_run (WORD_LIST *list)
           char opt = 0;
           if (n == 12 && strncmp (a, "--iterations", n) == 0) opt = 'n';
           else if (n == 6 && strncmp (a, "--size", n) == 0) opt = 's';
+          else if (n >= 4 && n <= 15 && strncmp (a, "--random-source", n) == 0) opt = 'r';
           if (!opt) { bos_shim_bad_option (a, 0, "shred"); return EXECUTION_FAILURE; }
           if (eq) val = eq + 1;
           else if (w->next) { w = w->next; val = w->word->word; }
           else { bos_shim_missing_arg (a, 0, "shred"); return EXECUTION_FAILURE; }
           if (opt == 'n') goto iterations;
+          if (opt == 'r')
+            {
+              if (source_name && strcmp (source_name, val))
+                { builtin_error ("multiple random sources specified"); return EXECUTION_FAILURE; }
+              source_name = val;
+              continue;
+            }
           goto size;
         }
       /* Clustered short options: -vuz, -n3, -s 10. */
@@ -4729,10 +4766,20 @@ bcu_shred_run (WORD_LIST *list)
 
   if (!files) { builtin_error ("missing file operand"); bos_shim_try_help ("shred"); return EXECUTION_FAILURE; }
 
+  FILE *source = NULL;
+  if (source_name && !(source = fopen (source_name, "rb")))
+    { builtin_error ("%s: %s", bos_qf (source_name), strerror (errno)); return EXECUTION_FAILURE; }
   int rc = EXECUTION_SUCCESS;
   for (WORD_LIST *w = files; w; w = w->next)
-    if (bcu_shred_one (w->word->word, passes, zero_pass, remove_how, fixed_size, verbose, force, exact) != EXECUTION_SUCCESS)
-      rc = EXECUTION_FAILURE;
+    {
+      int one = bcu_shred_one (w->word->word, passes, zero_pass, remove_how, fixed_size, verbose, force, exact,
+                               source, source_name);
+      if (one != EXECUTION_SUCCESS)
+        rc = EXECUTION_FAILURE;
+      if (one < 0)      /* the source has no more bytes */
+        break;
+    }
+  if (source) fclose (source);
 
   return rc;
 }

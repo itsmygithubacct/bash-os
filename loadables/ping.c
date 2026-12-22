@@ -1059,7 +1059,7 @@ ping_builtin (WORD_LIST *list)
   int probes_per_hop = 3;
   int quiet = 0;
   int family = AF_UNSPEC;
-  /* ping4 is ping -4. ping6 is ping -6. A later family option still wins. */
+  /* ping4 is ping -4 and ping6 is ping -6; the other family is refused. */
   if (this_command_name && !strcmp (this_command_name, "ping4"))
     family = AF_INET;
   else if (this_command_name && !strcmp (this_command_name, "ping6"))
@@ -1079,8 +1079,11 @@ ping_builtin (WORD_LIST *list)
       long lv; double dv;
       switch (opt)
         {
-        case '4': family = AF_INET; break;
-        case '6': family = AF_INET6; break;
+        case '4': case '6':
+          if (family != AF_UNSPEC && family != (opt == '4' ? AF_INET : AF_INET6))
+            { builtin_error ("only one -4 or -6 option may be specified"); return EX_USAGE; }
+          family = opt == '4' ? AF_INET : AF_INET6;
+          break;
         case 'V':
           printf ("ping from bashping 4.2\n");
           printf ("raw sockets: yes, IDN: no, NLS: no\n");
@@ -1210,7 +1213,7 @@ ping_builtin (WORD_LIST *list)
 
   if (list == 0)
     {
-      builtin_error ("HOST argument required");
+      builtin_error ("usage error: Destination address required");
       return (EX_USAGE);
     }
 

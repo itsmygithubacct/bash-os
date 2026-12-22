@@ -4,7 +4,8 @@
   "reference": "Host shred from GNU coreutils.",
   "coverage": [
     "Overwrite file contents and optionally remove the file.",
-    "A regular file grows to the next multiple of its block size unless -x or -s says otherwise."
+    "A regular file grows to the next multiple of its block size unless -x or -s says otherwise.",
+    "--random-source."
   ],
   "exclusions": [
     "Additional option combinations."
@@ -33,6 +34,20 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "shred-random-source",
+      "kind": "parity",
+      "purpose": "The bytes come from the file, in order, also over several passes and files; a file that is too short is an error.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nseq 1 20000 > src\nr shred --random-source=src -n 1 a\ncksum a\nr shred --random-source=src -x -n 2 a b\ncksum a b\nr shred --random-source=src -n 1 -s 5000 b\ncksum b\ncp src big\nr shred --random-source=src -n 2 -z -v -s 300 big\ncksum big\nr shred --random-source=nofile a\nprintf x > one\nr shred --random-source=one -n 1 a\nr shred --random-source=one --random-source=src a\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "shred",
+        "seq",
+        "cksum",
+        "cp"
+      ]
     }
   ]
 }

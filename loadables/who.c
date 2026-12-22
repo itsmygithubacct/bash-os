@@ -42,8 +42,8 @@ bw_hard_name (const char *name)
     return name && *name && strcmp (name, "C") != 0 && strcmp (name, "POSIX") != 0;
 }
 
-static int
-bw_iso_times (void)
+int
+bashos_who_iso_times (void)
 {
     static const char *const vars[] = { "LC_ALL", "LC_TIME", "LANG" };
     const char *name = setlocale (LC_TIME, NULL);
@@ -530,7 +530,7 @@ bw_print_ent (const struct bw_ent *e, time_t boot, int idle, int pidcol, int mes
     char status = '?';
 
     if (localtime_r (&e->sec, &tm))
-        strftime (tbuf, sizeof tbuf, bw_iso_times () ? "%Y-%m-%d %H:%M" : "%b %e %H:%M", &tm);
+        strftime (tbuf, sizeof tbuf, bashos_who_iso_times () ? "%Y-%m-%d %H:%M" : "%b %e %H:%M", &tm);
     if (e->type == BOOT_TIME) display_line = "system boot";
     else if (e->type == LOGIN_PROCESS) display_name = "LOGIN";
     else if (is_user) display_name = e->user;
@@ -601,6 +601,22 @@ bw_show_logind (unsigned int mask, int quiet, int idle, int pidcol, int mesg, in
     bw_free_ents (ents, n);
     if (quiet) printf ("\n# users=%d\n", count);
     return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+/* The login sessions, for pinky: SHOW gets the user, the terminal line, the
+   remote host (or "") and the login time of each. */
+int
+bashos_login_sessions (int (*show) (void *, const char *, const char *, const char *, time_t), void *data)
+{
+    struct bw_ent *ents = NULL;
+    int n = 0, rc = 0;
+    if (bw_collect (&ents, &n, 1) < 0)
+        return -1;
+    for (int i = 0; i < n && rc == 0; i++)
+        if (ents[i].type == USER_PROCESS && ents[i].user[0])
+            rc = show (data, ents[i].user, ents[i].line, ents[i].host, ents[i].sec);
+    bw_free_ents (ents, n);
+    return rc;
 }
 
 int
@@ -686,7 +702,7 @@ who_builtin (WORD_LIST *list)
     if (!mask || quiet) mask = BW_TYPE (USER_PROCESS);
 
     if (headers && !quiet) {
-        printf ("%-8s %s%-12s %-*s", "NAME", mesg ? "  " : "", "LINE", bw_iso_times () ? 16 : 12, "TIME");
+        printf ("%-8s %s%-12s %-*s", "NAME", mesg ? "  " : "", "LINE", bashos_who_iso_times () ? 16 : 12, "TIME");
         if (idle) printf (" %-6s", "IDLE");
         if (pid) printf (" %10s", "PID");
         printf (" COMMENT%s\n", exits ? "  EXIT" : "");
@@ -731,7 +747,7 @@ who_builtin (WORD_LIST *list)
         char tbuf[64] = "?", idlebuf[32] = "  ?";
         time_t t = (time_t) u.ut_tv.tv_sec;
         struct tm tm;
-        if (localtime_r (&t, &tm)) strftime (tbuf, sizeof tbuf, bw_iso_times () ? "%Y-%m-%d %H:%M" : "%b %e %H:%M", &tm);
+        if (localtime_r (&t, &tm)) strftime (tbuf, sizeof tbuf, bashos_who_iso_times () ? "%Y-%m-%d %H:%M" : "%b %e %H:%M", &tm);
         struct stat st;
         char terminal[sizeof u.ut_line + 6];
         snprintf (terminal, sizeof terminal, "/dev/%s", line);
