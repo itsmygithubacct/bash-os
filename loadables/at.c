@@ -733,8 +733,9 @@ bat_usage (void)
 struct bat_options {
     char mode;                  /* l, r or c, or 0 to queue a job */
     char queue;
-    int batch, verbose, mail;
-    const char *file, *stamp, *format, *mail_to;
+    int batch, verbose, mail, has_stamp;
+    time_t stamp;
+    const char *file, *format, *mail_to;
 };
 
 static int at_run (const struct bat_options *o, WORD_LIST *list);
@@ -742,11 +743,6 @@ static int at_run (const struct bat_options *o, WORD_LIST *list);
 int
 at_builtin (WORD_LIST *list)
 {
-    struct passwd *caller = getpwuid (getuid ());
-    if (!cron_access ("at", caller ? caller->pw_name : NULL, 0)) {
-        fputs ("You do not have permission to use at.\n", stderr);
-        return EXECUTION_FAILURE;
-    }
     struct bat_options o;
     memset (&o, 0, sizeof o);
     /* Options: -q QUEUE, -f FILE, -t STAMP (x6-037, x6-040), -u USER, -m,
@@ -789,7 +785,14 @@ at_builtin (WORD_LIST *list)
                 } else if (*c == 'f') o.file = val;
                 else if (*c == 'u') o.mail_to = val;
                 else if (*c == 'o') o.format = val;
-                else o.stamp = val;
+                else {
+                    if (bat_parse_stamp (val, &o.stamp) < 0) {
+                        fprintf (stderr, "invalid date format: %s\n", val);
+                        rc = EXECUTION_FAILURE;
+                        goto out;
+                    }
+                    o.has_stamp = 1;
+                }
                 goto next_word;  /* the value ends this word */
             }
             default:
@@ -802,8 +805,7 @@ at_builtin (WORD_LIST *list)
     if (o.format && o.mode != 'l') {    /* atq's option */
         builtin_error ("invalid option -- 'o'");
         rc = bat_usage ();
-    } else if (o.mail_to && !getpwnam (o.mail_to)) rc = bat_usage ();
-    else rc = at_run (&o, ops);
+    } else rc = at_run (&o, ops);
 out:
     while (ops) { WORD_LIST *n = ops->next; free (ops); ops = n; }
     return rc;
@@ -813,11 +815,8 @@ out:
 static int
 bat_when (const struct bat_options *o, WORD_LIST *list, time_t *run_at)
 {
-    if (o->stamp) {
-        if (bat_parse_stamp (o->stamp, run_at) < 0) {
-            fprintf (stderr, "invalid date format: %s\n", o->stamp);
-            return -1;
-        }
+    if (o->has_stamp) {
+        *run_at = o->stamp;
         if (list) fputs ("Cannot give time twice.\n", stderr);
         return list ? -1 : 0;
     }
@@ -843,6 +842,14 @@ bat_when (const struct bat_options *o, WORD_LIST *list, time_t *run_at)
 static int
 at_run (const struct bat_options *o, WORD_LIST *list)
 {
+    /* Diagnose options first, then require permission for every operation
+       before looking up a recipient, opening input or reading the queue. */
+    struct passwd *caller = getpwuid (getuid ());
+    if (!cron_access ("at", caller ? caller->pw_name : NULL, 0)) {
+        fputs ("You do not have permission to use at.\n", stderr);
+        return EXECUTION_FAILURE;
+    }
+    if (o->mail_to && !getpwnam (o->mail_to)) return bat_usage ();
     if (o->mode == 'l') {
         struct bat_select want = { o->queue, list, o->format ? o->format : "%a %b %e %H:%M:%S %Y" };
         for (WORD_LIST *l = list; l; l = l->next)

@@ -123,6 +123,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `base64` and `base32` accept short padding. `diff -N`, `stat -`, `xargs -t`, `find`, `cksum --debug` and `dd` match GNU in more cases. `file` names old tar, cpio, ar, Debian packages, Zstandard, LZ4, TIFF, ID3 and Ogg data.
 - `fmt`, `shuf`, `sort`, `column`, `col`, `rev`, `tr`, `join`, `pr`, `uniq`, `csplit`, `split` and `wc` follow Debian in option checks, random sources and input that is not text.
 - `cron` starts jobs at the beginning of the minute and beside each other. `crontab -e` lets a table with an error be edited again. `at` accepts Debian's times and lists single jobs.
+- `at` reports malformed options before checking queue permissions, including when no access files are installed.
 - `nano` always writes unsaved text to FILE.save when its terminal disappears. Before, it could lose the text if the end of input arrived before the hang-up signal.
 - A limit set with `ulimit` ends the command that meets it, not the shell.
 - Under a resource limit, a final command in `$(...)` can reuse the substitution process. This keeps `lsof` from reporting an extra holder of an inherited file.

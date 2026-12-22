@@ -6,10 +6,20 @@
     "Every form of time, date and increment, and the errors for the rest",
     "Times relative to the clock",
     "The text at -c prints",
-    "Listing selected jobs and the errors for wrong words"
+    "Listing selected jobs and the errors for wrong words",
+    "Option diagnostics before access checks and rejection of queue operations for a denied user"
   ],
   "exclusions": [],
   "cases": [
+    {
+      "id": "options-before-access-check",
+      "kind": "contract",
+      "purpose": "With an empty private allow list, Debian at diagnoses malformed options before permission checks. Queue access is still denied before reading a job or touching the spool.",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.allow\ncheck() {\n  local rc=0 line\n  at \"$@\" >out 2>err </dev/null || rc=$?\n  [[ $rc == 1 && ! -s out ]]\n  IFS= read -r line <err\n  echo \"$line\"\n}\ncheck -q\ncheck -Z\ncheck -t bad\ncheck -l\ncheck -r 1\ncheck -c 1\ncheck -f missing now\n[[ ! -e spool ]]",
+      "expected_status": 0,
+      "stdout": "at: option requires an argument -- 'q'\nat: invalid option -- 'Z'\ninvalid date format: bad\nYou do not have permission to use at.\nYou do not have permission to use at.\nYou do not have permission to use at.\nYou do not have permission to use at.\n",
+      "stderr": "empty"
+    },
     {
       "id": "time-words",
       "kind": "contract",
