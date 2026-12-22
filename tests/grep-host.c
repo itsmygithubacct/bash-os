@@ -1,7 +1,7 @@
 /* tests/grep-host.c — the grep loadable as a standalone program, for running
  * the parity cases under AddressSanitizer and UBSan: loadables/grep.c is
- * linked against the built tree's headers with the one bash runtime symbol
- * it calls stubbed, and main() hands argv to grep_builtin as a WORD_LIST.
+ * linked against the built tree's headers with the shell runtime stubbed,
+ * and main() hands argv to grep_builtin as a WORD_LIST.
  * tests/grep-parity.sh runs its whole case list through this binary when
  * GREP_IMPL names it (tests/run.sh does), so every path the cases exercise
  * is checked for memory errors and leaks as well as for output.
@@ -21,8 +21,9 @@
 #include "loadables.h"
 
 /* ---- the bash runtime, stubbed ---------------------------------------------- */
+char *this_command_name = "grep";
 void builtin_error (const char *fmt, ...)
-{ va_list a; va_start (a, fmt); fputs ("grep: ", stderr); vfprintf (stderr, fmt, a); fputc ('\n', stderr); va_end (a); }
+{ va_list a; va_start (a, fmt); fprintf (stderr, "%s: ", this_command_name); vfprintf (stderr, fmt, a); fputc ('\n', stderr); va_end (a); }
 void builtin_usage (void) { fputs ("grep: usage: grep [OPTION]... PATTERNS [FILE]...\n", stderr); }
 extern int grep_builtin (WORD_LIST *);
 

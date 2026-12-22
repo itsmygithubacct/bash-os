@@ -130,6 +130,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - Error messages use the quotation marks of Debian's programs: ‘x’ in a UTF-8 locale where they print it, 'x' in the C locale. `tar`, `tail`, `du` and `date` list the valid words of an option and accept abbreviations.
 - `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors. `chrt`, `taskset`, `setsid`, `sysctl`, `strings`, `uuidgen` and `wall` take clustered and abbreviated options and check their arguments.
 
+### Building and testing
+
+- The standalone grep sanitizer tests supply the command name that selects the matcher.
+
 ## 0.1.7 — 2026-12-15
 
 ### Fixes

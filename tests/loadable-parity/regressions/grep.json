@@ -16,7 +16,8 @@
     "Invalid -P reports the PCRE2 message with no offset clause, and a basic-regex error stays 'Invalid regular expression'",
     "A fixed -f pattern containing NUL, with -z, selects every record the match touches",
     "Basic regular expressions (-G), ignore-case (-y), leading context (-B), symlink-following recursion (-R), binary skip (-I), a NUL after the file name (-Z), --exclude-dir, and --color=always with --color=never; byte offsets (-b), -NUM context, patterns from standard input (-f -), suppressed file messages (-s), and trailing context with -H, -h, -l, -L, --include and --exclude",
-    "r134-a2: multibyte range endpoints, misplaced repetition operators, invalid pattern messages, abbreviated options and refused option arguments."
+    "r134-a2: multibyte range endpoints, misplaced repetition operators, invalid pattern messages, abbreviated options and refused option arguments.",
+    "Matcher selection and the command name in diagnostics when switching between grep, egrep and fgrep."
   ],
   "exclusions": [
     "GNU grep parity is representative rather than exhaustive; other locale encodings, recursive traversal, buffer-sized binary detection, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
@@ -515,6 +516,15 @@
       "script": "export LC_ALL=C.UTF-8\ns=$'x\\u0085y'\nprintf '%s\\nx\\ty\\nx\\u2003y\\n' \"$s\" > f\ngrep -n 'x[[:space:]]y' f\ngrep -n 'x\\Sy' f\nif [[ $s == x[[:space:]]y || $s =~ x[[:space:]]y ]]; then exit 1; fi\n[[ $'x\\u2003y' == x[[:space:]]y ]]\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "command-name-and-matcher",
+      "kind": "parity",
+      "purpose": "Check the default matcher for each invocation name and the grep diagnostic after switching back to the plain name.",
+      "requires": ["grep", "egrep", "fgrep"],
+      "script": "printf '%s\\n' aa 'a+' '^a+$' > lines\negrep '^a+$' lines\nfgrep '^a+$' lines\ngrep '^a+$' lines\ngrep -P 'a+' missing",
+      "expected_status": 2,
+      "stderr": "exact"
     }
   ]
 }
