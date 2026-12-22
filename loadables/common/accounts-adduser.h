@@ -68,7 +68,7 @@ au_put (const char *name, const char *value)
             au_conf[i].value = value;
 }
 
-static int au_yes (const char *name) { return !strcasecmp (au_get (name), "yes") || !strcmp (au_get (name), "1"); }
+static int au_yes (const char *name) { return !strcmp (au_get (name), "yes"); }
 
 static void
 au_read (const char *path)
