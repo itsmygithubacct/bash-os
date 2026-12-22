@@ -192,6 +192,7 @@ sleep
 sort
 split
 ss
+ssh
 stat
 stdbuf
 stty

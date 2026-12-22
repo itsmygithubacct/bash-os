@@ -370,7 +370,7 @@ obj|obj cat|type|size|parse-tree|parse-commit|--batch|--batch-check|hash|blob|tr
 index|index
 pack|pack
 git|git plumbing: objects, refs, config
-ssh|ssh
+ssh|ssh [OPTION]... [USER@]HOST [COMMAND [ARG]...]
 pkg|pkg
 uv|uv [UV-ARGS ...]
 ntp|ntp

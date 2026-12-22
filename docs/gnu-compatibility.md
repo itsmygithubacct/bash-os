@@ -22,6 +22,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `openssl` | The commands `dgst`, `enc`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `list` and `version` of OpenSSL 3.5, and the names of digests, ciphers and `base64` as commands. Digests: MD5, SHA-1, SHA-2, SHA-3, SHAKE, BLAKE2, RIPEMD-160 and SM3. Ciphers: AES, Triple DES and ChaCha20 in the modes that `enc` offers. ARIA, Camellia, SM4, key wrapping and `-z` are not supported, MACs are HMAC and CMAC, and key derivations are PBKDF2 and HKDF. Other commands (`genrsa`, `req`, `x509`, `s_client` and more) end with a message and status 1. The internal error lines that OpenSSL adds to its messages are left out. |
 | `logger` | All options of the logger of util-linux 2.41: the local socket, UDP and TCP servers, the forms of RFC 3164 and RFC 5424 with structured data, priorities before lines, and entries for the journal. `-i` gives the number of the shell when `logger` runs as a builtin. |
 | `nc` | The options of OpenBSD netcat 1.229-1, which Debian installs as `nc`: TCP, UDP, DCCP and Unix sockets, `-l` with `-k`, port ranges with `-z`, and SOCKS and HTTP proxies. TCP MD5 signatures (`-S`) are not supported. A listener on a Unix socket replaces only a socket at its path, never another kind of file. The words `connect`, `listen` and `scan` as first operand select the older form of bash-os. |
+| `ssh` | The command line, configuration files and messages of the client of OpenSSH 10.0: keys, agent, passwords, known hosts, `-L`, `-R`, `-D`, `-W`, `-J`, `ProxyCommand`, escapes, and shared connections (`-M`, `-S`, `-O`, `ControlPersist`) that work with the ssh of OpenSSH in both directions. Not supported: X11 forwarding (`-X`, `-Y`), tunnel devices (`-w`), host certificates, `KnownHostsCommand`, `VerifyHostKeyDNS`, GSSAPI, security keys and PKCS #11, the key exchanges with NIST curves and ML-KEM, and MACs with UMAC or MD5; `-Q` lists what there is. Two `-R` forwardings of socket paths at once cannot be told apart and are refused. The words `connect`, `exec`, `run`, `known-hosts` and the others that `help ssh` lists select the older form of bash-os. |
 | `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff`, `bzcmp` | Compare compressed files with `diff` or `cmp` and their options. With one file, compare it with the file of the same name without the suffix. |
 | `tar` | Create, append, update, join, delete, list, and extract with `-c`, `-r`, `-u`, `-A`, `--delete`, `-t`, and `-x`. New archives use GNU format unless `--format` selects another. Supports `-f`, `-C`, `-z`, `-v`, `-O`, `-p`, `--strip-components`, `--no-recursion`, and traditional `tar cf archive files` syntax. `-C` affects member paths and restores the caller's working directory on success and failure. |
 
@@ -227,8 +228,8 @@ implementation version banners are not compared with another project's bytes.
 `ssh-keygen` using private files. Literal comma-separated aliases match without
 case sensitivity; removal preserves the original in `FILE.old`, keeps ordinary
 permission bits, and reports updates on stdout. No-match removal leaves the
-file unchanged, while a missing file returns 255. Marker records, wildcard
-patterns, concurrent replacement and remote SSH behavior remain unqualified.
+file unchanged, while a missing file returns 255. For these two commands, marker
+records, wildcard patterns and concurrent replacement remain unqualified.
 
 `script record` writes raw payload logs without util-linux's timestamped
 transcript wrappers. `script replay` consumes those raw logs and reports short

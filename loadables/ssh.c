@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* ssh.c - Phase 3 Stage 20 native command-stream client.
  *
+ * `ssh [options] host [command]' is the client of OpenSSH and lives in
+ * common/ssh-client.h. The words at the end of this file, such as `connect'
+ * and `known-hosts', are the older form.
+ *
  * This carries three transports:
  *   - ssh:// native ssh<->sshd framed command streams
  *   - libssh:// in-process encrypted SSH sessions using vendored libssh
@@ -4850,8 +4854,27 @@ static int forward_cmd (WORD_LIST *args)
   return EX_USAGE;
 }
 
+#if BASHSSH_HAVE_LIBSSH
+# include "ssh-client.h"
+#endif
+
 int ssh_builtin (WORD_LIST *list)
 {
+#if BASHSSH_HAVE_LIBSSH
+  /* The words of the older form come first; all else is the command line of
+     the OpenSSH client. */
+  static const char *const verbs[] = { "keygen", "keyscan", "known-hosts", "connect", "exec", "run", "sftp", "forward",
+    "shell", "close", "master", "master-check", "master-exit", NULL };
+  int verb = 0;
+  for (int i = 0; list && verbs[i]; i++)
+    verb |= !strcmp (list->word->word, verbs[i]);
+  /* `-O check -S PATH' without a host is the older form too. */
+  if (list && !strcmp (list->word->word, "-O") && list->next && list->next->next
+      && !strcmp (list->next->next->word->word, "-S") && list->next->next->next && !list->next->next->next->next)
+    verb = 1;
+  if (!verb)
+    return sc_command (list, oc_run);
+#endif
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = next_word (&list);
   if (!strcmp (cmd, "keygen")) return keygen_cmd (list);
@@ -4880,7 +4903,21 @@ int ssh_builtin (WORD_LIST *list)
 }
 
 char *ssh_doc[] = {
-  "ssh command-stream, libssh, and OpenSSH-backed client",
+  "Log in to another computer, or run a command there.",
+  "",
+  "The options are those of OpenSSH's ssh, also after the host:",
+  "  -p PORT, -l USER, -i KEYFILE, -F CONFIG, -o NAME=VALUE, -J JUMPHOST",
+  "  -L, -R, -D   forward ports or sockets; -W HOST:PORT joins them to stdio",
+  "  -N, -f, -n   run no command, go to the background, read no input",
+  "  -t, -T       with a terminal there, or without one",
+  "  -M, -S, -O   share one connection, and control the ssh that owns it",
+  "  -G, -Q       show the settings for a host, or the algorithms there are",
+  "  -v, -q, -E   say more, say nothing, or say it to a file",
+  "~/.ssh/config, /etc/ssh/ssh_config, known_hosts files, keys and an agent",
+  "are used as OpenSSH uses them. The status is that of the command, or 255.",
+  "",
+  "The words below select the older form of bash-os; a host of such a name",
+  "can be written as USER@HOST.",
   "connect HOST [-p PORT] [-l USER] [-i KEY] [--native|--encrypted|--openssh] [-h VAR]",
   "  (with no -i, the usual keys under ~/.ssh are tried, in ssh's order)",
   "connect HOST ... [-A|--forward-agent]  request agent forwarding on encrypted exec channels",
@@ -4907,5 +4944,5 @@ char *ssh_doc[] = {
 };
 struct builtin ssh_struct = {
   "ssh", ssh_builtin, BUILTIN_ENABLED, ssh_doc,
-  "ssh <verb> [args...]", 0
+  "ssh [OPTION]... [USER@]HOST [COMMAND [ARG]...]", 0
 };
