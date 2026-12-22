@@ -8,6 +8,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -69,6 +70,19 @@ for command in ("cat /dev/zero | wc -c", "gzip -c /dev/zero | cat >/dev/null",
     interrupt(command + "; echo unreachable", signal.SIGINT, -signal.SIGINT, b"")
 interrupt("dd if=/dev/zero of=/dev/null; echo unreachable",
           signal.SIGINT, -signal.SIGINT, b"", summary=True)
+
+# A final command in bash -c can replace the shell. The caller must see
+# death by signal even though a shell's $? would also be 128 + SIGXFSZ.
+with tempfile.TemporaryDirectory() as directory:
+    Path(directory, "input").write_bytes(b"x" * 4096)
+    for command in ("cp input copied", "truncate -s 4096 extended"):
+        result = subprocess.run(
+            [SHELL, "--noprofile", "--norc", "-c", "ulimit -c 0; ulimit -f 1; " + command],
+            cwd=directory, env={"PATH": "", "LC_ALL": "C"}, capture_output=True, timeout=5,
+        )
+        assert result.returncode == -signal.SIGXFSZ, (command, result)
+
+
 def dash_terminal_interrupt(command, expected):
     pid, fd = pty.fork()
     if pid == 0:

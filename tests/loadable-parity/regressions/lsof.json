@@ -246,6 +246,15 @@
       "stderr": "empty"
     },
     {
+      "id": "limited-group-and-process-substitution",
+      "kind": "parity",
+      "purpose": "A final command can reuse the process of a parenthesized group. Count the exact holders of a file from that group and from a process substitution feeding cat.",
+      "requires": ["cat", "lsof"],
+      "script": "ulimit -S -f 1024\nexec 7>held\n(lsof -w -t held) >one\n[[ $(<one) == \"$$\" ]]\n(printf '%s\\n' \"$BASHPID\"; cat <(lsof -w -t held)) >two\nreadarray -t p <two\n[[ ${#p[@]} == 3 && ${p[0]} != \"$$\" ]]\n[[ ${p[1]} == \"$$\" && ${p[2]} == \"${p[0]}\" || ${p[2]} == \"$$\" && ${p[1]} == \"${p[0]}\" ]]\n: >one; : >two\necho group-ok",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "r121-a2-005-own-stdout",
       "kind": "parity",
       "purpose": "r121-a2-005: descriptors 0 to 2 are still lsof's own, so in a subshell it lists itself once for the file that is its standard output. The PID is checked to be a number and removed before the tree compare.",

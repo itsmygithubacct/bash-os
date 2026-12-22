@@ -46,6 +46,8 @@ check 'lsof sees a continuing substitution even without a limit' 'status 0' \
    readarray -t p <<< "$rows"
    [[ ${#p[@]} == 4 && ${p[0]} != "$$" && ${p[3]} == done ]] || exit 1
    [[ ${p[1]} == "$$" && ${p[2]} == "${p[0]}" || ${p[2]} == "$$" && ${p[1]} == "${p[0]}" ]]'
+check 'a final command in parentheses with a limit' 'status 0' \
+  'PATH=; ulimit -f 1024; exec 7>held; (lsof -w -t held) >owners && [[ $(<owners) == "$$" ]]'
 check 'small output is untouched' $'3\n1\n2\nstatus 0' 'ulimit -f 1; seq 3 | tail -1; x=$(seq 2); echo "$x"'
 check 'variables set by a builtin stay' $'set\nstatus 0' 'ulimit -f 1; mktemp -v V -p . >/dev/null; echo "${V:+set}"'
 check 'cd and shell builtins act on the shell' $'/\nstatus 0' 'ulimit -f 1; cd /; pwd'

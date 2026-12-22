@@ -42,10 +42,10 @@
           utility gets a process of its own, as the program has. */
        if (builtin && already_forked == 0 && bashos_standalone_command (this_command_name) &&
 -          bashos_limits_set () && bashos_sets_variable (words) == 0)
-+          /* A final command can use the substitution's process. Forking
-+             again would keep a second copy of inherited files open. */
-+          ((bashos_limits_set () &&
-+            !((subshell_environment & SUBSHELL_COMSUB) && (cmdflags & CMD_NO_FORK))) ||
++          /* If Bash could exec here, there is no continuation to protect.
++             Another fork would keep inherited files open and turn a fatal
++             resource signal into an ordinary exit status. */
++          (((cmdflags & CMD_NO_FORK) == 0 && bashos_limits_set ()) ||
 +           bashos_utility_needs_child (this_command_name)) &&
 +          bashos_sets_variable (words) == 0)
          {
