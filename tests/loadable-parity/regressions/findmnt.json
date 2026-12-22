@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "loadable": "findmnt",
+  "reference": "Host findmnt from util-linux 2.41.",
+  "coverage": [
+    "Forms of output, selection, filters, fstab, errors and --verify."
+  ],
+  "exclusions": [
+    "Free space, device tags and --poll, which depend on the running system."
+  ],
+  "cases": [
+    {
+      "id": "tree-of-a-saved-table",
+      "kind": "parity",
+      "purpose": "The tree, the list and the other forms of output for a saved mountinfo table.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf '1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n2 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\\n3 1 0:22 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=1000k\\n4 1 8:2 / /data ro,noatime master:4 - xfs /dev/sda2 rw,attr2\\n5 4 8:1 /srv /data/my\\\\040dir rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n6 3 0:23 / /tmp rw,relatime unbindable - tmpfs none rw\\n' > mi; printf '# a comment\\nUUID=1234-ABCD / ext4 defaults,errors=remount-ro 0 1\\n/dev/sda2 /home xfs ro,noatime,user,x-top=1 1 2\\n\\nLABEL=\"my\\\\040disk\" /mnt/a\\\\040b auto noauto,nofail\\nnone /tmp tmpfs size=10%%,mode=1777 0 0\\n/dev/sda3 none swap sw,pri=5\\n' > fs; f () { local rc=0; findmnt \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }; for o in '' -l -r -P -J -a -n -v '-o target,id,parent' '-l -d backward' '-J -o id,options'; do echo \"## $o\"; f -F mi $o; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "select-by-type-option-and-place",
+      "kind": "parity",
+      "purpose": "Types, options, sources, places, submounts and inversion.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf '1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n2 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\\n3 1 0:22 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=1000k\\n4 1 8:2 / /data ro,noatime master:4 - xfs /dev/sda2 rw,attr2\\n5 4 8:1 /srv /data/my\\\\040dir rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n6 3 0:23 / /tmp rw,relatime unbindable - tmpfs none rw\\n' > mi; printf '# a comment\\nUUID=1234-ABCD / ext4 defaults,errors=remount-ro 0 1\\n/dev/sda2 /home xfs ro,noatime,user,x-top=1 1 2\\n\\nLABEL=\"my\\\\040disk\" /mnt/a\\\\040b auto noauto,nofail\\nnone /tmp tmpfs size=10%%,mode=1777 0 0\\n/dev/sda3 none swap sw,pri=5\\n' > fs; f () { local rc=0; findmnt \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }; for o in '-t tmpfs' '-t noext4,xfs' '-O noatime' '-O norelatime' '-O size=1000k' '-S /dev/sda1' '-S 8:2' /data /dev/sda2 '-T /data' '-M /tmp' '-R /data' '-R -l /data' '-i -t tmpfs' '-U' '--shadowed' '--real' '--pseudo' '--id 4' '-f -t tmpfs' '-t nfs' '-J -t nfs' '-l -t nfs' '-n -t xfs --tree'; do echo \"## $o\"; f -F mi $o; done; f -F mi '/data/my dir'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "fstab-forms",
+      "kind": "parity",
+      "purpose": "A saved fstab: quoting, defaults and the columns that only it has.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf '1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n2 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\\n3 1 0:22 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=1000k\\n4 1 8:2 / /data ro,noatime master:4 - xfs /dev/sda2 rw,attr2\\n5 4 8:1 /srv /data/my\\\\040dir rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n6 3 0:23 / /tmp rw,relatime unbindable - tmpfs none rw\\n' > mi; printf '# a comment\\nUUID=1234-ABCD / ext4 defaults,errors=remount-ro 0 1\\n/dev/sda2 /home xfs ro,noatime,user,x-top=1 1 2\\n\\nLABEL=\"my\\\\040disk\" /mnt/a\\\\040b auto noauto,nofail\\nnone /tmp tmpfs size=10%%,mode=1777 0 0\\n/dev/sda3 none swap sw,pri=5\\n' > fs; f () { local rc=0; findmnt \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }; for o in '' -J '-P -o source,target,freq,passno' '-o vfs-options,fs-options,options' '--vfs-all -l -o vfs-options' '-t swap' /home '-S LABEL=my\\ disk' '-r -o label,uuid,target' '-O noauto'; do echo \"## $o\"; f -s -F fs $o; done; f -s -F fs -S 'LABEL=my disk'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "filter-expressions",
+      "kind": "parity",
+      "purpose": "The -Q filter: operators, types, empty cells and errors.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf '1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n2 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\\n3 1 0:22 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=1000k\\n4 1 8:2 / /data ro,noatime master:4 - xfs /dev/sda2 rw,attr2\\n5 4 8:1 /srv /data/my\\\\040dir rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n6 3 0:23 / /tmp rw,relatime unbindable - tmpfs none rw\\n' > mi; printf '# a comment\\nUUID=1234-ABCD / ext4 defaults,errors=remount-ro 0 1\\n/dev/sda2 /home xfs ro,noatime,user,x-top=1 1 2\\n\\nLABEL=\"my\\\\040disk\" /mnt/a\\\\040b auto noauto,nofail\\nnone /tmp tmpfs size=10%%,mode=1777 0 0\\n/dev/sda3 none swap sw,pri=5\\n' > fs; f () { local rc=0; findmnt \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }; for e in 'FSTYPE == \"tmpfs\"' 'FSTYPE =~ \"^t\"' '!(FSTYPE =~ \"fs$\")' 'ID > 2 && ID <= 4' 'ID == 1 or ID == 6' 'not ID ge 3' 'TARGET == \"/tmp\" and SOURCE != \"none\"' 'ID == \"4\"' 'ID < \"tmpfs\"' 'LABEL == \"\"' 'FREQ != 1' '1' '' 'ID ==' 'NOSUCH == 1' 'FSTYPE == 5' '40 != \"x\"'; do echo \"## $e\"; f -F mi -l -no ID,TARGET -Q \"$e\"; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "bad-arguments",
+      "kind": "parity",
+      "purpose": "Messages and statuses for wrong columns, numbers and options that exclude each other.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf '1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n2 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\\n3 1 0:22 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=1000k\\n4 1 8:2 / /data ro,noatime master:4 - xfs /dev/sda2 rw,attr2\\n5 4 8:1 /srv /data/my\\\\040dir rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n6 3 0:23 / /tmp rw,relatime unbindable - tmpfs none rw\\n' > mi; printf '# a comment\\nUUID=1234-ABCD / ext4 defaults,errors=remount-ro 0 1\\n/dev/sda2 /home xfs ro,noatime,user,x-top=1 1 2\\n\\nLABEL=\"my\\\\040disk\" /mnt/a\\\\040b auto noauto,nofail\\nnone /tmp tmpfs size=10%%,mode=1777 0 0\\n/dev/sda3 none swap sw,pri=5\\n' > fs; f () { local rc=0; findmnt \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }; for o in '-o x' '-o target,x' '-o ,' '-d x' '--id x' '-N x' '-w x' '--poll=x' '-r -P' '-M / -T /' '-C -e' '--real --pseudo' '-s -m' '-J -r' '-F /nosuch' 'a b c' '-T / x' '-S a b'; do echo \"## $o\"; f $o; done; f -F mi -o ''",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "running-system",
+      "kind": "parity",
+      "purpose": "The table of the running system.",
+      "requires": [
+        "findmnt",
+        "sort",
+        "sed"
+      ],
+      "script": "findmnt -no TARGET /; findmnt -no TARGET -T /usr; findmnt -M /usr/bin || echo $?; test \"$(findmnt -rno TARGET,ID | sort)\" = \"$(while read -r i p d r t x; do echo \"$t $i\"; done < /proc/self/mountinfo | sed \"s/\\\\\\\\0/\\\\\\\\x/; s/x40/x20/\" | sort)\" && echo same || echo differ",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "verify-a-table",
+      "kind": "parity",
+      "purpose": "--verify: remarks on entries, the counts and the status.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf 'none /proc proc defaults 0 0\\nnone /proc tmpfs rw\\nnone / tmpfs rw 0 1\\nUUID=nosuch /nosuch/d ext4 rw\\nUUID=nosuch /nosuch auto noauto,user\\n/dev/null none swap sw\\n/nosuch/dev /proc auto ro\\n' > fs; findmnt -x -F fs 2>&1 || echo $?; findmnt -x --verbose -F fs 2>&1 || echo $?; printf 'none /proc proc rw\\n' > ok; findmnt -x -F ok; findmnt --verify --verbose --tab-file ok",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "option-letters-and-names",
+      "kind": "parity",
+      "purpose": "Long and short options give the same.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "printf '1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n2 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\\n3 1 0:22 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=1000k\\n4 1 8:2 / /data ro,noatime master:4 - xfs /dev/sda2 rw,attr2\\n5 4 8:1 /srv /data/my\\\\040dir rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\\n6 3 0:23 / /tmp rw,relatime unbindable - tmpfs none rw\\n' > mi; printf '# a comment\\nUUID=1234-ABCD / ext4 defaults,errors=remount-ro 0 1\\n/dev/sda2 /home xfs ro,noatime,user,x-top=1 1 2\\n\\nLABEL=\"my\\\\040disk\" /mnt/a\\\\040b auto noauto,nofail\\nnone /tmp tmpfs size=10%%,mode=1777 0 0\\n/dev/sda3 none swap sw,pri=5\\n' > fs; f () { local rc=0; findmnt \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }; f --tab-file mi --list --types tmpfs --noheadings --output +ID; f --tab-file mi --raw --source /dev/sda1 --output TARGET,FSROOT; f --tab-file mi --pairs --shell --output MAJ:MIN,OPT-FIELDS / ; f --tab-file mi --direction backward --first-only --list",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "list-of-columns",
+      "kind": "contract",
+      "purpose": "Every column has a name, a type and a description.",
+      "requires": [
+        "findmnt"
+      ],
+      "script": "findmnt -H | { n=0; while read -r a b c; do [[ $a && $b == \\<*\\> && $c ]] && n=$((n+1)); done; echo $n; }; findmnt --list-columns --json | { read -r a; read -r b; echo \"$a $b\"; }",
+      "stdout": "32\n{ \"findmnt-columns\": [\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

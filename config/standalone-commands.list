@@ -68,6 +68,8 @@ wget
 make
 openssl
 logger
+mountpoint
+findmnt
 getent
 gettext
 ngettext

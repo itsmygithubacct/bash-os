@@ -545,6 +545,16 @@
     },
     {
       "loadables": [
+        "findmnt"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "gettext"
       ],
       "kind": "cli",

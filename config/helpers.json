@@ -20,6 +20,9 @@
     "blkid": {
       "libs": ["-lblkid"]
     },
+    "findmnt": {
+      "libs": ["-lblkid"]
+    },
     "grep": {
       "libs": [
         "-lpcre2-8"

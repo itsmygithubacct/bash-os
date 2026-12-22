@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "loadable": "mountpoint",
+  "reference": "Host mountpoint from util-linux 2.41.",
+  "coverage": [
+    "Statuses, messages and device numbers."
+  ],
+  "exclusions": [
+    "Bind mounts of the same device, which need privilege."
+  ],
+  "cases": [
+    {
+      "id": "directories-and-files",
+      "kind": "parity",
+      "purpose": "Mount points, plain directories, files, links and missing names.",
+      "requires": [
+        "mountpoint",
+        "mkdir",
+        "ln"
+      ],
+      "script": "mkdir d; : > f; ln -s /proc l; ln -s nosuch n; for a in / /proc d f l n nosuch ''; do for o in '' -q; do rc=0; mountpoint $o \"$a\" 2>&1 || rc=$?; echo \"$a $o $rc\"; done; done; rc=0; mountpoint --nofollow l || rc=$?; echo $rc",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "device-numbers",
+      "kind": "parity",
+      "purpose": "-d and -x.",
+      "requires": [
+        "mountpoint",
+        "stat"
+      ],
+      "script": "for p in /proc /; do for o in -d --fs-devno '-q -d'; do test \"$(mountpoint $o $p)\" = \"$(stat -c %Hd:%Ld $p)\" && echo same || echo differ; done; done; rc=0; mountpoint -d /usr/bin 2>&1 || rc=$?; echo $rc; mountpoint -x /dev/null 2>&1 || echo $?; mountpoint --devno /nosuch 2>&1 || echo $?; mountpoint -x / 2>&1 || echo $?",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "usage-errors",
+      "kind": "parity",
+      "purpose": "Missing and extra operands and unknown options.",
+      "requires": [
+        "mountpoint"
+      ],
+      "script": "for a in '' '/ /' -z --nosuch '-x -d /' '-q -x /usr'; do rc=0; mountpoint $a 2>&1 || rc=$?; echo \"$a $rc\"; done; mountpoint -V",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}
