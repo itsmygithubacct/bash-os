@@ -54,7 +54,7 @@ static char os_command[64];
 /* ---- options ---- */
 
 /* An option of a command. TYPE is 0 without a value, 's' with one, 'p' with a
-   number above zero, 'n' with one of zero or more, 'f' with the form of a
+   number above zero, 'n' with one of zero or more, 'i' with any one, 'f' with the form of a
    file and 'F' with PEM or DER only; TEXT is for the help. */
 struct os_option { const char *name; int id; char type; const char *text; };
 
@@ -141,7 +141,7 @@ os_next (const struct os_option *options, int others)
                 os_usage ();
                 return OS_WRONG;
             }
-            if (os_opt.number < (o->type == 'p')) {
+            if (o->type != 'i' && os_opt.number < (o->type == 'p')) {
                 fprintf (stderr, "%s: Non-positive number \"%s\" for option -%s\n", os_prog, os_opt.arg, o->name);
                 os_usage ();
                 return OS_WRONG;
@@ -525,6 +525,8 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-key.h"
 #include "openssl-key-commands.h"
 #include "openssl-asn1.h"
+#include "openssl-cert.h"
+#include "openssl-verify.h"
 
 /* ---- enc ---- */
 
@@ -1914,7 +1916,7 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
     { "passwd", os_passwd }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl }, { "prime", os_prime }, { "rand", os_rand },
-    { "rsa", os_rsa }, { "version", os_version }, { NULL, NULL }
+    { "rsa", os_rsa }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
 
 /* Commands of OpenSSL that are not here. */
@@ -1922,7 +1924,7 @@ static const char *const os_missing[] = {
     "ca", "ciphers", "cmp", "cms", "crl", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
     "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs12", "pkcs7", "pkcs8",
     "pkeyparam", "rehash", "req", "rsautl", "s_client", "s_server", "s_time", "sess_id",
-    "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", "verify", "x509", NULL
+    "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
 };
 
 static const char *const os_digest_commands[] = {
@@ -2133,13 +2135,16 @@ char *openssl_doc[] = {
     "  pkey, rsa, ec, ecparam   show, check or convert keys; -pubout, -text, -aes256",
     "  pkeyutl, dgst -sign      sign, verify, encrypt and share secrets with keys",
     "  mac, kdf                 HMAC and CMAC; PBKDF2 and HKDF",
+    "  x509                     show a certificate: -text, -subject, -dates,",
+    "                           -fingerprint, -checkend SECONDS, -checkhost NAME",
+    "  verify                   check certificates: -CAfile FILE, -untrusted FILE",
     "  asn1parse                show the elements of ASN.1 data",
     "  prime                    check numbers, or make a prime",
     "  list, version, help      what there is",
     "",
-    "`openssl COMMAND -help' lists the options of a command. Certificates and",
-    "connections (req, x509, s_client and others) are not built in; the crypto",
-    "builtin has its own commands for some of that.",
+    "`openssl COMMAND -help' lists the options of a command. The commands",
+    "that make certificates or connections (req, s_client and others) are not",
+    "built in; the crypto builtin has its own commands for some of that.",
     "",
     "Exit Status:",
     "0 when all went well, 1 after an error.",
