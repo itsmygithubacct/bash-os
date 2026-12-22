@@ -78,6 +78,7 @@ lastlog
 last
 lastb
 rtcwake
+lslocks
 lsmem
 lsirq
 uuidparse

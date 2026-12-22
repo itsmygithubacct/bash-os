@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "lslocks",
+  "reference": "The same script runs with the lslocks of util-linux 2.41 of Debian.",
+  "coverage": [
+    "A lock of the test, columns and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Locks of other processes are not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "locks",
+      "kind": "parity",
+      "purpose": "A held lock in several formats, and refusals.",
+      "requires": [
+        "lslocks"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nprintf 0123456789 > f; flock -s f sleep 4 & sleep 1\nfor o in '' -b -r; do lslocks $o -n -o TYPE,SIZE,MODE,M,START,END,PATH | grep \"/f *$\" | sed 's/  */ /g; s,/.*/,/,'; done\nwait; lslocks -n -o PATH | grep -c \"$PWD/f\" || :\nfor o in '-o x' '-p x' '-p 999999999' '-J -r' extra -x -H; do t lslocks $o; done\n"
+    }
+  ]
+}
