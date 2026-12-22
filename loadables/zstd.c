@@ -673,6 +673,41 @@ done:
 }
 
 static void zs_update (const char *, enum zs_format, unsigned long long);
+static double zs_now (void);
+
+/* --trace is append-only. Only a newly created log gets a header.
+   Failure to open the log does not interrupt the data stream. */
+static FILE *zs_trace;
+
+static void
+zs_trace_open (const char *path)
+{
+  int flags = O_WRONLY | O_APPEND | O_CLOEXEC;
+  int fd, created;
+  if (zs_trace) fclose (zs_trace);
+  zs_trace = NULL;
+  fd = open (path, flags | O_CREAT | O_EXCL, 0666);
+  created = fd >= 0;
+  if (!created && errno == EEXIST) fd = open (path, flags);
+  if (fd < 0) return;
+  zs_trace = fdopen (fd, "a");
+  if (!zs_trace) { close (fd); return; }
+  if (created)
+    fputs ("Algorithm, Version, Method, Mode, Level, Workers, Dictionary Size, "
+           "Uncompressed Size, Compressed Size, Duration Nanos, Compression Ratio, Speed MB/s\n", zs_trace);
+}
+
+static void
+zs_trace_frame (int decode, int single, int level, unsigned long long plain,
+                unsigned long long packed, double start)
+{
+  double elapsed = (zs_now () - start) * 1e9;
+  unsigned long long ns = elapsed >= 1 ? (unsigned long long) elapsed : 1;
+  fprintf (zs_trace, "zstd, %d, %s, %s, %d, 0, %zu, %llu, %llu, %llu, %.2f, %.2f\n",
+           ZSTD_VERSION_NUMBER, decode ? "decompress" : "compress",
+           single ? "single-pass" : "streaming", decode ? 0 : level,
+           zs_dict_size, plain, packed, ns, packed ? (double) plain / packed : 0, plain * 1000.0 / ns);
+}
 
 static int
 zs_stream (int input, int output, int decompress, int level, int pass_through, int no_content_size,
@@ -686,6 +721,9 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   size_t capacity = decompress ? ZSTD_DStreamInSize () : ZS_CHUNK;
   int rc = -1, eof = 0;
   unsigned long long consumed = 0, produced = 0, frame_out = 0;
+  unsigned long long frame_in = 0;
+  double started = zs_trace ? zs_now () : 0;
+  int trace_native = 0, single = 0;
   unsigned char hdr[18]; size_t hdr_len = 0; int hdr_want = decompress;
   zs_passed = 0;
   in = malloc (capacity); out = malloc (ZS_CHUNK);
@@ -788,6 +826,15 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
                 }
               if (zs_decoder_start (&decoder, in + ib.pos, left, src, pass_through) < 0)
                 { rc = -1; goto done; }
+              /* Count only native data frames. The decoder can consume
+                 a complete frame with known size in one call. */
+              trace_native = zs_trace && decoder.format == ZS_ZSTD && in[ib.pos] == 0x28;
+              if (trace_native)
+                {
+                  started = zs_now ();
+                  frame_in = consumed - left;
+                  single = zs.getFrameContentSize (in + ib.pos, left) <= ZS_CHUNK;
+                }
               frame_out = produced;
               hdr_want = decoder.format == ZS_ZSTD;
               hdr_len = 0;
@@ -823,6 +870,12 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
             zs_update (src, decoder.format, produced + ob.pos - frame_out);
           if ((rc = zs_store (&holes, output, out, ob.pos, target)) < 0) goto done;
           produced += ob.pos;
+          if (trace_native)
+            {
+              if (r) single = 0;
+              else zs_trace_frame (1, single, 0, produced - frame_out,
+                                   consumed - (ib.size - ib.pos) - frame_in, started);
+            }
           if (decompress && r == 0) zs_decoder_end (&decoder);
           /* The native decoder asks for the size of the next input.
              A partial checksum at EOF must not release a buffered block. */
@@ -873,6 +926,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
         if (r && ob.pos == 0) { rc = -1; builtin_error ("%s: encoder made no progress", src); goto done; }
       }
     while (r);
+  if (zs_trace && !decompress) zs_trace_frame (0, 0, level, consumed, produced, started);
   rc = 0;
   goto done;
 nomem:
@@ -1745,6 +1799,7 @@ zs_help (void)
           "  --long[=#], --zstd=..., -T#, -M#\n"
           "                    window, parameters, threads and memory limit\n"
           "  -C, --[no-]check  write or verify zstd checksums\n"
+          "  --trace FILE      append zstd frame statistics to FILE\n"
           "  --[no-]progress   turn decoder progress messages on or off\n"
           "  -q, -v            fewer or more messages\n"
           "  -T#, --threads=#, --single-thread  choose the requested worker count\n"
@@ -1901,8 +1956,8 @@ zs_benchmark (int first, int last, unsigned seconds)
 }
 
 /* The work, shared with zstdcat. */
-int
-bashos_zstd_run (WORD_LIST *list, int cat_mode)
+static int
+zs_run (WORD_LIST *list, int cat_mode)
 {
   struct zs_opts o = { .format = &zs_formats[0], .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = cat_mode ? 1 : -1 };
@@ -1953,6 +2008,14 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           literal = nops;
           while ((l = l->next)) words[nops++] = l->word->word;
           break;
+        }
+      if (!strcmp (w, "--trace") || !strncmp (w, "--trace=", 8))
+        {
+          const char *path;
+          if (w[7]) path = w + 8;
+          else if (zs_following_arg (&l, &path, display)) return EXECUTION_FAILURE;
+          zs_trace_open (path);
+          continue;
         }
       if (strcmp (w, "--rm") == 0) { o.remove = 1; continue; }
       if (strcmp (w, "--keep") == 0) { o.remove = 0; continue; }
@@ -2389,6 +2452,14 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
 }
 
 int
+bashos_zstd_run (WORD_LIST *list, int cat_mode)
+{
+  int status = zs_run (list, cat_mode);
+  if (zs_trace) { fclose (zs_trace); zs_trace = NULL; }
+  return status;
+}
+
+int
 zstd_builtin (WORD_LIST *list)
 {
   /* -V/--version, including with other options, is handled in the
@@ -2424,6 +2495,7 @@ char *zstd_doc[] = {
   "  -lv          per-file details: frames, window, sizes, checksum",
   "  -f           overwrite an existing target",
   "  -k, --rm     keep (the default) or remove the source after success",
+  "  --trace FILE   append native frame statistics to FILE",
   "  --[no-]progress  turn decoder progress messages on or off",
   "  -q, -v       quieter or more verbose. Each finished file is reported",
   "               on stderr (one total for several; with -c only with -v);",

@@ -32,7 +32,8 @@
     "Recognize decoder scheduling options and the warning for a requested worker count above one.",
     "Determine the automatic sparse setting from the original destination.",
     "Report stream choices and concatenation warnings with verbose decoding.",
-    "Handle forced, suppressed and redirected progress in test and decode modes."
+    "Handle forced, suppressed and redirected progress in test and decode modes.",
+    "Trace successful native frame boundaries while decoding mixed inputs."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -818,6 +819,19 @@
       ],
       "script": "for fmt in gzip lzma xz lz4 zstd; do\n  printf 'data' | /usr/bin/zstd --format=\"$fmt\" -qc > \"$fmt\"\n  zstd -dc --progress \"$fmt\"\n  zstd -t --no-progress \"$fmt\"\ndone\nzstd --progress -dc gzip lzma xz\nzstd --progress -tq gzip\nzstd -tqq --progress xz\nzstd --progress --no-progress -dc lz4\nzstd -dc --no-progress --progress gzip",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "mixed-frame-trace",
+      "kind": "parity",
+      "purpose": "Check the CSV header and frame fields on two invocations, skipping gzip and skippable frames. Exclude elapsed time and speed from the comparison.",
+      "requires": [
+        "zstd",
+        "cat",
+        "rm"
+      ],
+      "script": "printf 'abc\\n' > plain\n/usr/bin/zstd -qc plain > sized\n/usr/bin/zstd -qc < plain > pipe\n/usr/bin/zstd -qc --format=gzip plain > gzip\nprintf '\\120\\052\\115\\030\\0\\0\\0\\0' > skip\ncat gzip pipe skip sized gzip > mix\nzstd --trace log -dc mix\nzstd -tq --trace=log gzip pipe\n/usr/bin/cut -d, -f1-9,11 log\nrm log\nzstd --trace log -tq gzip\ncat log\nzstd -dc --trace=missing/dir mix\nzstd -dc --trace",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

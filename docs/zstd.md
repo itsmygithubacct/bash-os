@@ -52,6 +52,10 @@ Decoding shows progress on a terminal at the normal display level or
 higher. `--progress` also shows it when stderr is redirected and `--no-progress`
 disables the updates. `-qq` remains silent even with `--progress`.
 
+`--trace FILE` appends CSV statistics for completed native Zstandard frames.
+It writes a header when creating the file. Skippable frames and the other
+codecs produce no rows. Durations and throughput measure this run.
+
 Testing checks the same frames and discards the decoded bytes. Among
 `-d`, `-z`, `-l` and `-t`, the last operation wins, even inside a single
 short option group.
