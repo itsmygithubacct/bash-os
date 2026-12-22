@@ -46,11 +46,11 @@ static int
 brl_emit (const char *s, int emit_delim, char delim)
 {
     size_t n = strlen (s);
-    if (n && write (STDOUT_FILENO, s, n) < 0) {
+    if (n && fwrite (s, 1, n, stdout) != n) {
         builtin_error ("write error: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    if (emit_delim && write (STDOUT_FILENO, &delim, 1) < 0) {
+    if (emit_delim && putchar ((unsigned char) delim) == EOF) {
         builtin_error ("write error: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }

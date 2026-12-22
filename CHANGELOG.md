@@ -73,6 +73,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - `sftp -p` and `scp -p` keep times and modes, `-P` is the port and `-l` the limit in Kbit/s, as on Debian. The older transport of this shell needs `--native` or `--openssh` now, or `BASHSSH_TRANSPORT`. `scp` of files on this host runs `cp`.
 - `ssh keygen` no longer writes a made-up key: the word is a host name now, and `ssh-keygen` makes real keys.
+- Commands that stand in for programs write whole blocks when standard output is not a terminal, as on Debian, instead of a line at a time: `cmd | head -n1` with `pipefail` no longer fails for short output, error messages and output come in Debian's order in `cmd > file 2>&1`, and what a command had buffered is lost when a signal ends it. Commands that send each line at once on Debian still do. Bash's own builtins are unchanged.
 - `tar -c` writes GNU's archive format when no `--format` is given, as GNU tar does: long names, numbers that do not fit and sparse members (`-S`) are stored its way. `--acls` chooses the posix format. `--format=ustar` and `v7` refuse `-S`, `--acls` and times they cannot hold.
 - `dircolors` has the names and colours of Debian's database, so `LS_COLORS` is the same.
 - `tar` does not detect the compression of an archive on standard input: it names the option to use, as GNU tar does.

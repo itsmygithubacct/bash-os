@@ -13,6 +13,7 @@
 #include "trap.h"
 #include "flags.h"
 #include "unwind_prot.h"
+#include "stdout-block.h"
 
 /* Set by patches/builtin-sole-child.patch in the child bash forks for one
    simple command (`CMD &`, a pipeline element). Weak, so a harness linked
@@ -187,6 +188,7 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         this_shell_builtin = entry->function;
         executing_builtin = 1;
         reset_internal_getopt ();
+        bos_stdout_block (program);
         status = entry->function (words);
         dispose_words (words);
     }

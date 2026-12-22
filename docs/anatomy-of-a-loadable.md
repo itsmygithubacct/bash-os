@@ -115,6 +115,16 @@ on a bash-os device it may be PID 1 for months.
 - **Check for bash's own names.** A loadable named `false` collides with the
   builtin bash already has; the table is one namespace.
 
+- **Standard output is block buffered** while a builtin that stands in for a
+  program runs and stdout is not a terminal
+  (`patches/utility-stdout-buffer.patch`). The shell writes the buffer when the
+  builtin ends, before `builtin_error`, and before a `fork`; a forked child gets
+  a line-buffered stdout. Call `fflush (stdout)` before waiting for something
+  where the program does, before writing to the descriptor with `write`, and
+  before printing to `stderr` directly if the program uses gnulib's `error`. A
+  child that carries on as the command calls `bos_stdout_block`
+  (`loadables/common/stdout-block.h`) and flushes before `_exit`.
+
 ## Reading further
 
 `loadables/stat.c` is a complete, realistic builtin in 400 lines: the

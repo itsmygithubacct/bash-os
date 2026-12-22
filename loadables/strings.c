@@ -340,6 +340,7 @@ static int strings_main(WORD_LIST *list, bos_getopt *g) {
         FILE *f = fopen(name, "rb");
         if (!f) {
             int error = errno;
+            fflush(stdout);
             if (error == ENOENT)
                 fprintf(stderr, "strings: '%s': No such file\n", name);
             else if (error == ENOTDIR)

@@ -777,6 +777,7 @@ git_cat_file_batch (git_context *ctx, int with_content, int all_objects)
         if (git_resolve (ctx, line, id, NULL) < 0 ||
             bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0) {
             printf ("%s missing\n", line);
+            fflush (stdout);
             continue;
         }
         printf ("%s %s %zu\n", id, bgit_type_name (type), len);
@@ -784,6 +785,7 @@ git_cat_file_batch (git_context *ctx, int with_content, int all_objects)
             fwrite (data, 1, len, stdout);
             putchar ('\n');
         }
+        fflush (stdout);    /* a co-process waits for each answer */
         free (data);
     }
     free (line);
@@ -936,6 +938,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
             free (content);
             if (rc < 0) { free (line); return GIT_EXIT_FATAL; }
             printf ("%s\n", id);
+            fflush (stdout);
         }
         free (line);
     }
@@ -7013,6 +7016,8 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
 
     long shown = 0, skipped = 0;
     int first = 1, unended = 0;
+    struct stat to;
+    int into_file = fstat (STDOUT_FILENO, &to) == 0 && S_ISREG (to.st_mode);
     /* With --follow the path is what the file was called at that point,
        which changes as the walk passes the commit that renamed it. */
     char followed[4096] = "";
@@ -7143,6 +7148,9 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
                               n_against);
         first = 0;
         shown++;
+        /* git sends each commit as it is found, except into a file. */
+        if (!into_file && fflush (stdout) == EOF)
+            return git_fatal ("write failure on 'stdout': %s", strerror (errno));
         if (renamed) {
             snprintf (followed, sizeof followed, "%s", renamed);
             free (renamed);
@@ -8051,6 +8059,7 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
                 printf ("%s %s\n", line, second);
                 rc = git_diff_tree_pair (ctx, &how, tree[0], tree[1], NULL);
             }
+            fflush (stdout);
         }
         free (line);
     }
@@ -28245,10 +28254,15 @@ git_builtin (WORD_LIST *list)
     if (pid == 0) {
         bos_child_wait_child (&guard);
         bos_prepare_child ();
+        bos_stdout_block (NULL);
         int status = git_run (list);
         bgit_lock_release_all ();
-        if ((fflush (stdout) == EOF || ferror (stdout)) && status == 0)
-            status = 1;
+        errno = 0;
+        if ((fflush (stdout) == EOF || ferror (stdout)) && status == 0) {
+            fprintf (stderr, "fatal: write failure on standard output: %s\n",
+                     strerror (errno ? errno : EIO));
+            status = GIT_EXIT_FATAL;
+        }
         fflush (stderr);
         _exit (status);
     }

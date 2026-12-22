@@ -24,12 +24,17 @@ b64_lookup (unsigned char c, int url_safe)
     return -1;
 }
 
-/* write() the full buffer, retrying short writes / EINTR. */
+/* write() the full buffer, retrying short writes / EINTR. Standard output
+   goes through stdio, whose buffer the shell sets as the program would. */
 static int
 b64_write_all (int fd, const char *buf, size_t n)
 {
     size_t off = 0;
-    while (off < n) {
+    if (fd == STDOUT_FILENO && fwrite (buf, 1, n, stdout) != n) {
+        builtin_error ("write error: %s", strerror (errno));
+        return -1;
+    }
+    while (fd != STDOUT_FILENO && off < n) {
         ssize_t w = write (fd, buf + off, n - off);
         if (w <= 0) {
             if (w == 0) errno = EIO;

@@ -253,12 +253,14 @@ printf survived >&2
         os.close(master); os.close(slave)
     # Once a prefix is known invalid, it must not wait for the nominal
     # sequence length. The invalid byte itself already forces a wrap here.
+    # Line buffering shows it: in a pipe fold fills a block, as GNU's does.
     for mode in ('', '-b', '-s', '-bs'):
         for fragment in (b'\xc0', b'\xe0\x80', b'\xed\xa0', b'\xf0\x80',
                          b'\xf4\x90', b'\xf5', b'\xe2X'):
             proc = subprocess.Popen([binary, '-c', prefix+f'fold {mode} -w3'],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, env=environment)
+                                    stderr=subprocess.PIPE,
+                                    env=dict(environment, _STDBUF_O='L'))
             try:
                 proc.stdin.write(b'abc'+fragment); proc.stdin.flush()
                 assert read_bytes(proc.stdout.fileno(), 4) == b'abc\n'

@@ -1372,6 +1372,7 @@ operands:;
             if (!f) {
                 /* Match GNU tail's open-failure diagnostic. */
                 int open_error = errno;
+                fflush (stdout);
                 if (!is_stdin)
                     fprintf (stderr, "tail: cannot open %s for reading: %s\n",
                              bos_qaf (p->word->word), strerror (open_error));

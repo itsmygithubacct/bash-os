@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "loadable": "seq",
+  "reference": "GNU programs from the runner's read-only /usr tree. Each script writes to pipes and files, where a program fills a block before it writes.",
+  "coverage": [
+    "Block buffering of stdout while a command that stands in for a program runs: pipes, files, errors, children, shell contexts, write errors, signals and slow input."
+  ],
+  "exclusions": [
+    "The number and size of the writes; only what a reader can see is compared."
+  ],
+  "cases": [
+    {
+      "id": "small-output-is-one-write",
+      "kind": "parity",
+      "purpose": "Output below one block is sent when the command ends, so a reader that leaves after the first line does not end the command with SIGPIPE.",
+      "requires": [
+        "seq",
+        "ls",
+        "stat",
+        "readlink",
+        "base64"
+      ],
+      "script": "set +e\nmkdir d\n: > d/a; : > d/b; : > d/c\nprintf '%s\\n' one two three four five six seven eight nine ten > t\nr=; for i in 1 2 3 4 5 6 7 8; do seq 100 | read -r line; r=\"$r ${PIPESTATUS[0]}\"; done; echo \"$r\"\nr=; for i in 1 2 3 4 5 6 7 8; do ls -l d | read -r line; r=\"$r ${PIPESTATUS[0]}\"; done; echo \"$r\"\nr=; for i in 1 2 3 4 5 6 7 8; do stat -c %n d/a d/b d/c | read -r line; r=\"$r ${PIPESTATUS[0]}\"; done; echo \"$r\"\nr=; for i in 1 2 3 4 5 6 7 8; do readlink -f d/a d/b d/c | read -r line; r=\"$r ${PIPESTATUS[0]}\"; done; echo \"$r\"\nr=; for i in 1 2 3 4 5 6 7 8; do base64 -w 5 t | read -r line; r=\"$r ${PIPESTATUS[0]}\"; done; echo \"$r\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "error-between-operands",
+      "kind": "parity",
+      "purpose": "Programs that report through gnulib's error () write standard output first; sed does not.",
+      "requires": [
+        "grep",
+        "head",
+        "tail",
+        "stat",
+        "nl",
+        "cut",
+        "sort",
+        "sed",
+        "find"
+      ],
+      "script": "set +e\nprintf '1\\n2\\n' > a\nfor run in 'grep . a nosuch a' 'head a nosuch a' 'tail a nosuch a' 'stat -c %n a nosuch a' 'nl a nosuch a' 'cut -c1 a nosuch a' 'sed p a nosuch a' 'find a nosuch a'; do\n  echo \"# $run\"\n  $run > out 2>&1\n  cat out\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "output-before-children",
+      "kind": "parity",
+      "purpose": "What a command printed comes before the output of the commands it runs, once.",
+      "requires": [
+        "find",
+        "awk",
+        "basename",
+        "seq"
+      ],
+      "script": ": > a; : > b\nfind a b -print -exec basename {} \\; -print > out\ncat out\nawk 'BEGIN { print 1; fflush (); system (\"\"); print 2; print 3 > \"/dev/stdout\"; print 4 }' | cat\nawk 'BEGIN { print \"x\"; print \"y\" | \"/usr/bin/cat\"; close (\"/usr/bin/cat\"); print \"z\" }' > out\ncat out\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "runner-children",
+      "kind": "parity",
+      "purpose": "A command run by env, nice, timeout or xargs writes all of its output.",
+      "requires": [
+        "env",
+        "nice",
+        "timeout",
+        "xargs",
+        "seq"
+      ],
+      "script": "env seq 3 | cat\nnice seq 3 | cat\ntimeout 5 seq 3 | cat\nprintf '1\\n2\\n' | xargs -n1 seq | cat\nprintf '1\\n2\\n' | xargs -n1 seq > out\ncat out\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "shell-context",
+      "kind": "parity",
+      "purpose": "Functions, subshells, substitutions, eval and coprocesses see each command's output once and in order.",
+      "requires": [
+        "seq",
+        "cat"
+      ],
+      "script": "f() { seq 2; echo f; seq 3 4; }\nf | cat\nf > out; cat out\n(seq 2; echo s) | cat\neval 'seq 2; echo e' > out; cat out\nx=$(seq 3; echo m; seq 2); echo \"$x\"\ncommand seq 2 | cat\ncoproc { seq 3; }\nwait $COPROC_PID 2>/dev/null || :\nseq 2; printf x; seq 1; echo\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "full-device",
+      "kind": "parity",
+      "purpose": "A failed final write is reported once and fails the command.",
+      "requires": [
+        "seq",
+        "ls",
+        "cut",
+        "tr",
+        "base64",
+        "readlink",
+        "awk"
+      ],
+      "script": "set +e\nprintf 'a\\nb\\n' > a\nfor run in 'seq 5' 'seq 100000' 'ls -l a' 'cut -c1 a' 'base64 a' 'readlink -f a'; do\n  $run > /dev/full 2> err; echo \"$run $?\"\n  cat err\ndone\ntr a b < a > /dev/full 2> err; echo \"tr $?\"; cat err\nseq 2; echo after\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "line-by-line-programs",
+      "kind": "parity",
+      "purpose": "Commands that send each line at once on Debian do so in a pipe; the others wait for the end of input.",
+      "requires": [
+        "grep",
+        "sed",
+        "cut",
+        "tr",
+        "uniq",
+        "cat",
+        "tee"
+      ],
+      "script": "late() { { printf '1\\n'; sleep 2; printf '2\\n'; } | \"$@\" 2>/dev/null | { if read -r -t 1 line; then echo \"$1 now $line\"; else echo \"$1 later\"; fi; cat > /dev/null; }; }\nlate grep --line-buffered 1 &\nwait\nlate sed -u p\nlate cat\nlate tee\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "block-buffered-programs",
+      "kind": "parity",
+      "purpose": "Filters keep a pipe's output until the block is full or the input ends.",
+      "requires": [
+        "grep",
+        "sed",
+        "cut",
+        "tr",
+        "uniq",
+        "fold"
+      ],
+      "script": "late() { { printf '1\\n'; sleep 2; printf '2\\n'; } | \"$@\" 2>/dev/null | { if read -r -t 1 line; then echo \"$1 now $line\"; else echo \"$1 later\"; fi; cat > /dev/null; }; }\nlate grep 1\nlate cut -c1\nlate tr 1 1\nlate uniq\nlate fold\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "signal-loses-buffer",
+      "kind": "parity",
+      "purpose": "What a command had buffered is lost when a signal ends it.",
+      "requires": [
+        "timeout",
+        "cut"
+      ],
+      "script": "set +e\n{ printf 'x\\n'; sleep 2; } | timeout 1 cut -c1 | cat\necho \"${PIPESTATUS[1]}\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

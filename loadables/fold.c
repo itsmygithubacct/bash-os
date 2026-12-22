@@ -174,7 +174,7 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
         /* read(), unlike fread(), returns a short available pipe/terminal
            chunk without trying to fill 8 KiB. Refill only when exhausted. */
         if (!eof && ipos == iend) {
-            bl_output_flush (out); /* deliver completed lines before blocking */
+            if (out->line || out->unbuffered) bl_output_flush (out);
             if (out->error) break;
             ipos = iend = 0;
             ssize_t got;

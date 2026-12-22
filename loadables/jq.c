@@ -986,6 +986,7 @@ jq_in_child (jq_options *opt, int to)
       bos_prepare_child ();
       if (opt->held >= 0) dup2 (opt->held, STDIN_FILENO);
       if (to >= 0) dup2 (to, STDOUT_FILENO);
+      bos_stdout_block (NULL);
       int rc = jq_run (opt);
       fflush (stderr);
       _exit (rc);

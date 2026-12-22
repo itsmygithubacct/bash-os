@@ -61,6 +61,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <langinfo.h>
+#include "stdout-block.h"
 #include <wchar.h>
 #include <wctype.h>
 
@@ -1940,8 +1941,10 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             if (compiled) regfree (&regex);
             return 3;
         }
-        if (child == 0)
+        if (child == 0) {
             sigprocmask (SIG_SETMASK, &chld_oldmask, NULL);
+            bos_stdout_block (NULL);
+        }
         if (child > 0) {
             int status;
             pid_t waited;
@@ -1964,7 +1967,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                           lflag, aflag, vflag, odelim,
                           killall5_dry_run, killall5_sid, omit_pids, omit_count);
     if (compiled) regfree (&regex);
-    if (child_walk) _exit (result);
+    if (child_walk) { fflush (stdout); _exit (result); }
     return result;
 }
 

@@ -80,11 +80,12 @@ with tempfile.TemporaryDirectory() as directory:
         os.close(writer)
         os.unlink('input.fifo')
 
-    # A regular primary input does not justify buffering when the script
-    # itself can block reading an auxiliary stream after printing a line.
+    # Under stdbuf -oL a printed line is sent before the script blocks reading
+    # an auxiliary stream. Without it the line waits in a pipe's block, as in
+    # GNU sed.
     os.mkfifo('auxiliary.fifo')
     writer = os.open('auxiliary.fifo', os.O_RDWR | os.O_NONBLOCK)
-    process = subprocess.Popen([binary, '-c', "sed -n 'p;R auxiliary.fifo' first"],
+    process = subprocess.Popen([binary, '-c', "_STDBUF_O=L sed -n 'p;R auxiliary.fifo' first"],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=env, bufsize=0)
     try:

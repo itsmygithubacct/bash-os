@@ -1,0 +1,221 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -58,6 +58,7 @@
+ #endif
+ 
+ #define NEED_FPURGE_DECL
++#include <pthread.h>
+ #define NEED_SH_SETLINEBUF_DECL
+ #define NEED_CLOCK_FUNCS_DECL
+ #define NEED_TIMEVAL_FUNCS_DECL
+@@ -5550,6 +5551,142 @@
+   return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+ }
+ 
++/* bash-os: standard output of a builtin that stands in for a program. Bash
++   keeps its stdout line buffered; the program would fill a block of
++   st_blksize bytes when stdout is not a terminal. So does the builtin, from
++   bashos_write_checked to bashos_write_status. stdbuf's request in
++   _STDBUF_O counts here too: L and 0 keep the line buffer, a size is the
++   size of the block. The stream always gets a buffer of its own while it is
++   empty: glibc and musl then both take the new mode at once. */
++static int bashos_stdout_full = 0;	/* stdout is block buffered now */
++static int bashos_stdout_errno = 0;	/* why an early flush of it failed */
++
++static void
++bashos_stdout_mode (int full, size_t size)
++{
++  static char block[65536], line[BUFSIZ];
++  int e = errno;
++
++  if (full != bashos_stdout_full &&
++      setvbuf (stdout, full ? block : line, full ? _IOFBF : _IOLBF, full ? size : sizeof (line)) == 0)
++    {
++      bashos_stdout_full = full;
++#if defined (__GLIBC__)
++      /* In a stream written to before (0x800, _IO_CURRENTLY_PUTTING) glibc
++         sees no room in the new buffer until the next write, and sends the
++         first piece printed ahead of the rest. A stream not used yet must
++         stay as it is, or fflush (NULL) discards that piece. */
++      if (full && (stdout->_flags & 0x800))
++        stdout->_IO_write_end = stdout->_IO_buf_end;
++#endif
++    }
++  errno = e;
++}
++
++/* Write what is buffered, and keep the reason when that fails for
++   bashos_write_status. */
++static void
++bashos_stdout_flush (void)
++{
++  int e = errno;
++
++  errno = 0;
++  if (bashos_stdout_full && fflush (stdout) == EOF)
++    bashos_stdout_errno = errno;
++  errno = e;
++}
++
++/* A program that reports errors through gnulib's error () writes its
++   standard output first; the others here do not. */
++void
++bashos_stdout_error (void)
++{
++  static const char *const apart[] = { "sed", "awk", "nawk", "mawk", 0 };
++  int i;
++
++  for (i = 0; this_command_name && apart[i]; i++)
++    if (STREQ (this_command_name, apart[i]))
++      return;
++  bashos_stdout_flush ();
++}
++
++/* The program a signal ends loses what it had buffered. */
++void
++bashos_stdout_drop (void)
++{
++  if (bashos_stdout_full)
++    fpurge (stdout);
++}
++
++/* Unwind: back to the mode OLD. Nothing is buffered after an ordinary end;
++   after a jump out of the builtin the text is written unless a signal was
++   the reason. */
++static void
++bashos_stdout_restore (void *old)
++{
++  if (bashos_stdout_full == 0)
++    return;
++  if (last_command_exit_value > 128)
++    fpurge (stdout);
++  else
++    fflush (stdout);
++  bashos_stdout_mode (old != 0, 4096);
++}
++
++/* A child must neither repeat the buffered text nor lose its own at _exit:
++   the text is written before the fork, and the child gets the line buffer. */
++static void
++bashos_stdout_child (void)
++{
++  bashos_stdout_mode (0, 0);
++}
++
++/* Block buffer stdout, which has been flushed, where the program NAME
++   would. The programs listed here send each line as they have it. */
++void
++bashos_stdout_begin (const char *name)
++{
++  static const char *const by_line[] = { "wc", "cksum", "sum", "md5sum", "sha1sum",
++                                         "sha224sum", "sha256sum", "sha384sum",
++                                         "sha512sum", "b2sum", "du", "tar", "ul",
++                                         "less", "which", "ping",
++                                         "ping4", "ping6", 0 };
++  static int hooked = 0;
++  struct stat sb;
++  size_t size;
++  char *v, *end;
++  int i;
++
++  if (name && strncmp (name, "bash", 4) == 0)
++    name += 4;
++  for (i = 0; name && by_line[i]; i++)
++    if (STREQ (name, by_line[i]))
++      return;
++  if (fstat (fileno (stdout), &sb) < 0)
++    return;
++  size = sb.st_blksize > 0 ? sb.st_blksize : 4096;
++  v = getenv ("_STDBUF_O");
++  if (v && *v)
++    {
++      if (STREQ (v, "L"))
++        return;
++      if (DIGIT (*v))
++        {
++          size = strtoul (v, &end, 10);
++          if (size == 0 && *end == 0)
++            return;
++        }
++    }
++  else if (S_ISCHR (sb.st_mode) && isatty (fileno (stdout)))
++    return;
++  if (size > 65536)
++    size = 65536;
++  if (hooked == 0)
++    hooked = pthread_atfork (bashos_stdout_flush, NULL, bashos_stdout_child) == 0;
++  if (hooked)
++    bashos_stdout_mode (1, size);
++}
++
+ /* bash-os: a builtin that stands in for an external command (see
+    bashos_standalone_command in error.c), under its own name or its
+    bash-prefixed one, checks that its standard output was written, as GNU
+@@ -5570,6 +5707,10 @@
+     return 0;
+   fflush (stdout);
+   clearerr (stdout);
++  bashos_stdout_errno = 0;
++  begin_unwind_frame ("bashos_stdout");
++  add_unwind_protect (bashos_stdout_restore, (void *) (intptr_t) bashos_stdout_full);
++  bashos_stdout_begin (name);
+   return 1;
+ }
+ 
+@@ -5614,6 +5755,7 @@
+   errno = 0;
+   flushed = fflush (stdout) == 0;
+   flush_errno = errno;
++  run_unwind_frame ("bashos_stdout");
+   if (flushed && had_error == 0)
+     {
+       /* A builtin that writes with write(2) reports its own failure; in a
+@@ -5640,6 +5782,8 @@
+      error the builtin's last write left in errno. */
+   if (flushed == 0 && flush_errno)
+     e = flush_errno;
++  else if (bashos_stdout_errno)
++    e = bashos_stdout_errno;
+   else if (!(e == ENOSPC || e == EIO || e == EPIPE || e == EFBIG || e == EBADF
+ #ifdef EDQUOT
+              || e == EDQUOT
+--- sig.c
++++ sig.c
+@@ -664,6 +664,12 @@
+   interrupt_execution = retain_fifos = executing_funsub = 0;
+   comsub_ignore_return = return_catch_flag = wait_intr_flag = 0;
+ 
++  /* bash-os: what the interrupted builtin had buffered is lost. */
++  {
++    extern void bashos_stdout_drop (void);
++    bashos_stdout_drop ();
++  }
++
+   /* Don't run the exit trap if we're supposed to be ignoring traps in a
+      subshell environment. */
+   if ((subshell_environment & SUBSHELL_IGNTRAP) == 0)
+--- builtins/common.c
++++ builtins/common.c
+@@ -112,11 +112,14 @@
+     fprintf (stderr, "%s: ", this_command_name);
+ }
+ 
++extern void bashos_stdout_error (void);
++
+ void
+ builtin_error (const char *format, ...)
+ {
+   va_list args;
+ 
++  bashos_stdout_error ();
+   builtin_error_prolog ();
+ 
+   va_start (args, format);
+@@ -131,6 +134,7 @@
+ {
+   va_list args;
+ 
++  bashos_stdout_error ();
+   builtin_error_prolog ();
+   fprintf (stderr, _("warning: "));
+ 

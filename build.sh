@@ -440,6 +440,11 @@ for fix in hash-utilities sh-input-and-errors sh-background-input sh-assignment-
   patch -p0 -s < "$HERE/patches/$fix.patch" >>"$LOG" 2>&1 \
     || die "$fix.patch did not apply (see $LOG)"
 done
+# A builtin that stands in for a program block buffers stdout when it is not
+# a terminal, as the program does. The buffer is written when the builtin
+# ends and before a fork, and lost when a signal ends it.
+patch -p0 -s < "$HERE/patches/utility-stdout-buffer.patch" >>"$LOG" 2>&1 \
+  || die "utility-stdout-buffer.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

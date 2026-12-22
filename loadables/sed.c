@@ -74,6 +74,8 @@
 #endif
 
 #include <stdio.h>
+#include <stdio_ext.h>
+#include "stdbuf-mode.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <limits.h>
@@ -1370,7 +1372,8 @@ bs_flush_queue (bs_output *out, bs_string *queue, int *pending)
     queue->len = 0;
     if (queue->str) queue->str[0] = '\0';
     errno = 0;
-    if (fflush (out->fp) == EOF) bs_output_failure (out->fp, 0);
+    if ((bs_unbuffered && fflush (out->fp) == EOF) || ferror (out->fp))
+        bs_output_failure (out->fp, 0);
 }
 
 static void
@@ -4269,7 +4272,10 @@ sed_main (WORD_LIST *list)
        Deliver preceding output immediately in that case. Write targets
        are checked separately once their streams have been opened. */
     bs_unbuffered = unbuffered;
-    int buffer_output = !bs_debug && !unbuffered && !isatty (STDOUT_FILENO);
+    /* A private buffer only where the shell keeps stdout line buffered, and
+       not because of stdbuf -oL or -o0. */
+    int buffer_output = !bs_debug && !unbuffered && !isatty (STDOUT_FILENO)
+                        && __flbf (stdout) && !bos_stdbuf_line_output (STDOUT_FILENO);
     struct stat output_stat;
     int have_output = fstat (STDOUT_FILENO, &output_stat) == 0;
     for (int i = 0; i < n_cmds; i++) {
