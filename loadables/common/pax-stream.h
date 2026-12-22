@@ -28,6 +28,7 @@ struct bashos_pax_dirs { struct bashos_pax_dir *v; size_t current; };
    members to KEEP, including any extension headers that belong to them. */
 struct bashos_pax_scan {
     FILE *keep;
+    struct bashos_pax_write_context *update;
     off_t size, end, copied;
     int dropped, missing, extended;
     int format, posix;
@@ -199,7 +200,7 @@ struct bashos_pax_write_context {
     int dereference, dereference_operands;
     /* format: BASHOS_PAX_FMT_* */
     int format;
-    struct bashos_pax_archived *archived;
+    struct bashos_pax_archived **archived;
     /* newer_set (tar -N/--newer/--newer-mtime): a non-directory whose
        modification time (or, with newer_ctime, status-change time) is
        older than newer_sec.newer_nsec is left out; directories are kept. */

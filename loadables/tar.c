@@ -1007,11 +1007,12 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|-r|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-r, --append adds files to the end. -A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
         else if (!end_options && !strcmp(w, "--append")) opts = "r";
+        else if (!end_options && !strcmp(w, "--update")) opts = "u";
         else if (!end_options && (!strcmp(w, "--catenate") || !strcmp(w, "--concatenate"))) opts = "A";
         else if (!end_options && !strcmp(w, "--extract")) opts = "x";
         else if (!end_options && !strcmp(w, "--get")) opts = "x";
@@ -1314,7 +1315,7 @@ int tar_builtin(WORD_LIST *list)
             /* A known option given an argument it does not take. */
             const char *eq = strchr(w, '=');
             static const char *const plain[] = {
-                "--create", "--append", "--catenate", "--concatenate", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
+                "--create", "--append", "--update", "--catenate", "--concatenate", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
                 "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip", "--ungzip", "--bzip2", "--xz", "--lzma", "--lzip", "--lzop", "--compress", "--zstd", "--auto-compress", "--force-local",
                 "--verbose", "--touch", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
@@ -1331,7 +1332,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && old_style) opts = w;
         if (opts) {
             for (; *opts; opts++) {
-                if (strchr("Acrtxd", *opts)) {
+                if (strchr("Acrutxd", *opts)) {
                     if (mode && mode != *opts) goto conflict;
                     mode = *opts;
                 } else if (*opts == 'a') auto_zip = 1;
@@ -1403,7 +1404,7 @@ int tar_builtin(WORD_LIST *list)
     if (archive_set > 1) {
         builtin_error("Multiple archive files require '-M' option"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
-    int adding = mode == 'r';
+    int adding = mode == 'r' || mode == 'u';
     int writing = mode == 'c' || adding;
     int editing = adding || mode == 'A' || mode == 'D';
     if (!read_options.occurrence) occurrence_set = 0;
@@ -1573,6 +1574,11 @@ int tar_builtin(WORD_LIST *list)
             check.members = members; check.count = member_count;
             check.member_unanchored = member_unanchored;
             check.member_wildcards = member_wildcards;
+        }
+        if (mode == 'u') {
+            writer.update = 1;
+            edit.scan.update = &writer;
+            check.xforms = xforms;
         }
         if (bashos_pax_read(payload, &check)) { rc = 2; goto done; }
         int missing = edit.scan.missing;
@@ -1905,8 +1911,9 @@ char *tar_doc[] = {
     "one of those suffixes keeps an explicit compressor, or is stored uncompressed.",
     "--use-compress-program=COMMAND runs COMMAND to write an archive and COMMAND -d to read one.",
     "-r/--append adds files and directory trees, including further copies of existing names.",
+    "-u/--update adds a member if it is absent or newer than every copy already stored.",
     "-A/--catenate/--concatenate joins archives. Use -i to read past the first end marker.",
-    "-r, -A and --delete require uncompressed archives. HOST:FILE is a remote archive and is refused;",
+    "-r, -u, -A and --delete require uncompressed archives. HOST:FILE is a remote archive and is refused;",
     "--force-local takes it as a file name.",
     "-g/--listed-incremental=SNAPSHOT: a level-0 dump when SNAPSHOT does not exist, then",
     "dumps of what changed, in GNU's incremental format (dumpdir 'D' members, snapshot",
@@ -1922,5 +1929,5 @@ char *tar_doc[] = {
     "Option errors use GNU tar's wording; getopt errors exit 64, others 2.", NULL
 };
 struct builtin tar_struct = {
-    "tar", tar_builtin, BUILTIN_ENABLED, tar_doc, "tar -c|-t|-x|-d|-r|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]", 0
+    "tar", tar_builtin, BUILTIN_ENABLED, tar_doc, "tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]", 0
 };

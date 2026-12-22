@@ -21,10 +21,12 @@
     "-I PROG, --no-auto-compress, the .tlz suffix, and a compressed archive on standard input.",
     "The default format is GNU's: the header mark, long names, numbers in base-256, sparse members with their map, and what the ustar and v7 formats refuse.",
     "Join complete archives, read past their end blocks, filter deletions and keep the original on failed edits.",
-    "Append with short, long and traditional syntax. Check duplicate names, positional directory changes, archive formats and safety on failure."
+    "Append with short, long and traditional syntax. Check duplicate names, positional directory changes, archive formats and safety on failure.",
+    "Update compares all versions by modification time, including PAX fractions, and descends through archived directories.",
+    "Repeated names and transformed stored names are matched against pending update operands."
   ],
   "exclusions": [
-    "Append/update, sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
+    "Sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
     "Device-node parity is deferred pending an isolated synthetic mknod/stat fixture or reviewed syscall mock.",
     "Only stable ordinary regular-file hardlinks and FIFO metadata are extended. Character/block devices, copy-mode special files, concurrent mutation, forward hardlinks, fault injection and exhaustive archive dialects remain outside this coverage.",
     "Distinct source inodes mapped onto one archive pathname can make a later hardlink alias bind to the replacement data, as independently observed with GNU tar. General preservation of source data/topology across conflicting archive member names is not claimed.",
@@ -1638,6 +1640,73 @@
       "expected_status": 0,
       "stderr": "nonempty",
       "stdout": "status=2\nstatus=2\nstatus=2\nstatus=2\nstatus=2\nintact\n"
+    },
+    {
+      "id": "update-versions",
+      "kind": "parity",
+      "purpose": "An older copy appended last never hides a newer one. Override times affect the stored header after the update decision.",
+      "requires": [
+        "tar",
+        "touch",
+        "rm"
+      ],
+      "script": "echo first > a; touch -d @1300000000 a\ntar uf X a\necho second > a; touch -d @1100000000 a\ntar rf X a\necho third > a; touch -d @1200000000 a\ntar --update --file=X a\necho fourth > a; touch -d @1400000000 a\ntar -uf X --mtime=@1000000000 a\ntar -uvf X a\ntar -uvf X a\ntar -xOf X; rm X",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "update-directory",
+      "kind": "parity",
+      "purpose": "Recurse through unchanged names. Skip existing directories even when their mtime changed. -C applies to following files.",
+      "requires": [
+        "mkdir",
+        "touch",
+        "tar",
+        "rm"
+      ],
+      "script": "mkdir -p src/d/s\necho old > src/d/a; touch -d @1200000000 src/d/a src/d/s src/d\ntar -cf X --sort=name -C src d\necho new > src/d/s/b; echo changed > src/d/a\ntouch -d @1300000000 src/d/s/b src/d/a src/d/s src/d\ntar --update --sort=name --file=X -C src d\ntar uvf X -C src d/\ntar -tf X; tar -xOf X\nrm X",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "update-fractions",
+      "kind": "parity",
+      "purpose": "Independent archives test POSIX subsecond precision, GNU whole seconds, and long names with extension headers.",
+      "requires": [
+        "tar",
+        "touch",
+        "rm"
+      ],
+      "script": "name=$(printf '%0120d' 1)\nfor format in posix gnu; do\n    echo first > \"$name\"; touch -d @1250000000.2 \"$name\"\n    /usr/bin/tar --format=\"$format\" -cf X \"$name\"\n    echo later > \"$name\"; touch -d @1250000000.3 \"$name\"\n    tar --up -f X \"$name\"\n    tar -ufX \"$name\"\n    /usr/bin/tar -xOf X; rm X\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "update-errors",
+      "kind": "parity",
+      "purpose": "Match the option errors, missing operand diagnostics and compression refusals.",
+      "requires": [
+        "tar",
+        "cp",
+        "rm",
+        "cmp"
+      ],
+      "script": "echo content > f; tar -cJf X f; cp X saved\ntar -u || echo \"rc=$?\"\ntar --update -f - f || echo \"rc=$?\"\ntar -urf X f || echo \"rc=$?\"\ntar --update=bad -f X || echo \"rc=$?\"\ntar --occurrence -uf X f || echo \"rc=$?\"\ntar --update --gzip -f X f || echo \"rc=$?\"\ntar uf X f || echo \"rc=$?\"\ncmp X saved\ntar uf new missing f || echo \"rc=$?\"\ntar -tf new; rm new X saved",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "update-repeated",
+      "kind": "parity",
+      "purpose": "Each existing version can suppress one repeated file. Match a transformed archive name to the supplied path before applying the output transform.",
+      "requires": [
+        "tar",
+        "touch",
+        "rm"
+      ],
+      "script": "echo a > a; echo b > b; touch -d @1200000000 a b\ntar cf A a; tar uvf A a a; tar tf A\ntar cf B a; tar --update -vf B --transform=s/a/b/ b; tar tf B\ntar cf C b; tar --update -vf C --transform=s/a/b/ a; tar tf C\nrm A B C",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

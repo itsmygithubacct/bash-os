@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `tar -u` and `tar --update` append new and newer files, including changes below directories already stored.
 - `tar -r` and `tar --append` add files to a named, uncompressed archive. Earlier copies of the same name remain available.
 - Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
 - Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.

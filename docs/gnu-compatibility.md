@@ -16,7 +16,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `xz`, `unxz`, `xzcat`, `lzma`, `unlzma`, `lzcat` | Compress and decompress files or standard input with the options of Debian's xz: levels, threads, checks, formats, filter chains, memory limits, `-l` with `-v` and `--robot`, `--files` and `--suffix`. `XZ_DEFAULTS` and `XZ_OPT` are read. `.xz`, `.lzma` and `.lz` files are decompressed. `--block-list` is refused, `--flush-timeout` and `--no-sparse` are accepted without effect. |
 | `zgrep`, `xzgrep`, `lzgrep`, `bzgrep`, `zstdgrep`, and the `e` and `f` names of the first four | Search compressed files with the options of `grep`. Files that are not compressed are searched as they are. `bzgrep` takes several `-e` options and an empty pattern, which Debian's script does not handle. |
 | `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff`, `bzcmp` | Compare compressed files with `diff` or `cmp` and their options. With one file, compare it with the file of the same name without the suffix. |
-| `tar` | Create, list, and extract archives, in GNU format unless `--format` names another; `-c`, `-t`, `-x`, `-f`, `-C`, `-z`, `-v`, `-O`, `-p`, `--strip-components`, and `--no-recursion`. Supports traditional `tar cf archive files` syntax. `-C` affects member paths and restores the caller's working directory on success and failure. |
+| `tar` | Create, append, update, join, delete, list, and extract with `-c`, `-r`, `-u`, `-A`, `--delete`, `-t`, and `-x`. New archives use GNU format unless `--format` selects another. Supports `-f`, `-C`, `-z`, `-v`, `-O`, `-p`, `--strip-components`, `--no-recursion`, and traditional `tar cf archive files` syntax. `-C` affects member paths and restores the caller's working directory on success and failure. |
 
 `bashbase64` keeps its original unwrapped encoding default and extended
 decoding rules. Use `base64` for the GNU interface.
@@ -384,6 +384,11 @@ Compressed operations need room for a temporary archive.
 name can occur more than once. The format of the existing archive determines
 how new members are stored. A missing archive is created in GNU format by default. Use a named,
 uncompressed file for this operation.
+
+`tar -uf archive file...` (`--update`) checks the modification time of each
+file against all stored copies. It adds missing files and files newer than
+all their copies. It still searches a directory already in the archive
+for new or changed entries. POSIX archives retain fractional seconds.
 
 For an uncompressed archive, `tar -A` (`--catenate` or `--concatenate`) joins
 complete archives. Use `tar -itf` to list across their end markers.

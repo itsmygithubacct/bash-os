@@ -2151,6 +2151,36 @@ int bashos_pax_copy_span(FILE *in, FILE *out, off_t first, off_t end){
     return 0;
 }
 
+/* An update compares each path with all its previous versions. A name
+   index keeps a recursive update from scanning the archive once per file.
+   NSEC is negative for formats that only store whole seconds. */
+struct bashos_pax_archived {
+    struct bashos_pax_archived *next;
+    int matched;
+    time_t mtime;
+    long nsec;
+    char name[];
+};
+
+static size_t archive_bucket(const char *name, size_t n){
+    size_t hash = 0;
+    for(size_t i = 0; i < n; i++) hash = 31 * hash + (unsigned char)name[i];
+    return hash % PAX_LINK_BUCKETS;
+}
+
+static int remember_archived(struct bashos_pax_write_context *ctx, const char *name, time_t mtime, long ns){
+    size_t n = strlen(name);
+    while(n > 1 && name[n-1] == '/') n--;
+    if(!ctx->archived) ctx->archived = calloc(PAX_LINK_BUCKETS, sizeof *ctx->archived);
+    struct bashos_pax_archived *a = ctx->archived ? malloc(sizeof *a + n + 1) : NULL;
+    if(!a){ builtin_error("out of memory"); return -1; }
+    size_t slot = archive_bucket(name, n);
+    memcpy(a->name, name, n);
+    a->name[n] = 0; a->mtime = mtime; a->nsec = ns; a->matched = 0;
+    a->next = ctx->archived[slot]; ctx->archived[slot] = a;
+    return 0;
+}
+
 /* The bytes since the preceding member (including any local PAX or GNU
    long-name records) travel with this member. Bound the seek by the size
    of the locked file, even for sparse and very large members. */
@@ -2504,6 +2534,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                            BASHOS_PAX_FMT_GNU : BASHOS_PAX_FMT_DEFAULT;
             scan->posix = !scan->format && pax_read_saw_ext;
             int bad = pax_scan_member(f, scan, body_padded, selected);
+            if(!bad && scan->update)
+                bad = remember_archived(scan->update, name, mtime, scan->posix ? mtime_ns : -1);
             free(smap.v); pax_meta_free(&eff);
             if(bad){ rc = EXECUTION_FAILURE; break; }
             continue;
@@ -3604,13 +3636,6 @@ struct bashos_pax_hardlink {
     struct bashos_pax_hardlink *next;
 };
 
-/* -u: the members already in the archive, with their times. */
-struct bashos_pax_archived {
-    char *name;
-    time_t mtime;
-    struct bashos_pax_archived *next;
-};
-
 struct pax_exclude_rule {
     struct pax_exclude_rule *next;
     int tag;
@@ -3694,10 +3719,13 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
             free(ctx->links[i]->path); free(ctx->links[i]); ctx->links[i] = next;
         }
     free(ctx->links); ctx->links = NULL;
-    while(ctx->archived){
-        struct bashos_pax_archived *next = ctx->archived->next;
-        free(ctx->archived->name); free(ctx->archived); ctx->archived = next;
+    for(size_t i = 0; ctx->archived && i < PAX_LINK_BUCKETS; i++){
+        while(ctx->archived[i]){
+            struct bashos_pax_archived *next = ctx->archived[i]->next;
+            free(ctx->archived[i]); ctx->archived[i] = next;
+        }
     }
+    free(ctx->archived); ctx->archived = NULL;
     free(ctx->dotdot_seen); ctx->dotdot_seen = NULL; ctx->dotdot_len = 0;
 }
 
@@ -3762,11 +3790,23 @@ static int member_excluded(const struct bashos_pax_write_context *ctx, const cha
    at all when ANY_TIME. GNU tar's update never appends a directory it has
    already archived, whatever its time; only the entries under it are
    weighed one by one (r99-a6-005). */
-static int archived_current(const struct bashos_pax_write_context *ctx, const char *name, time_t mtime, int any_time){
+static int archived_current(const struct bashos_pax_write_context *ctx, const char *name,
+                            struct timespec mtime, int any_time){
+    if(!ctx->archived) return 0;
     size_t n = strlen(name);
     while(n > 1 && name[n-1] == '/') n--;
-    for(const struct bashos_pax_archived *a = ctx->archived; a; a = a->next)
-        if(strlen(a->name) == n && !memcmp(a->name, name, n) && (any_time || a->mtime >= mtime)) return 1;
+    size_t slot = archive_bucket(name, n);
+    for(struct bashos_pax_archived *a = ctx->archived[slot]; a; a = a->next){
+        if(a->matched || strncmp(a->name, name, n) || a->name[n]) continue;
+        if(any_time) return 1;
+        if(a->mtime > mtime.tv_sec ||
+           (a->mtime == mtime.tv_sec && (a->nsec < 0 || a->nsec >= mtime.tv_nsec))){
+            /* Each archived file satisfies one occurrence of its name
+               in tar's list of operands. Plain pax compares every time. */
+            if(ctx->stage) a->matched = 1;
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -4147,7 +4187,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     hdr_posix = ctx->posix;
     int skip_header = (ctx->omit_dirs && S_ISDIR(st.st_mode)) || !pax_in_trange(stp, ctx) ||
                       !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update &&
-                      archived_current(ctx, arc, st.st_mtime, ctx->tar_words && S_ISDIR(st.st_mode)));
+                      archived_current(ctx, ctx->stage ? path : arc, ctx->stage ? stp->st_mtim : st.st_mtim,
+                                       ctx->tar_words && S_ISDIR(st.st_mode)));
     int fmt = ctx->format;
     hdr_format = fmt;
     /* GNU and v7 store a directory's name with a trailing '/', as GNU tar;
@@ -5417,14 +5458,9 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
             }
         } else if(ctx && ctx->update && t != 'g'){
             char name[257]; name_from_hdr(name, h);
-            struct bashos_pax_archived *a = malloc(sizeof *a);
-            if(a && (a->name = pending ? pending : strdup(name))){
-                pending = NULL;
-                size_t n = strlen(a->name);
-                while(n > 1 && a->name[n-1] == '/') a->name[--n] = 0;
-                a->mtime = (time_t)octal((char *)h+136, 12);
-                a->next = ctx->archived; ctx->archived = a;
-            } else free(a);
+            if(remember_archived(ctx, pending ? pending : name, (time_t)octal((char *)h+136, 12), -1)){
+                free(pending); return -1;
+            }
             free(pending); pending = NULL;
         }
         if(t == '1' || t == '2' || t == '3' || t == '4' || t == '5' || t == '6') sz = 0;
