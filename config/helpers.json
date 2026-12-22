@@ -122,6 +122,16 @@
         "zstd"
       ]
     },
+    "zstdgrep": {
+      "libs": [
+        "-lzstd",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "zstd",
+        "grep"
+      ]
+    },
     "zlib": {
       "libs": [
         "-lz",

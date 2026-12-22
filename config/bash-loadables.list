@@ -131,6 +131,7 @@ zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]
 unzstd|unzstd [-cdfq] [FILE...]
 zstdmt|zstdmt [-1..-19] [-c] [FILE...]
 pzstd|pzstd [-1..-19] [-c] [FILE...]
+zstdgrep|zstdgrep PATTERN FILE
 zstdcat|zstdcat [FILE...]
 lz4|lz4 [arg] [input] [output]
 lz4c|lz4c [arg] [input] [output]

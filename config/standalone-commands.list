@@ -253,6 +253,7 @@ zstdcat
 unzstd
 zstdmt
 pzstd
+zstdgrep
 lz4
 lz4c
 unlz4

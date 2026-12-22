@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "zstdgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian zstdgrep. zstdgrep prints lines from a zstd file that match a basic regular expression.",
+  "coverage": [
+    "zstdgrep prints the matching line from a zstd file and exits 0."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Several files and grep options other than the pattern are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "zstdgrep-line",
+      "kind": "parity",
+      "purpose": "zstdgrep finds a line in a zstd file and exits 0.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu38\nmkdir tu38\nprintf 'aa\\nb\\n' | zstd -q > tu38/t.zst\nzstdgrep '^a' tu38/t.zst\necho rc:$?\nrm -rf tu38\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstdgrep",
+        "zstd"
+      ]
+    }
+  ]
+}
