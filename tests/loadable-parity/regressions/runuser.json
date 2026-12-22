@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "runuser",
+  "reference": "The same script runs with the runuser of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, unknown names and the refusal of an ordinary user."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changing the user needs root and the kernel authority of bash-os.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Everything before the change of the user.",
+      "requires": [
+        "runuser"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt runuser -x; t runuser --bogus; t runuser -u; t runuser -u nosuch id; t runuser nosuch; t runuser - nosuch; t runuser -c id nosuch; t runuser -l -u root id; t runuser -u root -c id; t runuser -u root; t runuser -u root --; t runuser -g nosuch root; t runuser -G nosuch root; t runuser -w; t runuser \"\"\n"
+    }
+  ]
+}

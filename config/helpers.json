@@ -28,6 +28,14 @@
         "blkid"
       ]
     },
+    "runuser": {
+      "helpers": [
+        "_bashauth"
+      ],
+      "requires": [
+        "su"
+      ]
+    },
     "findmnt": {
       "libs": ["-lblkid"]
     },

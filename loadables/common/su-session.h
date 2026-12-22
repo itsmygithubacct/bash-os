@@ -42,6 +42,7 @@ typedef struct {
 typedef struct {
   int kind;
   int by_root;             /* root asked: no shell is restricted */
+  int runuser;             /* only root can ask, so the environment is trusted */
   const char *program;     /* for messages */
   bashos_auth_user user;
   gid_t gid;
@@ -53,7 +54,8 @@ enum {
   SES_LOGIN = 1, SES_PRESERVE = 2, SES_FAST = 4, SES_SHELL = 8, SES_COMMAND = 16,
   SES_KEEP = 32,
   SES_PTY = 64,            /* standard input and output are the terminal */
-  SES_PTY_ALL = 128        /* su -P: so is standard error, whatever they were */
+  SES_PTY_ALL = 128,       /* su -P: so is standard error, whatever they were */
+  SES_PROGRAM = 256        /* runuser -u: the arguments are a program, no shell */
 };
 
 /* Sent after the credentials are set.  The strings that follow are the shell
@@ -194,7 +196,8 @@ ses_environment (const ses_plan *p, uint32_t flags, const char *shell, const cha
   for (; *from; from++)
     {
       size_t n = strcspn (*from, "=");
-      if (ses_env_unsafe (*from) || (!p->user.uid && bashos_cred_exec_env_dangerous (*from))) continue;
+      if (!p->runuser && (ses_env_unsafe (*from) || (!p->user.uid && bashos_cred_exec_env_dangerous (*from))))
+        continue;
       if (flags & SES_LOGIN && !(flags & SES_PRESERVE))
         {
           int named = n == 4 && !memcmp (*from, "TERM", 4);
@@ -208,7 +211,7 @@ ses_environment (const ses_plan *p, uint32_t flags, const char *shell, const cha
   if (flags & SES_LOGIN || !(flags & SES_PRESERVE))
     {
       ses_set (&e, "HOME", p->user.home);
-      ses_set (&e, "SHELL", shell);
+      if (!(p->runuser && flags & SES_PROGRAM)) ses_set (&e, "SHELL", shell);
       if (p->user.uid || flags & SES_LOGIN)
         {
           ses_set (&e, "USER", p->user.name);
@@ -218,6 +221,7 @@ ses_environment (const ses_plan *p, uint32_t flags, const char *shell, const cha
       if (flags & SES_LOGIN || (always && !strcmp (always, "yes"))) ses_set_path (&e, p->user.uid);
       free (always);
     }
+  if (p->runuser) return e.at;
   ses_env_file (&e, "/etc/environment");
   ses_env_file (&e, "/etc/default/locale");
   char *mail;
@@ -283,7 +287,7 @@ ses_exec (const ses_plan *p, const ses_start *s, char *strings, int cwd)
   mode_t mask = s->umask & 0777;
   gid_t own;
   char *private = asv_setting (ses_login_defs (), "USERGROUPS_ENAB");
-  if (p->kind == SES_SU && p->user.uid && private && !strcmp (private, "yes")
+  if (p->kind == SES_SU && !p->runuser && p->user.uid && private && !strcmp (private, "yes")
       && !ses_group (p->user.name, &own, NULL) && own == p->user.gid)
     mask = (mask & 0707) | ((mask >> 3) & 070);
   umask (mask);
@@ -293,7 +297,8 @@ ses_exec (const ses_plan *p, const ses_start *s, char *strings, int cwd)
   int home = login && !chdir (p->user.home);
   if (login && !home)
     dprintf (2, "%s: warning: cannot change directory to %s: %s\n", name, p->user.home, strerror (errno));
-  if (!home && cwd >= 0 && fchdir (cwd) < 0)
+  /* runuser's child is there already, whether USER may enter it or not. */
+  if (!home && cwd >= 0 && fchdir (cwd) < 0 && !p->runuser)
     {
       /* A command of root's must not run in another place than meant. */
       dprintf (2, "%s: %scannot use the current directory: %s\n", name, p->user.uid ? "warning: " : "", strerror (errno));
@@ -309,10 +314,19 @@ ses_exec (const ses_plan *p, const ses_start *s, char *strings, int cwd)
   if (command) { *--arg = command; *--arg = (char *) "-c"; }
   if (s->flags & SES_FAST) *--arg = (char *) "-f";
   *--arg = zero;
-  for (int sig = 1; sig < NSIG; sig++) if (sig != SIGKILL && sig != SIGSTOP) signal (sig, SIG_DFL);
+  if (p->runuser) restore_original_signals ();   /* what was ignored stays so */
+  else for (int sig = 1; sig < NSIG; sig++) if (sig != SIGKILL && sig != SIGSTOP) signal (sig, SIG_DFL);
   sigset_t none;
   sigemptyset (&none);
   sigprocmask (SIG_SETMASK, &none, NULL);
+  /* Never for su, whose flags come from the caller: it would pass by the
+     restricted shell of an account. */
+  if (p->runuser && s->flags & SES_PROGRAM && s->argc)
+    {
+      execvpe (args[0], args, env);
+      dprintf (2, "%s: failed to execute %s: %s\n", name, args[0], strerror (errno));
+      _exit (EXECUTION_FAILURE);
+    }
   execve (shell, arg, env);
   int missing = errno == ENOENT;
   dprintf (2, "%s: failed to execute %s: %s\n", name, shell, strerror (errno));

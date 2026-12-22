@@ -161,6 +161,7 @@ chage|chage [OPTION]... LOGIN
 newusers|newusers [-b] [-r] [-R DIR] [FILE]
 userdel|userdel [-f] [-r] [-R DIR] [-P DIR] LOGIN
 usermod|usermod [OPTION]... LOGIN
+runuser|runuser -u USER [--] PROGRAM [ARGUMENT]... | runuser [OPTION]... [-] [USER [ARGUMENT]...]
 setpriv|setpriv [OPTION]... PROGRAM [ARGUMENT]...
 whereis|whereis [OPTION]... [-BMS DIR... -f] NAME...
 nsenter|nsenter [OPTION]... [PROGRAM [ARGUMENT]...]

@@ -1,0 +1,3 @@
+Usage:
+ runuser [options] -u <user> [[--] <command>]
+ runuser [options] [-] [<user> [<argument>...]]

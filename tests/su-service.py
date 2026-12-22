@@ -374,6 +374,10 @@ class SuService(harness.ServiceTest):
         for block in (start_block([run], flags=16, size=5 << 20), start_block([run], flags=16, argc=1 << 30),
                       struct.pack("=4I", 16, 0o22, 0, len(run)) + run):
             self.assertEqual(play(block), CLOSED)
+        # What runuser -u does is not for su's callers: the shell runs, not the arguments.
+        self.assertEqual(play(start_block([b"exit 5", b"touch", str(mark).encode()], flags=16 | 256, argc=2)),
+                         (EXITED, 5 << 8))
+        self.assertFalse(mark.exists())
         # Fewer strings than announced are empty ones.
         self.assertEqual(play(start_block([b"true"], flags=16 | 32, argc=5))[0], EXITED)
         self.assertFalse(mark.exists())

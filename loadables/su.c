@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* su, newgrp and sg.
+/* su, runuser, newgrp and sg.
 
    Root's su checks nothing but the kernel authority and changes the
    credentials in a child.  Anyone else's asks the service of `su --serve',
@@ -40,6 +40,7 @@
 #include "command-run.h"
 #include "auth-v2-client.h"
 #include "authority-route.h"
+#include "bos-gnu-help.h"
 
 #define BSU_AUTH_IOC_MAGIC 0xBA
 #define BSU_AUTH_DEV "/dev/bashos-auth"
@@ -205,7 +206,10 @@ typedef struct {
   char *keep;                   /* -w/--whitelist-environment names */
   char **args;                  /* the words after the user name */
   uint32_t nargs;
+  const char *user;             /* runuser -u: run the arguments as this user */
 } bsu_opts;
+
+static const char *bsu_name = "su";     /* or "runuser", for root only and without a check */
 
 #include "su-session.h"
 
@@ -259,7 +263,8 @@ bsu_add_whitelist (bsu_opts *o, const char *list)
 enum {
   BSU_O_LOGIN, BSU_O_NOLOGIN, BSU_O_KEEP, BSU_O_PRESERVE, BSU_O_FAST,
   BSU_O_PTY, BSU_O_NO_PTY, BSU_O_ANY, BSU_O_HELP, BSU_O_VERSION,
-  BSU_O_COMMAND, BSU_O_SESSION, BSU_O_SHELL, BSU_O_GROUP, BSU_O_SUPP, BSU_O_WHITELIST   /* take a value */
+  BSU_O_COMMAND, BSU_O_SESSION, BSU_O_SHELL, BSU_O_GROUP, BSU_O_SUPP, BSU_O_WHITELIST,  /* take a value */
+  BSU_O_USER
 };
 
 static const struct { const char *name; int id; int arg; } bsu_long_opts[] = {
@@ -280,8 +285,11 @@ static const struct { const char *name; int id; int arg; } bsu_long_opts[] = {
   { "group", BSU_O_GROUP, 1 },
   { "supp-group", BSU_O_SUPP, 1 },
   { "whitelist-environment", BSU_O_WHITELIST, 1 },
+  { "user", BSU_O_USER, 1 },    /* the last one: runuser's only */
 };
-#define BSU_N_LONG (sizeof bsu_long_opts / sizeof bsu_long_opts[0])
+#define BSU_N_LONG (sizeof bsu_long_opts / sizeof bsu_long_opts[0] - !bsu_is_runuser ())
+
+static int bsu_is_runuser (void) { return *bsu_name == 'r'; }
 
 /* Returns 0 to continue, -1 for --help, -2 for --version, or an exit status. */
 static int
@@ -313,6 +321,7 @@ bsu_apply_opt (bsu_opts *o, int id, const char *arg)
       o->use_supp = 1;
       return 0;
     case BSU_O_WHITELIST: return bsu_add_whitelist (o, arg);
+    case BSU_O_USER: o->user = arg; return 0;
     }
   return EX_USAGE;
 }
@@ -328,7 +337,7 @@ bsu_usage (const char *fmt, ...)
   vsnprintf (msg, sizeof msg, fmt, ap);
   va_end (ap);
   builtin_error ("%s", msg);
-  fputs ("Try 'su --help' for more information.\n", stderr);
+  fprintf (stderr, "Try '%s --help' for more information.\n", bsu_name);
   return EXECUTION_FAILURE;
 }
 
@@ -344,7 +353,9 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
   int operands = 0, target_set = 0, ended = 0;
   uint32_t words = 0;
   for (WORD_LIST *p = list; p; p = p->next) words++;
-  o->args = calloc (words + 1, sizeof *o->args);
+  o->args = calloc (2 * (size_t) words + 2, sizeof *o->args);
+  char **all = o->args ? o->args + words + 1 : NULL;    /* with the user's name */
+  uint32_t nall = 0;
   if (!o->args) { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
   for (WORD_LIST *p = list; p; p = p->next)
     {
@@ -352,6 +363,7 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
       int rc;
       if (ended || w[0] != '-' || !w[1])
         {
+          all[nall++] = w;
           if (!operands++ && !strcmp (w, "-")) o->login = 1;
           else if (!target_set) { *target = w; target_set = 1; }
           else o->args[o->nargs++] = w;
@@ -433,6 +445,10 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
                 case 'g': id = BSU_O_GROUP; break;
                 case 'G': id = BSU_O_SUPP; break;
                 case 'w': id = BSU_O_WHITELIST; break;
+                case 'u':
+                  if (!bsu_is_runuser ()) return bsu_usage ("invalid option -- '%c'", *c);
+                  id = BSU_O_USER;
+                  break;
                 default:
                   return bsu_usage ("invalid option -- '%c'", *c);
                 }
@@ -448,6 +464,19 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
               if (arg) break;
             }
         }
+    }
+  if (o->user)
+    {
+      if (o->shell || o->fast || o->cmd || o->login)
+        {
+          builtin_error ("options --{shell,fast,command,session-command,login} and --user are mutually exclusive");
+          return EXECUTION_FAILURE;
+        }
+      if (!nall)
+        { builtin_error ("no command was specified"); return EXECUTION_FAILURE; }
+      memcpy (o->args, all, nall * sizeof *all);
+      o->nargs = nall;
+      *target = o->user;
     }
   return 0;
 }
@@ -517,7 +546,7 @@ su_run (bsu_opts *o, const char *target)
   if (o->preserve && o->login)
     builtin_error ("ignoring --preserve-environment, it's mutually exclusive with --login");
 
-  ses_plan plan = { .kind = SES_SU, .by_root = 1, .program = "su" };
+  ses_plan plan = { .kind = SES_SU, .by_root = 1, .runuser = bsu_is_runuser (), .program = bsu_name };
   errno = 0;
   int found = bashos_lookup_user (target, &plan.user);
   if (found == -2)
@@ -528,19 +557,21 @@ su_run (bsu_opts *o, const char *target)
       return EXECUTION_FAILURE;
     }
   ses_wish wish = {
-    .program = "su", .kind = SES_SU, .shell = o->shell, .command = o->cmd, .keep = o->keep,
+    .program = bsu_name, .kind = SES_SU, .shell = o->shell, .command = o->cmd, .keep = o->keep,
     .args = o->args, .argc = o->nargs,
     .flags = (o->login ? SES_LOGIN : 0) | (o->fast ? SES_FAST : 0)
              | ((o->login ? o->keep_env : o->preserve) ? SES_PRESERVE : 0)
-             | (o->pty ? SES_PTY_ALL : 0),
+             | (o->pty ? SES_PTY_ALL : 0) | (o->user ? SES_PROGRAM : 0),
   };
+  if (!root && bsu_is_runuser ())
+    { builtin_error ("may not be used by non-root users"); return EXECUTION_FAILURE; }
   if (!root)
     {
       if (!o->pty) wish.flags |= ses_wants_pty (SES_SU, o->cmd != NULL, o->same_session);
       return ses_client (plan.user.name, &wish);
     }
 
-  if (!o->any_account && !bsu_account_ok (&plan, &wish)) return EXECUTION_FAILURE;
+  if (!o->any_account && !bsu_is_runuser () && !bsu_account_ok (&plan, &wish)) return EXECUTION_FAILURE;
   if (ses_user_groups (&plan) < 0)
     { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
   if (o->use_gid || o->use_supp)
@@ -642,13 +673,15 @@ su_main (WORD_LIST *list)
 {
   const char *target = "root";
   const char *first = list ? list->word->word : "";
+  if (bsu_is_runuser ()) first = "";
   if (!strcmp (first, "--serve") && !list->next) return ses_serve_cmd ();
   if (!strcmp (first, "--newgrp") || !strcmp (first, "--sg")) return bsu_newgrp (first + 2, list->next);
   bsu_opts *o = calloc (1, sizeof *o);
   if (!o) { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
   int rc = bsu_parse (list, o, &target);
-  if (rc == -1) for (char **d = su_doc; *d; d++) puts (*d);
-  if (rc == -2) puts ("su (bash-os)");
+  if (rc == -1 && !(bsu_is_runuser () && bos_gnu_help (bsu_name)))
+    for (char *const *d = bsu_is_runuser () ? current_builtin->long_doc : su_doc; *d; d++) puts (*d);
+  if (rc == -2) puts (bsu_is_runuser () ? "runuser from util-linux 2.41 (bash-os)" : "su (bash-os)");
   if (rc < 0) rc = EXECUTION_SUCCESS;
   else if (!rc) rc = su_run (o, target);
   free (o->keep);
@@ -657,16 +690,17 @@ su_main (WORD_LIST *list)
   return rc;
 }
 
-int
-su_builtin (WORD_LIST *list)
+static int
+bsu_run (WORD_LIST *list, const char *name)
 {
   clearerr (stdout);
   int rc;
+  bsu_name = name;
   /* At an interactive prompt su is a job of its own, so that it can be
      stopped and resumed, and the shell never stands for another user. */
   if (interactive_shell && job_control)
     {
-      pid_t pid = make_child (savestring (the_printed_command_except_trap ? the_printed_command_except_trap : "su"), 0);
+      pid_t pid = make_child (savestring (the_printed_command_except_trap ? the_printed_command_except_trap : name), 0);
       if (pid) { stop_pipeline (0, NULL); return wait_for (pid, 0); }
       bos_prepare_child ();
       rc = su_main (list);
@@ -675,6 +709,9 @@ su_builtin (WORD_LIST *list)
   rc = su_main (list);
   return !rc && (fflush (stdout) == EOF || ferror (stdout)) ? EXECUTION_FAILURE : rc;
 }
+
+int su_builtin (WORD_LIST *list) { return bsu_run (list, "su"); }
+int bsu_runuser (WORD_LIST *list) { return bsu_run (list, "runuser"); }
 
 char *su_doc[] = {
   "Start a shell, or one command, as another user.",

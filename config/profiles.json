@@ -276,6 +276,7 @@
       "newusers",
       "userdel",
       "usermod",
+      "runuser",
       "setpriv",
       "whereis",
       "nsenter",
