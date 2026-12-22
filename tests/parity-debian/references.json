@@ -251,7 +251,10 @@
     },
     {
       "loadables": [
-        "grep"
+        "grep",
+        "egrep",
+        "fgrep",
+        "rgrep"
       ],
       "kind": "cli",
       "packages": [
@@ -286,6 +289,13 @@
     {
       "loadables": [
         "gzip",
+        "gunzip",
+        "uncompress",
+        "zgrep",
+        "zegrep",
+        "zfgrep",
+        "zdiff",
+        "zcmp",
         "zcat"
       ],
       "kind": "cli",
@@ -317,6 +327,10 @@
     {
       "loadables": [
         "zstd",
+        "unzstd",
+        "zstdmt",
+        "zstdgrep",
+        "pzstd",
         "zstdcat"
       ],
       "kind": "cli",
@@ -424,7 +438,9 @@
     },
     {
       "loadables": [
-        "ping"
+        "ping",
+        "ping4",
+        "ping6"
       ],
       "kind": "cli",
       "packages": [
@@ -2337,7 +2353,8 @@
     },
     {
       "loadables": [
-        "hexdump"
+        "hexdump",
+        "hd"
       ],
       "kind": "cli",
       "packages": [
@@ -2375,6 +2392,14 @@
     },
     {
       "loadables": [
+        "bzip2",
+        "bunzip2",
+        "bzcat",
+        "bzgrep",
+        "bzegrep",
+        "bzfgrep",
+        "bzdiff",
+        "bzcmp",
         "bzip2recover"
       ],
       "kind": "cli",
@@ -2385,7 +2410,33 @@
     },
     {
       "loadables": [
+        "xz",
+        "unxz",
+        "xzcat",
+        "lzma",
+        "unlzma",
+        "lzcat",
+        "xzgrep",
+        "xzegrep",
+        "xzfgrep",
+        "xzdiff",
+        "xzcmp",
+        "lzgrep",
+        "lzegrep",
+        "lzfgrep",
+        "lzdiff",
+        "lzcmp"
+      ],
+      "kind": "cli",
+      "packages": [
+        "xz-utils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "lz4",
+        "lz4c",
         "unlz4",
         "lz4cat"
       ],

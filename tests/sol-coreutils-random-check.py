@@ -33,7 +33,11 @@ with tempfile.TemporaryDirectory(prefix='sol-coreutils-entropy-') as tmp:
         for passes in [1,2]:
             seed.write_bytes(data); target.write_bytes(b'x'*size)
             run(['shred','-n',passes,target])
-            assert target.read_bytes()==data[size*(passes-1):size*passes]
+            # A file smaller than a block gets all passes over its own bytes
+            # first. Then whole blocks are written, as GNU shred does.
+            block=target.stat().st_blksize; full=(size+block-1)//block*block
+            start=(size*passes if size<block else 0)+full*(passes-1)
+            assert target.read_bytes()==data[start:start+full]
     # Exhausting or failing the entropy source must retain the target, even
     # with -u: the real overwrite request must not turn into an unlink.
     for payload in [b'',b'short']:

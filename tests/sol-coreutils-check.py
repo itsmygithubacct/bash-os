@@ -181,6 +181,9 @@ class Checks(unittest.TestCase):
         for size in [0,1,8193,65537]:
             target.write_bytes(b'x'*size); target.chmod(0o600)
             self.good(run(['coreutils','shred','-n','1',target]))
+            # GNU shred also overwrites the rest of the last block.
+            block = target.stat().st_blksize
+            size = (size + block - 1) // block * block
             self.assertEqual(target.stat().st_size,size)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode),0o600)
             self.good(run(['coreutils','shred','-n','0','-z',target]))
