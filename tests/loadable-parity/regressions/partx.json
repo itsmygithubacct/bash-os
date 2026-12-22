@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "partx",
+  "reference": "The same script runs with the partx of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Tables, columns, ranges and refusals on image files."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Adding and deleting partitions needs a block device and privileges.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "show",
+      "kind": "parity",
+      "purpose": "The forms of output.",
+      "requires": [
+        "partx"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ntruncate -s 4M d\nprintf '\\x78\\x56\\x34\\x12\\0\\0\\x80\\0\\0\\0\\x83\\0\\0\\0\\x40\\0\\0\\0\\xe8\\x03\\0\\0\\0\\0\\0\\0\\x82\\0\\0\\0\\x40\\x04\\0\\0\\xd0\\x07\\0\\0\\0\\0\\0\\0\\x05\\0\\0\\0\\0\\x10\\0\\0\\0\\x10\\0\\0' | dd of=d bs=1 seek=440 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=d bs=1 seek=510 conv=notrunc 2>/dev/null\nprintf '\\0\\0\\x83\\0\\0\\0\\x40\\0\\0\\0\\xa0\\x0f\\0\\0' | dd of=d bs=1 seek=2097600 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=d bs=1 seek=2097662 conv=notrunc 2>/dev/null\ntruncate -s 64K e; : > z\nfor o in '' -s -l -P -r -b -g --output-all '-P --output-all -b' '-o NR,SIZE' '-o +TYPE' '-r -o NAME,FLAGS -g' '-n 2' '-n -1' '-n 2:' '-n :2' '-n 1-2' '-n -2:-1' '-t dos' '-v' '-n 9'; do t partx $o d; done\nt partx d5 d; t partx - d; t partx dp1 d\n"
+    },
+    {
+      "id": "refuse",
+      "kind": "parity",
+      "purpose": "Wrong use, no table, and no block device.",
+      "requires": [
+        "partx"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ntruncate -s 4M d\nprintf '\\x78\\x56\\x34\\x12\\0\\0\\x80\\0\\0\\0\\x83\\0\\0\\0\\x40\\0\\0\\0\\xe8\\x03\\0\\0\\0\\0\\0\\0\\x82\\0\\0\\0\\x40\\x04\\0\\0\\xd0\\x07\\0\\0\\0\\0\\0\\0\\x05\\0\\0\\0\\0\\x10\\0\\0\\0\\x10\\0\\0' | dd of=d bs=1 seek=440 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=d bs=1 seek=510 conv=notrunc 2>/dev/null\nprintf '\\0\\0\\x83\\0\\0\\0\\x40\\0\\0\\0\\xa0\\x0f\\0\\0' | dd of=d bs=1 seek=2097600 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=d bs=1 seek=2097662 conv=notrunc 2>/dev/null\ntruncate -s 64K e; : > z\nfor o in '-n x' '-n 3:1' '-n 1:2-' '-S x' '-S -1' '-t gpt' '-a -d' '-P -r' '-x' '--bogus' '-o NR,BAD' '-d' '-d -n 1' '-u'; do t partx $o d; done\nt partx; t partx d e z; t partx e; t partx z; t partx nofile; t partx d e; t partx d d; t partx -n 1 d2 d; t partx -o BAD\n"
+    }
+  ]
+}

@@ -57,6 +57,7 @@
       ]
     },
     "findfs": { "libs": ["-lblkid"], "requires": ["blkid"] },
+    "partx": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "findmnt": {
       "libs": ["-lblkid"]
     },

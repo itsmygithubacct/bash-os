@@ -1,0 +1,2 @@
+Usage:
+ partx [-a|-d|-s|-u] [--nr <n:m> | <partition>] <disk>

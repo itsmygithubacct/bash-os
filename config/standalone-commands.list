@@ -78,6 +78,7 @@ lastlog
 last
 lastb
 rtcwake
+partx
 switch_root
 pivot_root
 scriptlive
