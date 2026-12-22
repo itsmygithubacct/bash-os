@@ -254,6 +254,7 @@
       "fadvise",
       "isosize",
       "findfs",
+      "rename.ul",
       "look",
       "mcookie",
       "mountpoint",

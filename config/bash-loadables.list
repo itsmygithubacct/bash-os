@@ -139,6 +139,7 @@ exch|exch OLDPATH NEWPATH
 fadvise|fadvise [-a ADVICE] [-o N] [-l N] FILE | -d N
 isosize|isosize [-x] [-d N] FILE...
 findfs|findfs NAME=VALUE
+rename.ul|rename.ul [OPTION]... TEXT REPLACEMENT FILE...
 look|look [-adf] [-t CHAR] STRING [FILE]
 mcookie|mcookie [-v] [-f FILE]... [-m NUM]
 mountpoint|mountpoint [-qd] [--nofollow] PATH | -x DEVICE

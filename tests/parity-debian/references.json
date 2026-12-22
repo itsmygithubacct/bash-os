@@ -549,7 +549,8 @@
         "rtcwake",
         "isosize",
         "findfs",
-        "mcookie"
+        "mcookie",
+        "rename.ul"
       ],
       "kind": "cli",
       "packages": [

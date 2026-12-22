@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "rename.ul",
+  "reference": "The same script runs with the rename.ul of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Replacements with each option, links, statuses and refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The answer to -i is read from /dev/null here.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "names",
+      "kind": "parity",
+      "purpose": "First, all and last matches, directories and nothing to do.",
+      "requires": [
+        "rename.ul"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir d; : > aXbXc; : > d/aXb; : > f1; : > f2\nt rename.ul -v X Y aXbXc; t rename.ul -v Y '' aYbXc; t rename.ul -v X Z d/aXb; t rename.ul -v d e d/aZb; t rename.ul f g f1 f2; ls; ls d\n: > aaa; t rename.ul -av a bb aaa; t rename.ul -lv b c bbbbbb; t rename.ul -v '' pre bbbbbc; t rename.ul -av '' - prebc nosuch; t rename.ul -v nothing x g1; t rename.ul g g g1; t rename.ul -nv g h g1 g2; ls\n"
+    },
+    {
+      "id": "refused",
+      "kind": "parity",
+      "purpose": "Existing files, missing files, links and wrong use.",
+      "requires": [
+        "rename.ul"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\n: > a; : > b; ln -s target l; ln -s other m\nt rename.ul -v -o a b a; t rename.ul -o a b a; t rename.ul -i a b a; t rename.ul a c a nosuch; t rename.ul a c nosuch; t rename.ul -v a no/a c\nt rename.ul -sv targ T l; readlink l; t rename.ul -s x y b; t rename.ul -sv zz y l; t rename.ul -snv o O m; readlink m; t rename.ul -sov other l m; readlink m\nt rename.ul; t rename.ul a b; t rename.ul -x; t rename.ul -a -l a b c; t rename.ul -i -o a b c\n"
+    }
+  ]
+}
