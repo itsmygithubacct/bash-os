@@ -1,6 +1,7 @@
 # zstd streaming completion
 
-`zstd` and `zstdcat` stream input and output through two fixed 128 KiB buffers.
+`zstd` and `zstdcat` stream input and output through bounded buffers.
+The [supported formats](zstd.md) can be mixed within a stream.
 Compression uses a fresh libzstd streaming context for each input, with levels
 1 through 19 and default level 3. Memory depends on the selected compression
 level or decoder window, rather than total file size. The decoder explicitly
@@ -26,8 +27,8 @@ are refused. Same-inode input/output aliases are refused. The source's mode
 and timestamps are preserved for named-file inputs; stdin destinations use
 0666 filtered through the shell's umask.
 
-No shared helper changes are required. Build with both `zstd,zstdcat`; their
-existing libzstd dependency and companion declaration already cover the code.
+Build with `zstd,zstdcat`. The helper manifest includes libzstd, zlib,
+liblzma and the bundled LZ4 frame library.
 An explicit `BASHOS_ZSTD_LIB` library must export the streaming APIs and
 `ZSTD_DCtx_setParameter` (libzstd 1.4.0 or newer).
 
@@ -51,7 +52,8 @@ cleanup across repeated failures and successes. The legacy flipped-byte test now
 frame: a fixed byte flip in a checksum-free frame can still be valid data when
 the streaming frame layout changes. The original error assertion is retained,
 with an additional intact-fixture round-trip oracle. Compile it as a single
-translation unit with the Bash build headers and `-lzstd -ldl`.
+translation unit with the Bash build headers, then link the bundled LZ4
+sources and `-lzstd -lz -llzma -ldl` as in `tests/run.sh`.
 
 ## Measurements
 

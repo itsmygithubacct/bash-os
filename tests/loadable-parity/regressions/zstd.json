@@ -18,10 +18,11 @@
     "Restored all original encoding, binary/empty stdin, named multi-input, source retention/removal, force/no-clobber, option-gap and unavailable encoder-library cases; independent CLI decoding checks format interoperability.",
     "--no-content-size acceptance, independent frame-header flag inspection and decoded bytes for named, stdin and empty inputs.",
     "Round 134 a3-008 and a3-033: the overwrite and concatenation questions, targets of every kind, -r with one output, and the messages for damaged input.",
-    "Default modes when alternating zstd, unzstd and zstdcat."
+    "Default modes when alternating zstd, unzstd and zstdcat.",
+    "Read one frame at a time, including mixed codecs, short headers, checksums and truncation."
   ],
   "exclusions": [
-    "Full zstd CLI conformance is not claimed: other formats, legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
+    "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
     "Encoder bytes differ from the CLI; interoperability checks compare decoded bytes.",
     "No large allocations, stress/crash cases, terminal interaction, injected I/O failures or dynamic override library ABI fixtures.",
     "The compared subset places options before file operands. GNU option permutation after operands remains unqualified; the first private header-check fixture attempt used that unsupported ordering and is retained as evidence."
@@ -481,6 +482,68 @@
       "script": "printf 'one\\ntwo\\n' | zstd -q > data.zst\nunzstd -c data.zst\nzstdcat data.zst\nprintf 'three\\n' | zstd -q | zstdcat\nrm data.zst",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "mixed-format-stream",
+      "kind": "parity",
+      "purpose": "Test all five frame types, repeated and skippable frames, a pipe and multiple input files.",
+      "requires": [
+        "zstd",
+        "cat",
+        "cmp"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\nprintf '\\x53\\x2a\\x4d\\x18\\x03\\0\\0\\0abc' > skip\ncat gzip gzip xz lzma lz4 zstd skip xz zstd lz4 gzip lzma > mixed\nzstd --test mixed\nzstd -dt gzip xz lzma lz4 mixed\nzstd --uncompress --stdout <mixed\ncat mixed | zstd -dc - > plain\nzstd -dk -o decoded mixed\ncmp plain decoded\nzstd -dc gzip xz lzma lz4 zstd",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "damaged-mixed-frames",
+      "kind": "parity",
+      "purpose": "Match partial output and errors when a later frame fails. Verify that testing never creates output.",
+      "requires": [
+        "zstd",
+        "cat",
+        "head"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\nfor fmt in gzip xz lzma lz4 zstd; do\n  for n in 3 5 -1; do\n    { cat gzip; head -c \"$n\" \"$fmt\"; } > bad\n    s=0; zstd -dc bad xz || s=$?; echo \"$fmt:$n=$s\"\n    s=0; zstd -t --rm -o absent bad || s=$?; echo \"$s\"\n    [[ -f bad && ! -e absent ]]\n  done\ndone\nprintf '\\x1f\\x8b\\x02\\x00' > damaged.gz\nprintf '\\xfd\\x37abcdefghi!' > damaged.xz\nprintf '\\x04\\x22\\x4d\\x18\\x65\\x40\\xa7' > damaged.lz4\nzstd -dct damaged.gz damaged.xz damaged.lz4",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "corrupt-frame-trailers",
+      "kind": "parity",
+      "purpose": "Do not release a failed checksum block on stdout. Check names for stdin and files and keep decoding after the error.",
+      "requires": [
+        "zstd",
+        "cat",
+        "head"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\nfor fmt in gzip xz lzma lz4 zstd; do\n  { head -c -1 \"$fmt\"; printf '\\x7e'; } > damaged\n  s=0; zstd -dc < damaged || s=$?; echo \"$fmt=$s\"\n  s=0; zstd -dc damaged gzip || s=$?; echo \"$s\"\ndone\n/usr/bin/head -c 262144 /dev/zero | /usr/bin/zstd -qc > big\nhead -c -1 big > broken\ns=0; zstd -dc broken > prefix || s=$?\necho \"$s\"; /usr/bin/wc -c < prefix\n/usr/bin/rm prefix",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "damaged-window-in-mixed-file",
+      "kind": "parity",
+      "purpose": "A window beyond the library limit after a successful gzip member still names the original input.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf hello | /usr/bin/zstd -qc --format=gzip > data\nprintf '\\x28\\xb5\\x2f\\xfd\\x04\\xb1\\0\\0\\0' >> data\nzstd -dc data",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "test-pass-through",
+      "kind": "parity",
+      "purpose": "Check explicit pass-through on a raw tail, test mode with forced stdout and the byte count for multiple files.",
+      "requires": [
+        "zstd",
+        "cat"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\n{ cat xz; printf 'tail'; } > mixed\nzstd --test --pass-through mixed gzip\nzstd -dt --pass-through mixed\nzstd -dcft mixed",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }

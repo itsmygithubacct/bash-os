@@ -32,6 +32,9 @@
 #define ZSTD_STATIC_LINKING_ONLY       /* ZSTD_DCtx_setMaxWindowSize */
 #include <zstd.h>
 #include <zdict.h>
+#include <zlib.h>
+#include <lzma.h>
+#include "_lz4_lz4frame.h"
 #include <limits.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -107,7 +110,7 @@ static int zs_display = 2;
 /* The completion summary (r99-a6-015): the bytes zs_stream last read and
    wrote, the run's totals, and how many inputs the run has. */
 static unsigned long long zs_last_in, zs_last_out, zs_tot_in, zs_tot_out;
-static int zs_tot_files, zs_nfiles;
+static int zs_tot_files, zs_nfiles, zs_passed;
 
 /* The files of this run: the operands, less the symbolic links zstd skips
    and with -r the files below each directory. */
@@ -395,6 +398,112 @@ big:
   return -1;
 }
 
+/* A decoder owns one frame. Only advance the shared input cursor past bytes
+   it consumed: the next byte can start a completely different format. */
+enum zs_format { ZS_NEW, ZS_ZSTD, ZS_GZIP, ZS_XZ, ZS_LZMA, ZS_LZ4, ZS_RAW };
+struct zs_decoder {
+  enum zs_format format;
+  z_stream gz;
+  lzma_stream xz;
+  LZ4F_dctx *lz4;
+};
+
+static void
+zs_decoder_end (struct zs_decoder *d)
+{
+  if (d->format == ZS_GZIP) inflateEnd (&d->gz);
+  if (d->format == ZS_XZ || d->format == ZS_LZMA) lzma_end (&d->xz);
+  if (d->lz4) LZ4F_freeDecompressionContext (d->lz4);
+  *d = (struct zs_decoder) { .xz = LZMA_STREAM_INIT };
+}
+
+/* zstd needs four bytes even for signatures it distinguishes by two.
+   A short tail reaches here only at EOF. */
+static int
+zs_decoder_start (struct zs_decoder *d, const unsigned char *p, size_t n,
+                  const char *name, int pass)
+{
+  if (n >= 4)
+    {
+      if (zs_frame_magic (p) || (p[0] >= 0x25 && p[0] <= 0x27 && !memcmp (p + 1, "\xb5\x2f\xfd", 3)))
+        { d->format = ZS_ZSTD; return 0; }
+      if (p[0] == 0x1f && p[1] == 0x8b)
+        {
+          d->format = ZS_GZIP;
+          if (inflateInit2 (&d->gz, 15 + 16) == Z_OK) return 0;
+          goto nomem;
+        }
+      if ((p[0] == 0xfd && p[1] == 0x37) || (p[0] == 0x5d && p[1] == 0))
+        {
+          /* -M limits the Zstandard window. Allow ordinary XZ dictionaries
+             even with a smaller -M, but bound memory on a corrupt header. */
+          uint64_t limit = ZS_MEMLIMIT ();
+          if (limit < (1u << ZS_WINDOW_LOG_MAX)) limit = 1u << ZS_WINDOW_LOG_MAX;
+          limit += 1u << 20;
+          d->format = p[0] == 0xfd ? ZS_XZ : ZS_LZMA;
+          lzma_ret r = d->format == ZS_XZ ? lzma_stream_decoder (&d->xz, limit, 0)
+                                           : lzma_alone_decoder (&d->xz, limit);
+          if (r == LZMA_OK) return 0;
+          goto nomem;
+        }
+      if (!memcmp (p, "\x04\x22\x4d\x18", 4))
+        {
+          d->format = ZS_LZ4;
+          if (!LZ4F_isError (LZ4F_createDecompressionContext (&d->lz4, LZ4F_VERSION))) return 0;
+          goto nomem;
+        }
+    }
+  if (pass) { d->format = ZS_RAW; return 0; }
+  ZS_ERR ("%s: %s \n", name, n < 4 ? "unknown header" : "unsupported format");
+  return -1;
+nomem:
+  ZS_ERR ("%s: out of memory \n", name);
+  return -1;
+}
+
+/* Return 0 at the frame boundary, 1 for more data or -1 on error.
+   A decoder may have filled part of the output before rejecting a checksum.
+   Only publish the output of successful calls. */
+static int
+zs_decode_other (struct zs_decoder *d, zs_inbuf *ib, zs_outbuf *ob, const char *name)
+{
+  const unsigned char *p = (const unsigned char *) ib->src + ib->pos;
+  size_t n = ib->size - ib->pos;
+  if (d->format == ZS_GZIP)
+    {
+      d->gz.next_in = (Bytef *) p;
+      d->gz.avail_in = (uInt) n;
+      d->gz.next_out = ob->dst;
+      d->gz.avail_out = (uInt) ob->size;
+      int r = inflate (&d->gz, Z_NO_FLUSH);
+      if (r != Z_OK && r != Z_STREAM_END && !(r == Z_BUF_ERROR && !n))
+        { ZS_ERR ("%s: inflate error %d \n", name, r); return -1; }
+      ib->pos += n - d->gz.avail_in;
+      ob->pos = ob->size - d->gz.avail_out;
+      return r != Z_STREAM_END;
+    }
+  if (d->format == ZS_XZ || d->format == ZS_LZMA)
+    {
+      d->xz.next_in = p;
+      d->xz.avail_in = n;
+      d->xz.next_out = ob->dst;
+      d->xz.avail_out = ob->size;
+      lzma_ret r = lzma_code (&d->xz, LZMA_RUN);
+      if (r != LZMA_OK && r != LZMA_STREAM_END)
+        { ZS_ERR ("%s: lzma_code decoding error %d \n", name, (int) r); return -1; }
+      ib->pos += n - d->xz.avail_in;
+      ob->pos = ob->size - d->xz.avail_out;
+      return r != LZMA_STREAM_END;
+    }
+  size_t made = ob->size;
+  size_t r = LZ4F_decompress (d->lz4, ob->dst, &made, p, &n, NULL);
+  if (LZ4F_isError (r))
+    { ZS_ERR ("%s: lz4 decompression error : %s \n", name, LZ4F_getErrorName (r)); return -1; }
+  ib->pos += n;
+  ob->pos = made;
+  return r != 0;
+}
+
 static int
 zs_stream (int input, int output, int decompress, int level, int pass_through, int no_content_size,
            int check, long long pledged, const char *src, const char *target)
@@ -402,10 +511,13 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   unsigned char *in = NULL, *out = NULL;
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
   size_t r = 1, pending = 0;
-  int rc = -1, eof = 0, frame_start = 1, raw = 0;
+  struct zs_decoder decoder = { .xz = LZMA_STREAM_INIT };
+  size_t capacity = decompress ? ZSTD_DStreamInSize () : ZS_CHUNK;
+  int rc = -1, eof = 0;
   unsigned long long consumed = 0, produced = 0;
   unsigned char hdr[18]; size_t hdr_len = 0; int hdr_want = decompress;
-  in = malloc (ZS_CHUNK); out = malloc (ZS_CHUNK);
+  zs_passed = 0;
+  in = malloc (capacity); out = malloc (ZS_CHUNK);
   if (!in || !out) goto nomem;
   if (decompress)
     {
@@ -466,35 +578,43 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
     {
       ssize_t n;
       zs_inbuf ib;
-      do n = read (input, in + pending, ZS_CHUNK - pending); while (n < 0 && errno == EINTR);
-      if (n < 0) { rc = -1; ZS_ERR ("%s: %s \n", ZS_SRC (src), strerror (errno)); goto done; }
-      consumed += (size_t) n;
-      eof = n == 0;
-      if (eof && pending == 0) break;
-      ib.src = in; ib.size = pending + (size_t) n; ib.pos = 0;
+      /* Use one full decoder input block at a time. A pipe can split a
+         magic value, even between two frames in the same read. */
+      size_t retained = pending;
+      while (!eof && pending < capacity)
+        {
+          do n = read (input, in + pending, capacity - pending); while (n < 0 && errno == EINTR);
+          if (n < 0) { rc = -1; ZS_ERR ("%s: %s \n", ZS_SRC (src), strerror (errno)); goto done; }
+          if (!n) { eof = 1; break; }
+          consumed += (size_t) n;
+          pending += (size_t) n;
+          if (!decompress) break;
+        }
+      if (!pending || (eof && decoder.format == ZS_ZSTD && pending == retained)) break;
+      ib.src = in; ib.size = pending; ib.pos = 0;
       pending = 0;
       for (;;)
         {
           zs_outbuf ob = { out, ZS_CHUNK, 0 };
           size_t before = ib.pos;
           size_t left = ib.size - ib.pos;
-          /* A pipe may split the magic anywhere. Retain the undecided
-             prefix; never fall back after a recognized frame has begun. */
-          if (decompress && frame_start && !raw && left < 4 && !eof)
+          if (decompress && decoder.format == ZS_NEW)
             {
-              memmove (in, in + ib.pos, left);
-              pending = left;
-              break;
+              if (left < 4 && !eof)
+                {
+                  memmove (in, in + ib.pos, left);
+                  pending = left;
+                  break;
+                }
+              if (zs_decoder_start (&decoder, in + ib.pos, left, ZS_SRC (src), pass_through) < 0)
+                { rc = -1; goto done; }
+              hdr_want = decoder.format == ZS_ZSTD;
+              hdr_len = 0;
             }
-          if (decompress && frame_start && !raw)
+          if (decoder.format == ZS_RAW)
             {
-              if (pass_through && (left < 4 || !zs_frame_magic (in + ib.pos))) raw = 1;
-              frame_start = 0;
-            }
-          if (raw)
-            {
-              if ((rc = zs_write_all (output, in + ib.pos, ib.size - ib.pos, target)) < 0) goto done;
-              produced += ib.size - ib.pos;
+              if ((rc = zs_write_all (output, in + ib.pos, left, target)) < 0) goto done;
+              zs_passed = 1;
               break;
             }
           if (hdr_want)
@@ -505,11 +625,28 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               hdr_len += take;
               if (hdr_len == sizeof hdr) hdr_want = 0;
             }
-          r = decompress ? zs.decompressStream (ds, &ob, &ib) : zs.compressStream (cs, &ob, &ib);
-          if (zs.isError (r)) goto liberr;
+          if (!decompress || decoder.format == ZS_ZSTD)
+            {
+              r = decompress ? zs.decompressStream (ds, &ob, &ib) : zs.compressStream (cs, &ob, &ib);
+              if (zs.isError (r)) goto liberr;
+            }
+          else
+            {
+              int more = zs_decode_other (&decoder, &ib, &ob, ZS_SRC (src));
+              if (more < 0) { rc = -1; goto done; }
+              r = (size_t) more;
+            }
           if ((rc = zs_write_all (output, out, ob.pos, target)) < 0) goto done;
           produced += ob.pos;
-          if (decompress && r == 0) { frame_start = 1; hdr_want = 1; hdr_len = 0; }
+          if (decompress && r == 0) zs_decoder_end (&decoder);
+          /* The native decoder asks for the size of the next input.
+             A partial checksum at EOF must not release a buffered block. */
+          if (decoder.format == ZS_ZSTD && ib.size - ib.pos < r && ib.pos)
+            {
+              pending = ib.size - ib.pos;
+              memmove (in, in + ib.pos, pending);
+              break;
+            }
           if (ib.pos == ib.size && (!decompress || ob.pos < ob.size || r == 0)) break;
           if (ib.pos == before && ob.pos == 0)
             {
@@ -527,11 +664,14 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
     }
   if (decompress)
     {
-      if (!raw && r != 0)
+      if (decoder.format != ZS_RAW && r != 0)
         {
           rc = -1;
           if (!consumed) ZS_ERR ("%s: unexpected end of file \n", ZS_SRC (src));
-          else if (hdr_len < 4) ZS_ERR ("%s: unknown header \n", ZS_SRC (src));
+          else if (decoder.format == ZS_GZIP) ZS_ERR ("%s: premature gz end \n", ZS_SRC (src));
+          else if (decoder.format == ZS_XZ || decoder.format == ZS_LZMA)
+            ZS_ERR ("%s: premature lzma end \n", ZS_SRC (src));
+          else if (decoder.format == ZS_LZ4) ZS_ERR ("%s: unfinished lz4 stream \n", ZS_SRC (src));
           else if (zs_display >= 1) fprintf (stderr, "%s : Read error (39) : premature end \n", ZS_SRC (src));
           goto done;
         }
@@ -566,7 +706,8 @@ liberr:
         {
           unsigned wlog = 0;
           while (wlog < 63 && (1ull << wlog) < ws) wlog++;
-          fprintf (stderr, "%s : Window size larger than maximum : %llu > %u \n", name, ws, ZS_MEMLIMIT ());
+          if (ws <= UINT32_MAX)
+            fprintf (stderr, "%s : Window size larger than maximum : %llu > %u \n", name, ws, ZS_MEMLIMIT ());
           if (wlog <= 31)
             fprintf (stderr, "%s : Use --long=%u or --memory=%lluMB \n", name, wlog,
                      (ws >> 20) + ((ws & ((1u << 20) - 1)) != 0));
@@ -574,8 +715,6 @@ liberr:
             fprintf (stderr, "%s : Window log larger than ZSTD_WINDOWLOG_MAX=31; not supported \n", name);
         }
     }
-  else if (strcmp (zs.getErrorName (r), "Unknown frame descriptor") == 0)
-    ZS_ERR ("%s: %s \n", ZS_SRC (src), eof && hdr_len < 4 ? "unknown header" : "unsupported format");
   else if (!decompress)
     {
       /* A compression error ends zstd with its error 11 (r99-a6-007). */
@@ -585,7 +724,8 @@ liberr:
   else if (zs_display >= 1)
     fprintf (stderr, "%s : Decoding error (36) : %s \n", ZS_SRC (src), zs.getErrorName (r));
 done:
-  zs_last_in = consumed; zs_last_out = produced;
+  zs_decoder_end (&decoder);
+  zs_last_in = consumed; zs_last_out = zs_passed ? 0 : produced;
   if (ds) zs.freeDStream (ds);
   if (cs) zs.freeCStream (cs);
   free (in); free (out);
@@ -629,7 +769,7 @@ zs_summary_one (const char *src, int decompress, const char *dst)
 {
   int pi, po; double vi, vo; const char *ui, *uo;
   zs_tot_in += zs_last_in; zs_tot_out += zs_last_out; zs_tot_files++;
-  if (zs_display < 2 || (zs_nfiles > 1 && zs_display < 3)) return;
+  if (zs_passed || zs_display < 2 || (zs_nfiles > 1 && zs_display < 3)) return;
   src = ZS_SRC (src);
   if (decompress) { fprintf (stderr, "%-20s: %llu bytes \n", src, zs_last_out); return; }
   zs_human (zs_last_in, &pi, &vi, &ui);
@@ -877,8 +1017,8 @@ zs_one (const char *src, const struct zs_opts *o)
     { builtin_error ("/dev/null: %s", strerror (errno)); goto out; }
   /* -11: zstd's error 11, which ends the run (r99-a6-007). */
   if ((n = zs_stream (in_fd, o->test ? sink : to_stdout ? 1 : out.fd, o->decompress || o->test, o->level,
-                      !o->test && (o->pass_through >= 0 ? o->pass_through
-                                   : o->force && (o->to_stdout || (from_stdin && !o->outname))),
+                      o->pass_through >= 0 ? o->pass_through
+                        : !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
                       o->no_content_size, o->check,
                       !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
                       src, to_stdout ? ZS_STDOUT : target)) < 0) { rc = n; goto out; }
@@ -1244,7 +1384,8 @@ zs_help (void)
 {
   printf ("Usage: %s [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n"
           "Compress or decompress the INPUT files, or standard input when there is none.\n\n"
-          "  -d, --decompress  decompress        -t, --test  check compressed files\n"
+          "  -d, --decompress  decode zstd, gzip, xz, lzma and lz4 frames in sequence\n"
+          "  -t, --test        check all frames and discard the output\n"
           "  -c, --stdout      write to standard output\n"
           "  -o OUTPUT         write to OUTPUT\n"
           "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
@@ -1414,7 +1555,7 @@ int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
   struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
-                       .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = -1 };
+                       .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = cat_mode ? 1 : -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
      and returns (r86-a3-001). */
@@ -1780,7 +1921,7 @@ char *zstd_doc[] = {
   "               Other short options may follow in the same word (-19c).",
   "  -b[N]        benchmark compression and decompression at level N",
   "  -eN, -iN     benchmark through level N, for N seconds per level",
-  "  -d           decompress",
+  "  -d           decompress zstd, gzip, xz, lzma and lz4, even in the same file",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; several inputs all go into OUT, with -f or a yes",
   "  -D DICT      compress or decompress with a dictionary",
@@ -1807,7 +1948,7 @@ char *zstd_doc[] = {
   "               (27 by default); a window above 2^27 needs --long=N to decode",
   "  --zstd=wlog=N[,clog=N,...]  set advanced compression parameters",
   "  --[no-]content-size  record the size of a regular input file (the default)",
-  "  --[no-]pass-through  copy input that is not zstd as it is (the default",
+  "  --[no-]pass-through  copy unrecognized input as it is (the default",
   "               only with -dcf)",
   "  --no-dictID  leave the dictionary ID out of each frame (with -D)",
   "  --show-default-cparams  print the parameters each FILE is compressed with",

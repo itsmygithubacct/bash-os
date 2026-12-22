@@ -5,7 +5,8 @@
   "coverage": [
     "zstdgrep prints the matching line from a zstd file and exits 0.",
     "Matching options, several files, file names, context, standard input and uncompressed files.",
-    "Statuses for no pattern, a refused option, a missing file and damaged input."
+    "Statuses for no pattern, a refused option, a missing file and damaged input.",
+    "Search mixed streams, ordinary files and damaged input through zstdcat."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os.",
@@ -48,6 +49,19 @@
         "zstd",
         "head"
       ]
+    },
+    {
+      "id": "mixed-frame-search",
+      "kind": "parity",
+      "purpose": "Match file labels, case folding, line numbers, standard input, truncated frames and missing operands.",
+      "requires": [
+        "zstdgrep",
+        "cat",
+        "head"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\ncat gzip xz lzma lz4 zstd > mixed\nzstdgrep -in -e HIT mixed lzma gzip lz4 xz\nzstdgrep -c hit <mixed\nhead -c -1 lz4 > short\ns=0; zstdgrep hit short missing mixed || s=$?\necho \"$s\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

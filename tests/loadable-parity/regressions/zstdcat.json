@@ -14,12 +14,13 @@
     "GNU's no-operand stdin behavior is compared with the loadable behavior.",
     "Bash builtin type/help metadata matches the documented name and purpose.",
     "Default stdin passes plain binary bytes through; embedded magic after a raw prefix is copied without scanning.",
-    "Each short ordinary operand and each 1\u20133 byte partial magic is independent raw input, matching the reference; a full four-byte magic is recognized and tested separately.",
+    "Each short ordinary operand and each 1–3 byte partial magic is independent raw input, matching the reference; a full four-byte magic is recognized and tested separately.",
     "A finite producer splits the four-byte magic across delayed writes; decoder selection must wait for enough bytes and produce the complete decoded payload.",
     "Recheck format at complete frame boundaries, even when the following raw prefix arrives in separate short pipe writes.",
     "Complete standard and skippable magic bytes select strict decoding, even with force pass-through enabled. Incomplete bodies, next-frame headers and skippable payloads fail; later operands are still processed.",
     "Supported skippable and complete empty frames produce no raw bytes and can precede a normal frame.",
-    "-V, a bad option, -t and -o without a report."
+    "-V, a bad option, -t and -o without a report.",
+    "Select the decoder at every frame and pass through only an unrecognized tail."
   ],
   "exclusions": [
     "A decoder frame advertising a window above the documented 128 MiB limit is deferred because exercising it may allocate more than 128 MiB; the required future VM and independent fixture are specified below.",
@@ -167,7 +168,7 @@
     {
       "id": "short-raw-operands",
       "kind": "parity",
-      "purpose": "Each short ordinary operand and each 1\u20133 byte partial magic is independent raw input, matching the reference; a full four-byte magic is recognized and tested separately.",
+      "purpose": "Each short ordinary operand and each 1–3 byte partial magic is independent raw input, matching the reference; a full four-byte magic is recognized and tested separately.",
       "requires": [
         "zstdcat"
       ],
@@ -234,6 +235,32 @@
         "zstd",
         "cat"
       ]
+    },
+    {
+      "id": "mixed-frame-and-raw",
+      "kind": "parity",
+      "purpose": "Read stdin, more than one stream, a boundary split across reads and a short raw trailer.",
+      "requires": [
+        "zstdcat",
+        "cat",
+        "head",
+        "tail"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\ncat zstd gzip xz lzma lz4 > mixed\nprintf 'abc' >> mixed\n{ head -c 2 mixed; tail -c +3 mixed; } | zstdcat\nzstdcat -- xz lz4 gzip mixed\nzstdcat -t mixed\nzstdcat --no-pass-through mixed",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "short-foreign-frame",
+      "kind": "parity",
+      "purpose": "A recognized, damaged member fails even in pass-through mode and processing continues with the next file.",
+      "requires": [
+        "zstdcat",
+        "head"
+      ],
+      "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\nfor fmt in gzip xz lzma lz4; do\n  head -c 5 \"$fmt\" > short\n  s=0; zstdcat short gzip || s=$?; echo \"$fmt=$s\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

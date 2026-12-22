@@ -63,8 +63,13 @@
       ]
     },
     "zstd": {
+      "helpers": [
+        "_lz4"
+      ],
       "libs": [
-        "-lzstd"
+        "-lzstd",
+        "-lz",
+        "-llzma"
       ]
     },
     "lz4": {
@@ -129,6 +134,7 @@
       ],
       "requires": [
         "zstd",
+        "zstdcat",
         "grep"
       ]
     },

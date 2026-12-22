@@ -16,10 +16,10 @@ zstdcat_builtin (WORD_LIST *list)
 char *zstdcat_doc[] = {
   "Decompress zstd files to standard output.",
   "",
-  "The same as `zstd -dcf [FILE...]`: each FILE.zst is decompressed to",
-  "standard output and left in place. \"-\" reads standard input.",
+  "Read zstd, gzip, xz, lzma and lz4 frames in any order and leave each",
+  "input in place. \"-\" reads standard input.",
   "With no FILE, read standard input. Unrecognized input is passed through;",
-  "recognized but incomplete Zstandard frames still fail.",
+  "recognized but incomplete frames still fail.",
   "",
   "Exit status: 0, or 1 if any file failed.",
   (char *)NULL

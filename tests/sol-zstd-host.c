@@ -105,7 +105,7 @@ static int fd_count (void)
   while ((e = readdir (d))) if (e->d_name[0] != '.') n++;
   closedir (d); return n;
 }
-static int compress (void) { return run (0, "-f", "--rm", "-o", "dest", "input", (char *) 0); }
+static int compress_input (void) { return run (0, "-f", "--rm", "-o", "dest", "input", (char *) 0); }
 static int intact (void) { return same ("input", "original") && same ("dest", "sentinel") && no_temps (); }
 int main (void)
 {
@@ -116,28 +116,28 @@ int main (void)
   put ("original", data, sizeof data); put ("input", data, sizeof data);
   put ("sentinel", "old destination", 15); put ("dest", "old destination", 15);
   for (int i = 0; i < 2; i++)
-    { allocation = i; CHECK (compress () == 1 && intact (), "buffer allocation failure keeps source/destination, no temporary"); }
+    { allocation = i; CHECK (compress_input () == 1 && intact (), "buffer allocation failure keeps source/destination, no temporary"); }
   ZSTD_CStream *(*saved_cs)(void) = zs.createCStream;
   zs.createCStream = no_cs;
-  CHECK (compress () == 1 && intact (), "compression context allocation failure is atomic");
+  CHECK (compress_input () == 1 && intact (), "compression context allocation failure is atomic");
   zs.createCStream = saved_cs;
   size_t (*saved_init)(ZSTD_CStream *, int) = zs.initCStream;
   zs.initCStream = init_cs_error;
   /* A libzstd error while compressing is zstd's error 11 (r99-a6-007). */
-  CHECK (compress () == 11 && intact (), "compression initialization error is atomic, error 11");
+  CHECK (compress_input () == 11 && intact (), "compression initialization error is atomic, error 11");
   zs.initCStream = saved_init;
   size_t (*saved_end)(ZSTD_CStream *, ZSTD_outBuffer *) = zs.endStream;
   zs.endStream = end_stalled;
-  CHECK (compress () == 1 && intact (), "encoder no-progress guard is atomic");
+  CHECK (compress_input () == 1 && intact (), "encoder no-progress guard is atomic");
   zs.endStream = saved_end;
-  read_fault = 2; CHECK (compress () == 1 && intact (), "read error is atomic");
-  write_fault = 2; CHECK (compress () == 1 && intact (), "write ENOSPC is atomic");
-  write_fault = 3; CHECK (compress () == 1 && intact (), "zero-byte write fails without spinning");
+  read_fault = 2; CHECK (compress_input () == 1 && intact (), "read error is atomic");
+  write_fault = 2; CHECK (compress_input () == 1 && intact (), "write ENOSPC is atomic");
+  write_fault = 3; CHECK (compress_input () == 1 && intact (), "zero-byte write fails without spinning");
   for (int i = 1; i <= 2; i++)
-    { close_fault = i; CHECK (compress () == 1 && intact (), "input/output close error keeps source/destination"); }
-  mode_fault = 1; CHECK (compress () == 1 && intact (), "mode error is atomic");
-  times_fault = 1; CHECK (compress () == 1 && intact (), "timestamp error is atomic");
-  publish_fault = 1; CHECK (compress () == 1 && intact (), "rename error is atomic");
+    { close_fault = i; CHECK (compress_input () == 1 && intact (), "input/output close error keeps source/destination"); }
+  mode_fault = 1; CHECK (compress_input () == 1 && intact (), "mode error is atomic");
+  times_fault = 1; CHECK (compress_input () == 1 && intact (), "timestamp error is atomic");
+  publish_fault = 1; CHECK (compress_input () == 1 && intact (), "rename error is atomic");
   read_fault = write_fault = short_io = 1;
   CHECK (run (0, "-f", "-o", "good.zst", "input", (char *) 0) == 0, "short I/O and EINTR compression succeeds");
   read_fault = write_fault = 1;
@@ -156,17 +156,17 @@ int main (void)
   race_target = 1;
   CHECK (run (0, "--rm", "-o", "racer", "input", (char *) 0) == 1 && size_of ("input") > 0 && size_of ("racer") == 5 && no_temps (), "no-force publication cannot clobber a concurrent creator");
   remove_fault = 1;
-  CHECK (compress () == 1 && same ("input", "original") && !same ("dest", "sentinel") && no_temps (), "failed source removal reports failure after valid publication");
+  CHECK (compress_input () == 1 && same ("input", "original") && !same ("dest", "sentinel") && no_temps (), "failed source removal reports failure after valid publication");
   int fds = fd_count ();
   for (int i = 0; i < 100; i++)
     {
       allocation = i % 2;
-      if (compress () != 1 || !no_temps ()) fails++;
+      if (compress_input () != 1 || !no_temps ()) fails++;
       if (run (0, "-c", "input", (char *) 0) || run (0, "-dc", "good.zst", (char *) 0)) fails++;
     }
   CHECK (fd_count () == fds, "100 alternating errors/successes retain no file descriptors");
   swap_source = 1;
-  CHECK (compress () == 1 && size_of ("input") == 11 && same ("saved-input", "original") && no_temps (), "changed source path is not removed after publication");
+  CHECK (compress_input () == 1 && size_of ("input") == 11 && same ("saved-input", "original") && no_temps (), "changed source path is not removed after publication");
   unlink ("input"); rename ("saved-input", "input");
   /* Exercise a valid explicit library override on a fresh loader state. */
   memset (&zs, 0, sizeof zs); setenv ("BASHOS_ZSTD_LIB", "libzstd.so.1", 1);

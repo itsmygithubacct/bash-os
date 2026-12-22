@@ -5,8 +5,15 @@
 stdin to stdout, `--rm` removes the source after success, and `-f` overwrites
 an existing target. The target takes the source's mode and mtime. With no file
 operand, both commands read stdin. `zstdcat` defaults to `zstd -dcf`: it passes
-ordinary uncompressed input through, while recognized but incomplete Zstandard
-frames fail. `zstd -dc` remains strict. See [provenance](PROVENANCE.md).
+ordinary uncompressed input through. Incomplete recognized frames fail.
+`zstd -dc` remains strict. See [provenance](PROVENANCE.md).
+
+`zstd -d`, `-t`, `zstdcat` and `zstdgrep` recognize Zstandard, gzip, XZ,
+LZMA and LZ4 by their headers. A stream can switch formats at every frame.
+For example, `cat notes.gz notes.xz | zstd -dc` prints both texts in order.
+Testing checks the same frames and discards the decoded bytes. On a damaged
+stream, stdout can contain an already decoded prefix. A named destination
+stays in place if decoding a single file fails.
 
 ```sh
 ./build.sh --include zstd,zstdcat --name zstd
@@ -14,9 +21,10 @@ out/bash-zstd -c 'PATH=; zstd -c -' < input > input.zst
 out/bash-zstd -c 'PATH=; zstd -d -c -' < input.zst
 ```
 
-Compression and decompression stream through two fixed 128 KiB buffers.
-The decoder window is limited to 128 MiB; allocations do not use the frame's
-declared content size. Named output is published only after successful decoding
+Output uses a 128 KiB buffer. Decoding reads up to one libzstd input block
+at a time. The default Zstandard window limit is 128 MiB. XZ and LZMA allow
+a 128 MiB dictionary plus decoder overhead. Larger explicit memory limits
+also raise that bound. Named output is published only after successful decoding
 or encoding. `BASHOS_ZSTD_LIB` can override the linked library; an unavailable
 override fails without affecting the shell.
 
@@ -30,8 +38,8 @@ levels. On the catalog binary that suite is **24/24**. `tests/zstd-host.c`
 covers the buffer paths under ASan/UBSan. Those counts are historical. The
 isolated fixtures in `tests/loadable-parity/regressions/zstd*.json` cover
 default stdin, forced pass-through, frame boundaries, output-option ordering
-and preservation of source and destination files after errors. Other compression
-formats, legacy Zstandard frames, dictionaries and the full CLI option surface
+and preservation of source and destination files after errors. Legacy Zstandard
+frames and the full CLI option surface
 remain outside the supported subset. Large decoder-window tests are deferred.
 
 Compressed frames are **not** byte-identical with `zstd(1)` at the same level

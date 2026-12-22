@@ -89,7 +89,7 @@ The `lsattr` interface matches e2fsprogs' short flag columns, symlink errors,
 dot entries, recursive headings and invalid-option status on ordinary private files. Attribute-setting
 operations and enabled rendering of unobserved flag bits remain unqualified.
 `zstdcat` now follows the zstd alias's forced pass-through and default-stdin
-behavior within the [supported decoder subset](zstd.md). `unzstd` is `zstd -d`.
+behavior. It reads [mixed streams](zstd.md) of zstd, gzip, xz, lzma and lz4 frames. `unzstd` is `zstd -d`.
 It writes a named file back and keeps the compressed input unless asked to
 remove it. `-c` writes standard output. `zstdmt` compresses like `zstd`. `pzstd` writes the frames of Debian's pzstd, one after the other on one thread; `-p` chooses their size. `lz4c` compresses and decompresses like `lz4`.
 

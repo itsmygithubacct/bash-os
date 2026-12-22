@@ -89,7 +89,7 @@ out:
 }
 
 char *zstdgrep_doc[] = {
-    "Search the text of zstd files with grep.",
+    "Search zstd, gzip, xz, lzma and lz4 streams with grep.",
     "",
     "Each FILE is decompressed and searched; a file that is not compressed is",
     "searched as it is. With no FILE, or for -, search standard input. With",
