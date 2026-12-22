@@ -297,7 +297,8 @@ kgetch|kgetch
 wgetch|wgetch
 wget_wch|wget_wch decode HEX... | read [FD]
 mouse|mouse
-script|script record|replay ARGS
+script|script [OPTION]... [FILE]
+scriptreplay|scriptreplay [OPTION]... TIMINGFILE [TYPESCRIPT [DIVISOR]]
 buf|buf
 undo|undo
 clip|clip

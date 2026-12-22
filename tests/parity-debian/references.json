@@ -133,6 +133,7 @@
         "renice",
         "rev",
         "script",
+        "scriptreplay",
         "setsid",
         "su",
         "swapoff",

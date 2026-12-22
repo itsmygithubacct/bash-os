@@ -360,6 +360,7 @@
       "wget_wch",
       "mouse",
       "script",
+      "scriptreplay",
       "buf",
       "undo",
       "clip",

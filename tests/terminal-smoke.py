@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """Exercise terminal and editing primitives without changing a live terminal."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
+import select
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "out/bash").resolve())
 checks = 0
@@ -23,6 +30,39 @@ def run(*args, data=None, rc=0, env=None):
     assert p.returncode == rc, (args, p.returncode, p.stdout, p.stderr)
     checks += 1
     return p.stdout
+
+def on_terminal(args, steps, cwd):
+    """Run a builtin on a terminal of 24 x 80. A step is bytes to type or a
+    new size, sent after the text before it was shown. Returns the text and
+    the status; the settings of the terminal must be as before."""
+    global checks
+    main, side = pty.openpty()
+    fcntl.ioctl(side, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    before = termios.tcgetattr(side)
+    env = {**os.environ, "SHELL": "/bin/sh", "TERM": "vt100"}
+    p = subprocess.Popen([binary, "-c", '"$@"', "_", *map(str, args)], stdin=side, stdout=side,
+                         stderr=side, cwd=cwd, env=env, start_new_session=True)
+    shown, seen, end, steps = b"", 0, time.monotonic() + 15, list(steps)
+    while time.monotonic() < end:
+        ended = p.poll() is not None
+        if select.select([main], [], [], 0 if ended else 0.05)[0]:
+            shown += os.read(main, 65536)
+        elif ended:
+            break
+        if steps and steps[0][0] in shown[seen:]:
+            seen = len(shown)
+            action = steps.pop(0)[1]
+            if isinstance(action, bytes):
+                os.write(main, action)
+            else:
+                fcntl.ioctl(side, termios.TIOCSWINSZ, struct.pack("HHHH", *action, 0, 0))
+                p.send_signal(signal.SIGWINCH)
+    assert p.poll() is not None and not steps, (args, shown, steps)
+    assert termios.tcgetattr(side) == before, args
+    os.close(main)
+    os.close(side)
+    checks += 1
+    return shown, p.returncode
 
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
@@ -93,6 +133,18 @@ clip free "$c"
 undo free "$u"
 buf free "$b"
 ''')
+    # script and scriptreplay with somebody at the terminal.
+    command = "echo ready; read a; echo \"[$a]\"; read b; echo \"($b)\"; exit 6"
+    shown, status = on_terminal(["script", "-e", "-I", "in", "-O", "out", "-T", "times", "-c", command],
+                                [(b"ready", b"one\r"), (b"[one]", (30, 100)), (b"", b"two\r")], d)
+    assert status == 6 and b"one\r\n[one]\r\n" in shown and shown.endswith(b"(two)\r\nScript done.\r\n"), shown
+    assert b'LINES="24"]\none\rtwo\r\n' in (d / "in").read_bytes()
+    times = (d / "times").read_text()
+    assert " SIGWINCH ROWS=30 COLS=100\n" in times and " COLUMNS 80\n" in times and times.endswith(" EXIT_CODE 6\n"), times
+    (d / "times").write_text("0.050000 1\n" * 12)
+    (d / "typescript").write_text("first line\n" + "abcdefghijklmnop")
+    shown, status = on_terminal(["scriptreplay", "times"], [(b"ab", b" "), (b"", b" "), (b"c", b"\x1b[A" * 20)], d)
+    assert (shown, status) == (b"abcdefghijkl\r\n", 0)
     # Empty private utmp: exercises parsing without sending a terminal message.
     (d / "utmp").write_bytes(b"")
     run("wall", "fixture", env={"BASHWALL_UTMP": str(d / "utmp")})

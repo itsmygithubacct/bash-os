@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* script.c — script(1)-style session recorder + asciinema v2 cast.
+/* script.c — session recorder: script(1) of util-linux, which is in
+ * common/script-session.h, and the words `record' and `replay' for raw
+ * logs and asciinema v2 casts, which are here.
  *
  * Plan B-1 (multiplexer-adjacent). Spawns a child shell on a pty;
  * proxies stdin↔master, master→stdout + log file. Optional timing
@@ -49,6 +51,8 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "shim-prog-name.h"
+#include "script-session.h"
 
 /* JSON-encode a chunk of bytes (printable + escape backslash, quote,
    control chars). Returns malloc'd; caller frees. */
@@ -983,74 +987,33 @@ replay_done:
     return rc;
 }
 
-static void
-bsc_print_help (void)
-{
-    puts ("Session recorder (script(1)-style) + asciinema v2 cast emitter.");
-    puts ("");
-    puts ("    script [--help|-h|--version|-V]");
-    puts ("    script record [-c CMD] [-O OUT] [-I IN] [-T TIMING] [-A CAST]");
-    puts ("                      [-m classic|advanced] [-l LIMIT] [-E auto|never|always]");
-    puts ("                      [-f] [-a|--append]");
-    puts ("        Spawn CMD on a pty; record streams. At least one of -O/-I/-T/-A.");
-    puts ("        OUT/IN contain raw payload bytes, without util-linux metadata wrappers.");
-    puts ("        -a / --append: append to OUT/IN/TIMING/CAST instead of truncating.");
-    puts ("        Asciinema v2 header is suppressed when -a is appending to a non-empty CAST.");
-    puts ("    script replay TIMING OUT [-I IN|-B] [-c auto|never|always] [-x OI] [-F FD] [-d DIVISOR]");
-    puts ("        Re-emit OUT pacing per TIMING. -d 2 = 2x speed, 0.5 = 0.5x.");
-    puts ("        Invalid replay data records, short logs and output errors return failure.");
-    puts ("        Advanced H/S metadata is skipped without validation.");
-}
-
 int
 script_builtin (WORD_LIST *list)
 {
-    /* --version as Debian's script has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
-      {
-        puts ("script (bash-os) 0.1.5");
-        errno = 0;
-        if (fflush (stdout) == EOF || ferror (stdout))
-          {
-            fprintf (stderr, "script: write error: %s\n", strerror (errno ? errno : EIO));
-            clearerr (stdout);
-            return EXECUTION_FAILURE;
-          }
-        return EXECUTION_SUCCESS;
-      }
-    if (!list) { builtin_usage (); return EX_USAGE; }
-    const char *cmd = list->word->word;
-    WORD_LIST *args = list->next;
-    if (!strcmp (cmd, "--help") || !strcmp (cmd, "-h")) {
-        bsc_print_help ();
-        return EXECUTION_SUCCESS;
-    }
-    if (!strcmp (cmd, "--version") || !strcmp (cmd, "-V")) {
-        puts ("script 1.0 (bash-loadable)");
-        return EXECUTION_SUCCESS;
-    }
-    if (!strcmp (cmd, "record")) return bsc_record_cmd (args);
-    if (!strcmp (cmd, "replay")) return bsc_replay_cmd (args);
-    builtin_error ("unknown verb: %s", cmd);
-    builtin_usage ();
-    return EX_USAGE;
+    if (list && ss_older_word (list))
+        return !strcmp (list->word->word, "record") ? bsc_record_cmd (list->next) : bsc_replay_cmd (list->next);
+    return ss_command (list);
 }
 
 char *script_doc[] = {
-    "Session recorder (script(1)-style) + asciinema v2 cast emitter.",
+    "Keep what a shell or a command shows on a terminal.",
     "",
-    "    script [--help|-h|--version|-V]",
+    "Runs the shell of SHELL, or the command of -c with it, on a terminal of its",
+    "own, and writes all it shows to FILE, `typescript' without one. Options are",
+    "those of the script of util-linux; `script --help' lists them.",
+    "",
+    "    script -qec 'make test' build.log       a log, and the status of make",
+    "    script -T times session.log             with times for scriptreplay",
+    "",
+    "Logs without the lines about start and end, and casts for asciinema:",
     "    script record [-c CMD] [-O OUT] [-I IN] [-T TIMING] [-A CAST]",
-    "                      [-m classic|advanced] [-l LIMIT] [-E auto|never|always]",
-    "                      [-f] [-a|--append]",
-    "        Spawn CMD on a pty; record streams. At least one of -O/-I/-T/-A.",
-    "        OUT/IN contain raw payload bytes, without util-linux metadata wrappers.",
-    "        -a / --append mirrors util-linux `script -a`: prior bytes preserved;",
-    "        asciinema v2 header suppressed when CAST already non-empty.",
+    "                  [-m classic|advanced] [-l LIMIT] [-E auto|never|always]",
+    "                  [-f] [-a|--append]",
+    "        At least one of -O, -I, -T and -A. With -a a CAST that is not empty",
+    "        gets no second header.",
     "    script replay TIMING OUT [-I IN|-B] [-c auto|never|always] [-x OI] [-F FD] [-d DIVISOR]",
-    "        Re-emit OUT pacing per TIMING. -d 2 = 2× speed, 0.5 = 0.5×.",
-    "        Invalid replay data records, short logs and output errors return failure.",
-    "        Advanced H/S metadata is skipped without validation.",
+    "        Show OUT at the pace of TIMING. -d 2 is twice as fast. Wrong data",
+    "        records, short logs and write errors fail; H and S lines are skipped.",
     (char *)NULL
 };
 
@@ -1059,6 +1022,6 @@ struct builtin script_struct = {
     script_builtin,
     BUILTIN_ENABLED,
     script_doc,
-    "script [--help|-h|--version|-V] record|replay ARGS",
+    "script [OPTION]... [FILE]",
     0
 };

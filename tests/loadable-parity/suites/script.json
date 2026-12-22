@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "script",
-  "reference": "The builtin deliberately records and replays raw byte logs, as documented in script.c. util-linux script writes timestamped typescript wrappers and scriptreplay skips a header line and adds a final newline, so raw-format operation cases use independent byte/status contracts. Only the common missing-file error uses util-linux parity.",
+  "reference": "script takes the options of script(1) of util-linux and is compared with it. The words record and replay keep and show raw byte logs without the lines about start and end; these cases use independent byte and status contracts.",
   "coverage": [
     "Bash registration/help and custom version metadata.",
     "Independent raw PTY log truncation, append-prefix preservation, echo-disabled input/output logs and child status propagation.",
@@ -13,7 +13,7 @@
     "Live terminal input, terminal resize and SIGWINCH recording are deferred because the fixture runner supplies no PTY interaction or resize driver.",
     "Timing delays, advanced resize records, asciinema timestamps and chunk partitioning are not asserted: those outputs depend on scheduling and need a PTY-aware independent validator.",
     "This loadable does not implement general filesystem utilities; ordinary private transcript file creation, truncation and append are covered through its custom recording interface.",
-    "No timestamped util-linux typescript-file parity is claimed: this builtin intentionally stores raw payloads. Timing values, chunk scheduling, cast files and interactive resizing are outside these bounded fixtures.",
+    "script record stores raw payloads without the lines of util-linux. Timing values, chunk scheduling, cast files and interactive resizing are outside these bounded fixtures.",
     "Advanced H/S replay metadata is skipped without validation; only classic and O/I data records receive the checked numeric-field parser."
   ],
   "cases": [
@@ -29,10 +29,10 @@
     {
       "id": "version-contract",
       "kind": "contract",
-      "purpose": "Check the loadable's documented --version output without treating it as GNU parity.",
+      "purpose": "Check the version line, which is that of util-linux 2.41.5 for scripts that read it.",
       "script": "script --version",
       "expected_status": 0,
-      "stdout": "script (bash-os) 0.1.5\n",
+      "stdout": "script from util-linux 2.41.5\n",
       "stderr": "empty"
     },
     {

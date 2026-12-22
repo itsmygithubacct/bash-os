@@ -176,6 +176,8 @@ rmdir
 runcon
 rsync
 scp
+script
+scriptreplay
 sed
 seq
 setfacl

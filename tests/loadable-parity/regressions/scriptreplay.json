@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "scriptreplay",
+  "reference": "scriptreplay of util-linux 2.41.",
+  "coverage": [
+    "Classic and advanced timing files, separate and common logs, streams, carriage returns, the pace, summaries, and damaged files."
+  ],
+  "exclusions": [
+    "The keys that change the pace need a terminal with a driver.",
+    "The reason after \"timing file error\" is not compared: util-linux prints whatever error came last."
+  ],
+  "cases": [
+    {
+      "id": "playback",
+      "kind": "parity",
+      "purpose": "The streams, forms and options of a replay",
+      "requires": [
+        "scriptreplay"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "printf 'HEAD\\nabcdefghijklmnopqrstuvwxyz' > o; printf 'HEAD\\n01\\r23456789' > i; printf '0.000001 3\\n0.020000 4\\n' > c\nprintf 'H 0.000000 START_TIME 2020\\nO 0.000001 3\\nI 0.010000 4\\nS 0.000000 SIGWINCH ROWS=3 COLS=4\\nO 0.000001 4\\nH 0.000000 DURATION 1.5\\nH 0.000000 COMMAND a  b \\n' > t; printf 'HEAD\\nabc01\\r2defgxyz' > b\nq () { local rc=0 l; echo \"## $*\"; scriptreplay \"$@\" > out 2> err < /dev/null || rc=$?; echo \"rc=$rc\"; while IFS= read -r l || [[ $l ]]; do printf '%q\\n' \"$l\"; done < out; while IFS= read -r l; do l=${l#*: line *: script}; [[ $l == *timing\\ file\\ error* ]] && l=${l%: *}; echo \"err: ${l##*/script}\"; done < err; }\nq c o; q -t c o; q -t c -O o; q -T c -s o; q c o 100; q c o 0; q c o -d 5; q -t c -O o 7; q -m 0.001 c o; q c o 2 more; for x in \"-O o\" \"-I i\" \"-O o -I i\" \"-B b\" \"-B b -x in\" \"-B b -x out -x in\" \"-B b -x signal\" \"-B b -x info\" \"-O o -x in\" \"-B b -c always\" \"-B b -c never -x in\" \"-O o -I i -x in -c never\" \"--summary\" \"-O o --summary\"; do q -t t $x; done; q --summary c; q -V"
+    },
+    {
+      "id": "playback_errors",
+      "kind": "parity",
+      "purpose": "Timing files that are damaged or short, and wrong options",
+      "requires": [
+        "scriptreplay"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "printf 'HEAD\\nabcdefghijklmnopqrstuvwxyz' > o; printf 'HEAD\\n01\\r23456789' > i; printf '0.000001 3\\n0.020000 4\\n' > c\nprintf 'H 0.000000 START_TIME 2020\\nO 0.000001 3\\nI 0.010000 4\\nS 0.000000 SIGWINCH ROWS=3 COLS=4\\nO 0.000001 4\\nH 0.000000 DURATION 1.5\\nH 0.000000 COMMAND a  b \\n' > t; printf 'HEAD\\nabc01\\r2defgxyz' > b\nq () { local rc=0 l; echo \"## $*\"; scriptreplay \"$@\" > out 2> err < /dev/null || rc=$?; echo \"rc=$rc\"; while IFS= read -r l || [[ $l ]]; do printf '%q\\n' \"$l\"; done < out; while IFS= read -r l; do l=${l#*: line *: script}; [[ $l == *timing\\ file\\ error* ]] && l=${l%: *}; echo \"err: ${l##*/script}\"; done < err; }\nwhile IFS= read -r l; do printf \"$l\" > x; q -t x -O o; done <<'END'\n0.1 3\\nx\\n0.1 4\\n\n0.1 3 junk\\n\n0.1 3\\n\\n0.1 4\\n\n0.1 -3\\n\n0.1 100\\n0.1 1\\n\n0,1 3\\n\n  0.1 3\\n\n0.1234567 3\\n\n0.1 3\\nO 0.1 3\\n\nO 0.1 3\\n\\nO 0.1 3\\n\nO 0.1 x\\n\nO x 3\\n\nO0.1 3\\n\nX 0.1 3\\nO 0.1 3\\n\nH 0 FOO\\nO 0.1 3\\n\nS 0.1\\nO 0.1 3\\n\nO 0.1 3\nO 0.000001 3\\nO 0.0\nO 0.1 99999999999999999999999\\n\nEND\n: > x; q x o; q nofile o; q c nofile; q c; q; q -O o; q . o; q c .; q c o x; q -d x c o; q -d '' c o; q -d '10 ' c o; q -d nan c o; q -d 1e400 c o; q -m x c o; q -x nope c o; q -c nope c o; q -z; q --log c; q -x; printf 'no newline' > n; q c n; q c /dev/null; q -d -1 c o"
+    }
+  ]
+}
