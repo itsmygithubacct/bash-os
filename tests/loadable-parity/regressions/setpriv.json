@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "setpriv",
+  "reference": "The same script runs with the setpriv of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, the present state, running a program and changes that are refused."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The test sandbox gives no capabilities.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "setpriv"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt setpriv; t setpriv --bogus; t setpriv -d true; t setpriv --list-caps true; t setpriv --regid 0 true; t setpriv --init-groups true; t setpriv --clear-groups --keep-groups true; t setpriv --inh-caps=chown true; t setpriv --inh-caps=+nosuch true; t setpriv --securebits=noroot true; t setpriv --securebits=+nosuch true; t setpriv --securebits=+keep_caps true; t setpriv --pdeathsig 15 true; t setpriv --ptracer x true; t setpriv --ruid nosuch true; t setpriv --ruid 1x true; t setpriv --ruid 99999999999999999999 true; t setpriv --landlock-rule bogus true; t setpriv --landlock-rule path-beneath:nosuch:/ true; t setpriv --nnp --nnp true\n"
+    },
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "The present state, programs and their status.",
+      "requires": [
+        "setpriv"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt setpriv --list-caps; t setpriv -d; t setpriv -dd; t setpriv --nnp /bin/sh -c \"exit 3\"; t setpriv --nnp nosuch; t setpriv --nnp /etc/passwd; t setpriv --nnp grep NoNewPrivs /proc/self/status; t setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=+chown true; t setpriv --groups 1,2 true; t setpriv --pdeathsig TERM true; t setpriv --seccomp-filter /nosuch true; t env TERM=x setpriv --reset-env env\n"
+    }
+  ]
+}
