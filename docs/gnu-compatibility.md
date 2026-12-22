@@ -377,10 +377,14 @@ regular files, directories, symlinks, hard links and FIFO metadata. Creation
 preserves regular hardlinks across recursion and `-C` operands when member names
 do not conflict. Conflicting names can make a later hardlink bind to replacement
 data, matching GNU tar; source topology across such collisions is not preserved.
-Device entries, sparse formats, append/update,
-absolute member names, and unsafe link targets are unsupported. Its verbose
-listing uses the pax format. Use `-z` to read gzip archives. Gzip tar operations
-use a temporary archive file, so temporary storage must be available.
+Use `-S` for sparse files, `-P` for absolute names, and `-z` for gzip.
+Compressed operations need room for a temporary archive.
+
+`tar -rf archive file...` (`--append`) adds files and directories. An existing
+name can occur more than once. The format of the existing archive determines
+how new members are stored. A missing archive is created in GNU format by default. Use a named,
+uncompressed file for this operation.
+
 For an uncompressed archive, `tar -A` (`--catenate` or `--concatenate`) joins
 complete archives. Use `tar -itf` to list across their end markers.
 `tar --delete` removes named members, including local long-name records.

@@ -2500,6 +2500,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
         }
         if(scan){
+            scan->format = v7 ? BASHOS_PAX_FMT_V7 : !memcmp(h + 257, "ustar  ", 8) ?
+                           BASHOS_PAX_FMT_GNU : BASHOS_PAX_FMT_DEFAULT;
+            scan->posix = !scan->format && pax_read_saw_ext;
             int bad = pax_scan_member(f, scan, body_padded, selected);
             free(smap.v); pax_meta_free(&eff);
             if(bad){ rc = EXECUTION_FAILURE; break; }
@@ -4131,6 +4134,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(ctx->verbose_out) builtin_error("%s: file is unchanged; not dumped", pax_diag(ctx, path));
         return 0;
     }
+    if(ctx->stage && stp->st_dev == ctx->stage->st_dev && stp->st_ino == ctx->stage->st_ino)
+        return 0;
     if(ctx->self_set && S_ISREG(stp->st_mode) && stp->st_dev == ctx->self_dev && stp->st_ino == ctx->self_ino){
         builtin_error("%s: archive cannot contain itself; not dumped", pax_diag(ctx, path));
         return 0;

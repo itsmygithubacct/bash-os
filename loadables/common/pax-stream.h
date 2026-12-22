@@ -30,6 +30,7 @@ struct bashos_pax_scan {
     FILE *keep;
     off_t size, end, copied;
     int dropped, missing, extended;
+    int format, posix;
 };
 int bashos_pax_copy_span(FILE *, FILE *, off_t, off_t);
 
@@ -227,6 +228,7 @@ struct bashos_pax_write_context {
     int strict_ustar, posix;
     /* tar: the archive being written, which is never stored in itself. */
     int self_set;
+    const struct stat *stage;  /* sibling file holding a pending tar edit */
     /* tar: a file shrank or changed while it was read (status 1). */
     unsigned changed;
     /* tar --ignore-failed-read: an unreadable file is a warning only;

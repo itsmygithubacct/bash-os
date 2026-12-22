@@ -238,8 +238,7 @@ class Incremental(unittest.TestCase):
         for flags in cases:
             for tool in ("gnu", "bashos"):
                 self.tar(tool, "-cf", f"{tool}.tar", *flags, "src")
-            # bash-os writes ustar by default, GNU its own format: directory
-            # names differ only by GNU's trailing '/'.
+            # Compare selected paths independently of directory suffixes.
             g = [n.rstrip(b"/") for n in self.tar("gnu", "-tf", "gnu.tar").stdout.splitlines()]
             b = [n.rstrip(b"/") for n in self.tar("gnu", "-tf", "bashos.tar").stdout.splitlines()]
             self.assertEqual(sorted(b), sorted(g), flags)

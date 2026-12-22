@@ -20,7 +20,8 @@
     "Round 134 a3: -j and recognized bzip2 and gzip files, input that is no archive, left-out prefixes, --overwrite in place, --delete without a match, files that shrink or change, quoted names in messages.",
     "-I PROG, --no-auto-compress, the .tlz suffix, and a compressed archive on standard input.",
     "The default format is GNU's: the header mark, long names, numbers in base-256, sparse members with their map, and what the ustar and v7 formats refuse.",
-    "Join complete archives, read past their end blocks, filter deletions and keep the original on failed edits."
+    "Join complete archives, read past their end blocks, filter deletions and keep the original on failed edits.",
+    "Append with short, long and traditional syntax. Check duplicate names, positional directory changes, archive formats and safety on failure."
   ],
   "exclusions": [
     "Append/update, sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
@@ -1582,6 +1583,61 @@
       "expected_status": 0,
       "stderr": "nonempty",
       "stdout": "status=2\nstatus=2\nstatus=2\nintact\n"
+    },
+    {
+      "id": "append-copies",
+      "kind": "parity",
+      "purpose": "Repeated -r and --append calls preserve earlier copies. Directory changes, recursion settings and exclusions apply to the intended operands.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "rm"
+      ],
+      "script": "mkdir d d/sub\necho first > f; echo other > d/g; echo nested > d/sub/h\ntar rf A f\necho second > f\ntar --append --file=A --verbose f -C d g --no-recursion sub\ntar -rvfA --exclude=g -C d g sub/h\ntar tf A; tar xOf A\ntar --extract --to-stdout --occurrence=1 --file=A f\nrm A",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "append-records",
+      "kind": "parity",
+      "purpose": "An empty append, a missing operand and short blocking factors work with independent GNU archives and long names.",
+      "requires": [
+        "tar",
+        "rm",
+        "stat"
+      ],
+      "script": "tar -rf A; stat -c %s A; tar -tf A\necho old > f; long=$(printf '%0111d' 1); echo data > \"$long\"\nfor fmt in gnu posix; do\n    /usr/bin/tar --format=\"$fmt\" -cf A f\n    tar rvf A missing \"$long\" || echo \"status=$?\"\n    /usr/bin/tar -xOf A\ndone\ntar -cf A f\ntar --app -f A \"$long\"\n/usr/bin/tar -tf A\ntar -rb 2 -f new f\nstat -c %s new\nrm A new",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "append-options",
+      "kind": "parity",
+      "purpose": "Refuse a pipe, conflicting operations, occurrence counts and compressed archives before changing the file.",
+      "requires": [
+        "tar",
+        "cp",
+        "cmp",
+        "rm"
+      ],
+      "script": "echo one > f; tar -czf T f; cp T backup\ntar --append -f - f || echo \"status=$?\"\ntar -r || echo \"status=$?\"\ntar -rcf T f || echo \"status=$?\"\ntar --append=bad -f T || echo \"status=$?\"\ntar --append --occurrence=1 -f T f || echo \"status=$?\"\ntar -rzf T f || echo \"status=$?\"\ntar -rf T f || echo \"status=$?\"\ncmp T backup; rm T backup",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "append-rollback",
+      "kind": "contract",
+      "purpose": "Keep the archive byte for byte after a partial header, an incomplete member, a late directory failure or an output limit.",
+      "requires": [
+        "tar",
+        "head",
+        "cp",
+        "cmp"
+      ],
+      "script": "echo a > a; echo b > b; tar cf A a\nfor n in 10 520 1030; do\n    head -c \"$n\" A > cut; cp cut old\n    tar -rf cut b || echo \"status=$?\"\n    cmp cut old\ndone\ncp A old\ntar -rf A b -C missing a || echo \"status=$?\"\ncmp old A\n(trap '' XFSZ; ulimit -f 1; tar -rf A b) || echo \"status=$?\"\ncmp old A\necho intact",
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "stdout": "status=2\nstatus=2\nstatus=2\nstatus=2\nstatus=2\nintact\n"
     }
   ]
 }
