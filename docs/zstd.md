@@ -37,7 +37,9 @@ Decoding to a regular file normally skips long runs of zeros. Use
 `--no-sparse` for a densely allocated result. `--sparse` also enables
 seeking on stdout, which needs a seekable destination.
 
-Testing checks the same frames and discards the decoded bytes.
+Testing checks the same frames and discards the decoded bytes. Among
+`-d`, `-z`, `-l` and `-t`, the last operation wins, even inside a single
+short option group.
 `--no-check` ignores the Zstandard content checksum. Other formats keep
 their normal integrity checks. On a damaged
 stream, stdout can contain an already decoded prefix. A named destination

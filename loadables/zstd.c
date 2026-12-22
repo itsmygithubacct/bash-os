@@ -1899,15 +1899,16 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--keep") == 0) { o.remove = 0; continue; }
       if (strcmp (w, "--force") == 0) { o.force = 1; continue; }
       if (strcmp (w, "--stdout") == 0) { o.to_stdout = 1; continue; }
-      if (strcmp (w, "--decompress") == 0 || strcmp (w, "--uncompress") == 0) { o.decompress = 1; continue; }
-      if (strcmp (w, "--compress") == 0) { o.decompress = 0; continue; }
+      if (strcmp (w, "--decompress") == 0 || strcmp (w, "--uncompress") == 0)
+        { list_mode = o.test = 0; o.decompress = 1; continue; }
+      if (strcmp (w, "--compress") == 0) { list_mode = o.test = o.decompress = 0; continue; }
       if (strcmp (w, "--quiet") == 0) { o.quiet = 1; display--; continue; }
       if (strcmp (w, "--no-content-size") == 0) { o.no_content_size = 1; continue; }
       if (strcmp (w, "--content-size") == 0) { o.no_content_size = 0; continue; }
       if (strcmp (w, "--check") == 0) { o.check = 1; continue; }
       if (strcmp (w, "--no-check") == 0) { o.check = 0; continue; }
-      if (strcmp (w, "--test") == 0) { o.test = 1; continue; }
-      if (strcmp (w, "--list") == 0) { list_mode = 1; continue; }
+      if (strcmp (w, "--test") == 0) { list_mode = 0; o.test = 1; continue; }
+      if (strcmp (w, "--list") == 0) { o.test = 0; list_mode = 1; continue; }
       if (!strncmp (w, "--format=", 9))
         {
           size_t k = 0;
@@ -2030,8 +2031,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       for (p = w + 1; *p && !done; p++)
         switch (*p)
           {
-          case 'd': o.decompress = 1; break;
-          case 'z': o.decompress = 0; break;
+          case 'd': list_mode = o.test = 0; o.decompress = 1; break;
+          case 'z': list_mode = o.test = o.decompress = 0; break;
           case 'c': o.to_stdout = 1; break;
           case 'f': o.force = 1; break;
           case 'k': o.remove = 0; break;
@@ -2071,8 +2072,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'D':
             if (zs_following_arg (&l, &dict_file, display)) return EXECUTION_FAILURE;
             zs_prefix = 0; break;
-          case 't': o.test = 1; break;
-          case 'l': list_mode = 1; break;
+          case 't': list_mode = 0; o.test = 1; break;
+          case 'l': o.test = 0; list_mode = 1; break;
           case 'r': o.recursive = 1; break;
           case 'C': o.check = 1; break;
           case 'M':

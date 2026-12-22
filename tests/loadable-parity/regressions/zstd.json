@@ -27,7 +27,8 @@
     "Append literal filenames from --filelist after explicit operands and check list read failures.",
     "Select an output format while recognizing all supported input formats in decode and test modes.",
     "Treat a dash after -- like any other filename.",
-    "Skip zero blocks in regular files and report a seek failure when sparse output is forced through a pipe."
+    "Skip zero blocks in regular files and report a seek failure when sparse output is forced through a pipe.",
+    "Keep the last operation in groups that include --test or --list."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -728,6 +729,18 @@
         "cat"
       ],
       "script": "printf 'abc\\n' | /usr/bin/zstd -qc --format=xz > one\nprintf '\\0\\0\\0\\0' | /usr/bin/zstd -qc --format=lz4 > two\nfor file in one two; do\n  s=0; zstd --sparse -dc \"$file\" | cat || s=$?\n  echo \"$file=$s\"\n  zstd --sparse --no-sparse -dc \"$file\" | cat\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "last-operation",
+      "kind": "parity",
+      "purpose": "Alternate long and grouped forms of the test, list, compression and decompression modes.",
+      "requires": [
+        "zstd",
+        "cmp"
+      ],
+      "script": "printf 'operation\\n' | /usr/bin/zstd -qc --format=xz > input.xz\nzstd -dtc input.xz\nzstd -tdc input.xz\nzstd --list --decompress --stdout input.xz\nzstd --test --uncompress -c input.xz\nzstd -lt input.xz\nzstd -tzc input.xz | /usr/bin/zstd -dc | cmp - input.xz\nzstd --test --compress -c input.xz | /usr/bin/zstd -dc | cmp - input.xz\nzstd -td input.xz\n[[ -f input ]]",
       "expected_status": 0,
       "stderr": "exact"
     }
