@@ -147,6 +147,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The Debian reference image declares `debianutils`, the package that supplies `which`.
 - The bc option tests read the full response before checking the first diagnostic so a closed pipe cannot change the exit status.
 - The sysctl tests drain multi-line usage messages so that an early reader exit cannot interrupt the command.
+- The `id -Gn` test checks for unnamed supplementary groups in the sandbox before deciding which exit status and diagnostics to expect.
 
 ## 0.1.7 — 2026-12-15
 

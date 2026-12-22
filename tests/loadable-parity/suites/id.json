@@ -219,13 +219,14 @@
     {
       "id": "current-group-names",
       "kind": "parity",
-      "purpose": "Compare GNU option parsing, output and status for this bounded invocation.",
-      "script": "id -Gn",
+      "purpose": "Check id -Gn with the groups inherited by this namespace. The private group file names only the primary group. Unmapped supplementary groups require a diagnostic and status 1.",
+      "script": "IFS=: read -r name x primary rest < /etc/group\nmissing=0\nfor gid in \"${GROUPS[@]}\"; do\n  [[ $gid == \"$primary\" ]] || missing=1\ndone\nrc=0\nid -Gn 2>err || rc=$?\n[[ $rc == \"$missing\" ]]\nif (( missing )); then [[ -s err ]]; else [[ ! -s err ]]; fi\ncat err >&2\nprintf 'status=%s\\n' \"$rc\"",
       "requires": [
-        "id"
+        "id",
+        "cat"
       ],
-      "expected_status": 1,
-      "stderr": "nonempty"
+      "expected_status": 0,
+      "stderr": "exact"
     },
     {
       "id": "multiple-users",
