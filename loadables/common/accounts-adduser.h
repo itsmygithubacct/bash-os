@@ -931,17 +931,38 @@ au_home_file (const char *path, const struct stat *st, int type, struct FTW *ftw
     return 0;
 }
 
-static int
-au_any_file (const char *path, const struct stat *st, int type, struct FTW *ftw)
+/* Go through PATH and all below it, except the skipped trees, and remember what
+   belongs to the owner. A folder is read to its end and closed before the next
+   one is opened. Symbolic links are not followed. */
+static void
+au_any_file (const char *path)
 {
-    (void) ftw;
-    if (type == FTW_D)
-        for (char **p = au_skipped; p && *p; p++)
-            if (!strcmp (*p, path))
-                return FTW_SKIP_SUBTREE;
-    if (type != FTW_NS && st->st_uid == au_owner && !au_is_kept (path))
+    struct stat st;
+    char **names = NULL;
+    size_t n = 0, room = 0;
+    if (lstat (path, &st) < 0)
+        return;
+    for (char **p = au_skipped; S_ISDIR (st.st_mode) && p && *p; p++)
+        if (!strcmp (*p, path))
+            return;
+    if (st.st_uid == au_owner && !au_is_kept (path))
         au_remember (path);
-    return 0;
+    DIR *d = S_ISDIR (st.st_mode) ? opendir (path) : NULL;
+    if (!d)
+        return;
+    for (struct dirent *e; (e = readdir (d));) {
+        if (!strcmp (e->d_name, ".") || !strcmp (e->d_name, ".."))
+            continue;
+        if (n == room && !(names = realloc (names, (room = room ? room * 2 : 16) * sizeof *names)))
+            au_die (84, "%s", strerror (ENOMEM));
+        names[n++] = ac_text ("%s/%s", strcmp (path, "/") ? path : "", e->d_name);
+    }
+    closedir (d);
+    for (size_t k = 0; k < n; k++) {
+        au_any_file (names[k]);
+        free (names[k]);
+    }
+    free (names);
 }
 
 static int
@@ -1046,7 +1067,7 @@ au_remove_files (const char *name, const char *home, int all)
     au_say (AU_INFO, "Looking for files to backup/remove ...");
     if (all) {
         au_find_skipped ();
-        nftw ("/", au_any_file, 64, FTW_PHYS | FTW_ACTIONRETVAL);
+        au_any_file ("/");
     } else {
         /* A home that is no directory of its own is left alone. */
         char *real = realpath (home, NULL), *mail = realpath ("/var/mail", NULL);

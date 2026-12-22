@@ -323,6 +323,12 @@ def main():
             results = dict(zip(jobs, pool.map(lambda job: run(folder, binary, *job), jobs)))
         for name in SCENARIOS:
             want, have = results["ref", name], results["new", name]
+            for _ in range(5):
+                # Debian's nslookup loses a race of its own now and then when it reads
+                # questions from a file, and stops with a failed assertion.
+                if name != "nslookup" or want == have:
+                    break
+                want = run(folder, binary, "ref", name)
             good = want == have and "status 0" in want
             failed += not good
             print("ok" if good else "FAIL", name)

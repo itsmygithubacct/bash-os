@@ -695,13 +695,13 @@ static const struct dn_front dg_front = {
 /* ---- options ---- */
 
 enum {
-    O_AA, O_AD, O_ADDITIONAL, O_ALL, O_ANSWER, O_AUTHORITY, O_BADCOOKIE, O_BESTEFFORT, O_BUFSIZE, O_CD, O_CLASS,
-    O_CMD, O_CO, O_COMMENTS, O_COOKIE, O_CRYPTO, O_DEFNAME, O_DNS64, O_DNSSEC, O_DOMAIN, O_EDNS, O_EDNSFLAGS,
-    O_EDNSNEG, O_EDNSOPT, O_EXPANDAAAA, O_EXPIRE, O_FAIL, O_BARE, O_IDENTIFY, O_IDN, O_IGNORE, O_KEEPALIVE,
-    O_NOTHING, O_MULTILINE, O_NDOTS, O_NSID, O_NSSEARCH, O_ONESOA, O_OPCODE, O_PADDING, O_QID, O_QR, O_QUESTION,
-    O_RA, O_RD, O_RETRY, O_RRCOMMENTS, O_SEARCH, O_SHORT, O_SHOWBADCOOKIE, O_SHOWBADVERS, O_SHOWSEARCH, O_SPLIT,
-    O_STATS, O_SUBNET, O_TC, O_TCP, O_TIMEOUT, O_TRACE, O_TRIES, O_TTLID, O_TTLUNITS, O_UNKNOWN, O_YAML, O_Z,
-    O_GONE, O_ABSENT
+    PL_AA, PL_AD, PL_ADDITIONAL, PL_ALL, PL_ANSWER, PL_AUTHORITY, PL_BADCOOKIE, PL_BESTEFFORT, PL_BUFSIZE, PL_CD, PL_CLASS,
+    PL_CMD, PL_CO, PL_COMMENTS, PL_COOKIE, PL_CRYPTO, PL_DEFNAME, PL_DNS64, PL_DNSSEC, PL_DOMAIN, PL_EDNS, PL_EDNSFLAGS,
+    PL_EDNSNEG, PL_EDNSOPT, PL_EXPANDAAAA, PL_EXPIRE, PL_FAIL, PL_BARE, PL_IDENTIFY, PL_IDN, PL_IGNORE, PL_KEEPALIVE,
+    PL_NOTHING, PL_MULTILINE, PL_NDOTS, PL_NSID, PL_NSSEARCH, PL_ONESOA, PL_OPCODE, PL_PADDING, PL_QID, PL_QR, PL_QUESTION,
+    PL_RA, PL_RD, PL_RETRY, PL_RRCOMMENTS, PL_SEARCH, PL_SHORT, PL_SHOWBADCOOKIE, PL_SHOWBADVERS, PL_SHOWSEARCH, PL_SPLIT,
+    PL_STATS, PL_SUBNET, PL_TC, PL_TCP, PL_TIMEOUT, PL_TRACE, PL_TRIES, PL_TTLID, PL_TTLUNITS, PL_UNKNOWN, PL_YAML, PL_Z,
+    PL_GONE, PL_ABSENT
 };
 enum { V_YES = 1, V_NO = 2 };           /* a value is needed; there is no +no form */
 
@@ -711,34 +711,34 @@ static const struct dg_plus {
     const char *name;
     int least, what, how;
 } dg_plus[] = {
-    { "aaflag", 2, O_AA, 0 }, { "aaonly", 3, O_AA, 0 }, { "adflag", 2, O_AD, 0 },
-    { "additional", 3, O_ADDITIONAL, 0 }, { "all", 2, O_ALL, 0 }, { "answer", 2, O_ANSWER, 0 },
-    { "authority", 2, O_AUTHORITY, 0 }, { "badcookie", 2, O_BADCOOKIE, 0 }, { "besteffort", 2, O_BESTEFFORT, 0 },
-    { "bufsize", 2, O_BUFSIZE, V_NO }, { "cdflag", 2, O_CD, 0 }, { "class", 2, O_CLASS, 0 }, { "cmd", 2, O_CMD, 0 },
-    { "coflag", 2, O_CO, 0 }, { "comments", 3, O_COMMENTS, 0 }, { "cookie", 3, O_COOKIE, 0 },
-    { "crypto", 2, O_CRYPTO, 0 }, { "defname", 2, O_DEFNAME, 0 }, { "dns64prefix", 4, O_DNS64, 0 },
-    { "dnssec", 4, O_DNSSEC, 0 }, { "do", 2, O_DNSSEC, 0 }, { "domain", 3, O_DOMAIN, V_YES | V_NO },
-    { "edns", 4, O_EDNS, 0 }, { "ednsflags", 5, O_EDNSFLAGS, 0 }, { "ednsnegotiation", 5, O_EDNSNEG, 0 },
-    { "ednsopt", 5, O_EDNSOPT, 0 }, { "expandaaaa", 4, O_EXPANDAAAA, 0 }, { "expire", 4, O_EXPIRE, 0 },
-    { "fail", 2, O_FAIL, 0 }, { "header-only", 2, O_BARE, 0 }, { "https", 2, O_ABSENT, 0 },
-    { "https-get", 6, O_ABSENT, 0 }, { "https-post", 7, O_ABSENT, 0 }, { "http-plain", 5, O_ABSENT, 0 },
-    { "http-plain-get", 11, O_ABSENT, 0 }, { "http-plain-post", 12, O_ABSENT, 0 }, { "identify", 3, O_IDENTIFY, 0 },
-    { "idn", 3, O_IDN, 0 }, { "ignore", 1, O_IGNORE, 0 }, { "keepalive", 5, O_KEEPALIVE, 0 },
-    { "keepopen", 5, O_NOTHING, 0 }, { "mapped", 2, O_GONE, 0 }, { "multiline", 2, O_MULTILINE, 0 },
-    { "ndots", 2, O_NDOTS, V_YES | V_NO }, { "nsid", 3, O_NSID, 0 }, { "nssearch", 3, O_NSSEARCH, 0 },
-    { "onesoa", 2, O_ONESOA, 0 }, { "opcode", 2, O_OPCODE, V_YES }, { "padding", 2, O_PADDING, V_YES },
-    { "proxy", 3, O_ABSENT, 0 }, { "proxy-plain", 6, O_ABSENT, 0 }, { "qid", 2, O_QID, V_YES }, { "qr", 2, O_QR, 0 },
-    { "question", 2, O_QUESTION, 0 }, { "raflag", 2, O_RA, 0 }, { "rdflag", 2, O_RD, 0 }, { "recurse", 3, O_RD, 0 },
-    { "retry", 3, O_RETRY, V_YES | V_NO }, { "rrcomments", 2, O_RRCOMMENTS, 0 }, { "search", 2, O_SEARCH, 0 },
-    { "short", 4, O_SHORT, 0 }, { "showbadcookie", 8, O_SHOWBADCOOKIE, 0 }, { "showbadvers", 8, O_SHOWBADVERS, 0 },
-    { "showsearch", 5, O_SHOWSEARCH, 0 }, { "sigchase", 2, O_GONE, 0 }, { "split", 2, O_SPLIT, 0 },
-    { "stats", 2, O_STATS, 0 }, { "subnet", 2, O_SUBNET, V_YES }, { "tcflag", 3, O_TC, 0 }, { "tcp", 3, O_TCP, 0 },
-    { "timeout", 2, O_TIMEOUT, V_YES | V_NO }, { "tls", 2, O_ABSENT, 0 }, { "tls-ca", 4, O_ABSENT, 0 },
-    { "tls-hostname", 5, O_ABSENT, 0 }, { "tls-certfile", 6, O_ABSENT, 0 }, { "tls-keyfile", 5, O_ABSENT, 0 },
-    { "topdown", 2, O_GONE, 0 }, { "trace", 3, O_TRACE, 0 }, { "tries", 3, O_TRIES, V_YES | V_NO },
-    { "trusted-key", 3, O_GONE, 0 }, { "ttlid", 3, O_TTLID, 0 }, { "ttlunits", 4, O_TTLUNITS, 0 },
-    { "unexpected", 3, O_GONE, 0 }, { "unknownformat", 3, O_UNKNOWN, 0 }, { "vc", 1, O_TCP, 0 },
-    { "yaml", 1, O_YAML, 0 }, { "zflag", 1, O_Z, 0 }
+    { "aaflag", 2, PL_AA, 0 }, { "aaonly", 3, PL_AA, 0 }, { "adflag", 2, PL_AD, 0 },
+    { "additional", 3, PL_ADDITIONAL, 0 }, { "all", 2, PL_ALL, 0 }, { "answer", 2, PL_ANSWER, 0 },
+    { "authority", 2, PL_AUTHORITY, 0 }, { "badcookie", 2, PL_BADCOOKIE, 0 }, { "besteffort", 2, PL_BESTEFFORT, 0 },
+    { "bufsize", 2, PL_BUFSIZE, V_NO }, { "cdflag", 2, PL_CD, 0 }, { "class", 2, PL_CLASS, 0 }, { "cmd", 2, PL_CMD, 0 },
+    { "coflag", 2, PL_CO, 0 }, { "comments", 3, PL_COMMENTS, 0 }, { "cookie", 3, PL_COOKIE, 0 },
+    { "crypto", 2, PL_CRYPTO, 0 }, { "defname", 2, PL_DEFNAME, 0 }, { "dns64prefix", 4, PL_DNS64, 0 },
+    { "dnssec", 4, PL_DNSSEC, 0 }, { "do", 2, PL_DNSSEC, 0 }, { "domain", 3, PL_DOMAIN, V_YES | V_NO },
+    { "edns", 4, PL_EDNS, 0 }, { "ednsflags", 5, PL_EDNSFLAGS, 0 }, { "ednsnegotiation", 5, PL_EDNSNEG, 0 },
+    { "ednsopt", 5, PL_EDNSOPT, 0 }, { "expandaaaa", 4, PL_EXPANDAAAA, 0 }, { "expire", 4, PL_EXPIRE, 0 },
+    { "fail", 2, PL_FAIL, 0 }, { "header-only", 2, PL_BARE, 0 }, { "https", 2, PL_ABSENT, 0 },
+    { "https-get", 6, PL_ABSENT, 0 }, { "https-post", 7, PL_ABSENT, 0 }, { "http-plain", 5, PL_ABSENT, 0 },
+    { "http-plain-get", 11, PL_ABSENT, 0 }, { "http-plain-post", 12, PL_ABSENT, 0 }, { "identify", 3, PL_IDENTIFY, 0 },
+    { "idn", 3, PL_IDN, 0 }, { "ignore", 1, PL_IGNORE, 0 }, { "keepalive", 5, PL_KEEPALIVE, 0 },
+    { "keepopen", 5, PL_NOTHING, 0 }, { "mapped", 2, PL_GONE, 0 }, { "multiline", 2, PL_MULTILINE, 0 },
+    { "ndots", 2, PL_NDOTS, V_YES | V_NO }, { "nsid", 3, PL_NSID, 0 }, { "nssearch", 3, PL_NSSEARCH, 0 },
+    { "onesoa", 2, PL_ONESOA, 0 }, { "opcode", 2, PL_OPCODE, V_YES }, { "padding", 2, PL_PADDING, V_YES },
+    { "proxy", 3, PL_ABSENT, 0 }, { "proxy-plain", 6, PL_ABSENT, 0 }, { "qid", 2, PL_QID, V_YES }, { "qr", 2, PL_QR, 0 },
+    { "question", 2, PL_QUESTION, 0 }, { "raflag", 2, PL_RA, 0 }, { "rdflag", 2, PL_RD, 0 }, { "recurse", 3, PL_RD, 0 },
+    { "retry", 3, PL_RETRY, V_YES | V_NO }, { "rrcomments", 2, PL_RRCOMMENTS, 0 }, { "search", 2, PL_SEARCH, 0 },
+    { "short", 4, PL_SHORT, 0 }, { "showbadcookie", 8, PL_SHOWBADCOOKIE, 0 }, { "showbadvers", 8, PL_SHOWBADVERS, 0 },
+    { "showsearch", 5, PL_SHOWSEARCH, 0 }, { "sigchase", 2, PL_GONE, 0 }, { "split", 2, PL_SPLIT, 0 },
+    { "stats", 2, PL_STATS, 0 }, { "subnet", 2, PL_SUBNET, V_YES }, { "tcflag", 3, PL_TC, 0 }, { "tcp", 3, PL_TCP, 0 },
+    { "timeout", 2, PL_TIMEOUT, V_YES | V_NO }, { "tls", 2, PL_ABSENT, 0 }, { "tls-ca", 4, PL_ABSENT, 0 },
+    { "tls-hostname", 5, PL_ABSENT, 0 }, { "tls-certfile", 6, PL_ABSENT, 0 }, { "tls-keyfile", 5, PL_ABSENT, 0 },
+    { "topdown", 2, PL_GONE, 0 }, { "trace", 3, PL_TRACE, 0 }, { "tries", 3, PL_TRIES, V_YES | V_NO },
+    { "trusted-key", 3, PL_GONE, 0 }, { "ttlid", 3, PL_TTLID, 0 }, { "ttlunits", 4, PL_TTLUNITS, 0 },
+    { "unexpected", 3, PL_GONE, 0 }, { "unknownformat", 3, PL_UNKNOWN, 0 }, { "vc", 1, PL_TCP, 0 },
+    { "yaml", 1, PL_YAML, 0 }, { "zflag", 1, PL_Z, 0 }
 };
 
 static unsigned long
@@ -864,33 +864,33 @@ dg_plus_option (struct dn_lookup *l, const char *word)
     if (!o || (!on && o->how & V_NO) || (on && o->how & V_YES && !value))
         dg_invalid (full);
     switch (o->what) {
-    case O_AA: l->aa = on; break;
-    case O_AD: l->ad = on; break;
-    case O_CD: l->cd = on; break;
-    case O_RD: l->rd = on; break;
-    case O_RA: l->ra = on; break;
-    case O_TC: l->tc = on; break;
-    case O_Z: l->z = on; break;
-    case O_CO: l->compact = on; break;
-    case O_ADDITIONAL: dg_flag (l, DG_MORE, on); break;
-    case O_ANSWER: dg_flag (l, DG_ANSWER, on); break;
-    case O_AUTHORITY: dg_flag (l, DG_AUTHORITY, on); break;
-    case O_STATS: dg_flag (l, DG_STATS, on); break;
-    case O_QR: dg_flag (l, DG_QUERY, on); break;
-    case O_IDENTIFY: dg_flag (l, DG_IDENTIFY, on); break;
-    case O_ONESOA: dg_flag (l, DG_ONESOA, on); break;
-    case O_COMMENTS:
+    case PL_AA: l->aa = on; break;
+    case PL_AD: l->ad = on; break;
+    case PL_CD: l->cd = on; break;
+    case PL_RD: l->rd = on; break;
+    case PL_RA: l->ra = on; break;
+    case PL_TC: l->tc = on; break;
+    case PL_Z: l->z = on; break;
+    case PL_CO: l->compact = on; break;
+    case PL_ADDITIONAL: dg_flag (l, DG_MORE, on); break;
+    case PL_ANSWER: dg_flag (l, DG_ANSWER, on); break;
+    case PL_AUTHORITY: dg_flag (l, DG_AUTHORITY, on); break;
+    case PL_STATS: dg_flag (l, DG_STATS, on); break;
+    case PL_QR: dg_flag (l, DG_QUERY, on); break;
+    case PL_IDENTIFY: dg_flag (l, DG_IDENTIFY, on); break;
+    case PL_ONESOA: dg_flag (l, DG_ONESOA, on); break;
+    case PL_COMMENTS:
         dg_flag (l, DG_COMMENTS | DG_PLUS_COMMENTS, on);
         break;
-    case O_QUESTION:
+    case PL_QUESTION:
         dg_flag (l, DG_QUESTION | DG_PLUS_QUESTION, on);
         break;
-    case O_ALL:
+    case PL_ALL:
         dg_flag (l, DG_ALL, on);
         dg.cmd = on;
         break;
-    case O_CMD: dg.cmd = on; break;
-    case O_SHORT:
+    case PL_CMD: dg.cmd = on; break;
+    case PL_SHORT:
         dg.brief = on;
         if (on) {
             dg.cmd = 0;
@@ -899,22 +899,22 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             l->task |= DG_ANSWER;
         }
         break;
-    case O_RRCOMMENTS: dg.rrcomments = on; break;
-    case O_BADCOOKIE: l->badcookie = on; break;
-    case O_SHOWBADCOOKIE: l->show_badcookie = on; break;
-    case O_SHOWBADVERS: l->show_badvers = on; break;
-    case O_BESTEFFORT: l->lenient = on; break;
-    case O_BUFSIZE:
+    case PL_RRCOMMENTS: dg.rrcomments = on; break;
+    case PL_BADCOOKIE: l->badcookie = on; break;
+    case PL_SHOWBADCOOKIE: l->show_badcookie = on; break;
+    case PL_SHOWBADVERS: l->show_badvers = on; break;
+    case PL_BESTEFFORT: l->lenient = on; break;
+    case PL_BUFSIZE:
         l->bufsize = value ? (int) dg_number (value, 65535, "buffer size", 10) : 1232;
         break;
-    case O_CLASS: l->style.noclass = !on; break;
-    case O_TTLID: l->style.nottl = !on; break;
-    case O_TTLUNITS:
+    case PL_CLASS: l->style.noclass = !on; break;
+    case PL_TTLID: l->style.nottl = !on; break;
+    case PL_TTLUNITS:
         l->style.units = on;
         if (on)
             l->style.nottl = 0;
         break;
-    case O_COOKIE:
+    case PL_COOKIE:
         if (on && l->edns < 0)
             l->edns = 0;
         l->cookie = on;
@@ -929,24 +929,24 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             free (raw);
         }
         break;
-    case O_CRYPTO: l->style.nocrypto = !on; break;
-    case O_DEFNAME:
+    case PL_CRYPTO: l->style.nocrypto = !on; break;
+    case PL_DEFNAME:
         fflush (stdout);
         fputs (";; +[no]defname option is deprecated; use +[no]search\n", stderr);
         l->search = on;
         break;
-    case O_SEARCH: l->search = on; break;
-    case O_SHOWSEARCH:
+    case PL_SEARCH: l->search = on; break;
+    case PL_SHOWSEARCH:
         l->search |= on;
         l->showsearch = on;
         break;
-    case O_DOMAIN:
+    case PL_DOMAIN:
         dn_domains_clear ();
         dn.domains[dn.domains_n++] = dn_copy (value);
         l->search = 1;
         break;
-    case O_NDOTS: dn.ndots = (int) dg_number (value, 65535, "ndots", 10); break;
-    case O_DNS64:
+    case PL_NDOTS: dn.ndots = (int) dg_number (value, 65535, "ndots", 10); break;
+    case PL_DNS64:
         dg_flag (l, DG_DNS64, on);
         if (on) {
             if (l->text)
@@ -954,17 +954,17 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             dg.cmd = 0;
         }
         break;
-    case O_DNSSEC:
+    case PL_DNSSEC:
         l->dnssec = on;
         if (on && l->edns < 0)
             l->edns = 0;
         break;
-    case O_EDNS:
+    case PL_EDNS:
         l->edns = on ? value ? (int) dg_number (value, 255, "edns", 10) : 0 : -1;
         break;
-    case O_EDNSFLAGS: l->edns_flags = on && value ? (int) dg_number (value, 65535, "ednsflags", 10) : 0; break;
-    case O_EDNSNEG: l->negotiate = on; break;
-    case O_EDNSOPT:
+    case PL_EDNSFLAGS: l->edns_flags = on && value ? (int) dg_number (value, 65535, "ednsflags", 10) : 0; break;
+    case PL_EDNSNEG: l->negotiate = on; break;
+    case PL_EDNSOPT:
         if (!on)
             dn_options_free (l);
         else if (!value)
@@ -975,15 +975,15 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             dg_ednsopt (l, value);
         }
         break;
-    case O_NSID:
+    case PL_NSID:
         l->nsid = on;
         if (on && l->edns < 0)
             l->edns = 0;
         break;
-    case O_EXPIRE: l->expire = on; break;
-    case O_KEEPALIVE: l->keepalive = on; break;
-    case O_PADDING: l->padding = on ? (int) dg_number (value, 512, "padding", 10) : 0; break;
-    case O_SUBNET:
+    case PL_EXPIRE: l->expire = on; break;
+    case PL_KEEPALIVE: l->keepalive = on; break;
+    case PL_PADDING: l->padding = on ? (int) dg_number (value, 512, "padding", 10) : 0; break;
+    case PL_SUBNET:
         if (!on) {
             l->subnet = -1;
             break;
@@ -992,18 +992,18 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             l->edns = 0;
         dg_subnet (l, value);
         break;
-    case O_EXPANDAAAA: l->style.wide6 = on; break;
-    case O_FAIL: l->fail_stops = on; break;
-    case O_BARE: l->bare = on; break;
-    case O_IGNORE: l->ignore = on; break;
-    case O_MULTILINE: l->style.multi = on; break;
-    case O_UNKNOWN: l->style.unknown = on; break;
-    case O_YAML:
+    case PL_EXPANDAAAA: l->style.wide6 = on; break;
+    case PL_FAIL: l->fail_stops = on; break;
+    case PL_BARE: l->bare = on; break;
+    case PL_IGNORE: l->ignore = on; break;
+    case PL_MULTILINE: l->style.multi = on; break;
+    case PL_UNKNOWN: l->style.unknown = on; break;
+    case PL_YAML:
         l->style.yaml = on;
         if (on)
             dg.cmd = 0;
         break;
-    case O_NSSEARCH:
+    case PL_NSSEARCH:
         dg_flag (l, DG_NSSEARCH, on);
         if (on) {
             dg_flag (l, DG_TRACE | DG_ROOT | DG_IDENTIFY | DG_STATS | DG_COMMENTS | DG_MORE | DG_AUTHORITY | DG_QUESTION, 0);
@@ -1012,7 +1012,7 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             dg.brief = 1;
         }
         break;
-    case O_TRACE:
+    case PL_TRACE:
         dg_flag (l, DG_TRACE, on);
         if (on) {
             dg_flag (l, DG_COMMENTS | DG_STATS | DG_MORE | DG_QUESTION, 0);
@@ -1024,7 +1024,7 @@ dg_plus_option (struct dn_lookup *l, const char *word)
                 l->edns = 0;
         }
         break;
-    case O_OPCODE:
+    case PL_OPCODE:
         if (!on) {
             l->opcode = 0;
             break;
@@ -1034,19 +1034,19 @@ dg_plus_option (struct dn_lookup *l, const char *word)
         if (l->opcode == 16)
             l->opcode = (int) dg_number (value, 15, "opcode", 10);
         break;
-    case O_QID: l->id = on ? (int) dg_number (value, 65535, "qid", 10) : -1; break;
-    case O_RETRY: l->tries = (int) dg_number (value, 100, "retries", 10) + 1; break;
-    case O_TRIES:
+    case PL_QID: l->id = on ? (int) dg_number (value, 65535, "qid", 10) : -1; break;
+    case PL_RETRY: l->tries = (int) dg_number (value, 100, "retries", 10) + 1; break;
+    case PL_TRIES:
         l->tries = (int) dg_number (value, 100, "tries", 10);
         if (!l->tries)
             l->tries = 1;
         break;
-    case O_TIMEOUT:
+    case PL_TIMEOUT:
         l->wait = (int) dg_number (value, 43200, "timeout", 10);
         if (!l->wait)
             l->wait = 1;
         break;
-    case O_SPLIT:
+    case PL_SPLIT:
         if (!on) {
             if (value)
                 dg_invalid (full);
@@ -1068,16 +1068,16 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             l->style.split = (int) size;
         }
         break;
-    case O_TCP:
+    case PL_TCP:
         l->tcp = on;
         l->tcp_given = 1;
         break;
-    case O_IDN:
-    case O_NOTHING:
+    case PL_IDN:
+    case PL_NOTHING:
         break;
-    case O_GONE:
+    case PL_GONE:
         dn_die (1, "+%s option no longer supported", o->name);
-    case O_ABSENT:
+    case PL_ABSENT:
         if (on)
             dn_die (1, "+%s is not supported", o->name);
         break;
