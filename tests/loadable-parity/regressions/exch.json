@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "exch",
+  "reference": "The same script runs with the exch of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Files, directories and refusals."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "exchange",
+      "kind": "parity",
+      "purpose": "Files and directories.",
+      "requires": [
+        "exch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\necho 1 > a; echo 2 > b; mkdir d; : > d/x\nt exch a b; cat a b; t exch a d; ls a; cat d; t exch a nosuch; t exch nosuch a; t exch b b; t exch; t exch a; t exch a b c; t exch -x; t exch . d\n"
+    }
+  ]
+}

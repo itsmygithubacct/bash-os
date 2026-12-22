@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "fadvise",
+  "reference": "The same script runs with the fadvise of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Each advice, ranges, descriptors and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "advice",
+      "kind": "parity",
+      "purpose": "Files and descriptors.",
+      "requires": [
+        "fadvise"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\necho x > f; exec 5< f\nfor a in normal sequential random noreuse willneeded dontneed bogus ''; do t fadvise -a \"$a\" f; done\nt fadvise; t fadvise f; t fadvise f f; t fadvise -d 5; t fadvise -d 5 f; t fadvise -d 77; t fadvise -d x; t fadvise -d -1; t fadvise nosuch; t fadvise -l 1K -o 1M f; t fadvise -l x f; t fadvise -o x f; t fadvise -x; t fadvise .\n"
+    }
+  ]
+}

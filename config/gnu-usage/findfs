@@ -1,0 +1,2 @@
+Usage:
+ findfs [options] {LABEL,UUID,PARTUUID,PARTLABEL}=<value>

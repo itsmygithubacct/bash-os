@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "mcookie",
+  "reference": "The same script runs with the mcookie of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, files, sizes and what -v says."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The number is random and masked.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "Options, files and messages.",
+      "requires": [
+        "mcookie"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nprintf hello > f\nc () { t mcookie \"$@\" | sed 's/^[0-9a-f]\\{32\\}$/NUMBER/'; }\nc; c -v; c -f f; c -v -f f; c -v -f f -f nosuch; c -v -m 3 -f f; c -m 3; c -m x; c -m 0 -v -f f; c -v -f /dev/zero; c -v -m 1K --file=/dev/zero; c -v -f -; c -x; c --bogus; c -f; c extra\n"
+    }
+  ]
+}

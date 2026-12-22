@@ -78,6 +78,12 @@ lastlog
 last
 lastb
 rtcwake
+waitpid
+exch
+fadvise
+isosize
+findfs
+mcookie
 mountpoint
 findmnt
 lscpu

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "findfs",
+  "reference": "The same script runs with the findfs of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, unknown tags and plain names."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "There are no devices with labels in the test.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "names",
+      "kind": "parity",
+      "purpose": "Tags that nothing has, and names without a tag.",
+      "requires": [
+        "findfs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt findfs; t findfs a b; t findfs -x; t findfs LABEL=nosuch; t findfs UUID=nosuch; t findfs PARTUUID=x; t findfs PARTLABEL=x; t findfs LABEL=; t findfs FOO=bar; t findfs /dev/null; t findfs nosuch; t findfs /a=b\n"
+    }
+  ]
+}

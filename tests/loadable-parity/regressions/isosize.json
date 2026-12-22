@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "isosize",
+  "reference": "The same script runs with the isosize of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Sizes, divisors, damaged and missing files."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "sizes",
+      "kind": "parity",
+      "purpose": "Files with a descriptor made here.",
+      "requires": [
+        "isosize"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nm () { head -c 32768 /dev/zero; printf '\\001CD001\\001'; head -c 73 /dev/zero; printf \"$1\"; head -c 40 /dev/zero; printf \"$2\"; head -c 1900 /dev/zero; }\nm '\\020\\001\\000\\000\\000\\000\\001\\020' '\\000\\010\\010\\000' > a; m '\\020\\001\\000\\000\\000\\000\\001\\021' '\\000\\010\\010\\001' > b; m '\\377\\377\\377\\377\\377\\377\\377\\377' '\\000\\010\\010\\000' > c\nhead -c 40000 /dev/zero > z; : > e; head -c 32780 a > s\nfor f in a b c z e s nosuch .; do t isosize $f; t isosize -x $f; done\nt isosize -d 2048 a; t isosize -d 3 a; t isosize -d 0 a; t isosize -d x a; t isosize -d -1 a; t isosize a a; t isosize nosuch e; t isosize; t isosize -y\nt isosize -x a b 2>&1 | sort\n"
+    }
+  ]
+}

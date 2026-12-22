@@ -43,6 +43,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `setarch`, `linux32`, `linux64`, `i386` and `x86_64`: run a program with another architecture or personality.
 - Command `choom`: show and set the score with which the kernel chooses processes when memory runs out.
 - Commands `ipcs` and `ipcrm`: show and remove message queues, shared memory and semaphores.
+- Command `mcookie`: make a random number for xauth.
+- Command `findfs`: find the device of a file system by label or UUID.
+- Command `isosize`: show the length of an ISO 9660 file system.
+- Command `fadvise`: tell the kernel how a file will be read, or drop it from the cache.
+- Command `exch`: exchange two files in one step.
+- Command `waitpid`: wait for the end of any processes.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.

@@ -546,7 +546,10 @@
     {
       "loadables": [
         "findmnt",
-        "rtcwake"
+        "rtcwake",
+        "isosize",
+        "findfs",
+        "mcookie"
       ],
       "kind": "cli",
       "packages": [
@@ -3244,6 +3247,18 @@
       "kind": "cli",
       "packages": [
         "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "waitpid",
+        "exch",
+        "fadvise"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

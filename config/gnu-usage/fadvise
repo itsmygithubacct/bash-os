@@ -1,0 +1,3 @@
+Usage:
+ fadvise [options] file
+ fadvise [options] --fd|-d file-descriptor

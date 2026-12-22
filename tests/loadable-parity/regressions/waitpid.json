@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "waitpid",
+  "reference": "The same script runs with the waitpid of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Ended and running processes, counts, timeouts and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Process numbers are masked.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "wait",
+      "kind": "parity",
+      "purpose": "Processes of this shell.",
+      "requires": [
+        "waitpid"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nm () { sed \"s/$p/PID/g\"; }\nsleep 0.2 & p=$!; t waitpid -v $p | m; t waitpid $p | m; t waitpid -e $p; t waitpid -ev $p | m\nsleep 3 & p=$!; t waitpid -t 0.1 $p; t waitpid -v -t 0.1 $p; t waitpid -c 2 $p; t waitpid -c 0 $p; t waitpid -c x $p; sleep 0.1 & q=$!; t waitpid -c 1 $p $q; kill $p\nt waitpid; t waitpid x; t waitpid 0; t waitpid -1; t waitpid -t x 1; t waitpid -x; t waitpid -c 1 -e 1; t waitpid 99999999999\n"
+    }
+  ]
+}
