@@ -52,8 +52,13 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "execute_cmd.h"
 
-extern pid_t dollar_dollar_pid;
+/* The standalone module may also be loaded by an unpatched shell. */
+extern sh_builtin_func_t *bashos_sole_builtin;
+extern int bashos_sole_depth;
+#pragma weak bashos_sole_builtin
+#pragma weak bashos_sole_depth
 
 #define BL_MAX_ITEMS 256
 
@@ -876,20 +881,16 @@ bl_fd_name_cmp (const void *a, const void *b)
     return lx < ly ? -1 : lx > ly;
 }
 
-/* lsof closes the descriptors above 2 that it inherits, so it never lists
-   itself for them. Here a subshell made to run the builtin, as in $(lsof -t
-   FILE), still has them. FDNAME of this process is such a copy when the
-   parent has the same file on the same number; one opened here is not. */
+/* Debian lsof closes descriptors above 2 at startup. Omit them only for
+   the process that stands for lsof. A shell continuing after the command
+   still owns its files, even if its parent has identical descriptors. */
 static int
-bl_fd_inherited (const char *fdname)
+bl_own_process (void)
 {
-    char path[80];
-    struct stat mine, parent;
-    if (strtol (fdname, NULL, 10) <= 2) return 0;
-    snprintf (path, sizeof path, "/proc/%ld/fd/%s", (long) getpid (), fdname);
-    if (stat (path, &mine) != 0) return 0;
-    snprintf (path, sizeof path, "/proc/%ld/fd/%s", (long) getppid (), fdname);
-    return stat (path, &parent) == 0 && mine.st_dev == parent.st_dev && mine.st_ino == parent.st_ino;
+    if (currently_executing_command && (currently_executing_command->flags & CMD_NO_FORK))
+        return 1;
+    return &bashos_sole_builtin && &bashos_sole_depth && bashos_sole_builtin &&
+           bashos_sole_builtin == this_shell_builtin && bashos_sole_depth == executing_builtin;
 }
 
 /* ---- matching -------------------------------------------------------- */
@@ -2168,12 +2169,11 @@ bl_process (bl_run *run, int pid)
     }
     closedir (d);
     if (n_names > 1) qsort (names, n_names, sizeof *names, bl_fd_name_cmp);
-    /* A subshell running this builtin, unless -p asks for it by number. */
-    int own_subshell = pid == (int) getpid () && pid != (int) dollar_dollar_pid && !by_pid;
+    int self = pid == (int) getpid () && bl_own_process ();
     for (size_t i = 0; i < n_names; i++) {
         if (!failed) {
             /* Skip the work for descriptors no selection can list. */
-            int skip = own_subshell && bl_fd_inherited (names[i]);
+            int skip = self && strtol (names[i], NULL, 10) > 2;
             if (!skip && !proc_ok && !o->n_items && !o->n_inet && !o->n_tcp_states
                 && !o->sel_unix && !o->sel_nfs && !o->have_link_sel) {
                 skip = 1;

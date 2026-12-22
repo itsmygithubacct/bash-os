@@ -22,8 +22,8 @@
 +        {
 +          const char *n = this_command_name;
 +          if (STREQN (n, "bash", 4) && n[4]) n += 4;
-+          /* ps is itself visible to process selection, even in scripts. */
-+          bashos_ps = STREQ (n, "ps");
++          /* Both ps and lsof can see the shell that waits for them. */
++          bashos_ps = STREQ (n, "ps") || STREQ (n, "lsof");
 +          if (bashos_ps)
 +            bashos_util = n;
 +          else if (interactive_shell || (cmdflags & CMD_NO_FORK))

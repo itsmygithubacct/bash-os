@@ -237,6 +237,15 @@
       "stderr": "empty"
     },
     {
+      "id": "substitution-private-descriptors",
+      "kind": "parity",
+      "purpose": "A final lsof closes descriptors above 2 even when opened inside the substitution or selected by PID. A shell that waits for lsof still holds its own files.",
+      "requires": ["lsof"],
+      "script": "rc=0\npids=$(exec 6>own; lsof -w -t own) || rc=$?\n[[ $rc == 1 && -z $pids ]]\nexec 7>held\nrc=0\npids=$(lsof -w -t -a -p \"$BASHPID\" held) || rc=$?\n[[ $rc == 1 && -z $pids ]]\nrows=$(echo \"$BASHPID\"; lsof -w -F pf held 6>held)\nreadarray -t f <<< \"$rows\"\n[[ ${#f[@]} == 5 && ${f[0]} != \"$$\" && ${f[2]} == f7 && ${f[4]} == f7 ]]\n[[ ${f[1]} == \"p$$\" && ${f[3]} == \"p${f[0]}\" || ${f[3]} == \"p$$\" && ${f[1]} == \"p${f[0]}\" ]]\necho holders-ok",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "r121-a2-005-own-stdout",
       "kind": "parity",
       "purpose": "r121-a2-005: descriptors 0 to 2 are still lsof's own, so in a subshell it lists itself once for the file that is its standard output. The PID is checked to be a number and removed before the tree compare.",

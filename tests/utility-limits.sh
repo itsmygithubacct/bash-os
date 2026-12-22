@@ -39,6 +39,13 @@ check 'another command follows in the substitution' "middle $xfsz"$'\n''status 0
   'ulimit -f 1; x=$(cp in big; echo "$?"); echo "middle $x"'
 check 'substitution with an EXIT trap' "trap $xfsz exit"$'\n''status 0' \
   'ulimit -f 1; x=$(trap "echo exit" EXIT; cp in big); echo "trap $? $x"'
+check 'lsof sees a continuing substitution even without a limit' 'status 0' \
+  'PATH=
+   exec 7>held
+   rows=$(echo "$BASHPID"; lsof -w -t held; echo done) || exit 1
+   readarray -t p <<< "$rows"
+   [[ ${#p[@]} == 4 && ${p[0]} != "$$" && ${p[3]} == done ]] || exit 1
+   [[ ${p[1]} == "$$" && ${p[2]} == "${p[0]}" || ${p[2]} == "$$" && ${p[1]} == "${p[0]}" ]]'
 check 'small output is untouched' $'3\n1\n2\nstatus 0' 'ulimit -f 1; seq 3 | tail -1; x=$(seq 2); echo "$x"'
 check 'variables set by a builtin stay' $'set\nstatus 0' 'ulimit -f 1; mktemp -v V -p . >/dev/null; echo "${V:+set}"'
 check 'cd and shell builtins act on the shell' $'/\nstatus 0' 'ulimit -f 1; cd /; pwd'
