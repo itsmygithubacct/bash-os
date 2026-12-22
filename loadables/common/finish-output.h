@@ -32,9 +32,15 @@ static void (*bos_output_main) (int, char **);
 static struct sigaction bos_output_pipe;
 static char bos_output_space[1 << 16];
 
+/* The shell's; a module can be loaded into one without it. */
+extern int bashos_stdout_errors_apart __attribute__ ((weak));
+
 static inline void
 bos_output_start (int argc, char **argv)
 {
+    /* util-linux programs do not write their output before a message. */
+    if (&bashos_stdout_errors_apart)
+        bashos_stdout_errors_apart = 1;
     if (bos_output_pipe.sa_handler == SIG_DFL)
         signal (SIGPIPE, SIG_DFL);
     /* The shell writes line by line, which would hide why a write failed. */

@@ -8,7 +8,7 @@
  #define NEED_SH_SETLINEBUF_DECL
  #define NEED_CLOCK_FUNCS_DECL
  #define NEED_TIMEVAL_FUNCS_DECL
-@@ -5550,6 +5551,142 @@
+@@ -5550,6 +5551,147 @@
    return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
  }
  
@@ -58,13 +58,18 @@
 +}
 +
 +/* A program that reports errors through gnulib's error () writes its
-+   standard output first; the others here do not. */
++   standard output first; the others here do not, and neither does a
++   command in a process of its own that sets this (finish-output.h). */
++int bashos_stdout_errors_apart = 0;
++
 +void
 +bashos_stdout_error (void)
 +{
 +  static const char *const apart[] = { "sed", "awk", "nawk", "mawk", 0 };
 +  int i;
 +
++  if (bashos_stdout_errors_apart)
++    return;
 +  for (i = 0; this_command_name && apart[i]; i++)
 +    if (STREQ (this_command_name, apart[i]))
 +      return;
