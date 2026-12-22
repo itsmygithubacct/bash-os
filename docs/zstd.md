@@ -26,7 +26,9 @@ and symlinks in the subdirectories it would create.
 
 With `--filelist FILE` or `--filelist=FILE`, inputs named in FILE follow
 all explicit operands. Each line supplies one literal filename. In a list,
-`-` is a filename. On the command line, it selects standard input.
+`-` is a filename. On the command line, it selects standard input before
+`--` and names a file after it. `zstdgrep` passes operands as literal
+filenames. To search stdin, omit the file operand.
 
 Testing checks the same frames and discards the decoded bytes.
 `--no-check` ignores the Zstandard content checksum. Other formats keep

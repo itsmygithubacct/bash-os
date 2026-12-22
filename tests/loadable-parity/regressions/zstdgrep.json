@@ -6,7 +6,8 @@
     "zstdgrep prints the matching line from a zstd file and exits 0.",
     "Matching options, several files, file names, context, standard input and uncompressed files.",
     "Statuses for no pattern, a refused option, a missing file and damaged input.",
-    "Search mixed streams, ordinary files and damaged input through zstdcat."
+    "Search mixed streams, ordinary files and damaged input through zstdcat.",
+    "Decompress a literal dash filename through zstdcat."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os.",
@@ -61,6 +62,18 @@
       ],
       "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\ncat gzip xz lzma lz4 zstd > mixed\nzstdgrep -in -e HIT mixed lzma gzip lz4 xz\nzstdgrep -c hit <mixed\nhead -c -1 lz4 > short\ns=0; zstdgrep hit short missing mixed || s=$?\necho \"$s\"",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "dash-input-name",
+      "kind": "parity",
+      "purpose": "A file operand is read literally. Only the no-operand form selects the pipe.",
+      "requires": [
+        "zstdgrep",
+        "rm"
+      ],
+      "script": "printf 'match file\\n' | /usr/bin/zstd -qc --format=gzip > ./-\nprintf 'match pipe\\n' | /usr/bin/zstd -qc --format=xz > stream\nzstdgrep match < stream\nzstdgrep -H match - < stream\nrm ./-\nzstdgrep match - < stream",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

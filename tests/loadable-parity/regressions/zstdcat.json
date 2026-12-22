@@ -20,7 +20,8 @@
     "Complete standard and skippable magic bytes select strict decoding, even with force pass-through enabled. Incomplete bodies, next-frame headers and skippable payloads fail; later operands are still processed.",
     "Supported skippable and complete empty frames produce no raw bytes and can precede a normal frame.",
     "-V, a bad option, -t and -o without a report.",
-    "Select the decoder at every frame and pass through only an unrecognized tail."
+    "Select the decoder at every frame and pass through only an unrecognized tail.",
+    "Distinguish stdin from a literal dash operand following --."
   ],
   "exclusions": [
     "A decoder frame advertising a window above the documented 128 MiB limit is deferred because exercising it may allocate more than 128 MiB; the required future VM and independent fixture are specified below.",
@@ -260,6 +261,18 @@
       ],
       "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\nfor fmt in gzip xz lzma lz4; do\n  head -c 5 \"$fmt\" > short\n  s=0; zstdcat short gzip || s=$?; echo \"$fmt=$s\"\ndone",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "literal-dash",
+      "kind": "parity",
+      "purpose": "Read stdin, the file called dash, and other operands in order.",
+      "requires": [
+        "zstdcat",
+        "rm"
+      ],
+      "script": "printf 'file\\n' | /usr/bin/zstd -qc --format=gzip > ./-\nprintf 'pipe\\n' | /usr/bin/zstd -qc --format=xz > stream\nzstdcat - -- - stream < stream\nrm ./-\nzstdcat -- - < stream",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

@@ -124,7 +124,7 @@ static int zs_stdin_input;          /* standard input is one of them */
 /* Standard streams as zstd names them. */
 #define ZS_STDIN "/*stdin*\\"
 #define ZS_STDOUT "/*stdout*\\"
-/* Only a command-line dash denotes stdin. File lists may name a file
+/* A dash before -- denotes stdin. File lists and -- may name a file
    literally called "-", so identify stdin by pointer. */
 static char zs_stdin_arg[] = ZS_STDIN;
 
@@ -1825,7 +1825,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   /* Options count wherever they are, up to "--". The operands go into a
      list of their own, which the next run reuses. */
   static const char **words;
-  int nwords = 1, nops = 0, nlists = 0;
+  int nwords = 1, nops = 0, nlists = 0, literal = INT_MAX;
   for (l = list; l; l = l->next) nwords++;
   const char **more = realloc (words, (size_t) nwords * sizeof *words);
   if (!more) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
@@ -1836,6 +1836,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (w[0] != '-' || w[1] == 0) { words[nops++] = l->word->word; continue; }
       if (strcmp (w, "--") == 0)
         {
+          literal = nops;
           while ((l = l->next)) words[nops++] = l->word->word;
           break;
         }
@@ -2036,7 +2037,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   for (int i = 0; i < nops; i++)
     {
       struct stat ls, fs; const char *w = words[i];
-      int is_stdin = !strcmp (w, "-"), r;
+      int is_stdin = i < literal && !strcmp (w, "-"), r;
       if (!o.force && !is_stdin && lstat (w, &ls) == 0 && S_ISLNK (ls.st_mode)
           && !(stat (w, &fs) == 0 && S_ISFIFO (fs.st_mode)))
         {

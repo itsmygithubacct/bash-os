@@ -25,7 +25,8 @@
     "Strip suffixes independently of the decoder. Derive flat output names from the last path component.",
     "Mirror source paths when decoding into a separate tree.",
     "Append literal filenames from --filelist after explicit operands and check list read failures.",
-    "Select an output format while recognizing all supported input formats in decode and test modes."
+    "Select an output format while recognizing all supported input formats in decode and test modes.",
+    "Treat a dash after -- like any other filename."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -689,6 +690,17 @@
         "cmp"
       ],
       "script": "/usr/bin/head -c 400000 /dev/zero > many\nfor fmt in gzip xz lzma lz4; do\n  zstd -c --no-check --format=\"$fmt\" many | /usr/bin/zstd -dc > check\n  cmp many check\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "dash-after-options",
+      "kind": "parity",
+      "purpose": "Decode a literal dash and then stdin to distinguish the two inputs.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf named | /usr/bin/zstd -qc --format=lz4 > ./-\nprintf piped | /usr/bin/zstd -qc --format=gzip > stream\nzstd -dc -- - < stream\nzstd -dc - < stream",
       "expected_status": 0,
       "stderr": "empty"
     }
