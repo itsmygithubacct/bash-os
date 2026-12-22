@@ -52,7 +52,14 @@ static int tar_remote_archive(const char *archive)
 
 /* A name or -C operand; on create each name takes the --exclude options and
    the --recursion/--no-recursion setting given before it (GNU positional). */
-struct tar_arg { const char *text; int directory; size_t nexcludes; int no_recurse; };
+enum { TAR_NAME, TAR_DIRECTORY, TAR_EXCLUDE, TAR_LIST, TAR_EXCLUDE_LIST };
+enum { TAR_NULL = 1, TAR_VERBATIM = 2, TAR_NO_UNQUOTE = 4 };
+struct tar_arg {
+    const char *text;
+    int kind;
+    size_t nexcludes;
+    int no_recurse, unanchored, wildcards, exclude_flags, flags;
+};
 
 /* NAME has a ".." component. */
 static int tar_has_dotdot(const char *name)
@@ -161,6 +168,161 @@ static int tar_buf(char **b, size_t *len, size_t *cap, const char *s, size_t n)
         *b = p; *cap = nc;
     }
     memcpy(*b + *len, s, n); *len += n; (*b)[*len] = 0;
+    return 0;
+}
+
+/* Keep list storage until the last member has been processed, just as for
+   names from WORD_LIST. Expansion happens after checking the operation:
+   an invalid invocation must not first consume standard input. */
+struct tar_file_list {
+    struct tar_file_list *next;
+    const char *from;
+    dev_t dev;
+    ino_t ino;
+    char *data;
+};
+
+struct tar_expansion {
+    struct tar_file_list *lists;
+    struct tar_arg *v;
+    size_t len, cap;
+    int error, stdin_used, conflict;
+};
+
+static int tar_push_arg(struct tar_expansion *x, struct tar_arg a)
+{
+    if (x->len == x->cap) {
+        size_t cap = x->cap ? x->cap * 2 : 32;
+        struct tar_arg *v = reallocarray(x->v, cap, sizeof *v);
+        if (!v) { builtin_error("out of memory"); return -1; }
+        x->v = v; x->cap = cap;
+    }
+    x->v[x->len++] = a;
+    return 0;
+}
+
+static void tar_unquote(char *name)
+{
+    char *q = name;
+    for (char *p = name; *p; p++) {
+        if (*p == '\\' && p[1]) {
+            const char *keys = "abfnrtv\\", *k = strchr(keys, p[1]);
+            if (k) { *q++ = "\a\b\f\n\r\t\v\\"[k - keys]; p++; continue; }
+            if (p[1] >= '0' && p[1] <= '7') {
+                int value = 0;
+                for (int i = 0; i < 3 && p[1] >= '0' && p[1] <= '7'; i++) value = value * 8 + *++p - '0';
+                *q++ = value; continue;
+            }
+        }
+        *q++ = *p;
+    }
+    *q = 0;
+}
+
+/* Recognize only positional list directives here. A file list is not a
+   second command line and cannot change the operation or archive. */
+static char *tar_directive(char *p, const char *longname, char opt)
+{
+    size_t n = strlen(longname);
+    if (opt && p[0] == '-' && p[1] == opt) p += 2;
+    else if (!strncmp(p, longname, n) && (p[n] == '=' || p[n] == ' ' || p[n] == '\t'))
+        p += n + (p[n] == '=');
+    else return NULL;
+    return p + strspn(p, " \t");
+}
+
+static int tar_expand_list(struct tar_expansion *x, struct tar_arg arg, const char *from, unsigned depth)
+{
+    const char *file = arg.text;
+    int exclude = arg.kind == TAR_EXCLUDE_LIST, standard = !strcmp(file, "-");
+    if (standard && x->stdin_used) {
+        x->conflict = 1;
+        builtin_error("Options '-%c' and '-%c' both want standard input", x->stdin_used, exclude ? 'X' : 'T');
+        fputs(TAR_TRY, stderr); return -1;
+    }
+    if (standard) x->stdin_used = exclude ? 'X' : 'T';
+    if (depth >= 64) { builtin_error("%s: too many nested file lists", file); return -1; }
+    FILE *f = standard ? stdin : fopen(file, "rb");
+    struct stat st;
+    if (!f || fstat(fileno(f), &st)) {
+        builtin_error(exclude ? "%s: %s" : "%s: Cannot stat: %s", bashos_pax_tar_name(file, BASHOS_QUOTE_ESCAPE), strerror(errno));
+        if (f && !standard) fclose(f);
+        return -1;
+    }
+    for (struct tar_file_list *l = x->lists; l && !exclude; l = l->next) {
+        if (l->from && l->dev == st.st_dev && l->ino == st.st_ino) {
+            builtin_error("%s: file list requested from %s already read from %s", file, from, l->from);
+            x->error = 1;
+            if (!standard) fclose(f);
+            return 0;
+        }
+    }
+    struct tar_file_list *l = calloc(1, sizeof *l);
+    if (!l) { if (!standard) fclose(f); builtin_error("out of memory"); return -1; }
+    l->next = x->lists; x->lists = l;
+    l->dev = st.st_dev; l->ino = st.st_ino; l->from = exclude ? NULL : from;
+    char buf[8192];
+    size_t len = 0, cap = 0, n;
+    int failed = 0;
+    while ((n = fread(buf, 1, sizeof buf, f))) {
+        if (tar_buf(&l->data, &len, &cap, buf, n)) { failed = 1; break; }
+    }
+    if (ferror(f)) failed = 1;
+    if (!standard && fclose(f)) failed = 1;
+    if (failed) { builtin_error("%s: Cannot read: %s", file, strerror(errno)); return -1; }
+
+    int nul = !exclude && (arg.flags & TAR_NULL);
+    size_t num = 0;
+    for (size_t at = 0; at < len; ) {
+        char *line = l->data + at;
+        num++;
+        size_t size = nul ? strlen(line) : strcspn(line, "\n");
+        at += size;
+        if (at < len && !nul && !l->data[at] && !exclude) {
+            builtin_error("%s: file name read contains nul character", file);
+            nul = 1;
+        }
+        l->data[at++] = 0;
+        if (!*line) continue;
+        struct tar_arg a = arg;
+        a.kind = exclude ? TAR_EXCLUDE : TAR_NAME;
+        a.text = line;
+        if (!exclude && !nul && !(arg.flags & TAR_VERBATIM)) {
+            char *p = line + strspn(line, " \t");
+            if (*p == '-') {
+                char *value;
+                if ((value = tar_directive(p, "--directory", 'C')) && *value) {
+                    a.kind = TAR_DIRECTORY; a.text = value;
+                } else if ((value = tar_directive(p, "--exclude", 0))) {
+                    a.kind = TAR_EXCLUDE; a.text = value;
+                } else if ((value = tar_directive(p, "--files-from", 'T')) && *value) {
+                    a.text = value;
+                    if (tar_expand_list(x, a, file, depth + 1)) return -1;
+                    continue;
+                } else if ((value = tar_directive(p, "--exclude-from", 'X')) && *value) {
+                    a.kind = TAR_EXCLUDE_LIST; a.text = value;
+                    if (tar_expand_list(x, a, file, depth + 1)) return -1;
+                    continue;
+                } else {
+                    if (!strcmp(p, "--no-recursion")) arg.no_recurse = 1;
+                    else if (!strcmp(p, "--recursion")) arg.no_recurse = 0;
+                    else if (!strcmp(p, "--verbatim-files-from")) arg.flags |= TAR_VERBATIM;
+                    else if (!strcmp(p, "--no-unquote")) arg.flags |= TAR_NO_UNQUOTE;
+                    else if (!strcmp(p, "--unquote")) arg.flags &= ~TAR_NO_UNQUOTE;
+                    else if (!strcmp(p, "--wildcards")) arg.wildcards = 1;
+                    else if (!strcmp(p, "--no-wildcards")) arg.wildcards = 0;
+                    else if (!strcmp(p, "--null")) arg.flags |= TAR_NULL;
+                    else if (!strcmp(p, "--no-null")) arg.flags &= ~TAR_NULL;
+                    else if (strcmp(p, "--")) {
+                        builtin_error("%s:%zu: unrecognized option", file, num);
+                        x->error = 1;
+                    }
+                    continue;
+                }
+            } else if (!(arg.flags & TAR_NO_UNQUOTE)) tar_unquote(line);
+        }
+        if (tar_push_arg(x, a)) return -1;
+    }
     return 0;
 }
 
@@ -888,7 +1050,7 @@ static int tar_concat(struct tar_edit *e, const struct tar_arg *args, size_t use
 {
     for (size_t i = 0; i < used; i++) {
         const char *name = args[i].text;
-        if (args[i].directory) {
+        if (args[i].kind == TAR_DIRECTORY) {
             if (chdir(name)) {
                 builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(name, BASHOS_QUOTE_ESCAPE), strerror(errno));
                 builtin_error("Error is not recoverable: exiting now"); return -1;
@@ -975,16 +1137,12 @@ int tar_builtin(WORD_LIST *list)
 {
     size_t count = 0;
     for (WORD_LIST *p = list; p; p = p->next) count++;
-    struct tar_arg *args = calloc(count + 1, sizeof *args);
-    const char **members = calloc(count + 1, sizeof *members);
-    unsigned char *member_unanchored = calloc(count + 1, 1);
-    unsigned char *member_wildcards = calloc(count + 1, 1);
-    const char **excludes = calloc(count + 3, sizeof *excludes);
-    unsigned char *exclude_anchored = calloc(count + 3, 1);
-    if (!args || !members || !excludes || !member_unanchored || !member_wildcards || !exclude_anchored) {
-        free(args); free(members); free(excludes); free(member_unanchored); free(member_wildcards); free(exclude_anchored);
-        builtin_error("out of memory"); return 2;
-    }
+    struct tar_arg *args = calloc(count + 3, sizeof *args);
+    if (!args) { builtin_error("out of memory"); return 2; }
+    struct tar_expansion expanded = {0};
+    const char **members = NULL, **excludes = NULL;
+    unsigned char *member_unanchored = NULL, *member_wildcards = NULL, *exclude_anchored = NULL;
+    int list_flags = 0, lists = 0;
     size_t exclude_count = 0; int backups = 0;
     int absolute_names = 0;
     int occurrence_set = 0, quiet_zero = 0;
@@ -1020,11 +1178,14 @@ int tar_builtin(WORD_LIST *list)
     for (; list; list = list->next) {
         const char *w = list->word->word, *opts = NULL, *value = NULL;
         char value_option = 0;
+        struct tar_arg arg = { .no_recurse = no_recurse, .unanchored = names_unanchored,
+            .wildcards = read_options.wildcards, .exclude_flags = excludes_anchored | excludes_literal,
+            .flags = list_flags };
         int old_style = first && *w && w[0] != '-';
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -1240,9 +1401,9 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--exclude-backups")) {
             if (!backups) {
                 backups = 1;
-                excludes[exclude_count++] = "*~";
-                excludes[exclude_count++] = ".#*";
-                excludes[exclude_count++] = "#*#";
+                args[used++] = (struct tar_arg){ "*~", TAR_EXCLUDE };
+                args[used++] = (struct tar_arg){ ".#*", TAR_EXCLUDE };
+                args[used++] = (struct tar_arg){ "#*#", TAR_EXCLUDE };
             }
             continue;
         }
@@ -1260,8 +1421,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--exclude") || !strncmp(w, "--exclude=", 10))) {
             if (w[9] == '=') value = w + 10;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            exclude_anchored[exclude_count] = (unsigned char)(excludes_anchored | excludes_literal);
-            excludes[exclude_count++] = value; continue;
+            arg.kind = TAR_EXCLUDE; arg.text = value; args[used++] = arg; continue;
         }
         else if (!end_options && (!strcmp(w, "--transform") || !strcmp(w, "--xform") ||
                                   !strncmp(w, "--transform=", 12) || !strncmp(w, "--xform=", 8))) {
@@ -1301,11 +1461,18 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--add-file") || !strncmp(w, "--add-file=", 11))) {
             if (w[10] == '=') value = w + 11;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            args[used++] = (struct tar_arg){value, 0, exclude_count, no_recurse};
-            member_unanchored[member_count] = (unsigned char)names_unanchored;
-            member_wildcards[member_count] = (unsigned char)read_options.wildcards;
-            members[member_count++] = value; continue;
+            arg.text = value; args[used++] = arg; member_count++; continue;
         }
+        else if (!end_options && !strcmp(w, "--null")) { list_flags |= TAR_NULL; continue; }
+        else if (!end_options && !strcmp(w, "--no-null")) { list_flags &= ~(TAR_NULL | TAR_VERBATIM); continue; }
+        else if (!end_options && !strcmp(w, "--verbatim-files-from")) { list_flags |= TAR_VERBATIM; continue; }
+        else if (!end_options && !strcmp(w, "--no-verbatim-files-from")) { list_flags &= ~TAR_VERBATIM; continue; }
+        else if (!end_options && !strcmp(w, "--no-unquote")) { list_flags |= TAR_NO_UNQUOTE; continue; }
+        else if (!end_options && !strcmp(w, "--unquote")) { list_flags &= ~TAR_NO_UNQUOTE; continue; }
+        else if (!end_options && !strcmp(w, "--files-from")) opts = "T";
+        else if (!end_options && !strcmp(w, "--exclude-from")) opts = "X";
+        else if (!end_options && !strncmp(w, "--files-from=", 13)) { value_option = 'T'; value = w + 13; }
+        else if (!end_options && !strncmp(w, "--exclude-from=", 15)) { value_option = 'X'; value = w + 15; }
         else if (!end_options && !strcmp(w, "--file")) opts = "f";
         else if (!end_options && !strcmp(w, "--directory")) opts = "C";
         else if (!end_options && !strncmp(w, "--file=", 7)) { value_option = 'f'; value = w + 7; }
@@ -1338,6 +1505,7 @@ int tar_builtin(WORD_LIST *list)
                 "--verbose", "--verify", "--touch", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
                 "--no-recursion", "--wildcards", "--no-wildcards", "--anchored", "--no-anchored", "--ignore-zeros", "--absolute-names", "--sparse",
+                "--null", "--no-null", "--verbatim-files-from", "--no-verbatim-files-from", "--unquote", "--no-unquote",
                 "--acls", "--no-acls", "--delete", "--help", "--version", NULL };
             for (int i = 0; eq && plain[i]; i++)
                 if (strlen(plain[i]) == (size_t)(eq - w) && !strncmp(plain[i], w, (size_t)(eq - w))) {
@@ -1378,7 +1546,7 @@ int tar_builtin(WORD_LIST *list)
                 else if (*opts == 'S') writer.sparse = 1;
                 else if (*opts == 'h') writer.dereference = read_options.dereference = 1;
                 else if (*opts == 'm') read_options.fresh_mtime = 1;
-                else if (*opts == 'f' || *opts == 'C' || *opts == 'H' || *opts == 'g' || *opts == 'N' || *opts == 'b' || *opts == 'I') {
+                else if (strchr("TXfCHgNbI", *opts)) {
                     char option = *opts;
                     if (!old_style && opts[1]) { value = opts + 1; opts += strlen(opts) - 1; }
                     else if (!(list = list->next)) {
@@ -1400,23 +1568,29 @@ int tar_builtin(WORD_LIST *list)
                     else if (option == 'g') { incr.listed = 1; incr.snapshot = value; }
                     else if (option == 'N') { if (tar_newer_date(&newer, "--after-date", value, 0) < 0) { rc = 2; goto done; } }
                     else if (option == 'H') { if (tar_set_format(&writer, value) < 0) { rc = 2; goto done; } }
-                    else args[used++] = (struct tar_arg){value, 1};
+                    else {
+                        arg.text = value;
+                        arg.kind = option == 'C' ? TAR_DIRECTORY : option == 'T' ? TAR_LIST : TAR_EXCLUDE_LIST;
+                        if (option == 'T') lists++;
+                        args[used++] = arg;
+                    }
                 } else { bad = w; bad_char = *opts; goto invalid_short; }
             }
         } else if (value_option == 'f') { archive = value; archive_set++; }
-        else if (value_option == 'C') args[used++] = (struct tar_arg){value, 1};
         else {
-            args[used++] = (struct tar_arg){w, 0, exclude_count, no_recurse};
-            member_unanchored[member_count] = (unsigned char)names_unanchored;
-            member_wildcards[member_count] = (unsigned char)read_options.wildcards;
-            members[member_count++] = w;
+            arg.text = value_option ? value : w;
+            if (value_option == 'C') arg.kind = TAR_DIRECTORY;
+            else if (value_option == 'T') { arg.kind = TAR_LIST; lists++; }
+            else if (value_option == 'X') arg.kind = TAR_EXCLUDE_LIST;
+            else member_count++;
+            args[used++] = arg;
         }
     }
     if (!mode) {
         builtin_error("You must specify one of the '-Acdtrux', '--delete' or '--test-label' options");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
-    if (mode == 'c' && !member_count) {
+    if (mode == 'c' && !member_count && !lists) {
         builtin_error("Cowardly refusing to create an empty archive");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
@@ -1427,7 +1601,7 @@ int tar_builtin(WORD_LIST *list)
     int writing = mode == 'c' || adding;
     int editing = adding || mode == 'A' || mode == 'D';
     if (!read_options.occurrence) occurrence_set = 0;
-    if (occurrence_set && !member_count) {
+    if (occurrence_set && !member_count && !lists) {
         builtin_error("--occurrence is meaningless without a file list");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
@@ -1537,6 +1711,41 @@ int tar_builtin(WORD_LIST *list)
     if (mode == 'd' && (read_options.to_stdout || read_options.to_command)) goto invalid;
     if (read_options.to_command && mode != 'x' && !editing) goto invalid;
     if (read_options.to_command) read_options.to_stdout = 0;
+    if (!strcmp(archive, "-") && (mode == 't' || mode == 'x' || mode == 'd'))
+        expanded.stdin_used = 'f';
+    for (size_t i = 0; i < used; i++) {
+        if (args[i].kind == TAR_LIST || args[i].kind == TAR_EXCLUDE_LIST) {
+            if (tar_expand_list(&expanded, args[i], "command line", 0)) {
+                if (!expanded.conflict) builtin_error("Error is not recoverable: exiting now");
+                rc = 2; goto done;
+            }
+        } else if (tar_push_arg(&expanded, args[i])) { rc = 2; goto done; }
+    }
+    free(args); args = expanded.v; expanded.v = NULL;
+    members = calloc(expanded.len + 1, sizeof *members);
+    member_unanchored = calloc(expanded.len + 1, 1);
+    member_wildcards = calloc(expanded.len + 1, 1);
+    excludes = calloc(expanded.len + 1, sizeof *excludes);
+    exclude_anchored = calloc(expanded.len + 1, 1);
+    if (!members || !member_unanchored || !member_wildcards || !excludes || !exclude_anchored) {
+        builtin_error("out of memory"); rc = 2; goto done;
+    }
+    member_count = used = 0;
+    for (size_t i = 0; i < expanded.len; i++) {
+        struct tar_arg a = args[i];
+        if (a.kind == TAR_EXCLUDE) {
+            exclude_anchored[exclude_count] = a.exclude_flags;
+            excludes[exclude_count++] = a.text;
+            continue;
+        }
+        if (a.kind == TAR_NAME) {
+            member_unanchored[member_count] = a.unanchored;
+            member_wildcards[member_count] = a.wildcards;
+            members[member_count++] = a.text;
+        }
+        a.nexcludes = exclude_count;
+        args[used++] = a;
+    }
     read_options.no_recurse = no_recurse;
     read_options.archive = archive;
     read_options.excludes = excludes; read_options.nexcludes = exclude_count;
@@ -1709,9 +1918,8 @@ int tar_builtin(WORD_LIST *list)
         }
         writer.verbose_out = verbose ? (!strcmp(archive, "-") ? stderr : stdout) : NULL;
         writer.verbose_level = verbose; writer.quoting = read_options.quoting; writer.ugswidth = 19;
-        int warned = 0, member_failed = 0, names = 0;
-        for (size_t i = 0; i < used; i++) names += !args[i].directory;
-        writer.many_names = names > 1;
+        int warned = 0, member_failed = 0;
+        writer.many_names = member_count > 1;
         if (incremental_create) {
             if (incr.listed) tar_dump_start(&incr.start);
             /* --level=0 makes a full dump whatever the snapshot holds. */
@@ -1720,7 +1928,7 @@ int tar_builtin(WORD_LIST *list)
             }
         }
         for (size_t i = 0; i < used; i++) {
-            if (args[i].directory) {
+            if (args[i].kind == TAR_DIRECTORY) {
                 if (chdir(args[i].text)) {
                     builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(args[i].text, BASHOS_QUOTE_ESCAPE), strerror(errno));
                     builtin_error("Error is not recoverable: exiting now"); rc = 2;
@@ -1807,18 +2015,18 @@ int tar_builtin(WORD_LIST *list)
         /* A -C after a member operand applies to the operands that follow it:
            the reader then changes directory for each member. */
         int positional = 0;
-        for (size_t i = 1; i < used; i++) if (args[i].directory && !args[i-1].directory) positional = 1;
+        for (size_t i = 1; i < used; i++) if (args[i].kind == TAR_DIRECTORY && args[i-1].kind == TAR_NAME) positional = 1;
         if (positional) {
             dirs.v = calloc(used + 1, sizeof *dirs.v);
             member_dirs = calloc(member_count + 1, sizeof *member_dirs);
             if (!dirs.v || !member_dirs) { builtin_error("out of memory"); rc = 2; goto done; }
             dirs.v[ndirs++] = (struct bashos_pax_dir){ ".", saved, -1 };
             for (size_t i = 0, m = 0; i < used; i++) {
-                if (args[i].directory) dirs.v[ndirs++] = (struct bashos_pax_dir){ args[i].text, -1, -1 };
+                if (args[i].kind == TAR_DIRECTORY) dirs.v[ndirs++] = (struct bashos_pax_dir){ args[i].text, -1, -1 };
                 else member_dirs[m++] = ndirs - 1;
             }
             read_options.dirs = &dirs; read_options.member_dirs = member_dirs;
-        } else for (size_t i = 0; i < used; i++) if (args[i].directory && chdir(args[i].text)) {
+        } else for (size_t i = 0; i < used; i++) if (args[i].kind == TAR_DIRECTORY && chdir(args[i].text)) {
             builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(args[i].text, BASHOS_QUOTE_ESCAPE), strerror(errno));
             builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
         }
@@ -1904,6 +2112,14 @@ missing_long:
     builtin_error("option '%.*s' requires an argument", (int)strcspn(bad, "="), bad); fputs(TAR_TRY, stderr); rc = 64;
 done:
     tar_edit_clear(&edit);
+    if (expanded.error && rc < 2) {
+        builtin_error("Exiting with failure status due to previous errors"); rc = 2;
+    }
+    free(expanded.v);
+    while (expanded.lists) {
+        struct tar_file_list *next = expanded.lists->next;
+        free(expanded.lists->data); free(expanded.lists); expanded.lists = next;
+    }
     free(derived_top);
     tar_incr_free(&incr);
     bashos_pax_write_clear(&writer);
@@ -1952,6 +2168,7 @@ char *tar_doc[] = {
     "lzop, and .Z or .taZ runs compress. .z and .taz are not compress. A name without",
     "one of those suffixes keeps an explicit compressor, or is stored uncompressed.",
     "--use-compress-program=COMMAND runs COMMAND to write an archive and COMMAND -d to read one.",
+    "-T/--files-from=LIST reads names, --null uses NUL separators, -X/--exclude-from=LIST reads exclusions.",
     "-W/--verify compares the completed archive with files on disk.",
     "-r/--append adds files and directory trees, including further copies of existing names.",
     "-u/--update adds a member if it is absent or newer than every copy already stored.",

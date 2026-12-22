@@ -24,7 +24,8 @@
     "Append with short, long and traditional syntax. Check duplicate names, positional directory changes, archive formats and safety on failure.",
     "Update compares all versions by modification time, including PAX fractions, and descends through archived directories.",
     "Repeated names and transformed stored names are matched against pending update operands.",
-    "Verify named uncompressed archives after writing, including old members on update."
+    "Verify named uncompressed archives after writing, including old members on update.",
+    "File lists for append, update, join and deletion with NUL or newline separators and positional directory changes."
   ],
   "exclusions": [
     "Sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
@@ -1730,6 +1731,44 @@
         "tar"
       ],
       "script": "echo a > a\ntar -Wrf - a || echo \"status=$?\"\ntar --verify -uzf A a || echo \"status=$?\"\ntar -cWf - a || echo \"status=$?\"\ntar -Wtf A || echo \"status=$?\"\ntar -r --verify=1 -f A a || echo \"status=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "edit-files-from",
+      "kind": "parity",
+      "purpose": "-T reads names in place, honors -C inside lists and processes an empty list. The -X patterns apply to subsequent operands.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "rm",
+        "touch"
+      ],
+      "script": "mkdir d; echo a > a; echo b > b; echo sub > d/sub\nprintf 'a\\n-C d\\nsub\\n' > list\ntar rfT X list\nprintf 'a\\nb\\n' | tar -uf X --files-from=-\ntar tf X\nprintf 'a\\n' > exclude; printf 'a\\nb\\n' > list\ntar -rf X -X exclude -Tlist\ntar -tf X\ntar --delete -f X --files-from=list\ntar tf X\n: > empty; tar -cf Y -T empty; tar tf Y\necho X > files; tar -Af Y -T files; tar tf Y\nrm X Y",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "edit-null-list",
+      "kind": "parity",
+      "purpose": "NUL separators and verbatim mode keep option-like names, backslashes, whitespace and embedded newlines literal.",
+      "requires": [
+        "tar",
+        "rm"
+      ],
+      "script": "echo a > '-file'; echo b > ' a '; echo c > $'one\\ntwo';echo d > 'with space'\nprintf '%s\\0' '-file' ' a ' $'one\\ntwo' | tar -rf ar --null -T -\nprintf '%s\\n' '-file' >literal;tar -uf ar --verbatim-files-from -T literal\nprintf '%s\\n' 'with\\040space' >quoted;tar -rf ar --null --no-null -Tquoted\ntar tf ar; tar -xOf ar; rm ar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "file-list-errors",
+      "kind": "parity",
+      "purpose": "Conflicting stdin requests, missing lists, unknown directives and missing option arguments have distinct diagnostics.",
+      "requires": [
+        "tar",
+        "rm"
+      ],
+      "script": "echo a > a; printf 'a\\n--bad\\n' > list\ntar -rf T -T list || echo \"rc=$?\"\ntar -rf T -T missing || echo \"rc=$?\"\ntar -uf T --files-from || echo \"rc=$?\"\ntar -rf T -X missing || echo \"rc=$?\"\ntar -rf T -T - -T - || echo \"rc=$?\"\ntar -tf - -T - || echo \"rc=$?\"\ntar -tf T; rm T",
       "expected_status": 0,
       "stderr": "exact"
     }

@@ -390,6 +390,11 @@ file against all stored copies. It adds missing files and files newer than
 all their copies. It still searches a directory already in the archive
 for new or changed entries. POSIX archives retain fractional seconds.
 
+Read names from a file with `-T LIST` or `--files-from=LIST`. A dash reads
+standard input. Use `--null -T -` with `find -print0` and
+`--verbatim-files-from` for literal newline-separated names. Use
+`-X LIST` or `--exclude-from=LIST` to read exclusion patterns.
+
 Use `-W` or `--verify` with a named uncompressed output to compare all
 members with their files after creating, appending, updating or joining.
 A difference gives status 1. An archive error gives status 2.
