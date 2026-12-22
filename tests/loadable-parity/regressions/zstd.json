@@ -36,7 +36,8 @@
     "Trace successful native frame boundaries while decoding mixed inputs.",
     "Require explicit force for terminal input and an explicit request for compressed output on a terminal.",
     "Reject unknown option letters after a compression level, also in decoder groups.",
-    "Report CPU-dependent default worker counts and handle ZSTD_NBTHREADS in test mode."
+    "Report CPU-dependent default worker counts and handle ZSTD_NBTHREADS in test mode.",
+    "Parse decoder switches after counts with or without a size suffix."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -870,6 +871,17 @@
       ],
       "script": "printf 'workers\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\nzstd -tvv a.gz\nzstd -tvv -T0 a.gz\nzstd -tvv --auto-threads=logical --threads=0 a.gz\nZSTD_NBTHREADS=0 zstd -tvv a.gz\nZSTD_NBTHREADS=7 zstd -tvv a.gz\nZSTD_NBTHREADS=bad zstd -t a.gz\nZSTD_NBTHREADS=8192M zstd -t a.gz\nZSTD_NBTHREADS=bad zstd -t -T2 a.gz\nZSTD_NBTHREADS=bad zstd -tq a.gz\nZSTD_NBTHREADS=bad zstd -dcvv a.gz",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "grouped-numeric-options",
+      "kind": "parity",
+      "purpose": "Exercise -M, -T and benchmark controls in decoder groups. A bad option after a number or an overflow still fails.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf 'group\\n' | /usr/bin/zstd -qc --format=xz > data.xz\nzstd -M128MiBdc data.xz\nzstd -M1KT0dc data.xz\nzstd -dMct data.xz\nzstd -di2e3B4Ksc data.xz\nzstd -eicdnSP30 data.xz\nstatus=0\nzstd -qM5000Mdc data.xz || status=$?\n[[ $status == 1 ]]\nzstd -qdcM1MBx data.xz",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

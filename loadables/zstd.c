@@ -1884,22 +1884,6 @@ zs_following_arg (WORD_LIST **words, const char **value, int display)
   return 0;
 }
 
-/* -T/-B take an optional count in the same word: digits, then K or M, then
-   an optional i and B. The next word is never the count, so -9T2c is a
-   count of 2 followed by -c, and -Tc is -c with the default count. */
-static char *
-zs_skip_count (char *p)
-{
-  while (*p >= '0' && *p <= '9') p++;
-  if (*p == 'K' || *p == 'M')
-    {
-      p++;
-      if (*p == 'i') p++;
-      if (*p == 'B') p++;
-    }
-  return p;
-}
-
 /* -V/--version, as zstd 1.5. Display level starts at 2: below that (-q)
    only the number is printed; -v (3 or more) adds the formats line.
    The caller exits as soon as -V is seen, so a later -q is not applied. */
@@ -2049,7 +2033,7 @@ zs_run (WORD_LIST *list, int cat_mode)
   words = more;
   for (l = list; l; l = l->next)
     {
-      char *w = l->word->word, *p; int done = 0;
+      char *w = l->word->word; const char *p;
       if (w[0] != '-' || w[1] == 0) { words[nops++] = l->word->word; continue; }
       if (strcmp (w, "--") == 0)
         {
@@ -2246,7 +2230,7 @@ zs_run (WORD_LIST *list, int cat_mode)
          (r86-a3-002). The same parse handles a level later in the word
          (-c19). A level above the maximum is lowered below, with a warning
          (r80-a3-005). Level 0 is libzstd's default, 3 (r81-a3-001). */
-      for (p = w + 1; *p && !done; p++)
+      for (p = w + 1; *p; p++)
         switch (*p)
           {
           case 'd': list_mode = o.test = 0; o.decompress = 1; break;
@@ -2261,43 +2245,29 @@ zs_run (WORD_LIST *list, int cat_mode)
           case 'h': case 'H': return zs_help ();
           case '0': case '1': case '2': case '3': case '4':
           case '5': case '6': case '7': case '8': case '9':
+          case 'b': case 'e': case 'i': case 'B': case 'T': case 'M':
+          case 'P': case 's':
             {
-              char *end; long lv = strtol (p, &end, 10);
-              if (end == p) return zs_bad_option ((char[]) { '-', *p, 0 }, display);
-              o.level = lv > 23 ? 23 : (int) lv;
-              p = end - 1;
-              break;
-            }
-          case 'b': case 'e': case 'i':
-            {
-              char *end;
-              unsigned long value = strtoul (p + 1, &end, 10);
-              if (value > INT_MAX || (*p != 'b' && end == p + 1))
-                return zs_bad_option ((char[]) { '-', *p, 0 }, display);
-              if (*p == 'b') { benchmark = 1; if (end != p + 1) o.level = value; }
+              /* Stop after the count and its optional suffix. In
+                 -M1MiBdc, d and c are still separate options. */
+              int level = *p >= '0' && *p <= '9';
+              const char *end;
+              unsigned value;
+              if (zs_count (p + !level, &value, &end))
+                {
+                  fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
+                  return EXECUTION_FAILURE;
+                }
+              if (level || (*p == 'b' && end != p + 1)) o.level = value > 23 ? 23 : (int) value;
+              if (*p == 'b') benchmark = 1;
               if (*p == 'e') bench_end = value;
               if (*p == 'i') bench_seconds = value;
+              if (*p == 'M') zs_memlimit = value;
+              if (*p == 'T') { threads = value; thread_option = 1; single_thread = 0; }
               p = end - 1;
               break;
             }
-          case 'T':
-          case 'B':
-            /* This build compresses on one thread. The count is accepted
-               so -9T2c and -19T0 parse (r86-a3-002). */
-            if (*p == 'T')
-              {
-                char *end = zs_skip_count (p + 1);
-                char val[32];
-                size_t n = (size_t) (end - p - 1);
-                if (n >= sizeof val) return zs_bad_option (w, display);
-                memcpy (val, p + 1, n);
-                val[n] = 0;
-                if (zs_u32 (val, &threads)) return EXECUTION_FAILURE;
-                thread_option = 1; single_thread = 0;
-                p = end - 1;
-              }
-            else p = zs_skip_count (p + 1) - 1;
-            break;
+          case 'n': case 'S': break;  /* no effect on the decoded stream */
           case 'D':
             if (zs_following_arg (&l, &dict_file, display)) return EXECUTION_FAILURE;
             zs_prefix = 0; break;
@@ -2305,9 +2275,6 @@ zs_run (WORD_LIST *list, int cat_mode)
           case 'l': o.test = 0; list_mode = 1; break;
           case 'r': o.recursive = 1; break;
           case 'C': o.check = 1; break;
-          case 'M':
-            if (zs_u32 (p + 1, &zs_memlimit)) return EXECUTION_FAILURE;
-            done = 1; break;
           case 'o':
             if (zs_following_arg (&l, &o.outname, display)) return EXECUTION_FAILURE;
             o.to_stdout = 0; break;

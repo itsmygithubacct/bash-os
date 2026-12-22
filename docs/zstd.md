@@ -41,6 +41,9 @@ for that destination and the remaining files. Use `--sparse` to force them or
 `--no-sparse` for a densely allocated result. `--sparse` also enables
 seeking on stdout, which needs a seekable destination.
 
+Short options can follow a numeric argument in the same word. For
+example, `-M128MiBdc` selects the window limit, decompression and stdout.
+
 The decoder runs in one thread. It accepts `-T#`, `--threads=#`,
 `--single-thread` and scheduling options such as `--no-asyncio`. Explicit
 counts above one produce the same decompression warning as the CLI. The
