@@ -85,6 +85,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd -d` can seek over zero blocks when writing a regular file. `--sparse` and `--no-sparse` select this behavior explicitly.
 - `zstdgrep` honors an explicit grep label and returns the grep status for searches on stdin with a pattern file.
 - `zstd` and `zstdcat` open a literal dash after `--`. `zstdgrep` now distinguishes an explicit dash filename from omitted input.
 - `zstd --filelist` reads extra filenames after explicit operands, including literal dashes, names with spaces and directories with `-r`.

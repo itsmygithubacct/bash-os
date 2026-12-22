@@ -33,6 +33,10 @@ status comes from grep, including its error status when `-f FILE` is the
 only source of patterns and grep also receives an empty filename.
 `--label=NAME` overrides the input label even when searching several files.
 
+Decoding to a regular file normally skips long runs of zeros. Use
+`--no-sparse` for a densely allocated result. `--sparse` also enables
+seeking on stdout, which needs a seekable destination.
+
 Testing checks the same frames and discards the decoded bytes.
 `--no-check` ignores the Zstandard content checksum. Other formats keep
 their normal integrity checks. On a damaged

@@ -26,7 +26,8 @@
     "Mirror source paths when decoding into a separate tree.",
     "Append literal filenames from --filelist after explicit operands and check list read failures.",
     "Select an output format while recognizing all supported input formats in decode and test modes.",
-    "Treat a dash after -- like any other filename."
+    "Treat a dash after -- like any other filename.",
+    "Skip zero blocks in regular files and report a seek failure when sparse output is forced through a pipe."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -703,6 +704,32 @@
       "script": "printf named | /usr/bin/zstd -qc --format=lz4 > ./-\nprintf piped | /usr/bin/zstd -qc --format=gzip > stream\nzstd -dc -- - < stream\nzstd -dc - < stream",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "sparse-file",
+      "kind": "parity",
+      "purpose": "Retain zeros between nonzero regions and at the end of a file. Check the allocation and the bytes for both settings.",
+      "requires": [
+        "zstd",
+        "cmp",
+        "stat",
+        "rm"
+      ],
+      "script": "{ printf start; /usr/bin/head -c 300000 /dev/zero; printf end; /usr/bin/head -c 12345 /dev/zero; } > raw\n/usr/bin/zstd --format=gzip -qc raw > zeros.gz\nzstd --sparse -dq -o sparse zeros.gz\nzstd --no-sparse -dq -o dense zeros.gz\ncmp raw sparse\ncmp raw dense\n(( $(stat -c %b sparse) < $(stat -c %b dense) ))\nzstd --test --sparse zeros.gz\nrm raw sparse dense",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "sparse-pipe-errors",
+      "kind": "parity",
+      "purpose": "Report the nonseekable output status for a data block and a final run of zeros.",
+      "requires": [
+        "zstd",
+        "cat"
+      ],
+      "script": "printf 'abc\\n' | /usr/bin/zstd -qc --format=xz > one\nprintf '\\0\\0\\0\\0' | /usr/bin/zstd -qc --format=lz4 > two\nfor file in one two; do\n  s=0; zstd --sparse -dc \"$file\" | cat || s=$?\n  echo \"$file=$s\"\n  zstd --sparse --no-sparse -dc \"$file\" | cat\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

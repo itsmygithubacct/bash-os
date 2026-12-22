@@ -247,6 +247,53 @@ zs_write_all (int fd, const unsigned char *b, size_t n, const char *name)
   return 0;
 }
 
+/* Keep holes pending until the next nonzero data. A final seek alone
+   cannot extend a regular file, so store the last zero explicitly. */
+struct zs_sparse {
+  int enabled;
+  uint64_t skip;
+};
+
+static int
+zs_sparse_end (struct zs_sparse *s, int fd, const char *name)
+{
+  if (!s->skip) return 0;
+  if (s->skip > INT64_MAX || lseek (fd, (off_t) (s->skip - 1), SEEK_CUR) < 0)
+    { ZS_ERR ("error 69 : Final skip error (sparse file support) \n"); return -69; }
+  s->skip = 0;
+  return zs_write_all (fd, (const unsigned char *) "", 1, name);
+}
+
+static int
+zs_store (struct zs_sparse *s, int fd, const unsigned char *data, size_t n, const char *name)
+{
+  static const unsigned char zero[4096];
+  if (!s->enabled) return zs_write_all (fd, data, n, name);
+  size_t start = 0;
+  for (size_t pos = 0; pos < n;)
+    {
+      size_t block = n - pos < sizeof zero ? n - pos : sizeof zero;
+      if (!memcmp (data + pos, zero, block))
+        {
+          if (pos > start)
+            {
+              int rc = zs_write_all (fd, data + start, pos - start, name);
+              if (rc) return rc;
+            }
+          s->skip += block;
+          start = pos + block;
+        }
+      else if (pos == start)
+        {
+          if (s->skip > INT64_MAX || lseek (fd, (off_t) s->skip, SEEK_CUR) < 0)
+            { ZS_ERR ("error 92 : Sparse skip error ; try --no-sparse \n"); return -92; }
+          s->skip = 0;
+        }
+      pos += block;
+    }
+  return start < n ? zs_write_all (fd, data + start, n - start, name) : 0;
+}
+
 /* Fixed input/output buffers plus libzstd's level-dependent context/window.
    Never allocate from a file size or a frame's declared content size. */
 static int
@@ -625,12 +672,17 @@ done:
 
 static int
 zs_stream (int input, int output, int decompress, int level, int pass_through, int no_content_size,
-           int check, long long pledged, const char *src, const char *target, enum zs_format format)
+           int check, long long pledged, const char *src, const char *target, enum zs_format format, int sparse)
 {
   unsigned char *in = NULL, *out = NULL;
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
   size_t r = 1, pending = 0;
   struct zs_decoder decoder = { .xz = LZMA_STREAM_INIT };
+  struct stat st;
+  struct zs_sparse holes = {
+    .enabled = decompress && (sparse > 0 || (!sparse && output != STDOUT_FILENO
+                                             && !fstat (output, &st) && S_ISREG (st.st_mode)))
+  };
   size_t capacity = decompress ? ZSTD_DStreamInSize () : ZS_CHUNK;
   int rc = -1, eof = 0;
   unsigned long long consumed = 0, produced = 0;
@@ -741,7 +793,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
             }
           if (decoder.format == ZS_RAW)
             {
-              if ((rc = zs_write_all (output, in + ib.pos, left, target)) < 0) goto done;
+              if ((rc = zs_store (&holes, output, in + ib.pos, left, target)) < 0) goto done;
               zs_passed = 1;
               break;
             }
@@ -764,7 +816,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               if (more < 0) { rc = -1; goto done; }
               r = (size_t) more;
             }
-          if ((rc = zs_write_all (output, out, ob.pos, target)) < 0) goto done;
+          if ((rc = zs_store (&holes, output, out, ob.pos, target)) < 0) goto done;
           produced += ob.pos;
           if (decompress && r == 0) zs_decoder_end (&decoder);
           /* The native decoder asks for the size of the next input.
@@ -792,6 +844,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
     }
   if (decompress)
     {
+      if ((rc = zs_sparse_end (&holes, output, target)) < 0) goto done;
       if (decoder.format != ZS_RAW && r != 0)
         {
           rc = -1;
@@ -865,7 +918,7 @@ done:
    (on for -dcf to standard output). */
 struct zs_opts {
   int level, decompress, to_stdout, force, remove, quiet, no_content_size, check;
-  int test, recursive, exclude_compressed, pass_through;
+  int test, recursive, exclude_compressed, pass_through, sparse;
   const char *outname, *output_dir, *mirror;
   long long stream_size;
   const struct zs_format_choice *format;
@@ -1214,7 +1267,7 @@ zs_one (const char *src, const struct zs_opts *o)
                         : !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
                       o->no_content_size, o->check,
                       !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                      src, to_stdout ? ZS_STDOUT : target, o->format->format)) < 0) { rc = n; goto out; }
+                      src, to_stdout ? ZS_STDOUT : target, o->format->format, o->test ? -1 : o->sparse)) < 0) { rc = n; goto out; }
   /* Close input before publication/removal so delayed input errors also keep
      the old destination and source. Never close the shell's stdin. */
   if (!from_stdin)
@@ -1279,7 +1332,7 @@ zs_concat (const struct zs_opts *o)
       done++;
       r = zs_stream (in, out.fd, o->decompress, o->level, o->decompress && o->pass_through > 0, o->no_content_size, o->check,
                      o->decompress ? -1 : !stdin_src && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                     src, out.name, o->format->format);
+                     src, out.name, o->format->format, o->sparse);
       if (!stdin_src) close (in);
       /* As zstd, what came before an error that ends the run stays. */
       if (r < -1) { status = -r; break; }
@@ -1615,7 +1668,9 @@ zs_help (void)
           "  --format=FORMAT   encode as zstd, gzip, xz, lzma or lz4\n"
           "  -c, --stdout      write to standard output\n"
           "  -o OUTPUT         write to OUTPUT\n"
-          "  --output-dir-flat DIR  put each result in DIR\n"
+          "  --[no-]sparse     skip runs of zeros while decoding to a file\n"
+          "  --[no-]sparse  seek over zeros when decoding (default for regular files)",
+  "  --output-dir-flat DIR  put each result in DIR\n"
           "  --output-dir-mirror DIR  keep the input paths below DIR\n"
           "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
           "  -f, --force       replace outputs and read links\n"
@@ -1896,6 +1951,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       /* r83-a3-010: --[no-]pass-through copies input that is not zstd
          unchanged (or not), whatever -c and -f say; --no-dictID leaves
          the dictionary ID out of the frame header. */
+      if (!strcmp (w, "--sparse")) { o.sparse = 1; continue; }
+      if (!strcmp (w, "--no-sparse")) { o.sparse = -1; continue; }
       if (!strcmp (w, "--pass-through")) { o.pass_through = 1; continue; }
       if (!strcmp (w, "--no-pass-through")) { o.pass_through = 0; continue; }
       if (!strcmp (w, "--no-dictID")) { zs_no_dictid = 1; continue; }
