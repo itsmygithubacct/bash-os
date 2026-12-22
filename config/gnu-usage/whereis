@@ -1,0 +1,2 @@
+Usage:
+ whereis [options] [-BMS <dir>... -f] <name>

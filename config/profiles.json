@@ -276,6 +276,7 @@
       "newusers",
       "userdel",
       "usermod",
+      "whereis",
       "nsenter",
       "unshare",
       "umount",

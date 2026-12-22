@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.
 - Commands `mount` and `umount`: attach, detach and list file systems with the options, `/etc/fstab`, bind mounts, propagation and messages of Debian's; `bashmount` still works.
 - Commands `unshare` and `nsenter`: run a program in new namespaces or in those of a process.
+- Command `whereis`: find the program, manual pages and sources of a command.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `run-parts`: run the programs of a folder one after the other, as on Debian.

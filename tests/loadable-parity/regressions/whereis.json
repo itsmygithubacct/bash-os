@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "loadable": "whereis",
+  "reference": "The same script runs with the whereis of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Options, their order, patterns, directories and missing names."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The names installed on the host differ, so most cases use directories of their own.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong use.",
+      "requires": [
+        "whereis"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt whereis; t whereis -x; t whereis --bogus; t whereis --; t whereis -; t whereis -B /usr/bin ls; t whereis -bB; t whereis -h -x > /dev/null\n"
+    },
+    {
+      "id": "own",
+      "kind": "parity",
+      "purpose": "Directories given with options.",
+      "requires": [
+        "whereis"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir -p b1 b2 m/man1 s; : > b1/foo; : > b2/foo; : > b2/foo.x; : > m/man1/foo.1.gz; : > m/man1/foo.1p; : > m/man1/foobar.1; : > s/foo.c; : > s/s.foo\nt whereis -B b1 b2 -f foo; t whereis -B b1 -M m/man1 -S s -f foo; t whereis -B b1 b2 -f -b foo -m foo; t whereis -M m/man1 -f -m foo foobar foo.1 none; t whereis -S s -f -s foo foo.c; t whereis -B b1 b2 -f -u foo none; t whereis -B b2 -f -b -g \"fo*\"; t whereis -B nosuch -f -b foo; t whereis -B b1 -f -b /some/where/foo; t whereis -B b1 -f -bms foo\n"
+    },
+    {
+      "id": "system",
+      "kind": "parity",
+      "purpose": "Names in the usual directories.",
+      "requires": [
+        "whereis"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt whereis -b ls; t whereis -b nosuch-name; t whereis -b sh cat; t whereis -b -u ls\n"
+    }
+  ]
+}
