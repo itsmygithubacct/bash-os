@@ -100,6 +100,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `update-alternatives`: say which of several programs stands behind a common name.
 - Command `which.debianutils`: `which` under the name of the file in Debian's package.
 - Command `apt-config`: show the configuration of apt, or read settings from it in a script.
+- Command `apt-cache`: look up packages, versions, relations and priorities in the package lists of apt.
 - Commands `service`, `invoke-rc.d` and `update-rc.d`: run the init scripts of a Debian system or the units of systemd that stand for them, ask the policy of the machine first, and make the links in `/etc/rc?.d`.
 - Command `deb-systemd-helper`: enable, disable and mask units of systemd from the scripts of packages, with the same records as on Debian.
 - Command `start-stop-daemon`: start a program unless it runs already, see whether it runs, or end it.

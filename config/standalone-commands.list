@@ -92,6 +92,7 @@ ssh-copy-id
 ssh-add
 ssh-agent
 ssh-keyscan
+apt-cache
 apt-config
 service
 invoke-rc.d

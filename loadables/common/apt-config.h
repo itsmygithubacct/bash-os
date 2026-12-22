@@ -18,6 +18,7 @@
 static struct { char kind, *text; } *ac_messages;
 static size_t ac_message_count;
 static int ac_failed;                   /* there was an error */
+static int ac_records;                  /* what is written are records: a full disk is an error */
 static int ac_at_work;                  /* before, only what went wrong is shown */
 
 static void __attribute__ ((format (printf, 2, 3)))
@@ -159,8 +160,10 @@ ac_file (const char *name)
     if (!i || !*i->value)
         return strdup ("");
     path = strdup (i->value);
-    while ((i = i->parent) && *i->value) {
+    while ((i = i->parent)) {
         const char *up = i->value;
+        if (!*up)
+            continue;
         if (*path == '/' || !strncmp (path, "~/", 2) || !strncmp (path, "./", 2) || !strncmp (path, "../", 3))
             break;
         if (!strcmp (up, "/dev/null"))
@@ -884,7 +887,7 @@ ac_command (int argc, char **argv, const char *const *known)
 }
 
 /* The words of the command line as one, as the log of apt has them. */
-static void
+static void __attribute__ ((unused))
 ac_keep_line (int argc, char **argv)
 {
     char *text = strdup (argv[0]), *o;
@@ -1056,10 +1059,16 @@ ac_end (int ok)
 {
     int quiet = ac_number ("quiet", 0), audit = ac_bool ("APT::Audit", 0);
 
-    fflush (stdout);
+    /* an earlier write may have failed: another one says why */
+    if ((fflush (stdout) || ferror (stdout)) && ac_records && write (1, "\n", 1) < 0 && errno != EBADF)
+        ac_say_errno ('E', "Write error", "write");
     for (size_t i = 0; i < ac_message_count; i++)
-        if (ac_messages[i].kind != 'N' || (ac_at_work && (audit || quiet < 1)))
-            fprintf (stderr, "%c: %s\n", ac_messages[i].kind, ac_messages[i].text);
+        if (ac_messages[i].kind != 'N' || (ac_at_work && (audit || quiet < 1))) {
+            fprintf (stderr, "%c: ", ac_messages[i].kind);
+            for (const char *t = ac_messages[i].text; *t; t++)
+                fprintf (stderr, *t == '\n' ? "%c   " : "%c", *t);
+            putc ('\n', stderr);
+        }
     _exit (ok && !ac_failed ? 0 : 100);
 }
 

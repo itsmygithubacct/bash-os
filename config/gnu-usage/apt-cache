@@ -1,0 +1,2 @@
+Usage: apt-cache [options] command
+       apt-cache [options] show pkg1 [pkg2 ...]
