@@ -74,6 +74,11 @@ lscpu
 ldd
 run-parts
 fallocate
+prtstat
+pslog
+peekfd
+fuser
+pstree
 getent
 gettext
 ngettext

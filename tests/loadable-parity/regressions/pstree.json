@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "loadable": "pstree",
+  "reference": "The outputs were recorded from the pstree of psmisc 23.7 of Debian with the same scripts.",
+  "coverage": [
+    "Trees of processes with equal branches, numbers, arguments, line drawing and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "tree",
+      "kind": "contract",
+      "purpose": "A tree with equal branches, folded and not folded, with numbers and with parents.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nname=$(cat /proc/$$/comm)\nmkfifo w; exec 9<>w\nw () { ( read -t 9 -u 9 x || : ) & }\nw; w; ( read -t 9 -u 9 x || : ) & ( w; read -t 9 -u 9 x || : ) &\nread -t 0.4 -u 9 x || :\nf () { pstree \"$@\" > o; sed \"s/$name/shell/g;s/[0-9][0-9]*/N/g\" o | tr -s \" \"; }\nf -A $$; f -Ac $$; f -Ap $$; f -Ag $$; f -An $$; f -AT $$; f -AU $$\nkill $(jobs -p)\n",
+      "stdout": "shell-+-N*[shell]\n |-shell---shell\n `-pstree\nshell-+-shell\n |-shell\n |-shell\n |-shell---shell\n `-pstree\nshell(N)-+-shell(N)\n |-shell(N)\n |-shell(N)\n |-shell(N)---shell(N)\n `-pstree(N)\nshell(N)-+-N*[shell(N)]\n |-shell(N)---shell(N)\n `-pstree(N)\nshell-+-N*[shell]\n |-shell---shell\n `-pstree\nshell-+-N*[shell]\n |-shell---shell\n `-pstree\nshell\u2500\u252c\u2500N*[shell]\n \u251c\u2500shell\u2500\u2500\u2500shell\n \u2514\u2500pstree\n"
+    },
+    {
+      "id": "drawing",
+      "kind": "contract",
+      "purpose": "Line drawing characters by option and locale.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nname=$(cat /proc/$$/comm)\nmkfifo w; exec 9<>w\nw () { ( read -t 9 -u 9 x || : ) & }\nw; w\nread -t 0.4 -u 9 x || :\nfor o in -A -G -U; do pstree $o -T -c $$ > o; sed \"s/$name/shell/g\" o | tr -s \" \" | od -An -c; done\nkill $(jobs -p)\n",
+      "stdout": "   s   h   e   l   l   -   +   -   s   h   e   l   l  \\n       |\n   -   s   h   e   l   l  \\n       `   -   p   s   t   r   e   e\n  \\n\n   s   h   e   l   l 033   (   0 017   q   w   q 033   (   B   s\n   h   e   l   l  \\n     033   (   0 017   t   q 033   (   B   s\n   h   e   l   l  \\n     033   (   0 017   m   q 033   (   B   p\n   s   t   r   e   e  \\n\n   s   h   e   l   l 342 224 200 342 224 254 342 224 200   s   h\n   e   l   l  \\n     342 224 234 342 224 200   s   h   e   l   l\n  \\n     342 224 224 342 224 200   p   s   t   r   e   e  \\n\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "contract",
+      "purpose": "Unknown processes, users and options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu pstree -x; t pstree nosuchuser; pstree 99999 || echo \"rc=$?\"; u pstree -H; u pstree -H x\n",
+      "stdout": "## pstree -x\npstree: invalid option -- 'x'\nrc=1\n## pstree nosuchuser\nNo such user name: nosuchuser\nrc=1\n## pstree -H\npstree: option requires an argument -- 'H'\nrc=1\n## pstree -H x\nUsage: pstree [-acglpsStTuZ] [ -h | -H PID ] [ -n | -N type ]\nrc=1\n"
+    }
+  ]
+}

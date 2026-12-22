@@ -2673,6 +2673,56 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "prtstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "psmisc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pslog"
+      ],
+      "kind": "cli",
+      "packages": [
+        "psmisc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "peekfd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "psmisc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fuser"
+      ],
+      "kind": "cli",
+      "packages": [
+        "psmisc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pstree"
+      ],
+      "kind": "cli",
+      "packages": [
+        "psmisc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "prtstat",
+  "reference": "The outputs were recorded from the prtstat of psmisc 23.7 of Debian with the same scripts.",
+  "coverage": [
+    "Labels and layout of the report, the raw report and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Numbers depend on the process and are left out.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "report",
+      "kind": "contract",
+      "purpose": "The labels of both reports.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nf () { prtstat \"$@\" > o; sed \"/^Process: /s/ .*State/ State/;s/([^)]*)/(NAME)/;s/[0-9].*//;s/ *$//\" o; }\nf $$; f -r $$\n",
+      "stdout": "Process: State: S (NAME)\n  CPU#:\nProcess, Group and Session IDs\n  Process ID:\n    Group ID:\n  T Group ID: -\n\nPage Faults\n  This Process    (NAME):\n  Child Processes (NAME):\nCPU Times\n  This Process    (NAME):\n  Child processes (NAME):\nMemory\n  Vsize:\n  RSS:\n  Code Start:\n  Stack Start:\n  Stack Pointer (NAME):\nScheduling\n  Policy: normal\n  Nice:\n         pid:\n       state: S              \t                  ppid:\n        pgrp:\n      tty_nr:\n       flags:\n     cminflt:\n     cmajflt:\n       stime:\n      cstime:\n        nice:\n itrealvalue:\n       vsize:\n      rsslim:\n     endcode:\n     kstkesp:\n       wchan:\n      cnswap:\n   processor:\n      policy:\n  guest_time:\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "contract",
+      "purpose": "Missing processes and wrong options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu prtstat; u prtstat 99999; u prtstat x; u prtstat -x 1\n",
+      "stdout": "## prtstat\nYou must provide at least one PID.\nrc=1\n## prtstat 99999\nProcess with pid 99999 does not exist.\nrc=0\n## prtstat x\nProcess with pid 0 does not exist.\nrc=0\n## prtstat -x 1\nprtstat: invalid option -- 'x'\nrc=1\n"
+    }
+  ]
+}

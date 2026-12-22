@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "pslog",
+  "reference": "The outputs were recorded from the pslog of psmisc 23.7 of Debian with the same scripts.",
+  "coverage": [
+    "The logs that a process has open."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "logs",
+      "kind": "contract",
+      "purpose": "Files whose names end in log.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nexec 5> x.log 6> notes 7> catalog 8> log.txt\npslog $$ > o; sed \"s/[0-9][0-9]*/N/g;s,/.*/,/,\" o\nexec 5>&- 6>&- 7>&- 8>&-\npslog $$ > o || echo \"rc=$?\"; sed \"s/[0-9][0-9]*/N/g\" o\n",
+      "stdout": "Pid no N:\nLog path: /x.log\nLog path: /catalog\nPid no N:\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "contract",
+      "purpose": "Missing processes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu pslog; u pslog 99999\n",
+      "stdout": "## pslog\nUsage: pslog PID...\nrc=255\n## pslog 99999\nopendir: No such file or directory\nrc=1\n"
+    }
+  ]
+}

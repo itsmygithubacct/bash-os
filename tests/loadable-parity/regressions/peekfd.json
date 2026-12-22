@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "peekfd",
+  "reference": "The outputs were recorded from the peekfd of psmisc 23.7 of Debian with the same scripts.",
+  "coverage": [
+    "Wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Watching a process needs ptrace, which the sandbox denies. It is compared outside this suite.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "wrong-use",
+      "kind": "contract",
+      "purpose": "Missing arguments and unknown options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu peekfd; u peekfd -x\n",
+      "stdout": "## peekfd\nUsage: peekfd [-8] [-n] [-c] [-d] [-V] [-h] <pid> [<fd> ..]\nrc=1\n## peekfd -x\npeekfd: invalid option -- 'x'\nrc=1\n"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "loadable": "fuser",
+  "reference": "The outputs were recorded from the fuser of psmisc 23.7 of Debian with the same scripts.",
+  "coverage": [
+    "Processes that have files open, by name, with access letters, signals and exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Ports, sockets and mounted file systems are compared outside this suite.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "The processes of open files, current directories and silent use.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\necho a > f; echo b > g; exec 5< f\nf () { fuser \"$@\" > o 2> e && r=0 || r=$?; sed \"s/[0-9][0-9]*/N/g\" o; echo; sed \"s/^.*\\///;s/[0-9][0-9]*/N/g;s/ *\\$//\" e; echo \"rc=$r\"; }\nf f; f g; f f g; f -a g; f -s f; f -s g; f nofile; f nofile f\nexec 5<&-; f f\nexec 6>> g; f g; f -w g; exec 6>&-\n",
+      "stdout": "     N\nf:\nrc=0\n\nrc=1\n     N\nf:\nrc=0\n\ng:\nrc=1\n\nrc=0\n\nrc=1\n\nSpecified filename nofile does not exist.\nrc=1\n     N\nSpecified filename nofile does not exist.\nf:\nrc=0\n\nrc=1\n     N\ng:\nrc=0\n     N\ng:\nrc=0\n"
+    },
+    {
+      "id": "signals",
+      "kind": "contract",
+      "purpose": "The list of signals, and a signal to a process.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nfuser -l; echo x > f; trap \"echo got\" USR1; exec 5< f\nfuser -k -USR1 f > o 2>&1; echo \"rc=$?\"; exec 5<&-\nfuser -k -USR1 f > o 2>&1 || echo \"rc=$?\"\n",
+      "stdout": "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT\nCHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH POLL PWR SYS\ngot\nrc=0\nrc=1\n"
+    },
+    {
+      "id": "wrong-use",
+      "kind": "contract",
+      "purpose": "Unknown options, signals and name spaces.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nu fuser; u fuser -y f; u fuser -NOSUCH f; u fuser -n nosuch f; u fuser -n; u fuser -k; u fuser -n tcp x\n",
+      "stdout": "## fuser\nNo process specification given\nrc=1\n## fuser -y f\nfuser: Invalid option y\nrc=1\n## fuser -NOSUCH f\nNOSUCH: unknown signal; fuser -l lists signals.\nrc=1\n## fuser -n nosuch f\nInvalid namespace name\nrc=1\n## fuser -n\nNamespace option requires an argument.\nrc=1\n## fuser -k\nNo process specification given\nrc=1\n## fuser -n tcp x\nCannot resolve local port x: Servname not supported for ai_socktype\nrc=1\n"
+    }
+  ]
+}
