@@ -8,6 +8,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <netinet/ip.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include "child-wait.h"
@@ -1128,9 +1129,13 @@ nd_command (WORD_LIST *list)
         builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    pid_t pid = fork ();
+    pid_t shell = getpid (), pid = fork ();
     if (!pid) {
         bos_child_wait_child (&guard);
+        /* `bash -c "nc -l 1"' is nc itself elsewhere: when that process is
+           ended, nothing may go on listening. */
+        if (prctl (PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid () != shell)
+            _exit (128 + SIGTERM);
         _exit (nd_run (list));
     }
     int status = 1 << 8;

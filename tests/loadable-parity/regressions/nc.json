@@ -88,6 +88,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "ends_with_its_shell",
+      "kind": "contract",
+      "purpose": "A shell that was started for nc alone is nc itself elsewhere: when that process gets a signal, nothing goes on listening. ^C to the group ends the command.",
+      "script": "ready () { local h i; printf -v h ':%04X ' \"$1\"; for ((i = 0; i < 200; i++)); do grep -q \"$h.*${2:-0A} \" /proc/net/tcp && return; sleep .02; done; }\ngone () { local h i; printf -v h ':%04X ' \"$1\"; for ((i = 0; i < 200; i++)); do grep -q \"$h.*0A \" /proc/net/tcp || { echo gone; return; }; sleep .02; done; echo 'still there'; }\nP=44000\nfor s in TERM HUP KILL; do\n  P=$((P + 1)); \"$BASH\" --norc -c \"nc -l 127.0.0.1 $P\" & ready $P; kill -$s $!; wait $! 2> /dev/null; echo \"$s $?\"; gone $P\ndone\nP=$((P + 1)); nc -l 127.0.0.1 $P & ready $P; kill $!; wait $! 2> /dev/null; echo \"job $?\"; gone $P",
+      "stdout": "TERM 143\ngone\nHUP 129\ngone\nKILL 137\ngone\njob 143\ngone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
