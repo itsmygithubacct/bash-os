@@ -5,7 +5,8 @@
   "coverage": [
     "Addresses, substitution, global commands, text input, registers, files, options, undo, Normal mode commands, errors and exit statuses.",
     "vi -es, vi -e, ex -s, view, vi -s FILE, -c, +CMD, -S, --cmd, -R, -N, -C.",
-    "Missing last newlines, CR LF, empty files, latin1 and UTF-8."
+    "Missing last newlines, CR LF, empty files, latin1 and UTF-8.",
+    "Several files, buffers and windows, one at a time; maps and abbreviations; wrapping with textwidth and gq."
   ],
   "exclusions": [
     "Shell commands: the fixtures run without programs in PATH.",
@@ -118,6 +119,87 @@
       "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nl=\"a long name $(printf '%0100d' 5) of a file.txt\"\nprintf 'one\\ntwo\\n' > \"$l\"\nvi -es -c 's/two/2/|x' \"$l\"; n\nvi -e -s +1 '+s/one/1/' +wq \"$l\"; n\ns \"$l\"\nvi -es +/2/p +q! -- \"$l\"; n\nview -es -c '1d' -c 'w' -c 'p' -c 'q!' \"$l\"; n\nview -es -c '1d|w!|q' \"$l\"; n; s \"$l\"\nprintf 'p\\n' > script; ex -s -S script -c q \"$l\"; n\nvi -es -u NONE -i NONE -n -N --cmd 'set nu' -c 'p|q' \"$l\"; n\nexit 0\n",
       "expected_status": 0,
       "stdout": "rc:0\none\nrc:0\na long name 0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 of a file.txt=$'1\\n2\\n'\n2\nrc:0\n2\nrc:1\nrc:0\na long name 0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 of a file.txt=$'2\\n'\n2\nrc:0\n      1 2\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "argument-list",
+      "kind": "contract",
+      "purpose": "wq and x with more files, :argument, :N argu, :args with new files, :last and :argdo.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nt; g; ex -s -c 'wq' f g; n\nt; g; ex -s -c '1d|wq' f g; n; s f\nt; g; ex -s -c '1d|x' -c 'x' f g; n; s f\nt; g; ex -s f g h <<'E'\n2argu\n1p\nargu 3\n1p\nar g\n1p\nar f h\nla\n1p\nargdo 1s/$/!/|w\nwq\nE\nn; s f; s g; s h\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc:1\nrc:1\nf=$'two\\nthree\\nfour\\nfive\\n'\nrc:1\nf=$'two\\nthree\\nfour\\nfive\\n'\nuno\neins\nuno\neins\nrc:0\nf=$'one!\\ntwo\\nthree\\nfour\\nfive\\n'\ng=$'uno\\ndos\\ntres\\n'\nh=$'eins!\\nzwei\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "substitute-forms",
+      "kind": "contract",
+      "purpose": "The replacements ~, \\=, & before a line break and :s with a repeated pattern.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nt; ex -s -c '2s/t/X/' -c '3s/h/~~/p' -c 'q!' f; n\nt; ex -s -c 's/v/\\=\"x\"/' -c 'p' -c 'q!' f; n\nt; ex -s f <<'E'\n1s/n/&\\\n&/\n1,3p\ns/z*//\nu\n%s/o/0/g|1p\n&&\nq!\nE\nn\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "tXXree\nrc:0\nfie\nrc:0\non^@ne\ntwo\nthree\n0n^@ne\nrc:1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "print-and-move",
+      "kind": "contract",
+      "purpose": ":z in its forms, :=#, :dl, :dp, :1pu!, :1y \", :sort /pat/ without a match and the mark before a jump.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nfor i in {1..60}; do printf 'line %s\\n' \"$i\"; done > f\nex -s f <<'E'\n5z=3\n20z^4\n30z#3\n5z+2\n5z.4\n40z-3\n:=#\n3dl\n3dp\n1pu!\n1,2p\n1y \"\n$pu\n$p\nq!\nE\nn\nprintf 'b 2\\na 1\\nd\\nc 9\\nc\\n' > f; ex -s -c 'sort /[0-9]/' -c '%p' -c \"''p\" -c 'q!' f; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "line 3\nline 4\nline 5\nline 6\nline 7\nline 12\nline 13\nline 14\nline 15\nline 16\n     30 line 30\n     31 line 31\n     32 line 32\nline 6\nline 7\nline 4\nline 5\nline 6\nline 38\nline 39\nline 40\n     40 line 40\nline 4$\nline 5\nline 4\nline 1\nline 4\nrc:0\nb 2\na 1\nd\nc 9\nc\nb 2\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "buffers",
+      "kind": "contract",
+      "purpose": ":bN, :b NAME, :bn, :bd, :e #, hidden buffers and :bufdo.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nt; g; ex -s f g h <<'E'\nb2\n1p\nb h\n1p\nbn\np\nbp\n1d\nbn\nbn!\nset hid\nb g\n1d\nb f\n1d\nb g\n1p\nwa\nbd 1\nb 1\n1p\nq!\nE\nn; s f; s g; s h\nt; g; ex -s -c 'e g' -c 'e #' -c 'p' -c 'b3' -c 'q' f; n\nt; g; ex -s -c 'bufdo %s/o/0/ge|w' -c 'qa' f g h; n; s f; s g\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "uno\neins\nfive\ndos\ntwo\nrc:1\nf=$'two\\nthree\\nfour\\nfive\\n'\ng=$'dos\\ntres\\n'\nh=$'zwei\\n'\nfive\nrc:1\nrc:0\nf=$'0ne\\ntw0\\nthree\\nf0ur\\nfive\\n'\ng=$'un0\\nd0s\\ntres\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "windows",
+      "kind": "contract",
+      "purpose": ":sp, :vs, :new, :tabe, :wq in a window and :qa with changes.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nt; g; ex -s f <<'E'\nsp g\n1p\nq\n1p\nvs\n2d\nq\n1p\nnew\na\nnew text\n.\nw o\nq\ntabe h\n$p\ntabc\n%p\nsp g\n1d\nwq\nwq\nE\nn; s f; s g; s o\nt; ex -s -c 'sp' -c '1d' -c 'q' -c 'q' f; n\nt; ex -s -c 'new' -c 'only' -c '1p' -c 'qa' f; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "uno\none\none\nzwei\none\nthree\nfour\nfive\nrc:0\nf=$'one\\nthree\\nfour\\nfive\\n'\ng=$'dos\\ntres\\n'\no=$'new text\\n'\nrc:1\nrc:1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "maps",
+      "kind": "contract",
+      "purpose": ":map, :noremap, :unmap, :ab and :una with :normal.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nt; ex -s f <<'E'\nmap + dd\nnmap K 2x\n1normal +\n1normal K\n1p\nunmap +\n1normal +x\n1p\nab teh the\n1normal Oteh teh.\n1p\nuna teh\n1normal Oteh teh.\n1p\nnoremap x dw\nmap X x\n1normal X\n1p\nmapclear\n1normal x\n1p\nq!\nE\nn\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "o\no\nthe the.\nteh teh.\nteh.\neh.\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "wrap-and-format",
+      "kind": "contract",
+      "purpose": "Text wider than textwidth, gq, gw, joins, and undo of them.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\np; ex -s f <<'E'\nset tw=40\n1normal gqq\n%p\nu\n1normal gqip\n1,3p\nu\n/indented/normal gqj\n.-1,.p\nset tw=30\n$normal A and some more words at the end, typed\n$-2,$p\nset tw=0\n1normal JJ\n1p\nq!\nE\nn\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "Dear all, this is the first line of a\nletter that has to be wrapped.\nIt goes on here; and here too.\n \n        An indented paragraph, with foo(bar, baz) and more words in it.\n        Second line.\nlast\nDear all, this is the first line of a\nletter that has to be wrapped.  It goes\non here; and here too.\nfoo(bar, baz) and more words in it.\nSecond line.\nSecond line.\nlast and some more words at\nthe end, typed\nDear all, this is the first line of a letter that has to be wrapped.  It goes on here; and here too.\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "control-keys",
+      "kind": "contract",
+      "purpose": "H, L, M, CTRL-E, CTRL-A, CTRL-X, CTRL-R, counts, and motions that go too far.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nfor i in {1..80}; do printf 'item %s x\\n' \"$i\"; done > f\nex -s f <<'E'\n40normal H\n.=#\n40normal L\n.=#\n40normal M\n.=#\nE\nn\nprintf '%s\\n' \"set nocp\" $'1normal 5\\x01' '1p' $'1normal w2\\x18' '1p' 'u' '1p' $'1normal \\x12' '1p' $'2normal A\\x12\"' $'3normal i\\x16065' '2,3p' '5normal 99b' '.=#' $'1normal df\\x1bx' '1p' 'q!' > k\nex -s -S k f; n\nprintf 'a longer first line\\nend\\n' > f; ex -s -c '1normal w10cwX' -c '%p' -c 'q!' f; n\nprintf 'one\\n' > f; ex -s -c 'tabdo .tabnew' -c 'tabfirst' -c 'p' -c 'windo q' f; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "     40 item 40 x\n     39 item 39 x\n     51 item 51 x\nrc:0\nitem 6 x\nitem 4 x\nitem 1 x\nitem 4 x\nitem 2 x\n\u0007Aitem 3 x\n      1 item 4 x\ntem 4 x\nrc:0\na X\nrc:0\none\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "undo-and-status",
+      "kind": "contract",
+      "purpose": "u, :undo 0, :undo N, :e! as a change, :cq N and the statuses of other commands.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\ng() { printf 'uno\\ndos\\ntres\\n' > g; printf 'eins\\nzwei\\n' > h; }\np() { printf '%s\\n' 'Dear all, this is the first line of a letter that has to be wrapped.' 'It goes on here; and here too.' '' '        An indented paragraph, with foo(bar, baz) and more words in it.' '        Second line.' 'last' > f; }\nt; ex -s f <<'E'\n1d\n1d\n1d\nundo 1\n1p\nundo 0\n1p\nred\n1p\nu\n1p\nundo 9\ne!\n$d\nu\n$p\nq!\nE\nn\nfor c in changes hi sleep\\ 0 @a stop\\ x '@@' undo\\ 0 'cq 0' 'cq 7' cq; do t; ex -s -c \"$c\" -c 'q!' f; n; done\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "two\none\ntwo\none\nfive\nrc:1\nrc:0\nrc:0\nrc:1\nrc:0\nrc:1\nrc:1\nrc:0\nrc:0\nrc:7\nrc:1\n",
       "stderr": "empty"
     }
   ]

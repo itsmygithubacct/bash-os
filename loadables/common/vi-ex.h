@@ -15,8 +15,10 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <glob.h>
 #include <langinfo.h>
+#include <limits.h>
 #include <locale.h>
 #include <poll.h>
 #include <pwd.h>
@@ -49,6 +51,7 @@ typedef struct {
     ve_change *v;
     size_t n, cap;
     size_t l, c;                /* the cursor before the step */
+    size_t seq;                 /* its number for :undo */
     size_t state;               /* the buffer state before (after, if undone) */
     int empty;                  /* and whether it had no line */
     size_t bytes;
@@ -63,28 +66,66 @@ typedef struct ve_src {
     const char *s, *e;          /* VE_TEXT */
 } ve_src;
 
+/* What belongs to one file: its text, how it was, and its marks. */
+#define VE_PART \
+    ve_line *v; \
+    size_t gap, gapn, cap, n; \
+    char **blocks;              /* file contents that lines point into */ \
+    size_t nblocks; \
+    size_t state, saved; \
+    int empty;                  /* the buffer has no line; v holds one empty */ \
+    ve_step *step;              /* undo */ \
+    size_t nstep, capstep, curstep, dropped, seq_last; \
+    int open_step, undoing; \
+    size_t undo_bytes; \
+    char *path; \
+    int notedited, isnew, latin1_file, seen_file; \
+    ve_pos mark[256];
+
+typedef struct { VE_PART } ve_part;
+
+#define VE_LOCAL 6              /* options that belong to a file */
+
 typedef struct {
-    /* text */
-    ve_line *v;
-    size_t gap, gapn, cap, n;
-    char **blocks;              /* file contents that lines point into */
-    size_t nblocks;
+    int listed, loaded, gone;
+    size_t l, c;                /* where the cursor was */
+    size_t left_l, left_c;      /* the same when it was left; 0: never */
+    char *local[VE_LOCAL];
+    ve_part part;               /* not of the file in use */
+} ve_bufrec;
+
+#define VE_TRAIL 100
+
+typedef struct {
+    size_t buf, l, c, arg;
+    int tab, last;              /* its tab page; in use there */
+    int kind;                   /* 's' or 'v' as they were split, 'x' both */
+    unsigned id;                /* its own number, which it keeps */
+    size_t trail[VE_TRAIL], ntrail;     /* the files that jumps started in */
+} ve_win;
+
+typedef struct {
+    union {
+        struct { VE_PART };
+        ve_part part;
+    };
     size_t l, c;                /* cursor; l counts from 1, 0 before the text */
-    size_t state, saved, next_state;
-    int empty;                  /* the buffer has no line; v holds one empty */
-    /* undo */
-    ve_step *step;
-    size_t nstep, capstep, curstep;
-    int open_step, undoing;
-    size_t undo_bytes;
+    size_t next_state;
     /* files */
-    char *path, *alt;
+    ve_bufrec *buf;
+    size_t nbuf, cur;
+    long altb;                  /* the alternate file, or -1 */
+    ve_win *win;
+    size_t nwin, curw;
+    long prevw;
+    int tabs;
+    unsigned winid;             /* the last number of a window */
+    int win_after, win_tab, win_vert;   /* :belowright and the like, :tab */
     char **files;
     size_t nfiles, fileidx;
-    int seen_last, notedited, isnew;
-    int latin1_file, bom;
-    /* marks and registers */
-    ve_pos mark[256];
+    int seen_last;
+    int many;                   /* a file argument may stand for several */
+    /* registers */
     ve_reg reg[256];
     char *last_ex, *last_shell, *last_insert;
     char last_at;
@@ -94,7 +135,7 @@ typedef struct {
     int back;                   /* direction of the last search */
     char *sub;                  /* the last replacement, ~ expanded */
     size_t sub_n;
-    int have_sub, s_all, s_ask, s_ic, s_err, s_print, s_nu, s_list, s_count;
+    int have_sub, s_found, s_all, s_ask, s_ic, s_err, s_print, s_nu, s_list, s_count;
     int find_ch, find_kind;     /* f F t T for ; and , */
     char *dot;                  /* the keys of the last change */
     size_t dot_n;
@@ -111,7 +152,8 @@ typedef struct {
     int quiet;                  /* inside :silent */
     int quiet_err;              /* inside :silent! */
     int err;                    /* a message was given: exit status 1 */
-    int abort;                  /* the rest of the command line is dropped */
+    int abort;                  /* 1: the command failed; 2: and nothing behind
+                                   it on the line may run */
     int quit, status;
     int quitmore;
     int to_visual;              /* :visual */
@@ -119,7 +161,14 @@ typedef struct {
     size_t low;                 /* no marked line before this one */
     int no_reprint, pressed_return;
     int nowrite, restricted, no_eol, bin;
-    int mapped;                 /* :map or :abbreviate was used */
+    struct vm_map *maps;        /* :map and :abbreviate */
+    size_t nmaps;
+    size_t top, bot;            /* the lines a window would show */
+    int bot_ok;
+    ve_pos jump[100];           /* CTRL-O */
+    size_t njump, atjump;
+    size_t trail[VE_TRAIL], ntrail;     /* as in ve_win, for the one in use */
+    int each;                   /* inside :bufdo and the like */
     int col_open;               /* output stands in the middle of a line */
     int depth;
     size_t tick;
@@ -138,7 +187,13 @@ typedef struct {
     size_t ipos, ilen;
     int ieof;
     int visual;                 /* 0, 'v' or 'V' in :normal */
+    int vis_swap;               /* the last selection ended before its start */
+    int last_visual;            /* for gv */
     ve_pos vis;
+    long mapped;                /* mappings used in this run */
+    size_t seen;                /* the cursor line of the last command */
+    int stepped;                /* that was one line up or down */
+    ve_pos before;              /* '' as it was before the last jump */
 } ve_state;
 
 static ve_state *ve;
@@ -158,9 +213,12 @@ ve_buf_add (ve_buf *b, const char *s, size_t n)
 }
 
 static int ve_do_lines (char *text, ve_src *src);
-static int ve_normal (const char *keys, size_t n);
+static int ve_normal (const char *keys, size_t n, int bang);
 static void bv_leave_screen (void);
 static void bv_enter_screen (void);
+static void ve_trim (char *s);
+static void vw_shift (size_t a, size_t gone, long d);
+static const char *vb_alt (void);
 
 /* ---- messages ----------------------------------------------------- */
 
@@ -176,7 +234,8 @@ ve_verror (const char *fmt, va_list ap)
     char buf[1024];
     vsnprintf (buf, sizeof buf, fmt, ap);
     if (ve->quiet_err) return;
-    ve->err = ve->abort = 1;
+    ve->err = 1;
+    if (!ve->abort) ve->abort = 1;
     ve->no_reprint = 1;
     snprintf (bv_st.status, sizeof bv_st.status, "%.250s", buf);
     if (ve->silent) ve->col_open = ve->beeped = 0;
@@ -209,7 +268,8 @@ ve_unsupported (const char *fmt, ...)
         fflush (stdout);
         fprintf (stderr, "%s: not supported: %s\n", ve->who, buf);
     }
-    ve->err = ve->abort = ve->unsup = 1;
+    ve->err = ve->unsup = 1;
+    ve->abort = 2;
     snprintf (bv_st.status, sizeof bv_st.status, "Not supported: %.200s", buf);
     return -1;
 }
@@ -289,6 +349,15 @@ ve_compatible (int on)
             ve->opt[i] = savestring (on ? vo_defs[i].cp : vo_defs[i].nocp);
             free (old);
         }
+    if (on) {
+        static const char *const back[] = {
+            "backup", "cindent", "copyindent", "delcombine", "expandtab", "gdefault", "incsearch",
+            "joinspaces", "preserveindent", "scrolljump", "scrolloff", "shiftround", "sidescrolloff",
+            "smartcase", "smartindent", "smarttab", "softtabstop", "textwidth", "tildeop" };
+        for (size_t i = 0; i < sizeof back / sizeof *back; i++)
+            for (size_t j = 0; j < VE_NOPT; j++)
+                if (!strcmp (vo_defs[j].name, back[i])) ve_opt_put (back[i], vo_defs[j].cp);
+    }
     ve_opt_put ("compatible", on ? "1" : "0");
 }
 
@@ -392,6 +461,7 @@ ve_open_step (void)
         memmove (ve->step, ve->step + drop, (ve->nstep - drop) * sizeof *ve->step);
         ve->nstep -= drop;
         ve->curstep -= drop;
+        ve->dropped += drop;
     }
     if (ve->nstep == ve->capstep) {
         ve->capstep = ve->capstep ? ve->capstep * 2 : 16;
@@ -402,6 +472,7 @@ ve_open_step (void)
     s->l = ve->l;
     s->c = ve->c;
     s->state = ve->state;
+    s->seq = ++ve->seq_last;
     s->empty = ve->empty;
     ve->curstep = ve->nstep;
     ve->open_step = 1;
@@ -466,16 +537,20 @@ ve_marks_shift (size_t l, long d)
 {
     for (int i = 0; i < 256; i++)
         if (ve->mark[i].l > l) ve->mark[i].l = (size_t) ((long) ve->mark[i].l + d);
+    if (d >= 0) vw_shift (l + 1, 0, d);
+    else vw_shift ((size_t) ((long) l + d) + 1, (size_t) -d, d);
 }
 
 static void
 ve_marks_deleted (size_t a, size_t b)
 {
+    vw_shift (a, b - a + 1, -(long) (b - a + 1));
     for (int i = 0; i < 256; i++) {
         if (ve->mark[i].l >= a && ve->mark[i].l <= b) {
-            if (i == '[' || i == ']' || i == '\'' || i == '<' || i == '>') {
-                ve->mark[i].l = a > ve->n ? ve->n : a;
-                ve->mark[i].c = 0;
+            if (i == 1) ve->mark[i].l = a > 1 ? a - 1 : 1;      /* for gw */
+            else if (i == '[' || i == ']' || i == '<' || i == '>') {
+                ve->mark[i].l = a > ve->n && (i == '<' || i == '>') ? ve->n : a;
+                if (i != '<' && i != '>') ve->mark[i].c = 0;
             } else ve->mark[i].l = 0;
         } else if (ve->mark[i].l > b)
             ve->mark[i].l -= b - a + 1;
@@ -487,7 +562,17 @@ ve_changed_range (size_t a, size_t b)
 {
     ve->mark['['].l = a; ve->mark['['].c = 0;
     ve->mark[']'].l = b; ve->mark[']'].c = 0;
-    ve->mark['.'].l = a; ve->mark['.'].c = 0;
+    ve->mark['.'].l = a > ve->n ? ve->n : a; ve->mark['.'].c = 0;
+}
+
+/* The lines A to B were changed by a command that keeps '[ and ']. */
+static void
+ve_changed_quietly (size_t a, size_t b)
+{
+    ve_pos x = ve->mark['['], y = ve->mark[']'];
+    ve_changed_range (a, b);
+    ve->mark['['] = x;
+    ve->mark[']'] = y;
 }
 
 static int
@@ -495,6 +580,7 @@ ve_can_change (void)
 {
     if (ve_on ("modifiable")) return 1;
     ve_error ("E21: Cannot make changes, 'modifiable' is off");
+    if (!ve->quiet_err) ve->abort = 2;
     return 0;
 }
 
@@ -555,6 +641,40 @@ ve_goto (size_t l)
 }
 
 static void
+ve_trail (size_t i)
+{
+    size_t max = sizeof ve->trail / sizeof *ve->trail;
+    if (ve->each || (ve->ntrail && ve->trail[ve->ntrail - 1] == i)) return;
+    if (ve->ntrail == max) { memmove (ve->trail, ve->trail + 1, (max - 1) * sizeof i); ve->ntrail--; }
+    ve->trail[ve->ntrail++] = i;
+}
+
+/* The cursor is about to jump: remember where it was, for '' and CTRL-O.
+   :global and :bufdo do that once. */
+static void
+ve_jump (void)
+{
+    size_t max = sizeof ve->jump / sizeof ve->jump[0];
+    ve_pos at = { ve->l ? ve->l : 1, ve->c };
+    if (ve->global || ve->each) return;
+    ve_trail (ve->cur);
+    ve->before = ve->mark['\''];
+    ve->mark['\''] = at;
+    if (ve->njump == max) { memmove (ve->jump, ve->jump + 1, (max - 1) * sizeof at); ve->njump--; }
+    ve->jump[ve->njump++] = at;
+    ve->atjump = ve->njump;
+}
+
+/* A jump that went nowhere does not count. */
+static void
+ve_jump_check (void)
+{
+    ve_pos *m = &ve->mark['\''];
+    if (ve->before.l && (!m->l || (m->l == ve->l && m->c == ve->c))) *m = ve->before;
+    ve->before.l = 0;
+}
+
+static void
 ve_check_cursor (void)
 {
     if (ve->l > ve->n) ve->l = ve->n;
@@ -575,7 +695,8 @@ ve_undo_step (int redo)
         return 1;
     }
     ve_step *s = &ve->step[redo ? ve->curstep : ve->curstep - 1];
-    size_t top = (size_t) -1, bottom = 0;
+    size_t top = (size_t) -1, bottom = 0, had = ve->n;
+    ve_jump ();
     size_t line = 0;
     for (size_t k = 0; k < s->n; k++) {
         ve_change *c = &s->v[redo ? k : s->n - 1 - k];
@@ -606,6 +727,7 @@ ve_undo_step (int redo)
             long d = (long) (take - put);
             for (int i = 0; i < 256; i++)
                 if (ve->mark[i].l > c->at + take - 1) ve->mark[i].l -= (size_t) d;
+            vw_shift (c->at + put, (size_t) d, -d);
         } else if (put > take)
             ve_marks_shift (c->at + take - 1, (long) (put - take));
         if (c->at + put > bottom + 1) bottom = c->at + put - 1;
@@ -632,22 +754,26 @@ ve_undo_step (int redo)
     if (top == (size_t) -1) top = 0;
     size_t first = (size_t) -1;
     for (size_t k = 0; k < s->n; k++) if (s->v[k].at < first) first = s->v[k].at;
+    if (!s->n) return 0;
+    size_t start = first < had ? first : had;
     if (first > ve->n) first = ve->n;
     if (bottom < first) bottom = first;
     if (bottom > ve->n) bottom = ve->n;
     ve_changed_range (first, bottom);
+    ve->mark['['].l = start;
     return 0;
 }
 
 static int
-ve_undo (void)
+ve_undo (long n)
 {
-    int redo = 0;
+    int redo = 0, rc = 0;
     if (ve_cpo ('u')) {
         redo = ve->undoing;
         ve->undoing = !ve->undoing;
     }
-    return ve_undo_step (redo);
+    while (n-- > 0 && !rc) rc = ve_undo_step (redo);
+    return rc;
 }
 
 /* With 'cpoptions' u this goes on in the direction of the last :undo. */
@@ -747,7 +873,7 @@ ve_reg_get (int name, size_t *n, int *lines)
     const char *s = NULL;
     switch (name) {
     case '%': s = ve->path; break;
-    case '#': s = ve->alt; break;
+    case '#': s = vb_alt (); break;
     case ':': s = ve->last_ex; break;
     case '/': s = ve->last_was_subst ? ve->pat_subst : ve->pat_search; break;
     case '.': s = ve->last_insert; break;
@@ -837,9 +963,7 @@ ve_getline (ve_src *src, size_t *len)
             continue;
         }
         if (c == '\n') {
-            size_t b = 0;
-            while (b < n && s[n - 1 - b] == '\\') b++;
-            if (!(b & 1) || ve->raw_text) break;
+            if (!n || s[n - 1] != '\\' || ve->raw_text) break;
         }
         s[n++] = (char) c;
     }
@@ -1295,7 +1419,7 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
 static int ve_modified (void) { return ve->state != ve->saved; }
 
 static void
-ve_buffer_clear (void)
+ve_buffer_clear (int marks)
 {
     for (size_t i = 0; i < ve->n; i++) {
         ve_line *l = ve_at (i + 1);
@@ -1311,7 +1435,8 @@ ve_buffer_clear (void)
     free (ve->v);
     ve->v = NULL;
     ve->gap = ve->gapn = ve->cap = ve->n = 0;
-    for (int i = 0; i < 256; i++) ve->mark[i].l = 0;
+    ve->dropped = ve->seq_last = 0;
+    if (marks) for (int i = 0; i < 256; i++) ve->mark[i].l = 0;
 }
 
 /* Make LINES the buffer. */
@@ -1320,8 +1445,14 @@ ve_buffer_set (ve_lines *lines, const ve_format *fm)
 {
     ve->empty = lines->n == 0;
     if (ve->empty) ve_lines_addstr (lines, "", 0);
-    ve_lines none = ve_swap (1, 0, lines);
-    ve_lines_free (&none);
+    if (ve->n) {                /* read again: that can be undone */
+        ve_sync ();
+        ve_replace (1, ve->n, lines);
+        ve_sync ();
+    } else {
+        ve_lines none = ve_swap (1, 0, lines);
+        ve_lines_free (&none);
+    }
     ve->state = ve->saved = ve->next_state++;
     ve->latin1_file = fm->latin1;
     ve_opt_put ("fileformat", fm->dos ? "dos" : "unix");
@@ -1343,53 +1474,7 @@ ve_set_path (char **slot, const char *s)
     *slot = new;
 }
 
-/* Edit PATH, or standard input when it is NULL and FD is not negative. */
-static int
-ve_open (const char *path, int fd, const ve_fileopts *fo)
-{
-    ve_lines lines = { NULL, 0, 0 };
-    ve_format fm;
-    char **blocks = ve->blocks;
-    size_t nblocks = ve->nblocks;
-    ve->blocks = NULL;
-    ve->nblocks = 0;
-    int rc = path || fd >= 0 ? ve_read_file (path, fd, &lines, &fm, fo) : -1;
-    int e = path || fd >= 0 ? errno : ENOENT;
-    char **nb = ve->blocks;
-    size_t nn = ve->nblocks;
-    ve->blocks = blocks;
-    ve->nblocks = nblocks;
-    if (rc > 0) return -1;
-    ve_buffer_clear ();
-    ve->blocks = nb;
-    ve->nblocks = nn;
-    if (rc < 0) memset (&fm, 0, sizeof fm);
-    ve_buffer_set (&lines, &fm);
-    ve->isnew = rc < 0;
-    if (path && (!ve->path || strcmp (path, ve->path) != 0)) {
-        free (ve->alt);
-        ve->alt = ve->path;
-        ve->path = savestring (path);
-    }
-    if (path) {
-        struct stat st;
-        int ro = rc == 0 && access (path, W_OK) < 0 && stat (path, &st) == 0;
-        ve_opt_put ("readonly", ro || ve->romode ? "1" : "0");
-    }
-    ve_goto (ve->n);
-    if (rc < 0 && path && e != ENOENT) {
-        if (e == EISDIR) ve_message ("\"%s\" is a directory", path);
-        else ve_message ("\"%s\" [Permission Denied]", path);
-    } else if (rc < 0 && path) ve_message ("\"%s\" [New]", path);
-    else if (path) {
-        size_t bytes = 0;
-        for (size_t i = 1; i <= ve->n; i++) bytes += ve_at (i)->n + 1u + (size_t) fm.dos;
-        if (fm.noeol) bytes--;
-        ve_message ("\"%s\" %s%zuL, %zuB", path, fm.noeol ? "[noeol] " : "",
-                    ve->empty ? 0 : ve->n, ve->empty ? 0 : bytes);
-    }
-    return 0;
-}
+#include "vi-buffers.h"
 
 /* Expand % # ~ $VAR and wildcards of a file argument. NULL after an error. */
 static char *
@@ -1413,7 +1498,7 @@ ve_filename (const char *arg)
             VE_PUT (p, 1);
             p++;
         } else if (*p == '%' || (*p == '#' && !(p[1] >= '1' && p[1] <= '9'))) {
-            const char *f = *p == '%' ? ve->path : ve->alt;
+            const char *f = *p == '%' ? ve->path : vb_alt ();
             if (!f) {
                 free (out);
                 ve_error (*p == '%' ? "E499: Empty file name for '%%' or '#', only works with \":p:h\""
@@ -1482,6 +1567,16 @@ ve_filename (const char *arg)
     if (wild) {
         glob_t g;
         if (glob (out, 0, NULL, &g) == 0) {
+            if (g.gl_pathc > 1 && ve->many) {
+                ve_buf all = { NULL, 0, 0 };
+                for (size_t i = 0; i < g.gl_pathc; i++) {
+                    if (i) ve_buf_add (&all, "\n", 1);
+                    ve_buf_add (&all, g.gl_pathv[i], strlen (g.gl_pathv[i]));
+                }
+                globfree (&g);
+                free (out);
+                return all.s;
+            }
             if (g.gl_pathc > 1) {
                 globfree (&g);
                 free (out);
@@ -1595,6 +1690,13 @@ ve_compile (vr_prog *g, const char *pat, int which, int ic, int magic, int subst
     o.magic = magic < 0 ? ve_on ("magic") : magic;
     o.cpo_l = ve_cpo ('l');
     o.tilde = ve->sub ? ve->sub : "";
+    if (!ve->sub || !ve->sub_n)
+        for (const char *q = keep; *q; q++) {
+            if (*q == '\\' && q[1]) { if (*++q != '~' || o.magic) continue; }
+            else if (*q != '~' || !o.magic) continue;
+            free (keep);
+            return ve_error ("E33: No previous substitute regular expression");
+        }
     o.tilde_len = ve->sub ? ve->sub_n : 0;
     int rc = vr_compile (g, keep, strlen (keep), &o);
     free (keep);
@@ -1745,6 +1847,8 @@ ve_expand_sub (const char *sub, size_t n, const vr_text *t, const vr_match *m,
                int magic, ve_buf *out)
 {
     ve_case k = { out, 0, 0 };
+    /* An expression has no value without the expression language. */
+    if (n >= 2 && sub[0] == '\\' && sub[1] == '=') return;
     for (size_t i = 0; i < n; ) {
         unsigned char c = (unsigned char) sub[i];
         int group = -1;
@@ -1816,7 +1920,9 @@ ve_confirm (size_t line, size_t col)
     }
     for (;;) {
         if (!ve->silent) { printf ("replace with %s (y/n/a/q/l)?", ve->sub ? ve->sub : ""); fflush (stdout); }
-        int c = ve_getc ();
+        /* An answer is a line; its first character counts. */
+        int c = ve_getc (), more = c;
+        while (more != EOF && more != '\n') more = ve_getc ();
         if (c == EOF) { ve->quit = 1; return 'q'; }
         if (strchr ("ynaql", c) && c) return c;
         if (c == 27) return 'q';
@@ -1833,6 +1939,7 @@ ve_substitute (vr_prog *g, size_t a, size_t b, int magic, int count_only, size_t
     int ask = ve->s_ask, stop = 0, slow = 0;
     size_t from = 0, to = 0;
     ve_text_init (&t);
+    ve->s_found = 0;
     *lastp = 0;
     for (size_t l = a; l <= b && l <= ve->n && !stop && !ve->quit; l++) {
         if (((l - a) & 1023) == 0 && ve->cwd < 0) QUIT;
@@ -1860,6 +1967,7 @@ ve_substitute (vr_prog *g, size_t a, size_t b, int magic, int count_only, size_t
                 continue;
             }
             int yes = 1;
+            ve->s_found = 1;
             if (count_only) { hits++; yes = 0; }
             else if (ask) {
                 int c = ve_confirm (cur, s);
@@ -1904,6 +2012,7 @@ ve_substitute (vr_prog *g, size_t a, size_t b, int magic, int count_only, size_t
                 q = nl + 1;
             }
             size_t was = cur - l + 1, now = new.n;
+            if (!from) ve_jump ();
             int marked = ve_at (l)->flags & VE_MARKED;
             ve_replace (l, was, &new);
             if (marked && now != was) {
@@ -2217,10 +2326,10 @@ ve_run_command_text (const char *arg)
                 return NULL;
             }
             ve_buf_add (&b, ve->last_shell, strlen (ve->last_shell));
-        } else if (*p == '%' || (*p == '#' && !(p[1] >= '0' && p[1] <= '9') && p[1] != '\0')) {
+        } else if (*p == '%' || (*p == '#' && !(p[1] >= '0' && p[1] <= '9'))) {
             const char *q = p + 1;
             while (*q == ':' && q[1] && strchr ("phtre", q[1])) q += 2;
-            if (*p == '#' && !ve->alt) {
+            if (*p == '#' && !vb_alt ()) {
                 free (b.s);
                 ve_error ("E194: No alternate file name to substitute for '#'");
                 return NULL;
@@ -2349,8 +2458,7 @@ ve_cmd_read (ve_cmd *c)
             else ve_error ("E485: Can't read file %s", f);
         } else if (rc == 0) {
             ve_message ("\"%s\" %zuL", f, new.n);
-            if (*arg && (!ve->alt || strcmp (f, ve->path ? ve->path : "")))
-                ve_set_path (&ve->alt, f);
+            if (*arg && (!vb_alt () || strcmp (f, ve->path ? ve->path : ""))) vb_set_alt (f);
         }
         free (f);
         if (rc) return -1;
@@ -2432,24 +2540,16 @@ ve_cmd_write (ve_cmd *c)
     }
     (void) named;
     int rc = ve_write_file (f ? f : ve->path, a, b, append, c->bang, &fo);
-    if (f && rc == 0 && strcmp (f, ve->path)) ve_set_path (&ve->alt, f);
+    if (f && rc == 0 && strcmp (f, ve->path)) vb_set_alt (f);
     free (f);
     return rc;
-}
-
-static int
-ve_check_modified (int bang)
-{
-    if (ve_modified () && !bang)
-        return ve_error ("E37: No write since last change (add ! to override)");
-    return 0;
 }
 
 static int
 ve_check_more (int bang)
 {
     size_t left = ve->nfiles > ve->fileidx + 1 ? ve->nfiles - ve->fileidx - 1 : 0;
-    if (bang || !left || ve->seen_last || ve->quitmore) return 0;
+    if (bang || !left || ve->seen_last || ve->quitmore || ve->nwin > 1) return 0;
     ve_error ("E173: %zu more file%s to edit", left, left == 1 ? "" : "s");
     ve->quitmore = 2;
     return -1;
@@ -2499,14 +2599,13 @@ ve_cmd_edit (ve_cmd *c)
     }
     if ((!f || (ve->path && strcmp (f, ve->path) == 0)) && ve_modified () && !c->bang)
         rc = ve_error ("E37: No write since last change (add ! to override)");
-    else if (ve_modified () && !c->bang)
-        rc = ve_error ("E37: No write since last change (add ! to override)");
+    else if (f && (!ve->path || strcmp (f, ve->path)) && vb_may_leave (c->bang, 'e') < 0) rc = -1;
     else if (!f && !ve->path) {
         if (c->bang) {
             ve_lines none = { NULL, 0, 0 };
             ve_format fm;
             memset (&fm, 0, sizeof fm);
-            ve_buffer_clear ();
+            ve_buffer_clear (1);
             ve_buffer_set (&none, &fm);
             ve->l = 1;
         }
@@ -2528,6 +2627,119 @@ ve_file_add (const char *name)
 {
     ve->files = xrealloc (ve->files, (ve->nfiles + 1) * sizeof *ve->files);
     ve->files[ve->nfiles++] = savestring (name);
+    vb_get (name, 1);
+}
+
+/* Put the files named in ARG (which is changed) into the argument list at AT.
+   Returns how many, or -1. */
+static long
+ve_files_add (char *arg, size_t at)
+{
+    long count = 0;
+    for (char *q = arg; *q; ) {
+        char *w = q;
+        while (*w && *w != ' ' && *w != '\t') { if (*w == '\\' && w[1]) w++; w++; }
+        char *after = *w ? ve_skipwhite (w + 1) : w;
+        *w = '\0';
+        ve->many = 1;
+        char *f = ve_filename (q);
+        ve->many = 0;
+        if (!f) return -1;
+        for (char *one = f; one; ) {
+            char *nl = strchr (one, '\n');
+            if (nl) *nl = '\0';
+            ve_file_add (one);
+            char *moved = ve->files[ve->nfiles - 1];
+            memmove (ve->files + at + 1, ve->files + at, (ve->nfiles - 1 - at) * sizeof *ve->files);
+            ve->files[at++] = moved;
+            count++;
+            one = nl ? nl + 1 : NULL;
+        }
+        free (f);
+        q = after;
+    }
+    return count;
+}
+
+/* A new argument list, and its first file. */
+static int
+ve_files_set (char *arg, int edit)
+{
+    char *plus = NULL;
+    ve_run_plus (&arg, &plus);
+    size_t was = ve->fileidx;
+    for (size_t i = 0; i < ve->nfiles; i++) free (ve->files[i]);
+    ve->nfiles = 0;
+    ve->fileidx = 0;
+    ve->seen_last = 0;
+    int rc = ve_files_add (arg, 0) < 0 ? -1 : 0;
+    if (was < ve->nfiles) vb_seen ();
+    if (rc == 0 && edit && ve->nfiles) rc = ve_open_arg (0);
+    if (rc == 0 && plus) rc = ve_do_lines (plus, NULL);
+    free (plus);
+    return rc;
+}
+
+/* :args and its relatives; C->cmd tells which. */
+static int
+ve_cmd_args (ve_cmd *c)
+{
+    char *arg = ve_skipwhite (c->arg);
+    ve_trim (arg);
+    const char *kind = c->cmd + 3;      /* arga arge argd argu, args argl argg */
+    if (*kind == 'a') {
+        size_t at = c->naddr ? c->b : ve->fileidx + 1;
+        if (at > ve->nfiles) at = ve->nfiles;
+        char here[2] = "%";
+        long n = ve_files_add (*arg ? arg : here, at);
+        if (n > 0 && at <= ve->fileidx && ve->nfiles > (size_t) n) ve->fileidx += (size_t) n;
+        return n < 0 ? -1 : 0;
+    }
+    if (*kind == 'e') {
+        size_t at = ve->fileidx + 1;
+        if (!*arg) return ve_error ("E471: Argument required");
+        if (vb_may_leave (c->bang, 'e') < 0) return -1;
+        if (at > ve->nfiles) at = ve->nfiles;
+        if (ve_files_add (arg, at) < 0) return -1;
+        return ve_open_arg (at);
+    }
+    if (*kind == 'd') {
+        int rc = 0;
+        if (*arg && c->naddr) return ve_error ("E474: Invalid argument");
+        if (!*arg && !c->naddr) { c->a = c->b = ve->fileidx + 1; }
+        do {
+            char *w = arg;
+            size_t hits = 0;
+            while (*w && *w != ' ' && *w != '\t') w++;
+            char *after = ve_skipwhite (w);
+            *w = '\0';
+            for (size_t i = 0, l = 1; i < ve->nfiles; l++) {
+                int hit = *arg ? fnmatch (arg, ve->files[i], 0) == 0 : l >= c->a && l <= c->b;
+                if (!hit) { i++; continue; }
+                hits++;
+                free (ve->files[i]);
+                memmove (ve->files + i, ve->files + i + 1, (ve->nfiles - i - 1) * sizeof *ve->files);
+                ve->nfiles--;
+                if (ve->fileidx > i) ve->fileidx--;
+            }
+            if (*arg && !hits) rc = ve_error ("E480: No match: %s", arg);
+            arg = after;
+        } while (*arg);
+        if (ve->fileidx && ve->fileidx >= ve->nfiles) ve->fileidx = ve->nfiles ? ve->nfiles - 1 : 0;
+        return rc;
+    }
+    if (*kind == 'u') {
+        size_t to = ve->fileidx + 1;
+        if (c->naddr) to = c->b;
+        else if (*arg >= '0' && *arg <= '9') to = strtoul (arg, &arg, 10);
+        if (!ve->nfiles) return ve_error ("E163: There is only one file to edit");
+        if (to < 1) return ve_error ("E16: Invalid range");
+        if (to > ve->nfiles) return ve_error ("E165: Cannot go beyond last file");
+        if (vb_may_leave (c->bang, 'n') < 0) return -1;
+        return ve_open_arg (to - 1);
+    }
+    if (vb_may_leave (c->bang, 'e') < 0) return -1;
+    return ve_files_set (arg, 1);
 }
 
 /* :next :previous :rewind :last, and with W the ones that write first. */
@@ -2543,25 +2755,9 @@ ve_cmd_next (ve_cmd *c, int dir, int write)
         w.next = NULL;
         w.arg = arg;
         if (ve_cmd_write (&w) < 0) return -1;
-    } else if (ve_check_modified (c->bang) < 0) return -1;
+    } else if (vb_may_leave (c->bang, 'n') < 0) return -1;
     if (dir == 2 && *arg && !write) {
-        /* :next with names: a new argument list. */
-        for (size_t i = 0; i < ve->nfiles; i++) free (ve->files[i]);
-        ve->nfiles = 0;
-        char *p = arg;
-        while (*p) {
-            char *q = p;
-            while (*q && *q != ' ' && *q != '\t') { if (*q == '\\' && q[1]) q++; q++; }
-            char end = *q;
-            *q = '\0';
-            char *f = ve_filename (p);
-            if (!f) return -1;
-            ve_file_add (f);
-            free (f);
-            p = end ? ve_skipwhite (q + 1) : q;
-        }
-        ve->seen_last = 0;
-        return ve_open_arg (0);
+        return ve_files_set (arg, 1);
     }
     if (*arg && !write) return ve_error ("E488: Trailing characters: %s", arg);
     long n = c->naddr ? (long) c->b : 1, to = (long) ve->fileidx;
@@ -2569,10 +2765,10 @@ ve_cmd_next (ve_cmd *c, int dir, int write)
     else if (dir == -1) to -= n;
     else if (dir == 0) to = 0;
     else to = (long) ve->nfiles - 1;
-    if (ve->nfiles <= 1 && (dir == 2 || dir == -1))
-        return ve_error ("E163: There is only one file to edit");
-    if (to < 0) return ve_error ("E164: Cannot go before first file");
-    if (to >= (long) ve->nfiles) return ve_error ("E165: Cannot go beyond last file");
+    if (to < 0 || to >= (long) ve->nfiles)
+        return ve->nfiles <= 1 ? ve_error ("E163: There is only one file to edit")
+             : to < 0 ? ve_error ("E164: Cannot go before first file")
+             : ve_error ("E165: Cannot go beyond last file");
     return ve_open_arg ((size_t) to);
 }
 
@@ -2705,6 +2901,12 @@ ve_join (size_t a, size_t b, int spaces)
                 }
             }
         }
+        /* Marks go with the text. */
+        for (int m = 1; m < 256; m++)
+            if (ve->mark[m].l == i) {
+                ve->mark[m].l = a;
+                ve->mark[m].c = o.n + (ve->mark[m].c > k ? ve->mark[m].c - k : 0);
+            }
         ve_buf_add (&o, l->s + k, l->n - k);
         e1 = l->n > k ? l->s[l->n - 1] : 0;
         e2 = l->n > k + 1 ? l->s[l->n - 2] : 0;
@@ -2833,6 +3035,15 @@ ve_cmd_move (ve_cmd *c, int copy)
     return 0;
 }
 
+/* Putting an empty register is a change too, one of no lines. */
+static void
+ve_put_nothing (void)
+{
+    ve_open_step ();
+    ve->mark['['].l = ve->mark[']'].l = ve->l;
+    ve->mark['['].c = ve->mark[']'].c = ve->c;
+}
+
 static int
 ve_cmd_put (ve_cmd *c)
 {
@@ -2844,14 +3055,9 @@ ve_cmd_put (ve_cmd *c)
     size_t n;
     int lines;
     ve_goto (c->b);
-    if (c->reg == '_') { ve_error ("E353: Nothing in register _"); ve->abort = 0; return -1; }
-    const char *s = ve_reg_get (c->reg, &n, &lines);
-    if (!s) {
-        /* The commands behind it still run. */
-        ve_error ("E353: Nothing in register %c", c->reg ? c->reg : '"');
-        ve->abort = 0;
-        return -1;
-    }
+    const char *s = c->reg == '_' ? NULL : ve_reg_get (c->reg, &n, &lines);
+    if (!s) ve_put_nothing ();
+    if (!s) return ve_error ("E353: Nothing in register %c", c->reg ? c->reg : '"');
     ve_lines new = { NULL, 0, 0 };
     char *copy = xmalloc (n + 1);
     memcpy (copy, s, n);
@@ -2874,7 +3080,8 @@ ve_cmd_subst (ve_cmd *c, int kind, int force_magic)
 {
     char *p = c->arg;
     int magic = force_magic >= 0 ? force_magic : ve_on ("magic");
-    char *pat = NULL;
+    char *pat = NULL, *old = ve->sub;   /* ~ in the pattern is the old one */
+    size_t old_n = ve->sub_n;
     int which = 0, keep_flags = 0;
     if (kind == 's' && *p && !isalnum ((unsigned char) *p) && !strchr (" \t|\"\n&~#", *p)) goto full;
     if (kind == 's' && *p && strchr ("#&~", *p) && p[1] && strchr (p + 1, *p)) goto full;
@@ -2892,7 +3099,6 @@ ve_cmd_subst (ve_cmd *c, int kind, int force_magic)
             while (*q && *q != d) { if (*q == '\\' && q[1]) q++; q++; }
             size_t n;
             char *s = ve_expand_tilde (p, (size_t) (q - p), magic, &n);
-            free (ve->sub);
             ve->sub = s;
             ve->sub_n = n;
             p = *q ? q + 1 : q;
@@ -2916,7 +3122,6 @@ ve_cmd_subst (ve_cmd *c, int kind, int force_magic)
             size_t n;
             char *s = ve_expand_tilde (r.s, r.n, magic, &n);
             free (r.s);
-            free (ve->sub);
             ve->sub = s;
             ve->sub_n = n;
             p = *q ? q + 1 : q;
@@ -2949,14 +3154,21 @@ ve_cmd_subst (ve_cmd *c, int kind, int force_magic)
     int count_only = ve->s_count;
     c->arg = p;
     ve_cut (c, 1);
-    if (ve_tail (c, "n") < 0) { free (pat); return -1; }
+    if (ve_tail (c, "n") < 0) { if (old != ve->sub) free (old); free (pat); return -1; }
     c->print = ve->s_print;
     c->nu = ve->s_nu;
     c->list = ve->s_list;
     ve_count_range (c);
-    if (!count_only && !ve_can_change ()) { free (pat); return -1; }
+    if (!count_only && !ve_can_change ()) { if (old != ve->sub) free (old); free (pat); return -1; }
     vr_prog g;
+    char *sub = ve->sub;
+    size_t sub_n = ve->sub_n;
+    ve->sub = old;
+    ve->sub_n = old_n;
     int rc = ve_compile (&g, pat, which, ve->s_ic, magic, 1);
+    ve->sub = sub;
+    ve->sub_n = sub_n;
+    if (old != sub) free (old);
     char *shown = savestring (*pat ? pat : ve->pat_subst ? ve->pat_subst : "");
     free (pat);
     if (rc < 0) { free (shown); return -1; }
@@ -2965,7 +3177,7 @@ ve_cmd_subst (ve_cmd *c, int kind, int force_magic)
     vr_free (&g);
     if (hits < 0) { free (shown); return -1; }
     if (hits == 0 && !ve->quit) {
-        if (!ve->global && !ve->s_err && !(ve->s_ask && !count_only))
+        if (!ve->global && !ve->s_err && !(ve->s_ask && !count_only && ve->s_found))
             rc = ve_error ("E486: Pattern not found: %s", shown);
         free (shown);
         return rc;
@@ -3046,10 +3258,10 @@ ve_cmd_global (ve_cmd *c, int invert)
     vr_text_free (&t);
     vr_free (&g);
     if (rc == 0 && marked) {
+        ve_jump ();
         ve->global = 1;
         ve->low = c->a;
         size_t old = ve->l;
-        ve->mark['\''].l = ve->l;
         while (!ve->quit) {
             size_t l = ve->low;
             while (l <= ve->n && !(ve_at (l)->flags & VE_MARKED)) l++;
@@ -3118,7 +3330,7 @@ ve_key_cmp (const void *x, const void *y)
 static int
 ve_cmd_sort (ve_cmd *c)
 {
-    int ic = 0, uniq = 0, kind = 0, use_match = 0, have_pat = 0;
+    int ic = 0, uniq = 0, kind = 0, twice = 0, use_match = 0, have_pat = 0;
     char *p = ve_skipwhite (c->arg);
     vr_prog g;
     if (!c->naddr) { c->a = 1; c->b = ve->n; }
@@ -3129,7 +3341,7 @@ ve_cmd_sort (ve_cmd *c)
         else if (*p == 'r') use_match = 1;
         else if (*p == 'u') uniq = 1;
         else if (strchr ("nfxob", *p)) {
-            if (kind) { if (have_pat) vr_free (&g); return ve_error ("E474: Invalid argument"); }
+            twice |= kind;
             kind = *p;
         } else if (*p == '|' || *p == '\n') { c->next = p + 1; break; }
         else if (*p == '"') break;
@@ -3147,7 +3359,10 @@ ve_cmd_sort (ve_cmd *c)
             return ve_error ("E474: Invalid argument");
         }
     }
-    if (!ve_can_change ()) { if (have_pat) vr_free (&g); return -1; }
+    if (twice || !ve_can_change ()) {
+        if (have_pat) vr_free (&g);
+        return twice ? ve_error ("E474: Invalid argument") : -1;
+    }
     size_t n = c->b - c->a + 1;
     if (n <= 1) { if (have_pat) vr_free (&g); return 0; }
     ve_key *k = xmalloc (n * sizeof *k);
@@ -3165,7 +3380,7 @@ ve_cmd_sort (ve_cmd *c)
             size_t e = m.end[0] < ln->n ? m.end[0] : ln->n;
             if (use_match) { q->a = m.start[0]; q->b = e; }
             else q->a = e;
-        } else if (have_pat && use_match) q->b = 0;
+        } else if (have_pat) q->b = 0;
         if (!kind) continue;
         /* The number in S to E. */
         char *text = xmalloc (q->b - q->a + 1), *s = text;
@@ -3176,7 +3391,7 @@ ve_cmd_sort (ve_cmd *c)
             if (*w == '+') w = ve_skipwhite (w + 1);
             q->f = *w ? strtod (w, NULL) : -1.7976931348623157e308;
         } else {
-            const char *set = kind == 'n' ? "0123456789" : kind == 'o' ? "01234567"
+            const char *set = kind == 'n' || kind == 'o' ? "0123456789"
                             : kind == 'b' ? "01" : "0123456789abcdefABCDEF";
             while (*s && !strchr (set, *s)) s++;
             if (*s) {
@@ -3199,29 +3414,18 @@ ve_cmd_sort (ve_cmd *c)
     for (size_t i = 0; i < n; i++) {
         ve_key *q = &k[c->bang ? n - 1 - i : i];
         if (uniq && prev) {
-            /* Equal by the same rule, whatever their order was. */
-            ve_key x = *prev, y = *q;
-            int same;
-            if (kind == 'f') same = x.f == y.f;
-            else if (kind) same = x.has == y.has && x.num == y.num;
-            else {
-                size_t m = x.b - x.a;
-                same = m == y.b - y.a;
-                x.l = prev->l; y.l = q->l;
-                if (same && m) {
-                    if (!ic) same = memcmp (ve_at (x.l)->s + x.a, ve_at (y.l)->s + y.a, m) == 0;
-                    else {
-                        const char *u = ve_at (x.l)->s + x.a, *v = ve_at (y.l)->s + y.a;
-                        for (size_t h = 0; h < m && same; ) {
-                            uint32_t cc, dd;
-                            int step = vr_decode (ve->utf8, u + h, m - h, &cc);
-                            vr_decode (ve->utf8, v + h, m - h, &dd);
-                            same = vr_lower (ve->utf8, cc) == vr_lower (ve->utf8, dd);
-                            h += (size_t) step;
-                        }
-                    }
+            /* Only whole lines that are the same count. */
+            ve_line *u = ve_at (prev->l), *v = ve_at (q->l);
+            int same = u->n == v->n;
+            if (same && !ic) same = memcmp (u->s, v->s, u->n) == 0;
+            else if (same)
+                for (size_t h = 0; h < u->n && same; ) {
+                    uint32_t cc, dd;
+                    int step = vr_decode (ve->utf8, u->s + h, u->n - h, &cc);
+                    vr_decode (ve->utf8, v->s + h, v->n - h, &dd);
+                    same = vr_lower (ve->utf8, cc) == vr_lower (ve->utf8, dd);
+                    h += (size_t) step;
                 }
-            }
             if (same) continue;
         }
         ve_line *ln = ve_at (q->l);
@@ -3238,7 +3442,7 @@ ve_cmd_sort (ve_cmd *c)
     if (changed) {
         ve_replace (c->a, n, &new);
         if (now < n) ve_marks_shift (c->b, (long) now - (long) n);
-        ve_changed_range (c->a, c->a + now - 1);
+        ve_changed_quietly (c->a, c->a + now - 1);
     } else ve_lines_free (&new);
     ve_goto (c->a);
     ve->c = 0;
@@ -3256,8 +3460,7 @@ ve_cmd_retab (ve_cmd *c)
         if (new < 0 || new > 9999) return ve_error ("E474: Invalid argument");
         if (new == 0) new = ts;
     }
-    p = ve_skipwhite (p);
-    if (*p && *p != '"') return ve_error ("E488: Trailing characters: %s", p);
+    /* What is no number counts for nothing. */
     if (!ve_can_change ()) return -1;
     size_t from = 0, to = 0;
     for (size_t l = c->a; l <= c->b; l++) {
@@ -3307,7 +3510,7 @@ ve_cmd_retab (ve_cmd *c)
         snprintf (b, sizeof b, "%ld", new);
         ve_opt_put ("tabstop", b);
     }
-    if (from) ve_changed_range (from, to);
+    if (from) ve_changed_quietly (from, to);
     return 0;
 }
 
@@ -3439,7 +3642,7 @@ ve_switch (int i, int on)
 {
     const char *n = vo_defs[i].name;
     if (!strcmp (n, "compatible")) {
-        if (on != ve->cp) ve_compatible (on);
+        if (on || ve->cp) ve_compatible (on);
         return;
     }
     if (!strcmp (n, "modified")) {
@@ -3555,86 +3758,479 @@ typedef enum {
     X_FILE, X_SET, X_NORMAL, X_MARK, X_DELMARKS, X_UNDO, X_REDO, X_SORT, X_RETAB,
     X_SOURCE, X_SILENT, X_MODIFIER, X_EXECUTE, X_LEFT, X_RIGHT, X_CENTER, X_CD, X_PWD,
     X_VISUAL, X_NOTHING, X_REPORT, X_ABSENT, X_IF, X_MAP, X_ENEW, X_SHELL, X_Z, X_SLEEP, X_BUFFER,
-    X_ONLY, X_ARGADD, X_ARGDO, X_WINDO, X_UNSUPPORTED
+    X_ONLY, X_ARGS, X_ARGDO, X_BUFDO, X_WINDO, X_UNSUPPORTED, X_BDELETE, X_BADD, X_SPLIT, X_CLOSE,
+    X_HIDE, X_WINCMD, X_TAB, X_BALL, X_PLACE, X_FIND, X_HIGHLIGHT, X_AUTOCMD, X_STOP, X_OPEN,
+    X_EARLIER, X_QUIET, X_SSUFFIX
 } ve_id;
 
 /* Ranges: 'n' none, 'l' lines (default the current one), '0' lines from 0,
    'a' lines (default all), 'c' a number of another kind. */
 static const struct { const char *name; int min; ve_id id; char range; } ve_table[] = {
-    { "append", 1, X_APPEND, '0' }, { "args", 2, X_REPORT, 'n' },
-    { "abbreviate", 2, X_MAP, 'n' }, { "argadd", 4, X_ARGADD, 'c' },
-    { "argdo", 5, X_ARGDO, 'c' }, { "autocmd", 2, X_UNSUPPORTED, 'n' },
+    { "append", 1, X_APPEND, '0' }, { "args", 2, X_ARGS, 'n' }, { "argument", 4, X_ARGS, 'c' },
+    { "argedit", 4, X_ARGS, 'c' }, { "argdelete", 4, X_ARGS, 'c' },
+    { "arglocal", 4, X_ARGS, 'n' }, { "argglobal", 4, X_ARGS, 'n' }, { "all", 2, X_BALL, 'c' },
+    { "aboveleft", 3, X_PLACE, 'n' },
+    { "argadd", 4, X_ARGS, 'c' },
+    { "argdo", 5, X_ARGDO, 'c' }, { "autocmd", 2, X_AUTOCMD, 'n' },
     { "augroup", 3, X_UNSUPPORTED, 'n' }, { "buffer", 1, X_BUFFER, 'c' },
-    { "buffers", 7, X_REPORT, 'n' }, { "bdelete", 2, X_UNSUPPORTED, 'c' },
+    { "buffers", 7, X_REPORT, 'n' }, { "ball", 2, X_BALL, 'c' }, { "bNext", 2, X_BUFFER, 'c' },
+    { "badd", 3, X_BADD, 'n' }, { "bfirst", 2, X_BUFFER, 'n' }, { "blast", 2, X_BUFFER, 'n' },
+    { "brewind", 2, X_BUFFER, 'n' }, { "bmodified", 2, X_BUFFER, 'c' },
+    { "bunload", 3, X_BDELETE, 'c' }, { "bwipeout", 2, X_BDELETE, 'c' },
+    { "belowright", 3, X_PLACE, 'n' }, { "botright", 2, X_PLACE, 'n' }, { "bdelete", 2, X_BDELETE, 'c' },
     { "bnext", 2, X_BUFFER, 'c' }, { "bprevious", 2, X_BUFFER, 'c' },
-    { "bufdo", 5, X_ARGDO, 'c' }, { "change", 1, X_CHANGE, 'l' },
+    { "bufdo", 5, X_BUFDO, 'c' }, { "change", 1, X_CHANGE, 'l' }, { "changes", 7, X_QUIET, 'n' }, { "close", 3, X_CLOSE, 'c' },
     { "call", 3, X_ABSENT, 'l' }, { "cd", 2, X_CD, 'n' }, { "center", 2, X_CENTER, 'l' },
     { "chdir", 3, X_CD, 'n' }, { "copy", 2, X_COPY, 'l' },
-    { "colorscheme", 4, X_ABSENT, 'n' }, { "command", 3, X_UNSUPPORTED, 'n' },
-    { "confirm", 4, X_MODIFIER, 'n' }, { "cquit", 2, X_CQUIT, 'c' },
+    { "colorscheme", 4, X_HIGHLIGHT, 'n' }, { "command", 3, X_UNSUPPORTED, 'n' },
+    { "confirm", 4, X_MODIFIER, 'n' }, { "browse", 3, X_MODIFIER, 'n' }, { "cquit", 2, X_CQUIT, 'c' },
     { "delete", 1, X_DELETE, 'l' }, { "delmarks", 4, X_DELMARKS, 'n' },
     { "display", 2, X_REPORT, 'n' }, { "edit", 1, X_EDIT, 'n' },
     { "echo", 2, X_ABSENT, 'n' }, { "echomsg", 5, X_ABSENT, 'n' },
     { "else", 2, X_ABSENT, 'n' }, { "elseif", 5, X_ABSENT, 'n' },
-    { "endif", 2, X_ABSENT, 'n' }, { "endwhile", 4, X_ABSENT, 'n' },
+    { "endif", 2, X_ABSENT, 'n' }, { "earlier", 2, X_EARLIER, 'n' }, { "endwhile", 4, X_ABSENT, 'n' },
     { "enew", 3, X_ENEW, 'n' }, { "ex", 2, X_EDIT, 'n' }, { "execute", 3, X_EXECUTE, 'n' },
-    { "exit", 3, X_XIT, 'a' }, { "file", 1, X_FILE, 'n' }, { "files", 5, X_REPORT, 'n' },
+    { "exit", 3, X_XIT, 'a' }, { "file", 1, X_FILE, 'c' }, { "files", 5, X_REPORT, 'n' }, { "find", 3, X_FIND, 'c' },
     { "filetype", 5, X_NOTHING, 'n' }, { "first", 3, X_REWIND, 'n' },
     { "function", 2, X_ABSENT, 'n' }, { "global", 1, X_GLOBAL, 'a' },
-    { "help", 1, X_NOTHING, 'n' }, { "hide", 3, X_QUIT, 'n' },
-    { "highlight", 2, X_ABSENT, 'n' }, { "history", 3, X_REPORT, 'n' },
-    { "insert", 1, X_INSERT, 'l' }, { "iabbrev", 2, X_MAP, 'n' }, { "if", 2, X_IF, 'n' },
-    { "imap", 2, X_MAP, 'n' }, { "inoremap", 3, X_MAP, 'n' }, { "join", 1, X_JOIN, 'l' },
+    { "help", 1, X_NOTHING, 'n' }, { "hide", 3, X_HIDE, 'c' },
+    { "highlight", 2, X_HIGHLIGHT, 'n' }, { "history", 3, X_REPORT, 'n' },
+    { "insert", 1, X_INSERT, 'l' }, { "if", 2, X_IF, 'n' }, { "join", 1, X_JOIN, 'l' },
     { "jumps", 2, X_REPORT, 'n' }, { "keepjumps", 5, X_MODIFIER, 'n' },
     { "keepalt", 5, X_MODIFIER, 'n' }, { "keepmarks", 3, X_MODIFIER, 'n' },
     { "keeppatterns", 5, X_MODIFIER, 'n' }, { "list", 1, X_LIST, 'l' },
-    { "last", 2, X_LAST, 'n' }, { "lcd", 2, X_CD, 'n' }, { "left", 2, X_LEFT, 'l' },
+    { "last", 2, X_LAST, 'n' }, { "language", 3, X_HIGHLIGHT, 'n' }, { "later", 3, X_EARLIER, 'n' },
+    { "leftabove", 5, X_PLACE, 'n' }, { "lcd", 2, X_CD, 'n' }, { "left", 2, X_LEFT, 'l' },
     { "let", 3, X_ABSENT, 'n' }, { "lockmarks", 3, X_MODIFIER, 'n' },
     { "ls", 2, X_REPORT, 'n' }, { "move", 1, X_MOVE, 'l' }, { "mark", 2, X_MARK, 'l' },
-    { "map", 3, X_MAP, 'n' }, { "mapclear", 4, X_NOTHING, 'n' },
-    { "marks", 5, X_REPORT, 'n' }, { "messages", 3, X_REPORT, 'n' },
-    { "next", 1, X_NEXT, 'c' }, { "new", 3, X_UNSUPPORTED, 'n' }, { "nmap", 2, X_MAP, 'n' },
-    { "nnoremap", 2, X_MAP, 'n' }, { "noremap", 2, X_MAP, 'n' },
+    { "mkexrc", 2, X_UNSUPPORTED, 'n' }, { "mksession", 3, X_UNSUPPORTED, 'n' },
+    { "mkview", 5, X_UNSUPPORTED, 'n' }, { "mkvimrc", 3, X_UNSUPPORTED, 'n' },
+    { "make", 3, X_ABSENT, 'n' }, { "marks", 5, X_REPORT, 'n' }, { "messages", 3, X_REPORT, 'n' },
+    { "next", 1, X_NEXT, 'c' }, { "new", 3, X_SPLIT, 'c' },
     { "noautocmd", 3, X_MODIFIER, 'n' }, { "nohlsearch", 3, X_ABSENT, 'n' },
     { "normal", 4, X_NORMAL, 'l' }, { "noswapfile", 3, X_MODIFIER, 'n' },
-    { "number", 2, X_NUMBER, 'l' }, { "Next", 1, X_PREV, 'c' }, { "only", 2, X_ONLY, 'n' },
+    { "number", 2, X_NUMBER, 'l' }, { "Next", 1, X_PREV, 'c' }, { "only", 2, X_ONLY, 'c' }, { "open", 1, X_OPEN, 'l' },
     { "print", 1, X_PRINT, 'l' }, { "Print", 1, X_PRINT, 'l' },
     { "previous", 4, X_PREV, 'c' }, { "put", 2, X_PUT, '0' }, { "pwd", 2, X_PWD, 'n' },
-    { "quit", 1, X_QUIT, 'n' }, { "quitall", 5, X_QUITALL, 'n' }, { "qall", 2, X_QUITALL, 'n' },
+    { "quit", 1, X_QUIT, 'c' }, { "quitall", 5, X_QUITALL, 'n' }, { "qall", 2, X_QUITALL, 'n' },
     { "read", 1, X_READ, '0' }, { "redir", 4, X_UNSUPPORTED, 'n' },
     { "redo", 3, X_REDO, 'n' }, { "redraw", 4, X_NOTHING, 'n' },
     { "registers", 3, X_REPORT, 'n' }, { "retab", 3, X_RETAB, 'a' },
-    { "rewind", 3, X_REWIND, 'n' }, { "right", 2, X_RIGHT, 'l' },
+    { "rewind", 3, X_REWIND, 'n' }, { "right", 2, X_RIGHT, 'l' }, { "rightbelow", 6, X_PLACE, 'n' }, { "resize", 3, X_NOTHING, 'c' },
     { "substitute", 1, X_SUBST, 'l' }, { "saveas", 3, X_SAVEAS, 'n' },
     { "scriptencoding", 7, X_NOTHING, 'n' }, { "set", 2, X_SET, 'n' },
     { "setglobal", 4, X_SET, 'n' }, { "setlocal", 4, X_SET, 'n' },
     { "shell", 2, X_SHELL, 'n' }, { "silent", 3, X_SILENT, 'n' },
     { "sleep", 2, X_SLEEP, 'c' }, { "smagic", 2, X_SMAGIC, 'l' },
     { "snomagic", 3, X_SNOMAGIC, 'l' }, { "source", 2, X_SOURCE, 'n' },
-    { "sort", 3, X_SORT, 'a' }, { "split", 2, X_UNSUPPORTED, 'n' },
+    { "sort", 3, X_SORT, 'a' }, { "split", 2, X_SPLIT, 'c' }, { "stop", 2, X_STOP, 'n' }, { "suspend", 3, X_STOP, 'n' },
+    { "sview", 2, X_SPLIT, 'c' }, { "sunhide", 4, X_BALL, 'c' }, { "startgreplace", 6, X_NOTHING, 'n' },
+    { "startreplace", 6, X_NOTHING, 'n' }, { "smile", 3, X_QUIET, 'n' },
     { "startinsert", 4, X_NOTHING, 'n' }, { "stopinsert", 5, X_NOTHING, 'n' },
-    { "syntax", 2, X_ABSENT, 'n' }, { "t", 1, X_COPY, 'l' }, { "tabedit", 4, X_UNSUPPORTED, 'n' },
+    { "syntax", 2, X_ABSENT, 'n' }, { "t", 1, X_COPY, 'l' }, { "tabedit", 4, X_SPLIT, 'c' }, { "tabnew", 6, X_SPLIT, 'c' }, { "tabfind", 4, X_FIND, 'c' },
+    { "tab", 3, X_PLACE, 'n' }, { "tabclose", 4, X_TAB, 'c' }, { "tabdo", 4, X_WINDO, 'c' },
+    { "tabfirst", 6, X_TAB, 'n' }, { "tablast", 4, X_TAB, 'n' }, { "tabmove", 4, X_UNSUPPORTED, 'c' },
+    { "tabnext", 4, X_TAB, 'c' }, { "tabNext", 4, X_TAB, 'c' }, { "tabonly", 4, X_TAB, 'c' },
+    { "tabprevious", 4, X_TAB, 'c' }, { "tabrewind", 4, X_TAB, 'n' }, { "tabs", 4, X_REPORT, 'n' },
+    { "tcd", 3, X_CD, 'n' }, { "tchdir", 4, X_CD, 'n' }, { "topleft", 2, X_PLACE, 'n' },
     { "tag", 2, X_UNSUPPORTED, 'n' }, { "try", 3, X_ABSENT, 'n' },
-    { "undo", 1, X_UNDO, 'c' }, { "undojoin", 5, X_NOTHING, 'n' },
-    { "unmap", 3, X_NOTHING, 'n' }, { "unlet", 3, X_ABSENT, 'n' },
+    { "undo", 1, X_UNDO, 'c' }, { "undojoin", 5, X_NOTHING, 'n' }, { "undolist", 5, X_QUIET, 'n' }, { "unhide", 3, X_BALL, 'c' },
+    { "unlet", 3, X_ABSENT, 'n' },
     { "unsilent", 3, X_MODIFIER, 'n' }, { "update", 2, X_UPDATE, 'a' },
     { "vglobal", 1, X_VGLOBAL, 'a' }, { "verbose", 4, X_MODIFIER, 'c' },
     { "version", 2, X_REPORT, 'n' }, { "visual", 2, X_VISUAL, 'n' },
-    { "view", 3, X_VISUAL, 'n' }, { "vmap", 2, X_MAP, 'n' }, { "vsplit", 2, X_UNSUPPORTED, 'n' },
-    { "vnoremap", 2, X_MAP, 'n' }, { "write", 1, X_WRITE, 'a' },
+    { "view", 3, X_VISUAL, 'n' }, { "vsplit", 2, X_SPLIT, 'c' }, { "vnew", 3, X_SPLIT, 'c' }, { "vertical", 4, X_PLACE, 'n' },
+    { "write", 1, X_WRITE, 'a' },
     { "wNext", 2, X_WPREV, 'c' }, { "wall", 2, X_WALL, 'n' }, { "while", 2, X_ABSENT, 'n' },
-    { "windo", 5, X_WINDO, 'n' }, { "wnext", 2, X_WNEXT, 'c' },
+    { "windo", 5, X_WINDO, 'c' }, { "wincmd", 4, X_WINCMD, 'c' }, { "wnext", 2, X_WNEXT, 'c' },
     { "wprevious", 2, X_WPREV, 'c' }, { "wq", 2, X_WQ, 'a' }, { "wqall", 3, X_WQALL, 'n' },
     { "xit", 1, X_XIT, 'a' }, { "xall", 2, X_XALL, 'n' }, { "yank", 1, X_YANK, 'l' },
     { "z", 1, X_Z, 'l' },
+    /* A window first, then the command behind the s. */
+    { "sNext", 2, X_SSUFFIX, 'c' }, { "sall", 3, X_SSUFFIX, 'c' }, { "sargument", 2, X_SSUFFIX, 'c' },
+    { "sbNext", 3, X_SSUFFIX, 'c' }, { "sball", 3, X_SSUFFIX, 'c' }, { "sbfirst", 3, X_SSUFFIX, 'n' },
+    { "sblast", 3, X_SSUFFIX, 'n' }, { "sbmodified", 3, X_SSUFFIX, 'c' }, { "sbnext", 3, X_SSUFFIX, 'c' },
+    { "sbprevious", 3, X_SSUFFIX, 'c' }, { "sbrewind", 3, X_SSUFFIX, 'n' }, { "sbuffer", 2, X_SSUFFIX, 'c' },
+    { "sfind", 2, X_SSUFFIX, 'c' }, { "sfirst", 4, X_SSUFFIX, 'n' }, { "slast", 3, X_SSUFFIX, 'n' },
+    { "snext", 2, X_SSUFFIX, 'c' }, { "sprevious", 3, X_SSUFFIX, 'c' }, { "srewind", 3, X_SSUFFIX, 'n' },
 };
 
+/* Show the file I that keeps the editor from being left. */
 static int
-ve_leave (int bang)
+ve_unsaved (size_t i)
 {
-    if (ve_check_modified (bang) < 0) return -1;
-    if (ve_check_more (bang) < 0) return -1;
+    vw_sync ();
+    const char *name = vb_name (i);
+    ve_error ("E162: No write since last change for buffer \"%s\"", name ? name : "[No Name]");
+    for (size_t w = 0; w < ve->nwin; w++)
+        if (ve->win[w].buf == i) { vw_goto (w); return -1; }
+    vb_goto (i, 1);
+    return -1;
+}
+
+/* May the editor end while other files are not written? */
+static int
+ve_check_hidden (int bang)
+{
+    if (!bang)
+        for (size_t i = 0; i < ve->nbuf; i++)
+            if (i != ve->cur && vb_modified (i)) return ve_unsaved (i);
+    return 0;
+}
+
+/* :quit, or the end of :wq. DONE: the file was written. */
+static int
+ve_leave (int bang, int done)
+{
+    if (!done && vb_may_leave (bang, 'e') < 0) return -1;
+    if (ve->nwin > 1) { vw_close (ve->curw, bang); return 0; }
+    if (!done && ve_modified () && !bang) return ve_unsaved (ve->cur);
+    if (ve_check_more (bang) < 0 || ve_check_hidden (bang) < 0) return -1;
     ve->quit = 1;
+    return 0;
+}
+
+static int
+ve_quit_all (int bang)
+{
+    if (!bang) {
+        if (ve_modified ()) return ve_error ("E37: No write since last change (add ! to override)");
+        if (ve_check_hidden (0) < 0) return -1;
+    }
+    ve->quit = 1;
+    return 0;
+}
+
+/* Write every changed file. */
+static int
+ve_write_all_files (int bang)
+{
+    int rc = 0;
+    size_t was = ve->cur;
+    for (size_t i = 0; i < ve->nbuf; i++) {
+        if (!vb_modified (i)) continue;
+        if (i != ve->cur) { vb_store (); vb_load (i); }
+        ve_fileopts fo = { 0, 0, 0 };
+        if (!ve->path) rc = ve_error ("E141: No file name for buffer %zu", i + 1);
+        else if (ve_write_file (ve->path, 1, ve->n, 0, bang, &fo) < 0) rc = -1;
+    }
+    if (was != ve->cur) { vb_store (); vb_load (was); }
+    return rc;
+}
+
+/* :bdelete, :bunload and :bwipeout. */
+static int
+ve_cmd_bdelete (ve_cmd *c)
+{
+    int kind = c->cmd[1] == 'w' ? 'w' : c->cmd[1] == 'u' ? 'u' : 'd', rc = 0;
+    char *arg = ve_skipwhite (c->arg);
+    ve_trim (arg);
+    size_t *list = xmalloc ((ve->nbuf + strlen (arg) + 1) * sizeof *list), n = 0;
+    if (c->naddr)
+        for (size_t i = c->a ? c->a : 1; i <= c->b && i <= ve->nbuf; i++)
+            if (!ve->buf[i - 1].gone) list[n++] = i - 1;
+    if (!*arg && !c->naddr) list[n++] = ve->cur;
+    while (*arg) {
+        char *w = arg;
+        while (*w && *w != ' ' && *w != '\t') { if (*w == '\\' && w[1]) w++; w++; }
+        char *after = ve_skipwhite (w);
+        *w = '\0';
+        long i = vb_lookup (arg);
+        if (i < 0) { rc = -1; break; }
+        list[n++] = (size_t) i;
+        arg = after;
+    }
+    for (size_t k = 0; k < n && !rc; k++) {
+        size_t i = list[k];
+        if (ve->buf[i].gone) continue;
+        if (!c->bang && vb_modified (i)) {
+            rc = ve_error ("E89: No write since last change for buffer %zu (add ! to override)", i + 1);
+            break;
+        }
+        for (size_t w = ve->nwin; w-- > 0 && ve->nwin > 1; )
+            if (ve->win[w].buf == i || (w == ve->curw && ve->cur == i)) vw_close (w, c->bang);
+        if (i == ve->cur) {
+            size_t to = vb_before (i);
+            if (to == i) {
+                vb_enew (0);
+                /* Standard input ends in an empty text then. */
+                if (c->src && c->src->kind == VE_STDIN) ve_error ("E749: Empty buffer");
+            }
+            else if (vb_goto (to, 0) < 0) { rc = -1; break; }
+        }
+        if (i != ve->cur) vb_unload (i);
+        if (kind != 'u') ve->buf[i].listed = 0;
+        if (kind == 'w' && i != ve->cur) { ve->buf[i].gone = 1; if (ve->altb == (long) i) ve->altb = -1; }
+    }
+    free (list);
+    return rc;
+}
+
+/* A window for each file: of the arguments, or of the list. */
+static int
+ve_cmd_ball (int args, int loaded)
+{
+    if (ve->tostatus) return ve_unsupported ("more than one window on the screen");
+    vw_sync ();
+    for (size_t k = 1; k < ve->nwin; k++)
+        if (ve->win[k].tab != ve->win[0].tab) return ve_unsupported ("windows for all files with tab pages");
+    size_t n = 0, max = args ? ve->nfiles : ve->nbuf, was = ve->cur;
+    ve_win *w = xmalloc ((max + 1) * sizeof *w);
+    for (size_t k = 0; k < max; k++) {
+        size_t i = args ? vb_get (ve->files[k], 1) : k;
+        if (ve->buf[i].gone || !ve->buf[i].listed || (loaded && i != ve->cur && !ve->buf[i].loaded)) continue;
+        if (vb_goto (i, 1) < 0) { free (w); return -1; }
+        ve_win one = { i, ve->l, ve->c, args ? k : ve->fileidx, ve->win[0].tab, 0, 's', ++ve->winid, { 0 }, 0 };
+        w[n++] = one;
+    }
+    if (n < 1) { free (w); return 0; }
+    for (size_t k = 0; k < n; k++) if (w[k].buf == was) { w[k].l = ve->win[ve->curw].l; w[k].c = ve->win[ve->curw].c; }
+    free (ve->win);
+    ve->win = w;
+    ve->nwin = n;
+    ve->prevw = -1;
+    ve->curw = 0;
+    if (n == 1) w[0].kind = 0;
+    vw_enter (0);
+    return 0;
+}
+
+/* Run TEXT for each window, or each tab page. */
+static int
+ve_cmd_windo (ve_cmd *c, int pages)
+{
+    if (!*c->arg) return ve_error ("E471: Argument required");
+    if (c->naddr) return ve_unsupported (":windo and :tabdo with a range");
+    /* As many times as there are windows now, for TEXT may make more; the one
+       to go on with is known before TEXT runs. */
+    size_t many, at = vw_page (&many);
+    if (pages) {
+        at = 0;
+        many = 1;
+        for (size_t k = 1; k < ve->nwin; k++) many += ve->win[k].tab != ve->win[k - 1].tab;
+    }
+    while (many-- > 0) {
+        size_t next = at + 1, end = ve->nwin;
+        if (pages) {
+            size_t to = at;
+            while (next < end && ve->win[next].tab == ve->win[at].tab) next++;
+            for (size_t k = at; k < next; k++) if (ve->win[k].last) to = k;
+            vw_goto (to);
+        } else {
+            vw_goto (at);
+            size_t n, first = vw_page (&n);
+            end = first + n;
+        }
+        int more = next < end;
+        int tab = more ? ve->win[next].tab : 0;
+        unsigned id = more ? ve->win[next].id : 0;
+        char *text = savestring (c->arg);
+        ve_do_lines (text, NULL);
+        free (text);
+        if (ve->abort == 2) return -1;
+        if (!more || ve->quit) return 0;
+        for (at = 0; at < ve->nwin; at++)
+            if (pages ? ve->win[at].tab == tab
+                      : ve->win[at].id == id && ve->win[at].tab == ve->win[ve->curw].tab) break;
+        if (at == ve->nwin) return 0;
+    }
+    return 0;
+}
+
+/* :argdo and :bufdo. */
+static int
+ve_cmd_each (ve_cmd *c, int bufs)
+{
+    if (!*c->arg) return ve_error ("E471: Argument required");
+    size_t n = bufs ? ve->nbuf : ve->nfiles;
+    size_t a = c->naddr ? c->a : 1, b = c->naddr ? c->b : n;
+    if (!bufs && !n) a = b = 1;
+    if (a < 1) a = 1;
+    if (c->naddr && (b > n || a > b)) return ve_error ("E16: Invalid range");
+    int rc = 0;
+    if (vb_may_leave (c->bang, 'n') < 0) return -1;
+    ve_jump ();
+    ve->each++;
+    for (size_t i = a - 1; i < b && !ve->quit; i++) {
+        if (bufs) {
+            if (ve->buf[i].gone || !ve->buf[i].listed) continue;
+            if (i != ve->cur && (vb_may_leave (c->bang, 'n') < 0 || vb_goto (i, c->bang) < 0)) { rc = -1; break; }
+        } else if (i < ve->nfiles && (i != ve->fileidx || strcmp (ve->files[i], ve->path ? ve->path : ""))) {
+            if (vb_may_leave (c->bang, 'n') < 0 || ve_open_arg (i) < 0) { rc = -1; break; }
+        }
+        char *text = savestring (c->arg);
+        if (ve_do_lines (text, NULL) < 0) rc = -1;
+        free (text);
+        if (ve->abort == 2) { rc = -1; break; }
+    }
+    ve->each--;
+    return rc;
+}
+
+/* A window and what it shows: :split :vsplit :new :sview :tabedit. */
+static int
+ve_cmd_split (ve_cmd *c, int how, int empty, int view)
+{
+    char *arg = ve_skipwhite (c->arg), *plus, *f = NULL;
+    ve_fileopts fo;
+    if (ve_fileopts_get (&arg, &fo) < 0) return -1;
+    ve_run_plus (&arg, &plus);
+    ve_trim (arg);
+    if (*arg && !(f = ve_filename (arg))) { free (plus); return -1; }
+    size_t was = ve->cur, was_l = ve->buf[was].left_l, was_c = ve->buf[was].left_c;
+    int rc = vw_split (how);
+    if (rc == 0 && f && ve->path && !strcmp (f, ve->path)) vb_recall (ve->n);
+    else if (rc == 0 && f) rc = ve_open (f, -1, &fo);
+    else if (rc == 0 && !f && empty) vb_enew (0);
+    /* The file that was split has not been left. */
+    ve->buf[was].left_l = was_l;
+    ve->buf[was].left_c = was_c;
+    if (rc == 0 && view) ve_opt_put ("readonly", "1");
+    if (rc == 0 && plus) rc = ve_do_lines (plus, NULL);
+    free (f);
+    free (plus);
+    return rc;
+}
+
+/* :find: beside the file in use, in /usr/include, or here. */
+static int
+ve_cmd_find (ve_cmd *c, int tab)
+{
+    char *arg = ve_skipwhite (c->arg), *plus, *f;
+    ve_run_plus (&arg, &plus);
+    ve_trim (arg);
+    if (!*arg) { free (plus); return ve_error ("E471: Argument required"); }
+    f = ve_filename (arg);
+    int rc = f ? 0 : -1;
+    if (f && *f != '/') {
+        const char *slash = ve->path ? strrchr (ve->path, '/') : NULL;
+        int dir = slash ? (int) (slash - ve->path) + 1 : 0;
+        char *try = xmalloc (strlen (f) + (size_t) dir + 16);
+        sprintf (try, "%.*s%s", dir, dir ? ve->path : "", f);
+        if (access (try, F_OK) < 0) sprintf (try, "/usr/include/%s", f);
+        if (access (try, F_OK) < 0) strcpy (try, f);
+        if (access (try, F_OK) < 0) rc = ve_error ("E345: Can't find file \"%s\" in path", f);
+        free (f);
+        f = try;
+    }
+    ve_fileopts fo = { 0, 0, 0 };
+    if (rc == 0) rc = tab ? vw_split ('t') : vb_may_leave (c->bang, 'e');
+    if (rc == 0) rc = ve_open (f, -1, &fo);
+    if (rc == 0 && plus) rc = ve_do_lines (plus, NULL);
+    free (f);
+    free (plus);
+    return rc;
+}
+
+static int
+ve_cmd_tab (ve_cmd *c)
+{
+    const char *kind = c->cmd + 3;
+    char *arg = ve_skipwhite (c->arg);
+    ve_trim (arg);
+    size_t many = 1, first, page;
+    for (size_t k = 1; k < ve->nwin; k++) many += ve->win[k].tab != ve->win[k - 1].tab;
+    if (*kind == 'f' || *kind == 'r') return vw_tab (1, 0);
+    if (*kind == 'l') { if (many == 1) ve_beep (); return vw_tab ((long) many, 0); }
+    if (*kind == 'o' || *kind == 'c') {
+        if (*arg || c->naddr) return ve_unsupported (":tabonly and :tabclose with a number");
+        if (*kind == 'o') return vw_only (c->bang, 1);
+        if (many == 1) return ve_error ("E784: Cannot close last tab page");
+        vw_sync ();
+        first = vw_page (&page);
+        for (size_t k = first; k < first + page; k++)
+            if (!c->bang && vb_modified (ve->win[k].buf) && !ve_on ("hidden"))
+                return ve_error ("E37: No write since last change (add ! to override)");
+        while (page--) vw_close (ve->curw, c->bang);
+        return 0;
+    }
+    long n = c->naddr ? (long) c->b : 0;
+    int sign = 0;
+    if (*arg) {
+        if (*arg == '+' || *arg == '-') sign = *arg++;
+        if (*arg == '$' && !arg[1]) n = (long) many;
+        else {
+            char *e;
+            n = strtol (arg, &e, 10);
+            if (*e || (e == arg && !sign)) return ve_error ("E475: Invalid argument: %s", arg);
+            if (e == arg) n = 1;
+        }
+        if (!n) return ve_error ("E475: Invalid argument: %s", arg);
+    }
+    if (*kind == 'n') return n ? vw_tab (sign == '-' ? -n : n, sign != 0) : vw_tab (1, 1);
+    return vw_tab (-(n ? n : 1), 1);
+}
+
+/* :undo N: go to the state behind change N. */
+static int
+ve_undo_to (size_t n)
+{
+    ve_sync ();
+    size_t to = 0;
+    if (n) {
+        while (to < ve->nstep && ve->step[to].seq != n) to++;
+        if (to == ve->nstep) {
+            if (n > ve->seq_last) return ve_error ("E830: Undo number %zu not found", n);
+            return ve_unsupported (":undo to a change that was replaced");
+        }
+        to++;
+    } else if (ve->dropped) return ve_unsupported (":undo further back than 'undolevels'");
+    while (ve->curstep > to) if (ve_undo_step (0)) return -1;
+    while (ve->curstep < to) if (ve_undo_step (1)) return -1;
+    return 0;
+}
+
+/* :z. The lines around L, or behind it. */
+static int
+ve_cmd_z (ve_cmd *c)
+{
+    const char *x = ve_skipwhite (c->arg), *kind;
+    long size = c->bang ? 23 : ve->nwin == 1 ? 2 * ve_num ("scroll") : 8;
+    long l = (long) c->b, first, last, cur, turns = 0;
+    int nu = c->nu;
+    if (size < 1) size = 1;
+    if (*x == '#' && x[1] && strchr ("-+=^.", x[1])) { nu = 1; x++; }
+    kind = x;
+    if (*x && strchr ("-+=^.#", *x)) x++;
+    while (*x == '-' || *x == '+') x++;
+    if (*x) {
+        if (!isdigit ((unsigned char) *x)) return ve_error ("E144: Non-numeric argument to :z");
+        size = atol (x);
+        if (size > 2 * (long) ve->n) size = 2 * (long) ve->n;
+        char num[24];
+        snprintf (num, sizeof num, "%ld", size);
+        ve_opt_put ("window", num);
+        if (*kind == '=') size += 2;
+    }
+    for (x = kind + (*kind != '\0'); *x && *x == *kind; x++) turns++;
+    if (*kind == '#') nu = 1;
+    switch (*kind) {
+    case '-':
+        first = l - size * (turns + 1) + 1;
+        last = cur = first + size - 1;
+        break;
+    case '=': case '.':
+        first = l - (size + 1) / 2 + 1;
+        last = l + (size + 1) / 2 - 1;
+        cur = *kind == '=' ? l : last;
+        break;
+    case '^':
+        first = l - size * 2;
+        last = cur = l - size;
+        break;
+    default:
+        first = l;
+        if (*kind == '+') first += size * turns + 1;
+        else if (!c->naddr) first++;
+        last = cur = first + size - 1;
+        break;
+    }
+    if (first < 1) first = 1;
+    if (last > (long) ve->n) last = (long) ve->n;
+    if (cur > (long) ve->n) cur = (long) ve->n;
+    if (cur < 1) cur = 1;
+    for (long i = first; i <= last; i++) ve_print_line ((size_t) i, nu, 0);
+    ve_goto ((size_t) cur);
     return 0;
 }
 
@@ -3655,9 +4251,7 @@ static int
 ve_align (ve_cmd *c, int how)
 {
     char *p = ve_skipwhite (c->arg);
-    long w = *p ? strtol (p, &p, 10) : 0;
-    p = ve_skipwhite (p);
-    if (*p && *p != '"') return ve_error ("E488: Trailing characters: %s", p);
+    long w = atol (p);
     if (!ve_can_change ()) return -1;
     if (how != 'l' && w <= 0) {
         w = ve_num ("textwidth");
@@ -3682,10 +4276,12 @@ ve_align (ve_cmd *c, int how)
         }
         ve_set_indent (l, in > 0 ? (size_t) in : 0);
     }
-    ve_changed_range (c->a, c->b);
+    ve_changed_quietly (c->a, c->b);
     ve_goto (ve->l);
     return 0;
 }
+
+#include "vi-maps.h"
 
 /* The strings and numbers of :execute, joined with a space, or directly
    after a dot. NULL when there is anything else. */
@@ -3812,23 +4408,33 @@ ve_bang_allowed (ve_id id, const char *cmd)
 }
 
 /* Run the commands of TEXT (which is changed), separated by | and newlines.
-   SRC gives the lines behind it for :append and the like. */
+   SRC gives the lines behind it for :append and the like. After a command
+   that fails the others still run, unless TYPED: a line of standard input or
+   of the : command. */
 static int
-ve_do_lines (char *text, ve_src *src)
+ve_do_text (char *text, ve_src *src, int typed)
 {
-    int save = ve->abort;
+    int save = ve->abort, failed = 0;
     if (ve->depth >= VE_DEPTH_MAX) return ve_error ("E169: Command too recursive");
     ve->depth++;
     ve->abort = 0;
     char *p = text;
-    while (p && !ve->quit && !ve->to_visual) {
+    while (p && !ve->quit) {
         p = ve_do_one (p, src);
-        if (ve->abort || (p && !*p)) break;
+        if (ve->abort > failed) failed = ve->abort;
+        if (ve->abort && (typed || ve->nomsg || ve->abort == 2)) break;
+        ve->abort = 0;
+        if (p && !*p) break;
     }
     ve->depth--;
-    int failed = ve->abort;
-    ve->abort = save || failed;
+    ve->abort = save > failed ? save : failed;
     return failed ? -1 : 0;
+}
+
+static int
+ve_do_lines (char *text, ve_src *src)
+{
+    return ve_do_text (text, src, src == &ve->in);
 }
 
 static int
@@ -3840,10 +4446,10 @@ ve_cd (const char *dir)
     }
     /* Names stay those of the directory they were given in. */
     char *cwd = getcwd (NULL, 0);
-    char **names[2] = { &ve->path, &ve->alt };
     if (cwd && chdir (dir) == 0) {
-        for (size_t i = 0; i < 2 + ve->nfiles; i++) {
-            char **f = i < 2 ? names[i] : &ve->files[i - 2];
+        for (size_t i = 0; i < ve->nbuf + ve->nfiles; i++) {
+            char **f = i >= ve->nbuf ? &ve->files[i - ve->nbuf]
+                     : i == ve->cur ? &ve->path : &ve->buf[i].part.path;
             if (!*f || **f == '/') continue;
             char *full = xmalloc (strlen (cwd) + strlen (*f) + 2);
             sprintf (full, "%s/%s", strcmp (cwd, "/") ? cwd : "", *f);
@@ -3894,6 +4500,8 @@ ve_skip_if (ve_cmd *c)
         line = p = joined;
     }
     (void) text;
+    /* The end of the input ends the editor before that is seen. */
+    if (c->src && c->src->kind == VE_STDIN) return 0;
     return ve_error ("E171: Missing :endif");
 }
 
@@ -3907,7 +4515,12 @@ ve_at_command (ve_cmd *c)
     int lines;
     if (*p && p[1]) return ve_error ("E488: Trailing characters: %s", p + 1);
     const char *s = r == ':' ? ve->last_ex : ve_reg_get (r, &n, &lines);
-    if (!s) return ve_error (r == ':' ? "E30: No previous command line" : "E748: No previously used register");
+    if (!s && r != ':' && r != '@' && r != '*') { ve->last_at = r; ve_beep (); return 0; }
+    if (!s) {
+        ve_error (r == ':' ? "E30: No previous command line" : "E748: No previously used register");
+        ve_beep ();
+        return -1;
+    }
     if (r == ':') n = strlen (s);
     ve->last_at = (char) r;
     ve_goto (c->b);
@@ -3945,6 +4558,8 @@ ve_do_one (char *p, ve_src *src)
     int quiet = ve->quiet, quiet_err = ve->quiet_err;
     char *ret = NULL;
     int range_done = 0;
+    char *hidden = NULL;
+    ve->win_after = ve->win_tab = ve->win_vert = 0;
     for (;;) {
         char *w = p;
         while (*w >= '0' && *w <= '9') w++;
@@ -3954,11 +4569,24 @@ ve_do_one (char *p, ve_src *src)
         for (size_t i = 0; k && i < sizeof ve_table / sizeof ve_table[0]; i++)
             if (k >= (size_t) ve_table[i].min && k <= strlen (ve_table[i].name)
                 && !strncmp (ve_table[i].name, w, k)
-                && (ve_table[i].id == X_SILENT || ve_table[i].id == X_MODIFIER)) {
+                && (ve_table[i].id == X_SILENT || ve_table[i].id == X_MODIFIER
+                    || ve_table[i].id == X_PLACE || ve_table[i].id == X_HIDE)) {
                 id = ve_table[i].id;
                 break;
             }
-        if (id == X_NOTHING || (w > p && strncmp (w, "verb", 4))) break;
+        if (id == X_NOTHING || (w > p && strncmp (w, "verb", 4) && !(id == X_PLACE && *w == 't'))) break;
+        if (id == X_HIDE) {
+            /* A command of its own, or before another one. */
+            char *q = ve_skipwhite (w + k);
+            if (!isalpha ((unsigned char) *q)) break;
+            if (!hidden) hidden = savestring (ve_opt ("hidden"));
+            ve_opt_put ("hidden", "1");
+        }
+        if (id == X_PLACE) {
+            if (*w == 't' && w[1] == 'a') ve->win_tab = 1;
+            else if (*w == 'v') ve->win_vert = 1;
+            else ve->win_after = *w == 't' ? 'T' : *w == 'a' || *w == 'l' ? 'b' : w[1] == 'o' ? 'E' : 'a';
+        }
         if (id == X_SILENT) {
             ve->quiet = 1;
             if (w[k] == '!') { ve->quiet_err = 1; k++; }
@@ -3983,7 +4611,7 @@ ve_do_one (char *p, ve_src *src)
             if (ve->empty) { if (!ve->nomsg) ve_error ("E749: Empty buffer"); goto out; }
             if (!c.a) c.a = 1;
             if (!c.b) c.b = 1;
-            if (c.naddr) { ve->mark['\''].l = ve->l; ve->mark['\''].c = ve->c; }
+            if (c.naddr) ve_jump ();
             for (size_t l = c.a; l <= c.b; l++) ve_print_line (l, 0, 0);
             ve_goto (c.b);
         } else if (range_done) {
@@ -3999,7 +4627,7 @@ ve_do_one (char *p, ve_src *src)
     /* The name of the command. */
     const char *syms = "&~<>!=@*#";
     c.cmd = p;
-    int sym = 0, forced = -1;
+    int sym = 0, forced = -1, flag = 0;
     ve_id id = X_NOTHING;
     char range = 'n';
     if (strchr (syms, *p)) {
@@ -4016,13 +4644,14 @@ ve_do_one (char *p, ve_src *src)
             if (*p == 'd') {
                 size_t j = 0;
                 while (j < k && "delete"[j] && p[j] == "delete"[j]) j++;
-                if (j > 0 && j == k - 1 && (p[k - 1] == 'l' || p[k - 1] == 'p')) k--;
+                if (j > 0 && j == k - 1 && (p[k - 1] == 'l' || p[k - 1] == 'p')) flag = p[--k];
             }
             size_t i, count = sizeof ve_table / sizeof ve_table[0];
             for (i = 0; i < count; i++)
                 if (k >= (size_t) ve_table[i].min && k <= strlen (ve_table[i].name)
                     && !strncmp (ve_table[i].name, p, k)) break;
-            if (i == count) {
+            if (vm_command (p, k) >= 0) id = X_MAP;
+            else if (i == count) {
                 /* :s with flags or :s followed by letters */
                 if (*p == 's' && strspn (p + 1, "cegiInp#lr&") == k - 1) { k = 1; id = X_SUBST; range = 'l'; }
                 else {
@@ -4033,7 +4662,7 @@ ve_do_one (char *p, ve_src *src)
                 }
             } else { id = ve_table[i].id; range = ve_table[i].range; }
         }
-        p += k;
+        p += k + (flag != 0);
     }
     if (sym) id = X_NOTHING;
     if (*p == '!' && !sym && id != X_SUBST && id != X_SMAGIC && id != X_SNOMAGIC && id != X_MARK) {
@@ -4044,7 +4673,8 @@ ve_do_one (char *p, ve_src *src)
     if (c.bang && !ve_bang_allowed (id, c.cmd)) { ve_error ("E477: No ! allowed"); goto out; }
     if (id == X_IF) { ve_skip_if (&c); ret = c.next; goto out; }
     if (id == X_ABSENT) {
-        /* Not in vim.tiny either. */
+        /* Not in vim.tiny either. Some of them take the bar as an argument. */
+        if (c.cmd[0] == 'n' || !strncmp (c.cmd, "mak", 3)) { ve_cut (&c, 1); ret = c.next; }
         ve_error ("E319: Sorry, the command is not available in this version: %.40s", c.cmd);
         goto out;
     }
@@ -4086,6 +4716,7 @@ ve_do_one (char *p, ve_src *src)
         ret = c.next;
         if (ve_tail (&c, "f") == 0) {
             ve_message ("%zu", c.naddr ? c.b : ve->n);
+            ve_print_flags (&c);
             ve->no_reprint = 1;
         }
         goto out;
@@ -4097,6 +4728,8 @@ ve_do_one (char *p, ve_src *src)
         ret = c.next;
         if (ve_tail (&c, "nf") < 0 || !ve_can_change ()) goto out;
         ve_count_range (&c);
+        ve_jump ();
+        ve_goto (c.a);
         ve_shift (c.a, c.b, sym == '<', amount);
         ve_goto (c.b);
         ve_print_flags (&c);
@@ -4126,19 +4759,16 @@ ve_do_one (char *p, ve_src *src)
         ret = c.next;
         ve_cmd_global (&c, id == X_VGLOBAL || c.bang);
         goto out;
-    case X_NORMAL: {
-        char *nl = strchr (c.arg, '\n');
-        if (nl) { *nl = '\0'; ret = nl + 1; }
+    case X_NORMAL: {            /* line ends are keys too */
         if (!*c.arg) { ve_error ("E471: Argument required"); goto out; }
-        if (ve->mapped && !c.bang) { ve_unsupported (":normal without ! after :map or :abbreviate"); goto out; }
         size_t n = strlen (c.arg);
-        if (!c.naddr) ve_normal (c.arg, n);
+        if (!c.naddr) ve_normal (c.arg, n, c.bang);
         else {
             /* Also when an earlier line made the text shorter. */
             for (size_t l = c.a; l <= c.b && !ve->quit; l++) {
                 ve->l = l;
                 ve->c = 0;
-                ve_normal (c.arg, n);
+                ve_normal (c.arg, n, c.bang);
             }
         }
         if (!ve->quit) ve_check_cursor ();
@@ -4162,11 +4792,10 @@ ve_do_one (char *p, ve_src *src)
         ve_cut (&c, 1);
         ret = c.next;
         c.next = NULL;
-        if (ve_check_more (c.bang) < 0) goto out;
         c.cmd = (char *) "wq";
         if (id == X_WQ || ve_modified ())
             if (ve_cmd_write (&c) < 0) goto out;
-        ve->quit = 1;
+        ve_leave (c.bang, 1);
         goto out;
     }
     case X_EDIT: case X_VISUAL: {
@@ -4177,6 +4806,7 @@ ve_do_one (char *p, ve_src *src)
         }
         int view = id == X_VISUAL && c.cmd[2] == 'e';
         if (ve_cmd_edit (&c) == 0 && view) ve_opt_put ("readonly", "1");
+        if (id == X_VISUAL && ve->ex) ve->to_visual = 1;
         ret = c.next;
         goto out;
     }
@@ -4198,42 +4828,17 @@ ve_do_one (char *p, ve_src *src)
         free (text);
         goto out;
     }
-    case X_WINDO: {
-        char *text = savestring (c.arg);
-        ve_do_lines (text, NULL);
-        free (text);
-        goto out;
-    }
-    case X_ARGDO:
-        /* The rest of the line for every file; the first error ends it. */
-        if (range_done) { ve_unsupported (":argdo with a range"); goto out; }
-        if (!*c.arg) { ve_error ("E471: Argument required"); goto out; }
-        if (*c.cmd == 'b' && ve->alt) { ve_unsupported (":bufdo after :edit"); goto out; }
-        for (size_t i = 0; (i < ve->nfiles || i == 0) && !ve->quit; i++) {
-            if (ve->nfiles && (i != ve->fileidx || ve->nfiles > 1)) {
-                if (ve_check_modified (c.bang) < 0) break;
-                if (i != ve->fileidx && ve_open_arg (i) < 0) break;
-            }
-            char *text = savestring (c.arg);
-            int bad = ve_do_lines (text, NULL);
-            free (text);
-            if (bad < 0) break;
-        }
-        goto out;
-    case X_MAP:
-        if (*c.arg) ve->mapped = 1;
-        goto out;
+    /* The rest of the line belongs to these. */
+    case X_WINDO: ve_cmd_windo (&c, *c.cmd == 't'); goto out;
+    case X_ARGDO: ve_cmd_each (&c, 0); goto out;
+    case X_BUFDO: ve_cmd_each (&c, 1); goto out;
+    case X_MAP: vm_define (&c); ret = c.next; goto out;
+    case X_PLACE: goto out;
     default: break;
     }
 
     /* The commands that end at a bar. */
-    int regs = id == X_DELETE || id == X_YANK || id == X_PUT;
-    if (regs && *c.arg == '"') {
-        char *q = c.arg;
-        /* "x names no register here: a comment */
-        c.arg = q;
-        ve_cut (&c, 0);
-    } else ve_cut (&c, 1);
+    ve_cut (&c, 1);
     ret = c.next;
     char *arg = ve_skipwhite (c.arg);
     switch (id) {
@@ -4246,11 +4851,14 @@ ve_do_one (char *p, ve_src *src)
             ve_print_line (l, c.nu || id == X_NUMBER || sym == '#', c.list || id == X_LIST);
             if ((l & 1023) == 0 && ve->cwd < 0) QUIT;
         }
+        ve_jump ();
         ve_goto (c.b);
         break;
     }
     case X_DELETE: case X_YANK:
-        if (ve_tail (&c, id == X_DELETE ? "xnf" : "xn") < 0) break;
+        c.arg = arg + (*arg == '#');
+        if (ve_tail (&c, "xn") < 0) break;
+        if (flag) { c.print = 1; if (flag == 'l') c.list = 1; }
         ve_count_range (&c);
         if (id == X_YANK) {
             ve_yank (c.a, c.b, c.reg, 0);
@@ -4261,10 +4869,12 @@ ve_do_one (char *p, ve_src *src)
         if (!ve_can_change ()) break;
         if (ve->empty) break;
         ve_yank (c.a, c.b, c.reg, 1);
+        ve_jump ();
         ve_goto (c.a);
         ve_delete_lines (c.a, c.b);
         ve_goto (c.a > ve->n ? ve->n : c.a);
-        ve_changed_range (ve->l, ve->l);
+        ve_changed_range (c.a, c.a);
+        if (ve->empty && c.print) { puts (c.list ? "$" : " "); ve->no_reprint = 1; }
         ve_print_flags (&c);
         break;
     case X_PUT: ve_cmd_put (&c); break;
@@ -4315,18 +4925,27 @@ ve_do_one (char *p, ve_src *src)
         break;
     case X_UNDO:
         if (range_done || *arg) {
+            if (range_done && !*arg) { ve_undo_to (c.b); break; }
             if (*arg && !isdigit ((unsigned char) *arg)) ve_error ("E488: Trailing characters: %s", arg);
-            else ve_unsupported (":undo with a number");
+            else {
+                char *e;
+                size_t to = strtoul (arg, &e, 10);
+                if (*ve_skipwhite (e)) ve_error ("E488: Trailing characters: %s", e);
+                else ve_undo_to (to);
+            }
             break;
         }
-        ve_undo ();
+        ve_undo (1);
         break;
     case X_REDO:
         if (*arg) { ve_error ("E488: Trailing characters: %s", arg); break; }
         ve_redo ();
         break;
-    case X_QUIT: ve_leave (c.bang); break;
-    case X_QUITALL: if (ve_check_modified (c.bang) == 0) ve->quit = 1; break;
+    case X_QUIT:
+        if (c.naddr && ve->nwin > 1) { ve_unsupported (":quit with a number"); break; }
+        ve_leave (c.bang, 0);
+        break;
+    case X_QUITALL: ve_quit_all (c.bang); break;
     case X_CQUIT: {
         long v = 1;
         if (c.naddr) v = (long) c.b;
@@ -4336,17 +4955,12 @@ ve_do_one (char *p, ve_src *src)
             if (*ve_skipwhite (e)) { ve_error ("E488: Trailing characters: %s", arg); break; }
         }
         ve->quit = 1;
-        ve->status = (int) (v & 255) + 256;
+        /* An error before counts one more. */
+        ve->status = (int) ((v + (ve->err != 0)) & 255) + 256;
         break;
     }
     case X_WALL: case X_WQALL: case X_XALL:
-        if (ve_modified ()) {
-            char empty[1] = "";
-            c.arg = empty;
-            c.cmd = (char *) "w";
-            c.naddr = 0;
-            if (ve_cmd_write (&c) < 0) break;
-        }
+        if (ve_write_all_files (c.bang) < 0) break;
         if (id != X_WALL) ve->quit = 1;
         break;
     case X_SAVEAS: {
@@ -4357,9 +4971,8 @@ ve_do_one (char *p, ve_src *src)
         char *f = ve_filename (arg);
         if (!f) break;
         if (ve_write_file (f, 1, ve->n, 0, c.bang, &fo) == 0) {
-            free (ve->alt);
-            ve->alt = ve->path;
-            ve->path = f;
+            vb_rename (f);
+            if (ve->altb >= 0) ve->buf[ve->altb].listed = 1;
             ve->saved = ve->state;
             ve_opt_put ("readonly", "0");
         } else free (f);
@@ -4367,13 +4980,15 @@ ve_do_one (char *p, ve_src *src)
     }
     case X_FILE:
         ve_trim (arg);
+        if (c.naddr) {
+            if (c.b || *arg) { ve_error ("E474: Invalid argument"); break; }
+            if (ve->path) { char *old = ve->path; ve->path = NULL; vb_set_alt (old); free (old); }
+        }
         if (*arg) {
             char *f = ve_filename (arg);
             if (!f) break;
             if (!ve->path || strcmp (f, ve->path)) {
-                free (ve->alt);
-                ve->alt = ve->path;
-                ve->path = f;
+                vb_rename (f);
                 ve->notedited = 1;
             } else free (f);
         }
@@ -4416,52 +5031,156 @@ ve_do_one (char *p, ve_src *src)
         free (w);
         break;
     }
-    case X_ARGADD: {
-        size_t at = ve->fileidx + 1;
-        if (at > ve->nfiles) at = ve->nfiles;
-        for (char *q = arg; *q; ) {
-            char *w = q;
-            while (*w && *w != ' ' && *w != '\t') { if (*w == '\\' && w[1]) w++; w++; }
-            char *after = *w ? ve_skipwhite (w + 1) : w;
-            *w = '\0';
-            char *f = ve_filename (q);
-            if (!f) break;
-            ve_file_add (f);
-            free (f);
-            char *moved = ve->files[ve->nfiles - 1];
-            memmove (ve->files + at + 1, ve->files + at, (ve->nfiles - 1 - at) * sizeof *ve->files);
-            ve->files[at++] = moved;
-            q = after;
+    case X_ARGS: {
+        /* :args alone lists; the others are named arga, arge and so on. */
+        char k = strlen (c.cmd) > 3 && !strncmp (c.cmd, "arg", 3) ? c.cmd[3] : 's';
+        if (!strchr ("adeu", k) || !k) {
+            if (*arg) ve_cmd_args (&c);
+            else if (!ve->silent && !ve->quiet) {
+                for (size_t i = 0; i < ve->nfiles; i++)
+                    printf (i == ve->fileidx ? "[%s] " : "%s ", ve->files[i]);
+                putchar ('\n');
+                ve->no_reprint = 1;
+            }
+        } else ve_cmd_args (&c);
+        break;
+    }
+    case X_BUFFER: {
+        const char *k = c.cmd + 1;
+        long n = c.naddr ? (long) c.b : 0, to = (long) ve->cur;
+        ve_trim (arg);
+        if (isalpha ((unsigned char) *k) && !strncmp (c.cmd, "buffer", (size_t) (c.arg > c.cmd ? 2 : 1))) k = "";
+        if (*k == 'u') k = "";
+        if (isalpha ((unsigned char) *k)) {
+            if (*arg) {
+                char *e;
+                n = strtol (arg, &e, 10);
+                if (*e || n < 1) { ve_error ("E488: Trailing characters: %s", arg); break; }
+            }
+            if (n < 1) n = 1;
+            if (*k == 'f' || *k == 'r') { for (to = 0; !ve->buf[to].listed && to + 1 < (long) ve->nbuf; to++) ; }
+            else if (*k == 'l') { for (to = (long) ve->nbuf - 1; !ve->buf[to].listed && to > 0; to--) ; }
+            else if (*k == 'm') {
+                size_t i = ve->cur, t = 0;
+                while (n > 0 && t++ <= ve->nbuf * 2) { i = (i + 1) % ve->nbuf; if (vb_modified (i)) { n--; to = (long) i; } }
+                if (n) { ve_error ("E84: No modified buffer found"); break; }
+            } else to = (long) vb_step (*k == 'n' ? n : -n);
+        } else {
+            if (*arg == '#' && ve->altb < 0) break;
+            if (*arg) to = vb_lookup (arg);
+            else if (c.naddr) {
+                char num[24];
+                snprintf (num, sizeof num, "%ld", n);
+                to = vb_lookup (num);
+            }
+            if (to < 0) break;
         }
+        if ((size_t) to == ve->cur) break;
+        if (vb_may_leave (c.bang, 'n') == 0) vb_goto ((size_t) to, c.bang);
+        break;
+    }
+    case X_BADD: {
+        ve_trim (arg);
+        if (*arg == '+') arg = ve_skipwhite (arg + strcspn (arg, " \t"));
+        if (!*arg) { ve_error ("E471: Argument required"); break; }
+        char *f = ve_filename (arg);
+        if (f) vb_get (f, 1);
+        free (f);
+        break;
+    }
+    case X_BDELETE: ve_cmd_bdelete (&c); break;
+    case X_BALL: ve_cmd_ball (!strncmp (c.cmd, "al", 2), strstr (c.cmd, "unh") != NULL); break;
+    case X_SPLIT: {
+        int new = strstr (c.cmd, "ne") && c.cmd + 4 > strstr (c.cmd, "ne"), tab = *c.cmd == 't';
+        ve_cmd_split (&c, tab ? 't' : *c.cmd == 'v' || ve->win_vert ? 'v' : 's', new || tab,
+                      !strncmp (c.cmd, "sv", 2));
+        break;
+    }
+    case X_FIND: ve_cmd_find (&c, *c.cmd == 't'); break;
+    case X_TAB: ve_cmd_tab (&c); break;
+    case X_CLOSE: case X_HIDE:
+        if (c.naddr) { ve_unsupported (":close and :hide with a number"); break; }
+        if (ve->nwin == 1) { ve_error ("E444: Cannot close last window"); break; }
+        if (id == X_CLOSE && vb_may_leave (c.bang, 'e') < 0) break;
+        vw_close (ve->curw, id == X_CLOSE && c.bang);
+        break;
+    case X_ONLY:
+        if (c.naddr) { ve_unsupported (":only with a number"); break; }
+        vw_only (c.bang, 0);
+        break;
+    case X_WINCMD: {
+        if (!*arg) { ve_error ("E471: Argument required"); break; }
+        if (*ve_skipwhite (arg + 1)) { ve_error ("E474: Invalid argument"); break; }
+        if (*arg == 'q') { ve_leave (0, 0); break; }
+        if (*arg == 'c') {
+            if (ve->nwin == 1) ve_error ("E444: Cannot close last window");
+            else if (vb_may_leave (0, 'e') == 0) vw_close (ve->curw, 0);
+            break;
+        }
+        int bad = vw_command ((unsigned char) *arg, c.naddr ? (long) c.b : 0);
+        if (bad > 0) ve_beep ();
+        else if (bad < 0) ve_unsupported (":wincmd %c", *arg);
+        break;
+    }
+    case X_SSUFFIX: {
+        size_t k = 0, i = 0;
+        while (isalpha ((unsigned char) c.cmd[k])) k++;
+        while (k < (size_t) ve_table[i].min || k > strlen (ve_table[i].name)
+               || strncmp (ve_table[i].name, c.cmd, k)) i++;
+        const char *name = ve_table[i].name;
+        int all = !strcmp (name, "sall") || !strcmp (name, "sball");
+        char *text = xmalloc (strlen (c.arg) + 64), num[24] = "";
+        if (c.naddr) snprintf (num, sizeof num, "%zu", c.b);
+        sprintf (text, "%s%s%s %s", num, name + 1, c.bang ? "!" : "", c.arg);
+        size_t was = ve->cur, was_l = ve->buf[was].left_l, was_c = ve->buf[was].left_c;
+        if (all || vw_split (ve->win_vert ? 'v' : 's') == 0) ve_do_lines (text, NULL);
+        if (!all) { ve->buf[was].left_l = was_l; ve->buf[was].left_c = was_c; }
+        free (text);
+        break;
+    }
+    case X_HIGHLIGHT: {
+        /* Colours are not shown; what is wrong is still an error. */
+        char *second = arg + strcspn (arg, " \t");
+        if (!*arg || (*c.cmd == 'h' && (*ve_skipwhite (second) || !strcmp (arg, "clear")))) break;
+        if (*c.cmd == 'h') ve_error ("E411: Highlight group not found: %s", arg);
+        else if (*c.cmd == 'c') ve_error ("E185: Cannot find color scheme '%s'", arg);
+        else ve_error ("E319: Sorry, the command is not available in this version: %.40s", c.cmd);
+        break;
+    }
+    case X_AUTOCMD: {
+        int words = 0;
+        for (char *q = arg; *q; q = ve_skipwhite (q + strcspn (q, " \t"))) words++;
+        if (words > 2) ve_unsupported (":autocmd");
+        break;
+    }
+    case X_QUIET: break;
+    case X_STOP:
+        if (*arg) { ve_error ("E488: Trailing characters: %s", arg); break; }
+        if (ve->tostatus || (!ve->silent && ve->ex && isatty (STDIN_FILENO))) ve_unsupported (":%.7s", c.cmd);
+        break;
+    case X_OPEN:
+        if (!ve->ex) break;
+        ve_goto (c.b);
+        ve->to_visual = 1;
+        break;
+    case X_EARLIER: {
+        long n = *arg ? strtol (arg, &arg, 10) : 1;
+        if (*arg) { ve_unsupported (":%.7s with a time or f", c.cmd); break; }
+        ve_sync ();
+        while (n-- > 0 && ve_undo_step (*c.cmd == 'l') == 0) ;
         break;
     }
     case X_NOTHING: break;
     case X_REPORT:
         /* Lists that vim prints as messages: nothing in silent mode. */
         if (!ve->silent && !ve->quiet) {
-            if (!strncmp (c.cmd, "ar", 2)) {
-                for (size_t i = 0; i < ve->nfiles; i++)
-                    printf (i == ve->fileidx ? "[%s] " : "%s ", ve->files[i]);
-                putchar ('\n');
-                ve->no_reprint = 1;
-            } else if (!strncmp (c.cmd, "ve", 2)) ve_message ("vi, bash-os");
+            if (!strncmp (c.cmd, "ve", 2)) ve_message ("vi, bash-os");
             else ve_unsupported (":%.20s in an ex session on a terminal", c.cmd);
         }
         break;
-    case X_ENEW: {
-        if (ve_check_modified (c.bang) < 0) break;
-        ve_lines none = { NULL, 0, 0 };
-        ve_format fm;
-        memset (&fm, 0, sizeof fm);
-        ve_buffer_clear ();
-        ve_buffer_set (&none, &fm);
-        ve->l = 1;
-        ve->c = 0;
-        free (ve->alt);
-        ve->alt = ve->path;
-        ve->path = NULL;
+    case X_ENEW:
+        if (vb_may_leave (c.bang, 'e') == 0) vb_enew (0);
         break;
-    }
     case X_SHELL: {
         if (ve->restricted) {
             ve_error ("E145: Shell commands and some functionality not allowed in rvim");
@@ -4476,43 +5195,19 @@ ve_do_one (char *p, ve_src *src)
         struct timespec ts = { v, 0 };
         if (*arg == 'm') { arg++; ts.tv_sec = v / 1000; ts.tv_nsec = v % 1000 * 1000000; }
         if (*ve_skipwhite (arg)) { ve_error ("E475: Invalid argument: %s", arg); break; }
+        if (!v) { ve_error ("E939: Positive count required"); break; }
         fflush (stdout);
         nanosleep (&ts, NULL);
         break;
     }
-    case X_ONLY: break;
-    case X_BUFFER: {
-        /* One buffer at a time: only :buffer with its name or # makes sense. */
-        if (c.cmd[0] == 'b' && (c.cmd[1] == 'n' || c.cmd[1] == 'p')) {
-            if (ve->nfiles > 1 || ve->alt) ve_unsupported (":bnext and :bprevious");
-            break;
-        }
-        ve_unsupported (":buffer");
-        break;
-    }
-    case X_Z: {
-        int kind = '+';
-        if (*arg && strchr ("-+=^.", *arg)) { kind = *arg; arg++; }
-        long n = *arg ? strtol (arg, &arg, 10) : 22;
-        if (kind == '=' || kind == '^' || *ve_skipwhite (arg)) { ve_unsupported (":z%s", c.arg); break; }
-        if (n < 1) n = 1;
-        long first = (long) c.b, last;
-        if (kind == '-') { last = first; first = last - n + 1; }
-        else if (kind == '.') { first = (long) c.b - n / 2; last = first + n - 1; }
-        else { if (!c.naddr) first++; last = first + n - 1; }
-        if (first < 1) first = 1;
-        if (last > (long) ve->n) last = (long) ve->n;
-        for (long l = first; l <= last; l++) ve_print_line ((size_t) l, 0, 0);
-        ve_goto ((size_t) last);
-        break;
-    }
+    case X_Z: ve_cmd_z (&c); break;
     default: break;
     }
 out:
     ve->quiet = quiet;
     ve->quiet_err = quiet_err;
-    if (ve->abort) return NULL;
-    return ret;
+    if (hidden) { ve_opt_put ("hidden", hidden); free (hidden); }
+    return ve->abort == 2 ? NULL : ret;
 }
 
 /* ---- starting ----------------------------------------------------- */
@@ -4527,15 +5222,17 @@ ve_free (void)
         (void) !fchdir (ve->cwd);
         close (ve->cwd);
     }
-    ve_buffer_clear ();
+    ve_buffer_clear (1);
     free (ve->step);
+    free (ve->path);
+    vb_free_others ();
+    while (ve->nmaps) vm_free (ve->nmaps - 1);
+    free (ve->maps);
     for (size_t i = 0; i < ve->nfiles; i++) free (ve->files[i]);
     free (ve->files);
     for (int i = 0; i < 256; i++) free (ve->reg[i].s);
     if (ve->opt) for (size_t i = 0; i < VE_NOPT; i++) free (ve->opt[i]);
     free (ve->opt);
-    free (ve->path);
-    free (ve->alt);
     free (ve->last_ex);
     free (ve->last_shell);
     free (ve->last_insert);
@@ -4565,6 +5262,11 @@ ve_new (const char *who)
     ve_opt_put ("encoding", ve->utf8 ? "utf-8" : "latin1");
     const char *sh = getenv ("SHELL");
     if (sh && *sh) ve_opt_put ("shell", sh);
+    vb_new (NULL, 1);
+    ve->altb = ve->prevw = -1;
+    ve->win = xmalloc (sizeof *ve->win);
+    memset (ve->win, 0, sizeof *ve->win);
+    ve->nwin = ve->win->last = 1;
     ve_lines none = { NULL, 0, 0 };
     ve_format fm;
     memset (&fm, 0, sizeof fm);
@@ -4728,7 +5430,6 @@ ve_ex_loop (int prompt)
         ve_sync ();
         ve->abort = 0;
         ve_do_lines (p, &ve->in);
-        if (*p && *p != '@') ve_set_path (&ve->last_ex, *p == ':' ? p + 1 : p);
         free (line);
         if (ve->quit || ve->to_visual) break;
         ve_check_cursor ();
@@ -4747,7 +5448,7 @@ ve_ex_loop (int prompt)
 static void
 ve_typed_keys (const char *s, size_t n)
 {
-    vn_keys k = { s, n, 0, 0, 0, 0 };
+    vn_keys k = { s, n, 0, 0, 0, 0, 1, 1, NULL, NULL, 0 };
     ve->typed = 1;
     ve_check_cursor ();
     vn_want_set = vn_want_end = 0;
@@ -4756,12 +5457,14 @@ ve_typed_keys (const char *s, size_t n)
         ve->err = 0;
         ve->abort = 0;
         ve_sync ();
+        ve->mapped = 0;
         vn_command (&k, 0);
         int stop = ve->unsup;
         k.fail = 0;
         ve->err |= (int) errs;
         if (stop) break;
     }
+    vn_done (&k);
     ve->visual = 0;
     ve->abort = 0;
     ve_check_cursor ();
@@ -4773,6 +5476,8 @@ ve_read_fd (int fd, size_t *n)
     ve_buf b = { NULL, 0, 0 };
     char tmp[8192];
     ve_buf_add (&b, "", 0);
+    /* What the ex commands left of it. */
+    if (fd == STDIN_FILENO && ve->ipos < ve->ilen) ve_buf_add (&b, ve->ibuf + ve->ipos, ve->ilen - ve->ipos);
     for (;;) {
         ssize_t r = read (fd, tmp, sizeof tmp);
         if (r < 0 && errno == EINTR) { CHECK_TERMSIG; continue; }
@@ -4797,14 +5502,19 @@ ve_import (char *s, size_t n, const char *path, size_t cur, int dirty)
     if (ve->latin1_file) fo.enc = 'l';
     size_t line = 1, col = 0;
     for (size_t i = 0; i < cur && i < n; i++) if (s[i] == '\n') { line++; col = 0; } else col++;
-    ve_buffer_clear ();
+    if (path && ve->path && strcmp (path, ve->path)) {
+        /* The screen went to another file by itself. */
+        size_t from = ve->cur, i = vb_get (path, 1);
+        ve_buffer_clear (1);
+        vb_store ();
+        ve->buf[from].loaded = 0;
+        vb_unload (i);
+        vb_load (i);
+        ve->altb = (long) from;
+    } else if (path && !ve->path) ve->path = savestring (path);
+    ve_buffer_clear (1);
     if (ve_split_file (s, n, &lines, &fm, &fo)) return -1;
     ve_buffer_set (&lines, &fm);
-    if (path && (!ve->path || strcmp (path, ve->path))) {
-        free (ve->alt);
-        ve->alt = ve->path;
-        ve->path = savestring (path);
-    }
     if (dirty) ve->saved = (size_t) -1;
     ve->l = line;
     ve->c = col;
@@ -4886,6 +5596,7 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
         ve_opt_put ("textwidth", "0");
         ve_opt_put ("expandtab", "0");
     }
+    if (a.nfiles) ve->path = savestring (a.files[0]);
     for (size_t i = 0; i < a.nfiles; i++) ve_file_add (a.files[i]);
     for (int i = 0; i < a.npre && !ve->quit; i++) {
         char *s = savestring (a.pre[i]);
@@ -4910,6 +5621,13 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
         } else if (ve->nfiles) ve_open_arg (0);
         else ve->seen_last = 1;
         if (!ve->ex) { ve->l = 1; ve->c = 0; }
+        else {
+            ve->mark['\''].l = ve->n;
+            ve->before.l = 1;
+            ve->before.c = 0;
+            ve->jump[0].l = ve->n;
+            ve->njump = ve->atjump = 1;
+        }
     }
     if (a.batch) {
         /* This program's own mode: from the first line on, and a missing last
@@ -4931,7 +5649,8 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
     }
     if (!ve->quit) {
         /* The screen, or keys that come from a file. */
-        ve->ex = ve->silent = 0;
+            ve->ex = 0;
+        if (tty) ve->silent = 0;
         size_t k;
         if (keyfd >= 0) {
             char *s = ve_read_fd (keyfd, &k);
@@ -4951,9 +5670,9 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
             }
         }
         if (!ve->quit) {
-            if (!ve->unsup)
+            if (!ve->unsup && !ve->silent)
                 fprintf (stderr, "%s: Error reading input, exiting...\n", who);
-            ve->status = 1 | 256;
+            ve->status = (ve->silent && !ve->unsup ? 0 : 1) | 256;
         } else if (!(ve->status & 256)) ve->status = 256 | (ve->unsup ? 1 : 0);
     }
     if (keyfd >= 0) close (keyfd);

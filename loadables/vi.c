@@ -1458,34 +1458,6 @@ bv_ex_read (const char *path)
     return 0;
 }
 
-static int
-bv_ex_edit (const char *path, int bang)
-{
-    if (!path || !*path) {
-        bv_set_status ("E32: No file name");
-        return -1;
-    }
-    if (bv_st.pt.dirty && !bang) {
-        bv_set_status ("E37: No write since last change (add ! to override)");
-        return -1;
-    }
-    bv_pt_buffer next;
-    if (bv_pt_load (&next, path) < 0) {
-        bv_set_status ("E484: Can't open file: %s", path);
-        return -1;
-    }
-    bv_pt_free (&bv_st.pt);
-    bv_stack_free (&bv_st.undo);
-    bv_stack_free (&bv_st.redo);
-    bv_st.pt = next;
-    free (bv_st.path);
-    bv_st.path = strdup (path);
-    bv_st.cur = 0;
-    bv_st.top_line = 0;
-    bv_set_status ("\"%s\"", path);
-    return 0;
-}
-
 /* Parse a decimal number of at most BV_COUNT_MAX. */
 static size_t
 bv_ex_number (const char **pp)
@@ -1606,7 +1578,9 @@ bv_bridge (const char *line)
         return -1;
     }
     if (!ve) ve_new ("vi");
-    text = xrealloc (text, n + 2);
+    text = xrealloc (text, n + 3);
+    /* Text typed into a new file is made of whole lines. */
+    if (bv_st.interactive_empty_file && n && text[n - 1] != '\n') { text[n++] = '\n'; text[n] = '\0'; }
     if (ve_import (text, n, bv_st.path, bv_st.cur, bv_st.pt.dirty) < 0) return -1;
     char *before = ve->path ? savestring (ve->path) : NULL;
     size_t tick = ve->tick;
@@ -1639,6 +1613,7 @@ bv_bridge (const char *line)
                 bv_stack_free (&bv_st.redo);
                 free (bv_st.path);
                 bv_st.path = ve->path ? strdup (ve->path) : NULL;
+                bv_st.interactive_empty_file = ve->empty;
                 bv_st.top_line = 0;
             }
         }
@@ -1667,7 +1642,7 @@ bv_ex_command (const char *line)
     int file = 0;               /* a slash belongs to a file name */
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
         if (strlen (files[i]) == verb_n && !strncmp (files[i], line, verb_n)) file = 1;
-    if (strpbrk (line, file ? "|?';&~" : "|/?';&~")) return bv_bridge (whole);
+    if (strpbrk (line, file ? "|?';&~#%\\" : "|/?';&~")) return bv_bridge (whole);
 
     /* Optional range: %, ADDR or ADDR,ADDR. */
     size_t a1 = 0, a2 = 0;
@@ -1743,13 +1718,12 @@ bv_ex_command (const char *line)
     if (bang) p++;
     while (*p == ' ') p++;
 
-    if (ve && ve->nfiles > 1) return bv_bridge (whole);
+    if (ve && (ve->nfiles > 1 || ve->nbuf > 1)) return bv_bridge (whole);
     if (strcmp (verb, "w") == 0 && !bang && *p != '!' && *p != '>' && *p != '+')
         return bv_ex_write (p);
-    if (!*p && *verb == 'e') return bv_bridge (whole);
+    /* The engine keeps the list of files, for :e # and :b. */
+    if (*verb == 'e' && (!verb[1] || !strcmp (verb, "edit"))) return bv_bridge (whole);
     if (*p == '!' || *p == '+') return bv_bridge (whole);
-    if (strcmp (verb, "e") == 0 || strcmp (verb, "edit") == 0)
-        return bv_ex_edit (p, bang);
     if (strcmp (verb, "r") == 0 || strcmp (verb, "read") == 0)
         return bv_ex_read (p);
     if (strcmp (verb, "file") == 0 || strcmp (verb, "f") == 0) {

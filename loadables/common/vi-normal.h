@@ -16,6 +16,11 @@ typedef struct {
     int fail;                   /* 1: beep and stop, 2: stop */
     int reg;
     long count;                 /* 0: none given */
+    int map, abbr;              /* mappings and abbreviations count */
+    char *own;                  /* the keys once a mapping changed them, */
+    unsigned char *flag;        /* with a flag for each */
+    size_t cap;
+    int adjusted;               /* the operator left out the last line */
 } vn_keys;
 
 /* Where a motion ended, and how an operator takes it. */
@@ -45,6 +50,45 @@ static int vn_unsupported (vn_keys *k, const char *what)
 {
     k->fail = 2;
     return ve_unsupported ("the Normal mode command %s", what);
+}
+
+/* Escape after a key that waits for another one ends the command, no error. */
+static int
+vn_given_up (vn_keys *k, int key)
+{
+    if (!key || !strchr ("fFtTmgz\"", key) || k->p >= k->n || k->k[k->p] != 27) return 0;
+    k->p++;
+    return 1;
+}
+
+/* CTRL-O and CTRL-I: N places back (or on, when negative). */
+static int
+vn_jump_back (long n)
+{
+    /* Of two places in one line the later one counts. */
+    size_t w = 0, at = ve->atjump;
+    for (size_t i = 0; i < ve->njump; i++) {
+        size_t j = i + 1;
+        while (j < ve->njump && ve->jump[j].l != ve->jump[i].l) j++;
+        if (j < ve->njump) { if (i < ve->atjump) at--; }
+        else ve->jump[w++] = ve->jump[i];
+    }
+    ve->njump = w;
+    ve->atjump = at;
+    if (n > 0 && (size_t) n > at && ve->altb >= 0)
+        return ve_unsupported ("CTRL-O into another file") * 2;
+    if ((n > 0 ? (size_t) n > at : at + (size_t) -n >= w)) return -1;
+    if (at == w) {
+        ve_jump ();
+        at = ve->njump - 1;
+    }
+    ve->atjump = (size_t) ((long) at - n);
+    ve_pos to = ve->jump[ve->atjump];
+    if (to.l > ve->n) to.l = ve->n;
+    ve->l = to.l;
+    ve->c = to.c < ve_at (to.l)->n ? to.c : 0;
+    ve_check_cursor ();
+    return 0;
 }
 
 static uint32_t
@@ -248,15 +292,63 @@ vn_match (size_t *l, size_t *c)
     }
 }
 
+static void vn_map (vn_keys *k, int mode);
+
+/* The text of a command line, up to a return. NULL when it does not end. */
+static char *
+vn_line (vn_keys *k)
+{
+    size_t s = k->p;
+    for (;;) {
+        vn_map (k, VM_C);
+        if (k->fail || k->p >= k->n) { if (!k->fail) k->fail = 2; return NULL; }
+        int c = (unsigned char) k->k[k->p];
+        if (c == '\r' || c == '\n' || (c == 27 && ve_cpo ('x'))) break;
+        if (c == 27) { k->p++; k->fail = 0; return NULL; }
+        if (c == 0x16 && k->p + 1 < k->n) k->p++;
+        else if (c < 0x20 && strchr ("\b\22\25\27\2\5\16\20\1\4\24\13", c) && c) {
+            vn_unsupported (k, "with an editing key in a command line");
+            return NULL;
+        }
+        k->p++;
+    }
+    char *text = substring (k->k, (int) s, (int) k->p);
+    k->p++;
+    for (size_t i = 0; k->abbr && i < ve->nmaps; i++) {
+        vm_map *m = &ve->maps[i];
+        if (!m->abbr || !(m->modes & VM_C) || !m->ln) continue;
+        for (char *q = text; (q = strstr (q, m->lhs)); q++) {
+            if ((q > text && isalnum ((unsigned char) q[-1])) || isalnum ((unsigned char) q[m->ln])) continue;
+            free (text);
+            vn_unsupported (k, "with an abbreviation in a command line");
+            return NULL;
+        }
+    }
+    return text;
+}
+
+/* Search N times from T. Once the search has come round to its first match, the
+   whole rounds need not be made. */
+static int
+vn_search_times (vr_prog *g, int dir, long n, vn_to *t)
+{
+    size_t l = 0, c = 0;
+    long m = 0;
+    while (n-- > 0) {
+        int rc = ve_search (g, dir, t->l, t->c, 0, &t->l, &t->c, NULL, NULL);
+        if (rc == 0) return ve_error ("E486: Pattern not found: %s", ve->pat_search);
+        if (rc < 0) return rc;
+        if (!l) { l = t->l; c = t->c; }
+        else if (m >= 0 && ++m && t->l == l && t->c == c) { n %= m; m = -1; }
+    }
+    return 0;
+}
+
 static int
 vn_search_keys (vn_keys *k, vn_to *t, int dir)
 {
-    /* The pattern goes up to a return. */
-    size_t s = k->p;
-    while (k->p < k->n && k->k[k->p] != '\r' && k->k[k->p] != '\n') k->p++;
-    if (k->p >= k->n) { k->fail = 2; return -1; }
-    char *text = substring (k->k, (int) s, (int) k->p);
-    k->p++;
+    char *text = vn_line (k);
+    if (!text) return -1;
     char *e = ve_skip_pattern (text, dir > 0 ? '/' : '?', ve_on ("magic"));
     if (*e && e[1]) { free (text); return vn_unsupported (k, "/ with an offset"); }
     char *pat = ve_pattern_text (text, e, dir > 0 ? '/' : '?');
@@ -267,11 +359,9 @@ vn_search_keys (vn_keys *k, vn_to *t, int dir)
     if (rc < 0) return -1;
     ve->back = dir < 0;
     long n = k->count ? k->count : 1;
-    while (n-- > 0 && rc >= 0) {
-        rc = ve_search (&g, dir, t->l, t->c, 0, &t->l, &t->c, NULL, NULL);
-        if (rc == 0) rc = ve_error ("E486: Pattern not found: %s", ve->pat_search);
-    }
+    rc = vn_search_times (&g, dir, n, t);
     vr_free (&g);
+    if (rc >= 0) ve_jump ();
     return rc < 0 ? -1 : 0;
 }
 
@@ -280,14 +370,12 @@ vn_search_again (vn_keys *k, vn_to *t, int same)
 {
     vr_prog g;
     if (ve_compile (&g, "", '/', 0, -1, 0) < 0) return -1;
-    int dir = ve->back ? -1 : 1, rc = 0;
+    int dir = ve->back ? -1 : 1, rc;
     if (!same) dir = -dir;
     long n = k->count ? k->count : 1;
-    while (n-- > 0 && rc >= 0) {
-        rc = ve_search (&g, dir, t->l, t->c, 0, &t->l, &t->c, NULL, NULL);
-        if (rc == 0) rc = ve_error ("E486: Pattern not found: %s", ve->pat_search);
-    }
+    rc = vn_search_times (&g, dir, n, t);
     vr_free (&g);
+    if (rc >= 0) ve_jump ();
     return rc < 0 ? -1 : 0;
 }
 
@@ -320,6 +408,177 @@ vn_vcol (size_t l, size_t c)
         i += (size_t) n;
     }
     return col;
+}
+
+/* Does a paragraph begin or end in line L: an empty line, a form feed, or an
+   nroff macro of the options 'paragraphs' and 'sections'? */
+static int
+vn_void (size_t l)
+{
+    ve_line *p = ve_at (l);
+    if (!p->n || p->s[0] == '\f') return 1;
+    if (p->s[0] != '.') return 0;
+    char x = p->n > 1 ? p->s[1] : ' ', y = p->n > 2 ? p->s[2] : ' ';
+    for (int i = 0; i < 2; i++)
+        for (const char *m = ve_opt (i ? "sections" : "paragraphs"); m[0]; m += m[1] ? 2 : 1)
+            if (m[0] == x && (m[1] ? m[1] : ' ') == y) return 1;
+    return 0;
+}
+
+/* Is nothing left between L,C and the end of the line but closing signs? The
+   end of a sentence, or 0; else the column behind it and its blanks. */
+static size_t
+vn_sentence_end (size_t l, size_t c)
+{
+    ve_line *p = ve_at (l);
+    if (!strchr (".!?", p->s[c]) || !p->s[c]) return 0;
+    for (c++; c < p->n && p->s[c] && strchr (")]\"'", p->s[c]); c++) ;
+    if (c >= p->n) return c;
+    if (p->s[c] != ' ' && p->s[c] != '\t') return 0;
+    if (ve_cpo ('J') && p->s[c] == ' ' && c + 1 < p->n && p->s[c + 1] != ' ') return 0;
+    while (c < p->n && (p->s[c] == ' ' || p->s[c] == '\t')) c++;
+    return c;
+}
+
+/* The next sentence behind A. Returns 0 at the end of the text. */
+static int
+vn_sentence_next (ve_pos *a)
+{
+    size_t l = a->l, c = a->c;
+    ve_line *p = ve_at (l);
+    if (vn_void (l)) {
+        if (p->n) { if (l == ve->n) return 0; l++; }
+        else while (l < ve->n && !ve_at (l)->n) l++;
+        if (!ve_at (l)->n && !p->n) return 0;
+        a->l = l;
+        a->c = ve_first_nonblank (l);
+        return 1;
+    }
+    /* From the indent of a line to its text. */
+    if (c < p->n && strspn (p->s, " \t") > c && strspn (p->s, " \t") < p->n
+        && (l == 1 || vn_void (l - 1))) {
+        a->c = strspn (p->s, " \t");
+        return 1;
+    }
+    for (;; l++, c = 0) {
+        p = ve_at (l);
+        if (vn_void (l)) { a->l = l; a->c = 0; return 1; }
+        for (; c < p->n; c++) {
+            size_t e = vn_sentence_end (l, c);
+            if (!e) continue;
+            if (e < p->n) { a->l = l; a->c = e; return 1; }
+            if (l >= ve->n) break;
+            a->l = l + 1;
+            a->c = ve_first_nonblank (l + 1);
+            return 1;
+        }
+        if (l >= ve->n) return 0;
+    }
+}
+
+static int
+vn_sentence_back (ve_pos *a)
+{
+    size_t s = a->l;
+    if (a->l == 1 && !a->c) return 0;
+    /* The paragraph that holds what is in front of A. */
+    if (!a->c || a->c <= strspn (ve_at (s)->s, " \t")) {
+        if (s == 1) { a->c = 0; return 1; }
+        s--;
+        if (vn_void (s)) {
+            if (ve_at (s)->n || ve_at (a->l)->n) { a->l = s; a->c = 0; return 1; }
+            while (s > 1 && !ve_at (s)->n) s--;
+            if (!ve_at (s)->n) { a->l = 1; a->c = 0; return 1; }
+        }
+    }
+    while (s > 1 && !vn_void (s - 1)) s--;
+    ve_pos x = { s, ve_first_nonblank (s) }, best = x;
+    while (vn_sentence_next (&x) && (x.l < a->l || (x.l == a->l && x.c < a->c))
+           && !vn_void (x.l)) best = x;
+    *a = best;
+    return 1;
+}
+
+/* Does a section begin in line L: a brace, a form feed or an nroff macro? */
+static int
+vn_section (size_t l, int brace)
+{
+    ve_line *p = ve_at (l);
+    if (!p->n) return 0;
+    if (p->s[0] == brace || p->s[0] == '\f') return 1;
+    if (p->s[0] != '.' || brace == '}') return 0;
+    char x = p->n > 1 ? p->s[1] : ' ', y = p->n > 2 ? p->s[2] : ' ';
+    for (const char *m = ve_opt ("sections"); m[0] && m[1]; m += 2)
+        if (m[0] == x && (m[1] == y || (m[1] == ' ' && y == ' '))) return 1;
+    return 0;
+}
+
+/* ---- the lines that a window of 23 would show --------------------- */
+
+static void
+vn_view (void)
+{
+    if (ve->bot_ok) return;
+    ve->bot = ve->top + 23 < ve->n + 1 ? ve->top + 23 : ve->n + 1;
+    ve->bot_ok = 1;
+}
+
+/* Keep L inside the view. */
+static size_t
+vn_inside (size_t l)
+{
+    size_t so = (size_t) ve_num ("scrolloff"), a = ve->top, b = ve->bot > 1 ? ve->bot - 1 : 1;
+    if (a > 1) a += so;
+    if (ve->bot <= ve->n) b = b > so ? b - so : 1;
+    if (so && a > b) a = b = (ve->top + ve->bot) / 2;
+    if (l < a) l = a;
+    if (l > b) l = b;
+    return l;
+}
+
+/* CTRL-E CTRL-F CTRL-B and the ones that begin with z. */
+static int
+vn_scroll (vn_keys *k, int key)
+{
+    size_t n = k->count ? (size_t) k->count : 1, end = ve->n;
+    size_t window = (size_t) ve_num ("window"), page;
+    switch (key) {
+    case 0x05:
+        ve->l = ve->l + n > end ? end : ve->l + n;
+        ve->bot_ok = 0;
+        break;
+    case 0x19: ve->bot_ok = 0; return 0;
+    case 0x06:
+        if (ve->l == end) return -1;
+        while (n-- > 0 && ve->l < end) {
+            page = window != 23 && window > 2 ? window - 2 : 23 - (end - ve->l < 2 ? end - ve->l : 2);
+            ve->l = ve->l + page > end ? end : ve->l + page;
+        }
+        ve->bot_ok = 1;
+        ve->c = ve_first_nonblank (ve->l);
+        break;
+    case 0x02:
+        if (ve->l == 1) return -1;
+        page = window != 23 && window > 2 ? window - 2 : 23 - (end - ve->l < 2 ? end - ve->l : 2);
+        if (n > end) n = end;
+        ve->l = (ve->l > page * n ? ve->l - page * n : 1) + 22;
+        if (ve->l > end) ve->l = end;
+        ve->bot_ok = 1;
+        ve->c = ve_first_nonblank (ve->l);
+        break;
+    }
+    ve_check_cursor ();
+    ve->seen = ve->l;
+    return 0;
+}
+
+/* A line that a window shows in one row. */
+static int
+vn_one_row (vn_keys *k, size_t l, const char *what)
+{
+    if (vn_vcol (l, ve_at (l)->n) <= 80) return 1;
+    vn_unsupported (k, what);
+    return 0;
 }
 
 /* Up and down keep the column, also over shorter lines. */
@@ -394,7 +653,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
         int big = key == 'W';
         if (op == 'c' && p->n && vn_class (t->l, t->c, big)) {
             /* cw changes to the end of the word. */
-            if (vn_word_end (&t->l, &t->c, n, big, 1) < 0) t->c = p->n ? vn_prev (t->l, p->n) : 0;
+            if (vn_word_end (&t->l, &t->c, n, big, 1) < 0) t->c = vn_prev (t->l, ve_at (t->l)->n);
             t->inclusive = 1;
             break;
         }
@@ -420,7 +679,12 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
         break;
     }
     case 'b': case 'B':
-        if (vn_word_back (&t->l, &t->c, n, key == 'B') < 0) return -1;
+        /* A count that is too large goes to the start. */
+        if (vn_word_back (&t->l, &t->c, n, key == 'B') < 0) {
+            if (ve->l == 1 && !ve->c) return -1;
+            t->l = 1;
+            t->c = 0;
+        }
         break;
     case 'e': case 'E':
         if (vn_word_end (&t->l, &t->c, n, key == 'E', 0) < 0 && !op) {
@@ -436,7 +700,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
         t->l = k->count && (size_t) n < ve->n ? (size_t) n : ve->n;
         t->c = ve_first_nonblank (t->l);
         t->linewise = 1;
-        ve->mark['\''].l = ve->l; ve->mark['\''].c = ve->c;
+        ve_jump ();
         break;
     case 'f': case 't': case 'F': case 'T': {
         const char *s;
@@ -461,9 +725,11 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
             t->l = ((size_t) n * ve->n + 99) / 100;
             t->c = ve_first_nonblank (t->l);
             t->linewise = 1;
+            ve_jump ();
             break;
         }
         if (vn_match (&t->l, &t->c) < 0) return -1;
+        ve_jump ();
         t->inclusive = 1;
         break;
     case '}': case '{':
@@ -472,7 +738,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
             int step = key == '}' ? 1 : -1, text = 0;
             for (size_t i = l;; i = step > 0 ? i + 1 : i - 1) {
                 if (ve_at (i)->n) text = 1;
-                else if (text && i != l) { l = i; break; }
+                if (text && i != l && vn_void (i)) { l = i; break; }
                 if (i == end) { if (n > 0) return -1; l = i; break; }
             }
             t->l = l;
@@ -482,6 +748,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
                 t->inclusive = 1;
             }
         }
+        ve_jump ();
         break;
     case '/': case '?':
         if (vn_search_keys (k, t, key == '/' ? 1 : -1) < 0) { if (!k->fail) k->fail = 2; return -1; }
@@ -492,7 +759,26 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
     case '*': case '#': {
         size_t c = t->c, e;
         while (c < p->n && vn_class (t->l, c, 0) != 2) c = vn_next (t->l, c);
-        if (c >= p->n) return vn_unsupported (k, "* without a word");
+        int word = c < p->n;
+        if (!word) {
+            /* No word: what stands under the cursor, up to a blank. */
+            c = t->c;
+            while (c < p->n && vn_class (t->l, c, 1) == 0) c = vn_next (t->l, c);
+            if (c >= p->n) { ve_error ("E348: No string under cursor"); k->fail = 2; return -1; }
+            while (c && vn_class (t->l, vn_prev (t->l, c), 1)) c = vn_prev (t->l, c);
+            ve_buf w = { NULL, 0, 0 };
+            for (e = c; e < p->n && vn_class (t->l, e, 1); e++) {
+                if (strchr ("\\/.*$^~[]?", p->s[e])) ve_buf_add (&w, "\\", 1);
+                ve_buf_add (&w, p->s + e, 1);
+            }
+            free (ve->pat_search);
+            ve->pat_search = w.s;
+            ve->last_was_subst = 0;
+            ve->back = key == '#';
+            t->c = c;
+            if (vn_search_again (k, t, 1) < 0) { k->fail = 2; return -1; }
+            break;
+        }
         while (c && vn_class (t->l, vn_prev (t->l, c), 0) == 2) c = vn_prev (t->l, c);
         for (e = c; e < p->n && vn_class (t->l, e, 0) == 2; ) e = vn_next (t->l, e);
         char *w = xmalloc (e - c + 5);
@@ -512,9 +798,10 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
         ve_pos to = ve->mark[m & 255];
         if (!to.l || to.l > ve->n) { ve_error ("E20: Mark not set"); k->fail = 2; return -1; }
         t->l = to.l;
-        t->c = to.c < ve_at (to.l)->n ? to.c : 0;
+        t->c = to.c;
+        if (to.c >= ve_at (to.l)->n) t->c = ve_at (to.l)->n ? vn_prev (to.l, ve_at (to.l)->n) : 0;
         if (key == '\'') { t->linewise = 1; t->c = ve_first_nonblank (t->l); }
-        ve->mark['\''].l = ve->l; ve->mark['\''].c = ve->c;
+        ve_jump ();
         break;
     }
     case 'g': {
@@ -524,7 +811,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
             t->l = k->count && (size_t) n < ve->n ? (size_t) n : k->count ? ve->n : 1;
             t->c = ve_first_nonblank (t->l);
             t->linewise = 1;
-            ve->mark['\''].l = ve->l; ve->mark['\''].c = ve->c;
+            ve_jump ();
             break;
         }
         if (g == '_') {
@@ -556,12 +843,90 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
             t->inclusive = 1;
             break;
         }
+        if (g == '\'' || g == '`') {
+            /* As without the g, but no jump. */
+            size_t nj = ve->njump, aj = ve->atjump;
+            ve_pos old = ve->mark['\''];
+            int rc = vn_motion (k, g, op, t);
+            ve->njump = nj; ve->atjump = aj;
+            ve->mark['\''] = old;
+            return rc;
+        }
+        if (g == 'j' || g == 'k') {
+            int rc = vn_motion (k, g, op, t);
+            size_t x = ve->l < t->l ? ve->l : t->l, y = ve->l < t->l ? t->l : ve->l;
+            if (y - x < 10000) for (size_t l = x; l <= y; l++) if (!vn_one_row (k, l, "gj and gk over a long line")) return -1;
+            t->linewise = 0;
+            return rc;
+        }
+        if (g == '0' || g == '^' || g == '$' || g == 'm') {
+            if (!vn_one_row (k, t->l, "g0 and the like in a long line")) return -1;
+            if (g == 'm') {
+                t->c = vn_column (t->l, 40);
+                if (t->c >= p->n) t->c = p->n ? vn_prev (t->l, p->n) : 0;
+                break;
+            }
+            return vn_motion (k, g, op, t);
+        }
         k->p = at;
         return 1;
     }
-    case 'H': case 'L': case 'M': case '(': case ')': case '[': case ']': {
-        char w[2] = { (char) key, 0 };
-        return vn_unsupported (k, w);
+    case 'H': case 'L': case 'M': {
+        size_t c = (size_t) n - 1;
+        vn_view ();
+        if (key == 'H') t->l = ve->top + c;
+        else if (key == 'L') t->l = c + 1 >= ve->bot ? 1 : ve->bot - 1 - c;
+        else t->l = ve->top + (23 - (23 - (ve->bot - ve->top)) + 1) / 2 - 1;
+        if (key == 'M' && t->l < ve->top) t->l = ve->top;
+        if (t->l > ve->n) t->l = ve->n;
+        if (t->l < 1) t->l = 1;
+        if (!op) t->l = vn_inside (t->l);
+        t->c = ve_first_nonblank (t->l);
+        t->linewise = 1;
+        if (!op && t->l != ve->l) ve->bot_ok = 0;
+        ve_jump ();
+        break;
+    }
+    case ')': case '(': {
+        ve_pos a = { t->l, t->c };
+        while (n-- > 0)
+            if (!(key == ')' ? vn_sentence_next (&a) : vn_sentence_back (&a))) {
+                if (n > 0)
+                    return -1;
+                if (key == '(') break;
+                a.l = ve->n;
+                p = ve_at (a.l);
+                a.c = p->n;
+                if (!op && p->n) a.c = vn_prev (a.l, p->n);
+            }
+        t->l = a.l;
+        t->c = a.c;
+        ve_jump ();
+        break;
+    }
+    case '[': case ']': {
+        int c = vn_key (k), brace = c == key ? '{' : '}';
+        if (c < 0) return -1;
+        if (c != '[' && c != ']') {
+            char w[3] = { (char) key, (char) c, 0 };
+            return vn_unsupported (k, w);
+        }
+        size_t l = t->l;
+        int both = op && key == ']' && brace == '{';
+        while (n-- > 0) {
+            if (key == ']' ? l >= ve->n : l <= 1) { if (n > 0) return -1; break; }
+            do l = key == ']' ? l + 1 : l - 1;
+            while (l > 1 && l < ve->n && !vn_section (l, brace) && !(both && ve_at (l)->s[0] == '}' && ve_at (l)->n));
+            /* An operator also stops below the end of a function. */
+            if (both && l < ve->n && !vn_section (l, brace)) l++;
+            if (n > 0 && !vn_section (l, brace)) return -1;
+        }
+        t->l = l;
+        t->c = 0;
+        if (op && key == ']' && l == ve->n && !vn_section (l, brace)) { t->c = ve_at (l)->n; t->ok = 2; }
+        else if (!op) t->c = ve_first_nonblank (l);
+        ve_jump ();
+        break;
     }
     default: return 1;
     }
@@ -647,11 +1012,11 @@ vn_object (vn_keys *k, int around, ve_pos *a, ve_pos *b, int *linewise, int *emp
     if (o == 'p') {
         int blank = vn_blank (l);
         size_t s = l, e = l;
-        while (s > 1 && vn_blank (s - 1) == blank) s--;
-        while (e < ve->n && vn_blank (e + 1) == blank) e++;
+        while (s > 1 && vn_blank (s - 1) == blank && (blank || !vn_void (s))) s--;
+        while (e < ve->n && vn_blank (e + 1) == blank && (blank || !vn_void (e + 1))) e++;
         if (around) {
             size_t e0 = e;
-            while (e < ve->n && vn_blank (e + 1) != blank) e++;
+            while (e < ve->n && vn_blank (e + 1) != blank && (!blank || e == e0 || !vn_void (e + 1))) e++;
             if (e == e0) {
                 if (blank) return -1;
                 while (s > 1 && vn_blank (s - 1)) s--;
@@ -807,144 +1172,16 @@ vn_insert_text (ve_pos at, const char *s, size_t n)
     return end;
 }
 
-/* Read inserted text up to <Esc> or the end of the keys, applying the editing
-   keys. Returns the text; OVER: characters typed over, for R. */
-static char *
-vn_typed (vn_keys *k, ve_pos at, size_t *out)
+/* The characters between the columns A and B of line L. */
+static size_t
+vn_count (size_t l, size_t a, size_t b)
 {
-    ve_buf o = { NULL, 0, 0 };
-    ve_buf_add (&o, "", 0);
-    int ai = ve_on ("autoindent"), et = ve_on ("expandtab");
-    long ts = ve_num ("tabstop"), sts = ve_num ("softtabstop");
-    while (k->p < k->n) {
-        unsigned char c = (unsigned char) k->k[k->p++];
-        if (c == 27) goto done;
-        if (c == 0x16) {
-            if (k->p >= k->n) break;
-            if (isdigit ((unsigned char) k->k[k->p]) || strchr ("xXuUoO", k->k[k->p])) {
-                char kind = k->k[k->p] | 32;
-                const char *e, *s = k->k + k->p + (isdigit ((unsigned char) k->k[k->p]) ? 0 : 1);
-                uint32_t v;
-                if (kind == 'x' || kind == 'u' || kind == 'o') {
-                    e = vr_codepoint (s, k->k + k->n, kind == 'u' && k->k[k->p] == 'U' ? 'U' : kind, &v);
-                } else {
-                    const char *lim = s + 3 < k->k + k->n ? s + 3 : k->k + k->n;
-                    e = vr_codepoint (s, lim, 'd', &v);
-                }
-                if (e) {
-                    char tmp[4];
-                    ve_buf_add (&o, tmp, (size_t) vr_encode (ve->utf8, v, tmp));
-                    k->p = (size_t) (e - k->k);
-                    continue;
-                }
-            }
-            const char *s;
-            k->p--;
-            size_t n = vn_char (k, &s);
-            ve_buf_add (&o, *s == '\n' ? "" : s, n);
-            continue;
-        }
-        if (c == '\r' || c == '\n') {
-            /* The indent of the line that ends here. */
-            ve_buf_add (&o, "\n", 1);
-            if (ai) {
-                char *prev = o.n > 1 ? memrchr (o.s, '\n', o.n - 1) : NULL;
-                size_t from = prev ? (size_t) (prev - o.s) + 1 : 0, len = 0;
-                if (!prev && at.c) {
-                    ve_line *p = ve_at (at.l);
-                    while (len < at.c && (p->s[len] == ' ' || p->s[len] == '\t')) len++;
-                    ve_buf_add (&o, p->s, len);
-                    if (len == at.c) prev = o.s;
-                }
-                if (prev || !at.c) {
-                    size_t j = from;
-                    while (j < o.n && (o.s[j] == ' ' || o.s[j] == '\t')) j++;
-                    char *copy = substring (o.s, (int) from, (int) j);
-                    ve_buf_add (&o, copy, strlen (copy));
-                    free (copy);
-                }
-            }
-            continue;
-        }
-        if (c == 8 || c == 0x7f) {
-            if (!o.n) { k->fail = 0; if (!strstr (ve_opt ("backspace"), "start")) { ve_beep (); continue; }
-                vn_unsupported (k, "backspace over text that was there"); goto done; }
-            o.n--;
-            if (ve->utf8) while (o.n && ((unsigned char) o.s[o.n] & 0xc0) == 0x80) o.n--;
-            continue;
-        }
-        if (c == 0x17) {        /* ^W */
-            while (o.n && (o.s[o.n - 1] == ' ' || o.s[o.n - 1] == '\t')) o.n--;
-            if (o.n) {
-                int w = vr_iskeyword (ve->utf8, 1, (unsigned char) o.s[o.n - 1]);
-                while (o.n && o.s[o.n - 1] != ' ' && o.s[o.n - 1] != '\t' && o.s[o.n - 1] != '\n'
-                       && vr_iskeyword (ve->utf8, 1, (unsigned char) o.s[o.n - 1]) == w) o.n--;
-            }
-            continue;
-        }
-        if (c == 0x15) { char *nl = memrchr (o.s, '\n', o.n); o.n = nl ? (size_t) (nl - o.s) + 1 : 0; continue; }
-        if (c == 0x12) {        /* ^R */
-            int r = vn_key (k), lines;
-            size_t n;
-            if (r < 0) break;
-            if (r == '=' || !ve_reg_valid (r, 0)) { vn_unsupported (k, "^R with an expression"); goto done; }
-            const char *s = ve_reg_get (r, &n, &lines);
-            if (s) ve_buf_add (&o, s, n);
-            continue;
-        }
-        if (c == '\t' && (et || sts)) {
-            if (sts && !et) { vn_unsupported (k, "a tab with 'softtabstop'"); goto done; }
-            char *nl = memrchr (o.s, '\n', o.n);
-            size_t col = nl ? 0 : vn_vcol (at.l, at.c), w = (size_t) (sts > 0 ? sts : ts);
-            for (size_t i = nl ? (size_t) (nl - o.s) + 1 : 0; i < o.n; ) {
-                uint32_t ch;
-                i += (size_t) vr_decode (ve->utf8, o.s + i, o.n - i, &ch);
-                col++;
-            }
-            for (size_t i = w - col % w; i > 0; i--) ve_buf_add (&o, " ", 1);
-            continue;
-        }
-        if (c < 0x20 && c != '\t') {
-            char w[8];
-            snprintf (w, sizeof w, "i_^%c", c ^ 0x40);
-            vn_unsupported (k, w);
-            goto done;
-        }
-        ve_buf_add (&o, (char *) &c, 1);
-    }
-done:
-    o.s[o.n] = '\0';
-    *out = o.n;
-    return o.s;
+    size_t n = 0;
+    for (; a < b && a < ve_at (l)->n; n++) a = vn_next (l, a);
+    return n;
 }
 
-/* Insert typed text at AT, COUNT times; the cursor ends on its last
-   character. */
-static void
-vn_insert (vn_keys *k, ve_pos at, long count)
-{
-    size_t n;
-    ve->l = at.l;
-    ve->c = at.c;
-    char *s = vn_typed (k, at, &n);
-    if (k->fail != 2) {
-        long tw = ve_num ("textwidth");
-        ve_pos end = at;
-        for (long i = 0; i < count && n; i++) end = vn_insert_text (end, s, n);
-        ve->l = end.l;
-        ve->c = end.c ? vn_prev (end.l, end.c) : 0;
-        if (tw > 0 && (long) vn_vcol (end.l, end.c) > tw)
-            vn_unsupported (k, "text wider than 'textwidth'");
-        ve_set_path (&ve->last_insert, s);
-    }
-    /* A new line that got only its indent becomes empty. */
-    ve_line *p = ve_at (ve->l);
-    if (ve_on ("autoindent") && !n && p->n && strspn (p->s, " \t") >= p->n) {
-        ve_set_line (ve->l, "", 0);
-        ve->c = 0;
-    }
-    free (s);
-}
+#include "vi-insert.h"
 
 static void
 vn_case_range (ve_pos a, ve_pos b, int how)
@@ -960,6 +1197,7 @@ vn_case_range (ve_pos a, ve_pos b, int how)
             char tmp[4];
             i += (size_t) vr_decode (ve->utf8, p->s + i, p->n - i, &ch);
             r = how == 'u' ? vr_lower (ve->utf8, ch) : how == 'U' ? vr_upper (ve->utf8, ch)
+              : how == '?' ? (ch < 128 && isalpha ((int) ch) ? (ch & 96) + (ch - (ch & 96) + 12) % 26 + 1 : ch)
               : vr_lower (ve->utf8, ch) != ch ? vr_lower (ve->utf8, ch) : vr_upper (ve->utf8, ch);
             ve_buf_add (&o, tmp, (size_t) vr_encode (ve->utf8, r, tmp));
         }
@@ -1003,7 +1241,7 @@ vn_operate (vn_keys *k, int op, ve_pos a, ve_pos b, int linewise, long count)
             }
             ve_delete_lines (a.l, b.l);
             ve_goto (a.l > ve->n ? ve->n : a.l);
-            ve_changed_range (ve->l, ve->l);
+            ve_changed_range (a.l, a.l);
             return;
         }
         {
@@ -1023,7 +1261,21 @@ vn_operate (vn_keys *k, int op, ve_pos a, ve_pos b, int linewise, long count)
         ve_goto (a.l);
         ve->c = ve_first_nonblank (a.l);
         return;
-    case 'u': case 'U': case '~':
+    case 'q': case 'w': {
+        /* w: the cursor stays where it was. */
+        ve_pos was = ve->vis;
+        ve->mark[1] = was;
+        size_t last = vn_format (k, a.l, b.l);
+        if (!last) return;
+        ve_goto (last);
+        if (op == 'w') { ve->l = ve->mark[1].l; ve->c = ve->mark[1].c; }
+        /* Behind it when the motion had ended there, so that . goes on. */
+        else if (k->adjusted && last < ve->n) ve_goto (last + 1);
+        if (op != 'w') ve->c = ve_first_nonblank (ve->l);
+        ve_check_cursor ();
+        return;
+    }
+    case 'u': case 'U': case '~': case '?':
         if (linewise) { a.c = 0; b.c = ve_at (b.l)->n; }
         /* At the start of a line an empty piece still is one character. */
         else if (a.l == b.l && !a.c && !b.c && ve_at (a.l)->n) b.c = vn_next (a.l, 0);
@@ -1050,6 +1302,7 @@ vn_put (vn_keys *k, int before, int behind)
     int lines;
     const char *s = ve_reg_get (k->reg, &n, &lines);
     long count = k->count ? k->count : 1;
+    if (!s) ve_put_nothing ();
     if (!s) { ve_error ("E353: Nothing in register %c", k->reg ? k->reg : '"'); k->fail = 2; return -1; }
     if (count > 100000 || n * (size_t) count > (size_t) 1 << 30) { k->fail = 1; return -1; }
     ve_buf o = { NULL, 0, 0 };
@@ -1149,11 +1402,12 @@ have:
 static void vn_run (vn_keys *k, int depth);
 
 static void
-vn_run_text (vn_keys *k, const char *s, size_t n, int depth)
+vn_run_text (vn_keys *k, const char *s, size_t n, int depth, int map)
 {
-    vn_keys m = { s, n, 0, 0, 0, 0 };
+    vn_keys m = { s, n, 0, 0, 0, 0, map, map, NULL, NULL, 0 };
     if (depth > 100) { k->fail = 1; return; }
     vn_run (&m, depth + 1);
+    vn_done (&m);
     if (m.fail) k->fail = m.fail;
 }
 
@@ -1173,27 +1427,26 @@ vn_keep (vn_keys *k, size_t start, int visual, ve_pos a, ve_pos b)
     ve->dot_col = b.c;
 }
 
-/* The characters between the columns A and B of line L. */
-static size_t
-vn_count (size_t l, size_t a, size_t b)
-{
-    size_t n = 0;
-    for (; a < b && a < ve_at (l)->n; n++) a = vn_next (l, a);
-    return n;
-}
-
 static void
 vn_command (vn_keys *k, int depth)
 {
     size_t start = k->p;
     k->reg = 0;
     k->count = 0;
+    k->adjusted = 0;
     int key;
     long count1 = 0;
     size_t body = start;
+    /* The view begins at the cursor; it is new when that was moved. */
+    if (ve->l != ve->seen && !(ve->stepped && start)) ve->bot_ok = 0;
+    ve->stepped = 0;
+    ve->seen = ve->top = ve->l;
+    ve->bot = ve->top;
     for (;;) {
+        if (!(k->count && k->p < k->n && k->k[k->p] == '0')) vn_map (k, ve->visual ? VM_X : VM_N);
+        if (k->fail) return;
         key = vn_key (k);
-        if (key < 0) return;
+        if (key < 0 || vn_given_up (k, key)) return;
         if (key == '"') {
             int r = vn_key (k);
             if (r < 0) return;
@@ -1221,6 +1474,7 @@ vn_command (vn_keys *k, int depth)
         ve_pos a = ve->vis, b = at;
         if (a.l > b.l || (a.l == b.l && a.c > b.c)) { ve_pos x = a; a = b; b = x; }
         int lines = ve->visual == 'V';
+        ve->vis_swap = ve->vis.l > at.l || (ve->vis.l == at.l && ve->vis.c > at.c);
         ve_pos past = b;
         if (!lines) {
             past.c = ve_at (b.l)->n ? vn_next (b.l, b.c) : 0;
@@ -1231,9 +1485,9 @@ vn_command (vn_keys *k, int depth)
             }
         }
         switch (key) {
-        case 27: ve->visual = 0; ve_check_cursor (); goto end_visual;
+        case 27: ve->last_visual = ve->visual; ve->visual = 0; ve_check_cursor (); goto end_visual;
         case 'v': case 'V':
-            if (ve->visual == key) { ve->visual = 0; goto end_visual; }
+            if (ve->visual == key) { ve->last_visual = key; ve->visual = 0; goto end_visual; }
             ve->visual = key;
             return;
         case 'o': ve->l = ve->vis.l; ve->c = ve->vis.c; ve->vis = at; return;
@@ -1243,6 +1497,13 @@ vn_command (vn_keys *k, int depth)
             op = strchr ("xXD", key) ? 'd' : strchr ("sCSR", key) ? 'c' : key == 'Y' ? 'y' : key;
             break;
         case '<': case '>': case '~': case 'J': op = key; break;
+        case 'q':
+            if (k->p >= k->n) k->fail = 2;
+            else vn_unsupported (k, "v_q");
+            return;
+        case 0x05: case 0x19: case 0x06: case 0x02:
+            if (vn_scroll (k, key) < 0) k->fail = 1;
+            return;
         case 'u': case 'U': op = key; break;
         case 'r': {
             const char *s;
@@ -1270,15 +1531,15 @@ vn_command (vn_keys *k, int depth)
             goto end_visual;
         }
         case ':': {
-            size_t s = k->p;
-            while (k->p < k->n && k->k[k->p] != '\r' && k->k[k->p] != '\n') k->p++;
-            if (k->p >= k->n) { k->fail = 2; return; }
-            char *cmd = xmalloc (k->p - s + 16);
-            sprintf (cmd, "'<,'>%.*s", (int) (k->p - s), k->k + s);
-            k->p++;
-            ve->visual = 0;
+            char *text = vn_line (k);
             ve->mark['<'] = a; ve->mark['>'] = b;
-            if (ve_do_lines (cmd, NULL) < 0) k->fail = 2;
+            if (!text) { if (!k->fail) ve->visual = 0; return; }
+            char *cmd = xmalloc (strlen (text) + 16);
+            sprintf (cmd, "'<,'>%s", text);
+            free (text);
+            ve->last_visual = ve->visual;
+            ve->visual = 0;
+            if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
             free (cmd);
             return;
         }
@@ -1286,6 +1547,7 @@ vn_command (vn_keys *k, int depth)
             ve_pos x, y;
             int lw, empty;
             if (ve->vis.l != at.l || ve->vis.c != at.c) { vn_unsupported (k, "a text object after moving"); return; }
+            if (k->p < k->n && !strchr ("wWspbB()[]{}<>t\"'`", k->k[k->p])) { k->fail = 1; return; }
             if (vn_object (k, key == 'a', &x, &y, &lw, &empty) < 0) { if (!k->fail) k->fail = 1; return; }
             if (empty) { k->fail = 1; return; }
             ve->vis = x;
@@ -1295,7 +1557,13 @@ vn_command (vn_keys *k, int depth)
         }
         case 'g': {
             int g = k->p < k->n ? (unsigned char) k->k[k->p] : 0;
-            if (g == 'J' || g == 'u' || g == 'U' || g == '~') { k->p++; op = g == 'J' ? 'j' : g; break; }
+            if (g > 0 && strchr ("JuU~?qw", g)) {
+                k->p++;
+                op = g == 'J' ? 'j' : g;
+                if (g == 'q' || g == 'w') { lines = 1; ve->vis = at; }
+                break;
+            }
+            if (g == 'v') { vn_unsupported (k, "gv in Visual mode"); return; }
             goto motion;
         }
         case 'p': case 'P': case 'I': case 'A': case '=': case '!': case 'K': case 0x16: case '&': case '@': {
@@ -1306,7 +1574,7 @@ vn_command (vn_keys *k, int depth)
         default: motion: {
             vn_to t;
             int r = vn_motion (k, key, 0, &t);
-            if (r == 1) { char w[4] = { 'v', '_', (char) key, 0 }; vn_unsupported (k, w); return; }
+            if (r == 1) { char w[4] = { 'v', '_', (char) key, 0 }; if (strchr ("q\\", key)) k->fail = 1; else vn_unsupported (k, w); return; }
             if (r < 0) { if (!k->fail) k->fail = 1; return; }
             ve->l = t.l;
             ve->c = vn_want_set && vn_want_end ? ve_at (t.l)->n : t.c;
@@ -1314,6 +1582,7 @@ vn_command (vn_keys *k, int depth)
         }
         }
         ve->mark['<'] = a; ve->mark['>'] = b;
+        ve->last_visual = ve->visual;
         ve->visual = 0;
         vn_want_set = vn_want_end = 0;
         if (op != 'y' && !ve_can_change ()) { k->fail = 2; return; }
@@ -1323,6 +1592,7 @@ vn_command (vn_keys *k, int depth)
         else if (a.l == past.l && a.c == past.c && strchr ("cdyuU~", op) && ve_cpo ('E')) { ve_beep (); return; }
         size_t cols = a.l == b.l ? vn_count (a.l, a.c, b.c) : b.c;
         vn_operate (k, op, a, lines || strchr ("Jj<>", op) ? b : past, lines, op == '<' || op == '>' ? n : 1);
+        if (!lines && past.l > a.l && (op == 'd' || op == 'c')) ve->mark['>'] = a;
         b.c = cols;
         if (op != 'y') vn_keep (k, start, lines ? 'V' : 'v', a, b);
         return;
@@ -1334,7 +1604,42 @@ vn_command (vn_keys *k, int depth)
 
     switch (key) {
     case 27: if (!k->count && !k->reg) ve_beep (); return;
-    case 12: return;            /* ^L */
+    case 12: case 7: case 0x13: case 0x11: case 0x1a: return;       /* ^L ^G ^S ^Q ^Z */
+    case '\\': case 0x0b: case 0x1c: case 0x1f: k->fail = 1; return;
+    case 0x14: case 0x1d:
+        ve_error (key == 0x14 ? "E73: Tag stack empty" : "E349: No identifier under cursor");
+        k->fail = 2;
+        return;
+    case 0x05: case 0x19: case 0x06: case 0x02:
+        if (vn_scroll (k, key) < 0) k->fail = 1;
+        return;
+    case 0x0f: case '\t':
+        int rc = vn_jump_back (key == '\t' ? -n : n);
+        if (rc < 0) k->fail = -rc;
+        return;
+    case 0x1e: {
+        char cmd[32] = "e #";
+        if (k->count) snprintf (cmd, sizeof cmd, "e #%ld", k->count);
+        if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
+        return;
+    }
+    case 0x17: {                /* CTRL-W */
+        int w = vn_key (k);
+        long count = k->count;
+        while (w >= '0' + !count && w <= '9' && count < 99999) { count = count * 10 + w - '0'; w = vn_key (k); }
+        if (w < 0) return;
+        char cmd[16] = "close";
+        if (w == 'q' || w == 0x11) strcpy (cmd, "quit");
+        if (w == 'c' || w == 'q' || w == 0x11) {
+            if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
+            return;
+        }
+        int bad = vw_command (w, count);
+        if (bad > 0) k->fail = 1;
+        else if (bad < 0) { char x[8]; snprintf (x, sizeof x, w < 0x20 ? "^W^%c" : "^W%c", w < 0x20 ? w ^ 0x40 : w); vn_unsupported (k, x); }
+        else if (ve->abort) k->fail = 2;
+        return;
+    }
     /* Short forms. */
     case 'x': alias = "dl"; break;
     case 'X': alias = "dh"; break;
@@ -1360,16 +1665,22 @@ vn_command (vn_keys *k, int depth)
             char *in = xmalloc (end + 1);
             memcpy (in, p->s, end);
             size_t to = key == 'o' ? ve->l : ve->l - 1;
-            size_t from = k->p;
+            if (n > 1000000) { free (in); vn_unsupported (k, "a count that large"); return; }
             for (long i = 0; i < n; i++) {
                 ve_lines new = { NULL, 0, 0 };
                 ve_lines_addstr (&new, in, end);
                 ve_insert_lines (to, &new);
                 ve_pos q = { to + 1, end };
-                k->p = from;
-                vn_insert (k, q, 1);
+                if (i == 0) {
+                    vn_insert (k, q, 1);
+                    if (k->fail) break;
+                } else if (ve->last_insert) {
+                    /* The same text again, whatever its keys were. */
+                    ve_pos z = vn_insert_again (q, ve->last_insert);
+                    ve->l = z.l;
+                    ve->c = z.c ? vn_prev (z.l, z.c) : 0;
+                }
                 to = ve->l;
-                if (k->fail) break;
             }
             free (in);
             change = 1;
@@ -1382,26 +1693,7 @@ vn_command (vn_keys *k, int depth)
     case 'R': {
         if (!ve_can_change ()) { k->fail = 2; return; }
         if (k->count > 1) { vn_unsupported (k, "R with a count"); return; }
-        size_t len;
-        char *s = vn_typed (k, at, &len);
-        if (memchr (s, '\n', len)) { free (s); vn_unsupported (k, "R over more than one line"); return; }
-        if (k->fail != 2) {
-            size_t e = at.c;
-            for (size_t i = 0; i < len; ) {
-                uint32_t ch;
-                i += (size_t) vr_decode (ve->utf8, s + i, len - i, &ch);
-                e = vn_next (at.l, e);
-            }
-            ve_buf o = { NULL, 0, 0 };
-            ve_buf_add (&o, p->s, at.c);
-            ve_buf_add (&o, s, len);
-            ve_buf_add (&o, p->s + e, p->n - e);
-            ve_set_line (at.l, o.s, o.n);
-            free (o.s);
-            ve->c = at.c + len;
-            if (ve->c) ve->c = vn_prev (at.l, ve->c);
-        }
-        free (s);
+        vn_overtype (k, at);
         change = 1;
         break;
     }
@@ -1443,6 +1735,7 @@ vn_command (vn_keys *k, int depth)
         if (!p->n) { k->fail = 1; return; }
         ve_pos b = at;
         for (long i = 0; i < n && b.c < p->n; i++) b.c = vn_next (b.l, b.c);
+        ve_open_step ();
         vn_case_range (at, b, '~');
         ve->c = b.c;
         ve_check_cursor ();
@@ -1468,7 +1761,7 @@ vn_command (vn_keys *k, int depth)
         break;
     case 'u':
         if (ve->open_step) ve_sync ();
-        while (n-- > 0) if (ve_undo ()) { k->fail = 1; break; }
+        if (ve_undo (n)) k->fail = 1;
         vn_want_set = 0;
         return;
     case 0x12:
@@ -1497,13 +1790,14 @@ vn_command (vn_keys *k, int depth)
             else for (size_t i = 0; i < ve->dot_col && ve->c < last; i++) ve->c = vn_next (ve->l, ve->c);
             if (ve->c > last) ve->c = last;
         }
-        vn_run_text (k, text, m + dn, depth);
+        vn_run_text (k, text, m + dn, depth, 0);
         free (text);
         ve->replaying = 0;
         return;
     }
     case 0x01: case 0x18: {
         if (!ve_can_change ()) { k->fail = 2; return; }
+        ve_open_step ();
         int r = vn_add (key == 1 ? n : -n);
         if (r == -2) { vn_unsupported (k, "^A on such a number"); return; }
         if (r < 0) { if (p->n) k->fail = 1; else ve_beep (); return; }
@@ -1551,7 +1845,7 @@ vn_command (vn_keys *k, int depth)
         if (r == ':') {
             if (!ve->last_ex) { ve_error ("E30: No previous command line"); k->fail = 2; return; }
             char *cmd = savestring (ve->last_ex);
-            if (ve_do_lines (cmd, NULL) < 0) k->fail = 2;
+            if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
             free (cmd);
             return;
         }
@@ -1560,23 +1854,21 @@ vn_command (vn_keys *k, int depth)
         ve->last_at = (char) r;
         char *copy = xmalloc (m + 2);
         memcpy (copy, s, m);
-        for (long i = 0; i < n && !k->fail && !ve->quit; i++) vn_run_text (k, copy, m, depth);
+        for (long i = 0; i < n && !k->fail && !ve->quit; i++) vn_run_text (k, copy, m, depth, k->map);
         free (copy);
         return;
     }
     case ':': {
-        size_t s = k->p;
-        while (k->p < k->n && k->k[k->p] != '\r' && k->k[k->p] != '\n') k->p++;
-        if (k->p >= k->n) { k->fail = 2; return; }
-        char *cmd = xmalloc (k->p - s + 40);
+        char *text = vn_line (k);
+        if (!text) return;
+        char *cmd = xmalloc (strlen (text) + 40);
         size_t m = 0;
         if (k->count == 1) m = (size_t) sprintf (cmd, ".");
         else if (k->count) m = (size_t) sprintf (cmd, ".,.+%ld", k->count - 1);
-        memcpy (cmd + m, k->k + s, k->p - s);
-        cmd[m + k->p - s] = '\0';
-        k->p++;
+        strcpy (cmd + m, text);
+        free (text);
         ve_set_path (&ve->last_ex, cmd);
-        if (ve_do_lines (cmd, NULL) < 0) k->fail = 2;
+        if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
         ve_check_cursor ();
         free (cmd);
         return;
@@ -1588,13 +1880,40 @@ vn_command (vn_keys *k, int depth)
         if (z == 'Z') strcpy (cmd, "x");
         else if (z == 'Q') strcpy (cmd, "q!");
         else { k->fail = 1; return; }
-        if (ve_do_lines (cmd, NULL) < 0) k->fail = 2;
+        if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
         return;
     }
     case 'z': {
         int z = vn_key (k);
-        if (z >= 0 && !strchr ("zt.b-\r", z)) { char w[3] = { 'z', (char) z, 0 }; vn_unsupported (k, w); }
-        return;                 /* only the screen */
+        if (z < 0) return;
+        if (isdigit (z)) {      /* the height of the window */
+            while (isdigit (z)) z = vn_key (k);
+            if (z != '\r') k->fail = 1;
+            return;
+        }
+        if (z && strchr ("hlHLse", z)) return;
+        if (z == 'y') { vn_unsupported (k, "zy"); return; }
+        if (z == 'p' || z == 'P') {     /* for blocks they differ from p and P */
+            if (!ve_can_change ()) { k->fail = 2; return; }
+            if (vn_put (k, z == 'P', 0) < 0) return;
+            change = 1;
+            break;
+        }
+        if (!z || !strchr ("zt.b-\r+^", z)) { k->fail = 1; return; }
+        if (z == '+' || z == '^') {
+            if (k->count) { vn_unsupported (k, "z+ and z^ with a count"); return; }
+            vn_view ();
+            ve_goto (z == '+' ? ve->bot : ve->l > 1 ? ve->l - 1 : 1);
+            ve->bot_ok = 0;
+            return;
+        }
+        int moved = k->count && ve->l != ((size_t) n > ve->n ? ve->n : (size_t) n);
+        if (k->count) { ve_jump (); ve->l = (size_t) n > ve->n ? ve->n : (size_t) n; ve_check_cursor (); }
+        if (strchr (".-\r", z)) ve->c = ve_first_nonblank (ve->l);
+        /* These know the last line that is shown. */
+        if (z == '.' || z == 'z') ve->bot_ok = 0;
+        if ((z == 'b' || z == '-') && !moved) { ve->bot_ok = 1; ve->seen = ve->l; }
+        return;
     }
     case 0x04: case 0x15: {     /* half a screen of 24 lines */
         size_t d = k->count ? (size_t) n : 11;
@@ -1605,19 +1924,60 @@ vn_command (vn_keys *k, int depth)
     }
     case '&': {
         char cmd[4] = "s";
-        if (ve_do_lines (cmd, NULL) < 0) k->fail = 2;
+        if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
         change = 1;
         break;
     }
     case 'g': {
         int g = k->p < k->n ? (unsigned char) k->k[k->p] : -1;
         if (g < 0) { k->fail = 2; return; }
-        if (g == 'u' || g == 'U' || g == '~') { k->p++; op = g; break; }
+        if (strchr ("uU~?qw", g) && g) { k->p++; op = g; ve->vis = at; break; }
+        if (g == 'v') {
+            k->p++;
+            ve_pos a = ve->mark['<'], b = ve->mark['>'];
+            if (!a.l || !ve->last_visual || a.l > ve->n) { k->fail = 1; return; }
+            if (b.l > ve->n) b.l = ve->n;
+            if (b.c > ve_at (b.l)->n) b.c = ve_at (b.l)->n;
+            ve->visual = ve->last_visual;
+            if (ve->vis_swap) { ve_pos x = a; a = b; b = x; }
+            ve->vis = a;
+            ve->l = b.l;
+            ve->c = b.c;
+            return;
+        }
+        if (g == 'i' || g == 'I') {
+            k->p++;
+            if (!ve_can_change ()) { k->fail = 2; return; }
+            if (g == 'I') at.c = 0;
+            else if (ve->mark['^'].l && !ve->replaying) {
+                at = ve->mark['^'];
+                if (at.l > ve->n) at.l = ve->n;
+                if (at.c > ve_at (at.l)->n) at.c = ve_at (at.l)->n;
+            }
+            vn_insert (k, at, n);
+            change = 1;
+            break;
+        }
+        if (g == '&') {
+            k->p++;
+            char cmd[16] = "%s//~/&";
+            if (ve_do_text (cmd, NULL, 1) < 0) k->fail = 2;
+            change = 1;
+            break;
+        }
+        if (g == 'a' || g == '8' || g == 't' || g == 'T') {
+            k->p++;
+            if ((g == 't' || g == 'T') && ve->nwin > 1)
+                vw_tab (g == 'T' ? -n : k->count ? n : 1, g == 'T' || !k->count);
+            return;
+        }
+        if (g == 'o' || g == 'x' || g == 'z' || g == 'c' || g == 'y' || g == '@' || g == 'l'
+            || g == 'S' || g == 'X' || g == 'Y' || g == 'Z' || g == 'b' || g == 'B') { k->fail = 1; return; }
         if (g == 'J') {
             k->p++;
             if (!ve_can_change ()) { k->fail = 2; return; }
             size_t last = ve->l + (size_t) (n > 1 ? n - 1 : 1);
-            if (last > ve->n) { if (ve->l == ve->n) { if (n <= 2) k->fail = 1; return; } last = ve->n; }
+            if (last > ve->n) { if (ve->l == ve->n) { if (n <= 2) k->fail = 1; else { ve->c = p->n; ve_check_cursor (); } return; } last = ve->n; }
             ve_join (ve->l, last, 0);
             ve_check_cursor ();
             change = 1;
@@ -1630,7 +1990,7 @@ vn_command (vn_keys *k, int depth)
             change = 1;
             break;
         }
-        if (g != 'g' && g != 'e' && g != 'E' && g != '_') {
+        if (!strchr ("geE_jk0^$m'`", g)) {
             char w[3] = { 'g', (char) g, 0 };
             vn_unsupported (k, w);
             return;
@@ -1649,8 +2009,10 @@ vn_command (vn_keys *k, int depth)
         long count2 = 0;
         if (!alias) {
             for (;;) {
+                if (!(count2 && k->p < k->n && k->k[k->p] == '0')) vn_map (k, VM_O);
+                if (k->fail) return;
                 mk = vn_key (k);
-                if (mk < 0) return;
+                if (mk < 0 || vn_given_up (k, mk)) return;
                 if ((mk >= '1' && mk <= '9') || (mk == '0' && count2)) {
                     count2 = count2 * 10 + (mk - '0');
                     if (count2 > 99999999) count2 = 99999999;
@@ -1669,8 +2031,9 @@ vn_command (vn_keys *k, int depth)
             mk = vn_key (k);
             if (mk < 0) return;
         }
-        int same = mk == op;
-        if (!alias && (op == 'u' || op == 'U' || op == '~') && mk == 'g' && k->p < k->n && k->k[k->p] == op) { k->p++; same = 1; }
+        if (!alias) ve_jump_check ();
+        int same = mk == op && op != 'w';       /* gww is gw with the motion w */
+        if (!alias && strchr ("uU~?qw", op) && mk == 'g' && k->p < k->n && k->k[k->p] == op) { k->p++; same = 1; }
         if (same) {
             size_t d = (size_t) (k->count ? k->count : 1) - 1;
             if (ve->l + d > ve->n) {
@@ -1690,6 +2053,7 @@ vn_command (vn_keys *k, int depth)
             if (r == 1) {
                 char w[3] = { (char) op, (char) mk, 0 };
                 if (mk == 27) { return; }
+                if (strchr ("xsoOIAaidcyupPCDSRXYJZQrmgz<>~q", mk)) { k->fail = 1; return; }
                 vn_unsupported (k, w);
                 return;
             }
@@ -1712,6 +2076,7 @@ vn_command (vn_keys *k, int depth)
                     /* An exclusive end in the first column goes back to the
                        end of the line before, or makes it whole lines. */
                     b.l--;
+                    k->adjusted = 1;
                     b.c = ve_at (b.l)->n;
                     size_t q = 0;
                     ve_line *f = ve_at (a.l);
@@ -1730,14 +2095,21 @@ vn_command (vn_keys *k, int depth)
                 }
             }
         }
-        if (!lines && !whole && a.l == b.l && a.c >= b.c && strchr ("cdyuU~", op) && ve_cpo ('E')) {
+        if (!lines && !whole && a.l == b.l && a.c >= b.c && strchr ("cdyuU~?", op) && ve_cpo ('E')) {
             /* An empty piece of text is an error for vi. */
             ve_beep ();
             return;
         }
+        if (whole && a.l == b.l && !ve_at (a.l)->n && strchr ("dy", op) && ve_cpo ('E')) {
+            ve_beep ();
+            if (op == 'd') { k->fail = 1; return; }
+        }
         if (!lines && op != 'c' && ve->empty) return;
+        if (op == 'q' || op == 'w') lines = 1;
         vn_operate (k, op, a, b, lines, 1);
+        if (same && strchr ("uU~?", op)) ve->c = 0;
         vn_want_set = vn_want_end = 0;
+        if (op != 'y' || mk == 'H') ve->bot_ok = 0;
         change = op != 'y' || ve_cpo ('y');
         goto done;
     }
@@ -1755,6 +2127,7 @@ vn_command (vn_keys *k, int depth)
         ve->l = t.l;
         ve->c = t.c;
         ve_check_cursor ();
+        if (strchr ("jk\n\16\20", key)) ve->stepped = 1;
         return;
     }
     vn_want_set = vn_want_end = 0;
@@ -1766,16 +2139,19 @@ done:
 static void
 vn_run (vn_keys *k, int depth)
 {
-    while (k->p < k->n && !k->fail && !ve->quit) vn_command (k, depth);
+    while (k->p < k->n && !k->fail && !ve->quit) {
+        vn_command (k, depth);
+        ve_jump_check ();
+    }
 }
 
 static int
-ve_normal (const char *keys, size_t n)
+ve_normal (const char *keys, size_t n, int bang)
 {
-    vn_keys k = { keys, n, 0, 0, 0, 0 };
+    vn_keys k = { keys, n, 0, 0, 0, 0, !bang, !bang, NULL, NULL, 0 };
     int abort = ve->abort;
     if (ve->depth >= VE_DEPTH_MAX) return ve_error ("E169: Command too recursive");
-    ve->depth++;
+    if (++ve->depth <= 2) ve->mapped = 0;
     if (ve->l < 1) ve->l = 1;
     ve_check_cursor ();
     vn_want_set = vn_want_end = 0;
@@ -1783,6 +2159,7 @@ ve_normal (const char *keys, size_t n)
     if (ve->visual && ve->vis.l > ve->n) ve->visual = 0;
     if (ve->visual && ve->vis.c > ve_at (ve->vis.l)->n) ve->vis.c = ve_at (ve->vis.l)->n;
     vn_run (&k, 0);
+    vn_done (&k);
     if (k.fail == 1) ve_beep ();
     ve->depth--;
     int failed = ve->abort;
