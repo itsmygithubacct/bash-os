@@ -407,6 +407,18 @@ os_first_line (FILE *f)
 
 /* The password that SOURCE (pass:, env:, file:, fd:, stdin) names. */
 static char *
+os_password_line (FILE *f)
+{
+    int c = getc (f);
+    if (c == EOF) {
+        fputs ("Error reading password from BIO\n", stderr);
+        return NULL;
+    }
+    ungetc (c, f);
+    return os_first_line (f);
+}
+
+static char *
 os_password (const char *source)
 {
     if (!strncmp (source, "pass:", 5))
@@ -422,14 +434,16 @@ os_password (const char *source)
         int by_name = source[1] == 'i';
         FILE *f = by_name ? fopen (source + 5, "r") : fdopen (atoi (source + 3), "r");
         if (!f) {
-            fprintf (stderr, by_name ? "Can't open file %s\n" : "Can't access file descriptor %s\n",
-                     source + (by_name ? 5 : 3));
+            if (by_name)
+                fprintf (stderr, "Can't open file %s\n", source + 5);
+            else
+                fputs ("Error reading password from BIO\n", stderr);
             return NULL;
         }
-        return os_first_line (f);
+        return os_password_line (f);
     }
     if (!strcmp (source, "stdin"))
-        return os_first_line (stdin);
+        return os_password_line (stdin);
     if (memchr (source, ':', strnlen (source, 5)))
         fprintf (stderr, "Invalid password argument, starting with \"%.*s\"\n", (int) strcspn (source, ":") + 1, source);
     else
@@ -617,6 +631,8 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-pkcs12.h"
 #include "openssl-crl.h"
 #include "openssl-pkcs8.h"
+#include "openssl-pkcs7.h"
+#include "openssl-storeutl.h"
 
 /* ---- enc ---- */
 
@@ -1189,6 +1205,24 @@ out:
     return status;
 }
 
+/* SHA2-512/256 was SHA512-256 once, and BLAKE2B-512 was BLAKE2b512. */
+static void
+os_older_name (const struct od_digest *d, char *to)
+{
+    const char *from = d->shown;
+    int blake = d->kind == OD_BLAKE2B || d->kind == OD_BLAKE2S;
+    if (!strncmp (from, "SHA2-", 5)) {
+        to = stpcpy (to, "SHA");
+        from += 5;
+    }
+    for (; *from; from++)
+        if (*from == '/')
+            *to++ = '-';
+        else if (*from != '-' || d->kind == OD_SHA3 || d->kind == OD_MD5SHA1)
+            *to++ = blake && from == d->shown + 6 ? tolower ((unsigned char) *from) : *from;
+    *to = '\0';
+}
+
 static int
 os_dgst (void)
 {
@@ -1254,6 +1288,18 @@ os_dgst (void)
         }
         shown = digest->shown;
     }
+    /* A dash alone before the files counts as an option without a name, and
+       then the digest is shown under its older name. */
+    char older[24];
+    for (; os_opt.at < os_opt.argc && !strcmp (os_opt.argv[os_opt.at], "-"); os_opt.at++)
+        if (!word && digest) {
+            os_older_name (digest, older);
+            shown = older;
+            if (mac.kind) {
+                fputs ("Error setting context\n", stderr);
+                return 1;
+            }
+        }
     if (sign) {
         if (os_opt.argc - os_opt.at > 1) {
             fprintf (stderr, "%s: Can only sign or verify one file.\n", os_prog);
@@ -1310,14 +1356,22 @@ os_dgst (void)
         fputs ("Length can only be specified for XOF\n", stderr);
         return 1;
     }
-    if (!length && !digest->size)
-        return 1;                       /* it has no length of its own */
+    if (!length && !digest->size) {     /* it has no length of its own */
+        for (; os_opt.at < os_opt.argc; os_opt.at++) {
+            FILE *f = fopen (os_opt.argv[os_opt.at], "rb");
+            if (f)
+                fclose (f);
+            else
+                fprintf (stderr, "%s: %s\n", os_opt.argv[os_opt.at], strerror (errno));
+        }
+        return 1;
+    }
 
     int status = 0, files = os_opt.argc - os_opt.at;
     uint8_t *sum = xmalloc (length + 128);
     for (int i = 0; i < (files ? files : 1); i++) {
         const char *name = files ? os_opt.argv[os_opt.at + i] : "-";
-        int standard = !strcmp (name, "-");
+        int standard = !files;
         os_in = standard ? stdin : fopen (name, "rb");
         if (!os_in) {
             fprintf (stderr, "%s: %s\n", name, strerror (errno));
@@ -1994,17 +2048,17 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "ca", os_ca }, { "crl", os_crl },
     { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
-    { "passwd", os_passwd }, { "pkcs12", os_pkcs12 }, { "pkcs8", os_pkcs8 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
+    { "passwd", os_passwd }, { "crl2pkcs7", os_crl2pkcs7 }, { "storeutl", os_storeutl }, { "pkcs12", os_pkcs12 }, { "pkcs7", os_pkcs7 }, { "pkcs8", os_pkcs8 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
     { "prime", os_prime }, { "rand", os_rand },
     { "req", os_req }, { "rsa", os_rsa }, { "s_client", os_s_client }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
 
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
-    "ciphers", "cmp", "cms", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
-    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs7",
+    "ciphers", "cmp", "cms", "dhparam", "dsa", "dsaparam",
+    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp",
     "pkeyparam", "rehash", "rsautl", "s_server", "s_time", "sess_id",
-    "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
+    "skeyutl", "smime", "speed", "spkac", "srp", "ts", NULL
 };
 
 static const char *const os_digest_commands[] = {
@@ -2137,6 +2191,12 @@ os_run (int argc, char **argv)
                 fprintf (stderr, "%s: this command of OpenSSL is not built into bash-os\n", name);
                 return 1;
             }
+        size_t n = strlen (name);
+        if (op_other_cipher (name) && !strstr (name, "wrap") && !strstr (name, "siv")) {
+            os_prog = name;
+            fprintf (stderr, n > 4 && !strcmp (name + n - 4, "-xts") ? "%s XTS ciphers not supported\n" : "%s: AEAD ciphers not supported\n", name);
+            return os_usage ();
+        }
         fprintf (stderr, "Invalid command '%s'; type \"help\" for a list.\n", name);
         return 1;
     }

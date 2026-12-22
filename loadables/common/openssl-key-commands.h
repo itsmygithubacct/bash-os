@@ -1043,11 +1043,14 @@ os_pkeyutl (void)
         fputs (status ? "Signature Verification Failure\n" : "Signature Verified Successfully\n", os_out);
         goto out;
     }
-    status = (work == KO_SIGN ? ok_sign (&k, &use, data.p, data.n, &made)
+    int too_long = work == KO_SIGN && data.n > 64 && !raw && (k.type == OK_RSA || k.type == OK_EC);
+    status = too_long || (work == KO_SIGN ? ok_sign (&k, &use, data.p, data.n, &made)
               : work == KO_RECOVER ? ok_rsa_recover (&k, &use, data.p, data.n, &made)
               : work == KO_ENCRYPT ? ok_rsa_encrypt (&k, &use, data.p, data.n, &made)
               : work == KO_DECRYPT ? ok_rsa_decrypt (&k, &use, data.p, data.n, &made) : ok_share (&k, &other, &made)) < 0;
-    if (status)
+    if (too_long)
+        fprintf (stderr, "Error: The non-raw input data length %zu is too long - max supported hashed size is 64\n", data.n);
+    else if (status)
         fputs ("Public Key operation error\n", stderr);
     else if (hexdump)
         ok_dump (made.p, made.n, 0);
