@@ -738,7 +738,7 @@ op_put_encrypted (struct ok_buf *b, const struct op_how *how, const struct op_ex
     ok_put_small (b, 0);
     info = b->n;
     ok_put_tlv (b, OK_OID, OP_OID_DATA, 9);
-    if (ow_make (b, &p, how->scheme, &how->cipher, NULL, e->rounds) < 0)
+    if (ow_make (b, &p, &(struct ow_wish) { .scheme = how->scheme, .cipher = &how->cipher, .rounds = e->rounds }) < 0)
         return -1;
     inner = b->n;
     if (ow_crypt (b, &p, e->pass, 1, data->p, data->n) < 0)
@@ -838,7 +838,7 @@ op_put_key (struct ok_buf *b, const struct ok_key *key, const struct op_export *
     if (e->for_key.none)
         ok_put (&value, info.p, info.n);
     else
-        status = ow_encrypt (&value, e->for_key.scheme, &e->for_key.cipher, NULL, e->rounds, e->pass, &info);
+        status = ow_encrypt (&value, &(struct ow_wish) { .scheme = e->for_key.scheme, .cipher = &e->for_key.cipher, .rounds = e->rounds }, e->pass, &info);
     if (e->friendly)
         status |= op_put_text (&attributes, OP_OID_FNAME, e->friendly, 1);
     if (e->csp)
@@ -1126,13 +1126,13 @@ op_has_name (const struct ok_buf *oid)
     return name && strcmp (name, plain);
 }
 
-/* Is NAME, for -keypbe or -certpbe, an object or cipher at all? */
+/* Is NAME an object, or a cipher that OpenSSL names like one? */
 static int
-op_known_pbe (const char *name)
+op_known_object (const char *name)
 {
     struct ok_buf oid = { 0 };
     struct oc_cipher c;
-    int known = !strcmp (name, "NONE") || (!oa_oid_bytes (name, &oid) && op_has_name (&oid)) || !strcmp (name, "ChaCha20") ||
+    int known = (!oa_oid_bytes (name, &oid) && op_has_name (&oid)) || !strcmp (name, "ChaCha20") ||
                 !strncmp (name, "AES-128-CBC-HMAC-SHA", 20) || !strncmp (name, "AES-256-CBC-HMAC-SHA", 20) ||
                 !strncmp (name, "aes-128-cbc-hmac-sha", 20) || !strncmp (name, "aes-256-cbc-hmac-sha", 20) || !strcmp (name, "des-ede3") || !strcmp (name, "des-ede");
     ok_free (&oid);
@@ -1273,7 +1273,7 @@ os_pkcs12 (void)
         case O12_DESCERT: cert_name = "PBE-SHA1-3DES"; break;
         case O12_KEYPBE:
         case O12_CERTPBE:
-            if (!op_known_pbe (os_opt.arg)) {
+            if (strcmp (os_opt.arg, "NONE") && !op_known_object (os_opt.arg)) {
                 fprintf (stderr, "Unknown PBE algorithm %s\n", os_opt.arg);
                 return os_usage ();
             }

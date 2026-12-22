@@ -54,7 +54,7 @@ static char os_command[64];
 /* ---- options ---- */
 
 /* An option of a command. TYPE is 0 without a value, 's' with one, 'p' with a
-   number above zero, 'n' with one of zero or more, 'i' with any one, 'f' with the form of a
+   number above zero, 'n' with one of zero or more, 'i' with any one, 'l' with a large one, 'f' with the form of a
    file and 'F' with PEM or DER only; TEXT is for the help. */
 struct os_option { const char *name; int id; char type; const char *text; };
 
@@ -200,7 +200,12 @@ os_next (const struct os_option *options, int others)
                 os_usage ();
                 return OS_WRONG;
             }
-            if (o->type != 'i' && os_opt.number < (o->type == 'p')) {
+            if (o->type != 'l' && (os_opt.number > INT_MAX || os_opt.number < INT_MIN)) {
+                fprintf (stderr, "%s: Value \"%s\" outside integer range\n", os_prog, os_opt.arg);
+                os_usage ();
+                return OS_WRONG;
+            }
+            if (o->type != 'i' && o->type != 'l' && os_opt.number < (o->type == 'p')) {
                 fprintf (stderr, "%s: Non-positive number \"%s\" for option -%s\n", os_prog, os_opt.arg, o->name);
                 os_usage ();
                 return OS_WRONG;
@@ -611,6 +616,7 @@ os_number_print (const mbedtls_mpi *x, int radix, FILE *to)
 #include "openssl-ca.h"
 #include "openssl-pkcs12.h"
 #include "openssl-crl.h"
+#include "openssl-pkcs8.h"
 
 /* ---- enc ---- */
 
@@ -1988,7 +1994,7 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
     { "asn1parse", os_asn1parse }, { "ca", os_ca }, { "crl", os_crl },
     { "dgst", os_dgst }, { "ec", os_ec }, { "ecparam", os_ecparam }, { "enc", os_enc },
     { "genpkey", os_genpkey }, { "genrsa", os_genrsa }, { "help", NULL }, { "kdf", os_kdf }, { "list", os_list }, { "mac", os_mac },
-    { "passwd", os_passwd }, { "pkcs12", os_pkcs12 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
+    { "passwd", os_passwd }, { "pkcs12", os_pkcs12 }, { "pkcs8", os_pkcs8 }, { "pkey", os_pkey }, { "pkeyutl", os_pkeyutl },
     { "prime", os_prime }, { "rand", os_rand },
     { "req", os_req }, { "rsa", os_rsa }, { "s_client", os_s_client }, { "verify", os_verify }, { "version", os_version }, { "x509", os_x509 }, { NULL, NULL }
 };
@@ -1996,7 +2002,7 @@ static const struct { const char *name; int (*run) (void); } os_commands[] = {
 /* Commands of OpenSSL that are not here. */
 static const char *const os_missing[] = {
     "ciphers", "cmp", "cms", "crl2pkcs7", "dhparam", "dsa", "dsaparam",
-    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs7", "pkcs8",
+    "engine", "errstr", "fipsinstall", "gendsa", "info", "nseq", "ocsp", "pkcs7",
     "pkeyparam", "rehash", "rsautl", "s_server", "s_time", "sess_id",
     "skeyutl", "smime", "speed", "spkac", "srp", "storeutl", "ts", NULL
 };

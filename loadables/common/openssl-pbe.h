@@ -6,6 +6,8 @@
 #ifndef OPENSSL_PBE_H
 #define OPENSSL_PBE_H
 
+#include "openssl-scrypt.h"
+
 #define OK_OID_PBES2 "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0d"
 #define OK_OID_PBKDF2 "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0c"
 #define OW_OID_RC2 "\x2a\x86\x48\x86\xf7\x0d\x03\x02"
@@ -21,6 +23,7 @@ static const struct { const char *cipher; int n; const char *oid; } ok_cipher_oi
     { "des-ecb", 5, "\x2b\x0e\x03\x02\x06" }, { "des-cbc", 5, "\x2b\x0e\x03\x02\x07" }, { "des-ofb", 5, "\x2b\x0e\x03\x02\x08" },
     { "des-cfb", 5, "\x2b\x0e\x03\x02\x09" }, { "rc2-cbc", 8, OW_OID_RC2 }, { "rc2-40-cbc", 8, OW_OID_RC2 },
     { "rc2-64-cbc", 8, OW_OID_RC2 }, { "rc4", 8, "\x2a\x86\x48\x86\xf7\x0d\x03\x04" }, { "rc4-40", 8, "\x2a\x86\x48\x86\xf7\x0d\x03\x04" },
+    { "des-ede-ecb", 5, "\x2b\x0e\x03\x02\x11" },
     { "bf-cbc", 10, "\x2b\x06\x01\x04\x01\x97\x55\x01\x01\x02" }
 };
 
@@ -54,13 +57,25 @@ static const struct ow_scheme { const char *brief, *name, *cipher, *digest; int 
 
 /* How something is encrypted: a scheme, or PBES2 when there is none. The salt
    and the start value point into the data, or into MADE. */
+enum { OW_MOST_SALT = 4096 };
+
+/* How to encrypt: with a scheme, or else with a cipher in PBES2. */
+struct ow_wish {
+    const struct ow_scheme *scheme;
+    const struct oc_cipher *cipher;
+    const struct ow_prf *prf;           /* NULL for the one with SHA-256 */
+    long rounds, salt;                  /* 0 for the usual length */
+    struct oh_cost cost;                /* for scrypt */
+};
+
 struct ow_pbe {
     const struct ow_scheme *scheme;
     const struct ow_prf *prf;
     struct oc_cipher cipher;            /* its kind is OC_NONE when it cannot be used */
     long rounds;
+    struct oh_cost cost;                /* for scrypt, which then stands in place of PBKDF2 */
     struct ok_der salt, iv;
-    uint8_t made[32];
+    uint8_t made[OW_MOST_SALT + 16];
     char text[200];                     /* as pkcs12 -info shows it */
 };
 
@@ -201,7 +216,12 @@ ow_crypt (struct ok_buf *out, const struct ow_pbe *p, const char *pass, int encr
     const char *text = pass ? pass : "";
     if (p->cipher.kind == OC_NONE)
         return -1;
-    if (!p->scheme) {
+    if (p->cost.n) {
+        if (oh_scrypt (text, strlen (text), p->salt.p, p->salt.n, &p->cost, key, p->cipher.key) < 0)
+            return -1;
+        if (p->iv.n)
+            memcpy (iv, p->iv.p, p->iv.n);
+    } else if (!p->scheme) {
         od_pbkdf2 (od_find (p->prf->digest), text, strlen (text), p->salt.p, p->salt.n, p->rounds, key, p->cipher.key);
         if (p->iv.n)
             memcpy (iv, p->iv.p, p->iv.n);
@@ -287,6 +307,26 @@ ow_put_pbkdf2 (struct ok_buf *b, struct ok_der salt, long rounds, long length, c
     ok_wrap (b, start, OK_SEQUENCE);
 }
 
+#define OW_OID_SCRYPT "\x2b\x06\x01\x04\x01\xda\x47\x04\x0b"
+
+/* The parameters of scrypt, with its name; 1 when it is another function. */
+static int
+ow_take_scrypt (struct ok_der *in, struct ok_der *salt, struct oh_cost *cost, long *length)
+{
+    struct ok_der all = *in, kdf, oid, body;
+    long n, r, p;
+    if (ok_take (&all, OK_SEQUENCE, &kdf) < 0 || ok_take (&kdf, OK_OID, &oid) < 0 || !OK_IS (oid, OW_OID_SCRYPT))
+        return 1;
+    *in = all;
+    *length = 0;
+    if (ok_take (&kdf, OK_SEQUENCE, &body) < 0 || kdf.n || ok_take (&body, OK_OCTETS, salt) < 0 || ok_take_small (&body, &n) < 0 ||
+        ok_take_small (&body, &r) < 0 || ok_take_small (&body, &p) < 0 || n < 0 || r < 0 || p < 0 ||
+        (body.n && (ok_take_small (&body, length) < 0 || body.n || *length < 1)))
+        return -1;
+    *cost = (struct oh_cost) { n, r, p };
+    return oh_good_cost (cost, OH_MOST) ? 0 : -1;
+}
+
 /* The number that stands for the effective bits of an RC2 key. */
 static int
 ow_rc2_version (int key)
@@ -321,7 +361,10 @@ ow_read (struct ok_der *in, struct ow_pbe *p)
     }
     long length, version = 0;
     size_t i = 0;
-    if (ok_take (&alg, OK_SEQUENCE, &both) < 0 || alg.n || ow_take_pbkdf2 (&both, &p->salt, &p->rounds, &length, &p->prf) < 0 ||
+    if (ok_take (&alg, OK_SEQUENCE, &both) < 0 || alg.n)
+        return -1;
+    int other = ow_take_scrypt (&both, &p->salt, &p->cost, &length);
+    if (other < 0 || (other && ow_take_pbkdf2 (&both, &p->salt, &p->rounds, &length, &p->prf) < 0) ||
         ok_take (&both, OK_SEQUENCE, &enc) < 0 || both.n || ok_take (&enc, OK_OID, &oid) < 0)
         return -1;
     while (i < sizeof ok_cipher_oids / sizeof *ok_cipher_oids &&
@@ -329,7 +372,11 @@ ow_read (struct ok_der *in, struct ow_pbe *p)
         i++;
     if (i == sizeof ok_cipher_oids / sizeof *ok_cipher_oids || !oc_find (ok_cipher_oids[i].cipher, &p->cipher))
         return -1;
-    snprintf (p->text, sizeof p->text, "PBES2, PBKDF2, %s, Iteration %ld, PRF %s", p->cipher.name, p->rounds, p->prf->name);
+    if (!other)
+        snprintf (p->text, sizeof p->text, "PBES2, scrypt, %s, Salt length: %zu, Cost(N): %llu, Block size(r): %llu, Parallelism(p): %llu",
+                  p->cipher.name, p->salt.n, (unsigned long long) p->cost.n, (unsigned long long) p->cost.r, (unsigned long long) p->cost.p);
+    else
+        snprintf (p->text, sizeof p->text, "PBES2, PBKDF2, %s, Iteration %ld, PRF %s", p->cipher.name, p->rounds, p->prf->name);
     if (OK_IS (oid, OW_OID_RC2)) {
         struct ok_der inner;
         if (ok_take (&enc, OK_SEQUENCE, &inner) < 0 || ok_take_small (&inner, &version) < 0 || ok_take (&inner, OK_OCTETS, &p->iv) < 0)
@@ -348,37 +395,67 @@ ow_read (struct ok_der *in, struct ow_pbe *p)
 /* Choose a new salt and start value, and put the AlgorithmIdentifier. -1 when
    there is none for the cipher, or it cannot be used. */
 static int
-ow_make (struct ok_buf *b, struct ow_pbe *p, const struct ow_scheme *scheme, const struct oc_cipher *cipher,
-         const struct ow_prf *prf, long rounds)
+ow_make (struct ok_buf *b, struct ow_pbe *p, const struct ow_wish *wish)
 {
+    const struct ow_scheme *scheme = wish->scheme;
+    const struct oc_cipher *cipher = wish->cipher;
+    struct oc_cipher whole;
     size_t start = b->n, inner, which = 0;
+    long salt = wish->salt ? wish->salt : scheme ? 8 : 16;
+    if (salt < 0 || salt > OW_MOST_SALT)
+        return -1;
     memset (p, 0, sizeof *p);
     p->scheme = scheme;
-    p->rounds = rounds;
+    p->rounds = wish->rounds;
     os_random (NULL, p->made, sizeof p->made);
     if (scheme) {
-        p->salt = (struct ok_der) { p->made, 8 };
+        p->salt = (struct ok_der) { p->made, salt };
         if (!oc_find (scheme->cipher, &p->cipher) || p->cipher.kind == OC_NONE || (!scheme->is_12 && !oc_legacy))
             return -1;
         ok_put_tlv (b, OK_OID, scheme->oid, scheme->n);
         inner = b->n;
         ok_put_tlv (b, OK_OCTETS, p->salt.p, p->salt.n);
-        ok_put_small (b, rounds);
+        ok_put_small (b, p->rounds);
         ok_wrap (b, inner, OK_SEQUENCE);
         ok_wrap (b, start, OK_SEQUENCE);
         return 0;
+    }
+    if (cipher->kind == OC_RC4 && oc_find ("rc4", &whole))
+        cipher = &whole;                /* the length of the key has no place in it */
+    if (cipher->mode == OC_CFB1 || cipher->mode == OC_CFB8) {
+        /* These have no number of their own, and OpenSSL takes the plain one. */
+        whole = *cipher;
+        whole.name[strlen (whole.name) - 1] = '\0';
+        whole.mode = OC_CFB;
+        cipher = &whole;
     }
     while (which < sizeof ok_cipher_oids / sizeof *ok_cipher_oids && strcasecmp (ok_cipher_oids[which].cipher, cipher->name))
         which++;
     if (which == sizeof ok_cipher_oids / sizeof *ok_cipher_oids || cipher->kind == OC_NONE)
         return -1;
     p->cipher = *cipher;
-    p->prf = prf ? prf : ow_find_prf ("sha256");
-    p->salt = (struct ok_der) { p->made, 16 };
-    p->iv = (struct ok_der) { p->made + 16, cipher->iv };
+    p->prf = wish->prf ? wish->prf : ow_find_prf ("sha256");
+    p->cost = wish->cost;
+    p->salt = (struct ok_der) { p->made, salt };
+    p->iv = (struct ok_der) { p->made + OW_MOST_SALT, cipher->iv };
     ok_put_tlv (b, OK_OID, OK_OID_PBES2, 9);
     size_t both = b->n;
-    ow_put_pbkdf2 (b, p->salt, rounds, cipher->kind == OC_RC2 ? cipher->key : 0, p->prf);
+    if (p->cost.n) {
+        size_t kdf = b->n;
+        if (!oh_good_cost (&p->cost, OH_MOST))
+            return -1;
+        ok_put_tlv (b, OK_OID, OW_OID_SCRYPT, 9);
+        inner = b->n;
+        ok_put_tlv (b, OK_OCTETS, p->salt.p, p->salt.n);
+        ok_put_small (b, p->cost.n);
+        ok_put_small (b, p->cost.r);
+        ok_put_small (b, p->cost.p);
+        if (cipher->kind == OC_RC2)
+            ok_put_small (b, cipher->key);
+        ok_wrap (b, inner, OK_SEQUENCE);
+        ok_wrap (b, kdf, OK_SEQUENCE);
+    } else
+        ow_put_pbkdf2 (b, p->salt, p->rounds, cipher->kind == OC_RC2 ? cipher->key : 0, p->prf);
     inner = b->n;
     ok_put_tlv (b, OK_OID, ok_cipher_oids[which].oid, ok_cipher_oids[which].n);
     size_t value = b->n;
@@ -393,14 +470,24 @@ ow_make (struct ok_buf *b, struct ow_pbe *p, const struct ow_scheme *scheme, con
     return 0;
 }
 
+/* Is there a form for what is wished? */
+static int
+ow_can_make (const struct ow_wish *wish)
+{
+    struct ok_buf b = { 0 };
+    struct ow_pbe p;
+    int can = !ow_make (&b, &p, wish);
+    ok_free (&b);
+    return can;
+}
+
 /* EncryptedPrivateKeyInfo around what DER holds. */
 static int
-ow_encrypt (struct ok_buf *b, const struct ow_scheme *scheme, const struct oc_cipher *cipher, const struct ow_prf *prf, long rounds,
-            const char *password, const struct ok_buf *der)
+ow_encrypt (struct ok_buf *b, const struct ow_wish *wish, const char *password, const struct ok_buf *der)
 {
     struct ow_pbe p;
     size_t start = b->n, inner;
-    if (ow_make (b, &p, scheme, cipher, prf, rounds) < 0) {
+    if (ow_make (b, &p, wish) < 0) {
         b->n = start;
         return -1;
     }
@@ -414,7 +501,7 @@ ow_encrypt (struct ok_buf *b, const struct ow_scheme *scheme, const struct oc_ci
 static int
 ok_encrypt (struct ok_buf *b, const struct oc_cipher *cipher, const char *password, const struct ok_buf *der)
 {
-    return ow_encrypt (b, NULL, cipher, NULL, 2048, password, der);
+    return ow_encrypt (b, &(struct ow_wish) { .cipher = cipher, .rounds = 2048 }, password, der);
 }
 
 /* The key inside EncryptedPrivateKeyInfo, whose content is BODY. */

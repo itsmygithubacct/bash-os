@@ -899,7 +899,7 @@ static const struct os_option ov_options[] = {
     { "verify_name", OV_VERIFY_NAME, 's', "Take the checks for ssl_server, ssl_client, smime_sign or code_sign" },
     { "verify_depth", OV_DEPTH, 'i', "At most so many certificates between" },
     { "auth_level", OV_LEVEL, 'i', "How strong keys and digests have to be, 0 to 5" },
-    { "attime", OV_ATTIME, 'i', "Check for this time, in seconds since 1970" },
+    { "attime", OV_ATTIME, 'l', "Check for this time, in seconds since 1970" },
     { "no_check_time", OV_NO_TIME, 0, "Take certificates out of their time" },
     { "verify_hostname", OV_HOST, 's', "The certificate has to be for this host" },
     { "verify_email", OV_MAIL, 's', "The certificate has to be for this mail address" },
