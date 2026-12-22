@@ -92,6 +92,7 @@ ssh-copy-id
 ssh-add
 ssh-agent
 ssh-keyscan
+start-stop-daemon
 update-alternatives
 dpkg-split
 dpkg-realpath

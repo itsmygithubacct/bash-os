@@ -3722,6 +3722,16 @@
         "dpkg"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "start-stop-daemon"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
