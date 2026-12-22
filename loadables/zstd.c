@@ -983,20 +983,24 @@ zs_one (const char *src, const struct zs_opts *o)
         dir = o->output_dir;
         if (slash) base = slash + 1;
       }
-      const char *sep = *dir ? "/" : "";
+      const char *sep = *dir && dir[strlen (dir) - 1] != '/' ? "/" : "";
       if (o->outname) n = snprintf (target, room, "%s", o->outname);
       else if (o->decompress)
         {
           size_t l = strlen (base);
           /* zstd goes by the name alone, whatever the file holds. */
           static const struct { const char *suffix, *end; } names[] = {
-            { ".zst", "" }, { ".tzst", ".tar" }, { ".gz", "" }, { ".tgz", ".tar" }, { ".lzma", "" },
+            { ".zst", "" }, { ".zstd", "" }, { ".tzst", ".tar" }, { ".gz", "" },
+            { ".tgz", ".tar" }, { ".lzma", "" },
             { ".xz", "" }, { ".txz", ".tar" }, { ".lz4", "" }, { ".tlz4", ".tar" } };
           size_t keep = 0, k = 0;
           for (; k < sizeof names / sizeof *names; k++)
-            if (l > strlen (names[k].suffix) && !strcmp (base + l - strlen (names[k].suffix), names[k].suffix))
-              { keep = l - strlen (names[k].suffix); break; }
-          if (!keep)
+            {
+              size_t len = strlen (names[k].suffix);
+              if ((l > len || (l == len && base != src)) && !memcmp (base + l - len, names[k].suffix, len))
+                { keep = l - len; break; }
+            }
+          if (k == sizeof names / sizeof *names)
             {
               ZS_ERR ("%s: unknown suffix (.zst/.tzst/.gz/.tgz/.lzma/.xz/.txz/.lz4/.tlz4 expected). "
                       "Can't derive the output file name. Specify it with -o dstFileName. Ignoring.\n", src);
@@ -1390,6 +1394,7 @@ zs_help (void)
           "  -t, --test        check all frames and discard the output\n"
           "  -c, --stdout      write to standard output\n"
           "  -o OUTPUT         write to OUTPUT\n"
+          "  --output-dir-flat DIR  put each result in DIR\n"
           "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
           "  -f, --force       replace outputs and read links\n"
           "  -k, --keep        keep the input (the default); --rm removes it\n"
@@ -1625,7 +1630,18 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--test") == 0) { o.test = 1; continue; }
       if (strcmp (w, "--list") == 0) { list_mode = 1; continue; }
       if (!strcmp (w, "--exclude-compressed")) { o.exclude_compressed = 1; continue; }
-      if (!strncmp (w, "--output-dir-flat=", 18)) { o.output_dir = w + 18; continue; }
+      if (!strcmp (w, "--output-dir-flat") || !strncmp (w, "--output-dir-flat=", 18))
+        {
+          if (w[17]) o.output_dir = w + 18;
+          else if (zs_following_arg (&l, &o.output_dir, display)) return EXECUTION_FAILURE;
+          if (!*o.output_dir)
+            {
+              if (display >= 1)
+                fprintf (stderr, "error: output dir cannot be empty string (did you mean to pass '.' instead?)\n");
+              return EXECUTION_FAILURE;
+            }
+          continue;
+        }
       if (!strncmp (w, "--stream-size=", 14))
         {
           unsigned v;
@@ -1929,6 +1945,7 @@ char *zstd_doc[] = {
   "  -d           decompress zstd, gzip, xz, lzma and lz4, even in the same file",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; several inputs all go into OUT, with -f or a yes",
+  "  --output-dir-flat DIR   collect output files in DIR",
   "  -D DICT      compress or decompress with a dictionary",
   "  --train FILE...  build a dictionary from sample files (-o DICT, --maxdict=N)",
   "  --patch-from=REF  compress relative to REF; decompressing needs REF too",

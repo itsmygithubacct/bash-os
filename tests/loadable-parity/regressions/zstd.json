@@ -21,7 +21,8 @@
     "Default modes when alternating zstd, unzstd and zstdcat.",
     "Read one frame at a time, including mixed codecs, short headers, checksums and truncation.",
     "Apply the checksum switch to native frames during testing and decompression.",
-    "Keep parsing option groups after -o and -D, and reject missing or misplaced arguments."
+    "Keep parsing option groups after -o and -D, and reject missing or misplaced arguments.",
+    "Strip suffixes independently of the decoder. Derive flat output names from the last path component."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -574,6 +575,32 @@
         "cat"
       ],
       "script": "printf 'first\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\nprintf 'second\\n' | /usr/bin/zstd -qc --format=xz > b.xz\nzstd -dof output a.gz\ncat output\nzstd -doc unused a.gz b.xz\nzstd -d -o unused -c a.gz b.xz\n[[ ! -e unused ]]\nzstd -dcof joined a.gz b.xz\ncat joined\nfor args in '-d -o -' '-d -o -q' '-d -D -' '-qo-' '-d -o' '-qq -o' '-q --output=out'; do\n  s=0; zstd $args </dev/null || s=$?; echo \"$args=$s\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "mixed-format-output-names",
+      "kind": "parity",
+      "purpose": "Use a different codec from the filename and check the resulting files, archive aliases and invalid suffixes.",
+      "requires": [
+        "zstd",
+        "mkdir",
+        "cp"
+      ],
+      "script": "mkdir in out\nprintf 'payload\\n' | /usr/bin/zstd -qc --format=xz > data\nfor ext in gz tgz xz txz lzma lz4 tlz4 zst tzst zstd; do\n  cp data \"in/$ext.$ext\"\n  zstd -d --output-dir-flat out/ \"in/$ext.$ext\"\ndone\nfor file in .gz in/.gz in/.tgz name.tlzma name.GZ name.gzip name.tzstd; do\n  cp data \"$file\"\n  rc=0; zstd --decompress --output-dir-flat=out \"$file\" || rc=$?\n  echo \"$file $rc\"\ndone\nzstd -d -o plain data\nzstd -d --output-dir-flat= data",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "suffix-rm",
+      "kind": "parity",
+      "purpose": "Decode a tar abbreviation, preserve the file mode and remove the original after success.",
+      "requires": [
+        "zstd",
+        "chmod",
+        "stat"
+      ],
+      "script": "printf archive | /usr/bin/zstd -qc --format=lz4 > file.tgz\nchmod 640 file.tgz\nzstd --uncompress --rm file.tgz\nstat -c '%a %s' file.tar\n[[ ! -e file.tgz ]]",
       "expected_status": 0,
       "stderr": "exact"
     }

@@ -84,6 +84,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd -d` recognizes the additional `.zstd` suffix and accepts `--output-dir-flat DIR` when deriving file and tar archive names.
 - `zstd -o` and `-D` read the next word as the filename in grouped options. A later `-c` selects stdout even for several files.
 - `zstd --no-check` skips Zstandard content checksums during decompression and integrity tests. It keeps checking gzip, xz and lz4 data.
 - `zstd -d`, `-t`, `zstdcat` and `zstdgrep` read concatenated gzip, xz, lzma, lz4 and zstd frames in any order and report the failing decoder on damaged input.
