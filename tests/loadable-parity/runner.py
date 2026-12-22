@@ -102,6 +102,8 @@ def validate(suite):
             raise ValueError(f"{name}: expected_status must be explicit")
         if case.get("stderr") not in ("empty", "nonempty", "exact"):
             raise ValueError(f"{name}: invalid stderr policy")
+        if not isinstance(case.get("cross_device", False), bool):
+            raise ValueError(f"{name}: cross_device must be a boolean")
         if not 0 < case.get("timeout", 5) <= 15:
             raise ValueError(f"{name}: timeout must be at most 15 seconds")
         if kind == "contract" and "stdout" not in case and "stdout_base64" not in case:
@@ -124,7 +126,7 @@ def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def sandbox_argv(tree, binary, metadata, mode, script):
+def sandbox_argv(tree, binary, metadata, mode, script, *, cross_device=False):
     if not shutil.which("bwrap"):
         raise RuntimeError("bubblewrap is required; refusing host execution")
     args = ["bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
@@ -143,7 +145,13 @@ def sandbox_argv(tree, binary, metadata, mode, script):
         if (Path("/etc") / name).exists():
             args += ["--ro-bind", "/etc/" + name, "/etc/" + name]
     args += ["--proc", "/proc", "--remount-ro", "/proc", "--dev", "/dev",
-             "--tmpfs", "/tmp", "--dir", "/empty", "--dir", "/runtime",
+             "--tmpfs", "/tmp"]
+    if cross_device:
+        # Fixed destinations below this side's private /tmp. No host paths
+        # or mount privileges are passed to the fixture.
+        for path in ("/tmp/rm-cross/parent/other", "/tmp/rm-otherfs"):
+            args += ["--size", "1048576", "--tmpfs", path]
+    args += ["--dir", "/empty", "--dir", "/runtime",
              "--ro-bind", str(binary), "/runtime/bash-os",
              "--bind", str(tree), "/work", "--chdir", "/work"]
     for key, value in {"LC_ALL": "C", "LANG": "C", "TZ": "UTC",
@@ -187,7 +195,8 @@ def execute(root, binary, metadata, mode, case):
     root.mkdir()
     tree = root / "tree"
     tree.mkdir()
-    args = sandbox_argv(tree, binary, metadata, mode, case["script"])
+    args = sandbox_argv(tree, binary, metadata, mode, case["script"],
+                        cross_device=case.get("cross_device", False))
     with syscall_filter() as seccomp, (root / "stdout").open("wb") as out, (root / "stderr").open("wb") as err:
         args[1:1] = ["--seccomp", str(seccomp.fileno())]
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err,

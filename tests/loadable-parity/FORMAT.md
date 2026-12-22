@@ -81,6 +81,13 @@ with `|| true`, normalize away substantive differences, or derive the expected
 answer from the candidate implementation. Known compatibility failures remain
 failing tests, with details in the separate review report.
 
+For cross-device file operations, `"cross_device": true` gives each side two
+fresh 1 MiB tmpfs filesystems at `/tmp/rm-cross/parent/other` and
+`/tmp/rm-otherfs` inside its private `/tmp`. The runner sets these up before
+the script starts. Fixtures cannot choose mount paths or perform mounts.
+Check effects there explicitly in the script because tree comparison covers
+only the working directory.
+
 Use relative fixture paths, deterministic small inputs, C locale and UTC.
 No absolute device/system paths, real network peers, installed user credentials,
 system-service changes, package installations, stress loads or host process

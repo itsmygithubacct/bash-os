@@ -203,6 +203,7 @@
     {
       "id": "one-file-system-skips-other-device",
       "kind": "parity",
+      "cross_device": true,
       "purpose": "rm -rf --one-file-system removes same-filesystem children of /tmp/rm-cross/parent and a tree that itself lives on /tmp/rm-otherfs, but skips the other-device directory parent/other, matching GNU's diagnostic, status and the files left behind. The script prints those paths because the work-directory snapshot does not include them. It does not remove /.",
       "requires": [
         "rm",
@@ -216,6 +217,7 @@
     {
       "id": "preserve-root-all-refuses-other-device",
       "kind": "parity",
+      "cross_device": true,
       "purpose": "rm -rf --preserve-root=all refuses the command-line operand /tmp/rm-cross/parent/other because that mount is on a different device from its parent, leaves the mount and its files in place, and still removes a later ordinary private file. The script prints the mount paths because the work-directory snapshot does not include them. It does not remove /.",
       "requires": [
         "rm",

@@ -36,6 +36,29 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.validate(dict(version=1, loadable="cat", cases=[case]))
 
+    def test_cross_device_fixture_is_private_and_opt_in(self):
+        case = dict(id="plain", kind="parity", purpose="default private tmp",
+                    requires=["stat"], expected_status=0, stderr="empty",
+                    script="[[ ! -e /tmp/rm-cross && ! -e /tmp/rm-otherfs ]]")
+        with self.assertRaisesRegex(ValueError, "cross_device"):
+            runner.validate(dict(version=1, loadable="rm",
+                                 cases=[dict(case, cross_device="/tmp")]))
+        mounted = dict(case, id="mounted", cross_device=True, script=r'''
+parent=/tmp/rm-cross/parent
+first=$parent/other
+second=/tmp/rm-otherfs
+p=$(stat -c %d "$parent")
+a=$(stat -c %d "$first")
+b=$(stat -c %d "$second")
+[[ $p != "$a" && $p != "$b" && $a != "$b" ]]
+for dir in "$first" "$second"; do
+    [[ ! -e $dir/marker ]]
+    echo private > "$dir/marker"
+done''')
+        suite = runner.validate(dict(version=1, loadable="rm", cases=[case, mounted]))
+        result = runner.run_suite(suite, self.binary, self.root / "devices")
+        self.assertEqual(result["summary"]["PASS"], 2)
+
     def test_cli_keeps_evidence_for_suites_with_the_same_loadable(self):
         case = dict(id="same-case", kind="contract", purpose="test fixture",
                     script="true", expected_status=0, stdout="", stderr="empty")
