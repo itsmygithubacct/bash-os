@@ -439,6 +439,7 @@ oz_run (struct oz_state *z)
         }
         ok_put (&z->signer.algorithm, c->algorithm.p, c->algorithm.n);
         z->signer.old = c->signature;
+        z->signer.inner = c->inner;
         if (om_certificate (&z->bytes, &z->signer, &z->new, (struct ok_der) { z->dates.p, z->dates.n }) < 0 ||
             ox_cert_parse (&z->made, z->bytes.p, z->bytes.n, 0) < 0)
             return 1;

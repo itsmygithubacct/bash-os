@@ -1091,7 +1091,7 @@ om_free (struct om_new *new)
 
 /* ---- signing ---- */
 
-struct om_signer { struct ok_key *key; struct ok_use use; struct ok_buf algorithm; struct ok_der old; /* a signature to keep */ };
+struct om_signer { struct ok_key *key; struct ok_use use; struct ok_buf algorithm; struct ok_der old, inner; /* a signature to keep, and the algorithm in the signed part */ };
 
 static void
 om_put_hash (struct ok_buf *b, const struct od_digest *d)
@@ -1288,7 +1288,10 @@ om_certificate (struct ok_buf *out, struct om_signer *s, const struct om_new *ne
     ok_put_small (out, 2);
     ok_wrap (out, 0, 0xa0);
     ok_put_tlv (out, OK_INTEGER, new->serial.p, new->serial.n);
-    ok_put (out, s->algorithm.p, s->algorithm.n);
+    if (s->key)
+        ok_put (out, s->algorithm.p, s->algorithm.n);
+    else
+        ok_put (out, s->inner.p, s->inner.n);
     ok_put (out, new->issuer.p, new->issuer.n);
     ok_put (out, dates.p, dates.n);
     ok_put (out, new->subject.p, new->subject.n);
