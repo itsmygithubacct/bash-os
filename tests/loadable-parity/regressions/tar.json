@@ -19,7 +19,8 @@
     "Pass 9 (docker suite AN): pass9-ustar-record-bytes; pass9-errors",
     "Round 134 a3: -j and recognized bzip2 and gzip files, input that is no archive, left-out prefixes, --overwrite in place, --delete without a match, files that shrink or change, quoted names in messages.",
     "-I PROG, --no-auto-compress, the .tlz suffix, and a compressed archive on standard input.",
-    "The default format is GNU's: the header mark, long names, numbers in base-256, sparse members with their map, and what the ustar and v7 formats refuse."
+    "The default format is GNU's: the header mark, long names, numbers in base-256, sparse members with their map, and what the ustar and v7 formats refuse.",
+    "Join complete archives, read past their end blocks, filter deletions and keep the original on failed edits."
   ],
   "exclusions": [
     "Append/update, sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
@@ -1525,6 +1526,62 @@
         "tar",
         "od"
       ]
+    },
+    {
+      "id": "join-records",
+      "kind": "parity",
+      "purpose": "Traditional and long join options preserve the source end blocks. Only -i lists every archive when joining several at once.",
+      "requires": [
+        "tar",
+        "rm",
+        "stat"
+      ],
+      "script": "echo a > a; echo b > b; echo c > c\ntar -cf A a; tar -cf B b; tar -cf C c\ntar Avf A B C\ntar -tf A\ntar -itf A\nstat -c %s A\ntar --catenate --file=D B\ntar --concatenate -f D C\ntar -tf D\nrm A B C D",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "delete-filter",
+      "kind": "parity",
+      "purpose": "Delete a PAX path and a selected occurrence in the filter form. Even an absent name can pass extended records through to the output.",
+      "requires": [
+        "tar",
+        "rm",
+        "cat",
+        "wc"
+      ],
+      "script": "long=$(printf '%0120d' 1)\necho long > \"$long\"; echo one > one; echo two > two\ntar --format=posix -cf A \"$long\" one two one\ntar --delete \"$long\" < A | tar -tf -\ncat A | tar --delete --occurrence=2 -f - one | tar -xOf -\ntar --delete missing < A > result || echo \"status=$?\"\nwc -c < result\nrm A result",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "join-delete-compression",
+      "kind": "parity",
+      "purpose": "Explicit compressors, detected compressed destinations, conflicting modes and -A on standard input are rejected.",
+      "requires": [
+        "tar",
+        "rm",
+        "cmp",
+        "cp"
+      ],
+      "script": "echo content > f; tar -czf archive f; cp archive saved\nfor op in -A --delete; do\n    tar \"$op\" -f archive f || echo \"status=$?\"\n    tar \"$op\" -zf archive f || echo \"status=$?\"\n    tar \"$op\" --xz -f archive f || echo \"status=$?\"\n    tar \"$op\" -I gzip -f archive f || echo \"status=$?\"\n    cmp saved archive\ndone\ntar -A -f - archive || echo \"status=$?\"\ntar -A --delete -f archive f || echo \"status=$?\"\nrm archive saved",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "edit-atomic-errors",
+      "kind": "contract",
+      "purpose": "Safety contract. Reject an incomplete second input, compressed source, or short member after a selected deletion without installing partial results.",
+      "requires": [
+        "tar",
+        "head",
+        "cp",
+        "cmp"
+      ],
+      "script": "echo a > a; echo b > b\ntar -cf A a; tar -cf B b; tar -czf C b; cp A saved\nhead -c 650 B > cut\nfor other in cut C; do\n    tar -Af A B \"$other\" || echo \"status=$?\"\n    cmp A saved\ndone\ntar -cf AB a b; head -c 1600 AB > cut; cp cut old\ntar --delete -f cut a || echo \"status=$?\"\ncmp old cut\necho intact",
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "stdout": "status=2\nstatus=2\nstatus=2\nintact\n"
     }
   ]
 }

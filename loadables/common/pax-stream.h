@@ -23,6 +23,16 @@ struct bashos_pax_dirs { struct bashos_pax_dir *v; size_t current; };
 #define BASHOS_PAX_EXCLUDE_ANCHORED 1
 #define BASHOS_PAX_EXCLUDE_LITERAL 2
 
+/* A validated pass over a seekable tar archive. END follows the last
+   complete member. For --delete, copy the intervals between removed
+   members to KEEP, including any extension headers that belong to them. */
+struct bashos_pax_scan {
+    FILE *keep;
+    off_t size, end, copied;
+    int dropped, missing, extended;
+};
+int bashos_pax_copy_span(FILE *, FILE *, off_t, off_t);
+
 struct bashos_pax_read_options {
     const struct pax_owner_filter *owners;
     int extract, verbose, tar_mode, to_stdout, preserve;
@@ -72,7 +82,7 @@ struct bashos_pax_read_options {
        a symlink points to. */
     int compare, dereference;
     int *differences;
-    off_t *end_offset; /* tar -A: scan without listing, return the end of member data */
+    struct bashos_pax_scan *scan;
     /* incremental (tar -G, or -g on list/extract): a directory member's
        dumpdir (GNU 'D' members, GNU.dumpdir records) is printed by a
        listing with verbose > 1; extraction applies its renames (R/T/X)
@@ -135,10 +145,6 @@ enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUO
    Good until the next call but three. */
 const char *bashos_pax_tar_name(const char *name, int quoting);
 int bashos_pax_read(FILE *, const struct bashos_pax_read_options *);
-/* tar --delete: copy IN to OUT without the members named in OPTIONS
-   (members/count, wildcards, xforms are not applied). Returns 0, 1 when a
-   member was not found (after copying the rest), or 2 on a read error. */
-int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options *);
 struct pax_exclude_rule;
 struct bashos_pax_archived;
 struct bashos_pax_hardlink;

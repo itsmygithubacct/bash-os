@@ -407,5 +407,5 @@ zegrep|zegrep [OPTION]... [-e] PATTERN [FILE]...
 zfgrep|zfgrep [OPTION]... [-e] PATTERN [FILE]...
 zdiff|zdiff [OPTION]... FILE1 [FILE2]
 zcmp|zcmp [OPTION]... FILE1 [FILE2]
-tar|tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]
+tar|tar -c|-t|-x|-d|-A|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]
 ul|ul [-i] [-t TERMINAL] [FILE...]

@@ -18,6 +18,7 @@
 #include <grp.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <sys/xattr.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "pax-stream.h"
@@ -730,82 +731,173 @@ static int tar_source_seek(void *cookie, tar_cookie_off *off, int whence)
     return 0;
 }
 
-/* Scan with the same reader as -t, then copy complete member records. */
-static int tar_copy_prefix(FILE *in, FILE *out, off_t bytes)
+/* Keep the destination open and locked until a complete replacement is
+   ready. The absolute path still denotes the archive after any -C, and
+   resolving it once leaves a symbolic link to the archive intact. */
+struct tar_edit {
+    struct stat original;
+    char *target, *stage;
+    FILE *out;
+    struct bashos_pax_scan scan;
+};
+
+static void tar_edit_clear(struct tar_edit *e)
 {
-    char buf[32768];
-    if (fseeko(in, 0, SEEK_SET)) return -1;
-    while (bytes > 0) {
-        size_t n = bytes > (off_t)sizeof buf ? sizeof buf : (size_t)bytes;
-        if (fread(buf, 1, n, in) != n || fwrite(buf, 1, n, out) != n) return -1;
-        bytes -= n;
+    if (e->out) fclose(e->out);
+    if (e->stage) unlink(e->stage);
+    free(e->stage);
+    free(e->target);
+}
+
+static int tar_edit_open(struct tar_edit *e, FILE *in, const char *archive)
+{
+    int fd = fileno(in);
+    if (strcmp(archive, "-")) {
+        if (flock(fd, LOCK_EX) || !(e->target = realpath(archive, NULL))) return -1;
+    }
+    if (fstat(fd, &e->original)) return -1;
+    if (!S_ISREG(e->original.st_mode)) { errno = ESPIPE; return -1; }
+    e->scan.size = e->original.st_size;
+    if (!e->target) {
+        e->out = tmpfile();
+        return e->out ? 0 : -1;
+    }
+    static const char suffix[] = ".tar-XXXXXX";
+    size_t n = strrchr(e->target, '/') + 1 - e->target;
+    char *path = malloc(n + sizeof suffix);
+    if (!path) return -1;
+    memcpy(path, e->target, n);
+    memcpy(path + n, suffix, sizeof suffix);
+    int tmp = mkostemp(path, O_CLOEXEC);
+    if (tmp < 0) { free(path); return -1; }
+    e->stage = path;
+    e->out = fdopen(tmp, "w+b");
+    if (!e->out) { close(tmp); return -1; }
+    return 0;
+}
+
+static int tar_same_file(const struct stat *a, const struct stat *b)
+{
+    return a->st_ino == b->st_ino && a->st_dev == b->st_dev;
+}
+
+/* Preserve user metadata and access ACLs without copying privilege
+   attributes from the old inode to the new content. */
+static int tar_copy_attributes(int src, int dst)
+{
+    ssize_t len = flistxattr(src, NULL, 0);
+    if (len < 0) return errno == ENOTSUP ? 0 : -1;
+    if (!len) return 0;
+    char *names = malloc(len);
+    if (!names) return -1;
+    len = flistxattr(src, names, len);
+    int failed = len < 0;
+    for (ssize_t i = 0; !failed && i < len; i += strlen(names + i) + 1) {
+        const char *key = names + i;
+        if (strncmp(key, "user.", 5) && strcmp(key, "system.posix_acl_access")) continue;
+        ssize_t n = fgetxattr(src, key, NULL, 0);
+        void *value = n < 0 ? NULL : malloc(n ? n : 1);
+        failed = !value || fgetxattr(src, key, value, n) != n || fsetxattr(dst, key, value, n, 0);
+        free(value);
+    }
+    free(names);
+    return failed ? -1 : 0;
+}
+
+static int tar_edit_install(struct tar_edit *e, FILE *in)
+{
+    struct stat *old = &e->original, now;
+    FILE *out = e->out;
+    int fd = fileno(out);
+    if (fflush(out) || ferror(out)) return -1;
+    if (!e->target) {
+        off_t end = ftello(out);
+        if (end < 0 || bashos_pax_copy_span(out, stdout, 0, end) || fflush(stdout)) return -1;
+        return 0;
+    }
+    if (fstat(fd, &now)) return -1;
+    if ((now.st_uid != old->st_uid || now.st_gid != old->st_gid) &&
+        fchown(fd, old->st_uid, old->st_gid)) return -1;
+    if (fchmod(fd, old->st_mode & 0777) || tar_copy_attributes(fileno(in), fd) || fsync(fd)) return -1;
+    struct stat staged;
+    if (lstat(e->stage, &staged) || !tar_same_file(&staged, &now)) { errno = ESTALE; return -1; }
+    e->out = NULL;
+    if (fclose(out)) return -1;
+    /* A writer waiting on the old inode must not undo another rename. */
+    if (lstat(e->target, &now)) return -1;
+    if (!tar_same_file(old, &now) || old->st_size != now.st_size ||
+        old->st_ctim.tv_sec != now.st_ctim.tv_sec || old->st_ctim.tv_nsec != now.st_ctim.tv_nsec) {
+        errno = ESTALE;
+        return -1;
+    }
+    if (rename(e->stage, e->target)) return -1;
+    free(e->stage);
+    e->stage = NULL;
+    return 0;
+}
+
+/* After an end marker there may be other complete archives, visible with
+   -i. Preserve those bytes too when the first archive grows or shrinks. */
+static int tar_preserve_tail(FILE *in, FILE *out, const struct bashos_pax_scan *s)
+{
+    if (s->end == s->size) return 0;
+    if (fseeko(in, s->end, SEEK_SET)) return -1;
+    for (off_t at = s->end; at < s->size; at += 512) {
+        unsigned char b[512];
+        if (fread(b, 1, sizeof b, in) != sizeof b) { errno = EIO; return -1; }
+        for (size_t j = 0; j < sizeof b; j++)
+            if (b[j]) return bashos_pax_copy_span(in, out, at, s->size);
     }
     return 0;
 }
 
-static int tar_concat(FILE *dst, const struct tar_arg *args, size_t used, size_t record)
+static int tar_finish_record(FILE *out, size_t record)
 {
-    off_t end = 0;
-    struct stat st, src;
-    struct bashos_pax_read_options scan = { .tar_mode = 1, .end_offset = &end };
-    if (fstat(fileno(dst), &st) || !S_ISREG(st.st_mode)) {
-        builtin_error("concatenation requires a regular destination archive"); return 2;
+    char zero[1024] = {0};
+    if (fwrite(zero, 1, sizeof zero, out) != sizeof zero) return -1;
+    off_t end = ftello(out);
+    if (end < 0) return -1;
+    size_t pad = (record - end % record) % record;
+    while (pad) {
+        size_t n = pad > sizeof zero ? sizeof zero : pad;
+        if (fwrite(zero, 1, n, out) != n) return -1;
+        pad -= n;
     }
-    if (flock(fileno(dst), LOCK_EX) || fstat(fileno(dst), &st)) {
-        builtin_error("cannot lock archive: %s", strerror(errno)); return 2;
-    }
-    if (st.st_size && bashos_pax_read(dst, &scan)) return 2;
-    off_t start = end;
-    FILE *added = tmpfile();
-    if (!added) { builtin_error("temporary archive: %s", strerror(errno)); return 2; }
-    int rc = 2, missing = 0;
+    return ferror(out) ? -1 : 0;
+}
+
+static int tar_concat(struct tar_edit *e, const struct tar_arg *args, size_t used,
+                      struct bashos_pax_write_context *writer, int *missing)
+{
     for (size_t i = 0; i < used; i++) {
         const char *name = args[i].text;
         if (args[i].directory) {
-            if (chdir(name)) { builtin_error("%s: %s", name, strerror(errno)); goto done; }
+            if (chdir(name)) {
+                builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(name, BASHOS_QUOTE_ESCAPE), strerror(errno));
+                builtin_error("Error is not recoverable: exiting now"); return -1;
+            }
             continue;
         }
+        writer->nexcludes = args[i].nexcludes;
+        if (bashos_pax_excluded(writer, name)) continue;
         FILE *in = fopen(name, "rb");
-        if (!in) { builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(name, BASHOS_QUOTE_ESCAPE), strerror(errno)); missing = 1; continue; }
-        if (fstat(fileno(in), &src) || !S_ISREG(src.st_mode) ||
-            (st.st_dev == src.st_dev && st.st_ino == src.st_ino)) {
-            builtin_error("%s: expected a separate regular archive", name); fclose(in); goto done;
+        if (!in) {
+            builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(name, BASHOS_QUOTE_ESCAPE), strerror(errno));
+            *missing = 1; continue;
         }
-        int bad = bashos_pax_read(in, &scan) || tar_copy_prefix(in, added, end);
-        fclose(in);
-        if (bad) { builtin_error("%s: cannot concatenate archive", name); goto done; }
+        struct stat src;
+        if (fstat(fileno(in), &src) || !S_ISREG(src.st_mode) || tar_same_file(&e->original, &src)) {
+            builtin_error("%s: expected a separate regular archive", name); fclose(in); return -1;
+        }
+        /* GNU -A retains each source's end blocks, so later sources
+           require -i. Check the input before copying the whole file. */
+        struct bashos_pax_scan scan = { .size = src.st_size };
+        struct bashos_pax_read_options check = { .tar_mode = 1, .scan = &scan, .ignore_zeros = 1 };
+        int bad = bashos_pax_read(in, &check) || src.st_size % 512 ||
+                  bashos_pax_copy_span(in, e->out, 0, src.st_size);
+        if (fclose(in) || bad) { builtin_error("%s: cannot concatenate archive", name); return -1; }
     }
-    /* Install the end markers on the staged data before changing the archive. */
-    char zero[1024] = {0};
-    if (fwrite(zero, 1, sizeof zero, added) != sizeof zero) goto io_error;
-    off_t bytes = ftello(added);
-    if (bytes < 0) goto io_error;
-    size_t pad = (record - (start % record + bytes % record) % record) % record;
-    while (pad) {
-        size_t n = pad > sizeof zero ? sizeof zero : pad;
-        if (fwrite(zero, 1, n, added) != n) goto io_error;
-        pad -= n;
-    }
-    bytes = ftello(added);
-    if (bytes < 0 || fflush(added) || fseeko(dst, start, SEEK_SET)) goto io_error;
-    if (tar_copy_prefix(added, dst, bytes) || fflush(dst)) {
-        /* Only the original end marker and padding were touched. Restore the
-           logical end even if a write ran out of disk space. */
-        clearerr(dst);
-        if (!fseeko(dst, start, SEEK_SET) && start < st.st_size)
-            fwrite(zero, 1, 512, dst);
-        fflush(dst);
-        ftruncate(fileno(dst), st.st_size);
-        goto io_error;
-    }
-    rc = missing ? 2 : 0;
-    if (missing) builtin_error("Exiting with failure status due to previous errors");
-    goto done;
-io_error:
-    builtin_error("archive I/O error: %s", strerror(errno));
-done:
-    fclose(added);
-    return rc;
+    return 0;
 }
 
 /* Compressor selected by the final component of an archive name.
@@ -894,6 +986,7 @@ int tar_builtin(WORD_LIST *list)
     int derive_top = 0;
     FILE *stream = NULL, *temporary = NULL, *counter = NULL;
     struct bashos_pax_write_context writer = {0};
+    struct tar_edit edit = {0};
     struct bashos_pax_read_options read_options = { .tar_mode = 1, .quoting = BASHOS_QUOTE_ESCAPE };
     /* -1: GNU tar's default, on for root and off for other users. */
     int same_owner = -1, same_permissions = -1, numeric_owner = 0;
@@ -914,7 +1007,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -1309,8 +1402,21 @@ int tar_builtin(WORD_LIST *list)
     if (archive_set > 1) {
         builtin_error("Multiple archive files require '-M' option"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
-    if (occurrence_set && (mode == 't' || mode == 'x' || mode == 'd' || mode == 'D') && !member_count) {
+    int editing = mode == 'A' || mode == 'D';
+    if (occurrence_set && !member_count) {
         builtin_error("--occurrence is meaningless without a file list");
+        fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (occurrence_set && mode == 'A') {
+        builtin_error("'--occurrence' cannot be used with '-%c'", mode);
+        fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (editing && (zip || compress_program)) {
+        builtin_error(mode == 'A' ? "Cannot concatenate compressed archives" : "Cannot update compressed archives");
+        fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (mode == 'A' && !strcmp(archive, "-")) {
+        builtin_error("Options '-Aru' are incompatible with '-f -'");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     /* On create, a recognized suffix replaces an explicit compressor,
@@ -1392,9 +1498,8 @@ int tar_builtin(WORD_LIST *list)
         writer.newer_sec = newer.sec; writer.newer_nsec = newer.nsec;
     }
     if (numeric_owner && mode == 'c') { writer.numeric_owner = writer.set_uname = writer.set_gname = 1; writer.uname[0] = writer.gname[0] = 0; }
-    if (mode == 'D' && (zip || read_options.to_stdout || read_options.strip)) goto invalid;
     if (mode == 'd' && (read_options.to_stdout || read_options.to_command)) goto invalid;
-    if (read_options.to_command && mode != 'x') goto invalid;
+    if (read_options.to_command && mode != 'x' && !editing) goto invalid;
     if (read_options.to_command) read_options.to_stdout = 0;
     read_options.no_recurse = no_recurse;
     read_options.archive = archive;
@@ -1417,13 +1522,17 @@ int tar_builtin(WORD_LIST *list)
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
     }
     /* Open the archive before -C affects member paths. */
-    if (mode == 'A' && (zip || compress_program || !strcmp(archive, "-"))) goto invalid;
     if (!strcmp(archive, "-")) {
         int fd = dup(mode == 'c' ? 1 : 0);
         stream = fd < 0 ? NULL : fdopen(fd, mode == 'c' ? "wb" : "rb");
         if (!stream && fd >= 0) close(fd);
-    } else stream = fopen(archive, mode == 'c' ? "wb" : (mode == 'D' || mode == 'A') ? "r+b" : "rb");
-    if (!stream && mode == 'A' && errno == ENOENT) stream = fopen(archive, "w+bx");
+    } else stream = fopen(archive, mode == 'c' ? "wb" : editing ? "r+b" : "rb");
+    if (!stream && editing && errno == ENOENT) stream = fopen(archive, "w+bx");
+    if (!stream && editing) {
+        builtin_error("%s: Cannot read: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(EBADF));
+        builtin_error("At beginning of tape, quitting now");
+        builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+    }
     if (!stream) {
         builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(errno));
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
@@ -1437,17 +1546,55 @@ int tar_builtin(WORD_LIST *list)
             rc = 2; goto done;
         }
     }
-    if (mode == 'A') {
-        rc = tar_concat(stream, args, used, record);
+    FILE *payload = stream;
+    if (editing) {
+        if (!strcmp(archive, "-")) {
+            /* --delete is also a filter. Spool non-seekable input before
+               exposing any output, as we do for a named archive. */
+            char buf[32768]; size_t n;
+            temporary = tmpfile();
+            if (!temporary) goto edit_error;
+            while ((n = fread(buf, 1, sizeof buf, stream)))
+                if (fwrite(buf, 1, n, temporary) != n) goto edit_error;
+            if (ferror(stream) || fseeko(temporary, 0, SEEK_SET)) goto edit_error;
+            payload = temporary;
+        }
+        if (tar_edit_open(&edit, payload, archive)) goto edit_error;
+        struct bashos_pax_read_options check = { .tar_mode = 1, .scan = &edit.scan };
+        if (mode == 'D') {
+            edit.scan.keep = edit.out;
+            check = read_options;
+            check.scan = &edit.scan;
+            check.xforms = NULL;
+            check.members = members; check.count = member_count;
+            check.member_unanchored = member_unanchored;
+            check.member_wildcards = member_wildcards;
+        }
+        if (bashos_pax_read(payload, &check)) { rc = 2; goto done; }
+        int missing = edit.scan.missing;
+        if (mode == 'D' && !edit.scan.dropped && !edit.target) {
+            /* On a pipe GNU tar already passed complete records through
+               before the first edit. Local extensions also force output. */
+            off_t end = edit.scan.extended ? edit.scan.size : edit.scan.end / record * record;
+            if (bashos_pax_copy_span(payload, stdout, 0, end)) goto edit_error;
+        } else if (mode == 'D' && edit.scan.dropped && edit.target && read_options.ignore_zeros) {
+            /* Refuse the overflowing backwards seek before any write.
+               GNU tar can leave duplicate records behind on this error. */
+            builtin_error("lseek: %s: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(EOVERFLOW));
+            builtin_error("Exiting with failure status due to previous errors"); rc = 2; goto done;
+        } else if (mode != 'D' || edit.scan.dropped) {
+            if (bashos_pax_copy_span(payload, edit.out, edit.scan.copied, edit.scan.end)) goto edit_error;
+            if (mode == 'A' && tar_concat(&edit, args, used, &writer, &missing)) { rc = 2; goto done; }
+            if (mode == 'D' || !edit.scan.size || ftello(edit.out) != edit.scan.end) {
+                if (tar_finish_record(edit.out, record) || tar_preserve_tail(payload, edit.out, &edit.scan) ||
+                    tar_edit_install(&edit, payload)) goto edit_error;
+            }
+        }
+        if (missing) { builtin_error("Exiting with failure status due to previous errors"); rc = 2; }
         goto done;
     }
-    FILE *payload = stream;
     /* A compressed archive in a file is recognized, as GNU tar does. On
        standard input it is not: the reader names the option to use. */
-    if (compress_program && mode == 'D') {
-        builtin_error("Cannot update compressed archives"); builtin_error("Error is not recoverable: exiting now");
-        rc = 2; goto done;
-    }
     /* Compress magic is still reported by the reader. Do not also run
        compress -d for that file: a missing compress is not the same as the
        "not a tar archive" path, and gzip is the other reader of those bytes. */
@@ -1463,10 +1610,6 @@ int tar_builtin(WORD_LIST *list)
             else if (!memcmp(magic, "BZh", 3) && magic[3] >= '1' && magic[3] <= '9') zip = 'j';
             else if (!memcmp(magic, "LZIP", 4)) compress_program = "lzip";
             else if (magic[0] == 0x89 && !memcmp(magic + 1, "LZO", 3)) compress_program = "lzop";
-        }
-        if (zip && mode == 'D') {
-            builtin_error("Cannot update compressed archives"); builtin_error("Error is not recoverable: exiting now");
-            rc = 2; goto done;
         }
     }
     if (zip || compress_program) {
@@ -1486,35 +1629,6 @@ int tar_builtin(WORD_LIST *list)
             else if (z && z != BGZ_TRAILING_ZEROS) { builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done; }
             if (fseek(temporary, 0, SEEK_SET)) { rc = 2; goto done; }
         }
-    }
-    if (mode == 'D') {
-        /* Rewrite the archive without the named members, in place. */
-        FILE *copy = tmpfile();
-        if (!copy) { builtin_error("temporary archive: %s", strerror(errno)); rc = 2; goto done; }
-        read_options.members = members; read_options.count = member_count;
-        read_options.member_unanchored = member_unanchored;
-        read_options.member_wildcards = member_wildcards;
-        int drc = bashos_pax_delete(stream, copy, &read_options);
-        if (drc == 4) { fclose(copy); rc = 2; goto done; }
-        /* GNU tar writes whole records here too. */
-        off_t len = ftello(copy);
-        while (drc != 2 && len > 0 && len++ % (off_t)record) if (fputc(0, copy) == EOF) drc = 2;
-        if (drc == 3 && strcmp(archive, "-")) ;   /* nothing to delete: the archive stays as it is */
-        else if (drc != 2 && strcmp(archive, "-")) {
-            char buf[16384]; size_t n;
-            if (fflush(copy) || fseek(copy, 0, SEEK_SET) || fseek(stream, 0, SEEK_SET)) drc = 2;
-            while (drc != 2 && (n = fread(buf, 1, sizeof buf, copy)) > 0)
-                if (fwrite(buf, 1, n, stream) != n) drc = 2;
-            if (drc != 2 && (fflush(stream) || ftruncate(fileno(stream), ftello(stream)) < 0)) drc = 2;
-        } else if (drc != 2) {
-            char buf[16384]; size_t n;
-            if (fflush(copy) || fseek(copy, 0, SEEK_SET)) drc = 2;
-            while (drc != 2 && (n = fread(buf, 1, sizeof buf, copy)) > 0)
-                if (fwrite(buf, 1, n, stdout) != n) drc = 2;
-        }
-        fclose(copy);
-        if (drc) { builtin_error("Exiting with failure status due to previous errors"); rc = 2; }
-        goto done;
     }
     struct tar_count tally = { stream, 0, 0 };
     int counted = 0;
@@ -1674,6 +1788,10 @@ int tar_builtin(WORD_LIST *list)
         else if (!rc && differences) rc = 1;
     }
     goto done;
+edit_error:
+    builtin_error("%s: Cannot update: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(errno ? errno : EIO));
+    builtin_error("Error is not recoverable: exiting now"); rc = 2;
+    goto done;
 write_failed:
     /* A closed pipe uses the SIGPIPE status without a diagnostic. */
     if (tally.err == EPIPE) {
@@ -1700,6 +1818,7 @@ missing_short:
 missing_long:
     builtin_error("option '%.*s' requires an argument", (int)strcspn(bad, "="), bad); fputs(TAR_TRY, stderr); rc = 64;
 done:
+    tar_edit_clear(&edit);
     free(derived_top);
     tar_incr_free(&incr);
     bashos_pax_write_clear(&writer);
@@ -1748,8 +1867,8 @@ char *tar_doc[] = {
     "lzop, and .Z or .taZ runs compress. .z and .taz are not compress. A name without",
     "one of those suffixes keeps an explicit compressor, or is stored uncompressed.",
     "--use-compress-program=COMMAND runs COMMAND to write an archive and COMMAND -d to read one.",
-    "No append or update",
-    "(the tar command adds those). HOST:FILE is a remote archive and is refused;",
+    "-A/--catenate/--concatenate joins archives. Use -i to read past the first end marker.",
+    "-A and --delete require uncompressed archives. HOST:FILE is a remote archive and is refused;",
     "--force-local takes it as a file name.",
     "-g/--listed-incremental=SNAPSHOT: a level-0 dump when SNAPSHOT does not exist, then",
     "dumps of what changed, in GNU's incremental format (dumpdir 'D' members, snapshot",
@@ -1765,5 +1884,5 @@ char *tar_doc[] = {
     "Option errors use GNU tar's wording; getopt errors exit 64, others 2.", NULL
 };
 struct builtin tar_struct = {
-    "tar", tar_builtin, BUILTIN_ENABLED, tar_doc, "tar -c|-t|-x|-d|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]", 0
+    "tar", tar_builtin, BUILTIN_ENABLED, tar_doc, "tar -c|-t|-x|-d|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]", 0
 };

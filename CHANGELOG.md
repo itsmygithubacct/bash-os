@@ -76,6 +76,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- When joining or deleting tar members, a failed read or write leaves the archive intact. `tar -A` keeps the end blocks of each input archive for `tar -i`.
 - `bzip2 -d`, `bunzip2` and `bzcat` decompress every stream of a file. They stopped after the first one and removed the input, which lost the rest. Files after the 256th on one command line are no longer left out, and the time of a file is kept.
 - `shred` first overwrites the bytes of a file that is smaller than a block, before it writes whole blocks.
 - `gunzip`, `uncompress`, `egrep`, `fgrep` and `rgrep` name `gzip` and `grep` in messages, `hd` names itself in its hint, and `b2sum -w` names BLAKE2b.

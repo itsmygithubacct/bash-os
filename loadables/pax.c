@@ -2137,7 +2137,45 @@ static int pax_confirm_name(const char **namep){
     return 1;
 }
 
+/* Copy [first, end) without disturbing the archive reader's position. */
+int bashos_pax_copy_span(FILE *in, FILE *out, off_t first, off_t end){
+    char buf[32768];
+    while(first < end){
+        size_t n = end - first > (off_t)sizeof buf ? sizeof buf : (size_t)(end - first);
+        ssize_t r = pread(fileno(in), buf, n, first);
+        if(r < 0 && errno == EINTR) continue;
+        if(r == 0) errno = EIO;
+        if(r <= 0 || fwrite(buf, 1, r, out) != (size_t)r || ferror(out)) return -1;
+        first += r;
+    }
+    return 0;
+}
+
+/* The bytes since the preceding member (including any local PAX or GNU
+   long-name records) travel with this member. Bound the seek by the size
+   of the locked file, even for sparse and very large members. */
+static int pax_scan_member(FILE *f, struct bashos_pax_scan *s, long padded, int drop){
+    off_t pos = ftello(f);
+    if(pos < 0 || pos > s->size || padded > s->size - pos){
+        pax_truncated(NULL);
+        return -1;
+    }
+    if(padded && fseeko(f, padded, SEEK_CUR)){
+        builtin_error("Cannot seek: %s", strerror(errno)); return -1;
+    }
+    if(drop){
+        if(bashos_pax_copy_span(f, s->keep, s->copied, s->end)){
+            builtin_error("Cannot copy archive: %s", strerror(errno)); return -1;
+        }
+        s->copied = pos + padded;
+        s->dropped = 1;
+    }
+    s->end = pos + padded;
+    return 0;
+}
+
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
+    struct bashos_pax_scan *scan = options->scan;
     int ugswidth = 19;
     int extract = options->extract, verbose = options->verbose;
     mode_t mask = umask(0); umask(mask);
@@ -2171,8 +2209,29 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         size_t got = fread(h,1,512,f);
         const char *codec = options->tar_mode && !headers && !skipping ? tar_compressed_with(h, got) : NULL;
         if(codec){
-            builtin_error("Archive is compressed. Use %s option", codec);
+            if(scan) builtin_error("Cannot update compressed archives");
+            else builtin_error("Archive is compressed. Use %s option", codec);
             pax_unexpected_eof = no_dir = 1; rc = EXECUTION_FAILURE; break;
+        }
+        if(scan && (got < 512 || zero_block(h))){
+            /* Never install an edit over a partial header or an orphaned
+               long name. An empty file may be the first append. */
+            if((got && got != 512) || ftello(f) - (off_t)got != scan->end || ferror(f)){
+                pax_truncated(NULL); rc = EXECUTION_FAILURE;
+            } else if(got && options->ignore_zeros){
+                /* A deletion filter keeps complete records up to its first
+                   match, then compacts the remaining members. */
+                if(scan->dropped){
+                    if(bashos_pax_copy_span(f, scan->keep, scan->copied, scan->end)){
+                        builtin_error("Cannot copy archive: %s", strerror(errno));
+                        rc = EXECUTION_FAILURE; break;
+                    }
+                    scan->copied = scan->end + 512;
+                }
+                scan->end += 512;
+                continue;
+            }
+            break;
         }
         if(options->tar_mode && !headers && !skipping && got < 512){
             /* GNU tar: an empty or short input is no archive at all. */
@@ -2183,7 +2242,6 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         /* GNU tar reads complete blocks. A partial next header at EOF
            after complete members behaves like a missing end marker. */
         if(got == 0 || (options->tar_mode && got < 512 && feof(f) && !ferror(f))){
-            if(options->end_offset) *options->end_offset = ftello(f);
             /* GNU tar accepts an archive that ends without its zero blocks. */
             if(!zero_seen && !options->tar_mode){ builtin_error("archive truncated: no end-of-archive marker"); rc = EXECUTION_FAILURE; }
             break;
@@ -2194,10 +2252,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             rc = EXECUTION_FAILURE; break;
         }
         if(zero_block(h)){
-            if(options->end_offset) *options->end_offset = ftello(f) - 512;
             zero_seen = 1;
             if(options->ignore_zeros) continue;
-            if(options->tar_mode && !options->quiet_lone_zero && !options->end_offset)
+            if(options->tar_mode && !options->quiet_lone_zero)
                 tar_check_end_marker(f, origin, options, seen);
             break;
         }
@@ -2206,11 +2263,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             /* GNU tar's words for input that is not an archive at all. */
             if(!skipping){
                 builtin_error("This does not look like a tar archive");
-                if(!options->end_offset) builtin_error("Skipping to next header");
+                if(!scan) builtin_error("Skipping to next header");
                 if(options->member_errors) ++*options->member_errors;
             }
             rc=EXECUTION_FAILURE;
-            if(options->end_offset) break;      /* -A needs a whole archive */
+            if(scan) break;
             skipping = 1; continue;
         }
         if(!v7 && (memcmp(h+257,"ustar",5) || !hdr_checksum_ok(h))){
@@ -2218,6 +2275,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                ("Skipping to next header"), keeps reading, and fails.
                One notice covers the bad blocks until the next real header.
                A zero block does not start a new notice. */
+            if(scan){ builtin_error("Skipping to next header"); rc = EXECUTION_FAILURE; break; }
             if(options->tar_mode && headers){
                 if(!skipping){
                     builtin_error("Skipping to next header");
@@ -2248,6 +2306,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         long body_padded = ((long)sz+511L)/512L*512L;
         int has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7');
 
+        if(scan && (typeflag == 'x' || typeflag == 'g' || typeflag == 'L' || typeflag == 'K'))
+            scan->extended = 1;
         if(typeflag == 'x' || typeflag == 'g'){
             pax_read_saw_ext = 1;
             char *body = NULL;
@@ -2259,6 +2319,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(typeflag == 'x') pax_meta_free(&local);
             int parsed = pax_parse_records(body, (size_t)sz, target, options->xattrs, 0);
             if(parsed) rc = EXECUTION_FAILURE;
+            if(scan && typeflag == 'g') scan->end = ftello(f);
             /* An ignored record: GNU's closing line, status 2. */
             if(parsed > 0 && options->tar_mode && options->member_errors) ++*options->member_errors;
             free(body);
@@ -2397,7 +2458,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(tl){ free(eff.linkpath); eff.linkpath = tl; ln = unstripped_link = tl; }
         }
 
-        int selected = !options->end_offset && options->count == 0;
+        int selected = !scan && options->count == 0;
         if(options->pax_mode && !pax_owner_matches(options->owners,
                 eff.has_uid ? eff.uid : octal((char *)h + 108, 8),
                 eff.has_gid ? eff.gid : octal((char *)h + 116, 8))){
@@ -2435,7 +2496,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(tar_member_matches(options, options->members[i], as_stored, una, wild) && occurrence_hit(options, seen, i)){
                 selected = 1; found[i] = 1;
                 if(hit == options->count) hit = i;
+                if(scan) break;
             }
+        }
+        if(scan){
+            int bad = pax_scan_member(f, scan, body_padded, selected);
+            free(smap.v); pax_meta_free(&eff);
+            if(bad){ rc = EXECUTION_FAILURE; break; }
+            continue;
         }
         if(selected && name_excluded(options->excludes, options->exclude_anchored, options->nexcludes, as_stored, options->no_match_slash)) selected = 0;
         /* -N/--newer-mtime: members older than the date are passed over. */
@@ -3012,6 +3080,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
+    if(scan && rc) no_dir = 1;  /* A failed scan cannot say which names are missing. */
     for(size_t i = 0; i < options->count && !no_dir && rc != 141; i++) if(!found[i]){
         /* GNU tar's hint for a pattern used as a plain member name. */
         if(options->tar_mode && !options->wildcards && !warned_pattern &&
@@ -3025,7 +3094,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                       options->tar_mode ? "Not found in archive" : "not found in archive");
         free(q);
         if(options->tar_mode && options->member_errors) ++*options->member_errors;
-        rc = 1;
+        if(scan) scan->missing = 1;
+        else rc = 1;
     }
     free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
@@ -5365,99 +5435,6 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
     free(pending);
     if(fseeko(out, pos, SEEK_SET) < 0){ builtin_error("%s: %s", archive, strerror(errno)); return -1; }
     return 0;
-}
-
-/* tar --delete. Each member is its header plus the 'x'/'L'/'K' headers that
-   precede it; global 'g' headers are kept. Returns 0, 1 when an operand was
-   not found, 3 when none was (OUT is then a copy of IN), 2 on an error, or 4
-   when IN ends inside a member (GNU's fatal error has been printed). */
-int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options *options){
-    unsigned char h[512];
-    unsigned char *found = calloc(options->count ? options->count : 1, 1);
-    unsigned long *seen = calloc(options->count ? options->count : 1, sizeof *seen);
-    char *prefix = NULL; size_t plen = 0, pcap = 0;   /* buffered extension headers */
-    char *pending = NULL;
-    int rc = 0, cut = 0;
-    unsigned long members = 0, dropped = 0;
-    if(!found || !seen){ free(found); free(seen); builtin_error("out of memory"); return 2; }
-    for(;;){
-        size_t got = fread(h, 1, sizeof h, in);
-        if(got == 0 || (got == sizeof h && zero_block(h))) break;
-        if(got != sizeof h || !hdr_known(h)){
-            if(!members) builtin_error("This does not look like a tar archive");
-            builtin_error("Skipping to next header"); rc = 2; break;
-        }
-        members++;
-        unsigned long sz = octal((char *)h+124, 12);
-        char t = (char)h[156];
-        int has_data = !(t == '1' || t == '2' || t == '3' || t == '4' || t == '5' || t == '6');
-        unsigned long padded = has_data ? (sz + 511) / 512 * 512 : 0;
-        char *body = NULL;
-        /* Old GNU sparse ('S'): extension blocks follow the header. */
-        char *ext = NULL; size_t elen = 0, ecap = 0;
-        if(t == 'S'){
-            int extended = h[482];
-            unsigned char x[512];
-            while(extended){
-                if(fread(x, 1, 512, in) != 512 || append_bytes(&ext, &elen, &ecap, (char *)x, 512) < 0){ rc = 2; break; }
-                extended = x[504];
-            }
-            if(rc){ free(ext); cut = 1; break; }
-        }
-        if(padded){
-            if(!(body = malloc(padded)) || fread(body, 1, padded, in) != padded){
-                free(body); free(ext); rc = 2; cut = 1; break;
-            }
-        }
-        if(t == 'g'){
-            if(fwrite(h, 1, 512, out) != 512 || (padded && fwrite(body, 1, padded, out) != padded)) rc = 2;
-            free(body); free(ext); continue;
-        }
-        if(t == 'x' || t == 'L' || t == 'K'){
-            if(t == 'x'){
-                struct pax_meta m = {0};
-                if(pax_parse_records(body, sz, &m, 0, 1) >= 0 && (m.path || m.sparse_name)){
-                    free(pending); pending = strdup(m.sparse_name ? m.sparse_name : m.path);
-                }
-                pax_meta_free(&m);
-            } else if(t == 'L'){
-                char *copy = malloc(sz + 1);
-                if(copy){ memcpy(copy, body, sz); copy[sz] = 0; trim_gnu_long_body(copy, sz); free(pending); pending = copy; }
-            }
-            if(append_bytes(&prefix, &plen, &pcap, (char *)h, 512) < 0 ||
-               (padded && append_bytes(&prefix, &plen, &pcap, body, padded) < 0)){ free(body); free(ext); rc = 2; break; }
-            free(body); free(ext); continue;
-        }
-        char hdrname[257]; name_from_hdr(hdrname, h);
-        const char *name = pending ? pending : hdrname;
-        int drop = 0;
-        for(size_t i = 0; i < options->count; i++){
-            int una = options->member_unanchored && options->member_unanchored[i];
-            int wild = options->member_wildcards ? options->member_wildcards[i] : options->wildcards;
-            if(tar_member_matches(options, options->members[i], name, una, wild) && occurrence_hit(options, seen, i)){
-                drop = 1; found[i] = 1; dropped++;
-            }
-        }
-        if(!drop && ((plen && fwrite(prefix, 1, plen, out) != plen) || fwrite(h, 1, 512, out) != 512 ||
-                     (elen && fwrite(ext, 1, elen, out) != elen) ||
-                     (padded && fwrite(body, 1, padded, out) != padded))) rc = 2;
-        free(body); free(ext); free(pending); pending = NULL; plen = 0;
-    }
-    unsigned char zero[1024] = {0};
-    if(rc != 2 && fwrite(zero, 1, sizeof zero, out) != sizeof zero) rc = 2;
-    free(prefix); free(pending);
-    if(cut){
-        builtin_error("Unexpected EOF in archive"); builtin_error("Error is not recoverable: exiting now");
-        free(found); free(seen); return 4;
-    }
-    for(size_t i = 0; i < options->count; i++) if(!found[i]){
-        char *q = tar_quote_colon(options->members[i], options->quoting);
-        builtin_error("%s: %s", q ? q : options->members[i], seen[i] ? "Required occurrence not found in archive" : "Not found in archive");
-        free(q);
-        if(!rc) rc = 1;
-    }
-    free(found); free(seen);
-    return rc == 1 && !dropped ? 3 : rc;
 }
 
 /* pax -w to a stream that is not a file: count what goes through. The

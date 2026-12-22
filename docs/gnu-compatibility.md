@@ -381,6 +381,15 @@ Device entries, sparse formats, append/update,
 absolute member names, and unsafe link targets are unsupported. Its verbose
 listing uses the pax format. Use `-z` to read gzip archives. Gzip tar operations
 use a temporary archive file, so temporary storage must be available.
+For an uncompressed archive, `tar -A` (`--catenate` or `--concatenate`) joins
+complete archives. Use `tar -itf` to list across their end markers.
+`tar --delete` removes named members, including local long-name records.
+As a filter with `-f -` it reads from standard input and writes to standard
+output. Named edits stage a replacement in the same directory, so the
+directory must be writable and have space for the result. A failed archive
+read or write leaves the original file intact. A symbolic link still points
+at the edited archive. Other hard links retain the old contents.
+
 Unknown options fail explicitly. For custom builds, select both `tar,pax`;
 the standalone `tar` package includes its pax implementation dependency.
 
