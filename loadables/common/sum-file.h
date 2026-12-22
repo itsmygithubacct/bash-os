@@ -131,7 +131,7 @@ static int sum_verify(const char *file, const struct sum_options *o)
     FILE *f = !strcmp(file, "-") ? fdopen(dup(0), "r") : fopen(file, "r");
     if (!f) { builtin_error("%s: %s", sum_file_label(file), strerror(errno)); return 1; }
     char *line = NULL;
-    size_t cap = 0, number = 0, valid = 0, checked = 0, bad = 0, mismatched = 0, unreadable = 0;
+    size_t cap = 0, number = 0, valid = 0, matched = 0, bad = 0, mismatched = 0, unreadable = 0;
     int rc = 0;
     ssize_t n;
     int mode_column = -1;
@@ -193,8 +193,8 @@ static int sum_verify(const char *file, const struct sum_options *o)
         char actual[SUM_MAX_HEX + 1]; int missing = 0;
         int failed = sum_digest(name, actual, o->ignore, &missing);
         if (failed && missing && o->ignore) continue;
-        checked++;
         int matches = !failed && !strcasecmp(actual, digest);
+        matched += matches;
         if (!matches) { rc = 1; if (failed) unreadable++; else mismatched++; }
         if (!o->status && (!o->quiet || !matches)) {
             int escaped = sum_needs_escape(name);
@@ -213,7 +213,7 @@ malformed:
     if (fclose(f)) rc = 1;
     /* GNU's summary: with no well-formed line only that error (shown even
        under --status); otherwise, unless --status, the WARNING counts and
-       then "no file was verified" when --ignore-missing skipped them all. */
+       then "no file was verified" when --ignore-missing found no good one. */
     if (!valid && readable) {
         builtin_error("%s: no properly formatted checksum lines found", sum_list_label(file));
         rc = 1;
@@ -223,7 +223,7 @@ malformed:
             if (unreadable) builtin_error("WARNING: %zu listed file%s could not be read", unreadable, unreadable == 1 ? "" : "s");
             if (mismatched) builtin_error("WARNING: %zu computed checksum%s did NOT match", mismatched, mismatched == 1 ? "" : "s");
         }
-        if (!checked) {
+        if (o->ignore && !matched) {
             if (!o->status) builtin_error("%s: no file was verified", sum_list_label(file));
             rc = 1;
         }

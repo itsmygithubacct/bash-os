@@ -118,7 +118,9 @@ static int bz_damaged(struct bz_opt *o, const char *name, const char *target, in
     if (o->quiet) return 2;
     if (short_input)
         fprintf(stderr, "\n%s: Compressed file ends unexpectedly;\n\tperhaps it is corrupted?  *Possible* reason follows.\n"
-                "%s: Success\n", this_command_name, this_command_name);
+                "%s: %s\n", this_command_name, this_command_name,
+                /* what the program's errno still held */
+                strerror(strcmp(target, "(stdout)") ? ENOENT : strcmp(name, "(stdin)") ? 0 : ENOTTY));
     else
         fprintf(stderr, "\n%s: Data integrity error when decompressing.\n", this_command_name);
     fprintf(stderr, "\tInput file = %s, output file = %s\n\n"

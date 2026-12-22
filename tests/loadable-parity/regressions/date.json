@@ -457,7 +457,13 @@
       "id": "bounded-debug-diagnostic",
       "kind": "parity",
       "purpose": "Check the exit status, empty stdout, bounded trace and final diagnostic for oversized invalid dates from an argument and a file. Intermediate parser notes differ.",
-      "requires": ["date", "head", "tail", "wc", "rm"],
+      "requires": [
+        "date",
+        "head",
+        "tail",
+        "wc",
+        "rm"
+      ],
       "script": "trace() {\n  rc=0\n  date --debug \"$@\" +%F 2>&1 >out | head -c 65536 >notes || rc=$?\n  [[ $rc == 1 && ! -s out && -s notes && $(wc -l <notes) -lt 20 ]]\n  tail -n 1 notes\n}\ntrace -d '1234567890123 friday'\ntrace -d 'TZ=\"UTC\" 99999999999999'\nprintf '99999999999999\\n' > dates\ntrace -f dates\nrm notes",
       "expected_status": 0,
       "stderr": "empty"
@@ -672,7 +678,9 @@
     {
       "id": "batch_ascii_whitespace",
       "kind": "parity",
-      "requires": ["date"],
+      "requires": [
+        "date"
+      ],
       "purpose": "Read CRLF and LF dates from a file and from standard input.",
       "script": "export TZ=UTC0\nprintf '2024-02-29\\r\\n2024-03-01\\n@0\\r\\n2024-03-02\\r' > dates\ndate -f dates +%F\ndate -f - +%F < dates",
       "expected_status": 0,
@@ -681,11 +689,25 @@
     {
       "id": "named_zone_relative_direction",
       "kind": "parity",
-      "requires": ["date"],
+      "requires": [
+        "date"
+      ],
       "purpose": "An integer relative item immediately after a named zone cannot take a direction word.",
       "script": "export TZ=UTC0\nfor expr in 'UTC +2 hours ago' 'UTC+2 hours ago' 'U.T.C. +2 hours ago' 'EST -2 hours hence'; do\n    if date -d \"2024-02-29 09:30 $expr\" +%T 2>/dev/null; then exit 1; fi\ndone\nfor expr in 'UTC 2 hours ago' 'UTC +2 hours' 'UTC +2 hours 3 minutes ago' '+0000 +2 hours ago' '+0000 +2 hours hence' 'UTC+01:00 +2 hours ago' 'UTC +2.5 seconds ago'; do\n    date -d \"2024-02-29 09:30 $expr\" +%T.%N\ndone",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "operand-without-plus-names-help",
+      "kind": "parity",
+      "purpose": "A format without + ends with the hint to --help.",
+      "requires": [
+        "date"
+      ],
+      "script": "rc=0; date -d @0 '' 2>&1 || rc=$?; echo $rc; rc=0; date -d @0 x 2>&1 || rc=$?; echo $rc",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

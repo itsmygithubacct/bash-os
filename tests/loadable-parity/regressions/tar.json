@@ -156,7 +156,14 @@
       "id": "archive-codecs-without-suffix",
       "kind": "parity",
       "purpose": "Have each independent decoder validate its archive, then read back the same member using format detection on a name without a compression suffix.",
-      "requires": ["tar", "gzip", "bzip2", "xz", "zstd", "rm"],
+      "requires": [
+        "tar",
+        "gzip",
+        "bzip2",
+        "xz",
+        "zstd",
+        "rm"
+      ],
       "script": "printf 'archive\\0member\\n' > data\nfor codec in gzip bzip2 xz zstd; do\n  tar \"--$codec\" -cf archive -C . data\n  \"/usr/bin/$codec\" -qt < archive\n  tar -xOf archive data\n  rm archive\ndone",
       "expected_status": 0,
       "stderr": "empty"
@@ -1780,6 +1787,45 @@
       "script": "echo a > a; printf 'a\\n--bad\\n' > list\ntar -rf T -T list || echo \"rc=$?\"\ntar -rf T -T missing || echo \"rc=$?\"\ntar -uf T --files-from || echo \"rc=$?\"\ntar -rf T -X missing || echo \"rc=$?\"\ntar -rf T -T - -T - || echo \"rc=$?\"\ntar -tf - -T - || echo \"rc=$?\"\ntar -tf T; rm T",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "damaged-compressed-archives",
+      "kind": "parity",
+      "purpose": "A decompressor that fails: its message, the data before the damage, and the status of the child.",
+      "requires": [
+        "tar",
+        "seq",
+        "head",
+        "cat",
+        "tail",
+        "gzip",
+        "bzip2",
+        "xz",
+        "zstd",
+        "rm"
+      ],
+      "script": "r () { local rc=0; \"$@\" 2> err || rc=$?; echo \"rc=$rc\"; cat err; }; echo junk > j; printf 'hello\\n' > a; seq 60000 > n; : > e; for z in gzip bzip2 xz zstd; do echo \"## $z\"; r tar --$z -tf j; r tar --$z -tf e; tar --$z -cf n.$z n a; head -c 9000 n.$z > c.$z; r tar --$z -xOf c.$z > o; head -n 3000 o | tail -n 1; tail -n 3 err; tar --$z -cf s.$z a; head -c 60 s.$z > t.$z; r tar -tf t.$z; done; tar czf g a; { cat g; echo junk; } > g2; r tar tzf g2; rm -r ./*",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "archive-cut-short",
+      "kind": "parity",
+      "purpose": "A plain archive that ends inside a member, as a file and from a pipe.",
+      "requires": [
+        "tar",
+        "seq",
+        "head",
+        "cat",
+        "cksum",
+        "mkdir",
+        "rm"
+      ],
+      "script": "r () { local rc=0; \"$@\" 2> err || rc=$?; echo \"rc=$rc\"; cat err; }; seq 30000 > n; seq 4000 > m; printf x > a; tar cf t a n m; for c in 100 512 1024 1300 5000 10240 10752 20480 40000; do head -c $c t > c; echo \"## $c\"; r tar tf c; r tar tf - < c; r tar tf c nosuch; cat c | r tar tf -; r tar xOf c | cksum; cat c | r tar xOf - | cksum; mkdir d$c; r tar xf c -C d$c; cat d$c/* 2> /dev/null | cksum || :; done; rm -r ./*",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

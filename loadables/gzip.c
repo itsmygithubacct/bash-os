@@ -33,6 +33,12 @@ static void gzip_stream_error(const char *fmt, ...)
             builtin_error("%s%sinvalid compressed data--%s error", name, sep, crc ? "crc" : "length");
             return;
         }
+        if (!strncmp(why, "invalid ", 8)) {
+            va_end(ap);
+            fputc('\n', stderr);
+            builtin_error("%s%sinvalid compressed data--format violated", name, sep);
+            return;
+        }
         va_end(ap);
         va_start(ap, fmt);
     }

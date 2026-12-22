@@ -18,12 +18,16 @@
 #include <grp.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "pax-stream.h"
 #include "gzip-stream.h"
 #include "date-parse.h"
+#include "child-wait.h"
+
+extern char *this_command_name;
 
 /* ARCHIVE is GNU tar's HOST:FILE, a file on another machine (a ':' with no
    '/' before it, unless --force-local). There is no remote access here, and
@@ -1079,6 +1083,42 @@ static int tar_concat(struct tar_edit *e, const struct tar_arg *args, size_t use
     return 0;
 }
 
+/* Decompress IN to OUT as the program NAME does, in a process of its own. Its
+   messages and what it wrote before an error are those of the program then.
+   The status of waitpid, -1 for an error, or -2 when there is no such builtin. */
+static int tar_decompress(int in, int out, const char *name)
+{
+    sh_builtin_func_t *run = builtin_address((char *)name);
+    bos_child_wait guard;
+    int status = -1;
+    if (!run) return -2;
+    if (bos_child_wait_begin(&guard) < 0) return -1;
+    fflush(stdout); fflush(stderr);
+    pid_t pid = fork();
+    if (!pid) {
+        bos_child_wait_child(&guard);
+        if (dup2(in, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0) _exit(2);
+        WORD_LIST *list = make_word_list(make_word("-d"), NULL);
+        this_command_name = (char *)name;
+        int rc = run(list);
+        if (fflush(stdout) && !rc) rc = 1;
+        _exit(rc);
+    }
+    if (pid > 0)
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
+    else builtin_error("fork: %s", strerror(errno));
+    bos_child_wait_end(&guard);
+    return status;
+}
+
+/* What tar says at the end when the decompressor failed with STATUS. */
+static void tar_child_failed(int status)
+{
+    if (WIFSIGNALED(status)) builtin_error("Child died with signal %d", WTERMSIG(status));
+    else builtin_error("Child returned status %d", WEXITSTATUS(status));
+    builtin_error("Error is not recoverable: exiting now");
+}
+
 /* Compressor selected by the final component of an archive name.
    Returns 'z', 'j', 'J' or 'Z' (zstd), or 0 when the suffix is not one of these.
    The match is case-sensitive and uses the name after the last '/'. */
@@ -1154,7 +1194,7 @@ int tar_builtin(WORD_LIST *list)
     /* Member names stay anchored until --no-anchored; the flag is per name.
        --exclude patterns are unanchored until --anchored, as GNU's. */
     int names_unanchored = 0, excludes_anchored = 0, excludes_literal = 0;
-    int saved = -1, rc = 0, zip_warning = 0;
+    int saved = -1, rc = 0, child = -2;
     const char *archive = getenv("TAPE");
     int archive_set = 0, force_local = 0;
     char *derived_top = NULL;
@@ -1879,15 +1919,23 @@ int tar_builtin(WORD_LIST *list)
         if (!temporary) { builtin_error("temporary archive: %s", strerror(errno)); rc = 2; goto done; }
         payload = temporary;
         if (mode != 'c') {
-            int z = compress_program ? bashos_pax_program(fileno(stream), fileno(temporary), compress_program, 1) :
+            if (!compress_program)
+                child = tar_decompress(fileno(stream), fileno(temporary),
+                                       zip == 'j' ? "bzip2" : zip == 'J' ? "xz" : zip == 'Z' ? "zstd" : "gzip");
+            if (child == -1) { rc = 2; goto done; }
+            if (child > 0) {
+                /* what came before the damage is still read */
+                struct stat got;
+                if (fstat(fileno(temporary), &got) || got.st_size < 512) { tar_child_failed(child); rc = 2; goto done; }
+            }
+            int z = child != -2 ? 0 :
+                    compress_program ? bashos_pax_program(fileno(stream), fileno(temporary), compress_program, 1) :
                     zip == 'j' ? -bashos_pax_bzip2(fileno(stream), fileno(temporary), 0) :
                     zip == 'J' ? -bashos_pax_xz(fileno(stream), fileno(temporary), 0) :
                     zip == 'Z' ? -bashos_pax_zstd(fileno(stream), fileno(temporary), 0) :
                                  bgz_decode(fileno(stream), fileno(temporary), NULL);
-            /* As GNU tar does when gzip warns: the archive is still read,
-               then tar fails. */
             if (compress_program) { if (z < 0) { rc = 2; goto done; } }
-            else if (z == BGZ_TRAILING_GARBAGE) { builtin_error("decompression OK, trailing garbage ignored"); zip_warning = 1; }
+            else if (z == BGZ_TRAILING_GARBAGE) { builtin_error("decompression OK, trailing garbage ignored"); child = 2 << 8; }
             else if (z && z != BGZ_TRAILING_ZEROS) { builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done; }
             if (fseek(temporary, 0, SEEK_SET)) { rc = 2; goto done; }
         }
@@ -2044,6 +2092,10 @@ int tar_builtin(WORD_LIST *list)
         /* -d: GNU tar exits 1 when files differ, 2 on trouble. */
         read_options.compare = mode == 'd';
         read_options.differences = &differences;
+        int cut = 0;
+        read_options.fatal = &cut;
+        read_options.stream = zip || compress_program;
+        read_options.quiet_end = child > 0;
         int read_failed = bashos_pax_read(payload, &read_options);
         /* A name ending in .lz, .lzo, .Z or .taZ that is not a tar is given
            to that program's -d after the "not a tar archive" line, as GNU
@@ -2075,8 +2127,11 @@ int tar_builtin(WORD_LIST *list)
             builtin_error("stdout: write error");
             rc = 2;
         }
+        if (child > 0) {
+            if (!cut && rc != 141) { tar_child_failed(child); rc = 2; }
+        }
         /* An extract failure already printed the closing line (pax.c). */
-        if (member_errors && !(read_failed && mode == 'x'))
+        else if (member_errors && !(read_failed && mode == 'x'))
             builtin_error("Exiting with failure status due to previous errors");
         else if (!rc && differences) rc = 1;
     }
@@ -2139,7 +2194,6 @@ done:
     }
     free(args); free(members); free(member_unanchored); free(member_wildcards);
     if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 2; }
-    if (zip_warning && !rc) { builtin_error("Child returned status 2"); rc = 2; }
     return rc;
 }
 

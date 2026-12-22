@@ -37,6 +37,10 @@ int bashos_pax_copy_span(FILE *, FILE *, off_t, off_t);
 
 struct bashos_pax_read_options {
     const struct pax_owner_filter *owners;
+    /* stream: read as from a pipe, though it is a file. fatal: set when the
+       archive is cut short, which ends tar. */
+    int stream, *fatal;
+    int quiet_end;              /* leave the closing line to the caller */
     int extract, verbose, tar_mode, to_stdout, preserve;
     /* same_owner: chown each extracted member to the archived owner (GNU
        tar's default for root, --same-owner; pax -p o). numeric_owner: use

@@ -114,8 +114,51 @@ static void pax_truncated(const char *pax_words){
     if(!pax_tar_words){ builtin_error("%s", pax_words); return; }
     if(!pax_unexpected_eof++) builtin_error("Unexpected EOF in archive");
 }
+/* tar mode, a regular file: where the archive starts and ends, in whole
+   blocks; pax_tar_end is -1 for a pipe. GNU tar reads records of 20 blocks
+   and seeks over the full records of a member it does not want. That goes
+   wrong after a short record, and may end behind a cut archive unnoticed. */
+enum { PAX_RECORD = 20 };
+static off_t pax_tar_origin, pax_tar_end = -1;
+static int pax_tar_uneven;      /* the last record is a short one */
+static void pax_tar_bounds(FILE *f, off_t origin, int stream){
+    struct stat st;
+    pax_tar_origin = origin;
+    pax_tar_end = pax_tar_words && !stream && origin >= 0 && fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)
+                  ? (st.st_size - origin) / 512 : -1;
+    pax_tar_uneven = pax_tar_end >= 0 && (st.st_size - origin) % (512 * PAX_RECORD);
+}
+static void pax_misaligned(void){
+    pax_unexpected_eof++;
+    builtin_error("rmtlseek not stopped at a record boundary");
+}
+/* The data of a member, N bytes at POS, was wanted but is cut short: said
+   for the member and again for the archive behind it. */
+static void pax_member_cut(off_t pos, unsigned long long n){
+    pax_truncated(NULL);
+    off_t missing = pos - pax_tar_origin + (off_t)n - pax_tar_end * 512;
+    if(pax_tar_end >= 0 && pax_tar_uneven && missing >= 2 * PAX_RECORD * 512) pax_misaligned();
+    else builtin_error("Unexpected EOF in archive");
+}
+/* Skip N bytes that go beyond the end: 0 when nobody notices, or -1. */
+static off_t pax_tar_size;      /* of the member's data, without padding */
+static int pax_skip_cut(FILE *f, off_t start, unsigned long n){
+    off_t rest = start % PAX_RECORD ? PAX_RECORD - start % PAX_RECORD : 0;   /* of this record */
+    off_t size = (pax_tar_size + 511) / 512 * 512 == (off_t)n ? pax_tar_size : (off_t)n;
+    off_t beyond = size - rest * 512, record = PAX_RECORD * 512;
+    if(rest && pax_tar_end < start + rest){
+        if(beyond >= record){ pax_misaligned(); return -1; }
+    } else if(beyond >= record && beyond % record == 0)
+        return fseeko(f, 0, SEEK_END);
+    pax_truncated(NULL);
+    return -1;
+}
 static int skip_bytes(FILE *f, unsigned long n){
     if(n == 0) return 0;
+    if(pax_tar_end >= 0){
+        off_t start = (ftello(f) - pax_tar_origin) / 512, blocks = (off_t)((n + 511) / 512);
+        if(start + blocks > pax_tar_end) return pax_skip_cut(f, start, n);
+    }
     unsigned char sink[4096];
     while(n){
         size_t want = n > sizeof sink ? sizeof sink : (size_t)n;
@@ -2233,6 +2276,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     tar_list_level = options->verbose;
     pax_read_saw_ext = 0;
     off_t origin = ftello(f);   /* stdin may not be at its start */
+    pax_tar_bounds(f, origin, options->stream || scan);
     while(1){
         free(archived_heap); archived_heap = NULL;
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
@@ -2342,7 +2386,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             pax_read_saw_ext = 1;
             char *body = NULL;
             if(read_padded_body(f, sz, &body) < 0){
-                builtin_error("%s: archive truncated in pax extended header", hdrname);
+                if(!options->tar_mode) builtin_error("%s: archive truncated in pax extended header", hdrname);
+                else if(!pax_unexpected_eof) pax_truncated(NULL);
                 rc = EXECUTION_FAILURE; break;
             }
             struct pax_meta *target = typeflag == 'g' ? &global : &local;
@@ -2358,7 +2403,13 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(typeflag == 'L' || typeflag == 'K'){
             char *body = NULL;
             if(read_padded_body(f, sz, &body) < 0){
-                builtin_error("%s: archive truncated in GNU extended header", hdrname);
+                if(!options->tar_mode) builtin_error("%s: archive truncated in GNU extended header", hdrname);
+                else {
+                    /* the archive is over here, but this does not end tar at once */
+                    if(!pax_unexpected_eof) builtin_error("Unexpected EOF in archive");
+                    if(options->member_errors) ++*options->member_errors;
+                    pax_unexpected_eof = 0;
+                }
                 rc = EXECUTION_FAILURE; break;
             }
             trim_gnu_long_body(body, sz);
@@ -2400,6 +2451,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             free(eff.dumpdir); eff.dumpdir = body; eff.dumpdir_len = sz;
             dumpdir_size = sz; typeflag = '5'; sz = 0; body_padded = 0; has_body = 0;
         }
+        pax_tar_size = (off_t)sz;
 
         /* Sparse members: 1 = map known (old GNU 'S' header or format 0.1),
            2 = map at the start of the body (format 1.0). */
@@ -2691,10 +2743,13 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             sparse = 1;
             body_padded -= (long)map_bytes;
         }
+        off_t body_at = options->tar_mode ? ftello(f) : 0;
         if(options->to_stdout && sparse && has_body){
             if(sparse_write(f, stdout, &smap, sz - map_bytes, realsize) < 0 ||
                skip_bytes(f, (512 - sz % 512) % 512) < 0){
-                builtin_error("%s: archive truncated in member body", name); rc = 1;
+                if(options->tar_mode) pax_member_cut(body_at, sz - map_bytes);
+                else builtin_error("%s: archive truncated in member body", name);
+                rc = 1;
             }
             free(smap.v); pax_meta_free(&eff); if(rc) break; continue;
         }
@@ -2715,12 +2770,16 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             /* tar -O: a write error is GNU tar's "NAME: Cannot write: REASON"
                for this member; the rest of its data is read past and the
                next member is tried. pax stops at it. */
-            int werr = 0, bad = 0;
+            int werr = 0, bad = 0, padded = 0;
             if(options->tar_mode) clearerr(stdout);
             while(left){
                 size_t want = left > sizeof data ? sizeof data : (size_t)left;
+                /* tar: whole blocks only, with the padding of the last one */
+                if(options->tar_mode) want = (want + 511) / 512 * 512;
                 size_t got = fread(data, 1, want, f);
+                if(got < want && options->tar_mode) got -= got % 512;
                 if(!got){ bad = 1; break; }
+                if(got > left) got = (size_t)left, padded = 1;
                 if(has_body && !werr){
                     errno = 0;
                     if(fwrite(data, 1, got, stdout) != got || (options->tar_mode && ferror(stdout))){
@@ -2747,7 +2806,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 if(options->member_errors) ++*options->member_errors;
                 rc = EXECUTION_FAILURE;
             }
-            if(bad || left || skip_bytes(f, (512 - sz % 512) % 512) < 0) bad = 1;
+            if(options->tar_mode && (bad || left)) pax_member_cut(body_at, sz);
+            if(bad || left || (!padded && skip_bytes(f, (512 - sz % 512) % 512) < 0)) bad = 1;
             free(smap.v); pax_meta_free(&eff);
             if(bad){ rc = 1; break; }
             if(rc && !options->tar_mode) break;
@@ -3066,7 +3126,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 /* GNU tar says it twice here (for the member and the archive)
                    and keeps only the member's whole 512-byte blocks. */
                 if(options->tar_mode){
-                    pax_truncated(NULL); builtin_error("Unexpected EOF in archive");
+                    if(!pax_unexpected_eof) pax_member_cut(body_at, sparse ? sz - map_bytes : sz);
+                    else builtin_error("Unexpected EOF in archive");
                     if(!sparse && truncate(name, (off_t)((sz - left) / 512 * 512)) < 0) rc = EXECUTION_FAILURE;
                 }
                 else builtin_error("%s: archive truncated in member body", name);
@@ -3117,10 +3178,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
         free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
-        tar_warn_old_times = 0;
+        tar_warn_old_times = 0; pax_tar_end = -1;
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
+    if(pax_tar_words && pax_unexpected_eof) no_dir = 1;
     if(scan && rc) no_dir = 1;  /* A failed scan cannot say which names are missing. */
     for(size_t i = 0; i < options->count && !no_dir && rc != 141; i++) if(!found[i]){
         /* GNU tar's hint for a pattern used as a plain member name. */
@@ -3140,10 +3202,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     }
     free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
-    else if(rc && rc != 141 && options->tar_mode && options->extract && !no_dir)
+    else if(rc && rc != 141 && options->tar_mode && options->extract && !no_dir && !options->quiet_end)
         /* A member tar could not extract: GNU's closing line, status 2. */
         builtin_error("Exiting with failure status due to previous errors");
-    pax_tar_words = pax_unexpected_eof = 0;
+    if(options->fatal) *options->fatal = pax_unexpected_eof;
+    pax_tar_words = pax_unexpected_eof = 0; pax_tar_end = -1;
     tar_warn_old_times = 0;
     if(ferror(f) || ferror(stdout)) rc = 1;
     return rc;

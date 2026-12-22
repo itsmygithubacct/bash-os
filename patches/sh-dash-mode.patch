@@ -355,6 +355,9 @@
 +    }
 --- builtins/evalstring.c
 +++ builtins/evalstring.c
+@@ -130 +130 @@
+-  return (startup_state == 2 && parse_and_execute_level == 1 &&
++  return (bashos_dash_mode == 0 && startup_state == 2 && parse_and_execute_level == 1 &&
 @@ -201 +201 @@
 -  return (command->type == cm_simple && !command->redirects &&
 +  return (bashos_dash_mode == 0 && command->type == cm_simple && !command->redirects &&

@@ -657,7 +657,7 @@ bck_verify (const char *file, const struct bck_check *o)
     FILE *f = from_stdin ? fdopen (dup (STDIN_FILENO), "r") : fopen (file, "r");
     if (!f) { builtin_error ("%s: %s", bck_file_label (file), strerror (errno)); return 1; }
     char *line = NULL;
-    size_t cap = 0, number = 0, valid = 0, checked = 0, bad = 0, mismatched = 0, unreadable = 0;
+    size_t cap = 0, number = 0, valid = 0, matched = 0, bad = 0, mismatched = 0, unreadable = 0;
     enum bck_alg last = o->alg;
     int rc = 0;
     ssize_t n;
@@ -753,8 +753,8 @@ bck_verify (const char *file, const struct bck_check *o)
            --ignore-missing silences only one that does not exist. */
         int failed = bck_hash_name (name, alg, actual, o->ignore, &missing) < 0;
         if (failed && missing && o->ignore) continue;
-        checked++;
         int matches = !failed && !strcmp (actual, wanted);
+        matched += matches;
         if (!matches) { rc = 1; if (failed) unreadable++; else mismatched++; }
         if (!o->status && (!o->quiet || !matches)) {
             bck_put_name (name);
@@ -771,7 +771,7 @@ malformed:
     if (fclose (f)) rc = 1;
     /* As GNU: a list with no well-formed line gets only that error, even
        under --status; otherwise the WARNING counts come first and "no file
-       was verified" (every file skipped by --ignore-missing) last. */
+       was verified" (--ignore-missing found no good one) last. */
     if (!valid) {
         builtin_error ("%s: no properly formatted checksum lines found", bck_list_label (file));
         return 1;
@@ -781,7 +781,7 @@ malformed:
         if (unreadable) builtin_error ("WARNING: %zu listed file%s could not be read", unreadable, unreadable == 1 ? "" : "s");
         if (mismatched) builtin_error ("WARNING: %zu computed checksum%s did NOT match", mismatched, mismatched == 1 ? "" : "s");
     }
-    if (!checked) {
+    if (o->ignore && !matched) {
         if (!o->status) builtin_error ("%s: no file was verified", bck_list_label (file));
         return 1;
     }

@@ -66,6 +66,19 @@
         "md5sum",
         "cp"
       ]
+    },
+    {
+      "id": "ignore-missing-without-a-good-file",
+      "kind": "parity",
+      "purpose": "--ignore-missing reports that nothing was verified when every file that exists fails.",
+      "requires": [
+        "md5sum",
+        "cat"
+      ],
+      "script": "r () { local rc=0; \"$@\" 2> err || rc=$?; echo \"rc=$rc\"; cat err; }; echo a > a; echo b > b; md5sum a b > M; echo x > a; { cat M; echo 'd41d8cd98f00b204e9800998ecf8427e  gone'; } > N; for o in '' --quiet --status --strict; do r md5sum -c --ignore-missing $o N; done; echo y > b; for f in M N; do for o in '' --quiet --status; do r md5sum -c --ignore-missing $o $f; r md5sum -c $o $f; done; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

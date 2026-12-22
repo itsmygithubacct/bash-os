@@ -109,6 +109,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `tar` reads compressed archives with `gzip`, `bzip2`, `xz` or `zstd` in a process of its own, as GNU tar does: damaged data gives the messages of these commands and `Child returned status 1`, and what came before the damage is still listed or extracted. An archive that ends inside a member gives GNU's messages for files and pipes.
+- `sh -c` runs its last command as a child, as dash does; it replaced the shell before, so `$$` could name another program.
+- `date` without a format uses the form of the locale, with a 12-hour clock in `en_US.UTF-8`, and `%c` with `-u` shows `UTC`. `date ''` ends with the hint to `--help`.
+- `md5sum -c --ignore-missing`, and the other checksum commands, say that no file was verified when each file that exists fails.
+- `gzip -d` reports `invalid compressed data--format violated` for damaged blocks.
 - `sshd` sends the output of a command as fast as it comes, not 8 KB every 10 ms. A command that ends without reading its input no longer breaks the connection, and one ended by a signal is reported so.
 - `ssh HOST COMMAND | head` tells the server that nobody reads any more, so the command can end, as with OpenSSH.
 - `git log`, `git show` and `git reflog` read `format:`, `tformat:` and all named formats, with colour, padding, wrapping, trailers and `pretty.<name>`; before, the word `format:` itself was printed. An unknown option is an error with status 128.

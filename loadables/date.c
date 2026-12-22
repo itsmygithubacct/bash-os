@@ -59,6 +59,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <langinfo.h>
 #include <limits.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -180,6 +181,18 @@ bd_parse_posix_set (const char *s, int utc, time_t *out)
     return 0;
 }
 
+/* The form of date without a format, which the locale decides. */
+static const char *
+bd_default_format (void)
+{
+#ifdef _DATE_FMT
+    const char *own = nl_langinfo (_DATE_FMT);
+    if (own && *own)
+        return own;
+#endif
+    return "%a %b %e %H:%M:%S %Z %Y";
+}
+
 /* Print T (+NSEC) in FMT on one line.  Returns -1 after a diagnostic. */
 static int
 bd_print (time_t t, long nsec, const char *fmt, int utc)
@@ -191,6 +204,8 @@ bd_print (time_t t, long nsec, const char *fmt, int utc)
         return -1;
     }
 
+    if (utc)
+        tm.tm_zone = "UTC";     /* also inside %c and the like */
     char name[256];
     const char *zone = bd_zone_display (&tm, utc, name, sizeof name);
     if (!zone) {
@@ -498,7 +513,8 @@ date_main (WORD_LIST *list)
     if (posix_str && (set_str || date_str || ref_file || batch_file)) {
         fprintf (stderr, "date: the argument %s lacks a leading '+';\n"
                  "when using an option to specify date(s), any non-option\n"
-                 "argument must be a format string beginning with '+'\n", bos_q (posix_str));
+                 "argument must be a format string beginning with '+'\n"
+                 "Try 'date --help' for more information.\n", bos_q (posix_str));
         return EXECUTION_FAILURE;
     }
 
@@ -509,7 +525,7 @@ date_main (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     /* GNU's spelling of the default, as --debug shows it. */
-    const char *use_fmt = fmt ? fmt : (opt_fmt ? opt_fmt : "%a %b %e %H:%M:%S %Z %Y");
+    const char *use_fmt = fmt ? fmt : (opt_fmt ? opt_fmt : bd_default_format ());
     struct timespec now;
     if (clock_gettime (CLOCK_REALTIME, &now) < 0) {
         builtin_error ("clock_gettime: %s", strerror (errno));
