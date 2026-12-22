@@ -22,6 +22,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `openssl` with `dgst`, `enc`, `base64`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `list` and `version`, and the names of digests and ciphers as commands, as on Debian. For keys it has `genrsa`, `genpkey`, `rsa`, `pkey`, `ec`, `ecparam` and `pkeyutl`, and `dgst` signs and verifies. `asn1parse` shows ASN.1 data, `req` makes certificate requests and self-signed certificates, `x509` shows, checks and signs certificates, and `verify` checks chains of them. The commands for connections, revocation lists and PKCS#12 are not there yet.
 - Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
+- `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
 - Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.
 - `ssh` logs in with certificates of users, found beside a key or named by `CertificateFile`, and tries keys in the order of OpenSSH. With `IdentitiesOnly` it offers no other keys of the agent. It reads encrypted RSA and ECDSA keys in every format of OpenSSH, and the lists of key types take patterns such as `ssh-*`.
 - `nc` takes the options of Debian's nc, such as `nc -z HOST PORT`, `nc -l PORT`, `-u`, `-U`, `-k`, `-N`, `-w` and proxies. The words `connect`, `listen` and `scan` still work; any other first word is now a host name.
@@ -70,6 +71,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `sftp -p` and `scp -p` keep times and modes, `-P` is the port and `-l` the limit in Kbit/s, as on Debian. The older transport of this shell needs `--native` or `--openssh` now, or `BASHSSH_TRANSPORT`. `scp` of files on this host runs `cp`.
 - `ssh keygen` no longer writes a made-up key: the word is a host name now, and `ssh-keygen` makes real keys.
 - `tar -c` writes GNU's archive format when no `--format` is given, as GNU tar does: long names, numbers that do not fit and sparse members (`-S`) are stored its way. `--acls` chooses the posix format. `--format=ustar` and `v7` refuse `-S`, `--acls` and times they cannot hold.
 - `dircolors` has the names and colours of Debian's database, so `LS_COLORS` is the same.

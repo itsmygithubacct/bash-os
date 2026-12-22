@@ -1,15 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-/* sftp.c — sftp + scp client surface over the ssh command-stream
- * transport (ML-T4-05 / Round 1778961001 Doc 17).
+/* sftp — copy files to and from other hosts, as the sftp of Debian 13 does.
  *
- * Goal: ship the user-visible sftp(1) and scp(1) shapes without porting
- * the OpenSSH SFTP wire protocol. Instead, every sftp verb is rewritten
- * into a one-shot `bash -c` command sent through the sshd framed
- * channel (the same protocol ssh.c speaks). Bytes flow over stdin/
- * stdout of that single command; the result is captured and re-emitted
- * locally. The remote shell does the heavy lifting (cat, ls, mkdir,
- * mv, rm, etc.); sftp marshals argv/stdin and surfaces the result
- * with sftp-compatible prompts.
+ * The command line, the session and the SFTP protocol are in
+ * common/sftp-session.h and common/sftp-client.h; ssh makes the connection.
+ *
+ * This file also has an older transport of this project, which sends every
+ * command as a shell command through its sshd. It is used only when it is
+ * asked for: with --native, --openssh or --ssh, or with BASHSSH_TRANSPORT in
+ * the environment. scp shares it.
  *
  * Wire protocol (verbatim with ssh/sshd, "BASHSSH1"):
  *   client → server  BASHSSH1\n
@@ -23,39 +21,6 @@
  *                    stderr-len EEE\n
  *                    \n
  *                    <SSS bytes of stdout> <EEE bytes of stderr>
- *
- * --- VERBS ---
- *
- *   sftp HOST [-p PORT] [-l USER] [-i KEY] [--openssh]
- *       Open an interactive sftp session against HOST. Reads commands
- *       from stdin until EOF/quit/bye. State (remote cwd, local cwd)
- *       is tracked client-side and re-applied to each one-shot remote
- *       command.
- *
- *   sftp -b BATCHFILE HOST [...]
- *       Same, but read commands from BATCHFILE (one per line). Empty
- *       lines and lines beginning with `#` are ignored.
- *
- *   sftp scp SRC DST [-r] [-P PORT] [-i KEY] [--openssh]
- *       Dispatched directly by the scp companion builtin. Maps
- *       cp-shape argv to put/get operations.
- *
- * --- SUPPORTED COMMANDS IN INTERACTIVE MODE ---
- *
- *   pwd, lpwd, cd PATH, lcd PATH, ls [PATH], lls [PATH], get REMOTE
- *   [LOCAL], put LOCAL [REMOTE], mkdir PATH, rmdir PATH, rm PATH,
- *   rename SRC DST, chmod MODE PATH, help, ?, quit, bye, exit.
- *
- * --- LIMITS ---
- *
- *   * No SFTP wire protocol (no SSH_FXP_* messages, no extension
- *     negotiation). The remote endpoint is sshd, not sshd-sftp.
- *   * No glob, no resume, no preserve flags, no recursive put/get
- *     unless -r is passed to scp (and the implementation falls
- *     back to `tar -cf - | tar -xf -` over the channel).
- *   * No interactive password prompt — the ssh transport relies
- *     on connection-handle-baked credentials (or --openssh + ssh-agent
- *     for the OpenSSH-backed path).
  *
  * --- LICENSE ---
  * MIT — same boilerplate shape as other project-local loadables.
@@ -84,6 +49,7 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "sftp-session.h"
 
 /* ---------- shared blob + I/O helpers (mirrors ssh/sshd) ---------- */
 
@@ -892,8 +858,8 @@ static int parse_userhost (const char *spec, sftp_session *s)
 
 /* ---------- sftp interactive entry ---------- */
 
-int
-sftp_builtin (WORD_LIST *list)
+static int
+sftp_private (WORD_LIST *list)
 {
   sftp_session s;
   memset (&s, 0, sizeof s);
@@ -976,19 +942,48 @@ sftp_builtin (WORD_LIST *list)
   return last_rc;
 }
 
+/* Is the older transport asked for? */
+int
+bashsftp_private_wanted (WORD_LIST *list)
+{
+  const char *transport = getenv ("BASHSSH_TRANSPORT");
+  if (transport && *transport)
+    return 1;
+  for (; list && strcmp (list->word->word, "--"); list = list->next)
+    if (!strcmp (list->word->word, "--native") || !strcmp (list->word->word, "--openssh") || !strcmp (list->word->word, "--ssh"))
+      return 1;
+  return 0;
+}
+
+int
+sftp_builtin (WORD_LIST *list)
+{
+  return bashsftp_private_wanted (list) ? sftp_private (list) : sf_run (list, sx_main);
+}
+
 char *sftp_doc[] = {
-  "Interactive sftp(1) client over the sshd command-stream transport.",
+  "Copy files to and from another host in a session.",
   "",
-  "    sftp [-p PORT] [-l USER] [-i KEY] [-b BATCH] [--openssh] HOST",
+  "DESTINATION is [user@]host[:path] or sftp://[user@]host[:port][/path].",
+  "ssh makes the connection. With the path of a folder the session starts",
+  "there; any other path is fetched, and that is all. In the session, help",
+  "shows the commands. -b reads them from a file and stops at the first one",
+  "that fails, unless a - is before it.",
   "",
-  "Supported verbs in the interactive prompt:",
-  "    pwd, cd, lpwd, lcd, ls, lls, get, put, mkdir, rmdir, rm,",
-  "    rename, chmod, help, ?, bye, quit, exit.",
+  "  -a  go on with transfers that were cut off     -p  keep times and modes",
+  "  -r  copy folders with everything in them       -f  write files to disk at once",
+  "  -b FILE  read the commands from FILE           -N  show progress with -b too",
+  "  -B SIZE  bytes in one request                  -R N  requests on the way at once",
+  "  -l N  use at most N Kbit/s                     -D COMMAND  talk to a server of this host",
+  "  -s NAME  the subsystem or the server there     -S PROGRAM  use it in place of ssh",
+  "  -P PORT  the port of ssh there                 -q -v  say less, or more",
+  "  -4 -6 -A -C -c -F -i -J -o  are given to ssh",
   "",
-  "Each verb is rewritten into a one-shot `bash -c` command issued",
-  "against the remote sshd. Bytes flow through the command's",
-  "stdin/stdout. Remote cwd is tracked client-side and prefixed to",
-  "every verb as `cd CWD && ...`.",
+  "The exit status is 0, 1 when a command of -b or the only transfer fails,",
+  "or 255 when there is no connection.",
+  "",
+  "With --native or --openssh, or with BASHSSH_TRANSPORT set, the older transport",
+  "of this shell is used: sftp --native [-p PORT] [-l USER] [-i KEY] [-b FILE] HOST",
   (char *) NULL
 };
 
@@ -997,7 +992,7 @@ struct builtin sftp_struct = {
   sftp_builtin,
   BUILTIN_ENABLED,
   sftp_doc,
-  "sftp [-p PORT] [-l USER] [-i KEY] [-b BATCH] [--openssh] HOST",
+  "sftp [-46AaCfNpqrv] [-B size] [-b file] [-c cipher] [-D command] [-F config] [-i key] [-J host] [-l limit] [-o option] [-P port] [-R requests] [-S program] [-s server] [-X option] destination",
   0
 };
 

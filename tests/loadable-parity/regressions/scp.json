@@ -1,16 +1,14 @@
 {
   "version": 1,
   "loadable": "scp",
-  "reference": "Independent system OpenSSH scp performs only relative local fixture copies; contract cases describe the deliberately bounded local subset.",
+  "reference": "The scp of Debian 13 (OpenSSH 10). The expected output was recorded from it.",
   "coverage": [
     "Local contents, overwrite/truncation, empty source, destination directory, umask/modes",
     "Same-file path, hardlink and symlink preservation",
     "Local colon/dash paths, missing paths, nonrecursive directories, usage statuses"
   ],
   "exclusions": [
-    "Exactly one local regular-file source and destination; local -r/-p and multiple sources are unsupported.",
-    "Remote transport, protocol, option grammar and authentication remain deferred.",
-    "No remote peer, network operation, nonregular device or host path is used."
+    "No host other than this one is contacted. Transfers over ssh are in the sshd cases."
   ],
   "cases": [
     {
@@ -124,19 +122,40 @@
       ]
     },
     {
-      "id": "bounded-local-mode",
+      "id": "usage-and-values",
       "kind": "contract",
-      "purpose": "Local recursion and transport/preservation options are explicitly outside the bounded regular-file contract.",
-      "script": "printf 'payload\\n' > src\nfor flag in -r '-p 22' '-P 22'; do\n  rc=0; scp $flag src dst || rc=$?\n  [[ $rc == 1 && ! -e dst ]] || exit 90\ndone\nprintf 'bounded local mode\\n'",
-      "stdout": "bounded local mode\n",
+      "purpose": "Bad options, addresses and values give the messages and statuses of Debian.",
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; while IFS= read -r line; do printf '%s\\n' \"${line%$'\\r'}\"; done < out; echo \"[$rc]\"; }\necho x > a\nrun scp\nrun scp a\nrun scp -Z a b\nrun scp -P 0 a h:b\nrun scp -l x a h:b\nrun scp nofile h:b\nrun scp -X foo a h:b\nrun scp scp://h:x/a b\nrun scp \"a'b@h:x\" y\nrun scp a a b\n",
+      "stdout": "usage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: unknown option -- Z\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: bad port \"0\"\n\n[255]\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: stat local \"nofile\": No such file or directory\n[255]\nscp: Invalid -X option\n[255]\nscp://h:x/a: invalid uri\n[1]\na'b: invalid user name\n[1]\nb: No such file or directory\n[1]\n",
       "expected_status": 0,
-      "stderr": "nonempty"
+      "stderr": "empty"
     },
     {
-      "id": "remote-protocols",
-      "kind": "deferred",
-      "purpose": "Remote upload, download, recursive and remote-to-remote behavior.",
-      "reason": "Requires a reviewed protocol mock or disposable endpoint. No remote command, peer, credential, helper transport or network operation executes in this suite. Existing remote option semantics remain private and are not claimed as OpenSSH parity."
+      "id": "local-copies",
+      "kind": "contract",
+      "purpose": "Files of this host are copied by cp, with -r and -p, also several into a folder.",
+      "script": "export TZ=UTC\nmkdir d; echo one > a; echo two > b; mkdir -p t/u; echo three > t/u/c; touch -d '2020-01-02 03:04:05' a\nscp a b d; scp -p a kept; scp -r t new; cat d/a d/b new/u/c; stat -c %Y kept\nr=0; scp t other 2> e || r=$?; echo \"$r $(<e)\"\n",
+      "stdout": "one\ntwo\nthree\n1577934245\n1 cp: -r not specified; omitting directory 't'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "old-protocol-sends",
+      "kind": "contract",
+      "purpose": "scp -f sends files and folders as -O of any host expects them.",
+      "script": "umask 022; mkdir -p t; printf abc > t/f; chmod 640 t/f\na='\\0'; printf \"$a$a$a$a\" | scp -f t/f | od -c -An\nprintf \"$a$a$a$a$a$a$a\" | scp -r -f t | od -c -An\nr=0; printf \"$a\" | scp -f nofile t > o || r=$?; echo \"$r\"; od -c -An o\n",
+      "stdout": "   C   0   6   4   0       3       f  \\n   a   b   c  \\0\n   D   0   7   5   5       0       t  \\n   C   0   6   4   0    \n   3       f  \\n   a   b   c  \\0   E  \\n\n1\n 001   s   c   p   :       n   o   f   i   l   e   :       N   o\n       s   u   c   h       f   i   l   e       o   r       d   i\n   r   e   c   t   o   r   y  \\n 001   s   c   p   :       t   :\n       n   o   t       a       r   e   g   u   l   a   r       f\n   i   l   e  \\n\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "old-protocol-takes",
+      "kind": "contract",
+      "purpose": "scp -t takes files and folders, and refuses names that lead out of the target and records that are wrong.",
+      "script": "umask 022\ntake () { r=0; printf \"$1\" | scp \"${@:2}\" > o 2> e || r=$?; echo \"[$r]\"; od -c -An o; }\ntake 'C0644 3 f\\nabc\\0' -t one; cat one; echo\ntake 'C0600 3 f\\nabc\\0' -t .; cat f; echo; stat -c %a f\ntake 'T7 0 9 0\\nD0755 0 dd\\nT1 0 2 0\\nC0600 1 g\\nx\\0E\\n' -r -p -t .; stat -c '%n %a %Y %X' dd/g; stat -c '%n %a %Y' dd\ntake 'D0755 0 ee\\n' -t .\ntake 'C0644 3 ../f\\nabc\\0' -t .\ntake 'C0644 3 ..\\nabc\\0' -t .\ntake 'C0644 3 \\nabc\\0' -t .\ntake 'X\\n' -t .\ntake 'C06 3 f\\n' -t .\ntake 'C0644 x f\\n' -t .\ntake 'C0644 3f\\n' -t .\ntake '\\n' -t .\ntake '\\0' -d -t f\ntake '\\0' -t a b\ntake 'C0644 5 f\\nabc' -t .\nls\n",
+      "stdout": "[0]\n  \\0  \\0  \\0\nabc\n[0]\n  \\0  \\0  \\0\nabc\n600\n[0]\n  \\0  \\0  \\0  \\0  \\0  \\0  \\0\ndd/g 600 1 2\ndd 755 7\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       r   e   c   e   i   v   e   d    \n   d   i   r   e   c   t   o   r   y       w   i   t   h   o   u\n   t       -   r  \\n\n[1]\n  \\0 001   s   c   p   :       e   r   r   o   r   :       u   n\n   e   x   p   e   c   t   e   d       f   i   l   e   n   a   m\n   e   :       .   .   /   f  \\n\n[1]\n  \\0 001   s   c   p   :       e   r   r   o   r   :       u   n\n   e   x   p   e   c   t   e   d       f   i   l   e   n   a   m\n   e   :       .   .  \\n\n[1]\n  \\0 001   s   c   p   :       e   r   r   o   r   :       u   n\n   e   x   p   e   c   t   e   d       f   i   l   e   n   a   m\n   e   :      \\n\n[1]\n  \\0 001   s   c   p   :       X  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       b   a   d       m   o   d   e  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       s   i   z   e       n   o   t    \n   p   r   e   s   e   n   t  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       s   i   z   e       n   o   t    \n   d   e   l   i   m   i   t   e   d  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       u   n   e   x   p   e   c   t   e\n   d       <   n   e   w   l   i   n   e   >  \\n\n[1]\n 001   s   c   p   :       f   :       N   o   t       a       d\n   i   r   e   c   t   o   r   y  \\n\n[1]\n 001   s   c   p   :       a   m   b   i   g   u   o   u   s    \n   t   a   r   g   e   t  \\n\n[1]\n  \\0  \\0 001   s   c   p   :       B   r   o   k   e   n       p\n   i   p   e  \\n\ndd\ne\nf\no\none\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

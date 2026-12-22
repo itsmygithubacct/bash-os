@@ -255,8 +255,8 @@ http|http
 pcap|pcap
 dhcp6|dhcp6
 dhcpd6|dhcpd6
-sftp|sftp
-scp|scp [--] SRC DST | scp [-r] [-P PORT] [-i KEY] [-l USER] [--openssh] SRC DST
+sftp|sftp [-46AaCfNpqrv] [-B size] [-b file] [-c cipher] [-D command] [-F config] [-i key] [-J host] [-l limit] [-o option] [-P port] [-R requests] [-S program] [-s server] [-X option] destination
+scp|scp [-346ABCOpqRrsTv] [-c cipher] [-D server] [-F config] [-i key] [-J host] [-l limit] [-o option] [-P port] [-S program] [-X option] source ... target
 audit|audit
 fail2ban|fail2ban
 
