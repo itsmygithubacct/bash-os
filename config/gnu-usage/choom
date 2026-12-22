@@ -1,0 +1,4 @@
+Usage:
+ choom [options] -p pid
+ choom [options] -n number -p pid
+ choom [options] -n number [--] command [args...]]

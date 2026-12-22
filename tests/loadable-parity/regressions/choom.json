@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "loadable": "choom",
+  "reference": "The same script runs with the choom of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, showing and setting the score, and running a program."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The present score of a process varies and is masked.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "choom"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt choom; t choom -x; t choom -p; t choom -p x; t choom -p 0; t choom -p 999999999; t choom -n 5; t choom -n x -p 1; t choom -n \"\" true; t choom true; t choom -p 1 true; t choom -n 99999999999 true\n"
+    },
+    {
+      "id": "run",
+      "kind": "parity",
+      "purpose": "Set the score for a process and for a program.",
+      "requires": [
+        "choom",
+        "sleep",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nsleep 5 & P=$!\nu () { t \"$@\" | sed \"s/$P/PID/g; s/score: .*/score: N/\"; }\nu choom -n 400 -p $P; u choom -p $P; u choom -n 500 -p $P; u choom -n 2000 -p $P; cat /proc/$P/oom_score_adj; u choom -n 600 cat /proc/self/oom_score_adj; u choom -n 600 -- echo a; u choom -n 600 nosuch; u choom -n 600 /etc/passwd; u choom -n 600 -- /bin/sh -c \"exit 3\"\nkill $P\n"
+    }
+  ]
+}

@@ -162,6 +162,7 @@ newusers|newusers [-b] [-r] [-R DIR] [FILE]
 userdel|userdel [-f] [-r] [-R DIR] [-P DIR] LOGIN
 usermod|usermod [OPTION]... LOGIN
 runuser|runuser -u USER [--] PROGRAM [ARGUMENT]... | runuser [OPTION]... [-] [USER [ARGUMENT]...]
+choom|choom -p PID | [-n NUM] -p PID | -n NUM PROGRAM [ARGUMENT]...
 x86_64|x86_64 [OPTION]... [PROGRAM [ARGUMENT]...]
 i386|i386 [OPTION]... [PROGRAM [ARGUMENT]...]
 linux64|linux64 [OPTION]... [PROGRAM [ARGUMENT]...]
