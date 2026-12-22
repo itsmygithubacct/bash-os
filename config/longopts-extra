@@ -109,7 +109,6 @@ unexpand: tabs all first-only help version
 uniq: count repeated all-repeated group ignore-case unique skip-fields skip-chars check-chars zero-terminated help version
 unlink: help version
 uuidgen: count help hex md5 name namespace random sha1 time time-v6 time-v7 version
-vi: api-info clean cmd embed headless help listen remote server startuptime version
 vmstat: active forks slabs one-header stats disk disk-sum partition unit wide timestamp help version no-first
 w: no-header no-current short terminal from old-style ip-addr pids help version
 wall: nobanner timeout group version help

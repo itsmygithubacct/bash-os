@@ -14,7 +14,7 @@
   "exclusions": [
     "No GNU vi executable is assumed. The named Nvim reference covers only the selected ordinary Unicode a/$a/A edits; all other editor expectations remain explicit contracts.",
     "Interactive screen rendering, terminal input decoding, and terminal resize need a PTY driver and are deferred.",
-    "Macros, marks, named registers, substitute regex, syntax highlighting, plugins, and complex motions are documented as outside the shipped subset."
+    "Macros, marks, named registers and complex motions are not on the screen; ex.json covers them through :normal and ex commands."
   ],
   "cases": [
     {

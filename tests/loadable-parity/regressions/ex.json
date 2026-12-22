@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "loadable": "ex",
+  "reference": "The expected output was recorded from Debian 13's vim.tiny 9.1. Random scripts, patterns and Normal mode keys were compared with it as well.",
+  "coverage": [
+    "Addresses, substitution, global commands, text input, registers, files, options, undo, Normal mode commands, errors and exit statuses.",
+    "vi -es, vi -e, ex -s, view, vi -s FILE, -c, +CMD, -S, --cmd, -R, -N, -C.",
+    "Missing last newlines, CR LF, empty files, latin1 and UTF-8."
+  ],
+  "exclusions": [
+    "Shell commands: the fixtures run without programs in PATH.",
+    "The prompt and the screen need a terminal."
+  ],
+  "cases": [
+    {
+      "id": "type",
+      "kind": "contract",
+      "purpose": "ex and view are builtins.",
+      "script": "type -t ex view",
+      "expected_status": 0,
+      "stdout": "builtin\nbuiltin\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ranges",
+      "kind": "contract",
+      "purpose": "Numbers, . $ %, offsets, patterns, marks and ; as addresses.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nt\nex -s f <<'E'\n1p\n$p\n.-1p\n2,3p\n/o/p\n?o?p\n/one/;+2p\n2;/f/p\n2ka\n'a,'a+1p\n%p\n/one//th/p\n2,$-1nu\n1,2l\n=\n$=\n.=\nq\nE\nn\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "one\nfive\nfour\ntwo\nthree\nfour\ntwo\none\ntwo\nthree\ntwo\nthree\nfour\ntwo\nthree\none\ntwo\nthree\nfour\nfive\nthree\n      2 two\n      3 three\n      4 four\none$\ntwo$\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "substitute",
+      "kind": "contract",
+      "purpose": "Flags, groups, case changes, line breaks and the repeats & and ~.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nprintf 'foo bar foo\\nBar baz\\npath/to/file\\na.b.c\\n' > f\nex -s f <<'E'\n1s/foo/X/g\n2s/bar/\\U&\\E-\\u&/i\n3s#/#::#g\n4s/\\./&&/g\n%s/\\(\\w\\+\\)\\s\\+\\(\\w\\+\\)/\\2 \\1/e\n%s/zzz//e\n1s/X/\\r/\n1&&\n$s/\\v(a|b)\\.+/<\\1>/g\n%s/^/> /\n%s/>/&/gn\n/path/s/::.*::/ \\t /p\ns/\\(>\\)\\@<= /_/\n%p\nx\nE\nn\ns f\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "> path   file\n> bar \n>  X\n> BAR-baz Bar\n>_path   file\n> <a><b>c\nrc:1\nf=$'> bar \\n>  X\\n> BAR-baz Bar\\n>_path \\t file\\n> <a><b>c\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "global",
+      "kind": "contract",
+      "purpose": "g and v with deletions, moves, copies, normal and several commands.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nt\nex -s f <<'E'\ng/o/s/o/0/g|s/$/;/\nv/;/d\n%p\ng/^/m0\ng/tw/t.|s/tw/TW/\ng/;/norm Ax\n%p\ng!/x/d\nwq\nE\nn\ns f\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "0ne;\ntw0;\nf0ur;\nf0ur;x\ntw0;x\nTW0;x\n0ne;x\nrc:0\nf=$'f0ur;x\\ntw0;x\\nTW0;x\\n0ne;x\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "text",
+      "kind": "contract",
+      "purpose": "append, insert and change with text up to a dot, put, copy, move, join and shift.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nt\nex -s f <<'E'\n1i\nfirst\n  second\n.\n$a\n\nlast\n.\n/two/c\nTWO\n.\n2,3y a\n$pu a\n0pu\n1m$\n2t1\n3,4j\n5,6j!\n1,2>\n$<\nw\n%p\nq\nE\nn\ns f\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "        one\n        first\nfirst second\none\nTWOthree\nfour\nfive\n \nlast\n  second\none\nsecond\nrc:0\nf=$'\\tone\\n\\tfirst\\nfirst second\\none\\nTWOthree\\nfour\\nfive\\n\\nlast\\n  second\\none\\nsecond\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "read, write, append, several files, argdo and the statuses.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nt; printf 'g1\\ng2\\n' > g\nex -s f <<'E'\n1r g\n$r g\n2,3w new\n1w >> new\nw! copy\nq\nE\nn; s new; s copy\nex -s f g <<'E'\n1d\nwn\n$s/$/!/\nwq\nE\nn; s f; s g\nex -s f g -c 'argdo %s/g/G/ge | update' -c qa; n; s f; s g\nex -s -c '1d' -c 'q' f < /dev/null; n\nex -s -c '1d|x' f; n; s f\nex -s -c '1d|q!' f; n; s f\nex -s -c 'cq' f; n\nex -s -c 'cq 7' f; n\nex -s -c 's/nothing/x/' -c 'q' f; n\nex -s -c 'x' new2; n; [ -e new2 ]; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc:0\nnew=$'g1\\ng2\\none\\n'\ncopy=$'one\\ng1\\ng2\\ntwo\\nthree\\nfour\\nfive\\ng1\\ng2\\n'\nrc:0\nf=$'two\\nthree\\nfour\\nfive\\n'\ng=$'g1\\ng2!\\n'\nrc:0\nf=$'two\\nthree\\nfour\\nfive\\n'\ng=$'G1\\nG2!\\n'\nrc:1\nrc:0\nf=$'three\\nfour\\nfive\\n'\nrc:0\nf=$'three\\nfour\\nfive\\n'\nrc:1\nrc:7\nrc:1\nrc:0\nrc:1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bytes",
+      "kind": "contract",
+      "purpose": "Missing last newline, CR LF, empty files and bytes that are not UTF-8.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nexport LC_ALL=C.UTF-8\nprintf 'a\\nb' > f; ex -s -c 's/b/c/|x' f; n; s f\nprintf 'a\\nb' > f; ex -s -c 'set nofixeol' -c 's/b/c/|x' f; s f\nprintf 'a\\r\\nb\\r\\n' > f; ex -s -c 'set ff?' -c '%s/$/!/|x' f; s f\nprintf 'a\\r\\nb\\r\\n' > f; ex -s -c 'set ff=unix|x' f; s f\nprintf 'a\\r\\nb\\n' > f; ex -s -c 'set ff?' -c '%s/\\r$//|x' f; s f\n: > f; ex -s -c 'x' f; s f; ex -s -c 'a|one' -c 'x' f; s f\nprintf 'x\\n' > f; ex -s -c '1d' -c 'x' f; n; s f\nprintf '\\351t\\351\\n' > f; ex -s -c 's/t/T/|x' f; s f\nprintf 'h\\303\\251llo\\n' > f; ex -s -c 's/./X/2' -c 'p' -c 'x' f; s f\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc:0\nf=$'a\\nc\\n'\nf=$'a\\nc'\n  fileformat=unix\nf=$'a\\r!\\nb\\r!\\n'\nf=$'a\\r\\nb\\r\\n'\n  fileformat=unix\nf=$'a\\nb\\n'\nf=''\nf=$'one\\n'\nrc:0\nf=''\nf=$'\\351T\\351\\n'\nX\u00e9llo\nf=$'X\u00e9llo\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "set and its display, sort, retab, ignorecase, magic and list.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nprintf 'b 10\\na 9\\nB 10\\na 9\\n\\tx\\n' > f\nex -s f <<'E'\nset nu\n1p\nset nonu list\n$p\nset nolist ic\ng/b/p\nset noic ts=4 sw=2 et\n%retab\nset ts? sw? et? ic?\nsort\n%p\nsort! n\n%p\nsort iu\n%p\nset nomagic\ns/a*/X/\nset magic\n%p\nq!\nE\nn\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "      1 b 10\n^Ix$\nb 10\nB 10\n  tabstop=4  shiftwidth=2  expandtabnoignorecase\n    x\nB 10\na 9\na 9\nb 10\nb 10\nB 10\na 9\na 9\n    x\n    x\na 9\nb 10\n    x\na 9\nb 10\nrc:1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "undo",
+      "kind": "contract",
+      "purpose": "undo and redo with both settings of compatible.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nfor m in -C -N; do t\nex -s $m f <<'E'\n1d\n2,3d\nu\n%p\nu\n%p\nred\n%p\nq!\nE\nn; done\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "two\nthree\nfour\nfive\ntwo\nfive\ntwo\nfive\nrc:0\ntwo\nthree\nfour\nfive\none\ntwo\nthree\nfour\nfive\ntwo\nthree\nfour\nfive\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "normal",
+      "kind": "contract",
+      "purpose": "Normal mode commands through :normal and -s FILE.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nprintf 'int main(void) { return f(1, \"two\"); }\\nfoo bar baz\\n10 apples\\n' > f\nex -s f <<'E'\n1norm f(di(\n1norm ci\"three\n2norm wdwP$x\n2norm 0gUiw~\n2norm Aend\u0016\u001bIstart \n3norm 5\u0016\u0001\n3norm wyiwA \u0016\u001bp\n%norm I- \n%p\nx\nE\nn; s f\nprintf 'wdw:w! out\\rjdd:x\\r' > k; vi -s k f > /dev/null; n; s out; s f\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "- int main() { return f(1, \"three\"); }\n- start fOO bar baend\n- 15 apples apples\nrc:0\nf=$'- int main() { return f(1, \"three\"); }\\n- start fOO bar baend\\n- 15 apples apples\\n'\nrc:0\nout=$'- main() { return f(1, \"three\"); }\\n- start fOO bar baend\\n- 15 apples apples\\n'\nf=$'- main() { return f(1, \"three\"); }\\n- 15 apples apples\\n'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "A failed command gives status 1 and stops the commands behind a bar.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nt\nex -s f <<'E'\nfoo\n1s/x/y/|p\n9p\n/nothing/p\n2p\nq!\nE\nn\nprintf '1p\\nfoo|p\\n' | ex -s f; n\nex -s -c 'foo' -c '1p' -c 'q' f; n\nprintf '2p' | ex -s f; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "two\nrc:1\none\nrc:1\none\nrc:1\nrc:0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "names",
+      "kind": "contract",
+      "purpose": "vi -es, vi -e -s, ex -s and view, long file names and names with spaces.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nl=\"a long name $(printf '%0100d' 5) of a file.txt\"\nprintf 'one\\ntwo\\n' > \"$l\"\nvi -es -c 's/two/2/|x' \"$l\"; n\nvi -e -s +1 '+s/one/1/' +wq \"$l\"; n\ns \"$l\"\nvi -es +/2/p +q! -- \"$l\"; n\nview -es -c '1d' -c 'w' -c 'p' -c 'q!' \"$l\"; n\nview -es -c '1d|w!|q' \"$l\"; n; s \"$l\"\nprintf 'p\\n' > script; ex -s -S script -c q \"$l\"; n\nvi -es -u NONE -i NONE -n -N --cmd 'set nu' -c 'p|q' \"$l\"; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc:0\none\nrc:0\na long name 0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 of a file.txt=$'1\\n2\\n'\n2\nrc:0\n2\nrc:1\nrc:0\na long name 0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 of a file.txt=$'2\\n'\n2\nrc:0\n      1 2\nrc:0\n",
+      "stderr": "empty"
+    }
+  ]
+}

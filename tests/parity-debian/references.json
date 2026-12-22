@@ -633,7 +633,9 @@
     },
     {
       "loadables": [
-        "vi"
+        "ex",
+        "vi",
+        "view"
       ],
       "kind": "cli",
       "packages": [

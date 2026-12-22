@@ -13,17 +13,23 @@
  *   COMMAND — ex-style ":" line, single-line input at status bar
  *   VISUAL  — character-wise selection (v); operators apply to range
  *
- * Commands shipped at v1:
+ * Commands of the screen:
  *   Motions:        h j k l, w, b, 0, $, G, [N]G
- *   Edits:          i, a, A, o, O, x, dd, yy, p, P, .  (repeat last edit)
+ *   Edits:          i, a, A, o, O, x, dd, yy, p, P, cw, J, .  (repeat)
  *   Counts:         [N]h/j/k/l, [N]x, [N]dd, d[N]d, [N]yy, [N]p/P,
  *                   [N]u, [N]Ctrl-R, [N].
  *   Search:         /pattern (forward), n, N
  *   Undo/redo:      u (undo), Ctrl-R (redo)
  *   Visual:         v (toggle), y (yank), d (delete), x (delete-as-x)
- *   Ex:             :w, :q, :wq, :q!, :w PATH, :set nu, :set nonu, :N,
- *                   :[range]d[elete] [N], :u[ndo], :red[o]; ranges are
- *                   N . $ % with +N/-N offsets
+ *   Leave:          ZZ, ZQ
+ *   Ex:             everything common/vi-ex.h knows: bv_ex_command() does the
+ *                   simple commands on the piece table itself and hands the
+ *                   others to the engine through bv_bridge().
+ *
+ * `vi -e', `ex', `view', -c, -S, -s FILE and input that is not a terminal are
+ * run by the ex engine in common/vi-ex.h with the regular expressions of
+ * common/vi-regex.h, the options of common/vi-options.h and the larger set of
+ * Normal mode commands of common/vi-normal.h.
  *
  * Cursor rule: the cursor always sits on a real line. The offset past
  * a final newline is not a line, so deleting the last line moves the
@@ -33,11 +39,10 @@
  * state (a file without one stays without one). An empty unterminated
  * last line exposed by deletion is tracked separately from the bytes.
  *
- * Deferred (out of scope at v1):
- *   - Macros (q/@), marks (m), named registers ("a..z), counts on
- *     w/b/o/i/a, complex motions (f/t/i/a-objects), syntax
- *     highlighting, :substitute regex, plugins, recovery files, ex
- *     mode beyond the shipped verb list.
+ * Not on the screen: macros (q/@), marks (m), named registers ("a..z), counts
+ * on w/b/o/i/a, the motions f t e and text objects. `:normal' and `vi -s'
+ * have them. There is no syntax highlighting, no windows, plugins or
+ * recovery files.
  *
  * Selftest:
  *   `vi selftest` — runs piece-table + edit-engine unit checks
@@ -51,8 +56,9 @@
  *   same as interactive input. Used by 511-vi.sh to assert
  *   final file content after a scripted sequence (open / insert /
  *   :wq / etc).
- *   `vi -c COMMAND FILE`, `vi -s SCRIPT FILE`, and `--ex`
- *   run ex commands without entering raw/full-screen mode.
+ *   `vi --ex -c COMMAND -s SCRIPT FILE` runs ex commands, reads nothing from
+ *   standard input, writes messages to standard error and ends with status 1
+ *   after an error.
  *
  * Source counterparts (read-only refs, not vendored):
  *   research/refs/busybox/editors/vi.c
@@ -76,7 +82,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ctype.h>
-#include <regex.h>
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -92,19 +97,7 @@
  * this file; new callers should use BL_KEY_* directly. */
 #include "_bl_key_bl_key.h"
 
-#ifndef BASHVI_STANDALONE
-#  include "loadables.h"
-#else
-#  define EXECUTION_SUCCESS 0
-#  define EXECUTION_FAILURE 1
-#  define EX_USAGE 2
-typedef struct word_desc { char *word; } WORD_DESC;
-typedef struct word_list { struct word_list *next; WORD_DESC *word; } WORD_LIST;
-#  define builtin_error(...) fprintf (stderr, __VA_ARGS__)
-#  define builtin_usage()    fprintf (stderr, "vi: usage\n")
-#  define BUILTIN_ENABLED 0
-struct builtin;
-#endif
+#include "loadables.h"
 
 /* ---- piece-table buffer (siblings nano2's layout) ------------- */
 
@@ -192,6 +185,8 @@ typedef struct {
 
 static bv_state bv_st;
 
+#include "vi-ex.h"
+
 /* Upper bound for typed counts and ex line numbers. */
 #define BV_COUNT_MAX 100000000u
 
@@ -223,6 +218,22 @@ bv_pt_free (bv_pt_buffer *b)
     free (b->add);
     free (b->pieces);
     memset (b, 0, sizeof *b);
+}
+
+/* Copy the mapped original. The ex engine and the shell commands it runs may
+ * write or shorten the file itself, which would show through the mapping. */
+static int
+bv_pt_detach (bv_pt_buffer *b)
+{
+    if (!b->orig_map || !b->orig_map_size) return 0;
+    char *copy = malloc (b->orig_map_size);
+    if (!copy) return -1;
+    memcpy (copy, b->orig_map, b->orig_map_size);
+    munmap (b->orig_map, b->orig_map_size);
+    b->orig_map = NULL;
+    b->orig_map_size = 0;
+    b->original = copy;
+    return 0;
 }
 
 static int
@@ -906,6 +917,7 @@ bv_cursor_normalize (void)
 /* ---- motions ------------------------------------------------------ */
 
 static void bv_set_status (const char *fmt, ...);
+static void bv_reset_state (void);
 
 static size_t
 bv_motion_left (size_t pos)
@@ -1581,89 +1593,66 @@ bv_ex_delete (int naddr, size_t a1, size_t a2, const char *rest)
     return rc;
 }
 
-/* Substitute within addressed lines using POSIX basic regular expressions. */
+/* Run a command line that the screen editor does not know with the ex engine:
+ * the text goes there and comes back, as one change. */
 static int
-bv_ex_substitute (const char *p, size_t first, size_t last)
+bv_bridge (const char *line)
 {
-    char delim = *p++;
-    if (!delim || isalnum ((unsigned char) delim) || delim == '\\') goto bad;
-    char pattern[1024], replacement[1024];
-    size_t n = 0;
-    while (*p && *p != delim) {
-        if (*p == '\\' && p[1] == delim) p++;
-        if (n + 1 >= sizeof pattern) goto bad;
-        pattern[n++] = *p++;
+    size_t n, cur;
+    char *text = bv_flatten (&bv_st.pt, &n);
+    if (!text || bv_pt_detach (&bv_st.pt) < 0) {
+        free (text);
+        bv_set_status ("Out of memory");
+        return -1;
     }
-    if (*p++ != delim || n == 0) goto bad;
-    pattern[n] = 0; n = 0;
-    while (*p && *p != delim) {
-        if (n + 2 >= sizeof replacement) goto bad;
-        if (*p == '\\' && p[1]) replacement[n++] = *p++;
-        replacement[n++] = *p++;
-    }
-    if (*p == delim) p++;
-    replacement[n] = 0;
-    int global = 0;
-    if (*p == 'g') { global = 1; p++; }
-    while (*p == ' ') p++;
-    if (*p) goto bad;
-    regex_t re;
-    if (regcomp (&re, pattern, 0) != 0) goto bad;
-    size_t lines = bv_nlines (&bv_st.pt);
-    if (!first || first > last || last > lines) { regfree (&re); goto bad; }
-    int marked = 0, found = 0;
-    for (size_t line = first; line <= last; line++) {
-        size_t start = bv_line_to_pos (&bv_st.pt, line - 1);
-        size_t off = 0;
-        for (;;) {
-            size_t end = bv_line_end (&bv_st.pt, start);
-            size_t len = 0;
-            char *text = bv_flatten_range (&bv_st.pt, start + off, end, &len);
-            if (!text) { regfree (&re); return -1; }
-            regmatch_t m[10];
-            int match = regexec (&re, text, 10, m, off ? REG_NOTBOL : 0);
-            if (match) { free (text); break; }
-            char out[8192]; size_t used = 0;
-            for (size_t j = 0; replacement[j]; j++) {
-                int group = -1;
-                if (replacement[j] == '&') group = 0;
-                else if (replacement[j] == '\\' && replacement[j+1]) {
-                    j++;
-                    if (replacement[j] >= '1' && replacement[j] <= '9') group = replacement[j] - '0';
-                }
-                if (group >= 0) {
-                    if (m[group].rm_so >= 0) {
-                        size_t count = (size_t) (m[group].rm_eo - m[group].rm_so);
-                        if (count > sizeof out - used) { free (text); regfree (&re); goto bad; }
-                        memcpy (out + used, text + m[group].rm_so, count); used += count;
-                    }
-                } else {
-                    if (used == sizeof out) { free (text); regfree (&re); goto bad; }
-                    out[used++] = replacement[j];
-                }
-            }
-            size_t a = start + off + (size_t) m[0].rm_so;
-            size_t b = start + off + (size_t) m[0].rm_eo;
+    if (!ve) ve_new ("vi");
+    text = xrealloc (text, n + 2);
+    if (ve_import (text, n, bv_st.path, bv_st.cur, bv_st.pt.dirty) < 0) return -1;
+    char *before = ve->path ? savestring (ve->path) : NULL;
+    size_t tick = ve->tick;
+    ve->ex = 0;
+    if (!ve->tostatus) ve_opt_put ("fixendofline", "0");   /* as :w of the screen */
+    ve->tostatus = 1;
+    ve->err = ve->abort = ve->unsup = 0;
+    ve_opt_put ("number", bv_st.show_line_numbers ? "1" : "0");
+    ve_opt_put ("readonly", bv_st.readonly ? "1" : "0");
+    bv_st.status[0] = '\0';
+    char *cmd = savestring (line);
+    ve_do_lines (cmd, NULL);
+    ve_set_path (&ve->last_ex, line);
+    free (cmd);
+    ve_check_cursor ();
+    int rc = ve->err ? -1 : 0;
+    bv_st.show_line_numbers = ve_on ("number");
+    bv_st.readonly = ve_on ("readonly");
+    int other = (before == NULL) != (ve->path == NULL)
+             || (before && strcmp (before, ve->path));
+    if (tick != ve->tick || other) {
+        text = ve_export (&n, &cur);
+        if (!text) rc = -1;
+        else {
+            if (bv_history_mark (&bv_st) < 0
+                || bv_replace_span (&bv_st.pt, 0, bv_st.pt.total_len, text, n) < 0) rc = -1;
             free (text);
-            if (!marked) { if (bv_history_mark (&bv_st) < 0) { regfree (&re); return -1; } marked = 1; }
-            if (bv_replace_span (&bv_st.pt, a, b, out, used) < 0) { regfree (&re); return -1; }
-            found = 1;
-            bv_st.last_op_cmd = 0;
-            off = a - start + used;
-            if (!global) break;
-            if (a == b) {
-                if (off >= bv_line_end (&bv_st.pt, start) - start) break;
-                off++;
+            if (other) {
+                bv_stack_free (&bv_st.undo);
+                bv_stack_free (&bv_st.redo);
+                free (bv_st.path);
+                bv_st.path = ve->path ? strdup (ve->path) : NULL;
+                bv_st.top_line = 0;
             }
         }
     }
-    regfree (&re);
-    if (!found) { bv_set_status ("Pattern not found: %s", pattern); return -1; }
+    size_t at = bv_line_to_pos (&bv_st.pt, ve->l - 1);
+    bv_st.cur = at + ve->c > bv_st.pt.total_len ? bv_st.pt.total_len : at + ve->c;
     bv_cursor_normalize ();
-    return 0;
-bad:
-    bv_set_status ("Invalid substitute");
-    return -1;
+    bv_st.pt.dirty = ve_modified ();
+    if (ve->quit) {
+        bv_st.quit = 1;
+        bv_st.rc = ve->status & 255;
+    }
+    free (before);
+    return rc;
 }
 
 static int
@@ -1671,6 +1660,14 @@ bv_ex_command (const char *line)
 {
     /* Skip leading colon already consumed by caller. */
     while (*line == ' ') line++;
+    const char *whole = line;
+    /* Several commands, patterns, marks and the like. */
+    size_t verb_n = strcspn (line, " ");
+    static const char *const files[] = { "w", "write", "e", "edit", "r", "read", "wq", "x", "f", "file" };
+    int file = 0;               /* a slash belongs to a file name */
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
+        if (strlen (files[i]) == verb_n && !strncmp (files[i], line, verb_n)) file = 1;
+    if (strpbrk (line, file ? "|?';&~" : "|/?';&~")) return bv_bridge (whole);
 
     /* Optional range: %, ADDR or ADDR,ADDR. */
     size_t a1 = 0, a2 = 0;
@@ -1709,15 +1706,7 @@ bv_ex_command (const char *line)
         if (wn <= 6 && strncmp (w, "delete", wn) == 0)
             return bv_ex_delete (naddr, a1, a2, w + wn);
     }
-    if (*line == 's' && line[1] && !isalpha ((unsigned char) line[1])) {
-        size_t current = bv_line_number (&bv_st.pt, bv_st.cur) + 1;
-        return bv_ex_substitute (line + 1, naddr == 2 ? a1 : naddr == 1 ? a2 : current,
-                                 naddr ? a2 : current);
-    }
-    if (naddr) {
-        bv_set_status ("E481: No range allowed");
-        return -1;
-    }
+    if (naddr) return bv_bridge (whole);
     if (strcmp (line, "u") == 0 || strcmp (line, "un") == 0
         || strcmp (line, "und") == 0 || strcmp (line, "undo") == 0)
     {
@@ -1740,8 +1729,7 @@ bv_ex_command (const char *line)
         if (strcmp (opt, "nonu") == 0 || strcmp (opt, "nonumber") == 0) {
             bv_st.show_line_numbers = 0; return 0;
         }
-        bv_set_status ("E518: Unknown option: %s", opt);
-        return -1;
+        return bv_bridge (whole);
     }
 
     /* Tokenize into verb + optional path. */
@@ -1755,8 +1743,11 @@ bv_ex_command (const char *line)
     if (bang) p++;
     while (*p == ' ') p++;
 
-    if (strcmp (verb, "w") == 0)
+    if (ve && ve->nfiles > 1) return bv_bridge (whole);
+    if (strcmp (verb, "w") == 0 && !bang && *p != '!' && *p != '>' && *p != '+')
         return bv_ex_write (p);
+    if (!*p && *verb == 'e') return bv_bridge (whole);
+    if (*p == '!' || *p == '+') return bv_bridge (whole);
     if (strcmp (verb, "e") == 0 || strcmp (verb, "edit") == 0)
         return bv_ex_edit (p, bang);
     if (strcmp (verb, "r") == 0 || strcmp (verb, "read") == 0)
@@ -1781,8 +1772,7 @@ bv_ex_command (const char *line)
         if (bv_ex_write (p) < 0) return -1;
         bv_st.quit = 1; return 0;
     }
-    bv_set_status ("E492: Not an editor command: %s", verb);
-    return -1;
+    return bv_bridge (whole);
 }
 
 /* A word consists of an alphanumeric/underscore run or a punctuation
@@ -2108,7 +2098,8 @@ bv_normal_key (int fd, int key)
             }
         } else if (bv_pend.pending == 'y' && key == 'y') {
             bv_cmd_yy (total);
-        }
+        } else if (bv_pend.pending == 'Z' && (key == 'Z' || key == 'Q'))
+            bv_ex_command (key == 'Z' ? "x" : "q!");
         bv_pend.pending = 0;
         bv_pend.op_count = 0;
         return;
@@ -2205,7 +2196,7 @@ bv_normal_key (int fd, int key)
         break;
     case 'n': bv_cmd_n (); break;
     case 'N': bv_cmd_N (); break;
-    case 'Z': /* "ZZ" — accept Z Z as :wq, but simplest: leave as no-op */ break;
+    case 'Z': bv_pend.pending = 'Z'; break;
     default:
         break;
     }
@@ -2383,8 +2374,32 @@ bv_cooked_mode (int fd)
     if (bv_saved_valid) tcsetattr (fd, TCSANOW, &bv_saved_tio);
 }
 
+/* The terminal of the screen editor, -1 when there is none. */
+static int bv_tty = -1;
+
+/* Around a program that :! runs. */
+static void
+bv_leave_screen (void)
+{
+    if (bv_tty < 0) return;
+    bv_cooked_mode (bv_tty);
+    bv_writef (bv_tty, "\033[H\033[2J");
+}
+
+static void
+bv_enter_screen (void)
+{
+    if (bv_tty < 0) return;
+    bv_writef (bv_tty, "\r\nPress ENTER to continue");
+    struct termios keep = bv_saved_tio;
+    bv_raw_mode (bv_tty);
+    bv_saved_tio = keep;
+    bv_read_key (bv_tty);
+}
+
+/* Edit PATH on the terminal, or the text that is loaded already. */
 static int
-bv_interactive (const char *path)
+bv_interactive (const char *path, int loaded)
 {
     int fd = open ("/dev/tty", O_RDWR | O_NOCTTY);
     int close_fd = (fd >= 0);
@@ -2397,7 +2412,8 @@ bv_interactive (const char *path)
         if (close_fd) close (fd);
         return 1;
     }
-    if (path) {
+    if (loaded) ;
+    else if (path) {
         free (bv_st.path);
         bv_st.path = strdup (path);
         if (bv_pt_load (&bv_st.pt, path) < 0) {
@@ -2411,7 +2427,7 @@ bv_interactive (const char *path)
     }
     bv_st.interactive_empty_file = bv_st.pt.total_len == 0;
     bv_st.mode = BV_MODE_NORMAL;
-    bv_st.cur = 0;
+    if (!loaded) bv_st.cur = 0;
     bv_st.top_line = 0;
 
     /* Block WINCH except during pselect: this closes the race between
@@ -2445,6 +2461,7 @@ bv_interactive (const char *path)
     }
     wait_mask = old_mask;
     sigdelset (&wait_mask, SIGWINCH);
+    bv_tty = fd;
     bv_render (fd);
     while (!bv_st.quit) {
         if (bv_winch_pending) {
@@ -2467,6 +2484,7 @@ bv_interactive (const char *path)
         bv_dispatch (fd, key);
         bv_render (fd);
     }
+    bv_tty = -1;
     sigaction (SIGWINCH, &old_sa, NULL);
     sigprocmask (SIG_SETMASK, &old_mask, NULL);
     bv_cooked_mode (fd);
@@ -2501,79 +2519,31 @@ bv_drive_from_fd (const char *path, int fd)
     return bv_st.rc;
 }
 
+/* Go on with the ex engine's buffer on the terminal. */
 static int
-bv_load_for_script (const char *path)
+bv_screen (void)
 {
-    if (path) {
-        free (bv_st.path);
-        bv_st.path = strdup (path);
-        if (bv_pt_load (&bv_st.pt, path) < 0) {
-            builtin_error ("vi: load: %s", strerror (errno));
-            return 1;
-        }
-    } else {
-        bv_pt_init_text (&bv_st.pt, "", 0);
-    }
-    bv_st.mode = BV_MODE_NORMAL;
-    bv_st.cur = 0;
-    return 0;
-}
-
-static int
-bv_run_ex_line (const char *line)
-{
-    while (*line == ' ' || *line == '\t') line++;
-    if (*line == ':') line++;
-    return bv_ex_command (line);
-}
-
-static int
-bv_run_ex_script_file (const char *path)
-{
-    FILE *fp = fopen (path, "r");
-    if (!fp) {
-        builtin_error ("vi: open(%s): %s", path, strerror (errno));
+    size_t n, cur;
+    char *text = ve_export (&n, &cur);
+    if (!text) return 1;
+    if (memchr (text, '\0', n) && !ve_on ("binary")) {
+        builtin_error ("vi: NUL byte in the text; use -b to open anyway");
+        free (text);
         return 1;
     }
-    char line[4096];
-    int errs = 0;
-    while (!bv_st.quit && fgets (line, sizeof line, fp)) {
-        size_t n = strlen (line);
-        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
-            line[--n] = '\0';
-        if (line[0] == '\0') continue;
-        if (bv_run_ex_line (line) < 0) {
-            errs++;
-            if (bv_st.status[0])
-                fprintf (stderr, "vi: %s\n", bv_st.status);
-        }
-    }
-    if (ferror (fp)) {
-        builtin_error ("vi: read(%s): %s", path, strerror (errno));
-        errs++;
-    }
-    fclose (fp);
-    return errs ? 1 : bv_st.rc;
-}
-
-static int
-bv_ex_batch (const char *path, char **cmds, int ncmds, const char *script,
-             int stay_ex)
-{
-    if (bv_load_for_script (path) != 0)
-        return 1;
-    int errs = 0;
-    for (int i = 0; i < ncmds && !bv_st.quit; i++) {
-        if (bv_run_ex_line (cmds[i]) < 0) {
-            errs++;
-            if (bv_st.status[0])
-                fprintf (stderr, "vi: %s\n", bv_st.status);
-        }
-    }
-    if (!errs && script && !bv_st.quit)
-        errs += bv_run_ex_script_file (script);
-    (void) stay_ex;
-    return errs ? 1 : bv_st.rc;
+    bv_reset_state ();
+    int rc = bv_pt_init_text (&bv_st.pt, text, n);
+    free (text);
+    if (rc < 0) return 1;
+    bv_st.path = ve->path ? strdup (ve->path) : NULL;
+    bv_st.cur = cur;
+    bv_st.pt.dirty = ve_modified ();
+    bv_st.readonly = ve_on ("readonly");
+    bv_st.show_line_numbers = ve_on ("number");
+    bv_cursor_normalize ();
+    rc = bv_interactive (NULL, 1);
+    bv_reset_state ();
+    return rc;
 }
 
 /* ---- selftest ---------------------------------------------------- */
@@ -2896,206 +2866,174 @@ bv_selftest (void)
 
 extern char *vi_doc[];
 
-int
-vi_builtin (WORD_LIST *list)
-{
-    /* Defensive: clear residual editor state from a prior invocation
-     * (selftest leaves bv_st.pt allocated; tests may invoke twice). */
-    int binary_mode = 0;
-    int readonly_mode = 0;
-    int ex_mode = 0;
-    char *cmds[16];
-    int ncmds = 0;
-    const char *script = NULL;
-    const char *path = NULL;
+static const char *vi_who;
 
-    while (list && list->word) {
-        const char *arg = list->word->word;
-        if (strcmp (arg, "-b") == 0 || strcmp (arg, "--binary") == 0) {
-            binary_mode = 1;
-            list = list->next;
-            continue;
-        }
-        if (strcmp (arg, "-R") == 0 || strcmp (arg, "--readonly") == 0) {
-            readonly_mode = 1;
-            list = list->next;
-            continue;
-        }
-        if (strcmp (arg, "--ex") == 0) {
-            ex_mode = 1;
-            list = list->next;
-            continue;
-        }
-        if (strcmp (arg, "-c") == 0) {
-            if (!list->next || !list->next->word) {
-                builtin_error ("vi -c: COMMAND required");
-                return EX_USAGE;
-            }
-            if (ncmds == (int) (sizeof cmds / sizeof cmds[0])) {
-                builtin_error ("vi -c: too many commands (at most %d)",
-                               (int) (sizeof cmds / sizeof cmds[0]));
-                return EX_USAGE;
-            }
-            cmds[ncmds++] = list->next->word->word;
-            list = list->next->next;
-            continue;
-        }
-        if (strcmp (arg, "-s") == 0) {
-            if (!list->next || !list->next->word) {
-                builtin_error ("vi -s: SCRIPT required");
-                return EX_USAGE;
-            }
-            script = list->next->word->word;
-            list = list->next->next;
-            continue;
-        }
-        break;
+static void
+vi_help (void)
+{
+    char *const *dp;
+    for (dp = vi_doc; *dp; dp++) puts (*dp);
+}
+
+static void
+vi_version (void)
+{
+    printf ("%s (bash-os)\n", vi_who);
+    puts ("The ex commands follow vim 9.1 as Debian builds it for vim-tiny.");
+}
+
+/* selftest, streaming-probe and --keys, which vim has not. Returns -1 when
+ * LIST is something else. */
+static int
+vi_extras (WORD_LIST *list, int binary_mode, int readonly_mode)
+{
+    if (!list) return -1;
+    const char *cmd = list->word->word;
+    if (strcmp (cmd, "selftest") == 0) {
+        bv_reset_state ();
+        return bv_selftest () ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
-    if (list && list->word) {
-        const char *cmd = list->word->word;
-        if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0) {
-            char *const *dp;
-            for (dp = vi_doc; *dp; dp++) puts (*dp);
+    int probe = strcmp (cmd, "streaming-probe") == 0;
+    if (!probe && strcmp (cmd, "--keys") != 0) return -1;
+    const char *keyfile = NULL, *target;
+    list = list->next;
+    if (!probe) {
+        if (!list) {
+            builtin_error ("vi --keys: KEYFILE required");
             return EX_USAGE;
         }
-        if (strcmp (cmd, "selftest") == 0) {
-            bv_reset_state ();
-            return bv_selftest () ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        }
-        if (strcmp (cmd, "streaming-probe") == 0) {
-            const char *target = list->next && list->next->word
-                               ? list->next->word->word : NULL;
-            if (!target) {
-                builtin_error ("vi streaming-probe: FILE required");
-                return EX_USAGE;
-            }
-            if (!binary_mode) {
-                ssize_t off = bv_path_first_nul (target);
-                if (off >= 0) {
-                    builtin_error ("vi: %s: NUL byte at offset %zd; use -b to open anyway",
-                                   target, off);
-                    return EXECUTION_FAILURE;
-                }
-            }
-            return bv_streaming_probe (target) == 0
-                 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-        }
-        if (strcmp (cmd, "--keys") == 0) {
-            /* --keys KEYFILE [PATH] */
-            WORD_LIST *args = list->next;
-            if (!args) {
-                builtin_error ("vi --keys: KEYFILE required");
-                return EX_USAGE;
-            }
-            const char *keyfile = args->word->word;
-            const char *target  = args->next ? args->next->word->word : NULL;
-            if (target && !binary_mode) {
-                ssize_t off = bv_path_first_nul (target);
-                if (off >= 0) {
-                    builtin_error ("vi: %s: NUL byte at offset %zd; use -b to open anyway",
-                                   target, off);
-                    return EXECUTION_FAILURE;
-                }
-            }
-            int kfd = open (keyfile, O_RDONLY);
-            if (kfd < 0) {
-                builtin_error ("vi: open(%s): %s", keyfile,
-                               strerror (errno));
-                return EXECUTION_FAILURE;
-            }
-            bv_reset_state ();
-            bv_st.readonly = readonly_mode;
-            int rc = bv_drive_from_fd (target, kfd);
-            close (kfd);
-            bv_reset_state ();
-            return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-        }
+        keyfile = list->word->word;
+        list = list->next;
+    } else if (!list) {
+        builtin_error ("vi streaming-probe: FILE required");
+        return EX_USAGE;
     }
-
-    path = list && list->word ? list->word->word : NULL;
-    if (path && !binary_mode) {
-        ssize_t off = bv_path_first_nul (path);
+    target = list ? list->word->word : NULL;
+    if (target && !binary_mode) {
+        ssize_t off = bv_path_first_nul (target);
         if (off >= 0) {
             builtin_error ("vi: %s: NUL byte at offset %zd; use -b to open anyway",
-                           path, off);
+                           target, off);
             return EXECUTION_FAILURE;
         }
     }
+    if (probe)
+        return bv_streaming_probe (target) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+    int kfd = open (keyfile, O_RDONLY);
+    if (kfd < 0) {
+        builtin_error ("vi: open(%s): %s", keyfile, strerror (errno));
+        return EXECUTION_FAILURE;
+    }
     bv_reset_state ();
     bv_st.readonly = readonly_mode;
-    if (list && list->word) path = list->word->word;
-    int rc;
-    if (ncmds || script || ex_mode)
-        rc = bv_ex_batch (path, cmds, ncmds, script, ex_mode);
-    else
-        rc = bv_interactive (path);
+    int rc = bv_drive_from_fd (target, kfd);
+    close (kfd);
     bv_reset_state ();
+    ve_free ();
     return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+}
+
+/* vi, ex (EX) and view (READONLY). */
+int
+bv_editor (const char *who, WORD_LIST *list, int ex, int readonly)
+{
+    int binary = 0, ro = readonly;
+    WORD_LIST *l = list;
+    /* An interrupted earlier run may have left its state. */
+    bv_reset_state ();
+    ve_free ();
+    for (; l; l = l->next) {
+        const char *w = l->word->word;
+        if (!strcmp (w, "-b") || !strcmp (w, "--binary")) binary = 1;
+        else if (!strcmp (w, "-R") || !strcmp (w, "--readonly")) ro = 1;
+        else break;
+    }
+    if (!ex && !readonly) {
+        int rc = vi_extras (l, binary, ro);
+        if (rc >= 0) return rc;
+    }
+    if (!ex && isatty (STDIN_FILENO) && (!l || (!l->next && !strchr ("-+", *l->word->word)))) {
+        /* One file on the terminal. */
+        const char *path = l ? l->word->word : NULL;
+        if (path && !binary) {
+            ssize_t off = bv_path_first_nul (path);
+            if (off >= 0) {
+                builtin_error ("vi: %s: NUL byte at offset %zd; use -b to open anyway",
+                               path, off);
+                return EXECUTION_FAILURE;
+            }
+        }
+        bv_st.readonly = ro;
+        int rc = bv_interactive (path, 0);
+        bv_reset_state ();
+        ve_free ();
+        return rc;
+    }
+    size_t n = 0;
+    for (l = list; l; l = l->next) n++;
+    char **v = xmalloc ((n + 1) * sizeof *v);
+    n = 0;
+    for (l = list; l; l = l->next) v[n++] = l->word->word;
+    vi_who = who;
+    int rc = ve_main (who, v, n, ex, readonly, vi_help, vi_version);
+    free (v);
+    bv_reset_state ();
+    return rc;
+}
+
+int
+vi_builtin (WORD_LIST *list)
+{
+    return bv_editor ("vi", list, 0, 0);
 }
 
 char *vi_doc[] = {
     "Minimal modal vi editor (POSIX subset) for bash-os.",
     "",
     "Usage:",
-    "    vi [-b] [FILE]                  interactive editor",
-    "    vi [-R] --ex [-c CMD] [-s FILE] [PATH]",
-    "    vi [-c CMD] [-s FILE] [PATH]    run ex commands",
-    "    vi [-b] --keys KEYFILE [PATH]   feed keystrokes from KEYFILE (no TTY)",
-    "    vi selftest                     run TAP unit tests",
-    "    vi streaming-probe FILE         test-only mmap/RssAnon probe",
-    "    vi --help                       this message",
+    "    vi [OPTION]... [+CMD] [FILE]...   edit on the screen",
+    "    vi [OPTION]... -                  edit the text of standard input",
+    "    vi -e, ex                         ex commands from standard input",
+    "    view                              the same as vi -R",
+    "    vi [-b] --keys KEYFILE [PATH]     feed keystrokes from KEYFILE (no TTY)",
+    "    vi selftest                       run TAP unit tests",
+    "    vi streaming-probe FILE           test-only mmap/RssAnon probe",
     "",
-    "    -b, --binary  Bypass the binary-content tripwire and open files",
-    "                  that contain NUL bytes (refused by default).",
+    "Options:",
+    "    -c CMD, +CMD  run CMD when the first file is loaded; + alone goes to",
+    "                  the last line. --cmd CMD runs before the file is loaded.",
+    "    -S FILE       run the ex commands of FILE",
+    "    -s FILE       take Normal mode keys from FILE",
+    "    -e, -E        ex commands instead of the screen; -s behind it (-es)",
+    "                  leaves out the prompt and all messages",
+    "    -v            the screen, also for ex",
+    "    -R, --readonly   :w needs a !       -m, -M   no writing; no changes",
+    "    -b, --binary     keep every byte; without it the screen refuses files",
+    "                     that contain NUL bytes",
+    "    -N, -C        'nocompatible' or 'compatible' (the default)",
+    "    -Z            no shell commands",
+    "    -u FILE, --clean, -i FILE, -n, -T TERM   taken; no startup file, viminfo",
+    "                  or swap file is ever used, except a FILE of -u",
+    "    --ex          run -c commands and the ex script of -s, then stop;",
+    "                  messages go to standard error",
+    "    --help, --version",
     "",
-    "Modes: NORMAL (default), INSERT (i/a/A/o/O), COMMAND (:), VISUAL (v).",
-    "Commands: h j k l, w, b, 0, $, G, [N]G,",
-    "          i a A o O x dd yy p P, /pattern, n N,",
-    "          u (undo), Ctrl-R (redo), . (repeat),",
-    "          counts on h j k l x dd yy p P u Ctrl-R . (3dd, d3d),",
-    "          :w :q :wq :q! :w PATH, :e :r :file,",
-    "          :set nu, :set nonu, :N, :$,",
-    "          :[range]d[elete] [N] (ranges N . $ % +N -N),",
-    "          :u[ndo], :red[o].",
-    "",
-    "Deferred: macros, marks, named registers, :substitute regex, syntax",
-    "highlighting, plugins, complex motions (f/t/i-obj/a-obj).",
+    "Keys: h j k l w b 0 $ G i a A o O x dd yy p P cw J u Ctrl-R . v",
+    "      /pattern n N ZZ ZQ and : for ex commands; most take a count.",
+    "Ex commands (with ranges of numbers, . $ % 'm /re/ ?re? + - , ;):",
+    "      s & ~ g v d m t co y pu j > < a i c p nu l = z k ma u red norm",
+    "      r w e f n N prev rew la wn x wq q wa qa wqa xa cq up sav args argdo",
+    "      ! r! w! sort retab ce ri le set reg marks ju normal so exe if sil",
+    "Regular expressions are those of vim, with \\v \\V \\m \\M, \\{n,m}, \\{-},",
+    "lookaround, \\zs, \\ze and the classes such as \\s \\w \\d.",
     (char *) NULL
 };
 
-#ifndef BASHVI_STANDALONE
 struct builtin vi_struct = {
     "vi",
     vi_builtin,
     BUILTIN_ENABLED,
     vi_doc,
-    "vi [--keys KEYFILE] [FILE]",
+    "vi [OPTION]... [+CMD] [FILE]...",
     0
 };
-#endif
-
-#ifdef BASHVI_STANDALONE
-int
-main (int argc, char **argv)
-{
-    if (argc > 1 && strcmp (argv[1], "selftest") == 0)
-        return bv_selftest ();
-    if (argc > 2 && strcmp (argv[1], "streaming-probe") == 0)
-        return bv_streaming_probe (argv[2]) == 0 ? 0 : 1;
-    if (argc > 2 && strcmp (argv[1], "--keys") == 0) {
-        int kfd = open (argv[2], O_RDONLY);
-        if (kfd < 0) {
-            fprintf (stderr, "vi: open(%s): %s\n",
-                     argv[2], strerror (errno));
-            return 1;
-        }
-        const char *target = argc > 3 ? argv[3] : NULL;
-        bv_reset_state ();
-        int rc = bv_drive_from_fd (target, kfd);
-        close (kfd);
-        bv_reset_state ();
-        return rc;
-    }
-    return 0;
-}
-#endif

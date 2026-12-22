@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "view",
+  "reference": "The expected output was recorded from Debian 13's vim.tiny 9.1.",
+  "coverage": [
+    "view -es with commands of -c and standard input, and what the readonly option stops."
+  ],
+  "exclusions": [
+    "The screen needs a terminal. ex.json has the commands themselves."
+  ],
+  "cases": [
+    {
+      "id": "readonly",
+      "kind": "contract",
+      "purpose": "A view of a file writes only with a !.",
+      "script": "set +e\nexec 2>/dev/null\ns() { IFS= read -r -d '' x < \"$1\"; printf '%s=%q\\n' \"$1\" \"$x\"; }\nt() { printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f; }\nn() { printf 'rc:%s\\n' \"$?\"; }\nt\nview -es -c '1p' -c 'set ro?' -c 'q' f; n\nview -es -c '1d' -c 'q' f; n\nview -es -c '1d' -c 'w' -c 'q!' f; n; s f\nview -es -c '1d' -c 'w! o' -c 'w!' -c 'q' f; n; s o; s f\nview -e -s f <<'E'\ng/o/p\n/f/=\ns/i/I/|w >> o\nq!\nE\nn; s o\nvi -R -es -c 'w!|x' f; n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "one\n  readonly\nrc:0\nrc:1\nrc:1\nf=$'one\\ntwo\\nthree\\nfour\\nfive\\n'\nrc:0\no=$'two\\nthree\\nfour\\nfive\\n'\nf=$'two\\nthree\\nfour\\nfive\\n'\ntwo\nfour\nrc:1\no=$'two\\nthree\\nfour\\nfive\\n'\nrc:0\n",
+      "stderr": "empty"
+    }
+  ]
+}

@@ -162,10 +162,10 @@ def ex_case(d, name, data, cmds, want, rc=0, err=None, compare=True, script=Fals
     if script:
         (d / (name + '.ex')).write_text(''.join(c + '\n' for c in cmds)
                                         + f'w {out}\nq!\n')
-        p = shell('vi %s-s "$1" "$2"' % ('-b ' if binary_mode else ''),
+        p = shell('vi %s--ex -s "$1" "$2"' % ('-b ' if binary_mode else ''),
                   d / (name + '.ex'), f, rc=rc)
     else:
-        argv = ['-b'] if binary_mode else []
+        argv = ['--ex'] + (['-b'] if binary_mode else [])
         for c in cmds:
             argv += ['-c', c]
         p = shell('vi "$@"', *argv, '-c', f'w {out}', '-c', 'q!', f, rc=rc)
@@ -334,7 +334,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ex_case(d, 'ex-empty-d', b'', ['d'], b'')
     ex_case(d, 'ex-undo', abc, ['$d', '$d', 'undo'], b'a\nb\nc\n')
     ex_case(d, 'ex-undo-redo', abc, ['$d', '$d', 'u', 'u', 'redo'], b'a\nb\nc\n')
-    ex_case(d, 'ex-goto-past-end', abc, ['99', 'd'], b'a\nb\nc\n')
+    ex_case(d, 'ex-goto-past-end', abc, ['99'], abc, rc=1, err=b'E16: Invalid range')
     ex_case(d, 'ex-binary-d', blob, ['$d'], b'\x00\x01\n\xff\xfe\n', binary_mode=True)
     ex_case(d, 'ex-binary-refused', blob, ['$d'], None, rc=1, compare=False)
     # Invalid ranges fail, change nothing, and set the exit status.
@@ -345,9 +345,9 @@ with tempfile.TemporaryDirectory() as tmp:
     ex_case(d, 'ex-trailing', abc, ['d x y'], abc, rc=1, err=b'E488: Trailing characters')
     ex_case(d, 'ex-register', abc, ['d x'], b'b\nc\nd\n')
     ex_case(d, 'ex-register-count', abc, ['2d a 2'], b'a\nd\n')
-    # vi rejects a range on :w rather than silently writing every line.
+    # A part of the text goes to the file itself only with a !.
     ex_case(d, 'ex-range-on-write', abc, ['1,2w'], abc, rc=1,
-            err=b'E481: No range allowed', compare=False)
+            err=b'E140: Use ! to write partial buffer', compare=False)
     ex_case(d, 'ex-negative', abc, ['1-5d'], abc, rc=1, err=b'E16: Invalid range')
     ex_case(d, 'ex-script-d', abc, ['$', 'd', 'd'], b'a\nb\n', script=True)
 
@@ -377,8 +377,8 @@ for i in 1 2 3; do
   printf 'a\\nb\\nc\\nd\\n' > "$2"; printf 'a\\nb\\nc\\nd\\n' > "$4"
   vi --keys "$1" "$2"; vi --keys "$3" "$4"
 done
-vi -c '$d' -c "w $5" -c 'q!' "$4"
-vi -c 'd 0' "$4" 2>/dev/null && exit 9
+vi --ex -c '$d' -c "w $5" -c 'q!' "$4"
+vi --ex -c 'd 0' "$4" 2>/dev/null && exit 9
 fds; after=$fd_count
 [[ $before == "$after" ]] || { echo "fd leak $before $after"; exit 8; }
 type -t vi
@@ -394,22 +394,23 @@ type -t vi
     (ro / 'f').write_bytes(abc)
     if os.geteuid() != 0:
         ro.chmod(0o555)
-        p = shell('vi -c "\\$d" -c "w" -c "q!" "$1"', ro / 'f', rc=1)
-        assert b'E212: write failed' in p.stderr, p.stderr
+        (ro / 'f').chmod(0o444)
+        p = shell('vi --ex -c "\\$d" -c "w" -c "q!" "$1"', ro / 'f', rc=1)
+        assert b'E45: ' in p.stderr, p.stderr
         ro.chmod(0o755)
         assert sorted(x.name for x in ro.iterdir()) == ['f'] and (ro / 'f').read_bytes() == abc
     else:
         skipped += 1
-    p = shell('vi -c "\\$d" -c "w $1/missing/out" "$2"', d, d / 'r2.txt', rc=1)
-    assert b'E212: write failed' in p.stderr, p.stderr
+    p = shell('vi --ex -c "\\$d" -c "w $1/missing/out" "$2"', d, d / 'r2.txt', rc=1)
+    assert b"E212: Can't open file for writing" in p.stderr, p.stderr
     assert not list(d.glob('missing*')) and not list(d.glob('*.tmp.*'))
 
     # --- usage errors ---
     shell('vi --keys', rc=2)
     shell('vi --keys "$1"', d / 'no-such-keys', rc=1)
-    shell('vi -c', rc=2)
-    p = shell('vi ' + ' '.join(['-c 1'] * 17) + ' "$1"', d / 'r2.txt', rc=2)
-    assert b'too many' in p.stderr, p.stderr
+    shell('vi -c', rc=1)
+    p = shell('vi ' + ' '.join(['-c 1'] * 11) + ' "$1"', d / 'r2.txt', rc=1)
+    assert b'Too many' in p.stderr, p.stderr
     (d / 'nul').write_bytes(b'a\0b\n')
     shell('vi --keys "$1" "$2"', d / 'r2.keys', d / 'nul', rc=1)
 

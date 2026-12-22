@@ -8,6 +8,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - `sqlite3` runs SQL and dot commands, imports delimited files and exports or backs up databases. The `sqlite` handle interface stays available.
+- Commands `ex` and `view`, and `vi -e`, `-s`, `-es`, `-c`, `+CMD`, `-S`, `-R` and the other options of Debian's vim.tiny: scripts edit files with ex commands from the command line or standard input. `ZZ` and `ZQ` leave the screen editor, which knows all these commands behind `:`. The older batch mode is `vi --ex`.
 - `openssl s_client` connects with TLS 1.2 or 1.3, displays the peer chain and checks certificates with the same rules as `openssl verify`.
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
 - `tar -T`, `--files-from` and `-X` read file lists and exclusions. Append and update accept NUL-separated names from standard input.

@@ -49,7 +49,7 @@ def check(d, name, data, keys, expected, ex=None, binary=False):
         output.unlink()
         script = d / "ex"
         script.write_text("\n".join([*ex, f"w {output}", "q!", ""]))
-        shell('vi "$@"', *(["-b"] if binary else []), "-s", script, src)
+        shell('vi "$@"', *(["-b"] if binary else []), "--ex", "-s", script, src)
         assert output.read_bytes() == expected, (name, "ex", output.read_bytes(), expected)
     output.unlink()
     keyfile.write_bytes(keys + b":w! " + bytes(output) + b"\r:q!\r")
@@ -136,9 +136,9 @@ fds() { local f; nfd=0; for f in /proc/$$/fd/*; do nfd=$((nfd+1)); done; }
 fds; before=$nfd
 for ((i=0;i<20;i++)); do
     vi --keys "$1" "$2" && exit 9
-    vi -c '$d' -c "w $3" -c 'q!' "$2" 2>/dev/null && exit 10
+    vi --ex -c '$d' -c "w $3" -c 'q!' "$2" 2>/dev/null && exit 10
 done
-vi -c '$d' -c "w $4" -c 'q!' "$2" || exit 11
+vi --ex -c '$d' -c "w $4" -c 'q!' "$2" || exit 11
 fds
 [[ $before == "$nfd" ]] || exit 12
 type -t vi
@@ -154,9 +154,9 @@ type -t vi
     p = shell(r'''
 trap '' XFSZ
 ulimit -f 1
-vi -c '$d' -c 'w' -c 'q!' "$1"
+vi --ex -c '$d' -c 'w' -c 'q!' "$1"
 ''', src, rc=1)
-    assert b"E212: write failed" in p.stderr, p.stderr
+    assert b"E514: Write error" in p.stderr, p.stderr
     assert src.read_bytes() == b"long line\n" * 1000
     assert not list(d.glob("*.tmp.*"))
 

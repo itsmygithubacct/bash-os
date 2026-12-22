@@ -62,7 +62,7 @@ newline counts, instead of reading the file one byte at a time through
 
 ## Reference comparison
 
-`tests/opus-vi-dd.py` runs 109 checks (97 compared with nvim) through the
+`tests/opus-vi-dd.py` runs 151 checks (135 compared with nvim) through the
 production builtin, with an empty PATH. Each written file is checked against
 a fixed expected value. When nvim is installed, each case is also typed into
 an **interactive nvim on a private PTY**, started with
@@ -83,7 +83,7 @@ Cases deliberately not compared, each with the reason in the test:
 * typing into the emptied buffer: vi writes `y`, nvim writes `y\n` (nvim keeps
   an end-of-line flag);
 * `:3,2d`: nvim prompts to swap the range;
-* `:1,2w`: nvim writes those lines, this vi rejects the range with `E481`.
+* `:1,2w`: nvim writes those lines, this vi asks for a `!` with `E140`.
 
 ## Measurements
 

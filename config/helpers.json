@@ -223,6 +223,22 @@
         "_bl_key"
       ]
     },
+    "ex": {
+      "helpers": [
+        "_bl_key"
+      ],
+      "requires": [
+        "vi"
+      ]
+    },
+    "view": {
+      "helpers": [
+        "_bl_key"
+      ],
+      "requires": [
+        "vi"
+      ]
+    },
     "vt": {
       "helpers": [
         "_libgrapheme"
