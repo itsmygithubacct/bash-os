@@ -562,6 +562,8 @@ int pki_privkey_build_rsa(ssh_key key,
     if (key->pk == NULL) {
         return SSH_ERROR;
     }
+    /* It is freed when the numbers of the key are refused. */
+    mbedtls_pk_init(key->pk);
 
     rc = bssh_mbed4_rsa_private_der_from_mpints(n, e, d, p, q,
                                                 der, sizeof(der), &der_len);
@@ -586,6 +588,8 @@ int pki_pubkey_build_rsa(ssh_key key, ssh_string e, ssh_string n)
     if (key->pk == NULL) {
         return SSH_ERROR;
     }
+    /* It is freed when the numbers of the key are refused. */
+    mbedtls_pk_init(key->pk);
 
     rc = bssh_mbed4_rsa_public_der_from_mpints(e, n, der, sizeof(der), &der_len);
     if (rc == 0) {
