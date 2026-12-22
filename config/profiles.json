@@ -239,6 +239,8 @@
       "make",
       "openssl",
       "logger",
+      "e2label",
+      "dumpe2fs",
       "lsmod",
       "kmod",
       "modinfo",

@@ -798,6 +798,16 @@
         "-llzma"
       ]
     },
+    "dumpe2fs": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
+    "e2label": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
     "nstat": {
       "libs": [
         "-lm"
