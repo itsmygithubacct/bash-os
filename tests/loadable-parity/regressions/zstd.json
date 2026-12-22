@@ -19,7 +19,8 @@
     "--no-content-size acceptance, independent frame-header flag inspection and decoded bytes for named, stdin and empty inputs.",
     "Round 134 a3-008 and a3-033: the overwrite and concatenation questions, targets of every kind, -r with one output, and the messages for damaged input.",
     "Default modes when alternating zstd, unzstd and zstdcat.",
-    "Read one frame at a time, including mixed codecs, short headers, checksums and truncation."
+    "Read one frame at a time, including mixed codecs, short headers, checksums and truncation.",
+    "Apply the checksum switch to native frames during testing and decompression."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -478,7 +479,12 @@
       "id": "command-name-defaults",
       "kind": "parity",
       "purpose": "Both decoder names select decompression, then plain zstd compresses again. Compare the decoded bytes.",
-      "requires": ["zstd", "unzstd", "zstdcat", "rm"],
+      "requires": [
+        "zstd",
+        "unzstd",
+        "zstdcat",
+        "rm"
+      ],
       "script": "printf 'one\\ntwo\\n' | zstd -q > data.zst\nunzstd -c data.zst\nzstdcat data.zst\nprintf 'three\\n' | zstd -q | zstdcat\nrm data.zst",
       "expected_status": 0,
       "stderr": "empty"
@@ -542,6 +548,19 @@
         "cat"
       ],
       "script": "for fmt in gzip xz lzma lz4 zstd; do\n  printf 'first %s\\nhit %s\\n' \"$fmt\" \"$fmt\" | /usr/bin/zstd -qc --format=\"$fmt\" > \"$fmt\"\ndone\n{ cat xz; printf 'tail'; } > mixed\nzstd --test --pass-through mixed gzip\nzstd -dt --pass-through mixed\nzstd -dcft mixed",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "ignore-native-checksum",
+      "kind": "parity",
+      "purpose": "Verify option order on a bad content checksum, a mixed stream and an invalid gzip trailer.",
+      "requires": [
+        "zstd",
+        "cat",
+        "head"
+      ],
+      "script": "printf hello | /usr/bin/zstd -qc > good\n{ head -c -1 good; printf '\\x00'; } > bad\nprintf foreign | /usr/bin/zstd -qc --format=gzip > gzip\n{ head -c -1 gzip; printf '\\x01'; } > damaged\ncat gzip bad gzip > mixed\nzstd -dc --no-check mixed\nzstd -t --no-check mixed\ns=0; zstd -dc --no-check -C mixed || s=$?; echo \"$s\"\ns=0; zstd --test --no-check damaged || s=$?; echo \"$s\"\nzstd --no-check --check -t bad",
       "expected_status": 1,
       "stderr": "exact"
     }

@@ -84,6 +84,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd --no-check` skips Zstandard content checksums during decompression and integrity tests. It keeps checking gzip, xz and lz4 data.
 - `zstd -d`, `-t`, `zstdcat` and `zstdgrep` read concatenated gzip, xz, lzma, lz4 and zstd frames in any order and report the failing decoder on damaged input.
 - When joining or deleting tar members, a failed read or write leaves the archive intact. `tar -A` keeps the end blocks of each input archive for `tar -i`.
 - `diff -y` shows changes that `-B` or `-I` ignores among the common lines, `diff -y DIR DIR` shows the files of a directory compared with itself, and `diff -r -- A B` keeps the `--` in its header lines, as GNU diff does.

@@ -538,6 +538,8 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
           while (log < 31 && ((size_t) 2 << log) <= limit) log++;
           r = zs.DCtx_setParameter (ds, ZSTD_d_windowLogMax, log);
         }
+      if (!zs.isError (r) && !check)
+        r = zs.DCtx_setParameter (ds, ZSTD_d_forceIgnoreChecksum, ZSTD_d_ignoreChecksum);
       if (!zs.isError (r) && zs_dict)
         r = zs_prefix ? zs.DCtx_refPrefix (ds, zs_dict, zs_dict_size)
                       : zs.DCtx_loadDictionary (ds, zs_dict, zs_dict_size);
@@ -1397,7 +1399,7 @@ zs_help (void)
           "  --patch-from=REF  use REF as the text to refer to\n"
           "  --long[=#], --zstd=..., -T#, -M#\n"
           "                    window, parameters, threads and memory limit\n"
-          "  -C, --[no-]check  add a checksum (the default)\n"
+          "  -C, --[no-]check  write or verify zstd checksums\n"
           "  -q, -v            fewer or more messages\n"
           "  -h, --help        this help\n"
           "  -V, --version     the version\n", zs_name);
@@ -1941,7 +1943,7 @@ char *zstd_doc[] = {
   "  -t, --test   decode each FILE and discard the output",
   "  -l, --list   print a table of the frames in each FILE",
   "  -r           compress (or with -d decompress) the files below a directory",
-  "  -C, --[no-]check  record a content checksum (the default)",
+  "  -C, --[no-]check  write or verify zstd checksums (the default)",
   "  -MLIMIT, --memory=LIMIT  decode no window larger than LIMIT bytes",
   "               (K and M suffixes; 128M by default, 2^N with --long=N)",
   "  --long[=N]  compress with long-distance matching over a 2^N window",
