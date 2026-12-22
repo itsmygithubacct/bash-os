@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "lzcmp",
+  "reference": "Parity cases run the same script under system Bash and Debian lzcmp.",
+  "coverage": [
+    "Two files, one file, plain files, options, and damaged or missing input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
+  ],
+  "cases": [
+    {
+      "id": "lzcmp-files",
+      "kind": "parity",
+      "purpose": "lzcmp compares compressed and plain files, one file with its uncompressed name, and passes options to cmp.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nr lzcmp a.xz b.xz\nr lzcmp a.xz a.xz\nr lzcmp a.xz b\nr lzcmp a b.xz\nr lzcmp a b\nr lzcmp a.xz\ncp b a\nr lzcmp a.xz\nrm a\nr lzcmp a.xz 2>&1\nr lzcmp -s a.xz b.xz\nr lzcmp -l a.xz b.xz\nr lzcmp - b.xz < a.xz\nr lzcmp a.xz - < b\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzcmp",
+        "xz",
+        "cmp"
+      ]
+    },
+    {
+      "id": "lzcmp-errors",
+      "kind": "parity",
+      "purpose": "Missing operands, too many, a missing file, an unknown suffix and damaged input set the status.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nfor a in '' 'nofile a.xz' 'a.xz nofile' 'a.xz b.xz a.xz' 'pats'; do s=0; lzcmp $a >/dev/null 2>&1 || s=$?; echo \"$a:$s\"; done\nhead -c 40 a.xz > cut.xz\ns=0; lzcmp cut.xz a.xz >/dev/null 2>&1 || s=$?; echo \"cut:$s\"\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzcmp",
+        "xz",
+        "head"
+      ]
+    }
+  ]
+}

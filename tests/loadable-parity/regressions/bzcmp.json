@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "bzcmp",
+  "reference": "Parity cases run the same script under system Bash and Debian bzcmp.",
+  "coverage": [
+    "Two files, one file, plain files, options, and damaged or missing input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
+  ],
+  "cases": [
+    {
+      "id": "bzcmp-files",
+      "kind": "parity",
+      "purpose": "bzcmp compares compressed and plain files, one file with its uncompressed name, and passes options to cmp.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; sed \"s|/[^ ]*/[^ ]*|TEMP|\" err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nbzip2 -c a > a.bz2\nbzip2 -c b > b.bz2\nprintf 'b\\nfoo\\n' > pats\nr bzcmp a.bz2 b.bz2 | sed \"s|/[^ ]*/[^ ]*|TEMP|\"\nr bzcmp a.bz2 a.bz2\nr bzcmp a.bz2 b\nr bzcmp a b.bz2\nr bzcmp a b\nbzcmp a.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\ncp b a\nbzcmp a.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\nrm a\nbzcmp a.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\nr bzcmp -s a.bz2 b.bz2\nrm -f *.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzcmp",
+        "bzip2",
+        "cmp"
+      ]
+    },
+    {
+      "id": "bzcmp-errors",
+      "kind": "parity",
+      "purpose": "Missing operands, too many, a missing file, an unknown suffix and damaged input set the status.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nbzip2 -c a > a.bz2\nbzip2 -c b > b.bz2\nprintf 'b\\nfoo\\n' > pats\nfor a in '' 'nofile a.bz2' 'a.bz2 nofile' 'a.bz2 b.bz2 a.bz2'; do s=0; bzcmp $a >/dev/null 2>&1 || s=$?; echo \"$a:$s\"; done\nhead -c 40 a.bz2 > cut.bz2\ns=0; bzcmp cut.bz2 a.bz2 >/dev/null 2>&1 || s=$?; echo \"cut:$s\"\nrm -f *.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzcmp",
+        "bzip2",
+        "head"
+      ]
+    }
+  ]
+}

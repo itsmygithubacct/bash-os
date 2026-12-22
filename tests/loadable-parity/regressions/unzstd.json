@@ -6,8 +6,7 @@
     "unzstd -c writes the original bytes of a zstd stream and leaves the compressed file in place."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "zstdcat and file replacement are not part of this case."
+    "Help and usage text is not compared: it is written for bash-os."
   ],
   "cases": [
     {

@@ -3,11 +3,12 @@
   "loadable": "pzstd",
   "reference": "Parity cases run the same script under system Bash and Debian pzstd. pzstd -c writes a zstd frame that zstd -d reads back.",
   "coverage": [
-    "pzstd -c compresses a short stream and zstd -d restores the bytes."
+    "pzstd -c compresses a short stream and zstd -d restores the bytes.",
+    "Options, messages, reports, several files and -p."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Thread count is not part of this case."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Compressed bytes of large files depend on the version of libzstd."
   ],
   "cases": [
     {
@@ -20,6 +21,19 @@
       "requires": [
         "pzstd",
         "zstd"
+      ]
+    },
+    {
+      "id": "pzstd-options",
+      "kind": "parity",
+      "purpose": "pzstd has the options, reports and messages of Debian.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nr pzstd -kc a >/dev/null\nr pzstd -k a\nr pzstd -dc a.zst\nr pzstd -t a.zst\nr pzstd -kf a b\nr pzstd -v -kf a\nr pzstd -o x a b\nr pzstd -o x a\nzstd -dc x\nr pzstd -d b\nr pzstd -dc b\nr pzstd nofile\nr pzstd -22 a\nr pzstd -Z\nr pzstd -s 1 a\nr pzstd -b a\nr pzstd -D a b\nr pzstd -p x a\nr pzstd -p 0 a\nr pzstd -p\npzstd -p 3 < a | zstd -dc\nr pzstd --rm -qf b\nls\nrm -f *.zst x\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "pzstd",
+        "zstd",
+        "ls"
       ]
     }
   ]

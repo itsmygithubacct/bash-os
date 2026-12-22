@@ -3,11 +3,11 @@
   "loadable": "lz4c",
   "reference": "Parity cases run the same script under system Bash and Debian lz4c. lz4c -c writes an LZ4 frame that lz4 -d reads back.",
   "coverage": [
-    "lz4c -c compresses a short stream and lz4 -d restores the bytes."
+    "lz4c -c compresses a short stream and lz4 -d restores the bytes.",
+    "The older options -c0, -c1, -c2, -hc and -y."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "File replacement is not part of this case."
+    "Help and usage text is not compared: it is written for bash-os."
   ],
   "cases": [
     {
@@ -20,6 +20,19 @@
       "requires": [
         "lz4c",
         "lz4"
+      ]
+    },
+    {
+      "id": "lz4c-legacy",
+      "kind": "parity",
+      "purpose": "The options of the first versions set the level or replace the output.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nfor o in -c0 -c1 -c2; do lz4c $o a - < /dev/null | lz4 -dc; done\nlz4c -hc a - | lz4 -dc\nprintf old > o.lz4\nr lz4c -y a o.lz4 | tail -n 1\nlz4 -dc o.lz4\nrm -f o.lz4\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lz4c",
+        "lz4",
+        "tail"
       ]
     }
   ]

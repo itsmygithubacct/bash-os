@@ -12,8 +12,10 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `b2sum` | BLAKE2b checksums with configurable digest length, tagged output and verification. |
 | `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum` | Files or stdin; text/binary markers, `--tag`, `-z`, escaped filenames, and `-c` verification of GNU and BSD checksum files. Check mode supports `--quiet`, `--status`, `--warn`, `--strict`, and `--ignore-missing`. |
 | `gzip`, `gunzip`, `uncompress` | File compression/decompression and stdin/stdout filters; `-c`, `-d`, `-k`, `-f`, `-t`, `-n`, `-q`, `-1` through `-9`, and `-S`. Checks CRCs and truncation and decodes concatenated members. File output is published only after a complete stream; failed decompression retains its input. `gunzip` and `uncompress` are `gzip -d`. |
-| `bzip2`, `bunzip2`, `bzcat` | Compress and decompress files or standard input. `-d` decompresses, `-c` writes to standard output, `-k` keeps the input, `-f` replaces an existing output, and `-t` tests a stream. `-1` through `-9` select the block size. A file becomes `FILE.bz2`; `FILE.tbz2` decompresses to `FILE.tar`. `bunzip2` is `bzip2 -d`. `bzcat` writes the bytes to standard output and leaves the file in place. |
-| `xz`, `unxz`, `xzcat` | Compress and decompress files or standard input. `-d` decompresses, `-c` writes to standard output, `-k` keeps the input, `-f` replaces an existing output, and `-t` tests a stream. `-0` through `-9` select the level. A file becomes `FILE.xz`; `FILE.txz` decompresses to `FILE.tar`. `unxz` is `xz -d`. `xzcat` writes the bytes to standard output and leaves the file in place. |
+| `bzip2`, `bunzip2`, `bzcat` | Compress and decompress files or standard input with the options of Debian's bzip2, its reports for `-v` and `-t`, and its statuses. Every stream of a file is decompressed. A file becomes `FILE.bz2`; `FILE.tbz2` decompresses to `FILE.tar`. The output replaces an existing file only when it is complete, so `bzip2 -df` keeps that file when decompression fails. |
+| `xz`, `unxz`, `xzcat`, `lzma`, `unlzma`, `lzcat` | Compress and decompress files or standard input with the options of Debian's xz: levels, threads, checks, formats, filter chains, memory limits, `-l` with `-v` and `--robot`, `--files` and `--suffix`. `XZ_DEFAULTS` and `XZ_OPT` are read. `.xz`, `.lzma` and `.lz` files are decompressed. `--block-list` is refused, `--flush-timeout` and `--no-sparse` are accepted without effect. |
+| `zgrep`, `xzgrep`, `lzgrep`, `bzgrep`, `zstdgrep`, and the `e` and `f` names of the first four | Search compressed files with the options of `grep`. Files that are not compressed are searched as they are. `bzgrep` takes several `-e` options and an empty pattern, which Debian's script does not handle. |
+| `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff`, `bzcmp` | Compare compressed files with `diff` or `cmp` and their options. With one file, compare it with the file of the same name without the suffix. |
 | `tar` | Create, list, and extract ustar/PAX archives; `-c`, `-t`, `-x`, `-f`, `-C`, `-z`, `-v`, `-O`, `-p`, `--strip-components`, and `--no-recursion`. Supports traditional `tar cf archive files` syntax. `-C` affects member paths and restores the caller's working directory on success and failure. |
 
 `bashbase64` keeps its original unwrapped encoding default and extended
@@ -86,7 +88,7 @@ operations and enabled rendering of unobserved flag bits remain unqualified.
 `zstdcat` now follows the zstd alias's forced pass-through and default-stdin
 behavior within the [supported decoder subset](zstd.md). `unzstd` is `zstd -d`.
 It writes a named file back and keeps the compressed input unless asked to
-remove it. `-c` writes standard output. `zstdmt` compresses like `zstd`. `pzstd` compresses like `zstd`. `lz4c` compresses and decompresses like `lz4`.
+remove it. `-c` writes standard output. `zstdmt` compresses like `zstd`. `pzstd` writes the frames of Debian's pzstd, one after the other on one thread; `-p` chooses their size. `lz4c` compresses and decompresses like `lz4`.
 
 `column` preserves ragged-row padding and accepts zero output width. `colrm`
 counts display columns, including tabs, backspaces and wide characters;

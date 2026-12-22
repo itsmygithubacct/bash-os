@@ -17,7 +17,8 @@
     "G39-G41: leading '/' removal and -P, uname/gname in headers, --exclude/--wildcards on extract, -S sparse members, --acls, --transform, --delete and --to-command, against GNU tar.",
     "G111: -g/--listed-incremental level-0 and increments (GNU snapshot format 2, dumpdir members, renamed and swapped directories, deletion on -g /dev/null extraction), GNU-made incremental archives, -N/--newer/--after-date/--newer-mtime on create and list, and the incremental option diagnostics.",
     "Pass 9 (docker suite AN): pass9-ustar-record-bytes; pass9-errors",
-    "Round 134 a3: -j and recognized bzip2 and gzip files, input that is no archive, left-out prefixes, --overwrite in place, --delete without a match, files that shrink or change, quoted names in messages."
+    "Round 134 a3: -j and recognized bzip2 and gzip files, input that is no archive, left-out prefixes, --overwrite in place, --delete without a match, files that shrink or change, quoted names in messages.",
+    "-I PROG, --no-auto-compress, the .tlz suffix, and a compressed archive on standard input."
   ],
   "exclusions": [
     "Append/update, sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
@@ -1447,6 +1448,20 @@
       "expected_status": 0,
       "stdout": "",
       "stderr": "empty"
+    },
+    {
+      "id": "tar-compress-program-short",
+      "kind": "parity",
+      "purpose": "tar -I runs a program, --no-auto-compress undoes -a, .tlz is compressed, and a compressed archive on standard input needs its option.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\ntar -I xz -cf x.txz a\nxz -dc x.txz | tar -t\nr tar -I xz -tf x.txz\nr tar -I\ntar -caf y.tlz a\nxz -t y.tlz\ntar --auto-compress --no-auto-compress -cf z.tgz a\ntar -tf z.tgz\ntar -czf w.tgz a\nr tar -tf - < w.tgz\nr tar -t < w.tgz\ncat x.txz | r tar -xf -\nr tar -tzf - < w.tgz\nrm -f *.t?z\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "tar",
+        "xz",
+        "gzip",
+        "cat"
+      ]
     }
   ]
 }

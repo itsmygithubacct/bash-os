@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "lzegrep",
+  "reference": "Parity cases run the same script under system Bash and Debian lzegrep.",
+  "coverage": [
+    "Matching options, several files, file names, context, standard input and uncompressed files.",
+    "Statuses for no pattern, a refused option, a missing file and damaged input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
+  ],
+  "cases": [
+    {
+      "id": "lzegrep-options",
+      "kind": "parity",
+      "purpose": "lzegrep takes the options of grep, several files, uncompressed files and standard input, and names the file of each line.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nprintf 'a.c\\naXc\\n' > d\nxz -c d > d.xz\nr lzegrep '^a+$' a.xz\nr lzegrep '^a+$' a.xz b.xz d.xz\nr lzegrep -n o a.xz b.xz\nr lzegrep -c a a.xz b.xz\nr lzegrep -l foo a.xz b.xz d.xz\nr lzegrep -i -m 1 AA a.xz\nr lzegrep -A 1 aa a.xz b.xz\nr lzegrep -v a a.xz\nr lzegrep -h aa a.xz b.xz\nr lzegrep -q nothing a.xz\nr lzegrep -f pats a.xz\nr lzegrep foo a b.xz\nr lzegrep -H foo a.xz\nlzegrep foo < a.xz\necho end\nr lzegrep -L foo a.xz d.xz\nr lzegrep -e aa -e baz a.xz b.xz\nr lzegrep -5i AA a.xz\nr lzegrep -ni AA a.xz -c\nr lzegrep -- -x a.xz\nr lzegrep foo - < a.xz\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzegrep",
+        "xz"
+      ]
+    },
+    {
+      "id": "lzegrep-errors",
+      "kind": "parity",
+      "purpose": "No pattern, refused options, a missing file and a file that is cut short set the status of Debian's lzegrep.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\n{ lzegrep; } >/dev/null 2>&1 || echo \"rc:$?\"\nfor o in -r -d; do lzegrep $o x a.xz 2>/dev/null || echo \"$o:$?\"; done\nlzegrep aa nofile a.xz 2>/dev/null || echo \"rc:$?\"\nhead -c 40 a.xz > cut.xz\nlzegrep -c nothing cut.xz >/dev/null 2>&1 || echo \"rc:$?\"\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzegrep",
+        "xz",
+        "head"
+      ]
+    }
+  ]
+}

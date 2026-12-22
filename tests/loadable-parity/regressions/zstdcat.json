@@ -18,7 +18,8 @@
     "A finite producer splits the four-byte magic across delayed writes; decoder selection must wait for enough bytes and produce the complete decoded payload.",
     "Recheck format at complete frame boundaries, even when the following raw prefix arrives in separate short pipe writes.",
     "Complete standard and skippable magic bytes select strict decoding, even with force pass-through enabled. Incomplete bodies, next-frame headers and skippable payloads fail; later operands are still processed.",
-    "Supported skippable and complete empty frames produce no raw bytes and can precede a normal frame."
+    "Supported skippable and complete empty frames produce no raw bytes and can precede a normal frame.",
+    "-V, a bad option, -t and -o without a report."
   ],
   "exclusions": [
     "A decoder frame advertising a window above the documented 128 MiB limit is deferred because exercising it may allocate more than 128 MiB; the required future VM and independent fixture are specified below.",
@@ -220,6 +221,19 @@
       "script": "printf '%b' '\\x50\\x2a\\x4d\\x18\\x00\\x00\\x00\\x00\\x28\\xb5\\x2f\\xfd\\x20\\x00\\x01\\x00\\x00\\x28\\xb5\\x2f\\xfd\\x20\\x06\\x31\\x00\\x00\\x41\\x6c\\x70\\x68\\x61\\x0a' > in.zst\nzstdcat in.zst\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "zstdcat-quiet",
+      "kind": "parity",
+      "purpose": "zstdcat reports the version, and a summary only with -v.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nzstd -q a\nr zstdcat -V\nr zstdcat -t a.zst\nr zstdcat a.zst -o out\ncat out\nr zstdcat --bogus a.zst\nrm -f a.zst\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstdcat",
+        "zstd",
+        "cat"
+      ]
     }
   ]
 }

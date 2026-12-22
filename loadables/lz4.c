@@ -909,6 +909,13 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
       const char *a = l->word->word;
       if (!all_files && a[0] == '-')
         {
+          if (personality == 3)  /* lz4c keeps the options of its first versions */
+            {
+              if (!strcmp (a, "-c0")) { o.level = 0; continue; }
+              if (!strcmp (a, "-c1")) { o.level = 9; continue; }
+              if (!strcmp (a, "-c2") || !strcmp (a, "-hc")) { o.level = 12; continue; }
+              if (!strcmp (a, "-y")) { o.overwrite = 1; continue; }
+            }
           if (a[1] == 0)
             {
               if (!input) input = LZ_STDIN; else output = LZ_STDOUT;

@@ -3,11 +3,11 @@
   "loadable": "rgrep",
   "reference": "Parity cases run the same script under system Bash and Debian rgrep. rgrep searches a directory tree the way grep -r does.",
   "coverage": [
-    "rgrep prints the path and the matching line under a directory."
+    "rgrep prints the path and the matching line under a directory.",
+    "Messages, which name grep."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Symlinks and binary files are not part of this case."
+    "Help text is not compared."
   ],
   "cases": [
     {
@@ -20,6 +20,18 @@
       "requires": [
         "rgrep",
         "rm"
+      ]
+    },
+    {
+      "id": "rgrep-messages",
+      "kind": "parity",
+      "purpose": "rgrep names grep in messages.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nr rgrep x nofile\nrgrep --bogus x a 2>err || sed -n 1p err\nr rgrep -m x y a\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "rgrep",
+        "head"
       ]
     }
   ]

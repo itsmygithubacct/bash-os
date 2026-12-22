@@ -36,11 +36,13 @@ assert {'ssh','sshd','crypto','sqlite'} <= set(p['server']['names'])
 assert {'nano','ts','hl','tiv','gpu'} <= set(p['desktop']['names'])
 assert not p['shell']['libraries'] and not p['pure']['libraries']
 for profile in ('core', 'device'):
-    libraries = {'-lz', '-lbz2', '-lpthread'}
+    libraries = {'-lz', '-lbz2', '-llzma', '-lpthread'}
     if profile == 'device':
         libraries.add('-lblkid')
     assert set(p[profile]['libraries']) == libraries | {'-lpcre2-8'}
-    assert set(plan('--profile', profile, '--exclude', 'grep')['libraries']) == libraries
+    # The commands that run grep go with it.
+    greps = [n for n in p[profile]['names'] if n.endswith('grep') and n != 'pgrep']
+    assert set(plan('--profile', profile, '--exclude', ','.join(greps))['libraries']) == libraries
 assert set(plan('--include', 'jq')['libraries']) == {'-ljq', '-lonig', '-lm'}
 assert plan('--include', 'blkid')['libraries'] == ['-lblkid']
 assert plan('--include', 'grep')['libraries'] == ['-lpcre2-8']

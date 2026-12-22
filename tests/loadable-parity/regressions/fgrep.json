@@ -3,11 +3,11 @@
   "loadable": "fgrep",
   "reference": "Parity cases run the same script under system Bash and Debian fgrep. fgrep treats the pattern as a fixed string.",
   "coverage": [
-    "fgrep selects the line that contains the pattern as literal text."
+    "fgrep selects the line that contains the pattern as literal text.",
+    "Messages, which name grep."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Extended regular expressions are not part of this case."
+    "Help text is not compared."
   ],
   "cases": [
     {
@@ -19,6 +19,18 @@
       "stderr": "empty",
       "requires": [
         "fgrep"
+      ]
+    },
+    {
+      "id": "fgrep-messages",
+      "kind": "parity",
+      "purpose": "fgrep names grep in messages.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nr fgrep x nofile\nfgrep --bogus x a 2>err || sed -n 1p err\nr fgrep -m x y a\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "fgrep",
+        "head"
       ]
     }
   ]

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "zegrep",
+  "reference": "Parity cases run the same script under system Bash and Debian zegrep.",
+  "coverage": [
+    "Matching options, several files, file names, context, standard input and uncompressed files.",
+    "Statuses for no pattern, a refused option, a missing file and damaged input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
+  ],
+  "cases": [
+    {
+      "id": "zegrep-options",
+      "kind": "parity",
+      "purpose": "zegrep takes the options of grep, several files, uncompressed files and standard input, and names the file of each line.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\ngzip -c a > a.gz\ngzip -c b > b.gz\nprintf 'b\\nfoo\\n' > pats\nprintf 'a.c\\naXc\\n' > d\ngzip -c d > d.gz\nr zegrep '^a+$' a.gz\nr zegrep '^a+$' a.gz b.gz d.gz\nr zegrep -n o a.gz b.gz\nr zegrep -c a a.gz b.gz\nr zegrep -l foo a.gz b.gz d.gz\nr zegrep -i -m 1 AA a.gz\nr zegrep -A 1 aa a.gz b.gz\nr zegrep -v a a.gz\nr zegrep -h aa a.gz b.gz\nr zegrep -q nothing a.gz\nr zegrep -f pats a.gz\nr zegrep foo a b.gz\nr zegrep -H foo a.gz\nzegrep foo < a.gz\necho end\nr zegrep -L foo a.gz d.gz\nr zegrep -e aa -e baz a.gz b.gz\nr zegrep -5i AA a.gz\nr zegrep -ni AA a.gz -c\nr zegrep -- -x a.gz\nr zegrep foo - < a.gz\nrm -f *.gz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zegrep",
+        "gzip"
+      ]
+    },
+    {
+      "id": "zegrep-errors",
+      "kind": "parity",
+      "purpose": "No pattern, refused options, a missing file and a file that is cut short set the status of Debian's zegrep.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\ngzip -c a > a.gz\ngzip -c b > b.gz\nprintf 'b\\nfoo\\n' > pats\n{ zegrep; } >/dev/null 2>&1 || echo \"rc:$?\"\nfor o in -r -d; do zegrep $o x a.gz 2>/dev/null || echo \"$o:$?\"; done\nzegrep aa nofile a.gz 2>/dev/null || echo \"rc:$?\"\nhead -c 40 a.gz > cut.gz\nzegrep -c nothing cut.gz >/dev/null 2>&1 || echo \"rc:$?\"\nrm -f *.gz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zegrep",
+        "gzip",
+        "head"
+      ]
+    }
+  ]
+}

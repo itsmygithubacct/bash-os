@@ -6,8 +6,7 @@
     "zstdmt -c compresses a short stream and zstd -d restores the bytes."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Thread count is not part of this case."
+    "Help and usage text is not compared: it is written for bash-os."
   ],
   "cases": [
     {

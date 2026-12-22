@@ -70,6 +70,8 @@ static int bg_repeat_anchors = 1;
 #include "loadables.h"
 
 extern char *this_command_name;
+/* The first letter of egrep, fgrep or rgrep when that name was used. */
+static char bg_name;
 #include "text-ctype.h"
 #include "bracket-class.h"
 #include "gnu-longopt.h"
@@ -2696,11 +2698,11 @@ grep_main (WORD_LIST *list)
     int matcher = 0, c;
     /* egrep is grep -E. fgrep is grep -F. A later matcher option conflicts.
        rgrep is grep -r. A later directory action can still replace it. */
-    if (this_command_name && !strcmp (this_command_name, "egrep"))
+    if (bg_name == 'e')
         matcher = 'E';
-    else if (this_command_name && !strcmp (this_command_name, "fgrep"))
+    else if (bg_name == 'f')
         matcher = 'F';
-    if (this_command_name && !strcmp (this_command_name, "rgrep"))
+    if (bg_name == 'r')
     {
         o.rflag = 1;
         o.skip_dirs = 0;
@@ -2953,7 +2955,14 @@ out:
 int
 grep_builtin (WORD_LIST *list)
 {
-    return bos_run_text_command (grep_main, list, 0);
+    /* egrep, fgrep and rgrep are grep, also in messages. */
+    char *name = this_command_name;
+    bg_name = name && (!strcmp (name, "egrep") || !strcmp (name, "fgrep") || !strcmp (name, "rgrep")) ? name[0] : 0;
+    if (bg_name)
+        this_command_name = (char *) "grep";
+    int rc = bos_run_text_command (grep_main, list, 0);
+    this_command_name = name;
+    return rc;
 }
 
 char *grep_doc[] = {

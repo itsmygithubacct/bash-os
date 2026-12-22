@@ -92,6 +92,11 @@ rgrep
 gzip
 gunzip
 uncompress
+zgrep
+zegrep
+zfgrep
+zdiff
+zcmp
 halt
 head
 hexdump
@@ -243,11 +248,19 @@ xargs
 xz
 unxz
 xzcat
+lzma
+unlzma
+lzcat
 xzgrep
 xzegrep
 xzfgrep
 xzdiff
+xzcmp
 lzgrep
+lzegrep
+lzfgrep
+lzdiff
+lzcmp
 zcat
 zstd
 zstdcat
@@ -266,4 +279,5 @@ bzgrep
 bzegrep
 bzfgrep
 bzdiff
+bzcmp
 bzip2recover

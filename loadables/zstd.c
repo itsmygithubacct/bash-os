@@ -1237,14 +1237,40 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
 }
 
 /* An option zstd does not know, with its usage unless -q. */
+static const char *zs_name;     /* the name this was run by, for the usage */
+
+static int
+zs_help (void)
+{
+  printf ("Usage: %s [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n"
+          "Compress or decompress the INPUT files, or standard input when there is none.\n\n"
+          "  -d, --decompress  decompress        -t, --test  check compressed files\n"
+          "  -c, --stdout      write to standard output\n"
+          "  -o OUTPUT         write to OUTPUT\n"
+          "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
+          "  -f, --force       replace outputs and read links\n"
+          "  -k, --keep        keep the input (the default); --rm removes it\n"
+          "  -r                go through directories\n"
+          "  -l, --list        show what compressed files hold\n"
+          "  -D DICT           use a dictionary; --train FILES makes one\n"
+          "  --patch-from=REF  use REF as the text to refer to\n"
+          "  --long[=#], --zstd=..., -T#, -M#\n"
+          "                    window, parameters, threads and memory limit\n"
+          "  -C, --[no-]check  add a checksum (the default)\n"
+          "  -q, -v            fewer or more messages\n"
+          "  -h, --help        this help\n"
+          "  -V, --version     the version\n", zs_name);
+  return fflush (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
 static int
 zs_bad_option (const char *option, int display)
 {
   if (display >= 1) fprintf (stderr, "Incorrect parameter: %s \n", option);
   if (display >= 2)
     fprintf (stderr, "Compress or decompress the INPUT files, or standard input when there is none or it is `-'.\n\n"
-             "Usage: zstd [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n\n"
-             "`zstd --help' lists the options.\n");
+             "Usage: %s [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n\n"
+             "`%s --help' lists the options.\n", zs_name, zs_name);
   return EXECUTION_FAILURE;
 }
 
@@ -1392,7 +1418,9 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
      and returns (r86-a3-001). */
-  int display = 2, benchmark = 0;
+  int display = cat_mode ? 1 : 2, benchmark = 0, threads = 1;
+  zs_name = cat_mode ? "zstdcat" : this_command_name && (!strcmp (this_command_name, "unzstd")
+            || !strcmp (this_command_name, "zstdmt")) ? this_command_name : "zstd";
   unsigned bench_end = 0, bench_seconds = 3;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
@@ -1501,9 +1529,10 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           continue;
         }
       if (strcmp (w, "--verbose") == 0) { verbose++; display++; continue; }
-      /* -V/--version with other options, then exit (r86-a3-001). zstdcat
-         is not the version command. --version=anything is not this option. */
-      if (!cat_mode && strcmp (w, "--version") == 0) return zs_show_version (display);
+      if (strcmp (w, "--help") == 0) return zs_help ();
+      /* -V/--version with other options, then exit (r86-a3-001).
+         --version=anything is not this option. */
+      if (strcmp (w, "--version") == 0) return zs_show_version (display);
       if (strcmp (w, "--train") == 0) { train = 1; continue; }
       if (strncmp (w, "--maxdict=", 10) == 0)
         {
@@ -1541,8 +1570,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'q': o.quiet = 1; display--; break;
           case 'v': verbose++; display++; break;
           case 'V':
-            if (cat_mode) return zs_bad_option ((char[]) { '-', *p, 0 }, display);
             return zs_show_version (display);
+          case 'h': return zs_help ();
           case '0': case '1': case '2': case '3': case '4':
           case '5': case '6': case '7': case '8': case '9':
             {
@@ -1568,6 +1597,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'B':
             /* This build compresses on one thread. The count is accepted
                so -9T2c and -19T0 parse (r86-a3-002). */
+            if (*p == 'T') threads = p[1] >= '0' && p[1] <= '9' ? atoi (p + 1) : 1;
             p = zs_skip_count (p + 1) - 1;
             break;
           case 'D':
@@ -1632,6 +1662,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           || (!o.outname && (nfiles == 0 || (nfiles == 1 && zs_stdin_input)))))
     zs_display = 1;
   if (display >= 3 && !list_mode) zs_welcome ();
+  if (threads != 1 && o.decompress && !o.test && !list_mode && display >= 2)
+    fprintf (stderr, "Warning : decompression does not support multi-threading\n");
   /* As zstd: above 19 without --ultra, or above 22 with it, is lowered
      to that maximum with a warning. */
   if (o.level > (ultra ? 22 : 19))

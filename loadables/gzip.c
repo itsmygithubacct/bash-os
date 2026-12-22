@@ -495,7 +495,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
                     while (read(STDIN_FILENO, &c, 1) == 1 && c != '\n') {}
                 }
                 if (!replace) builtin_error("\tnot overwritten");
-            } else if (!o->quiet) builtin_error("%s already exists;\tnot overwritten", dest);
+            } else builtin_error("%s already exists;\tnot overwritten", dest);
             if (!replace) { rc = 2; goto done; }
         }
         const char *slash = strrchr(dest, '/');
@@ -762,12 +762,10 @@ out:
     return rc;
 }
 
-int gzip_builtin(WORD_LIST *list)
+static int gzip_run(WORD_LIST *list, int decode)
 {
     struct gzip_options o = { .level = 6, .suffix = ".gz", .name = -1 };
-    if (this_command_name && (!strcmp(this_command_name, "gunzip") ||
-                               !strcmp(this_command_name, "uncompress")))
-        o.decode = 1;
+    o.decode = decode;
     struct gzip_list_state ls = { .first = 1 };
     size_t count = 0;
     for (WORD_LIST *p = list; p; p = p->next) count++;
@@ -886,6 +884,17 @@ done:
         }
         rc = 1;
     }
+    return rc;
+}
+
+/* gunzip and uncompress are gzip -d, and messages name gzip for them too. */
+int gzip_builtin(WORD_LIST *list)
+{
+    char *name = this_command_name;
+    int decode = name && (!strcmp(name, "gunzip") || !strcmp(name, "uncompress"));
+    if (decode) this_command_name = (char *)"gzip";
+    int rc = gzip_run(list, decode);
+    this_command_name = name;
     return rc;
 }
 

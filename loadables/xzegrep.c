@@ -1,23 +1,23 @@
 /* SPDX-License-Identifier: MIT */
-/* xzegrep is xzgrep with an extended regular expression. */
+/* xzegrep is xzgrep -E. */
 #include <config.h>
 #include "loadables.h"
 
-extern int bashos_xzgrep_run(WORD_LIST *list, int matcher);
+extern int bashos_zgrep_run (WORD_LIST *list, int xz, int matcher);
 
 int
-xzegrep_builtin(WORD_LIST *list)
+xzegrep_builtin (WORD_LIST *list)
 {
-    return bashos_xzgrep_run(list, 'E');
+    return bashos_zgrep_run (list, 1, 'E');
 }
 
 char *xzegrep_doc[] = {
-    "Search an xz file with an extended regular expression.",
-    "The same as xzgrep, with grep -E. The compressed file is kept.",
-    (char *)NULL
+    "Search the text of compressed files for an extended regular expression.",
+    "The same as xzgrep -E.",
+    (char *) NULL
 };
 
 struct builtin xzegrep_struct = {
     "xzegrep", xzegrep_builtin, BUILTIN_ENABLED, xzegrep_doc,
-    "xzegrep PATTERN FILE", 0
+    "xzegrep [OPTION]... [-e] PATTERN [FILE]...", 0
 };

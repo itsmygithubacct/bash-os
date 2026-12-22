@@ -1,23 +1,23 @@
 /* SPDX-License-Identifier: MIT */
-/* bzfgrep is bzgrep with a fixed string. */
+/* bzfgrep is bzgrep -F. */
 #include <config.h>
 #include "loadables.h"
 
-extern int bashos_bzgrep_run(WORD_LIST *list, int matcher);
+extern int bashos_bzgrep_run (WORD_LIST *list, int matcher);
 
 int
-bzfgrep_builtin(WORD_LIST *list)
+bzfgrep_builtin (WORD_LIST *list)
 {
-    return bashos_bzgrep_run(list, 'F');
+    return bashos_bzgrep_run (list, 'F');
 }
 
 char *bzfgrep_doc[] = {
-    "Search a bzip2 file for a fixed string.",
-    "The same as bzgrep, with grep -F. The compressed file is kept.",
-    (char *)NULL
+    "Search the text of bzip2 files for a fixed string.",
+    "The same as bzgrep -F.",
+    (char *) NULL
 };
 
 struct builtin bzfgrep_struct = {
     "bzfgrep", bzfgrep_builtin, BUILTIN_ENABLED, bzfgrep_doc,
-    "bzfgrep PATTERN FILE", 0
+    "bzfgrep [OPTION]... [-e] PATTERN [FILE]...", 0
 };

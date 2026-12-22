@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "zcmp",
+  "reference": "Parity cases run the same script under system Bash and Debian zcmp.",
+  "coverage": [
+    "Two files, one file, plain files, options, and damaged or missing input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
+  ],
+  "cases": [
+    {
+      "id": "zcmp-files",
+      "kind": "parity",
+      "purpose": "zcmp compares compressed and plain files, one file with its uncompressed name, and passes options to cmp.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\ngzip -c a > a.gz\ngzip -c b > b.gz\nprintf 'b\\nfoo\\n' > pats\nr zcmp a.gz b.gz\nr zcmp a.gz a.gz\nr zcmp a.gz b\nr zcmp a b.gz\nr zcmp a b\nr zcmp a.gz\ncp b a\nr zcmp a.gz\nrm a\nr zcmp a.gz 2>&1\nr zcmp -s a.gz b.gz\nr zcmp -l a.gz b.gz\nr zcmp - b.gz < a.gz\nr zcmp a.gz - < b\nrm -f *.gz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zcmp",
+        "gzip",
+        "cmp"
+      ]
+    },
+    {
+      "id": "zcmp-errors",
+      "kind": "parity",
+      "purpose": "Missing operands, too many, a missing file, an unknown suffix and damaged input set the status.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\ngzip -c a > a.gz\ngzip -c b > b.gz\nprintf 'b\\nfoo\\n' > pats\nfor a in '' 'nofile a.gz' 'a.gz nofile' 'a.gz b.gz a.gz' 'pats'; do s=0; zcmp $a >/dev/null 2>&1 || s=$?; echo \"$a:$s\"; done\nhead -c 40 a.gz > cut.gz\ns=0; zcmp cut.gz a.gz >/dev/null 2>&1 || s=$?; echo \"cut:$s\"\nrm -f *.gz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zcmp",
+        "gzip",
+        "head"
+      ]
+    }
+  ]
+}

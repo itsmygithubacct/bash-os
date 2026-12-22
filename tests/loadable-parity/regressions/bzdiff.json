@@ -1,13 +1,14 @@
 {
   "version": 1,
   "loadable": "bzdiff",
-  "reference": "Parity cases run the same script under system Bash and Debian bzdiff. bzdiff compares the decompressed text of two bzip2 files.",
+  "reference": "Parity cases run the same script under system Bash and Debian bzdiff.",
   "coverage": [
-    "bzdiff prints a line change and exits 1."
+    "bzdiff prints a line change and exits 1.",
+    "Two files, one file, plain files, options, and damaged or missing input."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Options and a single file are not part of this case."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
   ],
   "cases": [
     {
@@ -20,6 +21,32 @@
       "requires": [
         "bzdiff",
         "bzip2"
+      ]
+    },
+    {
+      "id": "bzdiff-files",
+      "kind": "parity",
+      "purpose": "bzdiff compares compressed and plain files, one file with its uncompressed name, and passes options to diff.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; sed \"s|/[^ ]*/[^ ]*|TEMP|\" err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nbzip2 -c a > a.bz2\nbzip2 -c b > b.bz2\nprintf 'b\\nfoo\\n' > pats\nr bzdiff a.bz2 b.bz2\nr bzdiff a.bz2 a.bz2\nr bzdiff a.bz2 b\nr bzdiff a b.bz2\nr bzdiff a b\nbzdiff a.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\ncp b a\nbzdiff a.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\nrm a\nbzdiff a.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\nr bzdiff -i a.bz2 b.bz2\nrm -f *.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzdiff",
+        "bzip2",
+        "diff"
+      ]
+    },
+    {
+      "id": "bzdiff-errors",
+      "kind": "parity",
+      "purpose": "Missing operands, too many, a missing file, an unknown suffix and damaged input set the status.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nbzip2 -c a > a.bz2\nbzip2 -c b > b.bz2\nprintf 'b\\nfoo\\n' > pats\nfor a in '' 'nofile a.bz2' 'a.bz2 nofile' 'a.bz2 b.bz2 a.bz2'; do s=0; bzdiff $a >/dev/null 2>&1 || s=$?; echo \"$a:$s\"; done\nhead -c 40 a.bz2 > cut.bz2\ns=0; bzdiff cut.bz2 a.bz2 >/dev/null 2>&1 || s=$?; echo \"cut:$s\"\nrm -f *.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzdiff",
+        "bzip2",
+        "head"
       ]
     }
   ]

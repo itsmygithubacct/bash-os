@@ -656,16 +656,18 @@
     "xzgrep": {
       "libs": [
         "-llzma",
+        "-lz",
         "-lpcre2-8"
       ],
       "requires": [
         "xz",
-        "grep"
+        "zgrep"
       ]
     },
     "xzegrep": {
       "libs": [
         "-llzma",
+        "-lz",
         "-lpcre2-8"
       ],
       "requires": [
@@ -675,6 +677,7 @@
     "xzfgrep": {
       "libs": [
         "-llzma",
+        "-lz",
         "-lpcre2-8"
       ],
       "requires": [
@@ -683,16 +686,18 @@
     },
     "xzdiff": {
       "libs": [
-        "-llzma"
+        "-llzma",
+        "-lz"
       ],
       "requires": [
         "xz",
-        "diff"
+        "zdiff"
       ]
     },
     "lzgrep": {
       "libs": [
         "-llzma",
+        "-lz",
         "-lpcre2-8"
       ],
       "requires": [
@@ -740,6 +745,140 @@
     "base32": {
       "requires": [
         "basenc"
+      ]
+    },
+    "zgrep": {
+      "libs": [
+        "-lz",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "gzip",
+        "grep"
+      ]
+    },
+    "zdiff": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "gzip",
+        "diff"
+      ]
+    },
+    "zegrep": {
+      "libs": [
+        "-lz",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "zgrep"
+      ]
+    },
+    "zfgrep": {
+      "libs": [
+        "-lz",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "zgrep"
+      ]
+    },
+    "zcmp": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "zdiff",
+        "cmp"
+      ]
+    },
+    "lzegrep": {
+      "libs": [
+        "-llzma",
+        "-lz",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "xzgrep"
+      ]
+    },
+    "lzfgrep": {
+      "libs": [
+        "-llzma",
+        "-lz",
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "xzgrep"
+      ]
+    },
+    "lzdiff": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "xz",
+        "zdiff"
+      ]
+    },
+    "xzcmp": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "xz",
+        "zcmp"
+      ]
+    },
+    "lzcmp": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "xz",
+        "zcmp"
+      ]
+    },
+    "bzcmp": {
+      "libs": [
+        "-lbz2"
+      ],
+      "requires": [
+        "bzdiff",
+        "cmp"
+      ]
+    },
+    "lzma": {
+      "libs": [
+        "-llzma"
+      ],
+      "requires": [
+        "xz"
+      ]
+    },
+    "unlzma": {
+      "libs": [
+        "-llzma"
+      ],
+      "requires": [
+        "xz"
+      ]
+    },
+    "lzcat": {
+      "libs": [
+        "-llzma"
+      ],
+      "requires": [
+        "xz"
+      ]
+    },
+    "pinky": {
+      "requires": [
+        "who"
       ]
     }
   },

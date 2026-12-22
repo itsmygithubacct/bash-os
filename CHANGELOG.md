@@ -7,17 +7,13 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-- Command `lzgrep`: search an xz file, as on Debian.
-- Command `zstdgrep`: search a zstd file, as on Debian.
-- Command `xzdiff`: compare two xz files, as on Debian.
-- Command `bzdiff`: compare two bzip2 files, as on Debian.
-- Command `xzfgrep`: search an xz file for a fixed string, as on Debian.
-- Command `xzegrep`: search an xz file with an extended regular expression, as on Debian.
-- Command `xzgrep`: search an xz file, as on Debian.
-- Command `bzfgrep`: search a bzip2 file for a fixed string, as on Debian.
-- Command `bzegrep`: search a bzip2 file with an extended regular expression, as on Debian.
-- Command `bzgrep`: search a bzip2 file, as on Debian.
-- Command `pzstd`: compress a file or stream with zstd, as on Debian.
+- Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
+- Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.
+- Commands `lzma`, `unlzma` and `lzcat`: the older `.lzma` format, as on Debian.
+- `xz` has `-l`, `-v`, `-T`, `-C`, `-F`, `-S`, `-M`, `-e`, `--files`, `--block-size`, `--robot`, filter chains and the other options of Debian's xz except `--block-list`, reads `XZ_DEFAULTS` and `XZ_OPT`, compresses on all processors, and decompresses `.lzma` and `.lz` files.
+- `bzip2` has `-v`, `-s`, `-L`, `-V`, the long options of Debian's bzip2, and reads the variables `BZIP2` and `BZIP`.
+- `lz4c` has the older options `-c0`, `-c1`, `-c2`, `-hc` and `-y`.
+- Command `pzstd`: compress and decompress files in zstd frames that can be decompressed at the same time, with the options, reports and messages of Debian's pzstd.
 - Command `ping6`: send an IPv6 echo request, as on Debian.
 - Command `ping4`: send an IPv4 echo request, as on Debian.
 - Command `lz4c`: compress or decompress an LZ4 frame, as on Debian.
@@ -56,6 +52,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `tar` does not detect the compression of an archive on standard input: it names the option to use, as GNU tar does.
+- `tar -a` compresses an archive named `.tlz`. `tar` has `-I` and `--no-auto-compress`.
 - `tar -a` runs `lzip` for an archive named `.lz`, as it does for any other name ending in `.lz`.
 - `tar -Z` and `tar --compress` run the compress program. This is not zstd.
 - `tar --lzop` runs the lzop program to write an archive and `lzop -d` to read one.
@@ -75,6 +73,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `bzip2 -d`, `bunzip2` and `bzcat` decompress every stream of a file. They stopped after the first one and removed the input, which lost the rest. Files after the 256th on one command line are no longer left out, and the time of a file is kept.
+- `gunzip`, `uncompress`, `egrep`, `fgrep` and `rgrep` name `gzip` and `grep` in messages.
+- `gzip -q` reports an output file that already exists.
+- `zstdcat` prints no report unless `-v` is given, and the zstd commands have `-h`.
 - `tar --use-compress-program=COMMAND` compresses and decompresses an archive with COMMAND. A recognized `-a` suffix replaces that command.
 - `tar --zstd` reads and writes zstd archives. A zstd file is recognized when it is read, and `tar -a` selects zstd for a `.zst` or `.tzst` name.
 - `tar -a` and `--auto-compress` choose gzip, bzip2, or xz from the archive suffix when creating. A recognized suffix replaces `-z`, `-j`, or `-J`. A name without one of those suffixes keeps an explicit compressor, or is stored uncompressed.

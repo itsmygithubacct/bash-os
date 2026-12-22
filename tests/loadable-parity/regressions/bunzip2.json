@@ -4,11 +4,11 @@
   "reference": "Parity cases run the same script under system Bash and Debian bzip2. bunzip2 restores the bytes bzip2 wrote. The compressed file is removed so only the restored text is compared.",
   "coverage": [
     "bunzip2 -c writes the original bytes of a bzip2 stream to standard output.",
-    "bunzip2 FILE.bz2 replaces the compressed file with the original and removes FILE.bz2."
+    "bunzip2 FILE.bz2 replaces the compressed file with the original and removes FILE.bz2.",
+    "A file that holds several bzip2 streams is decompressed to its end."
   ],
   "exclusions": [
-    "bzcat is not part of this case.",
-    "Help text is not compared."
+    "Help and usage text is not compared: it is written for bash-os."
   ],
   "cases": [
     {
@@ -22,6 +22,21 @@
         "bunzip2",
         "bzip2",
         "rm"
+      ]
+    },
+    {
+      "id": "bunzip2-streams",
+      "kind": "parity",
+      "purpose": "Every stream of a file is decompressed, not only the first.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nbzip2 -c a > one\nbzip2 -c b > two\ncat one two > both.bz2\nr bunzip2 -c both.bz2\nr bunzip2 < both.bz2\ntouch -d 2001-02-03 both.bz2\nr bunzip2 both.bz2\nls\nrm -f one two both.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bunzip2",
+        "bzip2",
+        "cat",
+        "touch",
+        "ls"
       ]
     }
   ]

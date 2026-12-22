@@ -1,13 +1,15 @@
 {
   "version": 1,
   "loadable": "bzegrep",
-  "reference": "Parity cases run the same script under system Bash and Debian bzegrep. bzegrep uses an extended regular expression on the decompressed text.",
+  "reference": "Parity cases run the same script under system Bash and Debian bzegrep.",
   "coverage": [
-    "bzegrep prints the line matched by an extended regular expression and exits 0."
+    "bzegrep prints the line matched by an extended regular expression and exits 0.",
+    "Matching options, several files, file names, context, standard input and uncompressed files.",
+    "Statuses for no pattern, a refused option, a missing file and damaged input."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Several files are not part of this case."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
   ],
   "cases": [
     {
@@ -20,6 +22,31 @@
       "requires": [
         "bzegrep",
         "bzip2"
+      ]
+    },
+    {
+      "id": "bzegrep-options",
+      "kind": "parity",
+      "purpose": "bzegrep takes the options of grep, several files, uncompressed files and standard input, and names the file of each line.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nbzip2 -c a > a.bz2\nbzip2 -c b > b.bz2\nprintf 'b\\nfoo\\n' > pats\nprintf 'a.c\\naXc\\n' > d\nbzip2 -c d > d.bz2\nr bzegrep '^a+$' a.bz2\nr bzegrep '^a+$' a.bz2 b.bz2 d.bz2\nr bzegrep -n o a.bz2 b.bz2\nr bzegrep -c a a.bz2 b.bz2\nr bzegrep -l foo a.bz2 b.bz2 d.bz2\nr bzegrep -i -m 1 AA a.bz2\nr bzegrep -A 1 aa a.bz2 b.bz2\nr bzegrep -v a a.bz2\nr bzegrep -h aa a.bz2 b.bz2\nr bzegrep -q nothing a.bz2\nr bzegrep -f pats a.bz2\nr bzegrep foo a b.bz2\nr bzegrep -H foo a.bz2\nbzegrep foo < a.bz2\necho end\nrm -f *.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzegrep",
+        "bzip2"
+      ]
+    },
+    {
+      "id": "bzegrep-errors",
+      "kind": "parity",
+      "purpose": "No pattern, refused options, a missing file and a file that is cut short set the status of Debian's bzegrep.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nbzip2 -c a > a.bz2\nbzip2 -c b > b.bz2\nprintf 'b\\nfoo\\n' > pats\n{ bzegrep; } >/dev/null 2>&1 || echo \"rc:$?\"\nfor o in -r -d; do bzegrep $o x a.bz2 2>/dev/null || echo \"$o:$?\"; done\nbzegrep aa nofile a.bz2 2>/dev/null || echo \"rc:$?\"\nhead -c 40 a.bz2 > cut.bz2\nbzegrep -c nothing cut.bz2 >/dev/null 2>&1 || echo \"rc:$?\"\nrm -f *.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzegrep",
+        "bzip2",
+        "head"
       ]
     }
   ]

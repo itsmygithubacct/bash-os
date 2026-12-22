@@ -6,11 +6,14 @@
     "Standard input and -c round trip at the default level, at -0, and at --fast.",
     "A kept file decompresses with -dc, a replaced file comes back with its mode, and FILE.txz decompresses to FILE.tar.",
     "-f replaces an existing output.",
-    "A missing file, an unknown option, a plain file passed to -d, a bad or truncated or corrupt .xz file, an existing output, a directory, a hard link, a symbolic link, a name that already ends in .xz, and an unknown suffix use Debian's messages and statuses."
+    "A missing file, an unknown option, a plain file passed to -d, a bad or truncated or corrupt .xz file, an existing output, a directory, a hard link, a symbolic link, a name that already ends in .xz, and an unknown suffix use Debian's messages and statuses.",
+    "-l with -v, -vv and --robot, -t and -v reports, checks, .lzma and raw streams, block sizes, filter chains, --suffix, --files, --single-stream, XZ_OPT, links, and the time and mode of the result.",
+    "Messages and statuses for bad values of the options, a memory limit, and damaged input."
   ],
   "exclusions": [
-    "unxz and xzcat names, -T, -e, -v, and the help text are not compared.",
-    "The raw .lzma format is not part of this command."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Compressed bytes and progress on a terminal are not compared.",
+    "--block-list is refused."
   ],
   "cases": [
     {
@@ -42,6 +45,40 @@
         "mkdir",
         "mv",
         "rm"
+      ]
+    },
+    {
+      "id": "xz-options",
+      "kind": "parity",
+      "purpose": "The options that Debian documents give the same output and restore the same text.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nx() { xz -T1 \"$@\"; }\nx -kv a 2>/dev/null\nr xz -l a.xz\nx -c b > b.xz\nx -c a b > two.xz\nr xz -l a.xz b.xz two.xz\nr xz -lv two.xz\nr xz -lvv a.xz\nr xz --robot -lvv a.xz two.xz\nr xz -tv a.xz\nr xz -dcv two.xz\nr xz --single-stream -dc two.xz\nfor c in none crc32 crc64 sha256; do xz -T1 -C $c -c a > c.xz; xz --robot -l c.xz | head -n 2 | tail -n 1; xz -dc c.xz | cksum; done\nfor f in xz lzma raw; do xz -T1 -F $f -c a 2>/dev/null | xz -dc -F $f 2>/dev/null | cksum; done\nxz -T1 --format=lzma -k b\nr xz -dc b.lzma\nrm -f b.lzma\nxz -T1 --block-size=4 -c a > c.xz\nxz --robot -lv c.xz | wc -l\nxz -T1 --x86 --lzma2=preset=1,dict=64KiB,lc=2,lp=1 -c a > c.xz\nxz --robot -lvv c.xz | tail -n 3 | head -n 1 | cut -f 16\nxz -dc c.xz | cksum\nr xz -k --suffix=.foo a\nr xz -dc --suffix=.foo a.foo\nrm -f a.foo\nr xz -dcf a\nXZ_OPT=-9e xz -T1 -c a | xz -dc | cksum\nprintf 'a\\nb\\n' > names\nxz -T1 -k --files=names -f\nxz -t a.xz b.xz\ntouch -d 2001-02-03 b\nchmod 640 b\nxz -f b\nunxz b.xz\nstat -c '%a %Y' b\nln -s a sy\nr xz sy\nr xz -kf sy\nxz -dc sy.xz | cksum\ncp a \"$(printf 'n\\tl\\033x')\"\nr xz -kv n*x\nr xz -l n*.xz\nr xz -tv n*.xz\nr xz --robot -l n*.xz\nr xz -k n*x\nr xz -S \"$(printf 'a\\t/')\" a\nr xz \"$(printf 'no\\nsuch')\"\nprintf 1 > one\nr xz -kv one\nr xz -l one.xz\nrm -f *.xz sy n*x\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xz",
+        "unxz",
+        "cksum",
+        "head",
+        "tail",
+        "cut",
+        "stat",
+        "touch",
+        "chmod",
+        "ln",
+        "wc"
+      ]
+    },
+    {
+      "id": "xz-option-errors",
+      "kind": "parity",
+      "purpose": "Bad option values, limits and damaged input give Debian's messages and statuses.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nxz -c a > a.xz\nfor o in '-T x' '-T 99999' '-C bogus' '-F bogus' '-S /' '-S x/y' '--lzma2=foo=1' '--lzma2=dict' '--lzma2=mode=zz' '--lzma2=preset=12' '--lzma2=lc=4,lp=4' '--delta=dist=0' '-M 10x' '--lzma1' '--files=a --files=b' '--threads' '--th=1x'; do\n  echo \"$o\"\n  r xz $o -c b\ndone\nr xz -M 1KiB -dc a.xz\nr xz -l\nr xz -l a\nr xz -F lzma -l a.xz\nhead -c 40 a.xz > cut.xz\nr xz -t cut.xz\nr xz -l cut.xz\n{ cat a.xz; echo junk; } > j.xz\nr xz -dc j.xz\nr xz -qt j.xz\nr xz -qqt j.xz\nr xz -Q a.xz\nr xz a.xz\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xz",
+        "head",
+        "cat"
       ]
     }
   ]

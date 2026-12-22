@@ -1,6 +1,7 @@
 awk
 bc --bogus
 blockdev --setra x f
+bzip2 --bogus
 cal --bogus
 chgrp -v "$(id -g)" f
 chgrp -v 0 f
@@ -167,4 +168,5 @@ whiptail --msgbox
 whiptail --msgbox a x y
 wipefs -o x f
 xargs --max </dev/null
+zgrep
 zstd --format=x f

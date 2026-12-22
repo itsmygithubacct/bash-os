@@ -819,7 +819,7 @@ static char tar_suffix_zip(const char *archive)
     static const struct { const char *suffix; char zip; } known[] = {
         { ".taz", 'z' }, { ".tgz", 'z' }, { ".gz", 'z' },
         { ".tbz2", 'j' }, { ".tbz", 'j' }, { ".tz2", 'j' }, { ".bz2", 'j' },
-        { ".txz", 'J' }, { ".xz", 'J' }, { ".lzma", 'J' },
+        { ".txz", 'J' }, { ".xz", 'J' }, { ".lzma", 'J' }, { ".tlz", 'J' },
         { ".tzst", 'Z' }, { ".zst", 'Z' },
         { NULL, 0 }
     };
@@ -1030,6 +1030,7 @@ int tar_builtin(WORD_LIST *list)
             compress_program = command; continue;
         }
         else if (!end_options && !strcmp(w, "--auto-compress")) { auto_zip = 1; continue; }
+        else if (!end_options && !strcmp(w, "--no-auto-compress")) { auto_zip = 0; continue; }
         else if (!end_options && !strcmp(w, "--force-local")) { force_local = 1; continue; }
         else if (!end_options && !strcmp(w, "--verbose")) opts = "v";
         else if (!end_options && !strcmp(w, "--touch")) { read_options.fresh_mtime = 1; continue; }
@@ -1263,7 +1264,7 @@ int tar_builtin(WORD_LIST *list)
                 else if (*opts == 'S') writer.sparse = 1;
                 else if (*opts == 'h') writer.dereference = read_options.dereference = 1;
                 else if (*opts == 'm') read_options.fresh_mtime = 1;
-                else if (*opts == 'f' || *opts == 'C' || *opts == 'H' || *opts == 'g' || *opts == 'N' || *opts == 'b') {
+                else if (*opts == 'f' || *opts == 'C' || *opts == 'H' || *opts == 'g' || *opts == 'N' || *opts == 'b' || *opts == 'I') {
                     char option = *opts;
                     if (!old_style && opts[1]) { value = opts + 1; opts += strlen(opts) - 1; }
                     else if (!(list = list->next)) {
@@ -1274,6 +1275,13 @@ int tar_builtin(WORD_LIST *list)
                         bad = w; bad_char = option; goto missing_short;
                     } else value = list->word->word;
                     if (option == 'f') { archive = value; archive_set++; }
+                    else if (option == 'I') {
+                        if ((zip && !tar_program_matches_zip(value, zip)) ||
+                            (compress_program && strcmp(compress_program, value))) {
+                            builtin_error("Conflicting compression options"); fputs(TAR_TRY, stderr); rc = 2; goto done;
+                        }
+                        compress_program = value;
+                    }
                     else if (option == 'b') { if (tar_set_record(&record, value, 0) < 0) { rc = 2; goto done; } }
                     else if (option == 'g') { incr.listed = 1; incr.snapshot = value; }
                     else if (option == 'N') { if (tar_newer_date(&newer, "--after-date", value, 0) < 0) { rc = 2; goto done; } }
@@ -1429,7 +1437,8 @@ int tar_builtin(WORD_LIST *list)
         goto done;
     }
     FILE *payload = stream;
-    /* A compressed archive in a file is recognized, as GNU tar does. */
+    /* A compressed archive in a file is recognized, as GNU tar does. On
+       standard input it is not: the reader names the option to use. */
     if (compress_program && mode == 'D') {
         builtin_error("Cannot update compressed archives"); builtin_error("Error is not recoverable: exiting now");
         rc = 2; goto done;
@@ -1438,7 +1447,7 @@ int tar_builtin(WORD_LIST *list)
        compress -d for that file: a missing compress is not the same as the
        "not a tar archive" path, and gzip is the other reader of those bytes. */
     int compress_magic = 0;
-    if (!zip && !compress_program && mode != 'c') {
+    if (!zip && !compress_program && mode != 'c' && archive && strcmp(archive, "-")) {
         unsigned char magic[262];
         ssize_t n = pread(fileno(stream), magic, sizeof magic, 0);
         if (n >= 2 && magic[0] == 0x1f && magic[1] == 0x9d) compress_magic = 1;

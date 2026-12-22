@@ -1,13 +1,14 @@
 {
   "version": 1,
   "loadable": "xzdiff",
-  "reference": "Parity cases run the same script under system Bash and Debian xzdiff. xzdiff compares the decompressed text of two xz files.",
+  "reference": "Parity cases run the same script under system Bash and Debian xzdiff.",
   "coverage": [
-    "xzdiff prints a line change and exits 1."
+    "xzdiff prints a line change and exits 1.",
+    "Two files, one file, plain files, options, and damaged or missing input."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Options and a single file are not part of this case."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
   ],
   "cases": [
     {
@@ -20,6 +21,32 @@
       "requires": [
         "xzdiff",
         "xz"
+      ]
+    },
+    {
+      "id": "xzdiff-files",
+      "kind": "parity",
+      "purpose": "xzdiff compares compressed and plain files, one file with its uncompressed name, and passes options to diff.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nr xzdiff a.xz b.xz\nr xzdiff a.xz a.xz\nr xzdiff a.xz b\nr xzdiff a b.xz\nr xzdiff a b\nr xzdiff a.xz\ncp b a\nr xzdiff a.xz\nrm a\nr xzdiff a.xz 2>&1\nr xzdiff -i a.xz b.xz\nr xzdiff - b.xz < a.xz\nr xzdiff a.xz - < b\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzdiff",
+        "xz",
+        "diff"
+      ]
+    },
+    {
+      "id": "xzdiff-errors",
+      "kind": "parity",
+      "purpose": "Missing operands, too many, a missing file, an unknown suffix and damaged input set the status.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nfor a in '' 'nofile a.xz' 'a.xz nofile' 'a.xz b.xz a.xz' 'pats'; do s=0; xzdiff $a >/dev/null 2>&1 || s=$?; echo \"$a:$s\"; done\nhead -c 40 a.xz > cut.xz\ns=0; xzdiff cut.xz a.xz >/dev/null 2>&1 || s=$?; echo \"cut:$s\"\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzdiff",
+        "xz",
+        "head"
       ]
     }
   ]

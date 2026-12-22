@@ -130,29 +130,38 @@ pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]
 unzstd|unzstd [-cdfq] [FILE...]
 zstdmt|zstdmt [-1..-19] [-c] [FILE...]
-pzstd|pzstd [-1..-19] [-c] [FILE...]
-zstdgrep|zstdgrep PATTERN FILE
+pzstd|pzstd [OPTION]... [FILE]...
+zstdgrep|zstdgrep [OPTION]... [-e] PATTERN [FILE]...
 zstdcat|zstdcat [FILE...]
 lz4|lz4 [arg] [input] [output]
 lz4c|lz4c [arg] [input] [output]
 unlz4|unlz4 [arg] [input] [output]
 lz4cat|lz4cat [FILE...]
-bzip2|bzip2 [-cdfkqst123456789] [FILE...]
-bunzip2|bunzip2 [-fkqsc] [FILE...]
-bzcat|bzcat [FILE...]
-bzgrep|bzgrep PATTERN FILE
-bzegrep|bzegrep PATTERN FILE
-bzfgrep|bzfgrep PATTERN FILE
-bzdiff|bzdiff FILE1 FILE2
+bzip2|bzip2 [-cdfkLqstvVz123456789] [FILE...]
+bunzip2|bunzip2 [-cdfkLqstvVz123456789] [FILE...]
+bzcat|bzcat [-cdfkLqstvVz123456789] [FILE...]
+bzgrep|bzgrep [OPTION]... [-e] PATTERN [FILE]...
+bzegrep|bzegrep [OPTION]... [-e] PATTERN [FILE]...
+bzfgrep|bzfgrep [OPTION]... [-e] PATTERN [FILE]...
+bzdiff|bzdiff [OPTION]... FILE1 [FILE2]
+bzcmp|bzcmp [OPTION]... FILE1 [FILE2]
 bzip2recover|bzip2recover damaged_file_name
-xz|xz [-cdfkqt0123456789] [FILE...]
-unxz|unxz [-cfkqt0123456789] [FILE...]
-xzcat|xzcat [FILE...]
-xzgrep|xzgrep PATTERN FILE
-xzegrep|xzegrep PATTERN FILE
-xzfgrep|xzfgrep PATTERN FILE
-xzdiff|xzdiff FILE1 FILE2
-lzgrep|lzgrep PATTERN FILE
+xz|xz [OPTION]... [FILE]...
+unxz|unxz [OPTION]... [FILE]...
+xzcat|xzcat [OPTION]... [FILE]...
+lzma|lzma [OPTION]... [FILE]...
+unlzma|unlzma [OPTION]... [FILE]...
+lzcat|lzcat [OPTION]... [FILE]...
+xzgrep|xzgrep [OPTION]... [-e] PATTERN [FILE]...
+xzegrep|xzegrep [OPTION]... [-e] PATTERN [FILE]...
+xzfgrep|xzfgrep [OPTION]... [-e] PATTERN [FILE]...
+xzdiff|xzdiff [OPTION]... FILE1 [FILE2]
+xzcmp|xzcmp [OPTION]... FILE1 [FILE2]
+lzgrep|lzgrep [OPTION]... [-e] PATTERN [FILE]...
+lzegrep|lzegrep [OPTION]... [-e] PATTERN [FILE]...
+lzfgrep|lzfgrep [OPTION]... [-e] PATTERN [FILE]...
+lzdiff|lzdiff [OPTION]... FILE1 [FILE2]
+lzcmp|lzcmp [OPTION]... FILE1 [FILE2]
 
 # util-linux family (imported 2026-09-06 from the upstream collection)
 flock|flock [-sxun] [-w SECONDS] [-E N] FD | FILE [command [args] | -c CMD]
@@ -393,5 +402,10 @@ patch|patch [-bEefNRst] [-p N] [-F N] [-i PATCH] [-o OUT] [-d DIR] [FILE [PATCH]
 gzip|gzip [-cdfkntq1-9] [-S SUFFIX] [FILE...]
 gunzip|gunzip [-cfkntq] [FILE...]
 uncompress|uncompress [-cfkntq] [FILE...]
+zgrep|zgrep [OPTION]... [-e] PATTERN [FILE]...
+zegrep|zegrep [OPTION]... [-e] PATTERN [FILE]...
+zfgrep|zfgrep [OPTION]... [-e] PATTERN [FILE]...
+zdiff|zdiff [OPTION]... FILE1 [FILE2]
+zcmp|zcmp [OPTION]... FILE1 [FILE2]
 tar|tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]
 ul|ul [-i] [-t TERMINAL] [FILE...]

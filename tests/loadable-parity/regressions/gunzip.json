@@ -5,7 +5,8 @@
   "coverage": [
     "gunzip -c writes the original bytes of a gzip stream to standard output.",
     "gunzip FILE.gz replaces the compressed file with the original and removes FILE.gz.",
-    "gunzip FILE.tgz writes FILE.tar and removes FILE.tgz."
+    "gunzip FILE.tgz writes FILE.tar and removes FILE.tgz.",
+    "Messages, which name gzip."
   ],
   "exclusions": [
     "Help text is not compared.",
@@ -23,6 +24,18 @@
         "gunzip",
         "gzip",
         "rm"
+      ]
+    },
+    {
+      "id": "gunzip-messages",
+      "kind": "parity",
+      "purpose": "gunzip and gunzip -q name gzip in messages.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\ngzip -kn a\nr gunzip nofile\nr gunzip b\nr gunzip a.gz < /dev/null\nr gunzip -q a.gz < /dev/null\nrm -f a.gz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "gunzip",
+        "gzip"
       ]
     }
   ]

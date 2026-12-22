@@ -5,10 +5,12 @@
   "coverage": [
     "Standard input and -c round trip at the default block size and at -1.",
     "A kept file decompresses with -dc, and a replaced file comes back with its mode.",
-    "A missing file, a plain file passed to -d, an existing output, and a directory use Debian's messages and statuses."
+    "A missing file, a plain file passed to -d, an existing output, and a directory use Debian's messages and statuses.",
+    "A file that holds several bzip2 streams is decompressed to its end.",
+    "Reports of -v and -vv, trailing garbage, a file that is cut short, -f on a plain file, -s, links, the BZIP2 variable, and the time and mode of the result."
   ],
   "exclusions": [
-    "bunzip2 and bzcat names, -s, -v, -q, and the help text are not compared.",
+    "Help and usage text is not compared: it is written for bash-os.",
     "Recovery of a damaged block is bzip2recover, not bzip2."
   ],
   "cases": [
@@ -38,6 +40,41 @@
         "cat",
         "mkdir",
         "rm"
+      ]
+    },
+    {
+      "id": "bzip2-streams",
+      "kind": "parity",
+      "purpose": "Every stream of a file is decompressed, not only the first.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nbzip2 -c a > one\nbzip2 -c b > two\ncat one two > both.bz2\nr bzip2 -dc both.bz2\nr bzip2 -t both.bz2\nr bzip2 -k both.bz2\nr bzip2 -kd both.bz2\ncat both\nrm -f one two both.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzip2",
+        "bzip2",
+        "cat",
+        "touch",
+        "ls"
+      ]
+    },
+    {
+      "id": "bzip2-options",
+      "kind": "parity",
+      "purpose": "Options, reports and damaged input give the output, messages and status of Debian.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nr bzip2 -kv a\nr bzip2 -tv a.bz2\nr bzip2 -tvv a.bz2\nmv a.bz2 a.x\nr bzip2 -kdv a.x\nrm -f a.x.out\nmv a.x a.bz2\nr bzip2 -kdfq a.bz2\n{ cat a.bz2; echo junk; } > j.bz2\nr bzip2 -dc j.bz2\nr bzip2 -t j.bz2\nr bzip2 -dq j.bz2\ncat j\nrm j\nhead -c 30 a.bz2 > cut.bz2\nr bzip2 -t cut.bz2\nr bzip2 -tq cut.bz2\nr bzip2 -dc cut.bz2\nr bzip2 -dcq cut.bz2\nr bzip2 -dc a\nr bzip2 -dcf a\nr bzip2 -ct a.bz2\nr bzip2 --small --best --exponential -c b >/dev/null\nbzip2 -s -c b | head -c 4\necho\nr bzip2 --repetitive-best -c b >/dev/null\nln -s a sy\nr bzip2 sy\nr bzip2 a.bz2\nexport BZIP2=-1\nbzip2 -c b | head -c 4\necho\nunset BZIP2\ntouch -d 2001-02-03 b\nchmod 640 b\nbzip2 b\nbunzip2 b.bz2\nstat -c '%a %Y' b\ncp a t.tar\nbzip2 -c t.tar > t.tbz2\nrm t.tar\nr bzip2 -d t.tbz2\nrm -f *.bz2 sy\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "bzip2",
+        "bunzip2",
+        "stat",
+        "touch",
+        "head",
+        "cat",
+        "chmod",
+        "ln",
+        "cp",
+        "mv"
       ]
     }
   ]

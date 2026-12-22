@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "unlzma",
+  "reference": "Parity cases run the same script under system Bash and Debian unlzma.",
+  "coverage": [
+    "The .lzma format in both directions, and the messages for other input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os."
+  ],
+  "cases": [
+    {
+      "id": "unlzma-files",
+      "kind": "parity",
+      "purpose": "unlzma works like xz --format=lzma.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\n' > b\nr lzma -k a\nr lzma -dc a.lzma\nrm a\nr unlzma a.lzma\ncat a\nr unlzma nofile.lzma\nr unlzma b\nrm -f *.lzma *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "unlzma",
+        "lzma",
+        "xz",
+        "cat"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "lzfgrep",
+  "reference": "Parity cases run the same script under system Bash and Debian lzfgrep.",
+  "coverage": [
+    "Matching options, several files, file names, context, standard input and uncompressed files.",
+    "Statuses for no pattern, a refused option, a missing file and damaged input."
+  ],
+  "exclusions": [
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
+  ],
+  "cases": [
+    {
+      "id": "lzfgrep-options",
+      "kind": "parity",
+      "purpose": "lzfgrep takes the options of grep, several files, uncompressed files and standard input, and names the file of each line.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nprintf 'a.c\\naXc\\n' > d\nxz -c d > d.xz\nr lzfgrep 'a.c' a.xz\nr lzfgrep 'a.c' a.xz b.xz d.xz\nr lzfgrep -n o a.xz b.xz\nr lzfgrep -c a a.xz b.xz\nr lzfgrep -l foo a.xz b.xz d.xz\nr lzfgrep -i -m 1 AA a.xz\nr lzfgrep -A 1 aa a.xz b.xz\nr lzfgrep -v a a.xz\nr lzfgrep -h aa a.xz b.xz\nr lzfgrep -q nothing a.xz\nr lzfgrep -f pats a.xz\nr lzfgrep foo a b.xz\nr lzfgrep -H foo a.xz\nlzfgrep foo < a.xz\necho end\nr lzfgrep -L foo a.xz d.xz\nr lzfgrep -e aa -e baz a.xz b.xz\nr lzfgrep -5i AA a.xz\nr lzfgrep -ni AA a.xz -c\nr lzfgrep -- -x a.xz\nr lzfgrep foo - < a.xz\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzfgrep",
+        "xz"
+      ]
+    },
+    {
+      "id": "lzfgrep-errors",
+      "kind": "parity",
+      "purpose": "No pattern, refused options, a missing file and a file that is cut short set the status of Debian's lzfgrep.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\n{ lzfgrep; } >/dev/null 2>&1 || echo \"rc:$?\"\nfor o in -r -d; do lzfgrep $o x a.xz 2>/dev/null || echo \"$o:$?\"; done\nlzfgrep aa nofile a.xz 2>/dev/null || echo \"rc:$?\"\nhead -c 40 a.xz > cut.xz\nlzfgrep -c nothing cut.xz >/dev/null 2>&1 || echo \"rc:$?\"\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lzfgrep",
+        "xz",
+        "head"
+      ]
+    }
+  ]
+}

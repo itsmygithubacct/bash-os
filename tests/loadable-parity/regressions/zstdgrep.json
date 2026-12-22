@@ -1,13 +1,15 @@
 {
   "version": 1,
   "loadable": "zstdgrep",
-  "reference": "Parity cases run the same script under system Bash and Debian zstdgrep. zstdgrep prints lines from a zstd file that match a basic regular expression.",
+  "reference": "Parity cases run the same script under system Bash and Debian zstdgrep.",
   "coverage": [
-    "zstdgrep prints the matching line from a zstd file and exits 0."
+    "zstdgrep prints the matching line from a zstd file and exits 0.",
+    "Matching options, several files, file names, context, standard input and uncompressed files.",
+    "Statuses for no pattern, a refused option, a missing file and damaged input."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Several files and grep options other than the pattern are not part of this case."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
   ],
   "cases": [
     {
@@ -20,6 +22,31 @@
       "requires": [
         "zstdgrep",
         "zstd"
+      ]
+    },
+    {
+      "id": "zstdgrep-options",
+      "kind": "parity",
+      "purpose": "zstdgrep takes the options of grep, several files, uncompressed files and standard input, and names the file of each line.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nzstd -q -c a > a.zst\nzstd -q -c b > b.zst\nprintf 'b\\nfoo\\n' > pats\nprintf 'a.c\\naXc\\n' > d\nzstd -q -c d > d.zst\nr zstdgrep '^a' a.zst\nr zstdgrep '^a' a.zst b.zst d.zst\nr zstdgrep -n o a.zst b.zst\nr zstdgrep -c a a.zst b.zst\nr zstdgrep -l foo a.zst b.zst d.zst\nr zstdgrep -i -m 1 AA a.zst\nr zstdgrep -A 1 aa a.zst b.zst\nr zstdgrep -v a a.zst\nr zstdgrep -h aa a.zst b.zst\nr zstdgrep -q nothing a.zst\nr zstdgrep -f pats a.zst\nr zstdgrep foo a b.zst\nzstdgrep foo < a.zst\necho end\nrm -f *.zst\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstdgrep",
+        "zstd"
+      ]
+    },
+    {
+      "id": "zstdgrep-errors",
+      "kind": "parity",
+      "purpose": "No pattern, refused options, a missing file and a file that is cut short set the status of Debian's zstdgrep.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nzstd -q -c a > a.zst\nzstd -q -c b > b.zst\nprintf 'b\\nfoo\\n' > pats\n{ zstdgrep; } >/dev/null 2>&1 || echo \"rc:$?\"\nzstdgrep aa nofile a.zst 2>/dev/null || echo \"rc:$?\"\nhead -c 40 a.zst > cut.zst\nzstdgrep -c nothing cut.zst >/dev/null 2>&1 || echo \"rc:$?\"\nrm -f *.zst\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstdgrep",
+        "zstd",
+        "head"
       ]
     }
   ]

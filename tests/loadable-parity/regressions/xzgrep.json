@@ -1,13 +1,15 @@
 {
   "version": 1,
   "loadable": "xzgrep",
-  "reference": "Parity cases run the same script under system Bash and Debian xzgrep. xzgrep prints lines from an xz file that match a basic regular expression.",
+  "reference": "Parity cases run the same script under system Bash and Debian xzgrep.",
   "coverage": [
-    "xzgrep prints the matching line from an xz file and exits 0."
+    "xzgrep prints the matching line from an xz file and exits 0.",
+    "Matching options, several files, file names, context, standard input and uncompressed files.",
+    "Statuses for no pattern, a refused option, a missing file and damaged input."
   ],
   "exclusions": [
-    "Help text is not compared.",
-    "Several files and grep options other than the pattern are not part of this case."
+    "Help and usage text is not compared: it is written for bash-os.",
+    "Messages name the shell script of Debian with a path and line number, so only statuses are compared there."
   ],
   "cases": [
     {
@@ -20,6 +22,31 @@
       "requires": [
         "xzgrep",
         "xz"
+      ]
+    },
+    {
+      "id": "xzgrep-options",
+      "kind": "parity",
+      "purpose": "xzgrep takes the options of grep, several files, uncompressed files and standard input, and names the file of each line.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\nprintf 'a.c\\naXc\\n' > d\nxz -c d > d.xz\nr xzgrep '^a' a.xz\nr xzgrep '^a' a.xz b.xz d.xz\nr xzgrep -n o a.xz b.xz\nr xzgrep -c a a.xz b.xz\nr xzgrep -l foo a.xz b.xz d.xz\nr xzgrep -i -m 1 AA a.xz\nr xzgrep -A 1 aa a.xz b.xz\nr xzgrep -v a a.xz\nr xzgrep -h aa a.xz b.xz\nr xzgrep -q nothing a.xz\nr xzgrep -f pats a.xz\nr xzgrep foo a b.xz\nr xzgrep -H foo a.xz\nxzgrep foo < a.xz\necho end\nr xzgrep -L foo a.xz d.xz\nr xzgrep -e aa -e baz a.xz b.xz\nr xzgrep -5i AA a.xz\nr xzgrep -ni AA a.xz -c\nr xzgrep -- -x a.xz\nr xzgrep foo - < a.xz\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzgrep",
+        "xz"
+      ]
+    },
+    {
+      "id": "xzgrep-errors",
+      "kind": "parity",
+      "purpose": "No pattern, refused options, a missing file and a file that is cut short set the status of Debian's xzgrep.",
+      "script": "export PATH=/usr/bin:/bin\nr() { s=0; \"$@\" 2>err || s=$?; cat err; echo \"rc:$s\"; }\nprintf 'aa\\nb\\nAa\\nfoo bar\\n' > a\nprintf 'aa\\nc\\nfoo baz\\n' > b\nxz -c a > a.xz\nxz -c b > b.xz\nprintf 'b\\nfoo\\n' > pats\n{ xzgrep; } >/dev/null 2>&1 || echo \"rc:$?\"\nfor o in -r -d; do xzgrep $o x a.xz 2>/dev/null || echo \"$o:$?\"; done\nxzgrep aa nofile a.xz 2>/dev/null || echo \"rc:$?\"\nhead -c 40 a.xz > cut.xz\nxzgrep -c nothing cut.xz >/dev/null 2>&1 || echo \"rc:$?\"\nrm -f *.xz\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "xzgrep",
+        "xz",
+        "head"
       ]
     }
   ]
