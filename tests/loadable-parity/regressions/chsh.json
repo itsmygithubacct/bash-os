@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "chsh",
+  "reference": "The same script runs with the chsh of the package passwd (shadow 4.17) of Debian 13.",
+  "coverage": [
+    "Wrong use and missing names.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Changes need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, missing names and what needs no other rights.",
+      "requires": [
+        "chsh"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt chsh -Z; t chsh --bogus; t chsh -s x nosuch; t chsh nosuch; t chsh -s x 'a b'; t chsh -s x -- -x; t chsh -s x 12; t chsh -s x ''; t chsh -R rel -s x; t chsh -R /nosuch -s x; t chsh -s; t chsh a b\nrm -f .o .e\n"
+    }
+  ]
+}

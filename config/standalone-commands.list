@@ -68,6 +68,10 @@ wget
 make
 openssl
 logger
+sg
+newgrp
+chfn
+chsh
 host
 nslookup
 dig

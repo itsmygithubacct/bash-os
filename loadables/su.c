@@ -41,6 +41,8 @@
 #include "auth-v2-client.h"
 #include "authority-route.h"
 #include "bos-gnu-help.h"
+#include "gnu-longopt.h"
+#include "run-apart.h"
 
 #define BSU_AUTH_IOC_MAGIC 0xBA
 #define BSU_AUTH_DEV "/dev/bashos-auth"
@@ -596,57 +598,40 @@ su_run (bsu_opts *o, const char *target)
 static int
 bsu_newgrp (const char *name, WORD_LIST *list)
 {
-  const char *group = NULL, *command = NULL, *bad = NULL;
-  int operands = 0, ended = 0;
-  for (; list; list = list->next)
-    {
-      const char *w = list->word->word;
-      if (ended || w[0] != '-' || !w[1])
-        {
-          if (!operands++) group = w;
-          else if (operands == 2 && !command) command = w;
-        }
-      else if (!strcmp (w, "--")) ended = 1;
-      else if (!strcmp (w, "-h") || !strcmp (w, "--help"))
-        {
-          printf ("\nUsage:\n %s <group> [[-c] <command>]\n\n"
-                  "Start a shell, or one command, whose group is <group>.\n\nOptions:\n"
-                  " -c, --command <command>  run <command> with the shell\n"
-                  " -h, --help               print this text\n"
-                  " -V, --version            print the version\n", name);
-          return EXECUTION_SUCCESS;
-        }
-      else if (!strcmp (w, "-V") || !strcmp (w, "--version"))
-        { printf ("%s (bash-os)\n", name); return EXECUTION_SUCCESS; }
-      else if (!strncmp (w, "-c", 2) || !strncmp (w, "--command", 9))
-        {
-          const char *value = w[1] == 'c' ? (w[2] ? w + 2 : NULL) : w[9] == '=' ? w + 10 : NULL;
-          if (w[1] == '-' && w[9] && !value) { bad = w; break; }
-          if (!value && list->next) { list = list->next; value = list->word->word; }
-          if (!value)
-            {
-              fprintf (stderr, w[1] == 'c' ? "%s: option requires an argument -- 'c'\n"
-                                           : "%s: option '--command' requires an argument\n", name);
-              fprintf (stderr, "Try '%s --help' for more information.\n", name);
-              return EXECUTION_FAILURE;
-            }
-          command = value;
-        }
-      else { bad = w; break; }
-    }
-  if (bad)
-    {
-      if (bad[1] == '-') fprintf (stderr, "%s: unrecognized option '%s'\n", name, bad);
-      else fprintf (stderr, "%s: invalid option -- '%c'\n", name, bad[1]);
-      fprintf (stderr, "Try '%s --help' for more information.\n", name);
-      return EXECUTION_FAILURE;
-    }
+  static const struct bos_longopt longs[] = {
+    { "command", BOS_REQ_ARG, 'c' }, { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+  };
+  const char *command = NULL;
+  int c;
+  bos_getopt g;
+  bos_getopt_init (&g, name, "c:hV", longs, list);
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'c': command = g.optarg; break;
+      case 'h':
+        if (!bos_gnu_help (name)) printf ("Usage: %s GROUP [[-c] COMMAND]\n", name);
+        return EXECUTION_SUCCESS;
+      case 'V': printf ("%s from util-linux 2.41 (bash-os)\n", name); return EXECUTION_SUCCESS;
+      case BOS_OPT_ERROR: return EXECUTION_FAILURE;
+      }
+  const char *group = g.noperands ? g.operands[0] : NULL;
+  if (!command && g.noperands > 1) command = g.operands[1];
+  bos_getopt_free (&g);
 
   ses_plan plan = { .kind = SES_NEWGRP, .program = name };
+  errno = 0;
   if (asv_unique_uid (bsu_passwd_path (), getuid (), &plan.user) < 0
       && (getuid () || bashos_lookup_user ("root", &plan.user) < 0))
-    { fprintf (stderr, "%s: who are you?\n", name); return EXECUTION_FAILURE; }
+    { fprintf (stderr, "%s: who are you?: %s\n", name, strerror (errno)); return EXECUTION_FAILURE; }
   plan.gid = plan.user.gid;
+  /* The lookup gives /bin/bash for a field that is empty. */
+  char *line, *field[7];
+  if (!asv_entry (bsu_passwd_path (), plan.user.name, &line, field, 7))
+    {
+      if (!*field[6]) *plan.user.shell = '\0';
+      free (line);
+    }
   if (group)
     {
       if (ses_group (group, &plan.gid, NULL) < 0)
@@ -708,6 +693,32 @@ bsu_run (WORD_LIST *list, const char *name)
     }
   rc = su_main (list);
   return !rc && (fflush (stdout) == EOF || ferror (stdout)) ? EXECUTION_FAILURE : rc;
+}
+
+/* newgrp and sg as commands. The shell stays; what it starts has a process of
+   its own, which outlives a script that is ended by a signal. */
+static WORD_LIST *bsu_words;
+
+static void
+bsu_group_main (int argc, char **argv)
+{
+  (void) argc, (void) argv;
+  prctl (PR_SET_PDEATHSIG, 0);
+  int rc = bsu_newgrp (bsu_name, bsu_words);
+  _exit (fflush (stdout) == EOF || ferror (stdout) ? EXECUTION_FAILURE : rc);
+}
+
+int
+bsu_group_shell (const char *name, WORD_LIST *list)
+{
+  bsu_name = name;
+  bsu_words = list;
+  if (!interactive_shell || !job_control) return bos_run_apart (list, bsu_group_main);
+  pid_t pid = make_child (savestring (the_printed_command_except_trap ? the_printed_command_except_trap : name), 0);
+  if (pid) { stop_pipeline (0, NULL); return wait_for (pid, 0); }
+  bos_prepare_child ();
+  bsu_group_main (0, NULL);
+  return EXECUTION_FAILURE;
 }
 
 int su_builtin (WORD_LIST *list) { return bsu_run (list, "su"); }

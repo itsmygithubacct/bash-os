@@ -28,6 +28,22 @@
         "blkid"
       ]
     },
+    "newgrp": {
+      "helpers": [
+        "_bashauth"
+      ],
+      "requires": [
+        "su"
+      ]
+    },
+    "sg": {
+      "helpers": [
+        "_bashauth"
+      ],
+      "requires": [
+        "su"
+      ]
+    },
     "runuser": {
       "helpers": [
         "_bashauth"
@@ -395,6 +411,18 @@
     "groupdel": {
       "requires": [
         "useradd"
+      ]
+    },
+    "chsh": {
+      "requires": [
+        "useradd",
+        "passwd"
+      ]
+    },
+    "chfn": {
+      "requires": [
+        "useradd",
+        "passwd"
       ]
     },
     "gpasswd": {

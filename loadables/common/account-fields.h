@@ -150,7 +150,8 @@ bpw_gecos (const char *old, char *const new[BPW_FINGERS], unsigned int fields,
     if (fields & 1u << i)
       {
         field[i] = new[i];
-        if (bpw_text_kind (new[i], ":,=") < 0) { *bad = (unsigned int) i; code = BPW_INVALID; }
+        int kind = bpw_text_kind (new[i], ":,=");
+        if (kind < 0 || (kind && (i == BPW_WORK || i == BPW_HOME))) { *bad = (unsigned int) i; code = BPW_INVALID; }
       }
   if (!code && (strlen (field[0]) + strlen (field[1]) + strlen (field[2]) + strlen (field[3])
                 + strlen (other) > BPW_GECOS_MAX

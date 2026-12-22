@@ -31,6 +31,8 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `unshare`, `nsenter` | The options, messages and statuses of util-linux 2.41: all namespaces, user and group maps (also from `/etc/subuid`), `--fork`, `--kill-child`, `--mount-proc`, `--root`, `--wd`, propagation, time offsets, persistent namespaces, and joining by process or by file. |
 | `whereis` | All options of util-linux 2.41, with the same directories and order. |
 | `setpriv` | The options, `--dump`, messages and statuses of util-linux 2.41, with Landlock rules, compiled seccomp filters and AppArmor profiles. `--selinux-label` always reports that SELinux is not running. |
+| `chsh`, `chfn` | The options, dialogs, messages, statuses and files of the shadow 4.17 of Debian 13. For an ordinary user the service `passwd serve` makes the change ([password-service.md](password-service.md)); without it the command says so and changes nothing. There is no PAM: root is never asked for a password, also not when `/etc/shells` is missing, and `-R` works in a directory without PAM files. |
+| `newgrp`, `sg` | The options, messages and statuses of util-linux 2.41. The shell or command has a process of its own, and the present shell goes on after it. Except for root and for the present group, the service `su --serve` starts it. |
 | `runuser` | The options, environment, messages and statuses of util-linux 2.41, for root only. Like root's `su` it changes the user only after the kernel authority of bash-os has agreed; without `/dev/bashos-auth` it stops with an error. PAM sessions are not used. |
 | `setarch`, `linux32`, `linux64`, `i386`, `x86_64` | All options of util-linux 2.41. The architectures are those of x86, ARM and RISC-V. |
 | `choom` | All of util-linux 2.41. |

@@ -344,7 +344,8 @@ class Service(harness.ServiceTest):
                 (["r", "a,b"], 1, "chfn: invalid room number: 'a,b'\n", "Al,5,,6,x=1,o"),
                 (["h", "a=b"], 1, "chfn: invalid home phone: 'a=b'\n", "Al,5,,6,x=1,o"),
                 (["w", "a" * 80], 1, "chfn: fields too long\n", "Al,5,,6,x=1,o"),
-                (["w", "\u00e9"], 0, "chfn: work phone with non-ASCII characters: '\u00e9'\n", "Al,5,\u00e9,6,x=1,o")]:
+                (["w", "\u00e9"], 1, "chfn: invalid work phone: '\u00e9'\n", "Al,5,,6,x=1,o"),
+                (["r", "\u00e9"], 0, "chfn: room number with non-ASCII characters: '\u00e9'\n", "Al,\u00e9,,6,x=1,o")]:
             with self.subTest(args=args):
                 got = self.terminal(ALICE, ["chfn", *args], [(self.PASSWORD, OLD)])
                 self.assertEqual(got, (code, "Password: \n" + text))

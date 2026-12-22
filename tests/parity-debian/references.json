@@ -3520,6 +3520,46 @@
         "bind9-dnsutils"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "sg"
+      ],
+      "kind": "cli",
+      "packages": [
+        "login"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "newgrp"
+      ],
+      "kind": "cli",
+      "packages": [
+        "login"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chfn"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chsh"
+      ],
+      "kind": "cli",
+      "packages": [
+        "passwd"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

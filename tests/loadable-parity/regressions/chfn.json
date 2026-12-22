@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "chfn",
+  "reference": "The same script runs with the chfn of the package passwd (shadow 4.17) of Debian 13.",
+  "coverage": [
+    "Wrong use and missing names.",
+    "Messages, their order and exit statuses."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Changes need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, missing names and what needs no other rights.",
+      "requires": [
+        "chfn"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt chfn -Z; t chfn --bogus; t chfn -f x nosuch; t chfn nosuch; t chfn -f x 'a b'; t chfn -f x -- -x; t chfn -f x 12; t chfn -f x ''; t chfn -R rel -f x; t chfn -R /nosuch -f x; t chfn -f\nrm -f .o .e\n"
+    }
+  ]
+}

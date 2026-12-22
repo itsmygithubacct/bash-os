@@ -1,0 +1,2 @@
+Usage:
+ newgrp <group> [[-c] <command>]

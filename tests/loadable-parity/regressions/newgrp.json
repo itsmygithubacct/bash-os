@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "loadable": "newgrp",
+  "reference": "The same script runs with the newgrp of the package login (util-linux 2.41) of Debian 13.",
+  "coverage": [
+    "Wrong use and missing names.",
+    "Messages, their order and exit statuses.",
+    "A command, a shell that reads its input, and their status, with the present group."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Changes need the ids of others: tests/accounts-smoke.py compares them in a private namespace.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "basics",
+      "kind": "parity",
+      "purpose": "Wrong use, missing names and what needs no other rights.",
+      "requires": [
+        "newgrp"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\ng=$(id -gn)\nt newgrp -Z; t newgrp --bogus; t newgrp nosuch; t newgrp ''; t newgrp -c; t newgrp --command; t newgrp nosuch -c id\nnewgrp \"$g\" 'echo \"$#\"'; newgrp \"$g\" -c 'exit 7' || echo \"status $?\"; newgrp --comm='echo a b' \"$g\" x\necho 'echo in; exit 4' | newgrp \"$g\" || echo \"status $?\"\nrm -f .o .e\n"
+    }
+  ]
+}
