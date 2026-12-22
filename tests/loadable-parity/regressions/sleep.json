@@ -1,12 +1,13 @@
 {
   "version": 1,
   "loadable": "sleep",
-  "reference": "GNU coreutils sleep from the runner's /usr PATH for parity cases. The elapsed-time fixture measures with Bash EPOCHREALTIME, independently of the sleep implementation. Metadata contracts use Bash type/help builtins and the documented sleep help text.",
+  "reference": "GNU coreutils sleep from the runner's /usr PATH for parity cases. The elapsed-time fixture measures with Bash EPOCHREALTIME, independently of the sleep implementation. Metadata contracts use Bash type/help builtins and the documented sleep help text. The private terminal compares the prompts and echoed commands of Debian sh and the shell in sh mode. Each starts its own Bash to run sleep with the original search path.",
   "coverage": [
     "Bash reports sleep as a builtin and exposes its documented help.",
     "Zero and short fractional intervals, seconds suffix, and end-of-options handling.",
     "The requested fractional delay reaches a conservative 10 ms lower bound using EPOCHREALTIME.",
-    "GNU's multiple-operand interval behavior and negative, malformed, and missing operand errors."
+    "GNU's multiple-operand interval behavior and negative, malformed, and missing operand errors.",
+    "Interactive prompt ordering after a delayed command in a private terminal, compared with Debian sh."
   ],
   "exclusions": [
     "Exact diagnostic wording is not asserted; error cases require nonempty stderr and the GNU exit status.",
@@ -200,6 +201,19 @@
       "stderr": "empty",
       "timeout": 10,
       "requires": ["sleep"]
+    },
+    {
+      "id": "interactive-prompt-after-sleep",
+      "kind": "parity",
+      "purpose": "Compare an interactive sh transcript with Debian sh. A short sleep separates the armed message from the prompt. Send the next command only after the prompt and require its output on a line of its own.",
+      "script": "shell=sh\nif [[ $(type -t sleep) == builtin ]]; then shell=$BASH; fi\n/usr/bin/python3 - \"$shell\" \"$BASH\" <<'PY'\nimport os, pty, sys\npid, fd = pty.fork()\nif pid == 0:\n    os.environ.update(PS1='> ', TERM='dumb', driver=sys.argv[2])\n    os.execvp(sys.argv[1], ['sh', '-i'])\n\ndef expect(end):\n    data = b''\n    while not data.endswith(b'> '):\n        part = os.read(fd, 1024)\n        assert part\n        data += part\n    assert data.endswith(end), data\n    sys.stdout.buffer.write(data)\n\nexpect(b'> ')\nos.write(fd, b\"trap 'echo caught' INT; echo arm'ed'; \\\"$driver\\\" -c 'sleep 0.03'\\n\")\nexpect(b'\\r\\narmed\\r\\n> ')\nos.write(fd, b\"echo star'ted'\\n\")\nexpect(b'\\r\\nstarted\\r\\n> ')\nos.write(fd, b'exit\\n')\nassert os.waitpid(pid, 0)[1] == 0\nos.close(fd)\nPY",
+      "requires": [
+        "sh",
+        "sleep",
+        "python3"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

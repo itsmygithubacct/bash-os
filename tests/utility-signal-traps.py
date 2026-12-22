@@ -88,7 +88,9 @@ def dash_terminal_interrupt(command, expected):
     try:
         read_until(b"> ")
         os.write(fd, b"trap 'echo caug'ht INT; echo arm'ed'\n")
-        read_until(b"\r\narmed\r\n")
+        # Let the shell print its prompt before the terminal echoes the
+        # next command. Otherwise that prompt can prefix the started line.
+        read_until(b"\r\narmed\r\n> ")
         os.write(fd, b"echo star'ted'; " + command + b"\n")
         read_until(b"\r\nstarted\r\n")
         time.sleep(0.3)
