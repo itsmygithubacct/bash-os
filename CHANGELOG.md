@@ -146,6 +146,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The awk tests explicitly select mawk for the default dialect and gawk for GNU extensions, independent of the system's awk alternative.
 - The Debian reference image declares `debianutils`, the package that supplies `which`.
 - The bc option tests read the full response before checking the first diagnostic so a closed pipe cannot change the exit status.
+- The sysctl tests drain multi-line usage messages so that an early reader exit cannot interrupt the command.
 
 ## 0.1.7 — 2026-12-15
 

@@ -69,11 +69,24 @@
       "kind": "parity",
       "purpose": "Options in clusters and after the names, and their statuses",
       "requires": [
-        "sysctl"
+        "sysctl",
+        "sed"
       ],
-      "script": "set +e\nfor a in \"-n kernel.ostype\" \"kernel.ostype -n\" \"-ne kernel.ostype kernel.nosuch\" \"-N kernel.ostype\" \"-b kernel.ostype\" \"kernel/ostype\" \"kernel.nosuch\" \"--val kernel.ostype\" \"-qn kernel.ostype\" \"-w\" \"-x\" \"--nosuch\" \"\" \"-p nosuch\" \"-p .\"; do echo \"-- $a\"; sysctl $a 2>&1 | head -n 2; echo \"${PIPESTATUS[0]}\"; done\n",
+      "script": "set +e\nfor a in \"-n kernel.ostype\" \"kernel.ostype -n\" \"-ne kernel.ostype kernel.nosuch\" \"-N kernel.ostype\" \"-b kernel.ostype\" \"kernel/ostype\" \"kernel.nosuch\" \"--val kernel.ostype\" \"-qn kernel.ostype\" \"-w\" \"-x\" \"--nosuch\" \"\" \"-p nosuch\" \"-p .\"; do\n  echo \"-- $a\"\n  sysctl $a 2>&1 | sed -n '1,2p'\n  status=(\"${PIPESTATUS[@]}\")\n  [[ ${status[1]} == 0 ]] || exit 1\n  echo \"${status[0]}\"\ndone\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "missing-key-status",
+      "kind": "parity",
+      "purpose": "With no arguments, compare the first two usage lines and the command's error status while consuming the whole message.",
+      "requires": [
+        "sysctl",
+        "sed"
+      ],
+      "script": "sysctl 2>&1 | sed -n '1,2p'",
+      "expected_status": 1,
+      "stderr": "empty"
     }
   ]
 }
