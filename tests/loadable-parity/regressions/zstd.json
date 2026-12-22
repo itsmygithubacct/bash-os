@@ -706,6 +706,15 @@
       "stderr": "empty"
     },
     {
+      "id": "lz4-frame-buffer-boundaries",
+      "kind": "parity",
+      "purpose": "Cross-decode LZ4 frames with Debian zstd in both directions around the streaming buffer size, including empty input.",
+      "requires": ["zstd", "head", "cmp"],
+      "script": "for n in 0 131071 131072 131073 262145; do\n  /usr/bin/head -c \"$n\" /dev/zero >input\n  zstd -qc --format=lz4 input | /usr/bin/zstd -qdc | cmp - input\n  /usr/bin/zstd -qc --format=lz4 input | zstd -qdc | cmp - input\n  echo \"$n\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "dash-after-options",
       "kind": "parity",
       "purpose": "Decode a literal dash and then stdin to distinguish the two inputs.",

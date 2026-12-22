@@ -34,7 +34,13 @@
 #include <zdict.h>
 #include <zlib.h>
 #include <lzma.h>
-#include "_lz4_lz4frame.h"
+/* The standalone harnesses compile from the source tree, even after a
+   small build that did not stage the LZ4 helper. */
+#if __has_include ("_lz4/lz4frame.h")
+# include "_lz4/lz4frame.h"
+#else
+# include "_lz4_lz4frame.h"
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <sys/stat.h>

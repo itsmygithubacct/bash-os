@@ -82,6 +82,14 @@ main (void)
   CHECK (run (0, "-q", "big", (char *) 0) == 0 && size_of ("big.zst") > 0 && size_of ("big.zst") < (long) n / 10, "compress: 3 MiB of text shrinks tenfold");
   CHECK (run (0, "-d", "-o", "big.back", "big.zst", (char *) 0) == 0 && same ("big", "big.back"), "decompress through fixed buffers: identical");
   CHECK (size_of ("big") == (long) n, "the source is kept");
+  CHECK (run (0, "-q", "--format=lz4", "big", (char *) 0) == 0, "encode an LZ4 frame");
+  FILE *frame = fopen ("big.lz4", "rb");
+  unsigned char magic[4];
+  CHECK (frame && fread (magic, 1, sizeof magic, frame) == sizeof magic &&
+         memcmp (magic, "\x04\x22\x4d\x18", sizeof magic) == 0, "LZ4 frame signature");
+  if (frame) fclose (frame);
+  CHECK (run (0, "-d", "-o", "lz4.back", "big.lz4", (char *) 0) == 0 &&
+         same ("big", "lz4.back"), "decode the LZ4 frame across multiple buffers");
   put ("empty", "", 0);
   CHECK (run (0, "empty", (char *) 0) == 0 && run (0, "-d", "-o", "empty.back", "empty.zst", (char *) 0) == 0 && size_of ("empty.back") == 0, "an empty file round-trips");
   CHECK (run (0, "big", (char *) 0) == EXECUTION_FAILURE, "no overwrite without -f");
@@ -115,7 +123,9 @@ main (void)
   CHECK (run (0, "-d", "-c", "nope.zst", (char *) 0) == EXECUTION_FAILURE, "a missing input fails");
   free (big); free (zb);
   printf ("zstd-host: %s\n", fails ? "FAIL" : "all checks passed");
-  const char *files[] = { "big", "big.zst", "big.back", "empty", "empty.zst", "empty.back", "trunc.zst", "garbage.zst", "corrupt.zst", "checksum.zst", "checksum.back", NULL };
+  const char *files[] = { "big", "big.zst", "big.back", "big.lz4", "lz4.back",
+                          "empty", "empty.zst", "empty.back", "trunc.zst", "garbage.zst",
+                          "corrupt.zst", "checksum.zst", "checksum.back", NULL };
   for (int i = 0; files[i]; i++) unlink (files[i]);
   chdir ("/"); rmdir (dir);
   return fails ? 1 : 0;

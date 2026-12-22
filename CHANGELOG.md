@@ -174,6 +174,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The large-module tests compare default `awk` with `mawk` even when Debian selects `gawk` as the system alternative. The reference image requires both programs.
 - The standalone grep sanitizer tests supply the command name that selects the matcher.
 - The zstd sanitizer tests set the command name for each compression and decompression check.
+- Both zstd sanitizer harnesses use the bundled LZ4 header even after a small build and check an LZ4 round trip across multiple buffers.
 - The su service test checks the session that started the command even when unrelated processes exit.
 - The mv quotation tests keep every destination on the fixture filesystem, including the empty name.
 - The chmod quotation tests use the same initial modes as the Debian recordings under any caller umask.
