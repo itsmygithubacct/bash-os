@@ -545,7 +545,8 @@
     },
     {
       "loadables": [
-        "findmnt"
+        "findmnt",
+        "rtcwake"
       ],
       "kind": "cli",
       "packages": [

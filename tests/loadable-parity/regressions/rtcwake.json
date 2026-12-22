@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "rtcwake",
+  "reference": "The expected output was recorded from the rtcwake of Debian 13, util-linux 2.41.5.",
+  "coverage": [
+    "Wrong options, times and devices with --dry-run and --mode show.",
+    "The adjust file."
+  ],
+  "exclusions": [
+    "Setting an alarm and sleeping, which this rtcwake refuses.",
+    "The calculations with a clock device, which only root can open."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong options, the adjust file and devices that are not there.",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': rtcwake: '* ]] && x=\"rtcwake: ${x#*: rtcwake: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nprintf '0 0 0\\n0\\nLOCAL\\n' > local; printf '0 0 0\\n0\\nother\\n' > other; : > empty\nexport TZ=UTC\nfor x in '' '-n' '-n -s 0' '-n -s x' '-n -s 5m' '-n -t x' '-n -s 99999999999999999999' '-n -s 1 -t 1' '-n --date now --time 5' '-l -u' '-n -m none -s 5' '-n --date foo' '-n --date' '-n -u -d rtcx -s 5' '-m show -u -d /none/rtc' '-n -v -A local -d rtcx -s 1' '-n -v -A other -d rtcx -s 1' '-n -v -A empty -d rtcx -s 1' '-n -u -v -d rtcx --date 2090-01-01' '-n -A none -d rtcx -s 1' '-Z' '--bogus' '--l'; do rtcwake $x 2> err; rc=$?; while IFS= read -r l; do echo \"${l#*: line *: }\"; done < err; echo \"rc:$rc\"; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rtcwake: must provide wake time (see --seconds, --time and --date options)\nrc:1\nrtcwake: must provide wake time (see --seconds, --time and --date options)\nrc:1\nrtcwake: must provide wake time (see --seconds, --time and --date options)\nrc:1\nrtcwake: invalid seconds argument: 'x'\nrc:1\nrtcwake: invalid seconds argument: '5m'\nrc:1\nrtcwake: invalid time argument: 'x'\nrc:1\nrtcwake: invalid seconds argument: '99999999999999999999': Numerical result out of range\nrc:1\nrtcwake: mutually exclusive arguments: --seconds --time --date\nrc:1\nrtcwake: mutually exclusive arguments: --seconds --time --date\nrc:1\nrtcwake: mutually exclusive arguments: --auto --local --utc\nrc:1\nrtcwake: unrecognized suspend state 'none'\nrc:1\nrtcwake: invalid time value \"foo\"\nrc:1\nrtcwake: option '--date' requires an argument\nTry 'rtcwake --help' for more information.\nrc:1\nrtcwake: /dev/rtcx: unable to find device: No such file or directory\nrc:1\nrtcwake: /dev//none/rtc: unable to find device: No such file or directory\nrc:1\nUsing local time.\nrtcwake: /dev/rtcx: unable to find device: No such file or directory\nrc:1\nUsing local time.\nrtcwake: unexpected third line in: other: other\n\nrtcwake: /dev/rtcx: unable to find device: No such file or directory\nrc:1\nrtcwake: assuming RTC uses UTC ...\nUsing UTC time.\nrtcwake: /dev/rtcx: unable to find device: No such file or directory\nrc:1\nUsing UTC time.\nrtcwake: /dev/rtcx: unable to find device: No such file or directory\nrc:1\nrtcwake: assuming RTC uses UTC ...\nrtcwake: /dev/rtcx: unable to find device: No such file or directory\nrc:1\nrtcwake: invalid option -- 'Z'\nTry 'rtcwake --help' for more information.\nrc:1\nrtcwake: unrecognized option '--bogus'\nTry 'rtcwake --help' for more information.\nrc:1\nrtcwake: option '--l' is ambiguous; possibilities: '--local' '--list-modes'\nTry 'rtcwake --help' for more information.\nrc:1\n",
+      "stderr": "empty"
+    }
+  ]
+}

@@ -68,6 +68,7 @@ wget
 make
 openssl
 logger
+rtcwake
 mountpoint
 findmnt
 lscpu
