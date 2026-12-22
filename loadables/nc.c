@@ -38,9 +38,7 @@
  * it; we don't need that here because the whole transfer happens
  * inside this builtin's invocation. The epoll wiring is the same.
  *
- * Out of scope for v1 (the spec explicitly defers):
- *   -X SOCKS/HTTP proxy   - TLS    - -k keep-listen
- *   - broker / relay mode - named-pipe wiring
+ * Anything else is the command line of Debian's nc: common/nc-debian.h.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as poll.c / strace.c.
@@ -71,6 +69,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "trap.h"
 
 #define BASHNC_VERSION "0.2 (TCP/UDP/unix + -z scan; multiplex via epoll)"
 
@@ -803,6 +802,8 @@ bnc_scan (WORD_LIST *args)
   return any_open ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+#include "nc-debian.h"
+
 static int
 bnc_version (void)
 {
@@ -813,38 +814,48 @@ bnc_version (void)
 int
 nc_builtin (WORD_LIST *list)
 {
-  if (!list) { builtin_usage (); return EX_USAGE; }
+  if (!list) return nd_command (list);
   const char *cmd = list->word->word;
   WORD_LIST *args = list->next;
   if (strcmp (cmd, "--version") == 0) return bnc_version ();
   if (strcmp (cmd, "connect")   == 0) return bnc_connect (args);
   if (strcmp (cmd, "listen")    == 0) return bnc_listen  (args);
   if (strcmp (cmd, "scan")      == 0) return bnc_scan    (args);
-  builtin_error ("unknown verb: %s", cmd);
-  return EX_USAGE;
+  return nd_command (list);
 }
 
 char *nc_doc[] = {
-  "Netcat-style TCP/UDP scratch tool (subset).",
+  "Connect to a host over TCP or UDP, wait for a connection, or test ports.",
   "",
+  "    nc [OPTION]... HOST PORT...     connect, and join it to standard input and output",
+  "    nc -l [OPTION]... [HOST] PORT   wait for one connection, or more with -k",
+  "    nc -z [OPTION]... HOST PORT...  only see whether the ports are open",
+  "    nc -U [OPTION]... PATH          the same with a Unix socket (-lU, -zU)",
+  "",
+  "A PORT is a number, a name or a range LOW-HIGH. The options are those of",
+  "OpenBSD netcat, as on Debian:",
+  "  -4 -6 IPv4 or IPv6 only   -u UDP                    -v say more",
+  "  -n look up no names       -p PORT, -s ADDR own end  -w SECS time limit",
+  "  -N close the sending side at the end of input       -q SECS end after it",
+  "  -d do not read input      -C send CR LF line ends   -i SECS between lines",
+  "  -W COUNT packets at most  -X 4|5|connect -x ADDR[:PORT] -P USER proxy",
+  "`nc -h' lists all of them.",
+  "",
+  "Another form, with words, is for scripts of bash-os:",
   "    nc connect HOST PORT [-u] [-w SECS]   TCP/UDP client",
   "    nc listen  PORT -s ADDR [-u] [-w SECS]   bind + accept-one (TCP) / recv (UDP)",
-  "    nc scan    HOST FIRST [LAST] [-w SECS]   -z TCP port scan",
+  "    nc scan    HOST FIRST [LAST] [-w SECS]   TCP port scan",
   "    nc connect PATH -U [-u] [-w SECS]     unix-domain stream/datagram client",
   "    nc listen  PATH -U [-u] [-w SECS]     unix-domain listener on socket file PATH",
   "    nc scan    PATH -U                    test that PATH accepts a connection",
   "    nc --version",
-  "-w bounds TCP connect/accept, writes and idle reads (timeout returns 1);",
+  "There -w bounds TCP connect/accept, writes and idle reads (timeout returns 1);",
   "for UDP it sets the reply drain window after stdin EOF. Zero uses defaults.",
   "At stdin EOF a TCP session half-closes the socket; -H keeps it open.",
   "-q SECS ends the session SECS seconds after stdin EOF (0: at once).",
+  "A listener needs `-s ADDR'.",
   "",
-  "Multiplexes stdin and the socket via epoll(7). Listen mode requires",
-  "explicit `-s ADDR`; use `-s 127.0.0.1` for loopback or `-s 0.0.0.0`",
-  "to expose externally. v1 always exits after the first connection (no -k);",
-  "SOCKS proxy, TLS, broker mode, and named-pipe wiring are deferred.",
-  "-U (netcat-openbsd): the listener replaces a stale socket file at PATH,",
-  "never another kind of file, and leaves its socket file behind.",
+  "A listener on PATH replaces a socket left there, never another kind of file.",
   (char *) NULL
 };
 
@@ -853,6 +864,6 @@ struct builtin nc_struct = {
   nc_builtin,
   BUILTIN_ENABLED,
   nc_doc,
-  "nc connect|listen|scan|--version ARGS...",
+  "nc [OPTION]... [HOST] [PORT]...",
   0
 };

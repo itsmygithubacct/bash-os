@@ -249,7 +249,7 @@ ns|ns
 xattr|xattr
 
 # Additional upstream loadables
-nc|nc
+nc|nc [OPTION]... [HOST] [PORT]...
 pkt|pkt
 http|http
 pcap|pcap
