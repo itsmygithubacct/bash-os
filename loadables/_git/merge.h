@@ -61,6 +61,11 @@ int bgit_merge_content (const char *base, size_t base_len,
                         const char *our_label, const char *their_label,
                         bgit_merge_result *result);
 
+/* The side whose lines settle a conflict, as `-X ours` and `-X theirs` ask;
+   without one the conflict stays. */
+enum bgit_merge_side { BGIT_FAVOR_NONE, BGIT_FAVOR_OURS, BGIT_FAVOR_THEIRS };
+extern enum bgit_merge_side bgit_merge_favor;
+
 /* What became of one path when two trees were merged. */
 enum bgit_merge_kind {
     BGIT_MERGE_CLEAN,          /* settled, nothing to report */

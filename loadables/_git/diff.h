@@ -22,7 +22,7 @@
 
 typedef struct {
     char *path;
-    char status;         /* 'A', 'D', 'M' or 'R' */
+    char status;         /* 'A', 'D', 'M', 'T' or 'R' */
     uint32_t old_mode, new_mode;
     char old_sha[41];
     char new_sha[41];

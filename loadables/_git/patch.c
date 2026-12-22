@@ -744,8 +744,7 @@ static int
 bgit_patch_one (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                 const bgit_diff_entry *entry, const bgit_patch_options *options)
 {
-    if (entry->status == 'M' &&
-        bgit_mode_kind (entry->old_mode) != bgit_mode_kind (entry->new_mode)) {
+    if (entry->status == 'T') {
         bgit_diff_entry removed = *entry, added = *entry;
         removed.status = 'D';
         added.status = 'A';

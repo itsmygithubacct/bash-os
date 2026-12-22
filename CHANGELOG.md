@@ -15,6 +15,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `sdiff`: show two files side by side, or merge them by hand with `-o`, as on Debian.
 - Command `diff3`: compare three files, or merge two changed copies of a file (`-m`, and the ed scripts of `-e`, `-E`, `-A`, `-x`, `-X` and `-3`), as on Debian.
 - Command `which`: show the program file that a command name leads to, as on Debian.
+- `git diff-tree`, `git diff-index` and `git diff-files` compare trees, the index and the working tree in the form scripts read. `git log`, `git show` and the `git diff` commands take `--diff-filter`.
+- `git cherry-pick` and `git revert` take several commits and ranges, `-x`, `-s`, `-e`, `--ff`, `-m`, `-X`, `--allow-empty`, `--empty`, `--skip` and `--quit`. `git checkout` has `--orphan`, and `--detach` without a commit.
 - Command `wget`: fetch files over HTTP and HTTPS, as on Debian; fetching whole sites and FTP are not supported.
 - Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
 - Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.
@@ -85,6 +87,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git log`, `git show` and `git reflog` read `format:`, `tformat:` and all named formats, with colour, padding, wrapping, trailers and `pretty.<name>`; before, the word `format:` itself was printed. An unknown option is an error with status 128.
+- `git diff` calls a file that became a link `T`, `git merge` names tags and earlier commits of a branch as git does, and `git rm` removes a file in conflict without `-f`. `git log --reverse` with a limit shows the newest commits.
 - `zstd -p` prompts on completion, including after a decoder error. The numeric form leaves stdin untouched.
 - `zstd -M128MiBdc` and other short option groups keep parsing after a size, with the same overflow check as the long options.
 - `zstd -tvv` derives the default worker count from the machine and honors `ZSTD_NBTHREADS` when no thread option overrides it.

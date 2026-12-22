@@ -137,8 +137,8 @@ bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
 }
 
 /* Remove a file, and any directory it leaves empty. */
-static void
-bgit_checkout_remove (const bgit_repo *repo, const char *path)
+void
+bgit_checkout_remove_path (const bgit_repo *repo, const char *path)
 {
     char full[4096];
     if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
@@ -229,7 +229,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     /* Remove what the new tree does not have, then write what it does. */
     for (size_t i = 0; i < *n; i++)
         if (!bgit_entry_for (target, n_target, (*index)[i].path))
-            bgit_checkout_remove (repo, (*index)[i].path);
+            bgit_checkout_remove_path (repo, (*index)[i].path);
     for (size_t i = 0; i < n_target; i++) {
         char full[4096], sha[41];
         snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path);
@@ -318,6 +318,13 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     (*index)[j].path = keep;
                     free (entry.path);
                     replaced = 1;
+                    /* The other sides of a conflict go with it. */
+                    while (j + 1 < *n && !strcmp ((*index)[j + 1].path, path)) {
+                        free ((*index)[j + 1].path);
+                        memmove (&(*index)[j + 1], &(*index)[j + 2],
+                                 (*n - j - 2) * sizeof **index);
+                        (*n)--;
+                    }
                     break;
                 }
                 if (!replaced) {

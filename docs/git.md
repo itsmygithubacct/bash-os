@@ -103,7 +103,15 @@ git merge        [-m <message>] [--no-ff] [--ff-only] [--no-commit]
 git check-attr   [--cached] [--source=<tree-ish>] [-a | --all | <attr>...]
                  [--] <path>... | --stdin [-z]
 git cherry       [-v] [--abbrev[=<n>]] [<upstream> [<head> [<limit>]]]
-git cherry-pick  [-n] <commit> | --continue | --abort
+git cherry-pick  [-n] [-x] [-s] [-e | --no-edit] [--ff] [-m <parent>]
+                 [-X <option>] [--allow-empty] [--allow-empty-message]
+                 [--empty=(drop | keep | stop)] [--keep-redundant-commits]
+                 <commit>... | --continue | --skip | --abort | --quit
+git diff-tree    [-r] [-m] [-v] [-s] [--root] [--stdin] [--no-commit-id]
+                 [--pretty[=<format>]] [<diff-option>...] <tree-ish>
+                 [<tree-ish>] [<path>...]
+git diff-index   [-m] [--cached] [<diff-option>...] <tree-ish> [<path>...]
+git diff-files   [-q] [<diff-option>...] [<path>...]
 git patch-id     [--stable | --unstable | --verbatim]
 git help         [-a] [<command>]
 git submodule    [status [--cached]] | init | update [--init] [-q]
@@ -130,7 +138,9 @@ git push         [-q] [-f|--force] [--delete] [--tags] [-n|--dry-run]
                  [<remote> | <path> [<refspec>...]]
 git ls-remote    [--heads] [--tags] [--symref] [--upload-pack=<command>]
                  [<repository>]
-git revert       [--no-edit] [-n] <commit> | --continue | --abort
+git revert       [-e | --no-edit] [-n] [-s] [-m <parent>] [-X <option>]
+                 [--reference] <commit>... | --continue | --skip | --abort
+                 | --quit
 git tag          [-a] [-s] [-u <key>] [-m <message>] [-f] [<name>
                  [<object>]] | -d <name>... | [-l] [-n[<num>]]
                  [--contains <commit>] [--merged <commit>]
@@ -853,6 +863,24 @@ or `REVERT_HEAD` behind for `--continue` or `--abort`, with `git status`
 saying which is under way. A commit puts all of that away afterwards, as
 git's does — the merge it concluded, and the pick or revert whose change it
 carries.
+
+Several commits, or a range, are taken in turn, and what is left of them is
+kept in `.git/sequencer` in git's own form, so that `--continue`, `--skip`,
+`--quit` and `--abort` go on from there. `-x` adds a line that says where a
+pick came from and `-s` a sign-off, after whatever trailers the message has.
+A change that is already there stops the pick unless `--allow-empty`,
+`--keep-redundant-commits` or `--empty=` says what to do with it.
+
+`git log`, `git show` and `git reflog` take `--pretty=` and `--format=` with
+the named formats, `format:` and `tformat:` strings and the `pretty.<name>`
+of the configuration. `format:` puts a line end between entries and
+`tformat:` after each one. `--diff-filter=` keeps the kinds of change its
+letters name, or leaves out those in small letters.
+
+`git diff-tree`, `git diff-index` and `git diff-files` are the comparisons
+`git diff` makes, told with the modes and ids in full for a script to read.
+`diff-tree` does not go into directories without `-r`. A combined diff of a
+merge (`-c`, `--cc`) is not there.
 
 `git cherry` says which of one branch's commits another already has, by the
 name of the change rather than the name of the commit: a patch id, which is

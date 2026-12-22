@@ -611,6 +611,8 @@ fail:
     return -1;
 }
 
+enum bgit_merge_side bgit_merge_favor = BGIT_FAVOR_NONE;
+
 int
 bgit_merge_content (const char *base, size_t base_len,
                     const char *ours, size_t ours_len,
@@ -724,7 +726,10 @@ bgit_merge_content (const char *base, size_t base_len,
         const struct bgit_region *region = &regions[i];
         if (bgit_text_lines (&text, &base_file, at, region->base_start) < 0)
             goto done;
-        switch (region->kind) {
+        switch (region->kind != BGIT_CONFLICT ? region->kind
+                : bgit_merge_favor == BGIT_FAVOR_OURS ? BGIT_TAKE_OURS
+                : bgit_merge_favor == BGIT_FAVOR_THEIRS ? BGIT_TAKE_THEIRS
+                : BGIT_CONFLICT) {
         case BGIT_TAKE_OURS:
             if (bgit_text_lines (&text, &our_file, region->our_start,
                                  region->our_end) < 0) goto done;

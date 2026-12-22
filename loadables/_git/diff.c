@@ -46,6 +46,11 @@ bgit_diff_push (struct bgit_diff_build *build, const char *path, char status,
     memset (entry, 0, sizeof *entry);
     entry->path = strdup (path);
     if (!entry->path) return -1;
+    /* A file that became a link, or the other way about, is a change of
+       type, which has its own letter. */
+    if (status == 'M' && old_mode && new_mode &&
+        (old_mode & 0170000) != (new_mode & 0170000))
+        status = 'T';
     entry->status = status;
     entry->old_mode = old_mode;
     entry->new_mode = new_mode;

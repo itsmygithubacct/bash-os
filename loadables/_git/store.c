@@ -253,6 +253,19 @@ bgit_loose_listing (bgit_odb *odb, size_t dir, const char *prefix)
     return kept;
 }
 
+/* Forget the listings of a prefix, so that they are read again: an object
+   may have been written since. Says whether there were any. */
+static int
+bgit_loose_forget (bgit_odb *odb, const char *prefix)
+{
+    size_t kept = 0, had = odb->n_listed;
+    for (size_t i = 0; i < odb->n_listed; i++)
+        if (!strncmp (odb->listed[i].prefix, prefix, 2)) free (odb->listed[i].names);
+        else odb->listed[kept++] = odb->listed[i];
+    odb->n_listed = kept;
+    return kept < had;
+}
+
 static void
 bgit_loose_match_prefix (bgit_odb *odb, size_t dir, const char *prefix,
                          char full[41], int *matches)
@@ -312,6 +325,9 @@ bgit_odb_resolve (bgit_odb *odb, const char *name, char full[41])
     bgit_odb_scan_packs (odb);
     for (size_t i = 0; i < odb->n_packs && matches < 2; i++)
         bgit_pack_match_prefix (&odb->packs[i], name, candidate, &matches);
+    if (matches == 0 && bgit_loose_forget (odb, name))
+        for (size_t i = 0; i < odb->n_object_dirs && matches < 2; i++)
+            bgit_loose_match_prefix (odb, i, name, candidate, &matches);
     if (matches == 0) {
         if (!odb->quiet) builtin_error ("Not a valid object name %s", name);
         return -1;

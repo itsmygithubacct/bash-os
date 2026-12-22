@@ -194,6 +194,61 @@
       "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho 1 > a; git add a; git commit -qm one\ngit branch b1; git branch b3; git branch b4\ngit checkout -qb b2; echo 2 > a; git commit -qam two; git checkout -q main\nt branch -d b2\nt branch -d b1 b3\nt branch -d nope b4\nt branch -D b2\nt branch\nt branch -d\nt symbolic-ref -d HEAD\nt symbolic-ref -d refs/heads/main\nt symbolic-ref HEAD foo\nt symbolic-ref HEAD\nrm -rf ../repo\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "log_formats",
+      "kind": "parity",
+      "purpose": "format:, tformat:, plain formats and the named ones, with separators, padding, colour, wrapping and trailers.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000100 +0000' GIT_EDITOR=:\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" </dev/null && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho base > f; echo x > x; git add .; git commit -qm base\ngit checkout -qb side; echo a > a; git add .; git commit -qm 'add a'\necho b > b; git add .; git commit -qm 'add b\n\nbody of b\n\nSigned-off-by: q <q@q>'\necho side > f; git commit -qam 'change f'\ngit checkout -q main; echo m > m; git add .; git commit -qm 'add m'\ngit checkout -q side; git tag -a v1 -m tag; git tag light\nfor f in 'format:%s' 'tformat:%s' '%s' 'format:' 'format:%h|%an|%ae|%ad|%cr' '%<(12)%s|%>(12)%h|%<(6,trunc)%s|' '%C(red)%s%C(reset)|%Cgreen%h' '%w(20,2,4)%B' '%f%n%+b%-b' '%(trailers)' '%(trailers:key=Signed-off-by,valueonly)' '%d|%D' '%x41%%%m%P' oneline short medium full fuller raw reference email; do\n  [ \"$f\" = 'format:%h|%an|%ae|%ad|%cr' ] && f='format:%h|%an|%ae|%ad|%ct'\n  t log -3 \"--pretty=$f\"; t show -s \"--pretty=$f\"\ndone\nt log -2 --format=nosuch\nt log -2 --oneline --no-abbrev-commit\nt log -2 --abbrev-commit --abbrev=10\nt log -2 -z --format=%s\nt log --graph --pretty=format:%s\nt log --nosuch\nt reflog -2 --format=%gs\nt -c format.pretty=%s log -2\nt -c pretty.mine='%h=%s' log -2 --pretty=mine\ncd ..; rm -rf repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "diff_filter",
+      "kind": "parity",
+      "purpose": "--diff-filter in log, show, diff and the plumbing, with capitals, small letters, a star and a bad letter; --skip and --reverse count as they do in git.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000100 +0000' GIT_EDITOR=:\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" </dev/null && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho base > f; echo x > x; git add .; git commit -qm base\ngit checkout -qb side; echo a > a; git add .; git commit -qm 'add a'\necho b > b; git add .; git commit -qm 'add b\n\nbody of b\n\nSigned-off-by: q <q@q>'\necho side > f; git commit -qam 'change f'\ngit checkout -q main; echo m > m; git add .; git commit -qm 'add m'\ngit checkout -q side; git mv f f2; git rm -q x; echo n > n; ln -s f2 l; chmod +x a; git add -A; git commit -qm mix\nrm b; ln -s f2 b; git add -A; git commit -qm type\nfor k in A D M R T C 'A*' rd ad AMR d; do\n  t log --diff-filter=$k --format=%s\n  t log --diff-filter=$k --name-status --format=%s\n  t show --diff-filter=$k --name-status --format=%s HEAD~1\n  t diff --diff-filter=$k --stat HEAD~2\n  t diff --diff-filter=$k --exit-code --quiet HEAD~2\n  t diff-tree -r --diff-filter=$k --name-only HEAD~2 HEAD\ndone\nt log --diff-filter D --format=%s\nt log --diff-filter=q\nt log --diff-filter=A --skip=1 --format=%s\nt log --diff-filter=A --skip=1 -2 --reverse --format=%s\nt log --reverse -1 --format=%s -- f\ncd ..; rm -rf repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "diff_plumbing",
+      "kind": "parity",
+      "purpose": "diff-tree, diff-index and diff-files print raw changes, take a path and answer --quiet.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000100 +0000' GIT_EDITOR=:\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" </dev/null && rc=0 || rc=$?; echo \"rc=$rc\"; }\nmkdir -p d/e; echo 1 > d/e/a; echo 2 > d/b; echo 3 > dd; echo x > x; git add .; git commit -qm one\necho 11 > d/e/a; git rm -q d/b; git mv dd de; rm x; ln -s d x; git add -A; git commit -qm two\nfor a in '' -r '-r -M' '-r --name-only' --name-status '-r --no-commit-id --name-only' -p --stat -v '--pretty=%s -r' -s --quiet '-r --abbrev' '-r --abbrev=9' '--root -r' --shortstat; do\n  t diff-tree $a HEAD; t diff-tree $a HEAD~1 HEAD; t diff-tree $a HEAD -- d\ndone\nt diff-tree HEAD~1; t diff-tree --root HEAD~1; t diff-tree nope\ngit rev-parse HEAD | git diff-tree --stdin -r\necho 2 > d/e/a; echo u > u; git add u; chmod +x de; rm x; echo q > x\nfor a in '' --cached '--quiet' '--quiet --cached' -p --name-status -M --abbrev -m; do t diff-index $a HEAD; t diff-index $a HEAD d; done\nt diff-index nope\nt diff-files; t diff-files --name-status; t diff-files -p d; t diff-files --quiet; t diff-files -s\nt diff --raw; t diff --raw HEAD; t diff --full-index; t status -s\ncd ..; rm -rf repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pick_and_revert",
+      "kind": "parity",
+      "purpose": "cherry-pick -x, -s, --allow-empty, -m, -X, a range, --skip, --quit and --abort, and revert, with what each leaves behind.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000100 +0000' GIT_EDITOR=:\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" </dev/null && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho base > f; echo x > x; git add .; git commit -qm base\ngit checkout -qb side; echo a > a; git add .; git commit -qm 'add a'\necho b > b; git add .; git commit -qm 'add b\n\nbody of b\n\nSigned-off-by: q <q@q>'\necho side > f; git commit -qam 'change f'\ngit checkout -q main; echo m > m; git add .; git commit -qm 'add m'\nt cherry-pick -x side~2\nt cherry-pick -x -s side~1\nt log --format='%h %an %s%n%b' -3\nt cherry-pick side~2\nt status\nt cherry-pick --skip\ngit commit -q --allow-empty -m nothing; git tag empty; git reset -q --hard HEAD~1\nt cherry-pick empty\nt cherry-pick --abort\nt cherry-pick --allow-empty empty\nt cherry-pick --keep-redundant-commits side~2\necho mine > f; git commit -qam 'mine f'\nt cherry-pick main~2..side\nt status\nt commit -m no\nt cherry-pick side\nt revert HEAD\nt revert --continue\necho done > f; git add f\nt cherry-pick --continue\nt cherry-pick --continue\nt cherry-pick -X theirs side\nt revert --no-edit HEAD HEAD~1\nt revert --no-edit HEAD\nt log --format='%s%n%b' -4\nt reflog -8\nt cherry-pick nope\nt revert -m 1 HEAD\ngit checkout -q side; t merge --no-edit main; t checkout main -- f; t status -s; t commit -q --no-edit\nt revert --no-edit HEAD\nt revert --no-edit -m 1 HEAD\nt revert -n HEAD\nt revert --quit\nt status -s\ncd ..; rm -rf repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "checkout_orphan",
+      "kind": "parity",
+      "purpose": "checkout --orphan, --detach and the names a merge gives what it merges.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000100 +0000' GIT_EDITOR=:\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" </dev/null && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho base > f; echo x > x; git add .; git commit -qm base\ngit checkout -qb side; echo a > a; git add .; git commit -qm 'add a'\necho b > b; git add .; git commit -qm 'add b\n\nbody of b\n\nSigned-off-by: q <q@q>'\necho side > f; git commit -qam 'change f'\ngit checkout -q main; echo m > m; git add .; git commit -qm 'add m'\nt checkout --orphan nn; t status; t commit -qm fresh; t reflog -2\nt checkout --orphan main; t checkout --orphan k side; t status -s; t checkout -f main\nt checkout --detach; t checkout --detach side; t status; t checkout main\ngit tag -a v1 -m t side~1\nfor i in v1 side side^0 side~0 side~1 side^ heads/side refs/tags/v1; do git checkout -qB z main; git merge -q --no-edit $i; git log -1 --format=%s; git checkout -q main; done\ngit branch -qD z; echo mine > f; git commit -qam mine; t merge side; t rm -q f; t status; t commit -qm gone; t ls-files\ncd ..; rm -rf repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
