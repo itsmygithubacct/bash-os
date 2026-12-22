@@ -37,6 +37,11 @@ Decoding to a regular file normally skips long runs of zeros. Use
 `--no-sparse` for a densely allocated result. `--sparse` also enables
 seeking on stdout, which needs a seekable destination.
 
+The decoder runs in one thread. It accepts `-T#`, `--threads=#`,
+`--single-thread` and scheduling options such as `--no-asyncio`. Explicit
+counts above one produce the same decompression warning as the CLI. The
+streaming implementation does not start a worker pool.
+
 Testing checks the same frames and discards the decoded bytes. Among
 `-d`, `-z`, `-l` and `-t`, the last operation wins, even inside a single
 short option group.

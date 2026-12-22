@@ -1684,7 +1684,8 @@ zs_help (void)
           "                    window, parameters, threads and memory limit\n"
           "  -C, --[no-]check  write or verify zstd checksums\n"
           "  -q, -v            fewer or more messages\n"
-          "  -h, --help        this help\n"
+          "  -T#, --threads=#, --single-thread  choose the requested worker count\n"
+          "  -h, -H, --help    this help\n"
           "  -V, --version     the version\n", zs_name);
   return fflush (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
@@ -1853,7 +1854,10 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
      and returns (r86-a3-001). */
-  int display = cat_mode ? 1 : 2, benchmark = 0, threads = 1;
+  int display = cat_mode ? 1 : 2, benchmark = 0;
+  unsigned threads = 1;
+  int single_thread = 0, thread_option = 0, logical = 0;
+  const char *encode_tuning = NULL;
   zs_name = cat_mode ? "zstdcat" : this_command_name && (!strcmp (this_command_name, "unzstd")
             || !strcmp (this_command_name, "zstdmt")) ? this_command_name : "zstd";
   unsigned bench_end = 0, bench_seconds = 3;
@@ -1969,6 +1973,53 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (zs_u32 (strchr (w, '=') + 1, &v)) return EXECUTION_FAILURE;
           continue;
         }
+      if (!strcmp (w, "--single-thread"))
+        { single_thread = thread_option = 1; threads = 0; continue; }
+      if (!strncmp (w, "--auto-threads=", 15))
+        { logical = !strcmp (w + 15, "logical"); continue; }
+      if (!strcmp (w, "--threads") || !strncmp (w, "--threads=", 10))
+        {
+          const char *arg;
+          if (w[9]) arg = w + 10;
+          else if (zs_following_arg (&l, &arg, display)) return EXECUTION_FAILURE;
+          if (zs_u32 (arg, &threads)) return EXECUTION_FAILURE;
+          thread_option = 1; single_thread = 0;
+          continue;
+        }
+      if (!strcmp (w, "--asyncio") || !strcmp (w, "--no-asyncio")) continue;
+      if (!strncmp (w, "--size-hint=", 12))
+        {
+          unsigned hint;
+          if (zs_u32 (w + 12, &hint)) return EXECUTION_FAILURE;
+          if (zs_ncpar < 16 && hint <= INT_MAX)
+            {
+              zs_cpar[zs_ncpar].p = ZSTD_c_srcSizeHint;
+              zs_cpar[zs_ncpar++].v = (int) hint;
+            }
+          continue;
+        }
+      /* These tune the encoder only. A decoder accepts and validates
+         them, but never starts compression workers. */
+      if (!strcmp (w, "--rsyncable") || !strcmp (w, "--adapt") || !strncmp (w, "--adapt=", 8))
+        {
+          if (!strncmp (w, "--adapt=", 8))
+            {
+              const char *s = w + 8;
+              for (;;)
+                {
+                  if (strncmp (s, "min=", 4) && strncmp (s, "max=", 4)) return zs_bad_option (w, display);
+                  s += 4;
+                  if (*s == '-') s++;
+                  size_t digits = strspn (s, "0123456789");
+                  if (!digits) return zs_bad_option (w, display);
+                  s += digits;
+                  if (!*s) break;
+                  if (*s++ != ',') return zs_bad_option (w, display);
+                }
+            }
+          encode_tuning = w;
+          continue;
+        }
       if (strcmp (w, "--ultra") == 0) { ultra = 1; continue; }
       /* The decoder's memory limit (r81-a3-008): --memory=N, --memlimit=N
          (or the value as the next word), and -MN below. As zstd reads
@@ -2010,7 +2061,6 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (*end == 'K') { v <<= 10; end++; } else if (*end == 'M') { v <<= 20; end++; }
           if (*end == 'i' && end[1] == 'B') end += 2; else if (*end == 'B') end++;
           if (end == w + 10 || *end) { zs_u32 (w + 10, &(unsigned) { 0 }); return EXECUTION_FAILURE; }
-          if (v < 256 || v > (1UL << 30)) { builtin_error ("%s: invalid dictionary size", w); return EX_USAGE; }
           maxdict = v; continue;
         }
       if (strncmp (w, "--patch-from=", 13) == 0) { dict_file = w + 13; zs_prefix = 1; continue; }
@@ -2040,7 +2090,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'v': verbose++; display++; break;
           case 'V':
             return zs_show_version (display);
-          case 'h': return zs_help ();
+          case 'h': case 'H': return zs_help ();
           case '0': case '1': case '2': case '3': case '4':
           case '5': case '6': case '7': case '8': case '9':
             {
@@ -2066,8 +2116,19 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'B':
             /* This build compresses on one thread. The count is accepted
                so -9T2c and -19T0 parse (r86-a3-002). */
-            if (*p == 'T') threads = p[1] >= '0' && p[1] <= '9' ? atoi (p + 1) : 1;
-            p = zs_skip_count (p + 1) - 1;
+            if (*p == 'T')
+              {
+                char *end = zs_skip_count (p + 1);
+                char val[32];
+                size_t n = (size_t) (end - p - 1);
+                if (n >= sizeof val) return zs_bad_option (w, display);
+                memcpy (val, p + 1, n);
+                val[n] = 0;
+                if (zs_u32 (val, &threads)) return EXECUTION_FAILURE;
+                thread_option = 1; single_thread = 0;
+                p = end - 1;
+              }
+            else p = zs_skip_count (p + 1) - 1;
             break;
           case 'D':
             if (zs_following_arg (&l, &dict_file, display)) return EXECUTION_FAILURE;
@@ -2085,6 +2146,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           default: return zs_bad_option ((char[]) { '-', *p, 0 }, display);
           }
     }
+  if (encode_tuning && !o.decompress && !o.test && !list_mode)
+    return zs_bad_option (encode_tuning, display);
   zs_display = display;
   /* zstd 1.5 skips a symbolic-link operand unless -f says to follow it
      (zstdcat implies -f): a warning each, and status 1 when no operand is
@@ -2126,8 +2189,34 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           || (!o.outname && (nfiles == 0 || (nfiles == 1 && zs_stdin_input)))))
     zs_display = 1;
   if (display >= 3 && !list_mode) zs_welcome ();
-  if (threads != 1 && o.decompress && !o.test && !list_mode && display >= 2)
+  if (threads > 1 && o.decompress && !o.test && !list_mode && display >= 2)
     fprintf (stderr, "Warning : decompression does not support multi-threading\n");
+  if (display >= 4 && !list_mode)
+    {
+      if (!thread_option && (!o.decompress || o.test)) threads = 3;
+      if (!threads && !single_thread)
+        {
+          long online = sysconf (_SC_NPROCESSORS_ONLN);
+          threads = online > 0 ? (unsigned) online : 1;
+          if (!logical)
+            {
+              FILE *fp = fopen ("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list", "r");
+              if (fp)
+                {
+                  char buf[1024];
+                  if (fgets (buf, sizeof buf, fp))
+                    {
+                      unsigned siblings = 1;
+                      for (char *s = buf; *s; s++) if (*s == ',') siblings++;
+                      if (threads >= siblings) threads /= siblings;
+                    }
+                  fclose (fp);
+                }
+            }
+          fprintf (stderr, "Note: %u %s core(s) detected \n", threads, logical ? "logical" : "physical");
+        }
+      fprintf (stderr, "Compressing with %u worker threads \n", threads);
+    }
   /* As zstd: above 19 without --ultra, or above 22 with it, is lowered
      to that maximum with a warning. */
   if (o.level > (ultra ? 22 : 19))
@@ -2158,7 +2247,12 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       return zs_benchmark (o.level, last, bench_seconds);
     }
   if (zs_load () < 0) return EXECUTION_FAILURE;
-  if (train) return zs_train (o.outname ? o.outname : "dictionary", maxdict, o.quiet);
+  if (train)
+    {
+      if (maxdict < 256 || maxdict > (1UL << 30))
+        { builtin_error ("--maxdict=%zu: invalid dictionary size", maxdict); return EX_USAGE; }
+      return zs_train (o.outname ? o.outname : "dictionary", maxdict, o.quiet);
+    }
   if (list_mode) return zs_list (verbose);
   if (show_cparams && o.decompress && !o.test)
     {
@@ -2269,6 +2363,7 @@ char *zstd_doc[] = {
   "  --filelist FILE  read input names from FILE after the named operands",
   "  -r           compress (or with -d decompress) the files below a directory",
   "  -C, --[no-]check  write or verify zstd checksums (the default)",
+  "  -T#, --threads=#, --single-thread  worker options (decoding is serial)",
   "  -MLIMIT, --memory=LIMIT  decode no window larger than LIMIT bytes",
   "               (K and M suffixes; 128M by default, 2^N with --long=N)",
   "  --long[=N]  compress with long-distance matching over a 2^N window",

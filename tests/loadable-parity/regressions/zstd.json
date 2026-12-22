@@ -28,7 +28,8 @@
     "Select an output format while recognizing all supported input formats in decode and test modes.",
     "Treat a dash after -- like any other filename.",
     "Skip zero blocks in regular files and report a seek failure when sparse output is forced through a pipe.",
-    "Keep the last operation in groups that include --test or --list."
+    "Keep the last operation in groups that include --test or --list.",
+    "Recognize decoder scheduling options and the warning for a requested worker count above one."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -742,6 +743,17 @@
       ],
       "script": "printf 'operation\\n' | /usr/bin/zstd -qc --format=xz > input.xz\nzstd -dtc input.xz\nzstd -tdc input.xz\nzstd --list --decompress --stdout input.xz\nzstd --test --uncompress -c input.xz\nzstd -lt input.xz\nzstd -tzc input.xz | /usr/bin/zstd -dc | cmp - input.xz\nzstd --test --compress -c input.xz | /usr/bin/zstd -dc | cmp - input.xz\nzstd -td input.xz\n[[ -f input ]]",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "decoder-thread-options",
+      "kind": "parity",
+      "purpose": "Use long, separated and grouped thread options. Test counts zero and one, overrides and invalid numbers.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf 'hello\\n' | /usr/bin/zstd -qc --format=gzip > file.gz\nzstd -T0dc file.gz\nzstd -dc --threads 1 file.gz\nzstd --threads=2 -dc file.gz\nzstd -dc --no-asyncio --threads=3 --single-thread file.gz\nzstd --asyncio -dT2c file.gz\nzstd -dc --size-hint=3K --maxdict=3 --adapt=min=1,max=2 --rsyncable file.gz\nzstd --test --threads=2 file.gz\nzstd -dc --threads=bad file.gz",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]
