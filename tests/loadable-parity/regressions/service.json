@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "service",
+  "reference": "The expected output was recorded from the service of Debian 13, init-system-helpers 1.69~deb13u1.",
+  "coverage": [
+    "Wrong calls and names that are not there."
+  ],
+  "exclusions": [
+    "Calls of systemctl, insserv, openrc and policy-rc.d, which need a system of their own."
+  ],
+  "cases": [
+    {
+      "id": "calls",
+      "kind": "contract",
+      "purpose": "Wrong calls and scripts that are not there",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': service: '* ]] && x=\"service: ${x#*: service: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nexec 2>&1\ns() { local x r; \"$@\" > .o 2>&1 < /dev/null; r=$?; while IFS= read -r x; do [[ $x == \"grep: \"* ]] && continue; [[ $x == *': service: '* ]] && x=\"service: ${x#*: service: }\"; printf '%s\\n' \"${x//\\/usr\\/sbin\\//}\"; done < .o; echo \"rc:$r\"; }\nfor x in \"\" \"-x\" \"none\" \"none start\" \"none stop x y\" \"none --full-restart\" \"a/b/c start\" \"-- start\"; do echo \"== $x\"; s service $x; done\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "== \nUsage: service < option > | --status-all | [ service_name [ command | --full-restart ] ]\nrc:1\n== -x\n-x: unrecognized service\nrc:1\n== none\nnone: unrecognized service\nrc:1\n== none start\nnone: unrecognized service\nrc:1\n== none stop x y\nnone: unrecognized service\nrc:1\n== none --full-restart\nnone: unrecognized service\nrc:1\n== a/b/c start\na/b/c: unrecognized service\nrc:1\n== -- start\n--: unrecognized service\nrc:1\n",
+      "stderr": "empty"
+    }
+  ]
+}

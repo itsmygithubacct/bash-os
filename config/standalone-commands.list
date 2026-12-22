@@ -92,6 +92,9 @@ ssh-copy-id
 ssh-add
 ssh-agent
 ssh-keyscan
+service
+invoke-rc.d
+update-rc.d
 which.debianutils
 deb-systemd-helper
 start-stop-daemon
