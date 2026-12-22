@@ -64,8 +64,12 @@ Z -q -9kf link 2>err; rc=$?
 [[ $rc == 0 && -L link && -f link.zst && ! -s err ]] && Z -dc link.zst | cmp -s - h \
   && ok "-9kf follows a symlink" || no "-9kf symlink: rc=$rc err=[$(cat err)]"
 
+cp h.zst before.zst || exit 1
+/usr/bin/zstd -q -0x h >ref.out 2>ref.err; ref=$?
 Z -q -0x h >out 2>err; rc=$?
-[[ $rc != 0 && $(cat err) == *'-x: invalid option'* && ! -s out ]] && ok "-0x still rejected" || no "-0x: rc=$rc err=[$(cat err)]"
+[[ $ref == 1 && $rc == "$ref" && ! -s out && $(cat err) == 'Incorrect parameter: -x ' ]] \
+  && cmp -s ref.out out && cmp -s ref.err err && cmp -s h.zst before.zst \
+  && ok "-0x still rejected" || no "-0x: rc=$rc err=[$(cat err)]"
 
 echo "r86-a3-002: $pass passed, $fail failed"
 (( fail == 0 ))

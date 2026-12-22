@@ -34,7 +34,8 @@
     "Report stream choices and concatenation warnings with verbose decoding.",
     "Handle forced, suppressed and redirected progress in test and decode modes.",
     "Trace successful native frame boundaries while decoding mixed inputs.",
-    "Require explicit force for terminal input and an explicit request for compressed output on a terminal."
+    "Require explicit force for terminal input and an explicit request for compressed output on a terminal.",
+    "Reject unknown option letters after a compression level, also in decoder groups."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -846,6 +847,17 @@
       ],
       "script": "printf 'text\\n' | /usr/bin/zstd -qc --format=gzip > a.gz\n/usr/bin/python3 - \"$BASH\" <<'END'\nimport os, subprocess, sys\nfor args in ('zstd -dc', 'zstd -tq', 'zstd -dc a.gz -', 'zstd -d -o out',\n             'zstdcat', 'zstdcat --force', 'zstd -dfc', 'zstd -qq'):\n    master, slave = os.openpty()\n    try:\n        os.write(master, b'\\x04\\x04')\n        p = subprocess.run([sys.argv[1], '-c', args], stdin=slave,\n                           stdout=subprocess.PIPE, timeout=3)\n        print(args, p.returncode, p.stdout)\n    finally:\n        os.close(master)\n        os.close(slave)\nmaster, slave = os.openpty()\ntry:\n    for args in ('zstd', 'zstd -c', 'zstd -dc a.gz'):\n        p = subprocess.run([sys.argv[1], '-c', args], input=b'text',\n                           stdout=slave, timeout=3)\n        print(args, p.returncode)\nfinally:\n    os.close(master)\n    os.close(slave)\nfor args in ('zstd -t a.gz', 'zstd -t --no-progress a.gz'):\n    master, slave = os.openpty()\n    try:\n        p = subprocess.run([sys.argv[1], '-c', args], stderr=slave, timeout=3)\n        os.close(slave)\n        print(args, p.returncode, os.read(master, 1024))\n    finally:\n        os.close(master)\nEND",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "invalid-flag-after-level",
+      "kind": "parity",
+      "purpose": "Compare the precise error and status for an invalid letter in a group. Check that rejected options leave no destination.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "printf 'test' > in\nstatus=0\nzstd -q -0x in || status=$?\n[[ $status == 1 && ! -e in.zst ]]\nzstd -qd1cx in",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

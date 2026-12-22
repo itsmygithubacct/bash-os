@@ -30,8 +30,11 @@ Z -0 -c in 2>err | Z -dc > out; rc=${PIPESTATUS[0]}
 [[ $rc == 0 && ! -s err ]] && cmp -s out in && ok "-0 -c to a pipe, no warning" || no "-0 -c: rc=$rc err=[$(cat err)]"
 
 # -0c is level 0 and -c. A letter that is not an option is still rejected.
-Z -q -0x in 2>err; rc=$?
-[[ $rc != 0 && $(cat err) == *'-x: invalid option'* && ! -e in.zst ]] && ok "-0x still rejected" || no "-0x: rc=$rc err=[$(cat err)]"
+/usr/bin/zstd -q -0x in >ref.out 2>ref.err; ref=$?
+Z -q -0x in >out 2>err; rc=$?
+[[ $ref == 1 && $rc == "$ref" && ! -s out && $(cat err) == 'Incorrect parameter: -x ' ]] \
+  && cmp -s ref.out out && cmp -s ref.err err && [[ ! -e in.zst ]] \
+  && ok "-0x still rejected" || no "-0x: rc=$rc err=[$(cat err)]"
 
 echo "r81-a3-001: $pass passed, $fail failed"
 (( fail == 0 ))
