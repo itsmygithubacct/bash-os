@@ -16,6 +16,9 @@ Unless `-o` names a destination, decoding removes `.zst`, `.zstd`, `.gz`,
 `.tzst`, `.tgz`, `.txz` and `.tlz4` become `.tar`. An unknown suffix
 needs `-o` or `-c`. Use `--output-dir-flat DIR` to put results in an
 existing directory using just the last component of each input path.
+`--output-dir-mirror DIR` recreates the hierarchy below DIR, including
+the directories in an absolute path. It refuses parent steps (`..`)
+and symlinks in the subdirectories it would create.
 
 Testing checks the same frames and discards the decoded bytes.
 `--no-check` ignores the Zstandard content checksum. Other formats keep

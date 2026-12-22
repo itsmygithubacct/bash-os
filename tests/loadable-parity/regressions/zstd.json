@@ -22,7 +22,8 @@
     "Read one frame at a time, including mixed codecs, short headers, checksums and truncation.",
     "Apply the checksum switch to native frames during testing and decompression.",
     "Keep parsing option groups after -o and -D, and reject missing or misplaced arguments.",
-    "Strip suffixes independently of the decoder. Derive flat output names from the last path component."
+    "Strip suffixes independently of the decoder. Derive flat output names from the last path component.",
+    "Mirror source paths when decoding into a separate tree."
   ],
   "exclusions": [
     "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
@@ -602,6 +603,31 @@
       ],
       "script": "printf archive | /usr/bin/zstd -qc --format=lz4 > file.tgz\nchmod 640 file.tgz\nzstd --uncompress --rm file.tgz\nstat -c '%a %s' file.tar\n[[ ! -e file.tgz ]]",
       "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "mirror-directories",
+      "kind": "parity",
+      "purpose": "Recreate nested directories for recursive or explicit operands, including archive aliases and names with dots.",
+      "requires": [
+        "zstd",
+        "mkdir",
+        "chmod"
+      ],
+      "script": "mkdir -p tree/one tree/two..test\nchmod 750 tree/one\nprintf 'first\\n' | /usr/bin/zstd -qc --format=xz > tree/one/part.txz\nprintf 'second\\n' | /usr/bin/zstd -qc --format=gzip > tree/two..test/part.txz\nzstd -d --output-dir-mirror decoded -r tree\nzstd -d --output-dir-mirror=single ./tree/one/part.txz\nzstd -dc --output-dir-mirror=ignored tree/one/part.txz\nzstd -d --output-dir-mirror=ignored -o plain tree/two..test/part.txz\n[[ ! -e ignored ]]",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "mirror-bad-path",
+      "kind": "parity",
+      "purpose": "Refuse parent components, allow a second valid input and reject missing directory names.",
+      "requires": [
+        "zstd",
+        "mkdir"
+      ],
+      "script": "mkdir paths\nprintf text | /usr/bin/zstd -qc --format=lz4 > text.lz4\ns=0; zstd -d --output-dir-mirror=out paths/../text.lz4 text.lz4 || s=$?; echo \"$s\"\ns=0; zstd -d --output-dir-mirror || s=$?; echo \"$s\"\ns=0; zstd -qd --recursive paths || s=$?; echo \"$s\"\nzstd -d --output-dir-mirror= text.lz4",
+      "expected_status": 1,
       "stderr": "exact"
     }
   ]

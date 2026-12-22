@@ -737,7 +737,7 @@ done:
 
 /* pass_through: 1 or 0 for --[no-]pass-through, -1 for zstd's default
    (on for -dcf to standard output). */
-struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed, pass_through; const char *outname, *output_dir; long long stream_size; };
+struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed, pass_through; const char *outname, *output_dir, *mirror; long long stream_size; };
 
 /* A size as zstd 1.5.7 shows it: in the largest binary unit it reaches,
    to three significant digits ("131 KiB", "47.7 KiB", "1.90 MiB",
@@ -955,6 +955,55 @@ zs_same_file (const struct stat *in, const char *out)
   return 1;
 }
 
+/* Reproduce the source directory below root, dropping leading slashes
+   and dot components. Reject a parent step before creating anything. */
+static int
+zs_mirror_dir (char *dest, size_t room, const char *root, const char *src, int decompress)
+{
+  const char *p, *slash;
+  struct stat st;
+  for (p = src; (slash = strchr (p, '/')); p = slash + 1)
+    if (slash - p == 2 && p[0] == '.' && p[1] == '.')
+      {
+        if (zs_display >= 2)
+          fprintf (stderr, "zstd: --output-dir-mirror cannot %s '%s' into '%s'%s\n",
+                   decompress ? "decompress" : "compress", src, root, decompress ? "" : " ");
+        return -1;
+      }
+
+  size_t used = strlen (root);
+  if (used >= room) goto too_long;
+  memcpy (dest, root, used + 1);
+  if (mkdir (dest, 0777) < 0 && errno != EEXIST)
+    ZS_ERR ("failed to create DIR %s: %s\n", dest, strerror (errno));
+  for (p = src; (slash = strchr (p, '/')); p = slash + 1)
+    {
+      size_t len = (size_t) (slash - p);
+      char original[PATH_MAX];
+      mode_t mode = 0777;
+      if (!len || (len == 1 && *p == '.')) continue;
+      if ((size_t) (slash - src) >= sizeof original || used + len + 2 > room) goto too_long;
+      memcpy (original, src, slash - src);
+      original[slash - src] = 0;
+      if (!stat (original, &st)) mode = st.st_mode & 0777;
+      else ZS_ERR ("failed to get DIR stats %s: %s\n", original, strerror (errno));
+      if (used && dest[used - 1] != '/') dest[used++] = '/';
+      memcpy (dest + used, p, len);
+      used += len;
+      dest[used] = 0;
+      if (mkdir (dest, mode) < 0)
+        {
+          if (errno != EEXIST) ZS_ERR ("failed to create DIR %s: %s\n", dest, strerror (errno));
+          else if (lstat (dest, &st) || S_ISLNK (st.st_mode))
+            { ZS_ERR ("%s: %s\n", dest, strerror (ELOOP)); return -1; }
+        }
+    }
+  return 0;
+too_long:
+  ZS_ERR ("%s: %s\n", src, strerror (ENAMETOOLONG));
+  return -1;
+}
+
 /* Compress or decompress one input to its target. Returns 0 or -1, or less
    than -1 for an error which ends the run with that status. */
 static int
@@ -978,11 +1027,18 @@ zs_one (const char *src, const struct zs_opts *o)
   if (!to_stdout)
     {
       const char *dir = "", *base = src;
-      if (o->output_dir) {
-        const char *slash = strrchr (src, '/');
-        dir = o->output_dir;
-        if (slash) base = slash + 1;
-      }
+      char mirrored[PATH_MAX];
+      if ((o->output_dir || o->mirror) && !o->outname)
+        {
+          const char *slash = strrchr (src, '/');
+          if (o->mirror)
+            {
+              if (zs_mirror_dir (mirrored, sizeof mirrored, o->mirror, src, o->decompress)) return -1;
+              dir = mirrored;
+            }
+          else dir = o->output_dir;
+          if (slash) base = slash + 1;
+        }
       const char *sep = *dir && dir[strlen (dir) - 1] != '/' ? "/" : "";
       if (o->outname) n = snprintf (target, room, "%s", o->outname);
       else if (o->decompress)
@@ -1395,6 +1451,7 @@ zs_help (void)
           "  -c, --stdout      write to standard output\n"
           "  -o OUTPUT         write to OUTPUT\n"
           "  --output-dir-flat DIR  put each result in DIR\n"
+          "  --output-dir-mirror DIR  keep the input paths below DIR\n"
           "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
           "  -f, --force       replace outputs and read links\n"
           "  -k, --keep        keep the input (the default); --rm removes it\n"
@@ -1630,11 +1687,14 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--test") == 0) { o.test = 1; continue; }
       if (strcmp (w, "--list") == 0) { list_mode = 1; continue; }
       if (!strcmp (w, "--exclude-compressed")) { o.exclude_compressed = 1; continue; }
-      if (!strcmp (w, "--output-dir-flat") || !strncmp (w, "--output-dir-flat=", 18))
+      if (!strcmp (w, "--output-dir-flat") || !strncmp (w, "--output-dir-flat=", 18)
+          || !strcmp (w, "--output-dir-mirror") || !strncmp (w, "--output-dir-mirror=", 20))
         {
-          if (w[17]) o.output_dir = w + 18;
-          else if (zs_following_arg (&l, &o.output_dir, display)) return EXECUTION_FAILURE;
-          if (!*o.output_dir)
+          const char **dir = w[13] == 'm' ? &o.mirror : &o.output_dir;
+          const char *equal = strchr (w, '=');
+          if (equal) *dir = equal + 1;
+          else if (zs_following_arg (&l, dir, display)) return EXECUTION_FAILURE;
+          if (!**dir)
             {
               if (display >= 1)
                 fprintf (stderr, "error: output dir cannot be empty string (did you mean to pass '.' instead?)\n");
@@ -1648,7 +1708,6 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (zs_u32 (w + 14, &v)) return EXECUTION_FAILURE;
           o.stream_size = v; continue;
         }
-      if (strcmp (w, "--recursive") == 0) { o.recursive = 1; continue; }
       /* r83-a3-010: --[no-]pass-through copies input that is not zstd
          unchanged (or not), whatever -c and -f say; --no-dictID leaves
          the dictionary ID out of the frame header. */
@@ -1911,7 +1970,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       int r = 0;
       for (int i = 0; r >= -1 && i < (nfiles ? nfiles : 1); i++)
         if ((r = zs_one (nfiles ? zs_names[i] : "-", &o)) < 0) status = -r;
-      if (r >= -1 && o.output_dir && nfiles > 1) zs_same_names (nfiles);
+      if (r >= -1 && o.output_dir && !o.mirror && nfiles > 1) zs_same_names (nfiles);
       if (r >= -1) zs_summary_total (o.decompress || o.test);
     }
   if (fflush (stdout) == EOF) status = EXECUTION_FAILURE;
@@ -1946,6 +2005,7 @@ char *zstd_doc[] = {
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; several inputs all go into OUT, with -f or a yes",
   "  --output-dir-flat DIR   collect output files in DIR",
+  "  --output-dir-mirror DIR   recreate input subdirectories in DIR",
   "  -D DICT      compress or decompress with a dictionary",
   "  --train FILE...  build a dictionary from sample files (-o DICT, --maxdict=N)",
   "  --patch-from=REF  compress relative to REF; decompressing needs REF too",

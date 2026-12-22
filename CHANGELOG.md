@@ -84,6 +84,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `zstd --output-dir-mirror` preserves input subdirectories under the output directory for named files and recursive runs.
 - `zstd -d` recognizes the additional `.zstd` suffix and accepts `--output-dir-flat DIR` when deriving file and tar archive names.
 - `zstd -o` and `-D` read the next word as the filename in grouped options. A later `-c` selects stdout even for several files.
 - `zstd --no-check` skips Zstandard content checksums during decompression and integrity tests. It keeps checking gzip, xz and lz4 data.
