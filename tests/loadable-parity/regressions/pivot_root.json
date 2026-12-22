@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "pivot_root",
+  "reference": "The same script runs with the pivot_root of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, and directories that are not there."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changing the root needs a mount namespace of its own and is not done here.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Refusals.",
+      "requires": [
+        "pivot_root"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '' a 'a b c' '-x' '--bogus' '--help=x' 'nodir nodir/old' '-- a'; do t pivot_root $o; done\n"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "switch_root",
+  "reference": "The same script runs with the switch_root of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Wrong use, and a new root that is not there."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "A real switch deletes the old root and is never done here.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Refusals. Each of these ends before anything is moved or deleted.",
+      "requires": [
+        "switch_root"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '' a '-x' '--bogus' '--version=x' 'nodir /init' 'nodir/sub /init arg' '-- /init'; do t switch_root $o; done\n"
+    }
+  ]
+}

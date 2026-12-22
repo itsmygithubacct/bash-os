@@ -249,6 +249,8 @@
       "last",
       "lastb",
       "rtcwake",
+      "switch_root",
+      "pivot_root",
       "scriptlive",
       "setterm",
       "lsfd",

@@ -1,0 +1,2 @@
+Usage:
+ switch_root [options] <newrootdir> <init> <args to init>
