@@ -1333,6 +1333,15 @@
       "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nprintf 'a/b\\nab\\n' | awk '/[/]/'\nawk '/[/'",
       "expected_status": 2,
       "stderr": "exact"
+    },
+    {
+      "id": "default-invalid-option",
+      "kind": "parity",
+      "purpose": "Compare the default dialect's status and diagnostic for an unknown option with mawk invoked as awk.",
+      "requires": ["mawk"],
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nawk --invalid </dev/null",
+      "expected_status": 2,
+      "stderr": "exact"
     }
   ]
 }

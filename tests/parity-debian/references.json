@@ -290,12 +290,14 @@
       ],
       "kind": "cli",
       "packages": [
-        "gawk"
+        "gawk",
+        "mawk"
       ],
-      "notes": "Compare only the common operations and options selected by each fixture.",
+      "notes": "Use mawk for the default dialect and gawk for GNU extensions. The awk alternative can select either program.",
       "programs": [
         "awk",
-        "gawk"
+        "gawk",
+        "mawk"
       ]
     },
     {

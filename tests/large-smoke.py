@@ -34,10 +34,12 @@ def run(*args, data=None, rc=0, env=None):
     return p.stdout
 
 def parity(name, *args, data=None):
-    external = shutil.which(name, path='/usr/bin:/bin')
+    # The awk alternative may select gawk. The builtin defaults to mawk.
+    reference = 'mawk' if name == 'awk' else name
+    external = shutil.which(reference, path='/usr/bin:/bin')
     if not external:
-        raise RuntimeError(f'missing comparison program: {name}')
-    p = subprocess.run([external, *map(str, args)], input=data, capture_output=True,
+        raise RuntimeError(f'missing comparison program: {reference}')
+    p = subprocess.run([name, *map(str, args)], executable=external, input=data, capture_output=True,
                        timeout=15, env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'})
     actual = run(name, *args, data=data, rc=p.returncode)
     assert actual == p.stdout, (name, args, actual, p.stdout)
