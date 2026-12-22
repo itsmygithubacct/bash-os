@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Check the curl builtin's HTTPS transfers and redirect handling.
+"""Check the HTTPS transfers and redirects of the curl and wget builtins.
 
 Usage: python3 tests/curl-https.py [BINARY]
-Serves HTTPS on 127.0.0.1 with a throwaway certificate authority and runs curl
+Serves HTTPS on 127.0.0.1 with a throwaway certificate authority and runs them
 with an empty PATH. On a build host /bin/bash is not bash-os, so the transfers
 succeed only if the TLS exchange runs in curl's own child. Release downloads
 redirect to storage URLs longer than a kilobyte, so the redirects here carry
@@ -88,9 +88,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(404)
 
 
-def curl(*args, status=0, stdout=None, stderr=None):
+def curl(*args, status=0, stdout=None, stderr=None, name='curl'):
     global checks
-    result = subprocess.run([binary, '--noprofile', '--norc', '-c', 'PATH=; curl "$@"', '_', *map(str, args)],
+    result = subprocess.run([binary, '--noprofile', '--norc', '-c', 'PATH=; "$0" "$@"', name, *map(str, args)],
                             capture_output=True, text=True, timeout=60, env={'LC_ALL': 'C'})
     assert result.returncode == status, (args[-1][:80], result.returncode, result.stdout, result.stderr)
     if stdout is not None:
@@ -98,6 +98,10 @@ def curl(*args, status=0, stdout=None, stderr=None):
     if stderr is not None:
         assert (result.stderr == '' if stderr == '' else stderr in result.stderr), (args[-1][:80], result.stderr)
     checks += 1
+
+
+def wget(*args, **kinds):
+    curl('--no-config', '-O-', *args, name='wget', **kinds)
 
 
 with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
@@ -133,6 +137,16 @@ with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
         curl('-fs', '--cacert', Path(directory) / 'missing.pem',
              f'{base}/asset?sig=missing-ca', status=1, stdout='', stderr='')
         curl('-fsS', '--cacert', ca, f'{base}/asset?sig={TOO_LONG}', status=2, stderr='URL is longer than')
+        wget('-q', f'--ca-certificate={ca}', f'{base}/asset?sig=abc', stdout='payload 3\n', stderr='')
+        wget('-q', f'--ca-certificate={ca}', f'{base}/absolute', f'{base}/relative',
+             stdout=f'payload {len(LONG)}\n' * 2)
+        wget('-q', f'--ca-certificate={ca}', f'{base}/too-long', stdout=f'payload {len(TOO_LONG)}\n')
+        wget('-q', f'--ca-certificate={ca}', f'{base}/missing', status=8, stdout='')
+        wget('-q', '--no-check-certificate', f'{base}/asset?sig=k', stdout='payload 1\n')
+        wget('-q', f'{base}/asset?sig=untrusted', status=5, stdout='', stderr='')
+        wget('-nv', f'--ca-certificate={other_ca}', f'{base}/asset?sig=wrong-ca', status=5, stdout='',
+             stderr="ERROR: The certificate of '127.0.0.1' is not trusted.")
+        wget('-q', '-t1', f'--ca-certificate={ca}', base.replace('https', 'http') + '/x', status=4, stdout='')
     finally:
         server.shutdown()
 

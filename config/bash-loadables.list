@@ -120,6 +120,7 @@ diff|diff [-abBcdeinNpqrstTuwyZ] [-C N|-U N|-D NAME] [-x PAT] [-X FILE] FILE1 FI
 sdiff|sdiff [OPTION]... FILE1 FILE2
 diff3|diff3 [OPTION]... MINE OLDER YOURS
 which|which [-as] NAME...
+wget|wget [OPTION]... [URL]...
 ss|ss [-tuln]
 netstat|netstat -tuln (via ss backend)
 ping|ping [-c N] HOST

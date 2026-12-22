@@ -14,6 +14,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `sdiff`: show two files side by side, or merge them by hand with `-o`, as on Debian.
 - Command `diff3`: compare three files, or merge two changed copies of a file (`-m`, and the ed scripts of `-e`, `-E`, `-A`, `-x`, `-X` and `-3`), as on Debian.
 - Command `which`: show the program file that a command name leads to, as on Debian.
+- Command `wget`: fetch files over HTTP and HTTPS, as on Debian; fetching whole sites and FTP are not supported.
 - Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
 - Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.
 - Commands `lzma`, `unlzma` and `lzcat`: the older `.lzma` format, as on Debian.

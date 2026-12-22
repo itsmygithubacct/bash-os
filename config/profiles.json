@@ -235,6 +235,7 @@
       "nc",
       "http",
       "curl",
+      "wget",
       "dns",
       "ntp",
       "sv",

@@ -719,6 +719,14 @@
         "-lz"
       ]
     },
+    "wget": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "crypto"
+      ]
+    },
     "sha1sum": {
       "helpers": [
         "_mbedtls"
