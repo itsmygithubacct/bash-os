@@ -14,6 +14,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `rsync` agrees with Debian in more unusual cases: files and folders that change places (also with `-n`), read-only files with `--inplace` and backups, `--fuzzy` choice of the nearest name, modes taken from `--copy-dest` and the like, `--max-delete`, a missing source with a new destination, and the reasons that `-vv` gives. `-R` with `--delete` no longer deletes what is beside `./name`, and sources that overlap are copied whole. An empty folder that is the only source takes the name of a new destination.
 - `openssl s_client` connects with TLS 1.2 or 1.3, displays the peer chain and checks certificates with the same rules as `openssl verify`.
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
+- `tar --mode` stores the permissions that `chmod` would give each file.
 - `tar -T`, `--files-from` and `-X` read file lists and exclusions. Append and update accept NUL-separated names from standard input.
 - `tar -W` and `--verify` compare the finished archive with files on disk, including members stored before an append or update.
 - `tar -u` and `tar --update` append new and newer files, including changes below directories already stored.
@@ -44,6 +45,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `ipcs` and `ipcrm`: show and remove message queues, shared memory and semaphores.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
+- Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.
 - Command `dpkg-query`: show the installed packages of a Debian system, their entries and files, and which package a file came from, as on Debian.
 - Command `run-parts`: run the programs of a folder one after the other, as on Debian.
 - Command `ldd`: show the shared libraries that a program needs, without running it.

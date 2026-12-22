@@ -185,6 +185,17 @@
         "-lbz2"
       ]
     },
+    "dpkg-deb": {
+      "libs": [
+        "-lz",
+        "-llzma",
+        "-lzstd",
+        "-lbz2"
+      ],
+      "requires": [
+        "tar"
+      ]
+    },
     "zcat": {
       "libs": [
         "-lz"

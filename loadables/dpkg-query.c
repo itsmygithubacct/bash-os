@@ -635,18 +635,18 @@ dq_main (int argc, char **argv)
             default:
                 if (action && (o->action || o->id == DQ_VERSION || o->id == DQ_HELP))
                     dp_usage ("conflicting actions %s and %s", dq_option_text (o), dq_option_text (action));
-                if (o->id == DQ_HELP) {
-                    if (!bos_gnu_help ("dpkg-query"))
-                        builtin_help ();
-                    dp_exit (0);
-                }
-                if (o->id == DQ_VERSION) {
-                    puts ("Debian dpkg-query package management program query tool version 1.22.22 (" DP_NATIVE ").");
-                    dp_exit (0);
-                }
                 action = o;
             }
         } while (*word);
+    }
+    if (action && action->id == DQ_HELP) {
+        if (!bos_gnu_help ("dpkg-query"))
+            builtin_help ();
+        dp_exit (0);
+    }
+    if (action && action->id == DQ_VERSION) {
+        puts ("Debian dpkg-query package management program query tool version 1.22.22 (" DP_NATIVE ").");
+        dp_exit (0);
     }
     if (dir)
         dq.dir = dp_folder (dir);

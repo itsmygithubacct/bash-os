@@ -1826,6 +1826,15 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "create-mode",
+      "kind": "contract",
+      "purpose": "--mode stores the permissions that chmod would give, also from symbolic modes with X",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': tar: '* ]] && x=\"tar: ${x#*: tar: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nmkdir d; echo x > d/f; touch d/x; ln -s f d/l; chmod 755 d/x; chmod 640 d/f; chmod 700 d; for m in u+rw,go=rX 600 'a+X,o-r' =; do tar -cf - --mode \"$m\" --mtime=@0 --owner=root:0 --group=root:0 --format=gnu --sort=name d | tar --numeric-owner -tvf -; done; tar -cf - --mode=zz d 2>&1 | sed 's/^.*tar: /tar: /'\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "drwxr-xr-x 0/0               0 1970-01-01 00:00 d/\n-rw-r--r-- 0/0               2 1970-01-01 00:00 d/f\nlrwxr-xr-x 0/0               0 1970-01-01 00:00 d/l -> f\n-rwxr-xr-x 0/0               0 1970-01-01 00:00 d/x\ndrw------- 0/0               0 1970-01-01 00:00 d/\n-rw------- 0/0               2 1970-01-01 00:00 d/f\nlrw------- 0/0               0 1970-01-01 00:00 d/l -> f\n-rw------- 0/0               0 1970-01-01 00:00 d/x\ndrwx--x--x 0/0               0 1970-01-01 00:00 d/\n-rw-r----- 0/0               2 1970-01-01 00:00 d/f\nlrwxrwx-wx 0/0               0 1970-01-01 00:00 d/l -> f\n-rwxr-x--x 0/0               0 1970-01-01 00:00 d/x\nd--------- 0/0               0 1970-01-01 00:00 d/\n---------- 0/0               2 1970-01-01 00:00 d/f\nl--------- 0/0               0 1970-01-01 00:00 d/l -> f\n---------- 0/0               0 1970-01-01 00:00 d/x\ntar: Invalid mode given on option\ntar: Error is not recoverable: exiting now\n",
+      "stderr": "empty"
     }
   ]
 }

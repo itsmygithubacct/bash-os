@@ -47,6 +47,7 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include "loadables.h"
+#include "gnu-mode.h"
 #include "pax-stream.h"
 #include "gnu-quote.h"
 #include "child-wait.h"
@@ -3769,6 +3770,7 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
         ctx->keywords = r->next; free(r);
     }
     free(ctx->exthdr_name); free(ctx->globexthdr_name);
+    free((void *)ctx->mode_changes); ctx->mode_changes = NULL;
     ctx->exthdr_name = ctx->globexthdr_name = NULL;
     while(ctx->owner_map){
         struct pax_owner_map *entry = ctx->owner_map;
@@ -4163,6 +4165,12 @@ static void pax_override_owner(struct stat *st, const struct bashos_pax_write_co
     hdr_gname = gmapped && !ctx->numeric_owner ? gmapped->name : ctx->set_gname ? ctx->gname : group_name(st->st_gid);
 }
 
+static void pax_override_mode(struct stat *st, const struct bashos_pax_write_context *ctx){
+    if(ctx->mode_changes)
+        st->st_mode = (st->st_mode & S_IFMT) |
+            bos_mode_adjust(st->st_mode, S_ISDIR(st->st_mode), ctx->mode_umask, ctx->mode_changes, NULL);
+}
+
 static void pax_override_time(struct stat *st, const struct bashos_pax_write_context *ctx){
     if(ctx->override_mtime && (!ctx->clamp_mtime || st->st_mtime > ctx->mtime ||
        (st->st_mtime == ctx->mtime && st->st_mtim.tv_nsec > ctx->mtime_nsec))){
@@ -4252,6 +4260,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     struct stat st = *stp;
     pax_override_time(&st, ctx);
     pax_override_owner(&st, ctx);
+    pax_override_mode(&st, ctx);
     hdr_orig = ctx->tar_words ? path : NULL;
     hdr_posix = ctx->posix;
     int skip_header = (ctx->omit_dirs && S_ISDIR(st.st_mode)) || !pax_in_trange(stp, ctx) ||
@@ -4636,6 +4645,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     struct stat st = *stp;
     pax_override_time(&st, ctx);
     pax_override_owner(&st, ctx);
+    pax_override_mode(&st, ctx);
     char *arc = archive_name(ctx, path, XF_REG);
     if(!arc){ builtin_error("out of memory"); return 1; }
     if(!*arc){ free(arc); return 0; }

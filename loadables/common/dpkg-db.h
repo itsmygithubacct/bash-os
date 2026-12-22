@@ -51,23 +51,63 @@
 #  define DP_NATIVE "unknown"
 #endif
 
+static int dp_warnings;                 /* how many there were */
 static const char *dp_program = "dpkg", *dp_hint = "Use --help for help about querying packages.";
+
+/* What is left to do before the program ends, or NULL. */
+static void (*dp_at_end) (void);
+
+static void __attribute__ ((noreturn))
+dp_end (int status)
+{
+    if (dp_at_end)
+        dp_at_end ();
+    _exit (status);
+}
 
 /* ---- messages ---- */
 
-/* The message FORMAT in the manner of dpkg: KIND is empty, "warning" or
-   "error". */
+/* The message FORMAT in the manner of dpkg on OUT: KIND is empty, "hint",
+   "warning" or "error". */
+static void
+dp_vsay_to (FILE *out, const char *kind, const char *format, va_list args)
+{
+    const char *mode = bos_exported ("DPKG_COLORS");
+    int color = mode && !strcmp (mode, "always") ? 1 : mode && !strcmp (mode, "never") ? 0 : isatty (fileno (out));
+
+    fprintf (out, color ? "\033[1m%s:\033[0m " : "%s: ", dp_program);
+    if (*kind)
+        fprintf (out, color ? *kind == 'e' ? "\033[1;31m%s:\033[0m " : *kind == 'h' ? "\033[1;34m%s:\033[0m "
+                 : "\033[1;33m%s:\033[0m " : "%s: ", kind);
+    char *text;                         /* a zero byte ends it */
+    if (vasprintf (&text, format, args) < 0)
+        text = "cannot allocate memory";
+    fprintf (out, "%s\n", text);
+}
+
 static void
 dp_vsay (const char *kind, const char *format, va_list args)
 {
-    const char *mode = bos_exported ("DPKG_COLORS");
-    int color = mode && !strcmp (mode, "always") ? 1 : mode && !strcmp (mode, "never") ? 0 : isatty (2);
+    dp_vsay_to (stderr, kind, format, args);
+}
 
-    fprintf (stderr, color ? "\033[1m%s:\033[0m " : "%s: ", dp_program);
-    if (*kind)
-        fprintf (stderr, color ? *kind == 'e' ? "\033[1;31m%s:\033[0m " : "\033[1;33m%s:\033[0m " : "%s: ", kind);
-    vfprintf (stderr, format, args);
-    putc ('\n', stderr);
+static void __attribute__ ((format (printf, 2, 3), unused))
+dp_say (const char *kind, const char *format, ...)
+{
+    va_list args;
+    va_start (args, format);
+    dp_vsay (kind, format, args);
+    va_end (args);
+}
+
+/* On standard output: what goes on. */
+static void __attribute__ ((format (printf, 1, 2), unused))
+dp_tell (const char *format, ...)
+{
+    va_list args;
+    va_start (args, format);
+    dp_vsay_to (stdout, "", format, args);
+    va_end (args);
 }
 
 static void __attribute__ ((format (printf, 1, 2), unused))
@@ -82,6 +122,7 @@ dp_notice (const char *format, ...)
 static void __attribute__ ((format (printf, 1, 2), unused))
 dp_warning (const char *format, ...)
 {
+    dp_warnings++;
     va_list args;
     va_start (args, format);
     dp_vsay ("warning", format, args);
@@ -97,7 +138,7 @@ dp_error (const char *format, ...)
     dp_vsay ("error", format, args);
     va_end (args);
     fflush (stdout);
-    _exit (2);
+    dp_end (2);
 }
 
 /* The same for the files that no action can do without. */
@@ -112,7 +153,7 @@ dp_fatal (const char *format, ...)
     va_end (args);
     dp_notice ("unrecoverable fatal error, aborting:\n %s", text);
     fflush (stdout);
-    _exit (2);
+    dp_end (2);
 }
 
 /* The same for a wrong command line. */
@@ -133,7 +174,7 @@ dp_exit (int status)
 {
     if (fflush (stdout) || ferror (stdout))
         dp_error ("error writing to '<standard output>': %s", strerror (errno));
-    _exit (status);
+    dp_end (status);
 }
 
 static char * __attribute__ ((format (printf, 1, 2), unused))
@@ -197,7 +238,7 @@ dp_read_file (const char *path, size_t *size)
 
 /* Cut the next line off *TEXT. NULL if it has no end, or if it is longer than
    dpkg allows. */
-static char * __attribute__ ((unused))
+static __attribute__ ((unused)) char *
 dp_next_line (char **text)
 {
     char *line = *text;
@@ -211,7 +252,7 @@ dp_next_line (char **text)
 }
 
 /* The folder PATH as it is named in messages: from the root, without links. */
-static const char * __attribute__ ((unused))
+static __attribute__ ((unused)) const char *
 dp_folder (const char *path)
 {
     char *full = realpath (path, NULL), *here;
@@ -455,6 +496,7 @@ enum { DP_SETS = 65521 };               /* as many as dpkg has: the order shows 
 struct dp_db {
     const char *dir;                    /* the directory of all databases */
     int available;                      /* it is the one of what is available */
+    int single;                         /* the control file of one package */
     struct dp_set *bin[DP_SETS];
     struct dp_set **sets;               /* by name, after dp_sort */
     size_t nsets;
@@ -607,6 +649,16 @@ dp_doubt (const struct dp_parse *in, const char *format, ...)
 
 struct dp_buffer { char *text; size_t size, room; };
 
+/* What is let pass in a database, but not in the control file of a package. */
+static void __attribute__ ((format (printf, 2, 3)))
+dp_lax (const struct dp_parse *in, const char *format, ...)
+{
+    va_list args;
+    va_start (args, format);
+    dp_vwhere (in, in->db->single ? "error" : "warning", format, args);
+    va_end (args);
+}
+
 static void
 dp_add (struct dp_buffer *b, const char *s, size_t n)
 {
@@ -705,7 +757,7 @@ dp_relations (struct dp_parse *in, const char *field, char *s, int id)
                 dp_doubt (in, "'%s' field, reference to '%s':\n"
                           " implicit exact match on version number, suggest using '=' instead", field, name);
             if (id == DF_PROVIDES && strcmp (relation, "="))
-                dp_doubt (in, "only exact versions may be used for '%s' field", field);
+                dp_lax (in, "only exact versions may be used for '%s' field", field);
             if (!isspace ((unsigned char) *s) && !isalnum ((unsigned char) *s))
                 dp_doubt (in, "'%s' field, reference to '%s':\n"
                           " version value starts with non-alphanumeric, suggest adding a space", field, name);
@@ -725,7 +777,7 @@ dp_relations (struct dp_parse *in, const char *field, char *s, int id)
             int hard;
             char *copy = savestring (version);
             if ((why = dp_parse_version (copy, &v, &hard))) {
-                if (hard)
+                if (hard || in->db->single)
                     dp_wrong (in, "'%s' field, reference to '%s': version '%s': %s", field, name, version, why);
                 dp_doubt (in, "'%s' field, reference to '%s': version '%s': %s", field, name, version, why);
             }
@@ -851,7 +903,7 @@ dp_take_field (struct dp_parse *in, int id, const char *field, char *s)
     case DK_VERSION:
         copy = savestring (s);
         if ((why = dp_parse_version (copy, &v, &hard))) {
-            if (hard)
+            if (hard || in->db->single)
                 dp_wrong (in, "'%s' field value '%s': %s", field, s, why);
             dp_doubt (in, "'%s' field value '%s': %s", field, s, why);
         }
@@ -992,12 +1044,13 @@ dp_load (struct dp_db *db, const char *path, int updated)
     if (!text) {
         if (errno == EISDIR)
             dp_error ("reading package info file '%s': %s", path, strerror (errno));
-        if (errno != ENOENT)
+        if (errno != ENOENT || db->single)
             dp_error ("failed to open package info file '%s' for reading: %s", path, strerror (errno));
         return 0;
     }
     in.at = text;
     in.end = text + size;
+    int entries = 0;
     /* The last byte of the file has to be a newline: reaching it at another
        place is an error. */
 #define DP_LAST() (in.at >= in.end)
@@ -1053,7 +1106,7 @@ dp_load (struct dp_db *db, const char *path, int updated)
             for (int blank = 0;;) {
                 if (c == '\n' || c == DP_CTRL_Z) {
                     if (blank)
-                        dp_doubt (&in, "blank line in value of field '%s'", name);
+                        dp_lax (&in, "blank line in value of field '%s'", name);
                     in.line++;
                     if (DP_LAST () || *in.at == '\n' || !isspace ((unsigned char) *in.at))
                         break;
@@ -1103,9 +1156,26 @@ dp_load (struct dp_db *db, const char *path, int updated)
             }
         }
         in.line++;
+        if (entries++ && db->single)
+            dp_wrong (&in, "several package info entries found, only one allowed");
         dp_keep (&in);
     }
 #undef DP_LAST
+}
+
+/* The entry in PATH, the control file of a package. */
+static __attribute__ ((unused)) struct dp_pkg *
+dp_read_control (const char *path)
+{
+    struct dp_db *db = xmalloc (sizeof *db);
+
+    memset (db, 0, sizeof *db);
+    db->available = db->single = 1;
+    dp_load (db, path, 0);
+    for (size_t i = 0; i < DP_SETS; i++)
+        if (db->bin[i] && db->bin[i]->count)
+            return db->bin[i]->pkgs[0];
+    dp_error ("no package information in '%s'", path);
 }
 
 static int
@@ -1115,7 +1185,7 @@ dp_cmp_names (const void *a, const void *b)
 }
 
 /* Read the status or the available file of the databases in DIR. */
-static struct dp_db *
+static __attribute__ ((unused)) struct dp_db *
 dp_open (const char *dir, int available)
 {
     struct dp_db *db = xmalloc (sizeof *db);
@@ -1152,7 +1222,7 @@ dp_open (const char *dir, int available)
 }
 
 /* Add to DB what AVAILABLE knows. */
-static void
+static void __attribute__ ((unused))
 dp_join (struct dp_db *db, const struct dp_db *available)
 {
     for (size_t i = 0; i < available->nsets; i++) {
@@ -1184,7 +1254,7 @@ dp_join (struct dp_db *db, const struct dp_db *available)
 
 /* The package that SPEC, NAME or NAME:ARCH, means; NULL if there is none.
    *WHY is set if SPEC is wrong. */
-static struct dp_pkg *
+static __attribute__ ((unused)) struct dp_pkg *
 dp_look_up (struct dp_db *db, const char *spec, const char **why)
 {
     char *name = savestring (spec), *arch = strchr (name, ':');
@@ -1219,7 +1289,7 @@ dp_look_up (struct dp_db *db, const char *spec, const char **why)
 }
 
 /* The same for an operand of the option OPTION. */
-static struct dp_pkg * __attribute__ ((unused))
+static __attribute__ ((unused)) struct dp_pkg *
 dp_find (struct dp_db *db, const char *spec, const char *option)
 {
     const char *why;
@@ -1238,7 +1308,7 @@ static struct dp_interest *dp_interests;
 static size_t dp_ninterests;
 
 /* The name that SPEC has in messages. */
-static const char *
+static __attribute__ ((unused)) const char *
 dp_spec_name (const char *spec)
 {
     char *name = dp_lower (savestring (spec)), *colon = strchr (name, ':');
@@ -1249,7 +1319,7 @@ dp_spec_name (const char *spec)
 }
 
 /* Read which packages wait for changes of which paths. */
-static void
+static void __attribute__ ((unused))
 dp_load_interests (struct dp_db *db)
 {
     const char *path = dp_text ("%s/triggers/File", db->dir), *why;
@@ -1296,14 +1366,14 @@ dp_load_interests (struct dp_db *db)
 
 /* ---- the values of a package ---- */
 
-static const char *
+static __attribute__ ((unused)) const char *
 dp_status_text (const struct dp_pkg *p)
 {
     return dp_text ("%s %s %s", dp_wants[p->want], dp_eflags[p->eflag], dp_states[p->state]);
 }
 
 /* Write the entry of P. */
-static void
+static void __attribute__ ((unused))
 dp_write (const struct dp_pkg *p, FILE *out)
 {
     for (int i = 0; i < DF_KNOWN; i++) {
@@ -1321,7 +1391,7 @@ dp_write (const struct dp_pkg *p, FILE *out)
 /* ---- the files of packages ---- */
 
 /* The path of the file KIND of P in the info directory. */
-static const char *
+static __attribute__ ((unused)) const char *
 dp_info_path (const struct dp_db *db, const struct dp_pkg *p, const char *kind)
 {
     static int known = -1;
@@ -1352,7 +1422,7 @@ dp_path (const char *name)
 }
 
 /* Read the list of the files of P. */
-static void
+static void __attribute__ ((unused))
 dp_load_files (const struct dp_db *db, struct dp_pkg *p)
 {
     const char *path = dp_info_path (db, p, "list");
@@ -1393,7 +1463,7 @@ dp_load_files (const struct dp_db *db, struct dp_pkg *p)
 }
 
 /* Where on its disk the file PATH begins, 0 if that is not known. */
-static unsigned long long
+static unsigned long long __attribute__ ((unused))
 dp_disk (const char *path)
 {
     union { struct fiemap map; char room[sizeof (struct fiemap) + sizeof (struct fiemap_extent)]; } u;
@@ -1426,7 +1496,7 @@ dp_cmp_disk (const void *a, const void *b)
 /* All packages with files, in the order in which dpkg reads their lists: as
    they are on the disk, or BY_NAME. It also decides which owner of a path is
    named first. */
-static struct dp_pkg **
+static __attribute__ ((unused)) struct dp_pkg **
 dp_load_all_files (const struct dp_db *db, size_t *count, int by_name)
 {
     struct dp_pkg **all = NULL;
@@ -1454,7 +1524,7 @@ struct dp_diversion { char *from, *to, *pkg; };     /* pkg ":": a local one */
 static struct dp_diversion *dp_diversions;
 static size_t dp_ndiversions;
 
-static void
+static void __attribute__ ((unused))
 dp_load_diversions (const struct dp_db *db)
 {
     const char *path = dp_text ("%s/diversions", db->dir);
@@ -1488,7 +1558,7 @@ dp_load_diversions (const struct dp_db *db)
 struct dp_format { char *text; int field, width; struct dp_format *next; };
 
 /* Take the format S apart; NULL and *WHY if it is wrong. */
-static struct dp_format *
+static __attribute__ ((unused)) struct dp_format *
 dp_parse_format (const char *s, const char **why)
 {
     struct dp_format *first = NULL, **tail = &first;
@@ -1585,6 +1655,8 @@ dp_value (const struct dp_db *db, struct dp_pkg *p, const char *name)
             return dp_name (p);
         if (!strcasecmp (name, "binary:Synopsis") || !strcasecmp (name, "binary:Summary"))
             return dp_synopsis (p);
+        if (!db && !strncasecmp (name, "db:Status-", 10))
+            return NULL;
         if (!strcasecmp (name, "db:Status-Abbrev"))
             return dp_abbreviation (p);
         if (!strcasecmp (name, "db:Status-Want"))
@@ -1622,7 +1694,7 @@ dp_value (const struct dp_db *db, struct dp_pkg *p, const char *name)
     for (int i = 0; i < DF_KNOWN; i++)
         if (!strcasecmp (name, dp_known[i].name)) {
             if (i == DF_STATUS)
-                return dp_status_text (p);
+                return db ? dp_status_text (p) : NULL;
             if (i == DF_PACKAGE)
                 return p->set->name;
             if ((i == DF_PENDING || i == DF_AWAITED) && p->value[i])
@@ -1635,7 +1707,7 @@ dp_value (const struct dp_db *db, struct dp_pkg *p, const char *name)
     return NULL;
 }
 
-static void
+static void __attribute__ ((unused))
 dp_show (const struct dp_db *db, struct dp_pkg *p, const struct dp_format *f, FILE *out)
 {
     for (; f; f = f->next) {

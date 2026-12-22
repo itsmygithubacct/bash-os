@@ -22,6 +22,7 @@
 #include <sys/xattr.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "gnu-mode.h"
 #include "pax-stream.h"
 #include "gzip-stream.h"
 #include "date-parse.h"
@@ -1475,6 +1476,18 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strncmp(w, "--one-top-level=", 16)) {
             read_options.top_level = w + 16; derive_top = 0; continue;
         }
+        else if (!end_options && (!strcmp(w, "--mode") || !strncmp(w, "--mode=", 7))) {
+            int nomem = 0;
+            if (w[6] == '=') value = w + 7;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            free((void *)writer.mode_changes);
+            if (!(writer.mode_changes = bos_mode_compile(value, &nomem))) {
+                builtin_error("Invalid mode given on option");
+                builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+            }
+            umask(writer.mode_umask = umask(0));
+            continue;
+        }
         else if (!end_options && !strcmp(w, "--clamp-mtime")) { writer.clamp_mtime = 1; continue; }
         else if (!end_options && (!strcmp(w, "--mtime") || !strncmp(w, "--mtime=", 8))) {
             if (w[7] == '=') value = w + 8;
@@ -2122,7 +2135,7 @@ int tar_builtin(WORD_LIST *list)
                 }
             }
         } else if (read_failed) rc = read_failed == 141 ? 141 : 2;
-        if (mode == 't' && (fflush(stdout) || ferror(stdout))) {
+        if ((mode == 't' || (mode == 'x' && read_options.verbose && !read_options.to_stdout)) && (fflush(stdout) || ferror(stdout))) {
             clearerr(stdout);
             builtin_error("stdout: write error");
             rc = 2;
@@ -2207,6 +2220,7 @@ char *tar_doc[] = {
     "Supports -C directory (for the operands after it), -a/--auto-compress, -z gzip, -j bzip2, -J xz, --lzma (xz), --lzip, --lzop, -Z/--compress, --zstd, --use-compress-program=COMMAND, -v, -O stdout, -p permissions, --strip-components.",
     "Extraction restores the archived owner and modes when run as root, as GNU tar does;",
     "--same-owner/--no-same-owner, -p/--no-same-permissions and --numeric-owner override.",
+    "--mode=MODE stores the permissions that chmod MODE would give each file.",
     "--mtime=DATE gives every archived file that modification time (a DATE starting with",
     "'/' or '.' is a file whose time is used); --clamp-mtime only lowers later ones.",
     "--exclude=PATTERN, --wildcards, --no-anchored, --transform=s/RE/REPL/FLAGS, -P/--absolute-names,",
