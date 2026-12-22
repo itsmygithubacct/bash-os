@@ -352,6 +352,16 @@
         "mkdir",
         "ln"
       ]
+    },
+    {
+      "id": "array-under-a-limit",
+      "kind": "contract",
+      "purpose": "-a sets the array of the shell also when ulimit limits processor time, alone and together with -q.",
+      "script": "mkdir dir; ulimit -t 9\nrealpath -a one dir | sed 's/.*dir/dir/'; realpath -a one dir > /dev/null; echo ${#one[@]}\nrealpath -qa two dir dir; echo ${#two[@]}",
+      "requires": [],
+      "expected_status": 0,
+      "stdout": "dir\n1\n2\n",
+      "stderr": "empty"
     }
   ]
 }

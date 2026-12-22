@@ -8,7 +8,7 @@
  #include "bashansi.h"
  #include "bashintl.h"
  
-@@ -4590,6 +4591,41 @@
+@@ -4590,6 +4591,50 @@
  /* The meaty part of all the executions.  We have to start hacking the
     real execution of commands here.  Fork a process, set things up,
     execute the command. */
@@ -38,6 +38,15 @@
 +    n += 4;
 +  if (STREQ (n, "sv") || STREQ (n, "locale"))
 +    return 1;
++  if (STREQ (n, "ssh"))		/* ssh connect -h VAR */
++    return words->next && STREQ (words->next->word->word, "connect");
++  if (STREQ (n, "realpath"))	/* -a VAR, also as in -qa */
++    {
++      while ((words = words->next) && words->word->word[0] == '-')
++	if (words->word->word[1] != '-' && strchr (words->word->word, 'a'))
++	  return 1;
++      return 0;
++    }
 +  for (i = 0; names[i] && STREQ (n, names[i]) == 0; i++)
 +    ;
 +  if (names[i])
@@ -50,7 +59,7 @@
  static int
  execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, int async, struct fd_bitmap *fds_to_close)
  {
-@@ -5013,6 +5049,7 @@
+@@ -5013,6 +5058,7 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -58,7 +67,7 @@
  #if defined (JOB_CONTROL)
        /* Let a terminal stop the blocking utilities independently of its
           interactive shell. Resolve functions and expand arguments first. */
-@@ -5025,7 +5062,6 @@
+@@ -5025,7 +5071,6 @@
          "strings", "comm", "join", "shuf", "column", "iconv", "jq", "xargs",
          "split", "csplit", "seq", "timeout", NULL };
        const char *bashos_util = NULL;
@@ -66,7 +75,7 @@
        int bashos_ps = 0;
        if (builtin && this_command_name)
          {
-@@ -5070,6 +5106,23 @@
+@@ -5070,6 +5115,23 @@
            set_signal_handler (SIGTTOU, SIG_DFL);
          }
  #endif
