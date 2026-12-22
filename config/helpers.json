@@ -507,6 +507,14 @@
         "_mbedtls"
       ]
     },
+    "sulogin": {
+      "libs": [
+        "-lcrypt"
+      ],
+      "helpers": [
+        "_bashauth"
+      ]
+    },
     "su": {
       "helpers": [
         "_bashauth"

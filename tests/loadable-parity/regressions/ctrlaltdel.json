@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "ctrlaltdel",
+  "reference": "The same script runs with the ctrlaltdel of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Showing the setting, wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Changing the setting: compared by hand in a process namespace of its own, where the kernel refuses it.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Show, and wrong words and options.",
+      "requires": [
+        "ctrlaltdel"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt () { echo \"## $*\"; { \"$@\" 2>&1 < /dev/null && echo \"rc=0\" || echo \"rc=$?\"; } | sed 's/2\\.41[.0-9]*.*/2.41/'; }\nt ctrlaltdel; t ctrlaltdel --\nfor o in 'x --' '-- x' x HARD ha '' 'x hard' '-- -x' -x --bogus --help=1 -V --vers '-V x' '-x x'; do t ctrlaltdel $o; done; t ctrlaltdel ''\n"
+    }
+  ]
+}

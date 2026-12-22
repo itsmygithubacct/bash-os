@@ -249,6 +249,8 @@
       "last",
       "lastb",
       "rtcwake",
+      "sulogin",
+      "ctrlaltdel",
       "fsck.minix",
       "mkfs.minix",
       "sfdisk",
