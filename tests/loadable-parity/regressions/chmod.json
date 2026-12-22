@@ -335,6 +335,15 @@
         "ln",
         "sed"
       ]
+    },
+    {
+      "id": "verbose-starting-modes",
+      "kind": "parity",
+      "purpose": "Check the old and new modes and quoting in verbose reports for both ordinary and private creation masks.",
+      "requires": ["chmod", "mkdir"],
+      "script": "for mask in 022 077; do\n  umask \"$mask\"\n  mkdir \"dir $mask\"\n  : > \"file $mask\"\n  chmod -v 755 \"dir $mask\"\n  chmod -v 600 \"file $mask\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -136,6 +136,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The zstd sanitizer tests set the command name for each compression and decompression check.
 - The su service test checks the session that started the command even when unrelated processes exit.
 - The mv quotation tests keep every destination on the fixture filesystem, including the empty name.
+- The chmod quotation tests use the same initial modes as the Debian recordings under any caller umask.
 
 ## 0.1.7 — 2026-12-15
 

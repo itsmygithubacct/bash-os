@@ -182,6 +182,9 @@ def record(dump):
 
 
 def main():
+    # Debian's recorded chmod -v messages include the starting modes of
+    # directories made here and files made by the case scripts.
+    os.umask(0o022)
     arguments = sys.argv[1:]
     if arguments[:1] == ["--dump"]:
         files = arguments[2:] or sorted(HERE.glob("cases*"))
