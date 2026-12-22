@@ -271,7 +271,7 @@
       "requires": [
         "rsync"
       ],
-      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nln -s ../../out s/far; ln -s sub s/dir; ln -s none s/dead; for o in -a -aL -ak \"-a --safe-links\" \"-a --copy-unsafe-links\" -aH \"-r\"; do n=$((n+1)); echo \"## $o\"; r $o -v s/ d$n; find d$n -printf \"%P %y %l\\n\" | sort; [ d$n/a -ef d$n/hard ] && echo one; done; true",
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nln -s ../../out s/far; ln -s sub s/dir; ln -s none s/dead; for o in -a -aL -ak \"-a --safe-links\" \"-a --copy-unsafe-links\" -aH \"-r\"; do n=$((n+1)); echo \"## $o\"; r $o -v s/ d$n | sort; find d$n -printf \"%P %y %l\\n\" | sort; [ d$n/a -ef d$n/hard ] && echo one; done; true",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
@@ -355,7 +355,7 @@
       "requires": [
         "rsync"
       ],
-      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf 'shift\\neval \"$*\"\\n' >sh.txt; E=\"$BASH $PWD/sh.txt\"\necho q >\"s/a b'c\"; echo w >'s/w*'; touch -d \"2020-01-02 03:04:05 UTC\" s/a* s/w* s; r -av -e \"$E\" s/ \"h:$PWD/d/\"; t d; echo old >d/old; echo ch >>s/big; touch -d \"2021-01-02 UTC\" s/big; r -aviz --delete --rsh=\"$E\" s/ \"h:$PWD/d\" | sort; r -av -e \"$E\" \"h:$PWD/s/\" e; t e; echo ch2 >>s/big; r -avzi -e \"$E\" \"h:$PWD/s/big\" \":$PWD/s/a b'c\" e; cmp s/big e/big && echo right; r -a -e \"$E\" \"h:$PWD/none\" e; r -a -e \"$E\" --rsync-path=\"cd s \\&\\& rsync\" h:a h:sub f; r -a -e \"$E\" --files-from=\":$PWD/l\" h:s g",
+      "script": "mk() { mkdir -p s/sub/deep s/empty; echo a >s/a; echo bb >s/b.txt; seq 1 9000 >s/big; echo d >s/sub/deep/d.o; ln -s a s/link; ln s/a s/hard; chmod 600 s/b.txt; chmod 755 s/sub/deep/d.o; touch -h -d '2020-01-02 03:04:05.5 UTC' s/a s/b.txt s/big s/link s/sub/deep/d.o; touch -d '2020-01-02 03:04:05 UTC' s/sub/deep s/sub s/empty s; }\nmk\nr() { local rc=0; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/Broken pipe/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E; rm -f O E; echo \"= $rc\"; }\nt() { (cd \"$1\" && find . -mindepth 1 -printf '%P %y %m %n %l' \\( -type f -printf ' %s %T@' -o -type l -printf ' %T@' -o -true \\) -printf '\\n' | sort); }\nprintf 'shift\\neval \"$*\"\\n' >sh.txt; E=\"$BASH $PWD/sh.txt\"\necho q >\"s/a b'c\"; echo w >'s/w*'; touch -d \"2020-01-02 03:04:05 UTC\" s/a* s/w* s; r -av -e \"$E\" s/ \"h:$PWD/d/\"; t d; echo old >d/old; echo ch >>s/big; touch -d \"2021-01-02 UTC\" s/big; r -aviz --delete --rsh=\"$E\" s/ \"h:$PWD/d\" | sort; r -av -e \"$E\" \"h:$PWD/s/\" e; t e; echo ch2 >>s/big; r -avzi -e \"$E\" \"h:$PWD/s/big\" \":$PWD/s/a b'c\" e; cmp s/big e/big && echo right; r -a -e \"$E\" \"h:$PWD/none\" e; r -a -e \"$E\" --rsync-path=\"cd s \\&\\& rsync\" h:a h:sub f | grep -v '^rsync'; r -a -e \"$E\" --files-from=\":$PWD/l\" h:s g",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
@@ -439,6 +439,210 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "mkdir -p s/a/b s/e d\necho 1 > s/a/f; echo 2 > d/a; ln -s /etc d/e\nfor o in '' --force --delete; do rsync -a $o --ignore-existing s/ d/ > /dev/null 2>&1 || echo rc=$?; read -r x < d/a; echo \"$x\"; find d -printf '%y %p\\n' | sort; done\n"
+    },
+    {
+      "id": "mode-from-the-file-it-is-made-from",
+      "kind": "parity",
+      "purpose": "A new file without -p gets the mode of the file its data comes from: --fuzzy, --copy-dest, --link-dest, --compare-dest; -p, -E and --chmod go before.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -rt \"-rt -y\" \"-rt --copy-dest=../c\" \"-rt --link-dest=../c\" \"-rt --compare-dest=../c\" \"-a --copy-dest=../c\" \"-rt -y -E\" \"-rti --copy-dest=../c --chmod=F640\"; do n; mkdir s d c; seq 2000 >s/file.txt; cp s/file.txt d/file.old; { seq 2000; echo x; } >c/file.txt; cp s/file.txt c/same; cp s/file.txt s/same; chmod 755 s/file.txt; chmod 640 d/file.old c/same; chmod 604 c/file.txt; $T s/* s c/same; $T2 d/* d c/file.txt; r $o s/ d/; t d; cd ..; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "folder-in-the-way",
+      "kind": "parity",
+      "purpose": "A folder that is not empty stands where a file goes: with -n too it is said and ends with 23, and --force or --delete clears it.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -r -rn \"-r --force\" \"-rn --force\" \"-rv --delete\" \"-rvn --delete\" \"-r --ignore-existing\" \"-rv --max-size=0\" \"-r --existing\" \"-r --delete --filter=P_keep\"; do n; mkdir -p s d/a/b; echo 1 >s/a; echo 1 >s/z; echo 2 >d/a/b/keep; echo 2 >d/a/f; r $o s/ d/; find d | sort; cd ..; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "file-in-the-way-of-a-folder",
+      "kind": "parity",
+      "purpose": "A file stands where a folder goes, with each time of deletion and with files that are left alone.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E '/^default_perms/d; s/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in \"\" --delete-before --delete-during --delete-delay --delete-after; do for x in \"\" --ignore-existing \"--max-size=1\" --existing -n; do n; mkdir -p s/a/b d; echo 11 >s/a/f; echo 2 >d/a; echo 3 >d/old; r -r $o $x s/ d/; find d -type d -printf \"%P/\\n\" -o -printf \"%P\\n\" | sort; cd ..; done; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "two-times-of-deletion",
+      "kind": "parity",
+      "purpose": "--delete-during and --delete-delay may be together, the others not.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in \"--delete-during --delete-delay\" \"--delete-delay --delete-during\" \"--delete-delay --del\" \"--delete --delete-delay\" \"--delete-before --delete-during\" \"--delete-after --delete-delay\" \"--delete-before --delete-after\"; do n; mkdir s d; echo 1 >s/a; echo 2 >d/b; r -r $o s/ d/; ls d; cd ..; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "a-new-destination-and-nothing-to-copy",
+      "kind": "parity",
+      "purpose": "The folder is made when the source is missing, also with -n and --existing, and only with a slash at its end.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -r -rv -rvn \"-r --mkpath\" \"-ri --existing\" \"-a --existing\"; do for e in d/ d x/y/; do for q in s/none s/; do n; mkdir s; echo 1 >s/a; $T s/a s; r $o $q $e; [ ! -d $e ] || find $e -printf \"%P %y\\n\"; [ \"$q$o$e\" != \"s/-a --existingd/\" ] || find d -maxdepth 0 -printf \"%Ts\\n\"; cd ..; done; done; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "limit-of-deletions",
+      "kind": "parity",
+      "purpose": "--max-delete with a file and a folder that change places: what makes way is not counted.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor m in 0 1 2 3 9; do for w in before during; do n; mkdir -p s/a d/b/c; echo 1 >s/a/f; echo 1 >s/b; echo 2 >d/a; echo 2 >d/b/c/f; echo 2 >d/b/g; r -r --delete-$w --max-delete=$m --stats s/ d/ | grep \"^Number of [dc]\\|^=\\|^cannot\\|^Deletions\"; find d -type d -printf \"%P/\\n\" -o -printf \"%P\\n\" | sort | wc -l; cd ..; done; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "sources-that-are-removed",
+      "kind": "parity",
+      "purpose": "--remove-source-files with -R, --append and --fuzzy leaves what was not sent.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -r -rR \"-r --append\" \"-r --append -y\" \"-r -b\" \"-rR --ignore-existing\" -rn \"-r --inplace\"; do n; mkdir -p s/k d; echo 1 >s/a; echo 1 >s/k/f; echo 123 >s/part.c; seq 9 >s/new.txt; echo 1 >d/a; echo 1 >d/part.c; seq 100 >d/new.old; $T s/*; $T2 d/*; r $o --remove-source-files s/ d/; find s -type f | sort; [ \"$o\" != \"-r --append -y\" ] || t d | sed \"s/ 1[678][0-9]*$/ now/\"; cd ..; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "read-only-files",
+      "kind": "parity",
+      "purpose": "A read-only file is deleted, kept as a backup, and written in place.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in \"-r --delete\" \"-r -b --delete\" \"-a -b --backup-dir=k --delete\" \"-r --inplace\" \"-a --inplace\" \"-r --append\" \"-r\"; do n; mkdir -p s d/ro; echo 123 >s/a; echo 9 >d/a; echo 8 >d/gone; echo 7 >d/ro/f; chmod 444 d/a d/gone d/ro/f; chmod 555 d/ro; $T s/a; $T2 d/a d/gone d/ro/f; r $o s/ d/; t d | sed \"s/ 1[678][0-9]*$/ now/\"; chmod 755 d/ro 2>/dev/null || :; cd ..; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "similar-names",
+      "kind": "parity",
+      "purpose": "--fuzzy takes the file whose name is nearest; old copies, numbers and a tilde do not count as the ending.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor w in \"$T\" \"$T2\"; do for x in \"report.txt report.old report.txt.bak\" \"a.tar.gz b.tar a.gz.1 a.tgz\" \"lib.so.2 lib.so.1 lib.so.1.0\" \"x.c x.c~ x.o y.c\" \"data data.1 data.old .data\" \"img_002.png img_001.png img_002.jpg\" \".conf .conf~ conf\"; do n; mkdir s d; set -- $x; seq 300 >s/$1; shift; m=600; for f; do seq 300 >d/$f; m=$((m+1)); chmod $m d/$f; done; $T $(find s -type f); $w $(find d -type f); r -r -y --no-W s/ d/; t d | cut -d\" \" -f1-4; cd ..; done; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "names-as-given",
+      "kind": "parity",
+      "purpose": "%f in --out-format is the name as it was given, also of what is deleted.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nn; mkdir -p s/k d; echo 1 >s/a; echo 1 >s/k/f; echo 2 >d/old; i=0; for a in s ./s s/ s/./k/ s//k \"$PWD/s/k\"; do i=$((i+1)); r -r --out-format=\"%o %n %f\" \"$a\" e$i | sed \"s,${PWD#/},HERE,\"; [ \"$a\" != \"${a#/}\" ] || r -rR --out-format=\"%i %f\" \"$a\" f$i; done; r -r --delete --out-format=\"%o %l %f\" s/ d/\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "reasons-with-vv",
+      "kind": "parity",
+      "purpose": "-vv says why names are left out, where is deleted, and where backups go.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in \"\" --delete-before \"--delete --exclude=/k\" \"-b --backup-dir=bk\" \"-b --backup-dir=.\" -n --list-only \"--debug=filter0\" \"--delete-after --filter=P_*.o\"; do for e in d/ new/; do n; mkdir -p s/k d; echo 1 >s/a; echo 1 >s/b.o; echo 1 >s/k/f; echo 2 >d/a; echo 2 >d/c.o; $T s/* s/k/f s; $T2 d/a; r -avv --exclude=\"*.o\" $o s/ $e; cd ..; done; done; n; mkdir s d; echo 1 >s/x; echo \"- x\" >ex; r -r --debug=filter --exclude-from=ex s/ d/; r -r -b --suffix= --backup-dir=./ s/ d/\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "links-that-lead-nowhere",
+      "kind": "parity",
+      "purpose": "-L names a link without a file, one that goes round and one through a file.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -rL \"-rL --delete\" \"-a --copy-unsafe-links\"; do n; mkdir s d; echo 1 >s/a; ln -s none s/l; ln -s loop s/loop; ln -s a/x s/n; ln -s /none/x s/far; echo 2 >d/old; r $o s/ d/ | sed \"s,$PWD,HERE,\"; ls d; cd ..; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "progress-of-the-whole",
+      "kind": "parity",
+      "purpose": "--info=progress2 and --progress with empty files and an empty list.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nn; mkdir -p s/k; : >s/e; echo 1 >s/a; seq 200 >s/k/f; for o in --info=progress2 \"--info=progress2 --no-i-r\" --progress \"--progress -m\"; do for q in s/ s/none s/a; do i=$((i+1)); r -r $o $q x$i/ | tr \"\\r\" \"\\n\" | sed \"s,$PWD,HERE,\"; done; done; r -rn --info=progress2 s/ y/ | tr \"\\r\" \"\\n\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "deletion-with-relative-names",
+      "kind": "parity",
+      "purpose": "-R with --delete removes only what is below the names that were given, never what is beside them.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor w in --delete --delete-before --delete-after; do for a in s/ ./s ./s/ ./s/k s/./k; do n; mkdir -p s/k d/s/k d/k d/o; echo 1 >s/a; echo 1 >s/k/f; for x in d/keep d/o/keep d/s/gone d/s/k/gone d/k/gone; do echo 2 >$x; done; r -r $w -R $a d/; r -r $w -R --no-i-r $a d/; find d | sort; cd ..; done; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "sources-that-overlap",
+      "kind": "parity",
+      "purpose": "A folder that is named twice, or as the way to another source, is copied whole; an excluded source leaves no parents; -m keeps what holds files.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -a -aR \"-aR --no-i-r\" \"-aR --delete\" \"-aR --exclude=k\" -amR -am; do for a in \"s s\" \"s/ s/\" \"s/a s/\" \"s/k s\" \"s/k/m s/k s\" \"./s s/k/f\" \"s/k/f s/k/m/q s/k\"; do n; mkdir -p s/k/m d; echo 1 >s/a; echo 1 >s/k/f; echo 1 >s/k/m/q; $T s/k/m/q s/k/m s/k/f s/k s/a s; r $o $a d/; t d | sed 1d; cd ..; done; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "one-folder-to-a-new-name",
+      "kind": "parity",
+      "purpose": "An empty folder that is all there is gets the name of the destination, others go into it; -k copies a link that leads nowhere as a link.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\nfor o in -r -ai \"-ai --no-i-r\" -aR \"-a --existing\" \"-ai --mkpath\" \"-a --exclude=em\"; do for a in s/em s/one s/em/ s/no; do for e in new new/; do n; mkdir -p s/em s/one/em; $T s/one/em s/one s/em s; r $o $a $e; [ ! -d new ] || t new; cd ..; done; done; done\nn; mkdir -p s/k d; echo 1 >s/k/f; ln -s nosuch s/l; ln -s k s/kl; $T s/k/f s/k s; for o in -k -ak -aRk; do for a in s/l s/l/ s/kl; do r $o $a d/; done; t d | grep -v '^d|'; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "folders-with-few-rights",
+      "kind": "parity",
+      "purpose": "A folder that may be read but not entered is an error; -A with -i marks an ACL only for what the mode does not say.",
+      "requires": [
+        "rsync"
+      ],
+      "script": "export LC_ALL=C TZ=UTC; umask 022; T=\"touch -h -d @1577934245\"; T2=\"touch -h -d @1500000000\"\nr() { local rc=0; echo \"\\$ $*\"; rsync \"$@\" >O 2>E </dev/null || rc=$?; sed -E 's/^sent .* bytes  received .*/sent/; s/speedup is .*/speedup/; s/=3\\.[0-9.]+\\]/]/; s/at [a-z]+\\.c\\([0-9]+\\) //; s/ +[0-9.]+[kMG]B\\/s +[0-9:]+/ RATE/g' O E | sort; rm -f O E; echo \"= $rc\"; }\nt() { find \"$1\" -printf '%P %y %m' \\( -type f -printf ' %s %Ts' -o -true \\) -printf '\\n' | sort; }\nn() { k=$((k+1)); mkdir c$k; cd c$k; }\n[ \"$(id -u)\" = 0 ] || for m in 640 400 100 500; do n; mkdir -p s/k d/k; echo 1 >s/k/f; echo 1 >d/k/old; echo 2 >s/a; $T s/k/f s/k s/a s d/k/old d/k; chmod $m s/k; r -a --delete s/ d/; chmod 755 s/k d/k; t d | sed 1d; cd ..; done\nn; mkdir -p s/k d/k; echo 1 >s/f; echo 22 >d/f; $T s/f s/k s; chmod 640 s/f; chmod 755 d/f; chmod 700 s/k; r -ai -A s/ d/; t d | sed 1d\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

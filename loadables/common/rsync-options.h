@@ -215,7 +215,8 @@ static const char rs_help[] =
 "--human-readable, -h     shorter numbers; -hh counts in 1024s\n"
 "--8-bit-output, -8       do not escape bytes of file names\n"
 "--info=WORDS             choose what is shown; --info=help lists the words\n"
-"--debug=WORDS            accepted; there is no output for them\n"
+"--debug=WORDS            say more on del, deltasum, filter and flist; other words\n"
+"                         have no output\n"
 "--stderr=MODE            errors, all or client: what goes to standard error\n"
 "--outbuf=N|L|B           how standard output is buffered\n"
 "--log-file=FILE          write a log\n"
@@ -350,13 +351,18 @@ rs_debug_set (const char *v)
 {
     char *list = rs_dup (v), *save = NULL;
     for (char *w = strtok_r (list, ",", &save); w; w = strtok_r (NULL, ",", &save)) {
+        static const char *const ours[D_COUNT] = { "del", "deltasum", "filter", "flist" };
         size_t n = strlen (w);
         while (n && isdigit ((unsigned char) w[n - 1]))
             n--;
+        int on = strcasecmp (w, "none") && !(w[n] && !atoi (w + n));
         w[n] = 0;
         int known = !strcasecmp (w, "all") || !strcasecmp (w, "none");
+        for (int i = 0; i < D_COUNT; i++)
+            if (known || !strcasecmp (w, ours[i]))
+                o.debug[i] = (signed char) (1 + on);
         if (!strcasecmp (w, "help")) {
-            fputs ("These words are accepted, but this rsync has no output for them:\n", stdout);
+            fputs ("These words are accepted; there is output for DEL, DELTASUM, FILTER and FLIST:\n", stdout);
             for (int i = 0; rs_debug_words[i]; i++)
                 printf ("%s\n", rs_debug_words[i]);
             fflush (stdout);
@@ -691,7 +697,9 @@ rs_option_special (const rs_option *opt, const char *name, const char *v, int no
         case X_DEL_BEFORE: case X_DEL_DURING: case X_DEL_DELAY: case X_DEL_AFTER: {
             int kind = opt->what == X_DEL_BEFORE ? DEL_BEFORE : opt->what == X_DEL_DURING ? DEL_DURING
                        : opt->what == X_DEL_DELAY ? DEL_DELAY : DEL_AFTER;
-            if (o.del && o.del != kind)
+            /* of during and delay the last one counts; others do not mix */
+            int both = (o.del == DEL_DURING || o.del == DEL_DELAY) && (kind == DEL_DURING || kind == DEL_DELAY);
+            if (o.del && o.del != kind && !both)
                 rs_del_conflict = name;
             o.del = kind;
             break;
@@ -1048,10 +1056,8 @@ rs_settle (void)
     if (o.del_missing)
         o.ignore_missing = 1;
     if (o.backup_dir) {
-        size_t n = strlen (o.backup_dir);
-        char *d = rs_dup (o.backup_dir);
-        while (n > 1 && d[n - 1] == '/')
-            d[--n] = 0;
+        char *d = rs_dup (*o.backup_dir ? o.backup_dir : ".");
+        rs_clean_path (d, 0);
         o.backup_dir = d;
         o.backup = 1;
     }
@@ -1061,6 +1067,8 @@ rs_settle (void)
         o.suffix = o.backup_dir ? "" : "~";
     if (strchr (o.suffix, '/'))
         rs_usage_error ("--suffix cannot contain slashes: %s", o.suffix);
+    if (!*o.suffix && o.backup_dir && !strcmp (o.backup_dir, "."))
+        rs_usage_error ("--suffix cannot be empty when --backup-dir is the same as the dest dir");
     if (!*o.suffix && !o.backup_dir)
         rs_usage_error ("--suffix cannot be empty %s", "without a --backup-dir");
     if (o.append) {
@@ -1130,9 +1138,9 @@ rs_settle (void)
         free (s);
     }
     if (o.info[I_PROGRESS] == 1) {
-        rs_info_set ("flist2,name", 1);
+        rs_info_set (o.out_format ? "flist2" : "flist2,name", 1);
     }
-    if (o.stats)
+    if (o.stats && !o.info_said[I_STATS])
         rs_info_set (o.verbose > 1 ? "stats3" : "stats2", 0);
     if (o.info[I_NAME] && !o.out_format && !o.server)
         o.out_format = "%n%L";
@@ -1275,10 +1283,10 @@ rs_server_args (rs_words *w)
         }
         A (o.delay_updates, "--delay-updates");
         A (o.partial && !o.partial_dir && !o.inplace, "--partial");
-        A (o.del_excluded, "--delete-excluded");
         A (o.del && !o.recurse, "--no-r");
         A (o.del && rs_del_plain && !o.del_excluded, "--delete");
         A (o.del && !rs_del_plain, "--delete-%s", when[o.del]);
+        A (o.del_excluded, "--delete-excluded");
         A (o.force, "--force");
         A (o.super && !rs_am_root, "--super");
         A (o.size_only, "--size-only");

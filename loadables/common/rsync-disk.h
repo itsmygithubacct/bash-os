@@ -14,7 +14,7 @@ static const char *rs_local_name;       /* the one file goes under this name */
 static const char *
 rs_dest_name (const rs_file *f)
 {
-    return rs_local_name && strcmp (f->name, ".") ? rs_local_name : f->name;
+    return rs_local_name ? rs_local_name : f->name;
 }
 
 /* ----- the way to a file ----- */
@@ -328,8 +328,10 @@ rs_entries (const char *dir, rs_entry **out, int inside, int *held)
     int fd = open (dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (inside || !o.keep_dirlinks ? O_NOFOLLOW : 0));
     *out = NULL;
     if (fd < 0 || !(d = fdopendir (fd))) {
-        if (errno != ENOENT)
+        if (errno != ENOENT) {
             rs_fail (M_ERROR_XFER, "opendir", dir);
+            rs_io_error |= IOERR_GENERAL;       /* nothing more is deleted */
+        }
         if (fd >= 0)
             close (fd);
         return -1;
@@ -341,7 +343,7 @@ rs_entries (const char *dir, rs_entry **out, int inside, int *held)
         if (fstatat (fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0)
             continue;
         char *name = rs_join (dir, e->d_name);
-        if (rs_filtered (name, S_ISDIR (st.st_mode), F_RECEIVER, inside)) {
+        if (rs_filtered_say (name, S_ISDIR (st.st_mode), F_RECEIVER, inside)) {
             if (held)
                 ++*held;
             free (name);
@@ -357,6 +359,19 @@ rs_entries (const char *dir, rs_entry **out, int inside, int *held)
     if (n)
         qsort (*out, (size_t) n, sizeof **out, rs_entry_order);
     return n;
+}
+
+static int
+rs_is_empty (const char *dir)
+{
+    DIR *d = opendir (dir);
+    struct dirent *e;
+    int n = 0;
+    while (d && (e = readdir (d)) && n < 3)
+        n++;
+    if (d)
+        closedir (d);
+    return n < 3;
 }
 
 static int rs_delete_item (const char *path, mode_t mode, int how);
@@ -389,27 +404,36 @@ static int
 rs_delete_item (const char *path, mode_t mode, int how)
 {
     const char *what;
-    int r;
+    int r, in = DR_OK;
+    /* what is read-only is made writable first; a backup shows that */
+    if (!(mode & S_IWUSR) && !S_ISLNK (mode) && !rs_am_root && !o.dry_run)
+        (void) !chmod (path, (mode & 07777) | S_IWUSR);
     if (S_ISDIR (mode) && how & DL_INSIDE) {
-        int in = rs_delete_inside (path, how & ~DL_WAY);
+        in = rs_delete_inside (path, how & ~DL_WAY);
         if (in != DR_OK) {
             int limited = o.max_delete >= 0 && rs_deleted_all () >= o.max_delete;
             /* rsync says it once more for one below another */
-            for (int i = how & DL_NESTED && !limited ? 0 : 1; i < 2 && !(how & DL_WAY) && in != DR_LIMIT; i++)
+            for (int i = how & DL_NESTED && !limited && !o.dry_run ? 0 : 1; i < 2 && !(how & DL_WAY) && in != DR_LIMIT; i++)
                 rs_msg (M_INFO, "cannot delete non-empty directory: %s\n", path);
             /* and one below another counts for itself */
             if (how & DL_NESTED && limited)
                 rs_del_skipped++;
-            return in;
+            /* with -n rsync takes such a folder for deleted all the same */
+            if (!o.dry_run || !(how & DL_NESTED) || limited)
+                return in;
         }
     }
-    if (o.max_delete >= 0 && rs_deleted_all () >= o.max_delete) {
-        rs_del_skipped++;
+    if (o.max_delete >= 0 && rs_deleted_all () >= o.max_delete && !(how & DL_WAY)) {
+        rs_del_skipped++;               /* the limit is not for what only makes way */
         return DR_LIMIT;
     }
-    if (o.dry_run)
+    if (o.dry_run) {
         r = 0;
-    else if (S_ISDIR (mode)) {
+        if (S_ISDIR (mode) && !(how & DL_INSIDE) && !rs_is_empty (path)) {
+            errno = ENOTEMPTY;
+            r = -1;
+        }
+    } else if (S_ISDIR (mode)) {
         what = "rmdir";
         r = rmdir (path);
     } else if (o.backup && (o.backup_dir || !rs_is_backup (path))) {
@@ -424,10 +448,11 @@ rs_delete_item (const char *path, mode_t mode, int how)
         r = unlink (path);
     }
     if (r == 0) {
-        rs_count_deleted (mode);
-        if (!(how & DL_WAY))
+        if (!(how & DL_WAY)) {
+            rs_count_deleted (mode);
             rs_say_deleted (path, S_ISDIR (mode));
-        return DR_OK;
+        }
+        return in;
     }
     if (S_ISDIR (mode) && (errno == ENOTEMPTY || errno == EEXIST)) {
         if (!(how & DL_WAY))
@@ -448,7 +473,7 @@ rs_clear_way (const char *path, mode_t mode, const char *new_kind)
     if (rs_delete_item (path, mode, how) == DR_OK)
         return 1;
     if (S_ISDIR (mode))
-        rs_msg (M_ERROR_XFER, "cannot delete non-empty directory: %s\n", path);
+        rs_msg (M_INFO, "cannot delete non-empty directory: %s\n", path);
     rs_msg (M_ERROR_XFER, "could not make way for %s %s: %s\n", "new", new_kind, path);
     return 0;
 }
@@ -481,13 +506,16 @@ rs_delete_in (const char *dir, const rs_list *l)
 {
     rs_entry *v;
     struct stat st;
+    if (rs_flist_dry > 1 || (rs_dest_new && o.del == DEL_BEFORE))
+        return;                         /* it is new, or -n did not make it */
     if (rs_io_error & IOERR_GENERAL && !o.ignore_errors) {
         static int said;
         if (!said++)
             rs_msg (M_INFO, "IO error encountered -- skipping file deletion\n");
         return;
     }
-    if (stat (dir, &st) < 0 || !rs_way_ok (dir, 0))
+    if ((o.keep_dirlinks || !strcmp (dir, ".") ? stat (dir, &st) : lstat (dir, &st)) < 0 || !rs_way_ok (dir, 0)
+        || (!S_ISDIR (st.st_mode) && (S_ISLNK (st.st_mode) || !o.ignore_existing || o.del == DEL_BEFORE || o.del == DEL_AFTER)))
         return;
     int n = rs_entries (dir, &v, 0, NULL);
     for (int i = n - 1; i >= 0; i--) {
@@ -516,8 +544,11 @@ rs_delete_all (rs_list *l)
 {
     for (int i = 0; i < l->n; i++) {
         const rs_file *f = l->f[i];
-        if (S_ISDIR (f->mode) && f->flags & FF_CONTENT && !(f->flags & (FF_GONE | FF_BAD_DIR)))
+        if (S_ISDIR (f->mode) && f->flags & FF_CONTENT && !(f->flags & (FF_GONE | FF_BAD_DIR))) {
+            if (f->flags & FF_TOP && RS_DEBUG (D_DEL))
+                rs_msg (M_INFO, "deleting in %s\n", f->name);
             rs_delete_in (f->name, l);
+        }
         rs_keepalive ();
     }
 }

@@ -97,14 +97,7 @@ rs_log_format (int kind, const char *format, const char *op, const rs_file *f, c
         switch (*p) {
             case 'n': v = own = rs_fmt ("%s%s%s", rs_role == ROLE_SENDER && rs_abs_names && f->root && !strcmp (f->root, "/") ? "/" : "",
                                              f->name, S_ISDIR (f->mode) ? "/" : ""); break;
-            case 'f':
-                if (rs_role == ROLE_SENDER) {
-                    own = rs_join (f->root, f->name);
-                    memmove (own, own + (*own == '/'), strlen (own + (*own == '/')) + 1);
-                    v = own;
-                } else
-                    v = own = rs_dup (f->name);
-                break;
+            case 'f': v = own = rs_role == ROLE_SENDER ? rs_given_name (f) : rs_dup (f->name); break;
             case 'L':
                 if (name2 && *name2 && it & IT_LOCAL)
                     v = own = rs_fmt (" %s %s", "=>", name2);
@@ -142,10 +135,12 @@ rs_log_format (int kind, const char *format, const char *op, const rs_file *f, c
                 v = t;
                 break;
             }
-            case 'U': snprintf (t, sizeof t, "%u", f->uid); v = t; break;
-            case 'G': if (f->flags & FF_SKIP_GROUP) strcpy (t, "DEFAULT"); else snprintf (t, sizeof t, "%u", f->gid); v = t; break;
+            case 'U': snprintf (t, sizeof t, "%u", o.owner ? f->uid : 0); v = t; break;
+            case 'G': if (f->flags & FF_SKIP_GROUP || !o.group) strcpy (t, "DEFAULT"); else snprintf (t, sizeof t, "%u", f->gid); v = t; break;
             case 'p': snprintf (t, sizeof t, "%d", (int) getpid ()); v = t; break;
-            case 'h': case 'a': case 'm': case 'u': case 'P': v = ""; break;
+            case 'm': v = ""; break;
+            case 'h': case 'a': case 'u': case 'P':     /* only a daemon knows them */
+                snprintf (t, sizeof t, o.server ? "" : "%%%c", *p); v = t; break;
             case 'C': {
                 const unsigned char *s = o.checksum ? f->sum : sum;
                 int k = rs_hash_len (o.checksum ? o.sum_flist : o.sum_file);
@@ -238,7 +233,7 @@ rs_show_deleted (const char *name, int is_dir)
 {
     if (o.server)
         ;
-    else if (o.out_format && strstr (o.out_format, "%i")) {
+    else if (o.out_format && (strstr (o.out_format, "%i") || strstr (o.out_format, "%o"))) {
         rs_file f = { .name = (char *) (uintptr_t) name, .mode = is_dir ? S_IFDIR | 0755 : S_IFREG | 0644 };
         char *fmt = rs_dup (o.out_format), *l = strstr (fmt, "%L");
         if (l)
@@ -248,7 +243,7 @@ rs_show_deleted (const char *name, int is_dir)
         rs_log_format (M_INFO, fmt, "del.", &f, NULL, IT_DELETED, 0, 0, NULL);
         rs_log = keep;
         free (fmt);
-    } else if (o.info[I_DEL] || (o.out_format && o.info[I_NAME])) {
+    } else if (o.info[I_DEL] || o.out_format) {
         FILE *keep = rs_log;
         rs_log = NULL;
         rs_msg (M_INFO, "deleting %s%s\n", name, is_dir ? "/" : "");
@@ -256,7 +251,7 @@ rs_show_deleted (const char *name, int is_dir)
     }
     if (rs_log && !o.dry_run) {
         const char *form = o.log_format ? o.log_format : "%i %n%L";
-        if (strstr (form, "%i")) {
+        if (strstr (form, "%i") || strstr (form, "%o")) {
             rs_file f = { .name = (char *) (uintptr_t) name, .mode = is_dir ? S_IFDIR | 0755 : S_IFREG | 0644 };
             rs_log_format (M_LOG, form, "del.", &f, NULL, IT_DELETED, 0, 0, NULL);
         } else
@@ -270,7 +265,7 @@ static struct {
     int64_t start_ms, last_ms;
     int64_t base;                       /* what was there at the start */
     struct { int64_t ms, at; } past[5];
-    int newest, oldest;
+    int newest, oldest, begun;          /* begun: this file has a line */
 } rs_pg;
 
 static int64_t rs_dealt;                /* entries gone through */
@@ -288,7 +283,7 @@ rs_progress_line (int64_t at, int64_t size, int last)
         from_ms = rs_pg.past[rs_pg.oldest].ms;
         from_at = rs_pg.past[rs_pg.oldest].at;
     }
-    double secs = (double) (now - from_ms) / 1000.0;
+    double secs = (double) (now > from_ms ? now - from_ms : 1) / 1000.0;
     double rate = secs > 0 ? (double) (at - from_at) / secs / 1024.0 : 0;
     double left = last ? (double) (now - rs_pg.start_ms) / 1000.0
                   : rate > 0 ? (double) (size - at) / rate / 1024.0 : 0;
@@ -319,26 +314,33 @@ rs_progress_line (int64_t at, int64_t size, int last)
 }
 
 static void
+rs_progress_from (int64_t now, int64_t at)
+{
+    rs_pg.start_ms = rs_pg.last_ms = now;
+    rs_pg.base = at;
+    for (int i = 0; i < 5; i++) {
+        rs_pg.past[i].ms = now;
+        rs_pg.past[i].at = at;
+    }
+    rs_pg.newest = rs_pg.oldest = 0;
+}
+
+static void
 rs_progress (int64_t at, int64_t size)
 {
     int64_t now;
-    if (o.server || !o.info[I_PROGRESS])
+    if (o.server || !o.info[I_PROGRESS] || (!size && o.info[I_PROGRESS] < 2))
         return;
     if (o.info[I_PROGRESS] > 1) {
         at += rs_sent.done;
         size = rs_total_size;
     }
     now = rs_ms ();
-    if (!rs_pg.start_ms) {
-        rs_pg.start_ms = rs_pg.last_ms = now;
-        rs_pg.base = at;
-        for (int i = 0; i < 5; i++) {
-            rs_pg.past[i].ms = now;
-            rs_pg.past[i].at = at;
-        }
-        rs_pg.newest = rs_pg.oldest = 0;
-        if (o.info[I_PROGRESS] < 2)
-            rs_progress_line (at, size, 0);
+    if (!rs_pg.begun) {
+        rs_pg.begun = 1;
+        if (!rs_pg.start_ms)
+            rs_progress_from (now, at);
+        rs_progress_line (at, size, 0);
         return;
     }
     if (now - rs_pg.last_ms < 1000)
@@ -361,17 +363,37 @@ rs_progress_end (int64_t size)
     }
     rs_xfer_no++;
     if (o.info[I_PROGRESS] < 2) {
-        if (!rs_pg.start_ms)
+        if (!rs_pg.begun && size)
             rs_progress (size, size);
-        rs_progress_line (size, size, 1);
-        rs_pg.start_ms = 0;
-    } else {
         if (!rs_pg.start_ms)
+            rs_progress_from (rs_ms (), 0);
+        rs_progress_line (size, size, 1);
+        /* the next one is measured from here */
+        rs_progress_from (rs_ms (), 0);
+        rs_pg.begun = 0;
+    } else {
+        if (!rs_pg.begun)
             rs_progress (0, size);
         rs_sent.done += size;
         rs_progress_line (rs_sent.done, rs_total_size, 1);
     }
-    memset (rs_pg.past, 0, sizeof rs_pg.past);
+}
+
+/* The whole transfer is over: its line is shown once more for each piece of
+   the list, or for each of the three rounds without pieces. */
+static void
+rs_progress_over (void)
+{
+    if (o.server || o.info[I_PROGRESS] < 2)
+        return;
+    if (!rs_pg.start_ms)
+        rs_progress_from (rs_ms (), 0);
+    rs_dealt = rs_file_total;           /* nothing is left to look at */
+    for (int i = rs_inc ? rs_lists_n : 3; i > 0; i--)
+        rs_progress_line (rs_sent.done, rs_total_size, 1);
+    putchar ('\n');
+    fflush (stdout);
+    rs_pg_open = 0;
 }
 
 /* ----- numbers ----- */

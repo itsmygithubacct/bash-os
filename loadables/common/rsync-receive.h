@@ -387,9 +387,19 @@ rs_receive_file (rs_file *f, const rs_item *i, int phase)
         }
     }
     if (way) {
-        rs_settle_mode (f, name, have ? &st : NULL);
+        /* the mode that stays is that of the file it is made from */
+        rs_settle_mode (f, name, basis >= 0 ? &bst : NULL);
         if (o.inplace) {
+            struct stat now;
             out = open (name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+            /* a file of one's own that is read-only gets its mode back at the end */
+            if (out < 0 && errno == EACCES) {
+                if (lstat (name, &now) == 0 && S_ISREG (now.st_mode) && !(now.st_mode & S_IWUSR)
+                    && fchmodat (AT_FDCWD, name, (now.st_mode & 07777) | S_IWUSR, 0) == 0)
+                    out = open (name, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+                else
+                    errno = EACCES;
+            }
             if (out < 0)
                 rs_fail (M_ERROR_XFER, "open", name);
         } else if ((out = rs_temp_file (name, &tmp)) >= 0) {
@@ -442,7 +452,7 @@ rs_receive_file (rs_file *f, const rs_item *i, int phase)
     } else {
         int again = phase == 0;
         int kept = o.inplace || (o.partial && !o.inplace);
-        if (!again || o.verbose)
+        if (!again || o.verbose || o.out_format)
             rs_msg (again ? M_WARNING : M_ERROR_XFER, "%s: %s failed verification -- update %s%s.\n",
                     again ? "WARNING" : "ERROR", name, o.inplace ? "retained" : kept ? "put into partial-dir" : "discarded",
                     again ? " (will try again)" : "");
@@ -585,13 +595,16 @@ rs_receive_files (void)
             rs_sent.files++;
             rs_sent.size += f->size;
         }
-        if (o.dry_run)
+        if (o.dry_run) {
             rs_show_file (f, i.it, i.name, 0, 0, 0, NULL);
-        else
+            rs_sent.done += f->size;
+            rs_xfer_no++;
+        } else
             rs_receive_file (f, &i, again);
         o.append = append;
         rs_dealt = was;
     }
+    rs_progress_over ();
     /* now the numbers, when the other side is the server */
     if (!o.server)
         rs_stats_read ();

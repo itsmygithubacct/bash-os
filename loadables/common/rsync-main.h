@@ -365,6 +365,28 @@ rs_enter (const char *dir, const char *what, int code, const char *where)
         strcpy (rs_cwd, "/");
 }
 
+/* The list is one folder. Is there something in it? If not, it gets the name
+   of the destination, so this has to be known before anything is made. Both
+   halves of this side come after it and have the piece already. */
+static int
+rs_look_inside (void)
+{
+    if (!rs_inc || rs_flist_eof)
+        return 0;
+    int32_t ndx = rs_rndx ();
+    if (ndx == NDX_FLIST_EOF) {
+        rs_flist_eof = 1;
+        return 0;
+    }
+    if (ndx > NDX_FLIST || NDX_FLIST - ndx >= rs_dirs_n) {
+        rs_msg (M_ERROR, "Invalid file index: %d (%d - %d) [%s]\n", (int) ndx, -1, NDX_FLIST - rs_dirs_n + 1, rs_whoami ());
+        rs_exit (RX_PROTOCOL, "rsync.c(350)");
+    }
+    rs_list *l = rs_list_receive (NDX_FLIST - ndx);
+    rs_groups_note (l);
+    return l->n;
+}
+
 /* DEST: a folder to go into, or the name of one file. */
 static void
 rs_enter_dest (const char *dest, const rs_list *l)
@@ -377,11 +399,13 @@ rs_enter_dest (const char *dest, const rs_list *l)
         if (!(l->f[i]->flags & FF_GONE))
             all_dir = S_ISDIR (l->f[i]->mode);
     files = l->n;                       /* one that was named twice counts as two */
+    if (files == 1 && all_dir)
+        files += rs_look_inside ();
     size_t n = strlen (dest);
     int slash = dest[n - 1] == '/', made = 0;
-    if (o.mkpath && files) {
+    if (o.mkpath) {
         /* the last part is a folder if it has a slash, or must be one */
-        char *way = rs_fmt ("%s%s", dest, slash || (files > 1 || all_dir) ? "/" : "");
+        char *way = rs_fmt ("%s%s", dest, slash || files > 1 ? "/" : "");
         char *cut = strrchr (way, '/');
         while (cut && cut > way && cut[-1] == '/')
             *cut-- = 0;
@@ -402,7 +426,7 @@ rs_enter_dest (const char *dest, const rs_list *l)
                 rs_exit (RX_FILEIO, "main.c(750)");
             }
             if (o.info[I_NAME] || rs_want_items)
-                rs_msg (M_INFO, "created %d director%s for %s\n", new, new == 1 ? "y" : "ies", top);
+                rs_msg (M_INFO, "created %d director%s for %s\n", new, new == 1 ? "y" : "ies", files || slash ? top : dest);
         }
         free (top);
         free (way);
@@ -426,7 +450,7 @@ rs_enter_dest (const char *dest, const rs_list *l)
         rs_msg (M_ERROR, "rsync: [%s] ERROR: cannot stat destination \"%s%s\": %s (%d)\n", rs_whoami (), full,
                 slash ? "/" : "", strerror (e), e);
         rs_exit (RX_FILESELECT, "main.c(789)");
-    } else if (files > 1 || slash || (files && o.relative && strchr (l->f[0]->name, '/')) || (all_dir && (o.recurse || !strcmp (l->f[0]->name, ".")))) {
+    } else if (files > 1 || slash || (files && o.relative && strchr (l->f[0]->name, '/')) || (all_dir && !strcmp (l->f[0]->name, ".") && !o.existing)) {
         /* a new folder */
         char *d = rs_dup (dest);
         while (n > 1 && d[n - 1] == '/')
@@ -440,7 +464,7 @@ rs_enter_dest (const char *dest, const rs_list *l)
             }
             made = rs_dest_new = 1;
         }
-        if ((o.info[I_NAME] || rs_want_items))
+        if ((o.info[I_NAME] || rs_want_items) && (files != 1 || slash || strcmp (l->f[0]->name, ".")))
             rs_msg (M_INFO, "created directory %s\n", d);
         if (made)
             rs_enter (d, "change_dir#2", RX_FILESELECT, "main.c(828)");
@@ -483,10 +507,12 @@ rs_check_dirs (void)
             rs_exit (RX_SYNTAX, "main.c(1061)");
         }
     }
+    if (o.backup && o.backup_dir && o.info[I_BACKUP])
+        rs_msg (M_INFO, "%sbackup_dir is %s\n", rs_flist_dry < 2 && stat (o.backup_dir, &st) == 0 ? "" : "(new) ", o.backup_dir);
     const char *kind = o.dest_kind == DEST_COMPARE ? "compare" : o.dest_kind == DEST_COPY ? "copy" : "link";
     for (int i = 0; i < o.dests.n; i++)
         if (rs_flist_dry < 2 && stat (o.dests.v[i], &st) < 0) {
-            char *full = rs_full (o.dests.v[i]);
+            char *full = o.dests.v[i][0] == '/' ? rs_dup (o.dests.v[i]) : rs_join (rs_cwd, o.dests.v[i]);
             rs_msg (M_WARNING, "--%s-dest arg does not exist: %s\n", kind, full);
             free (full);
         } else if (rs_flist_dry < 2 && !S_ISDIR (st.st_mode))
@@ -515,8 +541,8 @@ rs_said_list (void)
         rs_msg (M_CLIENT, "%s incremental file list\n", push ? "sending" : "receiving");
     else {
         rs_list_shown = o.info[I_FLIST] > 1;
-        rs_msg (M_INFO, "%s file list ... %s", push ? "building" : "receiving", rs_list_shown ? "\n" : "");
-        rs_line_open = push && !rs_list_shown;
+        rs_msg (M_INFO, "%s file list ... ", push ? "building" : "receiving");
+        rs_line_open = push;
     }
     fflush (stdout);
 }
@@ -557,9 +583,9 @@ rs_do_receive (const char *dest)
         rs_flush ();
         return;
     }
-    if (!o.list_only && (l->n || o.server || dest)) {
-        if (l->n)
-            rs_enter_dest (dest, l);
+    if (l->n || o.server || dest) {
+        if (!o.list_only)
+            rs_enter_dest (dest, l);    /* a new DEST/ is made even for nothing */
         rs_check_dirs ();
     }
     rs_filter_at (rs_cwd);
@@ -937,8 +963,11 @@ rs_start_local (const char *dest)
         o.munge = 0;
         o.client_info = o.recurse && o.inc_recurse ? ".iLsfxCIvu" : ".LsfxCIvu";
         rs_log = NULL;
-        rs_filters = (rs_rules) { 0 };
-        rs_filter_merges = rs_filter_xattr = 0;
+        if (rs_receiver_wants_rules ()) {
+            /* they come over the wire; else --force goes by those it has */
+            rs_filters = (rs_rules) { 0 };
+            rs_filter_merges = rs_filter_xattr = 0;
+        }
         if (dest)
             rs_word (&args, rs_dup (dest));
         rs_do_server (&args);

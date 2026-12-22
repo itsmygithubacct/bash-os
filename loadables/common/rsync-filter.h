@@ -22,6 +22,7 @@ typedef struct rs_rule {
     char *base;                 /* folder of the merge file that holds it, or NULL */
     int id;                     /* of a per-directory merge rule */
     char *scan;                 /* merge file name with a path: where to begin */
+    char from;                  /* 'f': read from a file, 'c': of -C, 'C': both */
 } rs_rule;
 
 typedef struct { rs_rule *first, *last; } rs_rules;
@@ -189,10 +190,13 @@ rs_rules_clear (rs_rules *l)
     l->first = l->last = NULL;
 }
 
+static char rs_rule_from;
+
 static rs_rule *
 rs_rule_add (rs_rules *l, const char *text, size_t n, unsigned flags, const char *base)
 {
     rs_rule *r = rs_alloc (sizeof *r);
+    r->from = rs_rule_from;
     char *p = rs_alloc (n + 1);
     memcpy (p, text, n);
     if (flags & F_PER_DIR) {
@@ -390,6 +394,8 @@ rs_rules_file (rs_rules *l, const char *path, unsigned flags, const char *base, 
                 flags & (F_INCLUDE | F_ALL_INCLUDE) ? "in" : "ex", path, strerror (errno), errno);
         rs_exit (RX_FILEIO, "exclude.c(1719)");
     }
+    char was = rs_rule_from;
+    rs_rule_from = was == 'c' || was == 'C' ? 'C' : 'f';
     do {
         c = getc (f);
         int split = c == EOF || (o.from0 ? !c : c == '\n' || c == '\r');
@@ -428,6 +434,7 @@ rs_rules_file (rs_rules *l, const char *path, unsigned flags, const char *base, 
         }
         b.n = 0;
     } while (c != EOF);
+    rs_rule_from = was;
     free (b.d);
     if (f != stdin)
         fclose (f);
@@ -458,6 +465,8 @@ rs_rules_cvs (rs_rules *l, unsigned flags)
         "*.ln core .svn/ .git/ .hg/ .bzr/";
     rs_rules own = { 0, 0 };
     const char *home = getenv ("HOME");
+    char was = rs_rule_from;
+    rs_rule_from = 'c';
     rs_rules_words (&own, list, flags | F_PERISHABLE);
     if (home && *home) {
         char *path = rs_fmt ("%s/.cvsignore", home);
@@ -467,6 +476,7 @@ rs_rules_cvs (rs_rules *l, unsigned flags)
     const char *env = getenv ("CVSIGNORE");
     if (env)
         rs_rules_words (&own, env, flags | F_PERISHABLE);
+    rs_rule_from = was;
     if (!own.first)
         return;
     if (l->last)
@@ -603,6 +613,10 @@ rs_filter_enter (const char *dir, size_t n)
     rs_filter_pop (depth + 1);
 }
 
+/* The rule that decided last, and the merge file it is in. */
+static const rs_rule *rs_hit;
+static const char *rs_hit_file;
+
 /* What the rules say: -1 left out, 1 let in, 0 nothing. */
 static int
 rs_rules_ask (const rs_rules *l, const char *path, int is_dir, unsigned side, int perish)
@@ -612,8 +626,10 @@ rs_rules_ask (const rs_rules *l, const char *path, int is_dir, unsigned side, in
             for (int d = rs_filter_depth - 1; d >= 0; d--) {
                 if (r->id < rs_filter_dirs[d].lists) {
                     int v = rs_rules_ask (&rs_filter_dirs[d].list[r->id], path, is_dir, side, perish);
-                    if (v)
+                    if (v) {
+                        rs_hit_file = r->pattern;
                         return v;
+                    }
                 }
                 if (r->flags & F_NO_INHERIT)
                     break;
@@ -625,8 +641,11 @@ rs_rules_ask (const rs_rules *l, const char *path, int is_dir, unsigned side, in
             continue;
         if (!sides && o.del_excluded && side == F_RECEIVER)
             continue;
-        if (rs_rule_hits (r, path, is_dir) != !!(r->flags & F_NOT))
+        if (rs_rule_hits (r, path, is_dir) != !!(r->flags & F_NOT)) {
+            rs_hit = r;
+            rs_hit_file = NULL;
             return r->flags & F_INCLUDE ? 1 : -1;
+        }
     }
     return 0;
 }
@@ -641,7 +660,27 @@ rs_filtered (const char *path, int is_dir, unsigned side, int perish)
         const char *slash = strrchr (path, '/');
         rs_filter_enter (path, slash ? (size_t) (slash - path) : 0);
     }
+    rs_hit = NULL;
     return rs_rules_ask (&rs_filters, path, is_dir, side, perish) < 0;
+}
+
+/* The same, and say why with -vv. */
+static int
+rs_filtered_say (const char *path, int is_dir, unsigned side, int perish)
+{
+    int out = rs_filtered (path, is_dir, side, perish);
+    const rs_rule *r = rs_hit;
+    if (rs_filters.first && r && RS_DEBUG (D_FILTER)) {
+        const char *what = side == F_SENDER ? (out ? "hid" : "show") : out ? "protect" : "risk";
+        char *text = r->from == 'f' || r->from == 'C' ? rs_dup ("<rule from a file read earlier>")
+                     : rs_fmt ("%s%s%s%s", r->flags & F_ANCHORED ? "/" : "", r->pattern, r->flags & F_TREE ? "*" : "",
+                               r->flags & F_DIR_ONLY ? "/" : "");
+        rs_msg (M_INFO, "[%s] %sing %s %s because of pattern %s%s%s%s\n", rs_whoami (), what, is_dir ? "directory" : "file", path, text,
+                rs_hit_file ? " [per-dir " : r->from == 'c' || r->from == 'C' ? " [global CVS" : "", rs_hit_file ? rs_hit_file : "",
+                rs_hit_file || r->from == 'c' || r->from == 'C' ? "]" : "");
+        free (text);
+    }
+    return out;
 }
 
 static int

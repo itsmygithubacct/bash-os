@@ -154,7 +154,8 @@ def main():
             src, dst = (top + '/new/', 'h:' + box + '/dst/') if way == 'push' else ('h:' + top + '/new/', box + '/dst/')
             if '-avR' in options or '-dvR' in options:
                 src = src.replace('/new/', '/new/./sub/')
-            p = subprocess.run([program[client], *shlex.split(options), '--rsh=' + top + '/rsh',
+            # A fixed seed: short block sums may agree by chance, and then a file is sent again.
+            p = subprocess.run([program[client], '--checksum-seed=1', *shlex.split(options), '--rsh=' + top + '/rsh',
                                 '--rsync-path=' + program[server], src, dst], env=env, capture_output=True, timeout=50)
             text = (p.stdout + p.stderr).decode(errors='replace')
             # With -y the stock receiver can trip over its own temporary file.

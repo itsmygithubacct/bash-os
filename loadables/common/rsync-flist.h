@@ -99,11 +99,14 @@ rs_list_dup (rs_list *l, const char *s)
     return memcpy (rs_list_alloc (l, n), s, n);
 }
 
+static int rs_lists_n;                  /* pieces so far */
+
 static rs_list *
 rs_list_new (int32_t dir)
 {
     rs_list *l = rs_alloc (sizeof *l);
     l->dir = dir;
+    rs_lists_n++;
     l->start = rs_last ? rs_last->start + rs_last->n + 1 : rs_inc ? 1 : 0;
     if (rs_last)
         rs_last->next = l;
@@ -246,17 +249,13 @@ rs_list_finish (rs_list *l, int prune)
         rs_file *f = l->f[i];
         /* a file and a folder of one name are not next to each other */
         if (prev && !strcmp (prev->name, f->name)) {
-            rs_file *drop = f;
             if (S_ISDIR (prev->mode) && S_ISDIR (f->mode)) {
-                /* keep one that is wanted for itself, not only as the way to something */
-                if (prev->flags & FF_IMPLIED && !(f->flags & FF_IMPLIED)) {
-                    drop = prev;
-                    f->flags |= prev->flags & FF_CONTENT;
-                    prev = f;
-                } else
-                    prev->flags |= f->flags & (FF_CONTENT | FF_TOP);
+                /* the first one stays, as on the other side, and stands for both */
+                if (!(f->flags & FF_IMPLIED))
+                    prev->flags &= ~(unsigned) FF_IMPLIED;
+                prev->flags |= f->flags & (FF_CONTENT | FF_TOP);
             }
-            drop->flags |= FF_GONE;
+            f->flags |= FF_GONE;
             if (o.verbose > 1 && !o.server)
                 rs_msg (M_INFO, "removing duplicate name %s from file list (%d)\n", f->name, (int) l->start + i);
             continue;
@@ -287,6 +286,8 @@ rs_list_finish (rs_list *l, int prune)
             size_t n = strlen (f->name);
             int keep = 0;
             for (int k = i + 1; k < l->n && !keep; k++) {
+                if (!strcmp (l->f[k]->name, f->name))
+                    continue;           /* it came twice */
                 if (strncmp (l->f[k]->name, f->name, n) || l->f[k]->name[n] != '/')
                     break;
                 keep = !(l->f[k]->flags & FF_GONE);
@@ -768,7 +769,7 @@ rs_list_file (rs_list *l, const char *root, const char *name, int how, int recur
                 char *full = rs_full (path);
                 if (!(how & MK_NO_FILTER) && rs_filtered (name, 0, F_SENDER, 0))
                     ;
-                else if (errno == ENOENT || errno == ELOOP) {
+                else if (errno == ENOENT) {
                     rs_msg (M_ERROR_XFER, "symlink has no referent: \"%s\"\n", full);
                     rs_io_error |= IOERR_GENERAL;
                 } else {
@@ -787,7 +788,7 @@ rs_list_file (rs_list *l, const char *root, const char *name, int how, int recur
     }
     (void) copied;
     int is_dir = S_ISDIR (st.st_mode);
-    if (!(how & MK_NO_FILTER) && rs_filtered (name, is_dir, F_SENDER, 0))
+    if (!(how & MK_NO_FILTER) && rs_filtered_say (name, is_dir, F_SENDER, 0))
         goto out;
     if (is_dir && !o.dirs && !o.recurse) {
         rs_msg (M_INFO, "skipping directory %s\n", name);
@@ -858,7 +859,11 @@ static void
 rs_list_folder (rs_list *l, const char *root, const char *dir, int recurse)
 {
     char *path = rs_join (root, dir);
-    DIR *d = opendir (path);
+    char *in = rs_fmt ("%s/.", path);    /* being let in is asked, too */
+    DIR *d = opendir (in);
+    int why = errno;
+    free (in);
+    errno = why;
     struct dirent *e;
     int from = l->n;
     if (!d) {
@@ -1059,7 +1064,7 @@ rs_list_implied (rs_list *l, const char *root, const char *name)
         size_t end = at + strcspn (name + at, "/");
         if (end > n)
             end = n;
-        if (!(last && last_root == root && strlen (last) >= end && !strncmp (last, name, end)
+        if (!(last && !strcmp (last_root, root) && strlen (last) >= end && !strncmp (last, name, end)
               && (last[end] == '/' || !last[end]))) {
             char *dir = rs_fmt ("%.*s", (int) end, name);
             int links = o.copy_links, dirlinks = o.copy_dirlinks, dirs = o.dirs;
@@ -1132,6 +1137,56 @@ rs_files_next (void)
 }
 
 static int rs_abs_names;                /* -R /x: shown with the "/" */
+
+/* The folders of the arguments as they were typed, for %f. */
+static struct { char *root, *given; } *rs_given;
+static int rs_given_n;
+
+static void
+rs_given_add (const char *root, const char *given)
+{
+    rs_given = rs_need (realloc (rs_given, (size_t) (rs_given_n + 1) * sizeof *rs_given));
+    rs_given[rs_given_n].root = rs_dup (root);
+    char *s = rs_given[rs_given_n++].given = rs_dup (given);
+    if (*s)
+        rs_clean_path (s, 0);
+}
+
+/* Name F as its sender knows it. */
+static char *
+rs_given_name (const rs_file *f)
+{
+    const char *given = f->root;
+    if (!given)
+        return rs_dup (f->name);        /* one that is deleted */
+    for (int i = 0; i < rs_given_n; i++)
+        if (!strcmp (rs_given[i].root, f->root)) {
+            given = rs_given[i].given;
+            break;
+        }
+    given += *given == '/';
+    if (!*given || !strcmp (given, "."))
+        return rs_dup (f->name);
+    return rs_fmt ("%s/%s", given, f->name);
+}
+
+/* "./x" with -R: the folder where one is goes along. */
+static void
+rs_list_top (rs_list *l, const char *root, const char *name, int top)
+{
+    int dirs = o.dirs;
+    if (!o.relative || !top)
+        return;
+    if (!o.dirs && !o.recurse) {
+        rs_msg (M_INFO, "skipping directory .\n");
+        return;
+    }
+    if (!o.implied_dirs || !strcmp (name, "."))
+        return;
+    o.dirs = 1;
+    rs_list_file (l, root, ".", MK_IMPLIED, 0);
+    o.dirs = dirs;
+}
 
 /* One SRC. */
 static void
@@ -1225,6 +1280,7 @@ rs_list_arg (rs_list *l, const char *arg, const char *base)
     }
     free (w);
     char *full = rs_full (*root ? root : ".");
+    rs_given_add (full, listed ? "" : root);
     free (root);
     root = full;
     rs_filter_at (root);
@@ -1246,8 +1302,11 @@ rs_list_arg (rs_list *l, const char *arg, const char *base)
             return;
         }
     }
-    int links = o.copy_links || (slash_end && !o.links ? 1 : slash_end);
-    if ((links || (o.copy_dirlinks && !lstat (path, &st) && S_ISLNK (st.st_mode)) ? stat (path, &st) : lstat (path, &st)) < 0) {
+    int links = o.copy_links || (slash_end && !o.relative);
+    /* -k follows a link only if it leads to a folder */
+    if (!links && (o.copy_dirlinks || slash_end) && !stat (path, &st) && S_ISDIR (st.st_mode))
+        links = 1;
+    if ((links ? stat (path, &st) : lstat (path, &st)) < 0) {
         if (o.ignore_missing && errno == ENOENT) {
             if (!o.del_missing)
                 return;
@@ -1267,8 +1326,8 @@ missing:;
             rs_file_total++;
             return;
         }
-        rs_io_error |= IOERR_GENERAL;
         rs_fail (M_ERROR_XFER, "link_stat", path);
+        rs_list_top (l, root, name, top);
         return;
     }
     if (S_ISDIR (st.st_mode) && !o.dirs && !o.recurse) {
@@ -1276,14 +1335,9 @@ missing:;
         return;
     }
     if (o.relative) {
-        if (top && !o.dirs && !o.recurse)
-            rs_msg (M_INFO, "skipping directory .\n");
-        else if (top && o.implied_dirs && strcmp (name, ".")) {
-            int dirs = o.dirs;
-            o.dirs = 1;
-            rs_list_file (l, root, ".", MK_NO_FILTER | MK_IMPLIED, 0);
-            o.dirs = dirs;
-        }
+        rs_list_top (l, root, name, top);
+        if (strcmp (name, ".") && rs_filtered_say (name, S_ISDIR (st.st_mode), F_SENDER, 0))
+            return;                     /* and nothing for the way there */
         rs_list_implied (l, root, name);
     }
     if (o.one_fs)
@@ -1315,10 +1369,12 @@ rs_list_send (char **argv, int argc)
     if (o.files_from) {
         char *name, *base = argc ? rs_dup (argv[0]) : rs_dup (".");
         struct stat st;
+        errno = 0;
         if (stat (base, &st) < 0 || !S_ISDIR (st.st_mode)) {
+            errno = errno ? errno : ENOTDIR;
             rs_io_error |= IOERR_GENERAL;
             rs_fail (M_ERROR_XFER, "change_dir", base);
-            rs_exit (RX_FILESELECT, "flist.c(2349)");
+            rs_exit (RX_FILESELECT, "flist.c(2791)");
         }
         while ((name = rs_files_next ())) {
             rs_list_arg (l, name, base);
@@ -1339,8 +1395,14 @@ rs_list_send (char **argv, int argc)
     rs_list_finish (l, 0);
     rs_list_dirs (l);
     rs_flist_bytes = io.sent + io.data.n - before;
-    if (rs_inc)
-        rs_send_dir = rs_dirs_n ? 0 : -1;
+    if (rs_inc) {
+        /* the first folder that is not dropped as a double */
+        rs_send_dir = 0;
+        while (rs_send_dir < rs_dirs_n && rs_dirs[rs_send_dir].flags & FF_GONE)
+            rs_send_dir++;
+        if (rs_send_dir == rs_dirs_n)
+            rs_send_dir = -1;
+    }
     else
         rs_flist_eof = 1;
     if (!rs_inc)
@@ -1583,7 +1645,6 @@ rs_entry_receive (rs_list *l, unsigned x)
     if (S_ISDIR (f->mode)) {
         if (!(x & XM_NO_CONTENT)) f->flags |= FF_CONTENT;
         if (x & XM_TOP_DIR) f->flags |= x & XM_NO_CONTENT ? FF_IMPLIED : FF_TOP;
-        if (!strcmp (name, ".") && l->dir < 0) f->flags |= FF_CONTENT;
     } else if (!S_ISREG (f->mode) && !S_ISLNK (f->mode) && !S_ISCHR (f->mode) && !S_ISBLK (f->mode)
                && !S_ISFIFO (f->mode) && !S_ISSOCK (f->mode) && f->mode) {
         rs_msg (M_ERROR, "invalid file mode 0%o for %s [%s]\n", (unsigned) f->mode, name, rs_whoami ());

@@ -459,6 +459,8 @@ rs_send_files (void)
             f->flags |= FF_SENT;
         }
         if (o.dry_run) {
+            rs_sent.done += f->size;
+            rs_xfer_no++;
             rs_show_file (f, i.it, i.name, 0, 0, 0, NULL);
             rs_item_write (i.ndx, i.it, i.type, i.name);
             free (path);
@@ -518,7 +520,8 @@ rs_send_files (void)
         free (path);
         rs_dealt = was;
     }
-    if (o.verbose > 1 || o.info[I_STATS] > 2)
+    rs_progress_over ();
+    if (RS_DEBUG (D_DELTASUM))
         rs_msg (M_INFO, "total: matches=%lld  hash_hits=%lld  false_alarms=%lld data=%lld\n",
                 (long long) rs_found, (long long) rs_hits, (long long) rs_false, (long long) rs_data.literal);
     rs_wndx (NDX_DONE);

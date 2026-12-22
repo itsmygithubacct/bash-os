@@ -116,7 +116,7 @@ rs_itemize (const char *path, rs_file *f, int32_t ndx, int have, const struct st
             it |= IT_OWNER;
         if (o.group && !(f->flags & FF_SKIP_GROUP) && f->gid != st->st_gid)
             it |= IT_GROUP;
-        if (o.acls && !S_ISLNK (f->mode) && rs_acl_differs (path, f, st->st_mode))
+        if (o.acls && !S_ISLNK (f->mode) && rs_acl_differs (path, f, st->st_mode, 1))
             it |= IT_ACL;
         if (o.xattrs && rs_xattr_differs (path, f))
             it |= IT_XATTR;
@@ -168,7 +168,7 @@ rs_same_attrs (const char *path, const rs_file *f, const struct stat *st)
         return 0;
     if (o.group && !(f->flags & FF_SKIP_GROUP) && st->st_gid != f->gid)
         return 0;
-    if (o.acls && !S_ISLNK (f->mode) && rs_acl_differs (path, f, st->st_mode))
+    if (o.acls && !S_ISLNK (f->mode) && rs_acl_differs (path, f, st->st_mode, 0))
         return 0;
     return !(o.xattrs && rs_xattr_differs (path, f));
 }
@@ -192,13 +192,13 @@ rs_make (const char *path, const rs_file *f, const char *link_to, const struct s
 {
     static const char *const kinds[] = { "hard link", "symlink", "device file", "special file" };
     int kind = link_to ? 0 : S_ISLNK (f->mode) ? 1 : S_ISCHR (f->mode) || S_ISBLK (f->mode) ? 2 : 3, r;
-    if (o.dry_run)
-        return 1;
-    if (!rs_way_ok (path, 1))
+    if (!o.dry_run && !rs_way_ok (path, 1))
         return 0;
     if (have && S_ISDIR (have->st_mode))
         if (!rs_clear_way (path, have->st_mode, kinds[kind]))
             return 0;
+    if (o.dry_run)
+        return 1;
     int over = have && !S_ISDIR (have->st_mode);
     if (over && o.backup && !(rs_backup (path, 0)))
         return 0;
@@ -462,11 +462,11 @@ rs_try_dests (const char *name, rs_file *f, int32_t ndx, int have, struct stat *
     } else if (level >= 2 && regular) {
         /* the content is there: copy it from there */
         char *tmp = NULL;
+        if (have && !S_ISREG (st->st_mode) && !rs_clear_way (name, st->st_mode, "regular file")) {
+            free (path);
+            return 2;
+        }
         if (!o.dry_run) {
-            if (have && !S_ISREG (st->st_mode) && !rs_clear_way (name, st->st_mode, "regular file")) {
-                free (path);
-                return 2;
-            }
             int fd = rs_way_ok (name, 1) ? rs_temp_file (name, &tmp) : -1;
             if (fd >= 0)
                 close (fd);
@@ -494,27 +494,82 @@ rs_try_dests (const char *name, rs_file *f, int32_t ndx, int have, struct stat *
 }
 
 /* -y: another file here that looks like an older one of this name. */
+
+#define RS_STEP 0x10000u
+
+/* How far two names are from each other: steps, and how much the characters
+   of each step weigh. */
 static uint32_t
 rs_distance (const char *a, size_t n, const char *b, size_t m)
 {
     uint32_t row[NAME_MAX + 2];
     if (n > NAME_MAX || m > NAME_MAX)
         return UINT32_MAX;
+    if (!n || !m) {
+        uint32_t sum = 0;
+        for (size_t i = 0; i < n + m; i++)
+            sum += RS_STEP + (unsigned char) (n ? a : b)[i];
+        return sum;
+    }
     for (size_t j = 0; j <= m; j++)
-        row[j] = (uint32_t) j * 0x10000u;
+        row[j] = (uint32_t) j * RS_STEP;
     for (size_t i = 1; i <= n; i++) {
         uint32_t left = row[0], up;
-        row[0] = (uint32_t) i * 0x10000u;
+        unsigned char x = (unsigned char) a[i - 1];
+        row[0] = (uint32_t) i * RS_STEP;
         for (size_t j = 1; j <= m; j++) {
+            unsigned char y = (unsigned char) b[j - 1];
             up = row[j];
-            int d = (unsigned char) a[i - 1] - (unsigned char) b[j - 1];
-            uint32_t cost = left + (d ? 0x10000u + (uint32_t) abs (d) : 0);
-            uint32_t other = (up < row[j - 1] ? up : row[j - 1]) + 0x10000u;
+            uint32_t cost = left + (x != y ? RS_STEP + (uint32_t) abs (x - y) : 0);
+            if (up + RS_STEP + x < cost) cost = up + RS_STEP + x;
+            if (row[j - 1] + RS_STEP + y < cost) cost = row[j - 1] + RS_STEP + y;
             left = up;
-            row[j] = cost < other ? cost : other;
+            row[j] = cost;
         }
     }
     return row[m];
+}
+
+/* The ending that tells the kind of a file. Marks of old copies and numbers
+   at the end do not count: "x.c.old", "x.c.1" and "x.c~" have ".c". */
+static const char *
+rs_name_end (const char *name, size_t *len)
+{
+    size_t dots = strspn (name, "."), n = strlen (name), keep = 0, keep_n = 0;
+    int tilde = n > dots && name[n - 1] == '~', first = !tilde;
+    n -= (size_t) tilde;
+    for (;; first = 0) {
+        size_t i = n;
+        while (i && name[i - 1] != '.')
+            i--;
+        if (i < 2 || i - 1 < dots) {
+            *len = keep_n;
+            return name + keep;
+        }
+        const char *s = name + --i;
+        size_t k = n - i, d = 1 + (tilde && s[1] == '~');
+        if (first && ((k == 4 && (!memcmp (s, ".old", 4) || !memcmp (s, ".bak", 4))) || (k == 5 && !memcmp (s, ".orig", 5)))) {
+            n = i;
+            continue;
+        }
+        size_t digits = strspn (s + d, "0123456789");
+        if (digits && d + digits >= k) {
+            keep = i;
+            keep_n = k;
+            n = i;
+            continue;
+        }
+        *len = k;
+        return s;
+    }
+}
+
+typedef struct { char *name; int64_t size, mtime; } rs_near;
+
+static int
+rs_near_order (const void *a, const void *b)
+{
+    return strcmp (((const rs_near *) a)->name, ((const rs_near *) b)->name);
 }
 
 static char *
@@ -522,7 +577,7 @@ rs_find_fuzzy (const char *name, const rs_file *f, struct stat *st)
 {
     const char *slash = strrchr (name, '/'), *base = slash ? slash + 1 : name;
     static char *known_dir;
-    static struct rs_near { char *name; int64_t size, mtime; } *known;
+    static rs_near *known;
     static int known_n;
     char *dir = slash ? rs_fmt ("%.*s", (int) (slash - name), name) : rs_dup (".");
     if (!known_dir || strcmp (known_dir, dir)) {
@@ -542,31 +597,32 @@ rs_find_fuzzy (const char *name, const rs_file *f, struct stat *st)
                 continue;
             if (known_n == cap)
                 known = rs_need (realloc (known, (size_t) (cap = cap ? 2 * cap : 64) * sizeof *known));
-            known[known_n++] = (struct rs_near) { rs_dup (e->d_name), s.st_size, s.st_mtim.tv_sec };
+            known[known_n++] = (rs_near) { rs_dup (e->d_name), s.st_size, s.st_mtim.tv_sec };
         }
         if (d)
             closedir (d);
+        if (known_n)
+            qsort (known, (size_t) known_n, sizeof *known, rs_near_order);
     }
     int best = -1;
-    uint32_t least = 25u << 16;
+    uint32_t least = 25 * RS_STEP;
     for (int i = 0; i < known_n && best < 0; i++)
         if (known[i].size == f->size && known[i].mtime == f->mtime)
             best = i;
-    size_t n = strlen (base);
-    const char *dot = strrchr (base, '.');
-    for (int i = 0; best < 0 || i < known_n; i++) {
-        if (i >= known_n)
-            break;
-        if (best >= 0 && known[best].size == f->size && known[best].mtime == f->mtime)
-            break;
-        const char *k = known[i].name, *kd = strrchr (k, '.');
-        uint32_t dist = rs_distance (base, n, k, strlen (k));
-        if (dist == UINT32_MAX)
-            continue;
-        dist += rs_distance (dot ? dot : "", dot ? strlen (dot) : 0, kd ? kd : "", kd ? strlen (kd) : 0) * 10;
-        if (dist <= least) {
-            least = dist;
-            best = i;
+    if (best < 0) {
+        size_t n = strlen (base), en, kn;
+        const char *end = rs_name_end (base, &en);
+        for (int i = 0; i < known_n; i++) {
+            const char *k = known[i].name;
+            uint32_t dist = rs_distance (base, n, k, strlen (k));
+            if (dist > least)
+                continue;
+            const char *kend = rs_name_end (k, &kn);
+            dist += rs_distance (end, en, kend, kn) * 10;
+            if (dist <= least) {
+                least = dist;
+                best = i;
+            }
         }
     }
     char *r = NULL;
@@ -672,6 +728,8 @@ rs_under_bad (const char *name)
     return bad && !strncmp (name, bad, n) && name[n] == '/';
 }
 
+static char *rs_not_made;               /* the last folder that -n did not make */
+
 static void
 rs_mark_bad (rs_file *f)
 {
@@ -710,7 +768,7 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
     int fresh = rs_dest_new && !strcmp (path, ".");
     if (fresh)
         have = 0;                       /* it was made for this */
-    if (o.existing && !have) {
+    if (o.existing && !have && !fresh) {
         if (o.info[I_SKIP])
             rs_msg (M_INFO, "not creating new directory \"%s\"\n", f->name);
         rs_mark_bad (f);
@@ -721,11 +779,11 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
             /* what is there stays, so nothing can go below it */
             if (o.info[I_SKIP])
                 rs_msg (M_INFO, "%s exists\n", f->name);
+            /* only its time is set, as rsync does */
+            (rs_inc && f->dir >= 0 ? rs_dirs[f->dir].f : f)->flags |= FF_TOUCH;
             return;
         }
-        if (o.dry_run)
-            ;
-        else if (!rs_clear_way (path, st->st_mode, "directory")) {
+        if (!rs_clear_way (path, st->st_mode, "directory")) {
             rs_mark_bad (f);
             return;
         }
@@ -734,11 +792,27 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
     /* what the options do not copy stays as it is */
     if (!o.perms)
         rs_settle_mode (f, path, have ? st : NULL);
-    if (!have && !o.dry_run && !fresh) {
+    struct stat other;
+    char *from = NULL;
+    if (!have && rs_in_dests (path, f, &from, &other)) {
+        rs_itemize (from, f, ndx, 1, &other, IT_LOCAL, 0, NULL);
+        if (o.info[I_NAME] > 1 && !rs_want_items && rs_same_attrs (from, f, &other))
+            rs_msg (M_INFO, "%s%s is uptodate\n", f->name, "/");
+        free (from);
+    } else
+        rs_itemize (path, f, ndx, have, st, have ? 0 : IT_LOCAL, 0, NULL);
+    if (o.dry_run) {
+        if (!have && !fresh) {
+            free (rs_not_made);
+            rs_not_made = rs_dup (path);
+        }
+        return;
+    }
+    if (!have && !fresh) {
         mode_t m = (f->mode & 07777) | 0700;
         int r = rs_way_ok (path, 1) ? mkdir (path, m) : -2;
         if (r == -1 && errno == ENOENT && o.relative) {
-            rs_make_way (path, 0777 & ~umask (0));
+            rs_make_way (path, 0777);
             r = mkdir (path, m);
         }
         if (r < 0) {
@@ -749,17 +823,6 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
             return;
         }
     }
-    struct stat other;
-    char *from = NULL;
-    if (!have && rs_in_dests (path, f, &from, &other)) {
-        rs_itemize (from, f, ndx, 1, &other, IT_LOCAL, 0, NULL);
-        if (o.info[I_NAME] > 1 && !rs_want_items && rs_same_attrs (from, f, &other))
-            rs_msg (M_INFO, "%s%s is uptodate\n", f->name, "/");
-        free (from);
-    } else
-        rs_itemize (path, f, ndx, have, st, have ? 0 : IT_LOCAL, 0, NULL);
-    if (o.dry_run)
-        return;
     /* write access is needed until all is there; the rest is for the end */
     mode_t mode = f->mode;
     if (!(mode & S_IWUSR) || !(mode & S_IXUSR))
@@ -785,15 +848,18 @@ rs_touch_dirs (void)
         if (!(f->flags & FF_TOUCH) || f->flags & (FF_BAD_DIR | FF_GONE))
             continue;
         const char *path = f->name;
-        if (stat (path, &st) < 0 || !S_ISDIR (st.st_mode) || !rs_way_ok (path, 0))
+        int dir = stat (path, &st) == 0 && S_ISDIR (st.st_mode);
+        if (dir && !o.keep_dirlinks && strcmp (path, "."))
+            dir = lstat (path, &st) == 0 && S_ISDIR (st.st_mode);
+        if ((!dir && (!o.ignore_existing || lstat (path, &st) < 0)) || !rs_way_ok (path, 0))
             continue;
         if (rs_times_kept (f) && (st.st_mtim.tv_sec != f->mtime || (uint32_t) st.st_mtim.tv_nsec != f->nsec)
             && !rs_same_time (st.st_mtim.tv_sec, (uint32_t) st.st_mtim.tv_nsec, f->mtime, f->nsec)) {
             struct timespec t[2] = { { 0, UTIME_OMIT }, { (time_t) f->mtime, (long) f->nsec } };
-            if (utimensat (AT_FDCWD, path, t, 0) < 0)
+            if (utimensat (AT_FDCWD, path, t, dir ? 0 : AT_SYMLINK_NOFOLLOW) < 0)
                 rs_fail (M_ERROR_XFER, "failed to set times on", path);
         }
-        if (!((f->mode & S_IWUSR) && (f->mode & S_IXUSR)) && (st.st_mode & 07777) != (f->mode & 07777) && !rs_am_root)
+        if (dir && !((f->mode & S_IWUSR) && (f->mode & S_IXUSR)) && (st.st_mode & 07777) != (f->mode & 07777) && !rs_am_root)
             if (chmod (path, f->mode & 07777) < 0)
                 rs_fail (M_ERROR_XFER, "failed to set permissions on", path);
     }
@@ -825,10 +891,7 @@ rs_ask (rs_list *l, int32_t ndx, unsigned it, int type, const char *path, rs_fil
         }
     if (f->flags & FF_HLINKED)
         rs_group_of (f->group)->state = HL_BUSY;
-    if (again)
-        rs_item_write (ndx, it | IT_TRANSFER, type, name2 ? name2 : "");
-    else
-        rs_itemize (type < 0x80 ? from : path, f, ndx, have || type < 0x80, have || type >= 0x80 ? st : fst, it | IT_TRANSFER | (o.checksum ? IT_CHANGE : 0), type, name2);
+    rs_itemize (type < 0x80 ? from : path, f, ndx, have || type < 0x80, have || type >= 0x80 ? st : fst, it | IT_TRANSFER | (o.checksum ? IT_CHANGE : 0), type, name2);
     if (o.dry_run) {
         if (f->flags & FF_HLINKED)
             rs_group_done (rs_group_of (f->group), path);
@@ -860,13 +923,18 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
     }
     if (f->flags & FF_IMPLIED && o.relative && !o.implied_dirs && S_ISDIR (f->mode))
         return;                         /* only the way to something */
-    have = rs_stat_dest (path, &st) == 0;
-    if (!have && errno != ENOENT && f->mode && !S_ISDIR (f->mode) && !(o.dry_run && errno == ENOTDIR && !o.ignore_existing)) {
+    size_t gone = rs_not_made ? strlen (rs_not_made) : 0;
+    if (gone && !strncmp (path, rs_not_made, gone) && path[gone] == '/') {
+        have = 0;                       /* -n: that folder would be new */
+        errno = ENOENT;
+    } else
+        have = rs_stat_dest (path, &st) == 0;
+    if (!have && errno != ENOENT && S_ISREG (f->mode)) {
         rs_fail (M_ERROR_XFER, "recv_generator: failed to stat", path);
         return;
     }
     if (!have && f->mode && o.relative && !o.implied_dirs && !o.dry_run && !o.existing && strchr (path, '/'))
-        rs_make_way (path, 0777 & ~umask (0));
+        rs_make_way (path, 0777);
     if (!f->mode) {
         /* --delete-missing-args */
         if (have)
@@ -877,6 +945,18 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
         rs_generate_dir (f, ndx, path, have, &st);
         return;
     }
+    if (o.existing && !have) {
+        if (o.info[I_SKIP])
+            rs_msg (M_INFO, "not creating new file \"%s\"\n", f->name);
+        return;
+    }
+    if (o.ignore_existing && have) {
+        if (o.info[I_SKIP])
+            rs_msg (M_INFO, "%s exists\n", f->name);
+        if (f->flags & FF_HLINKED)
+            rs_finish_link (f);
+        return;
+    }
     if (o.max_size >= 0 && f->size > o.max_size && S_ISREG (f->mode)) {
         if (o.info[I_SKIP])
             rs_msg (M_INFO, "%s is over max-size\n", f->name);
@@ -885,18 +965,6 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
     if (o.min_size >= 0 && f->size < o.min_size && S_ISREG (f->mode)) {
         if (o.info[I_SKIP])
             rs_msg (M_INFO, "%s is under min-size\n", f->name);
-        return;
-    }
-    if (o.existing && !have) {
-        if (o.info[I_SKIP])
-            rs_msg (M_INFO, "not creating new file \"%s\"\n", f->name);
-        return;
-    }
-    if (o.ignore_existing && have && !S_ISDIR (st.st_mode)) {
-        if (o.info[I_SKIP])
-            rs_msg (M_INFO, "%s exists\n", f->name);
-        if (f->flags & FF_HLINKED)
-            rs_finish_link (f);
         return;
     }
     if (!o.perms && !S_ISLNK (f->mode))
@@ -991,7 +1059,7 @@ odd:
         return;
     }
     if (have && !S_ISREG (st.st_mode)) {
-        if (!o.dry_run && !rs_clear_way (path, st.st_mode, "regular file"))
+        if (!rs_clear_way (path, st.st_mode, "regular file"))
             return;
         have = 0;
     }
@@ -1037,7 +1105,15 @@ same:
                 goto same;
         }
     }
-    if (have && o.append && !again && st.st_size >= f->size) {
+    if (!from && o.fuzzy && !o.dry_run) {
+        from = rs_find_fuzzy (path, f, &fst);
+        if (from) {
+            type = BASIS_FUZZY;
+            if (o.verbose > 2)
+                rs_msg (M_INFO, "fuzzy basis selected for %s: %s\n", path, from);
+        }
+    }
+    if (from && o.append && !again && fst.st_size >= f->size) {
         free (from);
         return;
     }
@@ -1051,14 +1127,6 @@ same:
             fst = t;
         } else
             free (p);
-    }
-    if (!from && o.fuzzy && !o.dry_run) {
-        from = rs_find_fuzzy (path, f, &fst);
-        if (from) {
-            type = BASIS_FUZZY;
-            if (o.verbose > 2)
-                rs_msg (M_INFO, "fuzzy basis selected for %s: %s\n", path, from);
-        }
     }
     rs_ask (l, ndx, 0, type, path, f, have, &st, from, &fst, again);
     free (from);
@@ -1170,7 +1238,7 @@ rs_wait_for_piece (rs_list *l)
 static void
 rs_generate_files (void)
 {
-    if (o.verbose > 1 && !o.list_only)
+    if (RS_DEBUG (D_FLIST))
         rs_msg (M_INFO, "delta-transmission %s\n", o.whole_file > 0 ? "disabled for local transfer or --whole-file" : "enabled");
     if (o.del == DEL_BEFORE && !o.list_only)
         rs_delete_all (rs_first);
@@ -1182,7 +1250,8 @@ rs_generate_files (void)
         rs_poll_messages ();
         if (rs_inc) {
             rs_file *top = rs_file_of (l->start - 1, NULL);
-            if (top && !(top->flags & FF_GONE))
+            /* one that is only on the way was dealt with in the list it is in */
+            if (top && !(top->flags & FF_GONE) && (l->dir < 0 || top->flags & FF_CONTENT))
                 rs_one (l, l->start - 1, top);
         }
         for (int i = 0; i < l->n; i++) {

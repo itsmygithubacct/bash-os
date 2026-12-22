@@ -58,6 +58,26 @@ earlier versions are accepted and do nothing; `--delta` means
   own request.
 - `--help`, `--version` and messages about unsupported options have their own
   words, and some code locations at the end of error lines differ.
+- A file is never written through a link in the destination; the reference
+  does so with `--ignore-existing` when a link stands where a folder goes.
+- Names in error messages of the other side are shown as they are; the
+  reference writes the bytes of names that are not ASCII as `\#303\#251`.
+- `-vv` says why names are left out, and `--debug` has output for `del`,
+  `deltasum`, `filter` and `flist`; the texts of `-vvv` and the memory
+  numbers of `--info=stats3` are not shown.
+- In `--out-format`, `%b`, `%c` and `%C` count and sum the data of the file
+  only, not what goes over the wire with it.
+- A folder of the destination without the right to write is not opened for the
+  copy a second time: the reference gives it its mode back after the first
+  part of the list, so files that come later can fail there.
+- After an error deep in the source, `--delete-during` often keeps old files in
+  folders where the reference has deleted them already: here the error is known
+  earlier. Both say so and end with 23.
+- A folder that comes without the right to enter it gets its mode; the
+  reference can leave it with that right for the owner (0740 for 0640).
+- `-m` with a source that is given twice drops empty folders all the same;
+  the reference keeps those that came twice.
+- The remark that default ACLs of a place cannot be read is not shown.
 - The order of lines from different processes (deletions, `./`) can differ,
   as it does between two runs of the reference.
 

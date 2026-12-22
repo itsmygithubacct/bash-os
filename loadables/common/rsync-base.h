@@ -69,6 +69,10 @@ enum {
     I_REMOVE, I_SKIP, I_STATS, I_SYMSAFE, I_COUNT
 };
 
+/* The --debug words that there is output for. */
+enum { D_DEL, D_DELTASUM, D_FILTER, D_FLIST, D_COUNT };
+#define RS_DEBUG(w) (o.debug[w] ? o.debug[w] > 1 : o.verbose > 1)
+
 enum { DEL_NONE, DEL_BEFORE, DEL_DURING, DEL_DELAY, DEL_AFTER };
 enum { DEST_NONE, DEST_COMPARE, DEST_COPY, DEST_LINK };
 enum { ZC_AUTO = -1, ZC_NONE, ZC_ZLIB, ZC_ZLIBX, ZC_LZ4, ZC_ZSTD };
@@ -97,6 +101,7 @@ static struct {
     int64_t max_size, min_size, bwlimit;
     time_t stop_at;
     unsigned char info[I_COUNT], info_said[I_COUNT];
+    signed char debug[D_COUNT];         /* what --debug said plus one, 0 nothing */
     int dest_kind;
     const char *partial_dir, *backup_dir, *suffix, *temp_dir, *rsh, *rsync_path, *files_from;
     const char *out_format, *server_format, *log_file, *log_format, *password_file, *skip_compress;

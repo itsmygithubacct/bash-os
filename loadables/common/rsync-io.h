@@ -132,9 +132,9 @@ rs_say (int kind, const char *s, size_t n)
         f = stderr;
     if (f == stderr) {
         fflush (stdout);
-        if (rs_line_open)
-            fputc ('\n', stderr);
     }
+    if (rs_line_open)
+        fputc ('\n', f);
     rs_line_open = 0;
     if (rs_pg_open && !(n == 1 && *s == '\n'))
         putchar ('\n');
@@ -175,7 +175,8 @@ rs_fail (int kind, const char *what, const char *path)
 {
     int e = errno;
     char *full = rs_full (path);
-    rs_msg (kind, "rsync: [%s] %s \"%s\"%s: %s (%d)\n", rs_whoami (), what, full,
+    int call = !strcmp (what, "readlink_stat");
+    rs_msg (kind, "rsync: [%s] %s%s\"%s\"%s%s: %s (%d)\n", rs_whoami (), what, call ? "(" : " ", full, call ? ")" : "",
             strstr (what, "failed") ? "" : " failed", strerror (e), e);
     free (full);
     errno = e;

@@ -216,14 +216,21 @@ rs_acl_wanted (int kind, int32_t ndx, mode_t mode)
     return w;
 }
 
+/* SHOW: for the list of changes, where the mode has a mark of its own. */
 static int
-rs_acl_differs (const char *path, const rs_file *f, mode_t mode)
+rs_acl_differs (const char *path, const rs_file *f, mode_t mode, int show)
 {
     if (f->acl < 0 || S_ISLNK (f->mode))
         return 0;
     for (int kind = 0; kind < (S_ISDIR (f->mode) ? 2 : 1); kind++) {
         rs_acl have, want = rs_acl_wanted (kind, kind ? f->dacl : f->acl, f->mode);
         rs_acl_read (path, kind, mode, &have);
+        if (!kind && show) {
+            const rs_acl *sent = &rs_acls[0][f->acl];
+            if (sent->owner == ACL_NONE) have.owner = want.owner;
+            if (sent->group == ACL_NONE) have.group = want.group;
+            if (sent->other == ACL_NONE) have.other = want.other;
+        }
         int same = rs_acl_same (&have, &want);
         free (have.v);
         if (!same)
@@ -740,13 +747,13 @@ rs_set_attrs (const char *path, const rs_file *f, const struct stat *now, int ho
     if (o.group && !(f->flags & FF_SKIP_GROUP) && st.st_gid != f->gid)
         gid = f->gid;
     if (uid != (uid_t) -1 || gid != (gid_t) -1) {
-        if (lchown (path, uid, gid) < 0)
+        if (lchown (path, uid, gid) < 0) {
             rs_fail (M_ERROR_XFER, uid != (uid_t) -1 ? "chown" : "chgrp", path);
-        else {
-            changed = 1;
-            if (lstat (path, &st) < 0)
-                return 1;
+            return 0;                   /* the wrong owner gets no more rights */
         }
+        changed = 1;
+        if (lstat (path, &st) < 0)
+            return 1;
     }
     if (o.xattrs)
         rs_xattr_set (path, f, old);
@@ -772,7 +779,7 @@ rs_set_attrs (const char *path, const rs_file *f, const struct stat *now, int ho
         }
     }
     if (!link) {
-        if (o.acls && rs_acl_differs (path, f, st.st_mode)) {
+        if (o.acls && rs_acl_differs (path, f, st.st_mode, 0)) {
             if (rs_acl_set (path, f, st.st_mode) == 0)
                 changed = 1;
             if (stat (path, &st) < 0)
