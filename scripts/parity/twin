@@ -135,6 +135,9 @@ class Shell:
         self.side, self.container = side, container
         ep = json.loads(remote(f"docker inspect {shlex.quote(image)} --format '{{{{json .Config.Entrypoint}}}}'").stdout or "null")
         self.shell = ep[0] if ep else "/bin/bash"
+        if self.shell == "/bin/bash-os":
+            # the same program under the name users start it by, which ps and $BASH show
+            self.shell = "/bin/bash"
         args = ["docker", "run", "-d", "--name", container, "--hostname", "twin", "--network=none",
                 "--read-only", "--log-driver=none", "--user", "1000:1000", "--pids-limit", "512",
                 "--memory", "2g", "--cpus", "2", "--tmpfs", "/tmp:rw,nosuid,size=256m,mode=1777",
@@ -155,7 +158,7 @@ class Shell:
         threading.Thread(target=self._pump, daemon=True).start()
         # the images set LC_ALL=C; without it LANG (C.UTF-8) decides, as for a user
         # BASH_ARGV0: both shells name themselves "bash" in messages, as a login shell would,
-        # not /opt/bash-reference/bin/bash and /bin/bash-os
+        # not /opt/bash-reference/bin/bash and /bin/bash
         self.p.stdin.write(b"unset LC_ALL; BASH_ARGV0=bash; echo \"@@PID $$\"\n"); self.p.stdin.flush()
         self.pid = self._line(30).split()[1].decode()
 
