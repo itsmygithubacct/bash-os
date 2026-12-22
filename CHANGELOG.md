@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Command `xzdiff`: compare two xz files, as on Debian.
 - Command `bzdiff`: compare two bzip2 files, as on Debian.
 - Command `xzfgrep`: search an xz file for a fixed string, as on Debian.
 - Command `xzegrep`: search an xz file with an extended regular expression, as on Debian.

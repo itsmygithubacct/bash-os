@@ -671,6 +671,15 @@
         "xzgrep"
       ]
     },
+    "xzdiff": {
+      "libs": [
+        "-llzma"
+      ],
+      "requires": [
+        "xz",
+        "diff"
+      ]
+    },
     "tar": {
       "requires": [
         "pax"

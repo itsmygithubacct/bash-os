@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "xzdiff",
+  "reference": "Parity cases run the same script under system Bash and Debian xzdiff. xzdiff compares the decompressed text of two xz files.",
+  "coverage": [
+    "xzdiff prints a line change and exits 1."
+  ],
+  "exclusions": [
+    "Help text is not compared.",
+    "Options and a single file are not part of this case."
+  ],
+  "cases": [
+    {
+      "id": "xzdiff-lines",
+      "kind": "parity",
+      "purpose": "xzdiff reports that the decompressed lines differ and exits 1.",
+      "script": "export PATH=/usr/bin:/bin\nrm -rf tu37\nmkdir tu37\nprintf 'aa\\n' | xz > tu37/a.xz\nprintf 'ab\\n' | xz > tu37/b.xz\nstatus=0\nxzdiff tu37/a.xz tu37/b.xz || status=$?\nif test -f tu37/a.xz && test -f tu37/b.xz; then\n  rm -rf tu37\n  exit $status\nfi\nrm -rf tu37\nexit 2\n",
+      "expected_status": 1,
+      "stderr": "empty",
+      "requires": [
+        "xzdiff",
+        "xz"
+      ]
+    }
+  ]
+}
