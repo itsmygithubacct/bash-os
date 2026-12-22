@@ -131,6 +131,18 @@ All notable changes to bash-os are recorded here. Versions follow
 - A locale that is not installed is refused with Debian's warnings. Dates read by `jq` and `date` follow glibc for weekdays, clock changes and times before 1970. Signals have glibc's numbers and descriptions.
 - Error messages use the quotation marks of Debian's programs: ‘x’ in a UTF-8 locale where they print it, 'x' in the C locale. `tar`, `tail`, `du` and `date` list the valid words of an option and accept abbreviations.
 - `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors. `chrt`, `taskset`, `setsid`, `sysctl`, `strings`, `uuidgen` and `wall` take clustered and abbreviated options and check their arguments.
+- `git` takes short options run together, as in `git commit -qm TEXT`, in every
+  command that has them, and names an unknown one. `git commit` gained
+  `--message`, `--file`, `-C`, `-c`, `--author`, `--date`, `--reset-author`,
+  `-s`, `-v`, `-n` and `--allow-empty-message`, and tidies messages as git does.
+- `git commit --amend` keeps the author and date of the commit, and with
+  `--no-edit` its message, which were lost.
+- `git rm` refuses files with unsaved changes unless given `-f`, and
+  directories unless given `-r`; `git branch -d` keeps unmerged branches and
+  takes several names; `git symbolic-ref -d` no longer deletes `HEAD`.
+- `git add -v`, `git branch -q`, `git restore -S -W`, `git rm -n` and
+  `git show-ref -d -s --abbrev --exists` work, and commands take any number of
+  paths instead of 32.
 
 ### Building and testing
 

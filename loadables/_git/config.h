@@ -79,4 +79,8 @@ int bgit_config_global_file (char *out, size_t outsz);
    is not one git would take — the caller says so in git's words. */
 int bgit_ident (const bgit_config *cfg, int committer, char *out, size_t outsz);
 
+/* A date and time named exactly, in git's raw form. 0, or -1 for a TEXT that
+   is not one git takes for an author or committer line. */
+int bgit_date_raw (const char *text, char *out, size_t outsz);
+
 #endif /* BASH_OS_GIT_CONFIG_H */

@@ -150,6 +150,50 @@
       "script": "export GIT_CONFIG_NOSYSTEM=1\nmkdir -p fixture-template/info fixture-template/hooks\nprintf \"%s\\n\" \"Unnamed repository; edit this file 'description' to name the repository.\" > fixture-template/description\nprintf '%s\\n' \"# git ls-files --others --exclude-from=.git/info/exclude\" \"# Lines that start with '#' are comments.\" > fixture-template/info/exclude\nexport GIT_TEMPLATE_DIR=fixture-template\ninit_message=$(git init -q -b main . 2>&1)\nfor flag in -t -s -p -e blob; do\n for name in 0000000000000000000000000000000000000000 absent; do\n  printf '%s %s\\n' \"$flag\" \"$name\" >&2\n  if git cat-file \"$flag\" \"$name\"; then rc=0; else rc=$?; fi\n  printf 'status=%s\\n' \"$rc\"\n done\ndone\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "bundled_short_options",
+      "kind": "parity",
+      "purpose": "Short options run together, with a value in the same word or the next, for commit, branch, switch, tag, ls-tree, clone and others.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho 1 > f; git add f\nt commit -qm one\necho 2 > f; t commit -qam two\necho 3 > f; t commit -aqmthree\necho 4 > f; t commit -qa --message=four -m five\necho 5 > f; t commit -qnasm six\nt log --format='%H %an %ad %B'\nt branch -qf b1 HEAD~1\nt branch -vv\nt branch -qD b1\nt switch -qc nb\nt checkout -qf main\nt tag -am msg v1\nt tag -afm other v1\nt tag -mfoo v2\nt tag -ln 'v*'\nt ls-tree -rt HEAD\nt show-ref -ds\nt stash push -qum none\nt commit -qm\nt clone -qb main . ../copy\nrm -rf ../copy\nrm -rf ../repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "commit_amend_keeps_author",
+      "kind": "parity",
+      "purpose": "An amended or reused commit keeps its author, date and message; --author, --date, --reset-author and -s change them.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho 1 > f; git add f\nGIT_AUTHOR_NAME=first GIT_AUTHOR_DATE='1600000000 +0200' git commit -qm 'the subject\nover two lines\n\nbody'\nt commit --amend --no-edit\necho 2 > f; t commit -a --amend --no-edit\nt commit --amend -m new --author='Q R <q@r>'\nt commit --amend --no-edit --date='1500000000 +0000' -s\nt commit --amend --no-edit -s\nt commit --allow-empty -C HEAD\nt log --format='%H %an %ae %ad%n%B'\nt commit -q --amend --reset-author --no-edit\nt log -1 --format='%H %an %ad%n%B'\nt commit -q --allow-empty -m '   ' -m ''\nt commit -q --allow-empty --allow-empty-message -m ''\nprintf '\\n\\n a  \\n\\n\\n\\nb\\n#c\\n' | git commit -q --allow-empty -sF -\nt log -1 --format=%B\nt commit -m none\nt reflog\nrm -rf ../repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "rm_keeps_unsaved_work",
+      "kind": "parity",
+      "purpose": "git rm refuses changed files without -f and directories without -r, removes nothing when a name is unknown, and takes emptied directories away.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" && rc=0 || rc=$?; echo \"rc=$rc\"; }\nmkdir -p d/e\nfor f in a b c d/x d/e/y; do echo \"$f\" > \"$f\"; done\ngit add . && git commit -qm one\nt rm d\necho z >> a; t rm a\necho z >> b; git add b; t rm b\necho y >> b; t rm --cached b\nt rm a b c\nt rm -n c\nt rm c nope\nt rm -r d/; echo *\nt rm -f a; echo *\ngit reset -q --hard\nt rm --cached a\nt rm --ignore-unmatch nope\nt rm '*c'\necho *\nrm -rf ../repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "branch_delete_checks",
+      "kind": "parity",
+      "purpose": "branch -d takes several names, keeps unmerged and checked-out branches, and -f does not move the one in use.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nmkdir repo && cd repo\ngit init -q -b main .\nt() { printf '%s\\n' \"== $*\" >&2; git \"$@\" && rc=0 || rc=$?; echo \"rc=$rc\"; }\necho 1 > a; git add a; git commit -qm one\ngit branch b1; git branch b3; git branch b4\ngit checkout -qb b2; echo 2 > a; git commit -qam two; git checkout -q main\nt branch -d b2\nt branch -d b1 b3\nt branch -d nope b4\nt branch -D b2\nt branch\nt branch -d\nt symbolic-ref -d HEAD\nt symbolic-ref -d refs/heads/main\nt symbolic-ref HEAD foo\nt symbolic-ref HEAD\nrm -rf ../repo\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

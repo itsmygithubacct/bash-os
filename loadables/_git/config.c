@@ -760,7 +760,7 @@ bgit_date_written (long long seconds, long offset, char *out, size_t outsz)
    the RFC 2822 form with the month by name. A day with no time of it, and
    anything relative, is not a date git takes here. Returns 0 and fills OUT
    with "<seconds> <+hhmm>", or -1. */
-static int
+int
 bgit_date_raw (const char *text, char *out, size_t outsz)
 {
     while (*text == ' ' || *text == '\t') text++;
