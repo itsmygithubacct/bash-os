@@ -52,6 +52,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `pipesz`: show and set the size of pipes.
 - Command `exch`: exchange two files in one step.
 - Command `waitpid`: wait for the end of any processes.
+- Command `hardlink`: replace equal files by hard links.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.

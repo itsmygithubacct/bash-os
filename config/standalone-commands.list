@@ -78,6 +78,7 @@ lastlog
 last
 lastb
 rtcwake
+hardlink
 waitpid
 exch
 pipesz

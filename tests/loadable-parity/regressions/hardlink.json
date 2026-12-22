@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "loadable": "hardlink",
+  "reference": "The same script runs with the hardlink of util-linux 2.41 of Debian.",
+  "coverage": [
+    "What counts as equal, which file is kept, sizes, patterns, lists and messages."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The duration and the numbers of lists are masked. Lines are sorted where their order depends on inode numbers.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "equal",
+      "kind": "parity",
+      "purpose": "Attributes, names, sizes and patterns.",
+      "requires": [
+        "hardlink"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nT () { t \"$@\" | sed 's/^\\(Duration:\\).*/\\1/'; }\nmk () { mkdir \"$1\"; cd \"$1\"; mkdir a b; for f in a/1 b/1 b/2; do echo same > $f; done; echo diff > b/3; : > a/e; : > b/e; head -c 9000 /dev/zero > a/big; cp a/big b/big; touch -d 2020-01-01 a/* b/*; }\nn=0; for o in \"\" -n -f -s0 -S100 \"-s 100\" \"-x big\" \"-i 1\" \"-x . -i big\" \"-X\" -q \"--exclude-subtree b\" \"-y memcmp\" \"--reflink=never\" -F -m -M; do n=$((n+1)); mk $n; T hardlink $o a b; find . -type f -printf '%n %p ' | tr ' ' '\\n' | paste - - | sort -k2 | tr '\\n' ' '; echo; cd ..; done\nmk x; touch -d 2021-01-01 b/1; chmod 640 b/2; T hardlink a b; T hardlink -t a b; T hardlink -c a b; T hardlink a b; cd ..\n"
+    },
+    {
+      "id": "kept",
+      "kind": "parity",
+      "purpose": "The one that is kept, lists and wrong use.",
+      "requires": [
+        "hardlink"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmk () { mkdir \"$1\"; cd \"$1\"; echo same > a; echo same > b; echo same > c; ln b b2; touch -d 2019-01-01 a; touch -d 2020-01-01 b; touch -d 2021-01-01 c; }\nl () { sed \"s#$PWD/##g; s/^\\(Duration:\\).*/\\1/; s/^[0-9]\\{16\\}/ID/\"; }\nfor o in \"\" -O -m -M -mO; do mk \"k$o\"; t hardlink -nvt $o . | l; t hardlink -q -t $o .; find . -type f -printf '%TY %n\\n' | sort | uniq -c; cd ..; done\nmk z; t hardlink -tl . | l | sort; t hardlink -l . | l | sort; t hardlink -nvv -S 1 . | l | sort\nt hardlink; t hardlink -x; t hardlink -s x .; t hardlink -S x .; t hardlink -r x .; t hardlink -b x .; t hardlink -x '[' .; t hardlink --reflink=x .; t hardlink --bogus; t hardlink -q -v .; t hardlink nosuch | l\n"
+    }
+  ]
+}
