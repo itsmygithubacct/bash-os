@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "lsirq",
+  "reference": "The same script runs with the lsirq of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Columns, output formats without counters, and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The counters change all the time and are not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Names of columns and refusals.",
+      "requires": [
+        "lsirq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nlsirq -n -o IRQ | sort | grep -cE '^ *(NMI|LOC)$'; lsirq -S -n -o IRQ | sort; lsirq | sed -n '1s/  */ /gp'; lsirq -S -o IRQ,NAME | sed 's/  */ /g' | sort\nfor o in '-o x' '-s x' '-t x' '-C x' -x '-J -P' '-o' '-t 99999999999 -S -n'; do t lsirq $o; done\n"
+    }
+  ]
+}

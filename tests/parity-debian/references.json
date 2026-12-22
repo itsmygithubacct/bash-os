@@ -3284,6 +3284,16 @@
         "uuid-runtime"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lsirq"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
