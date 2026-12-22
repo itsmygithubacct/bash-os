@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "lsmem",
+  "reference": "The same script runs with the lsmem of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Ranges, splits, summary and output formats of a system made of files."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The memory of the machine is not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "ranges",
+      "kind": "parity",
+      "purpose": "Blocks that differ in state, node, zones and removable.",
+      "requires": [
+        "lsmem"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nD=s/sys/devices/system/memory; mkdir -p $D; echo 8000000 > $D/block_size_bytes\ni=0; for x in 'online 1 Normal 0' 'online 1 Normal 0' 'offline 1 Movable 0' 'online 0 DMA32 0' 'online 0 DMA32 1' 'online 1 Normal 1' 'going-offline 1 Normal 1'; do\n set -- $x; b=$D/memory$i; mkdir -p $b/node$4; echo $1 > $b/state; echo $2 > $b/removable; echo $3 > $b/valid_zones; printf '%08x\\n' $i > $b/phys_index; i=$((i + 1)); (( i == 4 )) && i=6; done; :\nfor o in '' -a -b -n -J -P -r --output-all '-a --output-all' '-S none -o RANGE,SIZE' '-S node -o RANGE,NODE' '-S STATE,ZONES -o RANGE,ZONES' --summary=only --summary=never '-r --summary=always' '-o x' '-S x' '-J --summary' -x x; do t lsmem -s s $o; done\n"
+    }
+  ]
+}

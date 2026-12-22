@@ -55,6 +55,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `hardlink`: replace equal files by hard links.
 - Command `uuidparse`: show the variant, type and time of UUIDs.
 - Command `lsirq`: show the counters of interrupts and softirqs.
+- Command `lsmem`: show the ranges of memory and their state.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.

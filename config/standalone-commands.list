@@ -78,6 +78,7 @@ lastlog
 last
 lastb
 rtcwake
+lsmem
 lsirq
 uuidparse
 hardlink
