@@ -580,6 +580,18 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "x509_text_ext_client_places",
+      "purpose": "x509 -text shows the extensions named with -ext, and s_client takes -host and -port and a place without a host or port.",
+      "kind": "parity",
+      "requires": [
+        "openssl"
+      ],
+      "script": "export LC_ALL=C; unset OPENSSL_CONF SSL_CERT_FILE; export SSL_CERT_DIR=/nodir\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nprintf '%s' '-----BEGIN CERTIFICATE-----\nMIIBcTCCARegAwIBAgIBIDAKBggqhkjOPQQDAjAQMQ4wDAYDVQQDDAV2cm9vdDAe\nFw0yNTAxMDEwMDAwMDBaFw00NTAxMDEwMDAwMDBaMA8xDTALBgNVBAMMBHZpbnQw\nWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR7m6LlP95/UXQZ3k1QHA2XKAuBOEJR\nj1WFpkdPrxt4wlC5wn49CL7Xx9DhSOc8oq4UUxSbJXUgIjlkywQuy45ao2MwYTAd\nBgNVHQ4EFgQU0iK9ffzU7YXNbg+OYD407yrEIHcwHwYDVR0jBBgwFoAUjzdawvcT\n4FUJJekxTMzoOf2W63AwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYw\nCgYIKoZIzj0EAwIDSAAwRQIgatmTEbZDSXXmLJNvHVAygb5ZDQ+FxpmhJDQZrOuI\naGsCIQDTPk7LVC/yX7AlnsqUfPV1/M7lPpHTN0H1SxANSagaNQ==\n-----END CERTIFICATE-----\n' > vint.pem\nprintf '%s' '-----BEGIN CERTIFICATE-----\nMIIC5jCCAc6gAwIBAgICEAIwDQYJKoZIhvcNAQELBQAwDjEMMAoGA1UEAwwDaW50\nMB4XDTI2MTIyMjE1NDExOVoXDTM2MTIxOTE1NDExOVowDzENMAsGA1UEAwwEbGVh\nZjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALhHvS1ypw+rAnnWwPlV\niDFg3wkHepNkPXUq/Az6s/Xz1qxSgtUsggjYoSbk1XvC579josdYoeS5qzCuM9pM\nMeKVVTuMWqsbT1JLW3Tyl4Xo3qS4MIZFNfPeL6WkEMVt0WoBKOLBsxekFM+eKatp\nwywfQO5Lz+O8x1SUx4v6RcNxqA33Gbw1MwLwqAuxe/Sbt2v4V+CryAfin/1HPpYC\nv03t1HImv7uPcuNiq1tt5hdQndOH4Gwg5Rluh5OjeWHXULZ+aPtcosIQUtGJQDQ9\nBljfj9LRU6rfIOrgVHaQCPt4H9SqrwPHQ5HqXmLhmYvyo3si/uJEe3qESTmbBBHD\n6M0CAwEAAaNNMEswCQYDVR0TBAIwADAdBgNVHQ4EFgQUaQryX21tyhKbzAKDeK29\nJF0Ojo8wHwYDVR0jBBgwFoAU2gX6aeIQ+FTT8CBodHllEZEG40IwDQYJKoZIhvcN\nAQELBQADggEBAD2mBhpKtuXZ0PxIABNRpxGebjR2yKvGoONzn4XX7rDPlISDKK48\nEJRFxrgXfo9wl/B4Tww+N62vneyl9T2iilkXmdQdn+uW2Y/DPi2D0gOcagJ5WSKq\nMuAM17LHB/5ZKtEvF3gYchxZVxxqClyCr7NIFr9nWjJDW99+EKbaNZHMvDj8v1Oc\nQ+AOGSw+IVql4gKoqhnIl8MwMw5RN7vmTfc+n7TDOUpgnMDh1ktuFgAmRWuw8w0E\nYCwlxzAmBpnyV80Rgt/aAj/fAYG7pCoo107ma1vrxSB11KT6RXryle9T5uAYWfm9\nwwxlGRa1jdxsRxQH/j1cMkAaVFdqnbJYVZs=\n-----END CERTIFICATE-----\n' > leaf.pem\nfor o in '-text -ext keyUsage' '-text -ext keyUsage,basicConstraints -subject' '-text -ext subjectAltName' '-ext keyUsage'; do t x509 -noout $o -in vint.pem; done; t x509 -noout -text -ext keyUsage -in leaf.pem\nfor o in '-connect 127.0.0.1:1' '-connect :1' '-host 127.0.0.1 -port 1' '-host 127.0.0.1 -port 1 -connect 127.0.0.1' '-connect a:b:c' '-port x' '127.0.0.1:1'; do t s_client $o </dev/null; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

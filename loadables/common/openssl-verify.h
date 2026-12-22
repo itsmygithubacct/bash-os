@@ -1311,17 +1311,9 @@ oz_show_some (const struct ox_cert *c, const char *list, unsigned long flags)
 {
     int shown = 0;
     for (int i = 0; i < c->n_ext; i++)
-        for (const char *p = list; *p;) {
-            size_t n = strcspn (p, ",");
-            char name[200];
-            snprintf (name, sizeof name, "%.*s", (int) (n < 199 ? n : 199), p);
-            const struct on_name *o = oa_find_name (name);
-            if (o && !strcmp (o->brief, name) && !strcmp (o->oid, c->ext[i].number)) {
-                ox_show_ext (&c->ext[i], 0, (flags & OX_ODD) >> OX_ODD_SHIFT);
-                shown = 1;
-                break;
-            }
-            p += n + (p[n] == ',');
+        if (ox_in_names (&c->ext[i], list)) {
+            ox_show_ext (&c->ext[i], 0, (flags & OX_ODD) >> OX_ODD_SHIFT);
+            shown = 1;
         }
     if (!shown)
         fputs ("No extensions in certificate\n", stderr);

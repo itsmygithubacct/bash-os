@@ -288,6 +288,12 @@ oz_run (struct oz_state *z)
             fprintf (stderr, "%s: %s is not supported\n", os_prog, os_opt.argv[os_opt.at - 1 - (option == OZ_REFUSED_VALUE)]);
             return 1;
         default:
+            for (int i = 0; option == OZ_EXT && i < n_shown; i++)
+                if (shown[i].what == OZ_EXT) {  /* only the last one counts */
+                    memmove (shown + i, shown + i + 1, (n_shown - i - 1) * sizeof *shown);
+                    n_shown--;
+                    break;
+                }
             if (option >= OZ_TEXT && n_shown < 64) {
                 shown[n_shown].what = option;
                 shown[n_shown++].argument = os_opt.arg;
@@ -515,6 +521,10 @@ oz_run (struct oz_state *z)
     if (damage && c->signature.n)
         ((uint8_t *) c->signature.p)[c->signature.n - 1] ^= 1;
     status = 0;
+    /* The extensions that were asked for take the place of all in -text. */
+    for (int i = 0; i < n_shown; i++)
+        if (shown[i].what == OZ_EXT)
+            ox_wanted = shown[i].argument;
     for (int i = 0; i < n_shown; i++)
         oz_show (c, shown[i].what, shown[i].argument, &view);
     if (check_end) {

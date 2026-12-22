@@ -31,11 +31,14 @@ enum {
     OSC_4,
     OSC_6,
     OSC_CRLF,
+    OSC_HOST,
+    OSC_PORT,
     OSC_COUNT
 };
 
 static const struct os_option osc_options[] = {
     { "connect", OSC_CONNECT, 's', "Connect to host:port" },
+    { "host", OSC_HOST, 's', "Connect to this host" }, { "port", OSC_PORT, 'p', "Use this port" },
     { "servername", OSC_SERVERNAME, 's', "Send this DNS name in SNI" },
     { "noservername", OSC_NOSERVERNAME, 0, "Omit SNI" },
     { "showcerts", OSC_SHOWCERTS, 0, "Print every certificate sent by the peer" },
@@ -570,7 +573,7 @@ os_s_client (void)
             return os_help (osc_options, "[host:port]", "Connect to a TLS server and inspect its certificates.");
         if (opt == OS_WRONG)
             return 1;
-        if (os_opt.arg && !*os_opt.arg) {
+        if (os_opt.arg && !*os_opt.arg && opt != OSC_CONNECT && opt != OSC_HOST) {
             fprintf (stderr, "s_client: Empty option value\n");
             return os_usage ();
         }
@@ -608,20 +611,25 @@ os_s_client (void)
     }
     if (a[OSC_VERIFY] && !a[OSC_BRIEF])
         fprintf (stderr, "verify depth is %s\n", a[OSC_VERIFY]);
-    char *host = a[OSC_CONNECT] ? a[OSC_CONNECT] : os_opt.at < os_opt.argc ? os_opt.argv[os_opt.at] : "localhost";
-    char *port = "4433", *end;
-    if (*host == '[') {
+    char *host = a[OSC_CONNECT] ? a[OSC_CONNECT] : os_opt.at < os_opt.argc ? os_opt.argv[os_opt.at] : NULL;
+    char *port = a[OSC_PORT] && *a[OSC_PORT] ? a[OSC_PORT] : "4433", *end;
+    if (!host)
+        host = a[OSC_HOST];             /* as it is, also with colons */
+    else if (*host == '[') {
         end = strchr (++host, ']');
         if (!end || (end[1] && end[1] != ':'))
             goto malformed;
-        if (end[1])
+        if (end[1] && end[2])
             port = end + 2;
         *end = 0;
     } else if ((end = strchr (host, ':'))) {
         *end = 0;
-        port = end + 1;
+        if (end[1])
+            port = end + 1;
     }
-    if (!*port || !*host || strchr (port, ':'))
+    if (!host || !*host)
+        host = a[OSC_HOST] && *a[OSC_HOST] ? a[OSC_HOST] : "localhost";
+    if (strchr (port, ':'))
         goto malformed;
     mbedtls_ssl_init (&c.ssl);
     mbedtls_ssl_config_init (&c.conf);

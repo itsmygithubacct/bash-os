@@ -1682,15 +1682,37 @@ ox_show_titled (const char *title, struct ok_der name, unsigned long flags)
     fputc ('\n', os_out);
 }
 
+/* Is E one of the extensions that LIST names? */
+static int
+ox_in_names (const struct ox_ext *e, const char *list)
+{
+    for (const char *p = list; *p;) {
+        size_t n = strcspn (p, ",");
+        char name[200];
+        snprintf (name, sizeof name, "%.*s", (int) (n < 199 ? n : 199), p);
+        const struct on_name *o = oa_find_name (name);
+        if (o && !strcmp (o->brief, name) && !strcmp (o->oid, e->number))
+            return 1;
+        p += n + (p[n] == ',');
+    }
+    return 0;
+}
+
+static const char *ox_wanted;           /* the names of -ext of x509: only these are shown */
+
 static void
 ox_show_extensions (const struct ox_cert *c, const char *title, int indent, unsigned long flags)
 {
-    if (!c->n_ext)
+    int n = 0;
+    for (int i = 0; i < c->n_ext; i++)
+        n += !ox_wanted || ox_in_names (&c->ext[i], ox_wanted);
+    if (!n)
         return;
     if (title)
         fprintf (os_out, "%*s%s:\n", indent, "", title);
     for (int i = 0; i < c->n_ext; i++)
-        ox_show_ext (&c->ext[i], indent + (title ? 4 : 0), (flags & OX_ODD) >> OX_ODD_SHIFT);
+        if (!ox_wanted || ox_in_names (&c->ext[i], ox_wanted))
+            ox_show_ext (&c->ext[i], indent + (title ? 4 : 0), (flags & OX_ODD) >> OX_ODD_SHIFT);
 }
 
 static void
