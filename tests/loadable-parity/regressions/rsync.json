@@ -407,6 +407,38 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "delete_keeps_backups",
+      "kind": "parity",
+      "purpose": "Backups that exist, and excluded files, stay when the folder around them is not in the source.",
+      "requires": [
+        "rsync",
+        "mkdir",
+        "find",
+        "sort",
+        "ln"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "mkdir -p s d/q/r\necho 1 > s/a\nfor f in q/x~ q/r/y~ q/k x~ m; do echo 1 > d/$f; done\nrsync -a -b --delete s/ d/ 2>&1\nfind d | sort\n"
+    },
+    {
+      "id": "ignore_existing_folder",
+      "kind": "parity",
+      "purpose": "--ignore-existing does not replace a file or a link by a folder.",
+      "requires": [
+        "rsync",
+        "mkdir",
+        "find",
+        "sort",
+        "ln"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "mkdir -p s/a/b s/e d\necho 1 > s/a/f; echo 2 > d/a; ln -s /etc d/e\nfor o in '' --force --delete; do rsync -a $o --ignore-existing s/ d/ > /dev/null 2>&1 || echo rc=$?; read -r x < d/a; echo \"$x\"; find d -printf '%y %p\\n' | sort; done\n"
     }
   ]
 }

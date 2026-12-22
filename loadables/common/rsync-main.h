@@ -1078,7 +1078,7 @@ rs_do_client (rs_words *args, char *const *env)
             rs_filters_cvs ();
         if (o.backup && !o.backup_dir && o.del && !o.del_excluded) {
             char *r = rs_fmt ("*%s", o.suffix);
-            rs_rule_add (&rs_filters, r, strlen (r), F_RECEIVER | F_PERISHABLE, NULL);
+            rs_rule_add (&rs_filters, r, strlen (r), F_RECEIVER, NULL);
             free (r);
         }
         if (rs_receiver_wants_rules ())
@@ -1091,7 +1091,7 @@ rs_do_client (rs_words *args, char *const *env)
             rs_filters_cvs ();
         if (o.backup && !o.backup_dir && o.del && !o.del_excluded) {
             char *r = rs_fmt ("*%s", o.suffix);
-            rs_rule_add (&rs_filters, r, strlen (r), F_RECEIVER | F_PERISHABLE, NULL);
+            rs_rule_add (&rs_filters, r, strlen (r), F_RECEIVER, NULL);
             free (r);
         }
         if (o.files_from && rs_files_fd >= 0) {

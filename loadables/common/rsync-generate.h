@@ -717,6 +717,12 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
         return;
     }
     if (have && !S_ISDIR (st->st_mode)) {
+        if (o.ignore_existing) {
+            /* what is there stays, so nothing can go below it */
+            if (o.info[I_SKIP])
+                rs_msg (M_INFO, "%s exists\n", f->name);
+            return;
+        }
         if (o.dry_run)
             ;
         else if (!rs_clear_way (path, st->st_mode, "directory")) {
@@ -855,6 +861,10 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
     if (f->flags & FF_IMPLIED && o.relative && !o.implied_dirs && S_ISDIR (f->mode))
         return;                         /* only the way to something */
     have = rs_stat_dest (path, &st) == 0;
+    if (!have && errno != ENOENT && f->mode && !S_ISDIR (f->mode) && !(o.dry_run && errno == ENOTDIR && !o.ignore_existing)) {
+        rs_fail (M_ERROR_XFER, "recv_generator: failed to stat", path);
+        return;
+    }
     if (!have && f->mode && o.relative && !o.implied_dirs && !o.dry_run && !o.existing && strchr (path, '/'))
         rs_make_way (path, 0777 & ~umask (0));
     if (!f->mode) {

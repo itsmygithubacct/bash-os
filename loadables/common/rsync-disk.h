@@ -393,10 +393,12 @@ rs_delete_item (const char *path, mode_t mode, int how)
     if (S_ISDIR (mode) && how & DL_INSIDE) {
         int in = rs_delete_inside (path, how & ~DL_WAY);
         if (in != DR_OK) {
-            if (!(how & DL_WAY) && in != DR_LIMIT)
+            int limited = o.max_delete >= 0 && rs_deleted_all () >= o.max_delete;
+            /* rsync says it once more for one below another */
+            for (int i = how & DL_NESTED && !limited ? 0 : 1; i < 2 && !(how & DL_WAY) && in != DR_LIMIT; i++)
                 rs_msg (M_INFO, "cannot delete non-empty directory: %s\n", path);
-            /* one below another counts for itself */
-            if (how & DL_NESTED && o.max_delete >= 0 && rs_deleted_all () >= o.max_delete)
+            /* and one below another counts for itself */
+            if (how & DL_NESTED && limited)
                 rs_del_skipped++;
             return in;
         }
