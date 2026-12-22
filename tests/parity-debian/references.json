@@ -3344,6 +3344,16 @@
         "util-linux"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lsfd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

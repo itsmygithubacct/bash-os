@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "loadable": "lsfd",
+  "reference": "The same script runs with the lsfd of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Descriptors of the test: files, pipes, devices and namespaces, filters, counters and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Files of other processes, mount numbers and the owner column are not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "Names, flags, positions and types of open files.",
+      "requires": [
+        "lsfd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nprintf 0123456789 > a; printf x > gone; mkdir d; exec 3< a 4>> a 5<> gone 6< d 7< /dev/null 8< /proc/self/ns/uts; rm gone; read -r -N 4 -u 3 x\nq () { t lsfd -p $$ -Q 'FD >= 3 and FD <= 8' \"$@\" | sed \"s,$PWD,DIR,g; s/uts:.[0-9]*/uts:[N/\"; }\nq -o FD,ASSOC,TYPE,STTYPE,XMODE,MODE,FLAGS,POS,SIZE,NLINK,DELETED,NAME; q -r -o KNAME,DEVTYPE,CHRDRV,NS.TYPE,SOCK.LISTENING,FD; q -J -o FD,TYPE,DELETED,SIZE,ENDPOINTS,EVENTPOLL.TFDS; q -n -o FD,TYPE\nt lsfd -p $$ -Q 'DELETED and FD > 2' -o FD; t lsfd -p $$ -Q 'FD >= 3 and FD <= 8 and TYPE != \"REG\"' -o FD,TYPE; t lsfd -p $$ -Q '(FD == 3) or (FD == 5)' -Q 'SIZE > 5' -o FD\n"
+    },
+    {
+      "id": "counters",
+      "kind": "parity",
+      "purpose": "Counting files.",
+      "requires": [
+        "lsfd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nprintf 0123456789 > a; exec 3< a 4>> a 5< /dev/null\nt lsfd -p $$ -Q 'FD >= 3 and FD <= 5' --summary; t lsfd -p $$ -Q 'FD >= 3 and FD <= 5' --summary=append -o FD -C 'devices:TYPE == \"CHR\"' -C all:FD; t lsfd -p $$ -Q 'FD >= 3 and FD <= 5' --summary -J -C n:FD; t lsfd --dump-counters; t lsfd --dump-counters -C a:FD\n"
+    },
+    {
+      "id": "use",
+      "kind": "parity",
+      "purpose": "Refusals.",
+      "requires": [
+        "lsfd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '-p x' '-p -1' '-p ,,' '-p 1,x' '-p 1x' '-o x' '--summary=x' '-C x' '-C x:' '-C {x:FD' '-C :FD' '-Q x' '-Q (' '-i5' '--inet=x' '--hyperlink=x' extra -x --bogus '-p 999999999'; do t lsfd $o; done\n"
+    }
+  ]
+}

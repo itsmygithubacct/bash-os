@@ -32,6 +32,7 @@ enum {
 };
 enum { TT_TABLE, TT_RAW, TT_PAIRS, TT_JSON };
 #define TT_COLUMNS 96
+#define TT_COLUMNS 128
 
 struct tt_col {
     const char *name;
@@ -536,6 +537,10 @@ tt_json_row (struct tt *t, int r, int in, int joined)
                 size_t n = strcspn (v, "\n");
                 tt_json_text (v, n);
                 fputs (v[n] ? ", " : "\n", stdout);
+                if (t->col[c].flags & TT_NUMBER)
+                    printf ("%.*s", (int) n, v);
+                else
+                    tt_json_text (v, n);
                 if (!v[n])
                     break;
                 fputs (", ", stdout);

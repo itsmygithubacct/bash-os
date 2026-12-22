@@ -60,6 +60,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `lsns`: show namespaces and their processes.
 - Command `lsipc`: show IPC objects and their limits.
 - Command `lslogins`: show what is known about accounts.
+- Command `lsfd`: show the files that processes have open.
 - Commands `envsubst`, `gettext` and `ngettext`: put environment variables into text, and show translations from a catalog, as on Debian.
 - Command `fallocate`: reserve space for a file, make holes in it, or cut out and insert ranges, as on Debian.
 - Command `dpkg-deb`: make, show and unpack Debian packages, with the same bytes as on Debian.

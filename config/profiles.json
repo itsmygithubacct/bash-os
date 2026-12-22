@@ -249,6 +249,7 @@
       "last",
       "lastb",
       "rtcwake",
+      "lsfd",
       "lslogins",
       "lsipc",
       "lsns",
