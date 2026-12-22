@@ -534,6 +534,16 @@
     },
     {
       "loadables": [
+        "logger"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bsdutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "sftp",
         "scp",
         "ssh"

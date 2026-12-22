@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "loadable": "logger",
+  "reference": "The same script runs with the logger of util-linux 2.41 of Debian.",
+  "coverage": [
+    "The entries as -s shows them for a server that is not written to, the options and their messages, and the exit statuses."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "The journal and the system's log socket are not written to.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "forms",
+      "kind": "parity",
+      "purpose": "The two forms of an entry, with and without their parts, and priorities.",
+      "requires": [
+        "logger",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; { logger \"$@\" < in && echo rc=0 || echo rc=$?; } 2>&1 | sed -E 's/(<[0-9]+>)[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} /\\1TIME /; s/ [0-9]{4}-[-0-9T:.]+\\+00:00 / TIME /; s/\\[[0-9]{2,}\\]:/[PID]:/; s/isSynced=\"[01]\"( syncAccuracy=\"[0-9]+\")?/SYNC/; s/ [0-9]+ - (\\[|- )/ PID - \\1/'; }\nn='-n 127.0.0.1 -P 9 --no-act -s -t me'\nprintf 'one\\n' > in; o=\"$n --rfc3164\"; f=\"$n --rfc5424=notime,nohost\"\nt $n hello; t $o hello; t $o; t $o a b '' c; t $o ''; t $o -- -x; t $o -t '' x; t $o -i hi; t $o --id=77 hi; t $n -i hi; t $f --id=5 hi; t $o --octet-count hi; t $f --octet-count hi; t $n --rfc5424=notq hi; t $n --rfc5424=foo hi; t $o \"$(printf 'a\\tb\\001c\\nd')\"\nfor p in LOCAL0.INFO warn security.panic kern.info mail.none user.error local7.debug err; do t $o -p $p hi; done\nfor p in foo mail.foo foo.err 13 200 user. .err 1.2; do t $o -p $p hi; done\nt $f --msgid M1 --sd-id a@1 --sd-param 'x=\"1\"' --sd-param 'y=\"2\"' --sd-id b@2 hi; t $f --msgid 'M 1' hi; t $f --sd-param 'x=\"1\"' hi; t $f --sd-param x hi; t $f --sd-id foo hi; t $f --sd-id meta --sd-param 'language=\"en\"' hi; t $n --rfc5424=notq --sd-id timeQuality --sd-param 'x=\"1\"' hi; t $f --sd-id a@1 --sd-param bad hi; t $f --sd-id a@1 --sd-param 'x=\"a]b\"' hi; t $f --sd-id a@1 --sd-param 'x=\"a\\]b\"' hi; t $f --sd-id a@1 --sd-id a@1 hi; t $f --sd-id a@x hi; t $f --sd-id a@ hi; t $f --sd-id a=b@1 hi\n"
+    },
+    {
+      "id": "lines",
+      "kind": "parity",
+      "purpose": "Entries from standard input and files, priorities before lines, sizes and empty lines.",
+      "requires": [
+        "logger",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; { logger \"$@\" < in && echo rc=0 || echo rc=$?; } 2>&1 | sed -E 's/(<[0-9]+>)[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} /\\1TIME /; s/ [0-9]{4}-[-0-9T:.]+\\+00:00 / TIME /; s/\\[[0-9]{2,}\\]:/[PID]:/; s/isSynced=\"[01]\"( syncAccuracy=\"[0-9]+\")?/SYNC/; s/ [0-9]+ - (\\[|- )/ PID - \\1/'; }\nn='-n 127.0.0.1 -P 9 --no-act -s -t me'\no=\"$n --rfc3164\"\nprintf 'line one\\n\\nline <3> three\\n<11>pri four\\n<999>bad\\n<1>\\nlast' > in\nt $o; t $o -e; t $o --prio-prefix; t $o -e --prio-prefix -p mail.info; t $o -f in; t $o -f nofile; t $o -f in msg; t $o -S 5; t $o -S 5 abcdefghij; t $o -S 5 ab cd ef; t $o -S 1K hi; t $o -S x hi; t $o -S 2 --octet-count hello\nprintf '<12>a\\n<200>b\\n<191>c\\n<192>d\\n<>e\\n<1f\\n<12 >g\\n<0>h\\n<007>i\\n< 1>j\\n<1234>k\\n<8>l\\nm' > in; t $o --prio-prefix -p mail.err; t $o --prio-prefix '<3>x'\nprintf 'a\\0b\\n\\r\\nc\\r\\n%s\\n' \"$(printf 'y%.0s' {1..2100})\" > in; t $o; : > in; t $o\n"
+    },
+    {
+      "id": "sockets",
+      "kind": "parity",
+      "purpose": "Sockets that are not there, and wrong options.",
+      "requires": [
+        "logger",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; { logger \"$@\" < in && echo rc=0 || echo rc=$?; } 2>&1 | sed -E 's/(<[0-9]+>)[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} /\\1TIME /; s/ [0-9]{4}-[-0-9T:.]+\\+00:00 / TIME /; s/\\[[0-9]{2,}\\]:/[PID]:/; s/isSynced=\"[01]\"( syncAccuracy=\"[0-9]+\")?/SYNC/; s/ [0-9]+ - (\\[|- )/ PID - \\1/'; }\nn='-n 127.0.0.1 -P 9 --no-act -s -t me'\nprintf '<1>x\\n' > in\nt -u nosock hi; t -u nosock --socket-errors=on hi; t -u nosock --socket-errors=off hi; t -s -u nosock hi; t -s -u nosock --socket-errors=off hi; t -u nosock --socket-errors=foo hi; t -u in hi\nt -n 127.0.0.1 -T -P 1 hi; t -n 127.0.0.1 -d -P 1 hi; t --journald=nofile; t --journald=in; t -V; t --pri 3; t -Z; t --foo; t -t; t --server; t --id=x hi; t --id= hi; t --id=-5 hi; t --id=99999999999999999999 hi\n"
+    }
+  ]
+}

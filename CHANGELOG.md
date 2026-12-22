@@ -20,6 +20,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `wget`: fetch files over HTTP and HTTPS, as on Debian; fetching whole sites and FTP are not supported.
 - Command `make`: build by the rules of a makefile, as GNU Make 4.4.1 does, with its built-in rules, functions, parallel jobs and messages; loaded extensions and Guile are not supported.
 - Command `openssl` with `dgst`, `enc`, `base64`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `list` and `version`, and the names of digests and ciphers as commands, as on Debian. The commands for keys, certificates and connections are not there yet.
+- Command `logger`: write entries to the system log, to a server or to the journal, as on Debian.
 - Commands `zgrep`, `zegrep`, `zfgrep`, `xzgrep`, `xzegrep`, `xzfgrep`, `lzgrep`, `lzegrep`, `lzfgrep`, `bzgrep`, `bzegrep`, `bzfgrep` and `zstdgrep`: search compressed files with the options of `grep`, several files, standard input and files that are not compressed, as on Debian. The `xz` and `lz` names choose the decompressor by the name of each file.
 - Commands `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff` and `bzcmp`: compare compressed files with the options of `diff` or `cmp`, or one file with its uncompressed copy, as on Debian.
 - Commands `lzma`, `unlzma` and `lzcat`: the older `.lzma` format, as on Debian.
