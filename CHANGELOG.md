@@ -138,6 +138,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The mv quotation tests keep every destination on the fixture filesystem, including the empty name.
 - The chmod quotation tests use the same initial modes as the Debian recordings under any caller umask.
 - The date debug tests wait for the complete bounded trace before checking the last diagnostic.
+- Standalone tar and pax packages and smaller builds now link the xz and Zstandard libraries used by the archive code.
 
 ## 0.1.7 — 2026-12-15
 

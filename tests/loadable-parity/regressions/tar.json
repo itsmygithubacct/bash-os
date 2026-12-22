@@ -153,6 +153,15 @@
       ]
     },
     {
+      "id": "archive-codecs-without-suffix",
+      "kind": "parity",
+      "purpose": "Have each independent decoder validate its archive, then read back the same member using format detection on a name without a compression suffix.",
+      "requires": ["tar", "gzip", "bzip2", "xz", "zstd", "rm"],
+      "script": "printf 'archive\\0member\\n' > data\nfor codec in gzip bzip2 xz zstd; do\n  tar \"--$codec\" -cf archive -C . data\n  \"/usr/bin/$codec\" -qt < archive\n  tar -xOf archive data\n  rm archive\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "zstd-create-list-extract",
       "kind": "parity",
       "purpose": "tar --zstd writes and reads a zstd archive. A file is recognized without --zstd, and -a selects zstd for .zst and .tzst names. The archive bytes are removed because the zstd encoding may differ.",

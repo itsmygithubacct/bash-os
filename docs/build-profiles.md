@@ -117,8 +117,9 @@ See [Perl inside Bash](perl.md) for module data, runtime loading and checks.
 All builds need a C compiler, make, Python 3.9+, curl, patch, GNU binutils and
 `flock`. The `shell` and `pure` profiles need no extra codec, regex, database
 or TLS development libraries. The `core` and `device` profiles require PCRE2
-for `grep` and both zlib and bzip2 for `pax`. Other selections may also need
-liblzma and libzstd. Static builds require static archives.
+for `grep` and zlib, bzip2, liblzma and libzstd for `pax`. The archive code
+for `tar` is part of `pax`, so selecting just `pax` also requires all four
+libraries. Static builds require static archives.
 
 The `server` and `full` profiles include `crypto`. On a glibc target that
 needs libcrypt. Distribution toolchains normally install it for the host. For a

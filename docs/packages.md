@@ -272,5 +272,6 @@ all three.
 including unsigned-install handling and recovery in the same shell.
 
 `base64`, `sha256sum`, `gzip`, and `tar` also have standalone packages. The
-`tar` package links its pax dependency; it does not need a separately enabled
-`pax` command. See [GNU compatibility](gnu-compatibility.md) for option coverage.
+`tar` package includes the shared `pax` code and links zlib, bzip2, liblzma
+and libzstd. You can load it without enabling `pax` separately.
+See [GNU compatibility](gnu-compatibility.md) for option coverage.

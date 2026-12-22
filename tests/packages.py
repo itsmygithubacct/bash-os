@@ -36,12 +36,17 @@ arch = platform.machine()
 # needs libm, one that hung when its regexec lacked a symbol version, and a
 # pair that require each other.
 NAMES = ['seq', 'grep', 'col', 'cksum', 'crypto', 'head', 'mkdir', 'wc', 'awk', 'sudo', 'doas',
-         'chmod', 'mktemp', 'bashclear', 'clear', 'base64', 'sha256sum', 'gzip', 'tar']
+         'chmod', 'mktemp', 'bashclear', 'clear', 'base64', 'sha256sum', 'gzip', 'pax', 'tar']
 CASES = {
     'base64': 'printf "hello\\n" | base64',
     'sha256sum': 'printf abc | sha256sum',
     'gzip': 'printf payload | gzip -nc | gzip -dc',
-    'tar': 'printf archive > "$1/data"; tar -cf "$1/archive.tar" -C "$1" data && tar -xOf "$1/archive.tar" data',
+    'pax': 'cd "$1" && printf archive > data && pax -w -f archive.pax data && pax -f archive.pax',
+    'tar': ('printf archive > "$1/data" || exit 1; '
+            'for codec in "" --gzip --bzip2 --xz --zstd; do '
+            '  tar $codec -cf "$1/archive.tar" -C "$1" data || exit 1; '
+            '  tar -xOf "$1/archive.tar" data || exit 1; '
+            'done'),
 
     'bashclear': 'bashclear -T xterm',
     'clear': 'clear -x -T linux',

@@ -30,7 +30,7 @@ EOF
             sources+=("$scratch/$name-struct.c") ;;
         sha256sum) sources+=("$helpers/_mbedtls_sha256.c") ;;
         gzip) libraries+=(-lz) ;;
-        tar) sources+=(loadables/pax.c); libraries+=(-lz) ;;
+        tar) sources+=(loadables/pax.c); libraries+=(-lz -lbz2 -llzma -lzstd) ;;
     esac
     "$cc" "${flags[@]}" "${sources[@]}" "${libraries[@]}" -o "$scratch/$name.so"
     printf 'enable -f %q %q || return\n' "$scratch/$name.so" "$name" >> "$scratch/load.sh"

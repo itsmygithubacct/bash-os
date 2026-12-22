@@ -550,7 +550,9 @@
     "pax": {
       "libs": [
         "-lz",
-        "-lbz2"
+        "-lbz2",
+        "-llzma",
+        "-lzstd"
       ]
     },
     "gzip": {

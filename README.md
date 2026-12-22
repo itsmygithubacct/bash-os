@@ -65,8 +65,8 @@ are pinned by SHA-256 in `config/versions.sh`.
 
 All builds need Python 3 and the usual C build tools. The `shell` and `pure`
 profiles need no additional development libraries. The `core` and `device`
-profiles need PCRE2 for `grep` and both zlib and bzip2 for `pax`. Larger
-selections may also need liblzma and libzstd. On glibc systems, the `server`
+profiles need PCRE2 for `grep` and zlib, bzip2, liblzma and libzstd for
+the archive code shared by `pax` and `tar`. On glibc systems, the `server`
 and `full` profiles also need libcrypt for `crypto`.
 
 Builds that select `jq`, `blkid`, or `file` automatically prepare the pinned
