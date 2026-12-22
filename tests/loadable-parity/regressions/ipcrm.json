@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "ipcrm",
+  "reference": "The same script runs with the ipcrm of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Removal by id, key and kind, names that do not exist, and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "POSIX objects need directories that the test sandbox lacks.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "ipcrm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\n# What follows may search a whole system: end unless this is a sandbox.\nset -- /dev/shm/*; [ \"$1\" = '/dev/shm/*' ] || exit 98\nif ( : > /usr/local/check ) 2>/dev/null || ( cd /home && : > check ) 2>/dev/null; then exit 98; fi\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt ipcrm; t ipcrm -x; t ipcrm x; t ipcrm foo 1; t ipcrm shm; t ipcrm shm x; t ipcrm -m x; t ipcrm -m 99999999999; t ipcrm -M 0; t ipcrm -M 0x; t ipcrm -S x; t ipcrm --all=foo; t ipcrm -v shm 1; t ipcrm shm -v 0; t ipcrm --posix-shmem nosuch; t ipcrm --posix-mqueue nosuch\n"
+    },
+    {
+      "id": "remove",
+      "kind": "parity",
+      "purpose": "Remove what was made before.",
+      "requires": [
+        "ipcrm",
+        "ipcmk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\n# What follows may search a whole system: end unless this is a sandbox.\nset -- /dev/shm/*; [ \"$1\" = '/dev/shm/*' ] || exit 98\nif ( : > /usr/local/check ) 2>/dev/null || ( cd /home && : > check ) 2>/dev/null; then exit 98; fi\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor i in 1 2 3; do ipcmk -Q; ipcmk -M 5; ipcmk -S 2; done\nt ipcrm -m 0 -q 0 -s 0; t ipcrm -m 0; t ipcrm -m 1 -q 9; t ipcrm sem 1 1; t ipcrm msg 1; t ipcrm -M 0x99 -Q 0x98; t ipcrm -v --all=shm; t ipcrm -v --all=msg; t ipcrm --all=sem; t ipcs -u\n"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+Usage:
+ ipcrm [options]
+ ipcrm shm|msg|sem <id>...

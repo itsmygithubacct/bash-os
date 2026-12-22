@@ -277,6 +277,8 @@
       "userdel",
       "usermod",
       "runuser",
+      "ipcrm",
+      "ipcs",
       "choom",
       "x86_64",
       "i386",

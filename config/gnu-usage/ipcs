@@ -1,0 +1,3 @@
+Usage:
+ ipcs [resource-option...] [output-option]
+ ipcs -m|-q|-s -i <id>

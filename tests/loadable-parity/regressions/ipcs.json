@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "loadable": "ipcs",
+  "reference": "The same script runs with the ipcs of util-linux 2.41 of Debian.",
+  "coverage": [
+    "Empty and filled tables, limits, summaries, details and wrong use."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Keys, times and process numbers are masked.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "parity",
+      "purpose": "Wrong options and values.",
+      "requires": [
+        "ipcs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt ipcs -x; t ipcs --bogus; t ipcs -i; t ipcs -i 1; t ipcs -q -m -i 1; t ipcs -m -i 5; t ipcs -m -i x; t ipcs -m -i 99999999999\n"
+    },
+    {
+      "id": "empty",
+      "kind": "parity",
+      "purpose": "Nothing there.",
+      "requires": [
+        "ipcs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in \"\" -t -p -c -u -l \"-s -p\" \"-l -b\" \"-l --human\" \"-m word\" \"-t -l\" \"-u --human\" \"-qu -b\"; do t ipcs $o; done\n"
+    },
+    {
+      "id": "filled",
+      "kind": "parity",
+      "purpose": "One object of each kind.",
+      "requires": [
+        "ipcs",
+        "ipcmk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nm () { t \"$@\" | sed -E 's/0x[0-9a-f]{8}/KEY/; s/[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8}/TIME/g; s/(cpid=)[0-9]+/\\1N/; s/^([0-9]+ +[0-9a-z]+ +)[0-9]+ +0 *$/\\1PIDS/'; }\nipcmk -Q > /dev/null; ipcmk -M 5000 -p 0600 > /dev/null; ipcmk -M 123456789 > /dev/null; ipcmk -S 3 > /dev/null\nfor o in \"\" -t -c -u -b --human \"-u --human\" \"-u -b\" \"-m -p\" \"-s -t\" \"-q -i 0\" \"-q -i 0 --human\" \"-m -i 0\" \"-m -i 1 --human\" \"-s -i 0\" \"-a -m\"; do m ipcs $o; done\n"
+    }
+  ]
+}
