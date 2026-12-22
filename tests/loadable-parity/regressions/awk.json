@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "awk",
-  "reference": "Parity cases call GNU awk via the gawk executable in reference Bash, except mawk-numeric-literals and program-stdin, which call mawk (and the gawk dialect on one line of mawk-numeric-literals). A small Bash function dispatches to the awk builtin only when that builtin exists, which occurs in the candidate. The runner checks the reference exit status, then compares stdout bytes, stderr policy, and relative fixture trees (contents, modes, hardlinks, and symlink targets). The sole contract case uses Bash type/help builtins and the source's awk_doc text; its expected stdout is stated directly.",
+  "reference": "Default awk comparisons use Debian mawk. When diagnostics name the command, the reference shell binds awk to mawk while preserving argv[0]. GNU dialect comparisons use gawk and select BASHOS_AWK_DIALECT=gawk for the candidate. Cases that cover both dialects name both reference programs.",
   "coverage": [
     "Bash builtin availability and help metadata",
     "Field splitting, -F and -v, record counters, associative aggregation, OFS, and formatted output",
@@ -28,7 +28,8 @@
     "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path.",
     "r83-a1-003: printf and sprintf accept the ' (thousands grouping) flag in the gawk and mawk dialects and pass it to the C library for d, i, u, f, g and G; the C locale has no separator, so the digits print ungrouped.",
     "r121-a3: > and >> share one stream per open file, array names used as scalars, and mawk's negative substr lengths, %s of infinity, directory operands and command line statuses.",
-    "r134-a2: mawk's grammar and its error reports, name and type checks, regular expressions, for-in order, rand and srand sequences in both dialects, exit status and continued strings."
+    "r134-a2: mawk's grammar and its error reports, name and type checks, regular expressions, for-in order, rand and srand sequences in both dialects, exit status and continued strings.",
+    "The default awk command parses slashes in bracket expressions and reports malformed expressions with mawk's status and diagnostic."
   ],
   "exclusions": [
     "RT is outside the implementation's documented scope.",
@@ -42,7 +43,7 @@
       "kind": "parity",
       "purpose": "Check global and numbered replacements, captures, empty matches and preservation of the input.",
       "requires": [
-        "awk"
+        "gawk"
       ],
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'alpha alas\\n' | awk_cmd '{\n print gensub(/(a)(l)/,\"\\\\2\\\\1\",\"g\"),$0\n s=\"x1y2\"; print gensub(\"[0-9]\",\"<&>\",2,s),s\n print gensub(/([0-9])([a-z])?/,\"\\\\0:\\\\1:\\\\2\",\"G\",s)\n print gensub(/x/,\"\\\\&\",1,s),gensub(/x/,\"X\",3,s)\n print gensub(/x*/,\"X\",\"g\",\"abc\"),gensub(/a*/,\"!\",2,\"ababa\")\n}'",
       "expected_status": 0,
@@ -53,7 +54,7 @@
       "kind": "parity",
       "purpose": "Preserve separators and clear prior array contents for regex, string, whitespace and character splitting.",
       "requires": [
-        "awk"
+        "gawk"
       ],
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN {\n s[9]=\"old\"; n=split(\"a1b22c\",p,/[0-9]+/,s)\n print n,p[1] p[2] p[3],length(s),\"[\" s[1] \"][\" s[2] \"][\" s[9] \"]\"\n print split(\"x-y\",p,\"-\",s),length(s),s[1]\n print split(\" a  b\\t\",p,\" \",s),length(s),\"[\" s[0] \"][\" s[1] \"][\" s[2] \"]\"\n print split(\"abc\",p,\"\",s),length(s),(1 in s),(3 in s)\n print split(\"\",p,\",\",s),length(s),length(p)\n}'",
       "expected_status": 0,
@@ -668,11 +669,11 @@
       "kind": "parity",
       "purpose": "Read operands changed by BEGIN or a record action, including assignments and appended files.",
       "requires": [
-        "awk"
+        "mawk"
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "script": "printf 'first\\n' > a; printf 'second\\n' > b\nawk 'BEGIN{delete ARGV[1]} {print FILENAME,$0}' a b\nawk 'NR==1 {ARGV[2]=\"v=ok\"; ARGV[ARGC++]=\"b\"} {print FILENAME,v,$0}' a absent\nprintf 'stdin\\n' | awk 'BEGIN{ARGC=1} {print FILENAME,$0}' a"
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nprintf 'first\\n' > a; printf 'second\\n' > b\nawk 'BEGIN{delete ARGV[1]} {print FILENAME,$0}' a b\nawk 'NR==1 {ARGV[2]=\"v=ok\"; ARGV[ARGC++]=\"b\"} {print FILENAME,v,$0}' a absent\nprintf 'stdin\\n' | awk 'BEGIN{ARGC=1} {print FILENAME,$0}' a"
     },
     {
       "id": "mawk-numeric-field-truth",
@@ -734,9 +735,9 @@
       "kind": "parity",
       "purpose": "Fail print and printf redirections without emitting the record, continuing the rule or running END.",
       "requires": [
-        "awk"
+        "mawk"
       ],
-      "script": "for stmt in 'print > \"missing/f\"' 'print >> \"missing/f\"' 'printf \"%s\",$0 > \"missing/f\"'; do\n  printf 'record\\n' | awk \"{print \\\"before\\\"; $stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\n: > err",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nfor stmt in 'print > \"missing/f\"' 'print >> \"missing/f\"' 'printf \"%s\",$0 > \"missing/f\"'; do\n  printf 'record\\n' | awk \"{print \\\"before\\\"; $stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\n: > err",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -805,33 +806,33 @@
       "id": "r107-space-concat",
       "kind": "parity",
       "purpose": "A blank before a parenthesis allows concatenation while adjacent calls and builtin functions still work.",
-      "script": "awk 'function twice(x) {return x*2} BEGIN {for(i=1;i<=5;i++) s=s i (i<5?\",\":\"\"); v=\"ab\"; print s, v (\"-x\"), twice(4), length (s)}'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nawk 'function twice(x) {return x*2} BEGIN {for(i=1;i<=5;i++) s=s i (i<5?\",\":\"\"); v=\"ab\"; print s, v (\"-x\"), twice(4), length (s)}'\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
-        "awk"
+        "mawk"
       ]
     },
     {
       "id": "r110-utc-flag",
       "kind": "parity",
       "purpose": "Check UTC and local time in the same expression with a nonzero local offset.",
-      "script": "export LC_ALL=C TZ=Europe/Paris\nawk 'BEGIN { f=\"%Y-%m-%d %H:%M\"; print strftime(f,0,1), strftime(f,0), strftime(f,0,0), strftime(f,0,-1) }'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nexport LC_ALL=C TZ=Europe/Paris\nawk 'BEGIN { f=\"%Y-%m-%d %H:%M\"; print strftime(f,0,1), strftime(f,0), strftime(f,0,0), strftime(f,0,-1) }'\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
-        "awk"
+        "mawk"
       ]
     },
     {
       "id": "r111-gmt-zone",
       "kind": "parity",
       "purpose": "Check the UTC zone label and escaped percent signs alongside the local zone.",
-      "script": "export LC_ALL=C TZ=Asia/Tokyo\nawk 'BEGIN { print strftime(\"%F %T %Z %z %%Z %%%Z\",0,1), strftime(\"%Z\",0) }'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nexport LC_ALL=C TZ=Asia/Tokyo\nawk 'BEGIN { print strftime(\"%F %T %Z %z %%Z %%%Z\",0,1), strftime(\"%Z\",0) }'\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
-        "awk"
+        "mawk"
       ]
     },
     {
@@ -847,33 +848,33 @@
       "id": "r112-unknown-zone",
       "kind": "parity",
       "purpose": "Preserve the leading zone name for a missing timezone and keep escaped directives literal.",
-      "script": "export TZ=Nowhere/Fake\nawk 'BEGIN { print strftime(\"%H:%M %Z %z %%Z %Z\",3600), strftime(\"%Z\",3600,1) }'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nexport TZ=Nowhere/Fake\nawk 'BEGIN { print strftime(\"%H:%M %Z %z %%Z %Z\",3600), strftime(\"%Z\",3600,1) }'\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
-        "awk"
+        "mawk"
       ]
     },
     {
       "id": "r117-escaped-brackets",
       "kind": "parity",
       "purpose": "Honor bracket and hyphen escapes within character lists.",
-      "script": "echo '[a-b]' | awk '{gsub(/[\\[\\]]/,\"\"); print; gsub(/[a\\-d]/,\"!\"); print}'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\necho '[a-b]' | awk '{gsub(/[\\[\\]]/,\"\"); print; gsub(/[a\\-d]/,\"!\"); print}'\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
-        "awk"
+        "mawk"
       ]
     },
     {
       "id": "r117-dst-and-epoch",
       "kind": "parity",
       "purpose": "Honor explicit daylight saving choices and local interpretation of the UTC epoch directive.",
-      "script": "export TZ=America/New_York\nawk 'BEGIN {for(i=0;i<=1;i++) print mktime(\"2026 03 08 02 30 00 \" i),mktime(\"2026 07 01 12 00 00 \" i),mktime(\"2026 01 01 12 00 00 \" i); print strftime(\"%s %%s %Z\",0,1)}'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nexport TZ=America/New_York\nawk 'BEGIN {for(i=0;i<=1;i++) print mktime(\"2026 03 08 02 30 00 \" i),mktime(\"2026 07 01 12 00 00 \" i),mktime(\"2026 01 01 12 00 00 \" i); print strftime(\"%s %%s %Z\",0,1)}'\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [
-        "awk"
+        "mawk"
       ]
     },
     {
@@ -1283,9 +1284,9 @@
       "kind": "parity",
       "purpose": "Messages, order and odd option values as Debian's command gives them.",
       "requires": [
-        "awk"
+        "mawk"
       ],
-      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'awk '\"'\"'{print}'\"'\"' f missing'\nt 'awk '\"'\"'{print > \"/dev/stderr\"; print 1}'\"'\"' f missing'\nt 'awk '\"'\"'BEGIN{print 1; printf \"%d\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; printf \"a%z\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; x=\"(\"; if (\"a\" ~ x) print 2}'\"'\"''\nt 'awk '\"'\"'{print}'\"'\"' f d'\nt 'awk 1 f missing g'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nset +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'awk '\"'\"'{print}'\"'\"' f missing'\nt 'awk '\"'\"'{print > \"/dev/stderr\"; print 1}'\"'\"' f missing'\nt 'awk '\"'\"'BEGIN{print 1; printf \"%d\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; printf \"a%z\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; x=\"(\"; if (\"a\" ~ x) print 2}'\"'\"''\nt 'awk '\"'\"'{print}'\"'\"' f d'\nt 'awk 1 f missing g'\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -1294,9 +1295,9 @@
       "kind": "parity",
       "purpose": "Fails on redirected file writes and reports the saved cause, including shared stdout.",
       "requires": [
-        "awk"
+        "mawk"
       ],
-      "script": "printf 'foo\\n' > f\nt() { local rc=0; awk \"$@\" || rc=$?; echo \"rc=$rc\"; }\nt '{print > \"/dev/full\"}' f 2>&1\nt '{print > \"/dev/full\"; print close(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush()} END{print \"done\"}' f 2>&1\nt '{printf \"%s\", $0 >> \"/dev/full\"}' f 2>&1\nrc=0\nawk 'BEGIN{for (i=0;i<50000;i++) print i >> \"/dev/full\"}' 2>/dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\n{ awk '{print > \"/dev/stdout\"}' f 2>&1 >/dev/full || rc=$?; }\necho \"rc=$rc\"\nawk '{print}' f\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nprintf 'foo\\n' > f\nt() { local rc=0; awk \"$@\" || rc=$?; echo \"rc=$rc\"; }\nt '{print > \"/dev/full\"}' f 2>&1\nt '{print > \"/dev/full\"; print close(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"/dev/full\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush(\"\")} END{print \"done\"}' f 2>&1\nt '{print > \"/dev/full\"; print fflush()} END{print \"done\"}' f 2>&1\nt '{printf \"%s\", $0 >> \"/dev/full\"}' f 2>&1\nrc=0\nawk 'BEGIN{for (i=0;i<50000;i++) print i >> \"/dev/full\"}' 2>/dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\n{ awk '{print > \"/dev/stdout\"}' f 2>&1 >/dev/full || rc=$?; }\necho \"rc=$rc\"\nawk '{print}' f\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -1305,9 +1306,9 @@
       "kind": "parity",
       "purpose": "Distinguishes zero-count groups and intervals with missing operands from accepted repeats.",
       "requires": [
-        "awk"
+        "mawk"
       ],
-      "script": "t() { local rc=0; printf 'abc\\n' | awk \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nfor re in '(ab){0}c' '(ab){00,0}c' '(ab){0,1}c' 'a{0}c' 'a|{2}' 'a|{,2}' 'a|{two}'; do\n  t \"/$re/\"\ndone\nt 'BEGIN { p = \"(ab){0}c\"; print \"c\" ~ p }'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nt() { local rc=0; printf 'abc\\n' | awk \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nfor re in '(ab){0}c' '(ab){00,0}c' '(ab){0,1}c' 'a{0}c' 'a|{2}' 'a|{,2}' 'a|{two}'; do\n  t \"/$re/\"\ndone\nt 'BEGIN { p = \"(ab){0}c\"; print \"c\" ~ p }'\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -1316,11 +1317,22 @@
       "kind": "parity",
       "purpose": "Uses mawk precision, integer and nonfinite formats and narrows explicit substring lengths.",
       "requires": [
-        "awk"
+        "mawk"
       ],
-      "script": "awk 'BEGIN {\n  printf \"[%.s][%5.s][%.0s][%.2s][%.*s]\\n\",\"abc\",\"abc\",\"abc\",\"abc\",0,\"abc\";\n  printf \"%x %u %o %u %u %u\\n\",1e20,1e20,1e20,2^63,2^64,-1e20;\n  x=log(-1); y=exp(999);\n  print x,-x,y,-y;\n  printf \"[%8.2f][%8E][%8g][%8s][%8u]\\n\",x,x,y,-x,y;\n  print substr(\"hello\",2,2^31) \".\",substr(\"hello\",2,1e10) \".\";\n  print substr(\"hello\",2,2^32+3) \".\",substr(\"hello\",2,1e18) \".\";\n  print substr(\"hello\",2,1e300) \".\",substr(\"hello\",2) \".\";\n  print substr(\"hello\",2^32+2,3) \".\",substr(\"hello\",-4,-1e20) \".\";\n  print substr(\"hello\",-2^31+2,3) \".\";\n}'\n",
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nawk 'BEGIN {\n  printf \"[%.s][%5.s][%.0s][%.2s][%.*s]\\n\",\"abc\",\"abc\",\"abc\",\"abc\",0,\"abc\";\n  printf \"%x %u %o %u %u %u\\n\",1e20,1e20,1e20,2^63,2^64,-1e20;\n  x=log(-1); y=exp(999);\n  print x,-x,y,-y;\n  printf \"[%8.2f][%8E][%8g][%8s][%8u]\\n\",x,x,y,-x,y;\n  print substr(\"hello\",2,2^31) \".\",substr(\"hello\",2,1e10) \".\";\n  print substr(\"hello\",2,2^32+3) \".\",substr(\"hello\",2,1e18) \".\";\n  print substr(\"hello\",2,1e300) \".\",substr(\"hello\",2) \".\";\n  print substr(\"hello\",2^32+2,3) \".\",substr(\"hello\",-4,-1e20) \".\";\n  print substr(\"hello\",-2^31+2,3) \".\";\n}'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "default-bracket-expression-error",
+      "kind": "parity",
+      "purpose": "Keep the slash inside a bracket expression and report an unfinished expression under the program name awk.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nprintf 'a/b\\nab\\n' | awk '/[/]/'\nawk '/[/'",
+      "expected_status": 2,
+      "stderr": "exact"
     }
   ]
 }

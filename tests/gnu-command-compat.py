@@ -217,11 +217,15 @@ class Compatibility(unittest.TestCase):
 
     def test_awk_slash_inside_bracket_expression(self):
         data = b"a/b\nab\na]b\n1:2\n"
+        # Debian's awk alternative may be gawk. Match the default dialect
+        # with mawk and retain the program name in diagnostics.
+        script = ('if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\n'
+                  'awk "$1"')
         for program in ("/[/]/", "$0 ~ /[/]/ {print \"slash\", $0}", "/[]/]/", "/[^]/]b/",
                         "/[[:digit:]/]/", "{ print ($0 ~ /a[/]b/) }", "{ print 6 / 2 / 3 }"):
             with self.subTest(program=program):
-                self.compare('awk "$1"', program, data=data)
-        self.compare("awk '/[/'", data=data, diagnostic=True)
+                self.compare(script, program, data=data)
+        self.compare(script, "/[/", data=data)
 
     def test_date_relative_items(self):
         for value in ("2024-01-31 +1 month", "2024-03-10 12:00:00 -2 days", "2024-02-29 1 year ago",

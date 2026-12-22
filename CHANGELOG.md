@@ -142,6 +142,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Standalone tar and pax packages and smaller builds now link the xz and Zstandard libraries used by the archive code.
 - The pidof test runs the command shim with `builtin` and checks real sleep processes separately under resource limits.
 - The rm comparisons for `--one-file-system` and `--preserve-root=all` now run on separate private filesystems.
+- The awk tests explicitly select mawk for the default dialect and gawk for GNU extensions, independent of the system's awk alternative.
 
 ## 0.1.7 — 2026-12-15
 
