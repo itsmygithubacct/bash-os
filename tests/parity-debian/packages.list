@@ -78,6 +78,7 @@ login
 lpr
 lsof
 lz4
+make
 man-db
 manpages
 mawk

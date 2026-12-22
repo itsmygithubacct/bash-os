@@ -546,27 +546,6 @@
     {
       "loadables": [
         "findmnt"
-        "ldd"
-      ],
-      "kind": "cli",
-      "packages": [
-        "libc-bin"
-      ],
-      "notes": "Compare only the common operations and options selected by each fixture."
-    },
-    {
-      "loadables": [
-        "run-parts"
-      ],
-      "kind": "cli",
-      "packages": [
-        "debianutils"
-      ],
-      "notes": "Compare only the common operations and options selected by each fixture."
-    },
-    {
-      "loadables": [
-        "fallocate"
       ],
       "kind": "cli",
       "packages": [
@@ -2604,6 +2583,86 @@
         "zramctl"
       ],
       "notes": "Compare the resulting mounts and zram devices with util-linux in a disposable VM. The listing and setup policy belong to the project interface."
+    },
+    {
+      "loadables": [
+        "fallocate"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "run-parts"
+      ],
+      "kind": "cli",
+      "packages": [
+        "debianutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "ldd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "libc-bin"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "getent"
+      ],
+      "kind": "cli",
+      "packages": [
+        "libc-bin"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "ngettext"
+      ],
+      "kind": "cli",
+      "packages": [
+        "gettext-base"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "sftp-server"
+      ],
+      "kind": "cli",
+      "packages": [
+        "openssh-sftp-server"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "sqlite3"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sqlite3"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mountpoint"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
