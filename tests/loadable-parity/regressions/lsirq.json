@@ -22,6 +22,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nlsirq -n -o IRQ | sort | grep -cE '^ *(NMI|LOC)$'; lsirq -S -n -o IRQ | sort; lsirq | sed -n '1s/  */ /gp'; lsirq -S -o IRQ,NAME | sed 's/  */ /g' | sort\nfor o in '-o x' '-s x' '-t x' '-C x' -x '-J -P' '-o' '-t 99999999999 -S -n'; do t lsirq $o; done\n"
+    },
+    {
+      "id": "cpu-lists",
+      "kind": "parity",
+      "purpose": "Lists of processors, also with numbers that are too large.",
+      "requires": [
+        "lsirq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor c in 0-0:2 0-5:0 5-1 \"\" , 0, ,0 a 0-x 0-3:x 0x1 \" 0\" \"0 \" 99999999999999999999; do echo \"== $c\"; lsirq -S -C \"$c\" -n -o IRQ -s irq > o 2>&1; echo \"rc=$?\"; head -1 o; done\nfor c in 99999 70000-70001; do lsirq -S -C $c -n -o IRQ,TOTAL -s irq | sort -u; done; lsirq -S -C 1-5:9223372036854775807 > /dev/null; echo \"rc=$?\"\n"
     }
   ]
 }

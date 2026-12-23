@@ -24,23 +24,22 @@ lo_select (struct bos_columns *s, const char *list, const struct lo_col *all, in
     const char *names[TT_COLUMNS];
     for (int i = 0; i < n; i++)
         names[i] = all[i].name;
-    /* An empty list, or one that starts with a comma, ends the command
-       without a word. */
-    const char *first = *list == '+' ? list + 1 : list;
-    if (!*first || *first == ',')
-        return -1;
-    size_t length = strlen (list);
-    if (list[length - 1] == ',') {
-        /* The last name is taken with the comma, if the others are known. */
-        size_t last = length - 1;
-        while (last && list[last - 1] != ',')
-            last--;
-        char *before = strndup (list, last ? last - 1 : 0);
-        int bad = last > 1 && bos_select_columns (s, before, names, n);
-        free (before);
-        if (!bad)
-            builtin_error ("unknown column: %s", list + last);
-        return -1;
+    for (const char *p = *list == '+' ? list + 1 : list;;) {
+        /* An empty name ends the command without a word, but a comma at the
+           end belongs to the name before it. */
+        size_t length = strcspn (p, ",");
+        int i = 0;
+        if (!length && (!*p || p[1]))
+            return -1;
+        while (i < n && (strlen (names[i]) != length || strncasecmp (p, names[i], length)))
+            i++;
+        if (i == n || (p[length] && !p[length + 1])) {
+            builtin_error ("unknown column: %s", p);
+            return -1;
+        }
+        if (!p[length])
+            break;
+        p += length + 1;
     }
     if (bos_select_columns (s, list, names, n))
         return -1;

@@ -52,6 +52,7 @@ li_cpus (const char *s, unsigned char **set)
         long a, b, step = 1;
         if (!isdigit ((unsigned char) *s))
             return -1;
+        errno = 0;
         a = b = strtol (s, &end, 10);
         if (*end == '-') {
             if (!isdigit ((unsigned char) end[1]))
@@ -63,11 +64,13 @@ li_cpus (const char *s, unsigned char **set)
                 step = strtol (end + 1, &end, 10);
             }
         }
-        if (a > b || step < 1 || (*end && *end != ','))
+        if (errno || a > b || step < 1 || (*end && *end != ','))
             return -1;
         /* More CPUs than a kernel can have. */
         if (b >= 1 << 16)
             b = (1 << 16) - 1;
+        if (step > b)
+            step = b + 1;
         if (b >= size) {
             *set = xrealloc (*set, (size_t) b + 1);
             memset (*set + size, 0, (size_t) (b + 1 - size));
