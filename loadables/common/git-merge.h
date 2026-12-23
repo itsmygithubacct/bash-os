@@ -448,8 +448,8 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
                 status = GIT_EXIT_FATAL;
             printf ("Squash commit -- not updating HEAD\n");
             if (conflicts) git_merge_leave (ctx, NULL, "", 0, paths, n_paths);
-            else {
-                git_merge_done (ctx, 1);
+            git_merge_done (ctx, 1);
+            if (!conflicts) {
                 fprintf (stderr, "Automatic merge went well; stopped before committing as "
                                  "requested\n");
             }
@@ -670,6 +670,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
                          into ? into : state.branch ? state.branch : "HEAD");
         /* The reflog and the conflict markers have the name as it was given. */
         const char *shown = strcmp (name, "FETCH_HEAD") ? name : label;
+        git_hook_action = git_merge_action (shown);
         if (!messages) {
             git_text_printf (&text, "%s\n", subject);
             char tagged[41];

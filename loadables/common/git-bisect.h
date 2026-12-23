@@ -475,7 +475,7 @@ git_bisect_checkout (git_context *ctx, const char *commit)
     struct git_state state;
     git_index_locks = 1;
     if (git_state_load (ctx, &state) < 0) return -1;
-    int rc = git_switch_to (ctx, &state, commit, 1, 0);
+    int rc = git_switched (ctx, &state, git_switch_to (ctx, &state, commit, 1, 0));
     git_state_release (&state);
     return rc ? -1 : 0;
 }
@@ -811,7 +811,7 @@ git_bisect_back (git_context *ctx, const char *target)
 {
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return -1;
-    int rc = git_switch_to_saying (ctx, &state, target, 0, 0, 1);
+    int rc = git_switched (ctx, &state, git_switch_to_saying (ctx, &state, target, 0, 0, 1));
     git_state_release (&state);
     fflush (stdout);
     return rc;
@@ -1189,6 +1189,30 @@ git_bisect_view (struct git_bisect *state, WORD_LIST *args)
     return rc;
 }
 
+/* A verdict of `git bisect run`: what it prints comes when it is done, behind
+   what the checkout and its hook have to say. */
+static int
+git_bisect_told (struct git_bisect *state, const char *verdict)
+{
+    fflush (stdout);
+    FILE *kept = tmpfile ();
+    int out = kept ? fcntl (1, F_DUPFD_CLOEXEC, 10) : -1;
+    if (out >= 0) dup2 (fileno (kept), 1);
+    int rc = git_bisect_judge (state, verdict, NULL);
+    fflush (stdout);
+    if (out >= 0) {
+        char text[4096];
+        size_t n;
+        dup2 (out, 1);
+        close (out);
+        rewind (kept);
+        while ((n = fread (text, 1, sizeof text, kept)) > 0) fwrite (text, 1, n, stdout);
+        fflush (stdout);
+    }
+    if (kept) fclose (kept);
+    return rc;
+}
+
 /* Test one commit after the other by a command, until the answer is found. */
 static int
 git_bisect_run (git_context *ctx, struct git_bisect *state, WORD_LIST *words)
@@ -1213,8 +1237,7 @@ git_bisect_run (git_context *ctx, struct git_bisect *state, WORD_LIST *words)
             break;
         }
         const char *verdict = status == 125 ? "skip" : status ? state->bad_term : state->good_term;
-        rc = git_bisect_judge (state, verdict, NULL);
-        fflush (stdout);
+        rc = git_bisect_told (state, verdict);
         if (git_bisect_end == GIT_BISECT_SKIPPED) {
             git_bisect_error ("bisect run cannot continue any more");
             rc = 2;

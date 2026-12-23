@@ -535,7 +535,7 @@ git_revert_message (git_context *ctx, const struct git_pick *pick,
 {
     size_t room = strlen (picked->message) + 2;
     char *subject = xmalloc (room), name[64];
-    git_subject (picked, subject, room);
+    git_first_line (picked, subject, room);
     snprintf (name, sizeof name, "%s", picked->id);
     if (pick->reference)
         git_text_put (text, "# *** SAY WHY WE ARE REVERTING ON THE TITLE LINE ***\n\n");
@@ -678,7 +678,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
 
     /* Forwards, the commit's own tree is what is wanted; backwards, its
        parent's is, and the commit itself is what both are held against. */
-    git_subject (&picked, subject, sizeof subject);
+    git_first_line (&picked, subject, sizeof subject);
     git_abbrev (ctx, target, GIT_ABBREV, abbreviated, sizeof abbreviated);
     if (pick->reverting && !*parent) snprintf (label, sizeof label, "(empty tree)");
     else snprintf (label, sizeof label, "%s%s (%s)", pick->reverting ? "parent of " : "",

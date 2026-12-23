@@ -1370,6 +1370,13 @@ where the submodule stays, or stops before it changes anything where something
 else is to go there; Git overwrites the file when the submodule changes. `stash`
 takes such a file along when there is something else to stash.
 
+A submodule gives way to a file when nothing is lost with its folder: it is at
+the commit the index has, without changes or files of its own, and its
+repository is in `.git/modules`, where it stays. Otherwise the command stops
+before it writes anything, also `checkout -f` and `reset --hard`; Git removes
+the folder with all that is in it. Ignored files count for nothing, as in
+`git rm`.
+
 A file is not moved into the folder of a submodule; Git does that and drops
 the submodule from the index.
 
@@ -1959,8 +1966,27 @@ hint.
 and `post-commit`; `git am` runs `applypatch-msg`, `pre-applypatch` and
 `post-applypatch`. `--no-verify` of `merge` and `am` leaves out those that
 may refuse, except `prepare-commit-msg`. `git push` runs `pre-push`, and
-`git receive-pack` its own. Not run yet are `pre-rebase`, `post-checkout`
-and those of the commits a rebase makes.
+`git receive-pack` its own.
+
+`git rebase`, and `git pull --rebase`, run `pre-rebase` with what the branch
+is put on, and with the branch when it was named, before anything moves; a
+refusal ends the rebase and `--no-verify` leaves the hook out. Then come
+`post-checkout` for the start, the hooks of each commit, and at the end
+`post-rewrite rebase`, which reads the old and the new name of every commit.
+A commit that is taken over runs `prepare-commit-msg` and `post-commit`, one
+that `reword` asks for also `pre-commit` and `commit-msg`. When one of them
+refuses, the rebase stops there and `git rebase --continue` goes on. A commit
+that needs nothing but a step forward runs none. A run of `squash` and
+`fixup` asks for its message once, at its end.
+
+`git checkout`, `switch`, `restore`, `worktree add` and `clone` run
+`post-checkout` when they are done, with the commit `HEAD` was at, the one it
+is at, and 1, or 0 where only files were taken. So do `git bisect`,
+`stash branch` and `submodule` for the checkouts they make. The hook cannot
+undo anything, but the command leaves with an error when it does.
+
+A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
+the `.git` folder it is started beside.
 
 ## Pathspecs
 
