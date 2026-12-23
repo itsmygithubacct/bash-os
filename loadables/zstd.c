@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "loadables.h"
+#include "temp-output.h"
 
 extern char *this_command_name;
 
@@ -1169,7 +1170,7 @@ zs_out_open (struct zs_out *out, const struct zs_opts *o)
     }
   else if (errno == ENOENT) zs_follow_dangling (out->name, sizeof out->name);
   snprintf (out->temp, sizeof out->temp, "%s.tmp.XXXXXX", out->name);
-  out->fd = mkstemp (out->temp);
+  out->fd = bos_temp_open (out->temp);
   if (out->fd < 0) { out->temp[0] = 0; ZS_ERR ("%s: %s\n", out->name, strerror (errno)); return -1; }
   return 0;
 }
@@ -1205,6 +1206,7 @@ zs_out_commit (struct zs_out *out, const struct stat *src)
   if (!out->replace && unlink (out->temp) < 0)
     { builtin_error ("%s: temporary file cleanup: %s", out->name, strerror (errno)); return -1; }
   out->temp[0] = 0;
+  bos_temp_done ();
   return 0;
 }
 
@@ -1213,7 +1215,11 @@ static void
 zs_out_drop (struct zs_out *out)
 {
   if (out->fd >= 0) close (out->fd);
-  if (out->temp[0]) unlink (out->temp);
+  if (out->temp[0])
+    {
+      unlink (out->temp);
+      bos_temp_done ();
+    }
 }
 
 /* Open one input, with zstd's messages. Returns its descriptor or -1. */

@@ -905,6 +905,16 @@
       "script": "printf 'pause\\n' | /usr/bin/zstd -qc --format=lz4 > input\nprintf 'ABC\\n' > keys\n{ zstd -dpc input; cat; } < keys\nzstd -dp0c input\nzstd -p1Kdc input\nzstd -tqp input < /dev/null\nzstd -tdc input\nzstd -dcp missing < /dev/null",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "input-kept-when-output-fails",
+      "kind": "contract",
+      "purpose": "With --rm the input stays when the output cannot be written.",
+      "requires": [],
+      "script": "set +e; umask 022\nseq 40000 > a; seq 20000 > b; zstd -q b; cp b.zst c; rm b\n(trap '' XFSZ; ulimit -f 4; zstd -q --rm a 2>/dev/null; echo \"rc=$((!!$?))\"; zstd -dq --rm b.zst 2>/dev/null; echo \"rc=$((!!$?))\")\n[[ $(tail -n 1 a) == 40000 ]] && cmp b.zst c && echo inputs whole\nexit 0",
+      "expected_status": 0,
+      "stdout": "rc=1\nrc=1\ninputs whole\n",
+      "stderr": "empty"
     }
   ]
 }
