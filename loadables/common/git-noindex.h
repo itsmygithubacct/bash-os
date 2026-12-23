@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* git diff between two files or folders that no index has to know: outside of
    a repository, or with --no-index. */
 
