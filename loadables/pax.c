@@ -3157,7 +3157,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 errno = 0;
                 if(fflush(stdout) || ferror(stdout)) werr = errno ? errno : EIO;
             }
-            if(werr == EPIPE && options->tar_mode){
+            if(werr == EPIPE && options->tar_mode && !bashos_pax_pipe_ignored()){
                 clearerr(stdout);
                 free(smap.v); pax_meta_free(&eff);
                 rc = 141;
@@ -5666,6 +5666,21 @@ static int pax_gzclose(void *cookie){
 }
 /* pax -j: the archive through libbz2 instead of gzip. */
 static int pax_use_bzip2;
+int bashos_pax_pipe_ignored(void){
+    struct sigaction now;
+    return !sigaction(SIGPIPE, NULL, &now) && now.sa_handler == SIG_IGN;
+}
+
+/* A write of the (de)compressor failed. tar's is a program of its own, which
+   a closed pipe ends. */
+static void pax_filter_failed(void){
+    if(errno != EPIPE) builtin_error("write: %s", strerror(errno));
+    else {
+        builtin_error("Child returned status 141");
+        builtin_error("Error is not recoverable: exiting now");
+    }
+}
+
 static int pax_write_all(int fd, const char *buf, size_t n){
     while(n){
         ssize_t w = write(fd, buf, n);
@@ -5863,7 +5878,7 @@ int bashos_pax_zstd(int in, int out, int encode){
                 rem = ZSTD_compressStream2(cctx, &output, &input, how);
                 if(ZSTD_isError(rem)){ builtin_error("zstd archive: I/O error"); rc = -1; break; }
                 if(output.pos && pax_write_all(out, (char *)outbuf, output.pos) < 0){
-                    builtin_error("write: %s", strerror(errno)); rc = -1; break;
+                    pax_filter_failed(); rc = -1; break;
                 }
             } while(!rc && (how == ZSTD_e_end ? rem != 0 : input.pos < input.size));
             if(rc || n == 0) break;
@@ -5887,7 +5902,7 @@ int bashos_pax_zstd(int in, int out, int encode){
             hint = ZSTD_decompressStream(dctx, &output, &input);
             if(ZSTD_isError(hint)){ builtin_error("zstd archive: data is corrupt"); rc = -1; break; }
             if(output.pos && pax_write_all(out, (char *)outbuf, output.pos) < 0){
-                builtin_error("write: %s", strerror(errno)); rc = -1; break;
+                pax_filter_failed(); rc = -1; break;
             }
             if(input.pos == before && output.pos == 0){
                 builtin_error("zstd archive: data is corrupt"); rc = -1; break;
@@ -5925,7 +5940,7 @@ int bashos_pax_xz(int in, int out, int encode){
         lzma_ret ret = lzma_code(&strm, action);
         size_t produced = sizeof outbuf - strm.avail_out;
         if(produced && pax_write_all(out, (char *)outbuf, produced) < 0){
-            builtin_error("write: %s", strerror(errno)); rc = -1; break;
+            pax_filter_failed(); rc = -1; break;
         }
         if(ret == LZMA_STREAM_END) break;
         if(ret != LZMA_OK){
@@ -5954,7 +5969,7 @@ int bashos_pax_bzip2(int in, int out, int encode){
         if(n < 0 || (!encode && ferror(z))) rc = -1;
         if(n <= 0) break;
         if(encode ? fwrite(buf, 1, (size_t)n, z) != (size_t)n : pax_write_all(out, buf, (size_t)n) < 0){
-            builtin_error("write: %s", strerror(errno)); rc = -1; break;
+            pax_filter_failed(); rc = -1; break;
         }
         if(rc) break;
     }
@@ -6402,7 +6417,7 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
         rc = 1;
     }
     if(tar_check && counted.err){
-        if(counted.err == EPIPE){ clearerr(stdout); return 141; }
+        if(counted.err == EPIPE && !bashos_pax_pipe_ignored()){ clearerr(stdout); return 141; }
         builtin_error("%s: Cannot write: %s", archive ? archive : "-", strerror(counted.err));
         builtin_error("Error is not recoverable: exiting now");
         if(real == stdout) clearerr(stdout);

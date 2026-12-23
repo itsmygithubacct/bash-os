@@ -257,13 +257,9 @@ bm_wait (int fd, short events)
 {
     for (;;) {
         struct pollfd p = { .fd = fd, .events = events };
-        QUIT;
-        int ready = poll (&p, 1, -1);
-        int poll_errno = errno;
-        QUIT;
-        errno = poll_errno;
+        int ready = bl_poll_checked (&p, -1, bm_check_interrupt);
         if (ready > 0) return 0;
-        if (ready < 0 && poll_errno == EINTR) continue;
+        if (ready < 0 && errno == EINTR) continue;
         return -1;
     }
 }

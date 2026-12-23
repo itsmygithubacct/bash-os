@@ -88,6 +88,27 @@ bl_sigint (int sig)
     bl_intr = 1;
 }
 
+/* poll (2) that a SIGINT ends also when it comes between the look at bl_intr
+   and the wait. */
+static int
+bl_poll (struct pollfd *pfd, nfds_t n, int ms)
+{
+    sigset_t held, mask;
+    struct timespec left = { ms / 1000, ms % 1000 * 1000000L };
+    sigemptyset (&held);
+    sigaddset (&held, SIGINT);
+    sigprocmask (SIG_BLOCK, &held, &mask);
+    int ready = -1, error = EINTR;
+    if (!bl_intr)
+    {
+        ready = ppoll (pfd, n, ms < 0 ? NULL : &left, &mask);
+        error = errno;
+    }
+    sigprocmask (SIG_SETMASK, &mask, NULL);
+    errno = error;
+    return ready;
+}
+
 static void
 bl_intr_check (void)
 {
@@ -433,7 +454,7 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
         }
         else if (wait_ms < 0)
             timeout = said ? -1 : BL_FILL_GRACE;
-        int ready = poll (pfd, tty >= 0 ? 2 : 1, timeout);
+        int ready = bl_poll (pfd, tty >= 0 ? 2 : 1, timeout);
         waited = bl_intr;
         if (ready < 0)
         {
@@ -522,13 +543,16 @@ bl_pending_drain (void)
     int rc = 0;
     for (;;)
     {
+        /* The interrupt ends the wait for input, not a read that has begun. */
+        struct pollfd more = { .fd = bl_pending_fd, .events = POLLIN };
+        if (bl_poll (&more, 1, -1) < 0 && errno == EINTR) { if (bl_intr) break; continue; }
         ssize_t got = read (bl_pending_fd, buf, sizeof buf);
         if (got < 0 && errno == EINTR) { if (bl_intr) break; continue; }
         if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
         {
             /* A non-blocking input: wait for more of it. */
             struct pollfd pfd = { .fd = bl_pending_fd, .events = POLLIN };
-            if (poll (&pfd, 1, -1) < 0 && errno != EINTR) { rc = -1; break; }
+            if (bl_poll (&pfd, 1, -1) < 0 && errno != EINTR) { rc = -1; break; }
             continue;
         }
         if (got < 0) { rc = -1; break; }
@@ -5568,7 +5592,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         {
             struct pollfd pfd[2] = { { .fd = tty, .events = POLLIN },
                                      { .fd = waiting || follow ? bl_pending_fd : -1, .events = POLLIN } };
-            int ready = poll (pfd, 2, 100);
+            int ready = bl_poll (pfd, 2, 100);
             if (waiting && !said && ready == 0)
             {
                 if (!bl_quiet_left ())

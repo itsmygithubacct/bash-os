@@ -84,6 +84,13 @@ int bl_read_key (int fd);
  * decoder installs no signal handlers and retains its existing time budgets. */
 int bl_read_key_checked (int fd, void (*check) (void));
 
+/* poll (2) for a caller with a CHECK for signals that its handlers note. The
+ * signals are held back from the check until the wait has begun: one that
+ * came in between would only be seen after the next key. A CHECK that leaves
+ * by a jump restores the signal mask itself. */
+struct pollfd;
+int bl_poll_checked (struct pollfd *p, int ms, void (*check) (void));
+
 /* Push back one byte so the next bl_read_key call returns it (post-
  * ESC peek/restore). Only one byte of state. */
 void bl_pushback (unsigned char b);

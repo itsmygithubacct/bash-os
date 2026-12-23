@@ -1951,7 +1951,7 @@ mk_main (int argc, char **argv)
     uint64_t device = 0;
     int c, mk_typed = 0, version = 0, created = 0, given_ratio;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     setvbuf (stderr, NULL, _IOLBF, BUFSIZ);
     mk.journal_size = mk.fast_size = -1;
     mk.discard = 1;

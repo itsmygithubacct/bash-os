@@ -10,6 +10,13 @@
 # signals only itself or its own child. Core files are disabled. A private
 # directory holds the links and shims. Nothing outside it is changed.
 set -u
+# Started with SIGQUIT ignored (in the background): once more with the default.
+while read -r k v; do
+  if [[ $k == SigIgn: ]] && (( 0x$v >> 2 & 1 )) && [[ ${1-} != again ]]; then
+    exec env --default-signal=QUIT bash "$0" again "$@"
+  fi
+done < /proc/$$/status
+[[ ${1-} == again ]] && shift
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BX=$(readlink -f "${1:-$HERE/out/bash}")
 [[ -x $BX ]] || { printf 'exec-sigquit: missing %s\n' "$BX" >&2; exit 1; }
@@ -63,6 +70,20 @@ check 'plain builtin in bash keeps the ignore' $'1\nrc=0' "$d/bin/bash" -c \
   "builtin cat /proc/self/status > st; { $sigign; } < st"
 check 'timeout -s QUIT stops a shim builtin' 'rc=124' "$d/bin/bash" -c \
   "timeout -k 2 -s QUIT 0.3 $d/shim/sleep 5"
+
+# A built-in tool run by name has the default too, and SIGQUIT ends the tool
+# and not the script. The helper waits until the tool is there.
+check 'tool by name drops the shell ignore' $'0\nrc=0' "$d/bin/bash" -c \
+  "cat /proc/self/status > st; { $sigign; } < st"
+check 'tool by name keeps an ignore from entry' $'1\nrc=0' "$d/bin/bash" -c \
+  "trap '' QUIT; \"\$BASH\" -c 'cat /proc/self/status > st; :'; { $sigign; } < st"
+check 'the shell ignores SIGQUIT again after the tool' $'survived\nrc=0' "$d/bin/bash" -c "cat < /dev/null; $quit"
+mkfifo "$d/never"
+at='at () { while read -r k v; do [[ $k == SigCgt: ]] && (( 0x$v >> 2 & 1 )) && return; done < /proc/$$/status; return 1; }; '
+for tool in 'sleep 60' 'cat never' 'sort never' 'wc never' 'grep x never' 'tail -f never'; do
+  check "SIGQUIT ends $tool, not the script" $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "exec 9<>never; $at { until at; do :; done; kill -QUIT \$\$; } & $tool; echo \$?; wait; echo next"
+done
 
 printf 'exec-sigquit: %s passed, %s failed\n' "$pass" "$failc"
 [[ $failc == 0 ]]

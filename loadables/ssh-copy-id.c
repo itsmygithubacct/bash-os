@@ -150,7 +150,7 @@ ci_run (char **argv, const char *input, int take, struct ci_text *out, int quiet
     }
     if (input && !(writer = fork ())) {
         /* A process of its own, so that neither side waits for the other. */
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         close (in[0]);
         for (int i = 0; i < 2; i++)
             if (back[i] >= 0)

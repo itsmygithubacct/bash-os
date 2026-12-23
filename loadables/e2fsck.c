@@ -5843,7 +5843,7 @@ ck_main (int argc, char **argv)
     size_t clusters;
     int r, given;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     setvbuf (stderr, NULL, _IOLBF, BUFSIZ);
     ck_program = name;
     for (int i = argc - 1; i > 0; i--)

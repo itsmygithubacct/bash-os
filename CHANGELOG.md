@@ -3,6 +3,14 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.9 — unreleased
+
+### Fixed
+
+- An ignored `SIGPIPE` (`trap '' PIPE`) stays ignored in `tar`, `apt-cache`, `lsmod`, `kmod`, `modinfo`, `depmod`, `dumpe2fs`, `tune2fs`, `e2fsck`, `e2label`, `mke2fs`, `filefrag`, `chage` and other commands. `tar` reports `Cannot write: Broken pipe` and ends with 2, as on Debian; it ended with 141 and no message.
+- A tool built into bash-os and run by name no longer has `SIGQUIT` ignored: `^\` ends the tool with status 131, and the script goes on, as with a program of Debian. What was ignored when bash started stays ignored.
+- `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:

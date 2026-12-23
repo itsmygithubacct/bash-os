@@ -361,7 +361,7 @@ de_main (int argc, char **argv)
     uint32_t blocksize = 0;
     const char *wrong;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     fputs ("dumpe2fs " XF_VERSION "\n", stderr);
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
@@ -453,8 +453,7 @@ de_main (int argc, char **argv)
         status = 152;
     if (de_damaged && !mmp)
         puts ("*** Run e2fsck now!\n");
-    if (fflush (stdout) || ferror (stdout))
-        status = 1;
+    fflush (stdout);                    /* a failed write does not count */
     _exit (status);
 }
 

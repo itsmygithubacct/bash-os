@@ -516,7 +516,7 @@ fk_start (struct fk_fs *fs, int alone)
 
             signal (SIGINT, SIG_DFL);
             signal (SIGTERM, SIG_DFL);
-            signal (SIGPIPE, SIG_DFL);
+            bos_pipe_as_given ();
             bos_run_program (run->type, words, NULL);
             bos_exec_program (run->type, words, environ, 1);
             fk_warn ("error %d (%s) while executing %s for %s", errno, strerror (errno), run->type, device);

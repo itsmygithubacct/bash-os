@@ -378,7 +378,7 @@ ap_main (int argc, char **argv)
         { "symbolic", BOS_NO_ARG, 'N' },
         { NULL, 0, 0 }
     };
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     ap_hardware = nt_hardware_named ("ether");
     ap_hardware_set = ap_numeric = ap_verbose = ap_from_device = 0;
     *ap_device = '\0';

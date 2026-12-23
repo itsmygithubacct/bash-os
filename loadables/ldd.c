@@ -150,7 +150,7 @@ ldd_load (const char *loader, const char *option, const char *file, int trace)
     if (!pid) {
         extern char **environ;
         environ = export_env;
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         if (trace) {
             size_t count = 0, k = 0;
             while (environ[count])

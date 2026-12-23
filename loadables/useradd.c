@@ -48,7 +48,7 @@ ac_main (int argc, char **argv)
         { "chsh", ac_chsh }, { "chfn", ac_chfn }
     };
     (void) argc, (void) argv;
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     umask (077);
     for (size_t i = 0; i < sizeof commands / sizeof *commands; i++)
         if (!strcmp (commands[i].name, ac_prog))

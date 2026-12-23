@@ -445,6 +445,11 @@ done
 # ends and before a fork, and lost when a signal ends it.
 patch -p0 -s < "$HERE/patches/utility-stdout-buffer.patch" >>"$LOG" 2>&1 \
   || die "utility-stdout-buffer.patch did not apply (see $LOG)"
+# SIGQUIT ends a builtin that stands in for a program, not the script that
+# runs it and not nothing at all: bash itself ignores the signal, a program
+# started from it does not.
+patch -p0 -s < "$HERE/patches/utility-quit.patch" >>"$LOG" 2>&1 \
+  || die "utility-quit.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

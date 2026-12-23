@@ -10,6 +10,9 @@
 /* The output for messages, if gzip itself writes it. */
 static const char *bgz_out_name;
 
+/* tar -z: the compressor is a program of its own, which a closed pipe ends. */
+static int bgz_as_child;
+
 static int bgz_write(int fd, const unsigned char *p, size_t len)
 {
     if (fd < 0) return 0; /* gzip -t */
@@ -18,6 +21,11 @@ static int bgz_write(int fd, const unsigned char *p, size_t len)
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             int failed = n ? errno : EIO;
+            if (bgz_as_child && failed == EPIPE) {
+                builtin_error("Child returned status 141");
+                builtin_error("Error is not recoverable: exiting now");
+                return 1;
+            }
             if (bgz_out_name) fputc('\n', stderr);
             builtin_error("%s: %s", bgz_out_name ? bgz_out_name : "write", strerror(failed));
             return 1;

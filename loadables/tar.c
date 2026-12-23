@@ -2581,6 +2581,7 @@ static int tar_run(WORD_LIST *list)
         }
         if (!lost && (zip || compress_program)) {
             int whole = fileno(temporary);
+            bgz_as_child = 1;
             if (fseek(temporary, 0, SEEK_SET) ||
                 (compress_program ? bashos_pax_program(whole, fileno(stream), compress_program, 0) :
                  zip == 'j' ? bashos_pax_bzip2(whole, fileno(stream), 1) :
@@ -2685,8 +2686,9 @@ edit_error:
     goto done;
 write_failed:
     if (volume.failed) { rc = 2; goto done; }       /* it has said why */
-    /* A closed pipe uses the SIGPIPE status without a diagnostic. */
-    if (tally.err == EPIPE) {
+    /* A closed pipe uses the SIGPIPE status without a diagnostic, unless the
+       script ignores the signal. */
+    if (tally.err == EPIPE && !bashos_pax_pipe_ignored()) {
         clearerr(stdout);
         rc = 141;
         goto done;

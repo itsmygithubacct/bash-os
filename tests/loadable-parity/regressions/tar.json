@@ -2045,6 +2045,20 @@
       "stdout": "tar: Cannot use multi-volume compressed archives\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: Cannot verify multi-volume archives\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: GNU features wanted on incompatible archive format\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: Volume length cannot be less than record size\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: x: Invalid tape length\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: Multiple archive files require '-M' option\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\nrc:0\nb\nrc:0\nrc:0\nb\nb\nrc:0\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "closed_pipe_ignored",
+      "kind": "parity",
+      "purpose": "Where the script ignores SIGPIPE, an archive or a member for a pipe that nobody reads is an error that tar reports; it does not end as by the signal.",
+      "requires": [
+        "tar",
+        "seq",
+        "mkfifo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nseq 30000 > log; echo b > b\ntar -cf a.tar log b\ntar -czf a.tgz log\nmkfifo end\nexec 4<> end 5> end 4>&-\nrm end\ntrap '' PIPE\nfor args in '-cf - log' '-czf - log' '-cvf - log' '-xOf a.tar' '-xOf a.tar b' '-xzOf a.tgz'; do\n  echo \"## $args\"\n  tar $args 2>&1 >&5 && echo 0 || echo $?\ndone\nrm a.tar a.tgz"
     }
   ]
 }
