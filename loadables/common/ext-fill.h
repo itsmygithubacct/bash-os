@@ -151,7 +151,8 @@ xq_count (struct xw *w, int kind, struct xq *q)
             continue;
         }
         if (!xf_bit (xw_inode_map (w, (i - 1) / x->group_inodes), (i - 1) % x->group_inodes) || i == xf_g32 (x->sb + SB_PROJECT_QUOTA)
-            || i == xf_g32 (x->sb + SB_ORPHAN_FILE) || xf_inode (x, i, inode) || xf_g16 (inode + 26) == 0)
+            || i == xf_g32 (x->sb + SB_ORPHAN_FILE) || xf_inode (x, i, inode) || xf_g16 (inode + 26) == 0
+            || xf_g32 (inode + 32) & 0x200000)  /* holds an attribute of another one */
             continue;
         id = kind == 0 ? xf_g16 (inode + 2) | xf_g16 (inode + 120) << 16 : kind == 1 ? xf_g16 (inode + 24) | xf_g16 (inode + 122) << 16
              : x->inode_size > 128 && xf_g16 (inode + 128) >= 32 ? xf_g32 (inode + 156) : 0;

@@ -679,6 +679,8 @@ xf_file_block (const struct xf *x, const unsigned char *inode, uint64_t want)
     unsigned char *block = NULL;
     uint64_t at = 0, per = x->bs / 4, span = 1;
 
+    if (xf_g32 (inode + 32) & 0x10000000)       /* the contents are here, not a map */
+        return 0;
     if (xf_g32 (inode + 32) & 0x80000)          /* extents */
     {
         const unsigned char *node = map;
