@@ -33,7 +33,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nsleep 5 & p=$!; for t in -1 -0.5 inf nan 1e19 1e30 1e-9 0x1p-6 1x \"\"; do echo \"== $t\"; waitpid -v -t \"$t\" $p 2>&1; echo \"rc=$?\"; done; kill $p\nt waitpid -c 2147483648 1; t waitpid -c 9223372036854775807 1; t waitpid -c 9223372036854775808 1; t waitpid 2147483648; t waitpid 4294967297; t waitpid -e 99999999; t waitpid -t -1 99999999\n"
+      "script": "set +e; set +o pipefail\nexport LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nsleep 5 & p=$!; for t in -1 -0.5 inf nan 1e19 1e30 1e-9 0x1p-6 1x \"\"; do echo \"== $t\"; waitpid -v -t \"$t\" $p 2>&1; echo \"rc=$?\"; done; kill $p\nt waitpid -c 2147483648 1; t waitpid -c 9223372036854775807 1; t waitpid -c 9223372036854775808 1; t waitpid 2147483648; t waitpid 4294967297; t waitpid -e 99999999; t waitpid -t -1 99999999\n"
     }
   ]
 }

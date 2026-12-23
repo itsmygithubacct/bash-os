@@ -32,7 +32,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nyes apple | head -c 3000000 > f; mkfifo p\n( exec 3< p; sleep 0.3; : > f; cat <&3 > /dev/null ) &\n{ look a f > p; echo \"rc=$?\"; } 2> /dev/null; wait; echo on\n"
+      "script": "set +e; set +o pipefail\nexport LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nyes apple | head -c 3000000 > f; mkfifo p\n( exec 3< p; sleep 0.3; : > f; cat <&3 > /dev/null ) &\n{ look a f > p; echo \"rc=$?\"; } 2> /dev/null; wait; echo on\n"
     }
   ]
 }
