@@ -844,7 +844,7 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
     case 'b': git_text_put (out, git_body (commit)); return 1;
     /* The whole message, subject and body alike, as it was written. */
     case 'B': git_text_put (out, git_message_start (commit->message)); return 1;
-    case 'e': return 1;                 /* every message here is UTF-8 */
+    case 'e': git_text_put (out, commit->encoding); return 1;
     case 'm': git_text_put (out, ">"); return 1;
     case 'S':
         if (git_expand_source) git_text_put (out, git_expand_source);
@@ -1016,16 +1016,27 @@ git_mail_plain (const char *s)
     return 1;
 }
 
+/* The name of the encoding that messages are shown in. */
+static const char *
+git_mail_charset (git_context *ctx)
+{
+    const char *named = git_encoding_wanted;
+    if (!named) named = bgit_config_get (&ctx->cfg, "i18n.logoutputencoding");
+    if (!named) named = bgit_config_get (&ctx->cfg, "i18n.commitencoding");
+    return named && *named && strcmp (named, "none") ? named : "UTF-8";
+}
+
 /* TEXT as encoded words, broken before a line gets too long. A name has
    fewer characters that may stand for themselves than a subject. */
 static void
-git_mail_encode (struct git_text *out, const char *s, int name)
+git_mail_encode (git_context *ctx, struct git_text *out, const char *s, int name)
 {
-    static const char open_word[] = "=?UTF-8?q?";
+    char open_word[80];
+    int opened = snprintf (open_word, sizeof open_word, "=?%.60s?q?", git_mail_charset (ctx));
     const char *line = out->n ? strrchr (out->s, '\n') : NULL;
     size_t column = out->n - (line ? (size_t) (line + 1 - out->s) : 0);
     git_text_put (out, open_word);
-    column += sizeof open_word - 1;
+    column += (size_t) opened;
     for (size_t left = strlen (s); left;) {
         int width;
         size_t size = git_char_size (s, left, &width);
@@ -1035,7 +1046,7 @@ git_mail_encode (struct git_text *out, const char *s, int name)
         size_t takes = plain ? 1 : 3 * size;
         if (column + takes + 2 > 76) {
             git_text_printf (out, "?=\n %s", open_word);
-            column = sizeof open_word;
+            column = (size_t) opened + 1;
         }
         for (size_t i = 0; i < size; i++)
             git_text_printf (out, plain ? "%c" : "=%02X", (unsigned char) s[i]);
@@ -1049,7 +1060,7 @@ git_mail_encode (struct git_text *out, const char *s, int name)
 /* The headers of a commit sent as mail. MARK is what stands in brackets
    before the subject. */
 static void
-git_mail_headers (const struct git_commit *commit, const char *mark,
+git_mail_headers (git_context *ctx, const struct git_commit *commit, const char *mark,
                   struct git_text *out)
 {
     char date[128];
@@ -1059,7 +1070,7 @@ git_mail_headers (const struct git_commit *commit, const char *mark,
     git_format_date_mode (commit->author_date, GIT_DATE_RFC2822, date, sizeof date);
     git_text_printf (out, "From %s Mon Sep 17 00:00:00 2001\nFrom: ", commit->id);
     if (!git_mail_plain (commit->author_name))
-        git_mail_encode (out, commit->author_name, 1);
+        git_mail_encode (ctx, out, commit->author_name, 1);
     else if (strpbrk (commit->author_name, "()<>[]:;@\\,.\"")) {
         git_text_put (out, "\"");
         for (const char *p = commit->author_name; *p; p++) {
@@ -1074,7 +1085,7 @@ git_mail_headers (const struct git_commit *commit, const char *mark,
     git_text_printf (out, " <%s>\nDate: %s\nSubject: %s", commit->author_email,
                      date, mark);
     if (!*subject && out->s[out->n - 1] == ' ') out->s[--out->n] = '\0';
-    if (!git_mail_plain (subject)) git_mail_encode (out, subject, 0);
+    if (!git_mail_plain (subject)) git_mail_encode (ctx, out, subject, 0);
     else {
         /* A long subject goes on in lines that begin with a space. */
         size_t column = strlen ("Subject: ") + strlen (mark);
@@ -1094,12 +1105,12 @@ git_mail_headers (const struct git_commit *commit, const char *mark,
     }
     git_text_put (out, "\n");
     int eight_bit = 0;
-    for (const char *p = git_body (commit); *p; p++)
+    for (const char *p = commit->message; *p; p++)
         if ((unsigned char) *p >= 128) eight_bit = 1;
     if (eight_bit)
-        git_text_put (out, "MIME-Version: 1.0\n"
-                           "Content-Type: text/plain; charset=UTF-8\n"
-                           "Content-Transfer-Encoding: 8bit\n");
+        git_text_printf (out, "MIME-Version: 1.0\n"
+                              "Content-Type: text/plain; charset=%s\n"
+                              "Content-Transfer-Encoding: 8bit\n", git_mail_charset (ctx));
     git_text_put (out, "\n");
     free (subject);
 }
@@ -1226,7 +1237,7 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
         git_message_unended = !len || shown[len - 1] != '\n';
         free (shown);
     } else if (git_pretty_is_mail (pretty)) {
-        git_mail_headers (commit, "[PATCH] ", &text);
+        git_mail_headers (ctx, commit, "[PATCH] ", &text);
         size_t head = text.n;
         git_pretty_message (pretty, git_body (commit), &text);
         while (text.n > head && isspace ((unsigned char) text.s[text.n - 1]))

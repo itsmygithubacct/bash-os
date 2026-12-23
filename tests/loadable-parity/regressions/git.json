@@ -629,6 +629,76 @@
       "expected_status": 0,
       "stdout": "HEAD 0\nrefs/heads/main 0\nrefs/heads/x/y 0\nHEAD 4\nrefs/heads/main 3\nrefs/heads/x/y 1\nHEAD 0\nrefs/heads/main 3\nrefs/heads/x/y 3\nHEAD 0\nrefs/heads/main 3\nrefs/heads/x/y 0\nrefused\nHEAD 4\nrefs/heads/main 3\nrefs/heads/x/y 3\nx\n",
       "stderr": "empty"
+    },
+    {
+      "id": "line-ends",
+      "kind": "contract",
+      "purpose": "line ends in and out",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# Line ends as settings and attributes say, in and out.\nshow () { for f; do printf '%s: ' \"$f\"; od -An -c \"$f\" | tr -s ' '; done; }\nkept () { for f; do printf ':%s: ' \"$f\"; git show \":$f\" | od -An -c | tr -s ' '; done; }\ngit init -q -b main ends && cd ends\nprintf 'one\\r\\ntwo\\r\\n' > win; printf 'one\\ntwo\\n' > unix; printf 'one\\r\\ntwo\\n' > mixed\nprintf 'a\\0\\r\\n' > binary\ngit config core.autocrlf true\nfor f in win unix mixed binary; do git add \"$f\" 2>&1; done\nkept win unix mixed binary\ngit commit -qm one; rm win unix mixed binary; git checkout -q -- .; show win unix mixed binary\ngit status --short\ngit config core.safecrlf true; printf 'x\\n' > late\ngit add late 2>&1 || echo \"refused $?\"\ngit config --unset core.safecrlf; git config --unset core.autocrlf\nprintf 'crlf text eol=crlf\\nlf text eol=lf\\noff -text\\n' > .gitattributes\nfor f in crlf lf off; do printf 'p\\r\\nq\\r\\n' > \"$f\"; git add \"$f\" 2>&1; done\nkept crlf lf off\nrm crlf lf off; git checkout -q -- crlf lf off; show crlf lf off\ngit ls-files --eol crlf; git ls-files --eol lf; git ls-files --eol off",
+      "expected_status": 0,
+      "stdout": "warning: in the working copy of 'unix', LF will be replaced by CRLF the next time Git touches it\nwarning: in the working copy of 'mixed', LF will be replaced by CRLF the next time Git touches it\n:win:  o n e \\n t w o \\n\n:unix:  o n e \\n t w o \\n\n:mixed:  o n e \\n t w o \\n\n:binary:  a \\0 \\r \\n\nwin:  o n e \\r \\n t w o \\r \\n\nunix:  o n e \\r \\n t w o \\r \\n\nmixed:  o n e \\r \\n t w o \\r \\n\nbinary:  a \\0 \\r \\n\nfatal: LF would be replaced by CRLF in late\nrefused 128\nwarning: in the working copy of 'lf', CRLF will be replaced by LF the next time Git touches it\n:crlf:  p \\n q \\n\n:lf:  p \\n q \\n\n:off:  p \\r \\n q \\r \\n\ncrlf:  p \\r \\n q \\r \\n\nlf:  p \\n q \\n\noff:  p \\r \\n q \\r \\n\ni/lf    w/crlf  attr/text eol=crlf    \tcrlf\ni/lf    w/lf    attr/text eol=lf      \tlf\ni/crlf  w/crlf  attr/-text            \toff\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "update-index-paths",
+      "kind": "contract",
+      "purpose": "update-index on paths",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# update-index: one path at a time, and nothing by accident.\ngit init -q -b main update && cd update; mkdir d; echo 1 > a; echo 2 > d/b; ln -s a link\ngit update-index a 2>&1 || echo \"refused $?\"\ngit update-index --add a link; (cd d; git update-index --add b); git ls-files -s\ngit commit -qm one; echo changed > a\ngit update-index --refresh || echo \"status $?\"\ngit update-index a; git update-index --refresh; git status --short\nrm d/b; git update-index d/b 2>&1 || echo \"refused $?\"\ngit update-index --remove d/b; git ls-files\ngit update-index --force-remove a; test -e a && git ls-files\ngit update-index --add --cacheinfo 100755,$(git hash-object -w link),x; git ls-files -s x",
+      "expected_status": 0,
+      "stdout": "error: a: cannot add to the index - missing --add option?\nfatal: Unable to process path a\nrefused 128\n100644 d00491fd7e5bb6fa28c517a0bb32b8b506539d4d 0\ta\n100644 0cfbf08886fca9a91cb753ec8734c84fcbe52c9f 0\td/b\n120000 2e65efe2a145dda7ee51d1741299f848e5bf752e 0\tlink\na: needs update\nstatus 1\nM  a\nerror: d/b: does not exist and --remove not passed\nfatal: Unable to process path d/b\nrefused 128\na\nlink\nlink\n100755 5ea2ed416fbd4a4cbe227b75fe255dd7fa6bd4d6 0\tx\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "filter-process",
+      "kind": "contract",
+      "purpose": "a long-running filter process",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# One filter process for all the files of a command.\ngit init -q -b main process && cd process\ncat > ../filter.sh <<'P'\nLC_ALL=C\nget () { IFS= read -r -N 4 size || exit 0; n=$((16#$size)); word=; [ $n = 0 ] && return 1; IFS= read -r -N $((n-4)) word; return 0; }\nput () { printf '%04x%s' $((${#1}+4)) \"$1\"; }\nend () { printf 0000; }\nwhile get; do :; done\nput $'git-filter-server\\n'; put $'version=2\\n'; end\nwhile get; do :; done\nput $'capability=clean\\n'; put $'capability=smudge\\n'; end\necho start >> \"$1\"\nwhile :; do\n  what= name= data=\n  while get; do word=${word%$'\\n'}; case $word in command=*) what=${word#*=};; pathname=*) name=${word#*=};; ref=*) echo \"$word\" >> \"$1\";; esac; done\n  while get; do data+=$word; done\n  echo \"$what $name\" >> \"$1\"\n  case $name in bad*) put $'status=error\\n'; end; continue;; esac\n  case $what in clean) data=${data^^};; *) data=${data,,};; esac\n  put $'status=success\\n'; end; put \"$data\"; end; end\ndone\nP\nlog=$PWD/../log; said () { cat \"$log\"; rm -f \"$log\"; }\nprintf '*.s filter=up\\n' > .gitattributes; git add .gitattributes\ngit config filter.up.process \"command -v bash > ../null && exec bash ../filter.sh '$log'; set -- '$log'; . ../filter.sh\"\necho one > a.s; echo two > b.s; echo bad > bad.s; git add a.s b.s bad.s; said\ngit show :a.s; git show :b.s; git show :bad.s; git commit -qm one\ngit tag old; echo three > a.s; git commit -qam two; rm -f \"$log\"\ngit reset -q --hard old; said | grep -v clean; cat a.s\nrm a.s b.s; git checkout -q -- a.s b.s; said | grep -v clean; cat a.s b.s\ngit config filter.up.required true; echo worse > bad.s\ngit add bad.s 2>&1 || echo \"refused $?\"; git show :bad.s",
+      "expected_status": 0,
+      "stdout": "start\nclean a.s\nclean b.s\nclean bad.s\nONE\nTWO\nbad\nstart\nref=refs/tags/old\nsmudge a.s\none\nstart\nsmudge a.s\nsmudge b.s\none\ntwo\nfatal: bad.s: clean filter 'up' failed\nrefused 128\nbad\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "commit-encoding",
+      "kind": "contract",
+      "purpose": "i18n.commitEncoding and log encodings",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# The encoding a commit message is in: kept, told, and turned into another.\nraw () { git cat-file commit \"$1\" | sed '1,/^committer/d' | od -An -c | tr -s ' '; }\ngit init -q -b main encodings && cd encodings; echo 1 > f; git add f\ngit config i18n.commitEncoding ISO-8859-15\nprintf '\\244 gr\\374n\\n' | git commit -q -F -; raw HEAD\ngit log --format=%s | od -An -c; git log --format='%e %s' --encoding=UTF-8\ngit log --format=%s --encoding=ISO-8859-15 | od -An -c\ngit config --unset i18n.commitEncoding; git log --format='%e %s'\necho 2 > f; git commit -q --amend --no-edit; raw HEAD\nprintf '\\244 gr\\374n\\n' | git commit -q --allow-empty -F - 2>&1; raw HEAD\nprintf 'a\\0b\\n' | git commit -q --allow-empty -F - 2>&1 || echo \"refused $?\"\ngit format-patch -1 --stdout HEAD~1 | sed -n '/^Subject/,/^$/p'\ngit format-patch -q -1 -o out HEAD~1; ls out",
+      "expected_status": 0,
+      "stdout": " e n c o d i n g I S O - 8 8 5\n 9 - 1 5 \\n \\n 244 g r 374 n \\n\n 244       g   r 374   n  \\n\nISO-8859-15 \u20ac gr\u00fcn\n 244       g   r 374   n  \\n\nISO-8859-15 \u20ac gr\u00fcn\n \\n 342 202 254 g r 303 274 n \\n\nWarning: commit message did not conform to UTF-8.\nYou may want to amend it after fixing the message, or set the config\nvariable i18n.commitEncoding to the encoding your project uses.\n \\n 302 244 g r 303 274 n \\n\nerror: a NUL byte in commit log message not allowed.\nfatal: failed to write commit object\nrefused 128\nSubject: [PATCH] =?UTF-8?q?=E2=82=AC=20gr=C3=BCn?=\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n\n0001-gr-n.patch\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "out-of-the-index",
+      "kind": "contract",
+      "purpose": "files taken out of the index, conflicts and reset",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# A file taken out of the index and still there stops a move that would remove\n# it, and a reset takes every conflict out of the index.\ngit init -q -b main moves && cd moves; echo 1 > a; echo 2 > b; git add a b; git commit -qm one\ngit checkout -q -b other; git rm -q a; git commit -qm two; git checkout -q main\ngit rm -q --cached a; echo mine > a\nfor c in \"merge -q other\" \"checkout other\" \"reset --keep other\"; do git $c 2>&1 || echo \"refused $?\"; done\ncat a; git status --short; git symbolic-ref HEAD\ngit reset -q; git checkout -q -- a\ngit checkout -q -b third; echo 3 > c; git add c; git commit -qm three; git checkout -q main\nprintf '100644 %s 2\\tb\\n' $(git rev-parse :b) > info; git rm -q --cached b; git update-index --index-info < info\ngit ls-files -s; git reset -q; git ls-files -s; git status --short",
+      "expected_status": 0,
+      "stdout": "error: The following untracked working tree files would be removed by merge:\n\ta\nPlease move or remove them before you merge.\nAborting\nrefused 1\nerror: The following untracked working tree files would be removed by checkout:\n\ta\nPlease move or remove them before you switch branches.\nAborting\nrefused 1\nerror: Untracked working tree file 'a' would be removed by merge.\nfatal: Could not reset index file to revision 'other'.\nrefused 128\nmine\nD  a\n?? a\nrefs/heads/main\n100644 d00491fd7e5bb6fa28c517a0bb32b8b506539d4d 0\ta\n100644 0cfbf08886fca9a91cb753ec8734c84fcbe52c9f 2\tb\n100644 d00491fd7e5bb6fa28c517a0bb32b8b506539d4d 0\ta\n100644 0cfbf08886fca9a91cb753ec8734c84fcbe52c9f 0\tb\n?? info\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "filter-commands",
+      "kind": "contract",
+      "purpose": "clean and smudge commands, required or not",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# Filter commands, and what happens when they fail.\ngit init -q -b main filters && cd filters\nprintf '*.s filter=up\\n' > .gitattributes; git add .gitattributes\ngit config filter.up.clean 'tr a-z A-Z'; git config filter.up.smudge 'tr A-Z a-z'\necho secret > a.s; echo plain > b; git add a.s b\ngit show :a.s; git show :b; git commit -qm one\nrm a.s; git checkout -q -- a.s; cat a.s; git status --short\necho more >> a.s; git diff a.s; git stash -q; cat a.s; git stash pop -q; cat a.s\ngit commit -qam two; git cat-file --filters HEAD:a.s\ngit config filter.up.clean false\necho third > a.s; git add a.s 2>&1 | sort -u; git show :a.s\ngit config filter.up.required true\necho fourth > a.s; git add a.s 2>&1 | sort -u || echo \"refused $?\"\ngit show :a.s; git commit -qam three 2>&1 | sort -u || echo \"refused $?\"\ngit config filter.up.clean 'tr a-z A-Z'; git add a.s; git commit -qm four\ngit config filter.up.smudge false; rm a.s\ngit checkout -- a.s 2>&1 || echo \"refused $?\"\ntest ! -e a.s && echo \"not written\"; ls .git/index.lock 2>/dev/null || echo \"no lock left\"\ngit config --unset filter.up.required; git checkout -q -- a.s 2>&1; cat a.s",
+      "expected_status": 0,
+      "stdout": "SECRET\nplain\nsecret\ndiff --git a/a.s b/a.s\nindex e97e9c7..aef96c2 100644\n--- a/a.s\n+++ b/a.s\n@@ -1 +1,2 @@\n SECRET\n+MORE\nsecret\nsecret\nmore\nsecret\nmore\nerror: external filter 'false' failed\nerror: external filter 'false' failed 1\nthird\nerror: external filter 'false' failed\nerror: external filter 'false' failed 1\nfatal: a.s: clean filter 'up' failed\nrefused 128\nthird\nerror: external filter 'false' failed\nerror: external filter 'false' failed 1\nfatal: a.s: clean filter 'up' failed\nrefused 128\nerror: external filter 'false' failed 1\nerror: external filter 'false' failed\nfatal: a.s: smudge filter up failed\nrefused 128\nnot written\nno lock left\nerror: external filter 'false' failed 1\nerror: external filter 'false' failed\nFOURTH\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ident-encoding-mode",
+      "kind": "contract",
+      "purpose": "ident, working-tree-encoding and core.fileMode",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\n# $Id$, other encodings, and modes that are not to be trusted.\ngit init -q -b main ident && cd ident\nprintf 'f ident\\nu text working-tree-encoding=UTF-16LE-BOM\\nl text working-tree-encoding=ISO-8859-1\\n' > .gitattributes\nprintf '$Id$\\n$Id: old $\\n$Id: two words $\\n' > f\nprintf '\\377\\376h\\0\\344\\0\\n\\0' > u; printf 'gr\\374n\\n' > l\ngit add .gitattributes f u l; git show :f; git show :u; git show :l\ngit commit -qm one; rm f u l; git checkout -q -- f u l\ncat f; od -An -c u; od -An -c l; git status --short\nprintf 'odd' > u; git add u 2>&1 | sort -u || echo \"refused $?\"\nrm u; git checkout -q -- u\ngit config core.fileMode false; chmod +x f; git status --short; echo new > g; chmod +x g\ngit add f g; git ls-files -s f g; git update-index --chmod=+x g; git ls-files -s g\ngit config core.fileMode true; git status --short",
+      "expected_status": 0,
+      "stdout": "$Id$\n$Id$\n$Id$\nh\u00e4\ngr\u00fcn\n$Id: 128a8d6eb62bebfab3887b37959337d5cbcbf3d4 $\n$Id: 128a8d6eb62bebfab3887b37959337d5cbcbf3d4 $\n$Id: 128a8d6eb62bebfab3887b37959337d5cbcbf3d4 $\n 377 376   h  \\0 344  \\0  \\n  \\0\n   g   r 374   n  \\n\nfatal: failed to encode 'u' from UTF-16LE-BOM to UTF-8\nrefused 128\n100644 128a8d6eb62bebfab3887b37959337d5cbcbf3d4 0\tf\n100644 3e757656cf36eca53338e520d134963a44f793f8 0\tg\n100755 3e757656cf36eca53338e520d134963a44f793f8 0\tg\n M f\nA  g\n",
+      "stderr": "empty"
     }
   ]
 }

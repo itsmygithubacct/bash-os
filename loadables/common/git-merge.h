@@ -175,8 +175,7 @@ git_merge_commit (git_context *ctx, struct git_state *state,
              state->head, theirs, author, committer, text->s);
     if (text->n && text->s[text->n - 1] != '\n') fputc ('\n', builder);
     fclose (builder);
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1, commit);
+    int rc = git_write_commit (ctx, body, body_len, commit);
     free (body);
     if (rc < 0) return GIT_EXIT_FATAL;
     char reflog[1200];

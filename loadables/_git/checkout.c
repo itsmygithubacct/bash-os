@@ -101,7 +101,7 @@ bgit_checkout_write (const char *full_path, const unsigned char *data, size_t le
         return -1;
     }
     int rc = 0;
-    if (mode == 0120000) {
+    if (mode == 0120000 && !bgit_no_symlinks) {
         char *target = malloc (len + 1);
         if (!target) { close (parent); return -1; }
         memcpy (target, data, len);
@@ -143,6 +143,11 @@ bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
     unsigned char *data = NULL;
     size_t len = 0;
     if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
+    if (type == BGIT_BLOB && bgit_convert_out && (mode & 0170000) == 0100000) {
+        /* A filter that fails leaves no file, not the one that was there. */
+        bgit_worktree_unlink (full_path);
+        bgit_convert_out (full_path, sha, 0, &data, &len);
+    }
     int rc = type == BGIT_BLOB ? bgit_checkout_write (full_path, data, len, mode) : -1;
     free (data);
     return rc;
@@ -218,8 +223,9 @@ bgit_checkout_stat (const bgit_repo *repo, bgit_index_entry *entry)
         return -1;
     struct stat st;
     if (lstat (full, &st) < 0) return -1;
+    uint32_t mode = entry->mode;
     bgit_index_entry_set_stat (entry, &st);
-    entry->mode = bgit_worktree_mode (&st);
+    entry->mode = bgit_worktree_mode_over (&st, mode);
     return 0;
 }
 
@@ -249,6 +255,7 @@ bgit_lost_release (struct bgit_lost *lost)
 {
     free (lost->changed);
     free (lost->untracked);
+    free (lost->removed);
     free (lost->directories);
     free (lost->unmerged);
     free (lost->stale);
@@ -555,7 +562,22 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             if (!wanted) continue;
             moving = 1;
         } else if (!mine) {
-            if (!wanted) continue;
+            if (!wanted) {
+                /* Taken out of the index already, and the file is still there. */
+                if (!old || reset) continue;
+                char *others = lost->untracked;
+                lost->untracked = lost->removed;
+                bgit_ignore_on_the_way (&ignore, repo, path);
+                int looked = bgit_in_the_way (repo, &ignore, path, now, n_now, lost);
+                lost->removed = lost->untracked;
+                lost->untracked = others;
+                if (looked < 0) goto out;
+                if (!lost->first && (lost->removed || lost->directories)) {
+                    lost->kind = lost->directories ? 'd' : 'r';
+                    if (!(lost->first = bgit_lost_name (lost, path))) goto out;
+                }
+                continue;
+            }
             if (!old) {
                 bgit_ignore_on_the_way (&ignore, repo, path);
                 if (bgit_in_the_way (repo, &ignore, path, now, n_now, lost) < 0)
@@ -607,6 +629,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
     for (size_t k = 0; k < n_now; k++)
         if (!bgit_entry_search (result, n_result, now[k].path))
             bgit_checkout_remove_path (repo, now[k].path);
+    if (bgit_convert_result) bgit_convert_result (repo, result, n_result);
     for (size_t k = 0; k < n_result; k++)
         if (write[k] && bgit_checkout_entry (repo, odb, &result[k]) < 0) goto out;
     bgit_index_free_entries (now, n_now);
@@ -657,6 +680,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     for (size_t i = 0; i < *n; i++)
         if (!bgit_entry_search (target, n_target, (*index)[i].path))
             bgit_checkout_remove_path (repo, (*index)[i].path);
+    if (bgit_convert_result) bgit_convert_result (repo, target, n_target);
     for (size_t i = 0; i < n_target; i++) {
         char full[4096];
         snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path);
@@ -768,6 +792,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             }
     }
 
+    if (bgit_convert_result && to_worktree) bgit_convert_result (repo, *index, *n);
     for (size_t p = 0; p < n_paths; p++) {
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {

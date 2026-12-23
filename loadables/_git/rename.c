@@ -21,6 +21,7 @@
 #include "diff.h"
 #include "odb.h"
 #include "rename.h"
+#include "worktree.h"
 #include "repo.h"
 
 /* One run of bytes as git cuts them: up to a newline, or 64 bytes. */
@@ -125,17 +126,7 @@ bgit_read_side (bgit_odb *odb, const bgit_repo *repo, const char *sha,
         return -1;
     struct stat st;
     if (lstat (full, &st) < 0) return -1;
-    if (S_ISLNK (st.st_mode)) {
-        char target[4096];
-        ssize_t got = readlink (full, target, sizeof target);
-        if (got < 0) return -1;
-        *data = malloc ((size_t) got ? (size_t) got : 1);
-        if (!*data) return -1;
-        memcpy (*data, target, (size_t) got);
-        *len = (size_t) got;
-        return 0;
-    }
-    return bgit_slurp_file (full, data, len);
+    return bgit_worktree_read (full, &st, 0, data, len);
 }
 
 static int

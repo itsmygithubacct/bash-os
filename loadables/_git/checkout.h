@@ -42,10 +42,11 @@ struct bgit_lost {
     char *changed;            /* files staged with something else */
     char *stale;              /* files that are not what is staged */
     char *untracked;          /* files the index does not hold */
+    char *removed;            /* the same, where the move takes the path away */
     char *directories;        /* directories with such files in them */
     char *unmerged;           /* paths of a merge that is not concluded */
     char *first;              /* the first of them all, by itself, and its */
-    int kind;                 /* list: 'c', 's', 'u' or 'd' */
+    int kind;                 /* list: 'c', 's', 'u', 'r' or 'd' */
 };
 /* A path that is about to be written, or else removed. */
 struct bgit_checkout_change {

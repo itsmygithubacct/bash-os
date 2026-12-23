@@ -414,6 +414,7 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
     if (bgit_config_bool (&ctx->cfg, "commit.gpgsign", 0)) {
         char *armour = NULL, *whole = NULL;
         size_t len = 0;
+        git_commit_encoded (ctx, &body.s, &body.n);
         if (git_sign_object (ctx, NULL, committer, (const unsigned char *) body.s,
                              body.n, &armour) == 0)
             whole = git_commit_signed (body.s, body.n, armour, &len);
@@ -423,8 +424,7 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
         body.s = whole;
         body.n = len;
     }
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body.s, body.n, 1, commit);
+    int rc = git_write_commit (ctx, body.s, body.n, commit);
     free (body.s);
     if (rc < 0) return GIT_EXIT_FATAL;
 

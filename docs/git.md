@@ -228,7 +228,10 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                   | --get-regexp <pattern> | --unset <key>
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
-git update-index [--add] [--remove] [--cacheinfo <mode>,<object>,<path>]
+git update-index [--add] [--remove] [--replace] [--refresh] [-q]
+                 [--really-refresh] [--unmerged] [--ignore-missing]
+                 [--force-remove] [--chmod=(+|-)x] [--verbose]
+                 [--cacheinfo <mode>,<object>,<path>]
                  [--index-info] [--] [<file>...]
 git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
                  [--eol] [--directory] [--no-empty-directory] [--deduplicate]
@@ -414,6 +417,20 @@ precedence, attribute by attribute. It also reads `core.attributesFile`,
 expands the built-in `binary` and named macros, and accepts paths on standard
 input with newline or NUL framing. `--all` prints only attributes with a
 value, and `-z` makes each output field NUL-delimited.
+
+What the attributes ask for is done wherever a file goes into the repository
+or comes out of it. Line ends follow `text` and `eol`, or `core.autocrlf` and
+`core.eol` without them, and `core.safecrlf` warns or refuses. `ident` keeps
+`$Id$` up to date, and `working-tree-encoding` stores a file as UTF-8 that lies
+in the folder as something else: UTF-16 and UTF-32 are built in, other names are
+those the C library knows. `filter` runs `filter.<name>.clean` and `.smudge`,
+or one `filter.<name>.process` for all the files of a command; a filter that
+fails stops the command when `filter.<name>.required` is set, and leaves the
+file as it is otherwise. A process is not offered to delay its answers.
+
+A commit message is stored in `i18n.commitEncoding`, whose name goes into the
+commit unless it is UTF-8, and is shown in `--encoding=`, in
+`i18n.logOutputEncoding`, or in the same.
 
 `git help` with nothing named prints what `git --help` prints: this build's
 commands, which are not git's and are not grouped as git groups them. Named
@@ -1670,8 +1687,7 @@ another way, and git rebuilds them when it wants them.
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
 at all, and neither is dumb HTTP. Reftable, partial clones, sparse
-checkouts, the split index, applying attributes and the filters that go with them
-(end-of-line conversion, LFS), `add -p` and GPG signatures — as against
+checkouts, the split index, `add -p` and GPG signatures — as against
 the ssh signatures this build does make and check — are all outside what
 this port set out to do.
 

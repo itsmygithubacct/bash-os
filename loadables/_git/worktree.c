@@ -32,17 +32,34 @@
 #include "tree.h"
 #include "worktree.h"
 
+int bgit_no_filemode, bgit_no_symlinks, bgit_convert_flags;
+void (*bgit_convert_in) (const char *, int, unsigned char **, size_t *);
+void (*bgit_convert_out) (const char *, const char *, int, unsigned char **, size_t *);
+void (*bgit_convert_result) (const bgit_repo *, const bgit_index_entry *, size_t);
+void *(*bgit_convert_enter) (const bgit_repo *, bgit_odb *, const bgit_config *);
+void (*bgit_convert_leave) (void *);
+
+uint32_t
+bgit_worktree_mode_over (const struct stat *st, uint32_t indexed)
+{
+    if (S_ISREG (st->st_mode)) {
+        if (bgit_no_symlinks && indexed == 0120000) return indexed;
+        if (bgit_no_filemode && (indexed & 0170000) == 0100000) return indexed;
+    }
+    return bgit_worktree_mode (st);
+}
+
 uint32_t
 bgit_worktree_mode (const struct stat *st)
 {
     if (S_ISLNK (st->st_mode)) return 0120000;
     if (S_ISDIR (st->st_mode)) return 040000;
-    return (st->st_mode & 0111) ? 0100755 : 0100644;
+    return (st->st_mode & 0111) && !bgit_no_filemode ? 0100755 : 0100644;
 }
 
 /* A file's content as git would store it: a symbolic link is its target. */
-static int
-bgit_worktree_read (const char *path, const struct stat *st,
+int
+bgit_worktree_read (const char *path, const struct stat *st, int flags,
                     unsigned char **out, size_t *len)
 {
     if (S_ISLNK (st->st_mode)) {
@@ -59,6 +76,8 @@ bgit_worktree_read (const char *path, const struct stat *st,
     if (fd < 0) return -1;
     int rc = bgit_slurp_fd (fd, out, len);
     close (fd);
+    if (rc == 0 && bgit_convert_in && S_ISREG (st->st_mode))
+        bgit_convert_in (path, flags | bgit_convert_flags, out, len);
     return rc;
 }
 
@@ -130,6 +149,7 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     int rc = -1;
+    void *kept = bgit_convert_enter ? bgit_convert_enter (&repo, &odb, &cfg) : NULL;
     if (bgit_status (&repo, &odb, &cfg, index, n_index,
                      have_tree ? tree : NULL, 0, 0, 0, &entries, &n) == 0) {
         for (size_t i = 0; i < n; i++) {
@@ -143,6 +163,7 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
         bgit_status_free (entries, n);
         rc = 0;
     }
+    if (kept) bgit_convert_leave (kept);
     bgit_config_release (&cfg);
     bgit_index_free_entries (index, n_index);
     bgit_odb_release (&odb);
@@ -173,7 +194,7 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
         bgit_submodule_dirt (full_path, &changed, &untracked);
         return !changed && !untracked;
     }
-    if (entry->mode != bgit_worktree_mode (st)) return 0;
+    if (entry->mode != bgit_worktree_mode_over (st, entry->mode)) return 0;
     /* The index records stat data; when it still agrees, the file is
        unchanged and need not be read — unless the entry is racy, written in
        the same tick as the index, when only the content can say. */
@@ -188,9 +209,11 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
         entry->ctime_sec == (uint32_t) st->st_ctim.tv_sec &&
         entry->ino == (uint32_t) st->st_ino)
         return 1;
+    /* Another size is a change, whatever a filter would make of it. */
+    if (entry->size && entry->size != (uint32_t) st->st_size) return 0;
     unsigned char *content = NULL;
     size_t len = 0;
-    if (bgit_worktree_read (full_path, st, &content, &len) < 0) return 0;
+    if (bgit_worktree_read (full_path, st, 0, &content, &len) < 0) return 0;
     char sha[41];
     int rc = bgit_write_object (NULL, "blob", content, len, 0, sha);
     free (content);
@@ -830,7 +853,7 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         if (snprintf (full, sizeof full, "%s/%s", repo->work_tree,
                       index[j].path) < (int) sizeof full &&
             lstat (full, &st) == 0)
-            entry->worktree_mode = bgit_worktree_mode (&st);
+            entry->worktree_mode = bgit_worktree_mode_over (&st, index[j].mode);
     }
 
     /* HEAD against the index: what is staged. */
@@ -940,14 +963,14 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         } else if (index[j].flags2 & 0x2000) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;
-            entry->worktree_mode = bgit_worktree_mode (&st);
+            entry->worktree_mode = bgit_worktree_mode_over (&st, index[j].mode);
             entry->unstaged = 'A';
             continue;
         } else if (!bgit_worktree_matches (odb, full, &index[j], &st)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;
             entry->worktree_mode = index[j].mode == 0160000
-                                   ? 0160000 : bgit_worktree_mode (&st);
+                                   ? 0160000 : bgit_worktree_mode_over (&st, index[j].mode);
             entry->unstaged = bgit_status_kind (index[j].mode) !=
                               bgit_status_kind (entry->worktree_mode)
                               ? 'T' : 'M';

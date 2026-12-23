@@ -210,7 +210,7 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
         int stage = (index[i].flags >> 12) & 3;
         if (stage && (!i || strcmp (index[i - 1].path, index[i].path)) &&
             bgit_diff_push (&build, index[i].path, 'U', 0, NULL,
-                            lstat (full, &st) < 0 ? 0 : bgit_worktree_mode (&st),
+                            lstat (full, &st) < 0 ? 0 : bgit_worktree_mode_over (&st, index[i].mode),
                             NULL) < 0)
             goto oom;
         if (stage && stage != 2) continue;
@@ -239,22 +239,14 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
         unsigned char *content = NULL;
         size_t len = 0;
         char new_hex[41] = "";
-        uint32_t mode = bgit_worktree_mode (&st);
-        if (S_ISLNK (st.st_mode)) {
-            char target[4096];
-            ssize_t got = readlink (full, target, sizeof target);
-            if (got >= 0) {
-                content = malloc ((size_t) got);
-                if (content) { memcpy (content, target, (size_t) got); len = (size_t) got; }
-            }
-        } else if (bgit_slurp_file (full, &content, &len) < 0) {
+        uint32_t mode = bgit_worktree_mode_over (&st, index[i].mode);
+        if (bgit_worktree_read (full, &st, BGIT_CONVERT_TELL, &content, &len) < 0)
             content = NULL;
-        }
         if (content) {
             bgit_write_object (NULL, "blob", content, len, 0, new_hex);
             free (content);
         }
-        if (stage && !strcmp (old_hex, new_hex) && mode == index[i].mode) continue;
+        if (!added && !strcmp (old_hex, new_hex) && mode == index[i].mode) continue;
         if (bgit_diff_push (&build, index[i].path, added ? 'A' : 'M',
                             added ? 0 : index[i].mode, added ? NULL : old_hex,
                             mode, new_hex[0] ? new_hex : NULL) < 0)
@@ -303,7 +295,7 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
         memset (entry, 0, sizeof *entry);
         entry->path = strdup (index[i].path);
         if (!entry->path) { bgit_index_free_entries (entries, n); return -1; }
-        entry->mode = bgit_worktree_mode (&st);
+        entry->mode = bgit_worktree_mode_over (&st, index[i].mode);
         memcpy (entry->sha, index[i].sha, 20);
         /* A submodule's own HEAD stands for its content: there is nothing
            there to read, and reading it would be reading a directory. */
@@ -319,16 +311,8 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
             unsigned char *content = NULL;
             size_t len = 0;
             char hex[41] = "";
-            if (S_ISLNK (st.st_mode)) {
-                char target[4096];
-                ssize_t got = readlink (full, target, sizeof target);
-                if (got >= 0) {
-                    content = malloc ((size_t) got);
-                    if (content) { memcpy (content, target, (size_t) got); len = (size_t) got; }
-                }
-            } else {
-                bgit_slurp_file (full, &content, &len);
-            }
+            bgit_worktree_read (full, &st, objects_dir ? BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL
+                                                       : BGIT_CONVERT_TELL, &content, &len);
             if (content) {
                 if (bgit_write_object (objects_dir, "blob", content, len,
                                        objects_dir != NULL, hex) == 0)

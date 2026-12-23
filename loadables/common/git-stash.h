@@ -87,7 +87,11 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
         ssize_t got = readlinkat (parent, name, target, sizeof target);
         rc = got < 0 || got == sizeof target ? -1 : 0;
         len = rc ? 0 : (size_t) got;
-    } else rc = bgit_slurp_file (full, &content, &len);
+    } else {
+        rc = bgit_slurp_file (full, &content, &len);
+        if (!rc && bgit_convert_in && entry->mode != 0120000)
+            bgit_convert_in (full, BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL, &content, &len);
+    }
     int why = errno;
     close (parent);
     if (!rc)
@@ -99,7 +103,7 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
     }
     free (content);
     if (rc < 0) return -1;
-    entry->mode = bgit_worktree_mode (&st);
+    entry->mode = bgit_worktree_mode_over (&st, entry->mode);
     return bgit_hex_to_sha (id, entry->sha) < 0 ? -1 : 1;
 }
 
@@ -197,8 +201,7 @@ git_stash_commit (git_context *ctx, const char *tree, const char *const *parents
     /* The message of the working tree's commit has no newline at its end. */
     fprintf (builder, "%s%s", message, newline ? "\n" : "");
     fclose (builder);
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1, out);
+    int rc = git_write_commit (ctx, body, body_len, out);
     free (body);
     return rc < 0 ? -1 : 0;
 }
@@ -493,6 +496,7 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
         git_stash_made_release (&made);
         return rc;
     }
+    git_convert_status = 1;
     for (size_t i = 0; i < made.untracked.n; i++)
         git_stash_sweep (ctx, made.untracked.entries[i].path);
     if (!how->n_paths) {

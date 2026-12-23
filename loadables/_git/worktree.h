@@ -78,6 +78,39 @@ void bgit_others_free (char **paths, size_t n);
    a symbolic link, 100644 otherwise. */
 uint32_t bgit_worktree_mode (const struct stat *st);
 
+/* The same for a file the index has with the mode INDEXED, which stands where
+   core.fileMode or core.symlinks says that the file system cannot tell. */
+uint32_t bgit_worktree_mode_over (const struct stat *st, uint32_t indexed);
+extern int bgit_no_filemode, bgit_no_symlinks;
+
+/* What git.c has set up to change a file's content on its way into the
+   repository and out of it; NULL for nothing. FULL is the file's whole path,
+   or with BGIT_CONVERT_NAMED the one it has in the repository. DATA is
+   replaced, or changed where it is. */
+enum {
+    BGIT_CONVERT_WRITE = 1,     /* it is kept: what is wrong with it is fatal */
+    BGIT_CONVERT_TELL = 2,      /* say when line ends will change */
+    BGIT_CONVERT_AGAIN = 4,     /* CRLF in the index does not count */
+    BGIT_CONVERT_NAMED = 8
+};
+extern void (*bgit_convert_in) (const char *full, int flags, unsigned char **data,
+                                size_t *len);
+extern void (*bgit_convert_out) (const char *full, const char *sha, int flags,
+                                 unsigned char **data, size_t *len);
+/* INDEX is about to be checked out into REPO: its attributes hold. */
+extern void (*bgit_convert_result) (const bgit_repo *repo, const bgit_index_entry *index,
+                                    size_t n);
+/* Go into another repository, and come back with what that gave. */
+extern void *(*bgit_convert_enter) (const bgit_repo *repo, bgit_odb *odb,
+                                    const bgit_config *cfg);
+extern void (*bgit_convert_leave) (void *kept);
+/* What to add to the flags of the functions here. */
+extern int bgit_convert_flags;
+
+/* The content of the file or link at PATH as git would store it. */
+int bgit_worktree_read (const char *path, const struct stat *st, int flags,
+                        unsigned char **out, size_t *len);
+
 /* 1 when the file at PATH still matches ENTRY, by stat data where that is
    conclusive and by content otherwise. */
 /* What the submodule at FULL_PATH has checked out. Returns 0 with the id,

@@ -354,6 +354,23 @@ git_format_wrong (const bgit_repo *repo)
     return git_fatal ("%s", why);
 }
 
+static void git_convert_use (git_context *ctx);
+static void git_convert_goal (git_context *ctx, const char *target, const char *commit);
+static int git_commit_encoded (git_context *ctx, char **body, size_t *len);
+static int git_write_commit (git_context *ctx, const char *body, size_t len, char out[41]);
+static void git_commit_shown (git_context *ctx, unsigned char **data, size_t *len,
+                              char *encoding, size_t size);
+/* What messages are read into: what --encoding= says or, for a command that
+   shows them, the settings; NULL for the encoding of new commits. */
+static const char *git_encoding_wanted;
+static int git_encoding_shown;
+static void git_convert_forget_index (void);
+static void git_convert_finish (void);
+static void git_convert_in (const char *, int, unsigned char **, size_t *);
+static char git_convert_ref[1024], git_convert_treeish[41];
+/* The status to end with when a filter that is required fails. */
+static int git_convert_status = GIT_EXIT_FATAL;
+
 static int
 git_context_open (git_context *ctx)
 {
@@ -389,6 +406,7 @@ git_context_open (git_context *ctx)
     char ident[1024];
     if (bgit_ident (&ctx->cfg, 1, ident, sizeof ident) == 0)
         bgit_refs_set_ident (ident);
+    git_convert_use (ctx);
     return 0;
 }
 
@@ -1580,7 +1598,8 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
                         "| (--batch | --batch-check) [--batch-all-objects]";
     int want_type = 0, want_size = 0, want_exists = 0, pretty = 0;
     int batch = 0, batch_check = 0, all_objects = 0;
-    const char *as_type = NULL, *name = NULL;
+    const char *as_type = NULL, *name = NULL, *path = NULL;
+    int filters = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -1593,15 +1612,18 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "-s")) want_size = 1;
         else if (!strcmp (w, "-e")) want_exists = 1;
         else if (!strcmp (w, "-p")) pretty = 1;
+        else if (!strcmp (w, "--filters")) filters = 1;
+        else if (!strcmp (w, "--path") && p->next) { path = p->next->word->word; p = p->next; }
+        else if (!strncmp (w, "--path=", 7)) path = w + 7;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!as_type && !name && bgit_type_valid_name (w) &&
-                 !want_type && !want_size && !want_exists && !pretty)
+                 !want_type && !want_size && !want_exists && !pretty && !filters)
             as_type = w;
         else if (!name) name = w;
         else return git_usage (usage);
     }
     if (batch || batch_check) {
-        if (want_type || want_size || want_exists || pretty)
+        if (want_type || want_size || want_exists || pretty || filters || path)
             return git_usage (usage);
         if (name || as_type)
             return git_fatal ("batch modes take no arguments");
@@ -1611,13 +1633,21 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
     if (all_objects)
         return git_fatal ("'--batch-all-objects' requires a batch mode");
     if (!name) return git_usage (usage);
-    if (want_type + want_size + want_exists + pretty + (as_type ? 1 : 0) != 1)
+    if (want_type + want_size + want_exists + pretty + filters + (as_type ? 1 : 0) != 1 ||
+        (path && !filters))
         return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     char full[41];
     if (git_resolve (ctx, name, full, NULL) < 0) {
         return git_fatal ("Not a valid object name %s", name);
+    }
+    if (filters && !path) {
+        const char *colon = strchr (name, ':');
+        if (!colon || !colon[1])
+            return git_fatal ("<object>:<path> required, only <object> '%s' given", name);
+        path = colon + 1;
+        if (colon == name && path[0] >= '0' && path[0] <= '3' && path[1] == ':') path += 2;
     }
     enum bgit_type type;
     unsigned char *data = NULL;
@@ -1632,7 +1662,11 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
         return git_fatal ("Not a valid object name %s", name);
     }
     int rc = 0;
-    if (want_exists) {
+    if (filters) {
+        if (type == BGIT_BLOB && bgit_convert_out)
+            bgit_convert_out (path, full, BGIT_CONVERT_NAMED, &data, &len);
+        fwrite (data, 1, len, stdout);
+    } else if (want_exists) {
         /* nothing to print */
     } else if (want_type) {
         printf ("%s\n", bgit_type_name (type));
@@ -1655,6 +1689,24 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
 
 /* ---- hash-object ------------------------------------------------------- */
 
+/* Content as it would be stored for the file NAME, seen from here. */
+static void
+git_hash_filter (git_context *ctx, const char *name, int write, unsigned char **data,
+                 size_t *len)
+{
+    char place[4096];
+    size_t top = ctx->repo.work_tree ? strlen (ctx->repo.work_tree) : 0;
+    if (!bgit_convert_in) return;
+    if (*name == '/' && top && !strncmp (name, ctx->repo.work_tree, top) && name[top] == '/')
+        name += top + 1;
+    else if (*name == '/' ||
+             git_path_join_prefix (ctx->prefix, name, place, sizeof place) < 0)
+        return;
+    else name = place;
+    bgit_convert_in (name, BGIT_CONVERT_NAMED |
+                     (write ? BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL : 0), data, len);
+}
+
 static int
 git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
 {
@@ -1662,8 +1714,8 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
                         "--stdin-paths] [--literally] [<file>...]";
     const char *type = "blob";
     int write_object = 0, from_stdin = 0, stdin_paths = 0, literally = 0;
-    const char *files[git_words (args)];
-    int n_files = 0;
+    const char *files[git_words (args)], *path = NULL;
+    int n_files = 0, filters = 1;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -1671,6 +1723,10 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--stdin")) from_stdin = 1;
         else if (!strcmp (w, "--stdin-paths")) stdin_paths = 1;
         else if (!strcmp (w, "--literally")) literally = 1;
+        else if (!strcmp (w, "--no-filters")) filters = 0;
+        else if (!strcmp (w, "--filters")) filters = 1;
+        else if (!strcmp (w, "--path") && p->next) { path = p->next->word->word; p = p->next; }
+        else if (!strncmp (w, "--path=", 7)) path = w + 7;
         else if (!strcmp (w, "-t") && p->next) { type = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "-t", 2) && w[2]) type = w + 2;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
@@ -1681,6 +1737,12 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
         return git_fatal ("invalid object type \"%s\"", type);
     if (literally && !bgit_type_printable (type))
         return git_fatal ("invalid object type \"%s\"", type);
+    if (path && (!filters || stdin_paths)) {
+        fflush (stdout);
+        fprintf (stderr, "error: Can't use --path with --%s\n",
+                 filters ? "stdin-paths" : "no-filters");
+        return git_usage (usage);
+    }
     if (!from_stdin && !stdin_paths && n_files == 0) return git_usage (usage);
     if (from_stdin && stdin_paths)
         return git_fatal ("Can't use --stdin-paths with --stdin");
@@ -1689,13 +1751,22 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
     if (write_object) {
         if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
         objects = ctx->odb.object_dirs[0];
+    } else if (filters && !strcmp (type, "blob")) {
+        /* Outside of a repository there is nothing to filter by. */
+        bgit_repo here;
+        if (bgit_repo_discover (".", &here) == 0) {
+            bgit_repo_release (&here);
+            if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+        }
     }
+    if (strcmp (type, "blob") || (!filters && !path)) bgit_convert_in = NULL;
 
     if (from_stdin) {
         unsigned char *content = NULL;
         size_t len = 0;
         if (bgit_slurp_fd (STDIN_FILENO, &content, &len) < 0)
             return git_fatal ("cannot read standard input: %s", strerror (errno));
+        if (path) git_hash_filter (ctx, path, write_object, &content, &len);
         char id[41];
         int rc = bgit_write_object (objects, type, content, len, write_object, id);
         free (content);
@@ -1714,6 +1785,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
             unsigned char *content = NULL;
             size_t len = 0;
             if (bgit_slurp_file (line, &content, &len) < 0) { free (line); return GIT_EXIT_FATAL; }
+            git_hash_filter (ctx, line, write_object, &content, &len);
             char id[41];
             int rc = bgit_write_object (objects, type, content, len, write_object, id);
             free (content);
@@ -1728,6 +1800,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
         size_t len = 0;
         if (bgit_slurp_file (files[i], &content, &len) < 0)
             return GIT_EXIT_FATAL;
+        git_hash_filter (ctx, path ? path : files[i], write_object, &content, &len);
         char id[41];
         int rc = bgit_write_object (objects, type, content, len, write_object, id);
         free (content);
@@ -2255,6 +2328,7 @@ git_index_store (git_context *ctx, bgit_index_entry *entries, size_t n)
     if (!held && git_index_moved (ctx)) return -1;
     int rc = bgit_index_write (path, entries, n);
     if (!rc) git_index_note (path);
+    git_convert_forget_index ();
     if (!held && !git_index_locks) git_index_drop ();
     return rc;
 }
@@ -2321,147 +2395,6 @@ git_index_put (bgit_index_entry **entries, size_t *n, size_t *cap,
     (*entries)[at] = *entry;
     (*n)++;
     return 0;
-}
-
-static int
-git_cmd_update_index (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git update-index [--add] [--remove] "
-                        "[--cacheinfo <mode>,<object>,<path>] [--index-info] "
-                        "[--] [<file>...]";
-    int add = 0, remove = 0, index_info = 0;
-    const char *cacheinfo[3] = { NULL, NULL, NULL };
-    int n_cacheinfo = 0;
-    const char *files[git_words (args)];
-    int n_files = 0;
-    int no_more_options = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!no_more_options && !strcmp (w, "--")) { no_more_options = 1; continue; }
-        if (!no_more_options && !strcmp (w, "--add")) add = 1;
-        else if (!no_more_options && !strcmp (w, "--remove")) remove = 1;
-        else if (!no_more_options && !strcmp (w, "--replace")) { /* implied */ }
-        else if (!no_more_options && !strcmp (w, "--index-info")) index_info = 1;
-        else if (!no_more_options && !strcmp (w, "--cacheinfo")) {
-            /* Either one comma-separated argument or three separate ones. */
-            if (p->next && strchr (p->next->word->word, ',')) {
-                char copy[4096];
-                snprintf (copy, sizeof copy, "%s", p->next->word->word);
-                p = p->next;
-                char *save = NULL;
-                for (char *field = strtok_r (copy, ",", &save);
-                     field && n_cacheinfo < 3;
-                     field = strtok_r (NULL, ",", &save))
-                    cacheinfo[n_cacheinfo++] = strdup (field);
-            } else {
-                for (int i = 0; i < 3; i++) {
-                    if (!p->next) return git_usage (usage);
-                    p = p->next;
-                    cacheinfo[n_cacheinfo++] = p->word->word;
-                }
-            }
-        }
-        else if (!no_more_options && w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_files < (int) (sizeof files / sizeof *files)) files[n_files++] = w;
-        else return git_fatal ("too many files");
-    }
-    if (n_cacheinfo && n_cacheinfo != 3) return git_usage (usage);
-    if (!n_cacheinfo && !index_info && !n_files) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    bgit_index_entry *entries = NULL;
-    size_t n = 0, cap = 0;
-    if (git_index_load (ctx, &entries, &n) < 0) return GIT_EXIT_FATAL;
-    cap = n;
-    int status = 0;
-
-    if (n_cacheinfo == 3) {
-        bgit_index_entry entry;
-        memset (&entry, 0, sizeof entry);
-        if (bgit_index_parse_mode (cacheinfo[0], &entry.mode) < 0 ||
-            bgit_hex_to_sha (cacheinfo[1], entry.sha) < 0) {
-            status = git_fatal ("git update-index: --cacheinfo cannot add %s",
-                                cacheinfo[2]);
-            goto done;
-        }
-        entry.path = strdup (cacheinfo[2]);
-        size_t len = strlen (cacheinfo[2]);
-        entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
-        if (!entry.path || git_index_put (&entries, &n, &cap, &entry) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-    }
-
-    if (index_info) {
-        char *line = NULL;
-        size_t line_cap = 0;
-        clearerr (stdin);
-        while (getline (&line, &line_cap, stdin) > 0) {
-            bgit_index_entry entry;
-            int is_remove = 0;
-            if (bgit_index_info_line_to_entry (line, &entry, &is_remove) < 0) {
-                free (line);
-                status = git_fatal ("malformed --index-info line");
-                goto done;
-            }
-            if (is_remove) {
-                bgit_index_remove_path (&entries, &n, entry.path);
-                free (entry.path);
-                continue;
-            }
-            if (git_index_put (&entries, &n, &cap, &entry) < 0) {
-                free (line);
-                status = GIT_EXIT_FATAL;
-                goto done;
-            }
-        }
-        free (line);
-    }
-
-    for (int i = 0; i < n_files; i++) {
-        struct stat st;
-        if (stat (files[i], &st) < 0) {
-            if (remove) {
-                bgit_index_remove_path (&entries, &n, files[i]);
-                continue;
-            }
-            status = git_fatal ("unable to stat '%s': %s", files[i],
-                                strerror (errno));
-            goto done;
-        }
-        unsigned char *content = NULL;
-        size_t len = 0;
-        if (bgit_slurp_file (files[i], &content, &len) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-        char id[41];
-        int rc = bgit_write_object (ctx->odb.object_dirs[0], "blob", content,
-                                   len, 1, id);
-        free (content);
-        if (rc < 0) { status = GIT_EXIT_FATAL; goto done; }
-        bgit_index_entry entry;
-        memset (&entry, 0, sizeof entry);
-        bgit_index_entry_set_stat (&entry, &st);
-        /* git stores 100644, or 100755 when the file is executable. */
-        entry.mode = (st.st_mode & 0111) ? 0100755 : 0100644;
-        if (bgit_hex_to_sha (id, entry.sha) < 0) { status = GIT_EXIT_FATAL; goto done; }
-        entry.path = strdup (files[i]);
-        size_t plen = strlen (files[i]);
-        entry.flags = (uint16_t) (plen > 0xFFF ? 0xFFF : plen);
-        if (!entry.path || git_index_put (&entries, &n, &cap, &entry) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-        (void) add;
-    }
-
-    if (git_index_store (ctx, entries, n) < 0) status = GIT_EXIT_FATAL;
-done:
-    bgit_index_free_entries (entries, n);
-    return status;
 }
 
 /* A pathspec with magic in front, ":(icase)x" or ":!x", is kept once it has
@@ -2776,9 +2709,12 @@ git_ls_eol_worktree (struct git_ls *ls, const char *path)
     struct stat st;
     snprintf (full, sizeof full, "%s/%s", ls->ctx->repo.work_tree
               ? ls->ctx->repo.work_tree : ".", path);
-    if (lstat (full, &st) < 0 || !S_ISREG (st.st_mode) ||
-        bgit_read_worktree_file (&ls->ctx->repo, path, &data, &len) < 0)
-        return "";
+    /* What counts is the file as it is, not what git would make of it. */
+    bgit_convert_in = NULL;
+    int read = lstat (full, &st) == 0 && S_ISREG (st.st_mode) &&
+               bgit_read_worktree_file (&ls->ctx->repo, path, &data, &len) == 0;
+    if (bgit_convert_out) bgit_convert_in = git_convert_in;
+    if (!read) return "";
     const char *found = git_line_endings (data, len);
     free (data);
     return found;
@@ -3346,8 +3282,7 @@ git_cmd_commit_tree (git_context *ctx, WORD_LIST *args)
     }
 
     char commit[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                               (const unsigned char *) body, len, 1, commit);
+    int rc = git_write_commit (ctx, body, len, commit);
     free (body);
     if (rc < 0) return GIT_EXIT_FATAL;
     printf ("%s\n", commit);
@@ -4341,17 +4276,15 @@ git_stage_file (git_context *ctx, struct git_state *state, const char *path,
         return -1;
     unsigned char *content = NULL;
     size_t len = 0;
-    if (S_ISLNK (st->st_mode)) {
-        char target[4096];
-        ssize_t got = readlink (full, target, sizeof target);
-        if (got < 0) return -1;
-        content = malloc ((size_t) got);
-        if (!content) return -1;
-        memcpy (content, target, (size_t) got);
-        len = (size_t) got;
-    } else {
+    const bgit_index_entry *was = bgit_no_filemode || bgit_no_symlinks
+                                  ? git_index_lookup (state->index, state->n_index, path)
+                                  : NULL;
+    uint32_t mode = bgit_worktree_mode_over (st, was ? was->mode : 0);
+    if (mode == 0120000 && S_ISREG (st->st_mode)) {
         if (bgit_slurp_file (full, &content, &len) < 0) return -1;
-    }
+    } else if (bgit_worktree_read (full, st, BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL,
+                                   &content, &len) < 0)
+        return -1;
     char id[41];
     int rc = bgit_write_object (ctx->odb.object_dirs[0], "blob", content, len,
                                1, id);
@@ -4361,7 +4294,7 @@ git_stage_file (git_context *ctx, struct git_state *state, const char *path,
     bgit_index_entry entry;
     memset (&entry, 0, sizeof entry);
     bgit_index_entry_set_stat (&entry, st);
-    entry.mode = bgit_worktree_mode (st);
+    entry.mode = mode;
     if (bgit_hex_to_sha (id, entry.sha) < 0) return -1;
     size_t plen = strlen (path);
     entry.flags = (uint16_t) (plen > 0xFFF ? 0xFFF : plen);
@@ -4419,6 +4352,292 @@ git_path_beyond (const git_context *ctx, const char *path)
         if (!S_ISDIR (st.st_mode)) return 2;
     }
     return 0;
+}
+
+/* Whether PATH can go into the index: a file and a directory of one name cannot
+   both be there. With REPLACE what is in its way goes. */
+static int
+git_index_room (struct git_state *state, const char *path, int replace)
+{
+    size_t len = strlen (path);
+    for (size_t i = 0; i < state->n_index; i++) {
+        const char *other = state->index[i].path;
+        size_t n = strlen (other);
+        if (!((n > len && other[len] == '/' && !memcmp (other, path, len)) ||
+              (n < len && path[n] == '/' && !memcmp (other, path, n))))
+            continue;
+        if (!replace) {
+            fflush (stdout);
+            fprintf (stderr, "error: '%s' appears as both a file and as a directory\n", path);
+            return 0;
+        }
+        char *gone = savestring (other);
+        bgit_index_remove_path (&state->index, &state->n_index, gone);
+        free (gone);
+        i = (size_t) -1;
+    }
+    return 1;
+}
+
+/* Take NAME, as it was given, into the index as it is in the working tree now,
+   with CHMOD '+' or '-' for its executable bit. Returns 0 or a status. */
+static int
+git_update_one (git_context *ctx, struct git_state *state, const char *name, int chmod,
+                int add, int remove, int gone, int replace, int verbose)
+{
+    char path[4096], full[8200], inner[8210];
+    struct stat st;
+    const char *why = NULL;
+    int up = 0, deep = 0;
+    for (const char *p = ctx->prefix; *p; p++) deep += *p == '/';
+    for (const char *p = name; !strncmp (p, "../", 3); p += 3) up++;
+    if (up > deep)
+        return git_fatal ("'%s' is outside repository at '%s'", name, ctx->repo.work_tree);
+    if (git_path_join_prefix (ctx->prefix, name, path, sizeof path) < 0 || !*path ||
+        !bgit_index_path_valid (path)) {
+        fflush (stdout);
+        fprintf (stderr, "Ignoring path %s\n", name);
+        return 0;
+    }
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree ? ctx->repo.work_tree : ".",
+              path);
+    const bgit_index_entry *held = git_index_lookup (state->index, state->n_index, path);
+    if (gone) {
+        bgit_index_remove_path (&state->index, &state->n_index, path);
+        if (verbose) printf ("remove '%s'\n", path);
+        return 0;
+    }
+    int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, path);
+    if (!there && remove) bgit_index_remove_path (&state->index, &state->n_index, path);
+    else if (!there) why = "does not exist and --remove not passed";
+    else if (S_ISDIR (st.st_mode)) {
+        char head[41];
+        int link = held && held->mode == 0160000;
+        snprintf (inner, sizeof inner, "%s/.git", full);
+        int own = access (inner, F_OK) == 0 && bgit_submodule_head (full, head) == 0;
+        if (link && !own) return 0;
+        if (!own && held && remove)
+            bgit_index_remove_path (&state->index, &state->n_index, path);
+        else if (!own && held) why = "does not exist and --remove not passed";
+        else if (!own)
+            why = access (inner, F_OK) == 0 ? "is a directory - add files inside instead"
+                                            : "is a directory - add individual files instead";
+        else if (!held && (!add || !git_index_room (state, path, replace)))
+            why = "cannot add to the index - missing --add option?";
+        else {
+            bgit_index_entry entry;
+            size_t len = strlen (path);
+            memset (&entry, 0, sizeof entry);
+            bgit_index_entry_set_stat (&entry, &st);
+            entry.mode = 0160000;
+            entry.size = 0;
+            entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
+            if (bgit_hex_to_sha (head, entry.sha) < 0 || !(entry.path = strdup (path)) ||
+                git_index_put (&state->index, &state->n_index, &state->cap_index, &entry) < 0)
+                return GIT_EXIT_FATAL;
+        }
+    } else if (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) why = "unsupported file type";
+    else {
+        int known = 0;
+        for (size_t i = 0; i < state->n_index && !known; i++)
+            known = !strcmp (state->index[i].path, path);
+        if (!known && (!add || !git_index_room (state, path, replace)))
+            why = "cannot add to the index - missing --add option?";
+        else if (git_stage_file (ctx, state, path, &st) < 0) return GIT_EXIT_FATAL;
+    }
+    if (why) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s: %s\n", path, why);
+        return git_fatal ("Unable to process path %s", name);
+    }
+    if (verbose) printf ("add '%s'\n", path);
+    if (!chmod || !there) return 0;
+    for (size_t i = 0; i < state->n_index; i++) {
+        bgit_index_entry *entry = &state->index[i];
+        if (strcmp (entry->path, path)) continue;
+        if ((entry->mode & 0170000) != 0100000)
+            return git_fatal ("git update-index: cannot chmod %cx '%s'", chmod, path);
+        entry->mode = chmod == '+' ? 0100755 : 0100644;
+    }
+    if (verbose) printf ("chmod %cx '%s'\n", chmod, path);
+    return 0;
+}
+
+static int
+git_cmd_update_index (git_context *ctx, WORD_LIST *args)
+{
+    const char *usage = "git update-index [--add] [--remove] "
+                        "[--cacheinfo <mode>,<object>,<path>] [--index-info] "
+                        "[--] [<file>...]";
+    int add = 0, remove = 0, index_info = 0;
+    int gone = 0, replace = 0, verbose = 0, quiet = 0, missing = 0, unmerged = 0, refresh = 0;
+    char modes[git_words (args)], chmod_now = 0;
+    const char *cacheinfo[3] = { NULL, NULL, NULL };
+    int n_cacheinfo = 0;
+    const char *files[git_words (args)];
+    int n_files = 0;
+    int no_more_options = 0;
+
+    for (WORD_LIST *p = args; p; p = p->next) {
+        const char *w = p->word->word;
+        if (!no_more_options && !strcmp (w, "--")) { no_more_options = 1; continue; }
+        if (!no_more_options && !strcmp (w, "--add")) add = 1;
+        else if (!no_more_options && !strcmp (w, "--remove")) remove = 1;
+        else if (!no_more_options && !strcmp (w, "--force-remove")) gone = 1;
+        else if (!no_more_options && !strcmp (w, "--verbose")) verbose = 1;
+        else if (!no_more_options && !strcmp (w, "-q")) quiet = 1;
+        else if (!no_more_options && !strcmp (w, "--ignore-missing")) missing = 1;
+        else if (!no_more_options && !strcmp (w, "--unmerged")) unmerged = 1;
+        else if (!no_more_options &&
+                 (!strcmp (w, "--refresh") || !strcmp (w, "--really-refresh")))
+            refresh = 1;
+        else if (!no_more_options && !strncmp (w, "--chmod=", 8)) {
+            /* It holds for the files after it. */
+            if (strcmp (w + 8, "+x") && strcmp (w + 8, "-x")) {
+                fflush (stdout);
+                fprintf (stderr, "error: option 'chmod' expects \"+x\" or \"-x\"\n");
+                return GIT_EXIT_USAGE;
+            }
+            chmod_now = w[8];
+        }
+        else if (!no_more_options && !strcmp (w, "--replace")) replace = 1;
+        else if (!no_more_options && !strcmp (w, "--index-info")) index_info = 1;
+        else if (!no_more_options && !strcmp (w, "--cacheinfo")) {
+            /* Either one comma-separated argument or three separate ones. */
+            if (p->next && strchr (p->next->word->word, ',')) {
+                char copy[4096];
+                snprintf (copy, sizeof copy, "%s", p->next->word->word);
+                p = p->next;
+                char *save = NULL;
+                for (char *field = strtok_r (copy, ",", &save);
+                     field && n_cacheinfo < 3;
+                     field = strtok_r (NULL, ",", &save))
+                    cacheinfo[n_cacheinfo++] = strdup (field);
+            } else {
+                for (int i = 0; i < 3; i++) {
+                    if (!p->next) return git_usage (usage);
+                    p = p->next;
+                    cacheinfo[n_cacheinfo++] = p->word->word;
+                }
+            }
+        }
+        else if (!no_more_options && w[0] == '-' && w[1]) return git_usage (usage);
+        else {
+            modes[n_files] = chmod_now;
+            files[n_files++] = w;
+        }
+    }
+    if (n_cacheinfo && n_cacheinfo != 3) return git_usage (usage);
+    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+
+    bgit_index_entry *entries = NULL;
+    size_t n = 0, cap = 0;
+    if (git_index_load (ctx, &entries, &n) < 0) return GIT_EXIT_FATAL;
+    cap = n;
+    int status = 0;
+
+    if (n_cacheinfo == 3) {
+        bgit_index_entry entry;
+        memset (&entry, 0, sizeof entry);
+        if (bgit_index_parse_mode (cacheinfo[0], &entry.mode) < 0 ||
+            bgit_hex_to_sha (cacheinfo[1], entry.sha) < 0) {
+            status = git_fatal ("git update-index: --cacheinfo cannot add %s",
+                                cacheinfo[2]);
+            goto done;
+        }
+        struct git_state now = { .index = entries, .n_index = n };
+        int known = 0;
+        for (size_t i = 0; i < n && !known; i++) known = !strcmp (entries[i].path, cacheinfo[2]);
+        int fits = known || (add && git_index_room (&now, cacheinfo[2], replace));
+        n = now.n_index;
+        if (!fits) {
+            fflush (stdout);
+            fprintf (stderr, "error: %s: cannot add to the index - missing --add option?\n",
+                     cacheinfo[2]);
+            status = git_fatal ("git update-index: --cacheinfo cannot add %s", cacheinfo[2]);
+            goto done;
+        }
+        entry.path = strdup (cacheinfo[2]);
+        size_t len = strlen (cacheinfo[2]);
+        entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
+        if (!entry.path || git_index_put (&entries, &n, &cap, &entry) < 0) {
+            status = GIT_EXIT_FATAL;
+            goto done;
+        }
+    }
+
+    if (index_info) {
+        char *line = NULL;
+        size_t line_cap = 0;
+        clearerr (stdin);
+        while (getline (&line, &line_cap, stdin) > 0) {
+            bgit_index_entry entry;
+            int is_remove = 0;
+            if (bgit_index_info_line_to_entry (line, &entry, &is_remove) < 0) {
+                free (line);
+                status = git_fatal ("malformed --index-info line");
+                goto done;
+            }
+            if (is_remove) {
+                bgit_index_remove_path (&entries, &n, entry.path);
+                free (entry.path);
+                continue;
+            }
+            if (git_index_put (&entries, &n, &cap, &entry) < 0) {
+                free (line);
+                status = GIT_EXIT_FATAL;
+                goto done;
+            }
+        }
+        free (line);
+    }
+
+    struct git_state state;
+    memset (&state, 0, sizeof state);
+    state.index = entries;
+    state.n_index = n;
+    state.cap_index = cap;
+    if (!status && refresh) {
+        for (size_t i = 0; i < state.n_index; i++) {
+            bgit_index_entry *entry = &state.index[i];
+            char full[4096];
+            struct stat st;
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
+            if ((entry->flags >> 12) & 3) {
+                while (i + 1 < state.n_index && !strcmp (state.index[i + 1].path, entry->path))
+                    i++;
+                if (unmerged) continue;
+                printf ("%s: needs merge\n", entry->path);
+                refresh = 2;
+                continue;
+            }
+            int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, entry->path);
+            if (!there && missing) continue;
+            if (there && !(entry->flags2 & 0x2000) &&
+                bgit_worktree_matches (&ctx->odb, full, entry, &st)) {
+                uint32_t mode = entry->mode;
+                if (mode != 0160000 && !(entry->flags2 & 0x4000))
+                    bgit_index_entry_set_stat (entry, &st);
+                entry->mode = mode;
+                continue;
+            }
+            if (quiet) continue;
+            printf ("%s: needs update\n", entry->path);
+            refresh = 2;
+        }
+    }
+    for (int i = 0; i < n_files && !status; i++)
+        status = git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
+                                 replace, verbose);
+    entries = state.index;
+    n = state.n_index;
+    if (status) goto done;
+    status = refresh == 2;
+
+    if (git_index_store (ctx, entries, n) < 0) status = GIT_EXIT_FATAL;
+done:
+    bgit_index_free_entries (entries, n);
+    return status;
 }
 
 /* Say why PATH cannot be taken in. Returns 1. */
@@ -4882,7 +5101,7 @@ git_add_refresh (git_context *ctx, struct git_state *state,
         else if (entry->flags2 & 0x2000) kind = 'A';
         else if (!bgit_worktree_matches (&ctx->odb, full, entry, &st))
             kind = (entry->mode & 0170000) ==
-                   (bgit_worktree_mode (&st) & 0170000) ? 'M' : 'T';
+                   (bgit_worktree_mode_over (&st, entry->mode) & 0170000) ? 'M' : 'T';
         else if (entry->mode != 0160000 && !(entry->flags2 & 0x4000)) {
             uint32_t mode = entry->mode;
             bgit_index_entry_set_stat (entry, &st);
@@ -5026,6 +5245,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     how.n_paths = n;
     how.keep_gone = !all;
     how.new_files = !held_only && !how.whole;
+    if (how.whole) bgit_convert_flags |= BGIT_CONVERT_AGAIN;
     how.skip_errors = skip_errors >= 0 ? skip_errors
         : bgit_config_bool (&ctx->cfg, "add.ignoreErrors",
                             bgit_config_bool (&ctx->cfg, "add.ignore-errors", 0));
@@ -7143,6 +7363,8 @@ git_commit_source (git_context *ctx, const char *id, char *author,
     unsigned char *data = NULL;
     size_t len = 0;
     if (bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0) return -1;
+    char encoding[64] = "";
+    git_commit_shown (ctx, &data, &len, encoding, sizeof encoding);
     char *text = malloc (len + 1);
     int found = -1;
     if (text) {
@@ -8212,6 +8434,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (sign < 0) sign = bgit_config_bool (&ctx->cfg, "commit.gpgsign", 0);
     if (sign) {
         char *armour = NULL;
+        git_commit_encoded (ctx, &body, &len);
         if (git_sign_object (ctx, signing_key, committer,
                              (const unsigned char *) body, len, &armour) < 0) {
             free (body);
@@ -8227,8 +8450,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     }
 
     char commit[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                               (const unsigned char *) body, len, 1, commit);
+    int rc = git_write_commit (ctx, body, len, commit);
     free (body);
     if (rc < 0) return git_commit_done (&job, GIT_EXIT_FATAL);
 
@@ -8363,6 +8585,7 @@ struct git_commit {
     int n_parents;
     char author_name[256], author_email[256], author_date[64];
     char committer_name[256], committer_email[256], committer_date[64];
+    char encoding[64];          /* what the commit says its message is in */
     char *message;
 };
 
@@ -8411,6 +8634,7 @@ git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
         return -1;
     }
     memcpy (commit->id, id, 41);
+    git_commit_shown (ctx, &data, &len, commit->encoding, sizeof commit->encoding);
     const char *p = (const char *) data;
     const char *end = p + len;
     while (p < end) {
@@ -9804,6 +10028,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
             else return git_fatal ("invalid --decorate option: %s", which);
         }
         else if (!strcmp (w, "--show-signature")) show_signature = 1;
+        else if (!strncmp (w, "--encoding=", 11)) git_encoding_wanted = w + 11;
         else if (!strcmp (w, "--no-show-signature")) show_signature = 0;
         else if (!strcmp (w, "--no-notes")) look.notes = 0;
         else if (!strcmp (w, "--notes")) { look.notes = 1; notes_ref = NULL; }
@@ -11133,6 +11358,7 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
             else return git_fatal ("invalid --decorate option: %s", which);
         }
         else if (!strcmp (w, "--show-signature")) show_signature = 1;
+        else if (!strncmp (w, "--encoding=", 11)) git_encoding_wanted = w + 11;
         else if (!strcmp (w, "--no-show-signature")) show_signature = 0;
         else if (!strcmp (w, "--no-notes")) look.notes = 0;
         else if (!strcmp (w, "--notes")) { look.notes = 1; notes_ref = NULL; }
@@ -11536,6 +11762,10 @@ git_lost_say (struct bgit_lost *lost, const char *verb)
         fprintf (stderr, "error: The following untracked working tree files would "
                          "be overwritten by %s:\n%sPlease move or remove them "
                          "before you %s.\n", verb, lost->untracked, then);
+    if (lost->removed)
+        fprintf (stderr, "error: The following untracked working tree files would "
+                         "be removed by %s:\n%sPlease move or remove them "
+                         "before you %s.\n", verb, lost->removed, then);
     fprintf (stderr, "Aborting\n");
     bgit_lost_release (lost);
 }
@@ -11557,7 +11787,8 @@ git_lost_first (struct bgit_lost *lost)
                  name);
     else if (name)
         fprintf (stderr, "error: Untracked working tree file '%s' would be "
-                         "overwritten by merge.\n", name);
+                         "%s by merge.\n", name,
+                 lost->kind == 'r' ? "removed" : "overwritten");
     bgit_lost_release (lost);
 }
 
@@ -11693,6 +11924,34 @@ git_switch_blocked (git_context *ctx)
                               "\"git worktree add\".", doing, quit) : 0;
 }
 
+/* What a filter is told of the files that are about to be written: the commit
+   they are of, and the branch or tag TARGET names, if it names one. */
+static void
+git_convert_goal (git_context *ctx, const char *target, const char *commit)
+{
+    static const char *const shapes[] = { "%s", "refs/%s", "refs/tags/%s", "refs/heads/%s" };
+    if (*git_convert_treeish) return;           /* told of where a branch starts */
+    if (bgit_peel_to_type (&ctx->odb, commit, BGIT_COMMIT, git_convert_treeish) < 0)
+        snprintf (git_convert_treeish, sizeof git_convert_treeish, "%s", commit);
+    *git_convert_ref = '\0';
+    if (target && (!strcmp (target, "HEAD") || !strcmp (target, "@"))) {
+        char *branch = NULL, held[41];
+        if (bgit_ref_resolve (&ctx->repo, "HEAD", held, &branch) == 0 && branch)
+            snprintf (git_convert_ref, sizeof git_convert_ref, "%s", branch);
+        free (branch);
+        return;
+    }
+    for (int i = 0; target && i < 4; i++) {
+        char ref[sizeof git_convert_ref], held[41];
+        if ((size_t) snprintf (ref, sizeof ref, shapes[i], target) >= sizeof ref) return;
+        if (i == 0 && strncmp (ref, "refs/", 5)) continue;
+        if (bgit_ref_read (&ctx->repo, ref, held) == 0) {
+            memcpy (git_convert_ref, ref, sizeof ref);
+            return;
+        }
+    }
+}
+
 /* Move HEAD to another branch or commit, updating the working tree. With
    ANNOUNCE, what git says about the move is said as well: where HEAD was
    when it was on nothing but a commit, where it is now, and how the branch
@@ -11715,6 +11974,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
     if (bgit_commit_tree (&ctx->odb, commit, tree) < 0)
         return git_fatal ("cannot read %s", commit);
 
+    git_convert_goal (ctx, target, commit);
     int rc = git_go_to (ctx, state, tree, force);
     if (rc == 1) return 1;
     if (rc) return GIT_EXIT_FATAL;
@@ -11932,6 +12192,7 @@ git_checkout_orphan (git_context *ctx, struct git_state *state, const char *bran
                   bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0))
             return git_fatal ("'%s' is not a commit and a branch '%s' cannot be "
                               "created from it", start, branch);
+        if (start) git_convert_goal (ctx, start, id);
         int rc = git_go_to (ctx, state, *tree ? tree : NULL, force);
         if (rc) return rc == 1 ? 1 : GIT_EXIT_FATAL;
         if (git_index_store (ctx, state->index, state->n_index) < 0)
@@ -12079,6 +12340,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("unable to read tree (%s)", id);
             goto done;
         }
+        if (target) git_convert_goal (ctx, target, id);
         bgit_checkout_given = given;
         int rc = bgit_checkout_paths (&ctx->repo, &ctx->odb,
                                       target ? tree : NULL, &state.index,
@@ -12109,6 +12371,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         state.have_head) {
         /* No move at all, only what has been changed. */
         if (force) {
+            git_convert_goal (ctx, NULL, state.head);
             if (git_go_to (ctx, &state, state.head_tree, force) ||
                 git_index_store (ctx, state.index, state.n_index) < 0) {
                 status = GIT_EXIT_FATAL;
@@ -12194,6 +12457,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("invalid reference: %s", from);
             goto done;
         }
+        if (source) git_convert_goal (ctx, source, id);
         have_tree = 1;
     }
     /* Staging a path back means the index follows the tree, and a path the
@@ -12356,6 +12620,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         status = git_fatal_ambiguous (target);
         goto done;
     }
+    git_convert_goal (ctx, target, commit);
 
     if (n_paths) {
         /* Only the index moves: the files are left alone. A pathspec that
@@ -12408,7 +12673,8 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
             bgit_index_entry *before = git_index_lookup (state.index,
                                                          state.n_index,
                                                          entries[i].path);
-            if (before && before->mode == entries[i].mode &&
+            if (before && !(before->flags & 0x3000) &&
+                before->mode == entries[i].mode &&
                 memcmp (before->sha, entries[i].sha, 20) == 0) {
                 char *keep = entries[i].path;
                 entries[i] = *before;
@@ -13605,7 +13871,12 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                     }
                 }
                 if (file->old_mode) {
-                    unsigned mode = bgit_worktree_mode (&st);
+                    const bgit_index_entry *staged = bgit_no_filemode || bgit_no_symlinks
+                        ? git_index_lookup (state.index, state.n_index, from) : NULL;
+                    unsigned mode = bgit_worktree_mode_over (&st, staged ? staged->mode : 0);
+                    if (!staged && bgit_no_filemode && S_ISREG (st.st_mode) &&
+                        (file->old_mode & 0170000) == 0100000)
+                        mode = file->old_mode;
                     if (mode != file->old_mode) {
                         fflush (stdout);
                         fprintf (stderr, "warning: %s has type %o, expected "
@@ -13625,6 +13896,9 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 } else if (parent >= 0) {
                     fd = openat (parent, source_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
                     read_rc = fd < 0 ? -1 : bgit_slurp_fd (fd, &before, &before_len);
+                    if (!read_rc && bgit_convert_in && S_ISREG (st.st_mode) &&
+                        file->old_mode != 0120000)
+                        bgit_convert_in (source, 0, &before, &before_len);
                 }
                 if (parent >= 0) close (parent);
                 if (fd >= 0) close (fd);
@@ -13717,10 +13991,20 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                         break;
                     }
                 } else {
-                    if (git_apply_write (full, results[i], result_lens[i],
-                                         file->new_mode,
-                                         file->new_mode &&
-                                         file->new_mode != file->old_mode) < 0) {
+                    unsigned char *shown = NULL;
+                    size_t shown_len = result_lens[i];
+                    if (bgit_convert_out && file->new_mode != 0120000 &&
+                        (shown = malloc (shown_len + 1))) {
+                        memcpy (shown, results[i], shown_len);
+                        bgit_convert_out (full, NULL, 0, &shown, &shown_len);
+                    }
+                    int wrote = git_apply_write (full, shown ? (char *) shown : results[i],
+                                                 shown_len,
+                                                 file->new_mode,
+                                                 file->new_mode &&
+                                                 file->new_mode != file->old_mode);
+                    free (shown);
+                    if (wrote < 0) {
                         status = git_fatal ("cannot write '%s'", target);
                         break;
                     }
@@ -13960,9 +14244,7 @@ git_am_commit (git_context *ctx, const char *author, const char *message,
     if (!at || message[at - 1] != '\n') fprintf (builder, "\n");
     fclose (builder);
     char written[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1,
-                                written);
+    int rc = git_write_commit (ctx, body, body_len, written);
     free (body);
     if (rc < 0) { git_state_release (&state); return -1; }
     char reflog[1200];
@@ -16671,6 +16953,8 @@ git_archive_entry (void *data, const char *mode, const char *type,
         /* A file comes out 0666 or 0777 by its executable bit, less the
            umask, which is git's own reading of it. */
         unsigned out_mode = ((value & 0111) ? 0777 : 0666) & ~0002u;
+        if (bgit_convert_out)
+            bgit_convert_out (path, sha, BGIT_CONVERT_NAMED, &content, &len);
         git_tar_entry (ar, full, sha, out_mode, len, '0', NULL);
         git_tar_put (ar, content, len);
         git_tar_pad (ar, len);
@@ -18477,9 +18761,7 @@ git_notes_commit (git_context *ctx, const char *ref, struct git_notes *notes,
                         author, committer, reason);
     if (len < 0 || (size_t) len >= sizeof body) return -1;
     char commit[41];
-    if (bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                           (const unsigned char *) body, (size_t) len, 1,
-                           commit) < 0)
+    if (git_write_commit (ctx, body, (size_t) len, commit) < 0)
         return -1;
     /* The reflog entry says what kind of change it was, with git's prefix. */
     char logged[256];
@@ -19138,7 +19420,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git format-patch [--stdout] [-o <dir>] [-<n>] "
                         "[--numbered | --no-numbered] [<since> | <range>]";
-    int to_stdout = 0, numbered = -1;
+    int to_stdout = 0, numbered = -1, quiet = 0;
     const char *directory = NULL;
     long limit = -1;
     const char *revs[8], *excludes[8];
@@ -19147,6 +19429,8 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (!strcmp (w, "--stdout")) to_stdout = 1;
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if (!strncmp (w, "--encoding=", 11)) git_encoding_wanted = w + 11;
         else if ((!strcmp (w, "-o") || !strcmp (w, "--output-directory")) &&
                  p->next)
             directory = (p = p->next)->word->word;
@@ -19192,10 +19476,8 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         /* Oldest first, which is the other way round from the walk. */
         struct git_commit commit;
         if (git_commit_read (ctx, walk[n_walk - 1 - i], &commit) < 0) continue;
-        char subject[4096], date[128];
+        char subject[4096];
         git_subject (&commit, subject, sizeof subject);
-        git_format_date_mode (commit.author_date, GIT_DATE_RFC2822, date,
-                              sizeof date);
         FILE *out = stdout;
         char path[4096] = "";
         /* One stream of mail has a blank line between its messages. */
@@ -19214,30 +19496,39 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
                 break;
             }
         }
-        fprintf (out, "From %s Mon Sep 17 00:00:00 2001\n", commit.id);
-        fprintf (out, "From: %s <%s>\n", commit.author_name,
-                 commit.author_email);
-        fprintf (out, "Date: %s\n", date);
-        if (numbered)
-            fprintf (out, "Subject: [PATCH %zu/%zu] %s\n\n", i + 1, n_walk,
-                     subject);
-        else fprintf (out, "Subject: [PATCH] %s\n\n", subject);
+        char mark[80] = "[PATCH] ";
+        if (numbered) {
+            int width = snprintf (NULL, 0, "%zu", n_walk);
+            snprintf (mark, sizeof mark, "[PATCH %0*zu/%zu] ", width, i + 1, n_walk);
+        }
+        struct git_text head = { NULL, 0, 0 };
+        git_mail_headers (ctx, &commit, mark, &head);
+        fputs (head.s, out);
+        free (head.s);
         const char *body = git_body (&commit);
         if (*body) {
             fputs (body, out);
             if (body[strlen (body) - 1] != '\n') fputc ('\n', out);
         }
-        fprintf (out, "---\n");
         struct git_diff_format diff;
         git_diff_format_init (&diff);
         diff.stat = 1;
         diff.summary = 1;
         diff.patch = 1;
-        git_commit_diff (ctx, out, &commit, &diff, NULL, 0, NULL);
+        char *changes = NULL;
+        size_t changes_len = 0;
+        FILE *held = open_memstream (&changes, &changes_len);
+        if (held) {
+            git_commit_diff (ctx, held, &commit, &diff, NULL, 0, NULL);
+            fclose (held);
+        }
+        if (changes_len) fprintf (out, "---\n");
+        fwrite (changes, 1, changes_len, out);
+        free (changes);
         fprintf (out, "-- \n%s\n\n", GIT_VERSION_STRING + strlen ("git version "));
         if (out != stdout) {
             fclose (out);
-            printf ("%s\n", path);
+            if (!quiet) printf ("%s\n", path);
         }
         git_commit_release (&commit);
     }
@@ -20010,7 +20301,15 @@ static int
 git_write_worktree_file (const char *full, const char *content, size_t len,
                          uint32_t mode)
 {
-    return bgit_checkout_write (full, (const unsigned char *) content, len, mode);
+    if (!bgit_convert_out || (mode & 0170000) != 0100000)
+        return bgit_checkout_write (full, (const unsigned char *) content, len, mode);
+    unsigned char *shown = malloc (len + 1);
+    if (!shown) return -1;
+    memcpy (shown, content, len);
+    bgit_convert_out (full, NULL, 0, &shown, &len);
+    int rc = bgit_checkout_write (full, shown, len, mode);
+    free (shown);
+    return rc;
 }
 
 /* A file inside the git directory, such as MERGE_HEAD. */
@@ -20216,6 +20515,30 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     return rc ? -1 : 0;
 }
 
+/* The attributes that hold for what a merge writes are those it brings. */
+static void
+git_merge_attributes (git_context *ctx, const struct git_state *state,
+                      const bgit_merge_path *paths, size_t n)
+{
+    if (!bgit_convert_result) return;
+    bgit_index_entry *all = malloc ((state->n_index + n + 1) * sizeof *all);
+    size_t to = 0;
+    if (!all) return;
+    for (size_t i = 0; i < n; i++) {
+        size_t len = strlen (paths[i].path);
+        if (len < 14 || strcmp (paths[i].path + len - 14, ".gitattributes") ||
+            !paths[i].mode || paths[i].text || strlen (paths[i].sha) != 40)
+            continue;
+        memset (&all[to], 0, sizeof *all);
+        all[to].path = paths[i].path;
+        all[to].mode = paths[i].mode;
+        bgit_hex_to_sha (paths[i].sha, all[to++].sha);
+    }
+    for (size_t i = 0; i < state->n_index; i++) all[to++] = state->index[i];
+    bgit_convert_result (&ctx->repo, all, to);
+    free (all);
+}
+
 /* Put the merged tree into the working tree and the index. */
 static int
 git_merge_apply (git_context *ctx, struct git_state *state,
@@ -20227,6 +20550,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < n; i++)
         if (git_merge_goes (&paths[i]))
             git_stash_sweep (ctx, paths[i].path);
+    git_merge_attributes (ctx, state, paths, n);
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
         char full[4096];
@@ -25412,6 +25736,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
                 if (git_state_load (ctx, &state) < 0) status = git_clone_unchecked ();
                 else {
                     char tree[41];
+                    git_convert_goal (ctx, local, head_id);
                     if (bgit_commit_tree (&ctx->odb, head_id, tree) < 0 ||
                         bgit_checkout_tree (&ctx->repo, &ctx->odb, tree,
                                             &state.index, &state.n_index) < 0 ||
@@ -26306,9 +26631,7 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
         fprintf (builder, "\n");
     fclose (builder);
     char written[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1,
-                                written);
+    int rc = git_write_commit (ctx, body, body_len, written);
     free (body);
     if (rc < 0) return -1;
 
@@ -26582,9 +26905,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         fprintf (builder, "\n");
     fclose (builder);
     char written[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1,
-                                written);
+    int rc = git_write_commit (ctx, body, body_len, written);
     free (body);
     if (rc < 0) return -1;
     /* A merge is committed like any other commit, under whatever the last
@@ -27609,9 +27930,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
     fprintf (builder, "\n%s", picked.message);
     fclose (builder);
     char written[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1,
-                                written);
+    int rc = git_write_commit (ctx, body, body_len, written);
     free (body);
     git_commit_release (&picked);
     if (rc < 0) return -1;
@@ -27964,9 +28283,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             fclose (builder);
             free (edited);
             char written[41];
-            int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                        (const unsigned char *) body, body_len,
-                                        1, written);
+            int rc = git_write_commit (ctx, body, body_len, written);
             free (body);
             git_commit_release (&picked);
             if (rc < 0) {
@@ -28802,9 +29119,7 @@ git_base_tree (git_context *ctx, char (*bases)[41], size_t n_bases,
                           "committer %s\n\nmerged common ancestors\n",
                  tree, carried, bases[i], author, committer);
         fclose (builder);
-        int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                    (const unsigned char *) body, body_len, 1,
-                                    carried);
+        int rc = git_write_commit (ctx, body, body_len, carried);
         free (body);
         if (rc < 0) return -1;
     }
@@ -30284,6 +30599,19 @@ git_attr_words (struct git_attr_state *s, const char *words, int depth)
     return 0;
 }
 
+/* The name of the user's own file of attributes. */
+static void
+git_attr_global (const bgit_config *cfg, char *out, size_t size)
+{
+    const char *named = bgit_config_get (cfg, "core.attributesfile");
+    const char *home = getenv ("HOME"), *xdg = getenv ("XDG_CONFIG_HOME");
+    if (named && named[0] == '~' && named[1] == '/' && home)
+        snprintf (out, size, "%s/%s", home, named + 2);
+    else if (named) snprintf (out, size, "%s", named);
+    else if (xdg && *xdg) snprintf (out, size, "%s/git/attributes", xdg);
+    else snprintf (out, size, "%s/.config/git/attributes", home ? home : "");
+}
+
 /* What every file of attributes says of PATH, left in *S for the caller to
    release. Returns 0, or -1. */
 static int
@@ -30292,21 +30620,8 @@ git_attr_load (git_context *ctx, const char *path, int cached,
                struct git_attr_state *s)
 {
     char source[8192];
-    const char *global = bgit_config_get (&ctx->cfg, "core.attributesfile");
-    if (!global) {
-        const char *xdg = getenv ("XDG_CONFIG_HOME");
-        const char *home = getenv ("HOME");
-        if (xdg && *xdg)
-            snprintf (source, sizeof source, "%s/git/attributes", xdg);
-        else
-            snprintf (source, sizeof source, "%s/.config/git/attributes",
-                      home ? home : "");
-        global = source;
-    } else if (global[0] == '~' && global[1] == '/' && getenv ("HOME")) {
-        snprintf (source, sizeof source, "%s/%s", getenv ("HOME"), global + 2);
-        global = source;
-    }
-    if (git_attr_read (s, fopen (global, "r"), "") < 0) return -1;
+    git_attr_global (&ctx->cfg, source, sizeof source);
+    if (git_attr_read (s, fopen (source, "r"), "") < 0) return -1;
     if (git_attr_read (s,
                        git_attr_open (ctx, ".gitattributes", cached,
                                       entries, count), "") < 0) return -1;
@@ -30330,6 +30645,8 @@ git_attr_load (git_context *ctx, const char *path, int cached,
             git_attr_words (s, s->rules[i].words, 0) < 0) return -1;
     return 0;
 }
+
+#include "git-convert.h"
 
 static void
 git_eol_attribute (git_context *ctx, const char *path,
@@ -31242,12 +31559,16 @@ git_run (WORD_LIST *list)
         if (strcmp (command, git_commands[i].name) != 0) continue;
         git_context ctx;
         memset (&ctx, 0, sizeof ctx);
+        git_encoding_shown = 1;
         static const char *const writers[] = {
             "add", "commit", "rm", "mv", "checkout", "switch", "restore", "reset", "merge",
             "cherry-pick", "revert", "rebase", "am", "read-tree", "update-index", "write-tree"
         };
         for (size_t j = 0; j < sizeof writers / sizeof *writers; j++)
-            if (!strcmp (command, writers[j])) git_index_locks = 1;
+            if (!strcmp (command, writers[j])) {
+                git_index_locks = 1;
+                git_encoding_shown = 0;
+            }
         int status = git_split_options (command, list->next);
         if (!status) status = git_commands[i].run (&ctx, list->next);
         git_context_close (&ctx);
@@ -31284,6 +31605,7 @@ git_builtin (WORD_LIST *list)
         bgit_lock_guard ();
         int status = git_run (list);
         bgit_lock_release_all ();
+        git_convert_finish ();
         errno = 0;
         if ((fflush (stdout) == EOF || ferror (stdout)) && status == 0) {
             fprintf (stderr, "fatal: write failure on standard output: %s\n",

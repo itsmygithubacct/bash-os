@@ -1839,11 +1839,13 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
             fprintf (stderr, there ? "Switched to and reset branch '%s'\n"
                                    : "Switched to a new branch '%s'\n", name);
         git_operation_over (ctx, quiet);
-    } else
+    } else {
+        git_convert_goal (ctx, from, commit);
         status = git_switch_to_saying (ctx, state, name, 0, force,
                                        quiet ? GIT_SAY_QUIET
                                              : GIT_SAY_MOVE | GIT_SAY_NEW |
                                                (there ? GIT_SAY_RESET : 0));
+    }
     if (status) {
         /* It could not go there: the branch is not left behind either. */
         if (!there) bgit_ref_delete (&ctx->repo, ref, NULL, NULL);

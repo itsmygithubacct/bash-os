@@ -22,6 +22,7 @@
 #include "loadables.h"
 
 #include "patch.h"
+#include "worktree.h"
 #include "xdiff.h"
 
 void
@@ -291,6 +292,12 @@ bgit_read_worktree_file (const bgit_repo *repo, const char *path,
         at += (size_t) got;
     }
     close (fd);
+    if (bgit_convert_in && S_ISREG (st.st_mode)) {
+        unsigned char *content = (unsigned char *) buf;
+        bgit_convert_in (full, bgit_convert_flags, &content, &at);
+        buf = realloc (content, at + 1);
+        if (!buf) { free (content); return -1; }
+    }
     buf[at] = '\0';
     *data = buf;
     *len = at;
