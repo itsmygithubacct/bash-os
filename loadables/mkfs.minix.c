@@ -130,6 +130,9 @@ mm_layout (uint64_t zones, uint64_t wanted)
     uint64_t before = 1 + (uint64_t) s->imaps + mx_table_blocks (s);
     s->zmaps = zones > before ? (uint32_t) ((zones - before + MX_BITS) / (MX_BITS + 1)) : 0;
     uint64_t first = before + 1 + s->zmaps;
+    /* The superblock has 16 bits for it, and for the two before it. */
+    if (first > UINT16_MAX && first < zones)
+        mm_die ("the data would begin at block %" PRIu64 ", and %d is the last possible: use fewer inodes (-i)", first, UINT16_MAX);
     s->first = (uint32_t) (first > UINT32_MAX ? UINT32_MAX : first);
 
     printf ("%" PRIu32 " inodes\n%" PRIu32 " blocks\nFirstdatazone=%" PRIu64 " (%" PRIu64 ")\nZonesize=%d\nMaxsize=%" PRIu32

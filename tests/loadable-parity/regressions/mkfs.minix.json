@@ -6,6 +6,7 @@
     "Layout and written bytes for many sizes."
   ],
   "exclusions": [
+    "The refusal of a system whose data would begin after block 65535: it takes an image of more than 64 MiB.",
     "The usage text is worded differently.",
     "Block devices.",
     "Nine or more bad blocks with versions 2 and 3, which the original writes to wrong places.",
