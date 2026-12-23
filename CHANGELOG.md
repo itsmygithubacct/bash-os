@@ -43,8 +43,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `diff3`: compare three files, or merge two changed copies of a file (`-m`, and the ed scripts of `-e`, `-E`, `-A`, `-x`, `-X` and `-3`), as on Debian.
 - Command `which`: show the program file that a command name leads to, as on Debian.
 - `git` refuses a repository that belongs to another user, as Git does ("detected dubious ownership"), unless `safe.directory` names
-  it. Before, `git status` in such a folder ran the filters its owner had put into the settings there, and `git commit` the
-  hooks. `clone`, `fetch` and `push` from and to a path refuse it too, and `safe.bareRepository` is followed.
+  it: the filters, hooks and aliases its owner put there are not run. `clone`, `fetch` and `push` from and to a path refuse it
+  too, and `safe.bareRepository` is followed.
 - `git` takes every setting given with `-c` or in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`); before, those after
   the 32nd were dropped without a word. A malformed one ends the command with 128, as in Git, and is no longer passed over.
 - `git remote rm origin` works in a normal clone, where `origin/HEAD` names another ref; before, it ended with 1 half way through.
@@ -57,8 +57,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git checkout .`, `git restore .` and the like leave a submodule in the index what it is. Before, they turned its entry into
   one of a folder, with which Git and later commits could do nothing.
 - `git submodule foreach` runs a command given in several words with all of them; before, only the first was used.
-- `git reset`, `checkout -f`, `stash -u`, `ls-files -m` and `update-index --refresh` no longer look at the files of a submodule,
-  which ran the filters its settings name and could end `reset --hard`. `git status` and `git diff` follow
+- `git reset`, `checkout -f`, `stash -u`, `ls-files -m` and `update-index --refresh` do not look at the files of a submodule and
+  run none of the filters its settings name. `git status` and `git diff` follow
   `submodule.NAME.ignore`, `diff.ignoreSubmodules` and `--ignore-submodules`, and `git diff` passes over its untracked files.
 - `git submodule add` of an empty repository leaves `.gitmodules` and the settings alone, as in Git.
 - `git` refuses a repository whose format or extensions it does not know, as Git does. Those Git knows but this build cannot
