@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """The commands for ext2, ext3 and ext4: dumpe2fs, e2label, badblocks, filefrag,
-mke2fs and its names mkfs.ext2, mkfs.ext3 and mkfs.ext4.
+tune2fs, mke2fs and its names mkfs.ext2, mkfs.ext3 and mkfs.ext4.
 
 Every step runs twice, with Debian's program and with bash-os, each on its own
 copy of the same image files, which Debian's mke2fs makes in a temporary folder.
@@ -25,7 +25,7 @@ from pathlib import Path
 SEARCH = "/usr/sbin:/usr/bin:/sbin:/bin"
 ENV = {"PATH": SEARCH, "LC_ALL": "C", "TZ": "UTC", "E2FSPROGS_FAKE_TIME": "1700000000"}
 UUID = "11111111-2222-3333-4444-555555555555"
-COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4")
+COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "tune2fs")
 
 IMAGES = {
     "e4": ("20M", "-t ext4 -L four"),
@@ -60,6 +60,12 @@ STEPS = {
                                                 "-o blocksize=1024,superblock=8193 e4", "-o superblock=8193 -h e4", "-o superblock=5 e4", "/dev/null", ".")],
     "e2label": [["e2label", image] for image in [*IMAGES, *DAMAGED, *SHARED]] + [["e2label", image, "new name"] for image in [*IMAGES, *DAMAGED, *SHARED]]
     + [["e2label", *line.split()] for line in ("", "nosuch", "nosuch x", "a b c", "e4 much_too_long_a_label", "e4", "-x")] + [["e2label", "e3", ""], ["e2label", "e3"]],
+    # Not on "shared": both sides would have to wait there at the same time.
+    "tune2fs": [["tune2fs", *line.split(), image] for image in ("e4", "e3", "e2", "big", "narrow", "meta", "two", "names", "journal", "nosuch", "badsum", "nomagic", "future", "short") for line in (
+        "-l", "-c 5 -C 3 -i 2w", "-L name -M /srv", "-e panic -m 2 -u 5 -g 6", "-o debug,^acl -E stride=8,stripe_width=16", "-T 20200102 -E force_fsck,test_fs", "-U clear -r 9")]
+    + [["tune2fs", *line.split()] for line in (
+        "", "-V", "-Z e4", "-c x e4", "-i 5y e4", "-m 60 e4", "-e x e4", "-O x e4", "-O ^extent e4", "-O ^extent,x -o x e3", "-E x e4", "-J x e2", "-j e2", "-Q x e4", "-Q usr,grp e3",
+        "-O ^has_journal e3", "-j e4", "-T x e4", "-U x e4", "-g nosuch e4", "-r 99999999 e4", "-L x e4 e3", "-O dir_index,uninit_bg e2", "-O ^uninit_bg narrow", "-O ^dir_nlink big")],
     # The contents that these leave are compared as well.
     "badblocks": [["badblocks", *line.split()] for line in (
         "", "-v e4", "-sv -c 100 e4", "-nsv e2", "-n -t 5 -t 0x1234 -v e3", "-wsv -t 0x123456 -c 7 two 700 290", "-wv narrow", "-v -t 5 e4 20", "-v e2 4100",

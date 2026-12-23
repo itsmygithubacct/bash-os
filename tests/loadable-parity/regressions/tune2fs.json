@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "loadable": "tune2fs",
+  "reference": "The same script runs with the tune2fs of the package e2fsprogs 1.47.2 of Debian 13.",
+  "coverage": [
+    "Settings, features, quotas, checksums, journals, wrong use."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Mounted filesystems and journals on other devices need privileges.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "settings",
+      "kind": "parity",
+      "purpose": "Numbers, names and words in the superblock.",
+      "requires": [
+        "tune2fs",
+        "mke2fs",
+        "dumpe2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nt () { echo \"## $*\"; tune2fs \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e\n  dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|Group.*csum\\|mmp_\\|MMP' > .n; diff .d .n || :; cp .n .d; }\nnew -t ext4 -g 1024 f 7M; : > .d\nfor a in '-c 5 -C 3' '-c 0' '-c 16001' '-i 3w' '-i 5x' '-e panic' '-e x' '-u 5 -g 6' '-g nosuch' '-m 2.5' '-m 51' '-r 100' '-c 7 -i 2d' '-r 9999999' '-L a_label_that_is_long' '-M /srv' '-T 20200102030405' '-T 2020' '-U clear' \"-U $U\" '-U x' '-o debug,journal_data,^acl' '-o x' '-o acl -o debug' '-E stride=16,stripe_width=32,hash_alg=tea,test_fs' '-E mount_opts=x' '-E ^test_fs,force_fsck' '-E x=3' '-s 1' '' '-Z'; do t $a f; done\nt -l nosuch; t -L x conf; t -L x f f\nrm -f f .d .n .o .e\n"
+    },
+    {
+      "id": "features",
+      "kind": "parity",
+      "purpose": "Features on and off, with all that belongs to them.",
+      "requires": [
+        "tune2fs",
+        "mke2fs",
+        "dumpe2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nt () { echo \"## $*\"; tune2fs \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e\n  dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|Group.*csum\\|mmp_\\|MMP' > .n; diff .d .n || :; cp .n .d; }\nnew -t ext4 -g 1024 f 7M; : > .d\nfor a in '^has_journal' '^orphan_file,^has_journal' 'has_journal' 'metadata_csum_seed' '^dir_nlink' 'quota' '^quota,project' '^project' '^extent' 'x' 'sparse_super2' '^64bit' '^flex_bg' 'casefold' '^casefold' 'encrypt,verity,large_dir' '^resize_inode'; do t -O \"$a\" f; done\nnew -t ext2 f 6M; : > .d\nfor a in '-c 4' '-j' '-j' '-Q usrquota -Q grpquota' '-Q ^usrquota' '-Q x' '-O uninit_bg' '-O ^uninit_bg' '-O extent,flex_bg' '-O ^filetype' '-O filetype'; do t $a f; done\nnew -t ext2 f 1M; : > .d; t -j f; t -J size=1 f\nrm -f f .d .n .o .e\n"
+    },
+    {
+      "id": "sums",
+      "kind": "parity",
+      "purpose": "The checksums when they come, go or get another seed; dumpe2fs checks them.",
+      "requires": [
+        "tune2fs",
+        "mke2fs",
+        "dumpe2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nt () { echo \"## $*\"; tune2fs \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e\n  dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|Group.*csum\\|mmp_\\|MMP' > .n; diff .d .n || :; cp .n .d; }\nnew -t ext4 -O ^orphan_file -g 1024 f 7M; : > .d\nfor a in \"-U $V\" '-O ^metadata_csum' '-O metadata_csum' '-O metadata_csum_seed' \"-U $U\" '-O ^metadata_csum_seed' \"-U $V -O ^metadata_csum,^uninit_bg\"; do t $a f; done\nrm -f f .d .n .o .e\n"
+    },
+    {
+      "id": "journal",
+      "kind": "parity",
+      "purpose": "What the journal still holds is written first: a block, a revoked one, an escaped one.",
+      "requires": [
+        "tune2fs",
+        "dumpe2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nbase64 -d <<< /Td6WFoAAATm1rRGBMDPCoCAwAEhARwAAAAAANatqo3//5gEqF0AAG/9//+jt39eolSdhgo2BdXqpHu0dFx/HNZG71Ayy9EWsdJ/xLXtMnQQvxmFu4zSC7J/tRhGsbJQSnHV/IU866CIbyXY/AHm15wcVP6rP8rOGtS/4yqJEelfs6iIKJYertIGFULtaXkWM6WRir/BUJbv+ZpXHw4QvOE4fzWd1a3T/d9LYfRnvngIJ8WU6vwehP/FcEtoetOoP4bKpzsZppPLYn3MNQFDNWO8iASkyvOZQYz9EVQ/145NRCyUO+6/LcXHo6EOjmK2HpTSvHujFO42EN3tqhh3vjAlfnNPSh2SMFuQdIPQg9gWzdgM+keaORVe2DpLQGzcM4HuTQvKIg0sQk8fu5SQQQo+v9hI1LYIMbNCkfkzieXiIDVvye438m/A12B+QVTcQltp99H85US6HXiT/jPq8HzA3kghsYBPDWU7lzYEpftcUcy8WdDVjonOfGwesq6olQ4oyVfgdxh41nzEkOnDPF4r66RX0wRfORX39Xd5yD9CC8NsnKkOvGCR7pYS+sYl0tWVU+hCHpLlAwkB5MrzFpFS5F1cdhQr38mu9n1YwVkLTkD25jIYxhk4/P/efmQ/Ga2cr3zn6A2+LI1ceIxEvc/1Zj0hLRRvesEh65O0AFyB3MUYaMRFQjK+l+amjUYb51xy8dorFBotGE1+6BPtlsrnl7u9iZpHHiHnLaSkylDw5v25YukCFH/pEwG3NHg/fjbfajrZiFtNy6jMvrBrlbzZ0sdiZ1kj9SiO55qN+ufpobX1e/5SqWaw6w+YJCzKuNRtRmP6y9UVKBJLNbTPhMAC+mBhXHPYaIN0kLo/zOu45YKCHu3G9LvUOAYcP253AooI1gaoFbSZa/SdaWEwXlBcElZKgd6zRzUB06oXosrU690SYYHTYtOpinmBiCWYHuwM/WvrvFIWx9kheqTnEK8eCGFXNE0580W5nDSqC2tZzqAUOjrB3+eaLTi38Lg6uZDGPgeUE0AMKEtGcfW694tBLHimoVciHOsBxdS1yhnqc93IDJnnB+0rQpY+NdcdNUjNXOtwduUxm04+YYWi0LeTKdiu39tu4cvYTaWTLMdwjtmwnVAkP+qze3HZatiTCXIVHSCYdgGdwyq186r0C38qCB2QU6FKSH64KYcXBttitRRj8cFLlJohGmlcPQvzD9bDZ5W9utqhWMr0iUkUXs3PYphrAAX1hJl8hZgQLhfrSImQMT/XSANAQ+wuOFEGVhmeRJ7i0uRG9lTwiHUsMNvCUFSRIpcGA1/JcDsUwDI3mKUVAaXoowkq7Kr/WiascgwWkqe+OY8k4XCepyNf7CjLhdGVmIp+KpHyJ3X3GcAGmE2Y/div1ZAPxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtR+X0kdpAAZgCZAOxzU6f9vq58MRqft40xbnCepyNf7CjLhdGVmIp+KpHyJ3X3GcAGmE2Y/div1ZAPxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C8ymxUreAAAABW871Ua+2FcAAesKgIDAAV5t90WxxGf7AgAAAAAEWVo= | xz -dc > f\nat () { dd if=f bs=1024 skip=1050 count=3 status=none | cksum; }\nat; tune2fs -L x f; echo \"status $?\"; at; dumpe2fs -h f 2>&1 | grep 'volume\\|features\\|Journal seq\\|Journal start'; rm -f f\n"
+    }
+  ]
+}

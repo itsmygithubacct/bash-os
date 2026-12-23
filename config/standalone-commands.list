@@ -68,6 +68,7 @@ wget
 make
 openssl
 logger
+tune2fs
 mke2fs
 mkfs.ext2
 mkfs.ext3

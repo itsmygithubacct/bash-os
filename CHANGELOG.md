@@ -60,6 +60,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `depmod`, as in kmod 34: writes `modules.dep`, the alias, symbol and other lists of kernel modules and their index files, byte for byte as Debian does.
 - Commands `dumpe2fs` and `e2label`, as in e2fsprogs 1.47: show the superblock, journal and block groups of ext2, ext3 and ext4 filesystems, and show or change their label.
 - Commands `mke2fs`, `mkfs.ext2`, `mkfs.ext3` and `mkfs.ext4`, as in e2fsprogs 1.47: make ext2, ext3 and ext4 filesystems with all their features, also from a directory (`-d`), byte for byte as Debian does. `-S` leaves the data alone.
+- Command `tune2fs`, as in e2fsprogs 1.47: change settings, features, quotas, the journal, the UUID and the checksums of an ext2, ext3 or ext4 filesystem.
 - Command `filefrag`, as in e2fsprogs 1.47: show in how many pieces files lie on the disk.
 - Command `badblocks`, as in e2fsprogs 1.47: look for blocks that cannot be read or written; `-w` prints the right numbers of blocks whose content differs.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.

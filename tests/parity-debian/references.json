@@ -545,6 +545,16 @@
     },
     {
       "loadables": [
+        "tune2fs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "findmnt",
         "rtcwake",
         "isosize",

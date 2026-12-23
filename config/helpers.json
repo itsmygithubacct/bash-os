@@ -833,6 +833,11 @@
         "-lblkid"
       ]
     },
+    "tune2fs": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
     "mkfs.ext2": {
       "requires": [
         "mke2fs"
