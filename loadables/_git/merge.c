@@ -442,11 +442,12 @@ bgit_text_lines (struct bgit_text *text, const bgit_xdiff_file *file,
 
 /* The same between conflict markers, which start on a line of their own. */
 static int
-bgit_text_side (struct bgit_text *text, const bgit_xdiff_file *file, size_t from, size_t to)
+bgit_text_side (struct bgit_text *text, const bgit_xdiff_file *file, size_t from, size_t to,
+                int crlf)
 {
     if (bgit_text_lines (text, file, from, to) < 0) return -1;
     return from < to && to == file->n && file->missing_newline
-        ? bgit_text_add (text, "\n", 1) : 0;
+        ? bgit_text_add (text, "\r\n" + !crlf, crlf ? 2 : 1) : 0;
 }
 
 /* Where a base line sits in one side, counting only the changes that end
@@ -536,12 +537,48 @@ bgit_simplify_conflicts (struct bgit_region *regions, size_t *n)
     *n = kept;
 }
 
+/* How line I of FILE ends: 1 with CR LF, 0 with LF, -1 when it cannot be
+   said. A last line without an end is judged by the one before it. */
+static int
+bgit_line_crlf (const bgit_xdiff_file *file, size_t i)
+{
+    if (i >= file->n) return -1;
+    if (file->missing_newline && i + 1 == file->n) {
+        if (!i) return -1;
+        i--;
+    }
+    return file->lengths[i] && file->lines[i][file->lengths[i] - 1] == '\r';
+}
+
+/* Whether the markers of a conflict end with CR LF: when the lines before it
+   do on both sides, and the first line of the base. */
+static int
+bgit_marker_crlf (const bgit_xdiff_file *base, const bgit_xdiff_file *ours, size_t our_at,
+                  const bgit_xdiff_file *theirs, size_t their_at)
+{
+    int crlf = bgit_line_crlf (ours, our_at ? our_at - 1 : 0);
+    if (crlf) crlf = bgit_line_crlf (theirs, their_at ? their_at - 1 : 0);
+    if (crlf) crlf = bgit_line_crlf (base, 0);
+    return crlf > 0;
+}
+
+/* One line of a conflict: MARK, the LABEL if there is one, and the end. */
+static int
+bgit_text_marker (struct bgit_text *text, const char *mark, const char *label, int crlf)
+{
+    if (bgit_text_add (text, mark, strlen (mark)) < 0) return -1;
+    if (label && (bgit_text_add (text, " ", 1) < 0 ||
+                  bgit_text_add (text, label, strlen (label)) < 0)) return -1;
+    return bgit_text_add (text, "\r\n" + !crlf, crlf ? 2 : 1);
+}
+
 /* Write one conflict, refined the way git refines it: the two sides are
    compared with each other, so whatever they turned out to agree on is
    settled outside the markers, and only what is left is in dispute. Two
    disputes with three or fewer agreed lines between them stay as one. */
 static int
-bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *our_file,
+bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *base_file,
+                     const bgit_xdiff_file *our_file,
                      const bgit_xdiff_file *their_file,
                      const struct bgit_region *region,
                      const char *our_label, const char *their_label,
@@ -571,15 +608,12 @@ bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *our_file,
     if (!n_changes) {
         free (changes);
         *conflicts += 1;
-        if (bgit_text_add (text, "<<<<<<< ", 8) < 0 ||
-            bgit_text_add (text, our_label, strlen (our_label)) < 0 ||
-            bgit_text_add (text, "\n", 1) < 0 ||
-            bgit_text_side (text, our_file, our_start, our_end) < 0 ||
-            bgit_text_add (text, "=======\n", 8) < 0 ||
-            bgit_text_side (text, their_file, their_start, their_end) < 0 ||
-            bgit_text_add (text, ">>>>>>> ", 8) < 0 ||
-            bgit_text_add (text, their_label, strlen (their_label)) < 0 ||
-            bgit_text_add (text, "\n", 1) < 0)
+        int crlf = bgit_marker_crlf (base_file, our_file, our_start, their_file, their_start);
+        if (bgit_text_marker (text, "<<<<<<<", our_label, crlf) < 0 ||
+            bgit_text_side (text, our_file, our_start, our_end, crlf) < 0 ||
+            bgit_text_marker (text, "=======", NULL, crlf) < 0 ||
+            bgit_text_side (text, their_file, their_start, their_end, crlf) < 0 ||
+            bgit_text_marker (text, ">>>>>>>", their_label, crlf) < 0)
             return -1;
         return 0;
     }
@@ -603,17 +637,15 @@ bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *our_file,
     for (size_t i = 0; i < n_changes; i++) {
         if (bgit_text_lines (text, &ours, at, changes[i].old_start) < 0) goto fail;
         *conflicts += 1;
-        if (bgit_text_add (text, "<<<<<<< ", 8) < 0 ||
-            bgit_text_add (text, our_label, strlen (our_label)) < 0 ||
-            bgit_text_add (text, "\n", 1) < 0 ||
+        int crlf = bgit_marker_crlf (base_file, our_file, our_start + changes[i].old_start,
+                                     their_file, their_start + changes[i].new_start);
+        if (bgit_text_marker (text, "<<<<<<<", our_label, crlf) < 0 ||
             bgit_text_side (text, &ours, changes[i].old_start,
-                             changes[i].old_start + changes[i].old_count) < 0 ||
-            bgit_text_add (text, "=======\n", 8) < 0 ||
+                             changes[i].old_start + changes[i].old_count, crlf) < 0 ||
+            bgit_text_marker (text, "=======", NULL, crlf) < 0 ||
             bgit_text_side (text, &theirs, changes[i].new_start,
-                             changes[i].new_start + changes[i].new_count) < 0 ||
-            bgit_text_add (text, ">>>>>>> ", 8) < 0 ||
-            bgit_text_add (text, their_label, strlen (their_label)) < 0 ||
-            bgit_text_add (text, "\n", 1) < 0)
+                             changes[i].new_start + changes[i].new_count, crlf) < 0 ||
+            bgit_text_marker (text, ">>>>>>>", their_label, crlf) < 0)
             goto fail;
         at = changes[i].old_start + changes[i].old_count;
     }
@@ -757,7 +789,7 @@ bgit_merge_content (const char *base, size_t base_len,
                                  region->our_end) < 0) goto done;
             break;
         case BGIT_CONFLICT:
-            if (bgit_write_conflict (&text, &our_file, &their_file, region,
+            if (bgit_write_conflict (&text, &base_file, &our_file, &their_file, region,
                                      our_label, their_label,
                                      &result->conflicts) < 0)
                 goto done;
