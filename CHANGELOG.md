@@ -25,6 +25,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git am` puts the lines of `format=flowed` letters together again, keeps the CR of Mercurial and StGit patches, reads `mailinfo.quotedCr`, keeps
   `--quoted-cr` for `--continue` and `--skip`, and takes `--no-keep`, `--no-quiet` and the like. A NUL byte in the first lines of a letter no longer makes it read
   behind its memory. `git status` says that an am has stopped, and `git rebase` does not start then.
+- `git` finds the objects a repository borrows from one that borrows itself, as after `git clone --shared` of a
+  shared clone; they were missing. A folder that is not there is named, and `git count-objects -v` lists them.
 - `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
 - `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.

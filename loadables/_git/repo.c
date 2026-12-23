@@ -457,44 +457,115 @@ bgit_dirs_push (char ***dirs, size_t *n, size_t *cap, char *path)
     return 0;
 }
 
-/* GIT_ALTERNATE_OBJECT_DIRECTORIES is a colon-separated list; an
-   objects/info/alternates file holds one path per line, '#' comments
-   skipped, relative paths resolved against the objects directory. */
-static int
-bgit_add_alternates (const char *objects, char ***dirs, size_t *n, size_t *cap)
+/* Take the quotes off a path as git writes one with odd bytes in it. NULL when
+   it does not end in a quote, or for want of memory. */
+static char *
+bgit_alternate_unquote (const char *from)
 {
-    const char *env = getenv ("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-    if (env && *env) {
-        const char *p = env;
-        while (*p) {
-            const char *colon = strchr (p, ':');
-            size_t len = colon ? (size_t) (colon - p) : strlen (p);
-            if (len) {
-                char *path = strndup (p, len);
-                if (bgit_dirs_push (dirs, n, cap, path) < 0) return -1;
-            }
-            if (!colon) break;
-            p = colon + 1;
+    char *made = malloc (strlen (from) + 1), *to = made;
+    if (!made) return NULL;
+    for (from++; *from && *from != '"'; from++) {
+        if (*from != '\\') { *to++ = *from; continue; }
+        const char *names = "abfnrtv\\\"", *bytes = "\a\b\f\n\r\t\v\\\"", *at;
+        if (from[1] >= '0' && from[1] <= '3' && from[2] >= '0' && from[2] <= '7' &&
+            from[3] >= '0' && from[3] <= '7') {
+            *to++ = (char) ((from[1] - '0') * 64 + (from[2] - '0') * 8 + from[3] - '0');
+            from += 3;
+        } else if (from[1] && (at = strchr (names, from[1]))) {
+            *to++ = bytes[at - names];
+            from++;
+        } else break;
+    }
+    if (*from == '"' && !from[1]) {
+        *to = '\0';
+        return made;
+    }
+    free (made);
+    return NULL;
+}
+
+static int bgit_add_alternates (const char *objects, char ***dirs, size_t *n, size_t *cap,
+                                int depth);
+
+/* Add what LIST names, and what that borrows from in its turn. Its parts end
+   with END; a relative one is taken from BASE, or from here without it. */
+static int
+bgit_alternates_named (const char *list, char end, const char *base, char ***dirs,
+                       size_t *n, size_t *cap, int depth)
+{
+    if (depth > 5) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s: ignoring alternate object stores, nesting too deep\n",
+                 base);
+        return 0;
+    }
+    while (*list) {
+        size_t len = strcspn (list, (char[]) { end, 0 });
+        char *name = strndup (list, len), *path = NULL, *real, *plain;
+        list += len + (list[len] != '\0');
+        if (!name) return -1;
+        if (*name == '"' && (plain = bgit_alternate_unquote (name))) {
+            free (name);
+            name = plain;
         }
+        if (!*name || (*name == '#' && len)) { free (name); continue; }
+        path = *name == '/' || !base ? strdup (name) : bgit_join (base, name);
+        free (name);
+        if (!path) return -1;
+        struct stat st, other;
+        real = realpath (path, NULL);
+        if (!real || stat (real, &st) < 0 || !S_ISDIR (st.st_mode)) {
+            /* Without its last part it may be there still. */
+            size_t whole = strlen (path);
+            while (whole > 1 && path[whole - 1] == '/') path[--whole] = '\0';
+            char *slash = strrchr (path, '/');
+            int above = real != NULL || !slash || slash == path;
+            if (!above) {
+                *slash = '\0';
+                above = access (path, F_OK) == 0;
+                *slash = '/';
+            }
+            fflush (stdout);
+            fprintf (stderr, above ? "error: object directory %s does not exist; check "
+                                     ".git/objects/info/alternates\n"
+                                   : "error: unable to normalize alternate object path: %s\n",
+                     path);
+            free (real);
+            free (path);
+            continue;
+        }
+        free (path);
+        /* The one it began with, or one that was named before, ends a circle. */
+        int known = 0;
+        for (size_t i = 0; i < *n && !known; i++)
+            known = stat ((*dirs)[i], &other) == 0 && other.st_dev == st.st_dev &&
+                    other.st_ino == st.st_ino;
+        if (known) { free (real); continue; }
+        size_t at = *n;
+        if (bgit_dirs_push (dirs, n, cap, real) < 0) return -1;
+        char *next = *n > at ? strdup ((*dirs)[at]) : NULL;
+        int rc = next ? bgit_add_alternates (next, dirs, n, cap, depth + 1) : -1;
+        free (next);
+        if (rc < 0) return -1;
     }
-    char *list = bgit_join (objects, "info/alternates");
-    if (!list) return -1;
-    FILE *f = fopen (list, "r");
-    free (list);
-    if (!f) return 0;
-    char *line = NULL;
-    size_t room = 0;
-    while (getline (&line, &room, f) >= 0) {
-        size_t len = strlen (line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-            line[--len] = '\0';
-        if (!len || line[0] == '#') continue;
-        char *path = line[0] == '/' ? strdup (line) : bgit_join (objects, line);
-        if (bgit_dirs_push (dirs, n, cap, path) < 0) { free (line); fclose (f); return -1; }
-    }
-    free (line);
-    fclose (f);
     return 0;
+}
+
+/* What the object folder OBJECTS borrows from. */
+static int
+bgit_add_alternates (const char *objects, char ***dirs, size_t *n, size_t *cap, int depth)
+{
+    char *file = bgit_join (objects, "info/alternates"), *list = NULL;
+    size_t room = 0;
+    if (!file) return -1;
+    FILE *f = fopen (file, "r");
+    free (file);
+    if (!f) return 0;
+    ssize_t len = getdelim (&list, &room, '\0', f);
+    fclose (f);
+    int rc = len > 0 ? bgit_alternates_named (list, '\n', objects, dirs, n, cap, depth) : 0;
+    free (list);
+    return rc;
 }
 
 int
@@ -510,7 +581,9 @@ bgit_repo_object_dirs (const bgit_repo *repo, char ***dirs_out, size_t *n_out)
         bgit_repo_free_object_dirs (dirs, n);
         return -1;
     }
-    if (bgit_add_alternates (dirs[0], &dirs, &n, &cap) < 0) {
+    const char *others = getenv ("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+    if ((others && bgit_alternates_named (others, ':', NULL, &dirs, &n, &cap, 0) < 0) ||
+        bgit_add_alternates (dirs[0], &dirs, &n, &cap, 0) < 0) {
         bgit_repo_free_object_dirs (dirs, n);
         return -1;
     }

@@ -15827,6 +15827,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
     printf ("garbage: %llu\n", garbage);
     if (human) printf ("size-garbage: %s\n", garbage_shown);
     else printf ("size-garbage: %llu\n", garbage_size / 1024);
+    for (size_t i = 1; i < ctx->odb.n_object_dirs; i++) {
+        char shown[4 * 4096 + 3];
+        printf ("alternate: %s\n", bgit_quote_path (ctx->odb.object_dirs[i], shown, sizeof shown));
+    }
     return 0;
 }
 
