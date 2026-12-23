@@ -11,12 +11,15 @@ sends and `-W` the reply timeout (default 1 second each). Both accept 0 to
 2147483 seconds, including fractions. Probes go out every `-i` seconds whether
 or not a reply arrived, so a reply is awaited for the shorter of the two times;
 after the last probe the full `-W` applies. `-w` sets an overall deadline of up
-to 2147483647 seconds, measured from the probe loop's start with the monotonic
-clock; 0 means none. It bounds both reply waits and inter-probe waits. `-q`
+to 2147483647 whole seconds, measured from the probe loop's start with the monotonic
+clock; 0 means none. It bounds both reply waits and inter-probe waits. With it
+`-c` counts replies: probes go out until they are there or the time is over, and
+without `-c` for the whole time. `-q`
 suppresses per-probe output. Invalid `-c`, `-w` and `-s` values return 1, as in
-iputils; invalid `-W` and `-i` values, unknown options and a missing or extra
-host return 2. Normal completion returns 0 if any reply arrived, otherwise
-1. Socket, clock, send, receive and output failures return 1, including failures
+iputils; negative or too large `-W` and `-i` values, unknown options and a missing or extra
+host return 2. Text behind the number of `-W` or `-i` is only warned of.
+Normal completion returns 0 if any reply arrived, with `-w` and `-c` if as many
+as asked for arrived, otherwise 1. Socket, clock, send, receive and output failures return 1, including failures
 after a successful reply. `-w` with traceroute mode is rejected.
 
 A reply must match the current request's identifier, sequence and entire 56-byte
