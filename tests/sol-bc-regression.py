@@ -213,9 +213,13 @@ checks += 1
 # Unary parsing and the borrowing/purity walk also obey the stack bound.
 # A low shell stack makes this small fixture reach the bound reliably.
 for program in (b'- ' * 40000 + b'1\n',
-                b'x=1+(' + b'+'.join([b'1'] * 40000) + b')\n'):
+                b'x=' + b'1+(' * 40000 + b'1' + b')' * 40000 + b'\n'):
     p = run('ulimit -c 0; ulimit -s 512; bc; echo "rc=$?"; bc -e 42', program)
     assert (p.returncode, p.stdout) == (0, b'rc=1\n42\n'), p
     assert b'nested too deeply' in p.stderr, p
     checks += 1
+# A long sum is no nesting: it needs no deep stack.
+p = run('ulimit -c 0; ulimit -s 512; bc; echo "rc=$?"', b'x=1+(' + b'+'.join([b'1'] * 40000) + b')\nx\n')
+assert (p.returncode, p.stdout, p.stderr) == (0, b'40001\nrc=0\n', b''), p
+checks += 1
 print(f'sol-bc: {checks} independent differential and lifetime checks passed')

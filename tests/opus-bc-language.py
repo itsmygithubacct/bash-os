@@ -422,10 +422,10 @@ x'; echo "rc=$?"; bc <<< '2 + 2'
     assert p.stdout == b'7\nrc=1\n4\n', (p.stdout, p.stderr)
     assert b'nested too deeply' in p.stderr, p.stderr
     checks += 1
-    p = bashos('bc; echo "rc=$?"; bc <<< "3 * 3"', data=b'(' * 200000 + b'1' + b')' * 200000 + b'\n')
+    p = bashos('bc; echo "rc=$?"; bc <<< "3 * 3"', data=b'(' * 3000000 + b'1' + b')' * 3000000 + b'\n')
     assert p.stdout == b'rc=1\n9\n' and b'nested too deeply' in p.stderr, (p.stdout, p.stderr[:200])
     checks += 1
-    p = bashos('bc; echo "rc=$?"', data=b'{' * 100000 + b'1' + b'}' * 100000 + b'\n')
+    p = bashos('bc; echo "rc=$?"', data=b'{' * 3000000 + b'1' + b'}' * 3000000 + b'\n')
     assert p.stdout == b'rc=1\n' and b'nested too deeply' in p.stderr, (p.stdout, p.stderr[:200])
     checks += 1
 
