@@ -5,6 +5,15 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.8 — unreleased
 
+**Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
+
+- `git` could lose work and still report success. Changing branches, merging or rebasing could throw away uncommitted
+  changes, two commands at once could undo each other's work, and files that need a filter (`git-lfs`, `git-crypt`) were
+  stored unfiltered. `git gc` or `git repack -d` in a clone made with `--shared` could delete objects of the repository it
+  borrows from. Check such a repository, and the one it borrows from, with `git fsck` of Debian's Git.
+- `fsck -p` and `fsck -y` looked only at the superblock and could mark a damaged ext2, ext3 or ext4 filesystem as clean.
+  Check a filesystem treated that way again with `e2fsck -f` of e2fsprogs.
+
 ### New
 
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.
@@ -440,6 +449,26 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git add -v`, `git branch -q`, `git restore -S -W`, `git rm -n` and
   `git show-ref -d -s --abbrev --exists` work, and commands take any number of
   paths instead of 32.
+- `groups` runs directly in full builds and reports missing group names while printing numeric IDs.
+- `namei` lists pathname components, modes, owners and symbolic link targets.
+- `stat` prints `UNKNOWN` for unmapped user and group names.
+- Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
+- Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
+- Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
+- Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.
+- `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.
+- Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
+- `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
+- `xxd` supports EBCDIC display with `-E` and color selection with `-R`.
+- The full build exposes `install`, `shred` and `mknod` as builtins.
+- The full build now runs `nproc`, `fmt`, `tsort` and `yes` directly.
+- `xxd -r -b` decodes bit dumps and `xxd -a` abbreviates runs of zero rows.
+- `xxd` reads fresh input after a previous invocation reached end of file.
+- Core and larger profiles include `xxd` for hex dumps and binary reconstruction.
+- Desktop and full builds now accept `getopt` as a name for the `opt` parser.
+- The full build exposes `numfmt` and `shuf` directly as builtins.
+- `fold` honors `--help` after flags such as `-s` and `-b`.
+- `paste` now prints help to stdout when `--help` follows other options.
 
 ### Building and testing
 
@@ -474,27 +503,6 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
-- `groups` runs directly in full builds and reports missing group names while printing numeric IDs.
-- `namei` lists pathname components, modes, owners and symbolic link targets.
-- `stat` prints `UNKNOWN` for unmapped user and group names.
-- Base32 decoding preserves earlier groups on incomplete padding. Z85 encoding rejects a partial final block before writing it.
-- Core and larger profiles include `base32` and `basenc` for encoding and decoding binary data.
-- Checksum verification accepts single separators, indentation and compact BSD records while preserving filename spaces.
-- Checksum tools reject conflicting output and verification flags. `b2sum` accepts grouped length options and caps lengths at 512 bits.
-- `b2sum` computes and verifies BLAKE2b checksums with variable output lengths.
-- Core and larger profiles include `sha1sum`, `sha224sum`, `sha384sum` and `sha512sum`.
-- `xxd` diagnoses invalid widths and failed seeks, and prints version information on stderr.
-- `xxd` supports EBCDIC display with `-E` and color selection with `-R`.
-- The full build exposes `install`, `shred` and `mknod` as builtins.
-- The full build now runs `nproc`, `fmt`, `tsort` and `yes` directly.
-- `xxd -r -b` decodes bit dumps and `xxd -a` abbreviates runs of zero rows.
-- `xxd` reads fresh input after a previous invocation reached end of file.
-- Core and larger profiles include `xxd` for hex dumps and binary reconstruction.
-- Desktop and full builds now accept `getopt` as a name for the `opt` parser.
-- The full build exposes `numfmt` and `shuf` directly as builtins.
-
-- `fold` honors `--help` after flags such as `-s` and `-b`.
-- `paste` now prints help to stdout when `--help` follows other options.
 - `ln -sf FILE FILE` refuses, as GNU ln does. It replaced the file with a link to itself, and the contents were lost. `-f` also keeps the old destination when the new link cannot be made, accepts names that are already hard links to one file, and does not let a second source replace a hard link it just made.
 - `tar --listed-incremental` starts each snapshot after every earlier file time on Linux 6.13 and later, where a file time can be ahead of the kernel's coarse clock. A file changed just before a dump is no longer stored again at the next level.
 - `dmesg -T` shows the time since boot when the boot time is too large to hold in microseconds.
