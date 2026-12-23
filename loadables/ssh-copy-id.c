@@ -150,7 +150,7 @@ ci_run (char **argv, const char *input, int take, struct ci_text *out, int quiet
     }
     if (input && !(writer = fork ())) {
         /* A process of its own, so that neither side waits for the other. */
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         close (in[0]);
         for (int i = 0; i < 2; i++)
             if (back[i] >= 0)
@@ -192,13 +192,13 @@ ci_run (char **argv, const char *input, int take, struct ci_text *out, int quiet
             _exit (1);
         out->p[out->n] = '\0';
     }
-    while (waitpid (pid, &status, 0) < 0)
+    while (bos_waitpid (pid, &status, 0) < 0)
         if (errno != EINTR || ci.signal) {
             kill (pid, SIGTERM);
             break;
         }
     if (writer > 0)
-        while (waitpid (writer, NULL, 0) < 0 && errno == EINTR)
+        while (bos_waitpid (writer, NULL, 0) < 0 && errno == EINTR)
             continue;
     if (ci.signal)
         ci_leave (128 + ci.signal);

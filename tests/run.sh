@@ -131,6 +131,7 @@ check 'sh -c keeps the shell for its last command' bash tests/sh-last-command.sh
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
 check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bash
 check 'SIGQUIT as an exec leaves it (r76-a3-006)' bash tests/exec-sigquit.sh out/bash
+check 'a trap on EXIT and a signal while a tool waits' python3 tests/exit-trap-signals.py out/bash
 check 'blkid low-level probe on image files' python3 tests/blkid-probe.py out/bash
 check 'GNU command compatibility and archive interoperability' python3 tests/gnu-command-compat.py out/bash
 check 'tar incremental dumps round-trip with GNU tar' python3 tests/tar-incremental-gnu.py out/bash
@@ -254,6 +255,7 @@ check 'man on a terminal: pagers, their order, the prompt, a page in itself' pyt
 check 'less prompt wider than the terminal stays on one row, -m/-M with several files, saved file positions (r97-a2-004, r97-c-001, r97-c-004)' python3 tests/less-prompt-width.py out/bash
 check 'less display options: --header columns and first line, --proc-X, --modelines, --status-col-width, --mouse, -+X -!X -^PX, --redraw-on-quit, --search-options=R (r93-a2, r94-a2)' python3 tests/less-options-display.py out/bash
 check 'less session commands: quote-quote, ^K and multi-file search, ESC-m, ESC-G, --name, =, J/K/Y, N:n, :e # and lists, t/T tags, match shift, header numbers, log file, -F binary, LESS_LINES, binary lesskey, ^W/^F searches, ESC-n/ESC-N, -j with g and %, brackets, M, +CMD, --show-preproc-errors, % and # in !, #line-edit, OSC 8 links, --lesskey-content, E and ^X^V, start and end marks, ^X^X, ^G (r91-a2, r92-a2, r93-a2, r94-a2)' python3 tests/less-session-commands.py out/bash
+check 'an interrupt just before less and more wait' python3 tests/less-interrupt-race.py out/bash
 check 'less %d and %D page numbers, ?d and ?D, with --header, for an empty file and for a pipe (r99-a2-019)' python3 tests/less-page-prompt.py out/bash
 check 'less pages piped input as it reads it: yes | less, searches and jumps read as far as they go, an interrupt stops G, unknown length until the end (r99-a2-018)' python3 tests/less-pipe-input.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash

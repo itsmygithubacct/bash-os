@@ -26,6 +26,7 @@
 #include "shim-prog-name.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 #define SUM_MAX_HEX 128
 #ifndef SUM_SHORTOPTS
@@ -80,7 +81,8 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
     errno = 0;
     int rc = SUM_STARTS(&ctx);
     while (!rc) {
-        ssize_t n = read(fd, data, sizeof data);
+        ssize_t n = bos_program_is_dead() ? -1 : read(fd, data, sizeof data);
+        if (bos_program_is_dead()) { rc = -1; break; }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { rc = -1; break; }
         if (!n) break;
@@ -135,7 +137,7 @@ static int sum_verify(const char *file, const struct sum_options *o)
     int rc = 0;
     ssize_t n;
     int mode_column = -1;
-    while ((n = getline(&line, &cap, f)) >= 0) {
+    while (!bos_program_is_dead() && (n = getline(&line, &cap, f)) >= 0) {
         number++;
         if (n && line[n-1] == '\n') line[--n] = 0;
         if (n && line[n-1] == '\r') line[--n] = 0;
@@ -192,6 +194,7 @@ static int sum_verify(const char *file, const struct sum_options *o)
         valid++;
         char actual[SUM_MAX_HEX + 1]; int missing = 0;
         int failed = sum_digest(name, actual, o->ignore, &missing);
+        if (bos_program_is_dead()) break;
         if (failed && missing && o->ignore) continue;
         int matches = !failed && !strcasecmp(actual, digest);
         matched += matches;

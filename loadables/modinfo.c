@@ -337,7 +337,7 @@ mi_main (int argc, char **argv)
     const char *version = NULL, *base = NULL;
     int c, by_name = 0, status = 0;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
     bos_getopt_init (&g, "modinfo", "adlpn0mF:k:b:Vh", longs, words);

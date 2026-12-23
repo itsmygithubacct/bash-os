@@ -1053,7 +1053,7 @@ ns_main (int argc, char **argv)
             longs[count++] = (struct bos_longopt) { nt_families[i].name, BOS_NO_ARG, NS_FAMILY + i };
     }
     longs[count].name = NULL;
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
 
     WORD_LIST *words = NULL;
     for (int i = argc - 1; i > 0; i--)

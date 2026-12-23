@@ -159,7 +159,7 @@ uv_builtin (WORD_LIST *list)
     free (argv);
     int status = 0, rc = -1;
     if (pid > 0)
-        while ((rc = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+        while ((rc = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
             ;
     else
         errno = err;

@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "temp-files.h"
 
 extern char *this_command_name;
@@ -243,7 +244,7 @@ zs_write_all (int fd, const unsigned char *b, size_t n, const char *name)
   while (n)
     {
       ssize_t w = write (fd, b, n);
-      if (w < 0 && errno == EINTR) continue;
+      if (w < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (w <= 0)
         {
           const char *why = strerror (w == 0 ? EIO : errno);
@@ -338,7 +339,7 @@ zs_slurp (const char *name, unsigned char **buf, size_t *len)
           *buf = nb;
         }
       n = read (fd, *buf + *len, cap - *len);
-      if (n < 0 && errno == EINTR) continue;
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (n < 0) { builtin_error ("%s: read: %s", name, strerror (errno)); break; }
       if (n == 0) { close (fd); return 0; }
       *len += (size_t) n;
@@ -622,7 +623,7 @@ zs_encode_other (enum zs_format format, int input, int output, int level, int ch
       while (n < ZS_CHUNK / 2)
         {
           ssize_t got = read (input, in + n, ZS_CHUNK / 2 - n);
-          if (got < 0 && errno == EINTR) continue;
+          if (got < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
           if (got < 0) { ZS_ERR ("%s: %s \n", src, strerror (errno)); rc = -1; goto done; }
           if (!got) break;
           n += (size_t) got;
@@ -808,7 +809,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
       size_t retained = pending;
       while (!eof && pending < capacity)
         {
-          do n = read (input, in + pending, capacity - pending); while (n < 0 && errno == EINTR);
+          do n = read (input, in + pending, capacity - pending); while (n < 0 && errno == EINTR && !bos_program_is_dead ());
           if (n < 0) { rc = -1; ZS_ERR ("%s: %s \n", src, strerror (errno)); goto done; }
           if (!n) { eof = 1; break; }
           consumed += (size_t) n;
@@ -1107,11 +1108,11 @@ zs_confirm (const char *abort_message)
 {
   char c = 0, rest; ssize_t n;
   fflush (stderr);
-  while ((n = read (0, &c, 1)) < 0 && errno == EINTR) QUIT;
+  while ((n = read (0, &c, 1)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
   int yes = n == 1 && (c == 'y' || c == 'Y');
   if (!yes) fprintf (stderr, "%s \n", abort_message);
   for (rest = c; n > 0 && rest != '\n';)
-    while ((n = read (0, &rest, 1)) < 0 && errno == EINTR) QUIT;
+    while ((n = read (0, &rest, 1)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
   return yes;
 }
 
@@ -1151,7 +1152,7 @@ zs_out_open (struct zs_out *out, const struct zs_opts *o)
       if (!S_ISREG (st.st_mode))
         {
           out->direct = 1;
-          while ((out->fd = open (out->name, O_WRONLY)) < 0 && errno == EINTR) QUIT;
+          while ((out->fd = open (out->name, O_WRONLY)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
           if (out->fd < 0) { ZS_ERR ("%s: %s\n", out->name, strerror (errno)); return -1; }
           return 0;
         }
@@ -1230,7 +1231,7 @@ zs_open_input (const char *src, struct stat *st)
   if (src != zs_stdin_arg)
     {
       if (zs_not_regular (src)) return -1;
-      while ((fd = open (src, O_RDONLY)) < 0 && errno == EINTR) QUIT;
+      while ((fd = open (src, O_RDONLY)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
     }
   else if (zs_display >= 4) fprintf (stderr, "Using stdin for input \n");
   if (fd >= 0 && fstat (fd, st) == 0) return fd;
@@ -1521,7 +1522,7 @@ zs_list_one (const char *name, struct zs_info *i)
           b = nb;
         }
       n = read (fd, b + len, cap - len);
-      if (n < 0 && errno == EINTR) continue;
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (n < 0) { builtin_error ("%s: read: %s", name, strerror (errno)); goto done; }
       if (n == 0) break;
       len += (size_t) n;
@@ -2491,7 +2492,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       char c;
       fflush (stdout);
       fprintf (stderr, "Press enter to continue... \n");
-      while (read (STDIN_FILENO, &c, 1) < 0 && errno == EINTR) QUIT;
+      while (read (STDIN_FILENO, &c, 1) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
     }
   return status;
 }

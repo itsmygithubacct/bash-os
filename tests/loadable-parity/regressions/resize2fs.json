@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "loadable": "resize2fs",
+  "reference": "The same script runs with the resize2fs of the package e2fsprogs 1.47.2 of Debian 13.",
+  "coverage": [
+    "Larger, smaller, as small as possible, 64bit on and off, sizes, wrong use, contents after a move, refusals."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Mounted filesystems and block devices need privileges.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "larger",
+      "kind": "parity",
+      "purpose": "Made larger to the end of the file or to a size, with the groups, tables and copies that this gives.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\nfor k in 'ext2' 'ext3' 'ext4' 'ext4 -O ^resize_inode' 'ext4 -O ^resize_inode,meta_bg' 'ext4 -O sparse_super2' 'ext4 -O ^flex_bg' 'ext4 -O ^metadata_csum'; do\necho \"#### $k\"; j='-J size=1'; [ \"$k\" = ext2 ] && j=; new 4M -t $k -g 512 $j; rs f 5500; well; tell | cksum; truncate -s 7M f; rs f; well; tell | grep -v ' at \\|Free blocks: .*-' | cksum; done; tell | grep -v ' at \\|Free blocks: .*-\\|Free blocks: *$' \nrm -f f p .o .e"
+    },
+    {
+      "id": "smaller",
+      "kind": "parity",
+      "purpose": "Made smaller: to a size, as small as possible, and larger again.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\nfor k in 'ext2' 'ext4' 'ext4 -O ^resize_inode' 'ext4 -O ^flex_bg'; do echo \"#### $k\"; j='-J size=1'; [ \"$k\" = ext2 ] && j=; new 7M -t $k -g 512 $j; rs -P f; rs f 4M; well; [ \"$k\" = \"${k%resize_inode}\" ] || continue; m=-M; [ \"$k\" = \"${k%flex_bg}\" ] || m=; if [ $m ]; then rs -M f; else rs f 3M; fi; well; [ -z \"$m\" ] || tell | cksum; rs f 5M; well; [ -z \"$m\" ] || tell | cksum; done\nrm -f f p .o .e"
+    },
+    {
+      "id": "wide",
+      "kind": "parity",
+      "purpose": "The 64bit feature is switched on and off.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\nfor k in 'ext4 -O ^64bit' 'ext4' 'ext4 -O ^resize_inode' 'ext2'; do echo \"#### $k\"; j='-J size=1'; [ \"$k\" = ext2 ] && j=; new 6M -t $k -g 512 $j; rs -b f; well; rs -s f; well; rs -s f; rs -b -s f; tell | cksum; done; tell\nrm -f f p .o .e"
+    },
+    {
+      "id": "sizes",
+      "kind": "parity",
+      "purpose": "Sizes with units, wrong sizes, wrong use, what has to be checked first.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck",
+        "dd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\nnew 6M -t ext4 -J size=1; for s in abc 12x 30MB -5 0 1 6144 6M 12288s 0x1500 '5M 5' 1T 7M; do rs f $s; done; rs; rs f nosuch x; rs nosuch; rs -Z f; rs -d; rs conf; rs -M\nnew 4M -t ext4 -J size=1 -O stable_inodes; rs f 3M; rs f 5M\nnew 4M -t ext4 -J size=1 -O bigalloc -C 8192; rs -f f 6M\nnew 4M -t ext4 -J size=1; printf '\\000' | dd of=f bs=1 seek=1082 conv=notrunc status=none; rs f 3M; rs -P f\nrm -f f p .o .e"
+    },
+    {
+      "id": "moved",
+      "kind": "contract",
+      "purpose": "Blocks, tables and inodes move, and every file keeps its contents: read back as text from the image.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck",
+        "tail",
+        "head",
+        "grep",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\nfor k in 'ext2 -N 1500 -g 512' 'ext4 -N 1500 -g 512 -J size=1'; do echo \"#### $k\"; new 5M -t $k; s=3M; [ \"$k\" = \"${k#ext4}\" ] || s=4700; for s in 7M ${s:-3M}; do resize2fs f $s 2>&1 | tail -n 2 | head -n 1; well; n=1; while [ $n -lt 10 ]; do grep -a -c \"^file $n line [0-9]*$\" f; n=$((n + 1)); done | sort -u; done; resize2fs -M f > .o 2>&1; well; grep -a -c '^file 9 line' f; done\nrm -f f p .o .e",
+      "stdout": "#### ext2 -N 1500 -g 512\nThe filesystem on f is now 7168 (1k) blocks long.\nin order\n898\nThe filesystem on f is now 3072 (1k) blocks long.\nin order\n898\nin order\n899\n#### ext4 -N 1500 -g 512 -J size=1\nThe filesystem on f is now 7168 (1k) blocks long.\nin order\n899\nThe filesystem on f is now 4609 (1k) blocks long.\nin order\n899\nin order\n899\n"
+    },
+    {
+      "id": "refused",
+      "kind": "contract",
+      "purpose": "What cannot be done leaves the image as it was: too small, a journal with work in it, damage that the check would have found.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck",
+        "dd",
+        "cmp",
+        "cp"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\ntry () { cp f p; rs \"$@\"; cmp f p && echo unchanged; }\nnew 6M -t ext4 -O ^metadata_csum -J size=1; try -f f 1200; try f 1200; cp f g; printf '\\006' | dd of=f bs=1 seek=1120 conv=notrunc status=none; try f 5M; try -f f 5M\ncp g f; printf '\\377\\377\\377' | dd of=f bs=1 seek=2056 conv=notrunc status=none; try -f f 5M; try -f f 7M; try -M -f f; rm g\nrm -f f p .o .e",
+      "stdout": "## -f f 1200\nResizing the filesystem on f to 1200 (1k) blocks.\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: No space left on device while trying to resize f\n2: The filesystem is as it was.\nstatus 1, 6291456\nunchanged\n## f 1200\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: New size smaller than minimum (1324)\n2: \nstatus 1, 6291456\nunchanged\n## f 5M\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -f f 5M\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -f f 5M\nResizing the filesystem on f to 5120 (1k) blocks.\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: f: a block outside of the filesystem is in use\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -f f 7M\nResizing the filesystem on f to 7168 (1k) blocks.\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: f: a block outside of the filesystem is in use\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -M -f f\nResizing the filesystem on f to 1324 (1k) blocks.\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: f: a block outside of the filesystem is in use\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n"
+    },
+    {
+      "id": "numbers",
+      "kind": "contract",
+      "purpose": "Inodes get other numbers: not while a file may stand in the orphan file under its old one, and not when a name leads to an inode that is free and would then lead to another file.",
+      "requires": [
+        "resize2fs",
+        "mke2fs",
+        "dumpe2fs",
+        "e2fsck",
+        "dd",
+        "cmp",
+        "cp",
+        "grep"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nnew () { rm -f f; truncate -s $1 f; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" f; }\nmkdir -p t/one/two; for n in 1 2 3 4 5 6 7 8 9; do i=0; while [ $i -lt 900 ]; do echo \"file $n line $i\"; i=$((i + 1)); done > t/one/two/file$n; done; ln t/one/two/file1 t/link; ln -s /nowhere t/symlink\ni=100; while [ $i -lt 440 ]; do : > t/one/two/none$i; i=$((i + 1)); done\ntouch -d @1600000000 t/one/two/* t/one/two t/one t\nrs () { echo \"## $*\"; resize2fs \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r, $(stat -c %s f)\"; }\ntell () { dumpe2fs f 2> .e | grep -v 'Checksum: \\|Lifetime\\|csum\\|mmp_\\|MMP\\|Hash Seed'; }\nwell () { e2fsck -fn f > .o 2>&1 && echo in order || cat .o; }\ntry () { cp f p; rs \"$@\"; cmp f p && echo unchanged; }\nput () { printf \"$2\" | dd of=f bs=1 seek=$1 conv=notrunc status=none; }\nJ='-J size=1'; new 6M -t ext4 -O ^metadata_csum,^dir_index -N 384 -g 1024 $J\ngrep -abo 'none[12][0-9][0-9]' f > at; while IFS=: read -r at name; do put $((at - 8)) '\\0\\0\\0\\0'; done < at; e2fsck -fy f > .o 2>&1 || true; well; cp f g\ntell | grep 'Inode count\\|^Free inodes'; rs f 5M; well; tell | grep 'Inode count\\|^Free inodes'; grep -abo 'none4[0-9][0-9]' f | wc -l\ncp g f; at=$(grep -abo none350 f); put $((${at%%:*} - 8)) '\\031\\0\\0\\0'; try -f f 5M; cp g f; put $((${at%%:*} - 8)) '\\377\\377\\0\\0'; try -f f 5M\nnew 6M -t ext4 -O ^metadata_csum,orphan_file -N 3000 -g 1024 $J; cp f g; rs f 5M; well; cp g f; put 1126 '\\001'; try f 5M; try -f f 5M; try -f f 7M\nrm -f f g p at .o .e",
+      "stdout": "in order\nInode count:              384\nFree inodes:              221\n## f 5M\nResizing the filesystem on f to 5120 (1k) blocks.\nThe filesystem on f is now 5120 (1k) blocks long.\n\n2: resize2fs 1.47.2 (1-Jan-2025)\nstatus 0, 5242880\nin order\nInode count:              320\nFree inodes:              157\n40\n## -f f 5M\nResizing the filesystem on f to 5120 (1k) blocks.\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: f: a name leads to an inode that is not in use\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -f f 5M\nResizing the filesystem on f to 5120 (1k) blocks.\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: resize2fs: f: a name leads to an inode that is not in use\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## f 5M\nResizing the filesystem on f to 5120 (1k) blocks.\nThe filesystem on f is now 5120 (1k) blocks long.\n\n2: resize2fs 1.47.2 (1-Jan-2025)\nstatus 0, 5242880\nin order\n## f 5M\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -f f 5M\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n## -f f 7M\n2: resize2fs 1.47.2 (1-Jan-2025)\n2: Please run 'e2fsck -f f' first.\n2: \nstatus 1, 6291456\nunchanged\n"
+    }
+  ]
+}

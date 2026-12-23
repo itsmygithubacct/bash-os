@@ -191,8 +191,15 @@ int bgit_odb_resolve (bgit_odb *odb, const char *name, char full[41]);
 void bgit_odb_abbrev (bgit_odb *odb, const char *full, int len, char out[41]);
 int bgit_odb_abbrev_auto (bgit_odb *odb);
 
-/* 1 if the full object id is present, loose or packed. Silent. */
+/* 1 if the full object id can be read: it is present, loose or packed, or is
+   the empty tree, which every repository knows without having it. Silent. */
 int bgit_odb_has (bgit_odb *odb, const char *sha);
+
+/* 1 only if it is present. Silent. */
+int bgit_odb_stored (bgit_odb *odb, const char *sha);
+
+/* 1 if SHA is that empty tree. */
+int bgit_odb_built_in (const char *sha);
 
 /* Read an object by id or unique abbreviation. Returns its type and payload
    without the object header; caller frees *data. */

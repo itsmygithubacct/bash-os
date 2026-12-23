@@ -49,6 +49,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
@@ -178,7 +179,7 @@ pr_input_line (pr_input *in, char **line, size_t *cap)
                 bl_output_flush (in->prompt);
             n = read (in->fd, in->buf, PR_INPUT_BUFFER);
             if (n < 0) {
-                if (errno == EINTR)
+                if (errno == EINTR && !bos_program_is_dead ())
                     continue;
                 in->failed = errno;
                 in->at_eof = 1;

@@ -70,7 +70,7 @@ rsync_builtin (WORD_LIST *list)
         st = RX_IPC;
     } else {
         int status;
-        while (waitpid (pid, &status, 0) < 0)
+        while (bos_waitpid (pid, &status, 0) < 0)
             if (errno != EINTR) {
                 status = RX_WAITCHILD << 8;
                 break;

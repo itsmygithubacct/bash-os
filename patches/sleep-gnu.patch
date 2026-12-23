@@ -1,8 +1,8 @@
 --- builtins/sleep.c
 +++ builtins/sleep.c
-@@ -44,9 +44,89 @@
+@@ -44,9 +44,93 @@
  #endif
- 
+
  #include <stdio.h>
 +#include <limits.h>
 +#include <errno.h>
@@ -11,10 +11,14 @@
 +#include <time.h>
 +#include "trap.h"
  #include "chartypes.h"
- 
+
  #include "loadables.h"
 +#include "shim-prog-name.h"
 +#include "gnu-quote.h"
++
++#include <signal.h>
++extern volatile sig_atomic_t bashos_utility_signal __attribute__ ((weak));	/* set: the program would be dead */
++#define PROGRAM_IS_DEAD (&bashos_utility_signal && bashos_utility_signal)
 +
 +/* coreutils' "invalid time interval 'X'" for one operand. */
 +static void
@@ -87,10 +91,10 @@
 +    }
 +  return 1;
 +}
- 
+
  #define S_SEC	1
  #define S_MIN	(60*S_SEC)
-@@ -121,50 +201,156 @@
+@@ -121,50 +205,158 @@
  int
  sleep_builtin (WORD_LIST *list)
  {
@@ -242,6 +246,8 @@
 +    for (;;)
 +      {
 +        QUIT;
++        if (PROGRAM_IS_DEAD)
++          return 128 + SIGQUIT;
 +        result = nanosleep (&req, &rem);
 +        if (result == 0)
 +          {
@@ -276,7 +282,7 @@
 +  QUIT;
 +  return EXECUTION_SUCCESS;
  }
- 
+
  char *sleep_doc[] = {
  	"Suspend execution for specified period.",
  	""
@@ -286,7 +292,7 @@
  	"As an extension, sleep accepts GNU-style time intervals (e.g., 2m30s).",
  	(char *)NULL
  };
-@@ -174,6 +360,6 @@
+@@ -174,6 +366,6 @@
  	sleep_builtin,
  	BUILTIN_ENABLED,
  	sleep_doc,

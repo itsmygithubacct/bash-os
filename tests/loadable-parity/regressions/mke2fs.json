@@ -89,6 +89,18 @@
       "timeout": 15,
       "stdout": "-U nosuch: status 1, unchanged\n-o nosuch: status 1, unchanged\n-l nosuch: status 1, unchanged\n-d nosuch: status 1, unchanged\n-d conf: status 1, unchanged\n-O ^has_journal,orphan_file: status 1, unchanged\n",
       "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=$PWD/conf\nprintf '%s\\n' '[defaults]' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' 'default_mntopts = acl,user_xattr' 'enable_periodic_fsck = 0' 'blocksize = 4096' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,metadata_csum_seed,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'blocksize = 1024' 'inode_ratio = 4096' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nold () { rm -f f; truncate -s 7M f; printf '\\125\\252' | dd of=f bs=1 seek=510 conv=notrunc status=none; printf '\\0\\1\\1\\0\\203\\376\\77\\0\\77\\0\\0\\0\\0\\40\\0\\0' | dd of=f bs=1 seek=446 conv=notrunc status=none; printf 'EFI PART' | dd of=f bs=512 seek=1 conv=notrunc status=none; printf 'EFI PART' | dd of=f bs=512 seek=$((7 * 2048 - 1)) conv=notrunc status=none; }\nold; cp f g; for a in '-U nosuch' '-o nosuch' '-l nosuch' '-d nosuch' '-d conf' '-O ^has_journal,orphan_file'; do s=0; mke2fs -q -F $a f < /dev/null > .o 2>&1 || s=$?; cmp f g && echo \"$a: status $s, unchanged\"; done\nrm -f f g .o\n"
+    },
+    {
+      "id": "bad_list_numbers",
+      "kind": "parity",
+      "purpose": "Numbers in a list of bad blocks that lie outside or are too large.",
+      "requires": [
+        "mke2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=$PWD/conf\nprintf '%s\\n' '[defaults]' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' 'default_mntopts = acl,user_xattr' 'enable_periodic_fsck = 0' 'blocksize = 4096' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,metadata_csum_seed,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'blocksize = 1024' 'inode_ratio = 4096' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nfor l in 3000 0 9999999 4294967295 4294967296 -1; do echo \"# $l\"; rm -f f; truncate -s 4M f; echo $l > l; s=0; mke2fs -q -F -U $U -b 1024 -t ext2 -l l f < /dev/null > .o 2>&1 || s=$?; echo \"status $s\"; cat .o; done; rm -f f l .o\n"
     }
   ]
 }

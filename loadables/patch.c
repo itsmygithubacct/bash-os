@@ -72,6 +72,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "temp-files.h"
 #include "gnu-longopt.h"
 #include "date-parse.h"
@@ -187,7 +188,7 @@ bp_ask (const bp_opts *o, char *buf, size_t size, const char *fmt, ...)
     fflush (stdout);
     fflush (m);
     ssize_t r;
-    while ((r = read (*o->ttyfd, buf, size - 1)) < 0 && errno == EINTR
+    while ((r = read (*o->ttyfd, buf, size - 1)) < 0 && errno == EINTR && !bos_program_is_dead ()
            && !interrupt_state && !terminating_signal)
         ;
     if (r > 0) {
@@ -1504,7 +1505,7 @@ bp_load (const char *name, int symlink, bp_fline **out, size_t *n_out, mode_t *m
             cap *= 2;
         }
         ssize_t r = read (fd, buf + len, cap - len);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r < 0) { free (buf); close (fd); return -1; }
         if (!r) break;
         len += (size_t) r;
@@ -3001,7 +3002,7 @@ bp_slurp_fd (int fd, char **out, size_t *len)
             cap *= 2;
         }
         ssize_t r = read (fd, buf + n, cap - n);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r < 0) { free (buf); return -1; }
         if (!r) break;
         n += (size_t) r;
@@ -3121,10 +3122,10 @@ bp_ed_copy (const char *src, const char *dest, char **tmp)
     char buf[65536];
     ssize_t r;
     while (!bad && in >= 0 && (r = read (in, buf, sizeof buf)) != 0) {
-        if (r < 0) { if (errno == EINTR) continue; bad = 1; break; }
+        if (r < 0) { if (errno == EINTR && !bos_program_is_dead ()) continue; bad = 1; break; }
         for (ssize_t w = 0; w < r && !bad; ) {
             ssize_t k = write (out, buf + w, (size_t) (r - w));
-            if (k < 0 && errno != EINTR) bad = 1;
+            if (k < 0 && (errno != EINTR || bos_program_is_dead ())) bad = 1;
             else if (k > 0) w += k;
         }
     }
@@ -3157,7 +3158,7 @@ bp_ed_run (const char *file, const char *script, size_t len)
     int bad = 0;
     for (size_t w = 0; w < len && !bad; ) {
         ssize_t k = write (fd, script + w, len - w);
-        if (k < 0 && errno != EINTR) bad = 1;
+        if (k < 0 && (errno != EINTR || bos_program_is_dead ())) bad = 1;
         else if (k > 0) w += (size_t) k;
     }
     if (bad || lseek (fd, 0, SEEK_SET) < 0) { close (fd); return -1; }
@@ -3325,10 +3326,10 @@ bp_ed_script (const bp_opts *o)
             char cb[65536];
             ssize_t r;
             while (!bad && (r = read (in, cb, sizeof cb)) != 0) {
-                if (r < 0) { if (errno != EINTR) bad = 1; continue; }
+                if (r < 0) { if (errno != EINTR || bos_program_is_dead ()) bad = 1; continue; }
                 for (ssize_t w = 0; w < r && !bad; ) {
                     ssize_t n = write (ofd, cb + w, (size_t) (r - w));
-                    if (n < 0 && errno != EINTR) bad = 1;
+                    if (n < 0 && (errno != EINTR || bos_program_is_dead ())) bad = 1;
                     else if (n > 0) w += n;
                 }
             }

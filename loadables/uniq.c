@@ -104,7 +104,7 @@ static const int bu_group_vals[] = { BU_GROUP_PREPEND, BU_GROUP_APPEND, BU_GROUP
 static ssize_t
 bu_get_record (char **line, size_t *cap, FILE *f, char delimiter)
 {
-    ssize_t rd = getdelim (line, cap, delimiter, f);
+    ssize_t rd = bos_program_is_dead () ? -1 : getdelim (line, cap, delimiter, f);
     char *grown;
 
     if (rd < 0)
@@ -605,7 +605,9 @@ uniq_main (WORD_LIST *list)
         }
     }
     int rc = EXECUTION_SUCCESS;
-    if (ferror (f)) {
+    if (bos_program_is_dead ())
+        output.used = 0;
+    else if (ferror (f)) {
         int error = errno;
         char *q = bos_quoteaf (input);
         builtin_error ("error reading %s: %s", q ? q : input, strerror (error));

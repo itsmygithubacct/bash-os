@@ -32,6 +32,14 @@
 #include "argv-permute.h"
 #include "gnu-quote.h"
 #include "ucs-width.h"
+#include "utility-signal.h"
+
+/* fread, but nothing more when a signal would have ended the program. */
+static size_t
+bwc_read (void *to, size_t size, size_t n, FILE *f)
+{
+    return bos_program_is_dead () ? 0 : fread (to, size, n, f);
+}
 
 typedef struct {
     long long lines;
@@ -94,7 +102,7 @@ bwc_count_fast (FILE *f, bwc_counts *c)
     int nbsp = bwc_nbsp_ok ();        /* in a unibyte locale GNU treats the byte 0xA0 as one */
     size_t off = 0, n;
     for (;;) {
-        n = fread (buf + off, 1, sizeof buf - 4 - off, f);
+        n = bwc_read (buf + off, 1, sizeof buf - 4 - off, f);
         int eof = (n == 0 || feof (f));
         size_t have = off + n;
         B += (long long) n;
@@ -155,7 +163,7 @@ bwc_count_stream (FILE *f, bwc_counts *c, int lflag, int wflag, int Lflag)
     size_t off = 0, n;
 #define BWC_WORDCHAR() do { if (!in_word) { in_word = 1; W++; } } while (0)
     for (;;) {
-        n = fread (buf + off, 1, 65536, f);
+        n = bwc_read (buf + off, 1, 65536, f);
         int eof = (n == 0 || feof (f));
         B += (long long) n;
         const unsigned char *p = buf, *end = buf + off + n;
@@ -238,7 +246,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         (!mflag || MB_CUR_MAX == 1)) {
         unsigned char buf[65536];
         size_t n;
-        while (!feof (f) && (n = fread (buf, 1, sizeof buf, f)) != 0) {
+        while (!feof (f) && (n = bwc_read (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
             if (lflag) {
@@ -255,7 +263,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         unsigned char buf[65536];
         long long width = 0;
         size_t n;
-        while (!feof (f) && (n = fread (buf, 1, sizeof buf, f)) != 0) {
+        while (!feof (f) && (n = bwc_read (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
             const unsigned char *p = buf, *end = buf + n;
@@ -290,6 +298,8 @@ bwc_print (bwc_counts *c, int lflag, int wflag, int cflag, int mflag, int Lflag,
     int any = lflag || wflag || cflag || mflag || Lflag;
     if (!any) lflag = wflag = cflag = 1;   /* default */
     int first = 1;
+    if (bos_program_is_dead ())
+        return;
     if (lflag) { printf ("%s%*lld", first ? "" : " ", w, c->lines); first = 0; }
     if (wflag) { printf ("%s%*lld", first ? "" : " ", w, c->words); first = 0; }
     if (mflag) { printf ("%s%*lld", first ? "" : " ", w, c->chars); first = 0; }   /* GNU order: lines words chars bytes maxline */

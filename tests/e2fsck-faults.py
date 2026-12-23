@@ -192,6 +192,24 @@ def main():
                 check(f'{options}: {name} unreadable', refused and code == status and f'Error reading block {block} (Input/output error)' in said
                       and marked and now == whole, f'status {code}, {refused} reads refused\n{said}')
 
+        # 5. -c finds such a block: it goes on the list, and a file gets a copy with zeros in its place
+        held = word(whole, inode(large, 40 + 8))
+        for name, block in (('free block', 5000), ('block of a file', held), ('block of /lost+found', word(whole, inode(11, 40 + 4)))):
+            for options, status in (('-c -y', 0 if name == 'free block' else 1), ('-c -p', 0 if name == 'free block' else 4)):
+                shutil.copy('image', 'p')
+                code, said, refused = unreadable('e2fsck ' + options, 'p', block)
+                if code is None:
+                    break
+                now = read('p')
+                if status == 4:
+                    good = now[:1024] == whole[:1024] and now[2048:] == whole[2048:]     # but for the mark
+                else:
+                    good = run('dumpe2fs -b', 'p')[1].split()[-1:] == [str(block)] and run('e2fsck -fn', 'p')[0] == 0
+                if good and block == held and status == 1:
+                    moved = word(now, inode(large, 40 + 8))
+                    good = moved != held and now[moved * 1024:moved * 1024 + 1024] == bytes(1024) and word(now, inode(large, 40 + 12)) == word(whole, inode(large, 40 + 12))
+                check(f'{options}: {name} unreadable', refused and code == status and good, f'status {code}, {refused} reads refused\n{said}')
+
     # 2. and 3. the path leads to another image while a question waits
     broken = bytearray(whole)
     struct.pack_into('<H', broken, inode(large, 26), 7)

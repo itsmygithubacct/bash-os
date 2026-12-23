@@ -290,7 +290,7 @@ git for-each-ref [--count=<n>] [--format=<format>] [--sort=<key>]
                  [--points-at=<object>] [--exclude=<pattern>]
                  [--ignore-case] [--omit-empty] [--include-root-refs]
                  [--stdin | <pattern>...]
-git reflog       [show] [<ref>] | list | exists <ref>
+git reflog       [show] [<log-options>] [<ref>] | list | exists <ref>
                  | delete [--rewrite] [--updateref] [-n] [--verbose] <ref>@{<n>}...
                  | expire [--expire=<time>] [--expire-unreachable=<time>]
                    [--rewrite] [--updateref] [-n] [--verbose] [--all | <ref>...]
@@ -696,9 +696,9 @@ Not there: `-B`, `-O`, `--output`, `--output-indicator-*`, `--color-moved`,
 `--submodule`, `--anchored`, `--ext-diff`, `--textconv`, `--no-index`, and a
 blob against a file. They are refused, not passed over.
 
-`git reflog` takes a `--format=` of its own, where
-`%gd` is the entry's name and `%gs` what it says, and the commit's own
-placeholders stand beside them. `git count-objects` counts what the store
+`git reflog` is `git log -g --abbrev-commit --pretty=oneline` and takes the
+options of `git log`; in a format `%gd` is the entry's name and `%gs` what it
+says. `git count-objects` counts what the store
 holds: the loose objects and what they take up on disk, and with `-v` the
 packs beside them.
 

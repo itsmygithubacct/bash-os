@@ -503,7 +503,7 @@ ac_vipw (WORD_LIST *list)
         /* The editor may be a command with options, or one of this shell. */
         for (int i = 0; i < AC_FILES; i++)
             ac_db[i].lock = NULL;
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         char *line = savestring (ac_text ("%s %s", editor, edit));
         subshell_environment |= SUBSHELL_FORK;
         status = parse_and_execute (line, ac_prog, SEVAL_NOHIST);

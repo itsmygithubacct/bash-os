@@ -49,6 +49,7 @@
 #include <regex.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
@@ -423,7 +424,7 @@ bnl_read_line (bnl_input *in, char **line, size_t *cap)
                 break;
             n = read (in->fd, in->data, BNL_INPUT_SIZE);
             if (n < 0) {
-                if (errno == EINTR)
+                if (errno == EINTR && !bos_program_is_dead ())
                     continue;
                 in->error = errno;
                 break;

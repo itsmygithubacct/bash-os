@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "stdbuf-mode.h"
+#include "utility-signal.h"
 
 /* TERMINAL: stdout is one. LINE: a newline sends what is buffered (a
    terminal, or stdbuf -oL); UNBUFFERED: every write goes out (stdbuf -o0).
@@ -37,9 +38,11 @@ static void
 bl_output_flush (bl_output *out)
 {
     size_t offset = 0;
+    if (bos_program_is_dead () && !out->error)
+        out->error = EINTR;
     while (!out->error && offset < out->used) {
         ssize_t n = write (out->fd, out->data + offset, out->used - offset);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n <= 0) { out->error = n < 0 ? errno : EIO; break; }
         offset += (size_t) n;
     }

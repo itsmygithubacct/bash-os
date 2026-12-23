@@ -451,7 +451,10 @@ def parse_route_text(text, fixdev=None):
         d = {"dst": norm_dst(t[0]), "via": None, "dev": fixdev, "metric": None, "src": None}
         i = 1
         while i < len(t) - 1:
-            if t[i] in ("via", "dev", "metric", "src"):
+            if t[i] == "dev" and fixdev:
+                d["dev"] = "superfluous dev " + t[i + 1]
+                i += 2
+            elif t[i] in ("via", "dev", "metric", "src"):
                 d[t[i]] = int(t[i + 1]) if t[i] == "metric" else t[i + 1]
                 i += 2
             else:
@@ -577,7 +580,7 @@ def neigh_facts_text(text, only=None, fixdev=None):
             st = (m.group(4),)
             if only and st != (only,):
                 continue
-            out.add((m.group(1), m.group(2) or fixdev, m.group(3), st))
+            out.add((m.group(1), "superfluous dev" if fixdev and m.group(2) else m.group(2) or fixdev, m.group(3), st))
     return out
 
 
@@ -602,7 +605,7 @@ def sc_show_neigh(name, selector, perm_only):
             st = tuple(n.get("state", []))
             if only and st != (only,):
                 continue
-            gj.add((n["dst"], n.get("dev", fixdev), n.get("lladdr"), st))
+            gj.add((n["dst"], "superfluous dev" if fixdev and "dev" in n else n.get("dev", fixdev), n.get("lladdr"), st))
         cmp_sets(name + " json", gj, neigh_facts_ref(["neigh", "show"] + selector, fixdev, only))
     with_seed(body)
 

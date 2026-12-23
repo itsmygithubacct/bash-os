@@ -512,7 +512,7 @@ static void
 ic_main (int argc, char **argv)
 {
     (void) argc;
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     ic_list = NULL;
     ic_count = ic_all = ic_short = ic_verbose = ic_status = 0;
     for (argv++; *argv && **argv == '-'; argv++) {

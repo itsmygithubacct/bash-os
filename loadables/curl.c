@@ -87,6 +87,7 @@
 #include "command-run.h"
 #include "md5-digest.h"
 #include "_mbedtls_sha256.h"
+#include "utility-signal.h"
 #include <zlib.h>
 
 /* Caps. Response buffer is the dominant memory footprint; curl is
@@ -419,7 +420,7 @@ static int bc_cut;                            /* it ended a transfer */
 static int
 bc_stopped (void)
 {
-  if (interrupt_state || signal_is_pending (SIGINT)) bc_cut = 1;
+  if (interrupt_state || terminating_signal || signal_is_pending (SIGINT)) bc_cut = 1;
   return bc_cut;
 }
 
@@ -1209,7 +1210,7 @@ bc_slurp_fd_string (int fd, char **out, size_t *out_len)
         }
       ssize_t r = read (fd, buf + len, cap - len);
       if (r < 0)
-        { if (errno == EINTR) continue;
+        { if (errno == EINTR && !bc_stopped ()) continue;
           free (buf); return -1; }
       if (r == 0) break;
       len += (size_t) r;
@@ -2423,7 +2424,7 @@ bc_write_all (int fd, const char *buf, size_t n)
   while (off < n)
     {
       ssize_t w = write (fd, buf + off, n - off);
-      if (w < 0) { if (errno == EINTR) continue; return -1; }
+      if (w < 0) { if (errno == EINTR && !bc_stopped ()) continue; return -1; }
       off += (size_t) w;
     }
   return 0;
@@ -2757,7 +2758,7 @@ bc_https_exchange (const bc_opts *o, const bc_url *u, const char *req, size_t re
   if (framed || rc == -1) kill (pid, SIGTERM);
 
   int wstat = 0;
-  while (waitpid (pid, &wstat, 0) < 0 && errno == EINTR) ;
+  while (bos_waitpid (pid, &wstat, 0) < 0 && errno == EINTR) ;
   sigprocmask (SIG_SETMASK, &prev_mask, NULL);
   sigaction (SIGCHLD, &chld_save, NULL);
   /* What the child had to say is short and fits in the pipe. */
@@ -3755,7 +3756,7 @@ bc_read_exact (int fd, unsigned char *buf, size_t n, long limit)
     {
       if (bc_wait (fd, POLLIN, limit) <= 0) return 0;
       ssize_t r = read (fd, buf + got, n - got);
-      if (r < 0 && errno == EINTR) continue;
+      if (r < 0 && errno == EINTR && !bc_stopped ()) continue;
       if (r <= 0) return 0;
       got += (size_t) r;
     }
@@ -3918,7 +3919,7 @@ bc_proxy_tunnel (const bc_opts *o, int fd, const bc_url *u)
           return -1;
         }
       ssize_t r = read (fd, reply + got, 1);
-      if (r < 0 && errno == EINTR) continue;
+      if (r < 0 && errno == EINTR && !bc_stopped ()) continue;
       if (r <= 0) break;
       got++;
       if (got >= 4 && !memcmp (reply + got - 4, "\r\n\r\n", 4)) break;

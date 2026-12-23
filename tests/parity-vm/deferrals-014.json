@@ -16210,7 +16210,7 @@
           "evidence": [
             {
               "assertion": "fsck without options, with -n, -p, -f -n and -f -p on a loop device with a sound ext2 filesystem: status, words and unchanged device equal fsck and e2fsck of Debian.",
-              "definition_sha256": "860ecf1d606cc696adc42f99d283c39933bb898205f68615dab5e6893b56f993",
+              "definition_sha256": "b865bbf4544b41c2f605e27fadfb4cb96f76250b163802c28f9915cb9b761c44",
               "group": "shell",
               "id": "mig-w7-fsck-block-device-clean-root"
             }
@@ -16224,7 +16224,7 @@
           "evidence": [
             {
               "assertion": "Error mark set: -n and a check without a terminal have the status and words of e2fsck and leave the mark; -p removes it through the device, the backing file has the change, and a later check says clean.",
-              "definition_sha256": "a6990a374f6a27c0d9139e93ed35af4f400c26fc448662ee41f4c9013430388a",
+              "definition_sha256": "b937d1b59377e79bf2ba07d09749ba0315a704a6423d227a664ececa6b1a9008",
               "group": "shell",
               "id": "mig-w7-fsck-block-device-dirty-root"
             }
@@ -16238,7 +16238,7 @@
           "evidence": [
             {
               "assertion": "uid 2000 on a loop node of root, and a missing node: the status and words of fsck and e2fsck of Debian; root checks the same node.",
-              "definition_sha256": "d19772ab218b36fc28dceca5c42b2a372fb4a34e66eaa5cc36d9b827d7cac34e",
+              "definition_sha256": "5de5328ec1edca1b7dcd429ba82852e88942b50af9b0333db86343f82d4c58a9",
               "group": "shell",
               "id": "mig-w7-fsck-block-device-open-errors-root"
             }
@@ -21019,7 +21019,7 @@
           "evidence": [
             {
               "assertion": "Private mapped netns: addr add of 192.0.2.1/24, 198.51.100.7/32 and fd00::1/64 then addr del run through the builtin and through iproute2; complete ip -j address/route state is identical after each step, literal expectations (addresses present/absent, connected route created, delete-absent and re-add leave state) hold.",
-              "definition_sha256": "7769ce0a221918e97022628017030a742e678a4505b5bdd5360ad138e3a36c11",
+              "definition_sha256": "8674e2e5c9db6dc4f443d9e55c320b30ed9bc72c868fd89606584a6061915179",
               "group": "shell",
               "id": "mig-w1-ip-addr-add-del"
             }
@@ -21033,7 +21033,7 @@
           "evidence": [
             {
               "assertion": "addr replace creates absent IPv4 and IPv6 addresses, replace of an existing address keeps one copy, addr change of an existing address keeps it, replace on a missing device fails; builtin state and rc class equal iproute2 after every step.",
-              "definition_sha256": "091aa45bb17b1ca532351ee9971e8b7e75682e4672c019602808c7a5f5d7a031",
+              "definition_sha256": "146e2710bd42e6e1d0ebf2f8ce05706bdbadd9ae5ea91cec459f4ec195a18362",
               "group": "shell",
               "id": "mig-w1-ip-addr-change-replace"
             }
@@ -21047,19 +21047,19 @@
           "evidence": [
             {
               "assertion": "addr flush dev d0 to 192.0.2.0/24 removes both addresses inside the prefix while other d0 addresses and d1 stay; state equals iproute2.",
-              "definition_sha256": "67a0deab22ae08de6ba4daf32df3372cc8ce125b222ac8838cc15bed6a058de9",
+              "definition_sha256": "197b70d85b2e57ff00ef98de6b4d9383f9a53abf807964a5204e30b83926f942",
               "group": "shell",
               "id": "mig-w1-ip-addr-flush-to"
             },
             {
               "assertion": "addr flush dev d0 scope host removes only the host-scope address; state equals iproute2.",
-              "definition_sha256": "764ab9c6f41789d07bac09449106ba0bc2b36b9a326fae4413d03e73b7eb06b4",
+              "definition_sha256": "05de7f90627e866f14d20c664829f2c4d3b7e5ba7a60753f578a6c5c2a0a356c",
               "group": "shell",
               "id": "mig-w1-ip-addr-flush-scope"
             },
             {
               "assertion": "addr flush dev d0 removes every d0 address and leaves d1; state equals iproute2.",
-              "definition_sha256": "9032c4a37e9f70de00cfbc4951c5ad5de5fe44c8fe710971a63aed6cbd7cc3d9",
+              "definition_sha256": "720b860f260aa39d3610a3f1ee55f1620d707c286caa5cb9ba4eb9fd44bd8370",
               "group": "shell",
               "id": "mig-w1-ip-addr-flush-dev"
             }
@@ -21073,19 +21073,19 @@
           "evidence": [
             {
               "assertion": "addr show d0 lists exactly iproute2's address set for d0 in text and -j, including the literal seeded rows.",
-              "definition_sha256": "23b5dca292bcef0ba245c0f1e6f185cd41b2c69ca6b099887ab62dd52d9cf9db",
+              "definition_sha256": "335e7ffe9fc2f2f0c9bf6a9194a98bb92f2db2635ba4975563827815fb0b8195",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-dev"
             },
             {
               "assertion": "addr show to 192.0.2.0/24 selects the same addresses as iproute2 in text and -j.",
-              "definition_sha256": "55a8651e060f21e9cab713eb90f90b8d92ddbb59205c9ce2ac5e52040049c175",
+              "definition_sha256": "02d91f78116f95c6f710bdf03c238f2844717105a1dcea73e8fead019ce9736c",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-to"
             },
             {
               "assertion": "addr show scope host selects the same addresses as iproute2 in text and -j.",
-              "definition_sha256": "6912f139295f2301507f762174ddecd5e3c5f7e434aba346563fd96d66443840",
+              "definition_sha256": "8754f84ea8081b54a8279defb58f78877b0969358a7ab9f467c70ef547dd3a43",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-scope"
             }
@@ -21114,13 +21114,13 @@
           "evidence": [
             {
               "assertion": "-batch FILE with comment lines, blank lines, indented comments, tabs and repeated spaces applies the same commands as iproute2 (state equal after the step; literal addresses present).",
-              "definition_sha256": "672c0d9e5ce1178f4eee16de09527a6edb146d6e520ecd343fc07c657137594d",
+              "definition_sha256": "c7cfbadab7f1a31c45805fb82df61f83a239ecdbf50983db07312a94e66fb04a",
               "group": "shell",
               "id": "mig-w1-ip-batch-tokenize"
             },
             {
               "assertion": "-batch line with a double-quoted device word: iproute2 accepts and applies it, the builtin rejects it with unknown interface \"d0\", so rc and state differ (reached FAIL, kept).",
-              "definition_sha256": "a579269d7eee97dd932af63d735fcfb3cd09057289b40f7cea550145ee5de38f",
+              "definition_sha256": "c9862177e8c6872be1e0a75e2c9e37f87a07f158dd67e33af7d195f32b02584b",
               "group": "shell",
               "id": "mig-w1-ip-batch-quoting"
             }
@@ -21134,7 +21134,7 @@
           "evidence": [
             {
               "assertion": "Without -force the first failing command stops the batch: earlier command applied, later one not, status nonzero; the builtin diagnostic does not name the failing batch line (expected FAIL against the line-number requirement).",
-              "definition_sha256": "24c81d28f31da4bdc5a0c7bac190251994874a3df355260b0e69f25ffadf72ec",
+              "definition_sha256": "7a321ee873a5ca846f1ec7174b96d51abe94926bca96d5e6d64a71d360f4c8f1",
               "group": "shell",
               "id": "mig-w1-ip-batch-stop"
             }
@@ -21148,7 +21148,7 @@
           "evidence": [
             {
               "assertion": "With -force later commands after two failures are applied, state equals iproute2 and the overall status is nonzero.",
-              "definition_sha256": "0ee1fb61472a266db5d3b3f2c9b8e1f97556a76c26108aca5eae9b78e4ead806",
+              "definition_sha256": "04c54efe32977e14ae07ea1b3a1a4dc0bb70112c3aebcf542b23c91ef8319e6f",
               "group": "shell",
               "id": "mig-w1-ip-batch-force"
             }
@@ -21162,7 +21162,7 @@
           "evidence": [
             {
               "assertion": "-batch - reads address and link commands from standard input; state equals iproute2 and literal addresses/MTU are applied.",
-              "definition_sha256": "67c4390cff131d290d814f6bbe9fe9644431c2170b024f42311506d2b47459fe",
+              "definition_sha256": "94a3964bd78066b0125a05e5a7d36590aebdff957140cab398923c387d5c7558",
               "group": "shell",
               "id": "mig-w1-ip-batch-stdin"
             }
@@ -21191,7 +21191,7 @@
           "evidence": [
             {
               "assertion": "link set d0 up then down changes administrative state/operstate as iproute2; unknown link rejected.",
-              "definition_sha256": "bbc85d96046157116128c55715fef95dce8f0c7c82836a413b09d77eade18373",
+              "definition_sha256": "90a8335d89e4af9c70a0ddb0ad73fcb4baf3474860a67dc4e92a417d9ee59e21",
               "group": "shell",
               "id": "mig-w1-ip-link-updown"
             }
@@ -21205,7 +21205,7 @@
           "evidence": [
             {
               "assertion": "link set d0 mtu 1400 / address MAC / both change attributes; invalid mtu and MAC leave the link unchanged; state equals iproute2.",
-              "definition_sha256": "b9b62a383c449ea3ca7959f1891f8af77ec855830e18f17ea5e5a29b3d4f03c7",
+              "definition_sha256": "f4a110e611424f0d17aa7c6fc407e8e5c2872693d07583a42a41eb022192b1ee",
               "group": "shell",
               "id": "mig-w1-ip-link-mtu-address"
             }
@@ -21219,7 +21219,7 @@
           "evidence": [
             {
               "assertion": "link add d0 type dummy creates an ether link, down by default; duplicate rejected; state equals iproute2.",
-              "definition_sha256": "22b87484319e8846a235abb606db0977709836d2a3914376ad1efdaa80db7804",
+              "definition_sha256": "486d7cc5b27230c95c60566dde908814950cf395c735e447ba26d0cfa76ffd15",
               "group": "shell",
               "id": "mig-w1-ip-link-add-dummy"
             }
@@ -21233,7 +21233,7 @@
           "evidence": [
             {
               "assertion": "link add v0 type veth peer v1 creates both ends as peers, further pair created and brought up; state equals iproute2.",
-              "definition_sha256": "f49f1b57fada708e2fb3f1afd524d6b94bb16ad1deffc4315f8e453f3d2ab50a",
+              "definition_sha256": "c25de49be7390908fb9c488c0b7fbc1deb8a3dd69fef8c84c2fed113bec18464",
               "group": "shell",
               "id": "mig-w1-ip-link-add-veth"
             }
@@ -21247,7 +21247,7 @@
           "evidence": [
             {
               "assertion": "link del removes a dummy and a veth together with its peer; deleting a missing link fails; state equals iproute2.",
-              "definition_sha256": "be5f87e9286935d33933e8fc214a625270e4fc998079d9c6df93e29296ef99cd",
+              "definition_sha256": "fa73675041641da888b10683a566cf7d1c6486fb9ab44e285871a40156c1d231",
               "group": "shell",
               "id": "mig-w1-ip-link-del"
             }
@@ -21276,31 +21276,31 @@
           "evidence": [
             {
               "assertion": "Default link show text for dummy, veth and loopback links compared field by field with iproute2 JSON; flags field differs (MULTICAST present, NOARP/LOWER_UP absent) so the case FAILs.",
-              "definition_sha256": "e48c9829a8b04ef2d60cbd8fb105acec2bdb90c15fe0ae85b2a9dd43b8628a38",
+              "definition_sha256": "281258785e3c74a7517d09d9735efa4e1e599fb3368e3bfb1dab5499960865f2",
               "group": "shell",
               "id": "mig-w1-ip-link-show-default"
             },
             {
               "assertion": "-br link show rows match iproute2 for state, MAC and kernel flags.",
-              "definition_sha256": "e71edb17e44362baa9f64b80cf1d12c3a2511a8e4df012dcf52931072acb9edc",
+              "definition_sha256": "132c6a53439b9eab1a165b3941fe55739745d7597ff5fea8ca93eefcdebcf9c5",
               "group": "shell",
               "id": "mig-w1-ip-link-show-brief"
             },
             {
               "assertion": "-o link show rows compared with iproute2 facts; flags differ like the default form.",
-              "definition_sha256": "52fe038e83aef34211c412a860cde6467cb6f7fffa7225f74c990fa155d13316",
+              "definition_sha256": "b915cfd5ef875978b8298a7a7b2c580232964516f90bbec54a31acceb1001d0f",
               "group": "shell",
               "id": "mig-w1-ip-link-show-oneline"
             },
             {
               "assertion": "-j link show field values equal iproute2 for ifindex, mtu, operstate, link_type, address, broadcast, flags.",
-              "definition_sha256": "943e77e0763c9f702b2bf956787fda6834ada0a21b8c65003b2453e25a978170",
+              "definition_sha256": "9a8600054904d2c6a16588351d8bbd2ba331cb3718d0b1e9830dc8ae82cfdd63",
               "group": "shell",
               "id": "mig-w1-ip-link-show-json"
             },
             {
               "assertion": "Strict -j link object keys: the builtin omits qdisc, txqlen, group, linkmode and link that iproute2 emits (reached FAIL).",
-              "definition_sha256": "cc37b5b3c6c58bd9685afbd131e51a79e7cf4f14aa4adcaca7a416add5806abc",
+              "definition_sha256": "bf440f675766df2502904b96c2a97b9dd129fb36be152c7c64470e9f862ee617",
               "group": "shell",
               "id": "mig-w1-ip-link-show-json-schema"
             }
@@ -21314,31 +21314,31 @@
           "evidence": [
             {
               "assertion": "-4 addr show equals iproute2's IPv4 address rows (text and -j).",
-              "definition_sha256": "201c7fbd32c512bb594c7899de8f91c644c0a7129ae2d0829f02ca9f09ba07f4",
+              "definition_sha256": "e574911982518da6eb8f5fed2e8f9a29d29b8a3cf6f534e65b16f82cfcdb72d8",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-4"
             },
             {
               "assertion": "-6 addr show equals iproute2's IPv6 address rows (text and -j).",
-              "definition_sha256": "6be9c2e02b95162b3ce1e3d5162465fb07ad959f2d8aabb502cf5cb7ef16e1a6",
+              "definition_sha256": "ead9e8ebf2add71c1e9a8d8dcee6853b63d9b53a33a0afdfa38b4a42e3dc7150",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-6"
             },
             {
               "assertion": "addr show dev selector equals iproute2.",
-              "definition_sha256": "23b5dca292bcef0ba245c0f1e6f185cd41b2c69ca6b099887ab62dd52d9cf9db",
+              "definition_sha256": "335e7ffe9fc2f2f0c9bf6a9194a98bb92f2db2635ba4975563827815fb0b8195",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-dev"
             },
             {
               "assertion": "addr show to PREFIX selector equals iproute2.",
-              "definition_sha256": "55a8651e060f21e9cab713eb90f90b8d92ddbb59205c9ce2ac5e52040049c175",
+              "definition_sha256": "02d91f78116f95c6f710bdf03c238f2844717105a1dcea73e8fead019ce9736c",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-to"
             },
             {
               "assertion": "addr show scope selector equals iproute2.",
-              "definition_sha256": "6912f139295f2301507f762174ddecd5e3c5f7e434aba346563fd96d66443840",
+              "definition_sha256": "8754f84ea8081b54a8279defb58f78877b0969358a7ab9f467c70ef547dd3a43",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-scope"
             }
@@ -21352,25 +21352,25 @@
           "evidence": [
             {
               "assertion": "route show rows (dst/via/dev/metric/src) equal iproute2's main-table IPv4 routes.",
-              "definition_sha256": "739999946cb512956fc9d9e80cd2cbab5cb349ce1038d7eb203406e1f9962af3",
+              "definition_sha256": "ba9c8fe94793a404c2d8dd0db1fb8857ed27abfda523b884bd7d6fc731a086b7",
               "group": "shell",
               "id": "mig-w1-ip-route-show-plain"
             },
             {
               "assertion": "route show dev d1 rows equal iproute2.",
-              "definition_sha256": "2e79c0838787f7f87289f83bfccad3932f4371bf0ec24dbb2dedd8b1f9c67194",
+              "definition_sha256": "dd0cfbcc1458218a237af15c17430e83887fd25d079a640b3a2398d66fbe99c4",
               "group": "shell",
               "id": "mig-w1-ip-route-show-dev"
             },
             {
               "assertion": "route show and route show default rows equal iproute2 including the seeded default route.",
-              "definition_sha256": "c0ead18d02650d54fe9caf1d190d985a2773201d1754d9c417ce4547faeb6643",
+              "definition_sha256": "64fe8c5e52fbebdf843dd40063e40c5cbd0284dd29ccf8718a1faeedd354c42d",
               "group": "shell",
               "id": "mig-w1-ip-route-show-default"
             },
             {
               "assertion": "route show table 100 matches; route show table all omits every IPv6 route that iproute2 prints (reached FAIL).",
-              "definition_sha256": "c4049c90c2887547914f06102272e744a108246c8f975b3fab03ad8c33edf24a",
+              "definition_sha256": "361c0a7106206b41ded4c528d7dea8fcc1f608ff42ec3726dedf4b5fdfae6fcc",
               "group": "shell",
               "id": "mig-w1-ip-route-show-table"
             }
@@ -21384,19 +21384,19 @@
           "evidence": [
             {
               "assertion": "rule show rows equal iproute2 except the fwmark rule prints /0xffffffff mask (reached FAIL).",
-              "definition_sha256": "d5db9cc2126f0b9c6bafdb22900ed0cc7836243e45778081dad4a0d61ec50db2",
+              "definition_sha256": "4c4768a9ee3d38ed0b2f0a422e4c3e415ddf90fe6aafae53c91c85b8390f8480",
               "group": "shell",
               "id": "mig-w1-ip-rule-show-text"
             },
             {
               "assertion": "-j rule show priority/src/dst/prefix/fwmark/table facts equal iproute2 JSON.",
-              "definition_sha256": "2280e0b85952ba3f765b8d7d2fad212d3933d288f106c80ca3e36e375e1d2823",
+              "definition_sha256": "e108c4d5d0a980a70da479ff888222b6d4991a0443a8b1dc3d95bbd3e280a4cf",
               "group": "shell",
               "id": "mig-w1-ip-rule-show-json"
             },
             {
               "assertion": "Strict -j rule schema: from/from_prefix/family/fwmask versus iproute2 src/srclen (reached FAIL).",
-              "definition_sha256": "810be7fff79d6c8200b7191d5766729b9aca08651e1f17cf11a138ca26a2a759",
+              "definition_sha256": "b13ab5fac3b0386757a5c0640ec251533be3898a1b0a82df137571deeaf02640",
               "group": "shell",
               "id": "mig-w1-ip-rule-show-json-schema"
             }
@@ -21410,19 +21410,19 @@
           "evidence": [
             {
               "assertion": "neigh show: seeded PERMANENT neighbours equal iproute2 in text and -j.",
-              "definition_sha256": "4ea73858917413c192e575caa5c9e366515387bd7b00c36529fb67f5b923b4f9",
+              "definition_sha256": "71262455cbf7c52f4cb6cc006039ee883a90d107a7c87e108a1215fd0a987682",
               "group": "shell",
               "id": "mig-w1-ip-neigh-show-all"
             },
             {
               "assertion": "neigh show dev d0: PERMANENT rows equal iproute2 in text and -j.",
-              "definition_sha256": "19cd1b834dfd8a8d334e1a075e2a4d7b636d90f936981b9b52bddf29fb2a5e1e",
+              "definition_sha256": "a46ba3914da468359acd2221240c8b742886040df61d0822a22a99be88e7058e",
               "group": "shell",
               "id": "mig-w1-ip-neigh-show-dev"
             },
             {
               "assertion": "neigh show full row set includes ff02::2 NOARP rows iproute2 hides (reached FAIL).",
-              "definition_sha256": "e3c7402aab51f46f05baf2cc42924a71890346f192cbbdd7d46b2aec861a06ae",
+              "definition_sha256": "7882125b82c08d926bf6339bd71335eb84c319c65c1db7b7676e78c4b0f91e33",
               "group": "shell",
               "id": "mig-w1-ip-neigh-show-strict"
             }
@@ -21451,13 +21451,13 @@
           "evidence": [
             {
               "assertion": "route add/del with via, dev, table and metric: state equals iproute2; literal routes present then removed, bad delete/unreachable gateway rejected.",
-              "definition_sha256": "0f0ba7693b72ae7502f6d40783d2d81d740ff60da92978856f9b88b5fa891b88",
+              "definition_sha256": "40056eac8015a37de2ca8e5fb2d17bb9f146ece2aaed2c16a0596cd6240a1528",
               "group": "shell",
               "id": "mig-w1-ip-route-add-del"
             },
             {
               "assertion": "route replace, append and change on 203.0.113.0/24 and replace-creates; state equals iproute2 after each step.",
-              "definition_sha256": "1b6167202f2ffe5784a232290516df6938590d482a0f3145f4f6d36e119ed924",
+              "definition_sha256": "33837ef7dfdf74d80c4d5a894d58b2b56b4e9c342cb4b39337255ff7ba36d016",
               "group": "shell",
               "id": "mig-w1-ip-route-change"
             }
@@ -21471,7 +21471,7 @@
           "evidence": [
             {
               "assertion": "route flush dev d0: the builtin refuses with 'destructive flush is not implemented' and rc 1 while iproute2 removes d0's main-table routes (reached FAIL).",
-              "definition_sha256": "c396aba1235256fb5ad4cfa206255bc184addf7e236887f059b20e59b4e0eca3",
+              "definition_sha256": "7d1d78ff3e27221d1c6d5e9f66ae3434baf52c311929a50399016bc46ab7410e",
               "group": "shell",
               "id": "mig-w1-ip-route-flush"
             }
@@ -21485,7 +21485,7 @@
           "evidence": [
             {
               "assertion": "rule add with from/to/fwmark/uidrange/ipproto/table/priority matches iproute2; rule del without table fails with ENOENT, and rule flush keeps the main/default rules iproute2 removes (reached FAIL).",
-              "definition_sha256": "632c60c2be2e356071b3618b1236d49bc670c8178912febc537242e7eb00ea65",
+              "definition_sha256": "783692d3559ec4291c15e9dab0c59cc5b7ca8a044b7881161b07759d10b463d6",
               "group": "shell",
               "id": "mig-w1-ip-rule"
             }
@@ -21499,7 +21499,7 @@
           "evidence": [
             {
               "assertion": "neigh add/change/replace/del with lladdr and nud state: state and rc class equal iproute2 after every step.",
-              "definition_sha256": "3fdc217b24cb71c742878f3ade1412ab2f865c4890903e3988547cc25f37f7e5",
+              "definition_sha256": "4ea077a53a62408580539ccd4d66ca269f7bfed87044ea8f5e981ec4266908b2",
               "group": "shell",
               "id": "mig-w1-ip-neigh"
             }
@@ -29582,7 +29582,7 @@
           "evidence": [
             {
               "assertion": "-t/--tcp, -u/--udp, -x/--unix print identical output and select exactly the fixture's TCP, UDP or unix rows; -tl/--tcp --listening and -ta/--tcp --all identical.",
-              "definition_sha256": "499bc08cb20adafa581fc85e482b0007ae382cd698d587ca6ff3b44804f18765",
+              "definition_sha256": "5a6d9aa3b958a9eebbdeb7301d36dfe4a647d0ae1d53caca5d5292761f5d0654",
               "group": "shell",
               "id": "mig-w1-sock-ns-aliases"
             }
@@ -29596,7 +29596,7 @@
           "evidence": [
             {
               "assertion": "-tl and -ul show only listeners and unconnected UDP, -ta and -ua all states, no flag of state the connected ones, -xl only the unix listener with ACC, -xa all four unix sockets.",
-              "definition_sha256": "3909a591e91de714621266e0be66989b7ae0aa3fd96e738bfcec9576816abf4d",
+              "definition_sha256": "4a598f61d7e3e8d194d3870ac0e9b60e3dd08fc895bcb6dd297e42e165fa3f4d",
               "group": "shell",
               "id": "mig-w1-sock-ns-states"
             }
@@ -29610,7 +29610,7 @@
           "evidence": [
             {
               "assertion": "netstat with no family flag lists the connected TCP and UDP sockets and the unix sockets but the listener; -a lists all.",
-              "definition_sha256": "db28eef290f425787b725e8492bbaef412d396f078a32308a470ac800aa5c7bd",
+              "definition_sha256": "c5601276ea81dd69b21c01b38982bf82443f55e6a20a190dd72566d70ce92c2f",
               "group": "shell",
               "id": "mig-w1-sock-ns-default"
             }
@@ -29624,7 +29624,7 @@
           "evidence": [
             {
               "assertion": "Five netstat calls in one shell (-tl, plain, -x, -ul, plain): each call's output reflects only its own flags and the last plain call equals the first.",
-              "definition_sha256": "705a4316bf80795f6ef665afb5c836f82b6645def7511f04fe5a7bf3a610dfde",
+              "definition_sha256": "bc7c11e1db6847dd06b4d286ae6291fa0fb6d62a471a43138c07f6ffe95ddf6f",
               "group": "shell",
               "id": "mig-w1-sock-ns-reset"
             }
@@ -29652,14 +29652,14 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "netstat -t rows (endpoints, state) equal the fixture sockets; the queues are those of the table of the kernel, which has no backlog.",
-              "definition_sha256": "7ac44ff954ed14e0f22d233749b34a13f2cac60c73ad11fad8f1a314d7703d47",
+              "assertion": "netstat -ta rows (queues, endpoints, state) equal the fixture sockets, one with five unread bytes; a listener does not take the backlog for a queue.",
+              "definition_sha256": "2a3dedcbdfeefa30329d1052375641efcf03fa4e983a8ad4c4e272dcb1534303",
               "group": "shell",
               "id": "mig-w1-sock-ns-tcp"
             },
             {
               "assertion": "TCP states are spelled as net-tools does, ESTABLISHED and LISTEN.",
-              "definition_sha256": "a845025d14e6a24b07897e9e3289b8953c2a130380cb6c3ebb0c5a0a2bd72860",
+              "definition_sha256": "98e4710d74b66558887fc2a36155f84c3b3d14017e1ff76ea982b4e606f1bd7f",
               "group": "shell",
               "id": "mig-w1-sock-ns-tcp-labels"
             }
@@ -29673,7 +29673,7 @@
           "evidence": [
             {
               "assertion": "netstat -ua rows equal the fixture sockets; a state is named only where iproute2 ss -uan has a connected socket.",
-              "definition_sha256": "a811616c406c4d76b244ffb24cb3b959b2386a44eb0423a14069c4470f3c576f",
+              "definition_sha256": "c952b3361f56900bc57a0952a4a54d6b4ab209d694b571307e7f4e438f64e214",
               "group": "shell",
               "id": "mig-w1-sock-ns-udp"
             }
@@ -29687,7 +29687,7 @@
           "evidence": [
             {
               "assertion": "IPv6 TCP/UDP rows use bracket-free numeric addresses (::1:PORT, :::*).",
-              "definition_sha256": "8130a5a9251694bd3919680d27335a82ba7460cb2abcb58d47a07ee697745aed",
+              "definition_sha256": "d7e499f5b26ce84e6ebad80575d2b57d978bcf5f54babfabc2d8edd75f3bfe5a",
               "group": "shell",
               "id": "mig-w1-sock-ns-ipv6"
             }
@@ -29701,7 +29701,7 @@
           "evidence": [
             {
               "assertion": "The title and the legacy Proto/Recv-Q/Send-Q/Local Address/Foreign Address/State header come first.",
-              "definition_sha256": "b1a160d01ddc9a892c0b9d2a2ab4201fda3920fd8dc1c76c59b606f6e198c9fb",
+              "definition_sha256": "e51abfc5ceb7ed69316bc566a1ea134734b8dd096dc4870c0e2a19361a197c85",
               "group": "shell",
               "id": "mig-w1-sock-ns-header"
             }
@@ -29730,7 +29730,7 @@
           "evidence": [
             {
               "assertion": "netstat -p annotates the fixture's listener and established ends with its pid and program, attributes a child's listener to the child, and is unannotated without -p.",
-              "definition_sha256": "f588f3e581ab87d831cf243e300ce431b026222656deb8469100554e5112dc23",
+              "definition_sha256": "5b8952886b771eabed1e37e257d0755b14aaebb68b41a57a4465efd179805a69",
               "group": "shell",
               "id": "mig-w1-sock-annot-ns"
             }
@@ -29744,7 +29744,7 @@
           "evidence": [
             {
               "assertion": "netstat -tap with unreadable process directories exits 0 and keeps the owner's row with a - for the owner.",
-              "definition_sha256": "e29649160247b70b281885963cacec0e530b97ddcaae9dae1b0a99fe1a13c4f9",
+              "definition_sha256": "7df0d348a5b8f3b7d50b5b73996ba4212f73463cf926ce8cf20a39b49c6f3129",
               "group": "shell",
               "id": "mig-w1-sock-annot-denied"
             }
@@ -29850,7 +29850,7 @@
           "evidence": [
             {
               "assertion": "netstat -xa lists the stream listener with ACC, STREAM, LISTENING and its path.",
-              "definition_sha256": "436efcdbe331c27fc8c3b50d26a197fe2ed5d21f910d587e0530ef5e3514f568",
+              "definition_sha256": "9313d8c1ed71b2fcfcc11b435ee9d99b86e32bfecd5ed08906ce1fde7c753ece",
               "group": "shell",
               "id": "mig-w1-sock-ns-unix"
             },
@@ -29870,7 +29870,7 @@
           "evidence": [
             {
               "assertion": "The connected pair appears as two CONNECTED rows.",
-              "definition_sha256": "436efcdbe331c27fc8c3b50d26a197fe2ed5d21f910d587e0530ef5e3514f568",
+              "definition_sha256": "9313d8c1ed71b2fcfcc11b435ee9d99b86e32bfecd5ed08906ce1fde7c753ece",
               "group": "shell",
               "id": "mig-w1-sock-ns-unix"
             },
@@ -29890,7 +29890,7 @@
           "evidence": [
             {
               "assertion": "LISTENING and CONNECTED are the only states, a bound datagram socket has none, and the inodes are those of the kernel's table.",
-              "definition_sha256": "436efcdbe331c27fc8c3b50d26a197fe2ed5d21f910d587e0530ef5e3514f568",
+              "definition_sha256": "9313d8c1ed71b2fcfcc11b435ee9d99b86e32bfecd5ed08906ce1fde7c753ece",
               "group": "shell",
               "id": "mig-w1-sock-ns-unix"
             },
@@ -34253,8 +34253,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Against a veth peer that ignores echo nothing is printed for a probe; the summary reports 2 transmitted, 0 received, 100% loss, the status is 1, and the last probe is waited for as -W 0.5 says.",
-              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
+              "assertion": "Against a veth peer that ignores echo nothing is printed for a probe; the summary reports 2 transmitted, 0 received, 100% loss and the time up to the last probe, the status is 1, and the last probe is waited for as -W 0.5 says.",
+              "definition_sha256": "1689d8350371c39a98380468eb0cb64fc01828edbd80e513dc923d882bcec665",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34268,7 +34268,7 @@
           "evidence": [
             {
               "assertion": "-q leaves out the reply lines of an answered run (127.0.0.1) while the summary stays; without -q two reply lines appear.",
-              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
+              "definition_sha256": "1689d8350371c39a98380468eb0cb64fc01828edbd80e513dc923d882bcec665",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34277,12 +34277,12 @@
           "id": "r2"
         },
         {
-          "behavior": "-w DEADLINE ends a multi-probe run (-c larger than deadline allows) at the deadline with status 1.",
+          "behavior": "-w DEADLINE ends a run at the deadline; -c counts the replies then, and with fewer of them the status is 1.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "-w 1 with -c 20 -i 0.5 ends at the deadline with fewer than 20 probes transmitted and status 1.",
-              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
+              "assertion": "-w 1 with -c 20 -i 0.5 ends at the deadline with fewer than 20 probes and status 1; -c 1 -w 1 -i 0.3 without a reply sends three or four probes; with the replies there it ends early with 0.",
+              "definition_sha256": "1689d8350371c39a98380468eb0cb64fc01828edbd80e513dc923d882bcec665",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34296,7 +34296,7 @@
           "evidence": [
             {
               "assertion": "Measured elapsed time is 0.9-3 s and the reported run time 400-1600 ms, near the 1 s deadline rather than count*interval (10 s).",
-              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
+              "definition_sha256": "1689d8350371c39a98380468eb0cb64fc01828edbd80e513dc923d882bcec665",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34325,7 +34325,7 @@
           "evidence": [
             {
               "assertion": "A sniffer on lo sees exactly one echo request (type 8, code 0) with identifier equal to the ping process id and sequence 1, 64-byte ICMP message.",
-              "definition_sha256": "62699d0357225b8aed6fbf1c78e3cbd08e17d010d12f3565e03c64c50cf772fa",
+              "definition_sha256": "caa86e40482297bc8f5eb1eef571c414c3dbc0aee225b4b1abe2ef635590844e",
               "group": "shell",
               "id": "mig-w1-ping-v4-request"
             }
@@ -34339,7 +34339,7 @@
           "evidence": [
             {
               "assertion": "A forging peer sends replies with wrong identifier, wrong sequence and wrong payload: none is accepted (0 received, status 1); after the forged ones the exact reply is accepted (1 received, status 0).",
-              "definition_sha256": "1f0c1d8513eceaed8b635c491e626bcd3989d12dfac7ec7c553d921a2354087a",
+              "definition_sha256": "56ff92ba1a262ee5267add821bcafc6c40284d0b790b1e21ce1d8acfa3ac3387",
               "group": "shell",
               "id": "mig-w1-ping-v4-matching"
             }
@@ -34353,7 +34353,7 @@
           "evidence": [
             {
               "assertion": "One reply line 'icmp_seq=1 ttl=N time=T ms', summary 1 transmitted/1 received/0% loss, rtt line, status 0, header 'PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.'.",
-              "definition_sha256": "7f39feebf835f6f860f92f106ec14c9a49fab56a843327010e35c028138b882f",
+              "definition_sha256": "2dc29b716c5748b5af4a0c491da0c969f596b37efc72f2b57a753551deec4f18",
               "group": "shell",
               "id": "mig-w1-ping-v4-accounting"
             }
@@ -34367,7 +34367,7 @@
           "evidence": [
             {
               "assertion": "Request bytes decoded independently: ICMP ones-complement checksum valid, IPv4 header IHL 5/proto 1/valid header checksum, kernel reply echoes id, seq and data.",
-              "definition_sha256": "62699d0357225b8aed6fbf1c78e3cbd08e17d010d12f3565e03c64c50cf772fa",
+              "definition_sha256": "caa86e40482297bc8f5eb1eef571c414c3dbc0aee225b4b1abe2ef635590844e",
               "group": "shell",
               "id": "mig-w1-ping-v4-request"
             }
@@ -34396,7 +34396,7 @@
           "evidence": [
             {
               "assertion": "A sniffer on lo sees one ICMPv6 echo request (type 128, code 0, 64 bytes) with id equal to the process id, sequence 1 and a valid RFC 4443 pseudo-header checksum.",
-              "definition_sha256": "97209b4f53743e4ddd3bad260a96eb6bff398ee94105216c56c6c6445c6847c2",
+              "definition_sha256": "f856f951e7a2f4501132e347af6a5dbba38705ae625ce861ecdaaf2a9fa62d57",
               "group": "shell",
               "id": "mig-w1-ping-v6-request"
             }
@@ -34410,7 +34410,7 @@
           "evidence": [
             {
               "assertion": "Forged replies with wrong id/seq/payload and a correct reply from a different source address fd77::3 are all ignored (0 received); the matching reply from fd77::2 is then accepted (1 received).",
-              "definition_sha256": "690d7b5702247b7021275574e6c033878264a29b4dd880d46deb0e55c10e21ee",
+              "definition_sha256": "7cf185a5f17bfaa235ac160b1b374c064dc2cbf340080dd826b26463a1fe1bb5",
               "group": "shell",
               "id": "mig-w1-ping-v6-matching"
             }
@@ -34424,7 +34424,7 @@
           "evidence": [
             {
               "assertion": "Two ::1 echoes give two reply lines, 2 transmitted/2 received/0% loss and status 0.",
-              "definition_sha256": "ac43f57eb91ec8a070a84d8281a43ae5ba83c139f684d6f3f82349b17205d582",
+              "definition_sha256": "70455aee60359cfc21697eb3945edad2d4d7ce03d46bfe77a08d4608c92da8f3",
               "group": "shell",
               "id": "mig-w1-ping-v6-accounting"
             }
@@ -34448,18 +34448,18 @@
       },
       "requirements": [
         {
-          "behavior": "-w takes 0 and any whole number of seconds up to 2147483647, as iputils does; a negative one ends with status 1.",
+          "behavior": "-w takes 0 and any whole number of seconds up to 2147483647, as iputils does; a negative one, a larger one and a fraction end with status 1.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Original obligation: Documented -w range 0.001..86400 is accepted at both ends and rejected just outside (0, 86401) with usage status. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: min=1 diagnostic=denied; max=1 diagnostic=denied; endpoint-sockets=observed-and-denied. Independent raw observations: Saved result files {'min.out': '', 'min.err': 'inner.sh: line 12: ping: ICMP socket: Permission denied (raw sockets require CAP_NET_RAW; ping sockets require kernel permission)\\n', 'max.out': '', 'max.err': 'inner.sh: line 12: ping: ICMP socket: Permission denied (raw sockets require CAP_NET_RAW; ping sockets require kernel permission)\\n', 'status.raw': 'min=1\\nmax=1\\n'}; Both endpoint probes reached ICMP socket attempts denied by the observer; no live packet timing is established",
-              "definition_sha256": "e75781381c97aa8d381780e8bf45c1d0e9000bb4de1610a28ac24ede832e54d6",
+              "assertion": "0 and 2147483647 get as far as the ICMP socket, which the observer denies; 2147483648, 0.001, 1.5 and -1 are an invalid argument, status 1.",
+              "definition_sha256": "e92558caf77a6da656878b80b9eb894a41a8ccfd4898c896d8126b4e462009e6",
               "group": "shell",
               "id": "migration-namespace-network-ping-deadline-ends-r2"
             },
             {
-              "assertion": "A negative -w is rejected with status 1.",
-              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
+              "assertion": "-w -1 and -w 1.5 are rejected with status 1.",
+              "definition_sha256": "b9e8d2df9daed546a4783e6a9d0e9d238283da8dbc6d81a700007d0fada106fd",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             }
@@ -34468,14 +34468,20 @@
           "id": "r1"
         },
         {
-          "behavior": "Malformed numbers ('abc', '1x', empty) for -c, -W, -w, -i are rejected, with status 1 for -c and -w and 2 for -W and -i.",
+          "behavior": "Malformed numbers for -c and -w ('abc', '1x', empty) and an empty one for -W and -i are rejected, with status 1 for -c and -w and 2 for -W and -i. Text behind the number of -W or -i is warned of and left out, as in iputils.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "abc, 1x and an empty value are rejected for each of -c, -W, -w and -i: status 1 for -c and -w, 2 for -W and -i, a diagnostic and no output.",
-              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
+              "assertion": "abc, 1x and an empty value for -c and -w end with 1, an empty one for -W and -i with 2, with a diagnostic and no output.",
+              "definition_sha256": "b9e8d2df9daed546a4783e6a9d0e9d238283da8dbc6d81a700007d0fada106fd",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
+            },
+            {
+              "assertion": "-i x and -W 1x get the warning and go on to the socket, where the filter kills them.",
+              "definition_sha256": "3ad6853f86a7aa949f88bd4a425e9ff0302df495def0fe6929bf36cfd70abbf7",
+              "group": "shell",
+              "id": "mig-w1-ping-no-socket"
             }
           ],
           "gap": "",
@@ -34487,7 +34493,7 @@
           "evidence": [
             {
               "assertion": "-c 0, -c -5, -W -1 and -i -1 are rejected: status 1 for -c, 2 for -W and -i.",
-              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
+              "definition_sha256": "b9e8d2df9daed546a4783e6a9d0e9d238283da8dbc6d81a700007d0fada106fd",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             }
@@ -34501,13 +34507,13 @@
           "evidence": [
             {
               "assertion": "Original obligation: Rejected arguments do not resolve the host or open a socket (marked-interval observation).",
-              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
+              "definition_sha256": "b9e8d2df9daed546a4783e6a9d0e9d238283da8dbc6d81a700007d0fada106fd",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             },
             {
-              "assertion": "Under a seccomp filter that kills any SOCK_RAW or AF_INET SOCK_DGRAM socket() call (control: a valid ping is killed, baseline -V runs), seven rejected argument forms (-c 0/abc/empty, -w -1, -W -1, -i -1/x) with an unresolvable host name end with 1 (-c, -w) or 2 (-W, -i) without being killed.",
-              "definition_sha256": "d11b135263e2e6ba8949ab4bb19c09d25f9dd8620d2705759c6ef69f6b046fbb",
+              "assertion": "Under a seccomp filter that kills any SOCK_RAW or AF_INET SOCK_DGRAM socket() call (control: a valid ping is killed, baseline -V runs), eleven rejected argument forms (-c 0/abc/empty, -w -1/0.001/1.5/2147483648, -W -1, -i -1/empty/2147484) with an unresolvable host name end with 1 (-c, -w) or 2 (-W, -i) without being killed.",
+              "definition_sha256": "3ad6853f86a7aa949f88bd4a425e9ff0302df495def0fe6929bf36cfd70abbf7",
               "group": "shell",
               "id": "mig-w1-ping-no-socket"
             }
@@ -34536,7 +34542,7 @@
           "evidence": [
             {
               "assertion": "Sniffer on the client veth records UDP probes with TTL 1 then 2 to ports 33434, 33435 (one probe per hop with -Q 1) and TTL 1,1,1,2,2,2 with the default three probes.",
-              "definition_sha256": "5e45dc581e1ed5d28c25180e1ffb6a6ef947d56b4b71f1b4275db05a6b5ce42e",
+              "definition_sha256": "987a9da1a3e05aeefc7b48e76c44ec074b9e7c5ca9ca88c433ff48f7e47e8bd8",
               "group": "shell",
               "id": "mig-w1-ping-trace-ttl"
             }
@@ -34550,7 +34556,7 @@
           "evidence": [
             {
               "assertion": "Hop 1 is printed with the router's time-exceeded source 10.77.0.2 and an rtt; with the router's time-exceeded replies dropped hop 1 prints a '*' timeout and the trace continues to hop 2.",
-              "definition_sha256": "325dbc7e0dff47466b4efa8d2bf0aae8e0cb405a54a9c2ce97cfe88d72564a5f",
+              "definition_sha256": "5a9c0e89f1c938aaa4053a8ae6a3e461ed333b619136ff72f86ef12d335c3d37",
               "group": "shell",
               "id": "mig-w1-ping-trace-hops"
             }
@@ -34564,7 +34570,7 @@
           "evidence": [
             {
               "assertion": "The destination's port-unreachable ends the trace at hop 2 (10.88.0.2) with status 0.",
-              "definition_sha256": "f6d252c76e6355eba2af34ee6b4ccd6ab1f23542d88df13bc05fe2525b4ae1c6",
+              "definition_sha256": "5b4cae92fa5ff43d8b3f979b4cfcb2cf8c75fb3956d0447f97f91d9052551e38",
               "group": "shell",
               "id": "mig-w1-ping-trace-reached"
             }
@@ -34578,7 +34584,7 @@
           "evidence": [
             {
               "assertion": "Toward a nonexistent host behind the router, probes continue through TTL 1,2,3 and the run ends at -m 3 with status 1.",
-              "definition_sha256": "150bed4b657d5b395c7e5216eebca42b33409006ac81eb3942737d3858cbca87",
+              "definition_sha256": "dc1ebdac2e46b477e04f55cede0c474af2b46cb2cda7bf30a39fe6c87a379765",
               "group": "shell",
               "id": "mig-w1-ping-trace-unreached"
             }
@@ -42824,7 +42830,7 @@
           "evidence": [
             {
               "assertion": "ss with no flag lists the fixture's connected TCP, UDP and unix sockets, and none without a peer.",
-              "definition_sha256": "a1603f08dcae78c1fa529efe1ca742db5d49e92d3a11d7bb87111c97cd7c70b5",
+              "definition_sha256": "d779a00c1721e61c8f3f720f5c53e27fa281858edfd55fee9be9b0ecf6128bb7",
               "group": "shell",
               "id": "mig-w1-sock-ss-default"
             }
@@ -42838,7 +42844,7 @@
           "evidence": [
             {
               "assertion": "ss -t/-u/-x/-tu/-tx/-ux/-tux each select exactly the corresponding families' rows against the fixture's sockets.",
-              "definition_sha256": "352a4b315297a324ad5982787b9e6b23a83627c2ee72b4a8a66e2a82cdb0638a",
+              "definition_sha256": "120a411dc335b665fea94b4a704887157e7c32472fa2d77e3af48f42a6629f12",
               "group": "shell",
               "id": "mig-w1-sock-ss-families"
             }
@@ -42852,7 +42858,7 @@
           "evidence": [
             {
               "assertion": "ss -tl/-ul/-xl show only listening or unconnected-bound sockets, the unconnected unix datagram socket among them; -ta/-ua/-xa show all states, row sets equal to the fixture model.",
-              "definition_sha256": "fe48287eb15841a8cd19d3a073d24b10d725612c10ccff08c4bfc2010fd50923",
+              "definition_sha256": "8ba8ea9fb5a0347a2861a2f4eb669f261281f8279d14b4cba7797fe78afad9f3",
               "group": "shell",
               "id": "mig-w1-sock-ss-listen-all"
             }
@@ -42866,7 +42872,7 @@
           "evidence": [
             {
               "assertion": "IPv4 endpoints print as 127.0.0.1:PORT, but IPv6 endpoints print as ::1:PORT and peer :::* instead of [::1]:PORT and [::]:* (reached FAIL).",
-              "definition_sha256": "f99fcd5c9e12e98729816b2f2fc5acff9417645ece7fda603721ba72fbd01d3f",
+              "definition_sha256": "0928d99bcd6dd44c80a9f169a95762526c337b3068d4f51ff75093ab2a4f063f",
               "group": "shell",
               "id": "mig-w1-sock-ss-numeric"
             }
@@ -42880,7 +42886,7 @@
           "evidence": [
             {
               "assertion": "ss -tuxa row sets (netid, state, queues, endpoints; unix netid/state/path) equal iproute2 ss -tuxan in the same namespace.",
-              "definition_sha256": "1c8192cc4b512c3458b5fabbd49db1f5060f54d487f51a9cfe0ee822d0d80b9e",
+              "definition_sha256": "5b4d70b65ae6934b3b63f151e0eeea926f2457aec3c7e8555a151ce41429d581",
               "group": "shell",
               "id": "mig-w1-sock-ss-vs-iproute2"
             }
@@ -42915,7 +42921,7 @@
             },
             {
               "assertion": "With socket(AF_NETLINK, NETLINK_SOCK_DIAG) denied by seccomp, ss -tuxa exits 0 and lists IPv4 and IPv6 TCP/UDP rows (identity and state) equal to the fixture sockets plus unix rows from /proc/net/unix; netstat likewise lists the IPv6 listener.",
-              "definition_sha256": "d96211fa22ddf298b9a790f5bc7f8eb716479759b68a3c9dac8fe6038b1e7393",
+              "definition_sha256": "6849b167a9e7f251aa298b125a1b5337b2c85225e24c321a957c88be97b0a50b",
               "group": "shell",
               "id": "mig-w1-sock-fallback"
             }
@@ -42929,37 +42935,37 @@
           "evidence": [
             {
               "assertion": "Header-only and zero-byte /proc/net/{tcp,tcp6,udp,udp6,unix} served from memfds through SECCOMP ADDFD: ss -tuxa exits 0 with a silent stderr and prints the header alone (iproute2 agrees); no real namespace socket leaks in.",
-              "definition_sha256": "a2f9fc4b1ebc8c6e6c4e613556d205231e507f51412c6d1452cc2746855ff827",
+              "definition_sha256": "2f25aefc381a00efcb82cceff293c9af13147863ab8520024d90c013f3822add",
               "group": "shell",
               "id": "mig-w1-procmock-empty"
             },
             {
               "assertion": "Five-state IPv4 TCP, IPv4 UDP, IPv6 and six unix synthetic rows: identity, state, Recv-Q/Send-Q and IPv4 endpoints equal an independently encoded expectation; IPv6 endpoints print as ::1:5000 and :::22 instead of [::1]:5000 and [::]:22 (reached FAIL).",
-              "definition_sha256": "3d3fae3d27d8ad6cb2cf76fce9c28d474c23be4bc13a50633b1862ffa0050c71",
+              "definition_sha256": "67027cd76d832ef8d3c4d6eeccd5feb6b489f91d4e5cdb11eab3eda15d3b5b91",
               "group": "shell",
               "id": "mig-w1-procmock-populated"
             },
             {
-              "assertion": "ss -tuxl on the synthetic tables keeps LISTEN TCP, bound-only UDP and listening or unconnected unix rows; equal to iproute2 ss -tuxl on the same text but for the bound datagram socket, which iproute2 takes for connected.",
-              "definition_sha256": "67e87d4a5eec38aaeb9972c6a095269be6f9dec5863cfcf0f8c8b6a912de37f1",
+              "assertion": "ss -tuxl on the synthetic tables keeps LISTEN TCP, bound-only UDP and listening or unconnected unix rows; equal to iproute2 ss -tuxl on the same text.",
+              "definition_sha256": "de619981019eda10d5f0e889e849c237bca0fea541f2dd13a5cb67bb8cde91e8",
               "group": "shell",
               "id": "mig-w1-procmock-listening"
             },
             {
               "assertion": "One populated table among header-only ones yields exactly that table's rows.",
-              "definition_sha256": "82b9f0345e8b7ad1ce9c02d592a4bf7f2ed40de481a8a76d36916ac616647d7a",
+              "definition_sha256": "a8271acce9cd33bfe5d732b37acb2a81ec214be6f35d1be892342451dc54531d",
               "group": "shell",
               "id": "mig-w1-procmock-one-table"
             },
             {
               "assertion": "Unix St=2 renders SYN-SENT like iproute2, but St=4 (disconnecting) renders CLOSE-WAIT where iproute2 ss prints CLOSING (reached FAIL).",
-              "definition_sha256": "cdfd643629552dd4575f5a834fe640c02ee28bb63e501a87d298542dfe55a38c",
+              "definition_sha256": "882abd0691caf143b85199963c859195791d3521dd8d84894b99fba998ef180d",
               "group": "shell",
               "id": "mig-w1-procmock-unix-states"
             },
             {
               "assertion": "IPv4 rows and IPv6 identity/state/queues equal iproute2 ss -tuan with PROC_ROOT on the same text; IPv6 endpoint text differs by the missing brackets (reached FAIL).",
-              "definition_sha256": "9d4a6c35c051584eb4e3715bef24bdef528c79901e1dad5ff5dedc4ec08566cf",
+              "definition_sha256": "d8faaebfa088a8a31dadb35b43b5e2fa301ec0b519e95020e3230bf0b2769ed3",
               "group": "shell",
               "id": "mig-w1-procmock-vs-iproute2"
             }
@@ -43028,7 +43034,7 @@
           "evidence": [
             {
               "assertion": "ss -p annotates listener, accepted and client ends and a child's listener with the correct comm, pid and fd (parent vs child distinguished), ss -xp the unix listener, and equals iproute2's annotation for the same listener.",
-              "definition_sha256": "995dc9b8c3b9242a30cfaf2cf2f1051f3a90eaeadcc32b14dd67650982831147",
+              "definition_sha256": "09e36ddb86d4c694f2782990cee16f6752a627af682c244a9506887185a3b223",
               "group": "shell",
               "id": "mig-w1-sock-annot-ss"
             }
@@ -43042,7 +43048,7 @@
           "evidence": [
             {
               "assertion": "With CAP_SYS_PTRACE removed from the scanner, non-dumpable owners' /proc/PID/fd are unreadable: ss -tap and netstat -tap exit 0, every row is still listed, unreadable rows name no owner; control with capabilities shows it.",
-              "definition_sha256": "e29649160247b70b281885963cacec0e530b97ddcaae9dae1b0a99fe1a13c4f9",
+              "definition_sha256": "7df0d348a5b8f3b7d50b5b73996ba4212f73463cf926ce8cf20a39b49c6f3129",
               "group": "shell",
               "id": "mig-w1-sock-annot-denied"
             }
@@ -43056,7 +43062,7 @@
           "evidence": [
             {
               "assertion": "25 ss -tp runs while a neighbour opens and closes 40 sockets in a loop all exit 0 and keep the stable owner annotated; netstat -tp under churn exits 0 (one bounded churn schedule).",
-              "definition_sha256": "a18bba114b62e02d2feadca09e4f8ac39d05edb80436201231530aeaa38682c0",
+              "definition_sha256": "3d4b65e2aa37f9ae1560b75237d71325489564b1fea3c8490818505315fdb602",
               "group": "shell",
               "id": "mig-w1-sock-annot-vanish"
             }
@@ -55403,6 +55409,7 @@
       "migration-namespace-network-netstat-netlink-interrupt-r1",
       "migration-namespace-network-netstat-netlink-malformed-r1",
       "migration-namespace-network-netstat-unix-r1",
+      "migration-namespace-network-ping-deadline-ends-r2",
       "migration-namespace-network-ping-invalid-options-r2",
       "migration-namespace-network-ss-multipart-unix-r1",
       "migration-namespace-network-ss-netlink-error-r1",

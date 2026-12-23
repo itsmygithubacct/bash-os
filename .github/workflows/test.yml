@@ -24,13 +24,35 @@ env:
   LC_ALL: C.UTF-8
 
 jobs:
+  # Download the pinned sources once for all jobs. Without them each job asks
+  # the servers itself; the builds check every checksum in either case.
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
+      - run: python3 config/fetch-sources.py
+
   perl:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - name: Install build tools
         run: |
           # The runner image adds Microsoft's repositories; an outage there must not fail this.
@@ -64,12 +86,19 @@ jobs:
           retention-days: 14
 
   python:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - name: Install build tools and static OpenSSL and libffi
         run: |
           # The runner image adds Microsoft's repositories; an outage there must not fail this.
@@ -96,6 +125,8 @@ jobs:
   # instead of against the runner's older tools. Privileged: the fixtures use
   # user and network namespaces, mounts and ptrace.
   native:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie
@@ -117,6 +148,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - name: Install build tools and fixture dependencies
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -181,6 +217,8 @@ jobs:
           retention-days: 14
 
   profiles:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -191,6 +229,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - run: |
           # The runner image adds Microsoft's repositories; an outage there must not fail this.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*
@@ -224,6 +267,8 @@ jobs:
           retention-days: 14
 
   riscv:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -232,6 +277,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - run: |
           # The runner image adds Microsoft's repositories; an outage there must not fail this.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*
@@ -265,6 +315,8 @@ jobs:
           retention-days: 14
 
   aarch64:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -273,6 +325,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - run: |
           # The runner image adds Microsoft's repositories; an outage there must not fail this.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*
@@ -312,12 +369,19 @@ jobs:
           retention-days: 14
 
   fuzz:
+    needs: sources
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
       - run: |
           # The runner image adds Microsoft's repositories; an outage there must not fail this.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*

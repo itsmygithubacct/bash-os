@@ -68,6 +68,7 @@ static int bg_repeat_anchors = 1;
 #endif
 
 #include "loadables.h"
+#include "utility-signal.h"
 
 extern char *this_command_name;
 /* The first letter of egrep, fgrep or rgrep when that name was used. */
@@ -1390,7 +1391,7 @@ bg_fill (bg_state *st)
         ssize_t n = read (in->fd, in->buf + in->len, in->cap - in->len - 1);
         if (n < 0)
         {
-            if (errno == EINTR) continue;
+            if (errno == EINTR && !bos_program_is_dead ()) continue;
             return -1;
         }
         if (n == 0) { in->eof = 1; continue; }

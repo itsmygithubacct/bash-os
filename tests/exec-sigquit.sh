@@ -10,6 +10,13 @@
 # signals only itself or its own child. Core files are disabled. A private
 # directory holds the links and shims. Nothing outside it is changed.
 set -u
+# Started with SIGQUIT ignored (in the background): once more with the default.
+while read -r k v; do
+  if [[ $k == SigIgn: ]] && (( 0x$v >> 2 & 1 )) && [[ ${1-} != again ]]; then
+    exec env --default-signal=QUIT bash "$0" again "$@"
+  fi
+done < /proc/$$/status
+[[ ${1-} == again ]] && shift
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BX=$(readlink -f "${1:-$HERE/out/bash}")
 [[ -x $BX ]] || { printf 'exec-sigquit: missing %s\n' "$BX" >&2; exit 1; }
@@ -63,6 +70,47 @@ check 'plain builtin in bash keeps the ignore' $'1\nrc=0' "$d/bin/bash" -c \
   "builtin cat /proc/self/status > st; { $sigign; } < st"
 check 'timeout -s QUIT stops a shim builtin' 'rc=124' "$d/bin/bash" -c \
   "timeout -k 2 -s QUIT 0.3 $d/shim/sleep 5"
+
+# A few built-in tools run by name (patches/utility-signal.patch) have the
+# default too, and SIGQUIT ends the tool and not the script. The helper waits
+# until the tool is there. Files, handlers and folder of the shell stay.
+check 'tool by name drops the shell ignore' $'0\nrc=0' "$d/bin/bash" -c \
+  "cat /proc/self/status > st; { $sigign; } < st"
+check 'tool by name keeps an ignore from entry' $'1\nrc=0' "$d/bin/bash" -c \
+  "trap '' QUIT; \"\$BASH\" -c 'cat /proc/self/status > st; :'; { $sigign; } < st"
+check 'the shell ignores SIGQUIT again after the tool' $'survived\nrc=0' "$d/bin/bash" -c "cat < /dev/null; $quit"
+mkfifo "$d/never"
+at='at () { while read -r k v; do [[ $k == SigCgt: ]] && (( 0x$v >> 2 & 1 )) && return; done < /proc/$$/status; return 1; }; '
+at+='state () { local k v n=; for k in /proc/$$/fd/*; do n+="${k##*/} "; done; while read -r k v; do [[ $k == Sig[IBC]* ]] && n+="$v "; done < /proc/$$/status; REPLY="$n$PWD"; }; '
+for tool in 'sleep 60' 'cat never' 'head never' 'tail never' 'tail -f st' 'wc never' 'tee st < never' 'md5sum never' 'cut -c 1 never'; do
+  check "SIGQUIT ends $tool, not the script" $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "exec 9<>never; echo 1 > st; $at state; was=\$REPLY; { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & $tool > tool.out; echo \$?; wait; state; [[ \$REPLY == \"\$was\" ]] && echo next || echo \"\$was, now \$REPLY\""
+done
+# Input that pauses after a lot was read, input without end, an output that
+# nobody reads: the tool ends there, too.
+i=0; while [ $i -lt 6 ]; do printf '%0999999d\n' $i; i=$((i + 1)); done > "$d/long"
+i=0; while [ $i -lt 60000 ]; do echo "line $i of a file"; i=$((i + 1)); done > "$d/lines"
+for tool in 'uniq never > o' 'tail -c 5 never > o' 'tail -n 3 never > o' 'head -n -5 never > o' 'head -c 1T /dev/zero > /dev/null' \
+  'cut -c1-15 lines > never' 'cut -d" " -f1 lines > never' 'uniq lines > never' 'cat lines > never'; do
+  check "SIGQUIT ends $tool" $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "exec 9<>never; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & case '$tool' in *' never '*) \"\$BASH\" -c 'cat long lines > never' & ;; esac; $tool; echo \$?; kill \$! 2> /dev/null; echo next"
+done
+# Nothing is said about files that were not looked at.
+printf '%032d  never\n%032d  none\n' 0 0 > "$d/list"
+check 'SIGQUIT ends md5sum -c' $'131\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+  "exec 9<>never; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & md5sum -c list 2>&1; echo \$?"
+for tool in head tail; do
+  check "SIGQUIT ends $tool with several files" $'131 1\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "exec 9<>never; echo 1 > st; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & $tool st never st > o; r=\$?; n=0; while read -r x; do [[ \$x == '==> st <==' ]] && n=\$((n + 1)); done < o; echo \$r \$n"
+done
+# A closed pipe with a trap on EXIT, for which the shell has a handler.
+for tool in 'cat lines' 'cut -c 1 lines' 'head -n 50000 lines'; do
+  check "a closed pipe ends $tool, not the script with a trap on EXIT" $'141\n141\nbye 0\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "trap 'echo bye \$?' EXIT; exec 9<>never 8>never 9>&-; $tool >&8; echo \$?; trap - EXIT; $tool >&8; echo \$?; trap 'echo bye \$?' EXIT; :"
+done
+# One that is not on the list: nothing changes.
+check 'SIGQUIT leaves sort alone' $'0\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+  "echo a > st; { sleep 0.2; kill -QUIT \$\$; sleep 0.2; echo b > never; } & sort never > tool.out; echo \$?; echo next"
 
 printf 'exec-sigquit: %s passed, %s failed\n' "$pass" "$failc"
 [[ $failc == 0 ]]

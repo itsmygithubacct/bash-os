@@ -93,6 +93,12 @@ def run_terminal(shell, work, env, typed):
     return "timeout" if alive else status, out.decode(errors="backslashreplace").replace("\r\n", "\n")
 
 
+def no_core(text):
+    """The words of a shell for a process that has left no core dump, padded as jobs does it."""
+    return re.sub(r"Segmentation fault \(core dumped\)( (?=sh ))?",
+                  lambda m: "Segmentation fault" + " " * 9 * bool(m[1]), text)
+
+
 def run(shell, name, script):
     with tempfile.TemporaryDirectory() as top:
         top = os.path.realpath(top)
@@ -131,7 +137,8 @@ def run(shell, name, script):
 
 def main():
     # The record was made without core dumps; with them the shells say so. With 0 a program
-    # named in core_pattern still gets one, with 1 nobody does.
+    # named in core_pattern still gets one, with 1 nobody does; where the hard limit is 0,
+    # as under sudo, that cannot be set: see no_core().
     hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
     resource.setrlimit(resource.RLIMIT_CORE, (1 if hard else 0, hard))
     record = sys.argv[1] == "--record"
@@ -149,6 +156,7 @@ def main():
         expected = json.load(f)
     failed = 0
     for (name, script), got in zip(cases, results):
+        got = [got[0], no_core(got[1]), no_core(got[2])]
         if got == expected[name]:
             continue
         failed += 1

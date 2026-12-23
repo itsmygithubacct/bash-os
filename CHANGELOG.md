@@ -5,6 +5,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.9 — unreleased
 
+### New
+
+- Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
+- `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
+
 ### Fixes
 
 - `git checkout-index` is there, with `-a`, `-f`, `-n`, `-u`, `--prefix`, `--stage`, `--temp` and `--stdin`; `git update-index` takes `--again`.
@@ -29,7 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git push` takes `--atomic`, `--mirror`, `--prune`, `--follow-tags`, `--porcelain`, `-o`, `--repo` and `--signed=no`, and heeds `remote.NAME.mirror`, `push.followTags` and `push.pushOption`. `git receive-pack` does atomic pushes.
 - `git fetch` takes `--all`, `--multiple`, groups of remotes, ids of commits, `--prune-tags`, `--dry-run`, `--atomic`, `--porcelain`, `--refmap` and `--set-upstream`, and heeds `fetch.prune`. `git pull` hands on the options of fetch and merge.
 - `git clone` takes `--mirror`, `--shared`, `-c`, `--separate-git-dir`, `--no-hardlinks` and `--recurse-submodules`; `git init` takes `--separate-git-dir`.
-- `git remote` has `rename`, `update`, `set-head`, `set-branches`, `set-url --add` and `--delete`, and all options of `add`.
+- `git remote` has `update`, `set-head`, `set-branches`, `set-url --add` and `--delete`, and all options of `add`.
 - `git reflog` has `delete`, `expire`, `exists` and `list`.
 - Commands that take a section out of the configuration (`git remote remove`, `git branch -d`, `git config --remove-section`) hold its lock while they write. Before, a setting written at the same moment by another command could be lost.
 - `git merge` cuts conflicts as git does, with the histogram, and its summary tells of renames.
@@ -140,6 +145,10 @@ All notable changes to bash-os are recorded here. Versions follow
   when it ended. It tries again with the next output, says in the log how much is missing, and restarts the service as always.
 - `sv` turned a log over only when a service started: that of a service that runs for long grew without limit. It is turned over while the service
   runs as well. A readiness check, a notice, the finish script or a `sv once` beside it no longer renames the log under a service that is writing to it.
+- `ping -w N -c M` sends until M replies are there or N seconds are over, and ends with 1 when some are missing, as iputils does: `ping -c 1 -w 30 HOST`
+  waits for a host that is starting. It gave up after M probes. `ping -w N` alone runs for all N seconds, and N is a whole number.
+- `ping`: `-W` and `-i` warn of text behind the number and go on; `-m` sets the mark of the packets (with `-T` it is the highest TTL still); `-p` takes an empty
+  and a long pattern; the time in the last line ends with the last probe, and the loss has its decimals (`33.3333%`).
 - `man` shows pages as Debian does: with header, footer and indentation, filled and adjusted lines, tables, and the macros of man(7) and mdoc(7), at the width of `MANWIDTH`, `COLUMNS` or the terminal. It printed little more than the bare text before. Unlike there, words are divided only where the page itself says how, so some lines end elsewhere. On a terminal the page goes through `-P`, `MANPAGER`, `PAGER` or `less`, with bold and underlined text.
 - `man` takes the options of Debian's: `-l` for files, `-M`, `-P`, `-s`/`-S`, `-a`, `-w`, `-e`, `-k`, `-I`, `--regex`, `--wildcard`, `-L`, `-r`, `-E`, `-7`, `--nh`, `--nj` and others. It finds `foo.3`, `foo(3)`, `git log` for `git-log`, and pages packed with gzip, and follows `.so`. **`-f` is now `whatis`, as on Debian; use `-l` for a file.** A page that is not there ends with status 16 (it was 1).
 - `sshd` with `AllowTcpForwarding yes`: every account could listen at ports below 1024 with `ssh -R 80:...`, as the server did it with its own rights. Only root can now, or as far as `net.ipv4.ip_unprivileged_port_start` says.
@@ -176,6 +185,28 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 - `git checkout`, `merge`, `cherry-pick`, `rebase` and `stash` look at a file once more right before they replace or remove it. One that was changed
   in the meantime, by an editor or by a filter, stays as it is, with a warning, where Debian's Git overwrites it without a word.
+- `git diff --cached` ends with an error when the commit of `HEAD` is damaged, in place of showing every file as new; `git rev-list` and `git log`
+  do when a commit or a tag they are given, or that `--all`, `--branches` or `--tags` finds, cannot be read, in place of an empty list.
+- `git blame`, `git describe` and `git format-patch -N` no longer stop at a commit that is gone or damaged when the answer does not need it.
+- `git diff -G` leaves out a change with a binary file on either side and with `--text` searches it, reads lines of more than 65535 bytes, and `-S` and `-G`
+  no longer end with an error at a path that is not merged. `--pickaxe-regex` searches on behind a NUL byte.
+- `git` knows the empty tree `4b825dc...` in every repository, also where no file holds it, as `git` does: hooks compare the first commit with it. It was "not a valid object name".
+- `git branch`, `tag` and `for-each-ref` with `--contains`, `--merged` and their opposites, `merge-base --independent` and `branch -d`: when a commit on the way is missing or damaged they said so in no way and
+  left branches out, or deleted one. They end with an error now where it cannot be told.
+- `git diff`, `log --follow` and others that look for renames: a text that got other line ends (LF, CRLF) with its new name was not found as renamed, and the percentages differed from `git`'s.
+  The last of several `-M` and `-C` sets the limit, also without a number.
+- `git log -g` passed over an entry whose commit is damaged as if there were none; it ends with an error now, and passes over those whose commit is gone. `git reflog` is `git log -g --oneline`, as in `git`, and takes the options of `log`.
+- `e2fsck -y` copies the blocks that two files claim, or that are on the list of bad blocks, also when the free blocks lie in short pieces, and finds room in blocks that only the old bitmap calls used. When there is no room at all it changes nothing; the file was deleted.
+- `e2fsck -n` names files that were deleted while open and are not cleared yet, with the messages of e2fsprogs. After a list of them that is broken no inode is left that a later check complains about, and `-p` no longer calls such a filesystem clean. The count of inodes never used at the end of a group is put right.
+- `e2fsck` checks filesystems with `ea_inode` (values of attributes in inodes of their own): the number, flag and hash of the value, how many use it, the blocks counted for it, and values that nothing uses. Before, `-f` was refused with 8. A file that was deleted while open goes together with its values. An orphan file whose inode is not a regular file or has a wrong size is noticed.
+- `e2fsck` with `ea_inode`: when a value inode is damaged, only the attributes that use it go, not all those of the file, and a value whose contents have the right hash gets its file type back. When a deleted file shares a value with a living one and the count of users is too low, the count is put right first, so the living file keeps its attribute.
+- `dumpe2fs -b` shows the bad blocks in order and each once. `mke2fs -l` refuses numbers of more than 32 bits.
+- An ignored `SIGPIPE` (`trap '' PIPE`) stays ignored in `tar`, `apt-cache`, `lsmod`, `kmod`, `modinfo`, `depmod`, `dumpe2fs`, `tune2fs`, `e2fsck`, `e2label`, `mke2fs`, `filefrag`, `chage` and other commands. `tar` reports `Cannot write: Broken pipe` and ends with 2, as on Debian; it ended with 141 and no message.
+- `^\` and a closed pipe end only the tool and the script goes on, with status 131 or 141, as with programs of Debian, for `sleep`, `cat`, `head`, `tail`, `wc`, `tee`, `tr`, `cut`, `uniq`, `md5sum` and the `sha*sum` commands. For other built-in tools `^\` still has no effect, and a closed pipe ends the script that runs them.
+- A script with a trap on `EXIT` ends at once when it gets TERM or HUP while a built-in tool waits, and the trap runs, as with programs of Debian. It went on waiting in `cat`, `tail -f`, `grep`, the checksum commands and others on a FIFO, and in tools that run a command, such as `find -exec`, `xargs`, `awk`, `make`, `env`, `flock` and `git`; `wc` ended without the trap. Such a tool then starts no further command, and what the one that still runs would have said decides nothing: `find ! -exec check {} \; -delete` deletes nothing.
+- `tar` reads an archive from a pipe to the end of its last record, and never further: `git archive ... | tar t` could end with 141 under `pipefail`, and with a small `-b` tar took what followed the archive.
+- `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
+- `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
 
 ## 0.1.8 — 2026-12-23
 

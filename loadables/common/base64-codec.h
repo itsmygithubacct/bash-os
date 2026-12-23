@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Shared binary-safe base64 encoder. */
 #define B64_BUFSZ 4096
+#include "utility-signal.h"
 
 static const char b64_std[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -38,7 +39,7 @@ b64_write_all (int fd, const char *buf, size_t n)
         ssize_t w = write (fd, buf + off, n - off);
         if (w <= 0) {
             if (w == 0) errno = EIO;
-            if (errno == EINTR) continue;
+            if (errno == EINTR && !bos_program_is_dead ()) continue;
             builtin_error ("write error: %s", strerror (errno));
             return -1;
         }
@@ -83,7 +84,7 @@ b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap, const char *read_e
     size_t carry = 0;
     for (;;) {
         n = read (in_fd, inbuf + carry, sizeof inbuf - carry);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n <= 0) break;
         size_t total = carry + (size_t) n;
         size_t groups = (total / 3) * 3;

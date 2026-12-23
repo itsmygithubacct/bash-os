@@ -268,10 +268,11 @@ UDP6 = [
 ]
 # unix: (kind, flags, type, st, inode, path)
 UNIX = [
+    # first, since ss of iproute2 takes an unconnected one for connected behind another row
+    ("dgram-bound", 0, 2, 1, 1504, "/run/synth/dgram.sock"),
     ("listener", 0x10000, 1, 1, 1501, "/run/synth/listen.sock"),
     ("connected-named", 0, 1, 3, 1502, "/run/synth/conn.sock"),
     ("connected-unnamed", 0, 1, 3, 1503, ""),
-    ("dgram-bound", 0, 2, 1, 1504, "/run/synth/dgram.sock"),
     ("seqpacket-listener", 0x10000, 5, 1, 1505, "/run/synth/seq.sock"),
     ("abstract", 0, 1, 3, 1506, "@synthetic-abstract"),
 ]
@@ -469,8 +470,8 @@ def sc_listening():
             sorted((r[0], r[4]) for r in want if r[0] in ("tcp", "udp") or r[0].startswith("u_")), "got=%s\nwant=%s" % (rows, want))
     rrc, rout, rerr = ref_ss(["-tuxl"], t)
     ref = ref_rows(rout)
-    L.check("listening: candidate rows (identity, state, queues of IPv4 and unix rows) equal iproute2 ss -tuxl on the same text, but for the bound datagram socket, which iproute2 takes for connected",
-            sorted((r[0], r[1], r[4]) for r in rows if r[0] in ("tcp", "udp", "u_str", "u_seq")) ==
+    L.check("listening: candidate rows (identity, state, queues of IPv4 and unix rows) equal iproute2 ss -tuxl on the same text",
+            sorted((r[0], r[1], r[4]) for r in rows if r[0] in ("tcp", "udp") or r[0].startswith("u_")) ==
             sorted((r[0], r[1], r[4]) for r in ref if r[0] in ("tcp", "udp") or r[0].startswith("u_")),
             "cand=%s\nref=%s\nrefout=%r" % (rows, ref, rout))
     for k in keep:

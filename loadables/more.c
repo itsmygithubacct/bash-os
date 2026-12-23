@@ -42,6 +42,7 @@
  * PgUp/PgDn and Home/End map onto the existing letter bindings.
  * See scripts/loadables/_bl_key/bl_key.h for the full enum. */
 #include "_bl_key_bl_key.h"
+#include "utility-signal.h"
 
 extern char *more_doc[];
 
@@ -257,13 +258,9 @@ bm_wait (int fd, short events)
 {
     for (;;) {
         struct pollfd p = { .fd = fd, .events = events };
-        QUIT;
-        int ready = poll (&p, 1, -1);
-        int poll_errno = errno;
-        QUIT;
-        errno = poll_errno;
+        int ready = bl_poll_checked (&p, -1, bm_check_interrupt);
         if (ready > 0) return 0;
-        if (ready < 0 && poll_errno == EINTR) continue;
+        if (ready < 0 && errno == EINTR) continue;
         return -1;
     }
 }
@@ -692,7 +689,7 @@ bm_run (bm_session *s, const char *command, const char *line, const char *file)
     }
     int status = 0;
     if (pid > 0)
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
     sigaction (SIGINT, &old_int, NULL);
     sigaction (SIGQUIT, &old_quit, NULL);
     /* An interrupt ends more too, once the command is done. */

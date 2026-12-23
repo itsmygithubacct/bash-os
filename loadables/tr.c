@@ -36,6 +36,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "longopt-normalize.h"
+#include "utility-signal.h"
 
 /* A SET is read in two steps. Escapes are resolved first, each byte keeping
    a mark when one produced it: such a byte is never part of a range's '-',
@@ -519,9 +520,9 @@ tr_run (WORD_LIST *list)
 
     /* Stream stdin → stdout. */
     unsigned char inbuf[4096], outbuf[4096];
-    ssize_t n;
+    ssize_t n = 0;
     int last_emit = -1;   /* for squeeze */
-    while ((n = read (STDIN_FILENO, inbuf, sizeof inbuf)) > 0) {
+    while (!bos_program_is_dead () && (n = read (STDIN_FILENO, inbuf, sizeof inbuf)) > 0) {
         size_t op = 0;
         for (ssize_t i = 0; i < n; i++) {
             unsigned char c = inbuf[i];

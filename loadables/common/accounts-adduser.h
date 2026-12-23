@@ -162,7 +162,7 @@ au_run (void (*run) (WORD_LIST *), const char *title, char *const *argv)
             line = savestring (ac_text ("%s%s ", line, quoted));
         }
         subshell_environment |= SUBSHELL_FORK;
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         status = parse_and_execute (line, argv[0], SEVAL_NOHIST);
         fflush (stdout);
         _exit (status);

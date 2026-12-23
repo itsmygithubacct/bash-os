@@ -1581,7 +1581,7 @@ tn_main (int argc, char **argv)
     char where[256];
     int r;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     setvbuf (stderr, NULL, _IOLBF, BUFSIZ);
     tn_program = name;
     tn.journal_size = tn.fast_size = -1;
