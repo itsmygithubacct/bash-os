@@ -726,7 +726,7 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         return -1;
     }
     /* The target is opened once the source can be read. */
-    uint64_t had = sf_old_size (to, target), begin = 0;
+    uint64_t had = sf_had (to, target), begin = 0;
     enum ce_end last = CE_KEEP;
     s.path = target;
     s.new = &new;

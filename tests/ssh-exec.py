@@ -224,9 +224,15 @@ with tempfile.TemporaryDirectory(prefix='ssh-exec-',
         filter_.write_text('''import os, struct, subprocess, sys, threading
 drop = int(sys.argv[1])
 p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+lie = os.environ.get('SAYS', '')
 def up():
-    while data := os.read(0, 65536):
-        p.stdin.write(data)
+    while head := sys.stdin.buffer.read(4):
+        data = bytearray(sys.stdin.buffer.read(struct.unpack('>I', head)[0]))
+        if lie == 'only emptied' and data[0] == 3:
+            at = 9 + struct.unpack('>I', data[5:9])[0]
+            if data[at+3] & 18 == 2:    # to write, not emptied: fails for a file that is there
+                data[at+3] |= 32
+        p.stdin.write(head + data)
         p.stdin.flush()
     p.stdin.close()
 threading.Thread(target=up, daemon=True).start()
@@ -240,7 +246,9 @@ while head := p.stdout.read(4):
         flags, at, kept = struct.unpack('>I', data[5:9])[0], 9, b''
         for flag, size in ((1, 8), (2, 8), (4, 4), (8, 8)):
             if flags & flag:
-                if not drop & flag:
+                if flag == 1 and lie in ('0', 'half'):
+                    kept += struct.pack('>Q', 0 if lie == '0' else struct.unpack('>Q', data[at:at+8])[0] // 2)
+                elif not drop & flag:
                     kept += data[at:at+size]
                 at += size
         data = data[:5] + struct.pack('>I', flags & ~drop & 15) + kept
@@ -316,18 +324,20 @@ while head := p.stdout.read(4):
             d.mkdir(parents=True)
             (d/'S').write_bytes(LONG[:SOURCE])
             (d/'T').write_bytes(LONG[:size] if way in RESUME else (b'old old\n' * (size // 8 + 1))[:size])
+            os.utime(d/'T', (1e9, 1e9))     # an older file, and so another one
             command, at = OVER[way], SOURCE
             if server_ != 'plain':
                 program = tmp/f'serve{list(SERVERS).index(server_)}'
                 command = command.replace('sftp -F', f"sftp -D '{program}' -F").replace('scp ', f"scp -D '{program}' ")
             process = start(str(binary), '--noprofile', '--norc', '-c', command, '_', port, account.pw_name, str(tmp),
-                            cwd=d, env={'S': 'S', 'D': str(d), 'GROWS': '1' * (change == 'grows always')}, stdin=subprocess.DEVNULL,
+                            cwd=d, env={'S': 'S', 'D': str(d), 'GROWS': '1' * (change == 'grows always'),
+                                                 'SAYS': change[5:] if change.startswith('says ') else ''}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             with open(d/'S', 'ab', buffering=0) as f, open(d/'T', 'rb') as target:
                 if change == 'grows':
                     while process.poll() is None and at < len(LONG) - 40:
                         at += f.write(LONG[at:at+40])
-                elif change not in ('stays', 'grows always'):
+                elif change not in ('stays', 'grows always') and not change.startswith('says '):
                     while process.poll() is None and size and way not in RESUME and os.pread(target.fileno(), 3, 0) == b'old':
                         pass
                     f.truncate(0 if change == 'is emptied' else SOURCE // 3)
@@ -346,6 +356,10 @@ while head := p.stdout.read(4):
         cases += [(s, way, size, 'grows always') for s in ('without 0', 'without 1', 'without 15')
                   for size in (60_000, SOURCE, SOURCE + 4000, 900_000)
                   for way in ('scp get', 'scp put', 'scp -3', 'sftp get', 'sftp put')]
+        # A server that gives sizes that are too small, or takes a file there only when it is emptied.
+        cases += [('without 0', way, size, 'says ' + what) for what in ('0', 'half') for size in (60_000, SOURCE, SOURCE * 2, 900_000)
+                  for way in ('scp put', 'scp -3', 'sftp put')]
+        cases += [('without 0', way, size, 'says only emptied') for size in (0, 60_000, 900_000) for way in ('scp put', 'sftp put')]
         with ThreadPoolExecutor(4) as pool:
             for case, (right, *more) in zip(cases, pool.map(over_another, enumerate(cases))):
                 check(right, case, *more)

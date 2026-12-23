@@ -270,7 +270,7 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
   else
     {
       open_there = 1;
-      had = !had && !(there.has_size && !there.size);
+      had = !had;
     }
   for (struct ce_run run = { 0 }; open_there;)
     {

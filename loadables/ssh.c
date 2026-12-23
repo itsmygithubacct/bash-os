@@ -1512,8 +1512,9 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
       close (lfd);
       return -1;
     }
-  struct ce_side there = bssh_side_there (sftp_stat (sftp, remote));
-  int had = sftp_get_error (sftp) != SSH_FX_NO_SUCH_FILE && !(there.has_size && !there.size);
+  struct ce_side there;
+  sftp_attributes old = sftp_stat (sftp, remote);
+  int had = sftp_get_error (sftp) != SSH_FX_NO_SUCH_FILE;
   sftp_file rf = sftp_open (sftp, remote, O_WRONLY | O_CREAT, mode);
   if (!rf)
     {

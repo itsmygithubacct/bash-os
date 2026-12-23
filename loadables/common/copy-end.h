@@ -27,13 +27,15 @@ enum { CE_ROUNDS = 100, CE_CLOCK = 120 };
 /* AT bytes are written. WHOLE when that was all of the source. The target has
    to be looked at first and the source after it: if they are one file, then
    the source is not the smaller or the older one.
-   A copy with status 0 never leaves old bytes behind the new ones. */
+   A copy with status 0 never leaves old bytes behind the new ones.
+   A size below AT is not true, or not any more, and counts as none. */
 static enum ce_end
 ce_decide (int whole, uint64_t at, struct ce_run *run, const struct ce_side *target, const struct ce_side *source)
 {
   int moved = !run->rounds++ || at > run->at;
   run->at = at;
-  if (target->has_size && target->size <= at)
+  int told = target->has_size && target->size >= at, exact = told && target->has_size == 1;
+  if (told && target->size == at)
     return CE_KEEP;
   if (whole)
     {
@@ -42,7 +44,7 @@ ce_decide (int whole, uint64_t at, struct ce_run *run, const struct ce_side *tar
       if (run->until && at >= run->until)
         return CE_KEEP;
       /* Two files, as the source is the smaller one. */
-      if (source->has_size && (source->size <= at || (target->has_size == 1 && source->size < target->size)))
+      if (source->has_size && source->size >= at && (source->size == at || (exact && source->size < target->size)))
         return CE_CUT;
       /* A source that is the target has more to read. A size with no data
          behind it, as in /sys, brings nothing new. */
@@ -50,7 +52,7 @@ ce_decide (int whole, uint64_t at, struct ce_run *run, const struct ce_side *tar
         return CE_CUT;
       /* Two files or one: the source goes at least as far as the target did,
          so reading on up to there settles it. */
-      if (target->has_size == 1 && !run->until)
+      if (exact && !run->until)
         run->until = target->size;
       return run->until || run->rounds < CE_ROUNDS ? CE_MORE : CE_MIXED;
     }
