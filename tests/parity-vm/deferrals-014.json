@@ -55289,7 +55289,7 @@
   "takeover_r11_parent_mapping_sha256": "47e878b7c8f8d2f932efb01e61e23bf5e7f5a2aca05018b2291c74b7ed936bcd",
   "updated_reference_count": 99,
   "changed_after_qualification": {
-    "note": "The cases below have changed since the qualification of 0.1.4, because the commands follow Debian's more closely now. Their sums and, where needed, their sentences were brought up to date after reading each change. What qualification_status says is not true of them until they have passed in the VM on both builds. A sentence that ends in (reached FAIL) tells of a run of 0.1.4.",
+    "note": "The cases below have changed since the qualification of 0.1.4, because the commands follow Debian's more closely now. Their sums and, where needed, their sentences were brought up to date after reading each change. On 2026-12-23 all but three of them passed in the VM on both builds of 0.1.9 as it was then. mig-w7-fsck-block-device-clean-root, -dirty-root and -open-errors-root need root in the guest and have not run in their present form, so what qualification_status says is not true of those three yet. A sentence that ends in (reached FAIL) tells of a run of 0.1.4.",
     "cases": [
       "devices-hwclock-adj-missing-r1",
       "devices-hwclock-adj-valid-r1",
