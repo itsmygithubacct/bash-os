@@ -30,9 +30,11 @@ SCENARIOS = {
     "scan-file": """printf '127.0.0.1\\n# no\\n\\n  127.0.0.2 x,y # z\\n127.0.0.3,q\\n' > list
         t ssh-keyscan -p 2222 -t ed25519 -f list; t ssh-keyscan -q -p 2222 -t ed25519 -f list 127.0.0.9
         ssh-keyscan -q -H -p 2222 -t ed25519 127.0.0.1 > known; ssh-keygen -F '[127.0.0.1]:2222' -f known | wc -l""",
-    "agent": """t ssh-agent -a $PWD/s sh -c 'echo $SSH_AUTH_SOCK; stat -c %a s; ssh-add -l; exit 7'; t ls s; t ssh-agent nosuch; t ssh-agent -t x
+    "agent": """t ssh-agent -a $PWD/s sh -c 'echo $SSH_AUTH_SOCK; stat -c %a s; ssh-add -l; exit 7'
+        # The agent sees the end of the command now or ten seconds later, OpenSSH's as well.
+        for i in $(seq 300); do [ -e s ] || break; sleep .05; done; t ls s; t true; t ssh-agent nosuch; t ssh-agent -t x
         t ssh-agent -Z; t ssh-agent -E foo; t ssh-agent -a no/such; t ssh-agent -k; SSH_AGENT_PID=x t ssh-agent -k
-        eval "$(ssh-agent -c -a $PWD/s | sed 's/setenv \\(.*\\) \\(.*\\);/export \\1=\\2;/')"; t ssh-add -L; t ssh-agent -a $PWD/s
+        eval "$(ssh-agent -c -a $PWD/s | sed 's/setenv \\(.*\\) \\(.*\\);/export \\1=\\2;/; s/Agent pid [0-9]*/Agent pid N/')"; t ssh-add -L; t ssh-agent -a $PWD/s
         ssh-agent -s -k | sed 's/[0-9][0-9]*/N/'; for i in $(seq 100); do [ -e s ] || break; sleep .05; done; t ls s""",
     "add": """t ssh-add; SSH_AUTH_SOCK=no t ssh-add -l; eval "$(ssh-agent)" > /dev/null; t ssh-add -l; t ssh-add
         t ssh-add rsa ecdsa ed25519; t ssh-add -l; t ssh-add -L; t ssh-add -l -E md5; t ssh-add -T rsa.pub ed25519.pub ca.pub
