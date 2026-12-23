@@ -378,6 +378,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - `sv` and `systemctl stop` sent `TERM` to a service twice, one right after the other. Many programs take the second as an order
   to end at once, without finishing their work. It is sent once now.
+- A service that was stopped right after its start went on running, and one that was stopped in the pause before a restart was
+  started once more. `sv shutdown` waits for services that are disabled but run, too.
 - `git merge`, `cherry-pick`, `rebase` and `stash`: when both sides renamed a file, each to another name, the file under our
   name holds the changes of the other side too. They were missing there, while the index said that they were in it.
 - The SHA-1 code of `git`, `obj`, `index` and `pack` no longer reads words from odd addresses on Intel processors.
