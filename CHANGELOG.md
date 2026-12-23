@@ -8,8 +8,6 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
-- `git merge`, `cherry-pick` and `revert` take a commit that moves a submodule to another commit; they ended with 128 and no message. A folder
-  with a submodule in it no longer stops a switch back to a branch that has the submodule.
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
 - `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
@@ -49,6 +47,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
 - `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
 - `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
+- `git diff --stat` and `--numstat` call a binary file binary also when only its name or mode has changed. `git apply --stat` and
+  `--summary` show renamed files as Debian's does.
 - `timeout`, `env --ignore-signal` and its sisters, `pkill`, `skill`, `setpriv --pdeathsig` and `unshare --kill-child` take the names of
   signals that Debian's programs take: `BUS`, `XCPU`, `IO`, `CLD` and all others, and `RTMIN+N` (`RTMAX-N` where Debian has it). `timeout -v`
   names them all, `env` accepts more than 32 signals and says when one cannot be changed.

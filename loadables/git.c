@@ -14190,6 +14190,10 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
         char quoted[BGIT_QUOTED_PATH];
         size_t len = name ? strlen (bgit_quote_path (name, quoted, sizeof quoted)) : 0;
         if (len > max_name) max_name = len;
+        /* The name it had takes its room too, though it is not shown. */
+        name = files[i].old_path;
+        len = name ? strlen (bgit_quote_path (name, quoted, sizeof quoted)) : 0;
+        if (len > max_name) max_name = len;
         size_t change = files[i].added + files[i].removed;
         if (change > max_change) max_change = change;
         added += files[i].added;
@@ -14400,11 +14404,14 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                     git_apply_renamed ("copy", &files[i]);
                 if (!files[i].is_new && !files[i].is_delete &&
                     files[i].old_mode && files[i].new_mode &&
-                    files[i].old_mode != files[i].new_mode)
-                    printf (" mode change %06o => %06o %s\n",
-                            files[i].old_mode, files[i].new_mode,
-                            files[i].new_path ? files[i].new_path
-                                              : files[i].old_path);
+                    files[i].old_mode != files[i].new_mode) {
+                    printf (" mode change %06o => %06o", files[i].old_mode, files[i].new_mode);
+                    /* The line before it has the names already. */
+                    if (!files[i].is_rename && !files[i].is_copy)
+                        printf (" %s", files[i].new_path ? files[i].new_path
+                                                         : files[i].old_path);
+                    putchar ('\n');
+                }
             }
         if (!apply && !check) {
             git_apply_release (files, n);

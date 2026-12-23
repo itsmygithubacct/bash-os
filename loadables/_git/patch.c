@@ -1122,8 +1122,20 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
         stat->entry = &entries[i];
         if (entries[i].status == 'U') continue;
         if (entries[i].status != 'A' && entries[i].status != 'D' &&
-            !strcmp (entries[i].old_sha, entries[i].new_sha))
-            continue;                       /* a mode change counts as nothing */
+            !strcmp (entries[i].old_sha, entries[i].new_sha)) {
+            /* Another name or mode counts as nothing, but a binary file is
+               still called one. */
+            char *data = NULL;
+            size_t len = 0;
+            if (bgit_patch_content (odb, repo, &entries[i], 0, options, &data, &len) == 0) {
+                bgit_xdiff_file file;
+                bgit_xdiff_load (&file, data, len);
+                stat->binary = file.binary;
+                bgit_xdiff_release (&file);
+            }
+            free (data);
+            continue;
+        }
         char *old_data = NULL, *new_data = NULL;
         size_t old_len = 0, new_len = 0;
         if (bgit_patch_content (odb, repo, &entries[i], 0, options,
@@ -1501,6 +1513,10 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
         fprintf (out, "%s %-*s |", line_prefix, name_width, name);
         if (stats[i].entry->status == 'U') {
             fprintf (out, " %*s\n", number_width, "Unmerged");
+            continue;
+        }
+        if (stats[i].binary && !stats[i].added && !stats[i].removed) {
+            fprintf (out, " %*s\n", number_width, "Bin");
             continue;
         }
         if (stats[i].binary) {
