@@ -3,6 +3,14 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+### Fixes
+
+- `ssh exec`, on a handle or through a `ssh master`, gives the output and the status of a command that ends without reading all of its input (`-i FILE`).
+  Before, it reported a failure and dropped both, and through a master it could end the shell itself. A command that writes much while it reads much, such
+  as `cat` on a large file, no longer waits forever. An input file that is missing is reported before the command starts.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
