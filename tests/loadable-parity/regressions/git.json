@@ -1619,6 +1619,25 @@
       "expected_status": 0,
       "stdout": "== another fetch ends while this one is under way\nfatal: shallow file has changed since we read it\nrc 128\nrefs/heads/other o3\no3\neb7db8020e31f3571b26f2ce81b1db1cc6a39fe1\nnotice: HEAD points to an unborn branch (main)\ndangling commit 3aa4bd2924e597f9ef6e49362ddcedf0732bea5d\nrc 0\n== again\nrc 0\nc4\nc3\no3\n2a3dd40fedbe466bec8633a5d5fed550a222549f\neb7db8020e31f3571b26f2ce81b1db1cc6a39fe1\nnotice: HEAD points to an unborn branch (main)\nrc 0\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-both-sides-rename",
+      "kind": "contract",
+      "purpose": "A file that both sides renamed, each to a name of its own, holds the changes of both under either name, and edits that are not committed stay.",
+      "requires": [
+        "git",
+        "seq",
+        "sed",
+        "grep",
+        "cut",
+        "rm",
+        "tail"
+      ],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.invalid GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.invalid\ngit init -q -b main r; cd r\nseq 1 30 > base; git add base; git commit -qm 1; git branch side\ngit mv base ours; sed -i 's/^3$/3 OURS/' ours; git commit -qam ours\ngit checkout -q side; git mv base theirs; sed -i 's/^25$/25 THEIRS/' theirs; git commit -qam theirs\ngit checkout -q main\nfor how in 'merge side' 'cherry-pick side'; do\nr=0; git $how > ../out 2>&1 || r=$?\necho \"$how: $r\"; grep CONFLICT ../out | cut -d: -f1\ngrep -n 'OURS\\|THEIRS' ours theirs\ngit add ours; git rm -q --cached base theirs; git show :ours | grep -c 'OURS\\|THEIRS'\ngit reset -q --hard; rm -f theirs\ndone\necho mine >> ours; r=0; git merge side > ../out 2>&1 || r=$?; [ $r != 0 ] && echo refused; tail -n 1 ours\n",
+      "stdout": "merge side: 1\nCONFLICT (rename/rename)\nours:3:3 OURS\nours:25:25 THEIRS\ntheirs:3:3 OURS\ntheirs:25:25 THEIRS\n2\ncherry-pick side: 1\nCONFLICT (rename/rename)\nours:3:3 OURS\nours:25:25 THEIRS\ntheirs:3:3 OURS\ntheirs:25:25 THEIRS\n2\nrefused\nmine\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

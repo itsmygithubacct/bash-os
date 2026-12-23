@@ -124,6 +124,12 @@
 #endif
 /*ENDIANNESS SELECTION*/
 
+/* bash-os: a pack or a bundle hands over text at any address. Copy each
+   block first, on Intel processors too, instead of reading words from it. */
+#ifndef SHA1DC_FORCE_UNALIGNED_ACCESS
+#define SHA1DC_FORCE_ALIGNED_ACCESS
+#endif
+
 #ifndef SHA1DC_FORCE_ALIGNED_ACCESS
 #if defined(SHA1DC_FORCE_UNALIGNED_ACCESS) || defined(SHA1DC_ON_INTEL_LIKE_PROCESSOR)
 #define SHA1DC_ALLOW_UNALIGNED_ACCESS

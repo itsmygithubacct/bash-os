@@ -88,6 +88,7 @@ typedef struct {
     int deleted_in_ours;       /* for modify/delete, which side let it go */
     int absent;                /* our side is known here, but not by this name:
                                   there is no file of it to replace or remove */
+    int stale;                 /* our side is not what stands in the file yet */
     int lines;                 /* the two sides' lines were merged */
     char *note;                /* what git says about it, whole lines, or NULL */
     char *warning;             /* and what it says on standard error */

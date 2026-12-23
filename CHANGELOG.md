@@ -251,6 +251,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `rtcwake` shows the alarm of the clock device and says with `--dry-run` when it would wake the machine. It sets no alarm and does not sleep.
 - `last` lists logins from the database of Debian 13 (`/var/log/wtmp.db`) or from utmp records, with all options of Debian's, also as JSON. `lastb` lists failed logins and `lastlog` the last login of each user. The records in `/var/log/lastlog` now have the size that Debian's have; a file that an earlier static build wrote is read wrongly and should be removed.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
+- A command over ssh that closes its output and still reads, as in `ssh HOST 'exec cat > FILE 2>&1'`, gets all of its input. `sshd` cut it after some 64 KB with status 0, and `ssh run` did not come to an end.
 - Command `sftp-server`, and a new `internal-sftp` in `sshd`: all requests and extensions of OpenSSH's server, with its options and log. Uploads with the `scp` and `sftp` of Debian work now, and links are made the right way round.
 - `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
 - Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.
@@ -362,6 +363,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git merge`, `cherry-pick`, `rebase` and `stash`: when both sides renamed a file, each to another name, the file under our
+  name holds the changes of the other side too. They were missing there, while the index said that they were in it.
+- The SHA-1 code of `git`, `obj`, `index` and `pack` no longer reads words from odd addresses on Intel processors.
+  The digests were right; the C standard does not allow it, and a sanitizer stopped there.
 - `ssh` no longer reports a failure when the command on the other side has ended before the last of the input reaches it. `git push` over it could end with
   128 and "Remote channel is closed" although the push was done.
 - `git stash` saves the files that a sparse checkout leaves out as they are staged. Before, it recorded them as deleted, and after `git stash pop` the next `git commit -a` deleted them.

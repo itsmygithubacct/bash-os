@@ -897,6 +897,7 @@ struct bgit_item {
     int drop;                   /* ours has it here, and it is to go */
     char *note;
     enum { BGIT_ITEM_MERGE, BGIT_ITEM_STAGES, BGIT_ITEM_DELETED } how;
+    int stale;                  /* and our side stands for more than our file */
     char sha[41];               /* BGIT_ITEM_STAGES: what to leave there */
     uint32_t mode;
     char *text;
@@ -1208,6 +1209,7 @@ bgit_item_settle (struct bgit_merge_ctx *merge, struct bgit_item *item)
     bgit_fill_side (theirs, &result->their_mode, result->their_sha);
     if (item->how == BGIT_ITEM_STAGES) {
         result->kind = BGIT_MERGE_OTHER;
+        result->stale = item->stale;
         result->mode = item->mode;
         memcpy (result->sha, item->sha, 41);
         result->text = item->text;
@@ -1342,7 +1344,10 @@ bgit_items_rename (struct bgit_merge_ctx *merge, const struct bgit_moves *mine,
                 made->mode = mode;
                 /* What our side holds is compared by its own id. */
                 if (s) sides[s]->theirs = made;
-                else sides[s]->ours = made;
+                else {
+                    sides[s]->stale = !bgit_same_entry (made, sides[s]->ours);
+                    sides[s]->ours = made;
+                }
                 sides[s]->how = BGIT_ITEM_STAGES;
                 sides[s]->mode = mode;
                 memcpy (sides[s]->sha, merged.sha, 41);
