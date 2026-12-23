@@ -6,33 +6,33 @@
       "loadable": "fsck",
       "group": "shell",
       "driver": "plain",
-      "kind": "contract",
-      "purpose": "fsck and fsck -v on a loop block device holding an mke2fs ext2 filesystem report clean status 0, and the verbose summary and stdout fields equal the dumpe2fs values.",
+      "kind": "parity",
+      "purpose": "A sound ext2 filesystem on a loop block device is accepted by fsck, with -n, -p, -f -n and -f -p, with the words of fsck and e2fsck of Debian.",
       "covers": [
         "fsck/real-block-device"
       ],
-      "oracle": "dumpe2fs -h (e2fsprogs) of the same image gives inode/block counts and blocks-per-group; state bytes and unchanged-device checks use SHA-256 of the first 8 KiB read independently with Python; expected status codes per the fsck header (0 clean, 4 uncorrected, 8 operational).",
-      "comparison": "Candidate output, status and files compared with values derived independently of candidate output.",
+      "oracle": "fsck of util-linux and e2fsck of e2fsprogs on a loop device with the same image; loop names replaced, the lines with the versions left out.",
+      "comparison": "Byte parity of status, stdout, stderr and file tree.",
       "requires": [
         "losetup",
         "mke2fs",
         "truncate",
-        "sfdisk",
-        "sort",
         "umount",
         "fsck",
-        "dumpe2fs",
-        "python3",
-        "cp",
+        "fsck.ext2",
+        "dd",
+        "od",
+        "tr",
+        "sha256sum",
         "sync",
-        "setpriv"
+        "setpriv",
+        "rm"
       ],
       "files": {
         "rl.sh": "export PYTHONDONTWRITEBYTECODE=1\ncleanup() { /usr/bin/umount -R \"$PWD/mnt\" 2>/dev/null; /usr/sbin/dmsetup remove_all 2>/dev/null; /usr/sbin/losetup -D 2>/dev/null; }\ntrap cleanup EXIT\nmapk=(); mapv=()\nreg() { mapk+=(\"$1\"); mapv+=(\"$2\"); }\nnorm() { local s i; s=$(< \"$1\"); for i in \"${!mapk[@]}\"; do s=${s//\"${mapk[i]}\"/${mapv[i]}}; done; printf '%s\\n' \"$s\"; }\nnormv() { local s=$1 i; for i in \"${!mapk[@]}\"; do s=${s//\"${mapk[i]}\"/${mapv[i]}}; done; printf '%s' \"$s\"; }\nat() { REPLY=$(/usr/sbin/losetup -fP --show \"$1\") || echo \"losetup failed: $1\" >&2; }\nMK=/usr/sbin/mke2fs\n"
       },
       "privilege": "root",
-      "script": ". ./rl.sh\n/usr/bin/truncate -s 4M f.img\n$MK -q -t ext2 -b 1024 -L FSCKDEV f.img\ndump=$(/usr/sbin/dumpe2fs -h f.img 2>/dev/null)\nget() { local k=$1 l; v=; while IFS= read -r l; do [[ $l == \"$k:\"* ]] && { v=${l#*:}; v=${v#\"${v%%[![:space:]]*}\"}; return; }; done <<<\"$dump\"; }\nget \"Inode count\"; ino=$v; get \"Block count\"; blk=$v; get \"Blocks per group\"; bpg=$v; groups=$(((blk+bpg-1)/bpg))\nsha() { /usr/bin/python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],\"rb\").read(8192)).hexdigest())' \"$1\"; }\nat f.img; L=$REPLY\nfsck -v $L >o.txt 2>e.txt; echo \"verbose status=$?\"\n[[ $(< o.txt) == \"$L: clean, ext2, $ino inodes $blk blocks\" ]] && echo stdout=match || echo \"stdout=differ [$(< o.txt)]\"\n[[ $(< e.txt) == \"$L: variant=ext2 block_size=1024 blocks=$blk inodes=$ino groups=$groups state=0x0001 rev=1 label=\\\"FSCKDEV\\\"\" ]] && echo summary=match || echo \"summary=differ [$(< e.txt)]\"\nfsck $L >o.txt 2>e.txt; echo \"plain status=$? stderr-empty=$([[ -s e.txt ]] && echo no || echo yes)\"\n",
-      "stdout": "verbose status=0\nstdout=match\nsummary=match\nplain status=0 stderr-empty=yes\n",
+      "script": ". ./rl.sh\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\nu=11111111-2222-3333-4444-555555555555\ntruncate -s 4M f.img\nE2FSPROGS_FAKE_TIME=1700000000 $MK -q -F -t ext2 -b 1024 -U $u -E hash_seed=$u -L FSCKDEV f.img >/dev/null 2>&1\nsha() { sha256sum < \"$1\"; }\nstate() { od -An -tu2 -j1082 -N2 \"$1\" | tr -d ' '; }\nshow() { local a s w=unchanged l; a=$(sha \"$L\"); \"$@\" \"$L\" >o.txt 2>&1 </dev/null; s=$?; [[ $a == \"$(sha \"$L\")\" ]] || w=written; echo \"$*: status=$s $w state=$(state \"$L\")\"; while IFS= read -r l; do [[ $l == \"fsck from\"* || $l == \"e2fsck 1.\"* ]] || echo \"  $l\"; done < <(norm o.txt); }\nat f.img; L=$REPLY; reg \"$L\" LOOP\nfor o in \"\" -n -p \"-f -n\" \"-f -p\"; do show fsck $o; done\nrm -f f.img o.txt\n",
       "expected_status": 0,
       "timeout": 60,
       "file_size_limit": 67108864
@@ -42,33 +42,33 @@
       "loadable": "fsck",
       "group": "shell",
       "driver": "plain",
-      "kind": "contract",
-      "purpose": "On a block device with the ERRORS bit set, fsck without -p exits 4 leaving the device bytes unchanged; fsck -p clears only s_state through the device node, the change persists in the backing file, and a later check is clean.",
+      "kind": "parity",
+      "purpose": "On a block device with the error mark, -n and a check without a terminal and without -p leave the mark and the status that e2fsck has; -p checks the whole filesystem, removes the mark through the device node, and the change is in the backing file; a later check says clean.",
       "covers": [
         "fsck/real-block-device"
       ],
-      "oracle": "dumpe2fs -h (e2fsprogs) of the same image gives inode/block counts and blocks-per-group; state bytes and unchanged-device checks use SHA-256 of the first 8 KiB read independently with Python; expected status codes per the fsck header (0 clean, 4 uncorrected, 8 operational).",
-      "comparison": "Candidate output, status and files compared with values derived independently of candidate output.",
+      "oracle": "fsck of util-linux and e2fsck of e2fsprogs on a loop device with the same image; loop names replaced, the lines with the versions left out.",
+      "comparison": "Byte parity of status, stdout, stderr and file tree.",
       "requires": [
         "losetup",
         "mke2fs",
         "truncate",
-        "sfdisk",
-        "sort",
         "umount",
         "fsck",
-        "dumpe2fs",
-        "python3",
-        "cp",
+        "fsck.ext2",
+        "dd",
+        "od",
+        "tr",
+        "sha256sum",
         "sync",
-        "setpriv"
+        "setpriv",
+        "rm"
       ],
       "files": {
         "rl.sh": "export PYTHONDONTWRITEBYTECODE=1\ncleanup() { /usr/bin/umount -R \"$PWD/mnt\" 2>/dev/null; /usr/sbin/dmsetup remove_all 2>/dev/null; /usr/sbin/losetup -D 2>/dev/null; }\ntrap cleanup EXIT\nmapk=(); mapv=()\nreg() { mapk+=(\"$1\"); mapv+=(\"$2\"); }\nnorm() { local s i; s=$(< \"$1\"); for i in \"${!mapk[@]}\"; do s=${s//\"${mapk[i]}\"/${mapv[i]}}; done; printf '%s\\n' \"$s\"; }\nnormv() { local s=$1 i; for i in \"${!mapk[@]}\"; do s=${s//\"${mapk[i]}\"/${mapv[i]}}; done; printf '%s' \"$s\"; }\nat() { REPLY=$(/usr/sbin/losetup -fP --show \"$1\") || echo \"losetup failed: $1\" >&2; }\nMK=/usr/sbin/mke2fs\n"
       },
       "privilege": "root",
-      "script": ". ./rl.sh\n/usr/bin/truncate -s 4M f.img\n$MK -q -t ext2 -b 1024 -L FSCKDEV f.img\ndump=$(/usr/sbin/dumpe2fs -h f.img 2>/dev/null)\nget() { local k=$1 l; v=; while IFS= read -r l; do [[ $l == \"$k:\"* ]] && { v=${l#*:}; v=${v#\"${v%%[![:space:]]*}\"}; return; }; done <<<\"$dump\"; }\nget \"Inode count\"; ino=$v; get \"Block count\"; blk=$v; get \"Blocks per group\"; bpg=$v; groups=$(((blk+bpg-1)/bpg))\nsha() { /usr/bin/python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],\"rb\").read(8192)).hexdigest())' \"$1\"; }\n/usr/bin/python3 - f.img <<'PY'\nimport struct, sys\nfh = open(sys.argv[1], \"r+b\"); fh.seek(1024 + 58); fh.write(struct.pack(\"<H\", 2)); fh.close()\nPY\n/usr/bin/cp f.img orig.img\nat f.img; L=$REPLY\nh0=$(sha $L)\nfsck $L >o.txt 2>e.txt; rc=$?\n[[ $(< e.txt) == \"$L: s_state has ERRORS bit set (0x0002); rerun with -p or -y to clear\" ]] && m=message || m=\"other:$(< e.txt)\"\necho \"no-repair status=$rc $m unchanged=$([[ $(sha $L) == \"$h0\" ]] && echo yes || echo no)\"\nfsck -p $L >o.txt 2>e.txt; rc=$?\n[[ $(< o.txt) == \"$L: cleared dirty bit (s_state 0x0002 -> 0x0001), ext2, $ino inodes $blk blocks\" ]] && m=message || m=\"other:$(< o.txt)\"\necho \"preen status=$rc $m\"\n/usr/bin/sync\n/usr/bin/python3 - orig.img f.img <<'PY'\nimport sys\na = open(sys.argv[1], \"rb\").read(8192); b = open(sys.argv[2], \"rb\").read(8192)\nprint(\"changed-offsets-in-backing-file=\" + \",\".join(str(i) for i in range(len(a)) if a[i] != b[i]))\nPY\nfsck $L >o.txt 2>e.txt; echo \"after-repair status=$?\"\n",
-      "stdout": "no-repair status=4 message unchanged=yes\npreen status=0 message\nchanged-offsets-in-backing-file=1082\nafter-repair status=0\n",
+      "script": ". ./rl.sh\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\nu=11111111-2222-3333-4444-555555555555\ntruncate -s 4M f.img\nE2FSPROGS_FAKE_TIME=1700000000 $MK -q -F -t ext2 -b 1024 -U $u -E hash_seed=$u -L FSCKDEV f.img >/dev/null 2>&1\nsha() { sha256sum < \"$1\"; }\nstate() { od -An -tu2 -j1082 -N2 \"$1\" | tr -d ' '; }\nshow() { local a s w=unchanged l; a=$(sha \"$L\"); \"$@\" \"$L\" >o.txt 2>&1 </dev/null; s=$?; [[ $a == \"$(sha \"$L\")\" ]] || w=written; echo \"$*: status=$s $w state=$(state \"$L\")\"; while IFS= read -r l; do [[ $l == \"fsck from\"* || $l == \"e2fsck 1.\"* ]] || echo \"  $l\"; done < <(norm o.txt); }\nprintf '\\002\\000' | dd of=f.img bs=1 seek=1082 conv=notrunc status=none\nat f.img; L=$REPLY; reg \"$L\" LOOP\nshow fsck -n; show fsck; show fsck -p\nsync\necho \"backing file state=$(state f.img)\"\nshow fsck -p\nrm -f f.img o.txt\n",
       "expected_status": 0,
       "timeout": 60,
       "file_size_limit": 67108864
@@ -78,33 +78,33 @@
       "loadable": "fsck",
       "group": "shell",
       "driver": "plain",
-      "kind": "contract",
-      "purpose": "An unreadable device node (uid 2000 against a root-owned 0660 loop node) and a missing node give operational status 8 with the errno text; root reads the same node with status 0.",
+      "kind": "parity",
+      "purpose": "A device node that the user may not read (uid 2000, node of root) and a missing node give the status and the words of fsck and e2fsck of Debian; root checks the same node.",
       "covers": [
         "fsck/real-block-device"
       ],
-      "oracle": "dumpe2fs -h (e2fsprogs) of the same image gives inode/block counts and blocks-per-group; state bytes and unchanged-device checks use SHA-256 of the first 8 KiB read independently with Python; expected status codes per the fsck header (0 clean, 4 uncorrected, 8 operational).",
-      "comparison": "Candidate output, status and files compared with values derived independently of candidate output.",
+      "oracle": "fsck of util-linux and e2fsck of e2fsprogs on a loop device with the same image; loop names replaced, the lines with the versions left out.",
+      "comparison": "Byte parity of status, stdout, stderr and file tree.",
       "requires": [
         "losetup",
         "mke2fs",
         "truncate",
-        "sfdisk",
-        "sort",
         "umount",
         "fsck",
-        "dumpe2fs",
-        "python3",
-        "cp",
+        "fsck.ext2",
+        "dd",
+        "od",
+        "tr",
+        "sha256sum",
         "sync",
-        "setpriv"
+        "setpriv",
+        "rm"
       ],
       "files": {
         "rl.sh": "export PYTHONDONTWRITEBYTECODE=1\ncleanup() { /usr/bin/umount -R \"$PWD/mnt\" 2>/dev/null; /usr/sbin/dmsetup remove_all 2>/dev/null; /usr/sbin/losetup -D 2>/dev/null; }\ntrap cleanup EXIT\nmapk=(); mapv=()\nreg() { mapk+=(\"$1\"); mapv+=(\"$2\"); }\nnorm() { local s i; s=$(< \"$1\"); for i in \"${!mapk[@]}\"; do s=${s//\"${mapk[i]}\"/${mapv[i]}}; done; printf '%s\\n' \"$s\"; }\nnormv() { local s=$1 i; for i in \"${!mapk[@]}\"; do s=${s//\"${mapk[i]}\"/${mapv[i]}}; done; printf '%s' \"$s\"; }\nat() { REPLY=$(/usr/sbin/losetup -fP --show \"$1\") || echo \"losetup failed: $1\" >&2; }\nMK=/usr/sbin/mke2fs\n"
       },
       "privilege": "root",
-      "script": ". ./rl.sh\n/usr/bin/truncate -s 4M f.img\n$MK -q -t ext2 -b 1024 -L FSCKDEV f.img\ndump=$(/usr/sbin/dumpe2fs -h f.img 2>/dev/null)\nget() { local k=$1 l; v=; while IFS= read -r l; do [[ $l == \"$k:\"* ]] && { v=${l#*:}; v=${v#\"${v%%[![:space:]]*}\"}; return; }; done <<<\"$dump\"; }\nget \"Inode count\"; ino=$v; get \"Block count\"; blk=$v; get \"Blocks per group\"; bpg=$v; groups=$(((blk+bpg-1)/bpg))\nsha() { /usr/bin/python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],\"rb\").read(8192)).hexdigest())' \"$1\"; }\nat f.img; L=$REPLY\n/usr/bin/setpriv --reuid=2000 --regid=2000 --clear-groups \"$BASH\" --noprofile --norc -c \"fsck $L\" >o.txt 2>e.txt; rc=$?\n[[ $(< e.txt) == *\"open $L: Permission denied\" ]] && m=eacces || m=\"other:$(< e.txt)\"\necho \"unreadable-node status=$rc $m\"\nfsck /dev/loop-no-such-node >o.txt 2>e.txt; rc=$?\n[[ $(< e.txt) == *\"No such file or directory\" ]] && m=enoent || m=\"other:$(< e.txt)\"\necho \"missing-node status=$rc $m\"\nfsck $L >o.txt 2>e.txt; echo \"root-readable status=$?\"\n",
-      "stdout": "unreadable-node status=8 eacces\nmissing-node status=8 enoent\nroot-readable status=0\n",
+      "script": ". ./rl.sh\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\nu=11111111-2222-3333-4444-555555555555\ntruncate -s 4M f.img\nE2FSPROGS_FAKE_TIME=1700000000 $MK -q -F -t ext2 -b 1024 -U $u -E hash_seed=$u -L FSCKDEV f.img >/dev/null 2>&1\nsha() { sha256sum < \"$1\"; }\nstate() { od -An -tu2 -j1082 -N2 \"$1\" | tr -d ' '; }\nshow() { local a s w=unchanged l; a=$(sha \"$L\"); \"$@\" \"$L\" >o.txt 2>&1 </dev/null; s=$?; [[ $a == \"$(sha \"$L\")\" ]] || w=written; echo \"$*: status=$s $w state=$(state \"$L\")\"; while IFS= read -r l; do [[ $l == \"fsck from\"* || $l == \"e2fsck 1.\"* ]] || echo \"  $l\"; done < <(norm o.txt); }\nat f.img; L=$REPLY; reg \"$L\" LOOP\nsetpriv --reuid=2000 --regid=2000 --clear-groups \"$BASH\" --noprofile --norc -c \"fsck -n $L\" >o.txt 2>&1 </dev/null; echo \"unreadable: status=$?\"\nwhile IFS= read -r l; do [[ $l == \"fsck from\"* || $l == \"e2fsck 1.\"* ]] || echo \"  $l\"; done < <(norm o.txt)\nfsck -n /dev/loop-no-such-node >o.txt 2>&1 </dev/null; echo \"missing: status=$?\"\nwhile IFS= read -r l; do [[ $l == \"fsck from\"* || $l == \"e2fsck 1.\"* ]] || echo \"  $l\"; done < o.txt\nshow fsck -n\nrm -f f.img o.txt\n",
       "expected_status": 0,
       "timeout": 60,
       "file_size_limit": 67108864
