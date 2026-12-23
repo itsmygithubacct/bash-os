@@ -494,6 +494,17 @@
       "expected_status": 0,
       "stdout": "\ngzip: a.gz: File too large\nrc=1\n\ngzip: b: File too large\nrc=1\n\ngzip: stdout: No space left on device\nrc=1\na\nb.gz\nc.gz\ninputs whole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "header-with-data",
+      "kind": "parity",
+      "purpose": "The header is not written alone: who reads ten bytes ends without a 141 of gzip, however often.",
+      "requires": [
+        "gzip"
+      ],
+      "script": "set -o pipefail; echo some text > f; n=0; for i in {1..60}; do gzip -n < f | head -c 10 > g || n=$((n + 1)); done; echo \"$n\"; od -An -tx1 g\nfor n in 0 1 32768 300000; do head -c $n /dev/zero > z; gzip -n < z | gzip -dc | cmp - z && echo same; done; rm -f f g z\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

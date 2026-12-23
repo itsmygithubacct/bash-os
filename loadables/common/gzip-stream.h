@@ -47,13 +47,19 @@ static int bgz_write(int fd, const unsigned char *p, size_t len)
 static int bgz_encode_flags(int in, int out, int level, const char *name, unsigned long mtime, int rsyncable)
 {
     z_stream z = {0};
+    /* Written when it is full and at the end, never the header alone: who reads
+       only that much would else be gone before the rest comes. */
+    enum { ROOM = 262144 };
+    unsigned char *dst = malloc(ROOM);
+    if (!dst) { builtin_error("out of memory"); return 1; }
     if (deflateInit2(&z, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
-        builtin_error("cannot initialize gzip compressor"); return 1;
+        builtin_error("cannot initialize gzip compressor"); free(dst); return 1;
     }
+    z.next_out = dst; z.avail_out = ROOM;
     gz_header header = {0};
     header.os = 3; header.time = mtime; header.name = (Bytef *)name;
     deflateSetHeader(&z, &header);
-    unsigned char src[32768], dst[32768];
+    unsigned char src[32768];
     unsigned char window[BGZ_RSYNC_WIN];
     unsigned long rsum = 0, seen = 0;
     int rc = 0, done = 0;
@@ -81,17 +87,22 @@ static int bgz_encode_flags(int in, int out, int level, const char *name, unsign
             }
             z.next_in = src + pos; z.avail_in = (uInt)take;
             pos += take;
+            int full;
             do {
-                z.next_out = dst; z.avail_out = sizeof dst;
                 status = deflate(&z, flush);
                 if (status != Z_OK && status != Z_STREAM_END && status != Z_BUF_ERROR) { rc = 1; break; }
-                if (bgz_write(out, dst, sizeof dst - z.avail_out)) { rc = 1; break; }
-            } while (z.avail_in || !z.avail_out || (!n && status != Z_STREAM_END));
+                full = !z.avail_out;
+                if (full || status == Z_STREAM_END) {
+                    if (bgz_write(out, dst, ROOM - z.avail_out)) { rc = 1; break; }
+                    z.next_out = dst; z.avail_out = ROOM;
+                }
+            } while (z.avail_in || full || (!n && status != Z_STREAM_END));
         } while (!rc && pos < (size_t)n);
         if (rc) break;
         done = !n;
     }
     deflateEnd(&z);
+    free(dst);
     return rc;
 }
 
