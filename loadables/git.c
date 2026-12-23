@@ -31689,6 +31689,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
 
 #include "git-refs.h"
 #include "git-remote-rename.h"
+#include "git-pack-refs.h"
 #include "git-worktree.h"
 #include "git-pick.h"
 static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
@@ -32959,6 +32960,7 @@ static const struct {
     { "notes",        git_cmd_notes },
     { "pack-objects", git_cmd_pack_objects },
     { "patch-id",     git_cmd_patch_id },
+    { "pack-refs",    git_cmd_pack_refs },
     { "prune",        git_cmd_prune },
     { "pull",         git_cmd_pull },
     { "push",         git_cmd_push },
@@ -33129,6 +33131,7 @@ static const struct { const char *name, *options; } git_long_options[] = {
                       "exclude=! sort= points-at= merged+! no-merged+! "
                       "contains+! no-contains+! ignore-case stdin "
                       "include-root-refs" },
+    { "pack-refs", "all prune auto include= exclude=" },
     { "ls-files", "cached deleted modified others ignored stage killed "
                   "directory eol empty-directory unmerged resolve-undo "
                   "exclude=! exclude-from=! exclude-per-directory= "

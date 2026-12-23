@@ -76,6 +76,8 @@ git fsck         [--unreachable] [--[no-]dangling] [--root] [--tags]
 git prune        [-n | --dry-run] [-v] [--expire <time>] [<head>...]
 git repack       [-a] [-d] [-q] [-l] [-f] [--window=<n>] [--depth=<n>]
 git gc           [-q] [--auto] [--aggressive] [--prune=<date> | --no-prune]
+git pack-refs    [--all] [--no-prune] [--auto] [--include <pattern>]...
+                 [--exclude <pattern>]...
 git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
