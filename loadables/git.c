@@ -22607,13 +22607,107 @@ git_config_write (git_context *ctx, const char *key, const char *value)
     return bgit_config_set_file (path, key, value, 0);
 }
 
+/* The addresses of a remote. */
+struct git_urls {
+    char **at;
+    size_t n;
+};
+
+static void
+git_urls_release (struct git_urls *urls)
+{
+    for (size_t i = 0; i < urls->n; i++) free (urls->at[i]);
+    free (urls->at);
+    memset (urls, 0, sizeof *urls);
+}
+
+static void
+git_urls_add (struct git_urls *urls, const char *url)
+{
+    urls->at = xrealloc (urls->at, (urls->n + 1) * sizeof *urls->at);
+    urls->at[urls->n++] = savestring (url);
+}
+
+/* URL as url.<base>.insteadOf makes it, or .pushInsteadOf, as WHAT says: the
+   longest beginning that fits gives way to its base. The result is allocated;
+   NULL when no setting fits. */
+static char *
+git_url_instead (const bgit_config *cfg, const char *url, const char *what)
+{
+    const char *base = NULL;
+    size_t base_len = 0, longest = 0, what_len = strlen (what);
+    for (size_t i = 0; i < cfg->n; i++) {
+        const char *key = cfg->entries[i].key, *from = cfg->entries[i].value;
+        size_t len = strlen (key), from_len = from ? strlen (from) : 0;
+        if (!from || strncmp (key, "url.", 4) || len < 5 + what_len ||
+            key[len - what_len - 1] != '.' || strcmp (key + len - what_len, what))
+            continue;
+        if (strncmp (url, from, from_len) || (base && from_len <= longest)) continue;
+        base = key + 4;
+        base_len = len - what_len - 5;
+        longest = from_len;
+    }
+    if (!base) return NULL;
+    size_t rest = strlen (url + longest);
+    char *made = xmalloc (base_len + rest + 1);
+    memcpy (made, base, base_len);
+    memcpy (made + base_len, url + longest, rest + 1);
+    return made;
+}
+
+/* Every address of REMOTE, for a push or a fetch, rewritten as the settings
+   say. A name that is no remote is an address itself. Returns whether it is
+   a remote; there is at least one address either way. */
+static int
+git_remote_urls (git_context *ctx, const char *remote, int push, struct git_urls *urls)
+{
+    struct git_urls own = { NULL, 0 }, pushes = { NULL, 0 };
+    char key[4200], push_key[4200];
+    memset (urls, 0, sizeof *urls);
+    snprintf (key, sizeof key, "remote.%s.url", remote);
+    snprintf (push_key, sizeof push_key, "remote.%s.pushurl", remote);
+    for (size_t i = 0; i < ctx->cfg.n; i++) {
+        const char *value = ctx->cfg.entries[i].value;
+        struct git_urls *list = !strcmp (ctx->cfg.entries[i].key, key) ? &own
+            : !strcmp (ctx->cfg.entries[i].key, push_key) ? &pushes : NULL;
+        if (!list || !value) continue;
+        /* An empty one drops those before it. */
+        if (*value) git_urls_add (list, value);
+        else git_urls_release (list);
+    }
+    int known = own.n || (push && pushes.n);
+    if (!own.n) git_urls_add (&own, remote);
+    for (size_t i = 0; push && !pushes.n && i < own.n; i++) {
+        char *made = git_url_instead (&ctx->cfg, own.at[i], "pushinsteadof");
+        if (made) git_urls_add (urls, made);
+        free (made);
+    }
+    const struct git_urls *from = push && pushes.n ? &pushes : &own;
+    int done = urls->n != 0;
+    for (size_t i = 0; !done && i < from->n; i++) {
+        char *made = git_url_instead (&ctx->cfg, from->at[i], "insteadof");
+        git_urls_add (urls, made ? made : from->at[i]);
+        free (made);
+    }
+    git_urls_release (&own);
+    git_urls_release (&pushes);
+    return known;
+}
+
 /* Where a remote points, as its configuration says. */
 static const char *
 git_remote_url (git_context *ctx, const char *remote)
 {
-    char key[4096];
-    snprintf (key, sizeof key, "remote.%s.url", remote);
-    return bgit_config_get (&ctx->cfg, key);
+    struct git_urls all;
+    static char held[4][4096];
+    static int turn;
+    const char *found = NULL;
+    if (git_remote_urls (ctx, remote, 0, &all)) {
+        found = held[turn = (turn + 1) % 4];
+        snprintf (held[turn], sizeof held[turn], "%s", all.at[0]);
+    }
+    git_urls_release (&all);
+    return found;
 }
 
 /* http:// and https:// are the URLs this build can reach. */
@@ -22660,10 +22754,10 @@ static int
 git_cmd_remote (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git remote [-v] | add <name> <url> | remove <name> "
-                        "| set-url <name> <url> | get-url <name> "
+                        "| set-url <name> <url> | get-url [--push] [--all] <name> "
                         "| show [-n] <name> | prune [-n] <name>";
     const char *verb = NULL, *name = NULL, *url = NULL;
-    int verbose = 0, no_query = 0, dry_run = 0;
+    int verbose = 0, no_query = 0, dry_run = 0, of_push = 0, every = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -22674,6 +22768,8 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
             no_query = 1;
             dry_run = 1;
         }
+        else if (verb && !strcmp (verb, "get-url") && !strcmp (w, "--push")) of_push = 1;
+        else if (verb && !strcmp (verb, "get-url") && !strcmp (w, "--all")) every = 1;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!verb) verb = w;
         else if (!name) name = w;
@@ -22707,9 +22803,13 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
                                (int (*) (const void *, const void *)) strcmp);
         for (size_t i = 0; i < n_seen; i++) {
             if (!verbose) { printf ("%s\n", seen[i]); continue; }
-            const char *where = git_remote_url (ctx, seen[i]);
-            printf ("%s\t%s (fetch)\n", seen[i], where ? where : "");
-            printf ("%s\t%s (push)\n", seen[i], where ? where : "");
+            struct git_urls to;
+            git_remote_urls (ctx, seen[i], 0, &to);
+            printf ("%s\t%s (fetch)\n", seen[i], to.at[0]);
+            git_urls_release (&to);
+            git_remote_urls (ctx, seen[i], 1, &to);
+            for (size_t k = 0; k < to.n; k++) printf ("%s\t%s (push)\n", seen[i], to.at[k]);
+            git_urls_release (&to);
         }
         return 0;
     }
@@ -22726,17 +22826,31 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
     }
     if (!strcmp (verb, "set-url")) {
         if (!name || !url) return git_usage (usage);
-        if (!git_remote_url (ctx, name))
-            return git_fatal ("No such remote '%s'", name);
+        if (!git_remote_url (ctx, name)) {
+            fprintf (stderr, "error: No such remote '%s'\n", name);
+            return 2;
+        }
         char key[4096];
         snprintf (key, sizeof key, "remote.%s.url", name);
+        int here = 0;
+        for (size_t i = 0; i < ctx->cfg.n; i++)
+            here += ctx->cfg.entries[i].level == 2 && !strcmp (ctx->cfg.entries[i].key, key);
+        if (here > 1) {
+            fprintf (stderr, "warning: %s has multiple values\n", key);
+            return git_fatal ("could not set '%s' to '%s'", key, url);
+        }
         return git_config_write (ctx, key, url) < 0 ? GIT_EXIT_FATAL : 0;
     }
     if (!strcmp (verb, "get-url")) {
         if (!name) return git_usage (usage);
-        const char *where = git_remote_url (ctx, name);
-        if (!where) return git_fatal ("No such remote '%s'", name);
-        printf ("%s\n", where);
+        struct git_urls to;
+        if (!git_remote_url (ctx, name)) {
+            fprintf (stderr, "error: No such remote '%s'\n", name);
+            return 2;
+        }
+        git_remote_urls (ctx, name, of_push, &to);
+        for (size_t i = 0; i < (every ? to.n : 1); i++) printf ("%s\n", to.at[i]);
+        git_urls_release (&to);
         return 0;
     }
     if (!strcmp (verb, "show")) {
@@ -22744,11 +22858,12 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         const char *where = git_remote_url (ctx, name);
         if (!where) return git_fatal ("No such remote '%s'", name);
         char key[4096];
-        snprintf (key, sizeof key, "remote.%s.pushurl", name);
-        const char *push_url = bgit_config_get (&ctx->cfg, key);
+        struct git_urls to;
+        git_remote_urls (ctx, name, 1, &to);
         printf ("* remote %s\n", name);
         printf ("  Fetch URL: %s\n", where);
-        printf ("  Push  URL: %s\n", push_url ? push_url : where);
+        for (size_t i = 0; i < to.n; i++) printf ("  Push  URL: %s\n", to.at[i]);
+        git_urls_release (&to);
 
         /* What the far end has, unless -n says not to ask. */
         bgit_proto_ref *theirs = NULL;
@@ -22983,10 +23098,21 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         }
         char path[4096], key[4096];
         bgit_config_repo_file (&ctx->repo, path, sizeof path);
-        snprintf (key, sizeof key, "remote.%s.url", name);
-        if (bgit_config_unset_file (path, key) < 0) return GIT_EXIT_FATAL;
-        snprintf (key, sizeof key, "remote.%s.fetch", name);
-        bgit_config_unset_file (path, key);
+        snprintf (key, sizeof key, "remote.%s", name);
+        if (bgit_config_remove_section_file (path, key) < 0) return GIT_EXIT_FATAL;
+        /* No branch follows it or is pushed there any more. */
+        for (size_t i = 0; i < ctx->cfg.n; i++) {
+            const char *set = ctx->cfg.entries[i].key, *value = ctx->cfg.entries[i].value;
+            size_t len = strlen (set);
+            if (ctx->cfg.entries[i].level != 2 || !value || strcmp (value, name)) continue;
+            if (!strcmp (set, "remote.pushdefault")) bgit_config_unset_file (path, set);
+            if (strncmp (set, "branch.", 7)) continue;
+            if (len > 18 && !strcmp (set + len - 11, ".pushremote")) bgit_config_unset_file (path, set);
+            if (len < 15 || strcmp (set + len - 7, ".remote")) continue;
+            bgit_config_unset_file (path, set);
+            snprintf (key, sizeof key, "%.*s.merge", (int) (len - 7), set);
+            bgit_config_unset_file (path, key);
+        }
         /* The tracking refs the remote left behind go with it. */
         char prefix[4096];
         snprintf (prefix, sizeof prefix, "refs/remotes/%s/", name);
@@ -24675,6 +24801,7 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
     if (url) where = url;
     else if (!where)
         return git_fatal ("No remote configured to list refs from.");
+    else if ((url = git_url_instead (&ctx->cfg, where, "insteadof"))) where = url;
 
     if (!git_can_reach (where))
         return git_fatal ("this build's git ls-remote takes a path, an ssh "
@@ -25135,6 +25262,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
        down in FETCH_HEAD and nowhere else, which is what git does. */
     const char *url = git_remote_url (ctx, name);
     int anonymous = !url;
+    if (!url) url = git_url_instead (&ctx->cfg, name, "insteadof");
     if (!url) url = name;
     if (!git_can_reach (url))
         return git_fatal ("this build's git fetch takes a path, an ssh "
@@ -25553,6 +25681,7 @@ git_clone_place (const char *target)
         if (bgit_mkdir_parents (target) < 0)
             return git_fatal ("could not create leading directories of '%s': %s", target,
                               strerror (errno));
+        errno = 0;
         if (mkdir (target, 0777) < 0 && errno != EEXIST)
             return git_fatal ("could not create work tree dir '%s': %s", target,
                               strerror (errno));
@@ -25782,10 +25911,6 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         else return git_usage (usage);
     }
     if (!source) return git_usage (usage);
-    if (!git_can_reach (source))
-        return git_fatal ("this build's git clone takes a path, an ssh "
-                          "address or an http URL; git:// is not done");
-
     /* A file that is a bundle is cloned from the bundle itself: its header
        says what refs it carries and the rest of it is the pack. */
     int from_bundle = 0;
@@ -25824,14 +25949,28 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     for (size_t len = strlen (target); len > 1 && target[len - 1] == '/'; ) target[--len] = '\0';
     if (!*target) return git_fatal ("cannot work out a directory name");
 
-    char absolute[4096];
+    char absolute[4096], *instead = NULL;
+    {
+        struct stat st;
+        char with_git[4200];
+        snprintf (with_git, sizeof with_git, "%s.git", source);
+        if (strchr (source, ':') && stat (source, &st) < 0 && stat (with_git, &st) < 0) {
+            bgit_config cfg;
+            bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides);
+            instead = git_url_instead (&cfg, source, "insteadof");
+            bgit_config_release (&cfg);
+        }
+    }
+    if (!git_can_reach (instead ? instead : source))
+        return git_fatal ("this build's git clone takes a path, an ssh "
+                          "address or an http URL; git:// is not done");
     if (from_bundle) {
         if (git_absolute (source, absolute, sizeof absolute) < 0)
             return git_fatal ("cannot work out where '%s' is", source);
         return git_clone_bundle (ctx, absolute, source, target, remote_name,
                                  wanted, quiet, bare, no_checkout);
     }
-    if (git_url_is_http (source) || git_url_is_ssh (source))
+    if (instead || git_url_is_http (source) || git_url_is_ssh (source))
         snprintf (absolute, sizeof absolute, "%s", source);
     else {
         if (git_absolute (source, absolute, sizeof absolute) < 0)
@@ -25858,7 +25997,9 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
                               : "Cloning into '%s'...\n", target);
     git_conn conn;
-    if (git_far_end_open (&conn, ctx, absolute, NULL, 1) < 0) return GIT_EXIT_FATAL;
+    int opened = git_far_end_open (&conn, ctx, instead ? instead : absolute, NULL, 1);
+    free (instead);
+    if (opened < 0) return GIT_EXIT_FATAL;
 
     /* What the far end has: its branches, its tags, and what its HEAD
        points at, which is the branch a clone checks out. */
@@ -26707,14 +26848,13 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
                 bgit_ref_update (&ctx->repo, tracking, want->id, NULL, "update by push");
         } else if (kept) bgit_ref_delete (&ctx->repo, tracking, NULL, NULL);
     }
-    for (size_t i = 0; set_upstream && job->by_name && i < job->n; i++) {
+    for (size_t i = 0; set_upstream && i < job->n; i++) {
         struct git_push_want *want = &job->wants[i];
         const char *local = strcmp (want->src, "HEAD") || !head ? want->src : head;
-        char tracking[4096], key[4200];
+        char key[4200];
         if (want->refused || strncmp (local, "refs/heads/", 11) ||
             strncmp (want->dst, "refs/heads/", 11) || !strcmp (want->id, GIT_NULL_ID))
             continue;
-        if (!git_push_tracking (ctx, job->name, want->dst, tracking)) strcpy (tracking, want->dst);
         if (dry_run) {
             if (!quiet) printf ("Would set upstream of '%s' to '%s' of '%s'\n", local + 11,
                                 want->dst + 11, job->name);
@@ -26724,7 +26864,8 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
         if (git_config_write (ctx, key, job->name) < 0) status = GIT_EXIT_FATAL;
         snprintf (key, sizeof key, "branch.%s.merge", local + 11);
         if (git_config_write (ctx, key, want->dst) < 0) status = GIT_EXIT_FATAL;
-        if (!quiet) printf ("branch '%s' set up to track '%s'.\n", local + 11, git_ref_short (tracking));
+        if (!quiet) printf ("branch '%s' set up to track '%s/%s'.\n", local + 11, job->name,
+                             want->dst + 11);
     }
     if (!quiet && !moving && !refused) fprintf (stderr, "Everything up-to-date\n");
     return status ? status : refused;
@@ -26841,18 +26982,16 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     job.ctx = ctx;
     job.name = name;
     job.force = force;
-    job.by_name = git_remote_url (ctx, name) != NULL;
-    snprintf (key, sizeof key, "remote.%s.pushurl", name);
-    job.url = bgit_config_get (&ctx->cfg, key);
-    if (job.url) job.by_name = 1;
-    else job.url = job.by_name ? git_remote_url (ctx, name) : name;
-    int status = 0;
+    struct git_urls to;
+    job.by_name = git_remote_urls (ctx, name, 1, &to);
+    int status = 0, worst = 0;
     if (!job.by_name && !named && !strcmp (name, "origin"))
         status = git_fatal ("No configured push destination.\nName a URL or a path on the command line, "
                             "or give this repository a remote:\n\n    git remote add <name> <url>\n");
-    else if (!git_can_reach (job.url))
-        status = git_fatal ("this build's git push takes a path, an ssh address "
-                            "or an http URL; git:// is not done");
+    for (size_t i = 0; !status && i < to.n; i++)
+        if (!git_can_reach (to.at[i]))
+            status = git_fatal ("this build's git push takes a path, an ssh address "
+                                "or an http URL; git:// is not done");
 
     /* What to send, when no refspec was given: the tags or branches asked for,
        what the remote is configured with, or what push.default says. */
@@ -26871,41 +27010,51 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         status = git_push_standing (ctx, head, name, follows, standing, &set_upstream);
         specs[n_specs++] = standing;
     }
-    if (status) {
-        free (head);
-        return status;
+    /* A remote may have several addresses; each gets the whole push. What one
+       of them refuses keeps nothing from the next, but a far end that cannot
+       be reached ends it, as in git. */
+    for (size_t u = 0; !status && u < to.n; u++) {
+        job.url = to.at[u];
+        job.n = 0;
+        job.wrong = 0;
+        /* The far end is asked over the protocol, which for a push is the
+           first one git spoke and the one it still uses. */
+        if (verbose) fprintf (stderr, "Pushing to %s\n", job.url);
+        git_conn conn;
+        if (git_conn_open (&conn, ctx, job.url, program, "git-receive-pack") < 0) {
+            status = GIT_EXIT_FATAL;
+            break;
+        }
+        char *capabilities = NULL;
+        job.theirs = NULL;
+        job.n_theirs = 0;
+        if (bgit_proto_read_refs_v0 (conn.io.reader, &job.theirs, &job.n_theirs,
+                                     &capabilities) < 0 || (!job.n_theirs && !capabilities))
+            status = git_far_end_gone ();
+        fflush (stdout);
+        for (int many = 0; many < 2; many++)
+            for (size_t i = 0; !status && i < n_specs; i++)
+                if (many == (strchr (specs[i], '*') || !strcmp (specs[i], ":") || !strcmp (specs[i], "+:")))
+                    status = git_push_spec (&job, specs[i], deleting);
+        if (!status && job.wrong) {
+            fprintf (stderr, "error: failed to push some refs to '%s'\n", job.url);
+            status = 1;
+        }
+        if (!status)
+            status = git_push_run (&job, &conn, head, quiet, verbose, dry_run, hooks, set_upstream,
+                                   leases, n_leases, lease_all, must_include);
+        bgit_proto_refs_release (job.theirs, job.n_theirs);
+        free (capabilities);
+        if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
+        if (status == 1) {
+            worst = 1;
+            status = 0;
+        }
     }
-
-    /* The far end is asked over the protocol, which for a push is the
-       first one git spoke and the one it still uses. */
-    if (verbose) fprintf (stderr, "Pushing to %s\n", job.url);
-    git_conn conn;
-    if (git_conn_open (&conn, ctx, job.url, program, "git-receive-pack") < 0) {
-        free (head);
-        return GIT_EXIT_FATAL;
-    }
-    char *capabilities = NULL;
-    if (bgit_proto_read_refs_v0 (conn.io.reader, &job.theirs, &job.n_theirs,
-                                 &capabilities) < 0 || (!job.n_theirs && !capabilities))
-        status = git_far_end_gone ();
-    fflush (stdout);
-    for (int many = 0; many < 2; many++)
-        for (size_t i = 0; !status && i < n_specs; i++)
-            if (many == (strchr (specs[i], '*') || !strcmp (specs[i], ":") || !strcmp (specs[i], "+:")))
-                status = git_push_spec (&job, specs[i], deleting);
-    if (!status && job.wrong) {
-        fprintf (stderr, "error: failed to push some refs to '%s'\n", job.url);
-        status = 1;
-    }
-    if (!status)
-        status = git_push_run (&job, &conn, head, quiet, verbose, dry_run, hooks, set_upstream,
-                               leases, n_leases, lease_all, must_include);
-    bgit_proto_refs_release (job.theirs, job.n_theirs);
-    free (capabilities);
+    git_urls_release (&to);
     free (job.wants);
     free (head);
-    if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
-    return status;
+    return status ? status : worst;
 }
 
 static int
