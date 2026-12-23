@@ -139,11 +139,18 @@ xh_show (unsigned char *to, size_t n, uint64_t at)
     }
 }
 
+/* When it is set, blocks are written in stages, those of a lower number first,
+   and each stage is on the disk before the next one begins. */
+static int (*xh_stage) (uint64_t block);
+
 static int
 xh_order (const void *a, const void *b)
 {
     uint64_t x = ((const struct xh_piece *) a)->name, y = ((const struct xh_piece *) b)->name;
+    int first = xh_stage ? xh_stage (x - 1) - xh_stage (y - 1) : 0;
 
+    if (first)
+        return first;
     return x < y ? -1 : x > y;
 }
 
@@ -172,7 +179,15 @@ xh_release (int fd)
     qsort (xh.piece, n, sizeof *xh.piece, xh_order);
     for (size_t i = 0, k; i < n && r == 0; i += k)
     {
-        for (k = 0; i + k < n && k < many && xh.piece[i + k].name == xh.piece[i].name + k; k++)
+        int stage = xh_stage ? xh_stage (xh.piece[i].name - 1) : 0;
+
+        if (i && xh_stage && stage != xh_stage (xh.piece[i - 1].name - 1) && fsync (fd) < 0 && errno != EINVAL)
+        {
+            r = errno;
+            break;
+        }
+        for (k = 0; i + k < n && k < many && xh.piece[i + k].name == xh.piece[i].name + k
+             && (xh_stage == NULL || xh_stage (xh.piece[i + k].name - 1) == stage); k++)
             if (xh.piece[i + k].data)
                 memcpy (buffer + k * xh.size, xh.piece[i + k].data, xh.size);
             else

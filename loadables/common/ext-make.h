@@ -13,6 +13,7 @@
 
 struct xw
 {
+    uint64_t resize_at;         /* a free block for the map of the resize inode; 0: any */
     struct xf *x;
     unsigned char **block_maps, **inode_maps;   /* by group; NULL: not looked at */
     unsigned char *changed;             /* by group: 1 blocks, 2 inodes */
@@ -877,7 +878,11 @@ xw_make_resize (struct xw *w)
         return;
     inode = xw_new_inode (w, 0100600, 1);
     top = xf_alloc (x->bs);
-    dind = xw_take (w, 3 + reserved + x->desc_blocks + x->table_blocks);
+    dind = w->resize_at;
+    if (dind)
+        xw_mark (w, dind, 1);
+    else
+        dind = xw_take (w, 3 + reserved + x->desc_blocks + x->table_blocks);
     taken++;
     for (uint32_t i = 0; i < reserved; i++)
     {
