@@ -27,9 +27,9 @@ typedef struct {
    honouring GIT_DIR and GIT_WORK_TREE, walking parents as git does up to
    GIT_CEILING_DIRECTORIES, and following a .git file to its target. Returns
    0, or -1 without a message, so the caller can word "not a git repository"
-   its own way. A repository that belongs to someone else, or a bare one that safe.bareRepository rules out,
-   is none either; bgit_repo_refused then says why. One that GIT_DIR names is
-   taken as it is. */
+   its own way. A repository that belongs to someone else, or a bare one that
+   safe.bareRepository rules out, is none either; bgit_repo_refused then says
+   why. One that GIT_DIR names is taken as it is. */
 int bgit_repo_discover (const char *start, bgit_repo *out);
 
 /* Why the last repository that was found was not taken, or "". */

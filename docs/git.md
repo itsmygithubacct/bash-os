@@ -170,7 +170,7 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  remove [-f] <path> | prune [-n] [-v] [--expire <time>] |
                  repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
-                 | add <name> <url> | remove <name> | set-url <name>
+                 | add <name> <url> | rename <old> <new> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
 git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
                  [-o|--origin <name>] (<path> | <url>) [<directory>]

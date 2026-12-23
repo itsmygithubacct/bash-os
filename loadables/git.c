@@ -22869,10 +22869,12 @@ git_can_reach (const char *url)
            git_url_is_ssh (url);
 }
 
+static int git_remote_rename (git_context *ctx, WORD_LIST *args);
+
 static int
 git_cmd_remote (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git remote [-v] | add <name> <url> | remove <name> "
+    const char *usage = "git remote [-v] | add <name> <url> | rename <old> <new> | remove <name> "
                         "| set-url <name> <url> | get-url [--push] [--all] <name> "
                         "| show [-n] <name> | prune [-n] <name>";
     const char *verb = NULL, *name = NULL, *url = NULL;
@@ -22890,6 +22892,7 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         else if (verb && !strcmp (verb, "get-url") && !strcmp (w, "--push")) of_push = 1;
         else if (verb && !strcmp (verb, "get-url") && !strcmp (w, "--all")) every = 1;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
+        else if (!verb && !strcmp (w, "rename")) return git_remote_rename (ctx, p->next);
         else if (!verb) verb = w;
         else if (!name) name = w;
         else if (!url) url = w;
@@ -31685,6 +31688,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
 /* ---- cherry-pick and revert -------------------------------------------- */
 
 #include "git-refs.h"
+#include "git-remote-rename.h"
 #include "git-worktree.h"
 #include "git-pick.h"
 static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
