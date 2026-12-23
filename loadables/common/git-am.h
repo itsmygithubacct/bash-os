@@ -592,7 +592,7 @@ git_am_split (git_context *ctx, const char *text, size_t len, long *last)
 struct git_am {
     git_context *ctx;
     long next, last;
-    int quiet, signoff;
+    int quiet, signoff, threeway;
     int empty;                   /* what to do without a patch: 0, 'd' or 'k' */
 };
 
@@ -601,9 +601,9 @@ static int
 git_am_stopped (struct git_am *am, int shown, int empty)
 {
     fflush (stdout);
+    if (shown && git_advice_wanted (am->ctx, "amWorkDir"))
+        fprintf (stderr, "%s\n", "hint: Use 'git am --show-current-patch=diff' to see the failed patch");
     if (git_advice_wanted (am->ctx, "mergeConflict")) {
-        if (shown)
-            fprintf (stderr, "%s\n", "hint: Use 'git am --show-current-patch=diff' to see the failed patch");
         fprintf (stderr, "%s\n", "hint: When you have resolved this problem, run \"git am --continue\".");
         fprintf (stderr, "%s\n", "hint: If you prefer to skip this patch, run \"git am --skip\" instead.");
         if (empty)
@@ -644,6 +644,184 @@ git_am_staged (git_context *ctx, char **names)
     if (names) *names = found;
     else free (found);
     return staged;
+}
+
+/* The files as the patch in TEXT found them, by the ids it names. Returns -1
+   having said what is missing. */
+static int
+git_am_ancestor (git_context *ctx, const char *text, size_t len, const char *head_tree,
+                 int am_quiet, struct git_state *base)
+{
+    struct git_apply_file *files = NULL;
+    size_t n = 0, left_out = 0, n_head = 0;
+    bgit_index_entry *head = NULL;
+    memset (base, 0, sizeof *base);
+    if (git_apply_parse (text, len, -1, 0, 0, "", &files, &n, &left_out) < 0) return -1;
+    int rc = head_tree ? bgit_read_tree (&ctx->odb, head_tree, &head, &n_head) : 0;
+    int quiet = ctx->odb.quiet;
+    ctx->odb.quiet = 1;
+    if (!rc && n_head > 1) qsort (head, n_head, sizeof *head, bgit_index_path_cmp);
+    for (size_t i = 0; i < n && !rc; i++) {
+        const struct git_apply_file *file = &files[i];
+        const char *name = file->old_path ? file->old_path : file->new_path;
+        bgit_index_entry entry;
+        char id[41];
+        if (file->is_new || !name) continue;
+        memset (&entry, 0, sizeof entry);
+        const bgit_index_entry *here = git_index_lookup (head, n_head, name);
+        entry.mode = file->old_mode ? file->old_mode : here ? here->mode : 0100644;
+        if (*file->base_id && entry.mode != 0160000 &&
+            bgit_odb_resolve (&ctx->odb, file->base_id, id) == 0 &&
+            bgit_hex_to_sha (id, entry.sha) == 0 &&
+            bgit_odb_type (&ctx->odb, entry.sha) == BGIT_BLOB) ;
+        else if (strlen (file->old_id) == 40 && entry.mode == 0160000)
+            bgit_hex_to_sha (file->old_id, entry.sha);
+        else if (!file->n_hunks && !file->is_binary && !*file->base_id) {
+            /* Renamed, or another mode: the file is the one that is here. */
+            if (!here) rc = git_apply_wrong ("mode change for %s, which is not in current HEAD",
+                                             name);
+            else memcpy (entry.sha, here->sha, 20);
+        } else rc = git_apply_wrong ("sha1 information is lacking or useless (%s).", name);
+        if (rc) break;
+        size_t length = strlen (name);
+        entry.flags = (uint16_t) (length > 0xFFF ? 0xFFF : length);
+        entry.path = strdup (name);
+        if (!entry.path || git_index_put (&base->index, &base->n_index, &base->cap_index,
+                                          &entry) < 0) rc = -1;
+    }
+    ctx->odb.quiet = quiet;
+    if (rc) git_state_release (base);
+    /* Which of them are others here, or not here at all. */
+    for (size_t i = 0; !rc && i < base->n_index; i++) {
+        const bgit_index_entry *was = &base->index[i],
+                               *here = git_index_lookup (head, n_head, was->path);
+        char quoted[BGIT_QUOTED_PATH];
+        if (!i && !am_quiet) printf ("Using index info to reconstruct a base tree...\n");
+        if (!am_quiet && (!here || here->mode != was->mode ||
+                          memcmp (here->sha, was->sha, 20)))
+            printf ("%c\t%s\n", here ? 'M' : 'A',
+                    bgit_quote_path (was->path, quoted, sizeof quoted));
+    }
+    if (!rc && !am_quiet && !base->n_index)
+        printf ("Using index info to reconstruct a base tree...\n");
+    bgit_index_free_entries (head, n_head);
+    git_apply_release (files, n);
+    return rc;
+}
+
+/* Whether GONE stands under another name now. */
+static int
+git_am_moved (const bgit_merge_path *paths, size_t n, const bgit_merge_path *gone)
+{
+    for (size_t i = 0; i < n; i++)
+        if (paths[i].mode && paths[i].absent && !strcmp (paths[i].our_sha, gone->our_sha))
+            return 1;
+    return 0;
+}
+
+/* Files the merge would write that somebody has taken away: that is a change too,
+   which nobody has noted. Says which, and returns whether there are any. */
+static int
+git_am_gone (git_context *ctx, const struct git_state *state, const bgit_merge_path *paths,
+             size_t n)
+{
+    struct bgit_lost lost;
+    int found = 0;
+    memset (&lost, 0, sizeof lost);
+    for (size_t i = 0; i < n; i++) {
+        char full[4096];
+        struct stat st;
+        if ((!paths[i].stale && !paths[i].text && paths[i].mode == paths[i].our_mode &&
+             !strcmp (paths[i].sha, paths[i].our_sha)) || !git_merge_stands (&paths[i]) ||
+            !git_index_lookup (state->index, state->n_index, paths[i].path) ||
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, paths[i].path) >=
+                (int) sizeof full ||
+            lstat (full, &st) == 0 || errno != ENOENT)
+            continue;
+        bgit_lost_add (&lost.changed, paths[i].path);
+        found = 1;
+    }
+    if (found) git_lost_say (&lost, "merge");
+    return found;
+}
+
+/* The patch did not fit: work out what it made of the files it was made for,
+   and merge that. Returns 0, 1 when it stays with the user, or 2 when all of it
+   is here already. */
+static int
+git_am_merge (struct git_am *am, const char *text, size_t len, const char *patch,
+              const char *subject)
+{
+    git_context *ctx = am->ctx;
+    struct git_state base, state;
+    char before[41], after[41], tree[41];
+    git_index_locks = 1;
+    if (git_state_load (ctx, &state) < 0) return 1;
+    if (git_am_ancestor (ctx, text, len, state.have_head ? state.head_tree : NULL, am->quiet,
+                         &base) < 0) {
+        git_state_release (&state);
+        fflush (stdout);
+        fprintf (stderr, "error: could not build fake ancestor\n");
+        return 1;
+    }
+    const char *store = ctx->odb.object_dirs[0];
+    int rc = bgit_write_tree (&ctx->odb, store, base.index, base.n_index, before);
+    if (!rc) {
+        WORD_LIST *apply = make_word_list (make_word (patch), NULL);
+        git_apply_top = 1;
+        git_apply_onto = &base;
+        fflush (stdout);
+        rc = git_cmd_apply (ctx, apply);
+        git_apply_onto = NULL;
+        git_apply_top = 0;
+        dispose_words (apply);
+        if (rc) {
+            fflush (stdout);
+            fprintf (stderr, "error: Did you hand edit your patch?\nIt does not apply to "
+                             "blobs recorded in its index.\n");
+            git_state_release (&base);
+            git_state_release (&state);
+            return 1;
+        }
+        rc = bgit_write_tree (&ctx->odb, store, base.index, base.n_index, after);
+    }
+    git_state_release (&base);
+    if (!rc && !state.have_head) rc = git_empty_tree (ctx, state.head_tree);
+    if (rc < 0) { git_state_release (&state); return 1; }
+    if (!am->quiet) printf ("Falling back to patching base and 3-way merge...\n");
+    bgit_merge_path *paths = NULL;
+    size_t n = 0;
+    int left = -1;
+    bgit_merge_plain = 1;
+    if (!bgit_merge_trees (&ctx->odb, store, before, state.head_tree, after, "HEAD", subject,
+                           &paths, &n) &&
+        !git_am_gone (ctx, &state, paths, n) && git_merge_safe (ctx, &state, paths, n) == 0) {
+        char *said = NULL;
+        size_t size = 0;
+        FILE *saying = open_memstream (&said, &size);
+        left = saying ? git_merge_report (saying, paths, n) : -1;
+        if (saying) fclose (saying);
+        for (size_t i = n; !am->quiet && i-- > 0; )
+            if (paths[i].kind == BGIT_MERGE_CLEAN && !paths[i].mode && paths[i].our_mode &&
+                !paths[i].note && !git_am_moved (paths, n, &paths[i]))
+                printf ("Removing %s\n", paths[i].path);
+        if (said && !am->quiet) fputs (said, stdout);
+        free (said);
+        if (left >= 0 && git_merge_apply (ctx, &state, paths, n) < 0) left = -1;
+    }
+    bgit_merge_paths_free (paths, n);
+    if (left) {
+        git_state_release (&state);
+        fflush (stdout);
+        fprintf (stderr, "error: Failed to merge in the changes.\n");
+        return 1;
+    }
+    rc = bgit_write_tree (&ctx->odb, store, state.index, state.n_index, tree);
+    int same = !rc && !strcmp (tree, state.head_tree);
+    git_state_release (&state);
+    if (rc < 0) return 1;
+    if (same && !am->quiet) printf ("No changes -- Patch already applied.\n");
+    return same ? 2 : 0;
 }
 
 /* Take the letters from the next one on. */
@@ -696,9 +874,27 @@ git_am_run (struct git_am *am)
             WORD_LIST *apply = make_word_list (make_word (patch), NULL);
             apply = make_word_list (make_word ("--index"), apply);
             git_apply_top = 1;
+            /* With another way left nobody has to hear why this one failed. */
+            int errors = am->threeway ? dup (STDERR_FILENO) : -1, nowhere;
+            if (errors >= 0 && (nowhere = open ("/dev/null", O_WRONLY | O_CLOEXEC)) >= 0) {
+                fflush (stderr);
+                dup2 (nowhere, STDERR_FILENO);
+                close (nowhere);
+            }
             rc = git_cmd_apply (ctx, apply);
+            if (errors >= 0) {
+                fflush (stderr);
+                dup2 (errors, STDERR_FILENO);
+                close (errors);
+            }
             git_apply_top = 0;
             dispose_words (apply);
+            if (rc && am->threeway)
+                rc = git_am_merge (am, mail.patch, mail.patch_len, patch, mail.subject);
+            if (rc == 2) {
+                git_am_release (&mail);
+                continue;
+            }
             if (rc) {
                 printf ("Patch failed at %04ld %s\n", am->next, mail.subject);
                 git_am_release (&mail);
@@ -726,7 +922,7 @@ git_am_continue (struct git_am *am, int allow_empty)
     git_am_state_read (ctx, "author", author, sizeof author);
     git_am_state_read (ctx, "subject", subject, sizeof subject);
     if (!*author || bgit_slurp_file (path, &message, &len) < 0)
-        return git_fatal ("could not read what was being applied");
+        return git_fatal ("cannot resume: %s does not exist.", ".git/rebase-apply/final-commit");
     char *text = git_message_room ((char *) message, len);
     if (!text) return GIT_EXIT_FATAL;
     if (!am->quiet) printf ("Applying: %s\n", subject);
@@ -824,20 +1020,21 @@ git_am_box (const char **names, int n_names, size_t *len)
 static int
 git_cmd_am (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git am [-q] [-s | --signoff] [--empty=(stop|drop|keep)] "
+    const char *usage = "git am [-q] [-3 | --3way] [-s | --signoff] [--empty=(stop|drop|keep)] "
                         "[<mbox>...] | [--continue | --allow-empty | --skip | --abort | "
                         "--quit | --show-current-patch[=(diff|raw)]]";
     struct git_am am = { .ctx = ctx };
     const char *action = NULL, *value;
     const char *names[git_words (args) + 1];
-    int n_names = 0, dashes = 0;
+    int n_names = 0, dashes = 0, threeway = -1;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (dashes || w[0] != '-' || !w[1]) names[n_names++] = w;
         else if (!strcmp (w, "--")) dashes = 1;
         else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) am.quiet = 1;
         else if (!strcmp (w, "-s") || !strcmp (w, "--signoff")) am.signoff = 1;
-        else if (!strcmp (w, "-3") || !strcmp (w, "--3way") || !strcmp (w, "--no-3way")) ;
+        else if (!strcmp (w, "-3") || !strcmp (w, "--3way")) threeway = 1;
+        else if (!strcmp (w, "--no-3way")) threeway = 0;
         else if ((value = git_option_value (&p, NULL, "--empty"))) {
             if (strcmp (value, "stop") && strcmp (value, "drop") && strcmp (value, "keep"))
                 return git_fatal ("invalid value for '--empty': '%s'", value);
@@ -870,6 +1067,8 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
                                   *held == 't';
         if (!am.signoff) am.signoff = git_am_state_read (ctx, "sign", held, sizeof held) == 0 &&
                                       *held == 't';
+        am.threeway = threeway >= 0 ? threeway
+            : git_am_state_read (ctx, "threeway", held, sizeof held) == 0 && *held == 't';
         if (git_am_state_read (ctx, "empty", held, sizeof held) == 0) am.empty = *held == 's' ? 0 : *held;
         if (!strncmp (action, "show", 4)) {
             snprintf (held, sizeof held, "%04ld", am.next);
@@ -897,6 +1096,8 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
                           shown);
     }
 
+    am.threeway = threeway >= 0 ? threeway : bgit_config_bool (&ctx->cfg, "am.threeWay", 0);
+
     /* Every letter is written down first, so that what is left can be gone on
        with. */
     size_t len = 0;
@@ -917,6 +1118,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         git_am_state_write (ctx, "applying", "") < 0 ||
         git_am_state_write (ctx, "quiet", am.quiet ? "t\n" : "f\n") < 0 ||
         git_am_state_write (ctx, "sign", am.signoff ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "threeway", am.threeway ? "t\n" : "f\n") < 0 ||
         git_am_state_write (ctx, "empty", mode) < 0 || git_am_mark (&am) < 0) {
         git_am_state_clear (ctx);
         return git_fatal ("failed to split patches.");

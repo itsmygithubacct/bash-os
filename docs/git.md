@@ -36,12 +36,13 @@ git status       [-s | --short | --long | --porcelain[=<version>]] [-b]
                  [--ignored[=<mode>]] [--ignore-submodules[=<when>]]
                  [--no-renames | --find-renames[=<n>]] [--column[=<options>]]
                  [-z] [--] [<path>...]
-git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
+git diff         [-p] [--binary] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat[=<width>[,<name>[,<count>]]]] [--numstat]
                  [--shortstat] [--summary]
                  [--name-only] [--name-status] [-s] [-U<n>] [--cached]
                  [-R] [--no-prefix] [--src-prefix=<text>]
                  [--dst-prefix=<text>] [--line-prefix=<text>]
+                 [--default-prefix]
                  [--color[=<when>] | --no-color] [--color-words[=<regex>]]
                  [--word-diff-regex=<regex>] [--ws-error-highlight=<kinds>]
                  [-a | --text] [--binary] [--full-index] [-M[<n>]] [-C[<n>]]
@@ -58,6 +59,7 @@ git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat-graph-width=<n>] [--stat-count=<n>]
                  [<commit>... | <commit>..<commit> | <commit>...<commit>]
                  [-- <path>...]
+git diff         [<option>...] --no-index <path> <path>
 git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [-n <number>] [--skip=<n>] [--reverse] [--first-parent]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
@@ -85,10 +87,11 @@ git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--clear-decorations]
                  [--show-signature] [--inter-hunk-context=<n>] [--exit-code]
                  [<options of git log>] [<object> | <range>]... [[--] <path>...]
-git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
+git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
+                 [--no-binary]
                  [<since> | <range>]
 git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
@@ -105,8 +108,8 @@ git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
                  | verify <file> | list-heads <file> | unbundle <file>)
 git bisect       (start [--term-new=<t>] [--term-old=<t>] [<bad> [<good>...]]
-                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | terms
-                 | log | replay <file> | run <cmd>... | reset [<commit>])
+                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | next
+                 | terms | log | replay <file> | run <cmd>... | reset [<commit>])
 git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  [-F <file>] [<object>] | append [-m <msg>] [<object>] |
                  copy [-f] <from> <to> | show [<object>] |
@@ -156,7 +159,7 @@ git merge-file   [-p] [-L <label>]... <current> <base> <other>
 git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
                  [--no-ff | --ff-only] [-e | --no-edit] [-s <strategy>]
                  [-X (ours | theirs)] [--allow-unrelated-histories]
-                 [--signoff] [-q] [-m <message>] [-F <file>]
+                 [--signoff] [--[no-]autostash] [-q] [-m <message>] [-F <file>]
                  [--into-name <branch>] [<commit>]
                  | --abort | --continue | --quit
 git check-attr   [--cached] [--source=<tree-ish>] [-a | --all | <attr>...]
@@ -185,7 +188,7 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--reapply-cherry-picks] [-x <command>]
+                 [--update-refs] [--reapply-cherry-picks] [--[no-]autostash] [-x <command>]
                  <upstream> [<branch>] | --continue | --abort | --skip
                  | --quit
 git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
@@ -209,7 +212,7 @@ git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
-git pull         [-q] [--ff-only] [--no-ff] [--rebase]
+git pull         [-q] [--ff-only] [--no-ff] [--rebase] [--[no-]autostash]
                  [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
@@ -267,8 +270,9 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
+                 [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
-                 [--index-info] [--] [<file>...]
+                 [--index-info] [--stdin [-z]] [--] [<file>...]
 git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
                  [--eol] [--directory] [--no-empty-directory] [--deduplicate]
                  [-x <pattern>] [-X <file>] [--exclude-per-directory=<file>]
@@ -775,6 +779,12 @@ transcript `git bisect log` prints is what `git bisect replay` reads back.
 ends words of one's own, which the refs and the transcript then use.
 `reset` puts HEAD back where `start` found it.
 
+A good commit need not be behind the bad one. Where it is not, the commit the
+two part from is tested first: if that one is good the search goes on between it
+and the bad one, and if it is bad the fault was repaired on the other branch,
+which is said with status 3. Asked once, unless a verdict is given on another
+commit than the one that was put out.
+
 Which commit is offered next is git's own choice: the one that halves
 what is left best, counted as how many of the remaining commits each one
 reaches. Of two alike the older is taken. That count is worked out parents
@@ -1117,6 +1127,10 @@ own. Near or far is counted in days on the calendar, not in seconds, so
 the same commit reads differently either side of the reader's midnight —
 which is git's own arithmetic, checked against it across five zones.
 
+Branches, tags, remote branches and the stash are shown beside a commit; other
+refs, those of a bisection among them, only with `--clear-decorations` or
+`log.initialDecorationSet=all`.
+
 The names that point at a commit go where git puts them: `--decorate`
 after the id, `--decorate=full` with every ref written out whole, and with
 neither option a terminal is decorated and a pipe is not, which is what
@@ -1142,8 +1156,46 @@ conflict for the user to look at. A file on one side and a directory, or a
 link, of the same name on the other are parted: the file is left beside it as
 `NAME~HEAD` or `NAME~BRANCH`. The same goes for `cherry-pick`, `revert`,
 `rebase` and `stash pop`. `ort` (or `recursive`) and `ours` are the
-strategies there are; merging several commits at once is refused, as are
-`--autostash` and signing.
+strategies there are; merging several commits at once is refused, as is
+signing.
+
+A merge that ends in a conflict in a file with changes that are not staged is refused
+before anything is touched, also where git would leave the file as it is, as for one
+that the other side deleted: `--abort` writes such a file anew, and the changes
+would be gone.
+
+With `--autostash`, or `merge.autoStash` and `rebase.autoStash` in the
+configuration, `merge`, `rebase` and `pull` put changes that are not committed
+aside before they begin and bring them back when they are through, also after
+`--abort`. Where the changes do not fit any more they stay in the stash, and
+that is said. They are on the disk before a file is touched, and `git gc` keeps
+them. An untracked file that stands in the place of a tracked one, or a folder with
+such files, is in no stash: the command then ends with 128 and touches nothing.
+Unlike git's it does so for ignored files as well. After `merge --squash` or
+`--no-commit` the changes come back with the commit.
+
+`git am -3` (or `am.threeWay`) merges a letter whose patch does not fit: the
+files it was made for are looked up by the ids in the patch, which have to be in
+the repository, and what the patch did to them is merged into HEAD. Conflicts are
+left as those of a merge are.
+
+`git diff --binary` and `git format-patch` give the bytes of a file that is not
+text, whole or as what changed in it, whichever is shorter. `git apply` checks
+that the file is the one the patch was made for, and that what comes out is what
+the patch promises.
+
+`git diff --no-index` compares two files, two folders, or a file with the one of
+its name in a folder, whether a repository knows them or not; `-` is standard
+input. `git diff` does the same without the option outside of a repository, and
+where one of two paths lies outside of it. The status is 1 when they differ.
+
+`git update-index --assume-unchanged` has a file passed over when changes are
+looked for, `--skip-worktree` has it left alone altogether; a command that would
+have to write over a changed one stops and says so.
+
+A command that would write files looks first whether every object it needs is
+here. When one is not, it names the file and the object, ends with 128, and has
+changed nothing.
 
 `git cherry-pick` and `git revert` are the same operation with the sides
 swapped: both take what one commit changed against its parent and merge it

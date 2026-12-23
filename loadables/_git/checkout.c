@@ -193,14 +193,36 @@ bgit_checkout_write (const char *full_path, const unsigned char *data, size_t le
     return bgit_checkout_write_in (NULL, full_path, data, len, mode);
 }
 
+/* Say that the content of a file cannot be had. Returns -1. */
 static int
-bgit_checkout_file_in (struct bgit_checkout_place *place, bgit_odb *odb,
+bgit_checkout_unread (const char *path, const char *sha)
+{
+    fflush (stdout);
+    fprintf (stderr, "error: unable to read sha1 file of %s (%s)\n", path, sha);
+    return -1;
+}
+
+int
+bgit_checkout_there (bgit_odb *odb, const char *path, const unsigned char sha[20],
+                     uint32_t mode)
+{
+    char hex[41];
+    if (mode == 0160000) return 1;
+    bgit_sha_to_hex (sha, hex);
+    if (bgit_odb_has (odb, hex)) return 1;
+    bgit_checkout_unread (path, hex);
+    return 0;
+}
+
+static int
+bgit_checkout_file_in (struct bgit_checkout_place *place, bgit_odb *odb, const char *name,
                        const char *full_path, const char *sha, uint32_t mode)
 {
     enum bgit_type type;
     unsigned char *data = NULL;
     size_t len = 0;
-    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
+    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0)
+        return bgit_checkout_unread (name, sha);
     if (type == BGIT_BLOB && bgit_convert_out && (mode & 0170000) == 0100000) {
         /* A filter that fails leaves no file, not the one that was there. */
         bgit_worktree_unlink (full_path);
@@ -216,7 +238,7 @@ int
 bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
                     uint32_t mode)
 {
-    return bgit_checkout_file_in (NULL, odb, full_path, sha, mode);
+    return bgit_checkout_file_in (NULL, odb, full_path, full_path, sha, mode);
 }
 
 /* Take a directory out of the way of a file. Whoever asks has made sure that
@@ -429,8 +451,24 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
     if (S_ISDIR (st.st_mode))
         return bgit_dir_untracked (repo, ignore, path, index, n)
                ? bgit_lost_add (&lost->directories, path) : 0;
-    if (bgit_path_ignored (ignore, path)) return 0;
+    if (bgit_path_ignored (ignore, path) || bgit_entry_search (index, n, path)) return 0;
     return bgit_lost_add (&lost->untracked, path);
+}
+
+int
+bgit_reset_lost (const bgit_repo *repo, const bgit_index_entry *tree, size_t n_tree,
+                 const bgit_index_entry *index, size_t n, struct bgit_lost *lost)
+{
+    memset (lost, 0, sizeof *lost);
+    if (!repo->work_tree) return 0;
+    bgit_ignore none;                   /* ignored files count as well */
+    memset (&none, 0, sizeof none);
+    int rc = 0;
+    for (size_t i = 0; !rc && i < n_tree; i++) {
+        if (tree[i].mode == 0160000) continue;
+        rc = bgit_in_the_way (repo, &none, tree[i].path, index, n, lost);
+    }
+    return rc < 0 ? -1 : lost->untracked || lost->directories;
 }
 
 static int
@@ -489,7 +527,7 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     }
     if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) bgit_checkout_clear_dir (full);
     bgit_sha_to_hex (entry->sha, sha);
-    if (bgit_checkout_file_in (place, odb, full, sha, entry->mode) < 0) return -1;
+    if (bgit_checkout_file_in (place, odb, entry->path, full, sha, entry->mode) < 0) return -1;
     return bgit_checkout_stat (repo, entry);
 }
 
@@ -736,6 +774,11 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         }
     }
     if (lost->first) { rc = 1; goto out; }
+    int whole = 1;
+    for (size_t k = 0; k < n_result; k++)
+        if (write[k] && !bgit_checkout_there (odb, result[k].path, result[k].sha, result[k].mode))
+            whole = 0;
+    if (!whole) goto out;
 
     for (size_t k = 0; k < n_now; k++)
         if (!bgit_entry_search (result, n_result, now[k].path))
@@ -799,6 +842,29 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         return -1;
     }
 
+    /* Where the right content is there already, the file is left alone and
+       keeps its stat. All of the others have to be there to be written. */
+    char *right = calloc (n_target + 1, 1);
+    int whole = right != NULL;
+    for (size_t i = 0; right && i < n_target; i++) {
+        char full[4096];
+        struct stat st;
+        const bgit_index_entry *staged = bgit_entry_search (*index, *n, target[i].path);
+        right[i] = staged && bgit_same_content (staged, &target[i]) &&
+                   !(staged->flags & 0x8000) && !(staged->flags2 & 0x4000) &&
+                   snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path) <
+                       (int) sizeof full &&
+                   lstat (full, &st) == 0 && bgit_worktree_matches (odb, full, staged, &st);
+        if (!right[i] && !bgit_checkout_there (odb, target[i].path, target[i].sha,
+                                               target[i].mode))
+            whole = 0;
+    }
+    if (!whole) {
+        free (right);
+        bgit_index_free_entries (target, n_target);
+        return -1;
+    }
+
     /* Remove what the new tree does not have, then write what it does. */
     for (size_t i = 0; i < *n; i++)
         if (!bgit_entry_search (target, n_target, (*index)[i].path))
@@ -807,11 +873,12 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     struct bgit_checkout_place place;
     place.fd = -1;
     for (size_t i = 0; i < n_target; i++) {
-        char full[4096];
-        snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path);
         const bgit_index_entry *staged = bgit_entry_search (*index, *n, target[i].path);
+        char full[4096];
         struct stat st;
-        int exists = lstat (full, &st) == 0;
+        int exists = staged && (staged->flags2 & 0x4000) &&
+                     snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path) <
+                         (int) sizeof full && lstat (full, &st) == 0;
         if (staged && (staged->flags2 & 0x4000) && bgit_same_content (staged, &target[i]) &&
             (!exists || bgit_checkout_hidden (repo, odb, staged))) {
             char *path = target[i].path;
@@ -819,15 +886,11 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             target[i].path = path;
             continue;
         }
-        /* Where the right content is there already, the file is left alone
-           and keeps its stat. */
-        int right = exists && staged && bgit_same_content (staged, &target[i]) &&
-                    !(staged->flags & 0x8000) && !(staged->flags2 & 0x4000) &&
-                    bgit_worktree_matches (odb, full, staged, &st);
-        if ((right ? target[i].mode == 0160000 ? 0
-                                               : bgit_checkout_stat (repo, &target[i])
-                   : bgit_checkout_entry (repo, odb, &target[i], &place)) < 0) {
+        if ((right[i] ? target[i].mode == 0160000 ? 0
+                                                  : bgit_checkout_stat (repo, &target[i])
+                      : bgit_checkout_entry (repo, odb, &target[i], &place)) < 0) {
             bgit_checkout_leave (&place);
+            free (right);
             bgit_index_free_entries (target, n_target);
             return -1;
         }
@@ -838,6 +901,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         if (staged && exists) target[i].flags2 |= staged->flags2 & 0x4000;
     }
     bgit_checkout_leave (&place);
+    free (right);
 
     bgit_index_free_entries (*index, *n);
     *index = target;
@@ -932,7 +996,27 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             held = 1;
         }
     }
+    /* Nor unless what is to be written can be had. */
+    for (size_t i = 0; !held && to_worktree && i < n_from; i++) {
+        char full[4096], sha[41];
+        struct stat st;
+        int wanted = 0;
+        for (size_t p = 0; p < n_paths && !wanted; p++)
+            wanted = bgit_specs_name (from[i].path, paths, n_paths, p);
+        bgit_sha_to_hex (from[i].sha, sha);
+        if (!wanted || from[i].mode == 0160000 || bgit_odb_has (odb, sha)) continue;
+        snprintf (full, sizeof full, "%s/%s", repo->work_tree, from[i].path);
+        if (lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
+            bgit_worktree_matches (odb, full, &from[i], &st))
+            continue;
+        bgit_checkout_unread (from[i].path, sha);
+        held = 2;
+    }
     bgit_checkout_count = 0;
+    if (held == 2) {
+        bgit_index_free_entries (source, n_source);
+        return -1;
+    }
     if (held) {
         bgit_index_free_entries (source, n_source);
         free (skipped);

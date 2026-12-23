@@ -103,6 +103,8 @@ int bgit_merge_trees (bgit_odb *odb, const char *objects_dir,
                       const char *their_tree, const char *our_label,
                       const char *their_label,
                       bgit_merge_path **out, size_t *n_out);
+/* Compare lines the ordinary way in bgit_merge_trees too. */
+extern int bgit_merge_plain;
 void bgit_merge_paths_free (bgit_merge_path *paths, size_t n);
 
 #endif /* BASH_OS_GIT_MERGE_H */

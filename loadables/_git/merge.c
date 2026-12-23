@@ -572,6 +572,11 @@ bgit_text_marker (struct bgit_text *text, const char *mark, const char *label, i
     return bgit_text_add (text, "\r\n" + !crlf, crlf ? 2 : 1);
 }
 
+/* How lines are compared. Trees are merged with the histogram, single files and
+   the letters of git am the ordinary way, as git does it. */
+int bgit_merge_plain;
+static int bgit_merge_flags;
+
 /* Write one conflict, refined the way git refines it: the two sides are
    compared with each other, so whatever they turned out to agree on is
    settled outside the markers, and only what is left is in dispute. Two
@@ -597,7 +602,7 @@ bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *base_file,
         bgit_xdiff_result refined;
         memset (&refined, 0, sizeof refined);
         if (bgit_xdiff_opts (&ours, &theirs, 0,
-                         BGIT_XDIFF_INDENT_HEURISTIC, &refined) == 0) {
+                         bgit_merge_flags, &refined) == 0) {
             if (bgit_xdiff_changes (&refined, ours.n, theirs.n, &changes,
                                     &n_changes) < 0)
                 n_changes = 0;
@@ -689,9 +694,9 @@ bgit_merge_content (const char *base, size_t base_len,
     memset (&ours_diff, 0, sizeof ours_diff);
     memset (&theirs_diff, 0, sizeof theirs_diff);
     if (bgit_xdiff_opts (&base_file, &our_file, 0,
-                         BGIT_XDIFF_INDENT_HEURISTIC, &ours_diff) < 0 ||
+                         bgit_merge_flags, &ours_diff) < 0 ||
         bgit_xdiff_opts (&base_file, &their_file, 0,
-                         BGIT_XDIFF_INDENT_HEURISTIC, &theirs_diff) < 0 ||
+                         bgit_merge_flags, &theirs_diff) < 0 ||
         bgit_xdiff_changes (&ours_diff, base_file.n, our_file.n,
                             &ours_changes, &n_ours) < 0 ||
         bgit_xdiff_changes (&theirs_diff, base_file.n, their_file.n,
@@ -1149,10 +1154,12 @@ bgit_merge_lines (struct bgit_merge_ctx *merge, const struct bgit_item *item,
     their_label = named ? bgit_text_of ("%s:%s", merge->their_label, item->their_name)
                         : strdup (merge->their_label);
     bgit_merge_result merged;
-    if (!our_label || !their_label ||
-        bgit_merge_content (base, base_len, ours, our_len, theirs, their_len, our_label,
-                            their_label, &merged) < 0)
-        goto done;
+    if (!our_label || !their_label) goto done;
+    if (!bgit_merge_plain) bgit_merge_flags |= BGIT_XDIFF_HISTOGRAM;
+    int wrong = bgit_merge_content (base, base_len, ours, our_len, theirs, their_len,
+                                    our_label, their_label, &merged) < 0;
+    bgit_merge_flags &= ~BGIT_XDIFF_HISTOGRAM;
+    if (wrong) goto done;
     if (merged.conflicts) {
         result->text = merged.text;
         result->len = merged.len;
@@ -1593,9 +1600,10 @@ bgit_merge_trees (bgit_odb *odb, const char *objects_dir, const char *base_tree,
         const char *kept = path->deleted_in_ours ? their_label : our_label;
         if (path->kind == BGIT_MERGE_MODIFY_DELETE &&
             bgit_note_add (&path->note, bgit_text_of (
-                "CONFLICT (modify/delete): %s deleted in %s and modified in %s.  Version "
-                "%s of %s left in tree.\n", path->path,
-                path->deleted_in_ours ? our_label : their_label, kept, kept,
+                "CONFLICT (modify/delete): %s deleted in %s and modified in %s.%s"
+                "Version %s of %s left in tree.\n", path->path,
+                path->deleted_in_ours ? our_label : their_label, kept,
+                bgit_merge_plain ? " " : "  ", kept,
                 path->path)) < 0)
             goto done;
     }
