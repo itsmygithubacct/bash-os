@@ -428,7 +428,11 @@
     },
     {
       "loadables": [
-        "hostname"
+        "dnsdomainname",
+        "domainname",
+        "hostname",
+        "nisdomainname",
+        "ypdomainname"
       ],
       "kind": "cli",
       "packages": [

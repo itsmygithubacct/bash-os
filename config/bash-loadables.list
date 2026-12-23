@@ -95,6 +95,10 @@ env|env
 xargs|xargs
 truncate|truncate
 hostname|hostname
+dnsdomainname|dnsdomainname [-a | -A | -d | -f | -i | -I | -s | -y]
+domainname|domainname [-b] [NAME | -F FILE]
+nisdomainname|nisdomainname [-b] [NAME | -F FILE]
+ypdomainname|ypdomainname [-b] [NAME | -F FILE]
 rev|rev
 fold|fold
 comm|comm
