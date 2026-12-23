@@ -60,6 +60,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git reset`, `checkout -f`, `stash -u`, `ls-files -m` and `update-index --refresh` no longer look at the files of a submodule,
   which ran the filters its settings name and could end `reset --hard`. `git status` and `git diff` follow
   `submodule.NAME.ignore`, `diff.ignoreSubmodules` and `--ignore-submodules`, and `git diff` passes over its untracked files.
+- `git submodule add` of an empty repository leaves `.gitmodules` and the settings alone, as in Git.
 - `git` refuses a repository whose format or extensions it does not know, as Git does. Those Git knows but this build cannot
   read (SHA-256, reftable, partial clones) are refused too: before, `git gc` or `git add` could ruin them. `prune` and
   `repack -d` delete nothing under `extensions.preciousObjects`, and `config.worktree` is read.

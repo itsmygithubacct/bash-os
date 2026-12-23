@@ -5657,6 +5657,9 @@ struct git_submodule_state {
    change to the files, 3 for everything; -1 when it was not given, and what
    the settings and then git_submodules_usual say holds. */
 static int git_submodules_ignored = -1, git_submodules_usual;
+/* diff.ignoreSubmodules is for status and diff, and not for what scripts ask:
+   diff-files, diff-index, describe. */
+static int git_submodules_plain;
 /* Where only some paths are asked for, the others are not looked at. */
 static const char *const *git_submodules_paths;
 static int git_submodules_n_paths;
@@ -5708,7 +5711,7 @@ git_submodule_level (const char *path)
         free (name);
     }
     int level = value ? git_submodules_when (value) : -1;
-    if (level < 0 && (value = bgit_config_get (git_submodules_set, "diff.ignoresubmodules")))
+    if (level < 0 && !git_submodules_plain && (value = bgit_config_get (git_submodules_set, "diff.ignoresubmodules")))
         level = git_submodules_when (value);
     return level < 0 ? git_submodules_usual : level;
 }
@@ -10972,6 +10975,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
 
     git_submodules_paths = paths;
     git_submodules_n_paths = n_paths;
+    git_submodules_plain = which != 0;
     git_submodules_look (ctx, 1);
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
@@ -12935,6 +12939,7 @@ git_describe_dirty (git_context *ctx)
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     int dirty = 0;
+    git_submodules_plain = 1;
     git_submodules_look (ctx, 1);
     if (bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state.index,
                      state.n_index, state.have_head ? state.head_tree : NULL,
@@ -30326,6 +30331,12 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
         git_submodule_relocate (ctx, &sub) < 0)
         return git_fatal ("clone of '%s' into submodule path '%s' failed",
                           url, full);
+    char head[41];
+    if (bgit_submodule_head (full, head) < 0) {
+        /* An empty one: there is no commit to record, so nothing is. */
+        git_fatal ("You are on a branch yet to be born");
+        return git_fatal ("unable to checkout submodule '%s'", path);
+    }
 
     /* What it is called and where it came from, for whoever clones this
        repository next; the url stays as it was given, relative and all. */

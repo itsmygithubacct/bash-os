@@ -1115,7 +1115,8 @@ the commit it has checked out and no further. `--ignore-submodules=<when>`,
 `submodule.<name>.ignore` in the settings or in `.gitmodules`, and
 `diff.ignoreSubmodules`, in this order, leave out its untracked files
 (`untracked`, what `diff` does by itself), look only at its commit (`dirty`) or
-leave it out altogether (`all`).
+leave it out altogether (`all`). `diff.ignoreSubmodules` holds for
+`status` and `diff` only, not for `diff-files`, `diff-index` and `describe`.
 
 `git rebase -i` writes the list of what it is about to replay, hands it
 to the sequence editor — `GIT_SEQUENCE_EDITOR`, then `sequence.editor`,
