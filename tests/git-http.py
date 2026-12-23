@@ -102,6 +102,27 @@ def at_terminal(answers, *args, cwd):
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), seen, shown
 
 
+def locked_proxy():
+    """A proxy that always asks for a login, and so never passes anything on."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.headers.get('Proxy-Authorization'))
+            self.send_response(407)
+            self.send_header('Proxy-Authenticate', 'Basic realm="proxy"')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.seen = seen
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def send_on(address):
     """A server that sends every GET on to ADDRESS and takes nothing else."""
     seen = []
@@ -618,6 +639,25 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
             # It is no proxy and has nothing to say; that it was asked is enough.
             bgit('ls-remote', 'http://none.invalid/far.git', cwd=scoped, status=128, no_proxy='')
             check(other.seen, 'a proxy for an address is asked for it')
+            # One with a login gets it once it asks, not with the first request.
+            gate = locked_proxy()
+            try:
+                address = f'http://u:p@127.0.0.1:{gate.server_address[1]}'
+                bgit('-c', f'http.proxy={address}', 'ls-remote', 'http://none.invalid/far.git',
+                     cwd=bare, status=128, no_proxy='', GIT_TERMINAL_PROMPT='0')
+                check(gate.seen == [None, 'Basic dTpw'], 'the login of a proxy', gate.seen)
+            finally:
+                gate.shutdown()
+            # That a request was sent on is said, but not with -q.
+            porch = send_on(f'http://127.0.0.1:{server.server_address[1]}')
+            try:
+                moved = f'http://127.0.0.1:{porch.server_address[1]}/far.git'
+                for words, said in ((['ls-remote'], True), (['ls-remote', '-q'], False)):
+                    result = bgit(*words, moved, cwd=bare)
+                    check((b'redirecting to' in result.stderr) == said, 'word of a redirect',
+                          words, result.stderr)
+            finally:
+                porch.shutdown()
             result = bgit('-c', 'http.pinnedPubkey=sha256//AAAA', 'ls-remote',
                           'https://127.0.0.1:1/far.git', cwd=scoped, status=128)
             check(b'innedpubkey' in result.stderr, 'what cannot be done is said', result.stderr)
