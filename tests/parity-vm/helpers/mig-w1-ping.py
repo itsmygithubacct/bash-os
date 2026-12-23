@@ -208,10 +208,10 @@ def sc_deadline():
     try:
         r = run_ping(["-4", "-c", "2", "-W", "0.5", "-i", "0.2", "10.77.0.2"])
         s = summary(r["out"])
-        L.check("no-reply: each probe prints a timeout after -W", "seq 1: timeout" in r["out"] and "seq 2: timeout" in r["out"], r["out"])
+        L.check("no-reply: nothing is printed for a probe without an answer", len([l for l in r["out"].splitlines() if l]) == 3, r["out"])
         L.check("no-reply: summary counts 2 transmitted, 0 received, 100% loss", s is not None and s[:3] == (2, 0, 100), r["out"])
         L.check("no-reply: exit status 1", r["rc"] == 1, str(r["rc"]))
-        L.check("no-reply: each wait lasted about -W (total 0.8s..2.5s)", 0.8 <= r["elapsed"] <= 2.5, "elapsed=%.2f" % r["elapsed"])
+        L.check("no-reply: after the second probe (0.2s) it waits for -W (total 0.6s..2.5s)", 0.6 <= r["elapsed"] <= 2.5, "elapsed=%.2f" % r["elapsed"])
         q = run_ping(["-4", "-q", "-c", "2", "-W", "0.5", "-i", "0.2", "10.77.0.2"])
         L.check("quiet: unanswered run prints no per-probe timeout lines but the summary", "timeout" not in q["out"] and summary(q["out"]) is not None and summary(q["out"])[:3] == (2, 0, 100), q["out"])
         q2 = run_ping(["-4", "-q", "-c", "2", "-i", "0.2", "127.0.0.1"])
@@ -223,7 +223,7 @@ def sc_deadline():
         L.check("deadline: -w 1 ends a 20-probe run with exit status 1", d["rc"] == 1, str(d["rc"]))
         L.check("deadline: fewer probes than -c were transmitted", sd is not None and 1 <= sd[0] < 20, d["out"])
         L.check("timing: elapsed is near the deadline, not count*interval (0.9s..3s, count*interval is 10s)", 0.9 <= d["elapsed"] <= 3.0, "elapsed=%.2f" % d["elapsed"])
-        L.check("timing: reported run time agrees (900..1600 ms)", sd is not None and 900 <= sd[3] <= 1600, d["out"])
+        L.check("timing: reported run time agrees (400..1600 ms; iputils counts up to the last probe)", sd is not None and 400 <= sd[3] <= 1600, d["out"])
     finally:
         peer.close()
 
@@ -262,7 +262,7 @@ def sc_v4_request():
 def sc_v4_accounting():
     L.seed([["link", "set", "lo", "up"]])
     r = run_ping(["-4", "-c", "1", "127.0.0.1"])
-    L.check("v4 accounting: header line names the target and 56 data bytes", r["out"].startswith("PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\n"), r["out"])
+    L.check("v4 accounting: header line names the target, 56 data bytes and the 84 of the packet", r["out"].startswith("PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\n"), r["out"])
     L.check("v4 accounting: one reply line with icmp_seq=1, ttl and time", re.search(r"^64 bytes from 127\.0\.0\.1: icmp_seq=1 ttl=\d+ time=\d+\.\d+ ms$", r["out"], re.M) is not None, r["out"])
     L.check("v4 accounting: summary 1 transmitted, 1 received, 0% loss", summary(r["out"]) is not None and summary(r["out"])[:3] == (1, 1, 0), r["out"])
     L.check("v4 accounting: rtt line present and exit status 0", "rtt min/avg/max/mdev" in r["out"] and r["rc"] == 0, str(r["rc"]))
@@ -449,9 +449,10 @@ def sc_no_socket():
     rc, err = run(["-c", "1", "127.0.0.1"])
     L.check("control: a valid ping under the socket-killing filter is terminated by SIGSYS (so the filter observes socket creation)", rc < 0 or rc == 128 + 31, "rc=%s err=%r" % (rc, err))
     # iputils takes any count and long waits (a1-141), so only malformed and negative values are rejected here.
-    for args in (["-c", "0"], ["-c", "abc"], ["-W", "-1"], ["-w", "-1"], ["-i", "-1"], ["-i", "x"], ["-c", ""]):
+    # Its status is 1 for a bad -c or -w and 2 for a bad -W or -i.
+    for args, want in ((["-c", "0"], 1), (["-c", "abc"], 1), (["-W", "-1"], 2), (["-w", "-1"], 1), (["-i", "-1"], 2), (["-i", "x"], 2), (["-c", ""], 1)):
         rc, err = run(args + ["nonexistent.invalid"])
-        L.check("rejected %s: usage status 2 without any socket() call (not killed, no resolution failure)" % " ".join(args), rc == 2 and "cannot resolve" not in err, "rc=%s err=%r" % (rc, err))
+        L.check("rejected %s: status %d without any socket() call (not killed, no resolution failure)" % (" ".join(args), want), rc == want and err and "not known" not in err and "resolution" not in err, "rc=%s err=%r" % (rc, err))
 
 
 SCEN = {"deadline": sc_deadline, "v4-request": sc_v4_request, "v4-accounting": sc_v4_accounting, "v4-matching": sc_v4_matching,

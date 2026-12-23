@@ -23,8 +23,8 @@
         "userns"
       ],
       "helpers_sha256": {
-        "helpers/namespace-network-lsof-r1.py": "ef583848c80c7d36a07ffaee902eecf3293369799cdff17d5e59ee4791be7ade",
-        "helpers/lsof-user-union-r1.py": "f7d55240c17d20ce06cff9c550f0a8e85ce579627decdeaf9543f9457642f194"
+        "helpers/namespace-network-lsof-r1.py": "abab04390e99e1391ba671b9e71a457cefb9c7b7586595588916ed9411e7a0e7",
+        "helpers/lsof-user-union-r1.py": "1940f7810b84ab40ba16aefd22a2aabc4084722ecdaef2fd3a72be32b29b06de"
       },
       "setup_script": "[[ $UID == 2000 && $EUID == 2000 && $PWD == /tmp/parity-case && $HOME == /tmp/parity-home ]] || exit 125\nIFS= read -r marker </etc/bashos-parity-vm || exit 125\nIFS= read -r vendor </sys/class/dmi/id/sys_vendor || exit 125\n[[ $vendor == QEMU && $marker =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 125\nvirt=$(/usr/bin/systemd-detect-virt --vm) || exit 125\n[[ $virt == qemu || $virt == kvm ]] || exit 125\nH=/opt/bashos-parity/harness/helpers/namespace-network-lsof-r1.py\n/usr/bin/cat /proc/sys/user/max_user_namespaces >\"$HOME/userns-limit.raw\" || exit 98\nif [[ -r /proc/sys/kernel/unprivileged_userns_clone ]]; then /usr/bin/cat /proc/sys/kernel/unprivileged_userns_clone >\"$HOME/userns-policy.raw\"; else printf 'absent\\n' >\"$HOME/userns-policy.raw\"; fi\n/usr/bin/unshare --user --map-root-user --pid --fork --mount-proc /usr/bin/python3 \"$H\" control\n",
       "setup_timeout": 60,

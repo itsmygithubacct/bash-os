@@ -132,6 +132,11 @@ All notable changes to bash-os are recorded here. Versions follow
   runs as well. A readiness check, a notice, the finish script or a `sv once` beside it no longer renames the log under a service that is writing to it.
 - `man` shows pages as Debian does: with header, footer and indentation, filled and adjusted lines, tables, and the macros of man(7) and mdoc(7), at the width of `MANWIDTH`, `COLUMNS` or the terminal. It printed little more than the bare text before. Unlike there, words are divided only where the page itself says how, so some lines end elsewhere. On a terminal the page goes through `-P`, `MANPAGER`, `PAGER` or `less`, with bold and underlined text.
 - `man` takes the options of Debian's: `-l` for files, `-M`, `-P`, `-s`/`-S`, `-a`, `-w`, `-e`, `-k`, `-I`, `--regex`, `--wildcard`, `-L`, `-r`, `-E`, `-7`, `--nh`, `--nj` and others. It finds `foo.3`, `foo(3)`, `git log` for `git-log`, and pages packed with gzip, and follows `.so`. **`-f` is now `whatis`, as on Debian; use `-l` for a file.** A page that is not there ends with status 16 (it was 1).
+- `sshd` with `AllowTcpForwarding yes`: every account could listen at ports below 1024 with `ssh -R 80:...`, as the server did it with its own rights. Only root can now, or as far as `net.ipv4.ip_unprivileged_port_start` says.
+- `sshd` takes more of what stands before a key in `authorized_keys`: `restrict`, `expiry-time=`, `permitopen=`, `permitlisten=` and `environment=`. It refused such a key before. A program that `command=` names finds in `SSH_ORIGINAL_COMMAND` what the client asked for.
+- `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
+- `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
+- `build.sh` asks `ftp.gnu.org` once when it cannot be reached, and takes the rest from GNU's mirrors. It waited for it again with each of the 20 patches of Bash.
 
 ## 0.1.8 — 2026-12-23
 

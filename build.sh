@@ -238,10 +238,15 @@ fi
 # ftp.gnu.org can stay unreachable for longer than the retries, and the pins
 # make GNU's mirror redirector an equally trustworthy second source.
 CURL_FETCH=(-fL --connect-timeout 30 --retry 3 --retry-delay 2 --retry-connrefused)
+gnu_down=
 fetch(){
-  local mirror=${2/#https:\/\/ftp.gnu.org\/gnu\//https://ftpmirror.gnu.org/}
-  curl "${CURL_FETCH[@]}" -o "$1" "$2" && return
-  [[ "$mirror" != "$2" ]] || return 1
+  local mirror=${2/#https:\/\/ftp.gnu.org\/gnu\//https://ftpmirror.gnu.org/} rc=0
+  if [[ "$mirror" == "$2" || -z $gnu_down ]]; then
+    curl "${CURL_FETCH[@]}" -o "$1" "$2" && return || rc=$?
+    [[ "$mirror" != "$2" ]] || return 1
+    # Not to be reached (7, 28): do not wait for it again with each patch.
+    [[ $rc != 7 && $rc != 28 ]] || gnu_down=1
+  fi
   say "trying $mirror"; curl "${CURL_FETCH[@]}" -o "$1" "$mirror"
 }
 TARBALL="$DL/bash-$BASH_SRC_VERSION.tar.gz"
