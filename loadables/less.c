@@ -69,6 +69,7 @@
  * 2026-05-18 by a single bl_read_key() call so less/more/vi/nano/top
  * share one decoder. See scripts/loadables/_bl_key/bl_key.h. */
 #include "_bl_key_bl_key.h"
+#include "lesskey.h"
 #include "utility-signal.h"
 #include "command-run.h"
 
@@ -117,13 +118,34 @@ bl_intr_check (void)
     if (bl_intr && bl_intr_jmp) siglongjmp (*bl_intr_jmp, 1);
 }
 
+/* The variables that #env sections of lesskey files set, a name and its
+   value in turn, the last one read last. */
+static char **bl_vars;
+static size_t bl_nvars;
+
+/* The variable NAME for less: from a lesskey file, else from the
+   environment. A file cannot take LESSSECURE from the environment. */
+static const char *
+bl_env (const char *name)
+{
+    const char *v = !strncmp (name, "LESSSECURE", 10) ? getenv (name) : NULL;
+    if (v) return v;
+    for (size_t i = bl_nvars; i > 0; i -= 2)
+        if (!strcmp (bl_vars[i - 2], name)) return bl_vars[i - 1];
+    return getenv (name);
+}
+
 /* Keys to read before the terminal's, the last one pushed first, as
    less 668's ungetcc(): a key other than RETURN, space or the interrupt
    that takes away a "(press RETURN)" message is pushed here and runs as
    the next command. They stay for the next file when less goes on to
    one. */
-static int bl_unget_keys[256];
+static int bl_unget_keys[1024];
 static int bl_unget_n;
+/* A key with this bit has less's own meaning whatever a lesskey file
+   binds it to; bl_key_native tells it of the key read last. */
+#define BL_NATIVE 0x10000
+static int bl_key_native;
 
 static void
 bl_unget (int key)
@@ -146,8 +168,13 @@ bl_unget_after (int key)
 static int
 bl_less_key (int tty)
 {
+    bl_key_native = 0;
     if (bl_unget_n > 0)
-        return bl_unget_keys[--bl_unget_n];
+    {
+        int k = bl_unget_keys[--bl_unget_n];
+        bl_key_native = !!(k & BL_NATIVE);
+        return k & ~BL_NATIVE;
+    }
     sigjmp_buf here;
     sigjmp_buf *outer = bl_intr_jmp;
     if (sigsetjmp (here, 1))
@@ -683,8 +710,8 @@ static int bl_no_lessopen;
 static int
 bl_lessopen (const char *path, bl_lines *ls, int *rc)
 {
-    const char *lo = getenv ("LESSOPEN");
-    if (bl_no_lessopen || !lo || !*lo || getenv ("LESSSECURE")) return 0;
+    const char *lo = bl_env ("LESSOPEN");
+    if (bl_no_lessopen || !lo || !*lo || bl_env ("LESSSECURE")) return 0;
     int pipe_form = 0;
     while (*lo == '|') { pipe_form++; lo++; }
     if (*lo == '-') lo++;
@@ -718,7 +745,7 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
     }
     *rc = ls ? bl_read_stream (f, ls) : bl_copy_stream (f);
     fclose (f);
-    const char *lc = getenv ("LESSCLOSE");
+    const char *lc = bl_env ("LESSCLOSE");
     if (lc && *lc) {
         size_t junk;
         free (bl_lessopen_run (lc, path, out, &junk, NULL));
@@ -793,7 +820,7 @@ bl_read_file_operand (const char *path, bl_lines *ls, FILE **follow)
 static int
 bl_env_size (const char *var, int actual)
 {
-    const char *s = getenv (var);
+    const char *s = bl_env (var);
     if (!s || !*s) return actual;
     long v = strtol (s, NULL, 10);
     if (v < 0) v += actual;
@@ -1261,7 +1288,7 @@ bl_attr_setup (void)
         strcpy (bl_attr_on[i], on[i]);
         strcpy (bl_attr_off[i], off[i]);
     }
-    const char *term = getenv ("TERM");
+    const char *term = bl_env ("TERM");
     /* The terminal's own standout and underline, as screen's, which are
        not the common ones; without the padding they may ask for. */
     static const char *const caps[4][2] = { { 0, 0 }, { 0, 0 }, { "smul", "rmul" }, { "smso", "rmso" } };
@@ -1278,10 +1305,10 @@ bl_attr_setup (void)
         {
             char var[32];
             snprintf (var, sizeof var, "LESS_TERMCAP_%s", names[i][k]);
-            const char *v = getenv (var);
+            const char *v = bl_env (var);
             if (v && strlen (v) < 64) strcpy (k ? bl_attr_off[i] : bl_attr_on[i], v);
         }
-    term = getenv ("TERM");
+    term = bl_env ("TERM");
     char *move = bl_screen_cap ("cup", term);
     bl_dumb = !term || !*term || !strcmp (term, "dumb") || !strcmp (term, "unknown");
     if (!bl_dumb && !move)
@@ -2274,7 +2301,7 @@ bl_match_shift (const char *line, size_t linelen, int first, const char *pat,
 static int
 bl_less_charset (void)
 {
-    const char *cs = getenv ("LESSCHARSET");
+    const char *cs = bl_env ("LESSCHARSET");
     if (cs && *cs)
     {
         if (!strncasecmp (cs, "utf", 3)) return 'u';
@@ -2575,10 +2602,10 @@ bl_hist_add (const char *pat)
 static char *
 bl_hist_path (void)
 {
-    const char *v = getenv ("LESSHISTFILE"), *home = getenv ("HOME");
+    const char *v = bl_env ("LESSHISTFILE"), *home = bl_env ("HOME");
     char *path = NULL;
     struct stat st;
-    if (getenv ("LESSSECURE")) return NULL;
+    if (bl_env ("LESSSECURE")) return NULL;
     if (v && *v)
         return strcmp (v, "-") && strcmp (v, "/dev/null") ? strdup (v) : NULL;
     if (home && *home)
@@ -2588,7 +2615,7 @@ bl_hist_path (void)
         free (path);
         path = NULL;
     }
-    if ((v = getenv ("XDG_STATE_HOME")) && *v)
+    if ((v = bl_env ("XDG_STATE_HOME")) && *v)
         return asprintf (&path, "%s/lesshst", v) < 0 ? NULL : path;
     if (!home || !*home) return NULL;
     if (asprintf (&path, "%s/.local/state", home) < 0) return NULL;
@@ -2733,14 +2760,14 @@ bl_home_word (const char *word)
 {
     const char *with = NULL, *rest = word;
     char name[128];
-    if (word[0] == '~' && (word[1] == '/' || !word[1])) with = getenv ("HOME"), rest = word + 1;
+    if (word[0] == '~' && (word[1] == '/' || !word[1])) with = bl_env ("HOME"), rest = word + 1;
     else if (word[0] == '$')
     {
         size_t n = strspn (word + 1, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789");
         if (n && n < sizeof name)
         {
             snprintf (name, sizeof name, "%.*s", (int) n, word + 1);
-            with = getenv (name);
+            with = bl_env (name);
             rest = word + 1 + n;
         }
     }
@@ -4197,6 +4224,7 @@ static const char bl_help_text[] =
 "  =  ^G  :f            Show the file name, the lines and the position.\n"
 "  v                    Edit the file with $VISUAL or $EDITOR ($LESSEDIT).\n"
 "  !command             Run a shell command.\n"
+"  #command             The same, with % sequences as in a prompt.\n"
 "  |Xcommand            Send the text up to mark X to a command.\n"
 "  s file               Save piped input to a file.\n"
 "  V                    Show the version.\n"
@@ -4244,48 +4272,277 @@ bl_search_starts (const bl_lines *ls, const bl_less_opts *o, int cols, bl_pos to
     return f;
 }
 
-/* Keys a lesskey source file rebinds: the key less acts as instead, or
-   -1 for one that does nothing (a4-136). */
-static int bl_keymap[128];
+/* The keys that lesskey files bind to commands. A binding acts as the
+   keys less has for that command by itself (NATIVE), then as if EXTRA was
+   typed. The last one read counts. */
+typedef struct {
+    int keys[32];
+    int nkeys;
+    const char *native;     /* NULL: does nothing */
+    unsigned char code;
+    char *extra;
+} bl_binding;
+static bl_binding *bl_bindings;
+static size_t bl_nbindings;
+/* #stop: the keys less has by itself do nothing. */
+static int bl_keys_stop;
+/* The exit status that a "quit" with an extra string gives. */
+static int bl_quit_status;
 
-/* The lesskey actions less acts on, the key that does each here (-1 for
-   one that does nothing), and the number lesskey(1) of less 668 writes
-   for it in a binary file (0 for none). */
-static const struct { const char *name; int key; unsigned char code; } bl_lesskey_acts[] = {
-    { "back-line", 'k', 2 }, { "back-screen", 'b', 3 }, { "back-screen-force", 'b', 0 },
-    { "back-scroll", 'u', 4 }, { "back-search", '?', 5 }, { "back-window", 'w', 34 },
-    { "forw-line", 'j', 12 }, { "forw-line-force", 'j', 29 }, { "forw-screen", ' ', 13 },
-    { "forw-screen-force", ' ', 40 }, { "forw-scroll", 'd', 14 }, { "forw-search", '/', 15 },
-    { "forw-window", 'z', 33 }, { "forw-forever", 'F', 50 }, { "goto-end", 'G', 16 },
-    { "goto-end-buffered", 'G', 57 }, { "goto-line", 'g', 17 }, { "goto-mark", '\'', 18 },
-    { "set-mark", 'm', 26 }, { "help", 'h', 19 }, { "percent", 'p', 21 }, { "quit", 'q', 24 },
-    { "repeat-search", 'n', 43 }, { "repeat-search-all", 'n', 44 },
-    { "reverse-search", 'N', 45 }, { "reverse-search-all", 'N', 46 },
-    { "toggle-option", '-', 47 }, { "display-option", '_', 7 }, { "status", '=', 28 },
-    { "filter", '&', 55 }, { "pipe", '|', 37 }, { "shell", '!', 27 }, { "visual", 'v', 32 },
-    { "repaint", 'r', 25 }, { "flush-repaint", 'r', 11 }, { "invalid", -1, 102 },
-    { "noaction", -1, 101 },
+/* The keys that do each command of lesskey files here; "" stands for the
+   key that was typed. */
+static const struct { unsigned char code; const char *native; } bl_native_keys[] = {
+    { 2, "k" }, { 3, "b" }, { 4, "u" }, { 5, "?" }, { 6, "" }, { 7, "_" },
+    { 9, "E" }, { 10, "+" }, { 11, "R" }, { 12, "j" }, { 13, " " }, { 14, "d" },
+    { 15, "/" }, { 16, "G" }, { 17, "g" }, { 18, "'" }, { 19, "h" }, { 20, ":n" },
+    { 21, "p" }, { 23, ":p" }, { 24, "q" }, { 25, "r" }, { 26, "m" }, { 27, "!" },
+    { 28, "=" }, { 29, "J" }, { 30, "K" }, { 31, "V" }, { 32, "v" }, { 33, "z" },
+    { 34, "w" }, { 35, "\033\006" }, { 36, "\033\002" }, { 37, "|" }, { 38, ":x" },
+    { 39, "\033u" }, { 40, "\033 " }, { 41, "\033(" }, { 42, "\033)" }, { 43, "n" },
+    { 44, "\033n" }, { 45, "N" }, { 46, "\033N" }, { 47, "-" }, { 50, "F" },
+    { 52, ":d" }, { 53, "t" }, { 54, "T" }, { 55, "&" }, { 56, "\033F" },
+    { 57, "\033G" }, { 58, "\033{" }, { 59, "\033}" }, { 62, "\033m" }, { 63, "M" },
+    { 69, "#" }, { 70, "\033U" }, { 71, "\017\016" }, { 72, "\017\020" }, { 73, "\017\017" },
 };
 
+/* The key less reads for the byte or special key at P of a binding, which
+   ends before END; *TAKEN is its length. */
 static int
-bl_lesskey_action (const char *a)
+bl_binding_key (const unsigned char *p, const unsigned char *end, size_t *taken)
 {
-    for (size_t i = 0; i < sizeof bl_lesskey_acts / sizeof bl_lesskey_acts[0]; i++)
-        if (!strcmp (a, bl_lesskey_acts[i].name)) return bl_lesskey_acts[i].key;
+    /* In the order of the numbers lesskey(1) gives them; -1 for a key that
+       the terminal does not tell apart. */
+    static const int special[] = {
+        -1, BL_KEY_RIGHT, BL_KEY_LEFT, BL_KEY_UP, BL_KEY_DOWN, BL_KEY_PGUP, BL_KEY_PGDN,
+        BL_KEY_HOME, BL_KEY_END, BL_KEY_DEL, BL_KEY_INS, -1, -1, -1, BL_KEY_F1, -1, -1, BL_KEY_BS
+    };
+    *taken = 1;
+    if (*p == LK_SPECIAL && end - p >= 6 && !memcmp (p + 2, "\6\1\1\1", 4))
+    {
+        *taken = 6;
+        if (p[1] == LK_CONTROL_K) return LK_SPECIAL;
+        return p[1] < sizeof special / sizeof *special ? special[p[1]] : -1;
+    }
+    return *p == '\r' || *p == '\n' ? BL_KEY_RET : *p == '\t' ? BL_KEY_TAB
+         : *p == '\b' || *p == 0x7f ? BL_KEY_BS : *p;
+}
+
+static void
+bl_bindings_free (void)
+{
+    for (size_t i = 0; i < bl_nbindings; i++) free (bl_bindings[i].extra);
+    free (bl_bindings);
+    bl_bindings = NULL;
+    bl_nbindings = 0;
+    bl_keys_stop = 0;
+    for (size_t i = 0; i < bl_nvars; i++) free (bl_vars[i]);
+    free (bl_vars);
+    bl_vars = NULL;
+    bl_nvars = 0;
+}
+
+static void
+bl_bind (const unsigned char *keys, size_t n, int code, const char *extra)
+{
+    if (!n)
+    {
+        if (code == LK_STOP) bl_keys_stop = 1;
+        return;
+    }
+    bl_binding b = { .code = (unsigned char) code };
+    for (size_t at = 0, taken; at < n; at += taken)
+    {
+        if (b.nkeys == (int) (sizeof b.keys / sizeof *b.keys)) return;
+        b.keys[b.nkeys++] = bl_binding_key (keys + at, keys + n, &taken);
+    }
+    for (size_t i = 0; i < sizeof bl_native_keys / sizeof *bl_native_keys; i++)
+        if (bl_native_keys[i].code == code) b.native = bl_native_keys[i].native;
+    if (extra && !(b.extra = strdup (extra))) return;
+    bl_binding *more = realloc (bl_bindings, (bl_nbindings + 1) * sizeof *more);
+    if (!more) { free (b.extra); return; }
+    bl_bindings = more;
+    bl_bindings[bl_nbindings++] = b;
+}
+
+/* The key C starts a command: when a lesskey file binds it, alone or with
+   keys that follow, put the keys of its command before those still to come
+   and return the first. 0: the key is to be ignored. */
+static int
+bl_bound_key (int tty, int c)
+{
+    int typed[32], n = 0;
+    if (bl_key_native || (!bl_nbindings && !bl_keys_stop)) return c;
+    for (;;)
+    {
+        const bl_binding *hit = NULL;
+        int longer = 0;
+        typed[n++] = c;
+        for (size_t i = 0; i < bl_nbindings; i++)
+        {
+            const bl_binding *b = &bl_bindings[i];
+            if (b->nkeys < n || memcmp (b->keys, typed, (size_t) n * sizeof *typed)) continue;
+            if (b->nkeys == n) hit = b;
+            else longer = 1;
+        }
+        if (hit)
+        {
+            if (hit->code == 102) bl_write (tty, "\a");
+            if (!hit->native && hit->code != 101) return 0;
+            if (hit->code == 24 && hit->extra) bl_quit_status = (unsigned char) hit->extra[0];
+            else if (hit->extra)
+                for (size_t i = strlen (hit->extra); i > 0; i--)
+                {
+                    int k = (unsigned char) hit->extra[i - 1];
+                    bl_unget (k == '\n' || k == '\r' ? BL_KEY_RET : k == 0x7f || k == '\b' ? BL_KEY_BS : k);
+                }
+            if (!hit->native) return 0;            /* noaction: only what its string types */
+            if (!*hit->native) return c;
+            for (size_t i = strlen (hit->native); i > 1; i--)
+                bl_unget ((unsigned char) hit->native[i - 1] | BL_NATIVE);
+            return (unsigned char) hit->native[0];
+        }
+        if (!longer || n == (int) (sizeof typed / sizeof *typed)) break;
+        c = bl_less_key (tty);
+        if (c == BL_KEY_NONE || c == BL_KEY_INTR) return c;
+    }
+    if (bl_keys_stop)
+    {
+        bl_write (tty, "\a");
+        return 0;
+    }
+    /* No binding after all. Several keys are dropped, unless the first one
+       begins commands of several keys that less has itself. */
+    if (n > 1 && typed[0] != ':' && typed[0] != 'Z' && typed[0] != BL_KEY_ESC && typed[0] != 0x18 &&
+        typed[0] != 0x0f) return 0;
+    for (; n > 1; n--) bl_unget (typed[n - 1] | BL_NATIVE);
+    return typed[0];
+}
+
+/* Take the part of a ${NAME/STRING/REPL} at *PP up to a slash or the
+   closing bracket; a backslash takes the next character as it is. */
+static char *
+bl_lesskey_part (const char **pp)
+{
+    const char *p = *pp;
+    char *part = malloc (strlen (p) + 1);
+    size_t n = 0;
+    if (!part) return NULL;
+    while (*p && *p != '/' && *p != '}')
+    {
+        if (*p == '\\' && p[1]) p++;
+        part[n++] = *p++;
+    }
+    part[n] = '\0';
+    *pp = p;
+    return part;
+}
+
+/* VALUE with each ${NAME} and ${NAME/STRING/REPL...} replaced. */
+static char *
+bl_lesskey_expand (const char *value)
+{
+    char *out = NULL;
+    size_t len = 0;
+    FILE *f = open_memstream (&out, &len);
+    if (!f) return NULL;
+    for (const char *p = value; *p; )
+    {
+        if (p[0] != '$' || p[1] != '{' || !strchr (p, '}')) { putc (*p++, f); continue; }
+        p += 2;
+        size_t n = strcspn (p, "/}");
+        char *name = strndup (p, n);
+        const char *old = name ? bl_env (name) : NULL;
+        char *text = old ? strdup (old) : NULL;
+        free (name);
+        p += n;
+        while (text && *p == '/' && p[1] && p[1] != '}')
+        {
+            p++;
+            char *from = bl_lesskey_part (&p), *to = NULL, *next = NULL;
+            size_t from_len = from ? strlen (from) : 0, next_len = 0;
+            if (*p == '/') p++, to = bl_lesskey_part (&p);
+            FILE *g = from_len ? open_memstream (&next, &next_len) : NULL;
+            if (g)
+            {
+                for (const char *t = text; *t; )
+                    if (!strncmp (t, from, from_len)) fputs (to ? to : "", g), t += from_len;
+                    else putc (*t++, g);
+                if (fclose (g) == 0) { free (text); text = next; }
+                else free (next);
+            }
+            free (from);
+            free (to);
+        }
+        while (*p && *p != '}') p++;
+        if (*p) p++;
+        if (text) fputs (text, f);
+        free (text);
+    }
+    if (fclose (f)) { free (out); return NULL; }
+    return out;
+}
+
+/* Use the entries of a section of a lesskey file, BUF[0..N): 'c' commands,
+   'e' line editing, 'v' variables. With APPLY 0 only its form is looked at. Returns 0, or -1
+   for one that ends too early. */
+static int
+bl_lesskey_section (int section, const unsigned char *buf, size_t n, int apply)
+{
+    if (section != 'c' && section != 'e' && section != 'v') return 0;
+    for (size_t at = 0; at < n; )
+    {
+        const unsigned char *key = buf + at;
+        size_t klen = strnlen ((const char *) key, n - at);
+        if (at + klen + 2 > n) return -1;
+        int action = buf[at + klen + 1];
+        const char *extra = NULL;
+        at += klen + 2;
+        if (action & LK_EXTRA)
+        {
+            extra = (const char *) buf + at;
+            size_t elen = strnlen (extra, n - at);
+            if (at + elen >= n) return -1;
+            at += elen + 1;
+        }
+        if (!apply) continue;
+        action &= ~LK_EXTRA;
+        if (section == 'c')
+        {
+            bl_bind (key, klen, action, extra);
+            /* What follows #stop is not looked at. */
+            if (!klen && action == LK_STOP) break;
+        }
+        else if (section == 'e' && klen)
+        {
+            /* #line-edit: a key, or ESC and a key (r93-a2-011). */
+            size_t taken;
+            int k = bl_binding_key (key, key + klen, &taken);
+            if (taken == klen && k > 0x100 && k < 0x110 && taken > 1) bl_editmap_special[k - 0x100] = (unsigned char) action;
+            else if (taken == klen && k == LK_SPECIAL) bl_editmap[k] = (unsigned char) action;
+            else if (klen == 1 && key[0] < 128) bl_editmap[key[0]] = (unsigned char) action;
+            else if (klen == 2 && key[0] == 0x1b && key[1] < 128) bl_editmap_esc[key[1]] = (unsigned char) action;
+        }
+        else if (section == 'v' && extra)
+        {
+            char **more = realloc (bl_vars, (bl_nvars + 2) * sizeof *more);
+            if (!more) return 0;
+            bl_vars = more;
+            char *name = strdup ((const char *) key), *value = bl_lesskey_expand (extra);
+            if (!name || !value) { free (name); free (value); return 0; }
+            bl_vars[bl_nvars++] = name;
+            bl_vars[bl_nvars++] = value;
+        }
+    }
     return 0;
 }
 
-/* Read the binary file lesskey(1) of less 668 writes (r92-a2-016): the
-   bytes 0 'M' '+' 'G', then sections, each a letter ('c' commands, 'e'
-   line editing, 'v' variables), a size in two bytes (low first, base 64)
-   and its entries, and at the end 'x' 'E' 'n' 'd'. A command entry is the
-   key's bytes, a 0, the action's number and, when that has bit 0x80, a
-   string ended by 0; a variable entry is the name, a 0, a number and the
-   value ended by 0. Single-key commands are bound as from a source file;
-   LESS from the variables goes to *LESS_ENV when that is set. Returns 0,
-   or -1 for a file that cannot be read or is not in this form. */
+/* Read the binary file lesskey(1) writes (r92-a2-016): the bytes 0 'M' '+'
+   'G', then sections, each a letter, a size in two bytes (low first, base
+   64) and its entries, and at the end 'x' 'E' 'n' 'd'. common/lesskey.h
+   tells the form of the entries. Returns 0, or -1 for a file that cannot
+   be read or is not in this form; nothing of such a file is used. */
 static int
-bl_lesskey_binary (const char *path, char **less_env)
+bl_lesskey_binary (const char *path)
 {
     unsigned char buf[65536];
     FILE *f = fopen (path, "rb");
@@ -4295,207 +4552,49 @@ bl_lesskey_binary (const char *path, char **less_env)
     fclose (f);
     if (big || n < 8 || memcmp (buf, "\0M+G", 4) || memcmp (buf + n - 3, "End", 3))
         return -1;
-    int keymap[128];
-    unsigned char editmap[128], editmap_esc[128];
-    char *env = NULL;
-    memcpy (keymap, bl_keymap, sizeof keymap);
-    memcpy (editmap, bl_editmap, sizeof editmap);
-    memcpy (editmap_esc, bl_editmap_esc, sizeof editmap_esc);
-    size_t p = 4;
-    for (;;)
-    {
-        if (p >= n) goto bad;
-        int section = buf[p++];
-        if (section == 'x') break;
-        if (p + 2 > n) goto bad;
-        size_t size = buf[p] + (size_t) buf[p + 1] * 64, at = p + 2, end = at + size;
-        if (end > n - 3) goto bad;
-        while ((section == 'c' || section == 'e' || section == 'v') && at < end)
+    for (int apply = 0; apply < 2; apply++)
+        for (size_t p = 4; ; )
         {
-            const unsigned char *key = buf + at;
-            size_t klen = strnlen ((const char *) key, end - at);
-            if (at + klen + 2 > end) goto bad;
-            int action = buf[at + klen + 1];
-            at += klen + 2;
-            const char *extra = NULL;
-            if (action & 0x80)
-            {
-                extra = (const char *) buf + at;
-                size_t elen = strnlen (extra, end - at);
-                if (at + elen >= end) goto bad;
-                at += elen + 1;
-            }
-            if (section == 'v')
-            {
-                if (klen == 4 && !memcmp (key, "LESS", 4) && extra && less_env)
-                {
-                    free (env);
-                    env = strdup (extra);
-                }
-                continue;
-            }
-            if (section == 'e')
-            {
-                /* #line-edit: a key, or ESC and a key (r93-a2-011). */
-                if (klen == 1 && key[0] < 128) editmap[key[0]] = action & 0x7f;
-                else if (klen == 2 && key[0] == 0x1b && key[1] < 128) editmap_esc[key[1]] = action & 0x7f;
-                continue;
-            }
-            if (klen != 1 || key[0] >= 128) continue;
-            for (size_t i = 0; i < sizeof bl_lesskey_acts / sizeof bl_lesskey_acts[0]; i++)
-                if (bl_lesskey_acts[i].code && bl_lesskey_acts[i].code == (action & 0x7f))
-                {
-                    keymap[key[0]] = bl_lesskey_acts[i].key;
-                    break;
-                }
-        }
-        p = end;
-    }
-    memcpy (bl_keymap, keymap, sizeof keymap);
-    memcpy (bl_editmap, editmap, sizeof editmap);
-    memcpy (bl_editmap_esc, editmap_esc, sizeof editmap_esc);
-    if (less_env) *less_env = env;
-    return 0;
-bad:
-    free (env);
-    return -1;
-}
-
-/* The #line-edit actions of a lesskey source file, with the number
-   lesskey(1) of less 668 writes for each (r93-a2-011). */
-static const struct { const char *name; unsigned char code; } bl_lesskey_edit_acts[] = {
-    { "backspace", BL_EA_BACKSPACE }, { "kill-line", BL_EA_KILL_LINE },
-    { "right", BL_EA_RIGHT }, { "left", BL_EA_LEFT }, { "word-left", BL_EA_WORD_LEFT },
-    { "word-right", BL_EA_WORD_RIGHT }, { "insert", BL_EA_INSERT },
-    { "delete", BL_EA_DELETE }, { "home", BL_EA_HOME }, { "end", BL_EA_END },
-    { "word-backspace", BL_EA_WORD_BACKSPACE }, { "word-delete", BL_EA_WORD_DELETE },
-    { "up", BL_EA_UP }, { "down", BL_EA_DOWN }, { "expand", BL_EA_EXPAND },
-    { "forw-complete", BL_EA_FORW_COMPLETE }, { "back-complete", BL_EA_BACK_COMPLETE },
-    { "literal", BL_EA_LITERAL }, { "abort", BL_EA_ABORT }, { "invalid", BL_EA_INVALID },
-};
-
-/* The keys a lesskey source file names at *PP, up to a blank: a
-   character, ^X, \e \b \n \r \t, \ and one to three octal digits, \kX
-   for a special key (BL_KEY_*), or \ and any other character for that
-   character. Up to MAX go to KEYS; returns their number and leaves *PP
-   after them. */
-static int
-bl_lesskey_keys (char **pp, int *keys, int max)
-{
-    char *p = *pp;
-    int n = 0;
-    while (*p && *p != ' ' && *p != '\t')
-    {
-        int k;
-        if (p[0] == '^' && p[1]) { k = p[1] == '?' ? 0x7f : p[1] & 0x1f; p += 2; }
-        else if (p[0] == '\\' && p[1])
-        {
-            p++;
-            if (*p >= '0' && *p <= '7')
-            {
-                k = 0;
-                for (int d = 0; d < 3 && *p >= '0' && *p <= '7'; d++) k = k * 8 + *p++ - '0';
-            }
-            else if (*p == 'k' && p[1])
-            {
-                const char *sp = strchr ("udrlUDhexi", p[1]);
-                static const int special[] = { BL_KEY_UP, BL_KEY_DOWN, BL_KEY_RIGHT, BL_KEY_LEFT,
-                                               BL_KEY_PGUP, BL_KEY_PGDN, BL_KEY_HOME, BL_KEY_END,
-                                               BL_KEY_DEL, BL_KEY_INS };
-                k = sp ? special[sp - "udrlUDhexi"] : -1;
-                p += 2;
-            }
-            else
-            {
-                k = *p == 'e' ? 0x1b : *p == 'b' ? '\b' : *p == 'n' ? '\n' : *p == 'r' ? '\r'
-                  : *p == 't' ? '\t' : (unsigned char) *p;
-                p++;
-            }
-        }
-        else k = (unsigned char) *p++;
-        if (n < max) keys[n] = k;
-        n++;
-    }
-    *pp = p;
-    return n;
-}
-
-/* Read the lines of a lesskey source file from F: #command lines
-   rebind single keys, #line-edit lines the keys that edit a command
-   line, and the #env section may give LESS, returned (in place of
-   LESS_ENV, which is freed) when it does. */
-static char *
-bl_lesskey_parse (FILE *f, char *less_env)
-{
-    char line[1024];
-    int section = 'c';
-    while (fgets (line, sizeof line, f))
-    {
-        line[strcspn (line, "\r\n")] = '\0';
-        char *p = line + strspn (line, " \t");
-        if (!strncmp (p, "#command", 8)) { section = 'c'; continue; }
-        if (!strncmp (p, "#line-edit", 10)) { section = 'l'; continue; }
-        if (!strncmp (p, "#env", 4)) { section = 'e'; continue; }
-        if (!strncmp (p, "#stop", 5)) break;
-        if (!*p || *p == '#') continue;
-        if (section == 'e')
-        {
-            char *eq = strchr (p, '=');
-            if (!eq) continue;
-            char *name_end = eq;
-            while (name_end > p && (name_end[-1] == ' ' || name_end[-1] == '\t')) name_end--;
-            char *val = eq + 1 + strspn (eq + 1, " \t");
-            if (name_end - p == 4 && !strncmp (p, "LESS", 4))
-            {
-                free (less_env);
-                less_env = strdup (val);
-            }
-            continue;
-        }
-        if (section == 'l')
-        {
-            int keys[2], nk = bl_lesskey_keys (&p, keys, 2);
-            p += strspn (p, " \t");
-            p[strcspn (p, " \t")] = '\0';
-            unsigned char act = 0;
-            for (size_t i = 0; i < sizeof bl_lesskey_edit_acts / sizeof bl_lesskey_edit_acts[0]; i++)
-                if (!strcmp (p, bl_lesskey_edit_acts[i].name)) act = bl_lesskey_edit_acts[i].code;
-            if (!act) continue;
-            if (nk == 1 && keys[0] >= 0 && keys[0] < 128) bl_editmap[keys[0]] = act;
-            else if (nk == 1 && keys[0] > 0x100 && keys[0] < 0x110) bl_editmap_special[keys[0] - 0x100] = act;
-            else if (nk == 2 && keys[0] == 0x1b && keys[1] >= 0 && keys[1] < 128) bl_editmap_esc[keys[1]] = act;
-            continue;
-        }
-        if (section != 'c') continue;
-        /* KEY ACTION: one character, ^X, or a backslash escape. */
-        int key;
-        if (p[0] == '^' && p[1] && (p[2] == ' ' || p[2] == '\t')) { key = p[1] & 0x1f; p += 2; }
-        else if (p[0] == '\\' && p[1] && (p[2] == ' ' || p[2] == '\t'))
-        {
-            key = p[1] == 'e' ? 0x1b : p[1] == 't' ? '\t' : p[1] == 'n' || p[1] == 'r' ? '\r' : p[1] == 'b' ? '\b' : p[1];
+            if (p >= n) return -1;
+            int section = buf[p++];
+            if (section == 'x') break;
+            if (p + 2 > n) return -1;
+            size_t size = buf[p] + (size_t) buf[p + 1] * 64;
             p += 2;
+            if (p + size > n - 3 || bl_lesskey_section (section, buf + p, size, apply) < 0)
+                return -1;
+            p += size;
         }
-        else if (p[0] && (p[1] == ' ' || p[1] == '\t')) { key = (unsigned char) p[0]; p += 1; }
-        else continue;
-        p += strspn (p, " \t");
-        char *end = p + strcspn (p, " \t");
-        *end = '\0';
-        int act = bl_lesskey_action (p);
-        if (act && key > 0 && key < 128) bl_keymap[key] = act;
-    }
-    return less_env;
+    return 0;
+}
+
+static void
+bl_lesskey_report (void *arg, size_t line, const char *what)
+{
+    bl_less_error ("%s: line %zu: %s\n", (const char *) arg, line, what);
+}
+
+/* Read the lesskey source in F, NAME in messages. As with less 668 nothing
+   of it is used when a line of it is wrong. */
+static void
+bl_lesskey_parse (FILE *f, const char *name)
+{
+    lk_source s = { .report = bl_lesskey_report, .arg = (void *) name };
+    if (lk_read (&s, f) == 0 && !s.errors)
+        for (int i = 0; i < LK_SECTIONS; i++)
+            bl_lesskey_section ("cev"[i], s.section[i].data, s.section[i].len, 1);
+    lk_free (&s);
 }
 
 /* --lesskey-content and LESSKEY_CONTENT: TEXT read as a lesskey source
    file, its lines ended by newlines or by ";" (r93-a2-015). Its
-   bindings go over those already made; returns LESS_ENV, or the LESS
-   its #env section gives in place of it. */
-static char *
-bl_lesskey_content (const char *text, char *less_env)
+   bindings go over those already made. */
+static void
+bl_lesskey_content (const char *text)
 {
     size_t len = strlen (text);
     char *copy = malloc (len + 2);
-    if (!copy) return less_env;
+    if (!copy) return;
     size_t k = 0;
     for (const char *t = text; *t; t++)
     {
@@ -4506,30 +4605,37 @@ bl_lesskey_content (const char *text, char *less_env)
     FILE *f = fmemopen (copy, k, "r");
     if (f)
     {
-        less_env = bl_lesskey_parse (f, less_env);
+        bl_lesskey_parse (f, "lesskey-content");
         fclose (f);
     }
     free (copy);
-    return less_env;
 }
 
 /* Read a lesskey source file: --lesskey-src, else LESSKEYIN, else the
    first of $XDG_CONFIG_HOME/lesskey, ~/.config/lesskey and ~/.lesskey;
    without one, the binary file lesskey(1) writes. LESSKEY_CONTENT is
-   read after either. Returns the LESS a #env section gives, or NULL. */
-static char *
+   read after either.  */
+static void
 bl_lesskey_load (const char *src)
 {
     char path[4096];
-    const char *home = getenv ("HOME"), *xdg = getenv ("XDG_CONFIG_HOME");
+    /* Copies: the shell's getenv may reuse one buffer. */
+    const char *v = getenv ("HOME");
+    char *home = v ? strdup (v) : NULL;
+    char *xdg = (v = getenv ("XDG_CONFIG_HOME")) ? strdup (v) : NULL;
     FILE *f = NULL;
-    char *less_env = NULL;
-    memset (bl_keymap, 0, sizeof bl_keymap);
+    bl_bindings_free ();
+    bl_quit_status = 0;
     memset (bl_editmap, 0, sizeof bl_editmap);
     memset (bl_editmap_esc, 0, sizeof bl_editmap_esc);
     memset (bl_editmap_special, 0, sizeof bl_editmap_special);
-    if (src && *src) f = fopen (src, "r");
-    else if (getenv ("LESSKEYIN") && *getenv ("LESSKEYIN")) f = fopen (getenv ("LESSKEYIN"), "r");
+    path[0] = '\0';
+    if (!src || !*src) src = bl_env ("LESSKEYIN");
+    if (src && *src)
+    {
+        snprintf (path, sizeof path, "%s", src);
+        f = fopen (path, "r");
+    }
     else
     {
         if (!f && xdg && *xdg) { snprintf (path, sizeof path, "%s/lesskey", xdg); f = fopen (path, "r"); }
@@ -4538,7 +4644,7 @@ bl_lesskey_load (const char *src)
     }
     if (f)
     {
-        less_env = bl_lesskey_parse (f, NULL);
+        bl_lesskey_parse (f, path);
         fclose (f);
     }
     else
@@ -4546,37 +4652,38 @@ bl_lesskey_load (const char *src)
         /* No source file: the binary one lesskey(1) writes, LESSKEY or
            the first of $XDG_CONFIG_HOME/less, ~/.config/less and ~/.less
            (r92-a2-016). */
-        const char *bin = getenv ("LESSKEY");
-        if (bin && *bin) bl_lesskey_binary (bin, &less_env);
+        const char *bin = bl_env ("LESSKEY");
+        if (bin && *bin) bl_lesskey_binary (bin);
         else
         {
             int done = -1;
             if (xdg && *xdg)
             {
                 snprintf (path, sizeof path, "%s/less", xdg);
-                done = bl_lesskey_binary (path, &less_env);
+                done = bl_lesskey_binary (path);
             }
             if (done < 0 && home)
             {
                 snprintf (path, sizeof path, "%s/.config/less", home);
-                done = bl_lesskey_binary (path, &less_env);
+                done = bl_lesskey_binary (path);
             }
             if (done < 0 && home)
             {
                 snprintf (path, sizeof path, "%s/.less", home);
-                bl_lesskey_binary (path, &less_env);
+                bl_lesskey_binary (path);
             }
         }
     }
     /* A copy: the shell's getenv may reuse one buffer. */
-    const char *content = getenv ("LESSKEY_CONTENT");
+    const char *content = bl_env ("LESSKEY_CONTENT");
     char *text = content && *content ? strdup (content) : NULL;
     if (text)
     {
-        less_env = bl_lesskey_content (text, less_env);
+        bl_lesskey_content (text);
         free (text);
     }
-    return less_env;
+    free (home);
+    free (xdg);
 }
 
 static void
@@ -5006,7 +5113,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            lines: those wait for them, or for an interrupt, which ends
            the input there. */
         size_t page = (size_t) (rows > 0 ? rows : 1) + 1;
-        size_t want = o->modelines > 0 ? (size_t) o->modelines : getenv ("BASHOS_MAN_PAGER") ? 1 : 0;
+        size_t want = o->modelines > 0 ? (size_t) o->modelines : bl_env ("BASHOS_MAN_PAGER") ? 1 : 0;
         if (o->quit_if_one && files->count <= 1 && want < page) want = page;
         int must = want != 0;
         struct sigaction sa, old_int;
@@ -5024,7 +5131,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (rc < 0) return -1;
         if (o->intr_quit) return 0;
     }
-    if (getenv ("BASHOS_MAN_PAGER") && ls->n) {
+    if (bl_env ("BASHOS_MAN_PAGER") && ls->n) {
         /* mandoc begins the rendered page with its title and section. */
         const char *header = ls->v[0];
         size_t len = strspn (header, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+()");
@@ -5062,7 +5169,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int cols = bl_term_cols ();
     int scol = o->status_col ? o->status_col_width : 0;
     int body_cols = cols > scol + 1 ? cols - scol : cols;
-    bl_narrowed = getenv ("LESS_COLUMNS") != NULL;
+    bl_narrowed = bl_env ("LESS_COLUMNS") != NULL;
     if (o->quit_if_one && files->count <= 1 && !follow && ls->n <= (size_t) rows
         && bl_view_from (ls, o, body_cols, (bl_pos) { 0 }, rows).next.line >= ls->n)
     {
@@ -5154,8 +5261,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int osc_ord = 0;
     int half = (rows + 1) / 2;
     long window = o->window;    /* -z N, or the last N given to z or w */
-    char *enter = o->no_init ? NULL : bl_screen_cap ("smcup", getenv ("TERM"));
-    char *leave = o->no_init ? NULL : bl_screen_cap ("rmcup", getenv ("TERM"));
+    char *enter = o->no_init ? NULL : bl_screen_cap ("smcup", bl_env ("TERM"));
+    char *leave = o->no_init ? NULL : bl_screen_cap ("rmcup", bl_env ("TERM"));
     if (enter && leave) bl_write (tty, enter);
     struct sigaction old_tstp;
     int have_tstp = 0, saved_sus_tty = bl_sus_tty;
@@ -5569,7 +5676,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (manual[0] || custom) {
             /* man-db's prompt for less, or the one -P gave. */
             char fmt[256];
-            const char *mp = getenv ("BASHOS_MAN_PROMPT");
+            const char *mp = bl_env ("BASHOS_MAN_PROMPT");
             if (!custom && mp && *mp && manual[0])
             {
                 /* man -r PROMPT or MANLESS, with $MAN_PN as the page's
@@ -5755,11 +5862,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
             if (!runs) continue;
         }
-        if (c > 0 && c < 128 && bl_keymap[c])
-        {
-            if (bl_keymap[c] < 0) continue;
-            c = bl_keymap[c];
-        }
+        if (!follow && c != BL_KEY_INTR && !(c = bl_bound_key (tty, c))) continue;
 
         /* An interrupt or ^X ends a wait for more piped input, and so
            the input, as in less 668. */
@@ -5800,6 +5903,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_write (tty, digits);
             if (!ndigits && (c < '0' || c > '9')) break;
             c = bl_less_key (tty);
+            if (c != BL_KEY_NONE && c != BL_KEY_INTR && c != BL_KEY_BS) c = bl_bound_key (tty, c);
         }
         if (digits[0])
         {
@@ -6322,7 +6426,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 if (!done) notice = "OSC 8 link not found  (press RETURN)";
                 continue;
             }
-            if (getenv ("LESSSECURE")) continue;
+            if (bl_env ("LESSSECURE")) continue;
             if (strpbrk (uri, "'\""))
             {
                 notice = "Cannot open link containing dangerous characters  (press RETURN)";
@@ -6334,13 +6438,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             size_t sl = strcspn (uri, ":");
             snprintf (scheme, sizeof scheme, "%.*s", uri[sl] ? (int) (sl < 63 ? sl : 63) : 0, uri);
             snprintf (var, sizeof var, "LESS_OSC8_%s", scheme);
-            const char *hv = getenv (var);
+            const char *hv = bl_env (var);
             char *handler = hv && *hv ? strdup (hv) : NULL;
             int own = !hv;
             if (handler && !strcmp (handler, "-")) { free (handler); handler = NULL; own = 0; }
             if (!handler)
             {
-                hv = getenv ("LESS_OSC8_ANY");
+                hv = bl_env ("LESS_OSC8_ANY");
                 handler = hv && *hv ? strdup (hv) : NULL;
             }
             if (!handler && own && !strcmp (scheme, "file"))
@@ -6646,7 +6750,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 change_file = 1;
                 break;
             }
-            if (sub == 'e' && !getenv ("LESSSECURE")) {
+            if (sub == 'e' && !bl_env ("LESSSECURE")) {
                 char typed[4096], path[4096];
                 if (bl_prompt_files (tty, "Examine: ", typed, sizeof typed) == 0) {
                     o->tag_count = 0;   /* the prompt names the file again */
@@ -6702,21 +6806,24 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 break;
             }
         }
-        else if ((c == '!' || c == 'v') && !getenv ("LESSSECURE")) {
+        else if ((c == '!' || c == '#' || c == 'v') && !bl_env ("LESSSECURE")) {
             char cmd[4096] = "";
-            if (c == '!' && bl_prompt_files (tty, "!", cmd, sizeof cmd) == 0)
+            if (c != 'v' && bl_prompt_files (tty, c == '#' ? "#" : "!", cmd, sizeof cmd) == 0)
             {
                 /* As in less 668: the command's output is left on the
                    terminal's own screen, under the "!command" line, and
                    "!done (press RETURN)" waits before the page comes
                    back; any other key is the next command (r80-a2-011). */
                 char run[sizeof cmd];
-                bl_shell_expand (cmd, files->count ? files->names[files->index] : name,
-                                 files->prev, run, sizeof run);
+                /* # is ! with the command written as a prompt. */
+                if (c == '#') bl_prompt_eval (cmd, &pc, run, sizeof run);
+                else
+                    bl_shell_expand (cmd, files->count ? files->names[files->index] : name,
+                                     files->prev, run, sizeof run);
                 if (enter && leave) bl_write (tty, leave);
                 bl_run_command (tty, have_termios ? &old : NULL, &raw, run, NULL);
                 fflush (stdout);
-                bl_write (tty, "!done  (press RETURN)");
+                bl_write (tty, c == '#' ? "#done  (press RETURN)" : "!done  (press RETURN)");
                 bl_after_message (bl_less_tty_key (tty));
                 bl_write (tty, "\r\n");
                 if (enter && leave) bl_write (tty, enter);
@@ -6726,10 +6833,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    middle line of the screen and the file (r77-a2-012). */
                 /* Copies: the shell's getenv may reuse one buffer for
                    variables assigned before the command. */
-                const char *v = getenv ("VISUAL");
-                if (!v || !*v) v = getenv ("EDITOR");
+                const char *v = bl_env ("VISUAL");
+                if (!v || !*v) v = bl_env ("EDITOR");
                 char *editor = strdup (v && *v ? v : "vi");
-                v = getenv ("LESSEDIT");
+                v = bl_env ("LESSEDIT");
                 char *proto = strdup (v && *v ? v : "%E ?lm+%lm. %g");
                 if (editor && proto)
                 {
@@ -6745,7 +6852,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             /* less 668 opens the file again after the command, so what
                an editor changed is shown at the same place; the prompt
                names the file again (r80-a2-014). */
-            if (name && ((c == '!' && cmd[0]) || c == 'v')
+            if (name && (c == 'v' || cmd[0])
                 && bl_reload (name, file, streamp, o->squeeze) == 0)
             {
                 stream = streamp ? *streamp : NULL;
@@ -6958,7 +7065,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 found = SIZE_MAX;
             }
         }
-        else if (c == 's' && (!name || bl_preproc_lines) && !getenv ("LESSSECURE"))
+        else if (c == 's' && (!name || bl_preproc_lines) && !bl_env ("LESSSECURE"))
         {
             /* Save piped input. */
             char path[4096];
@@ -6974,7 +7081,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
         else if (c == 's')
             notice = "Input is not a pipe  (press RETURN)";
-        else if (c == '|' && !getenv ("LESSSECURE"))
+        else if (c == '|' && !bl_env ("LESSSECURE"))
         {
             /* | MARK COMMAND: the text from the screen to the mark goes to
                COMMAND's input; "." is the screen, "^" and "$" the ends. */
@@ -7303,7 +7410,7 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
         break;
     case 'k':
         /* -k FILE, --lesskey-file: a binary lesskey file (r92-a2-016). */
-        if (bl_lesskey_binary (value, NULL) < 0)
+        if (bl_lesskey_binary (value) < 0)
             bl_less_error ("Cannot use lesskey file \"%s\"\n", value);
         break;
     case 'o': case 'O':
@@ -7526,7 +7633,7 @@ bl_less_apply_long (bl_less_opts *o, int k, const char *value)
     /* --lesskey-content=TEXT: bindings over those of the lesskey
        files and LESSKEY_CONTENT (r93-a2-015). */
     if (letter == 2 && !strcmp (name, "lesskey-content"))
-        free (bl_lesskey_content (value, NULL));
+        bl_lesskey_content (value);
     return letter > 2 ? bl_less_apply (o, letter, value) : 0;
 }
 
@@ -8013,6 +8120,16 @@ less_builtin (WORD_LIST *list)
     bl_no_lessopen = 0;
     bl_unget_n = 0;
     bl_startup_errors = 0;
+    /* A lesskey source file comes first; --lesskey-src may name it. */
+    const char *src = NULL;
+    for (WORD_LIST *p = list; p; p = p->next)
+    {
+        const char *w = p->word->word;
+        if (!strcmp (w, "--")) break;
+        if (!strncmp (w, "--lesskey-src=", 14)) src = w + 14;
+        else if (!strcmp (w, "--lesskey-src") && p->next) src = p->next->word->word;
+    }
+    bl_lesskey_load (src);
     o.rows = bl_term_rows ();
     o.numwidth = 7;
     o.status_col_width = 2;
@@ -8032,19 +8149,9 @@ less_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) nwords++;
     char **words = malloc ((size_t) (nwords + 1) * sizeof *words);
     char **files = malloc ((size_t) (nwords + 1) * sizeof *files);
-    /* A lesskey source file comes first; --lesskey-src may name it. */
-    const char *src = NULL;
-    for (WORD_LIST *p = list; p; p = p->next)
-    {
-        const char *w = p->word->word;
-        if (!strcmp (w, "--")) break;
-        if (!strncmp (w, "--lesskey-src=", 14)) src = w + 14;
-        else if (!strcmp (w, "--lesskey-src") && p->next) src = p->next->word->word;
-    }
-    char *keyenv = bl_lesskey_load (src);
-    char *env = getenv ("LESS") ? strdup (getenv ("LESS")) : keyenv;
-    if (env != keyenv) free (keyenv);
-    if (!words || !files || (getenv ("LESS") && !env))
+    const char *less = bl_env ("LESS");
+    char *env = less ? strdup (less) : NULL;
+    if (!words || !files || (less && !env))
     {
         free (words); free (files); free (env);
         builtin_error ("out of memory");
@@ -8261,6 +8368,7 @@ less_builtin (WORD_LIST *list)
             bl_lines_free (&ls);
             if (o.intr_quit) { rc = 2; break; }   /* -K */
             if (again < 0) rc = EXECUTION_FAILURE;
+            if (!again && bl_quit_status) rc = bl_quit_status;
             if (again <= 0) break;
         }
         files = pages.names;
@@ -8293,6 +8401,7 @@ less_builtin (WORD_LIST *list)
     free (o.tag);
     free (o.tagfile);
     free (o.tag_pat);
+    bl_bindings_free ();
     return rc;
 }
 

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "loadable": "lesskey",
+  "reference": "The same script runs with lesskey of less 668 of Debian.",
+  "coverage": [
+    "The file that is written for all actions, keys, sections, #stop, #version and comments; the messages for wrong lines; where files are looked for."
+  ],
+  "exclusions": [
+    "The note that lesskey is deprecated is in our own words.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "The binary file for every action and form of a line, and the messages.",
+      "requires": [
+        "lesskey",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nunset LESSKEY LESSKEYIN XDG_CONFIG_HOME\nset +e +o pipefail\nr () { \"$@\" 2> err.txt; echo \"rc=$?\"; while IFS= read -r x; do case $x in NOTE*|\\ *) ;; *) echo \"$x\" ;; esac; done < err.txt; rm -f err.txt; }\nfor x in back-bracket back-line back-line-force back-screen back-scroll back-search back-window clear-mark clear-search debug digit display-flag display-option end end-scroll examine filter first-cmd firstcmd flush-repaint forw-bracket forw-forever forw-line forw-line-force forw-screen forw-screen-force forw-scroll forw-search forw-until-hilite forw-window goto-end goto-end-buffered goto-line goto-mark help index-file invalid left-scroll next-file next-tag no-scroll noaction osc8-back-search osc8-forw-search osc8-open percent pipe prev-file prev-tag pshell quit remove-file repaint repaint-flush repeat-search repeat-search-all reverse-search reverse-search-all right-scroll set-mark set-mark-bottom shell status toggle-flag toggle-option undo-hilite version visual; do echo \"a $x\"; done > in; { echo \"#line-edit\"; for x in abort back-complete backspace delete down end expand forw-complete home insert invalid kill-line left literal right up word-backspace word-delete word-left word-right; do echo \"a $x\"; done; } >> in\nr lesskey -o out in; od -An -tx1 -v out\nprintf 'a quit\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '  a\\tquit  \\nb  forw-line  x y \\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '\\\\e\\\\kd^K\\\\t quit \\\\5\\n\\\\kb\\\\kB\\\\kt\\\\k1\\\\kL\\\\kR\\\\kX\\\\kx quit\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '\\\\1 quit\\n\\\\1234 quit\\n\\\\400 quit\\n^? quit\\n^[ quit\\n\\\\8 quit\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '# x\\n#command\\na quit # x\\nb quit f\\\\#g#h\\n#line-edit\\na up\\n^X word-left z\\n#env\\nX = a b \\nX += c\\nY=${X/a/b}\\nZ=\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf 'a quit\\n#stop\\nb quit\\n#line-edit\\n#stop\\nc up\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '#version >= 594 a quit\\n#version < 594 b quit\\n#version = 668 c quit\\n#version != 668 d quit\\n#version <= 668 e quit\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf 'a quit\\r\\nb quit x\\r\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf 'a quit' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf 'a\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf 'a nope\\nb\\n\\\\kz quit\\n#env\\nX\\n=v\\n#line-edit\\na quit\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\nprintf '#version 5 a quit\\n#version > x\\n#version >\\n' > in; rm -f out; r lesskey -o out in; [ ! -e out ] || od -An -c -v out\necho 'x quit' > .lesskey; r lesskey; od -An -c .less\nmkdir .config; echo 'y quit' > .config/lesskey; LESSKEY=own r lesskey; od -An -c own\nr lesskey --output=o2 .lesskey; r lesskey --output o3 -- .lesskey; r lesskey -oo4 .lesskey; for x in o2 o3 o4; do od -An -c $x; done\nr lesskey -V; r lesskey -o; r lesskey -x; r lesskey a b; r lesskey --output=\nrm -rf .config .less .lesskey own o2 o3 o4 in out\n"
+    },
+    {
+      "id": "keeps-output",
+      "kind": "contract",
+      "purpose": "+= takes the value that the same variable had, and a file that is too large for the binary form leaves the old output as it is.",
+      "requires": [
+        "lesskey",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nunset LESSKEY LESSKEYIN XDG_CONFIG_HOME\nset +e +o pipefail\nr () { \"$@\" 2> err.txt; echo \"rc=$?\"; while IFS= read -r x; do case $x in NOTE*|\\ *) ;; *) echo \"$x\" ;; esac; done < err.txt; rm -f err.txt; }\nprintf '#env\\nA=1\\nB=2\\nA+=3\\nC+=4\\n' > in; r lesskey -o out in; od -An -c out\nfor ((i = 0; i < 2000; i++)); do echo 'a quit'; done > in; r lesskey -o out in; od -An -c -N8 out; r lesskey -o out nosuch\n",
+      "stdout": "rc=0\n  \\0   M   +   G   c  \\0  \\0   e  \\0  \\0   v 025  \\0   A  \\0 201\n   1  \\0   B  \\0 201   2  \\0   A  \\0 201   1   3  \\0   C  \\0 201\n   4  \\0   x   E   n   d\nrc=1\nerror: cannot write 6000, max 4096\n  \\0   M   +   G   c  \\0  \\0   e\nrc=1\nnosuch: No such file or directory\n"
+    }
+  ]
+}

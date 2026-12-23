@@ -428,7 +428,11 @@
     },
     {
       "loadables": [
-        "hostname"
+        "dnsdomainname",
+        "domainname",
+        "hostname",
+        "nisdomainname",
+        "ypdomainname"
       ],
       "kind": "cli",
       "packages": [
@@ -728,7 +732,9 @@
     },
     {
       "loadables": [
-        "less"
+        "less",
+        "lessecho",
+        "lesskey"
       ],
       "kind": "cli",
       "packages": [

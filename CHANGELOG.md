@@ -14,6 +14,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless` and `zstdless`: page compressed files with `more` and `less`.
 - Commands `znew`, `zforce` and `lzmainfo`: turn files of `compress` into gzip files, give gzip files their usual name, and show the header of `.lzma` files.
 - Commands `gzexe` and `bzexe`: compress programs so that they still run.
+- Commands `domainname`, `nisdomainname`, `ypdomainname` and `dnsdomainname`. `hostname -y` prints an empty NIS domain as an empty line, and its message for a missing one goes to standard output, both as in Debian.
+- Commands `lesskey` and `lessecho`, as in less 668.
+- `less` follows all of a lesskey file: sequences of keys, all actions, strings after an action (also the exit status after `quit`), `#stop`, `#version`, and in `#env` every variable with `+=`, `${NAME}` and `${NAME/STRING/REPL}`. A file with a wrong line is told of. New command `#`: like `!`, with `%` sequences as in a prompt.
 - `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
 
 ### Changed behaviour

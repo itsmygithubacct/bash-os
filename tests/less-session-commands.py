@@ -762,6 +762,21 @@ class LessSessionCommands(unittest.TestCase):
                                   {"LESSKEY_CONTENT": "#command\nZ goto-line"}),
                          "big.txt lines 54-60/60")
 
+    # The string of noaction is typed, that of invalid is not. Keys that begin
+    # a binding and do not end it are dropped together, but for those with
+    # which commands of two keys begin in less itself.
+    def test_lesskey_string_and_dropped_keys(self):
+        for source, keys, lines in (
+                ("x noaction 10j", ["x"], "11-17"), ("x noaction 10j", ["x", "x"], "21-27"),
+                ("x noaction 3y;y forw-line", ["x"], "4-10"), ("x invalid 10j", ["x", "j"], "2-8"),
+                ("xy goto-end", ["x", "y"], "54-60"), ("xy goto-end", ["x", "q", "j"], "2-8"),
+                ("xy goto-end", ["x", "j", "j"], "2-8"), ("xy goto-end", ["5", "x", "q", "j"], "2-8"),
+                ("gg goto-end", ["j", "g", "q"], "2-8"), ("1x goto-end", ["1", "0", "j"], "2-8"),
+                ("\\ex goto-end", ["30g", "\x1b", "<"], "1-7")):
+            with self.subTest(source=source, keys=keys):
+                self.assertEqual(self.pos(keys, f"less --lesskey-content='#command;{source}' big.txt"),
+                                 f"big.txt lines {lines}/60")
+
     # r93-a2-014: ^O^N, ^O^P, ^O^L and ^O^O for OSC 8 hyperlinks.
     def osc(self):
         def link(uri, text):
