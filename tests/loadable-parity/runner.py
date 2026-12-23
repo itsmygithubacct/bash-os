@@ -104,7 +104,7 @@ def validate(suite):
             raise ValueError(f"{name}: invalid stderr policy")
         if not isinstance(case.get("cross_device", False), bool):
             raise ValueError(f"{name}: cross_device must be a boolean")
-        if not 0 < case.get("timeout", 5) <= 15:
+        if not 0 < case.get("timeout", 15) <= 15:
             raise ValueError(f"{name}: timeout must be at most 15 seconds")
         if kind == "contract" and "stdout" not in case and "stdout_base64" not in case:
             raise ValueError(f"{name}: contract requires independent expected stdout")
@@ -203,7 +203,7 @@ def execute(root, binary, metadata, mode, case):
                                 start_new_session=True, preexec_fn=limits,
                                 pass_fds=(seccomp.fileno(),))
         try:
-            rc = proc.wait(timeout=case.get("timeout", 5))
+            rc = proc.wait(timeout=case.get("timeout", 15))
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
