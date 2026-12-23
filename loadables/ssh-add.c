@@ -185,15 +185,28 @@ ad_read_public (const char *path, struct sp_bytes *blob, char **comment)
     return good;
 }
 
+/* The same; a key without a comment gets the name of the file for it. */
+static int
+ad_read_named (const char *path, struct sp_bytes *blob, char **comment)
+{
+    if (!ad_read_public (path, blob, comment))
+        return 0;
+    if (!**comment) {
+        free (*comment);
+        *comment = sk_fmt ("%s", path);
+    }
+    return 1;
+}
+
 /* PATH may be the public key, the private key with it, or the name to which
    .pub is added. */
 static int
 ad_find_public (const char *path, struct sp_bytes *blob, char **comment)
 {
-    if (ad_read_public (path, blob, comment))
+    if (ad_read_named (path, blob, comment))
         return 1;
     char *beside = sk_fmt ("%s.pub", path);
-    int error = errno, good = ad_read_public (beside, blob, comment);
+    int error = errno, good = ad_read_named (beside, blob, comment);
     if (error != ENOENT)
         error = errno;
     free (beside);
@@ -252,9 +265,9 @@ ad_add_file (const char *path)
     struct sp_bytes text = { 0 }, cert = { 0 };
     struct sp_key key = { 0 };
     struct stat st;
-    int good = 0;
-    if (sp_read_file (path, &text)) {
-        ad_tell ("%s: %s\n", path, strerror (errno));
+    int good = 0, error = sp_read_file (path, &text) ? errno : 0;
+    if (error && error != EISDIR) {
+        ad_tell ("%s: %s\n", path, strerror (error));
         sp_drop (&text);
         return 0;
     }
@@ -268,6 +281,10 @@ ad_add_file (const char *path)
         ad_say ("This private key will be ignored.");
         sp_drop (&text);
         return 0;
+    }
+    if (error) {
+        ad_say ("Error loading key \"%s\": %s", name, strerror (error));
+        goto done;
     }
     if (!ad_load (name, &text, &key))
         goto done;
@@ -629,7 +646,7 @@ ad_main (int argc, char **argv)
     }
     argc -= at;
     argv += at;
-    if (!!list + !!lock > 1) {
+    if (!!list + !!lock + all > 1) {
         ad_say ("Invalid combination of actions");
         _exit (255);
     }
@@ -639,15 +656,6 @@ ad_main (int argc, char **argv)
         int status = ad_list (list == 'L');
         fflush (stdout);
         _exit (status);
-    }
-    if (test) {
-        if (argc < 1) {
-            ad_say ("no keys to test");
-            _exit (255);
-        }
-        for (int i = 0; i < argc; i++)
-            bad |= ad_test (argv[i]);
-        _exit (bad);
     }
     if (all) {
         struct sp_bytes request = { 0 };
@@ -659,6 +667,15 @@ ad_main (int argc, char **argv)
         if (!ad.quiet)
             ad_tell ("All identities removed.\n");
         _exit (0);
+    }
+    if (test) {
+        if (argc < 1) {
+            ad_say ("no keys to test");
+            _exit (255);
+        }
+        for (int i = 0; i < argc; i++)
+            bad |= ad_test (argv[i]);
+        _exit (bad);
     }
     if (resident) {
         ad_tell ("Unable to load resident keys: device not found\n");

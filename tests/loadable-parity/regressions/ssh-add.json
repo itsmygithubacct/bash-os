@@ -23,6 +23,20 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/SHA256:[^ ]*/PRINT/g; s/[0-9]*; export SSH_AGENT_PID/N; export SSH_AGENT_PID/; s/pid [0-9]*/pid N/' .o; tr -d '\\r' < .e | sed '/^[Uu]sage:/,$d; s/^/2: /'; }\nend () { p=$SSH_AGENT_PID; ssh-agent -k | sed 's/[0-9][0-9]*/N/'; while kill -0 \"$p\" 2> /dev/null; do sleep .05; done; unset SSH_AGENT_PID SSH_AUTH_SOCK; }\nunset SSH_AGENT_PID SSH_AUTH_SOCK; ssh-keygen -q -t ed25519 -N '' -C made-up -f k; ssh-keygen -q -t rsa -N '' -C '' -f r\nt ssh-add -l; SSH_AUTH_SOCK=nosuch t ssh-add -l; eval \"$(ssh-agent)\" > /dev/null; ssh-keygen -q -s r -I id -n me k.pub 2> /dev/null\nt ssh-add -l; t ssh-add -L; t ssh-add k r; t ssh-add -l; ssh-add -L | cut -d' ' -f1,3; t ssh-add -T k.pub r.pub; t ssh-add -T k; t ssh-add -T\nt ssh-add -d k; t ssh-add -d k; t ssh-add -k k; t ssh-add -C k; t ssh-add -t 1m r; t ssh-add -q -t 1h -c r; t ssh-add -t x r; t ssh-add nosuch; t ssh-add -d nosuch\necho junk > j; chmod 600 j; t ssh-add j; t ssh-add -d j; chmod 644 r; t ssh-add r; t ssh-add -lL; t ssh-add -l -l; t ssh-add -Z; t ssh-add -E foo -l; t ssh-add -E\nssh-add - < k 2>&1; ssh-add -d - < k.pub 2>&1; t ssh-add -s /nosuch.so; t ssh-add -e /nosuch.so; t ssh-add -D; t ssh-add -l; end; rm -f .o .e j k k.pub k-cert.pub r r.pub\n"
+    },
+    {
+      "id": "actions",
+      "kind": "parity",
+      "purpose": "Actions that exclude each other or come first, keys without a comment, a folder.",
+      "requires": [
+        "ssh-add",
+        "ssh-keygen",
+        "ssh-agent"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/SHA256:[^ ]*/PRINT/g; s/[0-9]*; export SSH_AGENT_PID/N; export SSH_AGENT_PID/; s/pid [0-9]*/pid N/' .o; tr -d '\\r' < .e | sed '/^[Uu]sage:/,$d; s/^/2: /'; }\nend () { p=$SSH_AGENT_PID; ssh-agent -k | sed 's/[0-9][0-9]*/N/'; while kill -0 \"$p\" 2> /dev/null; do sleep .05; done; unset SSH_AGENT_PID SSH_AUTH_SOCK; }\nunset SSH_AGENT_PID SSH_AUTH_SOCK; ssh-keygen -q -t ed25519 -N '' -C made-up -f k; ssh-keygen -q -t rsa -N '' -C '' -f r\nmkdir d; ssh-keygen -q -y -f r | cut -d' ' -f1,2 > n.pub; eval \"$(ssh-agent)\" > /dev/null; ssh-add -q k r\nt ssh-add -D -l; t ssh-add -D -x; t ssh-add -D -X; t ssh-add -T -l k.pub; t ssh-add -d n.pub; t ssh-add -d k.pub; ssh-add -q k r; t ssh-add -d r; t ssh-add d; chmod 700 d; t ssh-add d; t ssh-add -T -D k.pub; t ssh-add -l\nend; rmdir d; rm -f .o .e k k.pub r r.pub n.pub\n"
     }
   ]
 }
