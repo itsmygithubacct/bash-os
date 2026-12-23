@@ -4402,6 +4402,7 @@ ck_pass_1 (void)
 
         ck_claimed = xf_alloc (n);
         memcpy (ck_claimed, ck_used, n);
+        ck_w.late = ck_claimed;         /* a block that was given back stays as it was: the writing can end in the middle */
     }
     ck_shared ();
     ck_resize_make ();
