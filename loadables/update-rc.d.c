@@ -366,16 +366,18 @@ ur_openrc_able (const char *action, struct ur_words levels)
     ur_openrc (*action == 'e' ? "add" : "del", list);
 }
 
+/* Has the system that is changed a systemctl? */
 static int
 ur_has_systemctl (void)
 {
-    return !*ur_root && (!access ("/bin/systemctl", X_OK) || !access ("/usr/bin/systemctl", X_OK));
+    return !access (ur_text ("%s/bin/systemctl", ur_root), X_OK)
+        || !access (ur_text ("%s/usr/bin/systemctl", ur_root), X_OK);
 }
 
 static void __attribute__ ((noreturn))
 ur_done (void)
 {
-    if (ur_has_systemctl () && in_is_dir ("/run/systemd/system"))
+    if (!*ur_root && ur_has_systemctl () && in_is_dir ("/run/systemd/system"))
         IN_CALL (UR_NAME, 0, NULL, "systemctl", "daemon-reload");
     _exit (0);
 }
@@ -450,7 +452,8 @@ ur_main (int argc, char **argv)
             ur_call_insserv (NULL, ur_name);
         ur_openrc_able (action, levels);
         if (ur_has_systemctl ())
-            IN_CALL (UR_NAME, 0, NULL, "systemctl", "--root=/", "--quiet", action, ur_name);
+            IN_CALL (UR_NAME, 0, NULL, "systemctl", ur_text ("--root=%s", *ur_root ? ur_root : "/"), "--quiet", action,
+                     ur_name);
         ur_done ();
     }
 

@@ -45,6 +45,15 @@
       "expected_status": 0,
       "stdout": "== \nupdate-rc.d: error: not enough arguments\nrc:1\n== a\nupdate-rc.d: error: not enough arguments\nrc:1\n== -x a defaults\nupdate-rc.d: error: unknown option\nrc:1\n== a what\nrc:1\n== -f\nupdate-rc.d: error: not enough arguments\nrc:1\n== -f a\nupdate-rc.d: error: not enough arguments\nrc:1\n== a\nupdate-rc.d: error: not enough arguments\nrc:1\n== -f -f a defaults\nupdate-rc.d: error: unable to read DIR/etc/init.d/a\nrc:1\n== a defaults\nrc:0\nrc2.d/K99a -> ../init.d/a\nrc2.d/S01ab -> ../init.d/ab\nrc2.d/X01a -> ../init.d/a\n== a remove\nrc:0\nrc2.d/S01ab -> ../init.d/ab\nrc2.d/X01a -> ../init.d/a\n",
       "stderr": "empty"
+    },
+    {
+      "id": "root-systemctl",
+      "kind": "contract",
+      "purpose": "enable and disable tell the systemctl of the folder in DPKG_ROOT",
+      "script": "set +e\ns() { local x; while IFS= read -r x; do [[ $x == *': update-rc.d: '* ]] && x=\"update-rc.d: ${x#*: update-rc.d: }\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nexec 2>&1\ns() { local x r; \"$@\" > .o 2>&1 < /dev/null; r=$?; while IFS= read -r x; do [[ $x == *': update-rc.d: '* ]] && x=\"update-rc.d: ${x#*: update-rc.d: }\"; printf '%s\\n' \"${x//\"$PWD/r\"/DIR}\"; done < .o; echo \"rc:$r\"; }\nr=$PWD/r; export DPKG_ROOT=$r; mkdir -p $r/etc/init.d\nl() { local f; for f in $r/etc/rc?.d/*; do [ -L $f ] && printf \"%s -> %s\\n\" \"${f#$r/etc/}\" \"$(readlink $f)\"; done; }\nh() { printf \"%b\\n\" \"#!/bin/sh\" \"$@\" > $r/etc/init.d/a; chmod 755 $r/etc/init.d/a; }\nu() { echo \"== $*\"; s update-rc.d \"$@\"; l; }\nB=\"### BEGIN INIT INFO\" E=\"### END INIT INFO\"\nh \"$B\" \"# Default-Start: 2\" \"$E\"; mkdir -p $r/bin bin\nprintf '%s\\n' '#!/bin/sh' 'echo \"systemctl $*\"' > bin/systemctl; chmod 755 bin/systemctl; PATH=$PWD/bin:$PATH\nu a defaults; u a disable; cp bin/systemctl $r/bin/systemctl 2>/dev/null || { printf '%s\\n' '#!/bin/sh' > $r/bin/systemctl; chmod 755 $r/bin/systemctl; }\nu a disable; u a enable; u a remove\n\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "== a defaults\nrc:0\nrc2.d/S01a -> ../init.d/a\n== a disable\nrc:0\nrc2.d/K01a -> ../init.d/a\n== a disable\nsystemctl --root=DIR --quiet disable a\nrc:0\nrc2.d/K01a -> ../init.d/a\n== a enable\nsystemctl --root=DIR --quiet enable a\nrc:0\nrc2.d/S01a -> ../init.d/a\n== a remove\nrc:0\n",
+      "stderr": "empty"
     }
   ]
 }
