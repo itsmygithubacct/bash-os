@@ -14,6 +14,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` with `credential.helper store` could send a kept password to another server: an address such as
   `http://other.example/x@host.example` was given the one of `host.example`. Such an address can also stand in a
   `.gitmodules` file. If you used the store with addresses you do not trust, change those passwords.
+- `git` wrote the name and password of an address like `https://name:password@host/repo` into files and messages. After
+  `git pull ADDRESS BRANCH` they stand in the message of the merge commit, which is published with the next push. If you used
+  such addresses, look for the password in `git log`, `.git/FETCH_HEAD` and `.git/logs`, and change it if it was pushed.
 - `git submodule update` took the name of a submodule from `.gitmodules` as it stood. A hostile repository could have a git
   directory of its own used that way, with settings and hooks, or files written outside of `.git/modules`. Such names, and
   addresses that look like options, are now left out with a warning, as in Git.
