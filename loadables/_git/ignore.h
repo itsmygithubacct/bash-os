@@ -29,11 +29,13 @@ typedef struct {
     int negated;
     int directory_only;
     int anchored;
+    int rank;          /* a file of patterns 0, a directory's own 1, given 2 */
 } bgit_ignore_rule;
 
 typedef struct {
     bgit_ignore_rule *rules;
     size_t n, cap;
+    const char *per_directory;  /* the file each directory may hold */
 } bgit_ignore;
 
 /* Match one gitignore-style pattern against a path. Attributes use the same
@@ -50,6 +52,12 @@ int bgit_ignore_load (bgit_ignore *ignore, const bgit_repo *repo,
    worktree root ("" for the root itself). */
 int bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
                          const char *relative);
+
+/* Add one pattern as it was given, or a file of them, to a set that is empty
+   or loaded. Whatever the order they come in, a pattern given counts for more
+   than a directory's, and that for more than a file's. */
+int bgit_ignore_add_pattern (bgit_ignore *ignore, const char *pattern);
+int bgit_ignore_add_file (bgit_ignore *ignore, const char *path);
 
 void bgit_ignore_release (bgit_ignore *ignore);
 

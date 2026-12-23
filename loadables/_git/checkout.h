@@ -32,12 +32,39 @@ int bgit_worktree_unlink (const char *full_path);
 int bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
                         uint32_t mode);
 
-/* Make the working tree and the index match TREE (NULL for an empty tree).
-   *index is replaced with the new entries. Without FORCE, a change that
-   would be lost stops everything and names the path in *lost (malloc'd). */
+/* Make the working tree and the index match TREE (NULL for an empty tree),
+   whatever was in them. *index is replaced with the new entries. */
 int bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
-                        bgit_index_entry **index, size_t *n, int force,
-                        char **lost);
+                        bgit_index_entry **index, size_t *n);
+
+/* What a move would have lost, each kind a list of "\tPATH\n", or NULL. */
+struct bgit_lost {
+    char *changed;            /* files staged with something else */
+    char *stale;              /* files that are not what is staged */
+    char *untracked;          /* files the index does not hold */
+    char *directories;        /* directories with such files in them */
+    char *unmerged;           /* paths of a merge that is not concluded */
+    char *first;              /* the first of them all, by itself, and its */
+    int kind;                 /* list: 'c', 's', 'u' or 'd' */
+};
+int bgit_lost_add (char **list, const char *path);
+void bgit_lost_release (struct bgit_lost *lost);
+
+/* Move the working tree and the index from the tree FROM to TREE (NULL being
+   an empty one), as `git checkout <branch>` does: what differs between the
+   index and FROM, or between the files and the index, is carried over or
+   else stops everything. Returns 0; 1 with LOST filled in and nothing
+   changed; or -1. */
+int bgit_checkout_move (const bgit_repo *repo, bgit_odb *odb, const char *from,
+                        const char *tree, bgit_index_entry **index, size_t *n,
+                        struct bgit_lost *lost);
+
+/* Bring the index to TREE, and with it the files that were staged or left in
+   a conflict; a change that is not staged is left alone, or stops everything
+   where the file has to move. Returns as bgit_checkout_move does. */
+int bgit_checkout_reset (const bgit_repo *repo, bgit_odb *odb, const char *tree,
+                         bgit_index_entry **index, size_t *n,
+                         struct bgit_lost *lost);
 
 /* Restore single paths from a tree or from the index, as `git restore` and
    `git checkout -- <path>` do. PATHS are worktree-relative. Returns -2,

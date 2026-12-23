@@ -744,6 +744,10 @@ static int
 bgit_patch_one (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                 const bgit_diff_entry *entry, const bgit_patch_options *options)
 {
+    if (entry->status == 'U') {
+        fprintf (out, "%s* Unmerged path %s\n", options->line_prefix, entry->path);
+        return 0;
+    }
     if (entry->status == 'T') {
         bgit_diff_entry removed = *entry, added = *entry;
         removed.status = 'D';
@@ -778,6 +782,7 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
         bgit_diffstat_entry *stat = &stats[kept++];
         memset (stat, 0, sizeof *stat);
         stat->entry = &entries[i];
+        if (entries[i].status == 'U') continue;
         if (entries[i].status == 'M' &&
             !strcmp (entries[i].old_sha, entries[i].new_sha))
             continue;                       /* a mode change counts as nothing */
@@ -910,6 +915,7 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
 {
     int found = 0;
     for (size_t i = 0; i < n; i++) {
+        if (entries[i].status == 'U') continue;
         char *old_data = NULL, *new_data = NULL;
         size_t old_len = 0, new_len = 0;
         if (bgit_patch_content (odb, repo, &entries[i], 0, options,
@@ -1054,8 +1060,10 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
     if (layout && layout->count > 0 && (size_t) layout->count < n)
         shown = (size_t) layout->count;
     size_t max_change = 0, max_len = 0, added = 0, removed = 0;
+    int binary = 0;
     for (size_t i = 0; i < n; i++) {
         if (i < shown) {
+            if (stats[i].binary) binary = 1;
             char both[8192];
             const char *name = bgit_stat_name (stats[i].entry, quoted,
                                                sizeof quoted, both,
@@ -1074,6 +1082,7 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
 
     int width = layout && layout->width > 0 ? layout->width : 80;
     int number_width = bgit_decimal_width (max_change);
+    if (binary && number_width < 3) number_width = 3;       /* "Bin" */
     int name_width = layout && layout->name_width > 0 &&
                      (size_t) layout->name_width < max_len
                      ? layout->name_width : (int) max_len;
@@ -1113,6 +1122,10 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
             name = shortened;
         }
         fprintf (out, "%s %-*s |", line_prefix, name_width, name);
+        if (stats[i].entry->status == 'U') {
+            fprintf (out, " %*s\n", number_width, "Unmerged");
+            continue;
+        }
         if (stats[i].binary) {
             fprintf (out, " %*s %zu -> %zu bytes\n", number_width, "Bin",
                      stats[i].removed, stats[i].added);
@@ -1139,7 +1152,9 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
     /* What was left out is one line of its own, as git marks it. */
     if (shown < n) fprintf (out, "%s ...\n", line_prefix);
     fprintf (out, "%s", line_prefix);
-    bgit_stat_summary (out, n, added, removed);
+    size_t unmerged = 0;
+    for (size_t i = 0; i < n; i++) unmerged += stats[i].entry->status == 'U';
+    bgit_stat_summary (out, n - unmerged, added, removed);
 }
 
 void
@@ -1168,7 +1183,9 @@ bgit_shortstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
         removed += stats[i].removed;
     }
     fprintf (out, "%s", line_prefix);
-    bgit_stat_summary (out, n, added, removed);
+    size_t unmerged = 0;
+    for (size_t i = 0; i < n; i++) unmerged += stats[i].entry->status == 'U';
+    bgit_stat_summary (out, n - unmerged, added, removed);
 }
 
 void
@@ -1179,6 +1196,7 @@ bgit_diff_summary (FILE *out, const bgit_diff_entry *entries, size_t n,
     for (size_t i = 0; i < n; i++) {
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);
+        if (entries[i].status == 'U') continue;
         if (entries[i].status == 'R')
             fprintf (out, "%s rename %s => %s (%d%%)\n", line_prefix,
                      entries[i].from, name, entries[i].score * 100 / 60000);

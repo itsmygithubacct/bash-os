@@ -223,6 +223,13 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git` keeps changes that are not committed. Before, `git checkout BRANCH`, `git switch`, a fast-forward merge, `git pull` and `git rebase` threw away staged changes without a word, and unstaged ones in files that both commits have in the same form; `git merge` and `git am` put staged changes into their commit; `git merge --abort` and `git am --abort` threw away other edits; and `git checkout -b NAME` moved a branch that existed. Now they carry the changes over or refuse, as git does.
+- `git rebase` of more than 128 commits keeps all of them; it dropped the newest without a word.
+- `git reset` ends a merge that is under way, so that the next commit is not a merge, and has `--merge` and `--keep`. Merge, rebase and reset write `ORIG_HEAD`.
+- `git status` has `--long`, `-v`, `-vv`, `--show-stash`, `--no-ahead-behind`, `--column`, `--ignored=MODE`, `--ignore-submodules`, `--find-renames`, paths, a bare `-u`, the settings under `status.` and colours.
+- `git ls-files` has all options of git but `--recurse-submodules`, `git rev-parse` all but `--parseopt` and `--bisect`. Revisions may be `:/TEXT`, `REV^{/TEXT}`, `:PATH`, `:N:PATH` and `BRANCH@{upstream}`.
+- Paths given to `git` may be patterns and may begin with `:!`, `:/`, `:(glob)`, `:(icase)` and so on. `git add`, `branch`, `commit`, `for-each-ref`, `ls-files`, `status` and `tag` take shortened long options.
+- `git diff` names the paths of a merge that is not concluded.
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.
 - `make` sees the environment: variables set for it alone (`CC=clang make`) and exported ones. With `-s` it no longer reports ignored errors.
 - `bc` adds up tens of thousands of terms and lets functions call themselves as often.

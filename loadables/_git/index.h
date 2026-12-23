@@ -138,9 +138,12 @@ int bgit_index_info_line_to_entry (char *line, bgit_index_entry *out,
 
 /* Release the verified-checksum snapshot held between calls. */
 /* The object ids an index keeps for a conflict that has been resolved, in
-   its resolve-undo extension, as 40 hex digits plus NUL. What fsck counts
+   its resolve-undo extension: whole, with mode and stage, or the ids alone as
+   40 hex digits plus NUL. What fsck counts
    as held so a resolved conflict's sides are not called lost. Caller frees
    *out. Returns 0, or -1. Silent. */
+int bgit_index_undo_entries (const char *path, bgit_index_entry **out,
+                             size_t *n);
 int bgit_index_resolve_undo (const char *path, char (**out)[41], size_t *n);
 
 /* The trees an index has already worked out for the paths it holds, in its

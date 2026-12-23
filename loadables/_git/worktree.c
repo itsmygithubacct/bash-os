@@ -144,6 +144,8 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
                        const bgit_index_entry *entry, const struct stat *st)
 {
     (void) odb;
+    /* Told to take it as it stands, or to do without it. */
+    if ((entry->flags & 0x8000) || (entry->flags2 & 0x4000)) return 1;
     /* A submodule is a commit id, not a file: what the repository over
        there has checked out is what it is held against, and the directory
        itself is never read. One that was never cloned has nothing to say,
@@ -452,6 +454,15 @@ bgit_index_covers (const bgit_index_entry *index, size_t n, const char *path,
     return at < n && !strncmp (index[at].path, under, len + 1);
 }
 
+/* Does the index hold this directory whole, as a submodule? */
+static int
+bgit_index_links (const bgit_index_entry *index, size_t n, const char *path,
+                  int sorted)
+{
+    const bgit_index_entry *entry = bgit_entry_find (index, n, path, sorted);
+    return entry && entry->mode == 0160000;
+}
+
 /* Does this directory hold anything git would report? An empty one, or one
    holding only ignored files, is not mentioned at all. */
 static int
@@ -513,7 +524,8 @@ struct bgit_others_ctx {
     size_t n_index;
     int index_sorted;
     bgit_ignore *ignore;
-    int directory, exclude, only_ignored;
+    int directory;              /* 2: but not one with nothing in it */
+    int only_ignored;
     /* The ignored directory being listed from, so that what is under it is
        known to be ignored too however it is named. */
     char ignored_root[4096];
@@ -555,12 +567,11 @@ bgit_others_visit (void *vctx, const char *path, int is_dir,
     int within = bgit_path_under (path, ctx->ignored_root);
     if (!within) *ctx->ignored_root = '\0';
     const bgit_ignore_rule *rule = NULL;
-    int ignored = within || (ctx->exclude &&
-                             bgit_ignore_match (ctx->ignore, path, is_dir,
-                                                &rule));
+    int ignored = within ||
+                  bgit_ignore_match (ctx->ignore, path, is_dir, &rule);
     if (is_dir) {
-        if (bgit_index_covers (ctx->index, ctx->n_index, path, 0,
-                               ctx->index_sorted))
+        if (bgit_index_links (ctx->index, ctx->n_index, path,
+                              ctx->index_sorted))
             return 1;        /* the index holds it whole: a submodule */
         /* A directory can hold rules of its own, and they decide what is
            under it. */
@@ -582,15 +593,17 @@ bgit_others_visit (void *vctx, const char *path, int is_dir,
                alone is named as well, where whole directories are named. */
             if (ctx->directory &&
                 bgit_dir_has_entries (ctx->repo, path) &&
-                !bgit_dir_has_content (ctx->repo,
-                                       ctx->exclude ? ctx->ignore : NULL, path) &&
+                !bgit_dir_has_content (ctx->repo, ctx->ignore, path) &&
                 bgit_others_add (ctx, path, 1) < 0)
                 return -1;
             return 0;
         }
         if (!ctx->directory) return 0;
         /* ls-files names every directory the index does not reach into,
-           an empty one included — it is status that leaves those out. */
+           an empty one included, unless it was told not to. */
+        if (ctx->directory == 2 &&
+            !bgit_dir_has_content (ctx->repo, ctx->ignore, path))
+            return 1;
         return bgit_others_add (ctx, path, 1) < 0 ? -1 : 1;
     }
     if (bgit_index_covers (ctx->index, ctx->n_index, path, 0, ctx->index_sorted))
@@ -600,27 +613,23 @@ bgit_others_visit (void *vctx, const char *path, int is_dir,
 }
 
 int
-bgit_worktree_others (const bgit_repo *repo, const bgit_config *cfg,
+bgit_worktree_others (const bgit_repo *repo, bgit_ignore *ignore,
                       const bgit_index_entry *index, size_t n_index,
-                      int directory, int exclude, int only_ignored,
+                      int directory, int only_ignored,
                       char ***out, size_t *n_out)
 {
     *out = NULL;
     *n_out = 0;
-    bgit_ignore ignore;
-    if (bgit_ignore_load (&ignore, repo, cfg) < 0) return -1;
     struct bgit_others_ctx ctx;
     memset (&ctx, 0, sizeof ctx);
     ctx.repo = repo;
     ctx.index = index;
     ctx.n_index = n_index;
     ctx.index_sorted = bgit_entries_sorted (index, n_index);
-    ctx.ignore = &ignore;
+    ctx.ignore = ignore;
     ctx.directory = directory;
-    ctx.exclude = exclude;
     ctx.only_ignored = only_ignored;
     int rc = bgit_worktree_walk (repo, bgit_others_visit, &ctx);
-    bgit_ignore_release (&ignore);
     if (rc < 0) {
         bgit_others_free (ctx.paths, ctx.n);
         return -1;
@@ -650,8 +659,10 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
 
     /* What the index holds is neither untracked nor ignored, whatever the
        rules say about the name. */
-    if (bgit_index_covers (ctx->index, ctx->n_index, path, 0,
-                           ctx->index_sorted))
+    if (is_dir ? bgit_index_links (ctx->index, ctx->n_index, path,
+                                   ctx->index_sorted)
+               : bgit_index_covers (ctx->index, ctx->n_index, path, 0,
+                                    ctx->index_sorted))
         return is_dir ? 1 : 0;       /* a submodule, or a tracked file */
     if (is_dir) {
         /* A directory can hold rules of its own, and they decide what is
@@ -660,6 +671,11 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
         if (bgit_index_covers (ctx->index, ctx->n_index, path, 1,
                                ctx->index_sorted))
             return 0;                /* tracked files inside: go on down */
+        /* A directory where a file was is not named, only what is in it. */
+        if (!ctx->untracked_all &&
+            bgit_index_covers (ctx->index, ctx->n_index, path, 0,
+                               ctx->index_sorted))
+            return 1;
     }
     const bgit_ignore_rule *rule = NULL;
     int ignored = bgit_ignore_match (ctx->ignore, path, is_dir, &rule);
@@ -667,7 +683,7 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
         if (!ctx->want_ignored) return 1;
         /* With every untracked file named one by one, the ignored ones are
            named that way too. */
-        if (is_dir && ctx->untracked_all) return 0;
+        if (is_dir && ctx->untracked_all && ctx->want_ignored < 2) return 0;
         if (!is_dir || bgit_dir_has_content (ctx->repo, NULL, path)) {
             char name[4096];
             snprintf (name, sizeof name, "%s%s", path, is_dir ? "/" : "");
@@ -683,7 +699,7 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
                names the directory for them, and says nothing of an empty
                one. */
             if (!ctx->want_ignored) return 1;
-            if (ctx->untracked_all) return 0;
+            if (ctx->untracked_all || ctx->want_ignored > 1) return 0;
             if (bgit_dir_has_content (ctx->repo, NULL, path)) {
                 char name[4096];
                 snprintf (name, sizeof name, "%s/", path);
@@ -791,7 +807,7 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         if (!entry) goto oom;
         entry->head_mode = head[i].mode;
         bgit_sha_to_hex (head[i].sha, entry->head_sha);
-        if (!staged) {
+        if (!staged || (staged->flags2 & 0x2000)) {
             entry->staged = 'D';
             continue;
         }
@@ -805,7 +821,9 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     }
     for (size_t j = 0; j < n_index; j++) {
         if ((index[j].flags >> 12) & 3) continue;
-        if (bgit_entry_find (head, n_head, index[j].path, head_sorted))
+        /* A path that is only meant to be added is not staged yet. */
+        if (bgit_entry_find (head, n_head, index[j].path, head_sorted) ||
+            (index[j].flags2 & 0x2000))
             continue;
         bgit_status_entry *entry = bgit_status_at (&build, index[j].path);
         if (!entry) goto oom;
@@ -828,7 +846,8 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
             bgit_status_entry *gone = &build.entries[j];
             if (gone->staged != 'D' || gone->renamed_from) continue;
             int score = bgit_similarity (odb, gone->head_sha, added->index_sha);
-            if (score < BGIT_RENAME_THRESHOLD || score <= best_score) continue;
+            if (score < (find_renames > 1 ? find_renames
+                                          : BGIT_RENAME_THRESHOLD) || score <= best_score) continue;
             best = gone;
             best_score = score;
             if (score == BGIT_RENAME_MAX_SCORE) break;
@@ -870,10 +889,19 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
             continue;
         struct stat st;
         bgit_status_entry *entry = NULL;
-        if (lstat (full, &st) < 0) {
+        if ((index[j].flags & 0x8000) || (index[j].flags2 & 0x4000)) continue;
+        /* A directory where the file was is no change to the file. */
+        if (lstat (full, &st) < 0 ||
+            (S_ISDIR (st.st_mode) && index[j].mode != 0160000)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;
             entry->unstaged = 'D';
+        } else if (index[j].flags2 & 0x2000) {
+            entry = bgit_status_at (&build, index[j].path);
+            if (!entry) goto oom;
+            entry->worktree_mode = bgit_worktree_mode (&st);
+            entry->unstaged = 'A';
+            continue;
         } else if (!bgit_worktree_matches (odb, full, &index[j], &st)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;

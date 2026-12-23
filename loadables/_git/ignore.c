@@ -84,7 +84,7 @@ bgit_wild (const char *p, const char *s)
 
 static int
 bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
-                  long number, const char *base)
+                  long number, const char *base, int rank)
 {
     char pattern[4096];
     snprintf (pattern, sizeof pattern, "%s", line);
@@ -120,6 +120,7 @@ bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
     rule->source = strdup (source);
     rule->base = strdup (base);
     rule->line = number;
+    rule->rank = rank;
     rule->negated = negated;
     rule->directory_only = directory_only;
     rule->anchored = anchored;
@@ -136,7 +137,7 @@ bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
    its patterns are relative to. */
 static int
 bgit_ignore_read (bgit_ignore *ignore, const char *path, const char *source,
-                  const char *base)
+                  const char *base, int rank)
 {
     FILE *f = fopen (path, "r");
     if (!f) return 1;
@@ -148,7 +149,7 @@ bgit_ignore_read (bgit_ignore *ignore, const char *path, const char *source,
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (!len || line[0] == '#') continue;
-        if (bgit_ignore_push (ignore, line, source, number, base) < 0) {
+        if (bgit_ignore_push (ignore, line, source, number, base, rank) < 0) {
             fclose (f);
             return -1;
         }
@@ -171,29 +172,45 @@ bgit_ignore_load (bgit_ignore *ignore, const bgit_repo *repo,
             snprintf (path, sizeof path, "%s/%s", getenv ("HOME"), excludes + 2);
         else
             snprintf (path, sizeof path, "%s", excludes);
-        bgit_ignore_read (ignore, path, path, "");
+        bgit_ignore_read (ignore, path, path, "", 0);
     }
     char path[4096];
     snprintf (path, sizeof path, "%s/info/exclude", repo->common_dir);
-    bgit_ignore_read (ignore, path, ".git/info/exclude", "");
+    bgit_ignore_read (ignore, path, ".git/info/exclude", "", 0);
+    ignore->per_directory = ".gitignore";
     return bgit_ignore_add_dir (ignore, repo, "");
+}
+
+int
+bgit_ignore_add_pattern (bgit_ignore *ignore, const char *pattern)
+{
+    if (!*pattern || *pattern == '#') return 0;
+    return bgit_ignore_push (ignore, pattern, "--exclude option", 0, "", 2);
+}
+
+int
+bgit_ignore_add_file (bgit_ignore *ignore, const char *path)
+{
+    return bgit_ignore_read (ignore, path, path, "", 0) ? -1 : 0;
 }
 
 int
 bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
                      const char *relative)
 {
-    if (!repo->work_tree) return 0;
+    const char *name = ignore->per_directory;
+    if (!repo->work_tree || !name) return 0;
     char path[4096], source[4096];
     if (relative && *relative) {
-        snprintf (path, sizeof path, "%s/%s/.gitignore", repo->work_tree, relative);
-        snprintf (source, sizeof source, "%s/.gitignore", relative);
+        snprintf (path, sizeof path, "%s/%s/%s", repo->work_tree, relative,
+                  name);
+        snprintf (source, sizeof source, "%s/%s", relative, name);
     } else {
-        snprintf (path, sizeof path, "%s/.gitignore", repo->work_tree);
-        snprintf (source, sizeof source, ".gitignore");
+        snprintf (path, sizeof path, "%s/%s", repo->work_tree, name);
+        snprintf (source, sizeof source, "%s", name);
     }
     int rc = bgit_ignore_read (ignore, path, source,
-                              relative && *relative ? relative : "");
+                              relative && *relative ? relative : "", 1);
     return rc < 0 ? -1 : 0;
 }
 
@@ -240,7 +257,8 @@ bgit_ignore_last (const bgit_ignore *ignore, const char *path, int is_dir)
 {
     const bgit_ignore_rule *last = NULL;
     for (size_t i = 0; i < ignore->n; i++)
-        if (bgit_ignore_rule_matches (&ignore->rules[i], path, is_dir))
+        if ((!last || ignore->rules[i].rank >= last->rank) &&
+            bgit_ignore_rule_matches (&ignore->rules[i], path, is_dir))
             last = &ignore->rules[i];
     return last;
 }

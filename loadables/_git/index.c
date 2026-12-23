@@ -1393,9 +1393,10 @@ bgit_index_ids_room (char (**ids)[41], size_t n, size_t *cap)
 
 /* The extension holds, for each path whose conflict was resolved, the three
    stage modes as octal text and one object id for every mode that is not
-   zero. Nothing else here reads it; fsck counts those ids as held. */
+   zero. */
 int
-bgit_index_resolve_undo (const char *path, char (**out)[41], size_t *n_out)
+bgit_index_undo_entries (const char *path, bgit_index_entry **out,
+                         size_t *n_out)
 {
     *out = NULL;
     *n_out = 0;
@@ -1403,46 +1404,72 @@ bgit_index_resolve_undo (const char *path, char (**out)[41], size_t *n_out)
     size_t flen = 0, off = 0;
     if (bgit_index_after_entries (path, &buf, &flen, &off) < 0) return -1;
 
-    char (*ids)[41] = NULL;
+    bgit_index_entry *found = NULL;
     size_t n = 0, cap = 0;
     while (off + 8 <= flen - 20) {
         uint32_t size = bgit_be32 (buf, off + 4);
         const unsigned char *body = buf + off + 8;
         if (size > flen - 20 - off - 8) break;
-        if (memcmp (buf + off, "REUC", 4) == 0) {
-            size_t at = 0;
-            while (at < size) {
-                /* the path, then three modes, then an id per mode that is set */
-                const unsigned char *end = memchr (body + at, 0, size - at);
+        size_t at = memcmp (buf + off, "REUC", 4) ? size : 0;
+        while (at < size) {
+            const char *name = (const char *) body + at;
+            const unsigned char *end = memchr (body + at, 0, size - at);
+            if (!end) break;
+            at = (size_t) (end - body) + 1;
+            unsigned long modes[3];
+            int stage;
+            for (stage = 0; stage < 3; stage++) {
+                end = at < size ? memchr (body + at, 0, size - at) : NULL;
                 if (!end) break;
+                modes[stage] = strtoul ((const char *) body + at, NULL, 8);
                 at = (size_t) (end - body) + 1;
-                int set[3] = { 0, 0, 0 };
-                int ok = 1;
-                for (int stage = 0; stage < 3 && ok; stage++) {
-                    end = at < size ? memchr (body + at, 0, size - at) : NULL;
-                    if (!end) { ok = 0; break; }
-                    set[stage] = (end - (body + at)) > 0 && body[at] != '0';
-                    at = (size_t) (end - body) + 1;
+            }
+            if (stage < 3) break;
+            for (stage = 0; stage < 3; stage++) {
+                if (!modes[stage]) continue;
+                if (size - at < 20) { at = size; break; }
+                if (n == cap) {
+                    size_t next = cap ? cap * 2 : 16;
+                    bgit_index_entry *grown = realloc (found, next * sizeof *grown);
+                    if (!grown) goto oom;
+                    found = grown;
+                    cap = next;
                 }
-                if (!ok) break;
-                for (int stage = 0; stage < 3; stage++) {
-                    if (!set[stage]) continue;
-                    if (at + 20 > size) { ok = 0; break; }
-                    if (bgit_index_ids_room (&ids, n, &cap) < 0) {
-                        free (ids);
-                        free (buf);
-                        return -1;
-                    }
-                    bgit_sha_to_hex (body + at, ids[n]);
-                    n++;
-                    at += 20;
-                }
-                if (!ok) break;
+                memset (&found[n], 0, sizeof *found);
+                found[n].mode = (uint32_t) modes[stage];
+                found[n].flags = (uint16_t) ((stage + 1) << 12);
+                memcpy (found[n].sha, body + at, 20);
+                if (!(found[n].path = strdup (name))) goto oom;
+                n++;
+                at += 20;
             }
         }
         off += 8 + size;
     }
     free (buf);
+    *out = found;
+    *n_out = n;
+    return 0;
+oom:
+    bgit_index_free_entries (found, n);
+    free (buf);
+    return -1;
+}
+
+/* The ids alone, which fsck counts as held. */
+int
+bgit_index_resolve_undo (const char *path, char (**out)[41], size_t *n_out)
+{
+    bgit_index_entry *entries = NULL;
+    size_t n = 0;
+    *out = NULL;
+    *n_out = 0;
+    if (bgit_index_undo_entries (path, &entries, &n) < 0) return -1;
+    char (*ids)[41] = malloc ((n ? n : 1) * sizeof *ids);
+    for (size_t i = 0; ids && i < n; i++)
+        bgit_sha_to_hex (entries[i].sha, ids[i]);
+    bgit_index_free_entries (entries, n);
+    if (!ids) return -1;
     *out = ids;
     *n_out = n;
     return 0;

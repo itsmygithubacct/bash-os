@@ -19,8 +19,11 @@ at what changed, branching, switching, restoring and tagging.
 git add          [-A | -u] [-n] [-f] [--] [<pathspec>...]
 git commit       [-a] [-m <message>] [-F <file>] [--amend] [--allow-empty]
                  [-e | --no-edit] [-q] [-S[<key>]] [--no-gpg-sign]
-git status       [-s | --short | --porcelain[=<version>]] [-b] [-u<mode>]
-                 [--ignored] [-z]
+git status       [-s | --short | --long | --porcelain[=<version>]] [-b]
+                 [--show-stash] [--[no-]ahead-behind] [-v]... [-u[<mode>]]
+                 [--ignored[=<mode>]] [--ignore-submodules[=<when>]]
+                 [--no-renames | --find-renames[=<n>]] [--column[=<options>]]
+                 [-z] [--] [<path>...]
 git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat[=<width>[,<name>[,<count>]]]] [--numstat]
                  [--shortstat] [--summary]
@@ -89,9 +92,11 @@ git branch       [-v | -vv] [-a | -r] [--show-current]
                  [--list [<pattern>...]] [<name> [<start>]]
                  | (-d | -D) <name> | (-m | -M) <old> <new>
 git switch       [-q] [-c <new>] [--detach] <branch>
-git checkout     [-q] [-b <new>] <branch> | [--] <path>...
+git checkout     [-q] [-f] [(-b | -B) <new>] [--detach] <branch>
+                 | [--] <path>...
 git restore      [--staged] [--worktree] [--source=<tree>] [--] <path>...
-git reset        [-q] [--soft | --mixed | --hard] [<commit>] [--] [<path>...]
+git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
+                 [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
 git mv           [-v] [-f] [-k] [-n] <source>... <destination>
 git clean        [-d] [-f] [-n] [-q] [-x | -X] [--] [<path>...]
@@ -147,12 +152,19 @@ git tag          [-a] [-s] [-u <key>] [-m <message>] [-f] [<name>
                  [--no-merged <commit>] [--points-at <object>]
                  [--sort=<key>] [<pattern>]
 git init         [-q] [--bare] [-b <branch>] [<directory>]
-git rev-parse    [--git-dir] [--absolute-git-dir] [--show-toplevel]
-                 [--show-prefix]
-                 [--is-inside-work-tree] [--is-bare-repository]
-                 [--abbrev-ref] [--short[=N]] [--symbolic-full-name]
-                 [--all] [--branches] [--tags] [--remotes]
-                 [--verify] [-q] <rev>...
+git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
+                 [--git-path <path>] [--show-toplevel] [--show-prefix]
+                 [--show-cdup] [--path-format=(absolute | relative)]
+                 [--is-inside-git-dir] [--is-inside-work-tree]
+                 [--is-bare-repository] [--is-shallow-repository]
+                 [--abbrev-ref[=(strict | loose)]] [--short[=N]]
+                 [--symbolic] [--symbolic-full-name] [--not]
+                 [--all] [--branches[=<pattern>]] [--tags[=<pattern>]]
+                 [--remotes[=<pattern>]] [--glob=<pattern>]
+                 [--exclude=<pattern>] [--since=<date>] [--until=<date>]
+                 [--revs-only] [--no-revs] [--flags] [--no-flags]
+                 [--default <rev>] [--sq] [--verify] [-q] <rev>...
+git rev-parse    --sq-quote [<word>...]
 git cat-file     (-t | -s | -e | -p | <type>) <object>
 git cat-file     (--batch | --batch-check) [--batch-all-objects] [--unordered]
 git hash-object  [-t <type>] [-w] [--stdin | --stdin-paths] [<file>...]
@@ -171,9 +183,12 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--cacheinfo <mode>,<object>,<path>]
                  [--index-info] [--] [<file>...]
-git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-t] [-s] [-z]
-                 [--directory] [--exclude-standard] [--full-name]
-                 [--] [<file>...]
+git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
+                 [--eol] [--directory] [--no-empty-directory] [--deduplicate]
+                 [-x <pattern>] [-X <file>] [--exclude-per-directory=<file>]
+                 [--exclude-standard] [--error-unmatch] [--with-tree=<tree>]
+                 [--resolve-undo] [--full-name] [--abbrev[=<n>]]
+                 [--format=<format>] [--] [<file>...]
 git write-tree
 git read-tree    <tree-ish>
 git commit-tree  <tree> [(-p <parent>)...] [(-m <message>)...] [-F <file>]
@@ -1352,6 +1367,30 @@ index altogether: that is how a file that was only just added is taken
 back out. A pathspec that names nothing is quietly nothing to reset,
 where `restore` and `checkout -- <path>` say `error: pathspec '<path>'
 did not match any file(s) known to git` and leave with 1.
+
+## Changes that are not committed
+
+A command that moves the branch — `checkout`, `switch`, a fast-forward,
+`pull`, `cherry-pick` onto its own parent, `reset --keep` — compares three
+things for every path: the commit it leaves, the index, and the commit it
+goes to. Where the two commits agree, whatever was staged or edited is
+carried over; where they differ, a path that was touched stops the whole
+move, before anything is written, and every such path is named, untracked
+files and directories with untracked files in them each under their own
+heading. An ignored file gives way. `merge` wants an index without staged
+changes unless it only moves forward, `rebase` wants no changes at all, and
+`am` refuses staged ones. `merge --abort`, `am --abort` and `reset --merge`
+put back what the merge or the patch touched and leave the rest as it was
+edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
+and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
+reset.
+
+## Pathspecs
+
+A path on the command line may be a pattern, where `*` also stands for `/`,
+and may begin with git's magic: `:(top)` or `:/`, `:(exclude)`, `:!` or `:^`,
+`:(icase)`, `:(literal)` and `:(glob)`, several of them in one pair of
+parentheses. `:(attr:...)` is refused by name.
 
 ## Statuses and messages
 

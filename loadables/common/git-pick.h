@@ -535,16 +535,7 @@ static int
 git_pick_forward (git_context *ctx, struct git_state *state, const char *target,
                   const char *tree)
 {
-    char *lost = NULL;
-    int rc = bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index,
-                                 &state->n_index, 0, &lost);
-    if (rc) {
-        git_pick_error ("Your local changes to the following files would be "
-                        "overwritten by merge:\n\t%s\nPlease commit your changes or "
-                        "stash them before you merge.\nAborting", lost ? lost : "");
-        free (lost);
-        return -1;
-    }
+    if (git_move_to (ctx, state, tree, "merge") != 0) return -1;
     if (git_index_store (ctx, state->index, state->n_index) < 0 ||
         bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", target,
                          state->have_head ? state->head : "",

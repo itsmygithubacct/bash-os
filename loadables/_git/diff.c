@@ -61,10 +61,19 @@ bgit_diff_push (struct bgit_diff_build *build, const char *path, char status,
 }
 
 static int
-bgit_diff_cmp (const void *a, const void *b)
+bgit_diff_path_cmp (const void *a, const void *b)
 {
     return strcmp (((const bgit_diff_entry *) a)->path,
                    ((const bgit_diff_entry *) b)->path);
+}
+
+/* By path, and "not merged" before how the file differs. */
+static int
+bgit_diff_cmp (const void *a, const void *b)
+{
+    const bgit_diff_entry *x = a, *y = b;
+    int order = strcmp (x->path, y->path);
+    return order ? order : (y->status == 'U') - (x->status == 'U');
 }
 
 /* Compare two sorted path lists. */
@@ -141,7 +150,42 @@ bgit_diff_tree_index (bgit_odb *odb, const char *tree,
     bgit_index_entry *old = NULL;
     size_t n_old = 0;
     if (tree && bgit_read_tree (odb, tree, &old, &n_old) < 0) return -1;
-    int rc = bgit_diff_entries (old, n_old, index, n_index, out, n_out);
+    /* A path with several stages is one path that is not merged; an entry
+       that only means to add a file has nothing staged yet. */
+    bgit_index_entry *settled = malloc ((n_index + 1) * sizeof *settled);
+    struct bgit_diff_build unmerged;
+    memset (&unmerged, 0, sizeof unmerged);
+    size_t n = 0, kept = 0;
+    int rc = settled ? 0 : -1;
+    for (size_t i = 0; i < n_index && !rc; i++) {
+        if (index[i].flags2 & 0x2000) continue;
+        if (!((index[i].flags >> 12) & 3)) { settled[n++] = index[i]; continue; }
+        if (unmerged.n && !strcmp (unmerged.entries[unmerged.n - 1].path, index[i].path))
+            continue;
+        rc = bgit_diff_push (&unmerged, index[i].path, 'U', 0, NULL, 0, NULL);
+    }
+    if (!rc) rc = bgit_diff_entries (old, n_old, settled, n, out, n_out);
+    if (!rc && unmerged.n) {
+        /* What HEAD has of such a path is no deletion. */
+        for (size_t i = 0; i < *n_out; i++) {
+            bgit_diff_entry *found = bsearch (&(*out)[i], unmerged.entries, unmerged.n,
+                                              sizeof *found, bgit_diff_path_cmp);
+            if (!found) { (*out)[kept++] = (*out)[i]; continue; }
+            found->old_mode = (*out)[i].old_mode;
+            memcpy (found->old_sha, (*out)[i].old_sha, sizeof found->old_sha);
+            free ((*out)[i].path);
+        }
+        bgit_diff_entry *grown = realloc (*out, (kept + unmerged.n) * sizeof *grown);
+        if (grown) {
+            *out = grown;
+            memcpy (grown + kept, unmerged.entries, unmerged.n * sizeof *grown);
+            *n_out = kept + unmerged.n;
+            qsort (grown, *n_out, sizeof *grown, bgit_diff_cmp);
+            unmerged.n = 0;
+        } else rc = -1;
+    }
+    bgit_diff_free (unmerged.entries, unmerged.n);
+    free (settled);
     bgit_index_free_entries (old, n_old);
     return rc;
 }
@@ -161,13 +205,26 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
         char old_hex[41];
         bgit_sha_to_hex (index[i].sha, old_hex);
         struct stat st;
-        if (lstat (full, &st) < 0) {
+        /* A path that is not merged says so, and then how the file differs
+           from the side that was here before. */
+        int stage = (index[i].flags >> 12) & 3;
+        if (stage && (!i || strcmp (index[i - 1].path, index[i].path)) &&
+            bgit_diff_push (&build, index[i].path, 'U', 0, NULL,
+                            lstat (full, &st) < 0 ? 0 : bgit_worktree_mode (&st),
+                            NULL) < 0)
+            goto oom;
+        if (stage && stage != 2) continue;
+        if ((index[i].flags & 0x8000) || (index[i].flags2 & 0x4000)) continue;
+        /* A directory where the file was is no change to the file. */
+        if (lstat (full, &st) < 0 ||
+            (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
             if (bgit_diff_push (&build, index[i].path, 'D', index[i].mode,
                                 old_hex, 0, NULL) < 0)
                 goto oom;
             continue;
         }
-        if (bgit_worktree_matches (odb, full, &index[i], &st)) continue;
+        int added = (index[i].flags2 & 0x2000) != 0;
+        if (!added && bgit_worktree_matches (odb, full, &index[i], &st)) continue;
         /* A submodule differs by what it has checked out, and is named by
            that rather than by anything read out of the directory. */
         if (index[i].mode == 0160000) {
@@ -197,7 +254,9 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
             bgit_write_object (NULL, "blob", content, len, 0, new_hex);
             free (content);
         }
-        if (bgit_diff_push (&build, index[i].path, 'M', index[i].mode, old_hex,
+        if (stage && !strcmp (old_hex, new_hex) && mode == index[i].mode) continue;
+        if (bgit_diff_push (&build, index[i].path, added ? 'A' : 'M',
+                            added ? 0 : index[i].mode, added ? NULL : old_hex,
                             mode, new_hex[0] ? new_hex : NULL) < 0)
             goto oom;
     }
@@ -236,7 +295,10 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
                       index[i].path) >= (int) sizeof full)
             continue;
         struct stat st;
-        if (lstat (full, &st) < 0) continue;      /* deleted: not in the tree */
+        if (n && !strcmp (entries[n - 1].path, index[i].path)) continue;
+        if (lstat (full, &st) < 0 ||
+            (S_ISDIR (st.st_mode) && index[i].mode != 0160000))
+            continue;                             /* deleted: not in the tree */
         bgit_index_entry *entry = &entries[n];
         memset (entry, 0, sizeof *entry);
         entry->path = strdup (index[i].path);
