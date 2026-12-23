@@ -59,6 +59,8 @@ All notable changes to bash-os are recorded here. Versions follow
   directory of one submodule into that of another (names like `x` and `x/hooks`).
 - `fsck -p` and `fsck -y` looked only at the superblock and could mark a damaged ext2, ext3 or ext4 filesystem as clean.
   Check a filesystem treated that way again with `e2fsck -f` of e2fsprogs.
+- `git checkout`, `merge`, `cherry-pick`, `rebase` and `stash` look at a file once more right before they replace or remove it. One that was changed
+  in the meantime, by an editor or by a filter, stays as it is, with a warning, where Debian's Git overwrites it without a word.
 
 ### New
 

@@ -14488,7 +14488,7 @@ have_it:
                     entry.flags = (uint16_t) (plen > 0xFFF ? 0xFFF : plen);
                     if (!cached) {
                         struct stat st;
-                        if (lstat (full, &st) == 0) {
+                        if (bgit_checkout_written (full, &st) == 0) {
                             uint32_t mode = entry.mode;
                             bgit_index_entry_set_stat (&entry, &st);
                             entry.mode = mode;
@@ -20858,7 +20858,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
             const bgit_index_entry *held =
                 sides[s].stage ? NULL
                 : git_index_lookup (state->index, state->n_index, path->path);
-            if (written && !sides[s].stage && lstat (full, &st) == 0) {
+            if (written && !sides[s].stage && bgit_checkout_written (full, &st) == 0) {
                 uint32_t mode = entry->mode;
                 bgit_index_entry_set_stat (entry, &st);
                 entry->mode = mode;
@@ -20874,6 +20874,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
             n_entries++;
         }
     }
+    bgit_checkout_forget ();
     /* A path only marked for adding is no part of any side, and stays. */
     for (size_t i = 0; i < state->n_index; i++) {
         bgit_index_entry marked = state->index[i];
