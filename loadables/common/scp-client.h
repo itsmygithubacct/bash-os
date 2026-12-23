@@ -19,7 +19,7 @@ static struct {
 static int
 sn_flags (void)
 {
-    return (sn.preserve ? SF_PRESERVE : 0) | SF_IN_PLACE | SF_FOLLOW;
+    return (sn.preserve ? SF_PRESERVE : 0) | SF_FOLLOW;
 }
 
 static void

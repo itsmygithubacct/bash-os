@@ -1201,9 +1201,14 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
     status = sf_stream (c, &handle, from, size, &s, &end);
     sf_bar_stop ();
     int bad = 0;
-    /* When nothing came for an error, the file here stays as it was. */
-    if ((end > from || !(status || s.error || sf_interrupted)) && !fstat (s.fd, &st) && S_ISREG (st.st_mode)
-        && ftruncate (s.fd, end) < 0)
+    /* When nothing came for an error, the file here stays as it was, and also
+       when it was not all of it and this may be the source itself. */
+    int cut = !fstat (s.fd, &st) && S_ISREG (st.st_mode) && (uint64_t) st.st_size > end;
+    if (cut && (status || s.error || sf_interrupted)) {
+        struct sf_attr here = sf_attr_of (&st);
+        cut = end > from && !sf_same_there (c, remote, &here);
+    }
+    if (cut && ftruncate (s.fd, end) < 0)
         sf_say ("local ftruncate \"%s\": %s", local, strerror (errno));
     if (status) {
         sf_say ("read remote \"%s\" : %s", remote, sf_error (status));
@@ -1311,7 +1316,7 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         close (fd);
         return -1;
     }
-    int waiting = 0, error = 0;
+    int waiting = 0, error = 0, itself = 0;
     sf_bar_start (local, at, st.st_size);
     for (; !status && !sf_interrupted; n = pread (fd, data, c->write_size, at)) {
         if (n < 0 && errno == EINTR)
@@ -1340,11 +1345,18 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         sf_say ("write remote \"%s\": %s", remote, sf_error (status));
         bad = 1;
     }
+    /* The file there was written over in place and may have been longer. When
+       this was not all, and it can be the source itself, it stays. */
+    if (bad && how & SF_IN_PLACE && !fstat (fd, &st)) {
+        struct sf_attr here = sf_attr_of (&st);
+        itself = sf_same_there (c, remote, &here);
+    }
     close (fd);
-    /* The file there was written over in place and may have been longer. */
-    if (how & SF_IN_PLACE) {
+    if (how & SF_IN_PLACE && !itself) {
         struct sf_attr cut = { .flags = SF_HAS_SIZE, .size = at };
-        if (sf_set_handle (c, &handle, &cut))
+        /* A device there cannot be cut, and has nothing left of before. */
+        if (sf_set_handle (c, &handle, &cut)
+            && (sf_look (c, SF_STAT, remote, &there, 1) || (there.flags & SF_HAS_SIZE && there.size > at)))
             bad = 1;
     }
     if (how & SF_PRESERVE)

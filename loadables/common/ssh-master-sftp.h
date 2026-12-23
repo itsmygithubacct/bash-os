@@ -7,8 +7,9 @@
 #define BASHOS_SSH_MASTER_SFTP_H
 
 enum { MS_INIT = 1, MS_VERSION, MS_OPEN, MS_CLOSE, MS_READ, MS_WRITE,
-       MS_FSTAT = 8, MS_FSETSTAT = 10, MS_STATUS = 101, MS_HANDLE, MS_DATA, MS_ATTRS = 105 };
-enum { MS_FOR_READ = 1, MS_FOR_WRITE = 2, MS_CREATE = 8, MS_HAS_SIZE = 1, MS_HAS_MODE = 4 };
+       MS_FSTAT = 8, MS_FSETSTAT = 10, MS_STAT = 17, MS_STATUS = 101, MS_HANDLE, MS_DATA, MS_ATTRS = 105 };
+enum { MS_FOR_READ = 1, MS_FOR_WRITE = 2, MS_CREATE = 8, MS_TRUNCATE = 16,
+       MS_HAS_SIZE = 1, MS_HAS_OWNER = 2, MS_HAS_MODE = 4, MS_HAS_TIMES = 8 };
 enum { MS_PIECE = 32768, MS_AT_ONCE = 16, MS_MOST = 256 * 1024 };
 
 typedef struct {
@@ -145,12 +146,10 @@ static int ms_close (ms_talk *t, const char *name)
   return ms_status (t, type, p, n, name) ? -1 : 0;
 }
 
-/* Begin the talk and open the file REMOTE. */
-static int ms_open (ms_talk *t, const char *path, const char *remote, unsigned flags, unsigned mode)
+static int ms_begin (ms_talk *t, const char *path)
 {
   static const char hello[] = { 0, 0, 0, 5, MS_INIT, 0, 0, 0, 3 };
-  blob b = { 0 };
-  int bad = 0, type;
+  int type;
   size_t n;
   const char *p;
   t->fd = libssh_connect_unix (path);
@@ -167,6 +166,39 @@ static int ms_open (ms_talk *t, const char *path, const char *remote, unsigned f
   if (!(p = ms_answer (t, &type, &n))) return -1;
   if (type != MS_VERSION || ms_read_number (p, 4) < 3)
     return ms_fail (t, "", "the server does not know version 3");
+  return 0;
+}
+
+/* What is known of a file, by its name (MS_STAT) or the handle (MS_FSTAT).
+   -1 only when the connection is no good. */
+static int ms_look (ms_talk *t, int by, const char *name, bssh_file *f)
+{
+  blob b = { 0 };
+  int bad = 0, type;
+  size_t n;
+  const char *p;
+  memset (f, 0, sizeof *f);
+  if (by == MS_STAT) ms_data (&b, name, strlen (name), &bad);
+  else ms_data (&b, t->handle, t->handle_n, &bad);
+  if (ms_send (t, by, t->id++, &b, bad) < 0 || !(p = ms_answer (t, &type, &n)))
+    return -1;
+  if (type != MS_ATTRS || n < 8 + 28) return 0;
+  uint32_t all = MS_HAS_SIZE | MS_HAS_OWNER | MS_HAS_MODE | MS_HAS_TIMES;
+  f->known = (ms_read_number (p + 4, 4) & all) == all;
+  f->size = ms_read_number (p + 8, 8);
+  f->uid = (uint32_t) ms_read_number (p + 16, 4);
+  f->gid = (uint32_t) ms_read_number (p + 20, 4);
+  f->mode = (uint32_t) ms_read_number (p + 24, 4);
+  f->mtime = (uint32_t) ms_read_number (p + 32, 4);
+  return 0;
+}
+
+static int ms_open (ms_talk *t, const char *remote, unsigned flags, unsigned mode)
+{
+  blob b = { 0 };
+  int bad = 0, type;
+  size_t n;
+  const char *p;
   ms_data (&b, remote, strlen (remote), &bad);
   ms_number (&b, flags, 4, &bad);
   ms_number (&b, flags & MS_CREATE ? MS_HAS_MODE : 0, 4, &bad);
@@ -182,20 +214,17 @@ static int ms_open (ms_talk *t, const char *path, const char *remote, unsigned f
   return 0;
 }
 
-/* The file was written over in its place, as the source may be the same one,
-   and has SIZE bytes now: take away what it had after them. */
+/* The file was written over in its place and has SIZE bytes now: take away
+   what it had after them. */
 static int ms_cut (ms_talk *t, const char *name, uint64_t size)
 {
   blob b = { 0 };
   int bad = 0, type;
   size_t n;
   const char *p;
-  ms_data (&b, t->handle, t->handle_n, &bad);
-  if (ms_send (t, MS_FSTAT, t->id++, &b, bad) < 0 || !(p = ms_answer (t, &type, &n)))
-    return -1;
-  if (type == MS_ATTRS && n >= 16 && ms_read_number (p + 4, 4) & MS_HAS_SIZE
-      && ms_read_number (p + 8, 8) <= size)
-    return 0;
+  bssh_file f;
+  if (ms_look (t, MS_FSTAT, name, &f) < 0) return -1;
+  if (f.known && f.size <= size) return 0;
   ms_data (&b, t->handle, t->handle_n, &bad);
   ms_number (&b, MS_HAS_SIZE, 4, &bad);
   ms_number (&b, size, 8, &bad);
@@ -216,7 +245,9 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
   ms_talk t = { .fd = -1, .what = "sftp put" };
   char buf[MS_PIECE];
   uint64_t at = 0;
-  int waiting = 0, rc = 0, end = 0, type;
+  int waiting = 0, rc = 0, end = 0, itself = 0, type;
+  struct stat st;
+  bssh_file there;
   int lfd = open (local, O_RDONLY | O_CLOEXEC);
   if (lfd < 0)
     {
@@ -225,10 +256,15 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
     }
   /* Only a file that can be read replaces the one there. */
   ssize_t r = bssh_first_read (lfd, buf, sizeof buf);
-  if (r < 0)
+  if (r < 0 || fstat (lfd, &st) < 0)
     rc = ms_fail (&t, local, strerror (errno));
-  else if (ms_open (&t, path, remote, MS_FOR_WRITE | MS_CREATE, mode) < 0)
+  else if (ms_begin (&t, path) < 0 || ms_look (&t, MS_STAT, remote, &there) < 0)
     rc = -1;
+  else
+    {
+      itself = bssh_same_file (&st, &there);
+      rc = ms_open (&t, remote, MS_FOR_WRITE | MS_CREATE | (itself ? 0 : MS_TRUNCATE), mode);
+    }
   while (rc == 0 && (!end || waiting))
     {
       if (bssh_interrupted ())
@@ -260,7 +296,7 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
           if (!p || ms_status (&t, type, p, n, remote)) rc = ms_fail (&t, remote, "Failure");
         }
     }
-  if (rc == 0) rc = ms_cut (&t, remote, at);
+  if (rc == 0 && itself) rc = ms_cut (&t, remote, at);
   if (rc == 0) rc = ms_close (&t, remote);
   ms_end (&t);
   close (lfd);
@@ -290,7 +326,8 @@ static int bssh_mux_sftp_get (const char *path, const char *remote,
   uint64_t at = 0;
   bssh_target to = { .fd = -1 };
   int end = 0, type;
-  int rc = ms_open (&t, path, remote, MS_FOR_READ, 0);
+  int rc = ms_begin (&t, path) < 0 || ms_open (&t, remote, MS_FOR_READ, 0) < 0
+           || ms_look (&t, MS_FSTAT, remote, &to.from) < 0 ? -1 : 0;
   while (rc == 0 && (!end || asked))
     {
       ms_piece *head = &q[first % MS_AT_ONCE], *one = NULL;
@@ -357,7 +394,7 @@ static int bssh_mux_sftp_get (const char *path, const char *remote,
   if (rc == 0) rc = ms_close (&t, remote);
   if (rc == 0 && bssh_target_write (&to, local, "", 0) < 0)     /* an empty file */
     rc = ms_fail (&t, local, strerror (errno));
-  if (bssh_target_end (&to) < 0 && rc == 0)
+  if (bssh_target_end (&to, rc == 0) < 0 && rc == 0)
     rc = ms_fail (&t, local, strerror (errno));
   ms_end (&t);
   return rc;

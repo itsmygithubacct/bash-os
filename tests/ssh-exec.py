@@ -172,6 +172,44 @@ with tempfile.TemporaryDirectory(prefix='ssh-exec-',
                 else:       # some call it an error; the file is whole in any case
                     check(left == 'old', way, source, status, left, done.stderr)
 
+        # Broken off in the middle: the file is a short one, not the new start
+        # and the old end; a file that is its own source is as it was.
+        BATCH = BATCH.replace('sftp -F', 'sftp -l 40000 -F')
+        BREAKS = {**{way: COPIES[way] for way in COPIES if way.endswith(('master', 'handle'))},
+                  'sftp put': 'echo "put $S $D/T"' + BATCH, 'sftp get': 'echo "get $D/$S T"' + BATCH,
+                  'scp put': 'scp -l 40000 -F "$3/client" "$S" "h:$D/T"',
+                  'scp get': 'scp -l 40000 -F "$3/client" "h:$D/$S" T',
+                  'scp -3': 'scp -3 -l 40000 -F "$3/client" "h:$D/$S" "h:$D/T"'}
+        for number, (way, source) in enumerate((w, s) for w in BREAKS for s in ('new', 'T')):
+            d = tmp/f'break{number}'/'w'
+            d.mkdir(parents=True)
+            for file, word, size in (('new', b'new', 60 << 20), ('T', b'old', 80 << 20)):
+                with open(d/file, 'wb') as f:
+                    f.write(word)
+                    f.truncate(size)
+                    os.pwrite(f.fileno(), word, size - 3)
+            process = start(str(binary), '--noprofile', '--norc', '-c', BREAKS[way], '_', port,
+                            account.pw_name, str(tmp), cwd=d, env={'S': source, 'D': str(d)},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+            deadline = time.monotonic() + 30
+            while source == 'new' and process.poll() is None and time.monotonic() < deadline:
+                with open(d/'T', 'rb') as f:
+                    if f.read(3) == b'new':
+                        break
+            if source == 'T':
+                time.sleep(.2 if way.endswith(('master', 'handle')) else 1)
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGINT if number % 4 < 2 else signal.SIGKILL)
+            process.wait(timeout=30)
+            time.sleep(.2)          # what was on its way there
+            size = (d/'T').stat().st_size
+            with open(d/'T', 'rb') as f:
+                f.seek(max(0, size - 3))
+                end = f.read()
+            check(end != b'old' if source == 'new' else (end == b'old' and size == 80 << 20),
+                  way, source, 'broken off', size, end)
+
         def shell(script, *args, to=40, **more):
             script = re.sub(r'\bEXEC\b', way, script)
             return subprocess.run([str(binary), '--noprofile', '--norc', '-c', script, '_', port,
