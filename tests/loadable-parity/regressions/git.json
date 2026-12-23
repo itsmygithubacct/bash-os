@@ -2607,6 +2607,16 @@
       "expected_status": 0,
       "stdout": "## without the list\nerror: could not read 'HOME/r/.git/rebase-merge/git-rebase-todo'.\nWhat is left to do is not known. 'git rebase --abort' brings back the state before the rebase.\nerror: could not read 'HOME/r/.git/rebase-merge/git-rebase-todo'.\nWhat is left to do is not known. 'git rebase --abort' brings back the state before the rebase.\nerror: could not read 'HOME/r/.git/rebase-merge/git-rebase-todo'.\nWhat is left to do is not known. 'git rebase --abort' brings back the state before the rebase.\n= 0\nt4\nt3\nt2\nt1\n## with an empty list\nerror: the todo list is empty, but only 2 of 5 commands of this rebase are done.\nWrite what is left to do with 'git rebase --edit-todo', or 'noop' if that is nothing,\nor bring back the state before the rebase with 'git rebase --abort'.\n= 1\nt4\nt3\nt2\nt1\nopen\n= 0\nt4\nt1\n## with a shorter one\nwarning: the todo list of this rebase is 1 shorter than it was\n= 0\nt4\nt3\nt1\n## without the beginning\nerror: this rebase was ended before it moved anything\n= 1\nt4\nt3\nt2\nt1\nopen\n= 0\nt4\nt3\nt2\nt1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "commit-all-marked-files",
+      "kind": "contract",
+      "purpose": "commit -a takes the new times of a touched file into the index, but not those of one that is marked and so was not compared: its change is seen when the mark goes.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nset +e; set +o pipefail; exec 2>&1\ngit init -q -b main r; cd r; for f in a s t u; do echo one > $f; done; git add a s t u; git commit -qm 1\ngit update-index --assume-unchanged a; git update-index --skip-worktree s\necho two > a; echo two > s; touch -d '1 hour ago' a s t; sleep 3; echo x >> u; git commit -qam 2; git diff-tree -r --name-only HEAD~1 HEAD\ngit update-index --no-assume-unchanged a; git update-index --no-skip-worktree s; git status -s",
+      "expected_status": 0,
+      "stdout": "u\n M a\n M s\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -242,7 +242,7 @@ bgit_put_search (struct bgit_put_work *work, struct bgit_put_held *window,
         against = j;
     }
     if (!delta) return 0;
-    int rc = bgit_deflate (delta, delta_len, &put->made, &put->made_len);
+    int rc = bgit_deflate (delta, delta_len, Z_DEFAULT_COMPRESSION, &put->made, &put->made_len);
     free (delta);
     if (rc < 0) return -1;
     put->how = BGIT_PUT_MADE;
@@ -366,7 +366,7 @@ bgit_put_write (struct bgit_put_work *work, struct bgit_put *put)
         unsigned char *content = NULL, *deflated = NULL;
         size_t len = 0, deflated_len = 0;
         rc = bgit_put_read (work, put, &content, &len);
-        if (!rc) rc = bgit_deflate (content, len, &deflated, &deflated_len);
+        if (!rc) rc = bgit_deflate (content, len, Z_DEFAULT_COMPRESSION, &deflated, &deflated_len);
         if (!rc) rc = bgit_put_header (work, put, 0, len);
         if (!rc) rc = bgit_put_bytes (work, deflated, deflated_len);
         free (content);

@@ -16,6 +16,7 @@
 #ifndef BASH_OS_GIT_ODB_H
 #define BASH_OS_GIT_ODB_H
 
+#include <zlib.h>
 #include <stddef.h>
 #include <sys/types.h>
 #include <stdint.h>
@@ -87,8 +88,9 @@ int bgit_sha1_fd (int fd, unsigned long long n, unsigned char digest[20],
 int bgit_object_id (enum bgit_type type, const unsigned char *content,
                     size_t len, unsigned char digest[20]);
 
-/* Deflate DATA into a malloc'd buffer. Caller frees *out. Silent. */
-int bgit_deflate (const unsigned char *data, size_t n,
+/* Deflate DATA into a malloc'd buffer, with LEVEL as in zlib. Caller frees *out.
+   Silent. */
+int bgit_deflate (const unsigned char *data, size_t n, int level,
                   unsigned char **out, size_t *out_len);
 
 /* Read the loose object SHA (40 hex digits) from one objects directory.
@@ -103,9 +105,14 @@ int bgit_read_loose_at (const char *objects_dir, const char *sha,
    temporary names, and bgit_loose_settle sees all of them onto the disk before
    any gets its own name. That is as safe as one after the other, without the
    wait for each. Until then none of them can be read. Settling returns -1 when
-   an object could not be kept; without a hold it does nothing. */
-void bgit_loose_hold (void);
+   an object could not be kept; without a hold it does nothing. Holding returns
+   whether they were held before. */
+int bgit_loose_hold (void);
 int bgit_loose_settle (void);
+
+/* The same, and the open file WITH, called NAME, is on the disk as well then: an
+   index or a ref, which gets its own name only after this. */
+int bgit_loose_settle_with (int with, const char *name);
 
 /* MODE without what the umask takes away, for a file made by mkstemp. */
 mode_t bgit_file_mode (mode_t mode);

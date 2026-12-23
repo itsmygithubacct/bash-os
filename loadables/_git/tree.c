@@ -170,7 +170,10 @@ bgit_write_tree (bgit_odb *odb, const char *objects_dir,
         }
     }
     size_t pos = 0;
-    return bgit_write_tree_at (odb, objects_dir, entries, n, &pos, "", 0, out);
+    int held = bgit_loose_hold ();
+    int rc = bgit_write_tree_at (odb, objects_dir, entries, n, &pos, "", 0, out);
+    if (!held && bgit_loose_settle () < 0) rc = -1;
+    return rc;
 }
 
 /* The type a tree entry's mode implies. */

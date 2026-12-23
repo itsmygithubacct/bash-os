@@ -483,7 +483,7 @@ bp_unpack_cmd (WORD_LIST *args)
         bgit_sha_to_hex (digest, hex);
         unsigned char *deflated = NULL;
         size_t dlen = 0;
-        if (bgit_deflate (pre, prelen, &deflated, &dlen) < 0) {
+        if (bgit_deflate (pre, prelen, Z_BEST_SPEED, &deflated, &dlen) < 0) {
             free (pre); free (pack); return EXECUTION_FAILURE;
         }
         free (pre);
@@ -592,7 +592,7 @@ bp_create_cmd (WORD_LIST *args)
         }
         unsigned char *zbuf = NULL;
         size_t zlen = 0;
-        if (bgit_deflate (content, clen, &zbuf, &zlen) < 0) {
+        if (bgit_deflate (content, clen, Z_DEFAULT_COMPRESSION, &zbuf, &zlen) < 0) {
             free (content);
             builtin_error ("create: deflate failed for %s", shas[i]);
             free (body); free (shas); free (ents);
