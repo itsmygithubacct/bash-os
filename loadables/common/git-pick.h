@@ -727,6 +727,8 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         goto done;
     }
     status = git_pick_commit (ctx, pick, &state, tree, &message, author, verb);
+    /* It is applied already: the next commit has to know of what. */
+    if (status && !pick->reverting) git_write_state_file (ctx, "CHERRY_PICK_HEAD", id);
 
 done:
     free (message);

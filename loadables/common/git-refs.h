@@ -2007,8 +2007,7 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
         size_t log_len = 0;
         snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, old_ref);
         if (bgit_slurp_file (log_path, &log, &log_len) < 0) log = NULL;
-        if ((there && bgit_ref_delete (&ctx->repo, new_ref, NULL, NULL) < 0) ||
-            (!copy && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0)) {
+        if (!copy && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
             free (log);
             return git_fatal ("branch %s failed", copy ? "copy" : "rename");
         }
@@ -2024,6 +2023,11 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
             }
             free (log);
             return git_fatal ("branch %s failed", copy ? "copy" : "rename");
+        }
+        if (there) {
+            /* The log is the one of the branch that takes the name. */
+            snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
+            unlink (log_path);
         }
         bgit_reflog_append (&ctx->repo, new_ref, id, id, message);
         if (log) {
@@ -2666,7 +2670,7 @@ git_tag_delete (git_context *ctx, const char *const *names, int n)
             status = 1;
             continue;
         }
-        if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return GIT_EXIT_FATAL;
+        if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return 1;
         git_abbrev (ctx, id, 7, shown, sizeof shown);
         printf ("Deleted tag '%s' (was %s)\n", names[i], shown);
     }

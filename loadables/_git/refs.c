@@ -440,6 +440,35 @@ bgit_ref_check_old (const bgit_repo *repo, const char *refname,
     return 0;
 }
 
+/* Lock REFNAME for a change; where HEAD is on it, HEAD first, for its log
+   goes along. */
+static int
+bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit_lock *head)
+{
+    char path[4096], before[4200], lock_path[4200], *target = NULL;
+    memset (lock, 0, sizeof *lock);
+    memset (head, 0, sizeof *head);
+    lock->fd = head->fd = -1;
+    int through = strcmp (refname, "HEAD") &&
+                  bgit_symref_read (repo, "HEAD", &target) == 0 && target &&
+                  !strcmp (target, refname);
+    free (target);
+    snprintf (before, sizeof before, "error: cannot lock ref '%s': ", through ? "HEAD" : refname);
+    for (int i = !through; i < 2; i++) {
+        if (bgit_ref_path (repo, i ? refname : "HEAD", path, sizeof path) < 0) {
+            bgit_lock_rollback (head);
+            return -1;
+        }
+        if (bgit_lock_try (i ? lock : head, path, 100) == 0) continue;
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        bgit_lock_complain (before, lock_path, why);
+        bgit_lock_rollback (head);
+        return -1;
+    }
+    return 0;
+}
+
 int
 bgit_ref_update (const bgit_repo *repo, const char *refname,
                  const char *new_sha, const char *old_sha, const char *message)
@@ -454,20 +483,18 @@ bgit_ref_update (const bgit_repo *repo, const char *refname,
     }
     char current[41] = "";
     int exists = 0;
-    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0)
-        return -1;
-
-    char path[4096];
-    if (bgit_ref_path (repo, refname, path, sizeof path) < 0) return -1;
-    bgit_lock lock;
-    if (bgit_lock_acquire (&lock, path) < 0) return -1;
+    bgit_lock lock, head;
+    if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", new_sha);
-    if (bgit_lock_write (&lock, line, (size_t) len) < 0 ||
+    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
+        bgit_lock_write (&lock, line, (size_t) len) < 0 ||
         bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
+        bgit_lock_rollback (&head);
         return -1;
     }
+    bgit_lock_rollback (&head);
     /* A ref set to what it already held has not moved, and git's log of it
        records moves. HEAD is written elsewhere, where a checkout logs the
        move whether the id changed or not. */
@@ -490,20 +517,16 @@ bgit_ref_set (const bgit_repo *repo, const char *refname, const char *new_sha,
         builtin_error ("invalid object name: %s", new_sha ? new_sha : "");
         return -1;
     }
-    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0)
-        return -1;
-    char path[4096];
-    if (bgit_ref_path (repo, refname, path, sizeof path) < 0) return -1;
-    bgit_lock lock;
-    if (bgit_lock_acquire (&lock, path) < 0) return -1;
+    bgit_lock lock, head;
+    if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", new_sha);
-    if (bgit_lock_write (&lock, line, (size_t) len) < 0 ||
-        bgit_lock_commit (&lock) < 0) {
-        bgit_lock_rollback (&lock);
-        return -1;
-    }
-    return 0;
+    int rc = bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
+             bgit_lock_write (&lock, line, (size_t) len) < 0 ||
+             bgit_lock_commit (&lock) < 0 ? -1 : 0;
+    if (rc) bgit_lock_rollback (&lock);
+    bgit_lock_rollback (&head);
+    return rc;
 }
 
 int
@@ -514,12 +537,11 @@ bgit_symref_write (const bgit_repo *repo, const char *name, const char *target,
         builtin_error ("invalid ref format: %s", target);
         return -1;
     }
-    char path[4096];
-    if (bgit_ref_path (repo, name, path, sizeof path) < 0) return -1;
     char before[41] = "";
+    bgit_lock lock, head;
+    if (bgit_ref_lock (repo, name, &lock, &head) < 0) return -1;
+    bgit_lock_rollback (&head);
     int had = bgit_ref_resolve (repo, name, before, NULL) == 0;
-    bgit_lock lock;
-    if (bgit_lock_acquire (&lock, path) < 0) return -1;
     char line[4200];
     int len = snprintf (line, sizeof line, "ref: %s\n", target);
     if (len < 0 || len >= (int) sizeof line ||
@@ -535,15 +557,19 @@ bgit_symref_write (const bgit_repo *repo, const char *name, const char *target,
                                now_has ? after : NULL, message);
 }
 
-/* Rewrite packed-refs without REFNAME, under its own lock. */
+/* Rewrite packed-refs without REFNAME, LOCK being held for it. */
 static int
-bgit_packed_refs_remove (const bgit_repo *repo, const char *refname)
+bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *lock)
 {
     char path[4096];
     if (snprintf (path, sizeof path, "%s/packed-refs", repo->common_dir) >=
         (int) sizeof path)
         return -1;
     FILE *f = fopen (path, "r");
+    if (!f && errno != ENOENT) {
+        builtin_error ("cannot read %s: %s", path, strerror (errno));
+        return -1;
+    }
     if (!f) return 0;
     char **keep = NULL;
     size_t n = 0, cap = 0;
@@ -577,21 +603,18 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname)
         if (!keep[n]) { fclose (f); goto oom; }
         n++;
     }
+    /* What was read in part only must not take the place of the whole. */
+    int unread = ferror (f);
     fclose (f);
+    if (unread) goto oom;
     if (!dropped) {
         for (size_t i = 0; i < n; i++) free (keep[i]);
         free (keep);
         return 0;
     }
-    bgit_lock lock;
-    if (bgit_lock_acquire (&lock, path) < 0) goto oom;
-    for (size_t i = 0; i < n; i++) {
-        if (bgit_lock_write (&lock, keep[i], strlen (keep[i])) < 0) {
-            bgit_lock_rollback (&lock);
-            goto oom;
-        }
-    }
-    int rc = bgit_lock_commit (&lock);
+    for (size_t i = 0; i < n; i++)
+        if (bgit_lock_write (lock, keep[i], strlen (keep[i])) < 0) goto oom;
+    int rc = bgit_lock_commit (lock);
     for (size_t i = 0; i < n; i++) free (keep[i]);
     free (keep);
     return rc;
@@ -607,20 +630,41 @@ bgit_ref_delete (const bgit_repo *repo, const char *refname,
 {
     char current[41] = "";
     int exists = 0;
-    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0)
+    char path[4096], packed[4096], lock_path[4200];
+    if (bgit_ref_path (repo, refname, path, sizeof path) < 0 ||
+        snprintf (packed, sizeof packed, "%s/packed-refs", repo->common_dir) >=
+        (int) sizeof packed)
         return -1;
+    bgit_lock lock, head, all;
+    memset (&all, 0, sizeof all);
+    all.fd = -1;
+    if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
+    int rc = -1;
+    if (bgit_lock_try (&all, packed, 1000) < 0) {
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", packed);
+        bgit_lock_complain ("error: ", lock_path, why);
+        goto done;
+    }
+    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0) goto done;
     if (!exists) {
         builtin_error ("unable to delete '%s': reference does not exist",
                        refname);
-        return -1;
+        goto done;
     }
-    char path[4096];
-    if (bgit_ref_path (repo, refname, path, sizeof path) < 0) return -1;
+    /* Packed first: a loose ref that stays hides nothing, one that goes
+       first would let an old value show. */
+    if (bgit_packed_refs_remove (repo, refname, &all) < 0) goto done;
     if (unlink (path) < 0 && errno != ENOENT) {
         builtin_error ("cannot remove %s: %s", path, strerror (errno));
-        return -1;
+        goto done;
     }
-    if (bgit_packed_refs_remove (repo, refname) < 0) return -1;
+    rc = 0;
+done:
+    bgit_lock_rollback (&all);
+    bgit_lock_rollback (&lock);
+    bgit_lock_rollback (&head);
+    if (rc) return rc;
     (void) message;   /* a deleted ref's log goes with it */
     char log[4096];
     if (bgit_reflog_path (repo, refname, log, sizeof log) == 0)

@@ -203,6 +203,9 @@ git_merge_forward (git_context *ctx, struct git_state *state,
     git_abbrev (ctx, state->head, 7, old_short, sizeof old_short);
     git_abbrev (ctx, theirs, 7, new_short, sizeof new_short);
     if (!how->quiet) printf ("Updating %s..%s\n", old_short, new_short);
+    git_index_locks = 1;
+    git_index_take (ctx);
+    if (git_index_moved (ctx)) return GIT_EXIT_FATAL;
     int rc = git_move_to (ctx, state, tree, "merge");
     if (rc > 0) return 1;
     if (rc < 0 || git_index_store (ctx, state->index, state->n_index) < 0)
@@ -230,6 +233,9 @@ static int
 git_merge_first (git_context *ctx, struct git_state *state, const char *theirs,
                  const char *tree)
 {
+    git_index_locks = 1;
+    git_index_take (ctx);
+    if (git_index_moved (ctx)) return GIT_EXIT_FATAL;
     int rc = git_move_to (ctx, state, tree, "merge");
     if (rc > 0) return GIT_EXIT_FATAL;
     if (rc < 0 || git_index_store (ctx, state->index, state->n_index) < 0 ||
@@ -288,6 +294,9 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     }
     /* Two branches that have merged each other have more than one base, and
        neither on its own is what the merge should be held against. */
+    git_index_locks = 1;
+    git_index_take (ctx);
+    if (git_index_moved (ctx)) return GIT_EXIT_FATAL;
     int rc = n_bases && !ours ? git_base_tree (ctx, bases, n_bases, base_tree) : 0;
     free (bases);
     if (rc < 0) return GIT_EXIT_FATAL;
@@ -337,9 +346,11 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         }
     }
     int status = 0;
-    if (!conflicts && how->commit && !how->squash)
+    if (!conflicts && how->commit && !how->squash) {
         status = git_merge_commit (ctx, state, how, theirs, label, text);
-    else {
+        /* It is merged here already: the next commit has to know of what. */
+        if (status > 1) git_merge_leave (ctx, theirs, text->s, how->ff == 0, NULL, 0);
+    } else {
         if (!conflicts) {
             fflush (stdout);
             fprintf (stderr, "Automatic merge went well; stopped before committing as "
@@ -367,6 +378,7 @@ static int
 git_merge_going (git_context *ctx, const char *verb)
 {
     char id[41];
+    git_index_locks = 1;
     int merging = git_read_state_id (ctx, "MERGE_HEAD", id), status = 0;
     if (!strcmp (verb, "--quit")) {
         git_forget_operation (ctx);
@@ -516,6 +528,8 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
     }
 
     how.message = messages;
+    /* Whether there is anything to write is not known yet. */
+    git_index_locks = 0;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) { free (text.s); return GIT_EXIT_FATAL; }
     char id[41], theirs[41], label[1024], subject[4200];

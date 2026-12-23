@@ -15,6 +15,8 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <time.h>
 #include <sys/stat.h>
 
 #include "loadables.h"
@@ -56,7 +58,7 @@ bgit_lock_abandon (bgit_lock *lock)
 }
 
 int
-bgit_lock_acquire (bgit_lock *lock, const char *path)
+bgit_lock_try (bgit_lock *lock, const char *path, int wait)
 {
     memset (lock, 0, sizeof *lock);
     lock->fd = -1;
@@ -64,30 +66,87 @@ bgit_lock_acquire (bgit_lock *lock, const char *path)
     lock->path = strdup (path);
     lock->lock_path = malloc (need);
     if (!lock->path || !lock->lock_path) {
-        free (lock->path); free (lock->lock_path);
-        memset (lock, 0, sizeof *lock);
-        lock->fd = -1;
+        bgit_lock_abandon (lock);
+        errno = ENOMEM;
         return -1;
     }
     snprintf (lock->lock_path, need, "%s.lock", path);
-    if (bgit_lock_mkdir_parents (lock->lock_path) < 0) {
-        builtin_error ("cannot create directory for '%s': %s",
-                       lock->lock_path, strerror (errno));
-        bgit_lock_abandon (lock);
-        return -1;
+    int why = 0;
+    if (bgit_lock_mkdir_parents (lock->lock_path) < 0) why = errno;
+    /* No signal comes between the file and the note that it is ours. */
+    sigset_t all, before;
+    sigfillset (&all);
+    for (int waited = 0; !why; ) {
+        sigprocmask (SIG_BLOCK, &all, &before);
+        lock->fd = open (lock->lock_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        why = lock->fd < 0 ? errno : 0;
+        if (!why) {
+            lock->next = bgit_locks_held;
+            bgit_locks_held = lock;
+        }
+        sigprocmask (SIG_SETMASK, &before, NULL);
+        if (!why) return 0;
+        if (why != EEXIST || waited >= wait) break;
+        /* Not the same wait for all that wait. */
+        int pause = 5 + (int) ((getpid () + waited) % 11);
+        struct timespec nap = { 0, pause * 1000000L };
+        nanosleep (&nap, NULL);
+        waited += pause;
+        why = 0;
     }
-    lock->fd = open (lock->lock_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-    if (lock->fd < 0) {
-        if (errno == EEXIST)
-            builtin_error ("Unable to create '%s': File exists.", lock->lock_path);
-        else
-            builtin_error ("cannot create '%s': %s", lock->lock_path, strerror (errno));
-        bgit_lock_abandon (lock);
-        return -1;
+    bgit_lock_abandon (lock);
+    errno = why;
+    return -1;
+}
+
+void
+bgit_lock_complain (const char *before, const char *lock_path, int why)
+{
+    fflush (stdout);
+    fprintf (stderr, "%sUnable to create '%s': %s.\n", before, lock_path, strerror (why));
+    if (why != EEXIST) return;
+    fputs ("\nAnother git process seems to be running in this repository, or one "
+           "was stopped\nand left this file. End the other one, or remove the file "
+           "by hand if there is none,\nand try again.\n", stderr);
+}
+
+int
+bgit_lock_acquire (bgit_lock *lock, const char *path)
+{
+    if (bgit_lock_try (lock, path, 0) == 0) return 0;
+    char lock_path[4200];
+    int why = errno;
+    snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+    bgit_lock_complain ("fatal: ", lock_path, why);
+    return -1;
+}
+
+static pid_t bgit_lock_owner;
+
+static void
+bgit_lock_signalled (int sig)
+{
+    int saved = errno;
+    if (getpid () == bgit_lock_owner)
+        for (bgit_lock *lock = bgit_locks_held; lock; lock = lock->next)
+            if (lock->lock_path) unlink (lock->lock_path);
+    signal (sig, SIG_DFL);
+    errno = saved;
+    raise (sig);
+}
+
+void
+bgit_lock_guard (void)
+{
+    static const int ends[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGPIPE, SIGXCPU };
+    bgit_lock_owner = getpid ();
+    for (size_t i = 0; i < sizeof ends / sizeof *ends; i++) {
+        struct sigaction now;
+        if (sigaction (ends[i], NULL, &now) < 0 || now.sa_handler != SIG_DFL) continue;
+        memset (&now, 0, sizeof now);
+        now.sa_handler = bgit_lock_signalled;
+        sigaction (ends[i], &now, NULL);
     }
-    lock->next = bgit_locks_held;
-    bgit_locks_held = lock;
-    return 0;
 }
 
 int

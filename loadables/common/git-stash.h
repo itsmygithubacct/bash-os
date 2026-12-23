@@ -719,6 +719,7 @@ git_stash_settle_index (git_context *ctx, struct git_state *state, const char *t
 static int
 git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int index, int quiet)
 {
+    git_index_locks = 1;
     struct git_state state;
     char base[41], ours[41], staged[41];
     int status = 0, given = index, back = 1;
@@ -916,6 +917,7 @@ git_stash_words (WORD_LIST *args)
 static int
 git_stash_create (git_context *ctx, WORD_LIST *args)
 {
+    git_index_locks = 2;
     struct git_state state;
     struct git_stash_made made;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -1018,6 +1020,7 @@ git_stash_one (git_context *ctx, const char *verb, WORD_LIST *args)
 static int
 git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
 {
+    git_index_locks = 2;
     struct git_stash_how how = { NULL };
     const char *list[git_words (args) + 1], **paths = list;
     const char *file = NULL, *value;

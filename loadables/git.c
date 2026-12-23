@@ -1801,7 +1801,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         }
     }
     free (target);
-    return rc < 0 ? GIT_EXIT_FATAL : 0;
+    return rc < 0 ? delete_ref ? 1 : GIT_EXIT_FATAL : 0;
 }
 
 /* ---- symbolic-ref ------------------------------------------------------ */
@@ -1845,7 +1845,7 @@ git_cmd_symbolic_ref (git_context *ctx, WORD_LIST *args)
         if (!strcmp (name, "HEAD") && strncmp (target, "refs/", 5))
             return git_fatal ("Refusing to point HEAD outside of refs/");
         if (bgit_symref_write (&ctx->repo, name, target, message) < 0)
-            return GIT_EXIT_FATAL;
+            return 1;
         return 0;
     }
     char *value = NULL;
@@ -2161,14 +2161,86 @@ git_index_path (git_context *ctx, char *out, size_t outsz)
            ? 0 : -1;
 }
 
+/* The index is locked from before it is read until all has been written, by
+   every command that may write it: two that read the same one would each
+   write back what the other had changed. */
+static int git_index_locks;          /* the command under way writes it */
+static bgit_lock git_index_held = { .fd = -1 };
+static int git_index_kept;           /* ... and keeps it while an editor runs */
+static struct stat git_index_seen;   /* the file that was read or written last */
+static char git_index_seen_path[4096];
+
+static void
+git_index_note (const char *path)
+{
+    if (stat (path, &git_index_seen) < 0) memset (&git_index_seen, 0, sizeof git_index_seen);
+    snprintf (git_index_seen_path, sizeof git_index_seen_path, "%s", path);
+}
+
+/* Give the index free, for a program that may use git itself. */
+static void
+git_index_drop (void)
+{
+    if (git_index_held.lock_path) bgit_lock_rollback (&git_index_held);
+}
+
+/* Take the lock, or end: nothing was done yet. */
+static void
+git_index_take (git_context *ctx)
+{
+    char path[4096], full[4096], lock_path[4200];
+    if (git_index_held.lock_path) return;
+    if (git_index_path (ctx, path, sizeof path) < 0 ||
+        git_absolute (path, full, sizeof full) < 0)
+        snprintf (full, sizeof full, "index");
+    else if (bgit_lock_try (&git_index_held, full, 0) == 0) return;
+    int why = errno;
+    snprintf (lock_path, sizeof lock_path, "%s.lock", full);
+    if (git_index_locks != 2) bgit_lock_complain ("fatal: ", lock_path, why);
+    else {
+        fflush (stdout);
+        fprintf (stderr, "error: could not write index\n");
+    }
+    fflush (stderr);
+    bgit_lock_release_all ();
+    _exit (git_index_locks == 2 ? 1 : GIT_EXIT_FATAL);
+}
+
+/* Whether the index is another one than when it was read or written last: it
+   was free for a while. */
+static int
+git_index_moved (git_context *ctx)
+{
+    char path[4096];
+    struct stat now;
+    memset (&now, 0, sizeof now);
+    if (git_index_path (ctx, path, sizeof path) < 0 || strcmp (path, git_index_seen_path))
+        return 0;
+    if (stat (path, &now) < 0) memset (&now, 0, sizeof now);
+    if (now.st_ino == git_index_seen.st_ino && now.st_size == git_index_seen.st_size &&
+        now.st_mtim.tv_sec == git_index_seen.st_mtim.tv_sec &&
+        now.st_mtim.tv_nsec == git_index_seen.st_mtim.tv_nsec)
+        return 0;
+    git_index_drop ();
+    fflush (stdout);
+    fprintf (stderr, "error: another program changed the index meanwhile\n");
+    return 1;
+}
+
 static int
 git_index_load (git_context *ctx, bgit_index_entry **entries, size_t *n)
 {
     char path[4096];
     *entries = NULL;
     *n = 0;
+    if (git_index_locks) git_index_take (ctx);
     if (git_index_path (ctx, path, sizeof path) < 0) return -1;
-    if (access (path, R_OK) != 0) return 0;      /* no index yet */
+    git_index_note (path);
+    if (access (path, R_OK) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) return 0;      /* no index yet */
+        git_fatal ("%s: index file open failed: %s", path, strerror (errno));
+        return -1;
+    }
     return bgit_index_read (path, entries, n);
 }
 
@@ -2178,7 +2250,13 @@ git_index_store (git_context *ctx, bgit_index_entry *entries, size_t n)
     char path[4096];
     if (git_index_path (ctx, path, sizeof path) < 0) return -1;
     if (n > 1) qsort (entries, n, sizeof *entries, bgit_index_path_cmp);
-    return bgit_index_write (path, entries, n);
+    int held = git_index_held.lock_path != NULL;
+    git_index_take (ctx);
+    if (!held && git_index_moved (ctx)) return -1;
+    int rc = bgit_index_write (path, entries, n);
+    if (!rc) git_index_note (path);
+    if (!held && !git_index_locks) git_index_drop ();
+    return rc;
 }
 
 /* Where PATH sits in the index, or where it would go. The index is kept in
@@ -6665,6 +6743,9 @@ done:
    nothing at all, which is git's way of leaving a file as it is. With
    SEQUENCE, the todo list's own editor is asked for first. Returns 0 when
    the editor came back happy, and -1 otherwise. */
+static void git_child_variable (const char *name, const char *value);
+static const char *git_edit_index;      /* the index git has in there, or NULL */
+
 static int
 git_edit_file (git_context *ctx, const char *path, int sequence)
 {
@@ -6680,6 +6761,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     if (!editor || !*editor) editor = getenv ("EDITOR");
     if (!editor || !*editor) editor = "vi";
     if (!strcmp (editor, ":")) return 0;
+    if (!git_index_kept) git_index_drop ();
 
     fflush (stdout);
     fflush (stderr);
@@ -6700,6 +6782,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
            itself, so an assignment standing before this command — the
            editor is often told what to write that way — is not in
            `environ` yet. */
+        if (git_edit_index) git_child_variable ("GIT_INDEX_FILE", git_edit_index);
         array_needs_making = 1;
         maybe_make_export_env ();
         const char *argv[8];
@@ -7837,20 +7920,23 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     int hooked = 0;
     for (int i = 0; i < 3; i++) hooked |= git_hook_there (ctx, hook_names[i]);
     git_index_path (ctx, job.hook_index, sizeof job.hook_index);
-    if (hooked && !kept_index) {
+    /* What is committed as it stands in the index is not written again. */
+    if (kept_index) git_index_drop ();
+    else git_index_kept = 1;
+    if ((hooked || use_editor) && !kept_index) {
         if (only)
             snprintf (job.hook_index, sizeof job.hook_index,
                       "%s/next-index-%ld.lock", ctx->repo.git_dir, (long) getpid ());
-        else snprintf (job.hook_index, sizeof job.hook_index, "%s/index.lock",
-                       ctx->repo.git_dir);
-        if (access (job.hook_index, F_OK) == 0) {
+        else snprintf (job.hook_index, sizeof job.hook_index, "%s",
+                       git_index_held.lock_path);
+        if (only && access (job.hook_index, F_OK) == 0) {
             free (source_message);
             free (target_message);
             return git_commit_done (&job,
                 git_fatal ("Unable to create '%s': %s.", job.hook_index,
                            strerror (EEXIST)));
         }
-        job.temporary = 1;
+        job.temporary = only;
         if (bgit_index_write (job.hook_index, now->index, now->n_index) < 0)
             status = GIT_EXIT_FATAL;
     }
@@ -8035,6 +8121,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (git_run_hook (ctx, "prepare-commit-msg", hook_args, job.hook_index,
                       !use_editor, NULL))
         return git_commit_done (&job, 1);
+    git_edit_index = kept_index ? NULL : job.hook_index;
     if (use_editor && git_edit_file (ctx, editmsg, 0) < 0) {
         fputs ("Please supply the message using either -m or -F option.\n", stderr);
         return git_commit_done (&job, 1);
@@ -8046,9 +8133,16 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
 
     unsigned char *data = NULL;
     if (template) held_template = strdup (text);
+    /* The file is one for all: another commit under way may have written its
+       message there, so it is read back only where it can have been edited. */
+    if (!use_editor && !git_hook_there (ctx, "prepare-commit-msg") &&
+        !git_hook_there (ctx, "commit-msg")) {
+        data = (unsigned char *) text;
+        text = NULL;
+    }
     free (text);
     job.text = NULL;
-    if (bgit_slurp_file (editmsg, &data, &text_len) < 0) {
+    if (!data && bgit_slurp_file (editmsg, &data, &text_len) < 0) {
         free (held_template);
         return git_commit_done (&job, git_fatal ("could not read commit message"));
     }
@@ -8147,7 +8241,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (!*subject) reflog[strlen (reflog) - 1] = '\0';
     const char *ref = state->branch ? state->branch : "HEAD";
     const char *old = state->have_head ? state->head : "";
-    if (bgit_ref_update (&ctx->repo, ref, commit, amend ? NULL : old, reflog) < 0)
+    if (bgit_ref_update (&ctx->repo, ref, commit, old, reflog) < 0)
         status = GIT_EXIT_FATAL;
     /* HEAD's own reflog follows the branch it names. */
     if (!status && state->branch)
@@ -8155,6 +8249,10 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
                             commit, reflog);
     if (job.temporary) unlink (job.hook_index);
     job.temporary = 0;
+    /* What a hook or the editor has added is not in the commit, but stays. */
+    if (!status && !kept_index && !only && (hooked || use_editor) &&
+        git_state_reread (state, job.hook_index) < 0)
+        status = GIT_EXIT_FATAL;
     if (!status && !kept_index &&
         git_index_store (ctx, state->index, state->n_index) < 0)
         status = GIT_EXIT_FATAL;
@@ -8168,6 +8266,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         for (size_t i = *merging_with ? 0 : 2; i < sizeof over / sizeof *over; i++)
             git_remove_state_file (ctx, over[i]);
         git_sequence_committed (ctx);
+        git_index_drop ();
         char main_index[4096];
         git_index_path (ctx, main_index, sizeof main_index);
         git_run_hook (ctx, "post-commit", NULL, main_index, !use_editor, NULL);
@@ -11220,7 +11319,13 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
     char path[4096];
     if (bgit_ref_path (&ctx->repo, "HEAD", path, sizeof path) < 0) return -1;
     bgit_lock lock;
-    if (bgit_lock_acquire (&lock, path) < 0) return -1;
+    if (bgit_lock_try (&lock, path, 100) < 0) {
+        char lock_path[4200];
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        bgit_lock_complain ("error: cannot lock ref 'HEAD': ", lock_path, why);
+        return -1;
+    }
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", commit);
     if (bgit_lock_write (&lock, line, (size_t) len) < 0 ||
@@ -11749,6 +11854,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     }
     if (!create && !orphan && !target && !detach)
         return git_fatal ("missing branch or commit argument");
+    /* A new branch from here needs the index for nothing. */
+    if (create && !target && !force) git_index_locks = 0;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
@@ -11958,6 +12065,8 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
+    /* A new branch from here needs the index for nothing. */
+    if (create && !target && !force && !quiet && !again) git_index_locks = 0;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     int status = 0;
@@ -12185,6 +12294,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
+    if (soft) git_index_locks = 0;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
@@ -12335,7 +12445,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     int moved = !state.have_head || strcmp (state.head, commit) != 0;
     if (state.have_head) git_orig_head (ctx, state.head);
     if (moved && bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0)
-        status = GIT_EXIT_FATAL;
+        status = 1;
     if (!status && state.branch)
         bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
                             commit, message);
@@ -13394,6 +13504,7 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
         return 0;
     }
     if (git_context_open (ctx) != 0) { git_apply_release (files, n); return GIT_EXIT_FATAL; }
+    if (with_index) git_index_locks = 1;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) {
         git_apply_release (files, n);
@@ -16703,6 +16814,7 @@ static int
 git_bisect_checkout (git_context *ctx, const char *commit)
 {
     struct git_state state;
+    git_index_locks = 1;
     if (git_state_load (ctx, &state) < 0) return -1;
     int rc = git_switch_to (ctx, &state, commit, 1, 0);
     git_state_release (&state);
@@ -21798,7 +21910,7 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         char path[4096], key[4096];
         bgit_config_repo_file (&ctx->repo, path, sizeof path);
         snprintf (key, sizeof key, "remote.%s.url", name);
-        bgit_config_unset_file (path, key);
+        if (bgit_config_unset_file (path, key) < 0) return GIT_EXIT_FATAL;
         snprintf (key, sizeof key, "remote.%s.fetch", name);
         bgit_config_unset_file (path, key);
         /* The tracking refs the remote left behind go with it. */
@@ -21806,12 +21918,13 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         snprintf (prefix, sizeof prefix, "refs/remotes/%s/", name);
         bgit_ref *refs = NULL;
         size_t n = 0;
+        int failed = 0;
         if (bgit_refs_list (&ctx->repo, prefix, &refs, &n) == 0) {
-            for (size_t i = 0; i < n; i++)
-                bgit_ref_delete (&ctx->repo, refs[i].name, NULL, NULL);
+            for (size_t i = 0; i < n && !failed; i++)
+                failed = bgit_ref_delete (&ctx->repo, refs[i].name, NULL, NULL) < 0;
             bgit_refs_free (refs, n);
         }
-        return 0;
+        return failed;
     }
     return git_usage (usage);
 }
@@ -25029,6 +25142,7 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     }
 
     WORD_LIST *onto = make_word_list (make_word ((char *) target), NULL);
+    git_index_locks = 1;
     if (rebase) {
         if (merges) onto = make_word_list (make_word ("--rebase-merges"), onto);
         if (quiet) onto = make_word_list (make_word ("-q"), onto);
@@ -25913,6 +26027,7 @@ git_rebase_state_files (git_context *ctx, const char *head_name,
 static int
 git_run_shell (const char *command)
 {
+    git_index_drop ();
     fflush (stdout);
     fflush (stderr);
     pid_t child = fork ();
@@ -27320,6 +27435,16 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 git_state_release (&state);
                 return GIT_EXIT_FATAL;
             }
+            if (interactive) {
+                /* The editor may have done more than edit. */
+                git_state_release (&state);
+                if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+                if (git_want_clean (ctx, &state, "rebase") < 0) {
+                    git_rebase_clear (ctx);
+                    git_state_release (&state);
+                    return 1;
+                }
+            }
             n_todo = 0;
             FILE *file = fopen (path, "r");
             if (file) {
@@ -27545,6 +27670,9 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             if (!strcmp (verb, "exec")) {
                 fflush (stdout);
                 if (!quiet) fprintf (stderr, "Executing: %s\n", rest);
+                /* While the command runs, git status has to know. */
+                git_rebase_state_files (ctx, head_name, onto, orig, done_count, total,
+                                        content, sizeof content);
                 int ran = git_run_shell (rest);
                 /* The command may have made commits, or left something. */
                 git_state_release (&state);
@@ -29713,12 +29841,12 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         else if (unset)
             status = bgit_config_get (&cfg, positional[0]) == NULL ? 5
                    : (bgit_config_unset_file (path, positional[0]) < 0
-                      ? GIT_EXIT_FATAL : 0);
+                      ? 255 : 0);
         else if (!positional[1])
             status = git_usage (usage);
         else
             status = bgit_config_set_file (path, positional[0], positional[1],
-                                           add) < 0 ? GIT_EXIT_FATAL : 0;
+                                           add) < 0 ? 255 : 0;
         goto done;
     }
 
@@ -30282,6 +30410,12 @@ git_run (WORD_LIST *list)
         if (strcmp (command, git_commands[i].name) != 0) continue;
         git_context ctx;
         memset (&ctx, 0, sizeof ctx);
+        static const char *const writers[] = {
+            "add", "commit", "rm", "mv", "checkout", "switch", "restore", "reset", "merge",
+            "cherry-pick", "revert", "rebase", "am", "read-tree", "update-index", "write-tree"
+        };
+        for (size_t j = 0; j < sizeof writers / sizeof *writers; j++)
+            if (!strcmp (command, writers[j])) git_index_locks = 1;
         int status = git_split_options (command, list->next);
         if (!status) status = git_commands[i].run (&ctx, list->next);
         git_context_close (&ctx);
@@ -30315,6 +30449,7 @@ git_builtin (WORD_LIST *list)
         bos_child_wait_child (&guard);
         bos_prepare_child ();
         bos_stdout_block (NULL);
+        bgit_lock_guard ();
         int status = git_run (list);
         bgit_lock_release_all ();
         errno = 0;

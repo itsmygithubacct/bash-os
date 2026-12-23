@@ -31,6 +31,17 @@ struct bgit_lock {
    it. */
 int bgit_lock_acquire (bgit_lock *lock, const char *path);
 
+/* The same without a message: errno says why it is not to be had. Another
+   writer gets WAIT milliseconds to be done. */
+int bgit_lock_try (bgit_lock *lock, const char *path, int wait);
+
+/* Say on stderr why LOCK_PATH is not to be had, WHY being the errno, behind
+   BEFORE. */
+void bgit_lock_complain (const char *before, const char *lock_path, int why);
+
+/* Let a signal that ends this process take the held locks along. */
+void bgit_lock_guard (void);
+
 /* Write into the held lock. */
 int bgit_lock_write (bgit_lock *lock, const void *data, size_t n);
 

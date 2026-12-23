@@ -1501,8 +1501,20 @@ git sees what it expects.
 problem at any depth and stops; in a child that is simply an exit, so
 nothing has to unwind the shell. `-C` can change directory without moving
 the caller, and the memory a history walk needs is returned at exit. Held
-lock files are released when the command returns; a process killed before
-cleanup may leave a lock behind. The cost is one fork per call.
+lock files are released when the command returns or a signal ends it; only
+SIGKILL leaves one behind. The cost is one fork per call.
+
+## Locks
+
+A command that may write the index holds `index.lock` from before it reads
+the index until it is done, and gives it up while an editor or another
+program runs, except in `git commit -a` or with paths, whose editor and
+hooks find the coming index in `GIT_INDEX_FILE`. An index that changed in
+that time is not written over: the command stops. Refs are read and
+written under their own lock, `HEAD` under `HEAD.lock` too where the branch
+is the current one, and a deletion holds `packed-refs.lock` as well. Another
+program gets a tenth of a second to give a ref free, and a second for
+`packed-refs`. Where git waits for nothing, this does not either.
 
 `obj`, `index` and `pack` stay in-process, for shell loops that call them
 many times.

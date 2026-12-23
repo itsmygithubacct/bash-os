@@ -605,6 +605,30 @@ bgit_config_is_key (const char *line, const char *name)
     return *p == '=' || *p == '\n' || *p == '\0';
 }
 
+/* Lock the file PATH names, or the one it is a link to, whose name goes to
+   REAL: from before it is read until the new one is there. */
+static int
+bgit_config_lock (bgit_lock *lock, const char *path, char *real, size_t size)
+{
+    char *found = realpath (path, NULL);
+    struct stat st;
+    int fits = snprintf (real, size, "%s", found ? found : path) < (int) size;
+    free (found);
+    if (!fits) return -1;
+    if (bgit_lock_try (lock, real, 0) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "error: could not lock config file %s: %s\n", path, strerror (errno));
+        return -1;
+    }
+    /* What only its owner may read stays so. */
+    if (stat (real, &st) == 0 && fchmod (lock->fd, st.st_mode & 07777) < 0) {
+        fprintf (stderr, "error: chmod on %s failed: %s\n", lock->lock_path, strerror (errno));
+        bgit_lock_rollback (lock);
+        return -1;
+    }
+    return 0;
+}
+
 /* Rewrite PATH with the key set, added or removed. */
 static int
 bgit_config_edit (const char *path, const char *key, const char *value,
@@ -618,7 +642,14 @@ bgit_config_edit (const char *path, const char *key, const char *value,
     }
     char **lines = NULL;
     size_t n = 0, cap = 0;
-    FILE *f = fopen (path, "r");
+    char real[4096];
+    bgit_lock lock;
+    if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
+    FILE *f = fopen (real, "r");
+    if (!f && errno != ENOENT) {
+        fprintf (stderr, "error: could not read config file %s: %s\n", path, strerror (errno));
+        goto oom;
+    }
     if (f) {
         char buf[8192];
         while (fgets (buf, sizeof buf, f)) {
@@ -717,19 +748,14 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         n++;
     }
 
-    bgit_lock lock;
-    if (bgit_lock_acquire (&lock, path) < 0) goto oom;
-    for (size_t i = 0; i < n; i++) {
-        if (bgit_lock_write (&lock, lines[i], strlen (lines[i])) < 0) {
-            bgit_lock_rollback (&lock);
-            goto oom;
-        }
-    }
+    for (size_t i = 0; i < n; i++)
+        if (bgit_lock_write (&lock, lines[i], strlen (lines[i])) < 0) goto oom;
     int rc = bgit_lock_commit (&lock);
     for (size_t i = 0; i < n; i++) free (lines[i]);
     free (lines);
     return rc;
 oom:
+    bgit_lock_rollback (&lock);
     for (size_t i = 0; i < n; i++) free (lines[i]);
     free (lines);
     return -1;
@@ -1067,8 +1093,16 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     snprintf (subsection, sizeof subsection, "%s", dot ? dot + 1 : "");
     bgit_config_heading (to, heading, sizeof heading);
 
-    FILE *in = fopen (path, "r");
-    if (!in) return 1;
+    char real[4096];
+    bgit_lock lock;
+    if (access (path, F_OK) < 0) return 1;
+    if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
+    FILE *in = fopen (real, "r");
+    if (!in) {
+        fprintf (stderr, "error: could not read config file %s: %s\n", path, strerror (errno));
+        bgit_lock_rollback (&lock);
+        return -1;
+    }
     char *text = NULL, *again = NULL, *line = NULL;
     size_t text_len = 0, again_len = 0, cap = 0;
     ssize_t len;
@@ -1102,12 +1136,9 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     if (ferror (in) || fflush (out)) goto done;
     rc = 1;
     if (!found) goto done;
-    bgit_lock lock;
-    rc = -1;
-    if (bgit_lock_acquire (&lock, path) < 0) goto done;
-    if (bgit_lock_write (&lock, text, text_len) < 0) bgit_lock_rollback (&lock);
-    else rc = bgit_lock_commit (&lock);
+    rc = bgit_lock_write (&lock, text, text_len) < 0 ? -1 : bgit_lock_commit (&lock);
 done:
+    bgit_lock_rollback (&lock);
     fclose (in);
     if (out) fclose (out);
     if (second) fclose (second);
