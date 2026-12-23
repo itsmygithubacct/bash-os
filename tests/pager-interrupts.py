@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Keep an interactive shell usable after interrupting a private FIFO input."""
+import fcntl
 import os
 from pathlib import Path
 import select
 import shlex
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'out/bash').resolve())
@@ -71,7 +74,12 @@ with tempfile.TemporaryDirectory(prefix='pager-interrupts-') as temporary:
             # A short record cannot fill the block read; the held-open
             # producer keeps the command inside that read until SIGINT.
             os.write(producer, b'ordinary record\n')
-            time.sleep(0.02)
+            deadline = time.monotonic() + 5
+            while struct.unpack('i', fcntl.ioctl(producer, termios.FIONREAD, b'\0' * 4))[0]:
+                assert time.monotonic() < deadline, 'the record was not read'
+                time.sleep(0.01)
+            # The record is taken; now to the next read, also on a busy machine.
+            time.sleep(0.3)
             os.kill(process.pid, signal.SIGINT)
             command("printf 'PAGER-AFTER\\n'")
             receive(b'PAGER-AFTER\n')
