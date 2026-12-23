@@ -49,6 +49,9 @@
  *                            grammar over a FIFO at $BASHSV_RUNDIR/<name>/notify
  *                            because bash cannot bind AF_UNIX datagram sockets.)
  *   # readiness-timeout: 30
+ *   # stop-timeout: 1min 30s (how long the service may take to end after TERM
+ *                            before KILL; default 90 seconds; a number alone is
+ *                            seconds; 0 or infinity: no limit)
  * `boot` starts services in dependency order; `shutdown` stops them in the
  * reverse of that order (dependents before their dependencies).
  * matching the bash fallback wrapper. `# user:` now resolves and drops
@@ -60,6 +63,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <sched.h>
 #include <sys/syscall.h>
@@ -103,6 +107,20 @@ struct bsv_log_policy {
   int generations;
   int timestamp;
 };
+
+/* The way from a service to its log when the supervisor writes the time to each
+   line. RFD is -1 when the service writes to the log itself. */
+struct bsv_sink {
+  int rfd;
+  int fd;
+  int line_start;
+  int error;                    /* of the last write; 0 when it worked */
+  int failed;                   /* the first error there was */
+  unsigned long long lost;      /* bytes not written since the last note */
+  const char *file;             /* the log, when it may be turned over */
+  const struct bsv_log_policy *policy;
+};
+#define BSV_NO_SINK { .rfd = -1, .fd = -1, .line_start = 1 }
 
 /* bash hands a loadable one buffer for a variable set for a single command
    (VAR=x sv ...) and frees it when the next one is asked for, so a value has
@@ -176,6 +194,7 @@ static const struct { const char *name; int flag; } bsv_ns_flags[] = {
 #define BSV_RESTART_MAX_LIMIT 1000
 #define BSV_RESTART_WINDOW_MAX 86400
 #define BSV_RESTART_DELAY_MAX 3600
+#define BSV_STOP_TIMEOUT_DEFAULT 90
 
 struct bsv_service_meta {
   char name[97];
@@ -210,8 +229,7 @@ struct bsv_restart_policy {
   int delay;
 };
 
-static int bsv_open_log (const char *logfile,
-                         const struct bsv_log_policy *policy);
+static int bsv_open_log (const char *logfile);
 
 static void
 bsv_on_term (int sig)
@@ -303,7 +321,206 @@ bsv_super_running (const char *name)
   pid_t pid;
   if (bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid") < 0) return 0;
   if (bsv_read_pid (p, &pid) < 0) return 0;
-  return kill (pid, 0) == 0;
+  if (kill (pid, 0) < 0) return 0;
+  /* The number may belong to another process by now; only a supervisor holds
+     the lock. One of an earlier version has no lock file. */
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "lock") < 0) return 1;
+  int fd = open (p, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 1;
+  struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  int held = fcntl (fd, F_OFD_GETLK, &fl) < 0 || fl.l_type != F_UNLCK;
+  close (fd);
+  return held;
+}
+
+/* The locks of this process. A process that comes between the supervisor and the
+   service must not keep them. */
+static int bsv_service_lock = -1;
+
+/* Open the lock file LEAF of a service. Only its owner may, or any account could
+   hold the lock. The number is 3 or more: the lower ones may be closed here and
+   are given to /dev/null and to the log later. */
+static int
+bsv_open_lock (const char *name, const char *leaf)
+{
+  char p[512];
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, leaf) < 0)
+    { errno = ENAMETOOLONG; return -1; }
+  int low = open (p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (low < 0) return -1;
+  int fd = low > STDERR_FILENO ? low : fcntl (low, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+  int saved = errno;
+  if (fd != low) close (low);
+  if (fd >= 0) fchmod (fd, 0600);
+  errno = saved;
+  return fd;
+}
+
+/* Take the lock that lets one supervisor only run a service. It belongs to the
+   descriptor, so it passes to the supervisor with fork and ends with it, however
+   that ends. -1 with EAGAIN or EACCES: another one has it. */
+static int
+bsv_lock (const char *name)
+{
+  int fd = bsv_open_lock (name, "lock");
+  if (fd < 0) return -1;
+  struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  if (fcntl (fd, F_OFD_SETLK, &fl) < 0)
+    { int saved = errno; close (fd); errno = saved; return -1; }
+  return fd;
+}
+
+/* When PID was started, in clock ticks after the boot; 0 when it is not there
+   or has ended and only waits to be reaped. */
+static unsigned long long
+bsv_start_time (pid_t pid)
+{
+  char p[64], buf[1024], state = 0;
+  unsigned long long when = 0;
+  snprintf (p, sizeof p, "/proc/%ld/stat", (long) pid);
+  int fd = open (p, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  ssize_t n = read (fd, buf, sizeof buf - 1);
+  close (fd);
+  if (n <= 0) return 0;
+  buf[n] = '\0';
+  char *q = strrchr (buf, ')');       /* the name may hold anything */
+  if (!q || sscanf (q + 1, " %c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s"
+                    " %*s %*s %*s %*s %*s %*s %llu", &state, &when) != 2 ||
+      state == 'Z' || state == 'X')
+    return 0;
+  return when;
+}
+
+/* Note the process of a service, and when it started. */
+static void
+bsv_write_pid (const char *pidfile, pid_t pid)
+{
+  char p[640];
+  snprintf (p, sizeof p, "%s-start", pidfile);
+  bsv_writef (p, "%llu\n", bsv_start_time (pid));
+  bsv_writef (pidfile, "%ld\n", (long) pid);
+}
+
+/* Note GROUP, that of the service, for a supervisor that comes later. */
+static void
+bsv_write_group (const char *name, pid_t group)
+{
+  char p[512];
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "group") == 0)
+    bsv_writef (p, "%ld\n", (long) group);
+}
+
+/* The process of the service if it still runs, else 0. A process that has got
+   the same number since then has another start time. */
+static pid_t
+bsv_service_pid (const char *name)
+{
+  char p[512];
+  pid_t pid;
+  unsigned long long noted = 0, now;
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid") < 0 ||
+      bsv_read_pid (p, &pid) < 0)
+    return 0;
+  if (kill (pid, 0) < 0 && errno != EPERM) return 0;
+  now = bsv_start_time (pid);
+  if (!now) return access ("/proc/self/stat", R_OK) == 0 ? 0 : pid;
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid-start") == 0)
+    {
+      FILE *f = fopen (p, "r");
+      if (f)
+        {
+          if (fscanf (f, "%llu", &noted) != 1) noted = 0;
+          fclose (f);
+        }
+    }
+  return !noted || noted == now ? pid : 0;
+}
+
+/* Whether a process of the group PGID still runs. One that has ended and was
+   not reaped by its parent does not count: it writes nothing any more. With NAME
+   it has to be one that this service has started, as its environment tells. */
+static int
+bsv_group_has (pid_t pgid, const char *name)
+{
+  if (kill (-pgid, 0) < 0 && errno == ESRCH) return 0;
+  DIR *d = opendir ("/proc");
+  struct dirent *e;
+  int found = 0, seen = 0;
+  if (!d) return !name;
+  while (!found && (e = readdir (d)))
+    {
+      char p[300], buf[1024], state;
+      long group;
+      if (!isdigit ((unsigned char) e->d_name[0])) continue;
+      snprintf (p, sizeof p, "/proc/%s/stat", e->d_name);
+      int fd = open (p, O_RDONLY | O_CLOEXEC);
+      if (fd < 0) continue;
+      ssize_t n = read (fd, buf, sizeof buf - 1);
+      close (fd);
+      if (n <= 0) continue;
+      buf[n] = '\0';
+      char *q = strrchr (buf, ')');
+      if (!q || sscanf (q + 1, " %c %*s %ld", &state, &group) != 2) continue;
+      seen = 1;
+      found = group == (long) pgid && state != 'Z' && state != 'X';
+      if (!found || !name) continue;
+      found = 0;
+      snprintf (p, sizeof p, "/proc/%s/environ", e->d_name);
+      FILE *f = fopen (p, "r");
+      char *word = NULL;
+      size_t size = 0;
+      while (f && !found && getdelim (&word, &size, '\0', f) > 0)
+        found = strncmp (word, "SV_NAME=", 8) == 0 && strcmp (word + 8, name) == 0;
+      free (word);
+      if (f) fclose (f);
+    }
+  closedir (d);
+  return found || (!seen && !name);
+}
+
+static int
+bsv_group_alive (pid_t pgid)
+{
+  return bsv_group_has (pgid, NULL);
+}
+
+/* What a supervisor that was killed has left of its service: the main process,
+   its group, or what remains of the group. */
+struct bsv_left {
+  pid_t pid, group;
+};
+
+static int
+bsv_find_left (const char *name, struct bsv_left *left)
+{
+  char p[512];
+  left->pid = bsv_service_pid (name);
+  left->group = 0;
+  if (left->pid)
+    {
+      left->group = getpgid (left->pid);
+      if (left->group <= 1 || left->group == getpgrp ()) left->group = 0;
+    }
+  else if (bsv_path (p, sizeof p, bsv_run_dir, name, "group") < 0 ||
+           bsv_read_pid (p, &left->group) < 0 || left->group <= 1 ||
+           left->group == getpgrp () || !bsv_group_has (left->group, name))
+    left->group = 0;
+  return left->pid || left->group;
+}
+
+static int
+bsv_left_alive (const char *name, const struct bsv_left *left)
+{
+  return (left->pid && bsv_service_pid (name) == left->pid) ||
+         (left->group && bsv_group_alive (left->group));
+}
+
+static int
+bsv_left_kill (const char *name, const struct bsv_left *left, int sig)
+{
+  if (left->group && kill (-left->group, sig) == 0) return 0;
+  return left->pid && bsv_service_pid (name) == left->pid ? kill (left->pid, sig) : 0;
 }
 
 static int
@@ -557,20 +774,22 @@ bsv_finish_status_arg (int st)
   return 111;
 }
 
+/* Whether a service that has ended with ST is to be started again. */
+static int
+bsv_will_restart (const struct bsv_restart_policy *rp, int st)
+{
+  return rp->mode == BSV_RESTART_ALWAYS ||
+         (rp->mode == BSV_RESTART_ON_FAILURE && !bsv_exit_was_success (st));
+}
+
 static int
 bsv_restart_prepare (const struct bsv_restart_policy *rp, int st,
                      const char *status, const char *transition,
                      time_t *window_start, int *window_count)
 {
   time_t now;
-  int should_restart = 0;
 
-  if (rp->mode == BSV_RESTART_ALWAYS)
-    should_restart = 1;
-  else if (rp->mode == BSV_RESTART_ON_FAILURE)
-    should_restart = !bsv_exit_was_success (st);
-
-  if (!should_restart)
+  if (!bsv_will_restart (rp, st))
     return 0;
 
   if (rp->max >= 0)
@@ -626,6 +845,71 @@ bsv_restart_sleep (const struct bsv_restart_policy *rp, int *backoff,
     *backoff *= 2;
 }
 
+/* The value of `# stop-timeout:`, as TimeoutStopSec= of a unit writes it: "90",
+   "1min 30s", "infinity". Seconds, rounded up, 0 for no limit, or -1. */
+static long
+bsv_stop_time (const char *p)
+{
+  static const struct { const char *name; double seconds; } units[] = {
+    { "", 1 }, { "s", 1 }, { "sec", 1 }, { "second", 1 }, { "seconds", 1 },
+    { "ms", 0.001 }, { "msec", 0.001 }, { "us", 0.000001 }, { "usec", 0.000001 },
+    { "m", 60 }, { "min", 60 }, { "minute", 60 }, { "minutes", 60 },
+    { "h", 3600 }, { "hr", 3600 }, { "hour", 3600 }, { "hours", 3600 },
+    { "d", 86400 }, { "day", 86400 }, { "days", 86400 }
+  };
+  double all = 0;
+  int parts = 0;
+  char value[64];
+  size_t n;
+  p += strspn (p, " \t");
+  n = strcspn (p, "\r\n");
+  while (n && (p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+  if (n >= sizeof value) return -1;
+  memcpy (value, p, n);
+  value[n] = '\0';
+  if (strcmp (value, "infinity") == 0) return 0;
+  for (p = value; *p; parts++)
+    {
+      double number = 0, place = 1;
+      size_t digits = strspn (p, "0123456789"), i;
+      if (!digits) return -1;
+      for (; digits; digits--) number = number * 10 + (*p++ - '0');
+      if (*p == '.')
+        for (p++; isdigit ((unsigned char) *p); p++) number += (*p - '0') * (place /= 10);
+      p += strspn (p, " \t");
+      n = strcspn (p, " \t0123456789");
+      for (i = 0; i < sizeof units / sizeof units[0]; i++)
+        if (strlen (units[i].name) == n && strncmp (p, units[i].name, n) == 0) break;
+      if (i == sizeof units / sizeof units[0]) return -1;
+      all += number * units[i].seconds;
+      p += n;
+      p += strspn (p, " \t");
+    }
+  if (!parts || all > 365 * 86400.0) return -1;
+  long whole = (long) all;
+  return whole < all ? whole + 1 : whole;
+}
+
+/* How long the service of RUN_SCRIPT may take to stop, as it says there now;
+   0 is for ever, -1 for a value that is none. */
+static long
+bsv_stop_timeout (const char *run_script)
+{
+  FILE *f = fopen (run_script, "r");
+  char line[256];
+  long found = BSV_STOP_TIMEOUT_DEFAULT;
+  if (!f) return found;
+  while (fgets (line, sizeof line, f))
+    {
+      char *p = line + strspn (line, " \t");
+      if (*p++ != '#') break;
+      p += strspn (p, " \t");
+      if (strncmp (p, "stop-timeout:", 13) == 0) found = bsv_stop_time (p + 13);
+    }
+  fclose (f);
+  return found;
+}
+
 static int
 bsv_parse_run_directives (const char *run_script, char *ns, size_t ns_sz,
                           char *user, size_t user_sz,
@@ -641,6 +925,12 @@ bsv_parse_run_directives (const char *run_script, char *ns, size_t ns_sz,
   if (restart_policy)
     bsv_restart_policy_init (restart_policy);
   if (!f) return -1;
+  if (bsv_stop_timeout (run_script) < 0)
+    {
+      fprintf (stderr, "sv: invalid stop-timeout directive in %s\n", run_script);
+      fclose (f);
+      return -1;
+    }
   while (fgets (line, sizeof line, f))
     {
       char *p = line;
@@ -922,7 +1212,7 @@ bsv_log_notice (const char *name, const struct bsv_log_policy *policy,
   va_list ap;
   if (bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL) < 0)
     return;
-  fd = bsv_open_log (logfile, policy);
+  fd = bsv_open_log (logfile);
   if (fd < 0)
     return;
   va_start (ap, fmt);
@@ -1336,42 +1626,268 @@ bsv_write_timestamped_chunk (int fd, const char *buf, ssize_t n, int *line_start
   return bsv_log_write_all (fd, out, used);
 }
 
+/* The lock of a log, in the folder where the state of the service is. Who runs an
+   instance that writes to the log shares BSV_LOG_USED; to rename the log, one has
+   to have that alone. BSV_LOG_TURN is held while the log is turned over. */
+enum { BSV_LOG_TURN, BSV_LOG_USED };
+static int bsv_log_lock = -1;
+
 static int
-bsv_open_log (const char *logfile, const struct bsv_log_policy *policy)
+bsv_log_lock_set (int part, short type)
 {
-  struct stat st;
+  struct flock fl = { .l_type = type, .l_whence = SEEK_SET, .l_start = part, .l_len = 1 };
+  return fcntl (bsv_log_lock, F_OFD_SETLK, &fl);
+}
+
+/* Say that an instance is going to write to LOGFILE. Before it is opened. */
+static void
+bsv_log_share (const char *logfile)
+{
+  char dir[512];
+  const char *name = strrchr (logfile, '/');
+  if (!name || bsv_log_lock >= 0) return;
+  name++;
+  if (bsv_path (dir, sizeof dir, bsv_run_dir, name, NULL) == 0)
+    bsv_mkdir_p (dir, 0755);
+  bsv_log_lock = bsv_open_lock (name, "log-lock");
+  /* Another one has it alone for a moment only. */
+  for (int i = 0; bsv_log_lock >= 0 && i < 50 &&
+                  bsv_log_lock_set (BSV_LOG_USED, F_RDLCK) < 0; i++)
+    usleep (20000);
+}
+
+static void
+bsv_log_unshare (void)
+{
+  if (bsv_log_lock >= 0) close (bsv_log_lock);
+  bsv_log_lock = -1;
+}
+
+/* Free the name LOGFILE.1: drop the oldest, then shift .N-1 to .N, ..., .1 to
+   .2. An empty place is skipped. */
+static void
+bsv_shift_logs (const char *logfile, const struct bsv_log_policy *policy)
+{
   char rotated[640], next[640];
   int gens = policy ? bsv_clamp_log_generations (policy->generations)
                     : bsv_clamp_log_generations (bsv_log_generations);
-  off_t max_bytes = policy ? policy->max_bytes : bsv_log_max_bytes;
-
-  if (max_bytes > 0 &&
-      stat (logfile, &st) == 0 &&
-      S_ISREG (st.st_mode) &&
-      st.st_size >= max_bytes)
+  if (snprintf (rotated, sizeof rotated, "%s.%d", logfile, gens)
+      < (int) sizeof rotated)
+    unlink (rotated);
+  for (int i = gens - 1; i >= 1; i--)
     {
-      /* Drop the oldest, then shift .N-1 → .N, .N-2 → .N-1, ..., .1 → .2.
-         rename(2) is a no-op on missing source under POSIX (errno ENOENT),
-         which is fine here — we just skip empty slots on the shift up.  */
-      if (snprintf (rotated, sizeof rotated, "%s.%d", logfile, gens)
-          < (int) sizeof rotated)
-        unlink (rotated);
-      for (int i = gens - 1; i >= 1; i--)
-        {
-          if (snprintf (rotated, sizeof rotated, "%s.%d", logfile, i)
-              >= (int) sizeof rotated)
-            continue;
-          if (snprintf (next, sizeof next, "%s.%d", logfile, i + 1)
-              >= (int) sizeof next)
-            continue;
-          rename (rotated, next);
-        }
-      if (snprintf (rotated, sizeof rotated, "%s.1", logfile)
-          < (int) sizeof rotated)
-        rename (logfile, rotated);
+      if (snprintf (rotated, sizeof rotated, "%s.%d", logfile, i)
+          >= (int) sizeof rotated ||
+          snprintf (next, sizeof next, "%s.%d", logfile, i + 1)
+          >= (int) sizeof next)
+        continue;
+      rename (rotated, next);
     }
+}
 
+/* Open a log to add to it. */
+static int
+bsv_open_log (const char *logfile)
+{
   return open (logfile, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+}
+
+/* A new file beside the log, with its owner and mode; its name goes to NAME. */
+static int
+bsv_log_beside (const char *logfile, const struct stat *like, char *name, size_t size)
+{
+  if (snprintf (name, size, "%s.turn-XXXXXX", logfile) >= (int) size)
+    { errno = ENAMETOOLONG; return -1; }
+  int fd = mkostemp (name, O_APPEND | O_CLOEXEC);
+  if (fd < 0) return -1;
+  if (fchown (fd, like->st_uid, like->st_gid) < 0 && errno != EPERM)
+    { int saved = errno; close (fd); unlink (name); errno = saved; return -1; }
+  fchmod (fd, like->st_mode & 0777);
+  return fd;
+}
+
+/* Turn over the log that the supervisor itself writes. The new file is there
+   before the old one goes, so a failure leaves all as it was. */
+static void
+bsv_sink_turn_locked (struct bsv_sink *k)
+{
+  struct stat st, now;
+  char fresh[640], rotated[640];
+  if (snprintf (rotated, sizeof rotated, "%s.1", k->file) >= (int) sizeof rotated ||
+      fstat (k->fd, &st) < 0)
+    return;
+  if (stat (k->file, &now) == 0 && (now.st_dev != st.st_dev || now.st_ino != st.st_ino))
+    {
+      /* Another program has turned it over already: go on in the new one. */
+      int fd = bsv_open_log (k->file);
+      if (fd >= 0) { close (k->fd); k->fd = fd; }
+      return;
+    }
+  int fd = bsv_log_beside (k->file, &st, fresh, sizeof fresh);
+  if (fd < 0) return;
+  bsv_shift_logs (k->file, k->policy);
+  if ((link (k->file, rotated) < 0 && rename (k->file, rotated) < 0) ||
+      rename (fresh, k->file) < 0)
+    { close (fd); unlink (fresh); return; }
+  close (k->fd);
+  k->fd = fd;
+}
+
+static void
+bsv_sink_turn (struct bsv_sink *k)
+{
+  if (bsv_log_lock < 0 || bsv_log_lock_set (BSV_LOG_TURN, F_WRLCK) < 0) return;
+  bsv_sink_turn_locked (k);
+  bsv_log_lock_set (BSV_LOG_TURN, F_UNLCK);
+}
+
+/* Copy FROM, beginning at AT, to TO, up to LIMIT or to the end.
+   Returns how far it came, or -1. */
+static off_t
+bsv_log_copy (int from, int to, off_t at, off_t limit)
+{
+  static char buf[65536];
+  while (at < limit)
+    {
+      size_t want = sizeof buf;
+      if ((off_t) want > limit - at) want = (size_t) (limit - at);
+      ssize_t n = pread (from, buf, want, at);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) return -1;
+      if (n == 0) break;
+      if (bsv_log_write_all (to, buf, (size_t) n) < 0) return -1;
+      at += n;
+    }
+  return at;
+}
+
+/* Turn over a log that the service itself writes to. It holds the file open, so
+   a renamed one would go on growing as LOGFILE.1 and be deleted with the next
+   turn. Its beginning is copied to LOGFILE.1 and then taken out of the file; the
+   service goes on adding to the end. FROM is the log, opened after the lock was
+   taken: before that, another process may have done the same. */
+#define BSV_LOG_REST (4 * 1024 * 1024)
+static time_t bsv_log_not_before;
+
+static void
+bsv_turn_log_locked (const char *logfile, int from, const struct bsv_log_policy *policy)
+{
+  struct stat st;
+  char copy[640], rotated[640];
+  if (fstat (from, &st) < 0 || !S_ISREG (st.st_mode) ||
+      st.st_size <= policy->max_bytes ||
+      snprintf (rotated, sizeof rotated, "%s.1", logfile) >= (int) sizeof rotated)
+    return;
+  /* Only whole blocks can be taken out, and not the last one. */
+  off_t block = st.st_blksize > 0 ? st.st_blksize : 4096;
+  off_t whole = (st.st_size - 1) / block * block, at = -1;
+  int to = -1;
+  /* The copy must not take the last room, or the service itself could not write.
+     The oldest log goes in any case, so it may make room. */
+  struct statvfs room;
+  for (int again = 0; again < 2; again++)
+    {
+      if (fstatvfs (from, &room) < 0 ||
+          (double) room.f_bavail * room.f_frsize >= whole * 1.5 + 65536)
+        {
+          to = bsv_log_beside (logfile, &st, copy, sizeof copy);
+          break;
+        }
+      if (snprintf (copy, sizeof copy, "%s.%d", logfile,
+                    bsv_clamp_log_generations (policy->generations))
+          >= (int) sizeof copy || unlink (copy) < 0)
+        break;
+    }
+  if (to >= 0 &&
+      ((at = bsv_log_copy (from, to, 0, whole)) < 0 || fdatasync (to) < 0))
+    {
+      close (to);
+      unlink (copy);
+      to = -1;
+    }
+  if (to < 0)
+    {
+      bsv_log_not_before = time (NULL) + 30;
+      return;
+    }
+  int taken = 0;
+#ifdef FALLOC_FL_COLLAPSE_RANGE
+  /* The copy gets its name first: a crash in between leaves lines twice, but
+     loses none. */
+  if (whole > 0)
+    {
+      bsv_shift_logs (logfile, policy);
+      if (rename (copy, rotated) < 0)
+        { unlink (copy); close (to); bsv_log_not_before = time (NULL) + 30; return; }
+      copy[0] = '\0';
+      taken = fallocate (from, FALLOC_FL_COLLAPSE_RANGE, 0, whole) == 0;
+    }
+#endif
+  if (!taken)
+    {
+      /* The file system cannot do that: copy the rest as well, and empty the
+         file as soon as the end is reached. A service that writes as fast as
+         this copies is not followed for ever: a part of what it writes in the
+         meantime is lost then, and not the room on the disk. */
+      if (copy[0])
+        {
+          bsv_shift_logs (logfile, policy);
+          if (rename (copy, rotated) < 0) { unlink (copy); at = -1; }
+        }
+      if (at >= 0)
+        at = fstat (from, &st) < 0 ? -1
+             : bsv_log_copy (from, to, at, st.st_size + BSV_LOG_REST);
+      if (at < 0 || ftruncate (from, 0) < 0) bsv_log_not_before = time (NULL) + 30;
+    }
+  close (to);
+}
+
+static void
+bsv_turn_log (const char *logfile, const struct bsv_log_policy *policy)
+{
+  struct stat st;
+  if (policy->timestamp || policy->max_bytes <= 0 || bsv_log_lock < 0 ||
+      stat (logfile, &st) < 0 || !S_ISREG (st.st_mode) ||
+      st.st_size <= policy->max_bytes || time (NULL) < bsv_log_not_before ||
+      bsv_log_lock_set (BSV_LOG_TURN, F_WRLCK) < 0)
+    return;
+  int from = open (logfile, O_RDWR | O_CLOEXEC);
+  if (from >= 0)
+    {
+      bsv_turn_log_locked (logfile, from, policy);
+      close (from);
+    }
+  bsv_log_lock_set (BSV_LOG_TURN, F_UNLCK);
+}
+
+/* Open the log for a new instance of the service, and turn it over before that
+   when it is full. It is simply renamed when no other instance writes to it. */
+static int
+bsv_open_new_log (const char *logfile, const struct bsv_log_policy *policy)
+{
+  struct stat st;
+  char rotated[640];
+  bsv_log_share (logfile);
+  if (bsv_log_lock >= 0 && policy->max_bytes > 0 && stat (logfile, &st) == 0 &&
+      S_ISREG (st.st_mode) && st.st_size >= policy->max_bytes)
+    {
+      int alone = 0;
+      if (bsv_log_lock_set (BSV_LOG_TURN, F_WRLCK) == 0)
+        {
+          alone = bsv_log_lock_set (BSV_LOG_USED, F_WRLCK) == 0;
+          /* It may have been turned over before the lock was there. */
+          if (alone && stat (logfile, &st) == 0 && st.st_size >= policy->max_bytes &&
+              snprintf (rotated, sizeof rotated, "%s.1", logfile) < (int) sizeof rotated)
+            {
+              bsv_shift_logs (logfile, policy);
+              rename (logfile, rotated);
+            }
+          if (alone) bsv_log_lock_set (BSV_LOG_USED, F_RDLCK);
+          bsv_log_lock_set (BSV_LOG_TURN, F_UNLCK);
+        }
+      if (!alone) bsv_turn_log (logfile, policy);
+    }
+  return bsv_open_log (logfile);
 }
 
 static void
@@ -1395,7 +1911,7 @@ bsv_run_finish (const char *name, int st, const char *logfile)
     {
       setenv ("SV_NAME", name, 1);
       bsv_log_policy_for (name, &policy);
-      fd = bsv_open_log (logfile, &policy);
+      fd = bsv_open_log (logfile);
       if (fd >= 0)
         {
           dup2 (fd, STDOUT_FILENO);
@@ -1417,16 +1933,16 @@ bsv_fork_service_logged (const char *name, const char *run_script,
                          const char *caps_drop, const char *logfile,
                          const struct bsv_log_policy *policy,
                          const char *notify_socket,
-                         int *pipe_read, int *log_fd)
+                         struct bsv_sink *k)
 {
   int pfd[2] = { -1, -1 };
-  *pipe_read = -1;
-  *log_fd = bsv_open_log (logfile, policy);
-  if (*log_fd < 0) return -1;
+  *k = (struct bsv_sink) BSV_NO_SINK;
+  k->fd = bsv_open_new_log (logfile, policy);
+  if (k->fd < 0) return -1;
   if (policy && policy->timestamp)
     {
       if (pipe (pfd) < 0)
-        { int saved = errno; close (*log_fd); errno = saved; return -1; }
+        { int saved = errno; close (k->fd); errno = saved; return -1; }
       fcntl (pfd[0], F_SETFD, FD_CLOEXEC);
       fcntl (pfd[1], F_SETFD, FD_CLOEXEC);
     }
@@ -1449,12 +1965,14 @@ bsv_fork_service_logged (const char *name, const char *run_script,
     {
       if (pfd[0] >= 0) close (pfd[0]);
       if (pfd[1] >= 0) close (pfd[1]);
-      if (*log_fd >= 0) close (*log_fd);
+      if (k->fd >= 0) close (k->fd);
       return -1;
     }
   if (pid == 0)
     {
       setpgid (0, 0);
+      if (bsv_service_lock >= 0) close (bsv_service_lock);
+      bsv_log_unshare ();
       signal (SIGTERM, SIG_DFL);
       signal (SIGINT, SIG_DFL);
       sigset_t empty_mask;
@@ -1466,13 +1984,13 @@ bsv_fork_service_logged (const char *name, const char *run_script,
           dup2 (pfd[1], STDOUT_FILENO);
           dup2 (pfd[1], STDERR_FILENO);
           if (pfd[1] > STDERR_FILENO) close (pfd[1]);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       else
         {
-          dup2 (*log_fd, STDOUT_FILENO);
-          dup2 (*log_fd, STDERR_FILENO);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          dup2 (k->fd, STDOUT_FILENO);
+          dup2 (k->fd, STDERR_FILENO);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       bsv_exec_service (name, run_script, ns_flags, run_user, caps_drop,
                         notify_socket);
@@ -1481,33 +1999,91 @@ bsv_fork_service_logged (const char *name, const char *run_script,
     {
       close (pfd[1]);
       fcntl (pfd[0], F_SETFL, fcntl (pfd[0], F_GETFL, 0) | O_NONBLOCK);
-      *pipe_read = pfd[0];
+      k->file = logfile;
+      k->policy = policy;
+      k->rfd = pfd[0];
     }
   if (pfd[0] < 0)
-    { close (*log_fd); *log_fd = -1; }
+    { close (k->fd); k->fd = -1; }
   return pid;
 }
 
+/* When output was lost, say so in the log as soon as it takes something again. */
+static int
+bsv_sink_note (struct bsv_sink *k)
+{
+  char note[256];
+  if (!k->lost) return 0;
+  int n = snprintf (note, sizeof note, "%ssv: up to %llu bytes of output are missing here: %s\n",
+                    k->line_start ? "" : "\n", k->lost, strerror (k->error));
+  if (bsv_write_timestamped_chunk (k->fd, note, n, &k->line_start) < 0)
+    return -1;
+  k->lost = 0;
+  k->error = 0;
+  return 0;
+}
+
 static void
-bsv_drain_log_pipe_once (int rfd, int lfd, int *line_start, int *log_error)
+bsv_sink_write (struct bsv_sink *k, const char *buf, ssize_t n)
+{
+  struct stat before, after;
+  int start = k->line_start;
+  if (bsv_sink_note (k) == 0)
+    {
+      start = k->line_start;
+      int seen = fstat (k->fd, &before) == 0;
+      if (bsv_write_timestamped_chunk (k->fd, buf, n, &k->line_start) == 0)
+        {
+          k->error = 0;
+          return;
+        }
+      k->error = errno ? errno : EIO;
+      if (!k->failed) k->failed = k->error;
+      /* Part of a line may be there; the note has to begin a new one. */
+      if (!seen || fstat (k->fd, &after) < 0 || before.st_size != after.st_size)
+        start = 0;
+    }
+  k->line_start = start;
+  k->lost += (unsigned long long) n;
+}
+
+
+static void
+bsv_drain_log_pipe_once (struct bsv_sink *k)
 {
   char buf[16384];
   /* Bound each turn so a continuously writing child cannot starve stop,
      waitpid or readiness handling. After a sink error keep draining the
-     pipe: the child must be able to finish and be reaped. */
+     pipe: the child must be able to go on, finish and be reaped. The next
+     chunk is tried again, for a disk may be full for a moment only. */
   for (size_t total = 0; total < 262144; )
     {
-      ssize_t n = read (rfd, buf, sizeof buf);
+      ssize_t n = read (k->rfd, buf, sizeof buf);
       if (n < 0 && errno == EINTR) continue;
       if (n <= 0)
         {
-          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && !*log_error)
-            *log_error = errno;
+          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+            {
+              k->error = errno;
+              if (!k->failed) k->failed = errno;
+            }
           break;
         }
       total += (size_t) n;
-      if (!*log_error && bsv_write_timestamped_chunk (lfd, buf, n, line_start) < 0)
-        *log_error = errno ? errno : EIO;
+      /* A full log is turned over at the end of a line; one without any is cut
+         when it has twice the size. */
+      struct stat st;
+      ssize_t first = 0;
+      if (k->file && k->policy->max_bytes > 0 && fstat (k->fd, &st) == 0 &&
+          S_ISREG (st.st_mode) && st.st_size >= k->policy->max_bytes)
+        {
+          char *nl = k->line_start ? NULL : memchr (buf, '\n', (size_t) n);
+          if (nl) first = nl - buf + 1;
+          if (first) bsv_sink_write (k, buf, first);
+          if (k->line_start || st.st_size / 2 >= k->policy->max_bytes)
+            bsv_sink_turn (k);
+        }
+      if (first < n) bsv_sink_write (k, buf + first, n - first);
     }
 }
 
@@ -1523,30 +2099,72 @@ bsv_log_wait (int rfd)
     usleep (100000);
 }
 
-/* Stop while still servicing the child's log pipe. A blocking wait before
+/* The writers have ended: take what is left and say what is missing. */
+static void
+bsv_sink_close (struct bsv_sink *k)
+{
+  if (k->rfd < 0) return;
+  bsv_drain_log_pipe_once (k);
+  bsv_sink_note (k);
+  close (k->rfd);
+  close (k->fd);
+  k->rfd = k->fd = -1;
+}
+
+/* Stop the service and wait until all of its group has ended: a program that
+   the run script started, or a worker, may still be writing when the first
+   process is gone. PID is that one; with REAPED it has ended by itself and only
+   the others are left.
+   Stop while still servicing the child's log pipe. A blocking wait before
    draining can deadlock a TERM handler that writes more than pipe capacity. */
 static void
-bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
-                int *line_start, int *log_error)
+bsv_stop_child (pid_t pid, int *st, struct bsv_sink *k, const char *run_script,
+                int reaped)
 {
   struct timespec start, now;
+  long limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
   clock_gettime (CLOCK_MONOTONIC, &start);
   /* Once only: many programs take a second one as an order to give up what
      they are doing to end in order. The group may not be there yet. */
-  if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
+  if (kill (-pid, SIGTERM) < 0 && !reaped) kill (pid, SIGTERM);
+  /* One that was stopped gets it only when it goes on. */
+  if (kill (-pid, SIGCONT) < 0 && !reaped) kill (pid, SIGCONT);
   while (1)
     {
-      if (rfd >= 0) bsv_drain_log_pipe_once (rfd, lfd, line_start, log_error);
-      pid_t w = waitpid (pid, st, WNOHANG);
-      if (w == pid || (w < 0 && errno != EINTR)) break;
+      if (k->rfd >= 0) bsv_drain_log_pipe_once (k);
+      if (!reaped)
+        {
+          pid_t w = waitpid (pid, st, WNOHANG);
+          reaped = w == pid || (w < 0 && errno != EINTR);
+        }
+      if (reaped && !bsv_group_alive (pid)) break;
       clock_gettime (CLOCK_MONOTONIC, &now);
-      if (now.tv_sec - start.tv_sec > 2 ||
-          (now.tv_sec - start.tv_sec == 2 && now.tv_nsec >= start.tv_nsec))
+      if (limit && (now.tv_sec - start.tv_sec > limit ||
+                    (now.tv_sec - start.tv_sec == limit && now.tv_nsec >= start.tv_nsec)))
         {
           kill (-pid, SIGKILL);
-          kill (pid, SIGKILL);
+          if (!reaped) kill (pid, SIGKILL);
         }
-      bsv_log_wait (rfd);
+      /* With the writers gone the pipe is always ready: do not spin. */
+      if (reaped) usleep (20000);
+      else bsv_log_wait (k->rfd);
+    }
+}
+
+/* End what is LEFT of the service; it is no child of this process. */
+static void
+bsv_end_left (const char *name, const struct bsv_left *left, const char *run_script)
+{
+  long limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  bsv_left_kill (name, left, SIGTERM);
+  bsv_left_kill (name, left, SIGCONT);
+  for (long i = 0; bsv_left_alive (name, left); i++)
+    {
+      if (limit && i >= limit * 10)
+        bsv_left_kill (name, left, SIGKILL);
+      usleep (100000);
     }
 }
 
@@ -1555,16 +2173,16 @@ bsv_fork_readiness_logged (const char *name,
                            const struct bsv_readiness_policy *ready,
                            const char *logfile,
                            const struct bsv_log_policy *policy,
-                           int *pipe_read, int *log_fd)
+                           struct bsv_sink *k)
 {
   int pfd[2] = { -1, -1 };
-  *pipe_read = -1;
-  *log_fd = bsv_open_log (logfile, policy);
-  if (*log_fd < 0) return -1;
+  *k = (struct bsv_sink) BSV_NO_SINK;
+  k->fd = bsv_open_log (logfile);
+  if (k->fd < 0) return -1;
   if (policy && policy->timestamp)
     {
       if (pipe (pfd) < 0)
-        { int saved = errno; close (*log_fd); errno = saved; return -1; }
+        { int saved = errno; close (k->fd); errno = saved; return -1; }
       fcntl (pfd[0], F_SETFD, FD_CLOEXEC);
       fcntl (pfd[1], F_SETFD, FD_CLOEXEC);
     }
@@ -1574,7 +2192,7 @@ bsv_fork_readiness_logged (const char *name,
     {
       if (pfd[0] >= 0) close (pfd[0]);
       if (pfd[1] >= 0) close (pfd[1]);
-      if (*log_fd >= 0) close (*log_fd);
+      if (k->fd >= 0) close (k->fd);
       return -1;
     }
   if (pid == 0)
@@ -1590,13 +2208,13 @@ bsv_fork_readiness_logged (const char *name,
           dup2 (pfd[1], STDOUT_FILENO);
           dup2 (pfd[1], STDERR_FILENO);
           if (pfd[1] > STDERR_FILENO) close (pfd[1]);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       else
         {
-          dup2 (*log_fd, STDOUT_FILENO);
-          dup2 (*log_fd, STDERR_FILENO);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          dup2 (k->fd, STDOUT_FILENO);
+          dup2 (k->fd, STDERR_FILENO);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       bsv_restore_caller_hup ();
       if (ready->use_shell)
@@ -1611,10 +2229,12 @@ bsv_fork_readiness_logged (const char *name,
     {
       close (pfd[1]);
       fcntl (pfd[0], F_SETFL, fcntl (pfd[0], F_GETFL, 0) | O_NONBLOCK);
-      *pipe_read = pfd[0];
+      k->file = logfile;
+      k->policy = policy;
+      k->rfd = pfd[0];
     }
   if (pfd[0] < 0)
-    { close (*log_fd); *log_fd = -1; }
+    { close (k->fd); k->fd = -1; }
   return pid;
 }
 
@@ -1626,11 +2246,10 @@ bsv_run_readiness_probe (const char *name,
                          const char *transition,
                          const char *logfile,
                          const struct bsv_log_policy *policy,
-                         int svc_rfd, int svc_lfd,
-                         int *svc_line_start, int *svc_log_error,
+                         struct bsv_sink *svc,
                          const char *down)
 {
-  int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
+  struct bsv_sink sink = BSV_NO_SINK;
   int st = 0;
   time_t deadline;
   pid_t w;
@@ -1639,8 +2258,7 @@ bsv_run_readiness_probe (const char *name,
     return EXECUTION_SUCCESS;
 
   bsv_writef (transition, "readiness-checking\n");
-  w = bsv_fork_readiness_logged (name, ready, logfile, policy, &pipe_read,
-                                 &log_fd);
+  w = bsv_fork_readiness_logged (name, ready, logfile, policy, &sink);
   if (w < 0)
     {
       bsv_writef (transition, "readiness-failed fork errno=%d\n", errno);
@@ -1657,10 +2275,11 @@ bsv_run_readiness_probe (const char *name,
     {
       /* The probe may wait for work that the service performs after writing
          its startup log. Drain both pipes while readiness is pending. */
-      if (svc_rfd >= 0)
-        bsv_drain_log_pipe_once (svc_rfd, svc_lfd, svc_line_start, svc_log_error);
-      if (pipe_read >= 0)
-        bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+      if (svc->rfd >= 0)
+        bsv_drain_log_pipe_once (svc);
+      bsv_turn_log (logfile, policy);
+      if (sink.rfd >= 0)
+        bsv_drain_log_pipe_once (&sink);
       pid_t got = waitpid (w, &st, WNOHANG);
       if (got == w)
         break;
@@ -1672,10 +2291,10 @@ bsv_run_readiness_probe (const char *name,
           bsv_log_notice (name, policy,
                           "sv: readiness failed: wait: %s\n",
                           strerror (errno));
-          if (pipe_read >= 0)
+          if (sink.rfd >= 0)
             {
-              close (pipe_read);
-              close (log_fd);
+              close (sink.rfd);
+              close (sink.fd);
             }
           return EXECUTION_FAILURE;
         }
@@ -1689,14 +2308,14 @@ bsv_run_readiness_probe (const char *name,
               kill (w, SIGKILL);
               waitpid (w, &st, 0);
             }
-          if (pipe_read >= 0)
-            bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+          if (sink.rfd >= 0)
+            bsv_drain_log_pipe_once (&sink);
           if (unwanted)
             {
-              if (pipe_read >= 0)
+              if (sink.rfd >= 0)
                 {
-                  close (pipe_read);
-                  close (log_fd);
+                  close (sink.rfd);
+                  close (sink.fd);
                 }
               return EXECUTION_FAILURE;
             }
@@ -1706,29 +2325,18 @@ bsv_run_readiness_probe (const char *name,
           bsv_log_notice (name, policy,
                           "sv: readiness failed: timeout after %d seconds\n",
                           ready->timeout);
-          if (pipe_read >= 0)
+          if (sink.rfd >= 0)
             {
-              close (pipe_read);
-              close (log_fd);
+              close (sink.rfd);
+              close (sink.fd);
             }
           return EXECUTION_FAILURE;
         }
-      bsv_log_wait (pipe_read);
+      bsv_log_wait (sink.rfd);
     }
 
-  if (pipe_read >= 0)
-    {
-      bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-      close (pipe_read);
-      close (log_fd);
-    }
+  bsv_sink_close (&sink);
 
-  if (log_error)
-    {
-      bsv_writef (transition, "readiness-failed log errno=%d\n", log_error);
-      bsv_writef (status, "readiness-failed log errno=%d\n", log_error);
-      return EXECUTION_FAILURE;
-    }
   if (WIFEXITED (st) && WEXITSTATUS (st) == 0)
     {
       bsv_writef (transition, "ready\n");
@@ -1946,7 +2554,7 @@ bsv_notify_drain (struct bsv_notify_state *ns, pid_t svc_pid,
                   bsv_notify_pid_ok ((pid_t) v, svc_pid))
                 {
                   ns->main_pid = (pid_t) v;
-                  bsv_writef (pidfile, "%ld\n", (long) v);
+                  bsv_write_pid (pidfile, (pid_t) v);
                   changed = 1;
                 }
             }
@@ -2247,6 +2855,16 @@ bsv_supervise (const char *name)
   unlink (exit_file);
   int oneshot = bsv_service_is_oneshot (run_script);
 
+  /* A supervisor that was killed leaves its service running. Two of them must
+     not work on the same data: end that one in order first. */
+  struct bsv_left left;
+  if (bsv_find_left (name, &left))
+    {
+      bsv_writef (transition, "stopping pid=%ld\n",
+                  (long) (left.pid ? left.pid : left.group));
+      bsv_end_left (name, &left, run_script);
+    }
+
   while (!bsv_stop)
     {
       if (bsv_stop_wanted (down))
@@ -2303,11 +2921,11 @@ bsv_supervise (const char *name)
 
       bsv_writef (transition, "starting\n");
       bsv_writef (status, "starting\n");
-      int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
+      struct bsv_sink sink = BSV_NO_SINK;
       pid_t pid = bsv_fork_service_logged (name, run_script, ns_flags, run_user,
                                            caps_drop, logfile, &log_policy,
                                            notify_mode ? notify_env : NULL,
-                                           &pipe_read, &log_fd);
+                                           &sink);
       if (pid < 0)
         {
           bsv_writef (status, "failed fork errno=%d\n", errno);
@@ -2317,28 +2935,28 @@ bsv_supervise (const char *name)
           continue;
         }
       bsv_writef (restart_file, "%lu\n", starts++);
-      bsv_writef (pidfile, "%ld\n", (long) pid);
+      bsv_write_pid (pidfile, pid);
+      bsv_write_group (name, pid);
       bsv_writef (restarts, "%u\n", launches++);
       int st = 0;
       pid_t first = waitpid (pid, &st, WNOHANG);
       if (first == pid)
         {
+          if ((bsv_stop_wanted (down) ||
+               (!oneshot && bsv_will_restart (&restart_policy, st))) &&
+              bsv_group_alive (pid))
+            bsv_stop_child (pid, &st, &sink, run_script, 1);
           if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-          if (pipe_read >= 0)
-            {
-              bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-              close (pipe_read);
-              close (log_fd);
-            }
+          bsv_sink_close (&sink);
           unlink (pidfile);
           bsv_write_exit_status_pair (status, transition, st);
           bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
                       WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
           bsv_run_finish (name, st, logfile);
-          if (log_error)
+          if (sink.error && (oneshot || !bsv_will_restart (&restart_policy, st)))
             {
-              bsv_writef (transition, "log-failed errno=%d\n", log_error);
-              bsv_writef (status, "log-failed errno=%d\n", log_error);
+              bsv_writef (transition, "log-failed errno=%d\n", sink.error);
+              bsv_writef (status, "log-failed errno=%d\n", sink.error);
               break;
             }
           if (oneshot)
@@ -2367,10 +2985,10 @@ bsv_supervise (const char *name)
       if (first < 0 && errno == ECHILD)
         {
           if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-          if (pipe_read >= 0)
+          if (sink.rfd >= 0)
             {
-              close (pipe_read);
-              close (log_fd);
+              close (sink.rfd);
+              close (sink.fd);
             }
           bsv_writef (transition, "exited wait-lost\n");
           bsv_writef (status, "exited wait-lost\n");
@@ -2382,8 +3000,7 @@ bsv_supervise (const char *name)
       if (!oneshot && (ready_policy.mode == BSV_READY_PROBE ||
                        ready_policy.mode == BSV_READY_COMMAND))
         bsv_run_readiness_probe (name, &ready_policy, pid, status, transition,
-                                 logfile, &log_policy, pipe_read, log_fd,
-                                 &line_start, &log_error, down);
+                                 logfile, &log_policy, &sink, down);
       time_t notify_deadline = 0;
       if (notify_mode)
         {
@@ -2394,8 +3011,9 @@ bsv_supervise (const char *name)
       int ended = 0;
       while (!bsv_stop)
         {
-          if (pipe_read >= 0)
-            bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+          if (sink.rfd >= 0)
+            bsv_drain_log_pipe_once (&sink);
+          bsv_turn_log (logfile, &log_policy);
           if (notify_mode && nstate.fd >= 0)
             {
               bsv_notify_drain (&nstate, pid, status, transition, pidfile);
@@ -2420,27 +3038,24 @@ bsv_supervise (const char *name)
           if (w == pid) { ended = 1; break; }
           if (access (down, F_OK) == 0)
             break;
-          bsv_log_wait (pipe_read);
+          bsv_log_wait (sink.rfd);
         }
-      if (!ended)
-        bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error);
+      if (!ended || ((bsv_stop_wanted (down) ||
+                      (!oneshot && bsv_will_restart (&restart_policy, st))) &&
+                     bsv_group_alive (pid)))
+        bsv_stop_child (pid, &st, &sink, run_script, ended);
       if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-      if (pipe_read >= 0)
-        {
-          bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-          close (pipe_read);
-          close (log_fd);
-        }
+      bsv_sink_close (&sink);
 
       unlink (pidfile);
       bsv_write_exit_status_pair (status, transition, st);
       bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
                   WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
       bsv_run_finish (name, st, logfile);
-      if (log_error)
+      if (sink.error && (oneshot || !bsv_will_restart (&restart_policy, st)))
         {
-          bsv_writef (transition, "log-failed errno=%d\n", log_error);
-          bsv_writef (status, "log-failed errno=%d\n", log_error);
+          bsv_writef (transition, "log-failed errno=%d\n", sink.error);
+          bsv_writef (status, "log-failed errno=%d\n", sink.error);
           break;
         }
 
@@ -2466,6 +3081,9 @@ bsv_supervise (const char *name)
       bsv_restart_sleep (&restart_policy, &backoff, started, down);
     }
   unlink (pidfile);
+  char groupfile[512];
+  if (bsv_path (groupfile, sizeof groupfile, bsv_run_dir, name, "group") == 0)
+    unlink (groupfile);
   unlink (spidfile);
   _exit (0);
 }
@@ -2477,8 +3095,7 @@ bsv_stale_pid_cleanup (const char *name)
   pid_t pid;
   if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid") < 0) return 0;
   if (bsv_read_pid (p, &pid) < 0) return 0;
-  if (kill (pid, 0) == 0) return 0;
-  if (errno == EPERM) return 0;       /* process exists but can't signal */
+  if (bsv_service_pid (name)) return 0;
   printf ("sv: %s: cleaning stale pid %ld\n", name, (long) pid);
   unlink (p);                          /* remove stale pid file */
   bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid");
@@ -2539,21 +3156,39 @@ bsv_signal_service (const char *name, const char *sig_name)
   return EXECUTION_SUCCESS;
 }
 
+/* Wait for a service's supervisor to end. During an ordered shutdown this keeps
+   a dependency alive until its dependent is fully down, so that the reverse
+   order holds, not just the order in which TERM was sent. The supervisor ends
+   the service when its stop-timeout is over; it gets ten seconds more for that
+   and for the finish script. A service that has lost its supervisor is waited
+   for as well. 1 when it has stopped; also when another sv up has started it
+   again meanwhile, which takes the file DOWN away. */
 static int
-bsv_up (const char *name)
+bsv_wait_stopped (const char *name)
 {
-  char svdir[512], down[512];
-  if (!bsv_service_exists (name, NULL, 0))
-    { builtin_error ("no service: %s", name); return EXECUTION_FAILURE; }
-  if (bsv_path (down, sizeof down, bsv_sv_dir, name, "masked") < 0 ||
-      access (down, F_OK) == 0)
-    { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
-  if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
-      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
-      access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
-    { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
-  if (bsv_super_running (name))
-    { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
+  char run_script[512], down[512];
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0) return 0;
+  long limit = BSV_STOP_TIMEOUT_DEFAULT;
+  if (bsv_service_exists (name, run_script, sizeof run_script))
+    limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  struct bsv_left left = { 0, 0 };
+  if (!bsv_super_running (name)) bsv_find_left (name, &left);
+  for (long i = 0; !limit || i < (limit + 10) * 20; i++)
+    {
+      if (access (down, F_OK) < 0 ||
+          (!bsv_super_running (name) && !bsv_left_alive (name, &left)))
+        return 1;
+      usleep (50000);
+    }
+  return 0;
+}
+
+/* The second half of sv up; LOCK is held and goes over to the supervisor. */
+static int
+bsv_up_locked (const char *name, int lock)
+{
+  char down[512];
   /* s6-rc oneshot semantics: a oneshot that completed successfully is
      already up; a repeated `up` must stay terminal, not re-run it. An
      explicit `down` writes want=down, so down -> up (and `restart`)
@@ -2586,6 +3221,8 @@ bsv_up (const char *name)
     { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
   bsv_stale_pid_cleanup (name);
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "super-pid") == 0)
+    unlink (down);
   /* Publish the new attempt before returning to readiness/oneshot barriers;
      a previous instance's terminal status must not satisfy or fail them. */
   char state[512];
@@ -2595,10 +3232,18 @@ bsv_up (const char *name)
       bsv_writef (state, "starting\n") < 0)
     { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
+  /* The end of this pipe says that super-pid is written: a stop that comes
+     next has to find the supervisor. */
+  int told[2];
+  if (pipe (told) < 0) { builtin_error ("pipe: %s", strerror (errno)); return EXECUTION_FAILURE; }
   pid_t pid = fork ();
-  if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
+  if (pid < 0) { close (told[0]); close (told[1]); builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
   if (pid == 0)
     {
+      /* A group of its own: ^C at the prompt, or the end of another service
+         that has called sv up, is not meant for this one. */
+      setpgid (0, 0);
+      bsv_writef (down, "%ld\n", (long) getpid ());
       int fd = open ("/dev/null", O_RDWR);
       if (fd >= 0)
         {
@@ -2611,15 +3256,65 @@ bsv_up (const char *name)
          substitution pipe): a long-lived supervisor holding them makes
          out=$(systemctl start X >/dev/null) wait forever (a1-115). */
       for (int k = 3; k < 1024; k++)
-        close (k);
+        if (k != lock) close (k);
+      bsv_service_lock = lock;
       bsv_supervise (name);
     }
+  close (told[1]);
+  char none;
+  while (read (told[0], &none, 1) < 0 && errno == EINTR)
+    ;
+  close (told[0]);
   printf ("%s: up\n", name);
   return EXECUTION_SUCCESS;
 }
 
 static int
-bsv_once (const char *name)
+bsv_up (const char *name)
+{
+  char svdir[512], down[512];
+  if (!bsv_service_exists (name, NULL, 0))
+    { builtin_error ("no service: %s", name); return EXECUTION_FAILURE; }
+  if (bsv_path (down, sizeof down, bsv_sv_dir, name, "masked") < 0 ||
+      access (down, F_OK) == 0)
+    { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
+  if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
+      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
+      access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
+    { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
+  /* The supervisor will hold the lock, so there is one only, also when several
+     sv up run at the same time. One that is about to stop is waited for: it
+     would end after all. */
+  char run_script[512];
+  long limit = BSV_STOP_TIMEOUT_DEFAULT;
+  int lock = -1;
+  if (bsv_service_exists (name, run_script, sizeof run_script))
+    limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0)
+    { builtin_error ("start %s: %s", name, strerror (ENAMETOOLONG)); return EXECUTION_FAILURE; }
+  for (long i = 0; ; i++)
+    {
+      if (bsv_super_running (name))
+        {
+          if (access (down, F_OK) < 0)
+            { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
+        }
+      else if ((lock = bsv_lock (name)) >= 0)
+        break;
+      else if (errno != EAGAIN && errno != EACCES)
+        { builtin_error ("start %s: lock: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
+      if (limit && i >= (limit + 10) * 50)
+        { builtin_error ("start %s: it is still stopping", name); return EXECUTION_FAILURE; }
+      usleep (20000);
+    }
+  int rc = bsv_up_locked (name, lock);
+  close (lock);
+  return rc;
+}
+
+static int
+bsv_once_shared (const char *name)
 {
   char run_script[512], ns_flags[128], run_user[128], caps_drop[256];
   char svdir[512], logfile[512];
@@ -2661,10 +3356,10 @@ bsv_once (const char *name)
         return EXECUTION_FAILURE;
       }
 
-    int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
+    struct bsv_sink sink = BSV_NO_SINK;
     pid_t pid = bsv_fork_service_logged (name, run_script, ns_flags, run_user,
                                          caps_drop, logfile, &log_policy,
-                                         NULL, &pipe_read, &log_fd);
+                                         NULL, &sink);
     if (pid < 0)
       {
         sigprocmask (SIG_SETMASK, &old_set, NULL);
@@ -2677,26 +3372,22 @@ bsv_once (const char *name)
     pid_t w;
     while (1)
       {
-        if (pipe_read >= 0)
-          bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+        if (sink.rfd >= 0)
+          bsv_drain_log_pipe_once (&sink);
+        bsv_turn_log (logfile, &log_policy);
         w = waitpid (pid, &st, WNOHANG);
         if (w == pid || (w < 0 && errno != EINTR))
           break;
-        bsv_log_wait (pipe_read);
+        bsv_log_wait (sink.rfd);
       }
-    if (pipe_read >= 0)
-      {
-        bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-        close (pipe_read);
-        close (log_fd);
-      }
+    bsv_sink_close (&sink);
 
-    if (log_error)
+    if (sink.failed)
       {
         bsv_run_finish (name, st, logfile);
         sigprocmask (SIG_SETMASK, &old_set, NULL);
         sigaction (SIGCHLD, &chld_save, NULL);
-        builtin_error ("log: write/read error: %s", strerror (log_error));
+        builtin_error ("log: write/read error: %s", strerror (sink.failed));
         return EXECUTION_FAILURE;
       }
     if (w < 0)
@@ -2733,10 +3424,17 @@ bsv_once (const char *name)
 }
 
 static int
+bsv_once (const char *name)
+{
+  int rc = bsv_once_shared (name);
+  bsv_log_unshare ();
+  return rc;
+}
+
+static int
 bsv_down (const char *name)
 {
   char p[512];
-  pid_t pid;
   if (!bsv_valid_name (name)) { builtin_error ("bad service name"); return EX_USAGE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, NULL);
   if (bsv_mkdir_p (p, 0755) < 0 ||
@@ -2745,15 +3443,11 @@ bsv_down (const char *name)
       bsv_path (p, sizeof p, bsv_run_dir, name, "want") < 0 ||
       bsv_writef (p, "down\n") < 0)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
-  bsv_path (p, sizeof p, bsv_run_dir, name, "pid");
   /* Its supervisor sees the file and sends TERM. Another one from here would be
      the second; it is only for a service that has lost its supervisor. */
-  pid_t super;
-  char sp[512];
-  if (bsv_read_pid (p, &pid) == 0 &&
-      !(bsv_path (sp, sizeof sp, bsv_run_dir, name, "super-pid") == 0 &&
-        bsv_read_pid (sp, &super) == 0 && bsv_notify_pid_ok (pid, super)) &&
-      kill (-pid, SIGTERM) < 0 && kill (pid, SIGTERM) < 0 && errno != ESRCH)
+  struct bsv_left left;
+  if (!bsv_super_running (name) && bsv_find_left (name, &left) &&
+      bsv_left_kill (name, &left, SIGTERM) < 0 && errno != ESRCH)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   printf ("%s: down\n", name);
   return EXECUTION_SUCCESS;
@@ -3130,21 +3824,6 @@ bsv_start_enabled_ordered (void)
    or a missing hard `requires`), fall back to downing every service unordered
    so shutdown never wedges. Disabled services are downed last (order among
    them is irrelevant; they carry no graph edges that were honored at boot). */
-/* Bounded wait for a service's supervisor to actually exit. During an ordered
-   shutdown this keeps a dependency alive until its dependent is fully down,
-   so the reverse-order guarantee is real (and observable by finish hooks),
-   not just the order in which SIGTERM was delivered. ~5s ceiling. */
-static void
-bsv_wait_stopped (const char *name)
-{
-  for (int i = 0; i < 100; i++)
-    {
-      if (!bsv_super_running (name))
-        return;
-      usleep (50000);
-    }
-}
-
 static int
 bsv_stop_enabled_ordered (void)
 {
@@ -3206,8 +3885,7 @@ bsv_restart_target (const char *name)
     return EXECUTION_FAILURE;
   if (!bsv_service_is_bundle_name (name))
     {
-      bsv_wait_stopped (name);
-      if (bsv_super_running (name))
+      if (!bsv_wait_stopped (name))
         { builtin_error ("restart: stop timed out: %s", name); return EXECUTION_FAILURE; }
     }
   else
@@ -3221,8 +3899,7 @@ bsv_restart_target (const char *name)
         return EXECUTION_FAILURE;
       for (int i = nordered - 1; i >= 0; i--)
         {
-          bsv_wait_stopped (ordered[i]);
-          if (bsv_super_running (ordered[i]))
+          if (!bsv_wait_stopped (ordered[i]))
             { builtin_error ("restart: stop timed out: %s", ordered[i]); return EXECUTION_FAILURE; }
         }
     }
@@ -3705,9 +4382,11 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
       return EXECUTION_FAILURE;
     }
 
+  bsv_log_share (logfile);
   pid_t pid = fork ();
   if (pid < 0)
     {
+      bsv_log_unshare ();
       sigprocmask (SIG_SETMASK, &old_set, NULL);
       sigaction (SIGCHLD, &chld_save, NULL);
       builtin_error ("fork: %s", strerror (errno));
@@ -3717,7 +4396,7 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
   if (pid == 0)
     {
       sigprocmask (SIG_SETMASK, &old_set, NULL);
-      int fd = bsv_open_log (logfile, &log_policy);
+      int fd = bsv_open_new_log (logfile, &log_policy);
       if (fd >= 0)
         {
           dup2 (fd, STDOUT_FILENO);
@@ -3749,6 +4428,7 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
   pid_t w;
   while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
     ;
+  bsv_log_unshare ();
   sigprocmask (SIG_SETMASK, &old_set, NULL);
   sigaction (SIGCHLD, &chld_save, NULL);
   if (w < 0)
@@ -4173,7 +4853,10 @@ char *sv_doc[] = {
   "",
   "Run-script directives: # restart: always|on-failure|never,",
   "  # restart-max: N, # restart-window: SECONDS, # restart-delay: SECONDS,",
-  "  # readiness: ./check|COMMAND|notify, # readiness-timeout: SECONDS.",
+  "  # readiness: ./check|COMMAND|notify, # readiness-timeout: SECONDS,",
+  "  # stop-timeout: TIME (90 without it; 1min 30s, infinity).",
+  "",
+  "A service gets TERM once and has stop-timeout to end; then it gets KILL.",
   "",
   "Readiness `notify` (sd_notify subset): the supervisor binds an abstract",
   "AF_UNIX datagram socket, exports NOTIFY_SOCKET=@sv/<NAME>, and the",

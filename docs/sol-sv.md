@@ -40,19 +40,35 @@ GNU tail in the same shell. Timestamp capture cases are self measurements, with
 no external supervisor ratio. `--framing-before OLD --framing-after NEW` selects
 the isolated production framing comparison and copy control instead.
 
-Rotation preserves the existing contract: size is checked when opening a log
-for a service instance, readiness probe or finish hook, rather than continuously
-while an instance writes. Long records can therefore exceed the configured
-threshold. Timestamping adds one UTC prefix per LF-delimited record, preserves
+Size is checked when a service instance starts and all the time while it runs.
+A timestamped log is written by the supervisor, which turns it over at the end of
+a line (or in the middle of one when the file has twice the size). Without
+timestamps the service itself holds the file open: the supervisor copies the
+whole blocks at its beginning to `NAME.1` and takes them out of the file with
+`FALLOC_FL_COLLAPSE_RANGE`, so nothing is lost while the service goes on adding
+to the end; `NAME.1` may end within a line that goes on in the log. Where the
+file system cannot do that (tmpfs), the rest is copied too and the file is
+emptied; a line written in the instant between the two would be missing. When a
+service writes faster than that, the copy ends 4 MiB behind the size that the log
+had, and what is written after it until the file is emptied is lost. Only one
+process at a time turns a log over (`log-lock` in the state folder). At the
+start of an instance the log is renamed when no other instance writes to it,
+else it is copied like that. A
+readiness check, a notice and the finish hook only add to the log. What a service
+with `# restart: never` leaves in the background has no supervisor, so its log is
+not turned over. Files can exceed the threshold by what is written between two
+looks, ten a second. Timestamping adds one UTC prefix per LF-delimited record, preserves
 NULs and arbitrary payload bytes, and adds no terminating newline. A new service
 instance begins a fresh timestamped record.
 
 The implementation batches timestamped records into a 16 KiB output buffer,
 handles short writes and `EINTR`, and uses a bounded pipe drain with readiness
-polling. A failed timestamp sink is remembered while the supervisor continues to
-drain and reap its child; `once` fails and an asynchronous supervisor publishes
-`log-failed errno=...`. Log open failures prevent service launch. Shutdown drains
-while waiting for TERM, escalates to KILL after two seconds, and removes PID
+polling. After a failed write to a timestamped log the supervisor
+goes on draining, tries again with the next chunk and then notes in the log how
+many bytes are missing at most. `once` fails; an asynchronous supervisor restarts
+the service by its policy, and publishes `log-failed errno=...` when the log still
+fails and there is no restart. Log open failures prevent service launch. Shutdown drains
+while waiting for TERM, escalates to KILL after the `# stop-timeout:` of the service (90 seconds without one), and removes PID
 state after reaping. Restart waits for the previous supervisor and finish hook
 instead of relying on a one-second sleep.
 
