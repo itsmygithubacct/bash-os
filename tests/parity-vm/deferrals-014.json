@@ -46028,7 +46028,7 @@
           "evidence": [
             {
               "assertion": "Real root: user: daemon runs the service with the passwd entry's uid and gid (not root), an undecorated service stays uid 0, an unknown account stops the service from starting. PASS on both builds.",
-              "definition_sha256": "e36ee9ce8ca078f57f9dca08cc5270268a4bce59b8519212cf4b4e3f37d67044",
+              "definition_sha256": "8aae1a1e5826ae8993877b388ad94bf6e2f453177da1e481bbc226c6c43e6a7e",
               "group": "shell",
               "id": "mig-w5-sv-user-drop-root"
             }
@@ -46042,7 +46042,7 @@
           "evidence": [
             {
               "assertion": "In a mapped userns, capabilities-drop CAP_NET_RAW,CAP_NET_ADMIN removes exactly bits 13 and 12 from CapBnd and CapEff compared with an undecorated service.",
-              "definition_sha256": "5ac7a5490b3a9d46678fcc3f1b2be519e66836405414429aff950f0378dde9fb",
+              "definition_sha256": "8714cb9a6e5e3c78d734bd2086690b9cdc2c1ed9d9a424cc0d27cfe2abdbe7ab",
               "group": "shell",
               "id": "mig-w5-sv-capabilities-drop"
             }
@@ -46056,7 +46056,7 @@
           "evidence": [
             {
               "assertion": "With the candidate bind-mounted as /bin/bash in a mapped userns, each of mount,uts,ipc,net,pid,cgroup,user and uts,ipc,net changes exactly those /proc/self/ns links; the pid service is pid 1.",
-              "definition_sha256": "770b28ce147e7fd5f4ae0771f3846917d5eb40d8b7ac62dd9ef6f55a236a3efb",
+              "definition_sha256": "edd2f4294a0eb2cb799493f949c2303af6f44622503c74b86714de61509a2da2",
               "group": "shell",
               "id": "mig-w5-sv-namespace-directive"
             }
@@ -46070,7 +46070,7 @@
           "evidence": [
             {
               "assertion": "Unprivileged user:, unknown capability name, unknown namespace name and unknown account (root in userns) stop the run script from executing; control service runs.",
-              "definition_sha256": "966e18cfa0d8418997fdf7c31aeee6048ef2cd1d408becbbe4322d06f17b2fff",
+              "definition_sha256": "5c74675eced7c0f4aac71127a3bb7d7e7e4281cb5cf1f6950bbf94e94a630053",
               "group": "shell",
               "id": "mig-w5-sv-directive-failure-blocks-start"
             }
@@ -46209,12 +46209,12 @@
       },
       "requirements": [
         {
-          "behavior": "sv once NAME runs the service once and records its exit.",
+          "behavior": "sv foreground NAME runs the service once and records its exit.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "sv once runs once (marker count 1), reports rc/signal, returns nonzero for failure, logs output, runs finish with the exit code, does not restart.",
-              "definition_sha256": "71085007e20f88e162e964925c3a117a9a76d858ae6b30ce50c4d84a80e4a570",
+              "assertion": "sv foreground runs once (marker count 1), reports rc/signal, returns nonzero for failure, logs output, runs finish with the exit code, does not restart.",
+              "definition_sha256": "126f2ebfaeb832c47d856dbaf6a97fb36ef0728f0888e675edfb2a55be03c749",
               "group": "shell",
               "id": "mig-w5-sv-once"
             }
@@ -46251,12 +46251,12 @@
           "id": "r3"
         },
         {
-          "behavior": "sv status [NAME] reports state and pid.",
+          "behavior": "sv list [NAME] reports state and pid.",
           "coverage": "covered",
           "evidence": [
             {
               "assertion": "status shows name with running pid=<real pid>, exited rc=4, never-started not running; sv status lists each service once.",
-              "definition_sha256": "8642aa2d3a5db62a4ea11ec82133f0f45dad7fc3b9e9d23adf9b57f6e94ab1a1",
+              "definition_sha256": "d3c662e1fb3ca9fd48c847d16905f9ef2f84c129a099bc014ffad0812b23efb4",
               "group": "shell",
               "id": "mig-w5-sv-status"
             }

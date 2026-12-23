@@ -10,6 +10,17 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
 - `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
 
+### Changed behaviour
+
+- **`sv` is runit's `sv`**: `sv [-v] [-w SECONDS] COMMAND SERVICE...` with all of its commands, among them `start`, `stop`, `check`, `reload`, `pause`,
+  `hup`, `term`, `exit`, `try-restart` and `force-restart`, for several services at once, with its messages and statuses, `SVDIR` and `SVWAIT`.
+  Besides the services of bash-os it speaks to folders that runit's `runsv` looks after. A script can rely on the status: `sv status` of a service
+  that is not there said `stopped` with status 0; now it is a `fail:` line and 1.
+  Three commands had another meaning. `sv status NAME` prints runit's line (`run: web: (pid 71) 5s`); `sv list [NAME]` has the old one, and so has
+  `sv status` alone. `sv once NAME` starts the service in the background and does not start it again when it ends; what it did is `sv foreground NAME`,
+  which `sv timer` now writes; a line that it wrote before starts the service in the background. `sv restart NAME` waits 7 seconds, or as long as `-w` says, ends with 1 when that was not enough, and goes on in the
+  background; `up`, `down` and `once` print nothing. A wrong command line ends with 100. Under the name `bashsv` all of this is as before.
+
 ### Fixes
 
 - `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
