@@ -149,7 +149,7 @@ git patch-id     [--stable | --unstable | --verbatim]
 git help         [-a] [<command>]
 git submodule    [status [--cached]] | init | update [--init] [-q]
                  | add <url> [<path>] | deinit [-f] [--all]
-                 | foreach [-q] <command> [<path>...]
+                 | foreach [-q] <command> [<argument>...]
 git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  [--pathspec-from-file=<file> [--pathspec-file-nul]]
                  [--] [<path>...]
@@ -1198,7 +1198,9 @@ fetching anything. A submodule with changes of its own is not let go of
 without `-f`, in git's words. `foreach` runs a command in each submodule
 that is there, with `$name`, `$sm_path`, `$displaypath`, `$sha1` and
 `$toplevel` set as git sets them, saying `Entering '<path>'` first unless
-told to be quiet, and stopping at the first command that fails.
+told to be quiet, and stopping at the first command that fails. A command in
+one word is shell text; one in several words is run with the others as its
+arguments, as they are, and without those variables.
 
 `git add` stages a directory that holds a repository of its own as the
 commit it stands at — a gitlink — and says what git says about adding an

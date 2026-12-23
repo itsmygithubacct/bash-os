@@ -30341,8 +30341,22 @@ git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
    variables set that git sets. */
 static int
 git_submodule_foreach (git_context *ctx, struct git_state *state,
-                       const char *command, int quiet)
+                       const char *const *words, int n_words, int quiet)
 {
+    /* The first word is shell text, those after it are its arguments. */
+    struct git_text command = { NULL, 0, 0 };
+    if (n_words > 1) git_text_put (&command, "set --");
+    for (int i = 1; i < n_words; i++) {
+        size_t size = strlen (words[i]) * 4 + 3;
+        char *quoted = xmalloc (size);
+        git_sq_quote (words[i], quoted, size);
+        git_text_put (&command, " ");
+        git_text_put (&command, quoted);
+        free (quoted);
+    }
+    if (n_words > 1) git_text_put (&command, "; ");
+    git_text_put (&command, words[0]);
+    if (n_words > 1) git_text_put (&command, " \"$@\"");
     struct git_submodule *subs = NULL;
     size_t n = 0;
     if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
@@ -30354,19 +30368,24 @@ git_submodule_foreach (git_context *ctx, struct git_state *state,
         if (bgit_submodule_head (full, head) < 0) continue;   /* not there */
         if (!quiet) printf ("Entering '%s'\n", subs[i].path);
         char quoted_dir[8192], quoted_name[8192], quoted_path[8192];
-        char quoted_top[8192], script[65536];
+        char quoted_top[8192];
         git_sq_quote (full, quoted_dir, sizeof quoted_dir);
         git_sq_quote (subs[i].name, quoted_name, sizeof quoted_name);
         git_sq_quote (subs[i].path, quoted_path, sizeof quoted_path);
         git_sq_quote (ctx->repo.work_tree, quoted_top, sizeof quoted_top);
-        snprintf (script, sizeof script,
-                  "cd %s || exit 1; name=%s; sm_path=%s; displaypath=%s; "
-                  "sha1=%s; toplevel=%s; GIT_DIR=.git; "
-                  "export name sm_path displaypath sha1 toplevel GIT_DIR; %s",
-                  quoted_dir, quoted_name, quoted_path, quoted_path,
-                  subs[i].sha, quoted_top, command);
+        /* Only a command in one word is told where it is, as in git. */
+        const char *const parts[] = {
+            "cd ", quoted_dir, " || exit 1; export GIT_DIR=.git; ",
+            "export name=", quoted_name, " sm_path=", quoted_path, " displaypath=", quoted_path,
+            " sha1=", subs[i].sha, " toplevel=", quoted_top, "; path=", quoted_path, "; "
+        };
+        struct git_text script = { NULL, 0, 0 };
+        for (size_t k = 0; k < (n_words > 1 ? 3 : sizeof parts / sizeof *parts); k++)
+            git_text_put (&script, parts[k]);
+        git_text_put (&script, command.s);
         fflush (stdout);
-        int rc = git_run_shell (script);
+        int rc = git_run_shell (script.s);
+        free (script.s);
         if (rc != 0) {
             fflush (stdout);
             fprintf (stderr, "fatal: run_command returned non-zero status for "
@@ -30374,6 +30393,7 @@ git_submodule_foreach (git_context *ctx, struct git_state *state,
             status = GIT_EXIT_FATAL;
         }
     }
+    free (command.s);
     free (subs);
     return status;
 }
@@ -30568,9 +30588,9 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git submodule [status [--cached]] | init | "
                         "update [--init] [-q] | add <url> [<path>] | "
-                        "deinit [-f] [--all] | foreach <command> [<path>...]";
+                        "deinit [-f] [--all] | foreach [-q] <command> [<argument>...]";
     const char *verb = "status";
-    const char *paths[32];
+    const char *paths[git_words (args) + 1];
     int n_paths = 0, cached = 0, init = 0, quiet = 0, first = 1;
     int force = 0, all = 0;
 
@@ -30583,11 +30603,11 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
             first = 0;
             continue;
         }
+        if (first && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) { quiet = 1; continue; }
         first = 0;
         /* What foreach is to run is a command, not an option of ours. */
         if (!strcmp (verb, "foreach") && n_paths) {
-            if (n_paths < (int) (sizeof paths / sizeof *paths))
-                paths[n_paths++] = w;
+            paths[n_paths++] = w;
             continue;
         }
         if (!strcmp (w, "--cached")) cached = 1;
@@ -30626,7 +30646,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
             git_state_release (&state);
             return git_usage (usage);
         }
-        status = git_submodule_foreach (ctx, &state, paths[0], quiet);
+        status = git_submodule_foreach (ctx, &state, paths, n_paths, quiet);
     } else
         status = git_submodule_update (ctx, &state, init, quiet, paths,
                                        n_paths);

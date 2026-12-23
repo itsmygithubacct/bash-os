@@ -981,6 +981,16 @@
       "stderr": "empty"
     },
     {
+      "id": "git-submodule-foreach-words",
+      "kind": "contract",
+      "purpose": "git submodule foreach runs a command given in several words",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global protocol.file.allow always; git init -q -b main o; (cd o; echo a > a.b; git add .; git commit -qm one; echo c > c; git add c; git commit -qm two)\ngit init -q -b main r; cd r; echo f > f; git add f; t submodule add -q ../o sm > /dev/null; git commit -qm sm\nt submodule foreach git log --format=%s\nt submodule foreach -q echo a 'b  c' \"it's\" '$x' '*'\nt submodule foreach 'echo \"$name $sm_path $path $displaypath $GIT_DIR\"'\nt submodule foreach -q 'echo \"$GIT_DIR\" \"$@\"' x 'y z'\nt submodule --quiet foreach git rev-parse --is-inside-work-tree\nt submodule foreach git rev-parse nosuch 2>&1 | grep '^fatal: run'",
+      "expected_status": 0,
+      "stdout": "$ git submodule foreach git log --format=%s\nEntering 'sm'\ntwo\none\n$ git submodule foreach -q echo a b  c it's $x *\na b  c it's $x *\n$ git submodule foreach echo \"$name $sm_path $path $displaypath $GIT_DIR\"\nEntering 'sm'\nsm sm sm sm .git\n$ git submodule foreach -q echo \"$GIT_DIR\" \"$@\" x y z\n.git x y z x y z\n$ git submodule --quiet foreach git rev-parse --is-inside-work-tree\ntrue\nfatal: run_command returned non-zero status for sm\n",
+      "stderr": "empty"
+    },
+    {
       "id": "git-clone-path-as-given",
       "kind": "contract",
       "purpose": "git clone keeps the path as it was given, so that link/.. leads to the right repository",
