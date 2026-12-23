@@ -1105,7 +1105,8 @@ untracked files in it; the long form spells the same out after the name
 `--porcelain=v2` carries git's `S<c><m><u>` field. A `diff` shows a
 submodule the way git shows one, as the `Subproject commit` line
 changing. A submodule that was never cloned has nothing to say, which is
-also git's answer.
+also git's answer. `checkout` and `restore` of a path that is a submodule set
+the commit in the index and leave its folder as it is.
 
 `git rebase -i` writes the list of what it is about to replay, hands it
 to the sequence editor — `GIT_SEQUENCE_EDITOR`, then `sequence.editor`,

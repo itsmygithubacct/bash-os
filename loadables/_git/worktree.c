@@ -42,6 +42,7 @@ void (*bgit_convert_leave) (void *);
 uint32_t
 bgit_worktree_mode_over (const struct stat *st, uint32_t indexed)
 {
+    if (S_ISDIR (st->st_mode) && indexed == 0160000) return indexed;
     if (S_ISREG (st->st_mode)) {
         if (bgit_no_symlinks && indexed == 0120000) return indexed;
         if (bgit_no_filemode && (indexed & 0170000) == 0100000) return indexed;

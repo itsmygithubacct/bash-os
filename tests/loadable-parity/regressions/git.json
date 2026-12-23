@@ -971,6 +971,16 @@
       "stderr": "empty"
     },
     {
+      "id": "git-checkout-path-submodule",
+      "kind": "contract",
+      "purpose": "Restoring paths leaves a submodule in the index what it is",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global protocol.file.allow always; git init -q -b main o; (cd o; echo a > a.b; git add .; git commit -qm one; echo c > c; git add c; git commit -qm two)\ngit init -q -b main r; cd r; echo f > f; git add f; t submodule add -q ../o sm > /dev/null; git commit -qm sm\ni () { git ls-files -s sm; t status -s; }\necho n > sm/new\nt checkout f; git checkout -q sm; i; git checkout -q .; i; t restore sm; i; t restore .; i; git checkout -q HEAD -- sm; i\ngit -C sm checkout -q HEAD~1; git checkout -q .; i; git commit -qam moved; git checkout -q HEAD~1 -- sm; i; t restore --source HEAD --staged --worktree sm; i; git commit -q --allow-empty -m e; t ls-tree HEAD",
+      "expected_status": 0,
+      "stdout": "$ git checkout f\nUpdated 0 paths from the index\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\n ? sm\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\n ? sm\n$ git restore sm\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\n ? sm\n$ git restore .\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\n ? sm\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\n ? sm\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\n M sm\n160000 c42c725aac85eb4ffd619731baec3d4b7c710005 0\tsm\n$ git status -s\nMM sm\n$ git restore --source HEAD --staged --worktree sm\n160000 96b02b88b276f90f769d9cdbf590375448014c6b 0\tsm\n$ git status -s\n ? sm\n$ git ls-tree HEAD\n100644 blob 2ee5ea9aaa3915d1680d780f57520a23229c4e31\t.gitmodules\n100644 blob 6a69f92020f5df77af6e8813ff1232493383b708\tf\n160000 commit 96b02b88b276f90f769d9cdbf590375448014c6b\tsm\n",
+      "stderr": "empty"
+    },
+    {
       "id": "git-clone-path-as-given",
       "kind": "contract",
       "purpose": "git clone keeps the path as it was given, so that link/.. leads to the right repository",

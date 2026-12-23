@@ -54,6 +54,8 @@ All notable changes to bash-os are recorded here. Versions follow
   repository ends with 128.
 - `git clone` takes the path as it was given: `link/../repository` is looked for beside what the link leads to (before, another
   repository of that name could be cloned), and a link of one's own to another user's repository may be used, as in Git.
+- `git checkout .`, `git restore .` and the like leave a submodule in the index what it is. Before, they turned its entry into
+  one of a folder, with which Git and later commits could do nothing.
 - `git` refuses a repository whose format or extensions it does not know, as Git does. Those Git knows but this build cannot
   read (SHA-256, reftable, partial clones) are refused too: before, `git gc` or `git add` could ruin them. `prune` and
   `repack -d` delete nothing under `extensions.preciousObjects`, and `config.worktree` is read.
