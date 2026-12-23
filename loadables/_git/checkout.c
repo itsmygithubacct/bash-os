@@ -451,8 +451,24 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
     if (S_ISDIR (st.st_mode))
         return bgit_dir_untracked (repo, ignore, path, index, n)
                ? bgit_lost_add (&lost->directories, path) : 0;
-    if (bgit_path_ignored (ignore, path)) return 0;
+    if (bgit_path_ignored (ignore, path) || bgit_entry_search (index, n, path)) return 0;
     return bgit_lost_add (&lost->untracked, path);
+}
+
+int
+bgit_reset_lost (const bgit_repo *repo, const bgit_index_entry *tree, size_t n_tree,
+                 const bgit_index_entry *index, size_t n, struct bgit_lost *lost)
+{
+    memset (lost, 0, sizeof *lost);
+    if (!repo->work_tree) return 0;
+    bgit_ignore none;                   /* ignored files count as well */
+    memset (&none, 0, sizeof none);
+    int rc = 0;
+    for (size_t i = 0; !rc && i < n_tree; i++) {
+        if (tree[i].mode == 0160000) continue;
+        rc = bgit_in_the_way (repo, &none, tree[i].path, index, n, lost);
+    }
+    return rc < 0 ? -1 : lost->untracked || lost->directories;
 }
 
 static int

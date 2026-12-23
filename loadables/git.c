@@ -5953,7 +5953,11 @@ git_detached_from (git_context *ctx, const char *head, char *out, size_t outsz)
     for (int i = 0; i < 3 && !named; i++) {
         char full[4200];
         snprintf (full, sizeof full, "%s%s", places[i], name);
-        if (bgit_ref_resolve (&ctx->repo, full, id, NULL) == 0) named = i + 1;
+        /* One that has moved since says nothing of where HEAD came from. */
+        if (bgit_ref_resolve (&ctx->repo, full, id, NULL) == 0 &&
+            (!strcmp (id, at) || (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, id) == 0 &&
+                                  !strcmp (id, at))))
+            named = i + 1;
     }
     /* A branch is named in full, to tell it from being on it. */
     if (named) snprintf (shown, sizeof shown, "%s%s", named == 2 ? "refs/heads/" : "", name);
@@ -6018,7 +6022,10 @@ git_status_long (git_context *ctx, struct git_state *state,
 {
     char quoted[BGIT_QUOTED_PATH], here[8192], here_from[8192];
     /* A rebase in progress speaks for itself, in place of the branch. */
-    int rebasing = git_rebase_in_progress (ctx);
+    /* Changes that could not be given back may be all that is left of one. */
+    char begun[4096];
+    int rebasing = git_rebase_in_progress (ctx) &&
+                   git_rebase_read (ctx, "head-name", begun, sizeof begun) == 0;
     if (rebasing) ;
     else if (branch_name) {
         printf ("On branch %s\n", branch_name);
@@ -8558,7 +8565,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         }
     }
 
-    int merged_now = !status && *merging_with;
+    int committed = !status;
     /* The summary git prints: where the commit landed, then what it did. */
     if (!status && !quiet) {
         char abbreviated[41];
@@ -8598,7 +8605,8 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         }
     }
     status = git_commit_done (&job, status);
-    if (merged_now) git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
+    /* Also after a merge with --squash, which leaves no other trace. */
+    if (committed) git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
     return status;
 }
 
@@ -14426,6 +14434,17 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     bgit_stat_summary (stdout, n, added, removed);
 }
 
+/* A file of the index that is just not there: apply --index takes what is staged
+   and writes the file again, as nothing else is in it that could be lost. */
+static int
+git_apply_restores (const struct git_state *state, const char *path, const char *full)
+{
+    struct stat st;
+    const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
+    return entry && entry->mode != 0160000 && !(entry->flags & 0x8000) &&
+           !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
+}
+
 static int
 git_cmd_apply (git_context *ctx, WORD_LIST *args)
 {
@@ -14685,7 +14704,7 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 before_len = result_lens[at];
                 before = xmalloc (before_len + 1);
                 if (before_len) memcpy (before, results[at], before_len);
-            } else if (cached) {
+            } else if (cached || (with_index && git_apply_restores (&state, from, source))) {
                 bgit_index_entry *entry = git_index_lookup (state.index,
                                                             state.n_index, from);
                 char hex[41];
@@ -15069,6 +15088,7 @@ git_am_state_clear (git_context *ctx)
 }
 
 /* What a merge does with the files, which am does as well. */
+static int git_merge_stands (const bgit_merge_path *path);
 static int git_merge_safe (git_context *ctx, struct git_state *state,
                            const bgit_merge_path *paths, size_t n);
 static int git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths);
@@ -31285,6 +31305,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         git_rebase_labels_clear (ctx);
         git_rebase_clear (ctx);
         git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 0);
+        git_autostash_kept = 1;         /* once is enough, also when it failed */
         return 0;
     }
     if (abort_it) {
@@ -31717,7 +31738,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             if (autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) < 0
                           : git_want_clean (ctx, &state, "rebase") < 0) {
                 git_state_release (&state);
-                return 1;
+                return autostash ? GIT_EXIT_FATAL : 1;
             }
             if (git_switch_to (ctx, &state, branch, 0, 0) != 0) {
                 git_state_release (&state);
@@ -31737,7 +31758,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) < 0
                       : git_want_clean (ctx, &state, "rebase") < 0) {
             git_state_release (&state);
-            return 1;
+            return autostash ? GIT_EXIT_FATAL : 1;
         }
         git_orig_head (ctx, state.head);
 
@@ -31925,7 +31946,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             if (interactive && git_edit_file (ctx, path, 1) < 0) {
                 git_rebase_clear (ctx);
                 git_state_release (&state);
-                return GIT_EXIT_FATAL;
+                return 1;
             }
             if (interactive) {
                 /* The editor may have done more than edit. */

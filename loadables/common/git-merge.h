@@ -268,6 +268,9 @@ git_merge_put_back (git_context *ctx, struct git_state *state)
     }
 }
 
+/* A merge is left for a commit of the user's. */
+static int git_merge_waits;
+
 static int
 git_merge_join (git_context *ctx, struct git_state *state, const struct git_merge_how *how,
                 const char *name, const char *theirs, const char *label,
@@ -376,6 +379,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         /* It is merged here already: the next commit has to know of what. */
         if (status > 1) git_merge_leave (ctx, theirs, text->s, how->ff == 0, NULL, 0);
     } else {
+        git_merge_waits = 1;
         if (!conflicts) {
             fflush (stdout);
             fprintf (stderr, "Automatic merge went well; stopped before committing as "
@@ -391,12 +395,12 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
                              conflicts ? paths : NULL, n_paths);
         if (conflicts) {
             printf ("Automatic merge failed; fix conflicts and then commit the result.\n");
-            char held[4096];
-            if (git_autostash_path (ctx, "MERGE_AUTOSTASH", held, sizeof held) == 0 &&
-                access (held, F_OK) == 0)
-                printf ("When finished, apply stashed changes with `git stash pop`\n");
             status = status ? status : 1;
         }
+        char held[4096];
+        if (git_autostash_path (ctx, "MERGE_AUTOSTASH", held, sizeof held) == 0 &&
+            access (held, F_OK) == 0)
+            printf ("When finished, apply stashed changes with `git stash pop`\n");
     }
     bgit_merge_paths_free (paths, n_paths);
     return status;
@@ -636,7 +640,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
         bgit_merge_favor = BGIT_FAVOR_NONE;
         /* With a merge left to finish, what was put aside waits for its end. */
-        if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !how.squash)
+        if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
             git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
     }
     free (followed);

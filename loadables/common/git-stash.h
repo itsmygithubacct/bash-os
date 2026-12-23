@@ -698,11 +698,27 @@ git_stash_staged_tree (git_context *ctx, struct git_state *state,
     return -2;
 }
 
+/* The entries of STATE with the mark --assume-unchanged, N of them. */
+static bgit_index_entry *
+git_stash_marks (const struct git_state *state, size_t *n)
+{
+    bgit_index_entry *marks = NULL;
+    *n = 0;
+    for (size_t i = 0; i < state->n_index; i++) {
+        if (!(state->index[i].flags & 0x8000)) continue;
+        marks = xrealloc (marks, (*n + 1) * sizeof *marks);
+        marks[*n] = state->index[i];
+        marks[(*n)++].path = savestring (state->index[i].path);
+    }
+    return marks;
+}
+
 /* Make the index TREE and, without --index, add the files that are new in what
-   was merged. What was merged is in STATE, with the stat of its files. */
+   was merged. What was merged is in STATE, with the stat of its files. An entry
+   that is again what it was in MARKS gets its mark back. */
 static int
 git_stash_settle_index (git_context *ctx, struct git_state *state, const char *tree,
-                        int with_new)
+                        int with_new, const bgit_index_entry *marks, size_t n_marks)
 {
     bgit_index_entry *entries = NULL;
     size_t n = 0, cap = 0, n_tree;
@@ -713,10 +729,14 @@ git_stash_settle_index (git_context *ctx, struct git_state *state, const char *t
     for (size_t i = 0; i < n_tree; i++) {
         const bgit_index_entry *now = git_index_lookup (state->index, state->n_index,
                                                         entries[i].path);
+        unsigned mark = git_stash_same (git_index_lookup (marks, n_marks, entries[i].path),
+                                        &entries[i]) ? 0x8000 : 0;
+        entries[i].flags |= mark;
         if (!git_stash_same (now, &entries[i])) continue;
         char *path = entries[i].path;
         entries[i] = *now;
         entries[i].path = path;
+        entries[i].flags |= mark;
     }
     for (size_t i = 0; with_new && !rc && i < state->n_index; i++) {
         bgit_index_entry added = state->index[i];
@@ -764,6 +784,8 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
         return git_stash_complain ("error: could not write index");
     }
     const char *marked = git_index_marked (&state);
+    size_t n_marks;
+    bgit_index_entry *marks = git_stash_marks (&state, &n_marks);
     if (bgit_commit_tree (&ctx->odb, entry->commit.parents[0], base) < 0 ||
         (!state.have_head && git_empty_tree (ctx, state.head_tree) < 0) ||
         bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state.index, state.n_index,
@@ -807,8 +829,10 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     }
     bgit_merge_paths_free (paths, n);
     if (!status && !marked &&
-        git_stash_settle_index (ctx, &state, index ? staged : ours, !index) < 0)
+        git_stash_settle_index (ctx, &state, index ? staged : ours, !index, marks,
+                                n_marks) < 0)
         status = GIT_EXIT_FATAL;
+    bgit_index_free_entries (marks, n_marks);
     git_state_release (&state);
     if (status && given) git_stash_complain ("Index was not unstashed.");
     if (back && entry->commit.n_parents > 2 &&

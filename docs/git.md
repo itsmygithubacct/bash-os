@@ -1050,7 +1050,10 @@ configuration, `merge`, `rebase` and `pull` put changes that are not committed
 aside before they begin and bring them back when they are through, also after
 `--abort`. Where the changes do not fit any more they stay in the stash, and
 that is said. They are on the disk before a file is touched, and `git gc` keeps
-them.
+them. An untracked file that stands in the place of a tracked one, or a folder with
+such files, is in no stash: the command then ends with 128 and touches nothing.
+Unlike git's it does so for ignored files as well. After `merge --squash` or
+`--no-commit` the changes come back with the commit.
 
 `git am -3` (or `am.threeWay`) merges a letter whose patch does not fit: the
 files it was made for are looked up by the ids in the patch, which have to be in

@@ -14,6 +14,21 @@ git_autostash_path (git_context *ctx, const char *file, char *path, size_t size)
     return snprintf (path, size, "%s/%s", ctx->repo.git_dir, file) < (int) size ? 0 : -1;
 }
 
+/* Would clearing the working tree take files that no stash has? Says which. */
+static int
+git_autostash_loses (git_context *ctx, const struct git_state *state)
+{
+    bgit_index_entry *tree = NULL;
+    size_t n = 0;
+    struct bgit_lost lost;
+    if (!state->have_head || bgit_read_tree (&ctx->odb, state->head_tree, &tree, &n) < 0) return -1;
+    int rc = bgit_reset_lost (&ctx->repo, tree, n, state->index, state->n_index, &lost);
+    bgit_index_free_entries (tree, n);
+    if (rc > 0) git_lost_say (&lost, "reset");
+    if (rc) git_fatal ("could not put the changes aside");
+    return rc;
+}
+
 /* Put what is changed aside, noted in FILE, and read STATE anew. Returns 1, 0
    when nothing is changed, or -1 having said why it cannot be done. */
 static int
@@ -21,13 +36,14 @@ git_autostash_begin (git_context *ctx, struct git_state *state, const char *file
 {
     int found = git_changed_since (ctx, state);
     if (!found) return 0;
-    if (found < 0) return -1;
+    if (found < 0 || git_autostash_loses (ctx, state)) return -1;
     char path[4096], line[48], shown[41];
     struct git_stash_made made;
     const struct git_stash_how how = { .message = "autostash" };
     int rc = git_stash_make (ctx, state, &how, &made);
     if (rc) {
         git_stash_made_release (&made);
+        if (rc != -2) git_fatal ("Cannot autostash");
         return rc == -2 ? 0 : -1;
     }
     snprintf (line, sizeof line, "%s\n", made.commit);

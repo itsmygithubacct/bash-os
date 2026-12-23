@@ -59,6 +59,10 @@ struct bgit_checkout_change {
 int bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
                         const struct bgit_checkout_change *changes, size_t n_changes,
                         const bgit_index_entry *index, size_t n, struct bgit_lost *lost);
+/* The files that no index entry names, ignored ones too, and that would go if all
+   of TREE, a list of entries, was written over what is there. Returns as above. */
+int bgit_reset_lost (const bgit_repo *repo, const bgit_index_entry *tree, size_t n_tree,
+                     const bgit_index_entry *index, size_t n, struct bgit_lost *lost);
 /* Write DATA as the file or link MODE says, through no link on the way. */
 int bgit_checkout_write (const char *full_path, const unsigned char *data, size_t len,
                          uint32_t mode);

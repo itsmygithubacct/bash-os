@@ -601,9 +601,9 @@ static int
 git_am_stopped (struct git_am *am, int shown, int empty)
 {
     fflush (stdout);
+    if (shown && git_advice_wanted (am->ctx, "amWorkDir"))
+        fprintf (stderr, "%s\n", "hint: Use 'git am --show-current-patch=diff' to see the failed patch");
     if (git_advice_wanted (am->ctx, "mergeConflict")) {
-        if (shown)
-            fprintf (stderr, "%s\n", "hint: Use 'git am --show-current-patch=diff' to see the failed patch");
         fprintf (stderr, "%s\n", "hint: When you have resolved this problem, run \"git am --continue\".");
         fprintf (stderr, "%s\n", "hint: If you prefer to skip this patch, run \"git am --skip\" instead.");
         if (empty)
@@ -719,6 +719,32 @@ git_am_moved (const bgit_merge_path *paths, size_t n, const bgit_merge_path *gon
     return 0;
 }
 
+/* Files the merge would write that somebody has taken away: that is a change too,
+   which nobody has noted. Says which, and returns whether there are any. */
+static int
+git_am_gone (git_context *ctx, const struct git_state *state, const bgit_merge_path *paths,
+             size_t n)
+{
+    struct bgit_lost lost;
+    int found = 0;
+    memset (&lost, 0, sizeof lost);
+    for (size_t i = 0; i < n; i++) {
+        char full[4096];
+        struct stat st;
+        if ((!paths[i].stale && !paths[i].text && paths[i].mode == paths[i].our_mode &&
+             !strcmp (paths[i].sha, paths[i].our_sha)) || !git_merge_stands (&paths[i]) ||
+            !git_index_lookup (state->index, state->n_index, paths[i].path) ||
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, paths[i].path) >=
+                (int) sizeof full ||
+            lstat (full, &st) == 0 || errno != ENOENT)
+            continue;
+        bgit_lost_add (&lost.changed, paths[i].path);
+        found = 1;
+    }
+    if (found) git_lost_say (&lost, "merge");
+    return found;
+}
+
 /* The patch did not fit: work out what it made of the files it was made for,
    and merge that. Returns 0, 1 when it stays with the user, or 2 when all of it
    is here already. */
@@ -769,7 +795,7 @@ git_am_merge (struct git_am *am, const char *text, size_t len, const char *patch
     bgit_merge_plain = 1;
     if (!bgit_merge_trees (&ctx->odb, store, before, state.head_tree, after, "HEAD", subject,
                            &paths, &n) &&
-        git_merge_safe (ctx, &state, paths, n) == 0) {
+        !git_am_gone (ctx, &state, paths, n) && git_merge_safe (ctx, &state, paths, n) == 0) {
         char *said = NULL;
         size_t size = 0;
         FILE *saying = open_memstream (&said, &size);
