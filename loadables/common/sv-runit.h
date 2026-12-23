@@ -336,6 +336,19 @@ svr_own_order (struct svr_service *v, const char *letters, int later)
   return 1;
 }
 
+/* What the job for V has said so far. */
+static void
+svr_job_says (struct svr_service *v)
+{
+  char buf[1024];
+  ssize_t n;
+  if (v->job_err < 0) return;
+  fflush (stdout);
+  fcntl (v->job_err, F_SETFL, O_NONBLOCK);
+  while ((n = read (v->job_err, buf, sizeof buf)) > 0) fwrite (buf, 1, (size_t) n, stderr);
+  fflush (stderr);
+}
+
 /* Whether the job for V is done. -1: it went wrong, which is said here. */
 static int
 svr_job_done (struct svr_service *v)
@@ -346,13 +359,7 @@ svr_job_done (struct svr_service *v)
   if (!w || (w < 0 && errno == EINTR)) return 0;
   v->job = 0;
   int bad = w > 0 && !(WIFEXITED (st) && !WEXITSTATUS (st));
-  char buf[1024];
-  ssize_t n = 0;
-  fflush (stdout);
-  fcntl (v->job_err, F_SETFL, O_NONBLOCK);
-  while (bad && (n = read (v->job_err, buf, sizeof buf)) > 0)
-    fwrite (buf, 1, (size_t) n, stderr);
-  fflush (stderr);
+  svr_job_says (v);
   close (v->job_err);
   v->job_err = -1;
   if (bad) svr_failed++;
@@ -693,6 +700,7 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
       struct svr_service *v = &list[i];
       struct svr_state s;
       if (!v->word) continue;
+      svr_job_says (v);
       printf (c->kill ? "kill: " : "timeout: ");
       if (svr_state_of (v, &s, 0) > 0) { svr_print (v->word, &s); putchar ('\n'); svr_failed++; }
       fflush (stdout);

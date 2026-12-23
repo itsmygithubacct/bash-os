@@ -271,6 +271,14 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
               [(up % 6 + '\n', 0), (up % 7 + ', want down\n', 0), (up % 8 + '\n', 0)])
         equal('starts', [len((top / f'own/late{i}/n').read_text()) // 2 for i in range(1, 9)], [1, 1, 1, 1, 2, 2, 2, 2])
         sv('up web', '')
+        # No room for the order: what stops goes through, a restart changes nothing.
+        full = subprocess.run([SHELL, '-c', load + 'trap "" XFSZ; ulimit -f 0; for c in "restart web" "stop web"; do '
+                               'sv $c 2>&1; echo "$?"; done | cat; sleep .5; sv status web | cat'],
+                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=30).stdout
+        full = re.sub(r'\d+s', 'Ns', re.sub(r'pid \d+', 'pid P', full)).split('\n')
+        equal('no room', (len(full), 'File too large' in full[0], full[1], 'could not be noted: File too large' in full[2], full[3:]),
+              (7, True, '1', True, ['ok: down: web: Ns, normally up', '0', 'down: web: Ns, normally up', '']))
+        sv('start web', f'ok: {run % "web"}\n')
         sv('-v pause web', f'ok: {run % "web"}, paused\n')
         sv('-v cont web', f'ok: {run % "web"}\n')
         before = starts()
