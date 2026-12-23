@@ -20041,8 +20041,12 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
             struct stat st;
             int stage = (entry->flags >> 12) & 3;
             /* A path in conflict has nothing settled to lose. */
-            if (!marks[i] || stage || entry->mode == 0160000) continue;
+            if (!marks[i] || stage) continue;
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
+            if (entry->mode == 0160000) {
+                if (!cached && lstat (full, &st) == 0 && !S_ISDIR (st.st_mode)) marks[i] = 'l';
+                continue;
+            }
             if (lstat (full, &st) < 0 || S_ISDIR (st.st_mode)) continue;
             /* Also a file git is told to do without is looked at before it goes. */
             bgit_index_entry seen = *entry;

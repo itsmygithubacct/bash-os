@@ -392,9 +392,9 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
         place[strlen (full) - strlen (path) + strlen (part)] = '\0';
         int gone = lstat (place, &st) < 0;
         if (!gone && !S_ISDIR (st.st_mode)) {
-            if (bgit_entry_search (index, n, part) ||
-                bgit_path_ignored (ignore, part))
-                return 0;
+            /* A file in the place of a submodule is not the one that is tracked. */
+            const bgit_index_entry *known = bgit_entry_search (index, n, part);
+            if ((known && known->mode != 0160000) || bgit_path_ignored (ignore, part)) return 0;
             return bgit_lost_add (&lost->untracked, part);
         }
         *slash = '/';
