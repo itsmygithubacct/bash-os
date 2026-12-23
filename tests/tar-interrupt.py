@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -29,9 +30,11 @@ mkfifo pipe
 exec 7<>pipe
 state > before
 """
-# What was left behind: the lines after the status say it.
+# What was left behind: the lines after the status say it. A signal can be on its
+# way in the moment in which the state is read; what is left behind is there a
+# little later, too. The states are shown when they differ.
 AFTER = b"""echo "ST=$?"
-state > after; cmp before after && echo SA''ME
+state > after; cmp before after || { cat after; sleep 0.3; state > after; cat before after; }; cmp before after && echo SA''ME
 sleep 0.05 & wait $!; echo "job=$?"
 pax -w s | pax | head -n 1
 tar -cMf b.tar s; echo "tar=$?"; tar -tf b.tar | head -n 1
@@ -68,12 +71,16 @@ CASES = {
 
 
 class Terminal:
+    one = threading.Lock()
+
     def __init__(self, folder):
         self.out = b""
-        self.pid, self.fd = pty.fork()
-        if self.pid == 0:
-            os.chdir(folder)
-            os.execve(BASH, [BASH, "--norc", "--noprofile", "-i"], dict(ENV, HOME=folder))
+        with Terminal.one:      # no shell gets the terminals of the others
+            self.pid, self.fd = pty.fork()
+            if self.pid == 0:
+                os.chdir(folder)
+                os.execve(BASH, [BASH, "--norc", "--noprofile", "-i"], dict(ENV, HOME=folder))
+            os.set_inheritable(self.fd, False)
 
     def read(self, until, limit):
         """Read until UNTIL is seen, or for LIMIT seconds. True when seen."""
@@ -142,7 +149,7 @@ def interactive(name):
             status = "0" if name == "trap" else "130"      # there echo NEXT ran after it
             for want in ("ST=" + status, "SAME", "job=0", "\ns\n", "tar=0", "\ns/\n", "again=0", "FINISHED"):
                 if want not in text:
-                    return f"no {want.strip()!r}: " + repr(text[-900:])
+                    return f"no {want.strip()!r}: " + repr(text[-1800:])
             with open(folder + "/files") as f:
                 left = [n for n in f.read().split("\n") if re.search(r"^\.|tmp|XXXX", n)]
             return "left behind: " + repr(left) if left else ""
