@@ -31,6 +31,10 @@ if args.sanitize:
                     UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
 checks = 0
 
+# A shell cannot trap a signal that was ignored when it started, as INT is in what
+# another shell runs in the background. Programs started from here get the default.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+
 def run(script, mode=None, rc=0, load=True):
     global checks
     env = dict(base_env)
@@ -188,9 +192,13 @@ if not args.sanitize:
     for opts in ['-w 0', '-w 1', '-m 0', '-l 1', '-t 64', '-S 4096']:
         summary(run(f'ping -q -c 1 -W 1 {opts} 127.0.0.1', load=False), 1, 1, 0)
     # A -W or -i with text behind the number is warned of and used, as in iputils.
-    for opts, rest in [('-W 1x', 'x'), ('-i x', 'x'), ('-i 1,5', ',5'), ("-W '1 '", ' ')]:
+    for opts, rest in [('-W 1x', 'x'), ('-i .2x', 'x'), ('-i 1,5', ',5'), ("-W '1 '", ' ')]:
         p = summary(run(f'ping -q -c 1 {opts} 127.0.0.1', load=False), 1, 1, 0)
         assert p.stderr == f'ping: option argument contains garbage: {rest}\nping: this will become fatal error in the future\n', p.stderr
+    # No number at all is an interval of 0, which only root may have.
+    p = run('ping -q -c 1 -i x 127.0.0.1', load=False, rc=0 if os.geteuid() == 0 else 2)
+    assert p.stderr.startswith('ping: option argument contains garbage: x\nping: this will become fatal error in the future\n'), p.stderr
+    assert ('minimal interval for user' in p.stderr) == (p.returncode == 2), p.stderr
     for opts, err in [('-W -1', 'bad linger time: -1'), ("-i ''", 'bad timing interval: '), ('-W 2147483.648', 'bad linger time: 2147483.648'),
                       ('-i nan', 'bad timing interval: nan: Numerical result out of range'), ('-M 1', 'invalid -M argument: 1')]:
         p = run(f'ping -c 1 {opts} 127.0.0.1', load=False, rc=2)
