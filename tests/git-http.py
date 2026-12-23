@@ -11,12 +11,16 @@ address. Nothing outside this machine is contacted.
 """
 
 import os
+import pty
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,15 +54,68 @@ def git(directory, *args, check_status=True, env=None):
     return result
 
 
-def bgit(*args, cwd, status=0):
+def bgit(*args, cwd, status=0, **env):
     """Run the git builtin with an empty PATH, as a bash-os user would."""
     result = subprocess.run(
         [str(binary), '--noprofile', '--norc', '-c', 'PATH=; git "$@"', 'git', *map(str, args)],
         capture_output=True, timeout=300, cwd=str(cwd),
-        env={**ENV, 'HOME': str(cwd), 'PATH': ''})
+        env={**ENV, 'HOME': str(cwd), 'PATH': '', **env},
+        start_new_session=True)
     assert result.returncode == status, (args, result.returncode,
                                          result.stdout[:200], result.stderr[:400])
     return result
+
+
+def at_terminal(answers, *args, cwd):
+    """Run the git builtin at a terminal of its own and type ANSWERS.
+
+    Returns the status, what the terminal showed, and for each answer whether
+    the terminal would show it."""
+    pid, fd = pty.fork()
+    if not pid:
+        os.chdir(cwd)
+        os.execve(str(binary), ['bash', '--noprofile', '--norc', '-c',
+                                'git "$@" < /dev/null; s=$?; echo; exit $s', 'git', *args],
+                  {**ENV, 'HOME': str(cwd), 'PATH': ''})
+    shown, seen, answers, until = [], b'', list(answers), time.time() + 60
+    while time.time() < until:
+        if not select.select([fd], [], [], 1)[0]:
+            continue
+        try:
+            part = os.read(fd, 4096)
+        except OSError:
+            break
+        seen += part
+        if not part:
+            break
+        if answers and seen.endswith(b"': "):
+            shown.append(bool(termios.tcgetattr(fd)[3] & termios.ECHO))
+            os.write(fd, answers.pop(0))
+    else:
+        os.kill(pid, 9)
+    os.close(fd)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), seen, shown
+
+
+def send_on(address):
+    """A server that sends every GET on to ADDRESS and takes nothing else."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.headers.get('Authorization'))
+            self.send_response(301)
+            self.send_header('Location', address + self.path)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.seen = seen
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def serve(root, wants=None, name_the_service=False):
@@ -322,6 +379,100 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
         result = bgit('ls-remote', f'http://a%0ab:c@{odd_host}/private.git', cwd=odd, status=128)
         check(b'contains a newline in its username' in result.stderr, 'no newline in a name',
               result.stderr[:200])
+
+        # A helper that is a program: asked, told how it went, and one that
+        # says nothing passed over.
+        helped = tmp/'helped'
+        helped.mkdir()
+        program = helped/'a helper'
+        program.write_text(f'''#!{binary}
+printf '[%s]\\n' "$*" >> "$HOME/log"
+while IFS= read -r line; do printf '%s\\n' "$line"; done >> "$HOME/log"
+[[ ${{@: -1}} != get ]] || printf 'username=someone\\npassword=%s\\n' "$SECRET"
+''')
+        program.chmod(0o755)
+        (helped/'.gitconfig').write_text(
+            f'''[credential]
+\thelper = "!:"
+\thelper = "{str(program).replace(" ", chr(92) * 2 + " ")} --with 'two words'"
+''')
+        log = helped/'log'
+        bgit('ls-remote', private, cwd=helped, SECRET='a-secret')
+        about = f'protocol=http\nhost={host}\n'
+        check(log.read_text() == f'[--with two words get]\n{about}wwwauth[]=Basic realm="git"\n'
+              f'[--with two words store]\n{about}username=someone\npassword=a-secret\n',
+              'a helper is asked and told', log.read_text())
+        log.unlink()
+        result = bgit('ls-remote', private, cwd=helped, status=128, SECRET='not-it')
+        check(b'Authentication failed' in result.stderr and
+              '[--with two words erase]' in log.read_text() and
+              '[--with two words store]' not in log.read_text(),
+              'and told what was refused', log.read_text())
+
+        # Who is asked: a program first, with the name in the second question.
+        asker = helped/'asker'
+        asker.write_text(f'''#!{binary}
+printf '%s|\\n' "$@" >> "$HOME/asked"
+case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
+''')
+        asker.chmod(0o755)
+        (helped/'.gitconfig').write_text(f'[core]\n\taskPass = {asker}\n')
+        questions = (f"Username for 'http://{host}': |\n"
+                     f"Password for 'http://someone@{host}': |\n")
+        bgit('ls-remote', private, cwd=helped, SSH_ASKPASS='/nobody')
+        check((helped/'asked').read_text() == questions, 'core.askPass',
+              (helped/'asked').read_text())
+        result = bgit('ls-remote', private, cwd=helped, status=128, GIT_ASKPASS='',
+                      GIT_TERMINAL_PROMPT='0')
+        check(b'terminal prompts disabled' in result.stderr and
+              (helped/'asked').read_text() == questions, 'GIT_ASKPASS goes before it',
+              result.stderr[:200])
+
+        # And at last the terminal, which does not show the password and is
+        # left as it was, also by a key that stops git.
+        status, said, shown = at_terminal([b'someone\n', b'a-secret\n'], 'ls-remote', private,
+                                          cwd=bare)
+        check(status == 0 and shown == [True, False] and b'refs/heads/main' in said and
+              b'a-secret' not in said, 'asked at the terminal', status, said, shown)
+        status, said, shown = at_terminal([b'someone\n', b'a-sec\x03'], 'ls-remote', private,
+                                          cwd=bare)
+        check(status in (-2, 130) and b'refs/' not in said, 'stopped at the terminal', status, said)
+
+        # What is kept in memory is there for the next one, and not on disk.
+        minder = tmp/'minder'
+        minder.mkdir()
+        (minder/'.gitconfig').write_text('[credential]\n\thelper = cache --timeout=60\n')
+        bgit('ls-remote', f'http://someone:a-secret@{host}/private.git', cwd=minder)
+        try:
+            bgit('ls-remote', private, cwd=minder)
+            folder = minder/'.cache/git/credential'
+            check(folder.stat().st_mode & 0o777 == 0o700, 'nobody else gets in')
+            check(not any(b'a-secret' in p.read_bytes() for p in minder.rglob('*')
+                          if p.is_file()), 'a cached secret is not on disk')
+        finally:
+            bgit('credential-cache', 'exit', cwd=minder)
+        result = bgit('ls-remote', private, cwd=minder, status=128, GIT_TERMINAL_PROMPT='0')
+        check(b'could not read Username' in result.stderr, 'and forgotten', result.stderr[:200])
+
+        # A server that sends on: what follows goes there, and the password
+        # is asked and sent for the place it ends at.
+        there = f'localhost:{server.server_address[1]}'
+        porch = send_on(f'http://{there}')
+        try:
+            (helped/'asked').unlink()
+            moved = tmp/'moved'
+            first = f'http://127.0.0.1:{porch.server_address[1]}/private.git'
+            result = bgit('clone', first, str(moved), cwd=helped)
+            check(porch.seen == [None] and
+                  (helped/'asked').read_text() == questions.replace(host, there),
+                  'the password goes where the repository is', porch.seen,
+                  (helped/'asked').read_text())
+            check(git(moved, 'log', '--format=%H').stdout
+                  == git(served/'private.git', 'log', '--format=%H').stdout and
+                  git(moved, 'config', 'remote.origin.url').stdout.decode().strip() == first,
+                  'and all of it comes')
+        finally:
+            porch.shutdown()
 
         # A secret in the address stays in the configuration, and does not get
         # into reflogs, FETCH_HEAD, messages and the commits of a merge.

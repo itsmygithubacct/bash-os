@@ -32,6 +32,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` no longer lists the lock files of another git at work as refs (`refs/heads/x.lock`).
 - `git pack-refs`, with `--all`, `--no-prune`, `--auto`, `--include` and `--exclude`.
 - `git remote rename OLD NEW`, with the branches kept of it and their logs, and the settings that name it.
+- `git` over http runs credential helpers that are programs (`!command`, a path, `git-credential-NAME`), has a `cache` of its own, asks
+  with `GIT_ASKPASS`, `core.askPass` or `SSH_ASKPASS`, and then at the terminal without showing the password. New: `git credential`,
+  `git credential-store` and `git credential-cache`.
+- `git` goes on at the address an http server sends it to, and asks for and sends a password there, such as `https://` instead of the
+  `http://` that was named. A repository behind such an address could not be cloned.
 - `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in
   Git: names and passwords with `%XX`, the name of the address, `--file FILE`, `~/.config/git/credentials`, several helpers,
   `credential.ADDRESS.helper`, `credential.username` and `credential.useHttpPath`. **What the server accepted is written into the

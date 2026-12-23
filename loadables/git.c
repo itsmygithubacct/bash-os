@@ -215,6 +215,7 @@ struct git_conn {
     char url[4096];
     const char *service;
     struct git_credential *cred; /* the name and password for it */
+    char *landed;                /* where the last request ended up */
     const char **headers;        /* what http.extraHeader adds */
     size_t n_headers;
     int follow;                  /* whether this request may be redirected */
@@ -23700,8 +23701,6 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
 
 
 
-#include "git-credential.h"
-
 /* An address as a message, a reflog and FETCH_HEAD show it, without the name
    and secret in it. What it gives holds until the next call. */
 static const char *
@@ -23729,6 +23728,34 @@ git_url_shown (const char *url)
     return shown = made;
 }
 
+#include "git-credential.h"
+#include "git-credential-cache.h"
+#include "git-credential-ask.h"
+
+/* The WWW-Authenticate of the last answer whose headers are in FD, as the
+   lines a credential helper reads, or NULL. */
+static char *
+git_http_asked (int fd)
+{
+    struct git_text out = { NULL, 0, 0 };
+    char *text = lseek (fd, 0, SEEK_SET) == 0 ? git_cache_read (fd, 1 << 20) : NULL;
+    for (char *line = text, *next; line && *line; line = next) {
+        size_t len = strcspn (line, "\n");
+        next = line[len] ? line + len + 1 : NULL;
+        line[len] = '\0';
+        while (len && strchr (" \t\r", line[len - 1])) line[--len] = '\0';
+        if (!strncmp (line, "HTTP/", 5)) {
+            free (out.s);
+            memset (&out, 0, sizeof out);
+        } else if (!strncasecmp (line, "WWW-Authenticate:", 17)) {
+            line += 17;
+            git_text_printf (&out, "wwwauth[]=%s\n", line + strspn (line, " \t"));
+        }
+    }
+    free (text);
+    return out.s;
+}
+
 /* Ask the far end for something over HTTP, with curl doing the talking:
    the builtin when this build has it, and the command otherwise, which
    is how pkg fetches. The answer, and the three digits of status curl
@@ -23751,10 +23778,15 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         snprintf (type_header, sizeof type_header, "Content-Type: %s",
                   content_type);
 
+    /* The headers go where nobody has to read them meanwhile. */
+    int heads = memfd_create ("headers", 0);
+    char heads_name[64];
+    snprintf (heads_name, sizeof heads_name, "/proc/self/fd/%d", heads);
     pid_t child = fork ();
     if (child < 0) {
         close (into[0]); close (into[1]);
         close (back[0]); close (back[1]);
+        if (heads >= 0) close (heads);
         return -1;
     }
     if (!child) {
@@ -23770,7 +23802,11 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         argv[argc++] = "-sS";
         argv[argc++] = "-g";      /* braces in an address are part of it */
         argv[argc++] = "-w";
-        argv[argc++] = "%{http_code}";
+        argv[argc++] = "\\n%{url_effective}\\n%{http_code}";
+        if (heads >= 0) {
+            argv[argc++] = "-D";
+            argv[argc++] = heads_name;
+        }
         argv[argc++] = "-H";
         argv[argc++] = protocol_header;
         if (*type_header) {
@@ -23778,7 +23814,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
             argv[argc++] = type_header;
         }
         for (size_t i = 0; i < conn->n_headers &&
-                           argc + 8 < (int) (sizeof argv / sizeof *argv); i++) {
+                           argc + 10 < (int) (sizeof argv / sizeof *argv); i++) {
             argv[argc++] = "-H";
             argv[argc++] = (char *) conn->headers[i];
         }
@@ -23831,26 +23867,38 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     if (bgit_slurp_fd (back[0], &answer, &len) < 0) {
         close (back[0]);
         waitpid (child, NULL, 0);
+        if (heads >= 0) close (heads);
         return -1;
     }
     (void) cap;
     close (back[0]);
     int wait_status = 0;
     waitpid (child, &wait_status, 0);
+    if (heads >= 0) {
+        free (conn->cred->asked);
+        conn->cred->asked = git_http_asked (heads);
+        close (heads);
+    }
     if (!WIFEXITED (wait_status) || WEXITSTATUS (wait_status)) {
         free (answer);
         git_fatal ("unable to access '%s'", git_url_shown (conn->url));
         return -1;
     }
-    /* The last three bytes are the status curl was asked to add. */
-    if (len < 3) {
+    /* The last two lines are what curl was asked to add: where the answer came
+       from, and three digits of status. */
+    size_t from = len > 4 && answer[len - 4] == '\n' ? len - 4 : 0;
+    while (from && answer[from - 1] != '\n') from--;
+    if (!from) {
         free (answer);
         git_fatal ("unable to access '%s': nothing came back", git_url_shown (conn->url));
         return -1;
     }
     int status = (answer[len - 3] - '0') * 100 + (answer[len - 2] - '0') * 10 +
                  (answer[len - 1] - '0');
-    len -= 3;
+    answer[len - 4] = '\0';
+    free (conn->landed);
+    conn->landed = savestring ((char *) answer + from);
+    len = from - 1;
     if (status == 401) {
         free (answer);
         return 401;
@@ -23869,6 +23917,45 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     return 0;
 }
 
+/* When the request for URL was sent on, go on from where it ended up: what
+   follows goes there, and there the name and password are for, which may be
+   another host, or the same by a way that does not show them to others. */
+static int
+git_http_moved (git_conn *conn, const char *url)
+{
+    const char *tail = url + strlen (conn->url), *landed = conn->landed;
+    if (!conn->follow || !landed || !strcmp (landed, url)) return 0;
+    size_t len = strlen (landed), n = strlen (tail);
+    if (len <= n || strcmp (landed + len - n, tail) || len - n >= sizeof conn->url) {
+        fflush (stdout);
+        fprintf (stderr, "fatal: '%s' sends on to an address of another form: ", conn->url);
+        fprintf (stderr, "%s\n", git_url_shown (landed));
+        return -1;
+    }
+    char *base = savestring (landed);
+    base[len - n] = '\0';
+    struct git_credential now, *old = conn->cred;
+    if (git_credential_split (&now, git_url_shown (base), 1, NULL) < 0) {
+        git_credential_clear (&now);
+        free (base);
+        git_fatal ("the far end sends on to no address");
+        return -1;
+    }
+    strcpy (conn->url, git_url_shown (base));
+    free (base);
+    now.asked = old->asked;
+    old->asked = NULL;
+    if (!strcasecmp (now.protocol, old->protocol) && !strcasecmp (now.host, old->host)) {
+        now.username = old->username;
+        now.password = old->password;
+        now.settled = old->settled;
+        old->username = old->password = NULL;
+    }
+    git_credential_clear (old);
+    *old = now;
+    return 1;
+}
+
 /* Ask, and if the far end wants a name and secret, find one and ask
    again. The first ask carries none, which is what a far end that wants
    none expects. */
@@ -23878,24 +23965,28 @@ git_http_request (git_conn *conn, const char *method, const char *url,
                   size_t body_len)
 {
     struct git_credential *cred = conn->cred;
-    int rc = git_http_ask (conn, method, url, content_type, body, body_len);
+    size_t base = strlen (conn->url);
+    char *again = NULL;
+    int moved = 0, rc = git_http_ask (conn, method, url, content_type, body, body_len);
     if (rc == 401 && !(cred->username && cred->password)) {
-        git_credential_fill (conn->ctx, cred);
-        if (cred->username && cred->password)
-            rc = git_http_ask (conn, method, url, content_type, body, body_len);
+        if ((moved = git_http_moved (conn, url)) < 0 ||
+            git_credential_fill (conn->ctx, cred) < 0) return -1;
+        if (moved && asprintf (&again, "%s%s", conn->url, url + base) < 0) return -1;
+        if (moved) url = again;
+        rc = git_http_ask (conn, method, url, content_type, body, body_len);
     }
-    if (rc == 0) git_credential_tell (conn->ctx, cred, 1);
+    if (rc == 0) {
+        git_credential_tell (conn->ctx, cred, 1);
+        int more = git_http_moved (conn, url);
+        if (more < 0) rc = -1;
+        if (more > 0 || (moved && !rc))
+            fprintf (stderr, "warning: redirecting to %s/\n", conn->url);
+    }
+    free (again);
     if (rc != 401) return rc;
-    if (cred->username && cred->password) {
-        /* What was good a moment ago is not taken out for one refusal. */
-        git_credential_tell (conn->ctx, cred, 0);
-        git_fatal ("Authentication failed for '%s/'", git_url_shown (conn->url));
-    } else {
-        char *where = git_credential_where (cred);
-        git_fatal ("could not read %s for '%s': terminal prompts disabled",
-                   cred->username ? "Password" : "Username", where);
-        free (where);
-    }
+    /* What was good a moment ago is not taken out for one refusal. */
+    git_credential_tell (conn->ctx, cred, 0);
+    git_fatal ("Authentication failed for '%s/'", git_url_shown (conn->url));
     return -1;
 }
 
@@ -32930,6 +33021,9 @@ static const struct {
     { "cat-file",     git_cmd_cat_file },
     { "check-attr",   git_cmd_check_attr },
     { "check-ignore", git_cmd_check_ignore },
+    { "credential",   git_cmd_credential },
+    { "credential-cache", git_cmd_credential_cache },
+    { "credential-store", git_cmd_credential_store },
     { "checkout",     git_cmd_checkout },
     { "cherry",       git_cmd_cherry },
     { "cherry-pick",  git_cmd_cherry_pick },

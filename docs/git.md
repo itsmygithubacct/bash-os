@@ -258,6 +258,10 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  <commit>...
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
 git check-ignore [-v] [--non-matching] [<pathname>...]
+git credential   (fill | approve | reject)
+git credential-cache [--timeout <seconds>] [--socket <path>]
+                 (get | store | erase | exit)
+git credential-store [--file <path>] (get | store | erase)
 git pack-objects [-q] <base-name> < <object-list>
 git index-pack   [-v] [-o <index-file>] <pack-file>
 git unpack-objects [-q] < <pack-file>
@@ -1438,15 +1442,34 @@ talking — the builtin when this build has it, and the command otherwise,
 which is how `pkg` fetches — so TLS, and everything else about reaching
 a host, is settled in one place. What comes back is read from memory
 rather than from a descriptor, which the pkt-line reader does either way.
-A far end that asks for a name and secret is answered from the address, or
-from the file `credential.helper store` keeps them in (what is accepted is
-written there, what is refused taken out; no other helper is run). The one
-in the address goes with the first request, the other after a request came
-back without one, which is when git asks too. With nothing to answer
-with, it says so in git's words rather than waiting for a terminal it
-has not got. `http.extraHeader` is said with every request, and a
+A far end that asks for a name and secret is answered from the address, by
+the helpers of `credential.helper`, by a program that asks, or at the
+terminal, in this order. The one in the address goes with the first request,
+the others after a request came back without one, which is when git asks too.
+
+- `store` keeps them in a file, and `cache` in the memory of a process of its
+  own, for 15 minutes or `--timeout=<seconds>`. Any other helper is a program:
+  `!command` is a line for the shell, a path is that program, and a name stands
+  for `git-credential-<name>` beside git's own programs or in `PATH`. It is told
+  `get`, and afterwards `store` for what was accepted or `erase` for what was
+  refused, and reads and writes lines of `name=value` as git's helpers do
+  (gitcredentials(7)). It is not offered `authtype`, so it answers with a name
+  and a password.
+- `GIT_ASKPASS`, `core.askPass` or `SSH_ASKPASS`, the first of them that is
+  set, is a program that gets the question as its argument.
+- The terminal is asked last, whatever standard input is, and does not show the
+  password. `GIT_TERMINAL_PROMPT=0` and `credential.interactive=false` turn the
+  questions off; then it says so and ends with 128.
+
+`credential.<address>.*`, `username`, `useHttpPath`, `sanitizePrompt` and
+`protectProtocol` are read. `git credential fill`, `approve` and `reject`,
+`git credential-store` and `git credential-cache` do the same for scripts;
+`git credential-cache exit` forgets all at once.
+
+`http.extraHeader` is said with every request, and a
 redirect is followed on the first request and no other, which is what
-git means by `http.followRedirects = initial`.
+git means by `http.followRedirects = initial`: what follows goes to the
+address it ended up at, and a name and password are asked and sent for that one.
 
 Both ends stand on their own. git's client clones and fetches through
 this build's `upload-pack` and gets the history it would get from git's;

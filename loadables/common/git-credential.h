@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /* common/git-credential.h: the name and password for an http address.
  *
- * They come from the address, or from the file of `credential.helper store`,
- * one address to a line with %XX for the bytes an address cannot hold. What a
- * far end accepted is written there and what it refused is taken out. Which
- * entry is for which address decides who gets a password, so all is compared
- * after decoding, and nothing is ever cut.
+ * They come from the address, from the helpers of credential.helper, or from
+ * whoever is asked (git-credential-ask.h). This file has the settings and the
+ * helper `store`: a file with one address to a line, %XX for the bytes an
+ * address cannot hold. What a far end accepted is written there and what it
+ * refused is taken out. Which entry is for which address decides who gets a
+ * password, so all is compared after decoding, and nothing is ever cut.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -16,23 +17,24 @@
 
 struct git_credential {
     char *protocol, *host, *path, *username, *password;
-    char **files;               /* of the helpers, once they were looked up */
+    char *expiry, *refresh;     /* what a helper says of the password */
+    char *asked;                /* the far end's WWW-Authenticate, as lines */
+    char **helpers;             /* once the settings were looked up */
+    size_t n_helpers;
+    int ready, with_path;
+    int raw_prompt, allow_cr, not_asking;
+    int quit;                   /* a helper wants no further attempt */
     int settled;                /* the helpers know how it went */
 };
-
-/* The files of all helpers: a NULL behind those of each, and one at the end. */
-static void
-git_credential_files_free (char **files)
-{
-    for (size_t i = 0; files && files[i]; i++)
-        do free (files[i]); while (files[++i]);
-    free (files);
-}
 
 static void
 git_credential_clear (struct git_credential *cred)
 {
-    git_credential_files_free (cred->files);
+    while (cred->n_helpers) free (cred->helpers[--cred->n_helpers]);
+    free (cred->helpers);
+    free (cred->expiry);
+    free (cred->refresh);
+    free (cred->asked);
     free (cred->protocol);
     free (cred->host);
     free (cred->path);
@@ -158,84 +160,120 @@ git_credential_setting (const bgit_config_entry *entry, const char *name,
     return entry->value ? entry->value : "";
 }
 
-/* The files of every `store` among the helpers for CRED. Takes the name to ask
-   for, and whether the path counts, from the settings as well. */
-static char **
-git_credential_files (git_context *ctx, struct git_credential *cred)
+/* A yes or no: 1, 0, or -1 for anything else. */
+static int
+git_credential_truth (const char *value)
 {
-    if (cred->files) return cred->files;
-    char **files = NULL;
-    size_t n = 0;
+    static const char *const yes[] = { "true", "yes", "on" }, *const no[] = { "false", "no", "off", "" };
+    for (size_t i = 0; i < 3; i++) if (!strcasecmp (value, yes[i])) return 1;
+    for (size_t i = 0; i < 4; i++) if (!strcasecmp (value, no[i])) return 0;
+    char *end;
+    long number = strtol (value, &end, 10);
+    return *end ? -1 : number != 0;
+}
+
+/* Take from the settings what is for CRED: the helpers, the name to ask for,
+   and whether the path counts, which it does for other than http anyway. */
+static void
+git_credential_settle (git_context *ctx, struct git_credential *cred)
+{
+    if (cred->ready) return;
+    cred->ready = 1;
     char *path = cred->path;
-    int with_path = 0;
     for (size_t i = 0; i < ctx->cfg.n; i++) {
         const bgit_config_entry *entry = &ctx->cfg.entries[i];
         const char *value = git_credential_setting (entry, "username", cred, path);
         if (value && !cred->username) cred->username = savestring (value);
-        value = git_credential_setting (entry, "usehttppath", cred, path);
-        if (value) with_path = !entry->value || !strcasecmp (value, "true") ||
-                               !strcasecmp (value, "yes") || !strcasecmp (value, "on") ||
-                               atoi (value);
+        static const char *const names[] = { "usehttppath", "sanitizeprompt",
+                                             "protectprotocol", "interactive" };
+        for (int k = 0; k < 4; k++) {
+            if (!(value = git_credential_setting (entry, names[k], cred, path))) continue;
+            int is = entry->value ? git_credential_truth (value) : 1;
+            if (k == 0) cred->with_path = is > 0;
+            else if (k == 1) cred->raw_prompt = is == 0;
+            else if (k == 2) cred->allow_cr = is == 0;
+            else cred->not_asking = is == 0 || !strcasecmp (value, "never");
+        }
         value = git_credential_setting (entry, "helper", cred, path);
         if (!value) continue;
-        if (!*value) {
+        if (!*value)
             /* An empty one takes back those before it. */
-            for (size_t k = 0; k < n; k++) free (files[k]);
-            n = 0;
-            continue;
+            while (cred->n_helpers) free (cred->helpers[--cred->n_helpers]);
+        else {
+            cred->helpers = xrealloc (cred->helpers, (cred->n_helpers + 1) * sizeof *cred->helpers);
+            cred->helpers[cred->n_helpers++] = savestring (value);
         }
-        char *words[4];
-        size_t n_words = 0;
-        for (const char *p = value; n_words < 4; ) {
-            while (*p == ' ' || *p == '\t') p++;
-            if (!*p) break;
-            struct git_text word = { NULL, 0, 0 };
-            git_text_put (&word, "");
-            const char *home = getenv ("HOME");
-            if (p[0] == '~' && p[1] == '/' && home) {
-                git_text_put (&word, home);
-                p++;
-            }
-            for (char quote = 0; *p && (quote || (*p != ' ' && *p != '\t')); p++) {
-                if (quote ? *p == quote : *p == '\'' || *p == '"') {
-                    quote = quote ? 0 : *p;
-                    continue;
-                }
-                if (*p == '\\' && quote != '\'' && p[1]) p++;
-                git_text_put (&word, (char[]) { *p, 0 });
-            }
-            words[n_words++] = word.s ? word.s : savestring ("");
-        }
-        if (n_words && !strcmp (words[0], "store")) {
-            files = xrealloc (files, (n + 4) * sizeof *files);
-            if (n_words == 2 && !strncmp (words[1], "--file=", 7))
-                files[n++] = savestring (words[1] + 7);
-            else if (n_words == 3 && !strcmp (words[1], "--file"))
-                files[n++] = savestring (words[2]);
-            else if (n_words == 1) {
-                /* What getenv gives holds until it is asked again. */
-                const char *home = getenv ("HOME");
-                char *made, *other = NULL;
-                if (home && asprintf (&made, "%s/.git-credentials", home) > 0) files[n++] = made;
-                if (home && asprintf (&made, "%s/.config/git/credentials", home) > 0) other = made;
-                const char *base = getenv ("XDG_CONFIG_HOME");
-                if (base && *base && asprintf (&made, "%s/git/credentials", base) > 0) {
-                    free (other);
-                    other = made;
-                }
-                if (other) files[n++] = other;
-            }
-            if (n && files[n - 1]) files[n++] = NULL;
-        }
-        while (n_words) free (words[--n_words]);
     }
-    files = xrealloc (files, (n + 1) * sizeof *files);
-    files[n] = NULL;
-    if (!with_path) {
+    if (strncasecmp (cred->protocol, "http", 4)) cred->with_path = 1;
+    if (!cred->with_path) {
         free (cred->path);
         cred->path = NULL;
     }
-    cred->files = files;
+}
+
+/* What a `store` or `cache` is told beside what to do. */
+struct git_credential_options {
+    char *file, *socket;
+    long timeout;
+};
+
+/* The words of `store` or `cache` behind its name: options, and at most one
+   other word, given back in OP. Returns 0, or -1 for what is not known. */
+static int
+git_credential_options (char *const *words, size_t n, int cache,
+                        struct git_credential_options *opts, const char **op)
+{
+    static const char *const names[] = { "--file", "--socket", "--timeout" };
+    memset (opts, 0, sizeof *opts);
+    opts->timeout = 900;
+    for (size_t i = 0; i < n; i++) {
+        char *value = NULL;
+        if (*words[i] != '-') {
+            if (!op || *op) return -1;
+            *op = words[i];
+            continue;
+        }
+        int k;
+        for (k = cache ? 1 : 0; k < (cache ? 3 : 1); k++) {
+            size_t len = strlen (names[k]);
+            if (strncmp (words[i], names[k], len)) continue;
+            if (words[i][len] == '=') value = words[i] + len + 1;
+            else if (!words[i][len] && i + 1 < n) value = words[++i];
+            break;
+        }
+        if (!value) return -1;
+        if (k == 0) opts->file = value;
+        else if (k == 1) opts->socket = value;
+        else {
+            char *end;
+            opts->timeout = strtol (value, &end, 10);
+            if (!*value || *end) return -1;
+        }
+    }
+    return 0;
+}
+
+/* The files of a `store`, NULL behind the last. */
+static char **
+git_credential_files (const struct git_credential_options *opts)
+{
+    char **files = xmalloc (3 * sizeof *files);
+    size_t n = 0;
+    if (opts->file) files[n++] = savestring (opts->file);
+    else {
+        /* What getenv gives holds until it is asked again. */
+        const char *home = getenv ("HOME");
+        char *made, *other = NULL;
+        if (home && asprintf (&made, "%s/.git-credentials", home) > 0) files[n++] = made;
+        if (home && asprintf (&made, "%s/.config/git/credentials", home) > 0) other = made;
+        const char *base = getenv ("XDG_CONFIG_HOME");
+        if (base && *base && asprintf (&made, "%s/git/credentials", base) > 0) {
+            free (other);
+            other = made;
+        }
+        if (other) files[n++] = other;
+    }
+    files[n] = NULL;
     return files;
 }
 
@@ -295,7 +333,7 @@ git_credential_write (const char *file, const struct git_credential *cred, int a
         git_text_put (&out, ":");
         git_credential_encode (&out, cred->password, "");
         git_text_put (&out, "@");
-        git_credential_encode (&out, cred->host, "");
+        git_credential_encode (&out, cred->host ? cred->host : "", "");
         if (cred->path) {
             git_text_put (&out, "/");
             git_credential_encode (&out, cred->path, "!*'();:@&=+$,/?#[]");
@@ -355,51 +393,28 @@ git_credential_write (const char *file, const struct git_credential *cred, int a
     free (out.s);
 }
 
-/* Complete CRED from the helpers. */
+/* The helper `store`, told to do OP for CRED. */
 static void
-git_credential_fill (git_context *ctx, struct git_credential *cred)
+git_credential_store (const struct git_credential_options *opts, const char *op,
+                      struct git_credential *cred)
 {
-    char **files = git_credential_files (ctx, cred);
-    for (size_t i = 0; files[i]; i++)
-        do if (!cred->password) git_credential_look (files[i], cred); while (files[++i]);
-}
-
-/* Tell the helpers that the far end took CRED, or refused it. */
-static void
-git_credential_tell (git_context *ctx, struct git_credential *cred, int accepted)
-{
-    if (cred->settled || !cred->username || !cred->password) return;
-    char **files = git_credential_files (ctx, cred);
+    char **files = git_credential_files (opts);
+    const char *into = NULL;
+    int found = 0;
     for (size_t i = 0; files[i]; i++) {
-        /* What is new goes into the first of a helper's files that exists. */
-        const char *first = files[i], *into = NULL;
-        do {
-            if (access (files[i], F_OK) < 0) continue;
-            if (!accepted) git_credential_write (files[i], cred, 0);
+        if (!strcmp (op, "get")) {
+            if (!found) found = git_credential_look (files[i], cred);
+        } else if (access (files[i], F_OK) == 0) {
+            if (!strcmp (op, "erase")) git_credential_write (files[i], cred, 0);
             else if (!into) into = files[i];
-        } while (files[++i]);
-        if (accepted) git_credential_write (into ? into : first, cred, 1);
+        }
     }
-    cred->settled = 1;
-}
-
-/* Where CRED is for, as a message shows it. */
-static char *
-git_credential_where (const struct git_credential *cred)
-{
-    struct git_text out = { NULL, 0, 0 };
-    git_text_put (&out, cred->protocol);
-    git_text_put (&out, "://");
-    if (cred->username) {
-        git_credential_encode (&out, cred->username, "");
-        git_text_put (&out, "@");
-    }
-    git_text_put (&out, cred->host);
-    if (cred->path) {
-        git_text_put (&out, "/");
-        git_text_put (&out, cred->path);
-    }
-    return out.s;
+    /* What is new goes into the first file that exists. */
+    if (!strcmp (op, "store") && files[0] && cred->protocol && (cred->host || cred->path) &&
+        cred->username && cred->password)
+        git_credential_write (into ? into : files[0], cred, 1);
+    for (size_t i = 0; files[i]; i++) free (files[i]);
+    free (files);
 }
 
 #endif
