@@ -1322,7 +1322,7 @@ mr_save (char *args, int body, unsigned mark)
         mr_message *m = &mr.m[l.v[i] - 1];
         m->flags |= M_READ | M_TOUCHED;
         if (body)
-            mr_put (f, m, NULL, NULL, NULL, -1, P_BODY);
+            mr_put (f, m, NULL, NULL, NULL, -1, P_BODY | P_QUOTE);
         else
             mr_put_entry (f, m);
     }
