@@ -50,7 +50,7 @@ git_autostash_begin (git_context *ctx, struct git_state *state, const char *file
     snprintf (line, sizeof line, "%s\n", made.commit);
     git_abbrev (ctx, made.commit, GIT_ABBREV, shown, sizeof shown);
     git_stash_made_release (&made);
-    rc = bgit_loose_settle () < 0 || git_autostash_path (ctx, file, path, sizeof path) < 0;
+    rc = git_autostash_path (ctx, file, path, sizeof path) < 0 || bgit_loose_settle () < 0;
     char *slash = strchr (file, '/') ? strrchr (path, '/') : NULL;
     if (!rc && slash) {
         *slash = '\0';

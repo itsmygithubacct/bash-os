@@ -1946,8 +1946,18 @@ hint.
 and `post-commit`; `git am` runs `applypatch-msg`, `pre-applypatch` and
 `post-applypatch`. `--no-verify` of `merge` and `am` leaves out those that
 may refuse, except `prepare-commit-msg`. `git push` runs `pre-push`, and
-`git receive-pack` its own. Not run yet are `pre-rebase` and those of the
-commits a rebase makes.
+`git receive-pack` its own.
+
+`git rebase`, and `git pull --rebase`, run `pre-rebase` with what the branch
+is put on, and with the branch when it was named, before anything moves; a
+refusal ends the rebase and `--no-verify` leaves the hook out. Then come
+`post-checkout` for the start, the hooks of each commit, and at the end
+`post-rewrite rebase`, which reads the old and the new name of every commit.
+A commit that is taken over runs `prepare-commit-msg` and `post-commit`, one
+that `reword` asks for also `pre-commit` and `commit-msg`. When one of them
+refuses, the rebase stops there and `git rebase --continue` goes on. A commit
+that needs nothing but a step forward runs none. A run of `squash` and
+`fixup` asks for its message once, at its end.
 
 `git checkout`, `switch`, `restore`, `worktree add` and `clone` run
 `post-checkout` when they are done, with the commit `HEAD` was at, the one it
