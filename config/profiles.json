@@ -315,6 +315,8 @@
       "tabs",
       "reset",
       "tset",
+      "tput",
+      "tinfo",
       "tload",
       "snice",
       "skill",
