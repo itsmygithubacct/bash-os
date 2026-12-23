@@ -409,17 +409,22 @@ static struct bgit_loose_held {
 static size_t bgit_loose_n, bgit_loose_cap;
 static int bgit_loose_holding;
 
-void
+int
 bgit_loose_hold (void)
 {
+    int before = bgit_loose_holding;
     bgit_loose_holding = 1;
+    return before;
 }
 
+/* All are written before the first of them is seen onto the disk here: a file
+   system with a journal writes that once then for all, not once for each. */
 int
-bgit_loose_settle (void)
+bgit_loose_settle_with (int with, const char *name)
 {
     int rc = 0;
     bgit_loose_holding = 0;
+    if (with >= 0 && bgit_loose_n) sync_file_range (with, 0, 0, SYNC_FILE_RANGE_WRITE);
     for (size_t i = 0; i < bgit_loose_n && !rc; i++) {
         const char *tmp = bgit_loose_held[i].tmp;
         int fd = open (tmp, O_RDONLY | O_CLOEXEC);
@@ -428,6 +433,10 @@ bgit_loose_settle (void)
             rc = -1;
         }
         if (fd >= 0) close (fd);
+    }
+    if (with >= 0 && !rc && fdatasync (with) < 0 && errno != EINVAL) {
+        builtin_error ("fdatasync %s: %s", name, strerror (errno));
+        rc = -1;
     }
     for (size_t i = 0; i < bgit_loose_n; i++) {
         struct bgit_loose_held *held = &bgit_loose_held[i];
@@ -444,6 +453,12 @@ bgit_loose_settle (void)
     bgit_loose_held = NULL;
     bgit_loose_n = bgit_loose_cap = 0;
     return rc;
+}
+
+int
+bgit_loose_settle (void)
+{
+    return bgit_loose_settle_with (-1, NULL);
 }
 
 /* Note a written object for later. Returns 0 when it has to be done now. */

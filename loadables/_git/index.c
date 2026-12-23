@@ -1212,12 +1212,12 @@ bgit_index_write_ext (const char *path, bgit_index_entry *entries, size_t n,
         }
         off += w;
     }
-    int sync_rc = fdatasync (fd);
-    int sync_errno = errno;
+    /* The index only names objects that are there: any that are held are on the
+       disk and have their names before it has its own. */
+    int sync_rc = bgit_loose_settle_with (fd, tmp);
     int close_rc = close (fd);
     if (sync_rc < 0 || close_rc < 0) {
-        builtin_error ("%s %s: %s", sync_rc < 0 ? "fdatasync" : "close", tmp,
-                       strerror (sync_rc < 0 ? sync_errno : errno));
+        if (!sync_rc) builtin_error ("close %s: %s", tmp, strerror (errno));
         unlink (tmp); free (buf); return -1;
     }
     if (rename (tmp, path) < 0) {

@@ -22,6 +22,7 @@
 #include "loadables.h"
 
 #include "lock.h"
+#include "odb.h"
 
 int bgit_shared;
 
@@ -253,8 +254,8 @@ int
 bgit_lock_commit (bgit_lock *lock)
 {
     if (!lock || lock->fd < 0) return -1;
-    if (fsync (lock->fd) < 0 && errno != EINVAL) {
-        builtin_error ("fsync '%s': %s", lock->lock_path, strerror (errno));
+    /* What it names comes first, if some of that is still held. */
+    if (bgit_loose_settle_with (lock->fd, lock->lock_path) < 0) {
         bgit_lock_rollback (lock);
         return -1;
     }

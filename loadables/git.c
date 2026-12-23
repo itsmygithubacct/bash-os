@@ -2567,8 +2567,7 @@ git_index_store (git_context *ctx, bgit_index_entry *entries, size_t n)
     int held = git_index_held.lock_path != NULL;
     git_index_take (ctx);
     if (!held && git_index_moved (ctx)) return -1;
-    /* The index only names objects that are there. */
-    int rc = bgit_loose_settle () < 0 ? -1 : bgit_index_write (path, entries, n);
+    int rc = bgit_index_write (path, entries, n);
     if (!rc) git_index_note (path);
     git_convert_forget_index ();
     if (!held && !git_index_locks) git_index_drop ();
@@ -4334,23 +4333,33 @@ static int
 git_index_room (struct git_state *state, const char *path, int replace)
 {
     size_t len = strlen (path);
-    for (size_t i = 0; i < state->n_index; i++) {
-        const char *other = state->index[i].path;
-        size_t n = strlen (other);
-        if (!((n > len && other[len] == '/' && !memcmp (other, path, len)) ||
-              (n < len && path[n] == '/' && !memcmp (other, path, n))))
-            continue;
-        if (!replace) {
-            fflush (stdout);
-            fprintf (stderr, "error: '%s' appears as both a file and as a directory\n", path);
-            return 0;
+    char *name = xmalloc (len + 2);
+    int fits = 1;
+    /* The index is in order: what is below PATH stands together, and each of the
+       folders above it has its place. */
+    for (size_t cut = len; cut && fits; cut--) {
+        if (cut < len && path[cut] != '/') continue;
+        memcpy (name, path, cut);
+        strcpy (name + cut, cut == len ? "/" : "");
+        for (;;) {
+            size_t at = git_index_place (state->index, state->n_index, name);
+            if (at == state->n_index ||
+                (cut == len ? strncmp (state->index[at].path, name, len + 1)
+                            : strcmp (state->index[at].path, name)))
+                break;
+            if (!replace) {
+                fflush (stdout);
+                fprintf (stderr, "error: '%s' appears as both a file and as a directory\n", path);
+                fits = 0;
+                break;
+            }
+            char *gone = savestring (state->index[at].path);
+            bgit_index_remove_path (&state->index, &state->n_index, gone);
+            free (gone);
         }
-        char *gone = savestring (other);
-        bgit_index_remove_path (&state->index, &state->n_index, gone);
-        free (gone);
-        i = (size_t) -1;
     }
-    return 1;
+    free (name);
+    return fits;
 }
 
 static int git_path_inside (const git_context *ctx, const char *name, char *path, size_t size);
@@ -4978,6 +4987,8 @@ static int
 git_stage_held (git_context *ctx, struct git_state *state,
                 struct git_stage_how *how)
 {
+    /* The folder of the last path, which was there: its neighbours follow. */
+    char folder[4096] = "";
     int status = 0;
     char **names = malloc ((state->n_index + 1) * sizeof *names);
     size_t n = 0;
@@ -4999,7 +5010,14 @@ git_stage_held (git_context *ctx, struct git_state *state,
                                 names[i]) >= (int) sizeof full)
             continue;
         int link = entry->mode == 0160000;
-        int gone = lstat (full, &st) < 0 || git_path_beyond (ctx, names[i]);
+        const char *slash = strrchr (names[i], '/');
+        size_t above = slash ? (size_t) (slash - names[i]) : 0;
+        int same = above && !strncmp (folder, names[i], above) && !folder[above];
+        int gone = lstat (full, &st) < 0 || (!same && git_path_beyond (ctx, names[i]));
+        if (!gone && !same) {
+            memcpy (folder, names[i], above);
+            folder[above] = '\0';
+        }
         if (!gone && S_ISDIR (st.st_mode) && !link) gone = 1;
         if (gone) {
             if (how->whole)
@@ -5358,6 +5376,8 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     if (git_paths_from_here (ctx, paths, n) < 0)
         return git_fatal ("too many paths");
 
+    /* What is not named keeps what the index says of it, as with git. */
+    git_index_looked = 1;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     if (refresh) {
@@ -5474,12 +5494,10 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         }
     }
     if (named == 255) status = 255;
-    if (bgit_loose_settle () < 0) {
-        status = GIT_EXIT_FATAL;
-        store = 0;
-    }
+    /* Writing the index sees to the objects as well. */
     if (store && git_index_store (ctx, state.index, state.n_index) < 0)
         status = GIT_EXIT_FATAL;
+    if (bgit_loose_settle () < 0) status = GIT_EXIT_FATAL;
     for (size_t i = 0; i < found.n; i++) free (found.paths[i]);
     free (found.paths);
     bgit_ignore_release (&ignore);
@@ -8287,6 +8305,7 @@ struct git_commit_job {
 static int
 git_commit_done (struct git_commit_job *job, int status)
 {
+    if (bgit_loose_settle () < 0 && !status) status = GIT_EXIT_FATAL;
     if (job->temporary) unlink (job->hook_index);
     if (job->now == &job->part) git_state_release (&job->part);
     git_state_release (&job->state);
@@ -8825,12 +8844,19 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
 
     /* Nothing staged is no commit, unless it was asked for. */
     char tree[41];
+    /* The trees go onto the disk together with the commit and the ref, but not
+       when somebody may want to read them before. */
+    if (sign < 0) sign = bgit_config_bool (&ctx->cfg, "commit.gpgsign", 0);
+    if (!sign && !use_editor && !git_hook_there (ctx, "prepare-commit-msg") &&
+        !git_hook_there (ctx, "commit-msg"))
+        bgit_loose_hold ();
     if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], now->index,
                          now->n_index, tree) < 0)
         return git_commit_done (&job, GIT_EXIT_FATAL);
     int empty = n_parents ? !strcmp (tree, before)
                           : !strcmp (tree, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     if (empty && !allow_empty && n_parents < 2 && !*merging_with) {
+        bgit_loose_settle ();
         if (*picked) {
             char pending[41];
             git_commit_done (&job, 0);
@@ -8942,7 +8968,6 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
 
     /* A signature stands over the commit as it would be without one, so
        it is made from what has been built and then put back into it. */
-    if (sign < 0) sign = bgit_config_bool (&ctx->cfg, "commit.gpgsign", 0);
     if (sign) {
         char *armour = NULL;
         git_commit_encoded (ctx, &body, &len);
@@ -17048,6 +17073,7 @@ struct git_fsck_object {
     unsigned char used;        /* something points at it */
     unsigned char reachable;   /* a root reaches it */
     unsigned char checked;     /* its content has been gone through */
+    unsigned char queued;      /* it waits to be walked */
 };
 
 /* Referenced by something reachable but not in the store. */
@@ -17060,9 +17086,10 @@ struct git_fsck {
     git_context *ctx;
     struct git_fsck_object *objects;   /* in the order of their ids */
     size_t n;
-    /* Where the ids begin that start with each three digits: what a tree holds
+    /* Where the ids begin that start with the same few digits: what a tree holds
        is looked up a few million times in a history of some length. */
-    size_t first[4097];
+    size_t *first;
+    int digits;                /* 3 of them, or more when there are many */
     struct git_fsck_absent *absent;
     size_t n_absent, cap_absent;
     int show_unreachable, show_dangling, show_roots, show_tags;
@@ -17131,10 +17158,10 @@ git_fsck_unpack_error (struct git_fsck *f, const char *path)
 
 /* The first three digits of an id as a number, or -1. */
 static int
-git_fsck_bucket (const char *sha)
+git_fsck_bucket (const char *sha, int digits)
 {
     int value = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < digits; i++) {
         int digit = sha[i] >= '0' && sha[i] <= '9' ? sha[i] - '0'
                   : sha[i] >= 'a' && sha[i] <= 'f' ? sha[i] - 'a' + 10 : -1;
         if (digit < 0) return -1;
@@ -17146,7 +17173,7 @@ git_fsck_bucket (const char *sha)
 static long
 git_fsck_find (const struct git_fsck *f, const char *sha)
 {
-    int bucket = git_fsck_bucket (sha);
+    int bucket = git_fsck_bucket (sha, f->digits);
     if (bucket < 0) return -1;
     size_t low = f->first[bucket], high = f->first[bucket + 1];
     while (low < high) {
@@ -17221,20 +17248,18 @@ git_fsck_links (struct git_fsck *f, enum bgit_type type,
         size_t space = at;
         while (space < len && data[space] != ' ') space++;
         if (space >= len) return;
-        char mode[8];
-        size_t mode_len = space - at;
-        if (mode_len >= sizeof mode) return;
-        memcpy (mode, data + at, mode_len);
-        mode[mode_len] = '\0';
+        unsigned value = 0;
+        if (space - at >= 8) return;
+        for (size_t i = at; i < space && data[i] >= '0' && data[i] <= '7'; i++)
+            value = value * 8 + (data[i] - '0');
         size_t nul = space;
         while (nul < len && data[nul] != '\0') nul++;
         if (nul + 21 > len) return;
         char sha[41];
         bgit_sha_to_hex (data + nul + 1, sha);
-        unsigned long value = strtoul (mode, NULL, 8);
         if ((value & 0170000) == 0160000) {
             /* a gitlink */
-        } else if ((value & 0170000) == 0040000 || !strcmp (mode, "40000")) {
+        } else if ((value & 0170000) == 0040000) {
             fn (f, arg, sha, BGIT_TREE);
         } else {
             fn (f, arg, sha, BGIT_BLOB);
@@ -17486,10 +17511,10 @@ git_fsck_absent_note (struct git_fsck *f, const char *sha, enum bgit_type type,
 }
 
 static void
-git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
+git_fsck_push_at (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha,
+                  long at)
 {
     if (f->look) return;
-    long at = git_fsck_find (f, sha);
     if (at < 0 && f->guard) {
         if (bgit_odb_built_in (sha)) {
             f->empty_tree = 1;
@@ -17510,7 +17535,8 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
                               &first);
         return;
     }
-    if (!f->objects[at].present || f->objects[at].reachable) return;
+    if (!f->objects[at].present || f->objects[at].reachable || f->objects[at].queued)
+        return;
     if (walk->n == walk->cap) {
         size_t next = walk->cap ? walk->cap * 2 : 64;
         char (*grown)[41] = realloc (walk->pending, next * sizeof *grown);
@@ -17522,6 +17548,13 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
         walk->cap = next;
     }
     memcpy (walk->pending[walk->n++], sha, 41);
+    f->objects[at].queued = 1;
+}
+
+static void
+git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
+{
+    if (!f->look) git_fsck_push_at (f, walk, sha, git_fsck_find (f, sha));
 }
 
 /* A link out of a reachable object: followed if it is there, reported if
@@ -17539,7 +17572,7 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
     struct git_fsck_from *from = arg;
     long at = git_fsck_find (f, child);
     if (at >= 0 && f->objects[at].present) {
-        git_fsck_push (f, from->walk, child);
+        git_fsck_push_at (f, from->walk, child, at);
         return;
     }
     if (f->guard) {
@@ -17582,6 +17615,7 @@ git_fsck_reach (struct git_fsck *f, struct git_fsck_walk *walk)
         char sha[41];
         memcpy (sha, walk->pending[--walk->n], 41);
         long at = git_fsck_find (f, sha);
+        if (at >= 0) f->objects[at].queued = 0;
         if (at < 0 || !f->objects[at].present || f->objects[at].reachable)
             continue;
         f->objects[at].reachable = 1;
@@ -17865,8 +17899,19 @@ git_fsck_collect (struct git_fsck *f)
         f->objects[i].type = BGIT_UNKNOWN;
     }
     free (names);
-    for (size_t bucket = 0, i = 0; bucket < 4097; bucket++) {
-        while (i < n && git_fsck_bucket (f->objects[i].sha) < (int) bucket) i++;
+    f->digits = n > 1 << 19 ? 5 : n > 1 << 12 ? 4 : 3;
+    size_t buckets = (size_t) 1 << (4 * f->digits);
+    f->first = malloc ((buckets + 1) * sizeof *f->first);
+    if (!f->first) {
+        free (f->objects);
+        f->objects = NULL;
+        f->n = 0;
+        fflush (stdout);
+        fprintf (stderr, "fatal: out of memory\n");
+        return -1;
+    }
+    for (size_t bucket = 0, i = 0; bucket <= buckets; bucket++) {
+        while (i < n && git_fsck_bucket (f->objects[i].sha, f->digits) < (int) bucket) i++;
         f->first[bucket] = i;
     }
     return 0;
@@ -18130,6 +18175,7 @@ git_cmd_fsck (git_context *ctx, WORD_LIST *args)
 
     free (walk.pending);
     free (fsck.objects);
+    free (fsck.first);
     free (fsck.absent);
     return fsck.errors;
 }
@@ -20729,9 +20775,21 @@ git_note_text (git_context *ctx, const char *ref, const char *object,
 {
     *out = NULL;
     *len = 0;
-    struct git_notes notes;
-    if (git_notes_read (ctx, ref, &notes) < 0) return -1;
-    const char *blob = git_notes_find (&notes, object);
+    /* A log asks for each commit. The notes are read once. */
+    static struct git_notes notes;
+    static char held[512];
+    if (strcmp (held, ref)) {
+        free (notes.held);
+        *held = '\0';
+        if (git_notes_read (ctx, ref, &notes) < 0) return -1;
+        if (notes.n) qsort (notes.held, notes.n, sizeof *notes.held, git_notes_order);
+        snprintf (held, sizeof held, "%s", ref);
+    }
+    struct git_note wanted;
+    snprintf (wanted.object, sizeof wanted.object, "%s", object);
+    const struct git_note *note = !notes.n ? NULL
+        : bsearch (&wanted, notes.held, notes.n, sizeof wanted, git_notes_order);
+    const char *blob = note ? note->blob : NULL;
     int rc = -1;
     if (blob) {
         enum bgit_type type;
@@ -20744,7 +20802,6 @@ git_note_text (git_context *ctx, const char *ref, const char *object,
             rc = 0;
         } else free (data);
     }
-    free (notes.held);
     return rc;
 }
 
@@ -21226,6 +21283,7 @@ git_in_use (git_context *ctx, struct git_fsck *f, struct git_fsck_walk *walk,
         }
         free (walk->pending);
         free (f->objects);
+        free (f->first);
         free (f->absent);
         if (status) return status;
         if (!*f->absent_now || round == 50) return git_fsck_stop (f);
@@ -21288,6 +21346,7 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
     if (git_fsck_stop (&walk_state)) {
         free (walk.pending);
         free (walk_state.objects);
+        free (walk_state.first);
         free (walk_state.absent);
         return GIT_EXIT_FATAL;
     }
@@ -21360,6 +21419,7 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
     }
     free (walk.pending);
     free (walk_state.objects);
+    free (walk_state.first);
     free (walk_state.absent);
     return rc;
 }
@@ -23992,6 +24052,7 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
     }
     git_old_packs_free (old, n_old);
     free (state.objects);
+    free (state.first);
     free (state.absent);
     if (status || !remove_redundant) return status;
 
