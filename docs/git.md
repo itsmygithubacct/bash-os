@@ -1190,7 +1190,8 @@ and otherwise held against the base the two sides share, made up from
 several where there are several. A merge that does not settle stops the
 rebase with `Could not apply`, leaves `MERGE_HEAD` behind, and
 `git rebase --continue` then asks for the message and makes the merge
-commit, exactly as git does.
+commit, exactly as git does. A merge of more than two commits cannot be made
+again that way: such a list is refused before anything is changed.
 
 `git submodule` covers what a checkout needs and what putting one
 together needs. `status` says
