@@ -50,6 +50,15 @@ protocols before 30. `--native`, `--rsync-protocol` and `--delete-confirm` of
 earlier versions are accepted and do nothing; `--delta` means
 `--no-whole-file`.
 
+## When `--remove-source-files` loses files
+
+A source that is also the destination is kept in a local copy. In two cases
+that is not noticed, by rsync 3.5.0 neither, and the only copy goes:
+
+- through a remote shell to the same folder on the same machine;
+- with `--compare-dest=FOLDER` when FOLDER is the source itself: nothing has to
+  be copied, so the files count as arrived.
+
 ## Where it differs from rsync 3.5.0
 
 - The sum of the sizes on the wire (`File list size`, bytes sent and received)
@@ -62,6 +71,9 @@ earlier versions are accepted and do nothing; `--delta` means
   words, and some code locations at the end of error lines differ.
 - A file is never written through a link in the destination; the reference
   does so with `--ignore-existing` when a link stands where a folder goes.
+- `--remove-source-files` keeps a symbolic link that is its own destination;
+  the reference removes it. When `--delay-updates` cannot make a backup, that is
+  said and the status is 23; the reference ends with 0.
 - With `-K`, `--delete` and `--backup` the reference moves files out of a folder
   outside the destination into the backup folder; here they stay.
 - `--temp-dir=..` works; the reference refuses it.
