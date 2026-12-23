@@ -1432,6 +1432,16 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
             }
             continue;
         }
+        if (depth == 0 && ck_fs.ratio > 1 && (at - ck_fs.first) % ck_fs.ratio != logical % ck_fs.ratio)
+        {   /* the kernel frees whole clusters: it would take blocks from others */
+            if (ck_ask (0, &ck_fix, "Inode %u logical block %u (physical block %llu) violates cluster allocation rules.\n", m->number, logical, (unsigned long long) at))
+            {
+                printf ("%s: Blocks that lie wrong in their cluster (bigalloc) cannot be moved here.\n", ck_device);
+                ck_invalid = 1;
+                ck_aborted ();
+            }
+            ck_failed |= !ck_no;
+        }
         if (depth && ++m->nodes > ck_fs.blocks)
             ck_too_much ("The map of an inode goes in circles");
         if (depth == 0)

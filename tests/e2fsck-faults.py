@@ -319,6 +319,22 @@ def main():
             code, said, echo = question('e2fsck -f', 'p', lambda processes: os.kill(processes[whom], getattr(signal, 'SIG' + name)) or True)
             check(f'{name} at a question, to process {whom}', code == 32 and echo and 'e2fsck canceled' in said and read('p') == bytes(broken), f'status {code}, echo {echo}\n{said}')
 
+    # 11. bigalloc: the first block of a file one too far in its cluster
+    with open('image', 'wb') as f:
+        f.truncate(6 << 20)
+    code, said = run('mke2fs -q -F -t ext4 -b 1024 -O bigalloc,^metadata_csum,^resize_inode -C 4096 -d t', 'image')
+    whole = bytearray(read('image'))
+    table = word(whole, 2056) * 1024
+    number = next(n for n in range(12, 20) if word(whole, inode(n, 4)) == 2000)
+    check('a filesystem with clusters is made', code == 0 and run('e2fsck -fn', 'image')[0] == 0, said)
+    struct.pack_into('<I', whole, inode(number, 60), word(whole, inode(number, 60)) + 1)
+    for options, status in (('-fn', 4), ('-p -f', 4), ('-fy', 12)):
+        write('p', whole)
+        code, said = run('e2fsck ' + options, 'p')
+        now = bytearray(read('p'))
+        now[1082] = whole[1082]
+        check(f'{options}: a block that lies wrong in its cluster', code == status and 'violates cluster' in said and now == whole, f'status {code}\n{said}')
+
     # 4. another computer
     with open('image', 'wb') as f:
         f.truncate(6 << 20)

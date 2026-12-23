@@ -60,6 +60,8 @@ All notable changes to bash-os are recorded here. Versions follow
   failure) no longer costs a file its contents: the copies are written first, and what they replace after them. An image gets
   the room it needs before anything is written; when there is none, nothing is changed.
 - `e2fsck -y` keeps a symbolic link of 60 characters or more whose count of blocks is too small. It was deleted.
+- `e2fsck` tells of a file whose blocks lie wrong in their cluster (`bigalloc`): status 4 with `-n` and `-p`, else 12, as
+  this is not repaired here. It was 0, without a word.
 - `e2fsck` ends with 8 when there is not enough memory. It was 1, which says that the filesystem is repaired.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
