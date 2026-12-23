@@ -16,6 +16,7 @@ All notable changes to bash-os are recorded here. Versions follow
   that commits could get the name and address of the second. `git config --global` reads the file it writes, and no longer both.
 - **`git config --system NAME VALUE` writes into the system's file**, and no longer into that of the repository. `GIT_CONFIG_SYSTEM`
   names another one, and `GIT_CONFIG_NOSYSTEM` is a yes or no: with `0` or `false` the file is read.
+- `git` looks for a repository only below the folders in `GIT_CEILING_DIRECTORIES`.
 
 ### Fixes
 

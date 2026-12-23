@@ -1465,6 +1465,16 @@
       "expected_status": 0,
       "stdout": "[1]\nown\n= 0\n[0]\nsys\nown\n= 0\n[no]\nsys\nown\n= 0\n[]\nsys\nown\n= 0\n[maybe]\nfatal: bad boolean environment value 'maybe' for 'GIT_CONFIG_NOSYSTEM'\n= 128\nsys\n= 0\n= 0\n[a]\n\tb = sys\n[x]\n\ty = 1\n= 1\n= 0\na.b=sys\n= 0\nown\n= 0\nfatal: unable to read config file 'H/none': No such file or directory\n= 128\nerror: only one config file at a time\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-ceiling-directories",
+      "kind": "contract",
+      "purpose": "git looks for its repository no higher than below the folders of GIT_CEILING_DIRECTORIES",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1; set +e; set +o pipefail\ngit init -q top; mkdir -p top/a/b top/ab/c; ln -s top/a lnk\nfor c in top/a top top/a/ lnk top/a/b . to top//x/../a none; do for d in top/a/b lnk/b top/ab/c top; do\n  echo \"$c $d: $(cd $d; GIT_CEILING_DIRECTORIES=$HOME/$c git rev-parse --show-prefix 2>&1) $?\"\ndone; done\nfor c in \"$HOME/none:$HOME/top/a\" \":$HOME/lnk\" \":$HOME/top/a\" top/a / ''; do echo \"$(cd lnk/b; GIT_CEILING_DIRECTORIES=$c git rev-parse --show-prefix 2>&1) $?\"; done\n",
+      "expected_status": 0,
+      "stdout": "top/a top/a/b: fatal: not a git repository (or any of the parent directories): .git 128\ntop/a lnk/b: fatal: not a git repository (or any of the parent directories): .git 128\ntop/a top/ab/c: ab/c/ 0\ntop/a top:  0\ntop top/a/b: fatal: not a git repository (or any of the parent directories): .git 128\ntop lnk/b: fatal: not a git repository (or any of the parent directories): .git 128\ntop top/ab/c: fatal: not a git repository (or any of the parent directories): .git 128\ntop top:  0\ntop/a/ top/a/b: fatal: not a git repository (or any of the parent directories): .git 128\ntop/a/ lnk/b: fatal: not a git repository (or any of the parent directories): .git 128\ntop/a/ top/ab/c: ab/c/ 0\ntop/a/ top:  0\nlnk top/a/b: fatal: not a git repository (or any of the parent directories): .git 128\nlnk lnk/b: fatal: not a git repository (or any of the parent directories): .git 128\nlnk top/ab/c: ab/c/ 0\nlnk top:  0\ntop/a/b top/a/b: a/b/ 0\ntop/a/b lnk/b: a/b/ 0\ntop/a/b top/ab/c: ab/c/ 0\ntop/a/b top:  0\n. top/a/b: a/b/ 0\n. lnk/b: a/b/ 0\n. top/ab/c: ab/c/ 0\n. top:  0\nto top/a/b: a/b/ 0\nto lnk/b: a/b/ 0\nto top/ab/c: ab/c/ 0\nto top:  0\ntop//x/../a top/a/b: a/b/ 0\ntop//x/../a lnk/b: a/b/ 0\ntop//x/../a top/ab/c: ab/c/ 0\ntop//x/../a top:  0\nnone top/a/b: a/b/ 0\nnone lnk/b: a/b/ 0\nnone top/ab/c: ab/c/ 0\nnone top:  0\nfatal: not a git repository (or any of the parent directories): .git 128\na/b/ 0\nfatal: not a git repository (or any of the parent directories): .git 128\na/b/ 0\na/b/ 0\na/b/ 0\n",
+      "stderr": "empty"
     }
   ]
 }
