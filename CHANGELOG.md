@@ -29,6 +29,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **git switched away over a new file with own work in it.** When a file had been added, edited again and not committed, and its folder is a file on the other branch, or its own name a folder there, then `switch`, `checkout`, `reset --keep`, a fast-forward `merge` and `pull` removed it without a word and with status 0; what was written after `git add` was lost. They stop now, name the file and change nothing. Without such an edit the file goes as before, but no longer stays behind in the index. All versions up to 0.1.8 have the fault.
 - `gzip` starts where standard input stands. After something else had read the first lines of a file, `gzip -d`, `-t` and `-l` said `not in gzip format`.
 - `vmstat -d` lists disks without their partitions, `-D` counts both and names its totals as procps does; `-w` and `-t` work with `-d`.
 - `wc` quotes a file name that has a newline in it, so that each file stays on one line. `shred -v` quotes names as its other messages do.
