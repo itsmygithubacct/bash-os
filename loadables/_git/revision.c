@@ -44,6 +44,30 @@ bgit_rev_path_visit (void *context, const char *mode, const char *type,
 }
 
 int
+bgit_commit_is_end (bgit_odb *odb, const char *sha)
+{
+    unsigned char id[20];
+    if (!odb->ends_read) {
+        char line[128];
+        odb->ends_read = 1;
+        FILE *file = odb->shallow ? fopen (odb->shallow, "r") : NULL;
+        while (file && fgets (line, sizeof line, file)) {
+            line[strcspn (line, "\n")] = '\0';
+            if (bgit_hex_to_sha (line, id) < 0) continue;
+            void *more = realloc (odb->ends, (odb->n_ends + 1) * sizeof *odb->ends);
+            if (!more) break;
+            odb->ends = more;
+            memcpy (odb->ends[odb->n_ends++], id, 20);
+        }
+        if (file) fclose (file);
+    }
+    if (!odb->n_ends || bgit_hex_to_sha (sha, id) < 0) return 0;
+    for (size_t i = 0; i < odb->n_ends; i++)
+        if (!memcmp (odb->ends[i], id, 20)) return 1;
+    return 0;
+}
+
+int
 bgit_commit_parents (bgit_odb *odb, const char *sha, char parents[][41], int max)
 {
     enum bgit_type type;
@@ -52,6 +76,7 @@ bgit_commit_parents (bgit_odb *odb, const char *sha, char parents[][41], int max
     if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
     if (type != BGIT_COMMIT) { free (data); return -1; }
     int n = 0;
+    if (bgit_commit_is_end (odb, sha)) max = 0;
     const char *p = (const char *) data;
     const char *end = p + len;
     while (p < end) {

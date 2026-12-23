@@ -34,6 +34,10 @@
 int bgit_rev_parse (const bgit_repo *repo, bgit_odb *odb, const char *spec,
                     char out[41], char **symref);
 
+/* Whether a shallow history ends with this commit. The parents it names then
+   count for nothing: bgit_commit_parents finds none. */
+int bgit_commit_is_end (bgit_odb *odb, const char *sha);
+
 /* A commit's parent ids, in order. Returns how many, or -1. */
 int bgit_commit_parents (bgit_odb *odb, const char *sha,
                          char parents[][41], int max);

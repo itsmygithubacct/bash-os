@@ -8718,6 +8718,7 @@ git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
     }
     memcpy (commit->id, id, 41);
     git_commit_shown (ctx, &data, &len, commit->encoding, sizeof commit->encoding);
+    int is_end = bgit_commit_is_end (&ctx->odb, id);
     const char *p = (const char *) data;
     const char *end = p + len;
     while (p < end) {
@@ -8729,9 +8730,11 @@ git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
             commit->tree[40] = '\0';
         } else if (line > 7 && !memcmp (p, "parent ", 7) &&
                    commit->n_parents < BGIT_MAX_PARENTS) {
-            memcpy (commit->parents[commit->n_parents], p + 7, 40);
-            commit->parents[commit->n_parents][40] = '\0';
-            commit->n_parents++;
+            if (!is_end) {
+                memcpy (commit->parents[commit->n_parents], p + 7, 40);
+                commit->parents[commit->n_parents][40] = '\0';
+                commit->n_parents++;
+            }
         } else if (line > 7 && !memcmp (p, "author ", 7)) {
             git_split_ident (p + 7, line - 7, commit->author_name,
                              sizeof commit->author_name, commit->author_email,
@@ -15957,20 +15960,6 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
     memcpy (walk->pending[walk->n++], sha, 41);
 }
 
-/* Whether a shallow history ends with this commit. */
-static int
-git_is_shallow (git_context *ctx, const char *sha)
-{
-    char path[4096], line[128];
-    int found = 0;
-    if (snprintf (path, sizeof path, "%s/shallow", ctx->repo.common_dir) >= (int) sizeof path)
-        return 0;
-    FILE *file = fopen (path, "r");
-    while (file && !found && fgets (line, sizeof line, file)) found = !strncmp (line, sha, 40);
-    if (file) fclose (file);
-    return found;
-}
-
 /* A link out of a reachable object: followed if it is there, reported if
    it is not. */
 struct git_fsck_from {
@@ -15990,13 +15979,13 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
         return;
     }
     if (f->guard) {
-        if (!f->lax && !git_is_shallow (f->ctx, from->sha)) {
+        if (!f->lax && !bgit_commit_is_end (&f->ctx->odb, from->sha)) {
             if (!*f->unsure) memcpy (f->absent_now, child, 41);
             git_fsck_unsure (f, "object %s is missing", child);
         }
         return;
     }
-    if (expected == BGIT_COMMIT && from->type == BGIT_COMMIT && git_is_shallow (f->ctx, from->sha))
+    if (expected == BGIT_COMMIT && from->type == BGIT_COMMIT && bgit_commit_is_end (&f->ctx->odb, from->sha))
         return;
     /* An object whose file is there but unreadable has been complained
        about already: git calls it missing without calling the link broken,

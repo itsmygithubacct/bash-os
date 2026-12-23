@@ -63,6 +63,9 @@ bgit_odb_open (const bgit_repo *repo, bgit_odb *odb)
     memset (odb, 0, sizeof *odb);
     if (bgit_repo_object_dirs (repo, &odb->object_dirs, &odb->n_object_dirs) < 0)
         return -1;
+    size_t room = strlen (repo->common_dir) + sizeof "/shallow";
+    if ((odb->shallow = malloc (room)))
+        snprintf (odb->shallow, room, "%s/shallow", repo->common_dir);
     return 0;
 }
 
@@ -79,6 +82,8 @@ bgit_odb_release (bgit_odb *odb)
     free (odb->packs);
     for (size_t i = 0; i < odb->n_listed; i++) free (odb->listed[i].names);
     free (odb->listed);
+    free (odb->ends);
+    free (odb->shallow);
     bgit_repo_free_object_dirs (odb->object_dirs, odb->n_object_dirs);
     memset (odb, 0, sizeof *odb);
 }

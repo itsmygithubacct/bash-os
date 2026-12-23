@@ -135,6 +135,11 @@ typedef struct {
     int packs_scanned;
     bgit_loose_dir *listed;
     size_t n_listed, cap_listed;
+    /* The commits a shallow history ends with, read when first asked for. */
+    char *shallow;               /* the file that lists them */
+    unsigned char (*ends)[20];
+    size_t n_ends;
+    int ends_read;
     /* Set by a caller that words its own messages, such as the git builtin,
        which says "fatal: ..." the way git does. */
     int quiet;
