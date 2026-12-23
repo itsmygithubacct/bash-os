@@ -185,7 +185,7 @@ static int
 git_stash_commit (git_context *ctx, const char *tree, const char *const *parents,
                   int n_parents, const char *message, int newline, char out[41])
 {
-    char author[1024], committer[1024];
+    char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0 ||
         bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0) {
         git_fatal ("cannot determine the identity to use");
@@ -333,9 +333,11 @@ git_stash_make (git_context *ctx, struct git_state *state,
         branch = strncmp (state->branch, "refs/heads/", 11) ? state->branch
                                                             : state->branch + 11;
     struct git_commit commit;
-    char subject[4096] = "", shorter[41], index_commit[41], untracked_commit[41], tree[41];
+    char *subject = savestring (""), shorter[41], index_commit[41], untracked_commit[41], tree[41];
     if (git_commit_read (ctx, state->head, &commit) == 0) {
-        git_subject (&commit, subject, sizeof subject);
+        size_t room = strlen (commit.message) + 2;
+        subject = xrealloc (subject, room);
+        git_subject (&commit, subject, room);
         git_commit_release (&commit);
     }
     git_abbrev (ctx, state->head, 7, shorter, sizeof shorter);
@@ -366,6 +368,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
              git_stash_commit (ctx, made->work_tree, parents, made->untracked.n ? 3 : 2,
                                made->message, 0, made->commit) < 0;
     free (text);
+    free (subject);
     return rc ? git_stash_complain ("Cannot save the current worktree state") : 0;
 }
 

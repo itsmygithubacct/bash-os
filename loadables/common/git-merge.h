@@ -126,7 +126,7 @@ git_merge_commit (git_context *ctx, struct git_state *state,
                   const struct git_merge_how *how, const char *theirs, const char *label,
                   struct git_text *text)
 {
-    char tree[41], commit[41], author[1024], committer[1024];
+    char tree[41], commit[41], author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
     if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index, state->n_index,
                          tree) < 0)
         return GIT_EXIT_FATAL;

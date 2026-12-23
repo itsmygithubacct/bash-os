@@ -105,9 +105,10 @@ bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41]
         return -1;
     FILE *f = fopen (path, "r");
     if (!f) return 1;
-    char line[8192];
+    char *line = NULL;
+    size_t room = 0;
     int found = 1;
-    while (fgets (line, sizeof line, f)) {
+    while (getline (&line, &room, f) >= 0) {
         if (line[0] == '#' || line[0] == '^') continue;
         size_t n = strlen (line);
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
@@ -123,6 +124,7 @@ bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41]
         found = 0;
         break;
     }
+    free (line);
     fclose (f);
     return found;
 }
@@ -213,7 +215,7 @@ bgit_committer_ident (char *out, size_t outsz)
     if (bgit_ident_override)
         return snprintf (out, outsz, "%s", bgit_ident_override) < (int) outsz
                ? 0 : -1;
-    char held_name[512], held_email[512], held_date[64];
+    char held_name[4096], held_email[4096], held_date[64];
     const char *name = bgit_env ("GIT_COMMITTER_NAME", held_name,
                                  sizeof held_name);
     const char *email = bgit_env ("GIT_COMMITTER_EMAIL", held_email,
@@ -314,7 +316,7 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
                        strerror (errno));
         return -1;
     }
-    char ident[512];
+    char ident[8400];
     if (bgit_committer_ident (ident, sizeof ident) < 0) return -1;
     /* Folders of logs that are gone are no hindrance. */
     struct stat st;
@@ -431,8 +433,11 @@ bgit_reflog_lines (const bgit_repo *repo, const char *refname, char ***lines,
     if (!f) return 1;
     char **out = NULL;
     size_t count = 0, cap = 0;
-    char buf[8192];
-    while (fgets (buf, sizeof buf, f)) {
+    /* An entry is one line, however long: a part of one would be an entry too
+       many, and every number after it another commit's. */
+    char *buf = NULL;
+    size_t room = 0;
+    while (getline (&buf, &room, f) >= 0) {
         size_t len = strlen (buf);
         while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
             buf[--len] = '\0';
@@ -447,11 +452,13 @@ bgit_reflog_lines (const bgit_repo *repo, const char *refname, char ***lines,
         if (!out[count]) { fclose (f); goto oom; }
         count++;
     }
+    free (buf);
     fclose (f);
     *lines = out;
     *n = count;
     return 0;
 oom:
+    free (buf);
     for (size_t i = 0; i < count; i++) free (out[i]);
     free (out);
     return -1;
@@ -665,20 +672,17 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     if (!f) return 0;
     char **keep = NULL;
     size_t n = 0, cap = 0;
-    char line[8192];
+    char *line = NULL;
+    size_t room = 0;
     int dropped = 0, drop_peel = 0;
-    while (fgets (line, sizeof line, f)) {
+    while (getline (&line, &room, f) >= 0) {
         int is_peel = line[0] == '^';
         if (is_peel && drop_peel) { drop_peel = 0; continue; }
         drop_peel = 0;
         if (!is_peel && line[0] != '#') {
-            size_t len = strlen (line);
-            char trimmed[8192];
-            memcpy (trimmed, line, len + 1);
-            while (len > 0 && (trimmed[len - 1] == '\n' || trimmed[len - 1] == '\r'))
-                trimmed[--len] = '\0';
-            if (len > 41 && trimmed[40] == ' ' &&
-                strcmp (trimmed + 41, refname) == 0) {
+            size_t len = strcspn (line, "\r\n");
+            if (len > 41 && line[40] == ' ' && len - 41 == strlen (refname) &&
+                strncmp (line + 41, refname, len - 41) == 0) {
                 dropped = 1;
                 drop_peel = 1;
                 continue;
@@ -699,6 +703,8 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     int unread = ferror (f);
     fclose (f);
     if (unread) goto oom;
+    free (line);
+    line = NULL;
     if (!dropped) {
         for (size_t i = 0; i < n; i++) free (keep[i]);
         free (keep);
@@ -711,6 +717,7 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     free (keep);
     return rc;
 oom:
+    free (line);
     for (size_t i = 0; i < n; i++) free (keep[i]);
     free (keep);
     return -1;
@@ -884,8 +891,9 @@ bgit_refs_list (const bgit_repo *repo, const char *prefix, bgit_ref **out,
         (int) sizeof packed) {
         FILE *f = fopen (packed, "r");
         if (f) {
-            char line[8192];
-            while (fgets (line, sizeof line, f)) {
+            char *line = NULL;
+            size_t room = 0;
+            while (getline (&line, &room, f) >= 0) {
                 if (line[0] == '#' || line[0] == '^') continue;
                 size_t len = strlen (line);
                 while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
@@ -897,10 +905,12 @@ bgit_refs_list (const bgit_repo *repo, const char *prefix, bgit_ref **out,
                 memcpy (sha, line, 40);
                 sha[40] = '\0';
                 if (bgit_ref_collect_add (&c, name, sha) < 0) {
+                    free (line);
                     fclose (f);
                     goto fail;
                 }
             }
+            free (line);
             fclose (f);
         }
     }

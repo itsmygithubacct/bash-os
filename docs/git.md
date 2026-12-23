@@ -596,7 +596,8 @@ file owned by root and dated by the commit, the mode 0664 or 0775 by its
 executable bit, symbolic links as links, and the commit's own id in a pax
 header the archive carries. A path too long for a header is split across
 the prefix field where there is a slash to split it at, and otherwise goes
-into an extended header of its own, as git does it. `--prefix=` puts a
+into an extended header of its own, as git does it; so does the target of
+a link longer than 100 bytes. `--prefix=` puts a
 string in front of every name, and a directory entry of its own ahead of
 them when it ends in a slash; paths named after the tree-ish limit what
 goes in; `-o` writes to a file rather than to the output. Checked against
@@ -1628,6 +1629,12 @@ parentheses. `:(attr:...)` is refused by name.
 git's: 0, 1, 128 for a fatal error, 129 for a usage error. Messages go to
 stderr in git's wording, with no bash-os prefix, so a script written for
 git sees what it expects.
+
+Text from a repository is read whole or refused, never cut: lines of ignore
+files, configurations and reflogs have any length, and so have quoted paths
+in a patch. A commit may have 1024 parents and an author's name or address
+4095 bytes; with more, a command that would make another commit out of it
+ends with 128. A line of a rebase's todo list holds 1199 bytes.
 
 ## Each call runs in a child
 

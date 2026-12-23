@@ -76,7 +76,7 @@ git_commit_unmerged (const struct git_state *state)
     const char *last = "";
     for (size_t i = 0; i < state->n_index; i++)
         if (((state->index[i].flags >> 12) & 3) && strcmp (state->index[i].path, last)) {
-            char quoted[8192];
+            char quoted[BGIT_QUOTED_PATH];
             last = state->index[i].path;
             printf ("U\t%s\n", bgit_quote_path (last, quoted, sizeof quoted));
         }
@@ -333,7 +333,7 @@ git_pick_summary (git_context *ctx, const struct git_pick *pick,
                   const char *committer, const char *old_tree,
                   const char *new_tree)
 {
-    char abbreviated[41], author_who[1024], committer_who[1024], shown[128];
+    char abbreviated[41], author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE], shown[128];
     git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
     const char *branch = state->branch && !strncmp (state->branch, "refs/heads/", 11)
                          ? state->branch + 11 : "detached HEAD";
@@ -392,7 +392,7 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
                  const char *tree, char **message, const char *author,
                  const char *why)
 {
-    char committer[1024], commit[41];
+    char committer[GIT_WHO_SIZE], commit[41];
     if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0)
         return git_fatal ("cannot determine the identity to use");
     int edit = pick->edit >= 0 ? pick->edit : pick->reverting && isatty (STDIN_FILENO);
@@ -502,8 +502,9 @@ git_revert_message (git_context *ctx, const struct git_pick *pick,
                     const struct git_commit *picked, const char *parent,
                     struct git_text *text)
 {
-    char subject[4096], name[64];
-    git_subject (picked, subject, sizeof subject);
+    size_t room = strlen (picked->message) + 2;
+    char *subject = xmalloc (room), name[64];
+    git_subject (picked, subject, room);
     snprintf (name, sizeof name, "%s", picked->id);
     if (pick->reference)
         git_text_put (text, "# *** SAY WHY WE ARE REVERTING ON THE TITLE LINE ***\n\n");
@@ -532,6 +533,7 @@ git_revert_message (git_context *ctx, const struct git_pick *pick,
         git_text_put (text, name);
     }
     git_text_put (text, ".\n");
+    free (subject);
 }
 
 /* Add what -x and -s ask for at the end of a message. */
@@ -548,7 +550,7 @@ git_pick_trailers (git_context *ctx, const struct git_pick *pick, const char *id
         *message = text.s;
     }
     if (pick->signoff) {
-        char committer[1024];
+        char committer[GIT_WHO_SIZE];
         size_t len = strlen (*message);
         if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0)
             return git_fatal ("cannot determine the identity to use");
@@ -718,11 +720,10 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
             goto done;
         }
     }
-    char author[1024];
-    if (!pick->reverting)
-        snprintf (author, sizeof author, "%s <%s> %s", picked.author_name,
-                  picked.author_email, picked.author_date);
-    else if (bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0) {
+    char author[GIT_WHO_SIZE];
+    if (!pick->reverting) {
+        if (git_commit_author (&picked, author, sizeof author) < 0) goto done;
+    } else if (bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0) {
         status = git_fatal ("cannot determine the identity to use");
         goto done;
     }
@@ -770,7 +771,7 @@ git_pick_conclude (git_context *ctx, struct git_pick *pick)
         git_state_release (&state);
         return status;
     }
-    char tree[41], author[1024];
+    char tree[41], author[GIT_WHO_SIZE];
     char *message = NULL;
     int status = GIT_EXIT_FATAL;
     if (git_commit_read (ctx, pending, &picked) < 0) {
@@ -792,10 +793,9 @@ git_pick_conclude (git_context *ctx, struct git_pick *pick)
         goto done;
     }
     git_message_clean (message, strlen (message), 1);
-    if (!pick->reverting)
-        snprintf (author, sizeof author, "%s <%s> %s", picked.author_name,
-                  picked.author_email, picked.author_date);
-    else if (bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0) {
+    if (!pick->reverting) {
+        if (git_commit_author (&picked, author, sizeof author) < 0) goto done;
+    } else if (bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0) {
         status = git_fatal ("cannot determine the identity to use");
         goto done;
     }

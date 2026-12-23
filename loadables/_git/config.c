@@ -75,13 +75,31 @@ bgit_buf_putc (bgit_buf *b, char c)
     return 0;
 }
 
+static int bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
+                                   int level, int depth, char *names, size_t room);
+
 /* Parse one file's text. Sections, subsections, values with quotes,
    escapes, comments and continuations, and include.path. */
 static int
 bgit_config_parse (bgit_config *cfg, const char *path, const char *text,
                    int level, int depth)
 {
-    char section[512] = "";
+    /* No name in the text is longer than the text. */
+    size_t room = strlen (text) + 4;
+    char *names = calloc (room, 7);
+    if (!names) return -1;
+    int rc = bgit_config_parse_with (cfg, path, text, level, depth, names, room);
+    free (names);
+    return rc;
+}
+
+/* The work behind it, with room for seven names of ROOM bytes in NAMES. */
+static int
+bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
+                        int level, int depth, char *names, size_t room)
+{
+    char *name = names, *subsection = names + room, *key = names + 2 * room;
+    char *section = names + 3 * room, *full = names + 5 * room;
     const char *p = text;
     while (*p) {
         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
@@ -92,22 +110,21 @@ bgit_config_parse (bgit_config *cfg, const char *path, const char *text,
         }
         if (*p == '[') {
             p++;
-            char name[512];
             size_t n = 0;
             while (*p && *p != ']' && *p != '"' && !isspace ((unsigned char) *p)) {
-                if (n + 1 < sizeof name)
+                if (n + 1 < room)
                     name[n++] = (char) tolower ((unsigned char) *p);
                 p++;
             }
             name[n] = '\0';
             while (*p == ' ' || *p == '\t') p++;
-            char subsection[512] = "";
             size_t sn = 0;
+            *subsection = '\0';
             if (*p == '"') {
                 p++;
                 while (*p && *p != '"') {
                     if (*p == '\\' && p[1]) p++;
-                    if (sn + 1 < sizeof subsection) subsection[sn++] = *p;
+                    if (sn + 1 < room) subsection[sn++] = *p;
                     p++;
                 }
                 subsection[sn] = '\0';
@@ -120,16 +137,15 @@ bgit_config_parse (bgit_config *cfg, const char *path, const char *text,
             }
             p++;
             if (sn)
-                snprintf (section, sizeof section, "%s.%s.", name, subsection);
+                snprintf (section, 2 * room, "%s.%s.", name, subsection);
             else
-                snprintf (section, sizeof section, "%s.", name);
+                snprintf (section, 2 * room, "%s.", name);
             continue;
         }
         /* A key, and the value that may follow it. */
-        char key[512];
         size_t kn = 0;
         while (*p && (isalnum ((unsigned char) *p) || *p == '-')) {
-            if (kn + 1 < sizeof key)
+            if (kn + 1 < room)
                 key[kn++] = (char) tolower ((unsigned char) *p);
             p++;
         }
@@ -185,8 +201,7 @@ bgit_config_parse (bgit_config *cfg, const char *path, const char *text,
             }
             while (*p && *p != '\n') p++;
         }
-        char full[1100];
-        snprintf (full, sizeof full, "%s%s", section, key);
+        snprintf (full, 2 * room, "%s%s", section, key);
         if (bgit_config_add (cfg, full, has_value ? (value.data ? value.data : "") : NULL,
                              level) < 0) {
             free (value.data);
@@ -637,8 +652,8 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         builtin_error ("invalid key: %s", key);
         return -1;
     }
-    char **lines = NULL;
-    size_t n = 0, cap = 0;
+    char **lines = NULL, *buf = NULL, *quoted = NULL, *made = NULL;
+    size_t n = 0, cap = 0, room = 0;
     char real[4096];
     bgit_lock lock;
     if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
@@ -648,8 +663,7 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         goto oom;
     }
     if (f) {
-        char buf[8192];
-        while (fgets (buf, sizeof buf, f)) {
+        while (getline (&buf, &room, f) >= 0) {
             if (n == cap) {
                 size_t next = cap ? cap * 2 : 64;
                 char **grown = realloc (lines, next * sizeof *grown);
@@ -664,8 +678,13 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         fclose (f);
     }
 
-    char quoted[8192];
-    if (value) bgit_config_quote (value, quoted, sizeof quoted);
+    if (value) {
+        size_t size = 2 * strlen (value) + 8;
+        if (!(quoted = malloc (size)) ||
+            !(made = malloc (size + strlen (name) + 8))) goto oom;
+        bgit_config_quote (value, quoted, size);
+        sprintf (made, "\t%s = %s\n", name, quoted);
+    }
 
     int in_section = 0, done = 0;
     size_t section_end = 0;
@@ -700,17 +719,13 @@ bgit_config_edit (const char *path, const char *key, const char *value,
             continue;
         }
         if (multiple) continue;   /* --add leaves existing values alone */
-        char replacement[8192];
-        snprintf (replacement, sizeof replacement, "\t%s = %s\n", name, quoted);
         free (lines[i]);
-        lines[i] = strdup (replacement);
+        lines[i] = strdup (made);
         if (!lines[i]) goto oom;
         done = 1;
     }
 
     if (!remove && (!done || multiple)) {
-        char addition[8192];
-        snprintf (addition, sizeof addition, "\t%s = %s\n", name, quoted);
         size_t at;
         if (section_seen) {
             at = section_end;
@@ -740,7 +755,7 @@ bgit_config_edit (const char *path, const char *key, const char *value,
             cap = next;
         }
         memmove (lines + at + 1, lines + at, (n - at) * sizeof *lines);
-        lines[at] = strdup (addition);
+        lines[at] = strdup (made);
         if (!lines[at]) goto oom;
         n++;
     }
@@ -749,12 +764,12 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         if (bgit_lock_write (&lock, lines[i], strlen (lines[i])) < 0) goto oom;
     int rc = bgit_lock_commit (&lock);
     for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
+    free (lines); free (buf); free (quoted); free (made);
     return rc;
 oom:
     bgit_lock_rollback (&lock);
     for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
+    free (lines); free (buf); free (quoted); free (made);
     return -1;
 }
 
@@ -776,22 +791,21 @@ bgit_config_remove_section_file (const char *path, const char *name)
 {
     /* The section's name may carry a subsection: "remote.origin" is
        [remote "origin"], as git reads it here. */
-    char section[256], subsection[512];
-    snprintf (section, sizeof section, "%s", name);
-    *subsection = '\0';
-    char *dot = strchr (section, '.');
-    if (dot) {
-        *dot = '\0';
-        snprintf (subsection, sizeof subsection, "%s", dot + 1);
-    }
+    char section[256];
+    const char *dot = strchr (name, '.'), *subsection = dot ? dot + 1 : "";
+    if ((size_t) snprintf (section, sizeof section, "%.*s",
+                           (int) (dot ? (size_t) (dot - name) : strlen (name)), name) >=
+        sizeof section)
+        return 1;
     for (char *at = section; *at; at++) *at = (char) tolower ((unsigned char) *at);
 
     FILE *f = fopen (path, "r");
     if (!f) return 1;
     char **lines = NULL;
     size_t n = 0, cap = 0;
-    char buf[8192];
-    while (fgets (buf, sizeof buf, f)) {
+    char *buf = NULL;
+    size_t room = 0;
+    while (getline (&buf, &room, f) >= 0) {
         if (n == cap) {
             size_t next = cap ? cap * 2 : 64;
             char **grown = realloc (lines, next * sizeof *grown);
@@ -829,10 +843,12 @@ bgit_config_remove_section_file (const char *path, const char *name)
     }
     for (size_t i = 0; i < n; i++) free (lines[i]);
     free (lines);
+    free (buf);
     return rc < 0 ? -1 : (found ? 0 : 1);
 oom:
     for (size_t i = 0; i < n; i++) free (lines[i]);
     free (lines);
+    free (buf);
     return -1;
 }
 
@@ -1146,7 +1162,7 @@ bgit_date_raw (const char *text, char *out, size_t outsz)
 int
 bgit_ident (const bgit_config *cfg, int committer, char *out, size_t outsz)
 {
-    char held_name[512], held_email[512], held_date[64];
+    char held_name[4096], held_email[4096], held_date[64];
     const char *name = bgit_env (committer ? "GIT_COMMITTER_NAME"
                                            : "GIT_AUTHOR_NAME",
                                  held_name, sizeof held_name);
@@ -1156,6 +1172,9 @@ bgit_ident (const bgit_config *cfg, int committer, char *out, size_t outsz)
     const char *date = bgit_env (committer ? "GIT_COMMITTER_DATE"
                                            : "GIT_AUTHOR_DATE",
                                  held_date, sizeof held_date);
+    /* A part of a name is another name. */
+    if ((name && strlen (name) + 1 >= sizeof held_name) ||
+        (email && strlen (email) + 1 >= sizeof held_email)) return -1;
     if (!name && cfg) name = bgit_config_get (cfg, "user.name");
     if (!email && cfg) email = bgit_config_get (cfg, "user.email");
     if (!name || !*name) name = "bash-os";

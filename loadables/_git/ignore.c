@@ -141,19 +141,24 @@ bgit_ignore_read (bgit_ignore *ignore, const char *path, const char *source,
 {
     FILE *f = fopen (path, "r");
     if (!f) return 1;
-    char line[4096];
+    /* A line has to be whole: the rest of a long one would be a rule that
+       nobody wrote. */
+    char *line = NULL;
+    size_t room = 0;
     long number = 0;
-    while (fgets (line, sizeof line, f)) {
+    while (getline (&line, &room, f) >= 0) {
         number++;
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (!len || line[0] == '#') continue;
         if (bgit_ignore_push (ignore, line, source, number, base, rank) < 0) {
+            free (line);
             fclose (f);
             return -1;
         }
     }
+    free (line);
     fclose (f);
     return 0;
 }

@@ -605,9 +605,8 @@ git_expand_decorate (struct git_expand *x, struct git_text *out, const char *p)
         git_trailer_text (s, (size_t) (stop - s), part[which], sizeof part[0]);
         s = stop < end ? stop + 1 : end;
     }
-    char names_here[8192];
-    git_decorations_with (x->ctx, x->commit->id, x->full, part[2], part[3],
-                          part[4], names_here, sizeof names_here);
+    const char *names_here = git_decorations_all (x->ctx, x->commit->id, x->full, part[2],
+                                                  part[3], part[4]);
     if (*names_here) git_text_printf (out, "%s%s%s", part[0], names_here, part[1]);
     return (size_t) (end - p) + 1;
 }
@@ -852,8 +851,11 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
     case 'd':
     case 'D':
         /* What names point here, the way git decorates a log line. */
-        git_decorations (ctx, commit->id, x->full, buffer, sizeof buffer);
-        if (*buffer) git_text_printf (out, *p == 'd' ? " (%s)" : "%s", buffer);
+        {
+            const char *names = git_decorations_all (ctx, commit->id, x->full, ", ", " -> ",
+                                                     "tag: ");
+            if (*names) git_text_printf (out, *p == 'd' ? " (%s)" : "%s", names);
+        }
         return 1;
     case 'N': {
         char *text = NULL;
@@ -1247,10 +1249,11 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
     } else {
         /* What the commit is decorated with: the one-line summary and the
            header line both carry it. */
-        char decoration[4096] = "", id[41];
+        const char *decoration = "";
+        char id[41];
         if (decorate != GIT_DECORATE_NO)
-            git_decorations (ctx, commit->id, decorate == GIT_DECORATE_FULL,
-                             decoration, sizeof decoration);
+            decoration = git_decorations_all (ctx, commit->id, decorate == GIT_DECORATE_FULL,
+                                              ", ", " -> ", "tag: ");
         if (pretty->abbrev_commit)
             git_abbrev (ctx, commit->id, pretty->abbrev, id, sizeof id);
         else memcpy (id, commit->id, sizeof id);

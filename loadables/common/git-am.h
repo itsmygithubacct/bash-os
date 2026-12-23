@@ -11,7 +11,7 @@
 
 /* One letter: what it says, and the patch that was in it. */
 struct git_am_mail {
-    char author[1200];
+    char author[GIT_WHO_SIZE];
     char subject[4096];          /* the first line of the message */
     char *message;
     char *patch;
@@ -514,7 +514,7 @@ git_am_read (const char *text, size_t len, struct git_am_mail *out)
     int rc = 0;
     if (in.wrong) rc = git_fatal ("could not parse patch");
     else {
-        char name[512] = "", mail[512] = "", stamp[128] = "";
+        char name[4096] = "", mail[4096] = "", stamp[128] = "";
         git_am_subject (subject.s);
         git_text_printf (&said, "%s\n\n", subject.s);
         if (in.text.n) git_text_add (&said, in.text.s, in.text.n);
@@ -541,6 +541,8 @@ git_am_read (const char *text, size_t len, struct git_am_mail *out)
             snprintf (stamp, sizeof stamp, "%lld %s", (long long) now, zone);
         } else if (bgit_date_raw (in.date, stamp, sizeof stamp) < 0)
             rc = git_fatal ("invalid date format: %s", in.date);
+        if (!rc && (strlen (name) + 1 >= sizeof name || strlen (mail) + 1 >= sizeof mail))
+            rc = git_fatal ("the name of the sender is too long");
         if (!rc && !*name) rc = git_fatal ("empty ident name (for <%s>) not allowed", mail);
         snprintf (out->author, sizeof out->author, "%s <%s> %s", name, mail, stamp);
     }
@@ -662,7 +664,7 @@ git_am_run (struct git_am *am)
         free (raw);
         if (rc < 0) return GIT_EXIT_FATAL;
         if (am->signoff) {
-            char committer[1024];
+            char committer[GIT_WHO_SIZE];
             size_t size = strlen (mail.message);
             if (git_identity (ctx, 1, committer, sizeof committer)) return GIT_EXIT_FATAL;
             mail.message = git_message_signoff (mail.message, &size, committer);
@@ -716,7 +718,7 @@ static int
 git_am_continue (struct git_am *am, int allow_empty)
 {
     git_context *ctx = am->ctx;
-    char author[1200] = "", subject[4096] = "", path[4096];
+    char author[GIT_WHO_SIZE] = "", subject[4096] = "", path[4096];
     unsigned char *message = NULL;
     size_t len = 0;
     struct stat st;

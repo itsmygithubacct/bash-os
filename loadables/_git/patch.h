@@ -121,6 +121,9 @@ const char *bgit_quote_path_sp (const char *path, char *buf, size_t size);
 const char *bgit_quote_two (const char *first, const char *second, char *buf,
                             size_t size);
 
+/* Room for any path in quotes, four characters for a byte. */
+#define BGIT_QUOTED_PATH 16400
+
 /* A path as git shows it, quoted when it holds anything unusual. Returns a
    pointer to BUF or to PATH itself. */
 const char *bgit_quote_path (const char *path, char *buf, size_t size);

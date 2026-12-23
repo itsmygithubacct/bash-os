@@ -83,6 +83,12 @@ bgit_commit_parents (bgit_odb *odb, const char *sha, char parents[][41], int max
         const char *nl = memchr (p, '\n', (size_t) (end - p));
         size_t line = nl ? (size_t) (nl - p) : (size_t) (end - p);
         if (!line) break;                       /* header ends */
+        if (line > 7 && !memcmp (p, "parent ", 7) && n == BGIT_MAX_PARENTS) {
+            /* A part of its parents would be a history with holes in it. */
+            builtin_error ("commit %s has more than %d parents", sha, BGIT_MAX_PARENTS);
+            free (data);
+            return -1;
+        }
         if (line > 7 && !memcmp (p, "parent ", 7) && n < max) {
             size_t take = line - 7 < 40 ? line - 7 : 40;
             memcpy (parents[n], p + 7, take);

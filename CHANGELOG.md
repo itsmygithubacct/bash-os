@@ -542,6 +542,19 @@ All notable changes to bash-os are recorded here. Versions follow
 - `paste` now prints help to stdout when `--help` follows other options.
 - `make 'a b'` makes the target `a b`; before, it took the first word for the target. So with `-o` and `-W`, and with a first target of that kind. An empty argument is no target.
 - Every command that a script starts in the background has its own name in `ps`, `pgrep -x`, `pidof` and `pkill`, such as `yes`, `gzip`, `ping` and `nc`; before, some showed as `bash`.
+- `git` sends a password kept by `credential.helper store` only to the host it belongs to. In 0.1.0 to 0.1.7 an address such as
+  `http://other.example/x@host.example` was given the one of `host.example`. A name and password in an address are no longer
+  shown in the messages about it.
+- `git` cuts no long text of a repository, a mail or the command line without a word. Lines of 4096 bytes and more in ignore
+  files, of 8192 in configurations and reflogs, authors of more than 255 bytes, more than 16 parents of a merge, and lines of
+  65536 for `git grep` are read whole. Before, the rest of a line became a rule, a section or an entry of its own, so that
+  `git clean -X` removed other files and `git stash drop` the wrong entry, and `--amend`, `cherry-pick`, `rebase` and `am`
+  changed the author or dropped parents.
+- `git rebase --update-refs` moves branches with names of more than 63 bytes, and any number of them; `git rebase -r` refuses names
+  that do not fit on a line of the list, where it wrote past the end of its memory.
+- `git bundle create`, `git prune`, `git fsck`, `git notes` and `git bisect` take more than 64 names; before, a bundle was made without
+  the rest, and `prune` did not keep what they name.
+- `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
 
 ### Building and testing
 

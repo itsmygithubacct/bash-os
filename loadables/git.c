@@ -154,6 +154,9 @@ static char git_notes_showing[512];
 static const char **git_overrides;
 static size_t git_n_overrides, git_overrides_cap;
 
+/* Room for "name <email> date" of any commit read without a cut. */
+#define GIT_WHO_SIZE 8400
+
 /* One repository plus its object store and configuration, opened when a
    command needs them. */
 typedef struct {
@@ -409,7 +412,7 @@ git_context_open (git_context *ctx)
     /* Whether a byte outside ASCII is written as an escape in a path. */
     bgit_quote_path_fully = bgit_config_bool (&ctx->cfg, "core.quotePath", 1);
     /* Reflog entries record the configured identity. */
-    char ident[1024];
+    char ident[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, ident, sizeof ident) == 0)
         bgit_refs_set_ident (ident);
     const char *wait = bgit_config_get (&ctx->cfg, "core.filesreflocktimeout");
@@ -2812,7 +2815,7 @@ git_ls_show (struct git_ls *ls, const char *path,
         if (!strcmp (ls->last, path)) return 0;
         snprintf (ls->last, sizeof ls->last, "%s", path);
     }
-    char here[8192], quoted[8192], end = ls->zero ? '\0' : '\n';
+    char here[8192], quoted[BGIT_QUOTED_PATH], end = ls->zero ? '\0' : '\n';
     const char *shown = ls->full_name ? path
         : git_path_from_here (ls->ctx, path, here, sizeof here);
     /* A name is quoted where it needs it, unless the lines end in NUL and
@@ -3230,7 +3233,7 @@ git_cmd_commit_tree (git_context *ctx, WORD_LIST *args)
             return git_fatal ("not a valid object name %s", parents[i]);
     }
 
-    char author[1024], committer[1024];
+    char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
     {
         int trouble = git_identities (ctx, author, sizeof author, committer,
                                       sizeof committer);
@@ -3342,7 +3345,7 @@ git_ls_tree_show (struct git_ls_tree *ls, const char *mode, const char *type,
                   const char *sha, const char *path)
 {
     char end = ls->zero ? '\0' : '\n';
-    char quoted[8192], whole[8192];
+    char quoted[BGIT_QUOTED_PATH], whole[8192];
     if (ls->shown_prefix && *ls->shown_prefix) {
         snprintf (whole, sizeof whole, "%s%s", ls->shown_prefix, path);
         path = whole;
@@ -3477,9 +3480,9 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
 /* git's filters over the commit itself: who wrote it, what it says, how
    many parents it has and when it was made. */
 struct git_log_filter {
-    const char *patterns[16];    /* --grep */
-    const char *authors[8];
-    const char *committers[8];
+    const char *patterns[256];   /* --grep */
+    const char *authors[256];
+    const char *committers[256];
     int n_patterns, n_authors, n_committers;
     int extended;                /* -E: the wider regular expressions */
     int fixed;                   /* -F: the pattern stands for itself */
@@ -3623,19 +3626,16 @@ git_log_filter_option (struct git_log_filter *filter, const char *w,
                        const char **next)
 {
     if (!strncmp (w, "--grep=", 7)) {
-        if (filter->n_patterns < (int) (sizeof filter->patterns /
-                                        sizeof *filter->patterns))
-            filter->patterns[filter->n_patterns++] = w + 7;
+        if (filter->n_patterns == 256) return 0;       /* more is refused */
+        filter->patterns[filter->n_patterns++] = w + 7;
     }
     else if (!strncmp (w, "--author=", 9)) {
-        if (filter->n_authors < (int) (sizeof filter->authors /
-                                       sizeof *filter->authors))
-            filter->authors[filter->n_authors++] = w + 9;
+        if (filter->n_authors == 256) return 0;       /* more is refused */
+        filter->authors[filter->n_authors++] = w + 9;
     }
     else if (!strncmp (w, "--committer=", 12)) {
-        if (filter->n_committers < (int) (sizeof filter->committers /
-                                          sizeof *filter->committers))
-            filter->committers[filter->n_committers++] = w + 12;
+        if (filter->n_committers == 256) return 0;       /* more is refused */
+        filter->committers[filter->n_committers++] = w + 12;
     }
     else if (!strcmp (w, "-E") || !strcmp (w, "--extended-regexp"))
         filter->extended = 1;
@@ -4209,7 +4209,7 @@ git_cmd_var (git_context *ctx, WORD_LIST *args)
     bgit_config cfg;
     bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
                       git_n_overrides);
-    char ident[1024];
+    char ident[GIT_WHO_SIZE];
     int status = 0;
     if (!strcmp (name, "GIT_AUTHOR_IDENT") || !strcmp (name, "GIT_COMMITTER_IDENT")) {
         if (bgit_ident (&cfg, !strcmp (name, "GIT_COMMITTER_IDENT"), ident,
@@ -6044,7 +6044,7 @@ git_status_others (git_context *ctx, const bgit_status_entry *entries, size_t n,
 {
     char **names = xmalloc ((n + 1) * sizeof *names);
     int count = 0;
-    char here[8192], quoted[8192];
+    char here[8192], quoted[BGIT_QUOTED_PATH];
     for (size_t i = 0; i < n; i++)
         if (ignored ? entries[i].ignored : entries[i].untracked)
             names[count++] = savestring (bgit_quote_path (
@@ -6070,7 +6070,7 @@ git_status_long (git_context *ctx, struct git_state *state,
                  const char *branch_name, int untracked_mode, int want_ignored,
                  const struct git_columns *columns)
 {
-    char quoted[8192], here[8192], here_from[8192];
+    char quoted[BGIT_QUOTED_PATH], here[8192], here_from[8192];
     /* A rebase in progress speaks for itself, in place of the branch. */
     int rebasing = git_rebase_in_progress (ctx);
     if (rebasing) ;
@@ -6643,7 +6643,7 @@ git_status_show (git_context *ctx, struct git_state *state,
     int from_here = !(porcelain && version == 1);
     for (size_t i = 0; i < n; i++) {
         const bgit_status_entry *entry = &entries[i];
-        char shown_buf[8192], from_buf[8192], here_buf[8192], here_from[8192];
+        char shown_buf[BGIT_QUOTED_PATH], from_buf[BGIT_QUOTED_PATH], here_buf[8192], here_from[8192];
         const char *path = from_here
             ? git_path_from_here (ctx, entry->path, here_buf, sizeof here_buf)
             : entry->path;
@@ -6987,7 +6987,7 @@ git_sign_object (git_context *ctx, const char *named, const char *ident,
     if (!program || !*program) program = bgit_config_get (&ctx->cfg, "gpg.program");
     if (!program || !*program) program = "gpg";
     const char *key = named && *named ? named : bgit_config_get (&ctx->cfg, "user.signingKey");
-    char who[1024];
+    char who[GIT_WHO_SIZE];
     if (!key || !*key) { git_ident_who (ident, who, sizeof who); key = who; }
     FILE *input = tmpfile (), *output = tmpfile (), *status_file = tmpfile ();
     int ok = 0;
@@ -7195,7 +7195,7 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
     /* Who wrote it, when it is not whoever is committing it, and when the
        date is one git calls interesting — which is a commit being amended,
        since it keeps the date it had. */
-    char author_who[1024], committer_who[1024];
+    char author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE];
     git_ident_who (author, author_who, sizeof author_who);
     git_ident_who (committer, committer_who, sizeof committer_who);
     int said = 0;
@@ -7296,7 +7296,7 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
                      state->n_index, have_base ? base : NULL,
                      mode > 0, 0, 1, &entries, &n) < 0)
         return;
-    char quoted[8192];
+    char quoted[BGIT_QUOTED_PATH];
     for (int part = 0; part < 3; part++) {
         int any = 0;
         for (size_t i = 0; i < n; i++) {
@@ -7429,7 +7429,7 @@ git_message_add_line (char *text, size_t *len, const char *line)
 static char *
 git_message_signoff (char *text, size_t *len, const char *committer)
 {
-    char who[1024], line[1100];
+    char who[GIT_WHO_SIZE], line[GIT_WHO_SIZE + 80];
     git_ident_who (committer, who, sizeof who);
     snprintf (line, sizeof line, "Signed-off-by: %s\n", who);
     return git_message_add_line (text, len, line);
@@ -7457,9 +7457,10 @@ git_commit_source (git_context *ctx, const char *id, char *author,
         if (body) body[1] = '\0';
         const char *line = strstr (text, "\nauthor ");
         if (line && *message) {
-            snprintf (author, author_size, "%.*s",
-                      (int) strcspn (line + 8, "\n"), line + 8);
-            found = 0;
+            /* A part of it would make a commit without a date. */
+            if ((size_t) snprintf (author, author_size, "%.*s",
+                                   (int) strcspn (line + 8, "\n"), line + 8) < author_size)
+                found = 0;
         }
     }
     free (text);
@@ -7471,7 +7472,7 @@ git_commit_source (git_context *ctx, const char *id, char *author,
 static int
 git_author_given (char *author, size_t size, const char *by, const char *date)
 {
-    char who[1024], when[64], *stamp = strrchr (author, '>');
+    char who[GIT_WHO_SIZE], when[64], *stamp = strrchr (author, '>');
     git_ident_who (author, who, sizeof who);
     snprintf (when, sizeof when, "%s", stamp && stamp[1] ? stamp + 2 : "");
     if (by) {
@@ -7731,7 +7732,7 @@ git_author_known (git_context *ctx, const char *pattern, char *out, size_t size)
     if (regcomp (&fits, pattern, REG_ICASE | REG_NOSUB)) return -1;
     if (git_collect_commits (ctx, from, 1, NULL, 0, 0, -1, &ids, &n) == 0)
         for (size_t i = 0; i < n && found < 0; i++) {
-            char author[1024], *message = NULL;
+            char author[GIT_WHO_SIZE], *message = NULL;
             if (git_commit_source (ctx, ids[i], author, sizeof author,
                                    &message) < 0)
                 continue;
@@ -8167,7 +8168,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (strip < 0) strip = use_editor;
     if (strip == 3 && !use_editor) strip = 0;
 
-    char author[1024], committer[1024];
+    char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
     status = git_identities (ctx, author, sizeof author, committer,
                              sizeof committer);
     if (status) return git_commit_done (&job, status);
@@ -8191,14 +8192,14 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     char *source_message = NULL, *target_message = NULL;
     int dated = date != NULL;
     if (*source || *picked) {
-        char kept[1024];
+        char kept[GIT_WHO_SIZE];
         if (git_commit_source (ctx, *source ? source : picked, kept,
                                sizeof kept, &source_message) < 0)
             return git_commit_done (&job, git_fatal ("could not read commit %s",
                                                      *source ? source : picked));
         if (!reset_author) { memcpy (author, kept, sizeof kept); dated = 1; }
     }
-    char other[1024], known[1024];
+    char other[GIT_WHO_SIZE], known[GIT_WHO_SIZE];
     if (*target && git_commit_source (ctx, target, other, sizeof other,
                                       &target_message) < 0) {
         free (source_message);
@@ -8592,7 +8593,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
                              ? state->branch + 11 : NULL;
         printf ("[%s%s %s] %s\n", branch ? branch : "detached HEAD",
                 state->have_head ? "" : " (root-commit)", abbreviated, title);
-        char author_who[1024], committer_who[1024];
+        char author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE];
         git_ident_who (author, author_who, sizeof author_who);
         git_ident_who (committer, committer_who, sizeof committer_who);
         if (strcmp (author_who, committer_who))
@@ -8664,19 +8665,43 @@ git_status_patches (git_context *ctx, struct git_state *state,
 struct git_commit {
     char id[41];
     char tree[41];
-    char parents[BGIT_MAX_PARENTS][41];
     int n_parents;
-    char author_name[256], author_email[256], author_date[64];
-    char committer_name[256], committer_email[256], committer_date[64];
+    int cut;                    /* there is more of it than there is room here */
+    char author_date[64], committer_date[64];
     char encoding[64];          /* what the commit says its message is in */
     char *message;
+    /* These are large, and only what is in use of them is written. */
+    char author_name[4096], author_email[4096];
+    char committer_name[4096], committer_email[4096];
+    char parents[BGIT_MAX_PARENTS][41];
 };
+
+static void
+git_commit_clear (struct git_commit *commit)
+{
+    memset (commit, 0, offsetof (struct git_commit, author_name));
+    *commit->author_name = *commit->author_email = '\0';
+    *commit->committer_name = *commit->committer_email = *commit->parents[0] = '\0';
+}
+
+/* The author of COMMIT, for a commit that is made from it. One that was cut is
+   never written down: returns -1 after saying so. */
+static int
+git_commit_author (const struct git_commit *commit, char *out, size_t size)
+{
+    if (!commit->cut && (size_t) snprintf (out, size, "%s <%s> %s", commit->author_name,
+                                           commit->author_email, commit->author_date) < size)
+        return 0;
+    git_fatal ("commit %s has more parents or a longer author than this git can keep",
+               commit->id);
+    return -1;
+}
 
 static void
 git_commit_release (struct git_commit *commit)
 {
     free (commit->message);
-    memset (commit, 0, sizeof *commit);
+    git_commit_clear (commit);
 }
 
 /* "Name <email> 1750000000 +0000" split into its parts. */
@@ -8707,7 +8732,7 @@ git_split_ident (const char *line, size_t len, char *name, size_t name_sz,
 static int
 git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
 {
-    memset (commit, 0, sizeof *commit);
+    git_commit_clear (commit);
     enum bgit_type type;
     unsigned char *data = NULL;
     size_t len = 0;
@@ -8728,14 +8753,15 @@ git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
         if (line > 5 && !memcmp (p, "tree ", 5)) {
             memcpy (commit->tree, p + 5, 40);
             commit->tree[40] = '\0';
-        } else if (line > 7 && !memcmp (p, "parent ", 7) &&
-                   commit->n_parents < BGIT_MAX_PARENTS) {
-            if (!is_end) {
+        } else if (line > 7 && !memcmp (p, "parent ", 7)) {
+            if (commit->n_parents == BGIT_MAX_PARENTS) commit->cut = 1;
+            else if (!is_end) {
                 memcpy (commit->parents[commit->n_parents], p + 7, 40);
                 commit->parents[commit->n_parents][40] = '\0';
                 commit->n_parents++;
             }
         } else if (line > 7 && !memcmp (p, "author ", 7)) {
+            if (line >= sizeof commit->author_name) commit->cut = 1;
             git_split_ident (p + 7, line - 7, commit->author_name,
                              sizeof commit->author_name, commit->author_email,
                              sizeof commit->author_email, commit->author_date,
@@ -8758,6 +8784,18 @@ git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
     commit->message[message_len] = '\0';
     free (data);
     return 0;
+}
+
+/* The parents of a commit in memory of their own, for the caller to free. */
+static char (*
+git_parents_kept (git_context *ctx, const char *id, int *n))[41]
+{
+    static char all[BGIT_MAX_PARENTS][41];
+    *n = bgit_commit_parents (&ctx->odb, id, all, BGIT_MAX_PARENTS);
+    if (*n < 0) *n = 0;
+    char (*kept)[41] = xmalloc ((size_t) (*n + 1) * sizeof *kept);
+    memcpy (kept, all, (size_t) *n * sizeof *kept);
+    return kept;
 }
 
 /* The ways git can write a date, as --date= names them. */
@@ -9105,7 +9143,7 @@ git_log_keeps (const struct git_log_filter *filter,
     if (filter->since >= 0 && when < filter->since) return 0;
     if (filter->until >= 0 && when > filter->until) return 0;
     if (filter->n_authors) {
-        char who[1024];
+        char who[GIT_WHO_SIZE];
         snprintf (who, sizeof who, "%s <%s>", commit->author_name,
                   commit->author_email);
         int hit = 0;
@@ -9114,7 +9152,7 @@ git_log_keeps (const struct git_log_filter *filter,
         if (!hit) return 0;
     }
     if (filter->n_committers) {
-        char who[1024];
+        char who[GIT_WHO_SIZE];
         snprintf (who, sizeof who, "%s <%s>", commit->committer_name,
                   commit->committer_email);
         int hit = 0;
@@ -9363,11 +9401,20 @@ git_decorations_with (git_context *ctx, const char *id, int full,
     free (symref);
 }
 
-static void
-git_decorations (git_context *ctx, const char *id, int full, char *out,
-                 size_t outsz)
+/* The same, however much there is of it, until the next call. */
+static const char *
+git_decorations_all (git_context *ctx, const char *id, int full, const char *separator,
+                     const char *pointer, const char *tag)
 {
-    git_decorations_with (ctx, id, full, ", ", " -> ", "tag: ", out, outsz);
+    static char *names;
+    static size_t room;
+    if (!room) names = xmalloc (room = 4096);
+    for (;;) {
+        git_decorations_with (ctx, id, full, separator, pointer, tag, names, room);
+        /* A name may be left out where three bytes are left. */
+        if (strlen (names) + 4 < room) return names;
+        names = xrealloc (names, room *= 4);
+    }
 }
 
 /* The commits reachable from REVS but not from EXCLUDES, newest first by
@@ -10785,7 +10832,7 @@ git_diff_emit (git_context *ctx, FILE *out,
         if (new_from_worktree && git_index_load (ctx, &staged, &n_staged) < 0)
             return -1;
         for (size_t i = 0; i < n; i++) {
-            char quoted[8192], old_id[41], new_id[41];
+            char quoted[BGIT_QUOTED_PATH], old_id[41], new_id[41];
             const char *shown_path = entries[i].path;
             if (bgit_relative_to &&
                 !strncmp (shown_path, bgit_relative_to,
@@ -10818,7 +10865,7 @@ git_diff_emit (git_context *ctx, FILE *out,
             fprintf (out, "%s:%06o %06o %s %s ", options.line_prefix,
                      entries[i].old_mode, entries[i].new_mode, old_id, new_id);
             if (entries[i].status == 'R') {
-                char from_quoted[8192];
+                char from_quoted[BGIT_QUOTED_PATH];
                 const char *from = format->zero ? entries[i].from
                     : bgit_quote_path (entries[i].from, from_quoted,
                                        sizeof from_quoted);
@@ -10834,7 +10881,7 @@ git_diff_emit (git_context *ctx, FILE *out,
     if (format->patch_abbrev) options.abbrev = format->patch_abbrev;
     if (named) {
         for (size_t i = 0; i < n; i++) {
-            char quoted[8192];
+            char quoted[BGIT_QUOTED_PATH];
             const char *shown_path = entries[i].path;
             if (bgit_relative_to &&
                 !strncmp (shown_path, bgit_relative_to,
@@ -10843,7 +10890,7 @@ git_diff_emit (git_context *ctx, FILE *out,
             const char *name = format->zero ? shown_path
                 : bgit_quote_path (shown_path, quoted, sizeof quoted);
             if (format->name_status && entries[i].status == 'R') {
-                char from_quoted[8192];
+                char from_quoted[BGIT_QUOTED_PATH];
                 const char *from = format->zero ? entries[i].from
                     : bgit_quote_path (entries[i].from, from_quoted,
                                        sizeof from_quoted);
@@ -11357,7 +11404,7 @@ git_show_tag (const unsigned char *data, size_t len, char *tagged,
               const struct git_date_format *date,
               const struct git_pretty *pretty)
 {
-    char name[256] = "", tagger[512] = "", stamp[128] = "";
+    char name[4096] = "", tagger[GIT_WHO_SIZE] = "", stamp[128] = "";
     const char *body = (const char *) data;
     size_t left = len;
     tagged[0] = '\0';
@@ -11822,7 +11869,7 @@ git_carried_say (git_context *ctx, struct git_state *state, const char *tree)
     fflush (stderr);
     for (size_t i = 0; i < n; i++) {
         const bgit_status_entry *entry = &entries[i];
-        char quoted[8192];
+        char quoted[BGIT_QUOTED_PATH];
         if (entry->untracked || entry->ignored) continue;
         char letter = entry->unmerged ? 'U'
                     : entry->unstaged == 'D' || entry->staged == 'D' ? 'D'
@@ -14225,7 +14272,7 @@ git_am_commit (git_context *ctx, const char *author, const char *message,
         git_state_release (&state);
         return -1;
     }
-    char committer[1024];
+    char committer[GIT_WHO_SIZE];
     if (git_identity (ctx, 1, committer, sizeof committer)) {
         git_state_release (&state);
         return -1;
@@ -15324,7 +15371,7 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
             continue;
         }
         struct git_commit commit;
-        char who[1024] = "", when[128] = "";
+        char who[GIT_WHO_SIZE] = "", when[128] = "";
         if (not_yet) {
             /* No commit wrote it, and the time it says is now. */
             snprintf (who, sizeof who, "%s", GIT_BLAME_NOT_YET);
@@ -16238,8 +16285,9 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
             if (errno != ENOENT) git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
             continue;
         }
-        char line[8192];
-        while (fgets (line, sizeof line, log)) {
+        char *line = NULL;
+        size_t room = 0;
+        while (getline (&line, &room, log) >= 0) {
             if (strlen (line) < 82) continue;
             char old_sha[41], new_sha[41];
             memcpy (old_sha, line, 40);
@@ -16254,6 +16302,7 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
             if (strcmp (old_sha, zeros)) git_fsck_push (f, walk, old_sha);
             if (strcmp (new_sha, zeros)) git_fsck_push (f, walk, new_sha);
         }
+        free (line);
         fclose (log);
     }
     closedir (handle);
@@ -16420,7 +16469,7 @@ git_cmd_fsck (git_context *ctx, WORD_LIST *args)
     fsck.ctx = ctx;
     fsck.show_dangling = 1;
     int reflogs = 1;
-    const char *heads[64];
+    const char *heads[git_words (args)];
     size_t n_heads = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -16620,61 +16669,60 @@ git_tar_header (struct git_archive *ar, const char *name, const char *prefix,
     git_tar_put (ar, block, sizeof block);
 }
 
-/* A path that does not fit in a header goes in as far as it will, with the
-   whole of it in an extended header of its own in front. */
+/* One pax record: its own length, a space, KEY=VALUE and a newline. */
+static void
+git_tar_record (struct git_text *out, const char *key, const char *value)
+{
+    size_t body = strlen (key) + strlen (value) + 3, digits = 1;
+    for (;;) {
+        size_t count = 1;
+        for (size_t rest = body + digits; rest >= 10; rest /= 10) count++;
+        if (count == digits) break;
+        digits = count;
+    }
+    git_text_printf (out, "%zu %s=%s\n", body + digits, key, value);
+}
+
+/* A path or a link's target that does not fit in a header stands whole in an
+   extended header of its own in front. */
 static void
 git_tar_entry (struct git_archive *ar, const char *path, const char *id,
                unsigned mode, unsigned long long size, char type,
                const char *link)
 {
-    size_t len = strlen (path);
-    if (len <= 100) {
-        git_tar_header (ar, path, NULL, mode, size, type, link);
-        return;
-    }
-    /* ustar splits a long path at a slash: at most 155 bytes before it and
-       fewer than 100 after. */
-    if (len <= 255) {
-        /* As much as will go in the prefix, so the search runs back from
-           the last slash that is not the one a directory ends with. */
-        size_t at = len - 2 < 155 ? len - 2 : 155;
-        for (; at > 0; at--) {
-            if (path[at] != '/') continue;
-            if (len - at - 1 > 100) continue;
-            char prefix[156];
+    struct git_text more = { NULL, 0, 0 };
+    size_t len = strlen (path), at = 0;
+    char prefix[156], name[128], see[128];
+    if (len > 100) {
+        /* ustar splits a long path at a slash: at most 155 bytes before it and
+           fewer than 100 after. As much as will go in the prefix, so the search
+           runs back from the last slash that is not the one a directory ends
+           with. */
+        if (len <= 255)
+            for (at = len - 2 < 155 ? len - 2 : 155; at > 0; at--)
+                if (path[at] == '/' && len - at - 1 <= 100) break;
+        if (at) {
             memcpy (prefix, path, at);
-            prefix[at] = '\0';
-            git_tar_header (ar, path + at + 1, prefix, mode, size, type, link);
-            return;
-        }
+            prefix[at++] = '\0';
+        } else git_tar_record (&more, "path", path);
     }
-    /* Nowhere to split it: git writes the path as a pax record instead,
-       under a header named after the object itself. */
-    char record[8192];
-    /* The record counts itself: the length, a space, "path=", the path and
-       a newline. */
-    size_t body = strlen (" path=") + len + 1;
-    size_t digits = 1;
-    for (size_t total = body + digits; ; ) {
-        size_t count = 1;
-        for (size_t value = total; value >= 10; value /= 10) count++;
-        if (count == digits) break;
-        digits = count;
-        total = body + digits;
+    if (link && strlen (link) > 100) {
+        git_tar_record (&more, "linkpath", link);
+        snprintf (see, sizeof see, "see %s.paxheader", id);
+        link = see;
     }
-    int wrote = snprintf (record, sizeof record, "%zu path=%s\n",
-                          body + digits, path);
-    if (wrote < 0 || (size_t) wrote >= sizeof record) { ar->failed = 1; return; }
-    char header_name[128];
-    snprintf (header_name, sizeof header_name, "%s.paxheader", id);
-    git_tar_header (ar, header_name, NULL, 0100666, (unsigned long long) wrote,
-                    'x', NULL);
-    git_tar_put (ar, record, (size_t) wrote);
-    git_tar_pad (ar, (size_t) wrote);
-    /* The entry itself is named after the object, the path being in the
-       header in front of it. */
-    snprintf (header_name, sizeof header_name, "%s.data", id);
-    git_tar_header (ar, header_name, NULL, mode, size, type, link);
+    int whole = len <= 100 || at;
+    if (more.n) {
+        snprintf (name, sizeof name, "%s.paxheader", id);
+        git_tar_header (ar, name, NULL, 0100666, more.n, 'x', NULL);
+        git_tar_put (ar, more.s, more.n);
+        git_tar_pad (ar, more.n);
+        free (more.s);
+    }
+    /* Without room for its path the entry is named after the object. */
+    snprintf (name, sizeof name, "%s.data", id);
+    git_tar_header (ar, whole ? path + at : name, at ? prefix : NULL, mode, size, type,
+                    link);
 }
 
 /* Does one of the paths named cover this one? With none named, all are. A
@@ -16727,11 +16775,11 @@ git_archive_entry (void *data, const char *mode, const char *type,
     if (bgit_odb_read (&ar->ctx->odb, sha, &kind, &content, &len) < 0)
         return -1;
     if ((value & 0170000) == 0120000) {
-        char target[4096];
-        size_t take = len < sizeof target - 1 ? len : sizeof target - 1;
-        memcpy (target, content, take);
-        target[take] = '\0';
+        char *target = xmalloc (len + 1);
+        memcpy (target, content, len);
+        target[len] = '\0';
         git_tar_entry (ar, full, sha, 0777, 0, '2', target);
+        free (target);
     } else {
         /* A file comes out 0666 or 0777 by its executable bit, less the
            umask, which is git's own reading of it. */
@@ -17083,18 +17131,17 @@ git_bisect_choose (struct git_bisect *state, char (*ids)[41], size_t n,
     int *weights = calloc (n, sizeof *weights);
     int *waiting = calloc (n, sizeof *waiting);
     long *order = calloc (n, sizeof *order);
-    char (*parents)[BGIT_MAX_PARENTS][41] =
-        calloc (n, sizeof (char[BGIT_MAX_PARENTS][41]));
+    char (**parents)[41] = calloc (n, sizeof *parents);
     int *n_parents = calloc (n, sizeof *n_parents);
-    long (*inside)[BGIT_MAX_PARENTS] = calloc (n, sizeof *inside);
+    long **inside = calloc (n, sizeof *inside);
     if (!weights || !waiting || !order || !parents || !n_parents || !inside) {
         free (weights); free (waiting); free (order);
         free (parents); free (n_parents); free (inside);
         return -1;
     }
     for (size_t k = 0; k < n; k++) {
-        n_parents[k] = bgit_commit_parents (&state->ctx->odb, ids[k],
-                                            parents[k], BGIT_MAX_PARENTS);
+        parents[k] = git_parents_kept (state->ctx, ids[k], &n_parents[k]);
+        inside[k] = xmalloc ((size_t) (n_parents[k] + 1) * sizeof *inside[k]);
         for (int i = 0; i < n_parents[k]; i++) {
             inside[k][i] = -1;
             for (size_t j = 0; j < n; j++)
@@ -17160,6 +17207,10 @@ git_bisect_choose (struct git_bisect *state, char (*ids)[41], size_t n,
             best = (long) k;
             *weight_out = weights[k];
         }
+    }
+    for (size_t k = 0; k < n; k++) {
+        free (parents[k]);
+        free (inside[k]);
     }
     free (weights);
     free (waiting);
@@ -17393,7 +17444,7 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
 
     if (!strcmp (verb, "start")) {
         const char *bad = NULL;
-        const char *good[64];
+        const char *good[git_words (args)];
         size_t n_good = 0;
         char bad_term[64] = "bad", good_term[64] = "good";
         for (WORD_LIST *p = rest; p; p = p->next) {
@@ -17458,12 +17509,12 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
         if (!rc) {
             /* The transcript keeps the command as it was given, arguments
                and all, so that a replay does the same thing again. */
-            char line[4096];
-            size_t at = (size_t) snprintf (line, sizeof line, "git bisect start");
-            for (WORD_LIST *w = rest; w && at < sizeof line; w = w->next)
-                at += (size_t) snprintf (line + at, sizeof line - at, " '%s'",
-                                         w->word->word);
-            git_bisect_note (ctx, "%s\n", line);
+            struct git_text line = { NULL, 0, 0 };
+            git_text_put (&line, "git bisect start");
+            for (WORD_LIST *w = rest; w; w = w->next)
+                git_text_printf (&line, " '%s'", w->word->word);
+            git_bisect_note (ctx, "%s\n", line.s);
+            free (line.s);
             if (!bad && !n_good)
                 git_bisect_note (ctx, "# status: waiting for both good and bad "
                                  "commits\n");
@@ -17532,7 +17583,7 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
     int is_good = !strcmp (verb, state.good_term) || !strcmp (verb, "old");
     if (is_bad || is_good || !strcmp (verb, "skip")) {
         int rc = 0;
-        const char *names[64];
+        const char *names[git_words (args)];
         size_t n_names = 0;
         for (WORD_LIST *p = rest; p; p = p->next)
             if (n_names < sizeof names / sizeof names[0])
@@ -17641,12 +17692,9 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
         int rc = 0;
         if (!rest) { git_bisect_release (&state); return git_usage (usage); }
         for (;;) {
-            char shown[4096] = "";
-            size_t at = 0;
-            for (WORD_LIST *p = rest; p; p = p->next)
-                at += (size_t) snprintf (shown + at, sizeof shown - at, "%s'%s'",
-                                         at ? " " : "", p->word->word);
-            printf ("running %s\n", shown);
+            printf ("running");
+            for (WORD_LIST *p = rest; p; p = p->next) printf (" '%s'", p->word->word);
+            putchar ('\n');
             fflush (stdout);
             int status = git_bisect_run_words (rest);
             if (status < 0 || status == 125) {
@@ -17846,7 +17894,7 @@ git_cmd_bundle (git_context *ctx, WORD_LIST *args)
     const char *verb = args->word->word;
     WORD_LIST *rest = args->next;
     const char *file = NULL;
-    const char *revs[64];
+    const char *revs[git_words (args)];
     size_t n_revs = 0;
     int all = 0;
     for (WORD_LIST *p = rest; p; p = p->next) {
@@ -18330,7 +18378,7 @@ git_cmd_name_rev (git_context *ctx, WORD_LIST *args)
                         "<commit>...";
     int name_only = 0, only_tags = 0, all = 0, from_stdin = 0, deprecated = 0;
     const char *pattern = NULL;
-    const char *revs[64];
+    const char *revs[git_words (args)];
     size_t n_revs = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -18536,11 +18584,11 @@ git_notes_commit (git_context *ctx, const char *ref, struct git_notes *notes,
 
     char parent[41];
     int have_parent = bgit_ref_read (&ctx->repo, ref, parent) == 0;
-    char author[1024], committer[1024];
+    char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
     if (git_identities (ctx, author, sizeof author, committer,
                         sizeof committer))
         return -1;
-    char body[4096];
+    char body[2 * GIT_WHO_SIZE + 4096];
     int len = snprintf (body, sizeof body,
                         "tree %s\n%s%s%sauthor %s\ncommitter %s\n\n%s\n",
                         tree, have_parent ? "parent " : "",
@@ -18635,7 +18683,7 @@ git_cmd_notes (git_context *ctx, WORD_LIST *args)
         "copy [-f] <from> <to> | show [<object>] | remove [<object>...] | "
         "prune [-n] | get-ref)";
     const char *named_ref = NULL, *verb = NULL;
-    const char *objects[64];
+    const char *objects[git_words (args)];
     size_t n_objects = 0;
     int force = 0, dry_run = 0, ignore_missing = 0;
     struct git_note_message message = { NULL, 0, 0 };
@@ -19011,7 +19059,7 @@ git_cmd_prune (git_context *ctx, WORD_LIST *args)
                         "[--expire <time>] [--] [<head>...]";
     int dry_run = 0, verbose = 0;
     time_t expire = (time_t) -1;        /* -1: whatever its age */
-    const char *heads[64];
+    const char *heads[git_words (args)];
     size_t n_heads = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -19373,8 +19421,9 @@ static int
 git_grep_piece (const struct git_grep *grep, const char *line, size_t len,
                 int at_start, int at_end)
 {
-    char held[65536];
-    if (len >= sizeof held) len = sizeof held - 1;
+    static char *held;
+    static size_t room;
+    if (len >= room) held = xrealloc (held, room = len + 4096);
     memcpy (held, line, len);
     held[len] = '\0';
     for (int i = 0; i < grep->n_patterns; i++) {
@@ -19721,7 +19770,7 @@ static int
 git_shortlog_read (struct git_shortlog *log, int email)
 {
     char line[65536];
-    char who[1024] = "";
+    char who[GIT_WHO_SIZE] = "";
     int want_subject = 0;
     char subject[4096] = "";
     while (fgets (line, sizeof line, stdin)) {
@@ -19843,7 +19892,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
             struct git_commit commit;
             if (git_commit_read (ctx, walk[i], &commit) < 0) continue;
             if (git_log_keeps (&filter, &commit)) {
-                char who[1024], subject[4096];
+                char who[GIT_WHO_SIZE], subject[4096];
                 if (email)
                     snprintf (who, sizeof who, "%s <%s>", commit.author_name,
                               commit.author_email);
@@ -20215,8 +20264,9 @@ git_merge_label (git_context *ctx, const char *name,
             (int) sizeof path) {
             FILE *file = fopen (path, "r");
             if (file) {
-                char held[8192];
-                while (fgets (held, sizeof held, file)) {
+                char *held = NULL;
+                size_t room = 0;
+                while (getline (&held, &room, file) >= 0) {
                     char *first = strchr (held, '\t');
                     if (!first || strncmp (first + 1, "\t", 1)) continue;
                     snprintf (line, sizeof line, "%s", first + 2);
@@ -20224,6 +20274,7 @@ git_merge_label (git_context *ctx, const char *name,
                     if (end) *end = '\0';
                     break;                 /* the first one for merging */
                 }
+                free (held);
                 fclose (file);
             }
         }
@@ -23504,14 +23555,36 @@ git_url_host (const char *url, char *out, size_t outsz)
 {
     const char *after = strstr (url, "://");
     after = after ? after + 3 : url;
-    const char *at = strchr (after, '@');
-    const char *host = at ? at + 1 : after;
+    /* An @ behind the first slash is part of the path: a host with one there is
+       not the host the @ is followed by. */
+    size_t len = strcspn (after, "/?#");
+    const char *host = after;
+    for (size_t i = 0; i < len; i++) if (after[i] == '@') host = after + i + 1;
+    len -= (size_t) (host - after);
     size_t scheme = (size_t) (after - url);
-    size_t len = strcspn (host, "/");
-    if (scheme + len >= outsz) len = outsz - scheme - 1;
+    *out = '\0';
+    if (scheme + len >= outsz) return;     /* a part of it is another host */
     memcpy (out, url, scheme);
     memcpy (out + scheme, host, len);
     out[scheme + len] = '\0';
+}
+
+/* An address as a message shows it, without the name and secret in it. */
+static const char *
+git_url_shown (const char *url)
+{
+    static char *shown;
+    const char *after = strstr (url, "://");
+    if (!after) return url;
+    after += 3;
+    const char *host = after;
+    size_t len = strcspn (after, "/?#");
+    for (size_t i = 0; i < len; i++) if (after[i] == '@') host = after + i + 1;
+    if (host == after) return url;
+    shown = xrealloc (shown, strlen (url) + 1);
+    memcpy (shown, url, (size_t) (after - url));
+    strcpy (shown + (after - url), host);
+    return shown;
 }
 
 /* A name and secret for URL, out of the file `credential.helper store`
@@ -23536,6 +23609,7 @@ git_http_credentials (git_context *ctx, const char *url, char *out, size_t outsz
 
     char want[1024];
     git_url_host (url, want, sizeof want);
+    if (!*want) return 0;
     int found = 0;
     char *line = (char *) content;
     char *end = (char *) content + len;
@@ -23669,13 +23743,13 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     waitpid (child, &wait_status, 0);
     if (!WIFEXITED (wait_status) || WEXITSTATUS (wait_status)) {
         free (answer);
-        git_fatal ("unable to access '%s'", conn->url);
+        git_fatal ("unable to access '%s'", git_url_shown (conn->url));
         return -1;
     }
     /* The last three bytes are the status curl was asked to add. */
     if (len < 3) {
         free (answer);
-        git_fatal ("unable to access '%s': nothing came back", conn->url);
+        git_fatal ("unable to access '%s': nothing came back", git_url_shown (conn->url));
         return -1;
     }
     int status = (answer[len - 3] - '0') * 100 + (answer[len - 2] - '0') * 10 +
@@ -23687,7 +23761,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     }
     if (status != 200) {
         free (answer);
-        git_fatal ("unable to access '%s': the far end said %d", conn->url,
+        git_fatal ("unable to access '%s': the far end said %d", git_url_shown (conn->url),
                    status);
         return -1;
     }
@@ -23715,10 +23789,10 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         rc = git_http_ask (conn, method, url, content_type, body, body_len);
     if (rc != 401) return rc;
     if (*conn->secret)
-        git_fatal ("Authentication failed for '%s'", conn->url);
+        git_fatal ("Authentication failed for '%s'", git_url_shown (conn->url));
     else
         git_fatal ("could not read Username for '%s': terminal prompts "
-                   "disabled", conn->url);
+                   "disabled", git_url_shown (conn->url));
     return -1;
 }
 
@@ -23893,9 +23967,9 @@ git_ssh_parse (const char *url, struct git_ssh_far *far)
         if (where[0] == '/' && where[1] == '~') where++;
         snprintf (far->path, sizeof far->path, "%s", where);
     } else {
-        const char *colon = *url == '[' ? strstr (url, "]:") + 1
-                                        : strchr (url, ':');
+        const char *colon = *url == '[' ? strstr (url, "]:") : strchr (url, ':');
         if (!colon) return -1;
+        colon += *colon == ']';
         size_t host_len = (size_t) (colon - url);
         if (host_len >= sizeof far->host) return -1;
         memcpy (far->host, url, host_len);
@@ -24665,7 +24739,11 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         while (name_len && (data[82 + name_len - 1] == '\n' ||
                             data[82 + name_len - 1] == '\r'))
             name_len--;
-        if (name_len >= sizeof command->name) name_len = sizeof command->name - 1;
+        if (name_len >= sizeof command->name) {
+            /* A part of the name would be another ref. */
+            status = git_fatal ("the name of a ref is too long");
+            break;
+        }
         memcpy (command->name, data + 82, name_len);
         if (strcmp (command->new_id, GIT_NULL_ID)) sending_objects = 1;
         n_commands++;
@@ -24783,8 +24861,12 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         bgit_pkt_write_band (1, 2, aside, aside_len) < 0)
         status = GIT_EXIT_FATAL;
     if (!status && wants_report) {
-        unsigned char report[65000];
-        size_t len = git_pkt_into (report, 0, sizeof report,
+        size_t room = 64;
+        for (size_t i = 0; i < n_commands; i++)
+            room += strlen (commands[i].name) +
+                    (commands[i].refused ? strlen (commands[i].refused) : 0) + 16;
+        unsigned char *report = xmalloc (room);
+        size_t len = git_pkt_into (report, 0, room,
                                    unpacked ? "unpack ok\n" : few ? "unpack unpack-objects abnormal exit\n"
                                    : "unpack index-pack abnormal exit\n");
         for (size_t i = 0; i < n_commands; i++) {
@@ -24793,18 +24875,24 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
                 snprintf (line, sizeof line, "ng %s %s\n", commands[i].name,
                           commands[i].refused);
             else snprintf (line, sizeof line, "ok %s\n", commands[i].name);
-            len = git_pkt_into (report, len, sizeof report, line);
+            len = git_pkt_into (report, len, room, line);
         }
-        if (len + 4 < sizeof report) {
-            memcpy (report + len, "0000", 4);
-            len += 4;
-        }
+        memcpy (report + len, "0000", 4);
+        len += 4;
         if (side_band) {
             if (bgit_pkt_write_band (1, 1, report, len) < 0 ||
                 bgit_pkt_flush (1) < 0)
                 status = GIT_EXIT_FATAL;
-        } else if (write (1, report, len) != (ssize_t) len)
-            status = GIT_EXIT_FATAL;
+        } else {
+            ssize_t put = 0;
+            for (size_t at = 0; at < len; at += (size_t) put)
+                if ((put = write (1, report + at, len - at)) < 0) {
+                    if (errno == EINTR) { put = 0; continue; }
+                    status = GIT_EXIT_FATAL;
+                    break;
+                }
+        }
+        free (report);
     }
     free (commands);
     bgit_odb_release (&odb);
@@ -25671,42 +25759,33 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     /* FETCH_HEAD is what a fetch leaves for a merge to read: every ref
        it brought, and which one of them the current branch follows. */
     if (!status) {
-        char *record = NULL;
-        size_t record_len = 0, record_cap = 0;
+        struct git_text record = { NULL, 0, 0 };
         for (size_t at = 0; at < 2 * n_wants; at++) {
-            char line[8192];
             size_t i = at % n_wants;
             int for_merge = at < n_wants;
             if (wants[i].merges != for_merge || wants[i].asked < 0) continue;
-            int len;
             if (!strcmp (wants[i].src, "HEAD"))
-                len = snprintf (line, sizeof line, "%s\t%s\t%.*s\n",
+                git_text_printf (&record, "%s\t%s\t%.*s\n",
                                 wants[i].id, for_merge ? "" : "not-for-merge",
                                 shown, url);
             else
-                len = snprintf (line, sizeof line, "%s\t%s\t%s'%s' of %.*s\n",
+                git_text_printf (&record, "%s\t%s\t%s'%s' of %.*s\n",
                                 wants[i].id, for_merge ? "" : "not-for-merge",
                                 !strncmp (wants[i].src, "refs/tags/", 10) ? "tag "
                                 : !strncmp (wants[i].src, "refs/heads/", 11) ? "branch "
                                 : !strncmp (wants[i].src, "refs/remotes/", 13)
                                     ? "remote-tracking branch " : "",
                                 git_ref_short (wants[i].src), shown, url);
-            if (bgit_pack_buf_append ((unsigned char **) &record, &record_len,
-                                      &record_cap, line, (size_t) len) < 0) {
-                status = GIT_EXIT_FATAL;
-                break;
-            }
         }
         if (!status) {
             char path[4096];
             snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir);
             FILE *out = fopen (path, append ? "a" : "w");
-            if (!out || (record_len &&
-                         fwrite (record, 1, record_len, out) != record_len) ||
+            if (!out || (record.n && fwrite (record.s, 1, record.n, out) != record.n) ||
                 fclose (out) != 0)
                 status = git_fatal ("cannot write FETCH_HEAD");
         }
-        free (record);
+        free (record.s);
     }
 
     if (!status && any && !quiet) {
@@ -27280,16 +27359,18 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     if (status) return 1;
 
     /* What is there to join: the lines a fetch did not mark otherwise. */
-    char fetched[41] = "", path[4200], line[8192];
+    char fetched[41] = "", path[4200], *line = NULL;
+    size_t room = 0;
     int n_fetched = 0;
     snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir);
     FILE *file = fopen (path, "r");
     if (!file) return git_fatal ("could not open '%s' for reading: %s", path,
                                  strerror (errno));
-    while (fgets (line, sizeof line, file))
+    while (getline (&line, &room, file) >= 0)
         if (strlen (line) > 42 && line[40] == '\t' && line[41] == '\t') {
             if (!n_fetched++) snprintf (fetched, sizeof fetched, "%.40s", line);
         }
+    free (line);
     fclose (file);
     if (!n_fetched) {
         const char *doing = rebase ? "rebase against" : "merge with";
@@ -27517,19 +27598,22 @@ git_absolute (const char *path, char *out, size_t outsz)
     if (!getcwd (here, sizeof here)) return -1;
     if (snprintf (out, outsz, "%s/%s", here, path) >= (int) outsz) return -1;
     /* Fold away "." and ".." so the path reads as git writes it. */
-    char parts[64][256];
-    size_t n = 0;
-    char copy[4096];
-    snprintf (copy, sizeof copy, "%s", out);
-    for (char *token = strtok (copy, "/"); token; token = strtok (NULL, "/")) {
-        if (!strcmp (token, ".")) continue;
-        if (!strcmp (token, "..")) { if (n) n--; continue; }
-        if (n < 64) snprintf (parts[n++], sizeof parts[0], "%s", token);
-    }
     size_t at = 0;
-    out[0] = '\0';
-    for (size_t i = 0; i < n; i++)
-        at += (size_t) snprintf (out + at, outsz - at, "/%s", parts[i]);
+    for (const char *from = out; *from; ) {
+        size_t len = strcspn (from, "/");
+        if (len == 2 && !strncmp (from, "..", 2)) {
+            while (at && out[--at] != '/') ;
+        } else if (len && !(len == 1 && *from == '.')) {
+            /* What is written never overtakes what is read. */
+            char *to = out + at;
+            *to++ = '/';
+            memmove (to, from, len);
+            at += len + 1;
+        }
+        from += len;
+        while (*from == '/') from++;
+    }
+    out[at] = '\0';
     if (!at) snprintf (out, outsz, "/");
     return 0;
 }
@@ -27662,7 +27746,7 @@ git_rebase_message_edit (git_context *ctx, struct git_state *state,
         fprintf (out, "%s", first);
         if (*first && first[strlen (first) - 1] != '\n') fprintf (out, "\n");
     }
-    char committer[1024] = "";
+    char committer[GIT_WHO_SIZE] = "";
     bgit_ident (&ctx->cfg, 1, committer, sizeof committer);
     git_commit_template (ctx, out, state, author, committer, 1, !combining);
     fclose (out);
@@ -27700,7 +27784,7 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
     if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index,
                          state->n_index, tree) < 0)
         return -1;
-    char committer[1024];
+    char committer[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0)
         return -1;
     char *body = NULL;
@@ -27732,7 +27816,7 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
         char abbreviated[41];
         git_abbrev (ctx, written, 7, abbreviated, sizeof abbreviated);
         printf ("[detached HEAD %s] %s\n", abbreviated, subject);
-        char author_who[1024], committer_who[1024];
+        char author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE];
         git_ident_who (author, author_who, sizeof author_who);
         git_ident_who (committer, committer_who, sizeof committer_who);
         if (strcmp (author_who, committer_who))
@@ -27941,14 +28025,14 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
     bgit_merge_paths_free (paths, n_paths);
     /* The message, and who wrote it, are the merge's own: a replayed merge
        keeps its author and is only committed again. */
-    char *message = NULL, author[1024] = "";
+    char *message = NULL, author[GIT_WHO_SIZE] = "";
     if (*original) {
         struct git_commit merging;
         if (git_commit_read (ctx, original, &merging) == 0) {
             message = strdup (merging.message);
-            snprintf (author, sizeof author, "%s <%s> %s", merging.author_name,
-                      merging.author_email, merging.author_date);
+            int kept = git_commit_author (&merging, author, sizeof author);
             git_commit_release (&merging);
+            if (kept < 0) { free (message); return -1; }
         }
     }
     if (!message || !*message) {
@@ -27992,7 +28076,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         return 1;
     }
 
-    char tree[41], committer[1024];
+    char tree[41], committer[GIT_WHO_SIZE];
     if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index,
                          state->n_index, tree) < 0 ||
         (!*author && bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0) ||
@@ -28034,7 +28118,7 @@ static void
 git_rebase_line_render (git_context *ctx, const char *line, int full,
                         char *out, size_t size)
 {
-    char command[32], name[64];
+    char command[32], name[1200];
     const char *rest = "";
     snprintf (out, size, "%s", line);
     if (!git_rebase_todo_parse (line, command, sizeof command, name,
@@ -28119,13 +28203,12 @@ git_rebase_refs_write (git_context *ctx, char (*names)[4096], char (*was)[41],
             memcpy (now[k - 1], now[k], 41);
             memcpy (now[k], two, 41);
         }
-    char content[65536];
-    size_t at = 0;
-    content[0] = '\0';
-    for (int i = 0; i < n && at < sizeof content; i++)
-        at += (size_t) snprintf (content + at, sizeof content - at,
-                                 "%s\n%s\n%s\n", names[i], was[i], now[i]);
-    git_rebase_write (ctx, "update-refs", content);
+    struct git_text content = { NULL, 0, 0 };
+    git_text_put (&content, "");
+    for (int i = 0; i < n; i++)
+        git_text_printf (&content, "%s\n%s\n%s\n", names[i], was[i], now[i]);
+    git_rebase_write (ctx, "update-refs", content.s ? content.s : "");
+    free (content.s);
 }
 
 /* Every branch a todo list says to carry along, written down before the
@@ -28142,7 +28225,7 @@ git_rebase_refs_start (git_context *ctx, char todo[][1200], int n_todo)
     }
     int n = 0;
     for (int i = 0; i < n_todo; i++) {
-        char command[32], name[64];
+        char command[32], name[1200];
         const char *rest = "";
         if (!git_rebase_todo_parse (todo[i], command, sizeof command, name,
                                     sizeof name, &rest))
@@ -28408,7 +28491,7 @@ git_rebase_check (git_context *ctx, char todo[][1200], int n_todo, int fresh)
     int bad = 0, before = !fresh;
     fflush (stdout);
     for (int i = 0; i < n_todo; i++) {
-        char command[32], name[64], id[41], parents[BGIT_MAX_PARENTS][41];
+        char command[32], name[1200], id[41], parents[BGIT_MAX_PARENTS][41];
         const char *rest = "";
         if (!git_rebase_todo_parse (todo[i], command, sizeof command, name, sizeof name,
                                     &rest))
@@ -28482,8 +28565,7 @@ git_topo_order (git_context *ctx, char (*ids)[41], size_t n)
     size_t *stack = malloc (n * sizeof *stack);
     char (*sorted)[41] = malloc (n * sizeof *sorted);
     int *counts = calloc (n, sizeof *counts);
-    char (*parents)[BGIT_MAX_PARENTS][41] =
-        malloc (n * sizeof (char[BGIT_MAX_PARENTS][41]));
+    char (**parents)[41] = calloc (n, sizeof *parents);
     if (!degree || !stack || !sorted || !counts || !parents) {
         free (degree); free (stack); free (sorted); free (counts);
         free (parents);
@@ -28491,8 +28573,7 @@ git_topo_order (git_context *ctx, char (*ids)[41], size_t n)
     }
     for (size_t i = 0; i < n; i++) {
         degree[i] = 1;
-        counts[i] = bgit_commit_parents (&ctx->odb, ids[i], parents[i],
-                                         BGIT_MAX_PARENTS);
+        parents[i] = git_parents_kept (ctx, ids[i], &counts[i]);
     }
     /* How many of the commits in hand point at each one. */
     for (size_t i = 0; i < n; i++)
@@ -28518,6 +28599,7 @@ git_topo_order (git_context *ctx, char (*ids)[41], size_t n)
         degree[i] = 0;
     }
     if (at == n) memcpy (ids, sorted, n * sizeof *sorted);
+    for (size_t i = 0; i < n; i++) free (parents[i]);
     free (degree); free (stack); free (sorted); free (counts); free (parents);
     return 0;
 }
@@ -28534,7 +28616,7 @@ typedef struct {
 /* One commit on the way, and the line it was written on. */
 typedef struct {
     char id[41];
-    char parents[BGIT_MAX_PARENTS][41];
+    char (*parents)[41];
     int n_parents;
     char subject[1024];
     char line[1200];
@@ -28890,8 +28972,7 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
     for (size_t i = 0; i < n; i++) {
         git_rebase_step *step = &plan.steps[i];
         memcpy (step->id, ordered[n - 1 - i], 41);
-        step->n_parents = bgit_commit_parents (&ctx->odb, step->id,
-                                               step->parents, BGIT_MAX_PARENTS);
+        step->parents = git_parents_kept (ctx, step->id, &step->n_parents);
         struct git_commit parsed;
         if (git_commit_read (ctx, step->id, &parsed) == 0) {
             git_subject (&parsed, step->subject, sizeof step->subject);
@@ -28928,8 +29009,13 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
             if (!name) name = git_label_take (&plan, step->parents[side],
                                               parent ? wanted : NULL);
             if (!name) goto fail;
-            len += snprintf (step->line + len, sizeof step->line - len, " %s",
-                             name);
+            len += (size_t) snprintf (step->line + len, sizeof step->line - len, " %s",
+                                      name);
+            if (len >= sizeof step->line) {
+                git_fatal ("the names of the branches merged in %s are too long for a "
+                           "todo list", abbreviated);
+                goto fail;
+            }
         }
         snprintf (step->line + len, sizeof step->line - len, " # %s",
                   step->subject);
@@ -28944,6 +29030,7 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
         fprintf (out, "%s\n", plan.lines[i]);
         if (*plan.lines[i] && *plan.lines[i] != '#') commands++;
     }
+    for (size_t i = 0; i < plan.n_steps; i++) free (plan.steps[i].parents);
     free (plan.steps);
     free (plan.labels);
     free (plan.lines);
@@ -28952,6 +29039,7 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
     return commands;
 
 fail:
+    for (size_t i = 0; i < plan.n_steps; i++) free (plan.steps[i].parents);
     free (plan.steps);
     free (plan.labels);
     free (plan.lines);
@@ -29074,13 +29162,15 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         git_commit_release (&picked);
         return 0;
     }
-    char author[1024];
-    snprintf (author, sizeof author, "%s <%s> %s", picked.author_name,
-              picked.author_email, picked.author_date);
+    char author[GIT_WHO_SIZE];
+    if (git_commit_author (&picked, author, sizeof author) < 0) {
+        git_commit_release (&picked);
+        return -1;
+    }
     char reflog[1200];
     snprintf (reflog, sizeof reflog, "rebase (pick): %s", subject);
 
-    char committer[1024];
+    char committer[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0) {
         git_commit_release (&picked);
         return -1;
@@ -29339,10 +29429,12 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                     git_state_release (&state);
                     return GIT_EXIT_FATAL;
                 }
-                char author[1024], parent[41] = "", subject[1024];
-                snprintf (author, sizeof author, "%s <%s> %s",
-                          editing.author_name, editing.author_email,
-                          editing.author_date);
+                char author[GIT_WHO_SIZE], parent[41] = "", subject[1024];
+                if (git_commit_author (&editing, author, sizeof author) < 0) {
+                    git_commit_release (&editing);
+                    git_state_release (&state);
+                    return GIT_EXIT_FATAL;
+                }
                 if (editing.n_parents) memcpy (parent, editing.parents[0], 41);
                 git_subject (&editing, subject, sizeof subject);
                 char *others = git_rebase_other_parents (&editing);
@@ -29402,11 +29494,14 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 return GIT_EXIT_FATAL;
             }
             const char *tree = staged;
-            char author[1024], committer[1024], subject[1024], parent[41];
+            char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE], subject[1024], parent[41];
             memcpy (parent, state.head, 41);
             git_subject (&picked, subject, sizeof subject);
-            snprintf (author, sizeof author, "%s <%s> %s", picked.author_name,
-                      picked.author_email, picked.author_date);
+            if (git_commit_author (&picked, author, sizeof author) < 0) {
+                git_commit_release (&picked);
+                git_state_release (&state);
+                return GIT_EXIT_FATAL;
+            }
             if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0) {
                 git_commit_release (&picked);
                 git_state_release (&state);
@@ -29418,7 +29513,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             char *edited = NULL, *others = NULL;
             /* A commit that is melded goes into the one before it, and one
                that is reworded gets its new message now. */
-            char command[32] = "", name[64], last[1200] = "";
+            char command[32] = "", name[1200], last[1200] = "";
             const char *rest;
             char (*did)[1200] = NULL;
             int n_did = git_rebase_list (ctx, "done", &did);
@@ -29435,8 +29530,13 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                                                       author);
                 else if (git_commit_read (ctx, state.head, &before) == 0) {
                     message = strdup (before.message);
-                    snprintf (author, sizeof author, "%s <%s> %s", before.author_name,
-                              before.author_email, before.author_date);
+                    if (git_commit_author (&before, author, sizeof author) < 0) {
+                        free (message);
+                        git_commit_release (&before);
+                        git_commit_release (&picked);
+                        git_state_release (&state);
+                        return GIT_EXIT_FATAL;
+                    }
                     *parent = '\0';
                     if (before.n_parents) memcpy (parent, before.parents[0], 41);
                     others = git_rebase_other_parents (&before);
@@ -29543,7 +29643,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 char abbreviated[41];
                 git_abbrev (ctx, written, 7, abbreviated, sizeof abbreviated);
                 printf ("[detached HEAD %s] %s\n", abbreviated, subject);
-                char author_who[1024], committer_who[1024];
+                char author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE];
                 git_ident_who (author, author_who, sizeof author_who);
                 git_ident_who (committer, committer_who, sizeof committer_who);
                 if (strcmp (author_who, committer_who))
@@ -29896,7 +29996,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             char at[41];
             memcpy (at, onto, 41);
             while (leading < n_todo) {
-                char command[32], name[64], id[41];
+                char command[32], name[1200], id[41];
                 const char *rest = "";
                 if (!git_rebase_todo_parse (todo[leading], command,
                                             sizeof command, name, sizeof name,
@@ -29980,7 +30080,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                       git_rebase_read (ctx, "dropped", dropped_before,
                                        sizeof dropped_before) == 0;
     for (int i = leading; i < n_todo; i++) {
-        char id[41], command[32], name[64];
+        char id[41], command[32], name[1200];
         const char *rest = "";
         if (!git_rebase_todo_parse (todo[i], command, sizeof command, name,
                                     sizeof name, &rest))
@@ -30219,9 +30319,12 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                           started_with + i + 1, total);
             }
             git_subject (&applied, subject, sizeof subject);
-            char author[1024];
-            snprintf (author, sizeof author, "%s <%s> %s", applied.author_name,
-                      applied.author_email, applied.author_date);
+            char author[GIT_WHO_SIZE];
+            if (git_commit_author (&applied, author, sizeof author) < 0) {
+                git_commit_release (&applied);
+                git_state_release (&state);
+                return GIT_EXIT_FATAL;
+            }
             char parent[41] = "";
             if (empty) memcpy (parent, state.head, 41);
             else if (applied.n_parents) memcpy (parent, applied.parents[0], 41);
@@ -30276,7 +30379,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             /* squash and fixup: the commit just applied goes into the one
                before it, and the two become one. */
             struct git_commit before;
-            char base[41] = "", base_author[1024] = "";
+            char base[41] = "", base_author[GIT_WHO_SIZE] = "";
             char *kept = NULL;
             if (!*parent || git_commit_read (ctx, parent, &before) < 0) {
                 free (message);
@@ -30285,9 +30388,12 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                                   verb);
             }
             if (before.n_parents) memcpy (base, before.parents[0], 41);
-            snprintf (base_author, sizeof base_author, "%s <%s> %s",
-                      before.author_name, before.author_email,
-                      before.author_date);
+            if (git_commit_author (&before, base_author, sizeof base_author) < 0) {
+                free (message);
+                git_commit_release (&before);
+                git_state_release (&state);
+                return GIT_EXIT_FATAL;
+            }
             kept = strdup (before.message);
             char *others = git_rebase_other_parents (&before);
             git_commit_release (&before);
@@ -30419,7 +30525,7 @@ git_base_tree (git_context *ctx, char (*bases)[41], size_t n_bases,
             memcpy (out_tree, tree, 41);
             return 0;
         }
-        char author[1024], committer[1024];
+        char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
         if (bgit_ident (&ctx->cfg, 0, author, sizeof author) < 0 ||
             bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0)
             return -1;
@@ -32118,7 +32224,7 @@ git_attr_report (git_context *ctx, const char *shown, const char *const *attrs,
         return git_fatal ("cannot read attributes");
     }
 
-    char quoted[8192];
+    char quoted[BGIT_QUOTED_PATH];
     const char *display = zero ? shown
                           : bgit_quote_path (shown, quoted, sizeof quoted);
     if (all) {
@@ -32473,14 +32579,16 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         const char **values = NULL;
         size_t count = bgit_config_get_all (&cfg, positional[0], &values);
         for (size_t i = 0; i < count; i++) {
-            char shown[4096];
-            if (git_config_shown (ctx, type, positional[0], values[i], shown,
-                                  sizeof shown) < 0) {
+            size_t room = strlen (values[i]) + 4200;
+            char *shown = xmalloc (room);
+            if (git_config_shown (ctx, type, positional[0], values[i], shown, room) < 0) {
+                free (shown);
                 free (values);
                 status = GIT_EXIT_FATAL;
                 goto done;
             }
             printf (zero ? "%s%c" : "%s\n", shown, '\0');
+            free (shown);
         }
         free (values);
         status = count ? 0 : 1;
@@ -32490,13 +32598,12 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     const char *value = bgit_config_get (&cfg, positional[0]);
     if (!value) value = fallback;
     if (!value) { status = 1; goto done; }
-    char shown[4096];
-    if (git_config_shown (ctx, type, positional[0], value, shown,
-                          sizeof shown) < 0) {
+    size_t room = strlen (value) + 4200;
+    char *shown = xmalloc (room);
+    if (git_config_shown (ctx, type, positional[0], value, shown, room) < 0)
         status = GIT_EXIT_FATAL;
-        goto done;
-    }
-    printf (zero ? "%s%c" : "%s\n", shown, '\0');
+    else printf (zero ? "%s%c" : "%s\n", shown, '\0');
+    free (shown);
 
 done:
     bgit_config_release (&cfg);

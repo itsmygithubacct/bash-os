@@ -361,17 +361,17 @@ static void
 bgit_patch_header (FILE *out, const bgit_diff_entry *entry,
                    const bgit_patch_options *options, int identical)
 {
-    char quoted[8192];
+    char quoted[BGIT_QUOTED_PATH];
     const char *name = bgit_quote_path (bgit_shown_path (entry->path),
                                         quoted, sizeof quoted);
     const char *lp = options->line_prefix;
-    char from_quoted[8192];
+    char from_quoted[BGIT_QUOTED_PATH];
     const char *from = entry->from
         ? bgit_quote_path (bgit_shown_path (entry->from), from_quoted,
                            sizeof from_quoted) : name;
     /* The prefix and the name are one name on this line: where either wants
        quoting, git quotes the pair of them together. */
-    char old_side[8320], new_side[8320];
+    char old_side[BGIT_QUOTED_PATH], new_side[BGIT_QUOTED_PATH];
     fprintf (out, "%sdiff --git %s %s\n", lp,
              bgit_quote_two (options->prefix_old,
                              bgit_shown_path (entry->from ? entry->from
@@ -587,7 +587,7 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     }
     const char *lp = options->line_prefix;
     if (old_file.binary || new_file.binary) {
-        char quoted[8192];
+        char quoted[BGIT_QUOTED_PATH];
         const char *name = bgit_quote_path (entry->path, quoted, sizeof quoted);
         bgit_patch_held (out, &held, held_len);
         fprintf (out, "%sBinary files %s%s and %s%s differ\n", lp,
@@ -632,7 +632,7 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         /* The prefix and the name are quoted together, and a name with a
            space in it ends in a tab so that the two can be told apart —
            both of which git does here. */
-        char old_side[8320], new_side[8320];
+        char old_side[BGIT_QUOTED_PATH], new_side[BGIT_QUOTED_PATH];
         /* A rename's old side is named where it used to live. */
         const char *from = bgit_quote_two (options->prefix_old,
                                            bgit_shown_path (entry->from
@@ -935,7 +935,7 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         bgit_xdiff_file old_file, new_file;
         bgit_xdiff_load (&old_file, old_data, old_len);
         bgit_xdiff_load (&new_file, new_data, new_len);
-        char quoted[8192];
+        char quoted[BGIT_QUOTED_PATH];
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);
         if (old_file.binary || new_file.binary) goto next;
@@ -1047,7 +1047,7 @@ bgit_stat_name (const bgit_diff_entry *entry, char *quoted, size_t quoted_size,
     const char *name = bgit_quote_path (bgit_shown_path (entry->path), quoted,
                                         quoted_size);
     if (!entry->from) return name;
-    char from_quoted[8192];
+    char from_quoted[BGIT_QUOTED_PATH];
     const char *from = bgit_quote_path (bgit_shown_path (entry->from),
                                         from_quoted, sizeof from_quoted);
     snprintf (both, both_size, "%s => %s", from, name);
@@ -1060,7 +1060,7 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
                      const bgit_diffstat_layout *layout)
 {
     if (!n) return;
-    char quoted[8192];
+    char quoted[BGIT_QUOTED_PATH];
     /* Only the lines that will be shown decide how wide the columns are,
        while the summary underneath counts every file. */
     size_t shown = n;
@@ -1071,7 +1071,7 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
     for (size_t i = 0; i < n; i++) {
         if (i < shown) {
             if (stats[i].binary) binary = 1;
-            char both[8192];
+            char both[2 * BGIT_QUOTED_PATH + 8];
             const char *name = bgit_stat_name (stats[i].entry, quoted,
                                                sizeof quoted, both,
                                                sizeof both);
@@ -1114,7 +1114,7 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
         graph_width = layout->graph_width;
 
     for (size_t i = 0; i < shown; i++) {
-        char both[8192];
+        char both[2 * BGIT_QUOTED_PATH + 8];
         const char *name = bgit_stat_name (stats[i].entry, quoted, sizeof quoted,
                                            both, sizeof both);
         size_t len = strlen (name);
@@ -1167,7 +1167,7 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
 void
 bgit_numstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n)
 {
-    char quoted[8192];
+    char quoted[BGIT_QUOTED_PATH];
     for (size_t i = 0; i < n; i++) {
         const char *name = bgit_quote_path (bgit_shown_path (stats[i].entry->path),
                                             quoted,
@@ -1199,7 +1199,7 @@ void
 bgit_diff_summary (FILE *out, const bgit_diff_entry *entries, size_t n,
                    const char *line_prefix)
 {
-    char quoted[8192];
+    char quoted[BGIT_QUOTED_PATH];
     for (size_t i = 0; i < n; i++) {
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);

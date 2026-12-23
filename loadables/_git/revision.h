@@ -26,7 +26,7 @@
 #include "repo.h"
 
 /* The parents a commit may have before we stop counting. */
-#define BGIT_MAX_PARENTS 16
+#define BGIT_MAX_PARENTS 1024
 
 /* Resolve SPEC to an object id. With SYMREF, the ref name the base resolved
    through is returned there (malloc'd; NULL when the base was an id).

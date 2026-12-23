@@ -2846,7 +2846,7 @@ git_cmd_tag (git_context *ctx, WORD_LIST *args)
     if (!sign && making) sign = bgit_config_bool (&ctx->cfg, "tag.gpgSign", 0);
     else if (!sign && bgit_config_bool (&ctx->cfg, "tag.gpgSign", 0)) sign = making = 1;
     if (making) {
-        char tagger[1024];
+        char tagger[GIT_WHO_SIZE];
         enum bgit_type type;
         if (bgit_object_type (&ctx->odb, id, &type) < 0) {
             status = git_fatal ("bad object type.");

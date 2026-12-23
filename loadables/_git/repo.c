@@ -482,15 +482,17 @@ bgit_add_alternates (const char *objects, char ***dirs, size_t *n, size_t *cap)
     FILE *f = fopen (list, "r");
     free (list);
     if (!f) return 0;
-    char line[4096];
-    while (fgets (line, sizeof line, f)) {
+    char *line = NULL;
+    size_t room = 0;
+    while (getline (&line, &room, f) >= 0) {
         size_t len = strlen (line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (!len || line[0] == '#') continue;
         char *path = line[0] == '/' ? strdup (line) : bgit_join (objects, line);
-        if (bgit_dirs_push (dirs, n, cap, path) < 0) { fclose (f); return -1; }
+        if (bgit_dirs_push (dirs, n, cap, path) < 0) { free (line); fclose (f); return -1; }
     }
+    free (line);
     fclose (f);
     return 0;
 }

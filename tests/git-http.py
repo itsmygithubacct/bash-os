@@ -274,6 +274,22 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
         check(b'Authentication failed' in result.stderr, 'a secret that is wrong',
               result.stderr[:200])
 
+        # What is kept for one host is not sent to another whose path has
+        # an @ and the name of the first in it, nor shown in a message.
+        other = tmp/'other'
+        other.mkdir()
+        (other/'.git-credentials').write_text('http://someone:a-secret@host.example\n')
+        (other/'.gitconfig').write_text('[credential]\n\thelper = store\n')
+        before = len(server.seen)
+        result = bgit('ls-remote', f'http://{host}/private.git/x@host.example', cwd=other,
+                      status=128)
+        check(len(server.seen) > before and
+              not any(headers.get('Authorization') for headers in server.seen[before:]),
+              'a secret stays with its host', result.stderr[:200])
+        result = bgit('ls-remote', f'http://someone:not-it@{host}/private.git', cwd=bare,
+                      status=128)
+        check(b'not-it' not in result.stderr, 'no secret in a message', result.stderr[:200])
+
         # What http.extraHeader says is said with every request.
         marked = tmp/'marked'
         marked.mkdir()
