@@ -38,6 +38,16 @@
       "expected_status": 0,
       "stdout": "swapon: failed to parse priority: 'x'\nrc:1\nswapon: failed to parse priority: '32768': Numerical result out of range\nrc:1\nswapon: option requires an argument -- 'p'\nTry 'swapon --help' for more information.\nrc:1\nswapon: unsupported discard policy: foo\nrc:1\nswapon: unsupported discard policy: foo\nrc:1\nswapon: unsupported discard policy: \nrc:1\nswapon: bad usage\nTry 'swapon --help' for more information.\nrc:1\nswapon: mutually exclusive arguments: --all --options --summary --show\nrc:1\nswapon: mutually exclusive arguments: --all --options --summary --show\nrc:1\nswapon: mutually exclusive arguments: --all --options --raw\nrc:1\nswapon: mutually exclusive arguments: --all --options --bytes\nrc:1\nswapon: mutually exclusive arguments: --all --options --noheadings\nrc:1\nswapon: unknown column: foo\nrc:1\nswapon: unknown column: NAME,\nrc:1\nswapon: unknown column: foo,x\nrc:1\nrc:1\nswapon: cannot find the device for none-a\nswapon: cannot find the device for none-b\nrc:255\nswapon: cannot find the device for none-b\nswapon: cannot open /none/c: No such file or directory\nrc:255\nswapon: cannot find the device for PARTLABEL=none-x\nrc:255\nswapon: option '--s' is ambiguous; possibilities: '--summary' '--show'\nTry 'swapon --help' for more information.\nrc:1\nswapon: unrecognized option '--bogus'\nTry 'swapon --help' for more information.\nrc:1\nswapon: invalid option -- 'Z'\nTry 'swapon --help' for more information.\nrc:1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "table-and-columns",
+      "kind": "contract",
+      "purpose": "--ifexists without a device shows the table; a plus sign is no part of a column name.",
+      "script": "set +e\nq() { local x c=$1; shift; while IFS= read -r x; do [[ $x == *\": $c: \"* ]] && x=\"$c: ${x#*\": $c: \"}\"; printf '%s\\n' \"${x//\"$PWD\"/PWD}\"; done < <(\"$c\" \"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nfor x in '--show=+' '--show=+LABEL' '-e none' '-e -L none'; do q swapon $x; done\n# The machine decides on the table: only its status counts.\nswapon -e > /dev/null 2> err; echo \"rc:$?\"; [[ -s err ]] && echo message\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "swapon: unknown column: +\nrc:1\nswapon: unknown column: +LABEL\nrc:1\nswapon: bad usage\nTry 'swapon --help' for more information.\nrc:1\nswapon: bad usage\nTry 'swapon --help' for more information.\nrc:1\nrc:0\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

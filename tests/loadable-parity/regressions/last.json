@@ -37,6 +37,16 @@
       "expected_status": 0,
       "stdout": "eve      pts/3        h2               Sat Jan  4 11:00 - 12:30 (1+01:30)\ndan      pts/0        h                Sat Jan  4 10:00 - still logged in\nbob      pts/0        h                Sat Jan  4 09:00 - 10:00  (01:00)\nreboot   system boot  6.2-amd64        Sat Jan  4 08:00 - still running\nbob      pts/0        h                Fri Jan  3 09:00 - crash \nreboot   system boot  6.1-amd64        Fri Jan  3 08:00 - crash \neve      pts/1        far              Wed Jan  1 10:00 - 00:00  (14:00)\nbob      pts/0        192.168.1.7      Wed Jan  1 09:00 - 00:00  (15:00)\nann      tty1                          Wed Jan  1 08:05 - 08:45  (00:40)\nreboot   system boot  6.1-amd64        Wed Jan  1 08:00 - 00:00  (16:00)\n\nwtmp begins Wed Jan  1 08:00:00 2025\neve      pts/3        Sat Jan  4 11:00 - 12:30 (1+01:30)    h2\ndan      pts/0        Sat Jan  4 10:00 - still logged in    h\nbob      pts/0        Sat Jan  4 09:00 - 10:00  (01:00)     h\nreboot   system boot  Sat Jan  4 08:00 - still running      6.2-amd64\n\nwtmp begins Sat Jan  4 08:00:00 2025\n{\n   \"entries\": [\n     { \"user\": \"bob\",\n       \"tty\": \"pts/0\",\n       \"hostname\": \"h\",\n       \"login\": \"Sat Jan  4 09:00\",\n       \"logout\": \"10:00\",\n       \"length\": \"01:00\"\n     },\n     { \"user\": \"bob\",\n       \"tty\": \"pts/0\",\n       \"hostname\": \"h\",\n       \"login\": \"Fri Jan  3 09:00\",\n       \"logout\": \"still logged in\"\n     }\n   ],\n   \"start\": \"Fri Jan  3 09:00:00 2025\"\n}\nbob      pts/0        192.168.1.7      Wed Jan  1 09:00 - 00:00  (15:00)\nreboot   system boot  6.1-amd64        Wed Jan  1 08:00 - 00:00  (16:00)\n\nwtmp begins Wed Jan  1 08:00:00 2025\n",
       "stderr": "empty"
+    },
+    {
+      "id": "no-terminal",
+      "kind": "contract",
+      "purpose": "An entry without a terminal.",
+      "script": "set +e\nexport TZ=UTC LC_ALL=C\nbase64 -d <<< H4sIAAAAAAAC/wsO9MksSVVIyy/KTSxRMGZgYmBkZHBQUGBgADIhGAYYgZgFjU8IMDHoVRXyghQzhjIA0cgAjRqM7OKiooxNxiWJSTmp5SW5BSDM5Bzk6hjiqhDi6OTjqgAS0fB0UfD0C3F1dw1SCAjy9HUMilTwdo3UUQipLEiFyegohBanFimEuEaEKPj5A3Goj4+Ogk9+emYeQgmQm19aguCHhESCdegoBKXm5pekeuQXl0AFglOLyjKTU8E8TVDcMDEeZWB8CCRGwdAEUkycDIzCbAyi/AzMSflJDGxcKhJyDowlJZWGGbKMYDk2oDLmxLw8qBwDiJbeeJwBAE6n0yAABAAA | gzip -d > w.db\nlast -f w.db; last -f w.db -a; last -f w.db -j\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "bob      tty1         h                Tue Nov 14 22:13 - still logged in\nann      ?                             Tue Nov 14 22:13 - 22:14  (00:01)\n\nw.db begins Tue Nov 14 22:13:20 2023\nbob      tty1         Tue Nov 14 22:13 - still logged in    h\nann      ?            Tue Nov 14 22:13 - 22:14  (00:01)     \n\nw.db begins Tue Nov 14 22:13:20 2023\n{\n   \"entries\": [\n     { \"user\": \"bob\",\n       \"tty\": \"tty1\",\n       \"hostname\": \"h\",\n       \"login\": \"Tue Nov 14 22:13\",\n       \"logout\": \"still logged in\"\n     },\n     { \"user\": \"ann\",\n       \"tty\": \"?\",\n       \"hostname\": \"\",\n       \"login\": \"Tue Nov 14 22:13\",\n       \"logout\": \"22:14\",\n       \"length\": \"00:01\"\n     }\n   ],\n   \"start\": \"Tue Nov 14 22:13:20 2023\"\n}\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

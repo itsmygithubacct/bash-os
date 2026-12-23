@@ -76,6 +76,8 @@ last_database (struct ll *l, const char *path)
                 .open = sqlite3_column_type (row, 3) == SQLITE_NULL, .tty = last_text (row, 4),
                 .host = last_text (row, 5), .service = last_text (row, 6)
             };
+            if (sqlite3_column_type (row, 4) == SQLITE_NULL)
+                r.tty = "?";
             if (!begun++)
                 ll_begin (l);
             if (ll_take (l, &r) || interrupt_state) {

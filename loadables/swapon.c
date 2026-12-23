@@ -98,18 +98,16 @@ static const struct { const char *name; int flags; } sw_heads[SC_COUNT] = {
 
 struct sw_view { int col[TT_COLUMNS], ncols, raw, no_heads, bytes; };
 
-/* The columns in LIST; "+LIST" adds to the usual ones. */
+/* The columns in LIST, or the usual ones. */
 static int
 sw_columns (struct sw_view *view, const char *list)
 {
     view->ncols = 0;
-    if (!list || *list == '+')
+    if (!list) {
         for (int i = SC_NAME; i <= SC_PRIO; i++)
             view->col[view->ncols++] = i;
-    if (!list)
         return 0;
-    if (*list == '+')
-        list++;
+    }
     if (!*list || *list == ',')
         return -1;
     while (*list) {
@@ -599,7 +597,7 @@ swapon_builtin (WORD_LIST *list)
     /* /proc/swaps that cannot be read gives 255 without a word, as Debian's. */
     if (seen & 4)
         rc = sw_summary () < 0 ? 255 : EXECUTION_SUCCESS;
-    else if ((seen & 8) || (!(seen & 1) && !ntags && !g.noperands && !run.if_exists)) {
+    else if ((seen & 8) || (!(seen & 1) && !ntags && !g.noperands)) {
         if (sw_columns (&view, columns) == 0)
             rc = sw_show (&view) < 0 ? 255 : EXECUTION_SUCCESS;
     } else if (run.if_exists && !(seen & 1)) {
