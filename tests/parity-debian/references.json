@@ -3791,6 +3791,16 @@
     },
     {
       "loadables": [
+        "infocmp"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ncurses-bin"
+      ],
+      "notes": "Compiled entries that the cases bring along; -F and -i are not supported."
+    },
+    {
+      "loadables": [
         "tabs",
         "reset",
         "tset"

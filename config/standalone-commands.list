@@ -163,6 +163,7 @@ run-parts
 fallocate
 tabs
 reset
+infocmp
 tset
 tload
 snice

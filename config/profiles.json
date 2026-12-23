@@ -334,6 +334,7 @@
       "fallocate",
       "tabs",
       "reset",
+      "infocmp",
       "tset",
       "tput",
       "tinfo",
