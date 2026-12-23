@@ -344,6 +344,13 @@ static int git_write_state_file (git_context *ctx, const char *name,
 static void git_remove_state_file (git_context *ctx, const char *name);
 /* pull ends in one of these, depending on what it was asked for. */
 static int git_cmd_rebase (git_context *ctx, WORD_LIST *args);
+/* Changes put aside while a rebase or a merge runs. */
+struct git_state;
+static int git_autostash_begin (git_context *ctx, struct git_state *state, const char *file);
+static void git_autostash_end (git_context *ctx, const char *file, int apply);
+static int git_autostash_path (git_context *ctx, const char *file, char *path, size_t size);
+/* Set while what a command clears away is not to take those changes along. */
+static int git_autostash_kept;
 /* The summary of what this build has, which the help command and --help
    both print, and the command that prints it. */
 static void git_help_summary (void);
@@ -8526,6 +8533,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         }
     }
 
+    int merged_now = !status && *merging_with;
     /* The summary git prints: where the commit landed, then what it did. */
     if (!status && !quiet) {
         char abbreviated[41];
@@ -8564,7 +8572,9 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
             }
         }
     }
-    return git_commit_done (&job, status);
+    status = git_commit_done (&job, status);
+    if (merged_now) git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
+    return status;
 }
 
 static int
@@ -12347,6 +12357,7 @@ git_forget_operation (git_context *ctx)
     };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++)
         git_remove_state_file (ctx, files[i]);
+    git_autostash_end (ctx, "MERGE_AUTOSTASH", 0);
 }
 
 /* Where HEAD was before a command that moves it, for `ORIG_HEAD`. */
@@ -13460,6 +13471,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
                                             "REVERT_HEAD", "AUTO_MERGE" };
         for (size_t j = 0; j < sizeof over / sizeof *over; j++)
             git_remove_state_file (ctx, over[j]);
+        git_autostash_end (ctx, "MERGE_AUTOSTASH", 0);
     }
     if (!status && !quiet) {
         if (hard) {
@@ -14988,6 +15000,31 @@ git_am_state_clear (git_context *ctx)
         closedir (handle);
     }
     rmdir (path);
+}
+
+/* Let nobody hear what a step says, until the end of it. */
+struct git_hush { int out, err; };
+
+static void
+git_hush_begin (struct git_hush *hush)
+{
+    int nowhere = open ("/dev/null", O_WRONLY | O_CLOEXEC);
+    fflush (stdout);
+    fflush (stderr);
+    hush->out = nowhere < 0 ? -1 : fcntl (STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
+    hush->err = nowhere < 0 ? -1 : fcntl (STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+    if (hush->out >= 0) dup2 (nowhere, STDOUT_FILENO);
+    if (hush->err >= 0) dup2 (nowhere, STDERR_FILENO);
+    if (nowhere >= 0) close (nowhere);
+}
+
+static void
+git_hush_end (const struct git_hush *hush)
+{
+    fflush (stdout);
+    fflush (stderr);
+    if (hush->out >= 0) { dup2 (hush->out, STDOUT_FILENO); close (hush->out); }
+    if (hush->err >= 0) { dup2 (hush->err, STDERR_FILENO); close (hush->err); }
 }
 
 #include "git-am.h"
@@ -29117,13 +29154,13 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
 {
     /* Fetch, then join what was fetched to this branch — by merging it,
        or by replaying this branch on top of it. */
-    const char *usage = "git pull [-q] [--ff-only] [--no-ff] [--rebase] "
+    const char *usage = "git pull [-q] [--ff-only] [--no-ff] [--rebase] [--autostash] "
                         "[--depth <n>] [--deepen <n>] [--unshallow] [--shallow-since=<date>] "
                         "[--shallow-exclude=<ref>] [--update-shallow] [<remote> [<refspec>...]]";
     const char *name = NULL;
     const char *given[32];
     size_t n_given = 0;
-    int ff_only = 0, no_ff = 0, rebase = -1, quiet = 0;
+    int ff_only = 0, no_ff = 0, rebase = -1, quiet = 0, autostash = -1;
     struct git_depth how;
     memset (&how, 0, sizeof how);
     const char *passed[64];
@@ -29146,6 +29183,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "--ff")) continue;
         if (!strcmp (w, "-r") || !strcmp (w, "--rebase")) { rebase = 1; continue; }
         if (!strcmp (w, "--no-rebase")) { rebase = 0; continue; }
+        if (!strcmp (w, "--autostash")) { autostash = 1; continue; }
+        if (!strcmp (w, "--no-autostash")) { autostash = 0; continue; }
         if (w[0] == '-' && w[1]) return git_usage (usage);
         if (!name) name = w;
         else if (n_given < sizeof given / sizeof *given) given[n_given++] = w;
@@ -29181,6 +29220,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         else if (ff && !strcmp (ff, "false")) no_ff = 1;
     }
 
+    if (rebase && autostash < 0) autostash = bgit_config_bool (&ctx->cfg, "rebase.autoStash", 0);
+
     /* Nothing is fetched that could not be joined afterwards. */
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -29195,7 +29236,7 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     if (!blocked && git_read_state_id (ctx, "MERGE_HEAD", key))
         blocked = git_fatal ("You have not concluded your merge (MERGE_HEAD exists).\n"
                              "Please, commit your changes before you merge.");
-    if (!blocked && rebase && state.have_head &&
+    if (!blocked && rebase && !autostash && state.have_head &&
         git_want_clean (ctx, &state, "pull with rebase") < 0)
         blocked = GIT_EXIT_FATAL;
     git_state_release (&state);
@@ -29302,6 +29343,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
 
     WORD_LIST *onto = make_word_list (make_word ((char *) target), NULL);
     git_index_locks = 1;
+    if (autostash >= 0)
+        onto = make_word_list (make_word (autostash ? "--autostash" : "--no-autostash"), onto);
     if (rebase) {
         if (merges) onto = make_word_list (make_word ("--rebase-merges"), onto);
         if (quiet) onto = make_word_list (make_word ("-q"), onto);
@@ -31053,6 +31096,8 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
     return 0;
 }
 
+#define GIT_REBASE_AUTOSTASH "rebase-merge/autostash"
+
 /* Put the branch back where HEAD now is, and attach HEAD to it again. */
 static int
 git_rebase_finish (git_context *ctx, struct git_state *state,
@@ -31075,6 +31120,7 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
         return git_fatal ("could not update %s", head_name);
     if (attached) bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, message);
     git_rebase_labels_clear (ctx);
+    git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
     if (!quiet) {
         fflush (stdout);
         fprintf (stderr, "Successfully rebased and updated %s.\n", head_name);
@@ -31085,14 +31131,14 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
 }
 
 static int
-git_cmd_rebase (git_context *ctx, WORD_LIST *args)
+git_rebase_run (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git rebase [-i] [-r] [--update-refs] "
+    const char *usage = "git rebase [-i] [-r] [--update-refs] [--autostash] "
                         "[--reapply-cherry-picks] [-x <command>] <upstream> [<branch>] "
                         "| --continue | --abort | --skip | --quit";
     const char *upstream = NULL, *branch = NULL;
     int continue_it = 0, abort_it = 0, skip_it = 0, quit_it = 0, quiet = 0, interactive = 0;
-    int rebase_merges = 0, cousins = 0, update_refs = -1, reapply = 0;
+    int rebase_merges = 0, cousins = 0, update_refs = -1, reapply = 0, autostash = -1;
 
     const char *commands_after[git_words (args) + 1], *value;
     int n_after = 0;
@@ -31124,6 +31170,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             rebase_merges = 1;
         else if (!strcmp (w, "--update-refs")) update_refs = 1;
         else if (!strcmp (w, "--no-update-refs")) update_refs = 0;
+        else if (!strcmp (w, "--autostash")) autostash = 1;
+        else if (!strcmp (w, "--no-autostash")) autostash = 0;
         else if (!strcmp (w, "--reapply-cherry-picks")) reapply = 1;
         else if (!strcmp (w, "--no-reapply-cherry-picks")) reapply = 0;
         else if (!strncmp (w, "--rebase-merges=", 16)) {
@@ -31146,6 +31194,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         return git_fatal ("this operation must be run in a work tree");
     if (update_refs < 0)
         update_refs = bgit_config_bool (&ctx->cfg, "rebase.updateRefs", 0);
+    if (autostash < 0) autostash = bgit_config_bool (&ctx->cfg, "rebase.autoStash", 0);
 
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -31157,6 +31206,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         if (!running) return git_fatal ("no rebase in progress");
         git_rebase_labels_clear (ctx);
         git_rebase_clear (ctx);
+        git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 0);
         return 0;
     }
     if (abort_it) {
@@ -31199,6 +31249,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         git_rebase_labels_clear (ctx);
         git_rebase_clear (ctx);
         git_state_release (&state);
+        git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
         return status;
     }
 
@@ -31513,6 +31564,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 if (!*merge_head &&
                     bgit_diff_trees (&ctx->odb, old_tree, tree, &entries,
                                      &n_entries) == 0) {
+                    git_find_renames (ctx, &format, &entries, &n_entries, 0);
                     git_diff_emit (ctx, stdout, &format, entries, n_entries, 0, "");
                     bgit_diff_free (entries, n_entries);
                 }
@@ -31584,7 +31636,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 git_state_release (&state);
                 return GIT_EXIT_FATAL;
             }
-            if (git_want_clean (ctx, &state, "rebase") < 0) {
+            if (autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) < 0
+                          : git_want_clean (ctx, &state, "rebase") < 0) {
                 git_state_release (&state);
                 return 1;
             }
@@ -31603,7 +31656,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                   state.branch ? state.branch : "detached HEAD");
         memcpy (orig, state.head, 41);
 
-        if (git_want_clean (ctx, &state, "rebase") < 0) {
+        if (autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) < 0
+                      : git_want_clean (ctx, &state, "rebase") < 0) {
             git_state_release (&state);
             return 1;
         }
@@ -31837,6 +31891,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                    nothing has been touched yet. */
                 git_rebase_clear (ctx);
                 git_state_release (&state);
+                git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
                 fflush (stdout);
                 fprintf (stderr, "error: nothing to do\n");
                 return 1;
@@ -31880,6 +31935,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         if (git_move_to (ctx, &state, tree, "checkout") != 0) {
             git_state_release (&state);
             git_rebase_clear (ctx);
+            git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
             fflush (stdout);
             fprintf (stderr, "error: could not detach HEAD\n");
             return 1;
@@ -32349,6 +32405,19 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
     }
     status = git_rebase_finish (ctx, &state, head_name, onto, quiet);
     git_state_release (&state);
+    return status;
+}
+
+static int
+git_cmd_rebase (git_context *ctx, WORD_LIST *args)
+{
+    int status = git_rebase_run (ctx, args);
+    /* One that ended before it began has nothing written down but what was
+       put aside for it. */
+    char path[4096];
+    if (ctx->open && git_rebase_in_progress (ctx) &&
+        git_rebase_path (ctx, "head-name", path, sizeof path) == 0 && access (path, F_OK) < 0)
+        git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
     return status;
 }
 
@@ -33391,6 +33460,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
 #include "git-pick.h"
 static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
 #include "git-stash.h"
+#include "git-autostash.h"
 
 /* ---- merge-file -------------------------------------------------------- */
 
