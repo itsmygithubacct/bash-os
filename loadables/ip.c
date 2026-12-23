@@ -19,6 +19,8 @@
 #include "ip-encap.h"
 #include "ip-route.h"
 #include "ip-nexthop.h"
+#include "ip-token.h"
+#include "ip-tunnel.h"
 #include "ip-more.h"
 #include "ip-dump.h"
 
@@ -26,7 +28,7 @@ static const char ip_usage[] =
     "Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
     "       ip [ -force ] -batch FILE\n"
     "OBJECT := address | link | maddress | monitor | neighbour | netconf | netns | nexthop |\n"
-    "       route | rule | tuntap | vrf\n"
+    "       route | rule | token | tunnel | tuntap | vrf\n"
     "OPTIONS := -4 | -6 | -0 | -f[amily] { inet | inet6 | link }  only this family\n"
     "       -s[tatistics]    counters; twice for more of them\n"
     "       -d[etails]       everything that is known\n"
@@ -63,8 +65,8 @@ static const struct ip_object { const char *name; int (*run) (void); const char 
     { "route", ir_route, ir_usage }, { "rule", im_rules, im_rule_usage }, { "neighbor", im_neigh, im_neigh_usage },
     { "neighbour", im_neigh, im_neigh_usage }, { "ntable", ip_unsupported, 0 }, { "ntbl", ip_unsupported, 0 },
     { "link", il_link, il_link_usage }, { "l2tp", ip_unsupported, 0 }, { "fou", ip_unsupported, 0 }, { "ila", ip_unsupported, 0 },
-    { "macsec", ip_unsupported, 0 }, { "tunnel", ip_unsupported, 0 }, { "tunl", ip_unsupported, 0 },
-    { "tuntap", im_tuntap, im_tuntap_usage }, { "tap", im_tuntap, im_tuntap_usage }, { "token", ip_unsupported, 0 },
+    { "macsec", ip_unsupported, 0 }, { "tunnel", iw_run, iw_usage }, { "tunl", iw_run, iw_usage },
+    { "tuntap", im_tuntap, im_tuntap_usage }, { "tap", im_tuntap, im_tuntap_usage }, { "token", io_token, io_usage },
     { "tcpmetrics", ip_unsupported, 0 }, { "tcp_metrics", ip_unsupported, 0 }, { "monitor", im_monitor, im_monitor_usage },
     { "xfrm", ip_unsupported, 0 }, { "mroute", ip_unsupported, 0 }, { "mrule", ip_unsupported, 0 },
     { "netns", in_netns, in_usage }, { "netconf", im_netconf, im_netconf_usage }, { "vrf", im_vrf, im_vrf_usage },
@@ -281,7 +283,7 @@ char *ip_doc[] = {
     "",
     "Works over rtnetlink with the words, the output and the statuses of the ip",
     "of Debian. Objects: address, link, maddress, monitor, neighbour, netconf,",
-    "netns, nexthop, route, rule, tuntap and vrf.",
+    "netns, nexthop, route, rule, token, tunnel, tuntap and vrf.",
     "Unique prefixes are accepted for implemented objects, verbs, and selectors.",
     "`ip help' lists the options and `ip OBJECT help' the commands of an object.",
     "",
