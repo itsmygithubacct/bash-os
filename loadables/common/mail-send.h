@@ -50,6 +50,7 @@ static struct {
     int tty, interactive, debug;
     /* the letter */
     ms_names to, cc, bcc, extra;
+    ms_names foreign;           /* addresses that come from a letter */
     char *subject, *from, *replyto, *answers;
     FILE *body;
     /* reading a mailbox */
@@ -1126,7 +1127,8 @@ ms_append (const char *name, FILE *message)
 }
 
 /* With "set expandaddr", names that are files or "|command" get the message
-   right here. Returns how many names are left for sendmail. */
+   right here. An address that a reply took from a letter is never one of them:
+   sendmail gets it, as without the setting. Returns how many names are left. */
 static size_t
 ms_local_names (FILE *message, int *bad)
 {
@@ -1135,7 +1137,12 @@ ms_local_names (FILE *message, int *bad)
     for (int k = 0; k < 3; k++)
         for (size_t i = 0; i < lists[k]->n; i++) {
             const char *s = lists[k]->v[i];
-            if (*s == '|') {
+            int foreign = 0;
+            for (size_t j = 0; j < ms.foreign.n && !foreign; j++)
+                foreign = !strcmp (ms.foreign.v[j], s);
+            if (foreign)
+                left++;
+            else if (*s == '|') {
                 FILE *entry = ms_temp ();
                 if (ms_entry (message, entry) < 0) {
                     ms_warn ("temporary file");
@@ -1717,7 +1724,7 @@ static void
 ms_new_letter (void)
 {
     const char *sender = ms_value ("from"), *reply = bos_exported ("REPLYTO");
-    ms.to.n = ms.cc.n = ms.bcc.n = 0;
+    ms.to.n = ms.cc.n = ms.bcc.n = ms.foreign.n = 0;
     ms.subject = ms.answers = NULL;
     ms.from = sender ? ms_one_line (sender) : NULL;
     ms.replyto = reply ? ms_one_line (reply) : NULL;

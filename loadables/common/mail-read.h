@@ -31,6 +31,8 @@ static struct {
     mr_message *m;
     size_t n, dot;              /* the messages count from 1 */
     int seen;                   /* a command was given for this mailbox */
+    int fixed;                  /* the file cannot be written */
+    int nothing;                /* the last list named no message, "3-2" */
     char *orig;                 /* the file as it was read */
     size_t orig_len;
     const char *junk;           /* what stands before the first message */
@@ -259,9 +261,11 @@ mr_is_field (const char *p, const char *body, const char *name)
     return (size_t) (body - p) > n && !strncasecmp (p, name, n) && p[n] == ':';
 }
 
-/* The value of a header field as one line, or NULL. */
+/* The value of a header field as one line, or NULL. A CR counts as a blank:
+   what is taken from a letter must not make a line of its own in another.
+   With ONE only the first line that has something. */
 static char *
-mr_field (const mr_message *m, const char *name)
+mr_field_text (const mr_message *m, const char *name, int one)
 {
     const char *body = mr_body (m), *p = mr_eol (m->text, body);
     for (; p < body; p = mr_field_end (p, body)) {
@@ -270,10 +274,12 @@ mr_field (const mr_message *m, const char *name)
         const char *end = mr_field_end (p, body);
         char *s = xmalloc (end - p + 1), *o = s;
         for (p += strlen (name) + 1; p < end; p++) {
+            if (*p == '\n' && one && o > s)
+                break;
             if (*p == '\n')     /* where a line continues, one blank is left */
                 while (p + 1 < end && (p[1] == ' ' || p[1] == '\t' || p[1] == '\n'))
                     p++;
-            char c = *p == '\n' || *p == '\t' || !*p ? ' ' : *p;
+            char c = *p == '\n' || *p == '\t' || *p == '\r' || !*p ? ' ' : *p;
             if (c != ' ' || o > s)
                 *o++ = c;
         }
@@ -285,9 +291,35 @@ mr_field (const mr_message *m, const char *name)
     return NULL;
 }
 
-/* Find the messages of a text and add them to the list. */
+static char *
+mr_field (const mr_message *m, const char *name)
+{
+    return mr_field_text (m, name, 0);
+}
+
+/* The rest of a letter came in. It is one that was not read yet. */
 static void
-mr_split (char *s, size_t len, int first)
+mr_grow (mr_message *m, const char *s, size_t n)
+{
+    char *t = xmalloc (m->len + n);
+    memcpy (t, m->text, m->len);
+    memcpy (t + m->len, s, n);
+    m->text = t;
+    m->len += n;
+    m->lines = 0;
+    for (size_t i = 0; i < m->len; i++)
+        m->lines += t[i] == '\n';
+    m->lines += t[m->len - 1] != '\n';
+    m->flags = (m->flags | M_CHANGED) & ~(M_DELETED | M_SAVED | M_MBOX | M_READ | M_TOUCHED);
+}
+
+/* Find the messages of a text and add them to the list. What stands before
+   the first one is "junk". For something that was added to the file
+   (not FIRST), BLANK tells whether it begins after an empty line; the text
+   before its first message is the rest of the last letter, which was still on
+   its way when the file was read. */
+static void
+mr_split (char *s, size_t len, int first, int blank)
 {
     /* Lines end without a CR here. */
     if (memchr (s, '\r', len)) {
@@ -300,7 +332,7 @@ mr_split (char *s, size_t len, int first)
         len = o;
     }
     const char *end = s + len, *p = s;
-    int blank = 1;
+    size_t old = mr.n;
     mr_message *m = NULL;
     while (p < end) {
         const char *next = mr_eol (p, end);
@@ -310,6 +342,14 @@ mr_split (char *s, size_t len, int first)
             else if (first) {
                 mr.junk = s;
                 mr.junk_len = p - s;
+            } else if (p > s && old)
+                mr_grow (&mr.m[old - 1], s, p - s);
+            else if (p > s) {
+                char *t = xmalloc (mr.junk_len + (p - s));
+                memcpy (t, mr.junk ? mr.junk : "", mr.junk_len);
+                memcpy (t + mr.junk_len, s, p - s);
+                mr.junk = t;
+                mr.junk_len += p - s;
             }
             if (!(mr.n & (mr.n - 1)) || !mr.m)
                 mr.m = xrealloc (mr.m, (mr.n ? 2 * mr.n : 1) * sizeof *mr.m);
@@ -368,7 +408,7 @@ mr_wanted (const ms_names *ignore, const ms_names *retain, const char *p, const 
     return !ignore || !mr_listed (ignore, p, body);
 }
 
-enum { P_QUOTE = 1, P_BODY = 2, P_STATUS_KEPT = 4 };
+enum { P_QUOTE = 1, P_BODY = 2, P_STOP = 4 };
 
 typedef struct {
     FILE *f;
@@ -394,7 +434,8 @@ mr_line (mr_out *o, const char *p, size_t n)
 }
 
 /* Write a message to F. The Status field is made from the flags: in the
-   place of the old one, or as the last field. */
+   place of the old one, or as the last field. Only with P_STOP, for showing
+   it, does ^C end that: whatever is kept or handed on has to be complete. */
 static void
 mr_put (FILE *f, const mr_message *m, const ms_names *ignore, const ms_names *retain,
         const char *prefix, long lines, int how)
@@ -403,11 +444,12 @@ mr_put (FILE *f, const mr_message *m, const ms_names *ignore, const ms_names *re
     const char *next = mr_eol (p, end), *now = mr_status (m);
     mr_out o = { f, prefix, lines };
     char status[16];
-    int have = !*now;
+    /* Without a text, and with a last line that has no end, there is no place. */
+    int have = !*now || (body == end && end[-1] != '\n');
     snprintf (status, sizeof status, "Status: %s\n", now);
     if (!(how & P_BODY)) {
         mr_line (&o, p, next - p);
-        for (p = next; p < body && !ms_intr; p = next) {
+        for (p = next; p < body && !((how & P_STOP) && ms_intr); p = next) {
             next = mr_field_end (p, body);
             int is_status = mr_is_field (p, body, "status");
             if (!mr_wanted (ignore, retain, p, body)) {
@@ -433,12 +475,29 @@ mr_put (FILE *f, const mr_message *m, const ms_names *ignore, const ms_names *re
         if (end - body > 0 && end[-1] == '\n' && (end - body == 1 || end[-2] == '\n'))
             end--;
     }
-    for (p = body; p < end && o.left && !ms_intr; p = next) {
+    for (p = body; p < end && o.left && !((how & P_STOP) && ms_intr); p = next) {
         next = mr_eol (p, end);
         if ((how & P_QUOTE) && next - p > 5 && !memcmp (p, "From ", 5))
             putc ('>', f);
         mr_line (&o, p, next - p);
     }
+}
+
+/* How long the message is when mr_put writes all of it, counted another way. */
+static size_t
+mr_put_length (const mr_message *m)
+{
+    const char *end = m->text + m->len, *body = mr_body (m), *now = mr_status (m);
+    int cut = body == end && end[-1] != '\n';
+    size_t n = m->len;
+    for (const char *p = mr_eol (m->text, body), *next; p < body; p = next) {
+        next = mr_field_end (p, body);
+        if (mr_is_field (p, body, "status"))
+            n -= next - p;
+    }
+    if (*now && !cut)
+        n += strlen ("Status: \n") + strlen (now);
+    return n + (body < end && *body != '\n');
 }
 
 /* The same as an entry of a folder, which ends with an empty line. */
@@ -604,6 +663,8 @@ mr_announce (void)
         printf (" %zu deleted", deleted);
     if (saved)
         printf (" %zu saved", saved);
+    if (mr.fixed)
+        printf (" [Read only]");
     putchar ('\n');
 }
 
@@ -664,11 +725,12 @@ mr_use (char *path, const char *shown, int system, char *s, size_t len)
     mr.system = system;
     mr.n = mr.dot = 0;
     mr.seen = 0;
+    mr.fixed = access (path, W_OK) < 0 && errno != ENOENT;
     mr.orig = s;
     mr.orig_len = len;
     mr.junk = NULL;
     mr.junk_len = 0;
-    mr_split (s, len, 1);
+    mr_split (s, len, 1, 1);
     mr_first_flags (0);
     /* Begin at the first new message, or at the first that was not read. */
     for (size_t i = mr.n; i-- > 0;)
@@ -702,7 +764,14 @@ mr_more (void)
     }
     char *tail = xmalloc (len - mr.orig_len);
     memcpy (tail, s + mr.orig_len, len - mr.orig_len);
-    mr_split (tail, len - mr.orig_len, 0);
+    /* Lines may end with CR LF in the file. */
+    size_t at = mr.orig_len;
+    int blank = !at;
+    if (at && s[at - 1] == '\n') {
+        at -= at > 1 && s[at - 2] == '\r' ? 2 : 1;
+        blank = !at || s[at - 1] == '\n';
+    }
+    mr_split (tail, len - mr.orig_len, 0, blank);
     if (mr.n == was) {
         free (s);
         free (tail);
@@ -729,7 +798,8 @@ mr_text_open (mr_text *t)
 }
 
 /* Put TEXT in the place of the mailbox. NEWS is set when mail came in since
-   it was read; this stays at the end. */
+   it was read; this stays at the end. Without TEXT only look whether that
+   could be done. */
 static int
 mr_write_back (const char *text, size_t n, int *news)
 {
@@ -748,7 +818,9 @@ mr_write_back (const char *text, size_t n, int *news)
     else if (have < mr.orig_len || memcmp (old, mr.orig, mr.orig_len)) {
         fflush (stdout);
         fprintf (stderr, "%s: %s: changed by another program, left as it is\n", ms_name, mr.path);
-    } else {
+    } else if (!text)
+        bad = 0;
+    else {
         size_t tail = have - mr.orig_len;
         char *all = xmalloc (n + tail + 1);
         memcpy (all, text, n);
@@ -775,6 +847,8 @@ mr_append_to (const char *name, int entries, int mode, int *existed)
         fd = open (name, O_RDWR | O_APPEND | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
         if (fd < 0 && (errno == EACCES || errno == ENXIO))
             fd = open (name, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+        if (fd < 0 && errno == ENOENT)  /* a link to a file that is not there */
+            fd = open (name, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC | O_NOCTTY, mode), *existed = 0;
         if (fd >= 0)
             fcntl (fd, F_SETFL, fcntl (fd, F_GETFL) & ~O_NONBLOCK);
     }
@@ -798,18 +872,35 @@ mr_append_to (const char *name, int entries, int mode, int *existed)
     return f;
 }
 
+/* What was private in the mailbox stays private in mbox. */
+static void
+mr_private (int fd)
+{
+    struct stat st;
+    if (!fstat (fd, &st) && S_ISREG (st.st_mode) && (st.st_mode & 0777) != 0600 && fchmod (fd, 0600) < 0)
+        ms_warn ("mbox");
+}
+
 /* Add the messages with TAKE set to the mbox file, or put them before what
    it has. */
 static int
 mr_to_mbox (const char *name, const char *take)
 {
     int existed, bad;
-    if (ms_value ("append") || access (name, F_OK) < 0) {
+    struct stat st;
+    int there = !stat (name, &st);
+    if (there && !S_ISREG (st.st_mode) && !S_ISCHR (st.st_mode)) {
+        errno = S_ISDIR (st.st_mode) ? EISDIR : EINVAL;  /* a FIFO keeps nothing */
+        ms_warn (name);
+        return -1;
+    }
+    if (ms_value ("append") || !there || S_ISCHR (st.st_mode)) {
         FILE *f = mr_append_to (name, 1, 0600, &existed);
         if (!f) {
             ms_warn (name);
             return -1;
         }
+        mr_private (fileno (f));
         for (size_t i = 0; i < mr.n; i++)
             if (take[i])
                 mr_put_entry (f, &mr.m[i]);
@@ -829,6 +920,7 @@ mr_to_mbox (const char *name, const char *take)
     }
     if (mr_lock (&l, fd, name, 0, 1) < 0)
         return -1;
+    mr_private (fd);
     char *old = mr_contents (fd, &have);
     mr_text t;
     mr_text_open (&t);
@@ -845,11 +937,12 @@ mr_to_mbox (const char *name, const char *take)
 }
 
 /* Write everything back at the end. -1 when that failed: nothing is lost
-   then, and nothing was taken out of the mailbox. */
+   then, and nothing was taken out of the mailbox. No signal ends or stops
+   this half way, and no ^C from before counts. */
 static int
 mr_leave (void)
 {
-    if (!mr.n)
+    if (!mr.n || mr.fixed)
         return 0;
     char *mbox = xmalloc (mr.n), *gone = xmalloc (mr.n);
     size_t saved = 0, held = 0;
@@ -858,6 +951,7 @@ mr_leave (void)
     fflush (stdout);
     sigemptyset (&block);
     sigaddset (&block, SIGINT);
+    sigaddset (&block, SIGQUIT);
     sigaddset (&block, SIGHUP);
     sigaddset (&block, SIGTERM);
     sigaddset (&block, SIGTSTP);
@@ -871,7 +965,7 @@ mr_leave (void)
         else if (mr.system && !(m->flags & M_HOLD)) {
             if (m->flags & M_MBOX)
                 mbox[i] = 1;
-            else if ((m->flags & M_SAVED) && !ms_value ("keepsave"))
+            else if ((m->flags & M_SAVED) && (m->flags & M_TOUCHED) && !ms_value ("keepsave"))
                 gone[i] = 1;
             else if ((m->flags & M_TOUCHED) && !ms_value ("hold"))
                 mbox[i] = 1;
@@ -884,24 +978,40 @@ mr_leave (void)
         free (old);
     }
     char *name = saved ? ms_file_name ("&") : NULL;
-    if (saved && mr_to_mbox (name, mbox) < 0)
-        r = -1;
-    if (!r && changed) {
-        mr_text t;
+    mr_text t = { NULL, 0, NULL };
+    if (changed) {
         mr_text_open (&t);
+        size_t want = mr.junk_len;
         fwrite (mr.junk, 1, mr.junk_len, t.f);
         for (size_t i = 0; i < mr.n; i++)
-            if (!gone[i] && !mbox[i])
+            if (!gone[i] && !mbox[i]) {
                 mr_put (t.f, &mr.m[i], NULL, NULL, NULL, -1, 0);
+                want += mr_put_length (&mr.m[i]);
+                /* each has to begin where the ones before it end */
+                fflush (t.f);
+                if (t.n != want)
+                    r = -1;
+            }
         if (fclose (t.f) == EOF) {
             ms_warn ("memory");
             r = -1;
-        } else
-            r = mr_write_back (t.s, t.n, &news);
-        free (t.s);
+        } else if (r || t.n != want) {
+            fprintf (stderr, "%s: %s: the new text is not complete, nothing was written\n", ms_name, mr.path);
+            r = -1;
+        }
+        /* Before anything goes to mbox: can this mailbox be written, and is it
+           still the one that was read? */
+        if (!r)
+            r = mr_write_back (NULL, 0, &news);
+    }
+    if (!r && saved && mr_to_mbox (name, mbox) < 0)
+        r = -1;
+    else if (!r && changed) {
+        r = mr_write_back (t.s, t.n, &news);
         if (r && saved)
             fprintf (stderr, "%s: %s has a copy of the messages that were read\n", ms_name, name);
     }
+    free (t.s);
     sigprocmask (SIG_SETMASK, &was, NULL);
     if (r)
         return -1;
@@ -1128,6 +1238,7 @@ mr_parse (const char *p, mr_list *l, int deleted)
         puts ("No applicable messages");
         return -1;
     }
+    mr.nothing = !n && numbers;
     if (!n) {
         size_t i = mr_from (mr.dot, 1, deleted);
         if (!i && mr.dot)
@@ -1167,7 +1278,7 @@ mr_show (const mr_list *l, int all, int pager)
         mr.dot = l->v[i];
         m->flags |= M_READ | M_TOUCHED;
         fprintf (f, "Message %zu:\n", l->v[i]);
-        mr_put (f, m, all ? NULL : &ms.ignore, all ? NULL : &ms.retain, NULL, -1, 0);
+        mr_put (f, m, all ? NULL : &ms.ignore, all ? NULL : &ms.retain, NULL, -1, P_STOP);
         fflush (f);
     }
     if (!pager)
@@ -1306,6 +1417,8 @@ mr_save (char *args, int body, unsigned mark)
         printf ("\"%s\": Syntax error.\n", word);
         return 1;
     }
+    if (mr.nothing)             /* "3-2" is no message, not the current one */
+        l.n = 0;
     char *name = ms_file_name (word);
     if (!*name)
         return 1;
@@ -1327,7 +1440,7 @@ mr_save (char *args, int body, unsigned mark)
             mr_put_entry (f, m);
     }
     /* A message counts as saved only when all of it is in the file. */
-    int bad = fflush (f) == EOF || ferror (f) || ms_intr;
+    int bad = fflush (f) == EOF || ferror (f);
     if (fclose (f) == EOF || bad) {
         ms_warn (name);
         return 1;
@@ -1365,7 +1478,6 @@ mr_pipe (char *args)
     for (size_t i = 0; i < l.n; i++) {
         mr_message *m = &mr.m[l.v[i] - 1];
         m->flags |= M_READ | M_TOUCHED;
-        mr.dot = l.v[i];
         mr_put (f, m, NULL, NULL, NULL, -1, 0);
     }
     fflush (f);
@@ -1451,8 +1563,10 @@ mr_addresses (ms_names *to, const char *field, int me)
     ms_split (&l, field);
     for (size_t i = 0; i < l.n; i++) {
         char *a = ms_address (l.v[i]);
-        if (*a && (me || !mr_is_me (a)))
+        if (*a && (me || !mr_is_me (a))) {
             ms_add (to, a);
+            ms_add (&ms.foreign, a);
+        }
     }
 }
 
@@ -1479,14 +1593,28 @@ mr_reply (const char *args, int all)
             mr_addresses (&ms.to, mr_field (m, "to"), me);
             mr_addresses (&ms.cc, mr_field (m, "cc"), me);
         }
-        ms_add (&ms.to, mr_sender (m));
+        char *sender = mr_sender (m);
+        ms_add (&ms.to, sender);
+        ms_add (&ms.foreign, sender);
     }
     if (subject && *subject)
         ms.subject = strncasecmp (subject, "re:", 3) ? ms_join ("Re: ", subject, "") : subject;
-    if ((id = mr_field (m, "message-id")) && *id)
+    if ((id = mr_field_text (m, "message-id", 1)) && *id)
         ms.answers = id;
     ms_recipients ();
-    ms_headers (stdout, " ", 0);
+    /* They come from a letter: nothing in them may steer the terminal. */
+    mr_text shown;
+    mr_text_open (&shown);
+    ms_headers (shown.f, " ", 0);
+    fclose (shown.f);
+    for (char *p = shown.s, *nl; *p; p = nl + 1) {
+        if ((nl = strchr (p, '\n')))
+            *nl = '\0';
+        puts (mr_clip (p, INT_MAX));
+        if (!nl)
+            break;
+    }
+    free (shown.s);
     ms_letter ();
     return 0;
 }
@@ -1628,6 +1756,12 @@ mr_command (int id, char *args)
     int seen = mr.seen;
     if (id != R_NEXT)
         mr.seen = 1;
+    const char *no = id == R_DELETE ? "delete" : id == R_DELETE_SHOW ? "dp" : id == R_HOLD ? "hold"
+                     : id == R_MBOX ? "mbox" : id == R_TOUCH ? "touch" : NULL;
+    if (mr.fixed && no) {
+        printf ("May not execute \"%s\" -- message file is read only\n", no);
+        return 1;
+    }
     switch (id) {
     case R_NEXT:
         seen = mr_next (args);
@@ -1762,7 +1896,7 @@ mr_command (int id, char *args)
         mr_flag (&l, M_TOUCHED, 0);
         break;
     case R_UNREAD:
-        mr_flag (&l, 0, M_READ | M_TOUCHED);
+        mr_flag (&l, 0, M_READ | M_TOUCHED | M_SAVED);
         break;
     case R_EDIT:
     case R_VISUAL:

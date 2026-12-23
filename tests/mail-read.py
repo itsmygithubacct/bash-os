@@ -170,6 +170,116 @@ def odd(folder):
     assert 'No applicable messages' in run(folder, ['.', 'd', '$', 'q'], '-f', 'e').stdout
 
 
+def interrupt_before_writing(folder):
+    """^C while another mailbox is waited for, and then the first one is written."""
+    box, other = folder / 'box', folder / 'other'
+    box.write_text(''.join(letter(i) for i in range(1, 7)))
+    other.write_text(letter(8))
+    want = box.read_text().split('From u')
+    t = Terminal(folder)
+    try:
+        t.send('mail -N\n', '& ')
+        t.send('d 1\n', '& ')
+        with open(other, 'r+') as f:
+            fcntl.lockf(f, fcntl.LOCK_EX)
+            t.send('file other\n', 'other\r\n')
+            time.sleep(.3)
+            os.write(t.fd, b'\x03')
+            time.sleep(.3)
+        t.wait('& ')
+        t.send('x\n', 'P> ')
+    finally:
+        t.close()
+    got = box.read_text().split('From u')
+    assert [g.replace('Status: O\n', '') for g in got[1:]] == want[2:], got
+
+
+def foreign_names(folder):
+    """An address that comes from a letter is no command and no file."""
+    (folder / 'rc').write_text(f'set expandaddr sendmail={folder}/send\n')
+    (folder / 'send').write_text('#!/bin/sh\ncat >> sent\n')
+    (folder / 'send').chmod(0o755)
+    for i, name in enumerate(('|touch${IFS}X', '"|touch X"', './X', '+X', '/' + 'X')):
+        (folder / 'box').write_text(letter(1, f'Reply-To: {name}\n') + letter(2, f'From: {name}\n'))
+        r = run(folder, ['r 1', 'answer', '.', 'r 2', 'answer', '.', 'x'])
+        time.sleep(.2)
+        assert not (folder / 'X').exists(), (name, r)
+        assert (folder / 'sent').read_text().count('answer\n') == 2 * (i + 1), (name, r)
+    run(folder, ['mail ./mine', 'answer', '.', 'x'])
+    assert 'answer' in (folder / 'mine').read_text()
+
+
+def private_mbox(folder):
+    for extra in ('', 'set append\n'):
+        (folder / 'rc').write_text(extra)
+        (folder / 'box').write_text(letter(1))
+        (folder / 'mbox').write_text(letter(2))
+        (folder / 'mbox').chmod(0o644)
+        run(folder, ['p 1', 'q'])
+        assert (folder / 'mbox').stat().st_mode & 0o777 == 0o600 and ids(folder / 'mbox') == ['1', '2']
+
+
+def rest_of_a_letter(folder):
+    """What was added begins in the middle of the last letter."""
+    box = folder / 'box'
+    for start, rest in ((letter(1)[:-5], letter(1)[-5:]), (letter(1).rstrip('\n'), '\nmore\n\n'),
+                        (letter(1)[:-1], '\nFrom here on\n\n')):
+        for last in (['d 1'], ['p 1'], []):
+            box.write_text(start)
+            (folder / 'mbox').unlink(missing_ok=True)
+            (folder / 'add').write_text(rest + letter(2))
+            r = run(folder, [*last, '!cat add >> box', 'inc', 'q'])
+            text = box.read_text()
+            assert re.sub('Status: O\n', '', text) == start + rest + letter(2), (last, text, r)
+
+
+def read_only(folder):
+    """Nothing is done to such a mailbox, and nothing goes to mbox."""
+    box = folder / 'box'
+    box.write_text(letter(1) + letter(2))
+    before = box.read_text()
+    box.chmod(0o400)
+    if os.access(box, os.W_OK):
+        return                          # for root there is no such file
+    r = run(folder, ['d 1', 'p 1', 'mbox 2', 'q'])
+    assert '[Read only]' in r.stdout and 'May not execute "delete"' in r.stdout and r.returncode == 0, r
+    assert box.read_text() == before and not (folder / 'mbox').exists()
+
+
+def mbox_first_looks(folder):
+    """A mailbox that another program has changed leaves nothing in mbox, however often q is given."""
+    box = folder / 'box'
+    box.write_text(letter(1) + letter(2))
+    (folder / 'other').write_text(letter(7))
+    r = run(folder, ['p 1', '!cat other > box', 'q', 'q'])
+    assert ids(box) == ['7'] and not (folder / 'mbox').exists(), r
+
+
+def mbox_kinds(folder):
+    box, mbox = folder / 'box', folder / 'mbox'
+    box.write_text(letter(1))
+    os.mkfifo(mbox)
+    r = run(folder, ['p 1', 'q'])
+    assert ids(box) == ['1'] and r.returncode == 1, r
+    mbox.unlink()
+    mbox.symlink_to('later')
+    run(folder, ['p 1', 'q'])
+    assert ids(box) == [] and ids(folder / 'later') == ['1']
+
+
+def carriage_returns(folder):
+    """No line of its own for what a letter hides behind a CR."""
+    (folder / 'rc').write_text(f'set sendmail={folder}/send\n')
+    (folder / 'send').write_text('#!/bin/sh\ncat > sent\n')
+    (folder / 'send').chmod(0o755)
+    (folder / 'box').write_bytes(letter(1, 'From: a@b\rBcc: evil@x\nMessage-Id: <1@x>\n <2@x>\n\x1bX: 1\n')
+                                 .replace('Subject: s1', 'Subject: s\rBcc: evil@x\x1b[31m').encode())
+    r = run(folder, ['r', 'answer', '.', 'x'])
+    time.sleep(.2)
+    sent = (folder / 'sent').read_bytes()
+    assert b'\r' not in sent and b'In-Reply-To: <1@x>\n' in sent and '\x1b' not in r.stdout, (sent, r)
+
+
 def nothing_lost(folder, seed):
     """Sessions of random commands: every message that was not deleted is in the mailbox or in mbox."""
     rnd = random.Random(seed)
@@ -195,7 +305,9 @@ def nothing_lost(folder, seed):
 
 
 def main():
-    tests = {f.__name__: f for f in (prompt, pager, new_mail, changed, no_mbox, locked, links, odd)}
+    tests = {f.__name__: f for f in (prompt, pager, new_mail, changed, no_mbox, locked, links, odd, interrupt_before_writing,
+                                    foreign_names, private_mbox, rest_of_a_letter, read_only, mbox_first_looks, mbox_kinds,
+                                    carriage_returns)}
     tests.update({f'nothing_lost {s}': lambda d, s=s: nothing_lost(d, s) for s in range(4)})
     bad = 0
     with tempfile.TemporaryDirectory() as top, ThreadPoolExecutor(4) as pool:
