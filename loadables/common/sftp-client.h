@@ -5,6 +5,7 @@
    pipes. All of this runs in a process of its own, so every error may end it. */
 #ifndef BASHOS_SFTP_CLIENT_H
 #define BASHOS_SFTP_CLIENT_H
+#include "copy-end.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -88,6 +89,18 @@ sf_quit (int status)
     _exit (status);
 }
 
+/* The file that is written over now, if it had something before. */
+static const char *volatile sf_target;
+
+static void
+sf_mixed (void)
+{
+    const char *name = sf_target;
+    sf_target = NULL;
+    if (name)
+        sf_say (CE_MIXED_TEXT, name);
+}
+
 static void sf_die (const char *format, ...) __attribute__ ((noreturn, format (printf, 1, 2)));
 static void
 sf_die (const char *format, ...)
@@ -98,6 +111,7 @@ sf_die (const char *format, ...)
     if (vasprintf (&text, format, args) >= 0)
         sf_say ("%s", text);
     va_end (args);
+    sf_mixed ();
     sf_quit (255);
     _exit (255);
 }
@@ -257,7 +271,11 @@ sf_is_dir (const struct sf_attr *a)
 static void
 sf_killed (int number)
 {
+    static const char rest[] = " is incomplete: old data can follow the new\r\n";
+    const char *name = sf_target;
     (void) number;
+    if (name && write (2, name, strlen (name)) >= 0 && write (2, rest, sizeof rest - 1) < 0)
+        name = NULL;
     for (int i = 0; i < 4; i++)
         if (sf_children[i] > 0) {
             kill (sf_children[i], SIGTERM);
@@ -380,24 +398,33 @@ sf_path_request (struct sf_conn *c, int type, const char *path)
 }
 
 /* What a file is. TYPE is SF_STAT or SF_LSTAT. Returns 0 when there. */
+/* What is known of a file by its name, or by its handle for SF_FSTAT. */
+static unsigned
+sf_ask_attr (struct sf_conn *c, int type, const void *name, size_t n, struct sf_attr *a)
+{
+    struct sf_buf b = sf_begin (c, type);
+    sf_put_data (&b, name, n);
+    int answer = sf_ask (c, &b);
+    unsigned status = 0;
+    if (answer == SF_STATUS) {
+        status = sf_get_number (&b, 4);
+        if (!status)
+            status = SF_FAILURE;
+    } else if (answer != SF_ATTRS)
+        sf_die ("Expected SSH2_FXP_ATTRS(%u) packet, got %u", SF_ATTRS, answer);
+    else
+        *a = sf_get_attr (&b);
+    free (b.p);
+    return status;
+}
+
 static int
 sf_look (struct sf_conn *c, int type, const char *path, struct sf_attr *a, int quiet)
 {
-    struct sf_buf b = sf_begin (c, type);
-    sf_put_text (&b, path);
-    int answer = sf_ask (c, &b);
-    if (answer == SF_STATUS) {
-        unsigned status = sf_get_number (&b, 4);
-        if (!quiet || (sf_how.verbose && *sf_how.prefix))
-            sf_say ("%sstat remote: %s", quiet ? "debug1: " : "", sf_error (status));
-        free (b.p);
-        return -1;
-    }
-    if (answer != SF_ATTRS)
-        sf_die ("Expected SSH2_FXP_ATTRS(%u) packet, got %u", SF_ATTRS, answer);
-    *a = sf_get_attr (&b);
-    free (b.p);
-    return 0;
+    unsigned status = sf_ask_attr (c, type, path, strlen (path), a);
+    if (status && (!quiet || (sf_how.verbose && *sf_how.prefix)))
+        sf_say ("%sstat remote: %s", quiet ? "debug1: " : "", sf_error (status));
+    return status ? -1 : 0;
 }
 
 static int
@@ -944,8 +971,8 @@ sf_bar_stop (void)
 
 /* ---- transfers ---- */
 
-enum { SF_PRESERVE = 1, SF_RESUME = 2, SF_SYNC = 4, SF_IN_PLACE = 8, SF_FOLLOW = 16, SF_TELL = 32,
-       SF_ELSEWHERE = 64 };             /* the target is known to be another file */
+enum { SF_PRESERVE = 1, SF_RESUME = 2, SF_SYNC = 4, SF_FOLLOW = 16, SF_TELL = 32,
+       SF_ELSEWHERE = 64 };             /* there is no file yet where it goes */
 
 struct sf_request { unsigned id; uint64_t at; size_t n; };
 
@@ -956,29 +983,45 @@ struct sf_sink {
     int waiting;                        /* answers to come from there */
     unsigned status;
     int error;
-    int empty;                          /* what FD had goes with the first data */
     const char *path;                   /* there: opened with the first data, */
-    const struct sf_attr *new;          /* with these attributes, */
-    unsigned how;                       /* and also with SF_TRUNCATE, or not */
+    const struct sf_attr *new;          /* with these attributes */
 };
 
-/* Can the files with these attributes be one and the same, the one side
-   being this host as well? Then the source must not be emptied as the target,
-   and all is written over in its place. Two files that only look so get the
-   right content that way, too. */
-static int
-sf_same (const struct sf_attr *a, const struct sf_attr *b)
+static struct ce_side
+sf_side (const struct sf_attr *a)
 {
-    unsigned all = SF_HAS_SIZE | SF_HAS_OWNER | SF_HAS_MODE | SF_HAS_TIMES;
-    return (a->flags & b->flags & all) == all && a->size == b->size && a->uid == b->uid && a->gid == b->gid
-           && a->mode == b->mode && a->mtime == b->mtime;
+    return (struct ce_side) { .has_size = !!(a->flags & SF_HAS_SIZE), .has_time = !!(a->flags & SF_HAS_TIMES),
+                              .size = a->size, .time = a->mtime };
 }
 
-static int
-sf_same_there (struct sf_conn *c, const char *path, const struct sf_attr *a)
+/* A side here, or there by its name or handle; without an answer nothing is
+   known of it. */
+static struct ce_side
+sf_side_here (int fd)
 {
-    struct sf_attr there;
-    return !sf_look (c, SF_STAT, path, &there, 1) && sf_same (a, &there);
+    struct stat st;
+    struct sf_attr a = { 0 };
+    if (!fstat (fd, &st))
+        a = sf_attr_of (&st);
+    return sf_side (&a);
+}
+
+static struct ce_side
+sf_side_there (struct sf_conn *c, int type, const void *name, size_t n)
+{
+    struct sf_attr a = { 0 };
+    if (sf_ask_attr (c, type, name, n, &a))
+        a.flags = 0;
+    return sf_side (&a);
+}
+
+/* How much a file there has before it is written over. */
+static uint64_t
+sf_old_size (struct sf_conn *c, const char *path)
+{
+    struct sf_attr a;
+    unsigned status = sf_ask_attr (c, SF_STAT, path, strlen (path), &a);
+    return status == SF_NO_FILE ? 0 : status || !(a.flags & SF_HAS_SIZE) ? UINT64_MAX : a.size;
 }
 
 static void
@@ -1025,7 +1068,7 @@ sf_sink_begin (struct sf_sink *s)
 {
     if (!s->path || s->status)
         return;
-    if ((s->status = sf_open (s->to, s->path, SF_FOR_WRITE | SF_CREATE | s->how, s->new, &s->handle)))
+    if ((s->status = sf_open (s->to, s->path, SF_FOR_WRITE | SF_CREATE, s->new, &s->handle)))
         sf_say ("dest open \"%s\": %s", s->path, sf_error (s->status));
     else
         s->path = NULL;
@@ -1034,7 +1077,6 @@ sf_sink_begin (struct sf_sink *s)
 static void
 sf_sink_put (struct sf_sink *s, uint64_t at, const unsigned char *p, size_t n)
 {
-    struct stat st;
     if (s->to) {
         sf_sink_begin (s);
         while (n && !s->status) {
@@ -1047,11 +1089,6 @@ sf_sink_put (struct sf_sink *s, uint64_t at, const unsigned char *p, size_t n)
             n -= part;
         }
         return;
-    }
-    if (s->empty && n) {
-        s->empty = 0;
-        if (!fstat (s->fd, &st) && S_ISREG (st.st_mode) && ftruncate (s->fd, 0) < 0)
-            s->error = errno;
     }
     while (n && !s->error) {
         ssize_t k = pwrite (s->fd, p, n, at);
@@ -1178,12 +1215,6 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
         sf_say ("open local \"%s\": %s", local, strerror (errno));
         goto fail;
     }
-    if (!(how & (SF_RESUME | SF_IN_PLACE))) {
-        struct sf_attr here = { 0 };
-        if (!fstat (s.fd, &st))
-            here = sf_attr_of (&st);
-        s.empty = !sf_same (&a, &here);
-    }
     if (how & SF_RESUME) {
         if (fstat (s.fd, &st)) {
             sf_say ("stat local \"%s\": %s", local, strerror (errno));
@@ -1198,17 +1229,33 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
     uint64_t size = a.flags & SF_HAS_SIZE ? a.size : 0;
     if (size)
         sf_bar_start (remote, from, size);
-    status = sf_stream (c, &handle, from, size, &s, &end);
+    int regular = !fstat (s.fd, &st) && S_ISREG (st.st_mode), had = regular && st.st_size && !(how & SF_RESUME);
+    uint64_t begin = from;
+    enum ce_end last;
+    sf_target = had ? local : NULL;
+    for (int round = 0;; round++) {
+        uint64_t before = begin;
+        status = sf_stream (c, &handle, begin, size, &s, &end);
+        begin = end;
+        int whole = !(status || s.error || sf_interrupted);
+        struct ce_side here = sf_side_here (s.fd), there = { 0 };
+        if (!regular || here.size <= end)
+            last = CE_KEEP;
+        else if (!had)          /* pieces that came before one that did not */
+            last = whole ? CE_KEEP : CE_CUT;
+        else {
+            there = sf_side_there (c, SF_STAT, remote, strlen (remote));
+            last = ce_decide (whole, end, round, end > before, &here, &there);
+        }
+        if (last != CE_MORE)
+            break;
+    }
+    if (last == CE_MIXED)
+        sf_mixed ();
+    sf_target = NULL;
     sf_bar_stop ();
     int bad = 0;
-    /* When nothing came for an error, the file here stays as it was, and also
-       when it was not all of it and this may be the source itself. */
-    int cut = !fstat (s.fd, &st) && S_ISREG (st.st_mode) && (uint64_t) st.st_size > end;
-    if (cut && (status || s.error || sf_interrupted)) {
-        struct sf_attr here = sf_attr_of (&st);
-        cut = end > from && !sf_same_there (c, remote, &here);
-    }
-    if (cut && ftruncate (s.fd, end) < 0)
+    if (last == CE_CUT && ftruncate (s.fd, end) < 0)
         sf_say ("local ftruncate \"%s\": %s", local, strerror (errno));
     if (status) {
         sf_say ("read remote \"%s\" : %s", remote, sf_error (status));
@@ -1281,11 +1328,6 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         close (fd);
         return -1;
     }
-    if (!(how & (SF_RESUME | SF_IN_PLACE | SF_ELSEWHERE))) {
-        a = sf_attr_of (&st);
-        if (st.st_size && sf_same_there (c, remote, &a))
-            how |= SF_IN_PLACE;
-    }
     a = sf_new_attr (sf_attr_of (&st), how);
     if (how & SF_RESUME) {
         if (sf_look (c, SF_STAT, remote, &there, 0)) {
@@ -1309,31 +1351,52 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         close (fd);
         return -1;
     }
-    unsigned status = sf_open (c, remote, SF_FOR_WRITE | SF_CREATE | (how & (SF_RESUME | SF_IN_PLACE) ? 0 : SF_TRUNCATE), &a, &handle);
+    uint64_t had = how & (SF_RESUME | SF_ELSEWHERE) ? 0 : sf_old_size (c, remote);
+    unsigned status = sf_open (c, remote, SF_FOR_WRITE | SF_CREATE, &a, &handle);
     if (status) {
         sf_say ("dest open \"%s\": %s", remote, sf_error (status));
         free (data);
         close (fd);
         return -1;
     }
-    int waiting = 0, error = 0, itself = 0;
+    int waiting = 0, error = 0;
+    uint64_t sure = at;                 /* up to where the server has it all */
+    enum ce_end last;
+    sf_target = had ? remote : NULL;
     sf_bar_start (local, at, st.st_size);
-    for (; !status && !sf_interrupted; n = pread (fd, data, c->write_size, at)) {
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0) {
-            error = n ? errno : 0;
-            break;
+    for (int round = 0;; round++) {
+        uint64_t before = at;
+        for (; !status && !sf_interrupted; n = pread (fd, data, c->write_size, at)) {
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0) {
+                error = n ? errno : 0;
+                break;
+            }
+            sf_ask_write (c, &handle, at, data, n);
+            at += n;
+            sf_slow_down (n);
+            sf_bar_move (n);
+            if (++waiting >= c->requests) {
+                sf_take_written (c, &waiting, &status);
+                sure += status ? 0 : c->write_size;
+            }
         }
-        sf_ask_write (c, &handle, at, data, n);
-        at += n;
-        sf_slow_down (n);
-        sf_bar_move (n);
-        if (++waiting >= c->requests)
+        while (waiting) {
             sf_take_written (c, &waiting, &status);
+            sure += status ? 0 : c->write_size;
+        }
+        if (sure > at || !status)
+            sure = at;
+        last = CE_KEEP;
+        if (had > at || (had && (status || error || sf_interrupted))) {
+            struct ce_side there = sf_side_there (c, SF_FSTAT, handle.p, handle.n), here = sf_side_here (fd);
+            last = ce_decide (!(status || error || sf_interrupted), sure, round, at > before, &there, &here);
+        }
+        if (last != CE_MORE)
+            break;
+        n = pread (fd, data, c->write_size, at);
     }
-    while (waiting)
-        sf_take_written (c, &waiting, &status);
     sf_bar_stop ();
     free (data);
     int bad = sf_interrupted;
@@ -1345,18 +1408,13 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         sf_say ("write remote \"%s\": %s", remote, sf_error (status));
         bad = 1;
     }
-    /* The file there was written over in place and may have been longer. When
-       this was not all, and it can be the source itself, it stays. */
-    if (bad && how & SF_IN_PLACE && !fstat (fd, &st)) {
-        struct sf_attr here = sf_attr_of (&st);
-        itself = sf_same_there (c, remote, &here);
-    }
+    if (last == CE_MIXED)
+        sf_mixed ();
+    sf_target = NULL;
     close (fd);
-    if (how & SF_IN_PLACE && !itself) {
-        struct sf_attr cut = { .flags = SF_HAS_SIZE, .size = at };
-        /* A device there cannot be cut, and has nothing left of before. */
-        if (sf_set_handle (c, &handle, &cut)
-            && (sf_look (c, SF_STAT, remote, &there, 1) || (there.flags & SF_HAS_SIZE && there.size > at)))
+    if (last == CE_CUT) {
+        struct sf_attr cut = { .flags = SF_HAS_SIZE, .size = sure };
+        if (sf_set_handle (c, &handle, &cut))
             bad = 1;
     }
     if (how & SF_PRESERVE)

@@ -8,8 +8,7 @@
 
 enum { MS_INIT = 1, MS_VERSION, MS_OPEN, MS_CLOSE, MS_READ, MS_WRITE,
        MS_FSTAT = 8, MS_FSETSTAT = 10, MS_STAT = 17, MS_STATUS = 101, MS_HANDLE, MS_DATA, MS_ATTRS = 105 };
-enum { MS_FOR_READ = 1, MS_FOR_WRITE = 2, MS_CREATE = 8, MS_TRUNCATE = 16,
-       MS_HAS_SIZE = 1, MS_HAS_OWNER = 2, MS_HAS_MODE = 4, MS_HAS_TIMES = 8 };
+enum { MS_FOR_READ = 1, MS_FOR_WRITE = 2, MS_CREATE = 8, MS_HAS_SIZE = 1, MS_HAS_OWNER = 2, MS_HAS_MODE = 4, MS_HAS_TIMES = 8 };
 enum { MS_PIECE = 32768, MS_AT_ONCE = 16, MS_MOST = 256 * 1024 };
 
 typedef struct {
@@ -169,27 +168,36 @@ static int ms_begin (ms_talk *t, const char *path)
   return 0;
 }
 
+/* The answer to the request ID; those to requests before a copy broke off
+   are passed over. */
+static const char *ms_answer_to (ms_talk *t, uint32_t id, int *type, size_t *n)
+{
+  const char *p;
+  while ((p = ms_answer (t, type, n)) && (uint32_t) ms_read_number (p, 4) != id)
+    ;
+  return p;
+}
+
 /* What is known of a file, by its name (MS_STAT) or the handle (MS_FSTAT).
-   -1 only when the connection is no good. */
-static int ms_look (ms_talk *t, int by, const char *name, bssh_file *f)
+   1 when there is none, -1 when the connection is no good. */
+static int ms_look (ms_talk *t, int by, const char *name, struct ce_side *f)
 {
   blob b = { 0 };
   int bad = 0, type;
+  uint32_t id = t->id++;
   size_t n;
   const char *p;
   memset (f, 0, sizeof *f);
   if (by == MS_STAT) ms_data (&b, name, strlen (name), &bad);
   else ms_data (&b, t->handle, t->handle_n, &bad);
-  if (ms_send (t, by, t->id++, &b, bad) < 0 || !(p = ms_answer (t, &type, &n)))
+  if (ms_send (t, by, id, &b, bad) < 0 || !(p = ms_answer_to (t, id, &type, &n)))
     return -1;
-  if (type != MS_ATTRS || n < 8 + 28) return 0;
-  uint32_t all = MS_HAS_SIZE | MS_HAS_OWNER | MS_HAS_MODE | MS_HAS_TIMES;
-  f->known = (ms_read_number (p + 4, 4) & all) == all;
-  f->size = ms_read_number (p + 8, 8);
-  f->uid = (uint32_t) ms_read_number (p + 16, 4);
-  f->gid = (uint32_t) ms_read_number (p + 20, 4);
-  f->mode = (uint32_t) ms_read_number (p + 24, 4);
-  f->mtime = (uint32_t) ms_read_number (p + 32, 4);
+  if (type == MS_STATUS && n >= 8 && ms_read_number (p + 4, 4) == 2) return 1;
+  if (type != MS_ATTRS || n < 8) return 0;
+  uint32_t has = (uint32_t) ms_read_number (p + 4, 4);
+  size_t times = 8 + (has & MS_HAS_SIZE ? 8 : 0) + (has & MS_HAS_OWNER ? 8 : 0) + (has & MS_HAS_MODE ? 4 : 0);
+  if ((f->has_size = has & MS_HAS_SIZE && n >= 16)) f->size = ms_read_number (p + 8, 8);
+  if ((f->has_time = has & MS_HAS_TIMES && n >= times + 8)) f->time = (int64_t) ms_read_number (p + times + 4, 4);
   return 0;
 }
 
@@ -214,21 +222,18 @@ static int ms_open (ms_talk *t, const char *remote, unsigned flags, unsigned mod
   return 0;
 }
 
-/* The file was written over in its place and has SIZE bytes now: take away
-   what it had after them. */
+/* The file has SIZE bytes from now on. */
 static int ms_cut (ms_talk *t, const char *name, uint64_t size)
 {
   blob b = { 0 };
   int bad = 0, type;
+  uint32_t id = t->id++;
   size_t n;
   const char *p;
-  bssh_file f;
-  if (ms_look (t, MS_FSTAT, name, &f) < 0) return -1;
-  if (f.known && f.size <= size) return 0;
   ms_data (&b, t->handle, t->handle_n, &bad);
   ms_number (&b, MS_HAS_SIZE, 4, &bad);
   ms_number (&b, size, 8, &bad);
-  if (ms_send (t, MS_FSETSTAT, t->id++, &b, bad) < 0 || !(p = ms_answer (t, &type, &n)))
+  if (ms_send (t, MS_FSETSTAT, id, &b, bad) < 0 || !(p = ms_answer_to (t, id, &type, &n)))
     return -1;
   return ms_status (t, type, p, n, name) ? -1 : 0;
 }
@@ -244,10 +249,11 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
 {
   ms_talk t = { .fd = -1, .what = "sftp put" };
   char buf[MS_PIECE];
-  uint64_t at = 0;
-  int waiting = 0, rc = 0, end = 0, itself = 0, type;
-  struct stat st;
-  bssh_file there;
+  uint32_t sent[MS_AT_ONCE] = { 0 };
+  uint64_t at = 0, sure = 0;            /* sent, and what the server has of it */
+  int waiting = 0, rc = 0, open_there = 0, had = 0, type;
+  enum ce_end last = CE_KEEP;
+  struct ce_side there;
   int lfd = open (local, O_RDONLY | O_CLOEXEC);
   if (lfd < 0)
     {
@@ -256,47 +262,63 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
     }
   /* Only a file that can be read replaces the one there. */
   ssize_t r = bssh_first_read (lfd, buf, sizeof buf);
-  if (r < 0 || fstat (lfd, &st) < 0)
+  if (r < 0)
     rc = ms_fail (&t, local, strerror (errno));
-  else if (ms_begin (&t, path) < 0 || ms_look (&t, MS_STAT, remote, &there) < 0)
+  else if (ms_begin (&t, path) < 0 || (had = ms_look (&t, MS_STAT, remote, &there)) < 0
+           || ms_open (&t, remote, MS_FOR_WRITE | MS_CREATE, mode) < 0)
     rc = -1;
   else
     {
-      itself = bssh_same_file (&st, &there);
-      rc = ms_open (&t, remote, MS_FOR_WRITE | MS_CREATE | (itself ? 0 : MS_TRUNCATE), mode);
+      open_there = 1;
+      had = !had && !(there.has_size && !there.size);
     }
-  while (rc == 0 && (!end || waiting))
+  for (int round = 0; open_there; round++)
     {
-      if (bssh_interrupted ())
-        rc = -1;
-      else if (!end && waiting < MS_AT_ONCE)
+      uint64_t before = at;
+      int end = 0, stopped = 0;
+      while (rc == 0 && (!end || waiting))
         {
-          if (at) r = read (lfd, buf, sizeof buf);
-          if (r < 0 && errno == EINTR) continue;
-          if (r < 0)
-            rc = ms_fail (&t, local, strerror (errno));
-          end = r <= 0;
-          if (r > 0)
+          if (!stopped && bssh_copy_stopped ())
+            end = stopped = 1;          /* the answers under way still come */
+          else if (!end && waiting < MS_AT_ONCE)
             {
-              blob b = { 0 };
-              int bad = 0;
-              ms_data (&b, t.handle, t.handle_n, &bad);
-              ms_number (&b, at, 8, &bad);
-              ms_data (&b, buf, (size_t) r, &bad);
-              rc = ms_send (&t, MS_WRITE, t.id++, &b, bad);
-              at += (uint64_t) r;
-              waiting++;
+              if (round || at) r = read (lfd, buf, sizeof buf);
+              if (r < 0 && errno == EINTR) continue;
+              if (r < 0)
+                rc = ms_fail (&t, local, strerror (errno));
+              end = r <= 0;
+              if (r > 0)
+                {
+                  blob b = { 0 };
+                  int bad = 0;
+                  ms_data (&b, t.handle, t.handle_n, &bad);
+                  ms_number (&b, at, 8, &bad);
+                  ms_data (&b, buf, (size_t) r, &bad);
+                  sent[t.id % MS_AT_ONCE] = (uint32_t) r;
+                  rc = ms_send (&t, MS_WRITE, t.id++, &b, bad);
+                  at += (uint64_t) r;
+                  waiting++;
+                }
+            }
+          else
+            {
+              size_t n;
+              const char *p = ms_answer (&t, &type, &n);
+              waiting--;
+              if (!p || ms_status (&t, type, p, n, remote)) rc = ms_fail (&t, remote, "Failure");
+              else sure += sent[ms_read_number (p, 4) % MS_AT_ONCE];
             }
         }
-      else
-        {
-          size_t n;
-          const char *p = ms_answer (&t, &type, &n);
-          waiting--;
-          if (!p || ms_status (&t, type, p, n, remote)) rc = ms_fail (&t, remote, "Failure");
-        }
+      if (stopped) rc = -1;
+      if (!had) break;
+      ms_look (&t, MS_FSTAT, remote, &there);
+      struct ce_side here = bssh_side_here (lfd);
+      last = ce_decide (rc == 0, sure, round, at > before, &there, &here);
+      if (last != CE_MORE) break;
     }
-  if (rc == 0 && itself) rc = ms_cut (&t, remote, at);
+  if (last == CE_CUT && ms_cut (&t, remote, sure) < 0)
+    rc = -1, last = CE_MIXED;
+  if (last == CE_MIXED) bssh_copy_mixed (t.what, remote);
   if (rc == 0) rc = ms_close (&t, remote);
   ms_end (&t);
   close (lfd);
@@ -326,75 +348,87 @@ static int bssh_mux_sftp_get (const char *path, const char *remote,
   uint64_t at = 0;
   bssh_target to = { .fd = -1 };
   int end = 0, type;
-  int rc = ms_begin (&t, path) < 0 || ms_open (&t, remote, MS_FOR_READ, 0) < 0
-           || ms_look (&t, MS_FSTAT, remote, &to.from) < 0 ? -1 : 0;
-  while (rc == 0 && (!end || asked))
+  enum ce_end last = CE_KEEP;
+  int rc = ms_begin (&t, path) < 0 || ms_open (&t, remote, MS_FOR_READ, 0) < 0 ? -1 : 0;
+  for (int round = 0; rc == 0; round++)
     {
-      ms_piece *head = &q[first % MS_AT_ONCE], *one = NULL;
-      size_t n;
-      const char *p;
-      if (bssh_interrupted ())
-        rc = -1;
-      else if (asked && head->here)
+      uint64_t before = to.n;
+      while (rc == 0 && (!end || asked))
         {
-          if (!end && head->n && bssh_target_write (&to, local, head->p, head->n) < 0)
-            rc = ms_fail (&t, local, strerror (errno));
-          end |= head->last;
-          free (head->p);
-          head->p = NULL;
-          head->here = 0;
-          if (!end && head->n < head->want)     /* less than asked: the rest first */
+          ms_piece *head = &q[first % MS_AT_ONCE], *one = NULL;
+          size_t n;
+          const char *p;
+          if (bssh_copy_stopped ())
+            rc = -1;
+          else if (asked && head->here)
             {
-              head->at += head->n;
-              head->want -= (uint32_t) head->n;
-              if (rc == 0) rc = ms_ask (&t, head);
-            }
-          else
-            first++, asked--;
-        }
-      else if (!end && asked < MS_AT_ONCE)
-        {
-          one = &q[(first + asked++) % MS_AT_ONCE];
-          *one = (ms_piece) { .want = MS_PIECE, .at = at };
-          at += MS_PIECE;
-          rc = ms_ask (&t, one);
-        }
-      else if (!(p = ms_answer (&t, &type, &n)))
-        rc = -1;
-      else
-        {
-          uint32_t id = (uint32_t) ms_read_number (p, 4);
-          for (unsigned i = 0; i < asked && !one; i++)
-            if (q[(first + i) % MS_AT_ONCE].id == id && !q[(first + i) % MS_AT_ONCE].here)
-              one = &q[(first + i) % MS_AT_ONCE];
-          if (!one)
-            rc = ms_fail (&t, remote, "an answer that nobody asked for");
-          else if (type == MS_DATA)
-            {
-              one->n = n < 8 ? 0 : (size_t) ms_read_number (p + 4, 4);
-              if (!one->n || one->n > n - 8 || one->n > one->want)
-                rc = ms_fail (&t, remote, "an answer that makes no sense");
-              else if (!(one->p = malloc (one->n)))
-                rc = ms_fail (&t, remote, strerror (ENOMEM));
+              if (!end && head->n && bssh_target_write (&to, local, head->p, head->n) < 0)
+                rc = ms_fail (&t, local, strerror (errno));
+              end |= head->last;
+              free (head->p);
+              head->p = NULL;
+              head->here = 0;
+              if (!end && head->n < head->want)     /* less than asked: the rest first */
+                {
+                  head->at += head->n;
+                  head->want -= (uint32_t) head->n;
+                  if (rc == 0) rc = ms_ask (&t, head);
+                }
               else
-                memcpy (one->p, p + 8, one->n);
+                first++, asked--;
             }
+          else if (!end && asked < MS_AT_ONCE)
+            {
+              one = &q[(first + asked++) % MS_AT_ONCE];
+              *one = (ms_piece) { .want = MS_PIECE, .at = at };
+              at += MS_PIECE;
+              rc = ms_ask (&t, one);
+            }
+          else if (!(p = ms_answer (&t, &type, &n)))
+            rc = -1;
           else
             {
-              int status = ms_status (&t, type, p, n, remote);
-              one->n = 0;
-              one->last = 1;
-              if (status < 0) rc = -1;
-              else if (!status) rc = ms_fail (&t, remote, "an answer that makes no sense");
+              uint32_t id = (uint32_t) ms_read_number (p, 4);
+              for (unsigned i = 0; i < asked && !one; i++)
+                if (q[(first + i) % MS_AT_ONCE].id == id && !q[(first + i) % MS_AT_ONCE].here)
+                  one = &q[(first + i) % MS_AT_ONCE];
+              if (!one)
+                rc = ms_fail (&t, remote, "an answer that nobody asked for");
+              else if (type == MS_DATA)
+                {
+                  one->n = n < 8 ? 0 : (size_t) ms_read_number (p + 4, 4);
+                  if (!one->n || one->n > n - 8 || one->n > one->want)
+                    rc = ms_fail (&t, remote, "an answer that makes no sense");
+                  else if (!(one->p = malloc (one->n)))
+                    rc = ms_fail (&t, remote, strerror (ENOMEM));
+                  else
+                    memcpy (one->p, p + 8, one->n);
+                }
+              else
+                {
+                  int status = ms_status (&t, type, p, n, remote);
+                  one->n = 0;
+                  one->last = 1;
+                  if (status < 0) rc = -1;
+                  else if (!status) rc = ms_fail (&t, remote, "an answer that makes no sense");
+                }
+              if (one) one->here = 1;
             }
-          if (one) one->here = 1;
         }
+      if (rc == 0 && bssh_target_write (&to, local, "", 0) < 0)     /* an empty file */
+        rc = ms_fail (&t, local, strerror (errno));
+      if (!to.had) break;
+      struct ce_side here = bssh_side_here (to.fd), there;
+      ms_look (&t, MS_FSTAT, remote, &there);
+      last = ce_decide (rc == 0, to.n, round, to.n > before, &here, &there);
+      if (last != CE_MORE) break;
+      at = to.n;
+      end = 0;
     }
   for (int i = 0; i < MS_AT_ONCE; i++) free (q[i].p);
+  if (last == CE_MIXED) bssh_copy_mixed (t.what, local);
   if (rc == 0) rc = ms_close (&t, remote);
-  if (rc == 0 && bssh_target_write (&to, local, "", 0) < 0)     /* an empty file */
-    rc = ms_fail (&t, local, strerror (errno));
-  if (bssh_target_end (&to, rc == 0) < 0 && rc == 0)
+  if (bssh_target_end (&to, last) < 0 && rc == 0)
     rc = ms_fail (&t, local, strerror (errno));
   ms_end (&t);
   return rc;
