@@ -166,8 +166,10 @@ def background(shell):
     shell.answer('bg')
     if 'Running' not in (shell.answer('jobs') or ''):
         return 'bg does not let it run'
-    if '143' not in (shell.answer('kill %1; wait %1; echo "st=$?"') or ''):
+    if 'st=0' not in (shell.answer('kill %1; echo "st=$?"') or ''):
         return 'the job is not known by its number'
+    if 'Running' in (shell.answer('wait; jobs') or 'Running'):
+        return 'kill does not end the job'
     return None
 
 

@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,107 @@
+@@ -4915,6 +4915,109 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -72,9 +72,11 @@
 +      if (bashos_util && interactive_shell && already_forked && async == 0 &&
 +          (subshell_environment & SUBSHELL_PIPE))
 +        bashos_util_child = !STREQ (bashos_util, "less");
++      extern int shell_tty;
 +      if (!already_forked &&
 +          ((bashos_ps && !(cmdflags & CMD_NO_FORK)) ||
-+           (bashos_util && interactive_shell && subshell_environment == 0)))
++           (bashos_util && interactive_shell && subshell_environment == 0 &&
++            (job_control || isatty (shell_tty)))))
 +        {
 +          char *label = savestring (the_printed_command_except_trap ?
 +                                    the_printed_command_except_trap : this_command_name);
