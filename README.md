@@ -28,7 +28,7 @@ Three uses drive it:
 
 ## Build
 
-The full 0.1.8 build includes 531 injected builtins. Optional Perl, Python
+The full 0.1.8 build includes 535 injected builtins. Optional Perl, Python
 and uv integrations are separate.
 
 Find prebuilt Linux x86-64 binaries on the
@@ -254,7 +254,7 @@ config/
   loadables.sh                  shell interface to the parser
   profiles.json                 named inclusion profiles
   dependencies.json             pinned external libraries
-  bash-loadables.list           the full set (NAME|short-doc per line), 531 entries
+  bash-loadables.list           the full set (NAME|short-doc per line), 535 entries
   bash-loadables-pure.list      the curated 28-command baseline
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer

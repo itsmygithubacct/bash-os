@@ -49,11 +49,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **531 loadables** (508 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 531 full-catalog entries.
+Full catalog: **535 loadables** (512 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 535 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 283 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 287 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **283 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **287 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -61,9 +61,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 153 |
 | device | 231 |
-| server | 451 |
+| server | 455 |
 | desktop | 237 |
-| full | 531 |
+| full | 535 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -300,6 +300,7 @@ separate package. Fixture tests use a stand-in
 | [`dpkg-trigger`](../loadables/dpkg-trigger.c) | S F | [Contract](../tests/loadable-parity/regressions/dpkg-trigger.json) | —; dpkg-trigger (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`du`](../loadables/du.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/du.json) | du; du | 21.473 / INVALID / 78.546; [du-tree](#case-du-tree), 80 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`dumpe2fs`](../loadables/dumpe2fs.c) | S F | [Parity](../tests/loadable-parity/regressions/dumpe2fs.json) | —; dumpe2fs (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`e2fsck`](../loadables/e2fsck.c) | S F | [Parity](../tests/loadable-parity/regressions/e2fsck.json) | —; e2fsck (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`e2label`](../loadables/e2label.c) | S F | [Parity](../tests/loadable-parity/regressions/e2label.json) | —; e2label (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`ed`](../loadables/ed.c) | C D S T F | [Contract](../tests/loadable-parity/regressions/ed.json) | ed; ed (missing) | 50.030 / 94.375 / —; [ed](#case-ed), 54 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`egrep`](../loadables/egrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/egrep.json) | egrep; egrep (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -332,6 +333,9 @@ separate package. Fixture tests use a stand-in
 | [`fold`](../loadables/fold.c) | C D S T F | [Parity](../tests/fold-parity.py); [limited](#scope-notes); [S](../tests/fold-sanitize.sh) | fold; fold | 40.912 / 152.660 / 94.866; [fold](#case-fold), 36 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`free`](../loadables/free.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/free.json) | free; free | 4.362 / — / —; [free-procfixture](#case-free-procfixture), 141 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`fsck`](../loadables/fsck.c) | D S F | [Contract](../tests/misc-smoke.py) | —; fsck | 4.728 / — / —; [fsck](#case-fsck), 135 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`fsck.ext2`](../loadables/fsck.ext2.c) | S F | Build/help | —; fsck.ext2 (missing) | N/M | P3 | Add behavioral fixtures, then timing. |
+| [`fsck.ext3`](../loadables/fsck.ext3.c) | S F | Build/help | —; fsck.ext3 (missing) | N/M | P3 | Add behavioral fixtures, then timing. |
+| [`fsck.ext4`](../loadables/fsck.ext4.c) | S F | Build/help | —; fsck.ext4 (missing) | N/M | P3 | Add behavioral fixtures, then timing. |
 | [`fsck.minix`](../loadables/fsck.minix.c) | S F | [Parity](../tests/loadable-parity/regressions/fsck.minix.json) | —; fsck.minix (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`fsfreeze`](../loadables/fsfreeze.c) | D S F | [Contract](../docs/sol-fsfreeze.md); [limited](#scope-notes); [S](../tests/sol-fsfreeze-build.sh) | fsfreeze; fsfreeze | N/M | P3 | The suite freezes no host filesystem. Corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`fstrim`](../loadables/fstrim.c) | D S F | [Contract](../docs/opus-fstrim.md); [limited](#scope-notes); [S](../tests/opus-fstrim-build.sh) | fstrim; fstrim | 60.860 / — / —; [fstrim](#case-fstrim), 6 passes; self-timed | P3 | The suite issues no FITRIM on a host device. Historical measurements retain their original source provenance; corrected-code timing and hardware qualification are not claimed. |
