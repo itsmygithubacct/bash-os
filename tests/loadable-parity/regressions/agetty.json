@@ -22,7 +22,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt () { echo \"## $*\"; { \"$@\" 2>&1 < /dev/null && echo \"rc=0\" || echo \"rc=$?\"; } | sed 's/2\\.41[.0-9]*.*/2.41/'; }\nt agetty --list-speeds\nfor o in '' 9600 '9600,300' '-t x tty' '-t -1 tty' '-t 1.5 tty' '--timeout= tty' '--delay x tty' '--delay -1 tty' '--nice x tty' '--nice 99999999999 tty' -r -x --bogus --no --lo=1 '-L=never' --local-line -8cEhiJmnNpRsUwL '-I \\101' '--list-speeds -x' '-x --list-speeds' --version '--vers x' '-n --version' --show-issue '--show-issue -f nofile' '-f nofile --show-issue x'; do t agetty $o; done; t agetty ''\n"
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt () { echo \"## $*\"; { \"$@\" 2>&1 < /dev/null && echo \"rc=0\" || echo \"rc=$?\"; } | sed 's/2\\.41[.0-9]*.*/2.41/'; }\nt agetty --list-speeds\nfor o in '' 9600 '9600,300' '-t x tty' '-t -1 tty' '-t 1.5 tty' '--timeout= tty' '--delay x tty' '--delay -1 tty' '--nice x tty' '--nice 99999999999 tty' -r -x --bogus --no --lo=1 '-L=never' --local-line -8cEhiJmnNpRsUwL '-I \\101' '--list-speeds -x' '-x --list-speeds' --version '--vers x' '-d x tty' '-P x tty' '-C / -d x' '-Cdir -P2 -d3' '-n --version' --show-issue '--show-issue -f nofile' '-f nofile --show-issue x'; do t agetty $o; done; t agetty ''\n"
     }
   ]
 }

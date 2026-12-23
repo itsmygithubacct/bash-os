@@ -1116,14 +1116,14 @@ ag_main (int argc, char **argv)
     signal (SIGINT, SIG_IGN);
     signal (SIGTTOU, SIG_IGN);
     ag.login = "/bin/login";
-    bos_getopt_init (&g, ag_prog, "8a:cEf:hH:iI:Jl:L::mnNo:pr:Rst:Uw", longs, ag_words);
+    bos_getopt_init (&g, ag_prog, "8a:cC:d:Ef:hH:iI:Jl:L::mnNo:pP:r:Rst:Uw", longs, ag_words);
     while ((option = bos_getopt_next (&g)) != -1)
         switch (option) {
         case '8': ag.eightbits = 1; break;
         case 'a': ag.user = g.optarg; break;
         case 'c': ag.noreset = 1; break;
-        case AG_CHDIR: ag.dir = g.optarg; break;
-        case AG_DELAY: ag.delay = ag_number (g.optarg, "delay", 0, UINT_MAX); break;
+        case AG_CHDIR: case 'C': ag.dir = g.optarg; break;
+        case AG_DELAY: case 'd': ag.delay = ag_number (g.optarg, "delay", 0, UINT_MAX); break;
         case 'E': ag.remote = 1; break;
         case 'f': ag.issue = g.optarg; break;
         case 'h': ag.flow = 1; break;
@@ -1149,7 +1149,7 @@ ag_main (int argc, char **argv)
         case 'N': ag.nonewline = 1; break;
         case 'o': ag.login_options = g.optarg; break;
         case 'p': ag.pause = 1; break;
-        case AG_NICE:
+        case AG_NICE: case 'P':
             ag.nice = ag_number (g.optarg, "nice", INT_MIN, INT_MAX);
             ag.has_nice = 1;
             break;
