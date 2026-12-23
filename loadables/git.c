@@ -27898,6 +27898,11 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
     if (bgit_merge_bases_many (&ctx->odb, state->head, twos, 1, &bases,
                                &n_bases) < 0)
         return -1;
+    if (n_bases && !strcmp (bases[0], theirs)) {
+        /* All of that side is here: there is nothing to merge. */
+        free (bases);
+        return 0;
+    }
     char base_tree[41] = "";
     int have_base = n_bases && git_base_tree (ctx, bases, n_bases,
                                               base_tree) == 0;
@@ -28913,8 +28918,13 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
                                abbreviated);
         for (int side = 1; side < step->n_parents; side++) {
             git_rebase_step *parent = git_plan_find (&plan, step->parents[side]);
-            const char *name = git_label_take (&plan, step->parents[side],
-                                               parent ? wanted : NULL);
+            /* Where the branch and its new base part, the new base itself is
+               merged: the old one would leave out what it has got since. */
+            const char *name = !parent && cousins ? "onto" : NULL;
+            for (size_t k = 0; !parent && !name && k < plan.n_forks; k++)
+                if (!strcmp (plan.forks[k], step->parents[side])) name = "onto";
+            if (!name) name = git_label_take (&plan, step->parents[side],
+                                              parent ? wanted : NULL);
             if (!name) goto fail;
             len += snprintf (step->line + len, sizeof step->line - len, " %s",
                              name);
@@ -30294,9 +30304,23 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             free (kept);
             free (message);
             if (!written) {
+                free (others);
+                /* Without a message nothing is melded yet: the change waits,
+                   staged, for --continue, as after a conflict. */
+                if (!empty && git_head_detach (ctx, &state, parent,
+                                               "rebase: waiting for a message") == 0) {
+                    snprintf (content, sizeof content, "%s\n", parent);
+                    git_rebase_write (ctx, "amend", content);
+                    snprintf (content, sizeof content, "%s\n", id);
+                    git_rebase_write (ctx, "stopped-sha", content);
+                    git_write_state_file (ctx, "REBASE_HEAD", content);
+                    git_rebase_state_files (ctx, head_name, onto, orig, done_count,
+                                            total, content, sizeof content);
+                }
                 git_state_release (&state);
-                return git_fatal ("the rebase could not go on at command %d of %d",
-                          started_with + i + 1, total);
+                fflush (stdout);
+                fprintf (stderr, "Could not apply %s... %s\n", short_id, subject);
+                return 1;
             }
             char reflog[1200];
             snprintf (reflog, sizeof reflog, "rebase (%s): %.*s", verb,

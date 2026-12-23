@@ -1249,6 +1249,16 @@
       "expected_status": 0,
       "stdout": "## abort\n128 mine\nUU a\n?? f\n0 theirs\n## t\n## folder\n128 mine\n## reword\n0\n8194\n## t\n## edit\n0\n0\n0\n8194\n## t\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-rebase-merges-main",
+      "kind": "contract",
+      "purpose": "git rebase -r with main merged into the branch, a side that is left out, and a squash whose editor fails",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\ncat > drop <<'X'\n#!/bin/sh\no=; while IFS= read -r l; do case $l in pick*\" S\") ;; *) o=\"$o$l\n\" ;; esac; done < \"$1\"; printf %s \"$o\" > \"$1\"\nX\ncat > sq <<'X'\n#!/bin/sh\no=; while IFS= read -r l; do case $l in pick*\" D\") l=\"squash${l#pick}\" ;; esac; o=\"$o$l\n\"; done < \"$1\"; printf %s \"$o\" > \"$1\"\nX\nchmod +x drop sq\nc () { echo \"$2\" > $1; git add $1; git commit -qm \"$3\"; }\nnew () { echo \"# $1\"; cd $top; git init -q -b main $2; cd $2; c b 1 base; }\nshow () { git log --format='%s: %t %p'; ls; }\ntop=$PWD\nnew \"main merged into the branch, and gone on since\" r1\ngit checkout -qb t; c a 1 A; git checkout -q main; c m 1 M1; git checkout -q t; git merge -q -m \"merge main\" main; c z 1 Z\ngit checkout -q main; c n 1 M2; git checkout -q t; git rebase -r main 2>/dev/null; show\nnew \"an older and a newer state of main merged\" r2\ngit checkout -qb t; c a 1 A; git checkout -q main; c m 1 M1; git checkout -q t; git merge -q -m \"merge one\" main; c y 1 Y\ngit checkout -q main; c n 1 M2; git checkout -q t; git merge -q -m \"merge two\" main; git checkout -q main; c o 1 M3; git checkout -q t; git rebase -r main 2>/dev/null; show\nnew \"a side of which nothing is left\" r3\ngit checkout -qb s; c s 1 S; git checkout -qb t main; c a 1 A; git merge -q -m \"merge s\" s; c z 1 Z\ngit checkout -q main; c m 1 M1; git checkout -q t; GIT_SEQUENCE_EDITOR=\"$top/drop\" git rebase -r -i main 2>/dev/null; show\nnew \"a squash whose editor fails\" r4\ngit checkout -qb t; c a 1 A; c d 1 D; c z 1 Z; git checkout -q main; c m 1 M1; git checkout -q t\nGIT_SEQUENCE_EDITOR=\"$top/sq\" GIT_EDITOR=false git rebase -i main 2>/dev/null || echo \"= $?\"; git log --format=%s; git status -s\nGIT_EDITOR=: git rebase --continue >/dev/null 2>&1; git log --format='%s|%b|%t'",
+      "expected_status": 0,
+      "stdout": "# main merged into the branch, and gone on since\nZ: e2cc7a8 5c9718f\nmerge main: caf2488 81d15b6 e94ca82\nA: 753c1d6 b98060b\nM2: 3cc0ce2 68bfd87\nbase: e6d054b \nM1: 7fa1dec b98060b\na\nb\nm\nn\nz\n# an older and a newer state of main merged\nmerge two: c6a9b2a 694fc24 71b0f2a\nY: 356433d a79e6ea\nM3: bee2878 e94ca82\nmerge one: 3c7e884 81d15b6 68bfd87\nM2: 3cc0ce2 68bfd87\nA: 753c1d6 b98060b\nM1: 7fa1dec b98060b\nbase: e6d054b \na\nb\nm\nn\no\ny\n# a side of which nothing is left\nZ: 6ed778d e80dc19\nA: 3c7e884 68bfd87\nM1: 7fa1dec b98060b\nbase: e6d054b \na\nb\nm\nz\n# a squash whose editor fails\n= 1\nA\nM1\nbase\nA  d\nZ||cf51a4d\nA|D\n|cf3e830\nM1||7fa1dec\nbase||e6d054b\n",
+      "stderr": "empty"
     }
   ]
 }
