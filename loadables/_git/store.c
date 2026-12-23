@@ -188,10 +188,10 @@ bgit_pack_match_prefix (const struct bgit_pack_file *p, const char *prefix,
         char hex[41];
         bgit_sha_to_hex (p->idx + 1032 + (size_t) i * 20, hex);
         if (strncmp (hex, prefix, plen) == 0) {
+            /* The same object may be in several packs. */
+            if (*matches && !strcmp (full, hex)) continue;
             if (*matches == 0) memcpy (full, hex, 41);
-            else if (strcmp (full, hex) != 0) { (*matches)++; return 1; }
-            (*matches)++;
-            if (*matches > 1) return 1;
+            if (++*matches > 1) return 1;
         }
     }
     return 0;
@@ -295,9 +295,9 @@ bgit_loose_match_prefix (bgit_odb *odb, size_t dir, const char *prefix,
         hex[1] = prefix[1];
         memcpy (hex + 2, listing->names[i], 38);
         hex[40] = '\0';
+        if (*matches && !strcmp (full, hex)) continue;
         if (*matches == 0) memcpy (full, hex, 41);
-        else if (strcmp (full, hex)) { (*matches)++; break; }
-        (*matches)++;
+        ++*matches;
     }
 }
 

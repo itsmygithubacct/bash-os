@@ -1376,6 +1376,16 @@
       "expected_status": 0,
       "stdout": "h a\nH b\ncheckout other: 1, mine, main\ncheckout without: 1, mine, main\ncheckout -b n other: 1, mine, main\nswitch other: 1, mine, main\nmerge other: 1, mine, main\nreset --hard other: 128, mine, main\nreset --hard without: 128, mine, main\nreset --keep other: 128, mine, main\ncherry-pick other: 128, mine, main\nrebase other: 1, mine, main\n",
       "stderr": "empty"
+    },
+    {
+      "id": "short-names-in-several-packs",
+      "kind": "contract",
+      "purpose": "Short names of objects that lie in more than one pack",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit init -q -b main r; cd r\nfor i in 1 2 3; do echo $i > f; git add f; git commit -qm c$i; git repack -a -q; done\nls .git/objects/pack/*.pack | wc -l\ngit log --oneline; git show -s --format='%h %t %s' $(git rev-parse --short HEAD~2)\nfor i in HEAD HEAD~1 HEAD~2:f; do s=$(git rev-parse --short $i); echo ${#s}; git cat-file -t $s; done\nr=0; git rev-parse --verify -q 0000 || r=$?; echo $r\n",
+      "stdout": "3\n28c0efd c3\na0e548c c2\n59c8acf c1\n59c8acf fd43cc8 c1\n7\ncommit\n7\ncommit\n7\nblob\n1\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
