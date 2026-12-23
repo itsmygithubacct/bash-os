@@ -34,6 +34,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmk () { mkdir \"$1\"; cd \"$1\"; echo same > a; echo same > b; echo same > c; ln b b2; touch -d 2019-01-01 a; touch -d 2020-01-01 b; touch -d 2021-01-01 c; }\nl () { sed \"s#$PWD/##g; s/^\\(Duration:\\).*/\\1/; s/^[0-9]\\{16\\}/ID/\"; }\nfor o in \"\" -O -m -M -mO; do mk \"k$o\"; t hardlink -nvt $o . | l; t hardlink -q -t $o .; find . -type f -printf '%TY %n\\n' | sort | uniq -c; cd ..; done\nmk z; t hardlink -tl . | l | sort; t hardlink -l . | l | sort; t hardlink -nvv -S 1 . | l | sort\nt hardlink; t hardlink -x; t hardlink -s x .; t hardlink -S x .; t hardlink -r x .; t hardlink -b x .; t hardlink -x '[' .; t hardlink --reflink=x .; t hardlink --bogus; t hardlink -q -v .; t hardlink nosuch | l\n"
+    },
+    {
+      "id": "patterns",
+      "kind": "parity",
+      "purpose": "Regular expressions that are wrong.",
+      "requires": [
+        "hardlink"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor r in \"(\" \"*\" \"a{2\" \"[[:x:]]\"; do t hardlink -x \"$r\" .; t hardlink --exclude-subtree \"$r\" .; done\n"
     }
   ]
 }

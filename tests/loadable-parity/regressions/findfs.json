@@ -22,6 +22,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt findfs; t findfs a b; t findfs -x; t findfs LABEL=nosuch; t findfs UUID=nosuch; t findfs PARTUUID=x; t findfs PARTLABEL=x; t findfs LABEL=; t findfs FOO=bar; t findfs /dev/null; t findfs nosuch; t findfs /a=b\n"
+    },
+    {
+      "id": "one-argument",
+      "kind": "parity",
+      "purpose": "Only one argument is taken, also of options.",
+      "requires": [
+        "findfs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt findfs --help x; t findfs -V x; t findfs -- LABEL=x; t findfs a -x; t findfs \"\"; t findfs =x\n"
     }
   ]
 }

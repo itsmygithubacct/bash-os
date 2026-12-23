@@ -21,6 +21,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\necho x > f; exec 5< f\nfor a in normal sequential random noreuse willneeded dontneed bogus ''; do t fadvise -a \"$a\" f; done\nt fadvise; t fadvise f; t fadvise f f; t fadvise -d 5; t fadvise -d 5 f; t fadvise -d 77; t fadvise -d x; t fadvise -d -1; t fadvise nosuch; t fadvise -l 1K -o 1M f; t fadvise -l x f; t fadvise -o x f; t fadvise -x; t fadvise .\n"
+    },
+    {
+      "id": "limits",
+      "kind": "parity",
+      "purpose": "Numbers below 0 and too large.",
+      "requires": [
+        "fadvise"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\necho x > f; t fadvise -d -5; t fadvise -d -5 f; t fadvise -d -1 f; t fadvise -l 8E f; t fadvise -o 8E f; t fadvise -l 16E f; t fadvise -l -1 f; t fadvise -o 9223372036854775807 f; t fadvise -l 1.5K f\n"
     }
   ]
 }

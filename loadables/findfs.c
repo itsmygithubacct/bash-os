@@ -26,12 +26,12 @@ findfs_builtin (WORD_LIST *list)
     int option, rc = EXECUTION_SUCCESS;
     char *path;
     bos_getopt g;
-    bos_getopt_init (&g, prog, "Vh", longs, list);
-    if (!list) {
+    if (!list || list->next) {
         builtin_error ("bad usage");
         bos_try_help (prog);
         return FF_USAGE;
     }
+    bos_getopt_init (&g, prog, "Vh", longs, list);
     if ((option = bos_getopt_next (&g)) != -1) {
         if (option == 'V')
             puts ("findfs from util-linux 2.41 (bash-os)");

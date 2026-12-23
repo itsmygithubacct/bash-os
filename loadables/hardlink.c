@@ -61,8 +61,11 @@ static void
 hl_regex (regex_t **re, int *n, const char *text)
 {
     *re = xrealloc (*re, (size_t) (*n + 1) * sizeof **re);
-    if (regcomp (*re + *n, text, REG_NOSUB | REG_EXTENDED)) {
-        builtin_error ("could not compile regular expression %s: Invalid regular expression", text);
+    int bad = regcomp (*re + *n, text, REG_NOSUB | REG_EXTENDED);
+    if (bad) {
+        char why[256];
+        regerror (bad, *re + *n, why, sizeof why);
+        builtin_error ("could not compile regular expression %s: %s", text, why);
         _exit (EXECUTION_FAILURE);
     }
     ++*n;

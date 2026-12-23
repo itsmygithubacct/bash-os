@@ -123,7 +123,8 @@ ru_one (const char *name, const char *from, const char *to)
     if (!strchr (from, '/') && !strchr (to, '/'))
         for (size_t n = strlen (shown); n > 1 && shown[n - 1] == '/';)
             shown[--n] = '\0';
-    if ((ru.keep || ru.ask) && !lstat (new, &st) && (ru.keep || !ru_ask (new))) {
+    int skip = (ru.keep || ru.ask) && !lstat (new, &st) && (ru.keep || ru.dry || !ru_ask (new));
+    if (skip) {
         if (ru.verbose && ru.symlink)
             printf ("Skipping existing link: `%s' -> `%s'\n", name, old);
         else if (ru.verbose)
@@ -138,7 +139,7 @@ ru_one (const char *name, const char *from, const char *to)
         builtin_error ("%s: rename to %s failed: %s", name, new, strerror (errno));
         rc = 2;
     }
-    if (rc == 1 && ru.verbose) {
+    if ((rc == 1 || (skip && ru.dry)) && ru.verbose) {
         if (ru.symlink)
             printf ("%s: ", name);
         printf ("`%s' -> `%s'\n", shown, new);
@@ -163,7 +164,6 @@ ru_main (int argc, char **unused)
     (void) unused;
     memset (&ru, 0, sizeof ru);
     bos_getopt_init (&g, ru_prog, "vsVhnaloi", longs, ru_words);
-    g.posix = 1;
     while ((option = bos_getopt_next (&g)) != -1) {
         switch (option) {
         case 'v': ru.verbose = 1; break;

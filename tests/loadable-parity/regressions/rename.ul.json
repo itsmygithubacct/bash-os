@@ -34,6 +34,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\n: > a; : > b; ln -s target l; ln -s other m\nt rename.ul -v -o a b a; t rename.ul -o a b a; t rename.ul -i a b a; t rename.ul a c a nosuch; t rename.ul a c nosuch; t rename.ul -v a no/a c\nt rename.ul -sv targ T l; readlink l; t rename.ul -s x y b; t rename.ul -sv zz y l; t rename.ul -snv o O m; readlink m; t rename.ul -sov other l m; readlink m\nt rename.ul; t rename.ul a b; t rename.ul -x; t rename.ul -a -l a b c; t rename.ul -i -o a b c\n"
+    },
+    {
+      "id": "options-last",
+      "kind": "parity",
+      "purpose": "Options after the names, and what -n shows for a name that exists.",
+      "requires": [
+        "rename.ul"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\n: > a; : > x; : > b; t rename.ul b c b -v; t rename.ul q w -n; t rename.ul a b -- -v; t rename.ul -nvo a x a; t rename.ul -no a x a; t rename.ul -nvi a x a; ln -s a l; t rename.ul -nvos a x l; t rename.ul -vos a x l; readlink l; ls\n"
     }
   ]
 }

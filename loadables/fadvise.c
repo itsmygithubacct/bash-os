@@ -27,12 +27,10 @@ fa_size (const char *text, const char *what, off_t *out)
 {
     uint64_t n;
     int error = -bashos_parse_size (text, &n);
-    if (!error && n > INT64_MAX)
-        error = ERANGE;
     if (error)
         builtin_error ("invalid %s argument: '%s': %s", what, text, strerror (error));
     else
-        *out = (off_t) n;
+        *out = (off_t) n;               /* the kernel refuses one below 0 */
     return error;
 }
 
@@ -95,9 +93,9 @@ fadvise_builtin (WORD_LIST *list)
             goto done;
         default: goto done;
         }
-    if (!g.noperands && fd < 0)
+    if (!g.noperands && fd == -1)
         wrong = "no file specified";
-    else if (g.noperands && fd >= 0)
+    else if (g.noperands && fd != -1)
         wrong = "specify either file descriptor or file name";
     else if (g.noperands > 1)
         wrong = "specify one file descriptor or file name";
