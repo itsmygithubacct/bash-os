@@ -161,6 +161,9 @@ typedef struct {
     /* Set by a caller that words its own messages, such as the git builtin,
        which says "fatal: ..." the way git does. */
     int quiet;
+    /* The first object that was asked for by its whole id and could not be read,
+       for a caller that has to know whether something was left out. */
+    char lost[41];
 } bgit_odb;
 
 /* Open the store for REPO. Packs are indexed on first use. */

@@ -378,8 +378,16 @@ bgit_read_loose_at (const char *objects_dir, const char *sha,
         }
         total = cap - s.avail_out;
     } while (z_rc != Z_STREAM_END);
+    int behind = s.avail_in > 0;
     inflateEnd (&s);
     free (raw);
+    if (behind) {
+        /* Nobody writes that: the file was damaged. */
+        fflush (stdout);
+        fprintf (stderr, "error: garbage at end of loose object '%s'\n", sha);
+        free (buf);
+        return -1;
+    }
     *out = buf;
     *out_len = total;
     return 0;

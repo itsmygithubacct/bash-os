@@ -614,6 +614,9 @@ All notable changes to bash-os are recorded here. Versions follow
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
+- `git log`, `git show`, `git blame`, `git shortlog`, `git format-patch` and `git rev-list -- PATH` name a commit, tree or file that is missing or
+  damaged and end with 128; before, they ended with 0 without what lies behind it, and `format-patch` wrote a patch without its change.
+  A loose object with bytes behind its end counts as damaged, for `git fsck` too.
 
 ### Building and testing
 

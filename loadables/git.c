@@ -3869,6 +3869,15 @@ struct git_walk {
     int n_paths;
 };
 
+/* Could an object not be read since the last walk began? What was shown would
+   be short of it. Says so, and gives the status to end with. */
+static int
+git_something_lost (git_context *ctx)
+{
+    if (!*ctx->odb.lost) return 0;
+    return git_fatal ("unable to read %s", ctx->odb.lost);
+}
+
 static void
 git_walk_release (struct git_walk *walk)
 {
@@ -9046,15 +9055,15 @@ git_pickaxe_keeps (git_context *ctx, const struct git_log_filter *filter,
     for (size_t i = 0; i < n && !hit; i++) {
         unsigned char *old_data = NULL, *new_data = NULL;
         size_t old_len = 0, new_len = 0;
-        enum bgit_type type;
-        if (entries[i].status != 'A' &&
-            bgit_odb_read (&ctx->odb, entries[i].old_sha, &type, &old_data,
-                           &old_len) < 0)
-            old_data = NULL;
-        if (entries[i].status != 'D' &&
-            bgit_odb_read (&ctx->odb, entries[i].new_sha, &type, &new_data,
-                           &new_len) < 0)
-            new_data = NULL;
+        bgit_patch_options options;
+        bgit_patch_options_init (&options);
+        if (bgit_patch_content (&ctx->odb, &ctx->repo, &entries[i], 0, &options,
+                                (char **) &old_data, &old_len) < 0 ||
+            bgit_patch_content (&ctx->odb, &ctx->repo, &entries[i], 1, &options,
+                                (char **) &new_data, &new_len) < 0) {
+            free (old_data);
+            continue;               /* what could not be read is told later */
+        }
         if (filter->pickaxe)
             hit = git_pickaxe_count (filter, (const char *) old_data, old_len) !=
                   git_pickaxe_count (filter, (const char *) new_data, new_len);
@@ -9336,6 +9345,8 @@ git_walk_start (git_context *ctx, struct git_walk *walk,
         bgit_idset_release (&out);
         walk->n_excluded = walk->n_seen;
     }
+    /* What is not here on the side that is left out is not missed. */
+    *ctx->odb.lost = '\0';
     for (int i = 0; !rc && i < n_revs; i++) rc = git_walk_push (ctx, walk, ids[i]);
     free (ids);
     free (starts);
@@ -9421,6 +9432,9 @@ git_walk_take (git_context *ctx, struct git_walk *walk, char out[41])
         }
         for (int i = 0; i < count; i++)
             if (git_walk_push (ctx, walk, parents[i]) < 0) return -1;
+        /* What lies behind a commit that is not here would be missing without
+           a word. */
+        if (git_something_lost (ctx)) return -1;
         if (says) return 1;
     }
     return 0;
@@ -10731,7 +10745,11 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         if (k + from >= n) break;
         size_t i = reverse && !selecting ? n - 1 - k : from + k;
         struct git_commit commit;
-        if (git_commit_read (ctx, ordered[i], &commit) < 0) continue;
+        if (git_something_lost (ctx) || git_commit_read (ctx, ordered[i], &commit) < 0) {
+            git_walk_release (&walk);
+            free (ordered);
+            return GIT_EXIT_FATAL;
+        }
         const char *const *against = follow ? follow_paths : paths;
         int n_against = n_paths;
         /* A rename cannot be followed through two parents at once, so
@@ -10797,6 +10815,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
             continue;
         }
         if (limit >= 0 && shown >= limit) { git_commit_release (&commit); break; }
+        if (*ctx->odb.lost) { git_commit_release (&commit); free (renamed); break; }
         if (graph && commit.n_parents > 1) {
             git_commit_release (&commit);
             free (ordered);
@@ -10840,6 +10859,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
     }
     git_walk_release (&walk);
     free (ordered);
+    if (git_something_lost (ctx)) return GIT_EXIT_FATAL;
     return git_check_complained ? 2 : 0;
 }
 
@@ -11517,6 +11537,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     /* --check says 2 when it found something, and that is the status. */
     int emitted = git_diff_emit (ctx, stdout, &format, entries, n,
                                  from_worktree, "");
+    if (emitted < 0) git_something_lost (ctx);
     int status = emitted < 0 ? GIT_EXIT_FATAL : emitted;
     /* --exit-code says in the status whether anything changed. Overlooking
        whitespace can leave a change with nothing to say, and git counts
@@ -11690,7 +11711,7 @@ git_diff_tree_commit (git_context *ctx, struct git_diff_tree *how, const char *n
     struct git_commit commit;
     if (git_resolve (ctx, name, id, NULL) < 0) return git_fatal_ambiguous (name);
     if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit_id) < 0)
-        return 0;                       /* a tree by itself says nothing */
+        return git_something_lost (ctx);   /* a tree by itself says nothing */
     if (git_commit_read (ctx, commit_id, &commit) < 0) return GIT_EXIT_FATAL;
     int rc = 0;
     if (!commit.n_parents && how->root)
@@ -11998,6 +12019,7 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
             git_commit_release (&commit);
             break;
         }
+        if (git_something_lost (ctx)) return GIT_EXIT_FATAL;
     }
     return git_check_complained ? 2 : 0;
 }
@@ -16000,6 +16022,7 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
         if (newest == blame.n) break;
         rc = git_blame_look (&blame, newest, head);
     }
+    if (git_something_lost (ctx)) return GIT_EXIT_FATAL;
     if (rc) return git_fatal ("out of memory");
 
     /* What each of them says about itself, and how wide the columns are. */
@@ -20232,7 +20255,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
     size_t n_walk = 0;
     if (git_collect_commits (ctx, revs, n_revs, excludes, n_excludes, 0, -1,
                              &walk, &n_walk) < 0)
-        return git_fatal ("cannot read the history");
+        return *ctx->odb.lost ? GIT_EXIT_FATAL : git_fatal ("cannot read the history");
     /* A merge is no patch; it is neither written nor counted. */
     size_t n_kept = 0;
     for (size_t i = 0; i < n_walk && (limit < 0 || (long) n_kept < limit); i++) {
@@ -20256,7 +20279,10 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
     for (size_t i = 0; i < n_walk && !status; i++) {
         /* Oldest first, which is the other way round from the walk. */
         struct git_commit commit;
-        if (git_commit_read (ctx, walk[n_walk - 1 - i], &commit) < 0) continue;
+        if (git_commit_read (ctx, walk[n_walk - 1 - i], &commit) < 0) {
+            status = git_fatal ("unable to read %s", walk[n_walk - 1 - i]);
+            break;
+        }
         char subject[4096];
         git_subject (&commit, subject, sizeof subject);
         FILE *out = stdout;
@@ -20308,6 +20334,17 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         if (held) {
             git_commit_diff (ctx, held, &commit, &diff, NULL, 0, NULL);
             fclose (held);
+        }
+        if (git_something_lost (ctx)) {
+            /* A patch without the change is none. */
+            status = GIT_EXIT_FATAL;
+            if (out != stdout) {
+                fclose (out);
+                unlink (path);
+            }
+            free (changes);
+            git_commit_release (&commit);
+            break;
         }
         if (changes_len) fprintf (out, "---\n");
         fwrite (changes, 1, changes_len, out);
@@ -20726,7 +20763,10 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
             if (got < 0) status = GIT_EXIT_FATAL;
             if (got <= 0) break;
             struct git_commit commit;
-            if (git_commit_read (ctx, id, &commit) < 0) continue;
+            if (git_commit_read (ctx, id, &commit) < 0) {
+                status = git_fatal ("unable to read %s", id);
+                break;
+            }
             if (git_log_keeps (&filter, &commit) && (skip <= 0 || skip-- <= 0)) {
                 shown++;
                 char who[GIT_WHO_SIZE], subject[4096];

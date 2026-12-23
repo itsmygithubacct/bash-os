@@ -770,9 +770,9 @@ bgit_odb_read_packed (bgit_odb *odb, const char *sha, enum bgit_type *type,
     return 1;   /* not packed here, or not in one piece */
 }
 
-int
-bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
-               unsigned char **data, size_t *len)
+static int
+bgit_odb_fetch (bgit_odb *odb, const char *name, enum bgit_type *type,
+                unsigned char **data, size_t *len)
 {
     char sha[41];
     const char *bad = NULL;
@@ -790,6 +790,16 @@ bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
     if (bad) builtin_error ("cannot read %s from %s", sha, bad);
     else builtin_error ("Not a valid object name %s", name);
     return -1;
+}
+
+int
+bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
+               unsigned char **data, size_t *len)
+{
+    int rc = bgit_odb_fetch (odb, name, type, data, len);
+    if (rc < 0 && !*odb->lost && name && strlen (name) == 40 && bgit_all_hex (name))
+        memcpy (odb->lost, name, 41);
+    return rc;
 }
 
 /* ---- every object at once ---------------------------------------------- */

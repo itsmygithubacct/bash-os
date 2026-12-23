@@ -125,8 +125,10 @@ bgit_read_side (bgit_odb *odb, const bgit_repo *repo, const char *sha,
         (int) sizeof full)
         return -1;
     struct stat st;
-    if (lstat (full, &st) < 0) return -1;
-    return bgit_worktree_read (full, &st, 0, data, len);
+    if (lstat (full, &st) < 0 || bgit_worktree_read (full, &st, 0, data, len) < 0)
+        return -1;
+    if (!strcmp (odb->lost, sha)) *odb->lost = '\0';    /* it was never in there */
+    return 0;
 }
 
 /* One file of a comparison, cut up the first time it is measured and kept for
@@ -233,9 +235,13 @@ bgit_detect_renames_in (bgit_odb *odb, const bgit_repo *repo,
     struct bgit_measured *sides = calloc (count ? count : 1, sizeof *sides);
     int short_of_memory = !sides;
     for (size_t gone = 0; gone < count && !short_of_memory; gone++) {
-        if (list[gone].status != 'D' || paired[gone]) continue;
+        /* The commit of a submodule is no file, and not in this store. */
+        if (list[gone].status != 'D' || paired[gone] || list[gone].old_mode == 0160000)
+            continue;
         for (size_t added = 0; added < count; added++) {
-            if (list[added].status != 'A' || paired[added]) continue;
+            if (list[added].status != 'A' || paired[added] ||
+                list[added].new_mode == 0160000)
+                continue;
             const char *gone_path = list[gone].from ? list[gone].from
                                                     : list[gone].path;
             if (bgit_measure (odb, repo, list[gone].old_sha, gone_path,
