@@ -1007,6 +1007,28 @@ struct ck_map
     uint64_t nodes;                     /* blocks of the map itself */    uint64_t written;           /* like last, without the blocks that are only kept in reserve */
 };
 
+/* Until pass 1 has seen all inodes nobody knows whom a block belongs to: a damaged map can lead into the contents of
+   another file. What is changed before is remembered, and ck_shared () looks whether somebody else has it, too. */
+static uint64_t *ck_early_at;
+static size_t ck_nearly;
+static int ck_owners;           /* all is seen */
+
+static void
+ck_early (uint64_t at, const unsigned char *b)
+{
+    if (!ck_owners && ck_nearly % 1024 == 0)
+    {
+        uint64_t *more = realloc (ck_early_at, (ck_nearly + 1024) * sizeof *more);
+
+        if (more == NULL)
+            ck_die ("out of memory");
+        ck_early_at = more;
+    }
+    if (!ck_owners)
+        ck_early_at[ck_nearly++] = at;
+    xw_block (&ck_w, at, b);
+}
+
 /* The image asks for more than can be there: end before memory is taken for it. */
 static void
 ck_too_much (const char *what)
@@ -1241,7 +1263,7 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
         for (uint64_t i = 0; i < per; i++)
             changed |= ck_old (m, b + i * 4, level - 1, logical + i * span);
         if (changed && !ck_no)
-            xw_block (&ck_w, at, b);
+            ck_early (at, b);
     }
     free (b);
     return 0;
@@ -1442,7 +1464,7 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                     if (new && !ck_no)
                     {
                         xw_extent_csum (&ck_fs, m->number, m->inode, b);
-                        xw_block (&ck_w, at, b);
+                        ck_early (at, b);
                     }
                 }
             }
@@ -1840,13 +1862,13 @@ ck_blocks (struct ck_map *m)
             xf_p32 (b + 12, 0);         /* the hash of all of them: none, so the kernel shares it with nobody else */
             if (ck_fs.ro_compat & FR_CSUM)
                 xf_p32 (b + 16, ck_ea_sum (file, b));
-            xw_block (&ck_w, file, b);
+            ck_early (file, b);
         }
         if (!a && good && !drop && ck_fs.ro_compat & FR_CSUM && xf_g32 (b + 8) == 1 && xf_g32 (b + 16) != ck_ea_sum (file, b)
             && ck_ask (0, &ck_fix, "Inode %u extended attribute block %llu passes checks, but checksum does not match block.  ", m->number, (unsigned long long) file))
         {
             xf_p32 (b + 16, ck_ea_sum (file, b));
-            xw_block (&ck_w, file, b);
+            ck_early (file, b);
         }
         if (drop)
         {
@@ -2102,7 +2124,7 @@ ck_drop_index (uint32_t number, unsigned char *inode)
             xw_dir_csum (&ck_fs, number, inode, b);
         }
         if (!ck_no)
-            xw_block (&ck_w, at, b);
+            ck_early (at, b);
     }
     free (b);
     xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
@@ -2624,7 +2646,7 @@ ck_ea_write (const struct ck_ea *a)
         xf_p32 (b + 4, a->count);
         if (ck_fs.ro_compat & FR_CSUM)
             xf_p32 (b + 16, ck_ea_sum (a->at, b));
-        xw_block (&ck_w, a->at, b);
+        ck_early (a->at, b);
     }
     free (b);
 }
@@ -3151,6 +3173,15 @@ ck_shared (void)
 
     for (size_t i = 0; i < (size_t) ((x->blocks - x->first) / x->ratio) / 8 + 1 && !n; i++)
         n = ck_twice[i];
+    ck_owners = 1;
+    for (size_t i = 0; i < ck_nearly && n && !ck_no; i++)
+        if (ck_place (ck_early_at[i]) && ck_get (ck_twice, ck_cluster (ck_early_at[i])))
+        {   /* Debian's program goes on, and the other file has lost a part of its contents */
+            printf ("%s: Block %llu had to be changed for one file, but something else has it, too; this cannot be repaired here.\n",
+                    ck_device, (unsigned long long) ck_early_at[i]);
+            ck_invalid = 1;
+            ck_aborted ();
+        }
     if (n == 0)
         return;
     inode = xf_alloc (x->inode_size);
@@ -3330,7 +3361,7 @@ ck_cut_old (unsigned char *slot, int level, uint64_t logical, uint64_t keep)
             for (uint64_t i = 0; i < per; i++)
                 changed |= ck_cut_old (b + i * 4, level - 1, logical + i * (span / per), keep);
         if (changed && logical < keep)
-            xw_block (&ck_w, at, b);
+            ck_early (at, b);
         free (b);
     }
     if (logical < keep)
@@ -3370,7 +3401,7 @@ ck_cut_extents (uint32_t number, const unsigned char *inode, unsigned char *node
             else if (r)
             {
                 xw_extent_csum (&ck_fs, number, inode, b);
-                xw_block (&ck_w, at, b);
+                ck_early (at, b);
             }
             free (b);
         }
@@ -3459,7 +3490,7 @@ ck_quota_less (const unsigned char *inode, uint64_t bytes, uint32_t inodes)
             if (at && xf_read (x, at, whole) == 0)
             {
                 memcpy (whole + n % (x->bs / 1024) * 1024, b, 1024);
-                xw_block (&ck_w, at, whole);
+                ck_early (at, whole);
             }
             break;
         }
@@ -3920,7 +3951,7 @@ ck_orphans (void)
                 }
                 if (x->ro_compat & FR_CSUM)
                     xf_p32 (b + x->bs - 4, ck_orphan_sum (own, at, b));
-                xw_block (&ck_w, at, b);
+                ck_early (at, b);
             }
         if (kept == 0)
             x->ro_compat &= ~(uint32_t) FR_ORPHANS;
@@ -6222,7 +6253,7 @@ ck_journal_head (void)
             memset (b + 252, 0, 4);
             xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
         }
-        xw_block (&ck_w, at, b);
+        ck_early (at, b);
         ck_wrote = 1;
     }
 out:
@@ -6531,7 +6562,7 @@ ck_journal_error (void)
                 memset (b + 252, 0, 4);
                 xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
             }
-            xw_block (&ck_w, at, b);
+            ck_early (at, b);
             ck_wrote = ck_noted = 1;
         }
     }

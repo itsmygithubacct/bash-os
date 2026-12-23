@@ -138,7 +138,7 @@
         "sed",
         "awk"
       ],
-      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n: > held.txt; mkdir -p d/e; printf x > d/e/x\n( exec 7>held.txt 8<d/e/x 9<d; read -t 20 <&3 ) & c=$!\nfor i in {1..200}; do [[ -e /proc/$c/fd/9 ]] && break; read -t 0.05 -u 3 x || :; done\nnorm() { sed -e \"s/^p$c\\$/pCHILD/\" -e \"s/^$c\\$/CHILD/\" -e 's/^cbash.*/cSH/'; }\nlsof -a -p $c -d 7 | awk '{print $4, $5, $NF}'\nlsof -a -p $c -d 7-9 | awk 'NR == 1 {print; next} {print $4, $5, $NF}' | sed \"s|$PWD/||\"\nlsof -a -p $c -d cwd,8 -F fatn | norm | sed \"s|$PWD|CWD|\"\nlsof -a -p $c -d ^0-6 -d ^cwd,^rtd,^txt,^mem -F fn | norm | sed \"s|$PWD/||\"\nlsof -w -l -n -P -a -p $c -d 9 -F pfn | norm | sed \"s|$PWD/||\"\nrc=0; lsof -a -p $c -d 99 || rc=$?; echo \"no-fd rc=$rc\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n: > held.txt; mkdir -p d/e; printf x > d/e/x\n( exec 7>held.txt 8<d/e/x 9<d; read -t 20 <&3 ) & c=$!\nfor i in {1..200}; do [[ -e /proc/$c/fd/9 ]] && break; read -t 0.05 -u 3 x || :; done\nnorm() { sed -e \"s/^p$c\\$/pCHILD/\" -e \"s/^$c\\$/CHILD/\" -e 's/^cbash.*/cSH/'; }\nlsof -a -p $c -d 7 | awk '{print $4, $5, $NF}'\nlsof -a -p $c -d 7-9 | awk 'NR == 1 {$1 = $1; print; next} {print $4, $5, $NF}' | sed \"s|$PWD/||\"\nlsof -a -p $c -d cwd,8 -F fatn | norm | sed \"s|$PWD|CWD|\"\nlsof -a -p $c -d ^0-6 -d ^cwd,^rtd,^txt,^mem -F fn | norm | sed \"s|$PWD/||\"\nlsof -w -l -n -P -a -p $c -d 9 -F pfn | norm | sed \"s|$PWD/||\"\nrc=0; lsof -a -p $c -d 99 || rc=$?; echo \"no-fd rc=$rc\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     },

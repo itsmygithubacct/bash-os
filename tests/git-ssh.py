@@ -302,6 +302,31 @@ with tempfile.TemporaryDirectory(prefix='git-ssh-') as name:
             check(git(origin, 'rev-parse', 'main').stdout
                   == git(live, 'rev-parse', 'HEAD').stdout,
                   'and a push that lands')
+
+            # A far end that has said its piece and is gone before our last
+            # word gets there. It writes much to its standard error, which
+            # is not read here for a moment: so ssh is held up between the
+            # report and that last word.
+            leaves = tmp/'leaves-at-once'
+            leaves.write_text('#!/bin/sh\ngit-receive-pack "$@"\nstatus=$?\n'
+                              'head -c 300000 /dev/zero | tr "\\0" . >&2\n'
+                              'exit $status\n')
+            leaves.chmod(0o755)
+            for turn in range(10):
+                git(live, 'commit', '-q', '--allow-empty', '-m', f'more {turn}')
+                push = subprocess.Popen(
+                    [str(binary), '--noprofile', '--norc', '-c',
+                     f'git push --receive-pack={leaves} origin main'],
+                    cwd=str(live), env={**ENV, **home, **over_ssh, 'PATH': '/usr/bin:/bin'},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE)
+                time.sleep(0.4)
+                said = push.communicate(timeout=60)[1].strip(b'.')
+                check(push.returncode == 0 and
+                      git(origin, 'rev-parse', 'main').stdout
+                      == git(live, 'rev-parse', 'HEAD').stdout,
+                      'a push whose far end leaves at once', push.returncode,
+                      said[-300:])
         finally:
             if server.poll() is None:
                 os.killpg(server.pid, signal.SIGTERM)

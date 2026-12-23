@@ -14,6 +14,9 @@ Compile-time options used here: defaults. The library auto-detects
 endianness for x86_64 (SHA1DC_ON_INTEL_LIKE_PROCESSOR) — no manual
 SHA1DC_BIGENDIAN / SHA1DC_FORCE_LITTLEENDIAN needed.
 
+One local change: sha1.c defines SHA1DC_FORCE_ALIGNED_ACCESS, unless
+SHA1DC_FORCE_UNALIGNED_ACCESS is given.
+
 By the time this lands in builtins/, patch-bash-loadables.sh has
 flattened the file tree to:
   builtins/_sha1dc_sha1.c       (was sha1.c)

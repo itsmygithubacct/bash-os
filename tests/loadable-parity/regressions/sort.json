@@ -450,6 +450,19 @@
       "expected_status": 0,
       "stdout": "sort: options '-co' are incompatible\nrc=2\nsort: options '-Co' are incompatible\nrc=2\nkeep\nsort: fflush failed: /dev/full: No space left on device\nsort: write error\nrc=2\nsort: cannot read: nope: No such file or directory\nrc=2\nkeep\nrc=0\n1\n2\nrc=0\n1\n2\nrc=0\nsort: extra operand 'a'\nfile operands cannot be combined with --files0-from\nTry 'sort --help' for more information.\nrc=2\nsort: write failed: /dev/full: No space left on device\nsort: write error\nrc=2\nsort: fflush failed: 'standard output': No space left on device\nsort: write error\nsort: fflush failed: 'standard output': No space left on device\nsort: write error\nsort: write failed: 'standard output': No space left on device\nsort: write error\nsort: write failed: 'standard output': No space left on device\nsort: write error\n",
       "stderr": "empty"
+    },
+    {
+      "id": "read_error_writes_nothing",
+      "kind": "parity",
+      "purpose": "After an input that cannot be read to its end nothing is written: the file of -o keeps what it had, in memory, with -S and with -u.",
+      "requires": [
+        "sort",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nmkdir dir\nfor args in '-o data data dir' '-o data dir data' '-u -o data data dir' '-S 64k -o data data dir' '-S 64k -u data dir -o data' 'data dir' 'data - '; do\n  printf 'b\\na\\nc\\n' > data\n  echo \"## $args\"\n  sort $args < dir 2>&1 && echo 0 || echo $?\n  cat data\ndone\nsort -o data < dir 2>&1 || echo $?; cat data\nsort -c data dir 2>&1 || echo $?"
     }
   ]
 }

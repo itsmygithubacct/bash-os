@@ -25,6 +25,7 @@
 #include "bos-gnu-help.h"
 #include "finish-output.h"
 #include "namespace-run.h"
+#include "signal-names.h"
 
 static const char *const sp_caps[] = {
     "chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill", "setgid", "setuid", "setpcap",
@@ -493,9 +494,8 @@ sp_main (int argc, char **unused)
             if (death >= 0)
                 sp_end (1, "duplicate --keep-pdeathsig option");
             death = !strcmp (g.optarg, "keep") ? sp_death : !strcmp (g.optarg, "clear") ? 0
-                    : *g.optarg >= '0' && *g.optarg <= '9' ? -1
-                    : decode_signal ((char *) g.optarg, DSIG_SIGPREFIX | DSIG_NOCASE);
-            if (death < 0 || (!death && strcmp (g.optarg, "clear") && strcmp (g.optarg, "keep")))
+                    : bos_signal_util_linux (g.optarg);
+            if (death < 0)
                 sp_end (1, "unknown signal: %s", g.optarg);
             break;
         case SL_PTRACER:

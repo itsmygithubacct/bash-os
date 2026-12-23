@@ -21,6 +21,7 @@
 #include "bos-gnu-help.h"
 #include "finish-output.h"
 #include "namespace-run.h"
+#include "signal-names.h"
 
 struct us_range { unsigned long inner, outer, count; };
 struct us_map {
@@ -203,8 +204,8 @@ us_account (const char *text, int group)
 static int
 us_signal (const char *name)
 {
-    int n = *name >= '0' && *name <= '9' ? 0 : decode_signal ((char *) name, DSIG_SIGPREFIX | DSIG_NOCASE);
-    if (n <= 0)
+    int n = bos_signal_util_linux (name);
+    if (n < 0)
         us_end ("unknown signal: %s", name);
     return n;
 }

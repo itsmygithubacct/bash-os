@@ -2656,10 +2656,8 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
         int r = bs_ext_read (f, name, delim, &in, &est, o, workers, x, &runs);
         if (f != stdin)
             fclose (f);
-        if (r < 0)
-            fatal = 1;
-        else if (r > 0)
-            rc = BS_TROUBLE;
+        if (r != 0)
+            fatal = 1;          /* a read error, too, ends it before any output */
     }
     /* Nothing spilled: the input fit after all, so sort it in memory. */
     int in_memory = !fatal && runs.n == 0;
@@ -3265,7 +3263,9 @@ bs_sort (WORD_LIST *list, const char **files)
             r = bs_read_input (&in, f, files[i], record_delim);
             if (f != stdin)
                 fclose (f);
-            if (r < 0) {
+            /* Nothing is written after a read error: the file of -o would
+               lose what was not read. -c still looks at what there is. */
+            if (r < 0 || (r > 0 && !o.cflag)) {
                 free (runs);
                 bs_free_input (&in);
                 return BS_TROUBLE;

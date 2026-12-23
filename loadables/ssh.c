@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <netdb.h>
@@ -1217,6 +1218,11 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
   return rc;
 }
 
+/* Two calls of our own in _libssh/channels.c: handle what has arrived, also
+   after the last data; and has the far end said that it reads no more? */
+extern int bashos_channel_service (ssh_channel);
+extern int bashos_channel_is_eow (ssh_channel);
+
 /* One command with this process's own input and output on it: what arrives
    on stdin goes over as it arrives, what comes back is written out at once,
    and neither side is held in memory. A protocol between two programs needs
@@ -1288,7 +1294,14 @@ static int run_libssh_stream (const ssh_handle *h, const char *cmd)
               if (n > 0)
                 {
                   if (ssh_channel_write (channel, buf, (uint32_t) n)
-                      == SSH_ERROR)
+                      != SSH_ERROR)
+                    ;
+                  /* A command over there that has ended reads no more. That
+                     is no fault: what it said and its status still count. */
+                  else if (ssh_get_error_code (slot->session)
+                           == SSH_REQUEST_DENIED)
+                    sending = 0;
+                  else
                     {
                       builtin_error ("libssh: write failed: %s",
                                      ssh_get_error (slot->session));
@@ -1346,7 +1359,23 @@ static int run_libssh_stream (const ssh_handle *h, const char *cmd)
             }
         }
       if (failed) break;
-      if (done[0] && done[1]) break;          /* the far end has said it all */
+      /* The far end has said it all. It may still read, as `exec cat > FILE
+         2>&1' does, up to the end of the channel; what comes until then is
+         no longer looked at by the calls above. */
+      if (done[0] && done[1])
+        {
+          if (!sending || bashos_channel_service (channel) < 0 ||
+              !ssh_channel_is_open (channel))
+            break;
+          if (bashos_channel_is_eow (channel))
+            sending = 0;
+          struct pollfd fds[2] = {
+            { STDIN_FILENO, POLLIN, 0 },
+            { ssh_get_fd (slot->session), POLLIN, 0 }
+          };
+          if (!moved)
+            poll (fds, 2, 100);
+        }
       if (!moved && !ssh_channel_is_open (channel)) break;
     }
 
@@ -3914,12 +3943,15 @@ static int connect_cmd (WORD_LIST *args)
   int cm_mode = -1;   /* -1 unset, 0 no, 1 yes, 2 auto */
   int openssh = 0;
   int libssh = 0;
+  int native = 0;     /* the unencrypted protocol of old versions */
   int forward_agent = 0;
   const char *env_transport = getenv ("BASHSSH_TRANSPORT");
   if (env_transport && (!strcmp (env_transport, "openssh") || !strcmp (env_transport, "ssh")))
     openssh = 1;
   if (env_transport && (!strcmp (env_transport, "libssh") || !strcmp (env_transport, "encrypted")))
     libssh = 1;
+  if (env_transport && !strcmp (env_transport, "native"))
+    native = 1;
   while ((w = next_word (&args)))
     {
       if (!strcmp (w, "-h") && args) var = next_word (&args);
@@ -3944,18 +3976,19 @@ static int connect_cmd (WORD_LIST *args)
         }
       else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args)
         { jump = next_word (&args); libssh = 1; openssh = 0; }
-      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) openssh = 1;
+      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) { openssh = 1; native = 0; }
       else if (!strcmp (w, "--encrypted") || !strcmp (w, "--libssh"))
         { libssh = 1; openssh = 0; }
       else if (!strcmp (w, "-A") || !strcmp (w, "--forward-agent"))
         { forward_agent = 1; libssh = 1; openssh = 0; }
       else if (!strcmp (w, "--native"))
-        { openssh = 0; libssh = 0; }
+        { native = 1; openssh = 0; libssh = 0; }
       else if (!strcmp (w, "--help"))
         {
           puts ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [-J [user@]jump[:port]] [-A|--forward-agent] [--native|--encrypted|--openssh] [-h VAR]");
           puts ("  -J [user@]jump[:port] proxies the (encrypted) connection through a jump host");
-          puts ("  --encrypted uses the vendored libssh client transport");
+          puts ("  --encrypted speaks ssh; this is the default");
+          puts ("  --native speaks the protocol of old versions, without encryption or login");
           puts ("  -A, --forward-agent requests SSH agent forwarding on exec channels");
           puts ("  -F CONFIG resolves HOST as an ssh_config alias (libssh path; else ~/.ssh/config)");
           puts ("  -S CTLPATH, -o ControlMaster=auto|yes|no, -o ControlPath=P route through a live");
@@ -3965,6 +3998,9 @@ static int connect_cmd (WORD_LIST *args)
       else if (!host) host = w;
     }
   if (!host) { builtin_error ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [--encrypted|--openssh|--native] [-h VAR]"); return EX_USAGE; }
+
+  if (!openssh && !native)
+    libssh = 1;
 
   /* F06 item 6b: resolve HOST as an ssh_config alias on the libssh path. CLI
      args win; the file fills only what the CLI left unset. The openssh
@@ -4902,6 +4938,7 @@ char *ssh_doc[] = {
   "The words below select the older form of bash-os; a host of such a name",
   "can be written as USER@HOST.",
   "connect HOST [-p PORT] [-l USER] [-i KEY] [--native|--encrypted|--openssh] [-h VAR]",
+  "  (ssh is spoken unless --native asks for the old protocol without encryption)",
   "  (with no -i, the usual keys under ~/.ssh are tried, in ssh's order)",
   "connect HOST ... [-A|--forward-agent]  request agent forwarding on encrypted exec channels",
   "keyscan HOST [-p PORT] [-t TYPES] [-T TIMEOUT] [-H]",

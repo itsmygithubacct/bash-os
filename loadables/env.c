@@ -39,6 +39,7 @@
 #include "child-wait.h"
 #include "shim-prog-name.h"
 #include "gnu-quote.h"
+#include "signal-names.h"
 #include "trap.h"   /* signal_is_trapped / signal_is_hard_ignored */
 #include "bos-gnu-help.h"
 
@@ -80,89 +81,21 @@ struct bashenv_sig_action {
     bashenv_sig_action_t action;
 };
 
-struct bashenv_sig_name {
-    const char *name;
-    int signo;
-};
+/* Every signal and 0 (all of them) once for each of the three actions. */
+enum { BASHENV_SIG_ACTIONS = 3 * NSIG };
 
-static const struct bashenv_sig_name bashenv_sig_names[] = {
-#ifdef SIGHUP
-    { "HUP", SIGHUP },
-#endif
-#ifdef SIGINT
-    { "INT", SIGINT },
-#endif
-#ifdef SIGQUIT
-    { "QUIT", SIGQUIT },
-#endif
-#ifdef SIGILL
-    { "ILL", SIGILL },
-#endif
-#ifdef SIGABRT
-    { "ABRT", SIGABRT },
-#endif
-#ifdef SIGFPE
-    { "FPE", SIGFPE },
-#endif
-#ifdef SIGKILL
-    { "KILL", SIGKILL },
-#endif
-#ifdef SIGSEGV
-    { "SEGV", SIGSEGV },
-#endif
-#ifdef SIGPIPE
-    { "PIPE", SIGPIPE },
-#endif
-#ifdef SIGALRM
-    { "ALRM", SIGALRM },
-#endif
-#ifdef SIGTERM
-    { "TERM", SIGTERM },
-#endif
-#ifdef SIGUSR1
-    { "USR1", SIGUSR1 },
-#endif
-#ifdef SIGUSR2
-    { "USR2", SIGUSR2 },
-#endif
-#ifdef SIGCHLD
-    { "CHLD", SIGCHLD },
-#endif
-#ifdef SIGCONT
-    { "CONT", SIGCONT },
-#endif
-#ifdef SIGSTOP
-    { "STOP", SIGSTOP },
-#endif
-#ifdef SIGTSTP
-    { "TSTP", SIGTSTP },
-#endif
-#ifdef SIGTTIN
-    { "TTIN", SIGTTIN },
-#endif
-#ifdef SIGTTOU
-    { "TTOU", SIGTTOU },
-#endif
-};
-
-static int
-bashenv_parse_signal (const char *s)
+/* The same action on the same signal counts where it is named last. */
+static void
+bashenv_add_signal_action (struct bashenv_sig_action *actions, int *n_actions,
+                           bashenv_sig_action_t action, int signo)
 {
-    if (!s || !*s)
-        return -1;
-
-    char *end = NULL;
-    errno = 0;
-    long n = strtol (s, &end, 10);
-    if (end && *end == '\0' && errno == 0 && n > 0 && n < NSIG)
-        return (int) n;
-
-    if (!strncasecmp (s, "SIG", 3))
-        s += 3;
-    for (size_t i = 0; i < sizeof bashenv_sig_names / sizeof bashenv_sig_names[0]; i++)
-        if (!strcasecmp (s, bashenv_sig_names[i].name))
-            return bashenv_sig_names[i].signo;
-    return -1;
+    int keep = 0;
+    for (int i = 0; i < *n_actions; i++)
+        if (actions[i].signo != signo || actions[i].action != action)
+            actions[keep++] = actions[i];
+    actions[keep].signo = signo;
+    actions[keep].action = action;
+    *n_actions = keep + 1;
 }
 
 static int
@@ -178,13 +111,7 @@ bashenv_record_signal_action (struct bashenv_sig_action *actions, int *n_actions
         /* No =SIG: every signal (coreutils' --default-signal etc. with the
            optional argument left out). Signal number 0 stands for "all" and
            is expanded, in command-line order, when the actions are applied. */
-        if (*n_actions >= 32) {
-            builtin_error ("too many signal options");
-            return BASHENV_USAGE_ERR;
-        }
-        actions[*n_actions].signo = 0;
-        actions[*n_actions].action = action;
-        (*n_actions)++;
+        bashenv_add_signal_action (actions, n_actions, action, 0);
         return EXECUTION_SUCCESS;
     }
 
@@ -203,19 +130,13 @@ bashenv_record_signal_action (struct bashenv_sig_action *actions, int *n_actions
             }
             memcpy (buf, p, len);
             buf[len] = '\0';
-            int signo = bashenv_parse_signal (buf);
-            if (signo < 0) {
+            int signo = bos_signal_coreutils (buf);
+            if (signo <= 0) {
                 builtin_error ("%s: invalid signal", bos_q (buf));
                 bos_shim_try_help ("env");
                 return BASHENV_USAGE_ERR;
             }
-            if (*n_actions >= 32) {
-                builtin_error ("too many signal options");
-                return BASHENV_USAGE_ERR;
-            }
-            actions[*n_actions].signo = signo;
-            actions[*n_actions].action = action;
-            (*n_actions)++;
+            bashenv_add_signal_action (actions, n_actions, action, signo);
         }
         if (!comma)
             break;
@@ -295,13 +216,30 @@ bashenv_apply_child_signal_actions (const struct bashenv_sig_action *actions, in
         }
         sigaddset (&set, actions[i].signo);
         if (actions[i].action == BASHENV_SIG_BLOCK) {
+            /* The C library leaves its own signals out without a word. */
+            if (!sigismember (&set, actions[i].signo)) {
+                fprintf (stderr, "env: failed to block signal %d: %s\n",
+                         actions[i].signo, strerror (EINVAL));
+                fflush (stderr);
+                _exit (125);
+            }
             sigprocmask (SIG_BLOCK, &set, NULL);
         } else {
             struct sigaction sa;
-            memset (&sa, 0, sizeof sa);
-            sa.sa_handler = actions[i].action == BASHENV_SIG_IGNORE ? SIG_IGN : SIG_DFL;
-            sigemptyset (&sa.sa_mask);
-            sigaction (actions[i].signo, &sa, NULL);
+            const char *step = sigaction (actions[i].signo, NULL, &sa) ? "get" : NULL;
+            if (!step) {
+                sa.sa_handler = actions[i].action == BASHENV_SIG_IGNORE ? SIG_IGN : SIG_DFL;
+                sa.sa_flags = 0;
+                sigemptyset (&sa.sa_mask);
+                if (sigaction (actions[i].signo, &sa, NULL))
+                    step = "set";
+            }
+            if (step) {
+                fprintf (stderr, "env: failed to %s signal action for signal %d: %s\n",
+                         step, actions[i].signo, strerror (errno));
+                fflush (stderr);
+                _exit (125);
+            }
             if (actions[i].action == BASHENV_SIG_DEFAULT)
                 sigprocmask (SIG_UNBLOCK, &set, NULL);
         }
@@ -554,9 +492,8 @@ bashenv_list_signals (void)
         int blocked = sigismember (&mask, sig) == 1;
         int ignored = action.sa_handler == SIG_IGN;
         if (!blocked && !ignored) continue;
-        const char *name = signal_name (sig);
-        if (strncmp (name, "SIG", 3) == 0) name += 3;
-        fprintf (stderr, "%-10s (%2d): %s%s%s\n", name, sig,
+        char room[24];
+        fprintf (stderr, "%-10s (%2d): %s%s%s\n", bos_signal_label (sig, room, sizeof room), sig,
                  blocked ? "BLOCK" : "", blocked && ignored ? "," : "",
                  ignored ? "IGNORE" : "");
     }
@@ -581,7 +518,7 @@ env_builtin (WORD_LIST *list)
     int split_argc = 0;
     int options_done = 0;
     int operands_started = 0;
-    struct bashenv_sig_action sig_actions[32];
+    struct bashenv_sig_action sig_actions[BASHENV_SIG_ACTIONS];
     int n_sig_actions = 0;
 
     while (list) {

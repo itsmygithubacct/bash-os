@@ -9,8 +9,8 @@ A pattern or one of `-u/-U/-G/-P/-g/-s` is required; `-n` or `-o` alone
 is a usage error.
 
 Conventional signal names such as `-TERM` and `-USR1`, case-insensitive `SIG`
-prefixes, numeric signals and signal zero are supported. Default delivery is
-TERM. Whole signal names take precedence
+prefixes, `RTMIN+N`, numeric signals and signal zero are supported, also with
+`--signal`. Default delivery is TERM. Whole signal names take precedence
 over selectors and grouped short options, including `-USR1`, `-URG`, `-PIPE`
 and `-PWR`. Grouped `-cfx` and selectors after flags (`-cfP77`, `-cfu USER`)
 use the same validation as separate options. Pgrep-only listing and inversion
@@ -65,8 +65,7 @@ external speedup comparison.
 
 The supported software scope does not include every procps option: terminal,
 namespace, pidfile, cgroup, environment, thread,
-run-state, `--signal`, real-time signal names and queued-signal options are
-outside this implementation. Real-time signals can be specified numerically. UID/GID
+run-state and queued-signal options are outside this implementation. UID/GID
 permission errors are injected rather than requiring privileged account changes.
 The walker reads a changing procfs snapshot and uses `kill(pid, sig)`; it cannot
 eliminate PID reuse between reading a process record and delivery.

@@ -248,6 +248,9 @@ printf 'not mail at all\n' > bad2.mbox
 git am bad2.mbox 2>/dev/null || git am --abort 2>/dev/null || true
 rm -f bad.mbox bad2.mbox
 rm -f round.diff
+# The renames from above are only in the index, and what follows wants the
+# names of the last commit. Changing branches would keep them.
+git reset -q --hard
 # And mail read back into a branch of its own.
 git checkout -q -b mailed HEAD~1 2>/dev/null && {
   git am mail.mbox 2>/dev/null || git am --abort || true
@@ -278,10 +281,10 @@ git config --add many.things two
 git config --get-all many.things
 git config --unset-all many.things
 git config --remove-section many 2>/dev/null || true
-# What was moved away further up goes back; the long file then has a history
-# of two renames to follow.
+# The long file goes and comes back, so that there are two renames to follow.
+git mv long.txt nest/renamed-long.txt
+git commit -q -m 'the long file is elsewhere'
 git mv nest/renamed-long.txt long.txt
-mkdir -p nest/deeper && git mv other-deeper/file.txt nest/deeper/file.txt
 git commit -q -m 'the long file is back'
 git log --oneline --follow long.txt > /dev/null
 git log --follow --stat -1 long.txt > /dev/null
@@ -840,6 +843,28 @@ GIT_COMMITTER_NAME='Sanitize Committer' GIT_COMMITTER_EMAIL=committer@bash-os.te
 GIT_COMMITTER_DATE='1750000100 +0000' \
   "$target" --noprofile --norc -c "cd '$repo' && . '$d/scenario.sh'" > "$d/out" 2> "$d/err" \
   || { tail -5 "$d/out"; cat "$d/err" >&2; echo 'git-sanitize: the scenario stopped early'; exit 1; }
+
+# The options of diff and the forms of history, each in a repository of its own.
+# These have complaints that are meant, so only the sanitizer is asked.
+for name in diff-options diff-unmerged diff-files-unmerged diff-colors \
+            diff-merges diff-ranges \
+            log-decorations abbrev-shallow log-graph log-order log-reflog \
+            log-cherry log-lines log-paths log-show diff-three-sides; do
+  mkdir "$d/$name"
+  ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  LD_PRELOAD=$("$CC" -print-file-name=libasan.so) \
+  GIT_CONFIG_NOSYSTEM=1 HOME="$d" LC_ALL=C TZ=UTC \
+  GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@bash-os.test \
+  GIT_COMMITTER_NAME=c GIT_COMMITTER_EMAIL=c@bash-os.test \
+    "$target" --noprofile --norc -c "enable -f '$d/git.so' git && cd '$d/$name' &&
+      . '$HERE/tests/git/$name.sh'" > "$d/$name.out" 2>&1 &
+done
+wait
+for out in "$d"/*-*.out; do
+  grep -aE 'runtime error|AddressSanitizer|cannot open shared' "$out" >> "$d/err" || true
+  (( $(wc -l < "$out") > 40 )) || echo "runtime error: too little from $out" >> "$d/err"
+done
 
 if grep -qE 'runtime error|AddressSanitizer|LeakSanitizer' "$d/err"; then
   cat "$d/err"

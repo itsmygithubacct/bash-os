@@ -2072,7 +2072,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C\necho a > f\ntar -cf a.tar f\nfor more in 0 5000 60000; do\n  for args in '-tvf -' '-xOf -' '-tf - f' '-tf - --occurrence=1 f' '-tf - -i' '-tf - -b1' '-tf - -b3' '-tf - -b40' '-tf - --totals' '-df -'; do\n    echo \"## $more $args\"\n    { cat a.tar; head -c $more /dev/zero; } | { tar $args > /dev/null 2>&1 && echo 0 || echo $?; wc -c; }\n  done\ndone"
+      "script": "export LC_ALL=C\necho a > f; touch -d @1600000000 f\ntar -cf a.tar f\nfor more in 0 5000 60000; do\n  for args in '-tvf -' '-xOf -' '-tf - f' '-tf - --occurrence=1 f' '-tf - -i' '-tf - -b1' '-tf - -b3' '-tf - -b40' '-tf - --totals' '-df -'; do\n    echo \"## $more $args\"\n    { cat a.tar; head -c $more /dev/zero; } | { tar $args > /dev/null 2>&1 && echo 0 || echo $?; wc -c; }\n  done\ndone\nrm -f f a.tar\n"
     }
   ]
 }

@@ -248,7 +248,7 @@ git_ref_atom_read (struct git_refs *refs, const char *text, size_t len,
         break;
     case 'o':
         if (!arg) return 0;
-        if (!strcmp (arg, "short")) { atom->form = 's'; atom->count = 7; return 0; }
+        if (!strcmp (arg, "short")) { atom->form = 's'; atom->count = GIT_ABBREV; return 0; }
         if (!strncmp (arg, "short=", 6)) {
             char *end;
             long n = strtol (arg + 6, &end, 10);
@@ -1936,7 +1936,7 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
         }
     } else {
         if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return -1;
-        git_abbrev (ctx, id, 7, shown, 41);
+        git_abbrev (ctx, id, GIT_ABBREV, shown, 41);
     }
     if (!remote) git_branch_settings (ctx, name, NULL, 0);
     if (!quiet) printf ("Deleted %s %s (was %s).\n", kind, name, shown);
@@ -2188,7 +2188,7 @@ git_branch_nowhere (git_context *ctx, struct git_state *state, char *out, size_t
         if (strlen (name) == 40 && strspn (name, "0123456789abcdef") == 40) {
             char id[41];
             snprintf (id, sizeof id, "%s", name);
-            git_abbrev (ctx, id, 7, name, sizeof name);
+            git_abbrev (ctx, id, GIT_ABBREV, name, sizeof name);
         }
         snprintf (out, size, "(no branch, bisect started on %s)", name);
         return;
@@ -2332,7 +2332,7 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
     int words = git_words (args), n = 0, status = 0, no_more = 0;
     const char *names[words + 2], *upstream = NULL;
     names[0] = names[1] = NULL;
-    int verbose = 0, list = 0, quiet = 0, force = 0, remotes = 0, abbrev = 7;
+    int verbose = 0, list = 0, quiet = 0, force = 0, remotes = 0, abbrev = GIT_ABBREV;
     int delete = 0, move = 0, copy = 0, show = 0, unset = 0, describe = 0;
     int track = GIT_TRACK_SETTING, submodules = 0;
     struct git_columns columns = { -1, 0, 0 };
@@ -2389,7 +2389,7 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
         else if (IS ("", "--create-reflog") || IS ("", "--no-create-reflog")) ;
         else if (IS ("", "--recurse-submodules")) submodules = 1;
         else if (IS ("", "--no-recurse-submodules")) submodules = 0;
-        else if (IS ("", "--abbrev")) abbrev = 7;
+        else if (IS ("", "--abbrev")) abbrev = GIT_ABBREV;
         else if (IS ("", "--no-abbrev")) abbrev = 0;
         else if (!strncmp (w, "--abbrev=", 9)) {
             char *end;
@@ -2674,7 +2674,7 @@ git_tag_delete (git_context *ctx, const char *const *names, int n)
             continue;
         }
         if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return 1;
-        git_abbrev (ctx, id, 7, shown, sizeof shown);
+        git_abbrev (ctx, id, GIT_ABBREV, shown, sizeof shown);
         printf ("Deleted tag '%s' (was %s)\n", names[i], shown);
     }
     return status;
@@ -2687,7 +2687,7 @@ git_tag_logged (git_context *ctx, const char *id, char *out, size_t size)
     char shown[41], when[64], subject[4096];
     enum bgit_type type = BGIT_UNKNOWN;
     struct git_commit commit;
-    git_abbrev (ctx, id, 7, shown, sizeof shown);
+    git_abbrev (ctx, id, GIT_ABBREV, shown, sizeof shown);
     if (bgit_object_type (&ctx->odb, id, &type) == 0 && type == BGIT_COMMIT &&
         git_commit_read (ctx, id, &commit) == 0) {
         git_subject (&commit, subject, sizeof subject);
@@ -2907,7 +2907,7 @@ git_cmd_tag (git_context *ctx, WORD_LIST *args)
     }
     if (bgit_ref_update (&ctx->repo, ref, id, NULL, message) < 0) status = GIT_EXIT_FATAL;
     else if (replaced && strcmp (existing, id)) {
-        git_abbrev (ctx, existing, 7, shown, sizeof shown);
+        git_abbrev (ctx, existing, GIT_ABBREV, shown, sizeof shown);
         printf ("Updated tag '%s' (was %s)\n", name, shown);
     }
 done:

@@ -995,6 +995,7 @@ SSH_PACKET_CALLBACK(ssh_packet_userauth_request)
 
         // has a valid signature ?
         if (has_sign) {
+            bool untouched = false;
             ssh_string sig_blob = NULL;
             ssh_buffer digest = NULL;
 
@@ -1050,6 +1051,13 @@ SSH_PACKET_CALLBACK(ssh_packet_userauth_request)
                                                   ssh_buffer_get_len(digest));
                 }
             }
+            /* bash-os: a security key signs whether or not somebody has
+             * touched it, and says which in its flags. */
+            if (rc == SSH_OK &&
+                is_sk_key_type(ssh_key_type(msg->auth_request.pubkey)) &&
+                !(sig->sk_flags & SSH_SK_USER_PRESENCE_REQD)) {
+                untouched = true;
+            }
             SSH_STRING_FREE(sig_blob);
             SSH_BUFFER_FREE(digest);
             ssh_signature_free(sig);
@@ -1099,7 +1107,14 @@ SSH_PACKET_CALLBACK(ssh_packet_userauth_request)
                 ssh_key_free(server_key);
             }
 
-            msg->auth_request.signature_state = SSH_PUBLICKEY_STATE_VALID;
+            if (untouched) {
+                /* An answer like any refusal, so that the client can go on
+                 * with its next key. */
+                SSH_LOG(SSH_LOG_PACKET, "The security key was not touched");
+                msg->auth_request.signature_state = SSH_PUBLICKEY_STATE_WRONG;
+            } else {
+                msg->auth_request.signature_state = SSH_PUBLICKEY_STATE_VALID;
+            }
         }
 
         SAFE_FREE(method);

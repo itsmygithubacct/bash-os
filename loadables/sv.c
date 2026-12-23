@@ -594,18 +594,34 @@ bsv_restart_prepare (const struct bsv_restart_policy *rp, int st,
   return 1;
 }
 
+/* Whether the service is to stop: `sv down` leaves the file DOWN, and the
+   supervisor itself may have been told to end. */
+static int
+bsv_stop_wanted (const char *down)
+{
+  return bsv_stop || access (down, F_OK) == 0;
+}
+
+/* Wait before the next start, but not longer than the service is wanted. */
+static void
+bsv_pause (int seconds, const char *down)
+{
+  for (long i = 0; i < seconds * 10L && !bsv_stop_wanted (down); i++)
+    usleep (100000);
+}
+
 static void
 bsv_restart_sleep (const struct bsv_restart_policy *rp, int *backoff,
-                   time_t started)
+                   time_t started, const char *down)
 {
   if (time (NULL) - started >= 60)
     *backoff = 1;
   if (rp->delay >= 0)
     {
-      sleep ((unsigned int) rp->delay);
+      bsv_pause (rp->delay, down);
       return;
     }
-  sleep ((unsigned int) *backoff);
+  bsv_pause (*backoff, down);
   if (*backoff < 60)
     *backoff *= 2;
 }
@@ -1414,7 +1430,21 @@ bsv_fork_service_logged (const char *name, const char *run_script,
       fcntl (pfd[0], F_SETFD, FD_CLOEXEC);
       fcntl (pfd[1], F_SETFD, FD_CLOEXEC);
     }
+  /* A TERM that comes before the program runs has to end the new process, not
+     to be taken by the handler it has from the supervisor. */
+  sigset_t held, before;
+  sigemptyset (&held);
+  sigaddset (&held, SIGTERM);
+  sigaddset (&held, SIGINT);
+  sigprocmask (SIG_BLOCK, &held, &before);
   pid_t pid = fork ();
+  if (pid != 0)
+    {
+      int saved = errno;
+      if (pid > 0) setpgid (pid, pid);
+      sigprocmask (SIG_SETMASK, &before, NULL);
+      errno = saved;
+    }
   if (pid < 0)
     {
       if (pfd[0] >= 0) close (pfd[0]);
@@ -1424,6 +1454,9 @@ bsv_fork_service_logged (const char *name, const char *run_script,
     }
   if (pid == 0)
     {
+      setpgid (0, 0);
+      signal (SIGTERM, SIG_DFL);
+      signal (SIGINT, SIG_DFL);
       sigset_t empty_mask;
       sigemptyset (&empty_mask);
       sigprocmask (SIG_SETMASK, &empty_mask, NULL);
@@ -1441,7 +1474,6 @@ bsv_fork_service_logged (const char *name, const char *run_script,
           dup2 (*log_fd, STDERR_FILENO);
           if (*log_fd > STDERR_FILENO) close (*log_fd);
         }
-      setpgid (0, 0);
       bsv_exec_service (name, run_script, ns_flags, run_user, caps_drop,
                         notify_socket);
     }
@@ -1499,8 +1531,9 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
 {
   struct timespec start, now;
   clock_gettime (CLOCK_MONOTONIC, &start);
-  kill (-pid, SIGTERM);
-  kill (pid, SIGTERM);
+  /* Once only: many programs take a second one as an order to give up what
+     they are doing to end in order. The group may not be there yet. */
+  if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
   while (1)
     {
       if (rfd >= 0) bsv_drain_log_pipe_once (rfd, lfd, line_start, log_error);
@@ -1594,7 +1627,8 @@ bsv_run_readiness_probe (const char *name,
                          const char *logfile,
                          const struct bsv_log_policy *policy,
                          int svc_rfd, int svc_lfd,
-                         int *svc_line_start, int *svc_log_error)
+                         int *svc_line_start, int *svc_log_error,
+                         const char *down)
 {
   int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
   int st = 0;
@@ -1645,7 +1679,8 @@ bsv_run_readiness_probe (const char *name,
             }
           return EXECUTION_FAILURE;
         }
-      if (time (NULL) >= deadline)
+      int unwanted = bsv_stop_wanted (down);
+      if (unwanted || time (NULL) >= deadline)
         {
           kill (w, SIGTERM);
           usleep (100000);
@@ -1656,6 +1691,15 @@ bsv_run_readiness_probe (const char *name,
             }
           if (pipe_read >= 0)
             bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+          if (unwanted)
+            {
+              if (pipe_read >= 0)
+                {
+                  close (pipe_read);
+                  close (log_fd);
+                }
+              return EXECUTION_FAILURE;
+            }
           bsv_writef (transition, "readiness-failed timeout\n");
           bsv_writef (status, "readiness-failed timeout pid=%ld\n",
                       (long) svc_pid);
@@ -2190,7 +2234,8 @@ bsv_supervise (const char *name)
   bsv_path (spidfile, sizeof spidfile, bsv_run_dir, name, "super-pid");
   bsv_path (down, sizeof down, bsv_run_dir, name, "down");
   bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL);
-  unlink (down);
+  /* DOWN stays if it is there: sv up took the old one away, so this one is from
+     an sv down that came right after it. */
   if (bsv_path (restart_file, sizeof restart_file, bsv_run_dir, name, "nrestarts") < 0)
     _exit (111);
   bsv_writef (spidfile, "%ld\n", (long) getpid ());
@@ -2204,6 +2249,12 @@ bsv_supervise (const char *name)
 
   while (!bsv_stop)
     {
+      if (bsv_stop_wanted (down))
+        {
+          bsv_writef (transition, "down\n");
+          bsv_writef (status, "down\n");
+          break;
+        }
       time_t started = time (NULL);
       if (bsv_parse_run_directives (run_script, ns_flags, sizeof ns_flags,
                                     run_user, sizeof run_user,
@@ -2218,7 +2269,7 @@ bsv_supervise (const char *name)
         {
           bsv_writef (transition, "exited rc=2\n");
           bsv_writef (status, "exited rc=2\n");
-          sleep (backoff);
+          bsv_pause (backoff, down);
           if (backoff < 60) backoff *= 2;
           continue;
         }
@@ -2243,7 +2294,7 @@ bsv_supervise (const char *name)
               bsv_log_notice (name, &log_policy,
                               "sv: readiness failed: notify bind: %s\n",
                               strerror (errno));
-              sleep (backoff);
+              bsv_pause (backoff, down);
               if (backoff < 60) backoff *= 2;
               continue;
             }
@@ -2261,7 +2312,7 @@ bsv_supervise (const char *name)
         {
           bsv_writef (status, "failed fork errno=%d\n", errno);
           if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-          sleep (backoff);
+          bsv_pause (backoff, down);
           if (backoff < 60) backoff *= 2;
           continue;
         }
@@ -2310,7 +2361,7 @@ bsv_supervise (const char *name)
                                                 &restart_window_count);
           if (restart_rc <= 0)
             break;
-          bsv_restart_sleep (&restart_policy, &backoff, started);
+          bsv_restart_sleep (&restart_policy, &backoff, started, down);
           continue;
         }
       if (first < 0 && errno == ECHILD)
@@ -2323,7 +2374,7 @@ bsv_supervise (const char *name)
             }
           bsv_writef (transition, "exited wait-lost\n");
           bsv_writef (status, "exited wait-lost\n");
-          bsv_restart_sleep (&restart_policy, &backoff, started);
+          bsv_restart_sleep (&restart_policy, &backoff, started, down);
           continue;
         }
       bsv_writef (transition, "running pid=%ld\n", (long) pid);
@@ -2332,7 +2383,7 @@ bsv_supervise (const char *name)
                        ready_policy.mode == BSV_READY_COMMAND))
         bsv_run_readiness_probe (name, &ready_policy, pid, status, transition,
                                  logfile, &log_policy, pipe_read, log_fd,
-                                 &line_start, &log_error);
+                                 &line_start, &log_error, down);
       time_t notify_deadline = 0;
       if (notify_mode)
         {
@@ -2340,6 +2391,7 @@ bsv_supervise (const char *name)
           bsv_writef (transition, "readiness-checking\n");
           notify_deadline = time (NULL) + ready_policy.timeout;
         }
+      int ended = 0;
       while (!bsv_stop)
         {
           if (pipe_read >= 0)
@@ -2365,15 +2417,12 @@ bsv_supervise (const char *name)
                 }
             }
           pid_t w = waitpid (pid, &st, WNOHANG);
-          if (w == pid) break;
+          if (w == pid) { ended = 1; break; }
           if (access (down, F_OK) == 0)
-            {
-              bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error);
-              break;
-            }
+            break;
           bsv_log_wait (pipe_read);
         }
-      if (bsv_stop)
+      if (!ended)
         bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error);
       if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
       if (pipe_read >= 0)
@@ -2414,7 +2463,7 @@ bsv_supervise (const char *name)
                                             &restart_window_count);
       if (restart_rc <= 0)
         break;
-      bsv_restart_sleep (&restart_policy, &backoff, started);
+      bsv_restart_sleep (&restart_policy, &backoff, started, down);
     }
   unlink (pidfile);
   unlink (spidfile);
@@ -2697,7 +2746,13 @@ bsv_down (const char *name)
       bsv_writef (p, "down\n") < 0)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, "pid");
+  /* Its supervisor sees the file and sends TERM. Another one from here would be
+     the second; it is only for a service that has lost its supervisor. */
+  pid_t super;
+  char sp[512];
   if (bsv_read_pid (p, &pid) == 0 &&
+      !(bsv_path (sp, sizeof sp, bsv_run_dir, name, "super-pid") == 0 &&
+        bsv_read_pid (sp, &super) == 0 && bsv_notify_pid_ok (pid, super)) &&
       kill (-pid, SIGTERM) < 0 && kill (pid, SIGTERM) < 0 && errno != ESRCH)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   printf ("%s: down\n", name);
@@ -3118,6 +3173,8 @@ bsv_stop_enabled_ordered (void)
                    "stopping all services unordered\n");
           for (int k = 0; k < nsvcs; k++)
             bsv_down (svcs[k].name);
+          for (int k = 0; k < nsvcs; k++)
+            bsv_wait_stopped (svcs[k].name);
           return EXECUTION_SUCCESS;
         }
     }
@@ -3133,6 +3190,9 @@ bsv_stop_enabled_ordered (void)
   for (int i = 0; i < nsvcs; i++)
     if (svcs[i].disabled)
       bsv_down (svcs[i].name);
+  for (int i = 0; i < nsvcs; i++)
+    if (svcs[i].disabled)
+      bsv_wait_stopped (svcs[i].name);
   return EXECUTION_SUCCESS;
 }
 

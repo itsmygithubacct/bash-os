@@ -1,11 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* sshd.c - Phase 3 Stage 20 native command-stream server.
+/* sshd.c - ssh server.
  *
- * This accepts the framed ssh protocol implemented by ssh.c and
- * executes remote commands, shells, forwarding, and SFTP requests. It is
- * deliberately loopback-oriented by default: wrappers bind 127.0.0.1 unless
- * the operator supplies an explicit listen address. OpenSSH-compatible
- * encrypted transport is provided by the vendored libssh server path.
+ * It serves commands, shells, forwarding and SFTP over the SSH protocol, by
+ * way of the vendored libssh, and only to those who log in. There is no other
+ * protocol. It listens on 127.0.0.1 unless told otherwise.
  */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
@@ -195,7 +193,7 @@ static volatile sig_atomic_t reload_server;
  * sliding window. When the count reaches --auth-fail-max within
  * --auth-fail-window-sec, the peer enters a cooldown of
  * --auth-fail-cooldown-sec during which new connections from that
- * IP are accepted+closed without entering handle_client. A
+ * IP are accepted+closed before the SSH handshake. A
  * successful handshake clears the counter (the reset/allow path).
  * The table is bounded; when full, the least-recently-active entry
  * is evicted FIFO-style.
@@ -205,7 +203,7 @@ static volatile sig_atomic_t reload_server;
  * Capture is loopback-by-default (per the file docstring) so "per-IP"
  * is mostly per-source-IP for whichever loopback / LAN clients reach
  * the listener. */
-#define BSSHD_FAIL_TBL_MAX 16
+#define BSSHD_FAIL_TBL_MAX 1024
 static struct {
   char ip[48];          /* INET6_ADDRSTRLEN=46 + slack */
   int fails;
@@ -215,9 +213,24 @@ static struct {
 } bsshd_fail_tbl[BSSHD_FAIL_TBL_MAX];
 static size_t bsshd_fail_n;
 
+/* An IPv4 client of a server that listens on :: has an address like
+   ::ffff:192.0.2.1. Everything here is told the IPv4 address. */
+static int
+bsshd_mapped_address (const struct sockaddr_storage *sa, struct in_addr *v4)
+{
+  const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) sa;
+  if (sa->ss_family != AF_INET6 || !IN6_IS_ADDR_V4MAPPED (&a->sin6_addr))
+    return 0;
+  memcpy (v4, a->sin6_addr.s6_addr + 12, sizeof *v4);
+  return 1;
+}
+
 static int bsshd_peer_to_str (const struct sockaddr_storage *sa,
                               char *out, size_t outsz)
 {
+  struct in_addr v4;
+  if (bsshd_mapped_address (sa, &v4))
+    return inet_ntop (AF_INET, &v4, out, outsz) ? 0 : -1;
   if (sa->ss_family == AF_INET) {
     const struct sockaddr_in *a = (const struct sockaddr_in *) sa;
     return inet_ntop (AF_INET, &a->sin_addr, out, outsz) ? 0 : -1;
@@ -653,11 +666,60 @@ static void bsshd_unlink_pidfile (void)
   unlink (path);
 }
 
-static void bsshd_reap_children (void)
+/* The connections that are being served, each by a child, and from where. */
+enum { BSSHD_REFUSED = 77, BSSHD_NOT_TRIED };  /* status without a login */
+static volatile sig_atomic_t g_refused;        /* was there an attempt? */
+static struct bsshd_served { pid_t pid; char ip[48]; } *g_served;
+static size_t g_n_served, g_max_served;
+
+static void
+bsshd_note_child (pid_t pid, const char *ip)
 {
-  int st;
-  while (waitpid (-1, &st, WNOHANG) > 0)
-    ;
+  if (g_n_served == g_max_served)
+    {
+      size_t want = g_max_served ? 2 * g_max_served : 16;
+      struct bsshd_served *more = realloc (g_served, want * sizeof *more);
+      if (!more)
+        return;
+      g_served = more;
+      g_max_served = want;
+    }
+  g_served[g_n_served].pid = pid;
+  snprintf (g_served[g_n_served++].ip, sizeof g_served->ip, "%s", ip);
+}
+
+/* Take in the children that have ended. One whose login was refused counts
+   against its address, and a login makes up for what was before. */
+static void
+bsshd_reap_children (long window_s)
+{
+  for (size_t i = 0; i < g_n_served;)
+    {
+      int st;
+      pid_t got = waitpid (g_served[i].pid, &st, WNOHANG);
+      if (got == 0 || (got < 0 && errno == EINTR))
+        {
+          i++;
+          continue;
+        }
+      if (got > 0 && g_served[i].ip[0])
+        {
+          int slot = bsshd_peer_slot (g_served[i].ip);
+          int status = WIFEXITED (st) ? WEXITSTATUS (st) : BSSHD_NOT_TRIED;
+          if (status < BSSHD_REFUSED)
+            bsshd_peer_clear (slot);
+          else if (status == BSSHD_REFUSED)
+            bsshd_peer_record_fail (slot, window_s, time (NULL));
+        }
+      g_served[i] = g_served[--g_n_served];
+    }
+}
+
+/* Only there to end the waiting for the next connection. */
+static void
+bsshd_on_child (int sig)
+{
+  (void) sig;
 }
 
 static void bsshd_session_path (const char *id, char *path, size_t psz)
@@ -726,37 +788,6 @@ static int write_all (int fd, const void *p, size_t n)
   return 0;
 }
 
-static int read_line_fd (int fd, char *buf, size_t sz)
-{
-  size_t n = 0;
-  while (n + 1 < sz)
-    {
-      char c;
-      ssize_t r = read (fd, &c, 1);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      buf[n++] = c;
-      if (c == '\n') break;
-    }
-  buf[n] = '\0';
-  return 0;
-}
-
-static int read_exact_blob (int fd, blob *b, size_t want)
-{
-  char buf[8192];
-  while (want)
-    {
-      size_t chunk = want < sizeof buf ? want : sizeof buf;
-      ssize_t r = read (fd, buf, chunk);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      if (blob_append (b, buf, (size_t) r) < 0) return -1;
-      want -= (size_t) r;
-    }
-  return 0;
-}
-
 static int write_blob_temp (const blob *b, char *path, size_t psz)
 {
   snprintf (path, psz, "/tmp/sshd-in-XXXXXX");
@@ -787,19 +818,19 @@ static int  g_n_sessenv = 0;
    = unset (use libssh defaults). Applied at bind setup (ciphers/macs/kex) and
    per accepted session (rekey). Unknown/disallowed names → fail-closed (the run
    refuses to start). */
-static char g_ssh_ciphers[256];
-static char g_ssh_macs[256];
-static char g_ssh_kex[256];
+static char g_ssh_ciphers[1024];
+static char g_ssh_macs[1024];
+static char g_ssh_kex[1024];
 static uint64_t g_ssh_rekey_data = 0;   /* bytes; 0 = unset */
 
 /* F06 item 2: multiple HostKey directives (rotation / algorithm choice).
    libssh keeps one host key per algorithm; each is applied at bind. */
 #define BSSHD_MAX_HOSTKEYS 8
-static char g_hostkeys[BSSHD_MAX_HOSTKEYS][256];
+/* As many again for the command line. */
+static char g_hostkeys[2 * BSSHD_MAX_HOSTKEYS][1024];
 static int  g_n_hostkeys = 0;
 
-/* F06 item 6a: sshd_config security directives. Defaults match the existing
-   (un-gated) behaviour so configs without these lines are unaffected. */
+/* sshd_config security directives and their defaults. */
 static int  g_permit_root = 1;     /* 0=no, 1=yes (default), 2=prohibit-password */
 static unsigned g_authority_v2_encoding; /* explicit new protocol; zero keeps legacy behavior */
 static int g_authority_v2_qualification;
@@ -814,8 +845,8 @@ bsshd_route_latch (void)
   if (!g_authority_v2_encoding && bashos_route_present (BASHOS_ROUTE_IDENTITY_NODE))
     g_authority_v2_encoding = BASHOS_AUTH_V2_STANDARD_PHC;
 }
-static long g_max_auth_tries = 0;  /* 0 = unlimited; >0 = per-connection cap */
-static long g_login_grace_s = 0;   /* 0 = no pre-auth deadline; >0 = seconds */
+static long g_max_auth_tries = 6;  /* refused requests per connection, as OpenSSH */
+static long g_login_grace_s = 120; /* seconds until the login, 0 = for ever */
 static int  g_permit_tty = 1;      /* 0 = refuse PTY requests globally */
 static char g_banner_path[512];    /* empty = no pre-auth banner */
 
@@ -854,7 +885,7 @@ bsshd_subsystem_lookup (const char *name)
 }
 
 /* F06 server-side Match: per-connection conditional overrides.
-   `Match user PAT | address CIDR | all` gates the directives that follow.
+   `Match user LIST | address LIST | all` gates the directives that follow.
    Overrides use -1 = inherit the global baseline. Applied in the per-connection
    forked child (mutating the globals there is connection-local). v1 overrides
    PermitRootLogin/PermitTTY/AllowTcpForwarding/AllowAgentForwarding; auth-method
@@ -862,8 +893,9 @@ bsshd_subsystem_lookup (const char *name)
 #define BSSHD_MAX_MATCH 16
 struct bsshd_match_block {
   int  crit_all;
-  char crit_user[64];   /* fnmatch pattern; "" = no user criterion */
-  char crit_addr[64];   /* IP or v4 CIDR; "" = no address criterion */
+  char crit_user[1024]; /* list of patterns; "" = no user criterion */
+  char crit_addr[1024]; /* list for bsshd_address_list; "" = none */
+  unsigned seen;        /* directives that have their value, by index */
   int  ov_permit_root;  /* -1 inherit; else 0/1/2 */
   int  ov_permit_tty;   /* -1 inherit; else 0/1 */
   int  ov_allow_fwd;    /* -1 inherit; else 0/1 */
@@ -872,33 +904,144 @@ struct bsshd_match_block {
 static struct bsshd_match_block g_match[BSSHD_MAX_MATCH];
 static int g_n_match = 0;
 
-/* True if `ip` is inside `cidr` (exact match, or a.b.c.d/N IPv4 prefix; IPv6
-   exact-match only). */
+/* What AllowTcpForwarding leaves to the client: to connect from here, to
+   have a port opened here. */
+#define BSSHD_FWD_LOCAL 1
+#define BSSHD_FWD_REMOTE 2
+#define BSSHD_FWD_ALL (BSSHD_FWD_LOCAL | BSSHD_FWD_REMOTE)
+/* GatewayPorts: who can reach a port that a client has opened here. */
+static enum { BSSHD_GW_NO, BSSHD_GW_YES, BSSHD_GW_CLIENT } g_gateway_ports;
+
 static int
-bsshd_addr_in_cidr (const char *ip, const char *cidr)
+bsshd_host_pattern_match (const char *pat, const char *host)
 {
-  if (!ip || !cidr) return 0;
-  const char *slash = strchr (cidr, '/');
-  if (!slash) return strcmp (ip, cidr) == 0;          /* bare addr → exact */
-  char net[64]; size_t nl = (size_t) (slash - cidr);
-  if (nl >= sizeof net) return 0;
-  memcpy (net, cidr, nl); net[nl] = '\0';
-  int bits = atoi (slash + 1);
-  struct in_addr a, n;
-  if (inet_pton (AF_INET, ip, &a) == 1 && inet_pton (AF_INET, net, &n) == 1)
+  if (!pat || !host)
+    return 0;
+  if (*pat == '\0')
+    return *host == '\0';
+  if (*pat == '*')
     {
-      if (bits < 0 || bits > 32) return 0;
-      uint32_t mask = bits ? htonl (0xffffffffu << (32 - bits)) : 0;
-      return (a.s_addr & mask) == (n.s_addr & mask);
+      while (pat[1] == '*') pat++;
+      if (bsshd_host_pattern_match (pat + 1, host))
+        return 1;
+      return *host && bsshd_host_pattern_match (pat, host + 1);
     }
-  return 0;   /* non-v4 CIDR unsupported → no match */
+  if (*pat == '?')
+    return *host && bsshd_host_pattern_match (pat + 1, host + 1);
+  return *pat == *host && bsshd_host_pattern_match (pat + 1, host + 1);
 }
 
-/* Apply matching Match blocks' overrides to the per-connection effective config. */
+/* Read ADDRESS or ADDRESS/BITS into 16 bytes, IPv4 as ::ffff:a.b.c.d. Return
+   the number of leading bits that count, or -1: no address, or a network with
+   bits set behind its length. */
+static int
+bsshd_read_network (const char *text, unsigned char out[16])
+{
+  char addr[INET6_ADDRSTRLEN];
+  const char *slash = strchr (text, '/');
+  size_t n = slash ? (size_t) (slash - text) : strlen (text);
+  if (n >= sizeof addr) return -1;
+  memcpy (addr, text, n);
+  addr[n] = '\0';
+  int skipped = 0;
+  if (inet_pton (AF_INET, addr, out + 12) == 1)
+    {
+      memset (out, 0, 10);
+      out[10] = out[11] = 0xff;
+      skipped = 96;
+    }
+  else if (inet_pton (AF_INET6, addr, out) != 1)
+    return -1;
+  if (!slash) return 128;
+  size_t digits = strspn (slash + 1, "0123456789");
+  if (!digits || digits > 3 || slash[1 + digits]) return -1;
+  int bits = atoi (slash + 1) + skipped;
+  if (bits > 128) return -1;
+  for (int i = bits; i < 128; i++)
+    if (out[i / 8] & 0x80 >> i % 8) return -1;
+  return bits;
+}
+
+/* Compare an address with a list of addresses, networks (ADDRESS/BITS) and
+   patterns with * and ?, each with ! before it to exclude. Return 1 when it is
+   in the list, 0 when not, -1 when it is excluded, wherever that stands, and
+   -2 when something in the list is none of these: such a list is worth
+   nothing, for who can say whom it was to keep out? With IP null the list is
+   only read. */
+static int
+bsshd_address_list (const char *ip, const char *list)
+{
+  unsigned char have[16], want[16];
+  int found = 0, excluded = 0;
+  if (ip && bsshd_read_network (ip, have) != 128) return -2;
+  for (const char *p = list;; p++)
+    {
+      char one[128];
+      size_t n = 0;
+      p += strspn (p, " \t");
+      int not = *p == '!';
+      for (p += not; *p && *p != ','; p++)
+        {
+          if (n + 1 >= sizeof one) return -2;
+          one[n++] = (char) tolower ((unsigned char) *p);
+        }
+      one[n] = '\0';
+      int hit, bits = bsshd_read_network (one, want);
+      if (bits >= 0)
+        {
+          /* A wider IPv6 network holds no IPv4 client. */
+          hit = ip && (bits >= 96 || strchr (ip, ':'));
+          for (int i = 0; hit && i < bits; i++)
+            hit = !((have[i / 8] ^ want[i / 8]) & 0x80 >> i % 8);
+        }
+      else
+        {
+          const char *pat = strncmp (one, "::ffff:", 7) ? one : one + 7;
+          if (!strpbrk (pat, "*?")
+              || pat[strspn (pat, strchr (pat, ':') ? "0123456789abcdef:.*?"
+                                                    : "0123456789.*?")])
+            return -2;
+          hit = ip && bsshd_host_pattern_match (pat, ip);
+        }
+      if (hit && not) excluded = 1;
+      if (hit) found = 1;
+      if (!*p) break;
+    }
+  return excluded ? -1 : found;
+}
+
+/* The same for a list of patterns for a user's name. */
+static int
+bsshd_user_list (const char *user, const char *list)
+{
+  int found = 0;
+  for (const char *p = list;; p++)
+    {
+      char one[1024];
+      int not = *p == '!';
+      p += not;
+      size_t n = strcspn (p, ",");
+      if (n >= sizeof one) return -1;
+      memcpy (one, p, n);
+      one[n] = '\0';
+      p += n;
+      if (bsshd_host_pattern_match (one, user))
+        {
+          if (not) return -1;
+          found = 1;
+        }
+      if (!*p) break;
+    }
+  return found;
+}
+
+/* Apply matching Match blocks' overrides to the per-connection effective config.
+   Of several blocks that match, the first with a value for a setting has it. */
 static void
 bsshd_match_apply (const char *peer_ip, const char *user,
                    int *permit_root, int *permit_tty, int *allow_fwd, int *allow_agent)
 {
+  int root = -1, tty = -1, fwd = -1, agent = -1;
   for (int i = 0; i < g_n_match; i++)
     {
       struct bsshd_match_block *mb = &g_match[i];
@@ -909,17 +1052,21 @@ bsshd_match_apply (const char *peer_ip, const char *user,
         {
           matched = 1;
           if (mb->crit_user[0])
-            { if (!user || !user[0] || fnmatch (mb->crit_user, user, 0) != 0) matched = 0; }
+            { if (!user || !user[0] || bsshd_user_list (user, mb->crit_user) != 1) matched = 0; }
           if (matched && mb->crit_addr[0])
-            { if (!peer_ip || !peer_ip[0] || !bsshd_addr_in_cidr (peer_ip, mb->crit_addr)) matched = 0; }
+            { if (!peer_ip || !peer_ip[0] || bsshd_address_list (peer_ip, mb->crit_addr) != 1) matched = 0; }
           if (!mb->crit_user[0] && !mb->crit_addr[0]) matched = 0;
         }
       if (!matched) continue;
-      if (mb->ov_permit_root >= 0) *permit_root = mb->ov_permit_root;
-      if (mb->ov_permit_tty  >= 0) *permit_tty  = mb->ov_permit_tty;
-      if (mb->ov_allow_fwd   >= 0) *allow_fwd   = mb->ov_allow_fwd;
-      if (mb->ov_allow_agent >= 0) *allow_agent = mb->ov_allow_agent;
+      if (root  < 0) root  = mb->ov_permit_root;
+      if (tty   < 0) tty   = mb->ov_permit_tty;
+      if (fwd   < 0) fwd   = mb->ov_allow_fwd;
+      if (agent < 0) agent = mb->ov_allow_agent;
     }
+  if (root  >= 0) *permit_root = root;
+  if (tty   >= 0) *permit_tty  = tty;
+  if (fwd   >= 0) *allow_fwd   = fwd;
+  if (agent >= 0) *allow_agent = agent;
 }
 
 /* A portable, safe env NAME: [A-Za-z_][A-Za-z0-9_]* (no '=', no shell meta). */
@@ -992,7 +1139,10 @@ bsshd_sockaddr_ip_port (const struct sockaddr_storage *ss, char *ip, size_t iple
   else if (ss->ss_family == AF_INET6)
     {
       const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) ss;
-      if (ip && iplen)
+      struct in_addr v4;
+      if (ip && iplen && bsshd_mapped_address (ss, &v4))
+        inet_ntop (AF_INET, &v4, ip, (socklen_t) iplen);
+      else if (ip && iplen)
         inet_ntop (AF_INET6, &a->sin6_addr, ip, (socklen_t) iplen);
       if (port)
         *port = ntohs (a->sin6_port);
@@ -1022,73 +1172,104 @@ bsshd_record_ssh_connection (int fd)
   g_ssh_have_conn = 1;
 }
 
-/* Build the command child's environment as an explicit envp and exec it.
-   NB: in this static-musl bash a forked child's setenv() does NOT reach a
-   subsequent execl()/execve(environ) — the libssh exec child's USER/LOGNAME and
-   the AcceptEnv session vars were silently dropped. So we construct envp by hand
-   from the inherited environ (minus any name we override) plus the target login
-   vars (when enabled) plus the accepted session vars, and execve with it. On
-   success this never returns; on failure it returns and the caller _exit()s. */
+/* The environment of a session is made afresh. Of the daemon's own only what
+   says nothing about whoever started it is passed on: the rest may hold
+   passwords and tokens that are no business of those who log in. It is built
+   by hand, as setenv() in a forked child does not reach execve() in the
+   static build. */
 extern char **environ;
+/* The kind of terminal the client has asked for. */
+static char g_pty_term[128];
+
+static void
+bsshd_env_put (char **envp, int *n, const char *name, const char *value)
+{
+  size_t len = strlen (name);
+  char *s;
+  if (asprintf (&s, "%s=%s", name, value) < 0)
+    return;
+  for (int i = 0; i < *n; i++)
+    if (!strncmp (envp[i], s, len + 1))
+      {
+        envp[i] = s;
+        return;
+      }
+  envp[(*n)++] = s;
+  envp[*n] = NULL;
+}
+
+static char **
+bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
+                   const char *xtra_v)
+{
+  int n = 0, size = 16 + g_n_sessenv;
+  for (char **e = environ; e && *e; e++)
+    size++;
+  char **envp = calloc ((size_t) size, sizeof *envp);
+  if (!envp)
+    return NULL;
+  /* What the client sends goes before the language of the daemon and behind
+     all else. */
+  for (int i = 0; i < g_n_sessenv; i++)
+    bsshd_env_put (envp, &n, g_sessenv_name[i], g_sessenv_val[i] ? g_sessenv_val[i] : "");
+  int sent = n;
+  bsshd_env_put (envp, &n, "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+  for (char **e = environ; e && *e; e++)
+    if (!strncmp (*e, "PATH=", 5) || !strncmp (*e, "TZ=", 3)
+        || !strncmp (*e, "LANG=", 5) || !strncmp (*e, "LANGUAGE=", 9)
+        || !strncmp (*e, "LC_", 3))
+      {
+        char *name = strndup (*e, strcspn (*e, "="));
+        int known = 0;
+        for (int i = 0; name && name[0] == 'L' && i < sent; i++)
+          known |= !strncmp (envp[i], *e, strlen (name) + 1);
+        if (name && !known && (*e)[strlen (name)] == '=')
+          bsshd_env_put (envp, &n, name, *e + strlen (name) + 1);
+        free (name);
+      }
+  if (xtra_n)
+    bsshd_env_put (envp, &n, xtra_n, xtra_v ? xtra_v : "");
+  if (g_pty_term[0])
+    bsshd_env_put (envp, &n, "TERM", g_pty_term);
+  if (g_ssh_have_conn)
+    {
+      bsshd_env_put (envp, &n, "SSH_CLIENT", g_ssh_client_env);
+      bsshd_env_put (envp, &n, "SSH_CONNECTION", g_ssh_connection_env);
+    }
+  if (target && target->enabled)
+    {
+      char mail[sizeof target->user.name + 16];
+      snprintf (mail, sizeof mail, "/var/mail/%s", target->user.name);
+      bsshd_env_put (envp, &n, "USER", target->user.name);
+      bsshd_env_put (envp, &n, "LOGNAME", target->user.name);
+      bsshd_env_put (envp, &n, "HOME", target->user.home[0] ? target->user.home : "/");
+      bsshd_env_put (envp, &n, "SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
+      bsshd_env_put (envp, &n, "MAIL", mail);
+    }
+  else
+    for (char **e = environ; e && *e; e++)
+      if (!strncmp (*e, "HOME=", 5))
+        bsshd_env_put (envp, &n, "HOME", *e + 5);
+  return envp;
+}
 
 static void bsshd_exec_child (const char *shell, const char *cmd,
                               const bsshd_target_user *target,
                               const char *xtra_n, const char *xtra_v)
 {
   bsshd_session_child_signals ();
-  /* names we set explicitly (skip the inherited copies to avoid duplicates) */
-  const char *over[8 + BSSHD_MAX_SESSENV];
-  int n_over = 0;
-  int login = (target && target->enabled);
-  if (login) { over[n_over++] = "USER"; over[n_over++] = "LOGNAME";
-               over[n_over++] = "HOME"; over[n_over++] = "SHELL"; }
-  if (xtra_n) over[n_over++] = xtra_n;
-  if (g_ssh_have_conn)
-    {
-      over[n_over++] = "SSH_CLIENT";
-      over[n_over++] = "SSH_CONNECTION";
-    }
-  for (int i = 0; i < g_n_sessenv; i++) over[n_over++] = g_sessenv_name[i];
+  char **envp = bsshd_session_env (target, xtra_n, xtra_v);
+  if (!envp)
+    return;
 
-  int base = 0; for (char **e = environ; e && *e; e++) base++;
-  char **envp = calloc ((size_t) base + (size_t) n_over + 1, sizeof *envp);
-  if (!envp) return;
-  int n = 0;
-  for (char **e = environ; e && *e; e++)
-    {
-      int skip = 0;
-      for (int i = 0; i < n_over; i++)
-        { size_t kl = strlen (over[i]);
-          if (!strncmp (*e, over[i], kl) && (*e)[kl] == '=') { skip = 1; break; } }
-      if (!skip) envp[n++] = *e;
-    }
-  /* append helper: "NAME=VALUE" */
-#define BSSHD_ENVP_PUT(nm,vl) do { \
-    const char *_nm = (nm), *_vl = (vl) ? (vl) : ""; \
-    char *_s = malloc (strlen (_nm) + strlen (_vl) + 2); \
-    if (_s) { sprintf (_s, "%s=%s", _nm, _vl); envp[n++] = _s; } } while (0)
-  if (login)
-    {
-      BSSHD_ENVP_PUT ("USER", target->user.name);
-      BSSHD_ENVP_PUT ("LOGNAME", target->user.name);
-      BSSHD_ENVP_PUT ("HOME", target->user.home[0] ? target->user.home : "/");
-      BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
-    }
-  if (xtra_n) BSSHD_ENVP_PUT (xtra_n, xtra_v);
-  if (g_ssh_have_conn)
-    {
-      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
-      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
-    }
-  for (int i = 0; i < g_n_sessenv; i++)
-    BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
-#undef BSSHD_ENVP_PUT
-  envp[n] = NULL;
-
+  /* An account has the shell of its line in passwd, and no other one when
+     that does not start. */
+  int only = target && target->enabled && target->user.shell[0];
   if (cmd)
     {
       char *av0[] = { (char *) shell, "-c", (char *) cmd, (char *) 0 };
       execve (shell, av0, envp);
+      if (only) return;
       { char *av1[] = { (char *) "bash", "-c", (char *) cmd, (char *) 0 }; execve ("/bin/bash", av1, envp); }
       { char *av2[] = { (char *) "sh", "-c", (char *) cmd, (char *) 0 }; execve ("/bin/sh", av2, envp); }
     }
@@ -1096,6 +1277,7 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
     {
       char *av0[] = { (char *) shell, (char *) 0 };
       execve (shell, av0, envp);
+      if (only) return;
       { char *av1[] = { (char *) "bash", (char *) 0 }; execve ("/bin/bash", av1, envp); }
       { char *av2[] = { (char *) "sh", (char *) 0 }; execve ("/bin/sh", av2, envp); }
     }
@@ -1138,71 +1320,23 @@ bsshd_split_command (char *storage, char **argv, int max)
   return n;
 }
 
-/* Execute argv directly with the same explicit environment as a shell
-   session. A subsystem binary speaks its protocol on stdin, so it must not
-   be wrapped in the user's shell. */
-static void
-bsshd_exec_direct (char **argv, const bsshd_target_user *target)
+/* Would SHELL run a command at all? That of a closed account does not. */
+static int
+bsshd_shell_runs (const char *shell)
 {
-  bsshd_session_child_signals ();
-  const char *over[8 + BSSHD_MAX_SESSENV];
-  int n_over = 0;
-  int login = (target && target->enabled);
-  if (login)
+  int st = 0;
+  pid_t pid = fork ();
+  if (pid == 0)
     {
-      over[n_over++] = "USER";
-      over[n_over++] = "LOGNAME";
-      over[n_over++] = "HOME";
-      over[n_over++] = "SHELL";
+      char *argv[] = { (char *) shell, "-c", "exit 43", NULL }, *envp[] = { NULL };
+      bsshd_session_child_signals ();
+      execve (shell, argv, envp);
+      _exit (127);
     }
-  if (g_ssh_have_conn)
-    {
-      over[n_over++] = "SSH_CLIENT";
-      over[n_over++] = "SSH_CONNECTION";
-    }
-  for (int i = 0; i < g_n_sessenv; i++)
-    over[n_over++] = g_sessenv_name[i];
-
-  int base = 0;
-  for (char **e = environ; e && *e; e++)
-    base++;
-  char **envp = calloc ((size_t) base + (size_t) n_over + 1, sizeof *envp);
-  if (!envp)
-    return;
-  int n = 0;
-  for (char **e = environ; e && *e; e++)
-    {
-      int skip = 0;
-      for (int i = 0; i < n_over; i++)
-        {
-          size_t kl = strlen (over[i]);
-          if (!strncmp (*e, over[i], kl) && (*e)[kl] == '=')
-            { skip = 1; break; }
-        }
-      if (!skip)
-        envp[n++] = *e;
-    }
-#define BSSHD_ENVP_PUT(nm,vl) do { \
-    const char *_nm = (nm), *_vl = (vl) ? (vl) : ""; \
-    char *_s = malloc (strlen (_nm) + strlen (_vl) + 2); \
-    if (_s) { sprintf (_s, "%s=%s", _nm, _vl); envp[n++] = _s; } } while (0)
-  if (login)
-    {
-      BSSHD_ENVP_PUT ("USER", target->user.name);
-      BSSHD_ENVP_PUT ("LOGNAME", target->user.name);
-      BSSHD_ENVP_PUT ("HOME", target->user.home[0] ? target->user.home : "/");
-      BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
-    }
-  if (g_ssh_have_conn)
-    {
-      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
-      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
-    }
-  for (int i = 0; i < g_n_sessenv; i++)
-    BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
-#undef BSSHD_ENVP_PUT
-  envp[n] = NULL;
-  execve (argv[0], argv, envp);
+  while (pid > 0 && waitpid (pid, &st, 0) < 0)
+    if (errno != EINTR)
+      return 0;
+  return pid > 0 && WIFEXITED (st) && WEXITSTATUS (st) == 43;
 }
 
 static int run_local (const char *cmd, const char *infile,
@@ -1339,11 +1473,22 @@ bsshd_send_status (ssh_channel ch, int rc)
   return ssh_channel_request_send_exit_signal (ch, name, 0, "", "");
 }
 
-/* direct is 1 for a Subsystem command, which is exec'd as given, and 2 for
-   internal-sftp, which runs in the child itself. Zero runs cmd through the
-   user's shell, as an exec channel does. */
+/* direct is 1 for a Subsystem command and 2 for internal-sftp, which runs in
+   the child itself. All else is run by the user's shell. */
+static int bsshd_make_agent_listener (char *dir, size_t dirsz, char *path,
+                                      size_t pathsz,
+                                      const bsshd_target_user *target);
+static void bsshd_cleanup_agent_listener (int lfd, const char *path,
+                                          const char *dir);
+static void bsshd_agent_proxy_close (int *afd, ssh_channel *ach);
+static void bsshd_agent_proxy_pump (ssh_session session, int *afd,
+                                    ssh_channel *ach);
+
+/* agent_path is the socket where agent_lfd listens for users of the client's
+   agent; without one, NULL and -1. */
 static int run_local_stream (const char *cmd, const bsshd_target_user *target,
-                             ssh_channel ch, int direct)
+                             ssh_channel ch, int direct,
+                             const char *agent_path, int agent_lfd)
 {
   int ip[2], op[2], ep[2];
   if (pipe (ip) < 0) return 127;
@@ -1401,19 +1546,20 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
           char *argv[16];
           snprintf (storage, sizeof storage, "%s", cmd ? cmd : "");
           int argc = bsshd_split_command (storage, argv, 16);
-          if (argc < 1)
-            _exit (127);
-          if (direct == 2 || bsshd_debian_sftp_server (argv[0]))
+          /* The place of a program that is not installed is taken by our own
+             only where the program could have been run. */
+          if (argc > 0
+              && (direct == 2 || (bsshd_debian_sftp_server (argv[0])
+                                  && bsshd_shell_runs (shell))))
             {
               bsshd_session_child_signals ();
               bsshd_close_from (3);
               sv.from = g_ssh_have_conn ? g_ssh_connection_env : "";
               sv_main (argc, argv);
             }
-          bsshd_exec_direct (argv, target);
-          _exit (127);
         }
-      bsshd_exec_child (shell, cmd, target, NULL, NULL);
+      bsshd_exec_child (shell, cmd, target,
+                        agent_path ? "SSH_AUTH_SOCK" : NULL, agent_path);
       _exit (127);
     }
   close (ip[0]); close (op[1]); close (ep[1]);
@@ -1427,14 +1573,25 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
 
   char pending[65536];
   size_t pending_len = 0, pending_at = 0;
-  int in_open = 1, client_done = 0;
+  int in_open = 1, client_done = 0, ended = 0, lost = 0, st = 0;
   int done[2] = { 0, 0 };                     /* stdout, then stderr */
-  while (!done[0] || !done[1])
+  int agent_fd = -1;
+  ssh_channel agent_ch = NULL;
+  for (;;)
     {
       int moved = 0;
+      /* A command that has closed all its output may still read, as in
+         `exec cat > FILE 2>&1': it gets its input until it has ended. */
+      if (done[0] && done[1])
+        {
+          pid_t w = in_open ? waitpid (pid, &st, WNOHANG) : 0;
+          if (w == pid) ended = 1;
+          if (!in_open || ended || (w < 0 && errno != EINTR)) break;
+        }
       /* A command may use the connection's own forwards (ssh -R with a
          command that connects to the forwarded port), so they keep moving. */
       bsshd_fwd_service (ssh_channel_get_session (ch), 0);
+      bsshd_agent_proxy_pump (ssh_channel_get_session (ch), &agent_fd, &agent_ch);
       /* What is already held for the command goes to it first. */
       while (in_open && pending_at < pending_len)
         {
@@ -1484,15 +1641,34 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
       /* And whatever the command has written goes back the same way. Wait
          only when there was nothing to do, for either side; forwards have
          descriptors of their own, which are looked at often instead. */
-      struct pollfd fds[4] = {
+      struct pollfd fds[6] = {
         { done[0] ? -1 : op[0], POLLIN, 0 },
         { done[1] ? -1 : ep[0], POLLIN, 0 },
         { pending_len ? -1
           : ssh_get_fd (ssh_channel_get_session (ch)), POLLIN, 0 },
-        { in_open && pending_len ? ip[1] : -1, POLLOUT, 0 }
+        { in_open && (pending_len || (done[0] && done[1])) ? ip[1] : -1,
+          pending_len ? POLLOUT : 0, 0 },
+        { agent_fd < 0 ? agent_lfd : -1, POLLIN, 0 },
+        { agent_fd, POLLIN, 0 }
       };
-      int ready = poll (fds, 4, moved ? 0 : g_n_rfwd || g_n_relay ? 10 : 1000);
+      int ready = poll (fds, 6, moved ? 0
+                                : g_n_rfwd || g_n_relay || agent_fd >= 0 ? 10
+                                          : done[0] && done[1] ? 100 : 1000);
       if (ready < 0 && errno != EINTR) break;
+      if (ready > 0 && fds[4].revents & POLLIN
+          && (agent_fd = accept4 (agent_lfd, NULL, NULL, SOCK_CLOEXEC)) >= 0)
+        {
+          agent_ch = ssh_channel_new (ssh_channel_get_session (ch));
+          if (!agent_ch || ssh_channel_open_auth_agent (agent_ch) != SSH_OK)
+            bsshd_agent_proxy_close (&agent_fd, &agent_ch);
+        }
+      /* Here nobody is left to read, which ends it as well. */
+      if (ready > 0 && !pending_len && fds[3].revents & POLLERR)
+        {
+          close (ip[1]);
+          in_open = 0;
+          bashos_channel_send_eow (ch);
+        }
       for (int is_err = 0; ready > 0 && is_err < 2; is_err++)
         {
           static char buf[65536];
@@ -1501,19 +1677,20 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
           if (r > 0)
             {
               if (bsshd_channel_write_all (ch, buf, (size_t) r, is_err) < 0)
-                { done[0] = done[1] = 1; break; }
+                { lost = 1; break; }
             }
           else if (r == 0 || (errno != EINTR && errno != EAGAIN))
             done[is_err] = 1;
         }
+      if (lost) break;
     }
+  bsshd_agent_proxy_close (&agent_fd, &agent_ch);
   if (op[0] >= 0) close (op[0]);
   close (ep[0]);
   if (in_open) close (ip[1]);
   sigaction (SIGPIPE, &before, NULL);
-  int st = 0;
-  pid_t w;
-  while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
+  pid_t w = ended ? pid : -1;
+  while (!ended && (w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
   bsshd_child_guard_parent_end (&guard);
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
   if (w == pid && WIFSIGNALED (st)) return BSSHD_BY_SIGNAL + WTERMSIG (st);
@@ -1566,30 +1743,6 @@ static int connect_tcp (const char *host, const char *port)
 
 #if BSSHD_HAVE_LIBSSH_SERVER
 static int
-bsshd_listen_forward (const char *addr, int port, int *bound_port)
-{
-  char portbuf[32];
-  snprintf (portbuf, sizeof portbuf, "%d", port);
-  int fd = listen_tcp (addr && *addr ? addr : "127.0.0.1", portbuf);
-  if (fd < 0)
-    return -1;
-  if (bound_port)
-    {
-      struct sockaddr_storage ss;
-      socklen_t sl = sizeof ss;
-      *bound_port = port;
-      if (getsockname (fd, (struct sockaddr *) &ss, &sl) == 0)
-        {
-          if (ss.ss_family == AF_INET)
-            *bound_port = ntohs (((struct sockaddr_in *) &ss)->sin_port);
-          else if (ss.ss_family == AF_INET6)
-            *bound_port = ntohs (((struct sockaddr_in6 *) &ss)->sin6_port);
-        }
-    }
-  return fd;
-}
-
-static int
 bsshd_peer_name_port (int fd, char *host, size_t hostlen, int *port)
 {
   struct sockaddr_storage ss;
@@ -1625,7 +1778,7 @@ bsshd_peer_name_port (int fd, char *host, size_t hostlen, int *port)
    loop, a streaming command, a shell), so a forward neither ends the
    connection nor takes it over: the client can open more channels, run a
    command that uses a remote forward, or cancel one, as with OpenSSH. */
-#define BSSHD_MAX_RFWD 16
+#define BSSHD_MAX_RFWD 256             /* sockets: most forwards need two */
 #define BSSHD_MAX_RELAY 64
 
 typedef struct { int fd; char *addr; int port; } bsshd_rfwd;
@@ -1814,6 +1967,67 @@ bsshd_next_message (ssh_session session)
     }
 }
 
+/* Listen for a remote forward that asks for ADDR and *PORT (0: any, which is
+   then written there). Every address that this stands for gets a socket, and
+   one is enough. The client chooses the address only as far as GatewayPorts
+   lets it: by default all but the two addresses of loopback themselves mean
+   loopback, so that nobody outside reaches the port. Returns the number of
+   sockets in FDS. */
+static int
+bsshd_listen_forward (const char *addr, int *port, int fds[], int max)
+{
+  struct addrinfo hints, *res = NULL, *rp;
+  char service[16];
+  int n = 0;
+  memset (&hints, 0, sizeof hints);
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  if (g_gateway_ports == BSSHD_GW_YES
+      || (g_gateway_ports == BSSHD_GW_CLIENT && (!*addr || !strcmp (addr, "*"))))
+    {
+      hints.ai_flags = AI_PASSIVE;
+      addr = NULL;
+    }
+  else if (!strcmp (addr, "localhost")
+           || (g_gateway_ports == BSSHD_GW_NO && strcmp (addr, "127.0.0.1")
+               && strcmp (addr, "::1")))
+    addr = NULL;                        /* without AI_PASSIVE: loopback */
+  snprintf (service, sizeof service, "%d", *port);
+  if (getaddrinfo (addr, service, &hints, &res) != 0)
+    return 0;
+  for (rp = res; rp && n < max; rp = rp->ai_next)
+    {
+      struct sockaddr_storage ss;
+      socklen_t sl = sizeof ss;
+      int yes = 1;
+      in_port_t *at = rp->ai_family == AF_INET
+                      ? &((struct sockaddr_in *) rp->ai_addr)->sin_port
+                      : rp->ai_family == AF_INET6
+                      ? &((struct sockaddr_in6 *) rp->ai_addr)->sin6_port : NULL;
+      if (!at)
+        continue;
+      *at = htons ((uint16_t) *port);   /* that of the first, where any will do */
+      int fd = socket (rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
+      if (fd < 0)
+        continue;
+      setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+      if (rp->ai_family == AF_INET6)
+        setsockopt (fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof yes);
+      if (fd >= FD_SETSIZE || bind (fd, rp->ai_addr, rp->ai_addrlen) != 0
+          || listen (fd, 16) != 0 || getsockname (fd, (struct sockaddr *) &ss, &sl) != 0)
+        {
+          close (fd);
+          continue;
+        }
+      *port = ntohs (ss.ss_family == AF_INET
+                     ? ((struct sockaddr_in *) &ss)->sin_port
+                     : ((struct sockaddr_in6 *) &ss)->sin6_port);
+      fds[n++] = fd;
+    }
+  freeaddrinfo (res);
+  return n;
+}
+
 /* tcpip-forward, cancel-tcpip-forward and direct-tcpip, refused unless
    forwarding is allowed. A request that fails is answered with a failure
    and the connection goes on, as OpenSSH sshd does. Returns 1 when MSG
@@ -1826,24 +2040,25 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
 
   if (type == SSH_REQUEST_GLOBAL && subtype == SSH_GLOBAL_REQUEST_TCPIP_FORWARD)
     {
-      const char *requested = ssh_message_global_request_address (msg);
-      const char *addr = requested ? requested : "127.0.0.1";
-      int port = ssh_message_global_request_port (msg), lfd = -1;
-      char *copy = NULL;
-      if (g_fwd_allowed && g_n_rfwd < BSSHD_MAX_RFWD
-          && (lfd = bsshd_listen_forward (addr, port, &port)) >= 0)
-        copy = strdup (addr);
-      if (!copy)
+      const char *addr = ssh_message_global_request_address (msg);
+      int port = ssh_message_global_request_port (msg), fds[16], n = 0;
+      if (!addr)
+        addr = "";
+      if (g_fwd_allowed & BSSHD_FWD_REMOTE)
+        n = bsshd_listen_forward (addr, &port, fds,
+                                  BSSHD_MAX_RFWD - g_n_rfwd < 16
+                                  ? BSSHD_MAX_RFWD - g_n_rfwd : 16);
+      for (int i = 0; i < n; i++)
         {
-          if (lfd >= 0)
-            close (lfd);
+          g_rfwd[g_n_rfwd].fd = fds[i];
+          g_rfwd[g_n_rfwd].addr = savestring (addr);
+          g_rfwd[g_n_rfwd++].port = port;
+        }
+      if (!n)
+        {
           ssh_message_reply_default (msg);
           return 1;
         }
-      g_rfwd[g_n_rfwd].fd = lfd;
-      g_rfwd[g_n_rfwd].addr = copy;
-      g_rfwd[g_n_rfwd].port = port;
-      g_n_rfwd++;
       ssh_message_global_request_reply_success (msg, (uint16_t) port);
       return 1;
     }
@@ -1852,16 +2067,18 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
     {
       const char *addr = ssh_message_global_request_address (msg);
       int port = ssh_message_global_request_port (msg);
-      for (int i = 0; i < g_n_rfwd; i++)
-        if (addr && !strcmp (addr, g_rfwd[i].addr) && port == g_rfwd[i].port)
+      int before = g_n_rfwd;
+      for (int i = g_n_rfwd; i-- > 0;)
+        if (!strcmp (addr ? addr : "", g_rfwd[i].addr) && port == g_rfwd[i].port)
           {
             close (g_rfwd[i].fd);
             free (g_rfwd[i].addr);
             g_rfwd[i] = g_rfwd[--g_n_rfwd];
-            ssh_message_global_request_reply_success (msg, 0);
-            return 1;
           }
-      ssh_message_reply_default (msg);
+      if (g_n_rfwd < before)
+        ssh_message_global_request_reply_success (msg, 0);
+      else
+        ssh_message_reply_default (msg);
       return 1;
     }
   if (type == SSH_REQUEST_CHANNEL_OPEN && subtype == SSH_CHANNEL_DIRECT_TCPIP)
@@ -1872,7 +2089,7 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
       int rfd = -1;
       ssh_channel ch = NULL;
       snprintf (portbuf, sizeof portbuf, "%d", dport);
-      if (g_fwd_allowed && g_n_relay < BSSHD_MAX_RELAY)
+      if (g_fwd_allowed & BSSHD_FWD_LOCAL && g_n_relay < BSSHD_MAX_RELAY)
         rfd = connect_tcp (dst ? dst : "127.0.0.1", portbuf);
       if (rfd < 0)
         {
@@ -1895,164 +2112,87 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
 }
 #endif
 
-static int handle_client (int fd, const bsshd_target_user *target)
+/* Open a key file without following a link and without emptying it yet. */
+static int
+bsshd_open_key_file (const char *path, int *made)
 {
-  char line[256];
-  size_t cmdlen = 0, inlen = 0;
-  if (read_line_fd (fd, line, sizeof line) < 0 || strcmp (line, "BASHSSH1\n") != 0)
+  int flags = O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+  int fd = open (path, flags | O_CREAT | O_EXCL, 0600);
+  *made = fd >= 0;
+  if (fd < 0 && errno == EEXIST)
+    fd = open (path, flags);
+  struct stat st;
+  if (fd < 0)
     return -1;
-  while (read_line_fd (fd, line, sizeof line) == 0)
+  if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode))
+    return fd;
+  close (fd);
+  errno = EINVAL;
+  return -1;
+}
+
+static int
+bsshd_fill_key_file (int fd, mode_t mode, const char *text)
+{
+  return fchmod (fd, mode) < 0 || ftruncate (fd, 0) < 0
+         || write_all (fd, text, strlen (text)) < 0 ? -1 : 0;
+}
+
+/* Write a new host key to PATH and its public half to PATH.pub. */
+static int
+bsshd_write_hostkey (const char *path, const char *type)
+{
+#if BSSHD_HAVE_LIBSSH_SERVER
+  /* The three host key types Debian's sshd creates at install time. */
+  enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
+  int parameter = 0, fd = -1, pubfd = -1, rc = -1, made = 0, pubmade = 0;
+  if (type && !strcasecmp (type, "rsa"))
+    kt = SSH_KEYTYPE_RSA, parameter = 3072;
+  else if (type && !strcasecmp (type, "ecdsa"))
+    kt = SSH_KEYTYPE_ECDSA_P256, parameter = 256;
+  else if (type && *type && strcasecmp (type, "ed25519"))
+    { errno = EINVAL; return -1; }
+  if (bsshd_libssh_ensure_initialized () < 0)
+    { errno = EIO; return -1; }
+
+  char pub[PATH_MAX], *priv64 = NULL, *pub64 = NULL, *line = NULL;
+  int n = snprintf (pub, sizeof pub, "%s.pub", path);
+  if (n <= 0 || (size_t) n >= sizeof pub)
+    { errno = ENAMETOOLONG; return -1; }
+
+  ssh_key key = NULL;
+  if (ssh_pki_generate (kt, parameter, &key) != SSH_OK || !key
+      || ssh_pki_export_privkey_base64_format (key, NULL, NULL, NULL, &priv64,
+                                               SSH_FILE_FORMAT_OPENSSH) != SSH_OK
+      || ssh_pki_export_pubkey_base64 (key, &pub64) != SSH_OK
+      || asprintf (&line, "%s %s\n", ssh_key_type_to_char (ssh_key_type (key)), pub64) < 0)
     {
-      if (strcmp (line, "\n") == 0) break;
-      if (sscanf (line, "cmd-len %zu", &cmdlen) == 1) continue;
-      if (sscanf (line, "stdin-len %zu", &inlen) == 1) continue;
+      line = NULL;
+      errno = EIO;
+      goto done;
     }
-  blob cmd = {0}, in = {0}, out = {0}, err = {0};
-  int rc = 127;
-  char inpath[64] = "";
-  if (read_exact_blob (fd, &cmd, cmdlen) < 0 || read_exact_blob (fd, &in, inlen) < 0)
-    goto done;
-  if (in.n)
-    {
-      if (write_blob_temp (&in, inpath, sizeof inpath) < 0) goto done;
-    }
-  rc = run_local (cmd.p ? cmd.p : "", in.n ? inpath : NULL, target, &out, &err);
+  /* Both files have to be usable before either is changed. */
+  if ((fd = bsshd_open_key_file (path, &made)) >= 0
+      && (pubfd = bsshd_open_key_file (pub, &pubmade)) >= 0
+      && bsshd_fill_key_file (fd, 0600, priv64) == 0)
+    rc = bsshd_fill_key_file (pubfd, 0644, line);
 
 done:
   {
-    char hdr[256];
-    int hn = snprintf (hdr, sizeof hdr, "BASHSSH1-RESP\nrc %d\nstdout-len %zu\nstderr-len %zu\n\n",
-                       rc, out.n, err.n);
-    if (hn > 0 && (size_t) hn < sizeof hdr)
-      {
-        write_all (fd, hdr, (size_t) hn);
-        write_all (fd, out.p ? out.p : "", out.n);
-        write_all (fd, err.p ? err.p : "", err.n);
-      }
+    int saved = errno;
+    if (fd >= 0 && close (fd) < 0) rc = -1;
+    if (pubfd >= 0) close (pubfd);
+    if (rc < 0 && made) unlink (path);
+    if (rc < 0 && pubmade) unlink (pub);
+    if (priv64)
+      explicit_bzero (priv64, strlen (priv64));
+    ssh_string_free_char (priv64);
+    ssh_string_free_char (pub64);
+    free (line);
+    ssh_key_free (key);
+    errno = saved;
   }
-  if (inpath[0]) unlink (inpath);
-  free (cmd.p); free (in.p); free (out.p); free (err.p);
-  return 0;
-}
-
-/* Create each placeholder through its own descriptor, without following a
-   symlink or truncating before the file has been verified and secured. */
-static int
-bsshd_write_placeholder_file (const char *path, const char *format, const char *type)
-{
-  int fd = open (path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
-  if (fd < 0) return -1;
-  struct stat st;
-  if (fstat (fd, &st) < 0)
-    { int saved = errno; close (fd); errno = saved; return -1; }
-  if (!S_ISREG (st.st_mode))
-    { close (fd); errno = EINVAL; return -1; }
-  if (fchmod (fd, 0600) < 0 || ftruncate (fd, 0) < 0)
-    { int saved = errno; close (fd); errno = saved; return -1; }
-  FILE *f = fdopen (fd, "w");
-  if (!f)
-    { int saved = errno; close (fd); errno = saved; return -1; }
-  if (fprintf (f, format, type) < 0)
-    { int saved = errno ? errno : EIO; fclose (f); errno = saved; return -1; }
-  if (fclose (f) < 0) return -1;
-  return 0;
-}
-
-/* Both the private placeholder and its public sidecar are required. */
-static int
-bsshd_write_placeholder_key (const char *path, const char *type)
-{
-  if (!path || !*path) { errno = EINVAL; return -1; }
-  char pub[512];
-  int n = snprintf (pub, sizeof pub, "%s.pub", path);
-  if (n <= 0 || (size_t) n >= sizeof pub) { errno = ENAMETOOLONG; return -1; }
-  if (!type) type = "ed25519";
-  if (bsshd_write_placeholder_file (path, "BASHSSHD-HOSTKEY %s\n", type) < 0)
-    return -1;
-  return bsshd_write_placeholder_file (pub, "sshd-%s AAAABASHOSHOSTKEY\n", type);
-}
-
-static int
-bsshd_write_real_hostkey (const char *path, const char *type)
-{
-  /* The three host key types Debian's sshd creates at install time. */
-  const char *kt_arg = "ed25519";
-  const char *bits = NULL;
-  if (type && *type && strcasecmp (type, "ed25519"))
-    {
-      if (!strcasecmp (type, "rsa"))
-        kt_arg = "rsa", bits = "3072";
-      else if (!strcasecmp (type, "ecdsa"))
-        kt_arg = "ecdsa", bits = "256";
-      else
-        { errno = EINVAL; return -1; }
-    }
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
-  pid_t pid = fork ();
-  if (pid == 0)
-    {
-      bsshd_child_guard_child_end (&guard);
-      int nullfd = open ("/dev/null", O_RDWR);
-      if (nullfd >= 0)
-        {
-          dup2 (nullfd, STDIN_FILENO);
-          dup2 (nullfd, STDOUT_FILENO);
-          dup2 (nullfd, STDERR_FILENO);
-          if (nullfd > STDERR_FILENO) close (nullfd);
-        }
-      if (bits)
-        execlp ("ssh-keygen", "ssh-keygen", "-q", "-t", kt_arg, "-b", bits,
-                "-N", "", "-f", path, (char *) NULL);
-      else
-        execlp ("ssh-keygen", "ssh-keygen", "-q", "-t", kt_arg,
-                "-N", "", "-f", path, (char *) NULL);
-      _exit (127);
-    }
-  if (pid > 0)
-    {
-      int st = 0;
-      while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-      bsshd_child_guard_parent_end (&guard);
-      if (WIFEXITED (st) && WEXITSTATUS (st) == 0)
-        { chmod (path, 0600); return 0; }
-    }
-  else
-    bsshd_child_guard_parent_end (&guard);
-
-#if BSSHD_HAVE_LIBSSH_SERVER
-  if (bsshd_libssh_ensure_initialized () < 0)
-    { errno = EIO; return -1; }
-  enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
-  int parameter = 0;
-  if (!strcmp (kt_arg, "rsa"))
-    kt = SSH_KEYTYPE_RSA, parameter = 3072;
-  else if (!strcmp (kt_arg, "ecdsa"))
-    kt = SSH_KEYTYPE_ECDSA_P256, parameter = 256;
-
-  ssh_key key = NULL;
-  int rc = ssh_pki_generate (kt, parameter, &key);
-  if (rc != SSH_OK && key)
-    SSH_KEY_FREE (key);
-  if (rc != SSH_OK || !key)
-    { errno = EIO; return -1; }
-  rc = ssh_pki_export_privkey_file_format (key, NULL, NULL, NULL, path,
-                                           SSH_FILE_FORMAT_OPENSSH);
-  if (rc != SSH_OK)
-    rc = ssh_pki_export_privkey_file_format (key, NULL, NULL, NULL, path,
-                                             SSH_FILE_FORMAT_PEM);
-  if (rc == SSH_OK)
-    {
-      chmod (path, 0600);
-      char pub[512];
-      int n = snprintf (pub, sizeof pub, "%s.pub", path);
-      if (n > 0 && (size_t) n < sizeof pub)
-        ssh_pki_export_pubkey_file (key, pub);
-    }
-  ssh_key_free (key);
-  if (rc != SSH_OK)
-    { errno = EIO; return -1; }
-  return 0;
+  return rc;
 #else
   (void) path; (void) type;
   errno = ENOSYS;
@@ -2060,20 +2200,30 @@ bsshd_write_real_hostkey (const char *path, const char *type)
 #endif
 }
 
+/* Versions up to 0.1.7 wrote a file here that is no key. */
+static int
+bsshd_is_placeholder (const char *path)
+{
+  char head[17] = "";
+  int fd = open (path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  ssize_t n = fd < 0 ? -1 : read (fd, head, sizeof head - 1);
+  if (fd >= 0)
+    close (fd);
+  return n == (ssize_t) sizeof head - 1 && !strcmp (head, "BASHSSHD-HOSTKEY");
+}
+
 static int keygen (WORD_LIST *args)
 {
   const char *path = NULL, *type = "ed25519", *w;
-  int encrypted = 0;
   while ((w = nw (&args)))
     {
       if ((!strcmp (w, "-f") || !strcmp (w, "-k")) && args) path = nw (&args);
       else if (!strcmp (w, "-t") && args) type = nw (&args);
-      else if (!strcmp (w, "--encrypted")) encrypted = 1;
+      else if (!strcmp (w, "--encrypted")) ;   /* always so */
       else if (!path) path = w;
     }
   if (!path) { builtin_error ("keygen -f PATH"); return EX_USAGE; }
-  if ((encrypted ? bsshd_write_real_hostkey (path, type)
-                 : bsshd_write_placeholder_key (path, type)) < 0)
+  if (bsshd_write_hostkey (path, type) < 0)
     {
       builtin_error ("keygen %s: %s", path, strerror (errno));
       return EXECUTION_FAILURE;
@@ -2605,54 +2755,11 @@ bsshd_next_ak_token (char **pp)
   return start;
 }
 
-static int
-bsshd_host_pattern_match (const char *pat, const char *host)
-{
-  if (!pat || !host)
-    return 0;
-  if (*pat == '\0')
-    return *host == '\0';
-  if (*pat == '*')
-    {
-      while (pat[1] == '*') pat++;
-      if (bsshd_host_pattern_match (pat + 1, host))
-        return 1;
-      return *host && bsshd_host_pattern_match (pat, host + 1);
-    }
-  if (*pat == '?')
-    return *host && bsshd_host_pattern_match (pat + 1, host + 1);
-  return *pat == *host && bsshd_host_pattern_match (pat + 1, host + 1);
-}
-
+/* A list that cannot be read lets nobody in. */
 static int
 bsshd_from_allowed (const char *patterns, const char *peer)
 {
-  if (!patterns || !*patterns || !peer || !*peer)
-    return 0;
-  char buf[512];
-  size_t length = strlen (patterns);
-  if (length >= sizeof buf || patterns[0] == ',' ||
-      patterns[length - 1] == ',' || strstr (patterns, ",,"))
-    return 0;
-  memcpy (buf, patterns, length + 1);
-  int allowed = 0;
-  char *save = NULL;
-  for (char *tok = strtok_r (buf, ",", &save); tok; tok = strtok_r (NULL, ",", &save))
-    {
-      while (*tok == ' ' || *tok == '\t') tok++;
-      int neg = 0;
-      if (*tok == '!')
-        { neg = 1; tok++; }
-      if (!*tok) return 0;
-      if (bsshd_host_pattern_match (tok, peer))
-        {
-          /* A matching exclusion vetoes every positive pattern, regardless
-             of their order. Do not admit on a positive prefix of the list. */
-          if (neg) return 0;
-          allowed = 1;
-        }
-    }
-  return allowed;
+  return patterns && peer && bsshd_address_list (peer, patterns) == 1;
 }
 
 static int
@@ -2940,32 +3047,73 @@ bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
   return bsshd_authorized_key_match (authfile, peer, pubkey, opts);
 }
 
+/* Read USER's line of the shadow file into LINE and cut it into its nine
+   fields. Return 0, or -1 when there is none or it cannot be read. */
+static int
+bsshd_shadow_line (const char *user, char *line, size_t size, char *field[9])
+{
+  const char *path = getenv ("PHCLIB_SHADOW");
+  size_t n = strlen (user);
+  int rc = -1;
+  FILE *f = fopen (path && *path ? path : "/etc/shadow", "re");
+  if (!f)
+    return -1;
+  while (rc < 0 && fgets (line, (int) size, f))
+    if (!strncmp (line, user, n) && line[n] == ':')
+      {
+        char *p = line;
+        line[strcspn (line, "\n")] = '\0';
+        for (int i = 0; i < 9; i++)
+          field[i] = p ? strsep (&p, ":") : "";
+        rc = 0;
+      }
+  fclose (f);
+  return rc;
+}
+
 static int
 bsshd_shadow_phc (const char *user, char *out, size_t outsz)
 {
-  const char *path = getenv ("PHCLIB_SHADOW");
-  if (!path || !*path)
-    path = "/etc/shadow";
-  FILE *f = fopen (path, "r");
-  if (!f)
+  char line[8192], *field[9];
+  if (bsshd_shadow_line (user, line, sizeof line, field) < 0)
     return -1;
-  char line[8192];
-  int rc = -1;
-  while (fgets (line, sizeof line, f))
-    {
-      char *save = NULL;
-      char *name = strtok_r (line, ":\n", &save);
-      char *phc = strtok_r (NULL, ":\n", &save);
-      if (!name || !phc || strcmp (name, user) != 0)
-        continue;
-      if (phc[0] == '!' || phc[0] == '*' || phc[0] == '\0' || strlen (phc) >= outsz)
-        break;
-      snprintf (out, outsz, "%s", phc);
-      rc = 0;
-      break;
-    }
-  fclose (f);
-  return rc;
+  const char *phc = field[1];
+  if (phc[0] == '!' || phc[0] == '*' || phc[0] == '\0' || strlen (phc) >= outsz)
+    return -1;
+  snprintf (out, outsz, "%s", phc);
+  return 0;
+}
+
+/* Is there a reason why this account may not log in at all, also with the
+   right key? It is locked when its password was made useless with a ! before
+   it, as passwd -l and usermod -L do. A ! alone is an account that never had
+   a password, whose owner has a key instead. */
+static const char *
+bsshd_account_closed (const bc_user_info *user)
+{
+  char line[8192], *field[9], *end;
+  struct stat st;
+  const char *shell = user->shell[0] ? user->shell : "/bin/sh";
+  if (stat (shell, &st) < 0 || !S_ISREG (st.st_mode) || !(st.st_mode & 0111))
+    return "its shell is no program";
+  if (bsshd_shadow_line (user->name, line, sizeof line, field) < 0)
+    return NULL;
+  if (field[1][0] == '!' && field[1][strspn (field[1], "!")])
+    return "the account is locked";
+  long day = strtol (field[7], &end, 10);
+  if (end != field[7] && !*end && day >= 0 && day < (long) (time (NULL) / 86400))
+    return "the account has expired";
+  return NULL;
+}
+
+/* The file that closes the system to all but root, or NULL. */
+static FILE *
+bsshd_nologin_file (const bc_user_info *user)
+{
+  FILE *f = NULL;
+  if (user->uid != 0 && !(f = fopen ("/etc/nologin", "re")))
+    f = fopen ("/run/nologin", "re");
+  return f;
 }
 
 static int
@@ -3256,7 +3404,7 @@ static void
 bsshd_login_grace_alarm (int sig)
 {
   (void) sig;
-  _exit (1);
+  _exit (g_refused ? BSSHD_REFUSED : BSSHD_NOT_TRIED);
 }
 
 /* F06 item 6a: send the pre-auth Banner (if configured) over the session. The
@@ -3264,25 +3412,48 @@ bsshd_login_grace_alarm (int sig)
    Best-effort: a missing/oversized file is silently skipped (parity with
    OpenSSH, which logs but does not refuse to serve). */
 static void
-bsshd_send_banner (ssh_session session)
+bsshd_send_text (ssh_session session, FILE *f)
 {
-  if (!g_banner_path[0])
-    return;
-  FILE *bf = fopen (g_banner_path, "r");
-  if (!bf)
-    return;
   char buf[4096];
-  size_t n = fread (buf, 1, sizeof buf - 1, bf);
-  fclose (bf);
+  size_t n = fread (buf, 1, sizeof buf - 1, f);
   buf[n] = '\0';
-  if (n == 0)
-    return;
-  ssh_string s = ssh_string_from_char (buf);
+  ssh_string s = n ? ssh_string_from_char (buf) : NULL;
   if (s)
     {
       ssh_send_issue_banner (session, s);
       ssh_string_free (s);
     }
+}
+
+static void
+bsshd_send_banner (ssh_session session)
+{
+  FILE *f = g_banner_path[0] ? fopen (g_banner_path, "re") : NULL;
+  if (!f)
+    return;
+  bsshd_send_text (session, f);
+  fclose (f);
+}
+
+/* Whoever has shown to be USER is let in, unless the account or the system is
+   closed. */
+static int
+bsshd_account_open (ssh_session session, const char *user, const char *peer)
+{
+  bc_user_info info;
+  const char *why;
+  FILE *f = NULL;
+  if (!user || bc_lookup_user (user, &info) < 0)
+    return 0;
+  if (!(why = bsshd_account_closed (&info)) && (f = bsshd_nologin_file (&info)))
+    {
+      why = "the system is closed (nologin)";
+      bsshd_send_text (session, f);
+      fclose (f);
+    }
+  if (why)
+    fprintf (stderr, "sshd: refused %s from %s: %s\n", user, peer && *peer ? peer : "?", why);
+  return !why;
 }
 
 static int
@@ -3293,7 +3464,7 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
                       bsshd_target_user *verified_v2_target)
 {
   int ssh_methods = 0;
-  long tries = 0;
+  long tries = 0, asked = 0;
   bsshd_route_latch ();
   if (auth_methods & BSSHD_AUTH_PUBLICKEY)
     ssh_methods |= SSH_AUTH_METHOD_PUBLICKEY;
@@ -3318,7 +3489,7 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
       /* The initial method-discovery request carries no credential. Advertise
          the configured methods without spending a password/key failure. */
       if (ssh_message_type (msg) == SSH_REQUEST_AUTH &&
-          ssh_message_subtype (msg) == SSH_AUTH_METHOD_NONE)
+          ssh_message_subtype (msg) == SSH_AUTH_METHOD_NONE && !asked++)
         {
           ssh_message_auth_set_methods (msg, ssh_methods);
           ssh_message_reply_default (msg);
@@ -3326,15 +3497,9 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
           continue;
         }
       if (ssh_message_type (msg) == SSH_REQUEST_AUTH
-          && ssh_message_subtype (msg) == SSH_AUTH_METHOD_PUBLICKEY)
+          && ssh_message_subtype (msg) == SSH_AUTH_METHOD_PUBLICKEY
+          && (auth_methods & BSSHD_AUTH_PUBLICKEY))
         {
-          if (!(auth_methods & BSSHD_AUTH_PUBLICKEY))
-            {
-              ssh_message_auth_set_methods (msg, ssh_methods);
-              ssh_message_reply_default (msg);
-              ssh_message_free (msg);
-              continue;
-            }
           const char *user = ssh_message_auth_user (msg);
           ssh_key pubkey = ssh_message_auth_pubkey (msg);
           int state = ssh_message_auth_publickey_state (msg);
@@ -3349,7 +3514,8 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
               ssh_message_free (msg);
               continue;
             }
-          if (ok && state == SSH_PUBLICKEY_STATE_VALID)
+          if (ok && state == SSH_PUBLICKEY_STATE_VALID
+              && bsshd_account_open (session, user, peer))
             {
               if (authed_user && authed_user_sz)
                 snprintf (authed_user, authed_user_sz, "%s", user ? user : "");
@@ -3374,7 +3540,8 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
           ok = bsshd_root_auth_allowed (target, user, peer, 1) &&
                (g_authority_v2_encoding ?
                 bsshd_auth_password_v2 (session, msg, target, user, password, verified_v2_target) :
-                bsshd_auth_password_allowed (target, user, password));
+                bsshd_auth_password_allowed (target, user, password)) &&
+               bsshd_account_open (session, user, peer);
           if (ok)
             {
               if (authed_user && authed_user_sz)
@@ -3389,13 +3556,13 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
               return 0;
             }
         }
-      /* F06 item 6a: MaxAuthTries — count each genuinely failed auth request
-         (the pubkey PK_OK probe and method-not-allowed paths `continue` above
-         and never reach here). Drop the connection once the cap is hit. */
-      if (g_max_auth_tries > 0 && ssh_message_type (msg) == SSH_REQUEST_AUTH
-          && ++tries >= g_max_auth_tries)
+      /* Every refused request counts, also of a method that is not offered,
+         but not the first question which methods there are. */
+      if (ssh_message_type (msg) == SSH_REQUEST_AUTH)
+        g_refused = 1;
+      if (g_refused && ++tries >= g_max_auth_tries)
         {
-          ssh_message_reply_default (msg);
+          ssh_session_set_disconnect_message (session, "Too many authentication failures");
           ssh_message_free (msg);
           return -1;
         }
@@ -3551,6 +3718,7 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	          char *cmd_copy = NULL;
 	          int pty_rows = 24, pty_cols = 80, pty_granted = 0;
 	          bsshd_sessenv_reset ();          /* fresh AcceptEnv state per session */
+	          g_pty_term[0] = '\0';
 	          for (;;)
 	            {
 	              msg = bsshd_next_message (session);
@@ -3584,6 +3752,8 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	                  int h = ssh_message_channel_request_pty_height (msg);
 	                  if (w > 0) pty_cols = w;
 	                  if (h > 0) pty_rows = h;
+	                  const char *term = ssh_message_channel_request_pty_term (msg);
+	                  snprintf (g_pty_term, sizeof g_pty_term, "%s", term ? term : "");
 	                  pty_granted = 1;
 	                  ssh_message_channel_request_reply_success (msg);
 	                  ssh_message_free (msg);
@@ -3631,10 +3801,18 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	                      ssh_message_free (msg);
 	                      continue;
 	                    }
+	                  /* A key with a command of its own gets that one here too. */
+	                  if (authz && authz->forced_command[0])
+	                    {
+	                      cmd_copy = strdup (authz->forced_command);
+	                      ssh_message_channel_request_reply_success (msg);
+	                      ssh_message_free (msg);
+	                      break;
+	                    }
 	                  ssh_message_channel_request_reply_success (msg);
 	                  ssh_message_free (msg);
 	                  int rc = run_local_stream (ss->command, target, sch,
-	                                             ss->internal_sftp ? 2 : 1);
+	                                             ss->internal_sftp ? 2 : 1, NULL, -1);
 	                  int finished = (rc >= 0 &&
 	                                  bsshd_send_status (sch, rc) == SSH_OK &&
 	                                  ssh_channel_send_eof (sch) == SSH_OK &&
@@ -3668,37 +3846,22 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
               goto bsshd_next_request;
             }
           int rc;
-          char inpath[64] = "";
           if (allow_agent_forwarding && agent_req.requested)
             {
-              /* With an agent to proxy, the pumping is the proxy's own and
-                 the command's input is collected before it starts. */
-              blob in = {0}, out = {0}, err = {0};
-              char sbuf[4096];
-              int idle = 0;
-              while (!ssh_channel_is_eof (sch) && idle < 20)
-                {
-                  int n = ssh_channel_read_timeout (sch, sbuf, sizeof sbuf, 0, 100);
-                  if (n == SSH_ERROR) break;
-                  if (n > 0) { blob_append (&in, sbuf, (size_t) n); idle = 0; }
-                  else idle++;
-                }
-              if (in.n) write_blob_temp (&in, inpath, sizeof inpath);
-              rc = run_local_agent_proxy (session, cmd_copy ? cmd_copy : "",
-                                          in.n ? inpath : NULL, target, 1,
-                                          &out, &err);
-              bsshd_channel_write_all (sch, out.p ? out.p : "", out.n, 0);
-              bsshd_channel_write_all (sch, err.p ? err.p : "", err.n, 1);
-              free (in.p); free (out.p); free (err.p);
+              char dir[64] = "", path[108] = "";
+              int lfd = bsshd_make_agent_listener (dir, sizeof dir, path,
+                                                   sizeof path, target);
+              rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0,
+                                     lfd >= 0 ? path : NULL, lfd);
+              bsshd_cleanup_agent_listener (lfd, path, dir);
             }
           else
-            rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0);
+            rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0, NULL, -1);
           int finished = (rc >= 0 &&
                           bsshd_send_status (sch, rc) == SSH_OK &&
                           ssh_channel_send_eof (sch) == SSH_OK &&
                           ssh_channel_close (sch) == SSH_OK);
           ssh_channel_free (sch);
-          if (inpath[0]) unlink (inpath);
           free (cmd_copy);
           if (!finished) return -1;
           completed_session = 1;
@@ -3779,10 +3942,38 @@ run_encrypted (const char *addr, const char *port, const char *key,
   fprintf (stderr, "sshd encrypted listening addr=%s port=%s\n", addr, port);
   long served = 0;
   int result = EXECUTION_SUCCESS;
+  /* The shell's own handler would take the children and their statuses. */
+  struct sigaction on_child, before;
+  memset (&on_child, 0, sizeof on_child);
+  on_child.sa_handler = bsshd_on_child;
+  on_child.sa_flags = SA_NOCLDSTOP;
+  sigemptyset (&on_child.sa_mask);
+  g_n_served = 0;
+  if (!once)
+    sigaction (SIGCHLD, &on_child, &before);
   int lfd = ssh_bind_get_fd (bind);
-  while (!stop_server)
+  fcntl (lfd, F_SETFL, fcntl (lfd, F_GETFL) | O_NONBLOCK);
+  /* These arrive only while the server waits, or one that came between the
+     look at stop_server and the waiting would be noticed with the next client. */
+  sigset_t held, shell_mask, wait_mask;
+  sigemptyset (&held);
+  sigaddset (&held, SIGTERM);
+  sigaddset (&held, SIGINT);
+  sigaddset (&held, SIGHUP);
+  sigaddset (&held, SIGCHLD);
+  sigprocmask (SIG_BLOCK, &held, &shell_mask);
+  wait_mask = shell_mask;
+  sigdelset (&wait_mask, SIGTERM);
+  sigdelset (&wait_mask, SIGINT);
+  sigdelset (&wait_mask, SIGHUP);
+  sigdelset (&wait_mask, SIGCHLD);
+  for (;;)
     {
-      bsshd_reap_children ();
+      /* ppoll() lets no signal in while a client is there already. */
+      sigprocmask (SIG_SETMASK, &wait_mask, NULL);
+      sigprocmask (SIG_BLOCK, &held, NULL);
+      if (stop_server) break;
+      bsshd_reap_children (auth_fail_window_s);
       int key_explicit = 1;
       bsshd_reload_config_if_requested (config_path, &addr, &port, &key,
                                         &key_explicit, &auth_methods,
@@ -3792,9 +3983,23 @@ run_encrypted (const char *addr, const char *port, const char *key,
         { fprintf (stderr, "sshd: reached --max-conn limit (%ld)\n", max_conn); break; }
       struct sockaddr_storage peer;
       socklen_t peer_len = sizeof peer;
+      struct pollfd client = { lfd, POLLIN, 0 };
+      if (ppoll (&client, 1, NULL, &wait_mask) < 0)
+        {
+          if (errno == EINTR) continue;
+          break;
+        }
       int cfd = accept4 (lfd, (struct sockaddr *) &peer, &peer_len, SOCK_CLOEXEC);
-      if (cfd < 0 && errno == EINTR) continue;
-      if (cfd < 0) break;
+      if (cfd < 0)
+        {
+          if (errno == EBADF || errno == EINVAL || errno == ENOTSOCK) break;
+          /* A client that has gone is no reason to end, nor is a moment
+             without memory or descriptors, which is given some time. */
+          if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+            usleep (100000);
+          continue;
+        }
+      bsshd_reap_children (auth_fail_window_s);
 
       int slot = -1;
       char peer_ip[48] = "";
@@ -3806,6 +4011,10 @@ run_encrypted (const char *addr, const char *port, const char *key,
           if (bsshd_peer_blocked (slot, auth_fail_max, auth_fail_window_s,
                                   auth_fail_cooldown_s, now))
             {
+              if (!bsshd_fail_tbl[slot].blocked_logged)
+                fprintf (stderr, "sshd: %s has to wait after %d connections with a refused login\n",
+                         peer_ip, bsshd_fail_tbl[slot].fails);
+              bsshd_fail_tbl[slot].blocked_logged = 1;
               close (cfd);
               served++;
               if (once) break;
@@ -3834,6 +4043,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
 	        {
 	          bsshd_child_guard_child_end (&guard);
 	          bsshd_install_default_term_handlers ();
+	          sigprocmask (SIG_SETMASK, &wait_mask, NULL);
 	          /* The connection process never accepts: drop its copy of the
 	             listening socket, so the port is free as soon as the listener
 	             itself exits and a restarted server can bind it at once. */
@@ -3854,7 +4064,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
           bsshd_authz_options authz;
           bsshd_authz_options_clear (&authz);
           char auth_user[BC_PD_NAME_MAX] = "";
-          int authed_by_password = 0;
+          int authed_by_password = 0, logged_in = 0;
 	  int hc = -1;
           /* F06 item 6a: LoginGraceTime — bound the connect→auth window. */
           if (g_login_grace_s > 0)
@@ -3905,10 +4115,13 @@ run_encrypted (const char *addr, const char *port, const char *key,
                   hc = -1;
                 }
               else
-                hc = bsshd_encrypted_handle_direct_tcpip (session, session_target,
-                                                     allow_forwarding,
-                                                     allow_agent_forwarding,
-                                                     &authz);
+                {
+                  logged_in = 1;
+                  hc = bsshd_encrypted_handle_direct_tcpip (session, session_target,
+                                                       allow_forwarding,
+                                                       allow_agent_forwarding,
+                                                       &authz);
+                }
             }
           if (session)
             {
@@ -3917,7 +4130,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
             }
           close (cfd);
           bsshd_session_remove (sid);
-          _exit (hc < 0 ? 1 : 0);
+          _exit (!logged_in ? (g_refused ? BSSHD_REFUSED : BSSHD_NOT_TRIED) : hc < 0 ? 1 : 0);
         }
       close (cfd);
       if (once)
@@ -3936,14 +4149,14 @@ run_encrypted (const char *addr, const char *port, const char *key,
                    WIFSIGNALED (status) ? 128 + WTERMSIG (status) : EXECUTION_SUCCESS;
           break;
         }
+      bsshd_note_child (pid, peer_ip);
       bsshd_child_guard_parent_end (&guard);
       served++;
-      if (auth_fail_max > 0 && slot >= 0)
-        bsshd_peer_clear (slot);
-      if (once) break;
     }
-  while (waitpid (-1, NULL, WNOHANG) > 0)
-    ;
+  bsshd_reap_children (auth_fail_window_s);
+  if (!once)
+    sigaction (SIGCHLD, &before, NULL);
+  sigprocmask (SIG_SETMASK, &shell_mask, NULL);
   bsshd_unlink_pidfile ();
   ssh_bind_free (bind);
   return result;
@@ -3977,6 +4190,36 @@ bsshd_config_bool (const char *s, int *out)
 }
 
 #define BSSHD_INCLUDE_MAX_DEPTH 16
+/* Of these the first value counts, as in OpenSSH: in the files as they are
+   read, Include where it stands, and in each Match block for itself. */
+static const char *const bsshd_single[] = {
+  "AuthorizedKeysFile", "PasswordAuthentication", "PubkeyAuthentication",
+  "AllowTcpForwarding", "GatewayPorts", "AllowAgentForwarding", "Ciphers",
+  "MACs", "KexAlgorithms", "RekeyLimit", "PermitRootLogin", "MaxAuthTries",
+  "LoginGraceTime", "PermitTTY", "Banner"
+};
+static unsigned g_config_seen;
+static char *g_keys_of_file;    /* where AuthorizedKeysFile has put us */
+
+/* Take the next word of a line; quotes hold blanks and are left out. Return 1,
+   0 at the end of the line, -1 when a quote is not closed. */
+static int
+bsshd_config_word (char **at, char **word)
+{
+  char *p = *at + strspn (*at, " \t"), *out = p, quote = 0;
+  if (!*p) return 0;
+  *word = p;
+  for (; *p && (quote || (*p != ' ' && *p != '\t')); p++)
+    if (quote ? *p == quote : *p == '"' || *p == '\'')
+      quote = quote ? 0 : *p;
+    else
+      *out++ = *p;
+  if (quote) return -1;
+  *at = *p ? p + 1 : p;
+  *out = '\0';
+  return 1;
+}
+
 static int
 bsshd_apply_config (const char *path, const char **addr, const char **port,
                     const char **key, int *key_explicit, int *auth_methods,
@@ -3989,13 +4232,12 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
   int lineno = 0;
   int cur_match = -1;          /* index into g_match, or -1 in the global section */
   if (depth == 0)
-    {
-      g_n_match = 0;   /* reset (covers reload); preserve across Include recursion */
-      g_n_subsys = 0;
-    }
+    g_config_seen = 0;
   while (fgets (line, sizeof line, f))
     {
       lineno++;
+      if (!strchr (line, '\n') && strlen (line) == sizeof line - 1)
+        { builtin_error ("run: config %s:%d: line too long", path, lineno); fclose (f); return -1; }
       char *hash = strchr (line, '#');
       if (hash) *hash = '\0';
       char *p = bsshd_trim (line);
@@ -4017,21 +4259,27 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           struct bsshd_match_block *mb = &g_match[cur_match];
           memset (mb, 0, sizeof *mb);
           mb->ov_permit_root = mb->ov_permit_tty = mb->ov_allow_fwd = mb->ov_allow_agent = -1;
-          char *save = NULL;
-          for (char *tok = strtok_r (crit, " \t", &save); tok; tok = strtok_r (NULL, " \t", &save))
+          char *tok, *v;
+          int got;
+          while ((got = bsshd_config_word (&crit, &tok)) > 0)
             {
-              if (!strcasecmp (tok, "all")) mb->crit_all = 1;
-              else if (!strcasecmp (tok, "user"))
-                { char *v = strtok_r (NULL, " \t", &save);
-                  if (!v) { builtin_error ("run: config %s:%d: Match user needs a pattern", path, lineno); fclose (f); return -1; }
-                  snprintf (mb->crit_user, sizeof mb->crit_user, "%s", v); }
-              else if (!strcasecmp (tok, "address"))
-                { char *v = strtok_r (NULL, " \t", &save);
-                  if (!v) { builtin_error ("run: config %s:%d: Match address needs a CIDR/IP", path, lineno); fclose (f); return -1; }
-                  snprintf (mb->crit_addr, sizeof mb->crit_addr, "%s", v); }
-              else
+              if (!strcasecmp (tok, "all")) { mb->crit_all = 1; continue; }
+              if ((v = strchr (tok, '='))) *v++ = '\0';
+              else if (bsshd_config_word (&crit, &v) <= 0) v = NULL;
+              int user = !strcasecmp (tok, "user");
+              if (!user && strcasecmp (tok, "address"))
                 { builtin_error ("run: config %s:%d: unsupported Match criterion: %s (want all|user|address)", path, lineno, tok); fclose (f); return -1; }
+              char *to = user ? mb->crit_user : mb->crit_addr;
+              if (!v || !*v || *to || strchr (v, '\\')
+                  || (!user && bsshd_address_list (NULL, v) == -2))
+                { builtin_error ("run: config %s:%d: Match %s needs one list of %s, separated by commas", path, lineno, tok,
+                                 user ? "names or patterns" : "addresses, networks (ADDRESS/BITS) or patterns"); fclose (f); return -1; }
+              snprintf (to, sizeof mb->crit_user, "%s", v);
             }
+          if (got < 0)
+            { builtin_error ("run: config %s:%d: a quote is not closed", path, lineno); fclose (f); return -1; }
+          if (mb->crit_all && (mb->crit_user[0] || mb->crit_addr[0]))
+            { builtin_error ("run: config %s:%d: Match all goes with no other criterion", path, lineno); fclose (f); return -1; }
           if (!mb->crit_all && !mb->crit_user[0] && !mb->crit_addr[0])
             { builtin_error ("run: config %s:%d: empty Match criteria", path, lineno); fclose (f); return -1; }
           continue;
@@ -4059,16 +4307,14 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
             { builtin_error ("run: config %s:%d: Subsystem %s needs a command", path, lineno, name); fclose (f); return -1; }
           if (strlen (cmd) >= sizeof g_subsys[0].command)
             { builtin_error ("run: config %s:%d: Subsystem command too long", path, lineno); fclose (f); return -1; }
-          int slot = -1;
-          for (int i = 0; i < g_n_subsys; i++)
-            if (strcmp (g_subsys[i].name, name) == 0)
-              slot = i;
-          if (slot < 0)
-            {
-              if (g_n_subsys >= BSSHD_MAX_SUBSYS)
-                { builtin_error ("run: config %s:%d: too many Subsystem lines", path, lineno); fclose (f); return -1; }
-              slot = g_n_subsys++;
-            }
+          int slot = 0;
+          while (slot < g_n_subsys && strcmp (g_subsys[slot].name, name))
+            slot++;
+          if (slot < g_n_subsys)
+            continue;                /* the first one counts */
+          if (g_n_subsys >= BSSHD_MAX_SUBSYS)
+            { builtin_error ("run: config %s:%d: too many Subsystem lines", path, lineno); fclose (f); return -1; }
+          g_n_subsys++;
           snprintf (g_subsys[slot].name, sizeof g_subsys[slot].name, "%s", name);
           snprintf (g_subsys[slot].command, sizeof g_subsys[slot].command, "%s", cmd);
           g_subsys[slot].internal_sftp = bsshd_command_is_internal_sftp (cmd);
@@ -4079,17 +4325,9 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       p = bsshd_trim (p);
       if (*p == '=')
         p = bsshd_trim (p + 1);
-      if ((*p == '"' || *p == '\'') && p[strlen (p) - 1] == *p)
-        {
-          char quote = *p++;
-          char *end = strrchr (p, quote);
-          if (end) *end = '\0';
-        }
-      char *value = p;
-      char *end = value;
-      while (*end && *end != ' ' && *end != '\t')
-        end++;
-      *end = '\0';
+      char *value = "";
+      if (bsshd_config_word (&p, &value) < 0)
+        { builtin_error ("run: config %s:%d: a quote is not closed", path, lineno); fclose (f); return -1; }
       if (!*value)
         { builtin_error ("run: config %s:%d: missing value for %s", path, lineno, keyw); fclose (f); return -1; }
 
@@ -4100,6 +4338,23 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           && strcasecmp (keyw, "AllowAgentForwarding") && strcasecmp (keyw, "PermitTTY"))
         { builtin_error ("run: config %s:%d: %s not allowed in a Match block (only PermitRootLogin/AllowTcpForwarding/AllowAgentForwarding/PermitTTY)", path, lineno, keyw); fclose (f); return -1; }
 
+      unsigned *seen = cur_match >= 0 ? &g_match[cur_match].seen : &g_config_seen;
+      size_t which = 0, singles = sizeof bsshd_single / sizeof *bsshd_single;
+      while (which < singles && strcasecmp (keyw, bsshd_single[which])) which++;
+      if (p[strspn (p, " \t")] && strcasecmp (keyw, "Include"))
+        builtin_warning ("run: config %s:%d: only the first value of %s is used", path, lineno, keyw);
+      /* Cut short, a value would say something else. The lists of algorithms
+         have room for all that fits into a line. */
+      if (strlen (value) >= (!strcasecmp (keyw, "AcceptEnv") ? sizeof g_acceptenv[0]
+                             : !strcasecmp (keyw, "Banner") ? sizeof g_banner_path
+                             : sizeof g_hostkeys[0]))
+        { builtin_error ("run: config %s:%d: the value of %s is too long", path, lineno, keyw); fclose (f); return -1; }
+      if (which < singles)
+        {
+          if (*seen & 1u << which) continue;
+          *seen |= 1u << which;
+        }
+
       if (!strcasecmp (keyw, "ListenAddress"))
         *addr = strdup (value);
       else if (!strcasecmp (keyw, "Port"))
@@ -4108,12 +4363,25 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
         {
           /* Accumulate for rotation/multi-algorithm; *key tracks the last for
              the -k-less resolve + lazy-gen path. */
-          if (g_n_hostkeys < BSSHD_MAX_HOSTKEYS)
-            snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", value);
+          if (g_n_hostkeys == BSSHD_MAX_HOSTKEYS)
+            {
+              builtin_warning ("run: config %s:%d: %s is not used, only the first %d host keys are",
+                               path, lineno, value, BSSHD_MAX_HOSTKEYS);
+              continue;
+            }
+          snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", value);
           *key = strdup (value); if (key_explicit) *key_explicit = 1;
         }
       else if (!strcasecmp (keyw, "AuthorizedKeysFile"))
-        setenv ("BASHSSHD_AUTHORIZED_KEYS", value, 1);
+        {
+          if (strchr (value, '%'))
+            builtin_warning ("run: config %s:%d: %% in AuthorizedKeysFile is not replaced", path, lineno);
+          /* What is no regular file holds no key. */
+          if (!strcasecmp (value, "none")) value = "/dev/null";
+          setenv ("BASHSSHD_AUTHORIZED_KEYS", value, 1);
+          free (g_keys_of_file);
+          g_keys_of_file = strdup (value);
+        }
       else if (!strcasecmp (keyw, "PasswordAuthentication"))
         {
           int yes = 0;
@@ -4133,14 +4401,27 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       else if (!strcasecmp (keyw, "AllowTcpForwarding"))
         {
           int v;
-          if (!strcasecmp (value, "yes") || !strcasecmp (value, "all") ||
-              !strcasecmp (value, "local") || !strcasecmp (value, "remote"))
-            v = 1;
+          if (!strcasecmp (value, "yes") || !strcasecmp (value, "all"))
+            v = BSSHD_FWD_ALL;
+          else if (!strcasecmp (value, "local"))
+            v = BSSHD_FWD_LOCAL;
+          else if (!strcasecmp (value, "remote"))
+            v = BSSHD_FWD_REMOTE;
           else if (!strcasecmp (value, "no"))
             v = 0;
           else
             { builtin_error ("run: config %s:%d: AllowTcpForwarding expects yes/no/local/remote/all", path, lineno); fclose (f); return -1; }
           if (cur_match >= 0) g_match[cur_match].ov_allow_fwd = v; else *allow_forwarding = v;
+        }
+      else if (!strcasecmp (keyw, "GatewayPorts"))
+        {
+          int yes = 0;
+          if (!strcasecmp (value, "clientspecified"))
+            g_gateway_ports = BSSHD_GW_CLIENT;
+          else if (bsshd_config_bool (value, &yes) == 0)
+            g_gateway_ports = yes ? BSSHD_GW_YES : BSSHD_GW_NO;
+          else
+            { builtin_error ("run: config %s:%d: GatewayPorts expects yes/no/clientspecified", path, lineno); fclose (f); return -1; }
         }
       else if (!strcasecmp (keyw, "AllowAgentForwarding"))
         {
@@ -4226,33 +4507,141 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
         {
           /* Include glob — recurse (depth-capped), relative to the parent dir for
              non-absolute patterns. Threads the same out-params + shared globals;
-             an included file is parsed at its own top level. */
-          if (depth < BSSHD_INCLUDE_MAX_DEPTH)
+             an included file is parsed at its own top level. The line may name
+             several files. */
+          if (depth >= BSSHD_INCLUDE_MAX_DEPTH)
+            { builtin_error ("run: config %s:%d: Include goes too deep", path, lineno); fclose (f); return -1; }
+          char dbuf[768];
+          if (strlen (path) >= sizeof dbuf)
+            { builtin_error ("run: config %s:%d: the path of this file is too long", path, lineno); fclose (f); return -1; }
+          snprintf (dbuf, sizeof dbuf, "%s", path);
+          char *d = strrchr (dbuf, '/'); if (d) *d = '\0'; else snprintf (dbuf, sizeof dbuf, ".");
+          int got;
+          do
             {
-              char dbuf[768]; snprintf (dbuf, sizeof dbuf, "%s", path);
-              char *d = strrchr (dbuf, '/'); if (d) *d = '\0'; else snprintf (dbuf, sizeof dbuf, ".");
-              char pat[1024];
+              char pat[2048];
               if (value[0] == '/') snprintf (pat, sizeof pat, "%s", value);
               else snprintf (pat, sizeof pat, "%s/%s", dbuf, value);
               glob_t g;
-              if (glob (pat, GLOB_NOSORT, NULL, &g) == 0)
-                for (size_t i = 0; i < g.gl_pathc; i++)
-                  if (bsshd_apply_config (g.gl_pathv[i], addr, port, key, key_explicit,
-                                          auth_methods, allow_forwarding, allow_agent_forwarding,
-                                          depth + 1) < 0)
-                    { globfree (&g); fclose (f); return -1; }
+              /* In the order of their names, since the first value counts. */
+              int found = glob (pat, 0, NULL, &g);
+              if (found != 0 && found != GLOB_NOMATCH)
+                { builtin_error ("run: config %s:%d: Include %s cannot be read", path, lineno, value); globfree (&g); fclose (f); return -1; }
+              for (size_t i = 0; found == 0 && i < g.gl_pathc; i++)
+                if (bsshd_apply_config (g.gl_pathv[i], addr, port, key, key_explicit,
+                                        auth_methods, allow_forwarding, allow_agent_forwarding,
+                                        depth + 1) < 0)
+                  { globfree (&g); fclose (f); return -1; }
               globfree (&g);
             }
+          while ((got = bsshd_config_word (&p, &value)) > 0);
+          if (got < 0)
+            { builtin_error ("run: config %s:%d: a quote is not closed", path, lineno); fclose (f); return -1; }
         }
       else
         { builtin_error ("run: config %s:%d: unsupported directive: %s", path, lineno, keyw); fclose (f); return -1; }
     }
   fclose (f);
-  if ((*auth_methods & (BSSHD_AUTH_PUBLICKEY | BSSHD_AUTH_PASSWORD)) == 0)
+  return 0;
+}
+
+/* All that a config file sets besides its caller's variables, as it was before
+   any file was read (BSSHD_DEFAULTS), and as it is while a new file is read
+   (BSSHD_IN_FORCE): when that fails it is put back, or restrictions of a Match
+   block behind the bad line would be gone. */
+enum { BSSHD_DEFAULTS, BSSHD_IN_FORCE };
+static int
+bsshd_config_keep (int which, int restore)
+{
+  static const struct { void *at; size_t size; } part[] = {
+#define PART(x) { &x, sizeof x }
+    PART (g_match), PART (g_n_match), PART (g_subsys), PART (g_n_subsys),
+    PART (g_gateway_ports), PART (g_acceptenv), PART (g_n_acceptenv),
+    PART (g_hostkeys), PART (g_n_hostkeys), PART (g_ssh_ciphers),
+    PART (g_ssh_macs), PART (g_ssh_kex), PART (g_ssh_rekey_data),
+    PART (g_permit_root), PART (g_permit_tty), PART (g_max_auth_tries),
+    PART (g_login_grace_s), PART (g_banner_path)
+#undef PART
+  };
+  static char *copies[2], *files[2];
+  size_t total = 0, at = 0;
+  for (size_t i = 0; i < sizeof part / sizeof *part; i++)
+    total += part[i].size;
+  if (!restore)
     {
-      builtin_error ("run: config %s: at least one auth method must remain enabled", path);
+      const char *now = getenv ("BASHSSHD_AUTHORIZED_KEYS");
+      /* A second server in the same shell begins as the first did. */
+      if (which == BSSHD_IN_FORCE || !copies[which] || !now
+          || !g_keys_of_file || strcmp (now, g_keys_of_file))
+        {
+          char *file = now ? strdup (now) : NULL;
+          if (now && !file) return -1;
+          free (files[which]);
+          files[which] = file;
+        }
+      if (!copies[which])
+        {
+          if (!(copies[which] = malloc (total))) return -1;
+        }
+      else if (which == BSSHD_DEFAULTS) return 0;
+    }
+  char *kept = copies[which];
+  const char *keys = files[which];
+  for (size_t i = 0; i < sizeof part / sizeof *part; at += part[i++].size)
+    if (restore) memcpy (part[i].at, kept + at, part[i].size);
+    else memcpy (kept + at, part[i].at, part[i].size);
+  if (restore && keys) setenv ("BASHSSHD_AUTHORIZED_KEYS", keys, 1);
+  else if (restore) unsetenv ("BASHSSHD_AUTHORIZED_KEYS");
+  return 0;
+}
+
+/* What the command line says: it goes before the file, also after a reload. */
+static struct {
+  const char *addr, *port, *keys[BSSHD_MAX_HOSTKEYS];
+  int n_keys, auth_methods, allow_forwarding, allow_agent_forwarding;
+} g_cli;
+
+/* Put together the defaults, the file at config_path if there is one, and the
+   command line. Unless all of it was right nothing changes. */
+static int
+bsshd_read_settings (const char *config_path, const char *default_key,
+                     const char **addr, const char **port, const char **key,
+                     int *key_explicit, int *auth_methods,
+                     int *allow_forwarding, int *allow_agent_forwarding)
+{
+  const char *new_addr = "127.0.0.1", *new_port = "22", *new_key = default_key;
+  int explicit = 0, methods = BSSHD_AUTH_PUBLICKEY, forwarding = 0, agent = 0;
+  if (bsshd_config_keep (BSSHD_IN_FORCE, 0) < 0)
+    { builtin_error ("run: %s", strerror (errno)); return -1; }
+  bsshd_config_keep (BSSHD_DEFAULTS, 1);
+  int bad = config_path
+            && bsshd_apply_config (config_path, &new_addr, &new_port, &new_key,
+                                   &explicit, &methods, &forwarding, &agent, 0) < 0;
+  if (g_cli.auth_methods) methods = g_cli.auth_methods;
+  if (!bad && !(methods & (BSSHD_AUTH_PUBLICKEY | BSSHD_AUTH_PASSWORD)))
+    {
+      builtin_error ("run: config %s: at least one auth method must remain enabled", config_path);
+      bad = 1;
+    }
+  if (bad)
+    {
+      bsshd_config_keep (BSSHD_IN_FORCE, 1);
       return -1;
     }
+  /* Of two host keys of one kind the last is used. */
+  for (int i = 0; i < g_cli.n_keys; i++)
+    {
+      new_key = g_cli.keys[i];
+      explicit = 1;
+      snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", new_key);
+    }
+  *addr = g_cli.addr ? g_cli.addr : new_addr;
+  *port = g_cli.port ? g_cli.port : new_port;
+  *key = new_key;
+  *key_explicit = explicit;
+  *auth_methods = methods;
+  *allow_forwarding = g_cli.allow_forwarding ? g_cli.allow_forwarding : forwarding;
+  *allow_agent_forwarding = g_cli.allow_agent_forwarding || agent;
   return 0;
 }
 
@@ -4272,30 +4661,13 @@ bsshd_reload_config_if_requested (const char *config_path,
       fprintf (stderr, "sshd: reload requested; no config file was supplied\n");
       return;
     }
-  const char *new_addr = *addr;
-  const char *new_port = *port;
-  const char *new_key = *key;
-  int new_key_explicit = key_explicit ? *key_explicit : 0;
-  int new_auth_methods = auth_methods ? *auth_methods : 0;
-  int new_allow_forwarding = allow_forwarding ? *allow_forwarding : 0;
-  int new_allow_agent_forwarding = allow_agent_forwarding ? *allow_agent_forwarding : 0;
-  if (bsshd_apply_config (config_path, &new_addr, &new_port, &new_key,
-                          &new_key_explicit, &new_auth_methods,
-                          &new_allow_forwarding,
-                          &new_allow_agent_forwarding, 0) < 0)
-    {
-      fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
-               config_path);
-      return;
-    }
-  if (addr) *addr = new_addr;
-  if (port) *port = new_port;
-  if (key) *key = new_key;
-  if (key_explicit) *key_explicit = new_key_explicit;
-  if (auth_methods) *auth_methods = new_auth_methods;
-  if (allow_forwarding) *allow_forwarding = new_allow_forwarding;
-  if (allow_agent_forwarding) *allow_agent_forwarding = new_allow_agent_forwarding;
-  fprintf (stderr, "sshd: reloaded config %s\n", config_path);
+  if (bsshd_read_settings (config_path, *key, addr, port, key, key_explicit,
+                           auth_methods, allow_forwarding,
+                           allow_agent_forwarding) < 0)
+    fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
+             config_path);
+  else
+    fprintf (stderr, "sshd: reloaded config %s\n", config_path);
 }
 
 static int run (WORD_LIST *args)
@@ -4310,56 +4682,54 @@ static int run (WORD_LIST *args)
      auto-generation rather than refusal — see the missing-key branch
      below. */
   const char *env_default = getenv ("BASHSSHD_HOSTKEY");
-  const char *addr = "127.0.0.1", *port = "22", *w;
-  const char *key = (env_default && *env_default)
+  const char *addr, *port, *key, *w;
+  const char *default_key = (env_default && *env_default)
                     ? env_default
                     : "/etc/bash-os/ssh/host_ed25519";
   const char *target_user = NULL;
   const char *config_path = NULL;
   bsshd_target_user target;
   memset (&target, 0, sizeof target);
-  int once = 0, key_explicit = 0, encrypted = 0;
-  int allow_forwarding = 0, allow_agent_forwarding = 0;
-  int auth_methods = BSSHD_AUTH_PUBLICKEY;
+  int once = 0, key_explicit;
+  int allow_forwarding, allow_agent_forwarding, auth_methods;
+  memset (&g_cli, 0, sizeof g_cli);
   long max_conn = 0;  /* 0 = unlimited */
   /* Per-IP auth-fail accounting (default 0/0/0 = disabled). */
   long auth_fail_max = 0, auth_fail_window_s = 60, auth_fail_cooldown_s = 300;
   while ((w = nw (&args)))
     {
-      if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) addr = nw (&args);
-      else if (!strcmp (w, "-p") && args) port = nw (&args);
+      if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) g_cli.addr = nw (&args);
+      else if (!strcmp (w, "-p") && args) g_cli.port = nw (&args);
       else if (!strcmp (w, "-k") && args)
         {
           /* Each -k after the first adds a host key, as repeated HostKey
              lines do, so one server can offer Ed25519, ECDSA and RSA. */
-          if (key_explicit && key && g_n_hostkeys < BSSHD_MAX_HOSTKEYS)
-            snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", key);
-          key = nw (&args);
-          key_explicit = 1;
+          if (g_cli.n_keys == BSSHD_MAX_HOSTKEYS)
+            { builtin_error ("run: more than %d host keys", BSSHD_MAX_HOSTKEYS); return EX_USAGE; }
+          g_cli.keys[g_cli.n_keys] = nw (&args);
+          if (strlen (g_cli.keys[g_cli.n_keys++]) >= sizeof g_hostkeys[0])
+            { builtin_error ("run: -k: the path is too long"); return EX_USAGE; }
         }
       else if ((!strcmp (w, "-F") || !strcmp (w, "--config")) && args)
         {
-          const char *cfg = nw (&args);
-          config_path = cfg;
-          if (bsshd_apply_config (cfg, &addr, &port, &key, &key_explicit,
-                                  &auth_methods, &allow_forwarding,
-                                  &allow_agent_forwarding, 0) < 0)
-            return EX_USAGE;
+          if (config_path)
+            { builtin_error ("run: one -F only; the file can have Include lines"); return EX_USAGE; }
+          config_path = nw (&args);
         }
 	      else if ((!strcmp (w, "-u") || !strcmp (w, "--user")) && args) target_user = nw (&args);
-	      else if (!strcmp (w, "--encrypted")) encrypted = 1;
+	      else if (!strcmp (w, "--encrypted")) ;   /* always so */
 	      else if (!strcmp (w, "--authority-v2"))
 	        g_authority_v2_encoding = BASHOS_AUTH_V2_STANDARD_PHC;
 	      else if (!strcmp (w, "--authority-v2-legacy-hex"))
 	        g_authority_v2_encoding = BASHOS_AUTH_V2_LEGACY_HEX;
 	      else if (!strcmp (w, "--authority-v2-qualification"))
 	        g_authority_v2_qualification = 1;
-	      else if (!strcmp (w, "--allow-forwarding")) allow_forwarding = 1;
-	      else if (!strcmp (w, "--allow-agent-forwarding")) allow_agent_forwarding = 1;
+	      else if (!strcmp (w, "--allow-forwarding")) g_cli.allow_forwarding = BSSHD_FWD_ALL;
+	      else if (!strcmp (w, "--allow-agent-forwarding")) g_cli.allow_agent_forwarding = 1;
 	      else if (!strcmp (w, "--auth-method") && args)
 	        {
 	          const char *val = nw (&args);
-	          if (bsshd_parse_auth_methods (val, &auth_methods) < 0)
+	          if (bsshd_parse_auth_methods (val, &g_cli.auth_methods) < 0)
 	            { builtin_error ("run: --auth-method expects publickey,password"); return EX_USAGE; }
 	        }
 	      else if (!strcmp (w, "--help") || !strcmp (w, "-h"))
@@ -4368,8 +4738,8 @@ static int run (WORD_LIST *args)
 	          puts ("    [--encrypted]");
 	          puts ("    [--auth-method publickey[,password]]");
 	          puts ("    [--authority-v2 | --authority-v2-legacy-hex] [--authority-v2-qualification]");
-	          puts ("    With --encrypted, password authentication uses the kernel verifier without a");
-	          puts ("    flag whenever /dev/bashos-auth-v2 exists; its refusal or error is final.");
+	          puts ("    Password authentication uses the kernel verifier without a flag whenever");
+	          puts ("    /dev/bashos-auth-v2 exists; its refusal or error is final.");
 	          puts ("    [--allow-forwarding] [--allow-agent-forwarding]");
 	          puts ("    [--auth-fail-max N] [--auth-fail-window-sec SEC] [--auth-fail-cooldown-sec SEC]");
 	          return EXECUTION_SUCCESS;
@@ -4409,12 +4779,17 @@ static int run (WORD_LIST *args)
         }
       else { builtin_error ("run: unknown arg: %s", w); return EX_USAGE; }
     }
-  if ((g_authority_v2_encoding && !encrypted) ||
-      (g_authority_v2_qualification && !g_authority_v2_encoding)) {
-    builtin_error ("run: versioned authority requires encrypted SSH and explicit --authority-v2");
+  if (bsshd_config_keep (BSSHD_DEFAULTS, 0) < 0)
+    { builtin_error ("run: %s", strerror (errno)); return EXECUTION_FAILURE; }
+  if (bsshd_read_settings (config_path, default_key, &addr, &port, &key,
+                           &key_explicit, &auth_methods, &allow_forwarding,
+                           &allow_agent_forwarding) < 0)
+    return EX_USAGE;
+  if (g_authority_v2_qualification && !g_authority_v2_encoding) {
+    builtin_error ("run: --authority-v2-qualification requires --authority-v2");
     return EX_USAGE;
   }
-  if (encrypted) bsshd_route_latch ();
+  bsshd_route_latch ();
   if (target_user && target_user[0])
     {
       if (bsshd_fill_target_user (target_user, &target) < 0)
@@ -4425,12 +4800,7 @@ static int run (WORD_LIST *args)
    * is loud.  For the default path (built-in default OR BASHSSHD_HOSTKEY
    * env override), lazy auto-generate an Ed25519 host key on first start
    * so a fresh bash-os boot doesn't refuse without a manual
-   * `sshd keygen` step.  Encrypted mode writes a real libssh-readable
-   * key; native mode keeps the historical placeholder shape.
-   * If the lazy-gen itself fails (parent directory unwritable, etc.),
-   * fall back to the prior warning-and-proceed posture for the native
-   * listener.  Encrypted startup will still fail when libssh cannot load a
-   * host key. */
+   * `sshd keygen` step.  */
   if (key && key[0])
     {
       struct stat st;
@@ -4439,124 +4809,35 @@ static int run (WORD_LIST *args)
           if (key_explicit)
             { builtin_error ("host key %s: %s (run `sshd keygen -f %s` first)",
                              key, strerror (errno), key); return EXECUTION_FAILURE; }
-          if ((encrypted ? bsshd_write_real_hostkey (key, "ed25519")
-                         : bsshd_write_placeholder_key (key, "ed25519")) == 0)
-            fprintf (stderr, "sshd: auto-generated %s host key at %s\n",
-                     encrypted ? "encrypted Ed25519" : "placeholder", key);
-          else
-            fprintf (stderr, "sshd: warning: default host key %s missing (auto-gen failed: %s); v1 transport remains plaintext per docs/SECURITY-SSH.md\n",
-                     key, strerror (errno));
+          if (bsshd_write_hostkey (key, "ed25519") < 0)
+            { builtin_error ("host key %s: missing, and cannot be made: %s", key, strerror (errno));
+              return EXECUTION_FAILURE; }
+          fprintf (stderr, "sshd: made an Ed25519 host key at %s\n", key);
         }
       else if (!S_ISREG (st.st_mode))
         { builtin_error ("host key %s: not a regular file", key); return EXECUTION_FAILURE; }
+      else if (bsshd_is_placeholder (key))
+        {
+          if (key_explicit)
+            { builtin_error ("host key %s: written by an older version and not a key (run `sshd keygen -f %s`)",
+                             key, key); return EXECUTION_FAILURE; }
+          if (bsshd_write_hostkey (key, "ed25519") < 0)
+            { builtin_error ("host key %s: %s", key, strerror (errno)); return EXECUTION_FAILURE; }
+          fprintf (stderr, "sshd: made an Ed25519 host key at %s\n", key);
+        }
       else if (st.st_mode & (S_IRWXG | S_IRWXO))
         fprintf (stderr, "sshd: warning: host key %s mode %04o is group/other-readable (chmod 600)\n",
                  key, (unsigned) (st.st_mode & 07777));
     }
-  if (encrypted)
-    {
 #if BSSHD_HAVE_LIBSSH_SERVER
-	      return run_encrypted (addr, port, key, once, max_conn,
-	                            auth_fail_max, auth_fail_window_s,
-	                            auth_fail_cooldown_s,
-	                            target.enabled ? &target : NULL,
-	                            auth_methods,
-	                            allow_forwarding,
-	                            allow_agent_forwarding,
-	                            config_path);
+  return run_encrypted (addr, port, key, once, max_conn, auth_fail_max,
+                        auth_fail_window_s, auth_fail_cooldown_s,
+                        target.enabled ? &target : NULL, auth_methods,
+                        allow_forwarding, allow_agent_forwarding, config_path);
 #else
-      builtin_error ("run: --encrypted requires the libssh server transport, which is not compiled in");
-      return EXECUTION_FAILURE;
+  builtin_error ("run: the ssh transport is not compiled in");
+  return EXECUTION_FAILURE;
 #endif
-    }
-  int lfd = listen_tcp (addr, port);
-  if (lfd < 0) return EXECUTION_FAILURE;
-  stop_server = 0;
-  reload_server = 0;
-  install_term_handlers ();
-  bsshd_write_pidfile ();
-  fprintf (stderr, "sshd listening addr=%s port=%s\n", addr, port);
-  long served = 0;
-  while (!stop_server)
-    {
-      bsshd_reap_children ();
-      bsshd_reload_config_if_requested (config_path, &addr, &port, &key,
-                                        &key_explicit, &auth_methods,
-                                        &allow_forwarding,
-                                        &allow_agent_forwarding);
-      if (max_conn > 0 && served >= max_conn)
-        { fprintf (stderr, "sshd: reached --max-conn limit (%ld)\n", max_conn); break; }
-      struct sockaddr_storage peer;
-      socklen_t peer_len = sizeof peer;
-      int cfd = accept4 (lfd, (struct sockaddr *) &peer, &peer_len, SOCK_CLOEXEC);
-      if (cfd < 0 && errno == EINTR) continue;
-      if (cfd < 0) break;
-
-      /* Per-IP auth-fail rate-limit pre-handshake gate. */
-      int slot = -1;
-      char peer_ip[48] = "";
-      if (auth_fail_max > 0
-          && bsshd_peer_to_str (&peer, peer_ip, sizeof peer_ip) == 0)
-        {
-          slot = bsshd_peer_slot (peer_ip);
-          time_t now = time (NULL);
-          if (bsshd_peer_blocked (slot, auth_fail_max, auth_fail_window_s,
-                                  auth_fail_cooldown_s, now))
-            {
-              if (!bsshd_fail_tbl[slot].blocked_logged) {
-                fprintf (stderr,
-                         "sshd: rate-limited peer %s after %d failed attempts "
-                         "(window %lds, cooldown %lds)\n",
-                         peer_ip, bsshd_fail_tbl[slot].fails,
-                         auth_fail_window_s, auth_fail_cooldown_s);
-                bsshd_fail_tbl[slot].blocked_logged = 1;
-              }
-              close (cfd);
-              served++;
-              if (once) break;
-              continue;
-            }
-        }
-
-      struct bsshd_child_guard guard;
-      bsshd_child_guard_begin (&guard);
-      pid_t pid = fork ();
-      if (pid < 0)
-        {
-          bsshd_child_guard_parent_end (&guard);
-          close (cfd);
-          served++;
-          if (once) break;
-          continue;
-        }
-	      if (pid == 0)
-	        {
-	          bsshd_child_guard_child_end (&guard);
-	          bsshd_install_default_term_handlers ();
-	          char sid[64], peer_label[64] = "";
-          bsshd_peer_to_str (&peer, peer_label, sizeof peer_label);
-          bsshd_record_ssh_connection (cfd);
-          bsshd_session_record (sid, sizeof sid, "native", peer_label);
-          int hc = handle_client (cfd, target.enabled ? &target : NULL);
-          close (cfd);
-          bsshd_session_remove (sid);
-          _exit (hc < 0 ? 1 : 0);
-        }
-      bsshd_child_guard_parent_end (&guard);
-      close (cfd);
-      served++;
-
-      /* Reset/allow path: clear on success; record on handshake fail. */
-      if (auth_fail_max > 0 && slot >= 0)
-        bsshd_peer_clear (slot);
-
-      if (once) break;
-    }
-  close (lfd);
-  while (waitpid (-1, NULL, WNOHANG) > 0)
-    ;
-  bsshd_unlink_pidfile ();
-  return EXECUTION_SUCCESS;
 }
 
 static int bsshd_read_pidfile (pid_t *pid)
@@ -4709,7 +4990,7 @@ int sshd_builtin (WORD_LIST *list)
 }
 
 char *sshd_doc[] = {
-  "sshd native command-stream server",
+  "ssh server",
   "run [-a ADDR] [-p PORT] [-k HOSTKEY] [-F CONFIG] [-u USER] [--once] [--max-conn N]",
   "    [--encrypted]",
   "    [--auth-method publickey[,password]]",
@@ -4718,6 +4999,7 @@ char *sshd_doc[] = {
   "    [--auth-fail-max N] [--auth-fail-window-sec SEC] [--auth-fail-cooldown-sec SEC]",
   "    -F/--config supports ListenAddress, Port, HostKey, AuthorizedKeysFile,",
   "    PasswordAuthentication, PubkeyAuthentication, AllowTcpForwarding,",
+  "    GatewayPorts (no: ports of ssh -R only on loopback),",
   "    AllowAgentForwarding, and Subsystem.",
   "    Subsystem NAME COMMAND accepts an sftp request only when configured.",
   "    COMMAND internal-sftp is the built-in SFTP server; any other command",
@@ -4725,20 +5007,21 @@ char *sshd_doc[] = {
   "    --authority-v2 verifies passwords with the kernel's native verifier and",
   "    its pinned account records (--authority-v2-legacy-hex for trusted legacy",
   "    records; --authority-v2-qualification for the disposable test endpoint).",
-  "    With --encrypted the same route is used without a flag whenever",
+  "    The same route is used without a flag whenever",
   "    /dev/bashos-auth-v2 exists. A refusal or error of that authority is",
   "    final: no other password check is tried.",
   "status | stop | reload | sessions | kick SESSION_ID",
-  "    Per-IP failed-handshake rate-limit: after N fails within SEC seconds,",
+  "    --auth-fail-max: after N connections with a refused login within SEC seconds,",
   "    refuse further connections from that IP for the cooldown. Default off.",
   "    Default host-key path: /etc/bash-os/ssh/host_ed25519, overridable",
   "    via BASHSSHD_HOSTKEY in the environment.  Missing default-path key",
-  "    is lazy auto-generated on first start (mode 0600; encrypted uses Ed25519).",
+  "    is lazy auto-generated on first start (mode 0600, Ed25519).",
   "    -k may be repeated to offer several host keys (one per key type).",
   "    Missing explicit -k key still errors out per OpenSSH/Dropbear",
   "    convention; use `sshd keygen -f PATH` to pre-create.",
   "keygen [--encrypted] [-t ed25519|rsa|ecdsa] -f PATH",
-  "    --encrypted makes a real key: Ed25519, RSA 3072 or ECDSA P-256.",
+  "    makes a host key, Ed25519, RSA 3072 or ECDSA P-256, and PATH.pub.",
+  "    --encrypted has no effect, here and for run: the server always speaks SSH.",
   NULL
 };
 struct builtin sshd_struct = {

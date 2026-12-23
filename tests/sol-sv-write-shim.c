@@ -1,13 +1,23 @@
 /* SPDX-License-Identifier: MIT */
-/* Fault injection for production timestamp framing; only the named private log. */
+/* Fault injection for production timestamp framing; only the named private log.
+   And time for a service to run between one signal and the next. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+int kill(pid_t pid, int sig)
+{
+  int rc = syscall(SYS_kill, pid, sig), saved = errno;
+  if (sig == SIGTERM && getenv("SV_TEST_SLOW_TERM")) usleep(100000);
+  errno = saved;
+  return rc;
+}
 
 ssize_t write(int fd, const void *buf, size_t n)
 {

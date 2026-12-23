@@ -94,8 +94,9 @@ while o < len(b):
     def up(self, name):
         self.run('up', name)
         self.wait(lambda: self.text(name, 'super-pid') or self.text(name, 'status') not in ('', 'starting\n'), 'supervisor '+name)
-        if self.text(name, 'super-pid'):
-            self.pids.add(int(self.text(name, 'super-pid')))
+        # Read once: a supervisor with nothing left to do ends, and its file goes.
+        if pid := self.text(name, 'super-pid'):
+            self.pids.add(int(pid))
 
     def reap(self):
         while True:
@@ -336,20 +337,33 @@ sv log fixture > /dev/null''')
             print('capture: failed writes reported after draining child; failed opens prevent launch', flush=True)
             # Shutdown drains a large TERM-handler record and escalates an owned
             # TERM-ignoring child; both paths must remove live PID state.
-            for name, handler in [('termflush','emit() or sys.exit(0)'), ('stubborn','None')]:
+            for name, handler in [('termflush','emit() or sys.exit(0)'), ('termonce','count()'), ('termdown','count()'), ('stubborn','None')]:
                 f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/'+name+'.py"', '# restart: never\n', 't\ns0\n')
-                (f.root/(name+'.py')).write_text("import os, signal, sys\n"
+                (f.root/(name+'.py')).write_text("import os, signal, sys, time\n"
+                    "def count(): os.write(1,b'T\\n'); time.sleep(0.5); sys.exit(0)\n"
                     "def emit():\n"
                     " b=b'Q'*131072+b'\\n'\n"
                     " while b: b=b[os.write(1,b):]\n"
                     "signal.signal(signal.SIGTERM, lambda *a: "+handler+")\n"
-                    "open(os.environ['SV_TEST_ROOT']+'/"+name+".ready','w').write(str(os.getpid()))\n"
+                    "ready=os.environ['SV_TEST_ROOT']+'/"+name+".ready'\n"
+                    "with open(ready+'.new','w') as file: file.write(str(os.getpid()))\n"
+                    "os.rename(ready+'.new',ready)\n"
                     "while True: signal.pause()\n")
+                saved_preload = f.env.get('LD_PRELOAD')
+                if name == 'termonce' and os.environ.get('SV_TEST_WRITE_SHIM'):
+                    f.env['LD_PRELOAD'] = os.environ['SV_TEST_WRITE_SHIM']
+                    f.env['SV_TEST_SLOW_TERM'] = '1'
                 f.up(name)
+                f.env.pop('SV_TEST_SLOW_TERM', None)
+                f.env.pop('LD_PRELOAD', None)
+                if saved_preload is not None:
+                    f.env['LD_PRELOAD'] = saved_preload
                 f.wait(lambda: (f.root/(name+'.ready')).exists(), 'shutdown fixture '+name)
                 supervisor=int(f.text(name,'super-pid'))
                 child=int((f.root/(name+'.ready')).read_text())
-                if name == 'termflush':
+                if name == 'termdown':
+                    f.run('down',name)
+                elif name != 'stubborn':
                     os.kill(supervisor, signal.SIGTERM)
                 else:
                     old=(f.root/(name+'.ready')).read_text()
@@ -363,8 +377,27 @@ sv log fixture > /dev/null''')
                 assert not Path('/proc',str(child)).exists(), 'child survived shutdown'
                 if name == 'termflush':
                     assert unframe((f.root/'logs'/name).read_bytes()) == b'Q'*131072+b'\n'
+                if name in ('termonce','termdown'):
+                    assert unframe((f.root/'logs'/name).read_bytes()) == b'T\n', ('TERM came twice', name, (f.root/'logs'/name).read_bytes())
                 f.reap()
-            print('shutdown: drains TERM output, escalates ignored TERM and cleans PID state',flush=True)
+            # A stop holds, also right after the start and in the pause before the next one.
+            for n in range(8):
+                f.service('brief'+str(n), 'while :; do read -t .05 < <(:) || :; done')
+                f.run('up','brief'+str(n))
+                if f.text('brief'+str(n),'super-pid'):
+                    f.pids.add(int(f.text('brief'+str(n),'super-pid')))
+                f.run('down','brief'+str(n))
+            for n in range(8):
+                f.wait(lambda: f.text('brief'+str(n),'status') == 'down\n' and
+                       not f.text('brief'+str(n),'super-pid'), 'stop right after start')
+            f.service('failing', 'echo x >> "$SV_TEST_ROOT/failing.starts"; exit 1', '# restart-delay: 3\n')
+            f.up('failing')
+            f.wait(lambda: f.text('failing','status') == 'exited rc=1\n', 'pause before a restart')
+            f.run('down','failing')
+            f.wait(lambda: not f.text('failing','super-pid'), 'stop in the pause', timeout=2)
+            assert (f.root/'failing.starts').read_text() == 'x\n', 'started again after the stop'
+            print('shutdown: holds right after a start and in the pause before a restart',flush=True)
+            print('shutdown: sends TERM once, drains its output, escalates ignored TERM and cleans PID state',flush=True)
             f.reap()
             subroot=f.root/'ordered'
             subroot.mkdir()

@@ -50,6 +50,7 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "signal-names.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
@@ -72,128 +73,20 @@ bto_parse_duration (const char *s, double *out)
     }
 }
 
-/* Symbolic signal name → number. Caller passes "TERM", "INT", "9", etc. */
-static int
-bto_parse_signal (const char *s)
-{
-    if (!s || !*s) return -1;
-    /* Numeric form: "9" or "SIG9". */
-    const char *p = s;
-    if (strncasecmp (p, "SIG", 3) == 0) p += 3;
-    if (*p >= '0' && *p <= '9') {
-        char *end;
-        errno = 0;
-        long n = strtol (p, &end, 10);
-        if (errno || *end != '\0' || n < 0 || n >= NSIG) return -1;
-        return (int) n;
-    }
-    if (strncasecmp (p, "RTMIN", 5) == 0) {
-        long off = 0;
-        const char *tail = p + 5;
-        if (*tail == '+') {
-            char *end;
-            errno = 0;
-            off = strtol (tail + 1, &end, 10);
-            if (errno || end == tail + 1 || *end != '\0' || off < 0)
-                return -1;
-        } else if (*tail != '\0') {
-            return -1;
-        }
-        if (off > SIGRTMAX - SIGRTMIN) return -1;
-        long v = (long) SIGRTMIN + off;
-        return (v >= SIGRTMIN && v <= SIGRTMAX) ? (int) v : -1;
-    }
-    if (strncasecmp (p, "RTMAX", 5) == 0) {
-        long off = 0;
-        const char *tail = p + 5;
-        if (*tail == '-') {
-            char *end;
-            errno = 0;
-            off = strtol (tail + 1, &end, 10);
-            if (errno || end == tail + 1 || *end != '\0' || off < 0)
-                return -1;
-        } else if (*tail != '\0') {
-            return -1;
-        }
-        if (off > SIGRTMAX - SIGRTMIN) return -1;
-        long v = (long) SIGRTMAX - off;
-        return (v >= SIGRTMIN && v <= SIGRTMAX) ? (int) v : -1;
-    }
-    /* Common names. */
-    static const struct { const char *name; int sig; } map[] = {
-        {"HUP",SIGHUP}, {"INT",SIGINT}, {"QUIT",SIGQUIT}, {"ILL",SIGILL},
-        {"ABRT",SIGABRT}, {"FPE",SIGFPE}, {"KILL",SIGKILL}, {"USR1",SIGUSR1},
-        {"SEGV",SIGSEGV}, {"USR2",SIGUSR2}, {"PIPE",SIGPIPE}, {"ALRM",SIGALRM},
-        {"TERM",SIGTERM}, {"STOP",SIGSTOP}, {"TSTP",SIGTSTP}, {"CONT",SIGCONT},
-        {"CHLD",SIGCHLD}, {"WINCH",SIGWINCH}, {"PWR", SIGPWR}, {NULL,0}
-    };
-    for (int i = 0; map[i].name; i++) {
-        if (strcasecmp (p, map[i].name) == 0) return map[i].sig;
-    }
-    return -1;
-}
-
 extern char *timeout_doc[];
-
-/* Reverse signal-number → short name lookup (no SIG prefix). NULL
-   if outside the common set; caller falls back to numeric. */
-static const char *
-bto_signal_name (int s)
-{
-    static char rtbuf[16];
-
-    switch (s) {
-    case SIGHUP:  return "HUP";
-    case SIGINT:  return "INT";
-    case SIGQUIT: return "QUIT";
-    case SIGILL:  return "ILL";
-    case SIGABRT: return "ABRT";
-    case SIGFPE:  return "FPE";
-    case SIGKILL: return "KILL";
-    case SIGUSR1: return "USR1";
-    case SIGSEGV: return "SEGV";
-    case SIGUSR2: return "USR2";
-    case SIGPIPE: return "PIPE";
-    case SIGALRM: return "ALRM";
-    case SIGTERM: return "TERM";
-    case SIGSTOP: return "STOP";
-    case SIGTSTP: return "TSTP";
-    case SIGCONT: return "CONT";
-    case SIGCHLD: return "CHLD";
-    case SIGWINCH:return "WINCH";
-#ifdef SIGPWR
-    case SIGPWR:  return "PWR";
-#endif
-    default:
-        if (s >= SIGRTMIN && s <= SIGRTMAX) {
-            if (s == SIGRTMIN)
-                return "RTMIN";
-            if (s == SIGRTMAX)
-                return "RTMAX";
-            snprintf (rtbuf, sizeof rtbuf, "RTMIN+%d", s - SIGRTMIN);
-            return rtbuf;
-        }
-        return NULL;
-    }
-}
 
 /* GNU timeout(1)-compatible verbose diagnostic, written to stderr.
    Format mirrors coreutils: "timeout: sending signal NAME to
-   command 'CMD'". Falls back to a numeric signal when the name
-   is unknown (RT signals etc). */
+   command 'CMD'". */
 static void
 bto_verbose_signal (int sig, const char *cmd)
 {
-    const char *nm = bto_signal_name (sig);
+    char room[24];
     int utf8 = bos_quote_utf8 ();
     const char *open_quote = utf8 ? "\342\200\230" : "'";
     const char *close_quote = utf8 ? "\342\200\231" : "'";
-    if (nm)
-        fprintf (stderr, "timeout: sending signal %s to command %s%s%s\n",
-                 nm, open_quote, cmd ? cmd : "<unknown>", close_quote);
-    else
-        fprintf (stderr, "timeout: sending signal %d to command %s%s%s\n",
-                 sig, open_quote, cmd ? cmd : "<unknown>", close_quote);
+    fprintf (stderr, "timeout: sending signal %s to command %s%s%s\n",
+             bos_signal_label (sig, room, sizeof room), open_quote, cmd ? cmd : "<unknown>", close_quote);
     fflush (stderr);
 }
 
@@ -385,7 +278,7 @@ timeout_builtin (WORD_LIST *list)
             }
             break;
         case 's':
-            sig = bto_parse_signal (g.optarg);
+            sig = bos_signal_coreutils (g.optarg);
             if (sig < 0) {
                 quoted = bos_quote (g.optarg);
                 builtin_error ("%s: invalid signal", quoted ? quoted : g.optarg);

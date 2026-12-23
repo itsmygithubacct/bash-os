@@ -318,8 +318,10 @@ sk_run (int argc, char **argv)
         long v;
         if (!found && (*argv[i] == '-' || (sk.nice && *argv[i] == '+')) && argv[i][1]) {
             int number = -1;
-            if (!sk.nice)
-                number = sk_signal (argv[i] + 1);
+            if (!sk.nice) {
+                if (bos_signal_procps (argv[i] + 1, 1, &number) < 0)
+                    number = -1;
+            }
             else if (isdigit ((unsigned char) argv[i][1]) && sk_number (argv[i], &v)) {
                 number = 0;
                 sk.value = (int) (v < INT_MIN ? INT_MIN : v > INT_MAX ? INT_MAX : v);

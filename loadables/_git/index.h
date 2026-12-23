@@ -115,6 +115,17 @@ int bgit_index_write (const char *path, bgit_index_entry *entries, size_t n);
 int bgit_index_write_ext (const char *path, bgit_index_entry *entries,
                           size_t n, const unsigned char *ext, size_t ext_len);
 
+/* Put new stat data into the index at PATH and leave all else in it as it is.
+   ENTRIES are its N entries in the order it has them, FRESH says of each
+   whether its stat data was taken anew and its content found the same. The
+   whole new file goes to WRITE. Returns 0; 1 when the index is not the one
+   ENTRIES came from or not to be changed so; -1 when it cannot be written.
+   Silent. */
+int bgit_index_restat (const char *path, const bgit_index_entry *entries,
+                       size_t n, const unsigned char *fresh,
+                       int (*write) (void *arg, const void *data, size_t len),
+                       void *arg);
+
 /* qsort comparator: by path, then by stage, the order git writes. */
 int bgit_index_path_cmp (const void *a, const void *b);
 

@@ -35,19 +35,50 @@
 
 #include "xdiff.h"
 
+/* A number for a line, the same for the same bytes, eight of them at a time.
+   Two lines with the same number are compared before they count as equal. */
+static unsigned long
+bgit_line_hash (const char *line, size_t len)
+{
+    const uint64_t by = UINT64_C (0x9e3779b97f4a7c15);
+    uint64_t hash = (len + 1) * by, word;
+    for (; len >= sizeof word; line += sizeof word, len -= sizeof word) {
+        memcpy (&word, line, sizeof word);
+        hash = (hash ^ word) * by;
+        hash ^= hash >> 32;
+    }
+    if (len) {
+        word = 0;
+        memcpy (&word, line, len);
+        hash = (hash ^ word) * by;
+        hash ^= hash >> 32;
+    }
+    return (unsigned long) hash;
+}
+
 int
 bgit_xdiff_load (bgit_xdiff_file *file, const char *text, size_t len)
+{
+    if (len && memchr (text, 0, len > 8000 ? 8000 : len)) {
+        memset (file, 0, sizeof *file);
+        file->text = text;
+        file->len = len;
+        file->binary = 1;
+        return 0;
+    }
+    return bgit_xdiff_load_lines (file, text, len);
+}
+
+int
+bgit_xdiff_load_lines (bgit_xdiff_file *file, const char *text, size_t len)
 {
     memset (file, 0, sizeof *file);
     file->text = text;
     file->len = len;
-    size_t scan = len > 8000 ? 8000 : len;
-    for (size_t i = 0; i < scan; i++)
-        if (!text[i]) { file->binary = 1; return 0; }
-
     size_t n = 0;
-    for (size_t i = 0; i < len; i++)
-        if (text[i] == '\n') n++;
+    for (const char *at = text, *end = text + len;
+         at < end && (at = memchr (at, '\n', (size_t) (end - at))); at++)
+        n++;
     if (len && text[len - 1] != '\n') { n++; file->missing_newline = 1; }
 
     file->lines = calloc (n + 1, sizeof *file->lines);
@@ -58,19 +89,15 @@ bgit_xdiff_load (bgit_xdiff_file *file, const char *text, size_t len)
         return -1;
     }
     size_t start = 0, index = 0;
-    for (size_t i = 0; i <= len && index < n; i++) {
-        if (i < len && text[i] != '\n') continue;
+    for (; index < n; index++) {
+        const char *nl = memchr (text + start, '\n', len - start);
+        size_t line = nl ? (size_t) (nl - text) - start : len - start;
+        unsigned long hash = bgit_line_hash (text + start, line);
         file->lines[index] = text + start;
-        file->lengths[index] = i - start;
-        unsigned long hash = 5381;
-        for (size_t k = start; k < i; k++)
-            hash = hash * 33 + (unsigned char) text[k];
+        file->lengths[index] = line;
         /* "c" without its newline is not the line "c". */
-        if (i == len) hash = ~hash;
-        file->hashes[index] = hash;
-        index++;
-        start = i + 1;
-        if (i == len) break;
+        file->hashes[index] = nl ? hash : ~hash;
+        start += line + 1;
     }
     file->n = index;
     return 0;
@@ -233,6 +260,51 @@ bgit_line_ref_sort_cmp (const void *pa, const void *pb)
     return (a->position > b->position) - (a->position < b->position);
 }
 
+/* The lines of both files that are the same line. */
+struct bgit_line_group {
+    const bgit_xdiff_file *file; /* one of them; NULL in an empty place */
+    size_t index;
+    long in[2];                  /* how many there are in each file */
+};
+
+/* The counts of bgit_match_counts, with a table of the different lines. The
+   work is one look at each line, unless the lines were chosen to share their
+   numbers: then this gives up. Returns 0, 1 when it gave up, or -1. */
+static int
+bgit_match_table (const bgit_xdiff_file *const files[2], const size_t n[2],
+                  const size_t *const index[2], long *const counts[2])
+{
+    size_t total = n[0] + n[1], size = 16, looks = 8 * total + 64;
+    while (size < 2 * total) size *= 2;
+    struct bgit_line_group *groups = calloc (size, sizeof *groups);
+    if (!groups) return -1;
+    /* First which group each line is in, then how large that became. */
+    for (int side = 0; side < 2; side++)
+        for (size_t i = 0; i < n[side]; i++) {
+            const bgit_xdiff_file *file = files[side];
+            size_t line = index[side] ? index[side][i] : i;
+            uint64_t mixed = (uint64_t) file->hashes[line] * UINT64_C (0xff51afd7ed558ccd);
+            size_t at = (size_t) (mixed ^ mixed >> 32) & (size - 1);
+            for (; groups[at].file; at = (at + 1) & (size - 1)) {
+                if (bgit_line_same (file, (long) line, groups[at].file,
+                                    (long) groups[at].index))
+                    break;
+                if (!looks--) { free (groups); return 1; }
+            }
+            if (!groups[at].file) {
+                groups[at].file = file;
+                groups[at].index = line;
+            }
+            groups[at].in[side]++;
+            counts[side][i] = (long) at;
+        }
+    for (int side = 0; side < 2; side++)
+        for (size_t i = 0; i < n[side]; i++)
+            counts[side][i] = groups[counts[side][i]].in[!side];
+    free (groups);
+    return 0;
+}
+
 /* How many lines of the other file each line is equal to, over the first NA
    lines of A and NB of B: *OUT_A gets one count per line of A, counted in B,
    and *OUT_B the other way about. Caller frees both. */
@@ -243,9 +315,20 @@ bgit_match_counts (const bgit_xdiff_file *a, size_t na,
                    long **out_a, long **out_b)
 {
     size_t total = na + nb;
-    bgit_line_ref *refs = malloc ((total + 1) * sizeof *refs);
     long *ca = calloc (na + 1, sizeof *ca);
     long *cb = calloc (nb + 1, sizeof *cb);
+    int left = !ca || !cb ? -1
+               : bgit_match_table ((const bgit_xdiff_file *const[]) { a, b },
+                                   (const size_t[]) { na, nb },
+                                   (const size_t *const[]) { index_a, index_b },
+                                   (long *const[]) { ca, cb });
+    if (!left) {
+        *out_a = ca;
+        *out_b = cb;
+        return 0;
+    }
+    /* Too many lines share a number: put equal ones side by side instead. */
+    bgit_line_ref *refs = left < 0 ? NULL : malloc ((total + 1) * sizeof *refs);
     if (!refs || !ca || !cb) {
         free (refs);
         free (ca);
@@ -1612,6 +1695,27 @@ bgit_xdiff_changes (const bgit_xdiff_result *result, size_t n_old, size_t n_new,
     return 0;
 }
 
+/* How much of TEXT is whole characters of UTF-8, counted from its start. */
+static size_t
+bgit_whole_characters (const char *text, size_t len)
+{
+    size_t at = 0;
+    while (at < len) {
+        const unsigned char *c = (const unsigned char *) text + at;
+        size_t more = *c < 0x80 ? 0 : *c >= 0xc2 && *c < 0xe0 ? 1
+                      : (*c & 0xf0) == 0xe0 ? 2 : *c >= 0xf0 && *c < 0xf5 ? 3 : 4;
+        if (more > 3 || more >= len - at) break;
+        uint32_t code = more ? *c & (0x3fu >> more) : *c;
+        size_t k = 1;
+        while (k <= more && (c[k] & 0xc0) == 0x80) code = code << 6 | (c[k++] & 0x3f);
+        if (k <= more || (more == 2 && code < 0x800) || (more == 3 && code < 0x10000) ||
+            code > 0x10ffff || (code >= 0xd800 && code < 0xe000) || code == 0xfffe || code == 0xffff)
+            break;
+        at += more + 1;
+    }
+    return at;
+}
+
 long
 bgit_xdiff_function (const bgit_xdiff_file *file, long start, long limit,
                      const char **text, size_t *len)
@@ -1625,7 +1729,7 @@ bgit_xdiff_function (const bgit_xdiff_file *file, long start, long limit,
         if (length > 80) length = 80;
         while (length > 0 && isspace ((unsigned char) line[length - 1])) length--;
         *text = line;
-        *len = length;
+        *len = bgit_whole_characters (line, length);
         return i;
     }
     return -1;

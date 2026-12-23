@@ -10,8 +10,39 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
 - `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
 
-### Fixed
+### Fixes
 
+- `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
+  `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
+  repository can be cloned; the copy ends where it does.
+- `git clone` takes `--single-branch`, `--no-single-branch`, `--no-tags`, and the name of a tag after `-b`.
+- `git fetch` from a remote without a `fetch` line writes `FETCH_HEAD` alone, brings a new annotated tag of a commit that is
+  here already, and empties `FETCH_HEAD` before it begins. A bare number is taken for seconds since 1970 where a date is read.
+- `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
+  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
+  follow the umask.
+- `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
+- `git diff`, `git show`, `git log -p` and `git log --stat` take half the time or less for large files, and the text after the second `@@` no longer ends inside a character.
+- `git grep` is five to ten times faster. It finds empty lines, matches far into a very long line, writes lines with NUL bytes whole, and says so when a file of the repository cannot be read instead of passing it over.
+- `git status` looks at each file once instead of three times. `git status`, `git ls-files -o` and `git clean` pass over pipes, sockets and devices, as git does; `git clean -f` deleted them.
+- After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
+- `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
+- `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
+- `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
+- `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
+- `git status` and `git diff` write into the index which files they found unchanged, so that the next command need not read them again. They leave the index alone while another command holds its lock, and with `GIT_OPTIONAL_LOCKS=0`.
+- `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
+- `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
+- `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
+- `git gc`, `repack`, `push` and `bundle create` compare an object read from a pack with its name before they pack it anew, so that a damaged pack cannot give wrong objects to a new one.
+- `git` finds objects that another `git gc` or `repack` moves into a new pack in the meantime.
+- `git fetch` from this git brings all tags when a tag is of another tag.
+- `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
+- `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
+- `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
+- `timeout`, `env --ignore-signal` and its sisters, `pkill`, `skill`, `setpriv --pdeathsig` and `unshare --kill-child` take the names of
+  signals that Debian's programs take: `BUS`, `XCPU`, `IO`, `CLD` and all others, and `RTMIN+N` (`RTMAX-N` where Debian has it). `timeout -v`
+  names them all, `env` accepts more than 32 signals and says when one cannot be changed.
 - `e2fsck -y` copies the blocks that two files claim, or that are on the list of bad blocks, also when the free blocks lie in short pieces, and finds room in blocks that only the old bitmap calls used. When there is no room at all it changes nothing; the file was deleted.
 - `e2fsck -n` names files that were deleted while open and are not cleared yet, with the messages of e2fsprogs. After a list of them that is broken no inode is left that a later check complains about, and `-p` no longer calls such a filesystem clean. The count of inodes never used at the end of a group is put right.
 - `e2fsck` checks filesystems with `ea_inode` (values of attributes in inodes of their own): the number, flag and hash of the value, how many use it, the blocks counted for it, and values that nothing uses. Before, `-f` was refused with 8. A file that was deleted while open goes together with its values. An orphan file whose inode is not a regular file or has a wrong size is noticed.
@@ -26,12 +57,24 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.8 — 2026-12-23
 
-**Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
+**Upgrade if you use `sshd`, `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
 
+- `sshd run` without the word `--encrypted` was not an ssh server: it ran the commands of everybody who reached its port,
+  without a login, as the account that had started it, also with `-F FILE` and whatever `FILE` said about logins. It
+  listened on 127.0.0.1 unless told otherwise. If you started it that way, others with access to that port could do
+  whatever that account may do. `sshd run` always speaks SSH now and always asks for a login; the other protocol is gone.
 - `git` could lose work and still report success. Changing branches, merging or rebasing could throw away uncommitted
   changes, two commands at once could undo each other's work, and files that need a filter (`git-lfs`, `git-crypt`) were
   stored unfiltered. `git gc` or `git repack -d` in a clone made with `--shared` could delete objects of the repository it
   borrows from. Check such a repository, and the one it borrows from, with `git fsck` of Debian's Git.
+- `git stash`, `git reset --hard`, `git checkout -f` and others took the mark `--assume-unchanged` or `--skip-worktree` off
+  a file. The next `git commit -a` could then commit an edit that was meant to stay out, such as a password. The mark
+  stays now, as with Git.
+- `git update-index FILE` and a merge with a conflict took in such a hidden edit as well, and a marked file that was missing
+  was committed as deleted. With a folder in the place of a file, `git add` could write a commit that held the name twice,
+  which `git fsck` reports and servers refuse.
+- `git reset --hard COMMIT` wrote over an edit in a file marked `--assume-unchanged` or `--skip-worktree`. It stops now, as
+  Git does.
 - `git` with `credential.helper store` could send a kept password to another server: an address such as
   `http://other.example/x@host.example` was given the one of `host.example`. Such an address can also stand in a
   `.gitmodules` file. If you used the store with addresses you do not trust, change those passwords.
@@ -45,9 +88,42 @@ All notable changes to bash-os are recorded here. Versions follow
   directory of one submodule into that of another (names like `x` and `x/hooks`).
 - `fsck -p` and `fsck -y` looked only at the superblock and could mark a damaged ext2, ext3 or ext4 filesystem as clean.
   Check a filesystem treated that way again with `e2fsck -f` of e2fsprogs.
+- `sshd` did not keep every restriction. If you use one of these, look at who could log in or forward, and read the log:
+  - `from=` in `authorized_keys` did not know networks: `from="!10.0.0.0/8,*"` let clients of 10.0.0.0/8 in. It now takes
+    addresses, networks and patterns, IPv4 and IPv6. A list with anything else in it, such as `!host.example`, refuses the key.
+  - A server that listens on `::` did not recognise IPv4 clients. `from="!192.0.2.1,*"` let that client in, and
+    `Match Address 192.0.2.1` was never used.
+  - A `Match` block with a list, an exclusion, a pattern for addresses or an IPv6 network was passed over, so
+    `AllowTcpForwarding no`, `PermitTTY no`, `PermitRootLogin no` or `AllowAgentForwarding no` in it had no effect. These
+    work now as in OpenSSH, and `sshd` does not start with a `Match` line that it cannot read.
+  - Of a setting that stands twice, the last value counted, where OpenSSH takes the first. `PasswordAuthentication no` in a
+    file of `Include` was undone by a later `yes`. The first counts now, also among `Match` blocks: if you relied on the
+    last one, change the order.
+  - An `Include` line with several files used only the first, one that went too deep was passed over, and several files of a
+    pattern were read in any order. All of them are read now, in the order of their names, or `sshd` does not start.
+  - A name in quotes in a `Match` line (`Match User "alice"`) never matched. The end of a line of more than 1023 characters
+    was read as a setting of its own; such a line is refused now.
+  - A reload that failed said that it keeps the settings, but `Match` blocks were gone and values from the new file stayed. A
+    reload that worked undid `--auth-method publickey`, and kept what was no longer in the file, such as
+    `AllowTcpForwarding yes`. A reload now takes all of the new file or nothing, and the command line goes before the file.
+    That is so at the start too: `--allow-forwarding` and `--auth-method` count whatever the file says, before or after `-F`.
+  - `Ciphers`, `MACs` and `KexAlgorithms` were cut after 255 characters, so what stood at the end of a long list with `-` in
+    front stayed allowed. They count whole now, and a value that is too long for another setting is refused.
+  - `AuthorizedKeysFile none` read a file `none` in the home of the account. It means no file now.
+  - Where forwarding was allowed, `ssh -R 0.0.0.0:PORT:...` opened the port to the network. It stays on loopback, on
+    127.0.0.1 and ::1, unless the new `GatewayPorts yes` or `clientspecified` allows more, as with OpenSSH.
+  - `AllowTcpForwarding local` and `remote` allowed both directions. Each allows only its own now.
+- `sshd` with `--allow-agent-forwarding` cut the input of a command of `ssh -A` after a pause of two seconds, with status 0:
+  `... | ssh -A HOST 'cat > FILE'` could leave a short file. The command gets its input as it comes now.
 
 ### New
 
+- `git diff` takes `-R` with everything, `--color`, `--color-words`, `--text`, `--binary`, `-C`, `--compact-summary`, `--dirstat`, `--patch-with-stat`, `--src-prefix` and more, and shows files with conflicts as a combined diff. `git show` and `git log` show merges with `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=`, and `git show` of a merge its combined diff.
+- `git log --graph` draws histories with merges, in colours too. `git log` and `git rev-list` take `A...B`, `--topo-order`, `--date-order`, `--author-date-order`, `--branches`, `--tags`, `--remotes`, `--glob`, `--exclude`, `--not`, `--boundary`, `--left-right`, `--left-only`, `--right-only`, `--parents`, `--full-history`, `--no-walk` and `A^@`, `A^!`, `A^-`; `git log` also `--source` and `-g`, which walks a reflog, and `git rev-list` paths. `--stat` is as wide as the screen in `git log`, `show` and `diff`.
+- `git log -L START,END:FILE` and `-L :FUNCNAME:FILE` follow lines through the history, renames and merges, `git show -L` shows them in one commit, and `git blame -L` takes `:FUNCNAME` and `^/PATTERN/`. `git log` and `git rev-list` take `--children`, `--ancestry-path`, `--cherry-pick`, `--cherry-mark` and `--cherry`.
+- `git show` takes the options of `git log`, ranges (`git show A..B`) and paths (`git show REV -- FILE`). `git log` and `git show` take `--exit-code`, `--full-diff`, `--pickaxe-all` and `--line-prefix`, and `-S`, `-G` and `--diff-filter` choose files as well as commits, in merges too.
+- Shortened ids in git grow with the number of packed objects, follow `core.abbrev`, and are never ambiguous in a patch. `git ls-tree` takes `--abbrev`. A shallow clone made by another git can be read by every command.
+- `git log --decorate` shows names in colours and leaves out those outside branches, remotes, tags and the stash, as git does; `--clear-decorations` shows all.
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.
 - `mail`, `mail -f FILE` and `mail -u USER` read a mailbox as on Debian: list, show, delete, save, reply, search and move messages at the `&` prompt.
 - `mailx` is the same command as `mail` under its other name on Debian.
@@ -239,7 +315,18 @@ All notable changes to bash-os are recorded here. Versions follow
 - `rtcwake` shows the alarm of the clock device and says with `--dry-run` when it would wake the machine. It sets no alarm and does not sleep.
 - `last` lists logins from the database of Debian 13 (`/var/log/wtmp.db`) or from utmp records, with all options of Debian's, also as JSON. `lastb` lists failed logins and `lastlog` the last login of each user. The records in `/var/log/lastlog` now have the size that Debian's have; a file that an earlier static build wrote is read wrongly and should be removed.
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
+- A command over ssh that closes its output and still reads, as in `ssh HOST 'exec cat > FILE 2>&1'`, gets all of its input. `sshd` cut it after some 64 KB with status 0, and `ssh run` did not come to an end.
 - Command `sftp-server`, and a new `internal-sftp` in `sshd`: all requests and extensions of OpenSSH's server, with its options and log. Uploads with the `scp` and `sftp` of Debian work now, and links are made the right way round.
+- `sshd keygen` makes a real host key also without `--encrypted`, and refuses a link, FIFO or directory in place of either file before it changes the other. `sshd run` replaces the placeholder that older versions wrote at the default path.
+- `sshd`: a security key (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`) counts only when it was touched for the login, as with OpenSSH. Before, whoever reached the agent or the plugged-in key from afar could use it unseen.
+- `sshd` keeps out an account whose expiry date has passed, one that was locked with `passwd -l` or `usermod -L`, and one whose shell does not exist, also with the right key. While `/etc/nologin` or `/run/nologin` exists, only root gets in, and the others are shown its text. An account with a `!` alone in place of the password, as `useradd` leaves it, is not taken for locked: close it with `usermod -e 1`.
+- `sshd` no longer hands its own environment to every session. Whoever could log in saw the variables of whoever had started the server, with any tokens among them. A session gets `HOME`, `USER`, `LOGNAME`, `SHELL`, `MAIL`, `PATH` and `SSH_*` as on Debian, what `AcceptEnv` lets the client send, and `TZ`, `LANG` and `LC_*` of the server. With a terminal, `TERM` is that of the client; it was the one of the server.
+- `sshd` starts the program of a `Subsystem` line with the shell of the account, as OpenSSH does. An account with `/usr/sbin/nologin` could read and write files with `Subsystem sftp /usr/lib/openssh/sftp-server`. When the shell of an account does not start, no other one takes its place.
+- `sshd` no longer misses a `TERM`, `INT` or `HUP` that comes just before it waits for the next client. It went on until one came.
+  A client that has gone before it is served, or a moment without free descriptors, no longer ends the server.
+- `sshd` ends a connection after 6 refused logins and after 120 seconds without a login, as OpenSSH does. Without `MaxAuthTries` and `LoginGraceTime` in the file there was no limit, and requests for a method that is off never counted. `--auth-fail-max` counts now; it had no effect.
+- `ssh connect HOST` speaks ssh without `--encrypted` too, and reads `~/.ssh/config` then. Its old protocol without encryption, which no `sshd` of ours answers any more, needs `--native` or `BASHSSH_TRANSPORT=native`.
+- `sshd`: a key with `command="..."` in authorized_keys gets that command also when it asks for a subsystem. Before, with a `Subsystem sftp` line, such a key could read and write files by `sftp`.
 - `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
 - Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.
 - `ssh` logs in with certificates of users, found beside a key or named by `CertificateFile`, and tries keys in the order of OpenSSH. With `IdentitiesOnly` it offers no other keys of the agent. It reads encrypted RSA and ECDSA keys in every format of OpenSSH, and the lists of key types take patterns such as `ssh-*`.
@@ -350,6 +437,19 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `sort -o FILE` wrote over `FILE` with what it had, or with nothing, when an input could not be read to its end: a
+  folder, a disk error, or a pipe when a signal ended the script. It writes nothing then, as on Debian. `iconv -o FILE`
+  keeps the file when nothing could be read. `tail` reports a read error and ends with 1; it said nothing.
+- `sv` and `systemctl stop` sent `TERM` to a service twice, one right after the other. Many programs take the second as an order
+  to end at once, without finishing their work. It is sent once now.
+- A service that was stopped right after its start went on running, and one that was stopped in the pause before a restart was
+  started once more. `sv shutdown` waits for services that are disabled but run, too.
+- `git merge`, `cherry-pick`, `rebase` and `stash`: when both sides renamed a file, each to another name, the file under our
+  name holds the changes of the other side too. They were missing there, while the index said that they were in it.
+- The SHA-1 code of `git`, `obj`, `index` and `pack` no longer reads words from odd addresses on Intel processors.
+  The digests were right; the C standard does not allow it, and a sanitizer stopped there.
+- `ssh` no longer reports a failure when the command on the other side has ended before the last of the input reaches it. `git push` over it could end with
+  128 and "Remote channel is closed" although the push was done.
 - `git stash` saves the files that a sparse checkout leaves out as they are staged. Before, it recorded them as deleted, and after `git stash pop` the next `git commit -a` deleted them.
 - `git`: `HEAD@{1}` and the like are read from HEAD's own log. After a change of branch they were looked up in the log of the branch, so that `git reset --hard HEAD@{1}` found no commit or another one than Debian's.
 - `grep` with a long list of patterns (`grep -Fvf LIST LOG`) looks for all of them in one pass over the text; 20,000 patterns on 200,000 lines take 0.1 seconds, not 19. `grep -F -o -w` finds a word straight behind the last one, as in Debian.
@@ -592,10 +692,23 @@ All notable changes to bash-os are recorded here. Versions follow
   branch with a `]` in its name keeps the file in order.
 - `git config` refuses a name such as `user.first_name`, as Git does. It wrote such a name before, and then no `git` command could read
   the file.
+- An object that lies in two packs has a short name again; `git show 8d2fee7` called it ambiguous.
+- `git am` and `git apply --index` refuse a patch to a file that is marked `--assume-unchanged` or `--skip-worktree` and has an edit;
+  the edit went into the commit. `git reset COMMIT` keeps the `--skip-worktree` mark, and `git stash` keeps such an edit.
+- `e2fsck -y` of a filesystem with `bigalloc` no longer deletes a file that shares a cluster with another. It cannot repair that and says so.
+- `e2fsck -y` no longer deletes a file of ext4 when it shares a block with another and the free blocks lie in pieces too short for its copy.
+  It says so and changes nothing.
+- `git switch`, `checkout`, `merge`, `pull` and `reset --keep` refuse when a file of the user's stands where a tracked folder was;
+  the file was overwritten.
+- `e2fsck -y` no longer writes into the contents of a file that the damaged map of another one leads to. It says so and changes nothing, where
+  Debian's program damages the file.
 - `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
+- `git log`, `git show`, `git blame`, `git shortlog`, `git format-patch` and `git rev-list -- PATH` name a commit, tree or file that is missing or
+  damaged and end with 128; before, they ended with 0 without what lies behind it, and `format-patch` wrote a patch without its change.
+  A loose object with bytes behind its end counts as damaged, for `git fsck` too.
 
 ### Building and testing
 
