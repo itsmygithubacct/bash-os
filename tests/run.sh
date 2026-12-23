@@ -3,6 +3,8 @@
 # Each producer's exit status is checked directly; a printed summary is not a verdict.
 # Separate resource gates may run BASHOS_TEST_PHASE=build and then =bench.
 # Both phases are required for a complete run; the default runs everything.
+# BASHOS_TEST_SHARD=K/N runs part K of N, each in a tree of its own: every check is
+# in one part, but those that build are in all, as later ones use what they make.
 set -euo pipefail
 unset PYTHONOPTIMIZE  # Keep independent Python validation assertions enabled.
 HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
@@ -10,7 +12,25 @@ CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 pass=0; fail=0
 scratch=$(mktemp -d); trap 'rm -rf "$scratch"' EXIT
+shard=${BASHOS_TEST_SHARD:-1/1}
+[[ $shard =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && (( BASH_REMATCH[1] <= BASH_REMATCH[2] )) ||
+  { echo "BASHOS_TEST_SHARD is not K/N: $shard" >&2; exit 2; }
+shards=${shard#*/}; shard=${shard%/*}; numbered=0; declare -A group=()
+# Is this check in the part to be run? Checks that share a file in $scratch, up to
+# the first - or . of its name, stay together: one makes it for the others.
+in_shard(){
+  [[ $1 != build* && $2 != ./build.sh ]] || return 0
+  # Counted in every part alike, whatever the arguments are: some are read from
+  # files that only the part has which made them.
+  local mine=$((numbered++ % shards + 1)) words="$*" key
+  if [[ $words == *"$scratch/"* ]]; then
+    key=${words#*"$scratch/"}; key=${key%%[^a-zA-Z0-9]*}
+    mine=${group[_$key]:=$mine}
+  fi
+  [[ $mine == "$shard" ]]
+}
 check(){
+  in_shard "$@" || return 0
   local label=$1; shift
   if "$@" >"$scratch/check.log" 2>&1; then
     printf 'PASS %s\n' "$label"; pass=$((pass+1))
@@ -38,6 +58,7 @@ case "$phase" in
   *) echo "Unknown BASHOS_TEST_PHASE: $phase" >&2; exit 2 ;;
 esac
 check licence-check bash tests/licence-check.sh
+check 'parts of this suite' bash tests/run-shards.sh
 check 'atomic executable publication' python3 tests/publish-binary.py
 check 'complete build cache entries' python3 tests/build-cache.py
 check 'configured build tree relocation' python3 tests/build-tree.py
