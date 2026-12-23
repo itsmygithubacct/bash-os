@@ -3098,7 +3098,7 @@ bsshd_account_closed (const bc_user_info *user)
     return "its shell is no program";
   if (bsshd_shadow_line (user->name, line, sizeof line, field) < 0)
     return NULL;
-  if (field[1][0] == '!' && field[1][strspn (field[1], "!*")])
+  if (field[1][0] == '!' && field[1][strspn (field[1], "!")])
     return "the account is locked";
   long day = strtol (field[7], &end, 10);
   if (end != field[7] && !*end && day >= 0 && day < (long) (time (NULL) / 86400))

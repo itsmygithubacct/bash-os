@@ -26,7 +26,7 @@ from pathlib import Path
 W = Path("/tmp/w")
 TODAY = int(time.time() // 86400)
 ACCOUNTS = {        # name: password field, expiry day, shell
-    "tester": ("*", "", "/bin/bash"), "locked": ("!$6$salt$hash", "", "/bin/bash"), "nopass": ("!", "", "/bin/bash"),
+    "tester": ("*", "", "/bin/bash"), "locked": ("!$6$salt$hash", "", "/bin/bash"), "nopass": ("!", "", "/bin/bash"), "keyonly": ("!*", "", "/bin/bash"),
     "gone": ("*", TODAY - 1, "/bin/bash"), "today": ("*", TODAY, "/bin/bash"), "zero": ("*", 0, "/bin/bash"),
     "closed": ("*", "", "/usr/sbin/nologin"), "noshell": ("*", "", "/no/such/shell"), "odd": ("*", "", f"{W}/odd-shell"),
 }
@@ -179,7 +179,7 @@ def accounts(binary):
             names = list(ACCOUNTS)
             results = dict(zip(names, pool.map(lambda name: server.ssh("echo in", user=name), names)))
             files = dict(zip(names, pool.map(lambda name: server.ssh("", "-b", "-", user=name, program="sftp", text="pwd\n")[0], names)))
-        for name, want in dict(tester=0, locked=255, nopass=0 if binary else 255, gone=255, today=0, zero=255, closed=1, noshell=255, odd=None).items():
+        for name, want in dict(tester=0, locked=255, keyonly=255, nopass=0 if binary else 255, gone=255, today=0, zero=255, closed=1, noshell=255, odd=None).items():
             if want is None:
                 continue
             yield name, results[name][0], want
