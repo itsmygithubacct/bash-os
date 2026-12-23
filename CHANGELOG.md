@@ -45,6 +45,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` refuses a repository that belongs to another user, as Git does ("detected dubious ownership"), unless `safe.directory` names
   it. Before, `git status` in such a folder ran the filters its owner had put into the settings there, and `git commit` the
   hooks. `clone`, `fetch` and `push` from and to a path refuse it too, and `safe.bareRepository` is followed.
+- `git remote rm origin` works in a normal clone, where `origin/HEAD` names another ref; before, it ended with 1 half way through.
 - `git status`, `git diff` and `git commit -a` see a change made within the second a file was added in also when the file has
   another owner or group since.
 - `git submodule foreach` gives its command `GIT_DIR`, and `GIT_DIR` may name a `.git` file. `git config --local` outside a

@@ -706,9 +706,8 @@ oom:
     return -1;
 }
 
-int
-bgit_ref_delete (const bgit_repo *repo, const char *refname,
-                 const char *old_sha, const char *message)
+static int
+bgit_ref_remove (const bgit_repo *repo, const char *refname, const char *old_sha, int symbolic)
 {
     char current[41] = "";
     int exists = 0;
@@ -728,7 +727,11 @@ bgit_ref_delete (const bgit_repo *repo, const char *refname,
         bgit_lock_complain ("error: ", lock_path, why);
         goto done;
     }
-    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0) goto done;
+    /* One that names another ref goes itself, wherever it points. */
+    char *target = NULL;
+    if (symbolic && bgit_symref_read (repo, refname, &target) == 0) exists = 1;
+    else if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0) goto done;
+    free (target);
     if (!exists) {
         builtin_error ("unable to delete '%s': reference does not exist",
                        refname);
@@ -747,11 +750,24 @@ done:
     bgit_lock_rollback (&lock);
     bgit_lock_rollback (&head);
     if (rc) return rc;
-    (void) message;   /* a deleted ref's log goes with it */
-    char log[4096];
+    char log[4096];   /* a deleted ref's log goes with it */
     if (bgit_reflog_path (repo, refname, log, sizeof log) == 0)
         unlink (log);
     return 0;
+}
+
+int
+bgit_ref_delete (const bgit_repo *repo, const char *refname,
+                 const char *old_sha, const char *message)
+{
+    (void) message;
+    return bgit_ref_remove (repo, refname, old_sha, 0);
+}
+
+int
+bgit_ref_delete_itself (const bgit_repo *repo, const char *refname)
+{
+    return bgit_ref_remove (repo, refname, NULL, 1);
 }
 
 struct bgit_ref_collect {

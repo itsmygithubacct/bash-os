@@ -22581,6 +22581,12 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         int said = 0;
         for (size_t j = 0; j < n_mine; j++) {
             const char *short_name = mine[j].name + strlen (prefix);
+            /* One that names another ref is not a branch of theirs. */
+            char *target = NULL;
+            if (bgit_symref_read (&ctx->repo, mine[j].name, &target) == 0) {
+                free (target);
+                continue;
+            }
             if (!strcmp (short_name, "HEAD")) continue;
             int still_there = 0;
             for (size_t i = 0; i < n_theirs && !still_there; i++)
@@ -22612,8 +22618,6 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         }
         char path[4096], key[4096];
         bgit_config_repo_file (&ctx->repo, path, sizeof path);
-        snprintf (key, sizeof key, "remote.%s", name);
-        if (bgit_config_remove_section_file (path, key) < 0) return GIT_EXIT_FATAL;
         /* No branch follows it or is pushed there any more. */
         for (size_t i = 0; i < ctx->cfg.n; i++) {
             const char *set = ctx->cfg.entries[i].key, *value = ctx->cfg.entries[i].value;
@@ -22633,12 +22637,30 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         bgit_ref *refs = NULL;
         size_t n = 0;
         int failed = 0;
+        /* First those that name another one, as HEAD there does: they cannot
+           be read once that one is gone. */
+        char *target = NULL;
+        snprintf (key, sizeof key, "%sHEAD", prefix);
+        if (bgit_symref_read (&ctx->repo, key, &target) == 0) {
+            failed = bgit_ref_delete_itself (&ctx->repo, key) < 0;
+            free (target);
+        }
         if (bgit_refs_list (&ctx->repo, prefix, &refs, &n) == 0) {
-            for (size_t i = 0; i < n && !failed; i++)
-                failed = bgit_ref_delete (&ctx->repo, refs[i].name, NULL, NULL) < 0;
+            for (int symbolic = 1; symbolic >= 0; symbolic--)
+                for (size_t i = 0; i < n && !failed; i++) {
+                    char held[41];
+                    target = NULL;
+                    int names = bgit_symref_read (&ctx->repo, refs[i].name, &target) == 0;
+                    free (target);
+                    if (symbolic ? names : bgit_ref_read (&ctx->repo, refs[i].name, held) <= 0)
+                        failed = bgit_ref_delete_itself (&ctx->repo, refs[i].name) < 0;
+                }
             bgit_refs_free (refs, n);
         }
-        return failed;
+        if (failed) return failed;
+        /* The remote itself last, so that a second try can finish the work. */
+        snprintf (key, sizeof key, "remote.%s", name);
+        return bgit_config_remove_section_file (path, key) < 0 ? GIT_EXIT_FATAL : 0;
     }
     return git_usage (usage);
 }

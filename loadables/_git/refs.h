@@ -69,6 +69,10 @@ int bgit_ref_update (const bgit_repo *repo, const char *refname,
 int bgit_ref_delete (const bgit_repo *repo, const char *refname,
                      const char *old_sha, const char *message);
 
+/* The same for one that may name another ref ("ref: ..."): that other one is
+   left alone, and need not be there. */
+int bgit_ref_delete_itself (const bgit_repo *repo, const char *refname);
+
 /* Every ref whose name starts with PREFIX ("" for all), loose and packed,
    sorted by name, a loose ref hiding the packed one. */
 int bgit_refs_list (const bgit_repo *repo, const char *prefix,
