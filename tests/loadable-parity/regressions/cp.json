@@ -860,6 +860,18 @@
       "expected_status": 0,
       "stdout": "cp: error copying 'a' to 'b': File too large\nrc=1\nold\nbackup: 1\nsource whole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "onto-itself-by-a-link",
+      "kind": "parity",
+      "purpose": "With -s, -l and --remove-destination, a file is never replaced by a link that leads to it, nor removed as its own source.",
+      "requires": [
+        "ln",
+        "mkdir"
+      ],
+      "script": "set +e; umask 022; LC_ALL=C\nlook() { local f; for f in a h; do if [[ -L $f ]]; then echo \"$f is a link\"; elif [[ -f $f ]]; then echo \"$f: $(<$f)\"; else echo \"no $f\"; fi; done; }\nfor way in 'cp -sf l a' 'cp -sf ll a' 'cp -sf abs a' 'cp -alf l a' 'cp -Plf ll a' 'cp -alf d/a .' 'cp -alf d/. .' 'cp -asf ABS/d/. .' 'cp -sf a a' 'cp -sf a l' 'cp -f l a' 'cp -a l a' 'cp -b l a' 'cp -sbf l a' 'cp --remove-destination l a' 'cp --remove-destination a ./a'; do\n  for hard in '' yes; do\n    n=$((n + 1)); mkdir t$n t$n/d; cd t$n; echo content > a; ln -s a l; ln -s l ll; ln -s \"$PWD/a\" abs; ln -s ../a d/a\n    [[ $hard ]] && ln a h\n    echo \"== $way $hard\"; ${way/ABS/$PWD} 2> err; echo \"rc=$?\"; look; cd ..\n  done\ndone\nexit 0",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
