@@ -15,6 +15,8 @@
 #include "../loadables/_sha1dc/sha1.h"
 
 void builtin_error (const char *format, ...) { (void) format; }
+void bgit_share (const char *path) { (void) path; }
+mode_t bgit_file_mode (mode_t mode) { return mode; }
 
 int
 bgit_sha1 (const unsigned char *data, size_t n, unsigned char digest[20])
