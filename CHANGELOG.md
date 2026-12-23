@@ -75,6 +75,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` takes more of what stands before a key in `authorized_keys`: `restrict`, `expiry-time=`, `permitopen=`, `permitlisten=` and `environment=`. It refused such a key before. A program that `command=` names finds in `SSH_ORIGINAL_COMMAND` what the client asked for.
 - `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
 - `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
+- `build.sh` asks `ftp.gnu.org` once when it cannot be reached, and takes the rest from GNU's mirrors. It waited for it again with each of the 20 patches of Bash.
 
 ## 0.1.8 — 2026-12-23
 
