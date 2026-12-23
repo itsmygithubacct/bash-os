@@ -9,6 +9,8 @@ handle and through `ssh master'. A reader that leaves, a full disk and a
 connection that breaks each have their status. `ssh sftp -S' does several
 files at one time, also beside a client that stops in the middle of one.
 
+A copy whose source cannot be read, or is the target itself, empties nothing.
+
 Everything is on 127.0.0.1. ssh looks into ~/.ssh of the account whatever HOME
 says, so all of it runs where that folder is an empty one.
 """
@@ -108,6 +110,67 @@ with tempfile.TemporaryDirectory(prefix='ssh-exec-',
             assert time.monotonic() < deadline and server.poll() is None, said
             said.extend(os.read(server.stderr.fileno(), 4096))
         threading.Thread(target=server.stderr.read, daemon=True).start()
+
+        # What is left of a file that something is copied to. Both sides are
+        # this host, so a source may be the target, under another name, too.
+        (tmp/'client').write_text(
+            f'Host h\n HostName 127.0.0.1\n Port {port}\n User {account.pw_name}\n'
+            f' IdentityFile {name}/id\n IdentitiesOnly yes\n LogLevel ERROR\n'
+            f' UserKnownHostsFile {name}/known2\n StrictHostKeyChecking no\n')
+        OLD, NEW = b'before\n'*12_000, b'anew\n'*50_000
+        MASTER = 'ssh sftp -S "$3/mt" '
+        HANDLE = ('ssh connect --encrypted 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -h h > /dev/null; '
+                  'ssh sftp "$h" ')
+        BATCH = ' > "$D/../batch"; sftp -F "$3/client" -b "$D/../batch" h'
+        COPIES = {
+            'put, master': MASTER + 'put "$S" "$D/T"', 'get, master': MASTER + 'get "$D/$S" T',
+            'put, handle': HANDLE + 'put "$S" "$D/T"', 'get, handle': HANDLE + 'get "$D/$S" T',
+            'sftp put': 'echo "put $S $D/T"' + BATCH, 'sftp get': 'echo "get $D/$S T"' + BATCH,
+            'sftp put -p': 'echo "put -p $S $D/T"' + BATCH, 'sftp copy': 'echo "copy $D/$S $D/T"' + BATCH,
+            'scp put': 'scp -F "$3/client" "$S" "h:$D/T"', 'scp get': 'scp -F "$3/client" "h:$D/$S" T',
+            'scp -3': 'scp -3 -F "$3/client" "h:$D/$S" "h:$D/T"',
+            'curl': 'curl -sS -o T "file://$D/$S"', 'curl -T': 'curl -sS -T "$S" "file://$D/T"'}
+
+        def copied(case):
+            """The status of one copy, and what the file T has after it."""
+            number, (way, source) = case
+            d = tmp/f'copy{number}'/'w'
+            d.mkdir(parents=True)
+            (d/'T').write_bytes(OLD)
+            os.link(d/'T', d/'hard')
+            os.symlink('T', d/'link')
+            (d/'folder').mkdir()
+            (d/'secret').write_bytes(NEW)
+            (d/'secret').chmod(0)
+            (d/'long').write_bytes(NEW)
+            (d/'short').write_bytes(b'x')
+            (d/'empty').touch()
+            done = subprocess.run([str(binary), '--noprofile', '--norc', '-c', COPIES[way], '_', port,
+                                   account.pw_name, str(tmp)], cwd=d, env={**env, 'S': source, 'D': str(d)},
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            left = (d/'T').read_bytes()
+            return done.returncode, {OLD: 'old', NEW: 'long', b'x': 'short', b'': 'empty'}.get(left, left[:99]), done
+
+        begun = subprocess.run([str(binary), '--noprofile', '--norc', '-c',
+                                'ssh master 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -S "$3/mt" --persist yes',
+                                '_', port, account.pw_name, str(tmp)], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        check(begun.returncode == 0, 'a master for the copies')
+        # Whoever may read all files has no file that cannot be read.
+        (tmp/'closed').touch(0)
+        closed = subprocess.run(['cat', str(tmp/'closed')], capture_output=True).returncode != 0
+        nothing = ['folder', 'folder/', 'missing', 'long/'] + ['secret']*closed
+        cases = [(way, source) for way in COPIES
+                 for source in nothing + ['T', './T', 'link', 'hard', 'long', 'short', 'empty']
+                 if not (way == 'curl' and source.startswith('folder'))]     # it lists them
+        with ThreadPoolExecutor(4) as pool:
+            for (way, source), (status, left, done) in zip(cases, pool.map(copied, enumerate(cases))):
+                if source in nothing:
+                    check(status and left == 'old', way, source, status, left, done.stderr)
+                elif source in ('long', 'short', 'empty'):
+                    check(not status and left == source, way, source, status, left, done.stderr)
+                else:       # some call it an error; the file is whole in any case
+                    check(left == 'old', way, source, status, left, done.stderr)
 
         def shell(script, *args, to=40, **more):
             script = re.sub(r'\bEXEC\b', way, script)

@@ -944,7 +944,8 @@ sf_bar_stop (void)
 
 /* ---- transfers ---- */
 
-enum { SF_PRESERVE = 1, SF_RESUME = 2, SF_SYNC = 4, SF_IN_PLACE = 8, SF_FOLLOW = 16, SF_TELL = 32 };
+enum { SF_PRESERVE = 1, SF_RESUME = 2, SF_SYNC = 4, SF_IN_PLACE = 8, SF_FOLLOW = 16, SF_TELL = 32,
+       SF_ELSEWHERE = 64 };             /* the target is known to be another file */
 
 struct sf_request { unsigned id; uint64_t at; size_t n; };
 
@@ -955,7 +956,30 @@ struct sf_sink {
     int waiting;                        /* answers to come from there */
     unsigned status;
     int error;
+    int empty;                          /* what FD had goes with the first data */
+    const char *path;                   /* there: opened with the first data, */
+    const struct sf_attr *new;          /* with these attributes, */
+    unsigned how;                       /* and also with SF_TRUNCATE, or not */
 };
+
+/* Can the files with these attributes be one and the same, the one side
+   being this host as well? Then the source must not be emptied as the target,
+   and all is written over in its place. Two files that only look so get the
+   right content that way, too. */
+static int
+sf_same (const struct sf_attr *a, const struct sf_attr *b)
+{
+    unsigned all = SF_HAS_SIZE | SF_HAS_OWNER | SF_HAS_MODE | SF_HAS_TIMES;
+    return (a->flags & b->flags & all) == all && a->size == b->size && a->uid == b->uid && a->gid == b->gid
+           && a->mode == b->mode && a->mtime == b->mtime;
+}
+
+static int
+sf_same_there (struct sf_conn *c, const char *path, const struct sf_attr *a)
+{
+    struct sf_attr there;
+    return !sf_look (c, SF_STAT, path, &there, 1) && sf_same (a, &there);
+}
 
 static void
 sf_ask_read (struct sf_conn *c, const struct sf_buf *handle, struct sf_request *r)
@@ -995,10 +1019,24 @@ sf_take_written (struct sf_conn *c, int *waiting, unsigned *status)
     --*waiting;
 }
 
+/* The source can be read: open the target there. */
+static void
+sf_sink_begin (struct sf_sink *s)
+{
+    if (!s->path || s->status)
+        return;
+    if ((s->status = sf_open (s->to, s->path, SF_FOR_WRITE | SF_CREATE | s->how, s->new, &s->handle)))
+        sf_say ("dest open \"%s\": %s", s->path, sf_error (s->status));
+    else
+        s->path = NULL;
+}
+
 static void
 sf_sink_put (struct sf_sink *s, uint64_t at, const unsigned char *p, size_t n)
 {
+    struct stat st;
     if (s->to) {
+        sf_sink_begin (s);
         while (n && !s->status) {
             size_t part = n < s->to->write_size ? n : s->to->write_size;
             sf_ask_write (s->to, &s->handle, at, p, part);
@@ -1009,6 +1047,11 @@ sf_sink_put (struct sf_sink *s, uint64_t at, const unsigned char *p, size_t n)
             n -= part;
         }
         return;
+    }
+    if (s->empty && n) {
+        s->empty = 0;
+        if (!fstat (s->fd, &st) && S_ISREG (st.st_mode) && ftruncate (s->fd, 0) < 0)
+            s->error = errno;
     }
     while (n && !s->error) {
         ssize_t k = pwrite (s->fd, p, n, at);
@@ -1130,10 +1173,16 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
         sf_say ("remote open \"%s\": %s", remote, sf_error (status));
         return -1;
     }
-    struct sf_sink s = { .fd = open (local, O_WRONLY | O_CREAT | O_CLOEXEC | (how & (SF_RESUME | SF_IN_PLACE) ? 0 : O_TRUNC), mode | S_IWUSR) };
+    struct sf_sink s = { .fd = open (local, O_WRONLY | O_CREAT | O_CLOEXEC, mode | S_IWUSR) };
     if (s.fd < 0) {
         sf_say ("open local \"%s\": %s", local, strerror (errno));
         goto fail;
+    }
+    if (!(how & (SF_RESUME | SF_IN_PLACE))) {
+        struct sf_attr here = { 0 };
+        if (!fstat (s.fd, &st))
+            here = sf_attr_of (&st);
+        s.empty = !sf_same (&a, &here);
     }
     if (how & SF_RESUME) {
         if (fstat (s.fd, &st)) {
@@ -1152,7 +1201,9 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
     status = sf_stream (c, &handle, from, size, &s, &end);
     sf_bar_stop ();
     int bad = 0;
-    if (!fstat (s.fd, &st) && S_ISREG (st.st_mode) && ftruncate (s.fd, end) < 0)
+    /* When nothing came for an error, the file here stays as it was. */
+    if ((end > from || !(status || s.error || sf_interrupted)) && !fstat (s.fd, &st) && S_ISREG (st.st_mode)
+        && ftruncate (s.fd, end) < 0)
         sf_say ("local ftruncate \"%s\": %s", local, strerror (errno));
     if (status) {
         sf_say ("read remote \"%s\" : %s", remote, sf_error (status));
@@ -1225,8 +1276,12 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         close (fd);
         return -1;
     }
-    a = sf_attr_of (&st);
-    a = sf_new_attr (a, how);
+    if (!(how & (SF_RESUME | SF_IN_PLACE | SF_ELSEWHERE))) {
+        a = sf_attr_of (&st);
+        if (st.st_size && sf_same_there (c, remote, &a))
+            how |= SF_IN_PLACE;
+    }
+    a = sf_new_attr (sf_attr_of (&st), how);
     if (how & SF_RESUME) {
         if (sf_look (c, SF_STAT, remote, &there, 0)) {
             close (fd);
@@ -1239,17 +1294,26 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         }
         at = there.size;
     }
-    unsigned status = sf_open (c, remote, SF_FOR_WRITE | SF_CREATE | (how & (SF_RESUME | SF_IN_PLACE) ? 0 : SF_TRUNCATE), &a, &handle);
-    if (status) {
-        sf_say ("dest open \"%s\": %s", remote, sf_error (status));
+    /* Only a file that can be read replaces the one there. */
+    unsigned char *data = xmalloc (c->write_size);
+    ssize_t n;
+    while ((n = pread (fd, data, c->write_size, at)) < 0 && errno == EINTR && !sf_interrupted) {}
+    if (n < 0) {
+        sf_say ("read local \"%s\": %s", local, strerror (errno));
+        free (data);
         close (fd);
         return -1;
     }
-    unsigned char *data = xmalloc (c->write_size);
+    unsigned status = sf_open (c, remote, SF_FOR_WRITE | SF_CREATE | (how & (SF_RESUME | SF_IN_PLACE) ? 0 : SF_TRUNCATE), &a, &handle);
+    if (status) {
+        sf_say ("dest open \"%s\": %s", remote, sf_error (status));
+        free (data);
+        close (fd);
+        return -1;
+    }
     int waiting = 0, error = 0;
     sf_bar_start (local, at, st.st_size);
-    while (!status && !sf_interrupted) {
-        ssize_t n = pread (fd, data, c->write_size, at);
+    for (; !status && !sf_interrupted; n = pread (fd, data, c->write_size, at)) {
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0) {
@@ -1398,6 +1462,7 @@ sf_upload_tree (struct sf_conn *c, const char *local, const char *remote, int de
     struct sf_attr a = sf_attr_of (&st);
     a = sf_new_attr (a, how);
     a.mode = st.st_mode & 01777;
+    int each = how | SF_ELSEWHERE;      /* nothing is in a new folder */
     if (sf_mkdir (c, remote, a.mode | S_IWUSR | S_IXUSR, 1)) {
         if (sf_look (c, SF_STAT, remote, &there, 0))
             return -1;
@@ -1405,6 +1470,7 @@ sf_upload_tree (struct sf_conn *c, const char *local, const char *remote, int de
             sf_say ("\"%s\" exists but is not a directory", remote);
             return -1;
         }
+        each = how;                     /* its files may be the ones here */
     }
     DIR *d = opendir (local);
     if (!d) {
@@ -1423,7 +1489,7 @@ sf_upload_tree (struct sf_conn *c, const char *local, const char *remote, int de
             if (sf_upload_tree (c, from, to, depth + 1, how))
                 bad = 1;
         } else if (S_ISREG (st.st_mode)) {
-            if (sf_upload (c, from, to, how)) {
+            if (sf_upload (c, from, to, each)) {
                 sf_say ("upload \"%s\" to \"%s\" failed", from, to);
                 bad = 1;
             }
