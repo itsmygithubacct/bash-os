@@ -402,6 +402,15 @@ bsv_write_pid (const char *pidfile, pid_t pid)
   bsv_writef (pidfile, "%ld\n", (long) pid);
 }
 
+/* Note GROUP, that of the service, for a supervisor that comes later. */
+static void
+bsv_write_group (const char *name, pid_t group)
+{
+  char p[512];
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "group") == 0)
+    bsv_writef (p, "%ld\n", (long) group);
+}
+
 /* The process of the service if it still runs, else 0. A process that has got
    the same number since then has another start time. */
 static pid_t
@@ -426,6 +435,92 @@ bsv_service_pid (const char *name)
         }
     }
   return !noted || noted == now ? pid : 0;
+}
+
+/* Whether a process of the group PGID still runs. One that has ended and was
+   not reaped by its parent does not count: it writes nothing any more. With NAME
+   it has to be one that this service has started, as its environment tells. */
+static int
+bsv_group_has (pid_t pgid, const char *name)
+{
+  if (kill (-pgid, 0) < 0 && errno == ESRCH) return 0;
+  DIR *d = opendir ("/proc");
+  struct dirent *e;
+  int found = 0, seen = 0;
+  if (!d) return !name;
+  while (!found && (e = readdir (d)))
+    {
+      char p[300], buf[1024], state;
+      long group;
+      if (!isdigit ((unsigned char) e->d_name[0])) continue;
+      snprintf (p, sizeof p, "/proc/%s/stat", e->d_name);
+      int fd = open (p, O_RDONLY | O_CLOEXEC);
+      if (fd < 0) continue;
+      ssize_t n = read (fd, buf, sizeof buf - 1);
+      close (fd);
+      if (n <= 0) continue;
+      buf[n] = '\0';
+      char *q = strrchr (buf, ')');
+      if (!q || sscanf (q + 1, " %c %*s %ld", &state, &group) != 2) continue;
+      seen = 1;
+      found = group == (long) pgid && state != 'Z' && state != 'X';
+      if (!found || !name) continue;
+      found = 0;
+      snprintf (p, sizeof p, "/proc/%s/environ", e->d_name);
+      FILE *f = fopen (p, "r");
+      char *word = NULL;
+      size_t size = 0;
+      while (f && !found && getdelim (&word, &size, '\0', f) > 0)
+        found = strncmp (word, "SV_NAME=", 8) == 0 && strcmp (word + 8, name) == 0;
+      free (word);
+      if (f) fclose (f);
+    }
+  closedir (d);
+  return found || (!seen && !name);
+}
+
+static int
+bsv_group_alive (pid_t pgid)
+{
+  return bsv_group_has (pgid, NULL);
+}
+
+/* What a supervisor that was killed has left of its service: the main process,
+   its group, or what remains of the group. */
+struct bsv_left {
+  pid_t pid, group;
+};
+
+static int
+bsv_find_left (const char *name, struct bsv_left *left)
+{
+  char p[512];
+  left->pid = bsv_service_pid (name);
+  left->group = 0;
+  if (left->pid)
+    {
+      left->group = getpgid (left->pid);
+      if (left->group <= 1 || left->group == getpgrp ()) left->group = 0;
+    }
+  else if (bsv_path (p, sizeof p, bsv_run_dir, name, "group") < 0 ||
+           bsv_read_pid (p, &left->group) < 0 || left->group <= 1 ||
+           left->group == getpgrp () || !bsv_group_has (left->group, name))
+    left->group = 0;
+  return left->pid || left->group;
+}
+
+static int
+bsv_left_alive (const char *name, const struct bsv_left *left)
+{
+  return (left->pid && bsv_service_pid (name) == left->pid) ||
+         (left->group && bsv_group_alive (left->group));
+}
+
+static int
+bsv_left_kill (const char *name, const struct bsv_left *left, int sig)
+{
+  if (left->group && kill (-left->group, sig) == 0) return 0;
+  return left->pid && bsv_service_pid (name) == left->pid ? kill (left->pid, sig) : 0;
 }
 
 static int
@@ -1943,37 +2038,6 @@ bsv_sink_close (struct bsv_sink *k)
   k->rfd = k->fd = -1;
 }
 
-/* Whether a process of the group PGID still runs. One that has ended and was
-   not reaped by its parent does not count: it writes nothing any more. */
-static int
-bsv_group_alive (pid_t pgid)
-{
-  if (kill (-pgid, 0) < 0 && errno == ESRCH) return 0;
-  DIR *d = opendir ("/proc");
-  struct dirent *e;
-  int found = 0, seen = 0;
-  if (!d) return 1;
-  while (!found && (e = readdir (d)))
-    {
-      char p[300], buf[1024], state;
-      long group;
-      if (!isdigit ((unsigned char) e->d_name[0])) continue;
-      snprintf (p, sizeof p, "/proc/%s/stat", e->d_name);
-      int fd = open (p, O_RDONLY | O_CLOEXEC);
-      if (fd < 0) continue;
-      ssize_t n = read (fd, buf, sizeof buf - 1);
-      close (fd);
-      if (n <= 0) continue;
-      buf[n] = '\0';
-      char *q = strrchr (buf, ')');
-      if (!q || sscanf (q + 1, " %c %*s %ld", &state, &group) != 2) continue;
-      seen = 1;
-      found = group == (long) pgid && state != 'Z' && state != 'X';
-    }
-  closedir (d);
-  return found || !seen;
-}
-
 /* Stop the service and wait until all of its group has ended: a program that
    the run script started, or a worker, may still be writing when the first
    process is gone. PID is that one; with REAPED it has ended by itself and only
@@ -1991,6 +2055,8 @@ bsv_stop_child (pid_t pid, int *st, struct bsv_sink *k, const char *run_script,
   /* Once only: many programs take a second one as an order to give up what
      they are doing to end in order. The group may not be there yet. */
   if (kill (-pid, SIGTERM) < 0 && !reaped) kill (pid, SIGTERM);
+  /* One that was stopped gets it only when it goes on. */
+  if (kill (-pid, SIGCONT) < 0 && !reaped) kill (pid, SIGCONT);
   while (1)
     {
       if (k->rfd >= 0) bsv_drain_log_pipe_once (k);
@@ -2013,20 +2079,18 @@ bsv_stop_child (pid_t pid, int *st, struct bsv_sink *k, const char *run_script,
     }
 }
 
-/* End the service process PID, which is not a child of this process. */
+/* End what is LEFT of the service; it is no child of this process. */
 static void
-bsv_end_left (const char *name, pid_t pid, const char *run_script)
+bsv_end_left (const char *name, const struct bsv_left *left, const char *run_script)
 {
   long limit = bsv_stop_timeout (run_script);
   if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
-  if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
-  for (long i = 0; bsv_service_pid (name) == pid || bsv_group_alive (pid); i++)
+  bsv_left_kill (name, left, SIGTERM);
+  bsv_left_kill (name, left, SIGCONT);
+  for (long i = 0; bsv_left_alive (name, left); i++)
     {
       if (limit && i >= limit * 10)
-        {
-          kill (-pid, SIGKILL);
-          kill (pid, SIGKILL);
-        }
+        bsv_left_kill (name, left, SIGKILL);
       usleep (100000);
     }
 }
@@ -2417,7 +2481,7 @@ bsv_notify_drain (struct bsv_notify_state *ns, pid_t svc_pid,
                   bsv_notify_pid_ok ((pid_t) v, svc_pid))
                 {
                   ns->main_pid = (pid_t) v;
-                  bsv_writef (pidfile, "%ld\n", (long) v);
+                  bsv_write_pid (pidfile, (pid_t) v);
                   changed = 1;
                 }
             }
@@ -2720,11 +2784,12 @@ bsv_supervise (const char *name)
 
   /* A supervisor that was killed leaves its service running. Two of them must
      not work on the same data: end that one in order first. */
-  pid_t left = bsv_service_pid (name);
-  if (left)
+  struct bsv_left left;
+  if (bsv_find_left (name, &left))
     {
-      bsv_writef (transition, "stopping pid=%ld\n", (long) left);
-      bsv_end_left (name, left, run_script);
+      bsv_writef (transition, "stopping pid=%ld\n",
+                  (long) (left.pid ? left.pid : left.group));
+      bsv_end_left (name, &left, run_script);
     }
 
   while (!bsv_stop)
@@ -2798,6 +2863,7 @@ bsv_supervise (const char *name)
         }
       bsv_writef (restart_file, "%lu\n", starts++);
       bsv_write_pid (pidfile, pid);
+      bsv_write_group (name, pid);
       bsv_writef (restarts, "%u\n", launches++);
       int st = 0;
       pid_t first = waitpid (pid, &st, WNOHANG);
@@ -2942,6 +3008,9 @@ bsv_supervise (const char *name)
       bsv_restart_sleep (&restart_policy, &backoff, started, down);
     }
   unlink (pidfile);
+  char groupfile[512];
+  if (bsv_path (groupfile, sizeof groupfile, bsv_run_dir, name, "group") == 0)
+    unlink (groupfile);
   unlink (spidfile);
   _exit (0);
 }
@@ -3030,12 +3099,12 @@ bsv_wait_stopped (const char *name)
   if (bsv_service_exists (name, run_script, sizeof run_script))
     limit = bsv_stop_timeout (run_script);
   if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
-  pid_t left = bsv_super_running (name) ? 0 : bsv_service_pid (name);
+  struct bsv_left left = { 0, 0 };
+  if (!bsv_super_running (name)) bsv_find_left (name, &left);
   for (long i = 0; !limit || i < (limit + 10) * 20; i++)
     {
       if (access (down, F_OK) < 0 ||
-          (!bsv_super_running (name) && !bsv_service_pid (name) &&
-           !(left && bsv_group_alive (left))))
+          (!bsv_super_running (name) && !bsv_left_alive (name, &left)))
         return 1;
       usleep (50000);
     }
@@ -3285,7 +3354,6 @@ static int
 bsv_down (const char *name)
 {
   char p[512];
-  pid_t pid;
   if (!bsv_valid_name (name)) { builtin_error ("bad service name"); return EX_USAGE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, NULL);
   if (bsv_mkdir_p (p, 0755) < 0 ||
@@ -3296,8 +3364,9 @@ bsv_down (const char *name)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   /* Its supervisor sees the file and sends TERM. Another one from here would be
      the second; it is only for a service that has lost its supervisor. */
-  if (!bsv_super_running (name) && (pid = bsv_service_pid (name)) != 0 &&
-      kill (-pid, SIGTERM) < 0 && kill (pid, SIGTERM) < 0 && errno != ESRCH)
+  struct bsv_left left;
+  if (!bsv_super_running (name) && bsv_find_left (name, &left) &&
+      bsv_left_kill (name, &left, SIGTERM) < 0 && errno != ESRCH)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   printf ("%s: down\n", name);
   return EXECUTION_SUCCESS;

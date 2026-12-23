@@ -465,6 +465,42 @@ sv log fixture > /dev/null''')
             assert not held & {'lock','log-lock'}, held
             f.run('down','single')
             f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            # What is left when the supervisor and the first process are gone, and a main
+            # process that the service has named itself.
+            f.service('single', sys.executable+' "$SV_TEST_ROOT/single.py" & exec '+sys.executable+' -c "import time; time.sleep(60)"')
+            log.write_text('')
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+' and f.text('single','pid'), 'worker')
+            for leaf in ('super-pid','pid'):
+                f.kill(int(f.text('single',leaf)))
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+-+', 'the worker left behind is ended first')
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            (f.root/'main.py').write_text("import os,socket,runpy,time\n"
+                "s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM); p=os.fork()\n"
+                "if p:\n s.sendto(b'READY=1\\nMAINPID=%d'%p,'\\0'+os.environ['NOTIFY_SOCKET'][1:]); time.sleep(60)\n"
+                "runpy.run_path(os.environ['SV_TEST_ROOT']+'/single.py')\n")
+            f.service('mainpid', 'exec '+sys.executable+' "$SV_TEST_ROOT/main.py"', '# readiness: notify\n')
+            log.write_text('')
+            f.up('mainpid')
+            f.wait(lambda: 'ready' in f.text('mainpid','status') and log.read_text() == '+', 'MAINPID')
+            pid=int(f.text('mainpid','pid'))
+            assert os.getpgid(pid) != pid and f.text('mainpid','pid-start').strip(), pid
+            f.kill(int(f.text('mainpid','super-pid')))
+            f.up('mainpid')
+            f.wait(lambda: log.read_text() == '+-+', 'the main process left behind is ended first')
+            f.run('down','mainpid')
+            f.wait(lambda: not f.text('mainpid','super-pid'), 'mainpid stop')
+            # A service that is stopped goes on, to end.
+            f.service('single', 'exec '+sys.executable+' "$SV_TEST_ROOT/single.py"')
+            log.write_text('')
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+', 'single')
+            os.kill(int(f.text('single','pid')), signal.SIGSTOP)
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'end of a stopped service', timeout=8)
+            assert log.read_text() == '+-', log.read_text()
             print('start: one supervisor and one instance; a service left behind is ended first',flush=True)
             # A log that takes nothing for a while: go on, say so, and restart as always.
             f.service('fulllog', 'echo one; until [ -e "$SV_TEST_ROOT/go" ]; do read -t .05 < <(:); done; echo two; '

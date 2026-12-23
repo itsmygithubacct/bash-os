@@ -43,7 +43,8 @@ All notable changes to bash-os are recorded here. Versions follow
   and `sv up` waits for a service that is still stopping.
 
 - `sv` could run a service twice, on the same data: when two `sv up` came at the same time, and when its supervisor had been killed and
-  the service itself ran on. There is one supervisor for a service now, and what a killed one has left is ended first.
+  the service itself ran on. There is one supervisor for a service now, and what a killed one has left is ended first, also a worker
+  whose first process is gone and a main process that the service has named with `MAINPID=`. A service stopped with `SIGSTOP` ends at once.
 - `sv` called a service down when its first process had ended, and `restart` started the new one while others of its group (a program started
   without `exec`, a worker) were still writing. It waits for all of them now, and sends them `KILL` when `stop-timeout` is over. Before a restart after
   a failure they are ended as well. `^C` at the prompt no longer reaches the supervisors that were started there.
