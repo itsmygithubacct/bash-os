@@ -1112,6 +1112,19 @@ git_am_staged (git_context *ctx, char **names)
     return staged;
 }
 
+/* Is there a file added with -N, whose name alone is staged? Its path goes to NAME.
+   A commit would leave it out, but the user has changes that none has yet. */
+static int
+git_am_announced (git_context *ctx, char **name)
+{
+    struct git_state state;
+    if (git_state_load (ctx, &state) < 0) return -1;
+    const char *path = git_index_marked (&state);
+    if (path) *name = savestring (path);
+    git_state_release (&state);
+    return path != NULL;
+}
+
 /* The files as the patch in TEXT found them, by the ids it names. Returns -1
    having said what is missing. */
 static int
@@ -1892,7 +1905,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
 
     /* What is staged already would go into the first commit made here. */
     char *staged = NULL;
-    if (git_am_staged (ctx, &staged)) {
+    if (git_am_staged (ctx, &staged) || git_am_announced (ctx, &staged)) {
         /* Giving up is to leave all of it as it is. */
         git_am_state_path (ctx, "abort-safety", path, sizeof path);
         unlink (path);

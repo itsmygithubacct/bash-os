@@ -12707,7 +12707,7 @@ git_carried_say (git_context *ctx, struct git_state *state, const char *tree)
         if (entry->untracked || entry->ignored) continue;
         char letter = entry->unmerged ? 'U'
                     : entry->unstaged == 'D' || entry->staged == 'D' ? 'D'
-                    : entry->staged == 'A' ? 'A' : 'M';
+                    : entry->staged == 'A' || entry->unstaged == 'A' ? 'A' : 'M';
         if (entry->unstaged == 'D' && entry->staged == 'A') continue;
         printf ("%c\t%s\n", letter, bgit_quote_path (entry->path, quoted, sizeof quoted));
     }
@@ -22677,7 +22677,8 @@ git_merge_safe (git_context *ctx, struct git_state *state,
                 const bgit_merge_path *paths, size_t n)
 {
     struct bgit_lost lost;
-    struct bgit_checkout_change *changes = xmalloc ((n + 1) * sizeof *changes);
+    struct bgit_checkout_change *changes = xmalloc ((n + state->n_index + 1) *
+                                                    sizeof *changes);
     size_t n_changes = 0;
     int whole = 1;
     for (size_t i = 0; i < n; i++) {
@@ -22718,6 +22719,25 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     if (!whole) {
         free (changes);
         return -1;
+    }
+    /* A file whose name alone is staged is in no tree that was merged. It goes when
+       a file comes where it has a folder, or a folder where it stands. */
+    size_t n_written = n_changes;
+    for (size_t i = 0; i < state->n_index; i++) {
+        if (!(state->index[i].flags2 & 0x2000)) continue;
+        const char *path = state->index[i].path;
+        size_t len = strlen (path), k = 0;
+        for (; k < n_written; k++) {
+            size_t other = strlen (changes[k].path), both = len < other ? len : other;
+            if (changes[k].written == 1 && len != other &&
+                (len < other ? changes[k].path : path)[both] == '/' &&
+                !strncmp (path, changes[k].path, both))
+                break;
+        }
+        if (k < n_written) {
+            changes[n_changes].path = path;
+            changes[n_changes++].written = 0;
+        }
     }
     int rc = bgit_checkout_lost (&ctx->repo, &ctx->odb, changes, n_changes, state->index,
                                  state->n_index, &lost);
