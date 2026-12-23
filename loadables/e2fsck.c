@@ -82,13 +82,16 @@ ck_exit (int status)
     _exit (status);
 }
 
-static unsigned char *ck_claimed;       /* by cluster: what somebody had at the end of pass 1 */
+static unsigned char *ck_claimed;       /* by cluster: what somebody had on the device, at the end of the first pass 1 */
+static unsigned char *ck_shared_before; /* by cluster: what has to be written last because of an earlier round */
+static int ck_rounds = -1;              /* a file in memory: these two for the next round, and all that had an owner in one of them */
 static struct xw_bits ck_first, ck_last;        /* in the parent, by pieces of 1024 bytes */
 #define CK_FIRST ((uint64_t) 1 << 63)
 #define CK_LAST ((uint64_t) 1 << 62)
 
 static int ck_kept_block (uint64_t block);
 static int ck_resize_anew;
+static void ck_die (const char *format, ...) __attribute__ ((noreturn, format (printf, 1, 2)));
 
 /* When a piece of 1024 bytes is written. First the places that nobody had: the copies are there
    before anything points to them, and before what they were made of is changed. Last what several
@@ -106,7 +109,62 @@ ck_when (uint64_t piece)
     c = (block - ck_fs.first) / ck_fs.ratio;
     if (!(ck_claimed[c >> 3] >> (c & 7) & 1))
         return CK_FIRST;
-    return ck_twice[c >> 3] >> (c & 7) & 1 || (ck_resize_anew && ck_kept_block (block)) ? CK_LAST : 0;
+    return (ck_twice[c >> 3] | (ck_shared_before ? ck_shared_before[c >> 3] : 0)) >> (c & 7) & 1 || (ck_resize_anew && ck_kept_block (block)) ? CK_LAST : 0;
+}
+
+static size_t
+ck_map_size (void)
+{
+    return (size_t) ((ck_fs.blocks - ck_fs.first) / ck_fs.ratio) / 8 + 1;
+}
+
+/* A check that begins again finds what the round before it has changed, in memory: copies that
+   have an owner, blocks that only one file still has. The device knows nothing of that, and the
+   order of the writing goes by what is on the device. So the first round tells the others. */
+static void
+ck_remember (void)
+{
+    size_t n = ck_map_size ();
+    uint64_t size = n;
+
+    if (ck_rounds < 0 || ck_claimed == NULL)
+        return;
+    for (size_t i = 0; i < n; i++)
+        ck_twice[i] |= ck_shared_before ? ck_shared_before[i] : 0;
+    for (uint64_t b = ck_fs.first; ck_resize_anew && b < ck_fs.blocks; b++)
+        if (ck_kept_block (b))
+            ck_twice[(b - ck_fs.first) / ck_fs.ratio >> 3] |= (unsigned char) (1 << ((b - ck_fs.first) / ck_fs.ratio & 7));
+    if (xf_pwrite_now (ck_rounds, &size, 8, 0) || xf_pwrite_now (ck_rounds, ck_claimed, n, 8) || xf_pwrite_now (ck_rounds, ck_twice, n, 8 + n)
+        || xf_pwrite_now (ck_rounds, ck_w.late, n, 8 + 2 * n))
+        ck_die ("%s while beginning again", strerror (ENOMEM));
+}
+
+/* What has an owner now is not taken for anything new, nor is what had one in an earlier round:
+   the writing can end in the middle. */
+static void
+ck_recall (void)
+{
+    size_t n = ck_map_size ();
+    unsigned char *late = xf_alloc (n);
+    uint64_t size = 0;
+    struct stat st;
+
+    ck_claimed = xf_alloc (n);
+    memcpy (ck_claimed, ck_used, n);
+    memcpy (late, ck_used, n);
+    if (ck_rounds >= 0 && fstat (ck_rounds, &st) == 0 && st.st_size > 0)
+    {
+        unsigned char *before = xf_alloc (n);
+
+        ck_shared_before = xf_alloc (n);
+        if (xf_pread_now (ck_rounds, &size, 8, 0) || size != n || xf_pread_now (ck_rounds, ck_claimed, n, 8) || xf_pread_now (ck_rounds, ck_shared_before, n, 8 + n)
+            || xf_pread_now (ck_rounds, before, n, 8 + 2 * n))
+            ck_die ("%s while beginning again", "The filesystem has another size than before");
+        for (size_t i = 0; i < n; i++)
+            late[i] |= before[i];
+        free (before);
+    }
+    ck_w.late = late;
 }
 
 static int
@@ -4406,13 +4464,7 @@ ck_pass_1 (void)
     ck_orphans_left ();
     ck_attribute_counts ();
     if (!ck_no)
-    {
-        size_t n = (size_t) ((x->blocks - x->first) / x->ratio) / 8 + 1;
-
-        ck_claimed = xf_alloc (n);
-        memcpy (ck_claimed, ck_used, n);
-        ck_w.late = ck_claimed;         /* a block that was given back stays as it was: the writing can end in the middle */
-    }
+        ck_recall ();
     ck_shared ();
     ck_attribute_write ();
     ck_resize_make ();
@@ -6945,6 +6997,9 @@ ck_leave (int status, int written)
 static int
 ck_divide (void)
 {
+    ck_rounds = memfd_create ("e2fsck", MFD_CLOEXEC);
+    if (ck_rounds < 0)
+        ck_die ("%s while starting the check", strerror (errno));
     for (int round = 0;; round++)
     {
         int ask[2], told[2], status = 0, store = memfd_create ("e2fsck", MFD_CLOEXEC), written = 0;
@@ -7590,6 +7645,7 @@ ck_main (int argc, char **argv)
         r = ck_failed ? -1 : ck_hand_over ((ck_changed || ck_wrote) && !ck_invalid ? CK_LOOK : CK_WRITE);
         if (r < 0 && !ck_last_round && !ck_preen)
         {
+            ck_remember ();
             puts ("\nRestarting e2fsck from the beginning...");
             ck_exit (CK_AGAIN);
         }

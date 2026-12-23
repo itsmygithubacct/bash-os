@@ -59,6 +59,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power
   failure) no longer costs a file its contents: the copies are written first, and what they replace after them. An image gets
   the room it needs before anything is written; when there is none, nothing is changed.
+  This holds as well when the check has to begin again before anything is written.
 - `e2fsck -y` keeps a symbolic link of 60 characters or more whose count of blocks is too small, and a shorter one whose count is too large. They were deleted.
 - `e2fsck -y` corrects the count of an attribute block that a file has among its data, too, after each has its own copy. It
   was refused with 12.

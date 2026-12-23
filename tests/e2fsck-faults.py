@@ -260,6 +260,41 @@ def main():
     if code is not None:
         check('the writing ends after each of the writes', code == 1 and not lost, f'lost after {lost} writes')
 
+    # 14. the same when the check has to begin again, here for the journal: the order still goes by what
+    # is on the device
+    with open('p', 'wb') as f:
+        f.truncate(8 << 20)
+    code, said = run('mke2fs -q -F -t ext4 -b 1024 -I 256 -O ^metadata_csum,^64bit -d t', 'p')
+    broken = bytearray(read('p'))
+    start = word(broken, 2056) * 1024
+    names = {word(broken, start + (n - 1) * 256 + 4): start + (n - 1) * 256 for n in range(12, 20)}
+    first = {size: word(broken, names[size] + 60) for size in (2000, 300000)}
+    struct.pack_into('<I', broken, names[2000] + 60, first[300000] + 1)
+    struct.pack_into('<I', broken, start + 7 * 256 + 44, 1774)
+    wanted = [bytes(broken[at * 1024:at * 1024 + n]) for at, n in ((first[300000], 12288), (first[300000] + 1, 2000))]
+
+    def begins(size):
+        now, at, blocks = read('p'), names[size] + 40, {}
+        for i in range(min(now[at + 2], 4)):
+            logical, n, _, block = struct.unpack_from('<IHHI', now, at + 12 * (i + 1))
+            blocks.update((logical + k, block + k) for k in range(min(n, 12)))
+        return b''.join(now[blocks[i] * 1024:blocks[i] * 1024 + 1024] for i in range(12) if i in blocks)[:min(size, 12288)]
+    lost, again = [], ''
+    for number in range(60 if platform.machine() == 'x86_64' and code == 0 else 0):
+        write('p', broken)
+        code, said, refused = unreadable('e2fsck -fy', 'p', 0, writes=number)
+        if code is None:
+            break
+        again = said if code == 1 else again
+        end = run('e2fsck -fy', 'p')
+        if end[0] > 1 or [begins(300000), begins(2000)] != wanted:
+            lost.append(number)
+        if code == 1:
+            break
+    if code is not None and platform.machine() == 'x86_64':
+        check('the writing ends after each of the writes of a second round', code == 1 and not lost and 'Restarting' in again,
+              f'status {code}, lost after {lost} writes')
+
     # 10. too little memory: never the status that says it is repaired
     def with_memory(kilobytes):
         write('p', broken)
