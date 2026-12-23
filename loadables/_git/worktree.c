@@ -172,6 +172,25 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
     return rc;
 }
 
+int (*bgit_submodule_ignored) (const char *path);
+
+int
+bgit_submodule_differs (const char *full_path, const bgit_index_entry *entry)
+{
+    int (*ignored) (const char *) = bgit_submodule_ignored;
+    int level = ignored ? ignored (entry->path) : 0, changed = 0, untracked = 0;
+    char head[41], stored[41];
+    if (level > 2 || bgit_submodule_head (full_path, head) < 0) return 0;
+    bgit_sha_to_hex (entry->sha, stored);
+    if (strcmp (head, stored)) return 1;
+    if (level > 1) return 0;
+    /* The same commit, but a working tree of its own that has moved on. */
+    bgit_submodule_ignored = NULL;
+    bgit_submodule_dirt (full_path, &changed, &untracked);
+    bgit_submodule_ignored = ignored;
+    return changed || (untracked && !level);
+}
+
 int
 bgit_worktree_matches (bgit_odb *odb, const char *full_path,
                        const bgit_index_entry *entry, const struct stat *st)
@@ -188,12 +207,7 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
         if (bgit_submodule_head (full_path, head) < 0) return 1;
         char stored[41];
         bgit_sha_to_hex (entry->sha, stored);
-        if (strcmp (head, stored)) return 0;
-        /* The same commit, but a working tree of its own that has moved on
-           is a change too, which is what git reports. */
-        int changed = 0, untracked = 0;
-        bgit_submodule_dirt (full_path, &changed, &untracked);
-        return !changed && !untracked;
+        return !strcmp (head, stored);
     }
     if (entry->mode != bgit_worktree_mode_over (st, entry->mode)) return 0;
     /* The index records stat data; when it still agrees, the file is
@@ -956,6 +970,8 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         struct stat st;
         bgit_status_entry *entry = NULL;
         if ((index[j].flags & 0x8000) || (index[j].flags2 & 0x4000)) continue;
+        int module = index[j].mode == 0160000;
+        if (module && bgit_submodule_ignored && bgit_submodule_ignored (index[j].path) > 2) continue;
         /* A directory where the file was is no change to the file. */
         if (bgit_worktree_beyond_link (repo, index[j].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[j].mode != 0160000)) {
@@ -968,7 +984,8 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
             entry->worktree_mode = bgit_worktree_mode_over (&st, index[j].mode);
             entry->unstaged = 'A';
             continue;
-        } else if (!bgit_worktree_matches (odb, full, &index[j], &st)) {
+        } else if (module ? bgit_submodule_differs (full, &index[j])
+                          : !bgit_worktree_matches (odb, full, &index[j], &st)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;
             entry->worktree_mode = index[j].mode == 0160000

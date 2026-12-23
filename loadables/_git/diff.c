@@ -215,6 +215,8 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
             goto oom;
         if (stage && stage != 2) continue;
         if ((index[i].flags & 0x8000) || (index[i].flags2 & 0x4000)) continue;
+        int module = index[i].mode == 0160000;
+        if (module && bgit_submodule_ignored && bgit_submodule_ignored (index[i].path) > 2) continue;
         /* A directory where the file was is no change to the file. */
         if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
@@ -224,7 +226,8 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
             continue;
         }
         int added = (index[i].flags2 & 0x2000) != 0;
-        if (!added && bgit_worktree_matches (odb, full, &index[i], &st)) continue;
+        if (!added && (module ? !bgit_submodule_differs (full, &index[i])
+                              : bgit_worktree_matches (odb, full, &index[i], &st))) continue;
         /* A submodule differs by what it has checked out, and is named by
            that rather than by anything read out of the directory. */
         if (index[i].mode == 0160000) {

@@ -42,7 +42,7 @@ git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--name-only] [--name-status] [-s] [-U<n>] [--cached]
                  [-R] [--no-prefix] [-w] [-b] [--ignore-space-at-eol]
                  [--ignore-cr-at-eol] [--ignore-blank-lines] [-W]
-                 [--inter-hunk-context=<n>]
+                 [--inter-hunk-context=<n>] [--ignore-submodules[=<when>]]
                  [--check] [--exit-code] [--quiet] [-z]
                  [--relative[=<path>] | --no-relative]
                  [--stat-width=<n>] [--stat-name-width=<n>]
@@ -1107,6 +1107,15 @@ submodule the way git shows one, as the `Subproject commit` line
 changing. A submodule that was never cloned has nothing to say, which is
 also git's answer. `checkout` and `restore` of a path that is a submodule set
 the commit in the index and leave its folder as it is.
+
+Reading the files of a submodule runs the filters its settings name, so only
+`status`, `diff`, `describe --dirty`, `commit` and `submodule deinit` do that.
+`reset`, `checkout`, `stash`, `ls-files -m`, `add` and `update-index` look at
+the commit it has checked out and no further. `--ignore-submodules=<when>`,
+`submodule.<name>.ignore` in the settings or in `.gitmodules`, and
+`diff.ignoreSubmodules`, in this order, leave out its untracked files
+(`untracked`, what `diff` does by itself), look only at its commit (`dirty`) or
+leave it out altogether (`all`).
 
 `git rebase -i` writes the list of what it is about to replay, hands it
 to the sequence editor — `GIT_SEQUENCE_EDITOR`, then `sequence.editor`,

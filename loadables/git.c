@@ -5652,9 +5652,82 @@ struct git_submodule_state {
     int moved, changed, untracked;
 };
 
-/* --ignore-submodules: 1 for the untracked files in them, 2 for any change
-   to the files, 3 for everything. */
-static int git_submodules_ignored;
+
+/* --ignore-submodules=WHEN: 1 for the untracked files in them, 2 for any
+   change to the files, 3 for everything; -1 when it was not given, and what
+   the settings and then git_submodules_usual say holds. */
+static int git_submodules_ignored = -1, git_submodules_usual;
+/* Where only some paths are asked for, the others are not looked at. */
+static const char *const *git_submodules_paths;
+static int git_submodules_n_paths;
+static bgit_config git_submodules_file;       /* .gitmodules */
+static const bgit_config *git_submodules_set;
+
+static int
+git_submodules_when (const char *value)
+{
+    static const char *const names[] = { "none", "untracked", "dirty", "all" };
+    for (int i = 0; i < 4; i++) if (!strcmp (value, names[i])) return i;
+    return -1;
+}
+
+/* Take W if it is --ignore-submodules or the like: 1, or 0 when it is not,
+   or -1 after a complaint. */
+static int
+git_submodules_option (const char *w)
+{
+    if (!strcmp (w, "--ignore-submodules")) git_submodules_ignored = 3;
+    else if (!strncmp (w, "--ignore-submodules=", 20)) {
+        git_submodules_ignored = git_submodules_when (w + 20);
+        if (git_submodules_ignored < 0) {
+            git_fatal ("bad --ignore-submodules argument: %s", w + 20);
+            return -1;
+        }
+    } else return 0;
+    return 1;
+}
+
+static int
+git_submodule_level (const char *path)
+{
+    if (git_submodules_usual > 2) return 3;
+    if (git_submodules_n_paths && !git_path_named (path, git_submodules_paths, git_submodules_n_paths))
+        return 3;
+    if (git_submodules_ignored >= 0) return git_submodules_ignored;
+    const bgit_config *file = &git_submodules_file;
+    const char *value = NULL;
+    for (size_t i = 0; i < file->n && !value; i++) {
+        const char *key = file->entries[i].key;
+        size_t len = strlen (key);
+        if (len < 16 || strncmp (key, "submodule.", 10) || strcmp (key + len - 5, ".path") ||
+            !file->entries[i].value || strcmp (file->entries[i].value, path)) continue;
+        char *name = xmalloc (len + 3);
+        snprintf (name, len + 3, "%.*signore", (int) len - 4, key);
+        value = bgit_config_get (git_submodules_set, name);
+        if (!value) value = bgit_config_get (file, name);
+        free (name);
+    }
+    int level = value ? git_submodules_when (value) : -1;
+    if (level < 0 && (value = bgit_config_get (git_submodules_set, "diff.ignoresubmodules")))
+        level = git_submodules_when (value);
+    return level < 0 ? git_submodules_usual : level;
+}
+
+/* From here on submodules count as far as the options and settings say, and
+   USUAL where they are silent; with USUAL 3 not at all. */
+static void
+git_submodules_look (git_context *ctx, int usual)
+{
+    char path[4200];
+    git_submodules_usual = usual;
+    bgit_submodule_ignored = git_submodule_level;
+    if (git_submodules_set) return;
+    git_submodules_set = &ctx->cfg;
+    if (ctx->repo.work_tree &&
+        snprintf (path, sizeof path, "%s/.gitmodules", ctx->repo.work_tree) < (int) sizeof path &&
+        access (path, F_OK) == 0)
+        bgit_config_read_file (&git_submodules_file, path, 2);
+}
 
 static void
 git_submodule_state (git_context *ctx, const bgit_status_entry *entry,
@@ -5670,13 +5743,13 @@ git_submodule_state (git_context *ctx, const bgit_status_entry *entry,
                   entry->path) >= (int) sizeof full)
         return;
     if (bgit_submodule_head (full, head) < 0) return;
+    int level = git_submodule_level (entry->path), changed = 0, untracked = 0;
+    if (level > 2) return;
     if (entry->index_sha[0] && strcmp (head, entry->index_sha))
         out->moved = 1;
-    int changed = 0, untracked = 0;
-    bgit_submodule_dirt (full, &changed, &untracked);
-    out->changed = changed && git_submodules_ignored < 2;
-    out->untracked = untracked && !git_submodules_ignored;
-    if (git_submodules_ignored > 2) out->moved = 0;
+    if (level < 2) bgit_submodule_dirt (full, &changed, &untracked);
+    out->changed = changed;
+    out->untracked = untracked && !level;
 }
 
 
@@ -6377,6 +6450,9 @@ git_status_list (git_context *ctx, const struct git_status_how *how,
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     int all = how->untracked > 0;
+    git_submodules_paths = how->paths;
+    git_submodules_n_paths = how->n_paths;
+    git_submodules_look (ctx, how->untracked < 0);
 again:
     if (bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state->index,
                      state->n_index, state->have_head ? state->head_tree : NULL,
@@ -6418,13 +6494,10 @@ again:
         if (whole) entry->path[len - 1] = '/';
         if (whole && !wanted)
             wanted = git_path_named (entry->path, how->paths, how->n_paths);
-        if (wanted && git_submodules_ignored && entry->index_mode == 0160000 &&
-            entry->unstaged == 'M') {
-            struct git_submodule_state sub;
-            git_submodule_state (ctx, entry, &sub);
-            if (!sub.moved && !sub.changed && !sub.untracked) entry->unstaged = 0;
-            if (git_submodules_ignored > 2) entry->staged = 0;
-            wanted = entry->staged || entry->unstaged;
+        /* What is staged is left out only where the command line says so. */
+        if (wanted && git_submodules_ignored > 2 && entry->index_mode == 0160000) {
+            entry->staged = 0;
+            wanted = entry->unstaged;
         }
         /* A directory that was named stands for what is in it. */
         if (wanted && all && how->untracked <= 0 && entry->untracked)
@@ -6703,12 +6776,8 @@ git_cmd_status (git_context *ctx, WORD_LIST *args)
             else return git_fatal ("Invalid ignored mode '%s'", value);
         }
         else if (!strcmp (w, "--no-ignored")) how.ignored = 0;
-        else if (!strncmp (w, "--ignore-submodules", 19)) {
-            if (!value || !strcmp (value, "all")) git_submodules_ignored = 3;
-            else if (!strcmp (value, "dirty")) git_submodules_ignored = 2;
-            else if (!strcmp (value, "untracked")) git_submodules_ignored = 1;
-            else if (!strcmp (value, "none")) git_submodules_ignored = 0;
-            else return git_fatal ("bad --ignore-submodules argument: %s", value);
+        else if ((taken = git_submodules_option (w))) {
+            if (taken < 0) return GIT_EXIT_FATAL;
         }
         else if (!strcmp (w, "--no-ignore-submodules")) git_submodules_ignored = 0;
         else if (!strcmp (w, "--no-renames")) how.renames = 0;
@@ -7219,6 +7288,7 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
     const char *untracked = bgit_config_get (&ctx->cfg, "status.showUntrackedFiles");
     int mode = git_template_untracked != -2 ? git_template_untracked
                : untracked ? git_untracked_mode (untracked) : 0;
+    git_submodules_look (ctx, 0);
     if (bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state->index,
                      state->n_index, have_base ? base : NULL,
                      mode > 0, 0, 1, &entries, &n) < 0)
@@ -10837,7 +10907,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
                                   "<tree-ish> [<path>...]"
         : which == GIT_DIFF_FILES ? "git diff-files [-q] [<option>...] [<path>...]"
         : "git diff [-p] [--stat] [--name-only | --name-status] "
-          "[--cached] [<commit> [<commit>]] [-- <path>...]";
+          "[--cached] [--ignore-submodules[=<when>]] "
+          "[<commit> [<commit>]] [-- <path>...]";
     struct git_diff_format format;
     git_diff_format_init (&format);
     if (which) { format.abbrev = 40; format.no_renames = 1; }
@@ -10858,6 +10929,9 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
                                   (&format, w,
                                    p->next ? p->next->word->word : NULL))) {
             if (option_words == 2) p = p->next;
+        }
+        else if (!no_more && (option_words = git_submodules_option (w))) {
+            if (option_words < 0) return GIT_EXIT_FATAL;
         }
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else if (!no_more && n_revs < (which == GIT_DIFF_FILES ? 0 : 2 - which))
@@ -10896,6 +10970,9 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
+    git_submodules_paths = paths;
+    git_submodules_n_paths = n_paths;
+    git_submodules_look (ctx, 1);
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
     int rc = 0;
@@ -10949,6 +11026,14 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (rc < 0) {
         git_state_release (&state);
         return git_fatal ("cannot compare");
+    }
+    for (size_t i = 0; i < n;) {
+        if ((entries[i].old_mode ? entries[i].old_mode : entries[i].new_mode) != 0160000 ||
+            git_submodule_level (entries[i].path) < 3) { i++; continue; }
+        free (entries[i].path);
+        free (entries[i].from);
+        n--;
+        memmove (entries + i, entries + i + 1, (n - i) * sizeof *entries);
     }
 
     if (n_paths) {
@@ -11643,14 +11728,11 @@ git_changed_since (git_context *ctx, struct git_state *state)
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
     int found = 0;
-    if (bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state->index,
-                                  state->n_index, &entries, &n) < 0)
+    git_submodules_look (ctx, 3);        /* submodules do not count */
+    if (bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state->index, state->n_index, &entries, &n) < 0)
         return -1;
-    else {
-        for (size_t i = 0; i < n; i++)
-            if (entries[i].old_mode != 0160000) found |= 1;
-        bgit_diff_free (entries, n);
-    }
+    if (n) found |= 1;
+    bgit_diff_free (entries, n);
     entries = NULL;
     n = 0;
     if (bgit_diff_tree_index (&ctx->odb, state->have_head ? state->head_tree : NULL,
@@ -11726,6 +11808,7 @@ git_carried_say (git_context *ctx, struct git_state *state, const char *tree)
 {
     bgit_status_entry *entries = NULL;
     size_t n = 0;
+    git_submodules_look (ctx, 1);
     if (bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state->index, state->n_index,
                      tree, 0, 0, 0, &entries, &n) < 0)
         return;
@@ -12852,6 +12935,7 @@ git_describe_dirty (git_context *ctx)
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     int dirty = 0;
+    git_submodules_look (ctx, 1);
     if (bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state.index,
                      state.n_index, state.have_head ? state.head_tree : NULL,
                      0, 0, 0, &entries, &n) == 0) {
@@ -30307,8 +30391,8 @@ git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
         int there = bgit_submodule_head (full, head) == 0;
         if (there && !force) {
             int changed = 0, untracked = 0;
-            bgit_submodule_dirt (full, &changed, &untracked);
-            if (changed || untracked || strcmp (head, subs[i].sha)) {
+            if (strcmp (head, subs[i].sha) ||
+                bgit_submodule_dirt (full, &changed, &untracked) < 0 || changed || untracked) {
                 fflush (stdout);
                 fprintf (stderr, "error: the following file has local "
                                  "modifications:\n    %s\n(use --cached to keep "

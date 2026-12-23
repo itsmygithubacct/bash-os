@@ -282,6 +282,7 @@ git_stash_gather (git_context *ctx, struct git_state *state,
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     if (!rc && how->untracked) {
+        git_submodules_look (ctx, 3);
         rc = bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state->index, state->n_index,
                           state->head_tree, 1, how->untracked > 1, 0, &entries, &n);
         for (size_t k = 0; !rc && k < n; k++)

@@ -122,6 +122,16 @@ int bgit_submodule_head (const char *full_path, char out[41]);
    is no repository there to ask. */
 int bgit_submodule_dirt (const char *full_path, int *changed, int *untracked);
 
+/* What of the submodule at PATH, seen from the repository, does not count: 1
+   for untracked files, 2 for any change to its files, so that nothing in it is
+   looked at but its HEAD, 3 for everything. NULL is 0 for all of them. */
+extern int (*bgit_submodule_ignored) (const char *path);
+
+/* Whether the submodule that ENTRY stands for differs from it, as far as that
+   counts. Reading its files runs the filters its settings name: only for those
+   who are to show the state of it (status, diff). */
+int bgit_submodule_differs (const char *full_path, const bgit_index_entry *entry);
+
 /* Is a directory on the way to PATH, which the work tree has, a link? */
 int bgit_worktree_beyond_link (const bgit_repo *repo, const char *path);
 
