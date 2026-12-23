@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <ctype.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -1040,6 +1042,77 @@ bgit_ref_leave_dirs (const bgit_repo *repo, const char *refname)
     }
 }
 
+/* Whether PACKED, which is locked, gives REFNAME the value SHA. Read again only
+   when it is another file: *FD keeps the one that is in NOW from being taken
+   for a new one with the same number. */
+static int
+bgit_packed_says (const char *packed, int *fd, struct bgit_packed_list *now,
+                  const char *refname, const char *sha)
+{
+    struct stat was, is;
+    int peeled;
+    if (*fd < 0 || fstat (*fd, &was) < 0 || stat (packed, &is) < 0 ||
+        was.st_ino != is.st_ino || was.st_dev != is.st_dev) {
+        for (size_t i = 0; i < now->n; i++) free (now->at[i].name);
+        now->n = 0;
+        if (*fd >= 0) close (*fd);
+        *fd = open (packed, O_RDONLY | O_CLOEXEC);
+        if (*fd < 0 || bgit_packed_read (packed, now, &peeled) < 0) {
+            if (*fd >= 0) close (*fd);
+            *fd = -1;
+            return 0;
+        }
+    }
+    struct bgit_packed key = { .name = (char *) refname }, *one =
+        now->n ? bsearch (&key, now->at, now->n, sizeof key, bgit_packed_compare) : NULL;
+    return one && !strcmp (one->sha, sha);
+}
+
+/* Remove the files of the refs in LIST that PACKED speaks for. Since it was
+   written the ref may have gone and come back, or another may have packed a
+   value it had in between. So a file goes only while nobody else can write
+   either of the two and both say the same. The ref is locked first, as by
+   those who delete one. */
+static int
+bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_packed_list *list)
+{
+    struct bgit_packed_list now = { NULL, 0, 0 };
+    int fd = -1, rc = 0;
+    for (size_t i = 0; i < list->n; i++) {
+        const char *name = list->at[i].name;
+        char path[4096], before[4200], lock_path[4200];
+        bgit_lock own, all;
+        if (!list->at[i].loose || bgit_ref_path (repo, name, path, sizeof path) < 0) continue;
+        int why = ENOENT;
+        for (int tries = 0; why == ENOENT && tries < 10; tries++)
+            why = bgit_lock_try (&own, path, bgit_wait_ref) == 0 ? 0 : errno;
+        if (why) {
+            snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
+            snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+            bgit_lock_complain (before, lock_path, why);
+            continue;
+        }
+        /* Where others keep it busy the file stays, which does no harm; those
+           who want the ref wait no longer than for a moment. */
+        if (bgit_lock_try (&all, packed, 20) == 0) {
+            char *line = bgit_first_line (path);
+            if (line && strlen (line) == 40 && bgit_packed_says (packed, &fd, &now, name, line) &&
+                unlink (path) < 0) {
+                builtin_error ("cannot remove %s: %s", path, strerror (errno));
+                rc = -1;
+            }
+            free (line);
+            bgit_lock_rollback (&all);
+        }
+        bgit_lock_rollback (&own);
+        bgit_ref_leave_dirs (repo, name);
+    }
+    for (size_t i = 0; i < now.n; i++) free (now.at[i].name);
+    free (now.at);
+    if (fd >= 0) close (fd);
+    return rc;
+}
+
 int
 bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how)
 {
@@ -1104,21 +1177,7 @@ bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how)
     }
     if (bgit_lock_commit (&lock) < 0) goto done;
     rc = 0;
-    /* A file goes only while it still says what was packed. */
-    for (size_t i = 0; i < list.n && how->prune; i++) {
-        bgit_lock own, head_lock;
-        if (!list.at[i].loose || bgit_ref_lock (repo, list.at[i].name, &own, &head_lock) < 0 ||
-            bgit_ref_path (repo, list.at[i].name, path, sizeof path) < 0) continue;
-        char *line = bgit_first_line (path);
-        if (line && !strcmp (line, list.at[i].sha) && unlink (path) < 0) {
-            builtin_error ("cannot remove %s: %s", path, strerror (errno));
-            rc = -1;
-        }
-        free (line);
-        bgit_lock_rollback (&own);
-        bgit_lock_rollback (&head_lock);
-        bgit_ref_leave_dirs (repo, list.at[i].name);
-    }
+    if (how->prune) rc = bgit_refs_prune (repo, packed, &list);
 done:
     bgit_lock_rollback (&lock);
     for (size_t i = 0; i < list.n; i++) free (list.at[i].name);

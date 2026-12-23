@@ -134,4 +134,27 @@ with tempfile.TemporaryDirectory(prefix='git-refs-') as directory:
     (repo/'.git/refs/heads/topic.lock').unlink()
     check(git(repo, 'rev-parse', 'topic').strip() == head, 'the ref is unchanged')
 
+    # Two that pack all the time, and two that write: one makes a branch and
+    # takes it away again, one moves another to and fro. What update-ref said
+    # it did is there afterwards, whatever a packer had read before. Real git
+    # is no part of this: beside its pack-refs a branch can be lost.
+    busy = tmp/'busy'
+    git(tmp, 'init', '-q', '-b', 'main', str(busy))
+    git(busy, 'config', 'core.filesRefLockTimeout', '20000')
+    git(busy, 'config', 'core.packedRefsTimeout', '20000')
+    ids = [git(busy, 'commit-tree', '-m', str(i), git(busy, 'write-tree').strip()).strip()
+           for i in range(3)]
+    pack = 'while ((SECONDS < 4)); do git pack-refs --all 2> /dev/null; done'
+    write = 'ids=($1); while ((SECONDS < 4)); do id=${ids[n++ %% 3]}; ' \
+            'git update-ref refs/heads/$0 $id && [[ $(git rev-parse -q --verify refs/heads/$0) = $id ]] || ' \
+            'echo "$0 $n"; %s; done'
+    running = [subprocess.Popen([str(binary), '--noprofile', '--norc', '-c', script, name, ' '.join(ids)],
+                                cwd=busy, env={**ENV, 'HOME': str(busy), 'PATH': ''},
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+               for name, script in (('pack', pack), ('pack', pack),
+                                    ('u/x', write % ':'),
+                                    ('v/y', write % 'git update-ref -d refs/heads/$0'))]
+    said = [one.communicate(timeout=60)[0] for one in running]
+    check(said == [b''] * 4, 'no branch is lost while others pack', said)
+
 print(f'git-refs: {checks} checks passed')
