@@ -54,6 +54,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
 - Stopping `sshd` as a service leaves the logins that are open alone, as with OpenSSH. `sv restart sshd` typed over `ssh` ended itself in the middle, and the server stayed down.
 - `sshd` with `AllowTcpForwarding yes`: every account could listen at ports below 1024 with `ssh -R 80:...`, as the server did it with its own rights. Only root can now, or as far as `net.ipv4.ip_unprivileged_port_start` says.
+- `sshd` takes more of what stands before a key in `authorized_keys`: `restrict`, `expiry-time=`, `permitopen=`, `permitlisten=` and `environment=`. It refused such a key before. A program that `command=` names finds in `SSH_ORIGINAL_COMMAND` what the client asked for.
+- `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
+- `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
 
 ## 0.1.8 — 2026-12-23
 
