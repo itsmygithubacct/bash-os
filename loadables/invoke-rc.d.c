@@ -14,6 +14,8 @@
 
 #define RC_NAME "invoke-rc.d"
 #define RC_POLICY "/usr/sbin/policy-rc.d"
+#define RC_INIT "/sbin/init"
+#define RC_RUNLEVEL "/sbin/runlevel"
 
 /* The statuses that the manual page names. */
 enum { RC_DENIED = 101, RC_BROKEN = 102, RC_SYNTAX = 103, RC_ALLOWED = 104, RC_UNSURE = 105, RC_INSTEAD = 106 };
@@ -116,7 +118,7 @@ static char *
 rc_runlevel (void)
 {
     char *text = NULL;
-    int failed = IN_CALL (RC_NAME, IN_MAY_LACK, &text, "runlevel");
+    int failed = IN_CALL (RC_NAME, IN_MAY_LACK, &text, RC_RUNLEVEL);
     char *word = text + strcspn (text, " \t\n");
 
     if (failed) {
@@ -325,6 +327,15 @@ rc_main (int argc, char **argv)
         verdict = RC_DENIED;
     else if (asked)
         verdict = rc_policy (action, level, start_denied, force, &instead);
+    else if (access (RC_INIT, F_OK) < 0) {
+        /* as in a container: only a policy can say that services may run */
+        if (force || shutdown)
+            rc_say ("WARNING: No init system and policy-rc.d missing, but force specified so proceeding.");
+        else {
+            rc_say ("WARNING: No init system and policy-rc.d missing! Defaulting to block.");
+            verdict = RC_DENIED;
+        }
+    }
     if (query)
         _exit (verdict);
 
