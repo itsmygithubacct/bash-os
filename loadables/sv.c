@@ -1626,6 +1626,43 @@ bsv_write_timestamped_chunk (int fd, const char *buf, ssize_t n, int *line_start
   return bsv_log_write_all (fd, out, used);
 }
 
+/* The lock of a log, in the folder where the state of the service is. Who runs an
+   instance that writes to the log shares BSV_LOG_USED; to rename the log, one has
+   to have that alone. BSV_LOG_TURN is held while the log is turned over. */
+enum { BSV_LOG_TURN, BSV_LOG_USED };
+static int bsv_log_lock = -1;
+
+static int
+bsv_log_lock_set (int part, short type)
+{
+  struct flock fl = { .l_type = type, .l_whence = SEEK_SET, .l_start = part, .l_len = 1 };
+  return fcntl (bsv_log_lock, F_OFD_SETLK, &fl);
+}
+
+/* Say that an instance is going to write to LOGFILE. Before it is opened. */
+static void
+bsv_log_share (const char *logfile)
+{
+  char dir[512];
+  const char *name = strrchr (logfile, '/');
+  if (!name || bsv_log_lock >= 0) return;
+  name++;
+  if (bsv_path (dir, sizeof dir, bsv_run_dir, name, NULL) == 0)
+    bsv_mkdir_p (dir, 0755);
+  bsv_log_lock = bsv_open_lock (name, "log-lock");
+  /* Another one has it alone for a moment only. */
+  for (int i = 0; bsv_log_lock >= 0 && i < 50 &&
+                  bsv_log_lock_set (BSV_LOG_USED, F_RDLCK) < 0; i++)
+    usleep (20000);
+}
+
+static void
+bsv_log_unshare (void)
+{
+  if (bsv_log_lock >= 0) close (bsv_log_lock);
+  bsv_log_lock = -1;
+}
+
 /* Free the name LOGFILE.1: drop the oldest, then shift .N-1 to .N, ..., .1 to
    .2. An empty place is skipped. */
 static void
@@ -1655,29 +1692,6 @@ bsv_open_log (const char *logfile)
   return open (logfile, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 }
 
-/* Open the log for a new instance of the service, and turn it over before that
-   when it is full. Only here, where nobody else writes to it, may it simply be
-   renamed. */
-static int
-bsv_open_new_log (const char *logfile, const struct bsv_log_policy *policy)
-{
-  struct stat st;
-  char rotated[640];
-  off_t max_bytes = policy ? policy->max_bytes : bsv_log_max_bytes;
-
-  if (max_bytes > 0 &&
-      stat (logfile, &st) == 0 &&
-      S_ISREG (st.st_mode) &&
-      st.st_size >= max_bytes)
-    {
-      bsv_shift_logs (logfile, policy);
-      if (snprintf (rotated, sizeof rotated, "%s.1", logfile)
-          < (int) sizeof rotated)
-        rename (logfile, rotated);
-    }
-  return bsv_open_log (logfile);
-}
-
 /* A new file beside the log, with its owner and mode; its name goes to NAME. */
 static int
 bsv_log_beside (const char *logfile, const struct stat *like, char *name, size_t size)
@@ -1695,7 +1709,7 @@ bsv_log_beside (const char *logfile, const struct stat *like, char *name, size_t
 /* Turn over the log that the supervisor itself writes. The new file is there
    before the old one goes, so a failure leaves all as it was. */
 static void
-bsv_sink_turn (struct bsv_sink *k)
+bsv_sink_turn_locked (struct bsv_sink *k)
 {
   struct stat st, now;
   char fresh[640], rotated[640];
@@ -1719,16 +1733,24 @@ bsv_sink_turn (struct bsv_sink *k)
   k->fd = fd;
 }
 
-/* Copy FROM, beginning at AT, to TO; up to LIMIT, or to the end for -1.
+static void
+bsv_sink_turn (struct bsv_sink *k)
+{
+  if (bsv_log_lock < 0 || bsv_log_lock_set (BSV_LOG_TURN, F_WRLCK) < 0) return;
+  bsv_sink_turn_locked (k);
+  bsv_log_lock_set (BSV_LOG_TURN, F_UNLCK);
+}
+
+/* Copy FROM, beginning at AT, to TO, up to LIMIT or to the end.
    Returns how far it came, or -1. */
 static off_t
 bsv_log_copy (int from, int to, off_t at, off_t limit)
 {
   static char buf[65536];
-  while (limit < 0 || at < limit)
+  while (at < limit)
     {
       size_t want = sizeof buf;
-      if (limit >= 0 && (off_t) want > limit - at) want = (size_t) (limit - at);
+      if ((off_t) want > limit - at) want = (size_t) (limit - at);
       ssize_t n = pread (from, buf, want, at);
       if (n < 0 && errno == EINTR) continue;
       if (n < 0) return -1;
@@ -1742,20 +1764,20 @@ bsv_log_copy (int from, int to, off_t at, off_t limit)
 /* Turn over a log that the service itself writes to. It holds the file open, so
    a renamed one would go on growing as LOGFILE.1 and be deleted with the next
    turn. Its beginning is copied to LOGFILE.1 and then taken out of the file; the
-   service goes on adding to the end. */
+   service goes on adding to the end. FROM is the log, opened after the lock was
+   taken: before that, another process may have done the same. */
+#define BSV_LOG_REST (4 * 1024 * 1024)
+static time_t bsv_log_not_before;
+
 static void
-bsv_turn_log (const char *logfile, const struct bsv_log_policy *policy)
+bsv_turn_log_locked (const char *logfile, int from, const struct bsv_log_policy *policy)
 {
-  static time_t not_before;
   struct stat st;
   char copy[640], rotated[640];
-  if (policy->timestamp || policy->max_bytes <= 0 ||
-      stat (logfile, &st) < 0 || !S_ISREG (st.st_mode) ||
-      st.st_size <= policy->max_bytes || time (NULL) < not_before ||
+  if (fstat (from, &st) < 0 || !S_ISREG (st.st_mode) ||
+      st.st_size <= policy->max_bytes ||
       snprintf (rotated, sizeof rotated, "%s.1", logfile) >= (int) sizeof rotated)
     return;
-  int from = open (logfile, O_RDWR | O_CLOEXEC);
-  if (from < 0) return;
   /* Only whole blocks can be taken out, and not the last one. */
   off_t block = st.st_blksize > 0 ? st.st_blksize : 4096;
   off_t whole = (st.st_size - 1) / block * block, at = -1;
@@ -1785,8 +1807,7 @@ bsv_turn_log (const char *logfile, const struct bsv_log_policy *policy)
     }
   if (to < 0)
     {
-      not_before = time (NULL) + 30;
-      close (from);
+      bsv_log_not_before = time (NULL) + 30;
       return;
     }
   int taken = 0;
@@ -1797,7 +1818,7 @@ bsv_turn_log (const char *logfile, const struct bsv_log_policy *policy)
     {
       bsv_shift_logs (logfile, policy);
       if (rename (copy, rotated) < 0)
-        { unlink (copy); close (to); close (from); not_before = time (NULL) + 30; return; }
+        { unlink (copy); close (to); bsv_log_not_before = time (NULL) + 30; return; }
       copy[0] = '\0';
       taken = fallocate (from, FALLOC_FL_COLLAPSE_RANGE, 0, whole) == 0;
     }
@@ -1805,17 +1826,68 @@ bsv_turn_log (const char *logfile, const struct bsv_log_policy *policy)
   if (!taken)
     {
       /* The file system cannot do that: copy the rest as well, and empty the
-         file as soon as the end is reached. */
+         file as soon as the end is reached. A service that writes as fast as
+         this copies is not followed for ever: a part of what it writes in the
+         meantime is lost then, and not the room on the disk. */
       if (copy[0])
         {
           bsv_shift_logs (logfile, policy);
           if (rename (copy, rotated) < 0) { unlink (copy); at = -1; }
         }
-      if (at >= 0) at = bsv_log_copy (from, to, at, -1);
-      if (at < 0 || ftruncate (from, 0) < 0) not_before = time (NULL) + 30;
+      if (at >= 0)
+        at = fstat (from, &st) < 0 ? -1
+             : bsv_log_copy (from, to, at, st.st_size + BSV_LOG_REST);
+      if (at < 0 || ftruncate (from, 0) < 0) bsv_log_not_before = time (NULL) + 30;
     }
   close (to);
-  close (from);
+}
+
+static void
+bsv_turn_log (const char *logfile, const struct bsv_log_policy *policy)
+{
+  struct stat st;
+  if (policy->timestamp || policy->max_bytes <= 0 || bsv_log_lock < 0 ||
+      stat (logfile, &st) < 0 || !S_ISREG (st.st_mode) ||
+      st.st_size <= policy->max_bytes || time (NULL) < bsv_log_not_before ||
+      bsv_log_lock_set (BSV_LOG_TURN, F_WRLCK) < 0)
+    return;
+  int from = open (logfile, O_RDWR | O_CLOEXEC);
+  if (from >= 0)
+    {
+      bsv_turn_log_locked (logfile, from, policy);
+      close (from);
+    }
+  bsv_log_lock_set (BSV_LOG_TURN, F_UNLCK);
+}
+
+/* Open the log for a new instance of the service, and turn it over before that
+   when it is full. It is simply renamed when no other instance writes to it. */
+static int
+bsv_open_new_log (const char *logfile, const struct bsv_log_policy *policy)
+{
+  struct stat st;
+  char rotated[640];
+  bsv_log_share (logfile);
+  if (bsv_log_lock >= 0 && policy->max_bytes > 0 && stat (logfile, &st) == 0 &&
+      S_ISREG (st.st_mode) && st.st_size >= policy->max_bytes)
+    {
+      int alone = 0;
+      if (bsv_log_lock_set (BSV_LOG_TURN, F_WRLCK) == 0)
+        {
+          alone = bsv_log_lock_set (BSV_LOG_USED, F_WRLCK) == 0;
+          /* It may have been turned over before the lock was there. */
+          if (alone && stat (logfile, &st) == 0 && st.st_size >= policy->max_bytes &&
+              snprintf (rotated, sizeof rotated, "%s.1", logfile) < (int) sizeof rotated)
+            {
+              bsv_shift_logs (logfile, policy);
+              rename (logfile, rotated);
+            }
+          if (alone) bsv_log_lock_set (BSV_LOG_USED, F_RDLCK);
+          bsv_log_lock_set (BSV_LOG_TURN, F_UNLCK);
+        }
+      if (!alone) bsv_turn_log (logfile, policy);
+    }
+  return bsv_open_log (logfile);
 }
 
 static void
@@ -1900,6 +1972,7 @@ bsv_fork_service_logged (const char *name, const char *run_script,
     {
       setpgid (0, 0);
       if (bsv_service_lock >= 0) close (bsv_service_lock);
+      bsv_log_unshare ();
       signal (SIGTERM, SIG_DFL);
       signal (SIGINT, SIG_DFL);
       sigset_t empty_mask;
@@ -3241,7 +3314,7 @@ bsv_up (const char *name)
 }
 
 static int
-bsv_once (const char *name)
+bsv_once_shared (const char *name)
 {
   char run_script[512], ns_flags[128], run_user[128], caps_drop[256];
   char svdir[512], logfile[512];
@@ -3348,6 +3421,14 @@ bsv_once (const char *name)
     printf ("%s: exited\n", name);
     return EXECUTION_SUCCESS;
   }
+}
+
+static int
+bsv_once (const char *name)
+{
+  int rc = bsv_once_shared (name);
+  bsv_log_unshare ();
+  return rc;
 }
 
 static int
@@ -4301,9 +4382,11 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
       return EXECUTION_FAILURE;
     }
 
+  bsv_log_share (logfile);
   pid_t pid = fork ();
   if (pid < 0)
     {
+      bsv_log_unshare ();
       sigprocmask (SIG_SETMASK, &old_set, NULL);
       sigaction (SIGCHLD, &chld_save, NULL);
       builtin_error ("fork: %s", strerror (errno));
@@ -4345,6 +4428,7 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
   pid_t w;
   while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
     ;
+  bsv_log_unshare ();
   sigprocmask (SIG_SETMASK, &old_set, NULL);
   sigaction (SIGCHLD, &chld_save, NULL);
   if (w < 0)

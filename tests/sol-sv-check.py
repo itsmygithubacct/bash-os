@@ -544,6 +544,25 @@ sv log fixture > /dev/null''')
                 assert len(parts) > 3, (name, parts)
                 assert data == b''.join(b'%06d %s\n'%(k,b'x'*90) for k in range(6000)), (name, len(data))
                 assert not list((f.root/'logs').glob(name+'.turn-*'))
+            # Two instances with one log, and one beside a service that runs.
+            f.service('both', 'exec '+sys.executable+' "$SV_TEST_ROOT/both.py"', '# restart: never\n', 's100000\nn16\n')
+            (f.root/'both.py').write_text("import os,time\nfor k in range(500):\n"
+                " os.write(1,b''.join(b'<%d %06d %s>\\n'%(os.getpid(),k*20+i,b'x'*60) for i in range(20)))\n time.sleep(.003)\n")
+            f.run(script='PATH=; sv once both & sv once both & wait')
+            parts=sorted((f.root/'logs').glob('both*'), key=lambda x: -int(x.suffix[1:] or 0))
+            data=b''.join(x.read_bytes() for x in parts)
+            seen=re.findall(rb'<(\d+) (\d+) x{60}>', data)
+            assert len(seen) == len(set(seen)) == 20000 and len({a for a,_ in seen}) == 2, (len(seen), len(set(seen)))
+            f.service('beside', '[ -n "$ONCE" ] || { trap "exit 0" TERM; while :; do echo line; read -t .02 < <(:); done; }',
+                      '# restart: never\n', 's100000\nn4\n')
+            f.up('beside')
+            f.wait(lambda: f.text('beside','pid') and (f.root/'logs/beside').exists(), 'beside')
+            with (f.root/'logs/beside').open('ab') as extra:
+                extra.write((b'x'*99+b'\n')*1200)
+            f.run(script='PATH=; ONCE=1 sv once beside')
+            assert os.path.samefile(f'/proc/{int(f.text("beside","pid"))}/fd/1', f.root/'logs/beside'), 'the log went away from the service'
+            f.run('down','beside')
+            f.wait(lambda: not f.text('beside','super-pid'), 'beside stop')
             print('rotation: while the service runs, every line once and in order',flush=True)
             for value, good in [('1min 30s',True),('infinity',True),('500ms',True),('soon',False),('5 miles',False),('',False)]:
                 f.service('value', 'exit 0', '# restart: never\n# stop-timeout: '+value+'\n')
