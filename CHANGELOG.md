@@ -178,6 +178,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git merge`, `cherry-pick`, `revert`, `rebase`, `stash pop`, `am -3` and `merge-file` put the same lines into a conflict as `git` does. In small files with many equal lines the markers could stand elsewhere, and a base made of two carries longer markers and the labels `git` gives it.
 - `merge.conflictStyle` (`diff3`, `zdiff3`) was passed over without a word. `git merge-file` has all its options (`--diff3`, `--zdiff3`, `--ours`, `--theirs`, `--union`, `--marker-size`, `--diff-algorithm`, `--object-id`), refuses binary files, and ends with 255 after an error. `-X` takes the options for whitespace; an unknown one is an error only when there is something to merge.
 - `git cherry-pick` keeps a message that does not end with a line end as it is.
+- `git bisect` takes paths, `--first-parent` and `--no-checkout`, ranges for `skip`, `new` and `old` without `--term-...`, and has `visualize`. It passed over paths without a word. Terms name the refs, a word that may not be a term is refused, `bad` with two commits too, and a transcript from `git` replays. The messages and states are those of `git`.
 
 ## 0.1.8 — 2026-12-23
 

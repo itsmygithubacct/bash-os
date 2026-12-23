@@ -109,9 +109,11 @@ git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
                  | verify <file> | list-heads <file> | unbundle <file>)
-git bisect       (start [--term-new=<t>] [--term-old=<t>] [<bad> [<good>...]]
-                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | next
-                 | terms | log | replay <file> | run <cmd>... | reset [<commit>])
+git bisect       (start [--term-new=<t>] [--term-old=<t>] [--no-checkout] [--first-parent]
+                        [<bad> [<good>...]] [--] [<path>...]
+                 | bad [<rev>] | good [<rev>...] | skip [(<rev> | <range>)...] | next
+                 | terms [--term-good | --term-bad] | log | replay <file> | run <cmd>...
+                 | (visualize | view) [<log option>...] | reset [<commit>])
 git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  [-F <file>] [<object>] | append [-m <msg>] [<object>] |
                  copy [-f] <from> <to> | show [<object>] |
@@ -795,6 +797,11 @@ transcript `git bisect log` prints is what `git bisect replay` reads back.
 `--term-new`/`--term-old` (or `--term-bad`/`--term-good`) give the two
 ends words of one's own, which the refs and the transcript then use.
 `reset` puts HEAD back where `start` found it.
+
+With paths after `--` only the commits that change them count. `--first-parent`
+stays on the first parent of each merge, and `--no-checkout` leaves the files
+alone and keeps the commit to test in `BISECT_HEAD`. `visualize` is always
+`git log`, never `gitk`. The output of `run` is not kept in a `BISECT_RUN` file.
 
 A good commit need not be behind the bad one. Where it is not, the commit the
 two part from is tested first: if that one is good the search goes on between it
