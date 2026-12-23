@@ -15513,6 +15513,7 @@ struct git_fsck {
        for logs and notes that may outlive what they name. LOOK only asks
        whether all can be read. */
     int guard, lax, look;
+    int absent_now;            /* what is unsure may only be newer than the list */
     char unsure[4400];
 };
 
@@ -15854,7 +15855,10 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
     if (f->look) return;
     long at = git_fsck_find (f, sha);
     if (at < 0 && f->guard) {
-        if (!f->lax) git_fsck_unsure (f, "object %s is missing", sha);
+        /* It may have come after the objects were listed. */
+        f->absent_now = 1;
+        if (!f->lax || bgit_odb_has (&f->ctx->odb, sha))
+            git_fsck_unsure (f, "object %s is missing", sha);
         return;
     }
     /* A head that names an object the store does not have is where fsck
@@ -15911,10 +15915,14 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
         return;
     }
     if (f->guard) {
-        if (!f->lax && !git_is_shallow (f->ctx, from->sha))
+        if (!f->lax && !git_is_shallow (f->ctx, from->sha)) {
+            f->absent_now = 1;
             git_fsck_unsure (f, "object %s is missing", child);
+        }
         return;
     }
+    if (expected == BGIT_COMMIT && from->type == BGIT_COMMIT && git_is_shallow (f->ctx, from->sha))
+        return;
     /* An object whose file is there but unreadable has been complained
        about already: git calls it missing without calling the link broken,
        and so is one a head named before anything pointed at it. */
@@ -18923,34 +18931,52 @@ git_cmd_prune (git_context *ctx, WORD_LIST *args)
     return git_prune_run (ctx, dry_run, verbose, expire, heads, n_heads);
 }
 
+/* The objects of the store, and which of them are in use, for a command that
+   is going to delete. What others write meanwhile may be newer than the list,
+   which then is made again. Returns 0, or the status when it has to stop. */
+static int
+git_in_use (git_context *ctx, struct git_fsck *f, struct git_fsck_walk *walk,
+            const char **heads, size_t n_heads)
+{
+    for (int round = 0; ; round++) {
+        memset (f, 0, sizeof *f);
+        memset (walk, 0, sizeof *walk);
+        f->ctx = ctx;
+        f->guard = 1;
+        if (git_fsck_collect (f) < 0) return GIT_EXIT_FATAL;
+        for (size_t i = 0; i < f->n; i++) f->objects[i].present = 1;
+        int status = 0;
+        for (size_t i = 0; !status && i < n_heads; i++) {
+            char full[41];
+            if (git_resolve (ctx, heads[i], full, NULL) == 0) git_fsck_push (f, walk, full);
+            else status = git_fatal ("bad object %s", heads[i]);
+        }
+        if (!status) {
+            git_fsck_heads (f, walk, 1, 1, 0);
+            git_fsck_reach (f, walk);
+            if (!*f->unsure) return 0;
+        }
+        int again = !status && f->absent_now && round < 2;
+        if (!status && !again) status = git_fsck_stop (f);
+        free (walk->pending);
+        free (f->objects);
+        free (f->absent);
+        if (!again) return status;
+        bgit_odb_release (&ctx->odb);
+        if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0)
+            return git_fatal ("cannot reopen the object store");
+        ctx->odb.quiet = 1;
+    }
+}
+
 static int
 git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
                const char **heads, size_t n_heads)
 {
     struct git_fsck walk_state;
-    memset (&walk_state, 0, sizeof walk_state);
-    walk_state.ctx = ctx;
-    if (git_fsck_collect (&walk_state) < 0) return GIT_EXIT_FATAL;
-    /* Nothing is read for its own sake here: the walk reads what it reaches
-       and the rest is only asked what it is on the way out. */
-    for (size_t i = 0; i < walk_state.n; i++) walk_state.objects[i].present = 1;
-
     struct git_fsck_walk walk;
-    memset (&walk, 0, sizeof walk);
-    walk_state.guard = 1;
-    git_fsck_heads (&walk_state, &walk, 1, 1, 0);
-    for (size_t i = 0; i < n_heads; i++) {
-        char full[41];
-        if (git_resolve (ctx, heads[i], full, NULL) == 0)
-            git_fsck_push (&walk_state, &walk, full);
-        else {
-            free (walk.pending);
-            free (walk_state.objects);
-            free (walk_state.absent);
-            return git_fatal ("bad object %s", heads[i]);
-        }
-    }
-    git_fsck_reach (&walk_state, &walk);
+    int stopped = git_in_use (ctx, &walk_state, &walk, heads, n_heads);
+    if (stopped) return stopped;
     /* What is too new to go keeps what it is made of, however old that is. */
     if (expire && expire != (time_t) -1 && expire != GIT_EXPIRE_ALL)
         for (size_t i = 0; i < walk_state.n; i++) {
@@ -19014,7 +19040,8 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
                     sha[40] = '\0';
                     if (!bgit_all_hex (sha)) continue;
                     long at = git_fsck_find (&walk_state, sha);
-                    if (at >= 0 && walk_state.objects[at].reachable) continue;
+                    /* One that is not listed came later. */
+                    if (at < 0 || walk_state.objects[at].reachable) continue;
                     if ((size_t) snprintf (path, sizeof path, "%s/%s", dir,
                                            one->d_name) >= sizeof path)
                         continue;
@@ -21114,54 +21141,183 @@ git_cmd_pack_objects (git_context *ctx, WORD_LIST *args)
 
 /* ---- repack ------------------------------------------------------------- */
 
-/* Every object a repack should hold: what the refs, the index and the
-   reflogs reach. UNPACKED_ONLY leaves out what a pack already holds, which
-   is what an incremental repack packs. Caller frees *out. */
-static int
-git_repack_objects (git_context *ctx, int unpacked_only, int guard, char (**out)[41],
-                    size_t *n_out)
+/* One pack that was in the store's own folder before anything else was
+   looked at, and when it was last written. */
+struct git_old_pack {
+    char stem[4096];             /* its path without .pack */
+    unsigned char *idx;
+    size_t idx_len, n;
+    time_t when;
+    int kept;                    /* somebody asked to keep it */
+};
+
+/* Object I of a pack. An index of the old kind has none here. */
+static void
+git_old_pack_id (const struct git_old_pack *pack, size_t i, char sha[41])
 {
+    bgit_sha_to_hex (pack->idx + 1032 + i * 20, sha);
+}
+
+static void
+git_old_packs_free (struct git_old_pack *packs, size_t n)
+{
+    for (size_t i = 0; i < n; i++) free (packs[i].idx);
+    free (packs);
+}
+
+static int
+git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
+{
+    size_t cap = 0, n = 0;
+    struct git_old_pack *packs = NULL;
     *out = NULL;
     *n_out = 0;
-    struct git_fsck state;
-    memset (&state, 0, sizeof state);
-    state.ctx = ctx;
-    if (git_fsck_collect (&state) < 0) return -1;
-    for (size_t i = 0; i < state.n; i++) state.objects[i].present = 1;
-
-    struct git_fsck_walk walk;
-    memset (&walk, 0, sizeof walk);
-    state.guard = guard;
-    git_fsck_heads (&state, &walk, 1, 1, 0);
-    git_fsck_reach (&state, &walk);
-    free (walk.pending);
-    if (git_fsck_stop (&state)) {
-        free (state.objects);
-        free (state.absent);
-        return GIT_EXIT_FATAL;
-    }
-
-    char (*ids)[41] = malloc ((state.n ? state.n : 1) * sizeof *ids);
-    size_t n = 0;
-    if (!ids) {
-        free (state.objects);
-        free (state.absent);
-        return -1;
-    }
-    for (size_t i = 0; i < state.n; i++) {
-        if (!state.objects[i].reachable) continue;
-        if (unpacked_only && bgit_odb_packed (&ctx->odb, state.objects[i].sha))
+    DIR *handle = opendir (pack_dir);
+    if (!handle) return errno == ENOENT ? 0 : git_fatal ("cannot read %s", pack_dir);
+    struct dirent *entry;
+    int status = 0;
+    while (!status && (entry = readdir (handle))) {
+        size_t len = strlen (entry->d_name);
+        char path[8300];
+        struct stat st;
+        if (len < 10 || strncmp (entry->d_name, "pack-", 5) ||
+            strcmp (entry->d_name + len - 4, ".idx"))
             continue;
-        memcpy (ids[n++], state.objects[i].sha, 41);
+        if (n == cap) {
+            struct git_old_pack *grown = realloc (packs, (cap = cap ? cap * 2 : 8) * sizeof *packs);
+            if (!grown) { status = git_fatal ("out of memory"); break; }
+            packs = grown;
+        }
+        struct git_old_pack *pack = &packs[n];
+        memset (pack, 0, sizeof *pack);
+        if (snprintf (pack->stem, sizeof pack->stem, "%s/%.*s", pack_dir, (int) len - 4,
+                      entry->d_name) >= (int) sizeof pack->stem)
+            continue;
+        snprintf (path, sizeof path, "%s.keep", pack->stem);
+        pack->kept = access (path, F_OK) == 0;
+        snprintf (path, sizeof path, "%s.promisor", pack->stem);
+        pack->kept |= access (path, F_OK) == 0;
+        snprintf (path, sizeof path, "%s.pack", pack->stem);
+        if (stat (path, &st) < 0) continue;
+        pack->when = st.st_mtime;
+        snprintf (path, sizeof path, "%s.idx", pack->stem);
+        if (bgit_slurp_file (path, &pack->idx, &pack->idx_len) < 0) {
+            status = git_fatal ("cannot read %s; nothing is deleted", path);
+            break;
+        }
+        n++;
+        static const unsigned char magic[8] = { 0377, 't', 'O', 'c', 0, 0, 0, 2 };
+        if (pack->idx_len > 1032 && !memcmp (pack->idx, magic, 8)) {
+            const unsigned char *count = pack->idx + 8 + 255 * 4;
+            pack->n = (size_t) count[0] << 24 | count[1] << 16 | count[2] << 8 | count[3];
+            if (pack->n <= (pack->idx_len - 1032) / 28) continue;
+        }
+        pack->n = 0;
+        pack->kept = 1;          /* not one to take apart */
     }
-    free (state.objects);
-    free (state.absent);
-    *out = ids;
+    closedir (handle);
+    if (status) {
+        git_old_packs_free (packs, n);
+        return status;
+    }
+    *out = packs;
     *n_out = n;
     return 0;
 }
 
-static int git_repack_run (git_context *ctx, int all, int remove_redundant);
+/* Have what was written to PATH, a file or a folder, on the disk. */
+static int
+git_sync_path (const char *path)
+{
+    int fd = open (path, O_RDONLY);
+    int rc = fd < 0 ? -1 : fsync (fd);
+    if (rc < 0 && fd >= 0 && errno == EINVAL) rc = 0;
+    if (fd >= 0) close (fd);
+    return rc;
+}
+
+/* What the walk did not reach stays, too, if it is newer than EXPIRE (0 for
+   all of it), and with it what it is made of. Marks those as used. */
+static void
+git_repack_recent (struct git_fsck *f, struct git_fsck_walk *walk, time_t expire,
+                   const struct git_old_pack *packs, size_t n_packs)
+{
+    unsigned char *before = malloc (f->n ? f->n : 1);
+    if (!before) {
+        git_fsck_unsure (f, "out of memory");
+        return;
+    }
+    for (size_t i = 0; i < f->n; i++) before[i] = f->objects[i].reachable;
+    for (size_t p = 0; p < n_packs; p++)
+        for (size_t i = 0; packs[p].when > expire && i < packs[p].n; i++) {
+            char sha[41];
+            git_old_pack_id (&packs[p], i, sha);
+            git_fsck_push (f, walk, sha);
+        }
+    for (size_t i = 0; i < f->n; i++) {
+        char path[4096];
+        struct stat st;
+        if (!before[i] && bgit_odb_loose_path (&f->ctx->odb, f->objects[i].sha, path, sizeof path) == 0 &&
+            stat (path, &st) == 0 && st.st_mtime > expire)
+            git_fsck_push (f, walk, f->objects[i].sha);
+    }
+    git_fsck_reach (f, walk);
+    for (size_t i = 0; i < f->n; i++) {
+        f->objects[i].used = f->objects[i].reachable && !before[i];
+        f->objects[i].reachable = before[i];
+    }
+    free (before);
+}
+
+/* Write the objects of an old pack that are marked as loose ones, as old as
+   the pack. Returns 1 when all in the pack is somewhere else then, or need
+   not be; 0 when the pack has to stay; -1 on an error. */
+static int
+git_repack_unpack (git_context *ctx, const struct git_fsck *f, const struct git_old_pack *pack,
+                   const char *objects)
+{
+    for (size_t i = 0; i < pack->n; i++) {
+        char sha[41], path[4300], stored[41];
+        struct stat st;
+        git_old_pack_id (pack, i, sha);
+        long at = git_fsck_find (f, sha);
+        if (at < 0) return 0;                    /* newer than the list */
+        if (f->objects[at].reachable || !f->objects[at].used) continue;
+        snprintf (path, sizeof path, "%s/%.2s/%s", objects, sha, sha + 2);
+        int there = stat (path, &st) == 0;
+        if (there && st.st_mtime >= pack->when) continue;
+        enum bgit_type type;
+        unsigned char *data = NULL;
+        size_t len = 0;
+        if (!there) {
+            if (bgit_odb_read (&ctx->odb, sha, &type, &data, &len) < 0) return -1;
+            int rc = bgit_write_object (objects, bgit_type_name (type), data, len, 1, stored);
+            free (data);
+            if (rc < 0 || strcmp (stored, sha)) return -1;
+        }
+        struct timespec when[2] = { { pack->when, 0 }, { pack->when, 0 } };
+        utimensat (AT_FDCWD, path, when, 0);
+    }
+    return 1;
+}
+
+/* A multi-pack-index names packs that are about to go. */
+static void
+git_repack_drop_midx (const char *pack_dir)
+{
+    DIR *handle = opendir (pack_dir);
+    struct dirent *entry;
+    char path[8300];
+    while (handle && (entry = readdir (handle)))
+        if (!strncmp (entry->d_name, "multi-pack-index", 16) &&
+            snprintf (path, sizeof path, "%s/%s", pack_dir, entry->d_name) < (int) sizeof path)
+            unlink (path);
+    if (handle) closedir (handle);
+}
+
+/* EXPIRE is how old an object that nothing reaches has to be to go with its
+   pack: 0 keeps all of them, as loose objects. */
+static int git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire);
 
 /* Put what is reachable into one pack, and with -d take away what that
    makes redundant: the packs it replaces and the loose copies it holds. */
@@ -21171,9 +21327,15 @@ git_cmd_repack (git_context *ctx, WORD_LIST *args)
     const char *usage = "git repack [-a] [-d] [-q] [-l] [-f] "
                         "[--window=<n>] [--depth=<n>]";
     int all = 0, remove_redundant = 0;
+    time_t expire = GIT_EXPIRE_ALL;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!strcmp (w, "-a") || !strcmp (w, "-A")) all = 1;
+        if (!strcmp (w, "-a")) all = 1;
+        else if (!strcmp (w, "-A") || !strcmp (w, "--cruft")) { all = 1; expire = 0; }
+        else if (!strcmp (w, "-k") || !strcmp (w, "--keep-unreachable")) expire = 0;
+        else if (!strncmp (w, "--unpack-unreachable=", 21)) {
+            if (git_expiry (w + 21, &expire)) return GIT_EXIT_FATAL;
+        }
         else if (!strcmp (w, "-d")) remove_redundant = 1;
         /* Accepted and no more than that: this build packs from scratch
            every time, in one thread, without bitmaps or a cruft pack. */
@@ -21186,156 +21348,149 @@ git_cmd_repack (git_context *ctx, WORD_LIST *args)
                  !strcmp (w, "--no-write-bitmap-index") ||
                  !strncmp (w, "--window=", 9) || !strncmp (w, "--depth=", 8) ||
                  !strncmp (w, "--threads=", 10) ||
-                 !strncmp (w, "--max-pack-size=", 16) ||
-                 !strncmp (w, "--unpack-unreachable=", 21) ||
-                 !strcmp (w, "--keep-unreachable") || !strcmp (w, "--cruft"))
+                 !strncmp (w, "--max-pack-size=", 16))
             ;
         else return git_usage (usage);
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (remove_redundant && bgit_repo_precious (&ctx->cfg))
         return git_fatal ("cannot delete packs in a precious-objects repo");
-    return git_repack_run (ctx, all, remove_redundant);
+    return git_repack_run (ctx, all, remove_redundant, expire);
 }
 
 /* Written out below git repack, which is what asks for it; git gc asks too. */
 static int
-git_repack_run (git_context *ctx, int all, int remove_redundant)
+git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
 {
     if (!ctx->odb.n_object_dirs) return git_fatal ("no object directory");
     const char *objects = ctx->odb.object_dirs[0];
+    char pack_dir[4096], path[8300], base[8200] = "";
+    if (snprintf (pack_dir, sizeof pack_dir, "%s/pack", objects) >= (int) sizeof pack_dir)
+        return git_fatal ("path too long");
+    int replace = all && remove_redundant;
 
-    char (*ids)[41] = NULL;
+    /* The packs first, then what is in use: a pack that comes later is not
+       one of those that go. */
+    struct git_old_pack *old = NULL;
+    size_t n_old = 0;
+    int status = git_old_packs (pack_dir, &old, &n_old);
+    if (status) return status;
+    struct git_fsck state;
+    struct git_fsck_walk walk;
+    status = git_in_use (ctx, &state, &walk, NULL, 0);
+    if (status) {
+        git_old_packs_free (old, n_old);
+        return status;
+    }
+    if (replace && expire != GIT_EXPIRE_ALL) {
+        git_repack_recent (&state, &walk, expire, old, n_old);
+        status = git_fsck_stop (&state);
+    } else for (size_t i = 0; i < state.n; i++) state.objects[i].used = 0;
+    free (walk.pending);
+
+    char (*ids)[41] = malloc ((state.n ? state.n : 1) * sizeof *ids);
     size_t n = 0;
-    int failed = git_repack_objects (ctx, !all, all && remove_redundant, &ids, &n);
-    if (failed) return failed < 0 ? git_fatal ("out of memory") : failed;
+    if (!status && !ids) status = git_fatal ("out of memory");
+    for (size_t i = 0; !status && i < state.n; i++)
+        if (state.objects[i].reachable &&
+            (all || !bgit_odb_packed (&ctx->odb, state.objects[i].sha)))
+            memcpy (ids[n++], state.objects[i].sha, 41);
     int packed_now = n > 0;
-    if (!packed_now && !all) printf ("Nothing new to pack.\n");
+    if (!status && !packed_now && !all) printf ("Nothing new to pack.\n");
 
     unsigned char *body = NULL;
     size_t body_len = 0;
     struct bgit_pack_idx_entry *entries = NULL;
     unsigned char checksum[20];
     char checksum_hex[41] = "";
-    if (packed_now &&
+    if (!status && packed_now &&
         git_pack_build_deltas (&ctx->odb, ids, n, 1, &body, &body_len, &entries,
-                               checksum, checksum_hex) < 0) {
-        free (ids);
-        return GIT_EXIT_FATAL;
-    }
-
-    char pack_dir[4096], pack_path[4096], idx_path[4096], base[4096];
-    int status = 0;
-    if ((size_t) snprintf (pack_dir, sizeof pack_dir, "%s/pack",
-                           objects) >= sizeof pack_dir)
-        status = git_fatal ("path too long");
+                               checksum, checksum_hex) < 0)
+        status = GIT_EXIT_FATAL;
     if (!status && packed_now) {
         mkdir (pack_dir, 0777);   /* objects/ is already there */
         snprintf (base, sizeof base, "%s/pack-%s", pack_dir, checksum_hex);
-        snprintf (pack_path, sizeof pack_path, "%s.pack", base);
-        snprintf (idx_path, sizeof idx_path, "%s.idx", base);
-        /* Written beside its final name and moved onto it, so a reader
-           never sees half a pack. */
-        char temp[4096];
+        /* Written beside its final name and moved onto it, so a reader never
+           sees half a pack, and on the disk before anything it replaces goes. */
+        char temp[8300];
         snprintf (temp, sizeof temp, "%s.tmp-%ld", base, (long) getpid ());
+        snprintf (path, sizeof path, "%s.pack", base);
         FILE *out = fopen (temp, "w");
-        if (!out || fwrite (body, 1, body_len, out) != body_len ||
-            fclose (out) != 0) {
-            if (out) fclose (out);
+        int ok = out && fwrite (body, 1, body_len, out) == body_len && fflush (out) == 0 &&
+                 fsync (fileno (out)) == 0 && fchmod (fileno (out), 0444) == 0;
+        if (out && fclose (out) != 0) ok = 0;
+        if (!ok || rename (temp, path) != 0) {
             unlink (temp);
-            status = git_fatal ("cannot write %s", pack_path);
-        } else if (rename (temp, pack_path) != 0) {
-            unlink (temp);
-            status = git_fatal ("cannot write %s", pack_path);
+            status = git_fatal ("cannot write %s", path);
         }
+        snprintf (path, sizeof path, "%s.idx", base);
+        if (!status && bgit_pack_write_idx_v2 (path, entries, n, checksum) < 0)
+            status = GIT_EXIT_FATAL;
+        if (!status && (git_sync_path (path) < 0 || git_sync_path (pack_dir) < 0))
+            status = git_fatal ("cannot write %s: %s", path, strerror (errno));
     }
-    if (!status && packed_now &&
-        bgit_pack_write_idx_v2 (idx_path, entries, n, checksum) < 0)
-        status = GIT_EXIT_FATAL;
     free (body);
     free (entries);
+    free (ids);
 
-    if (!status && remove_redundant) {
-        /* The packs this one replaces. A pack someone asked to keep stays,
-           and so does everything in it. */
-        if (all && packed_now) {
-            DIR *handle = opendir (pack_dir);
-            if (handle) {
-                struct dirent *entry;
-                while ((entry = readdir (handle))) {
-                    size_t len = strlen (entry->d_name);
-                    if (len < 6 || strncmp (entry->d_name, "pack-", 5)) continue;
-                    const char *dot = strrchr (entry->d_name, '.');
-                    if (!dot) continue;
-                    if (strcmp (dot, ".pack") && strcmp (dot, ".idx") &&
-                        strcmp (dot, ".rev") && strcmp (dot, ".bitmap") &&
-                        strcmp (dot, ".mtimes"))
-                        continue;
-                    char stem[4096];
-                    snprintf (stem, sizeof stem, "%.*s",
-                              (int) (dot - entry->d_name), entry->d_name);
-                    if (!strcmp (stem + 5, checksum_hex)) continue;
-                    char keep[4096];
-                    if ((size_t) snprintf (keep, sizeof keep, "%s/%s.keep",
-                                           pack_dir, stem) >= sizeof keep)
-                        continue;
-                    struct stat st;
-                    if (stat (keep, &st) == 0) continue;
-                    char path[4096];
-                    if ((size_t) snprintf (path, sizeof path, "%s/%s", pack_dir,
-                                           entry->d_name) >= sizeof path)
-                        continue;
-                    unlink (path);
-                }
-                closedir (handle);
-            }
-        }
-        /* And every loose object a pack holds, the new one or an older
-           one: keeping both copies is what -d is there to stop. */
-        for (size_t i = 0; i < n; i++) {
-            char path[4096];
-            if (bgit_odb_loose_path (&ctx->odb, ids[i], path, sizeof path) == 0)
-                unlink (path);
-        }
-        DIR *top = opendir (objects);
-        if (top) {
-            struct dirent *entry;
-            while ((entry = readdir (top))) {
-                if (strlen (entry->d_name) != 2 ||
-                    !isxdigit ((unsigned char) entry->d_name[0]) ||
-                    !isxdigit ((unsigned char) entry->d_name[1]))
-                    continue;
-                char dir[4096];
-                if ((size_t) snprintf (dir, sizeof dir, "%s/%s", objects,
-                                       entry->d_name) >= sizeof dir)
-                    continue;
-                DIR *inner = opendir (dir);
-                if (inner) {
-                    struct dirent *one;
-                    while ((one = readdir (inner))) {
-                        if (strlen (one->d_name) != 38) continue;
-                        char sha[41];
-                        sha[0] = entry->d_name[0];
-                        sha[1] = entry->d_name[1];
-                        memcpy (sha + 2, one->d_name, 38);
-                        sha[40] = '\0';
-                        if (!bgit_all_hex (sha)) continue;
-                        if (!bgit_odb_packed (&ctx->odb, sha)) continue;
-                        char path[4096];
-                        if ((size_t) snprintf (path, sizeof path, "%s/%s", dir,
-                                               one->d_name) >= sizeof path)
-                            continue;
-                        unlink (path);
-                    }
-                    closedir (inner);
-                }
-                rmdir (dir);            /* only when it is empty */
-            }
-            closedir (top);
+    /* The packs this one replaces. A pack someone asked to keep stays, and so
+       does everything in it. */
+    int dropped = 0;
+    for (size_t i = 0; !status && replace && packed_now && i < n_old; i++) {
+        if (old[i].kept || !strcmp (old[i].stem, base)) old[i].kept = 1;
+        else {
+            int free_to_go = git_repack_unpack (ctx, &state, &old[i], objects);
+            if (free_to_go < 0)
+                status = git_fatal ("cannot unpack %s.pack; no pack is deleted", old[i].stem);
+            else old[i].kept = !free_to_go;
         }
     }
-    free (ids);
-    return status;
+    for (size_t i = 0; !status && replace && packed_now && i < n_old; i++) {
+        static const char *const parts[] = { "idx", "pack", "rev", "bitmap", "mtimes" };
+        if (old[i].kept) continue;
+        snprintf (path, sizeof path, "%s.keep", old[i].stem);
+        if (access (path, F_OK) == 0) continue;
+        if (!dropped++) git_repack_drop_midx (pack_dir);
+        for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) {
+            snprintf (path, sizeof path, "%s.%s", old[i].stem, parts[k]);
+            unlink (path);
+        }
+    }
+    git_old_packs_free (old, n_old);
+    free (state.objects);
+    free (state.absent);
+    if (status || !remove_redundant) return status;
+
+    /* And every loose object a pack holds, the new one or one that stayed:
+       keeping both copies is what -d is there to stop. Only in this store: a
+       store it borrows from is not ours to clean. */
+    bgit_odb_release (&ctx->odb);
+    if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0)
+        return git_fatal ("cannot reopen the object store");
+    ctx->odb.quiet = 1;
+    objects = ctx->odb.object_dirs[0];
+    DIR *top = opendir (objects);
+    struct dirent *entry;
+    while (top && (entry = readdir (top))) {
+        char dir[4096];
+        if (strlen (entry->d_name) != 2 || !bgit_all_hex (entry->d_name) ||
+            snprintf (dir, sizeof dir, "%s/%s", objects, entry->d_name) >= (int) sizeof dir)
+            continue;
+        DIR *inner = opendir (dir);
+        struct dirent *one;
+        while (inner && (one = readdir (inner))) {
+            char sha[41];
+            if (strlen (one->d_name) != 38) continue;
+            snprintf (sha, sizeof sha, "%.2s%.38s", entry->d_name, one->d_name);
+            if (!bgit_all_hex (sha) || !bgit_odb_packed (&ctx->odb, sha)) continue;
+            snprintf (path, sizeof path, "%s/%s", dir, one->d_name);
+            unlink (path);
+        }
+        if (inner) closedir (inner);
+        rmdir (dir);                    /* only when it is empty */
+    }
+    if (top) closedir (top);
+    return 0;
 }
 
 /* ---- gc ----------------------------------------------------------------- */
@@ -21506,17 +21661,51 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
 /* The housekeeping, in git's order: everything reachable into one pack,
    the loose copies away with it, then what is unreachable and old enough
    to go, and the administrative directories of worktrees that are gone. */
+/* Only one gc at a time: gc.pid says which, by process and machine. One that
+   is gone, or half a day old, does not count. Returns 0 when it is ours, 1
+   when another one runs. */
+static int
+git_gc_claim (git_context *ctx, int force, char *path, size_t size, char *who, size_t who_size)
+{
+    char host[256] = "", their_host[256] = "", line[320];
+    long pid = 0;
+    struct stat st;
+    bgit_lock lock;
+    snprintf (path, size, "%s/gc.pid", ctx->repo.common_dir);
+    gethostname (host, sizeof host - 1);
+    if (bgit_lock_acquire (&lock, path) < 0) return -1;
+    FILE *file = fopen (path, "r");
+    int known = file && fstat (fileno (file), &st) == 0 &&
+                fscanf (file, "%ld %255s", &pid, their_host) == 2;
+    if (file) fclose (file);
+    if (known && !force && time (NULL) - st.st_mtime <= 12 * 3600 &&
+        (strcmp (host, their_host) || kill ((pid_t) pid, 0) == 0 || errno == EPERM)) {
+        bgit_lock_rollback (&lock);
+        snprintf (who, who_size, "machine '%s' pid %ld", their_host, pid);
+        return 1;
+    }
+    int len = snprintf (line, sizeof line, "%ld %s", (long) getpid (), host);
+    if (bgit_lock_write (&lock, line, (size_t) len) < 0 || bgit_lock_commit (&lock) < 0) {
+        bgit_lock_rollback (&lock);
+        return -1;
+    }
+    return 0;
+}
+
+static int git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire);
+
 static int
 git_cmd_gc (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git gc [-q | --quiet] [--aggressive] [--auto] "
                         "[--force] [--prune=<date> | --no-prune]";
-    int auto_only = 0, prune = 1;
+    int auto_only = 0, prune = 1, force = 0;
     time_t expire = 0;
     int have_expire = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (!strcmp (w, "--auto")) auto_only = 1;
+        else if (!strcmp (w, "--force")) force = 1;
         else if (!strcmp (w, "--no-prune")) prune = 0;
         else if (!strncmp (w, "--prune=", 8)) {
             prune = 1;
@@ -21526,7 +21715,7 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
         /* Accepted and no more than that: this build packs the same way
            however hard it is asked to try, and says nothing as it goes. */
         else if (!strcmp (w, "-q") || !strcmp (w, "--quiet") ||
-                 !strcmp (w, "--aggressive") || !strcmp (w, "--force") ||
+                 !strcmp (w, "--aggressive") ||
                  !strcmp (w, "--cruft") || !strcmp (w, "--no-cruft") ||
                  !strcmp (w, "--keep-largest-pack") ||
                  !strncmp (w, "--max-cruft-size=", 17))
@@ -21549,6 +21738,18 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
         if (!enough) return 0;
     }
 
+    char claim[4200], who[600];
+    int busy = git_gc_claim (ctx, force, claim, sizeof claim, who, sizeof who);
+    if (busy < 0) return GIT_EXIT_FATAL;
+    if (busy) return auto_only ? 0 : git_fatal ("gc is already running on %s (use --force if not)", who);
+    int status = git_gc_run (ctx, prune, have_expire, expire);
+    unlink (claim);
+    return status;
+}
+
+static int
+git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
+{
     /* Before anything goes, all that says what is in use has to be readable. */
     struct git_fsck look;
     struct git_fsck_walk none;
@@ -21597,7 +21798,10 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
     }
 
     if (bgit_repo_precious (&ctx->cfg)) return 0;
-    int status = git_repack_run (ctx, 1, 1);
+    if (!prune) expire = 0;
+    else if (!have_expire && git_gc_expiry (ctx, "gc.pruneexpire", "2.weeks.ago", &expire))
+        return GIT_EXIT_FATAL;
+    int status = git_repack_run (ctx, 1, 1, expire);
     if (status) return status;
     /* The pack that was just written is not one the store knows about yet,
        and prune is about to ask what is where. */
@@ -21606,8 +21810,6 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
         return git_fatal ("cannot reopen the object store");
     ctx->odb.quiet = 1;
     if (prune) {
-        if (!have_expire && git_gc_expiry (ctx, "gc.pruneexpire", "2.weeks.ago", &expire))
-            return GIT_EXIT_FATAL;
         status = git_prune_run (ctx, 0, 0, expire, NULL, 0);
         if (status) return status;
     }

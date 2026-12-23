@@ -589,6 +589,36 @@
       "expected_status": 0,
       "stdout": "0\nkept\none\ns\nw\nl\n0\nkept\none\ns\nl\nt\na5137afd0904d5995b52544ca18cf71653a246fd\n",
       "stderr": "empty"
+    },
+    {
+      "id": "gc-leaves-the-lender-alone",
+      "kind": "contract",
+      "purpose": "git gc and git repack -d in a clone --shared delete nothing in the repository it borrows from.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global init.defaultBranch main\ngit init -q r; cd r; for i in 1 2 3; do echo $i > f; git add f; git commit -qm $i; done; echo x | git hash-object -w --stdin > /dev/null; cd ..; git clone -q --shared r s 2> /dev/null || { git clone -q r s; echo $PWD/r/.git/objects > s/.git/objects/info/alternates; }\ncd s; echo m > m; git add m; git commit -qm m; for c in \"repack -d -q\" \"repack -a -d -q\" \"prune --expire=now\" \"gc -q --prune=now\"; do git $c; find ../r/.git/objects -type f | wc -l; done; git -C ../r fsck --connectivity-only | wc -l; git -C ../r log --format=%s; git log --format=%s; git fsck | wc -l",
+      "expected_status": 0,
+      "stdout": "10\n10\n10\n10\n1\n3\n2\n1\nm\n3\n2\n1\n1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "gc-grace-for-packed-objects",
+      "kind": "contract",
+      "purpose": "git gc keeps what nothing reaches for two weeks also when it lies in a pack, and what such an object needs; repack -A and --no-prune keep all of it.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global init.defaultBranch main\nmk() { git init -q $1; cd $1; echo 1 > f; git add f; git commit -qm one; git switch -q -c b; echo 2 > g; git add g; git commit -qm two; git switch -q main; o=$(git rev-parse b); git repack -a -d -q; git branch -q -D b; for l in $(find .git/logs -type f); do : > $l; done; }\nhas() { git cat-file -p $o:g 2> /dev/null || echo gone; }\n(mk r1; git gc -q; has; git gc -q; has; git gc -q --prune=now; has; git fsck)\n(mk r2; touch -d '30 days ago' .git/objects/pack/*; git gc -q --no-prune; has; git repack -A -d -q; has)\n(mk r3; git repack -A -d -q; has; git repack -a -d -q; git prune --expire=now; has)\n(mk r4; touch -d '30 days ago' .git/objects/pack/*; n=$(git commit-tree -p $o -m new $o^{tree}); git gc -q; git log --format=%s $n; has; git fsck --connectivity-only 2>&1 | cut -c1-16)",
+      "expected_status": 0,
+      "stdout": "2\n2\ngone\n2\n2\n2\ngone\nnew\ntwo\none\n2\ndangling commit \n",
+      "stderr": "empty"
+    },
+    {
+      "id": "gc-one-at-a-time",
+      "kind": "contract",
+      "purpose": "Only one git gc runs at a time, told by gc.pid; one that is gone does not count, and gc.pid does not stay.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global init.defaultBranch main; git init -q r; cd r; echo 1 > f; git add f; git commit -qm one; h=$(uname -n); left() { ls .git | grep -c gc.pid || :; }\ngit gc -q; left\nprintf '%s %s' $$ $h > .git/gc.pid; git gc -q > ../o 2>&1 || echo refused; grep -c 'gc is already running on' ../o; git gc --auto; git gc -q --force; left\nprintf '%s other-host' $$ > .git/gc.pid; git gc -q 2> /dev/null || echo refused; touch -d '2 days ago' .git/gc.pid; git gc -q; left\n: > .git/gc.pid.lock; git gc -q 2> /dev/null || echo refused; git fsck",
+      "expected_status": 0,
+      "stdout": "0\nrefused\n1\n0\nrefused\n0\nrefused\n",
+      "stderr": "empty"
     }
   ]
 }

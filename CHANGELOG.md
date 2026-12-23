@@ -42,6 +42,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git gc`, `git prune` and `git repack -a -d` keep what linked worktrees need: their HEAD, index, reflogs, own refs and a rebase or
   bisect under way, also of worktrees that are locked or gone from their place. ORIG_HEAD, FETCH_HEAD and MERGE_HEAD count as well.
   When a ref, an index or an object in use cannot be read, they stop and delete nothing.
+- `git gc` and `git repack -d` delete nothing any more in a repository that this one borrows objects from (`clone --shared`).
+- What nothing reaches stays for two weeks after `git gc` also when it was in a pack, with all that it needs; `--no-prune` and
+  `repack -A` keep all of it. Only one gc runs at a time (gc.pid), packs that others write meanwhile stay, and the new pack is
+  on the disk before an old one goes.
 - `git clone` refuses a folder that is not empty; before, it replaced the files and even the history there. A clone that fails
   takes away what it made.
 - `git gc` and `git prune` refuse a date they do not understand; `never` and typing errors meant now before.

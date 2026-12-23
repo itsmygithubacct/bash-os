@@ -388,7 +388,11 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
     snprintf (path, sizeof path, "%s/%s", dir, sha + 2);
     /* If already present, success. */
     struct stat st;
-    if (stat (path, &st) == 0) return 0;
+    if (stat (path, &st) == 0) {
+        /* Written anew is in use anew: a gc must not take it for an old one. */
+        utimensat (AT_FDCWD, path, NULL, 0);
+        return 0;
+    }
     if (mkdir (dir, 0755) < 0 && errno != EEXIST) {
         builtin_error ("mkdir %s: %s", dir, strerror (errno));
         return -1;
