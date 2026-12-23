@@ -18818,6 +18818,34 @@ git_in_use (git_context *ctx, struct git_fsck *f, struct git_fsck_walk *walk,
     }
 }
 
+/* Remove the files in DIR that a command left there when it was ended while it
+   wrote them, in objects, objects/pack or objects/xx. What is written there
+   under other names than Git's has ".tmp" in it. */
+static void
+git_prune_leftovers (const struct git_fsck *f, const char *dir, int dry_run,
+                     int verbose, time_t expire)
+{
+    DIR *handle = opendir (dir);
+    struct dirent *entry;
+    while (handle && (entry = readdir (handle))) {
+        char path[4096];
+        struct stat st;
+        if (strncmp (entry->d_name, "tmp_", 4) &&
+            (strncmp (entry->d_name, "pack-", 5) ||
+             (!strstr (entry->d_name, ".idx.tmp") && !strstr (entry->d_name, ".tmp-"))) &&
+            (strlen (entry->d_name) != 48 || strncmp (entry->d_name + 38, ".tmp", 4)))
+            continue;
+        if (snprintf (path, sizeof path, "%s/%s", dir, entry->d_name) >= (int) sizeof path ||
+            lstat (path, &st) < 0 || !S_ISREG (st.st_mode) ||
+            (expire != (time_t) -1 && st.st_mtime > expire))
+            continue;
+        if (dry_run || verbose)
+            printf ("Removing stale temporary file %s\n", git_fsck_shown_path (f, path));
+        if (!dry_run) unlink (path);
+    }
+    if (handle) closedir (handle);
+}
+
 static int
 git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
                const char **heads, size_t n_heads)
@@ -18851,24 +18879,15 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
     const char *objects = ctx->odb.n_object_dirs ? ctx->odb.object_dirs[0] : NULL;
     int rc = 0;
     if (objects) {
+        char packs[4096];
+        git_prune_leftovers (&walk_state, objects, dry_run, verbose, expire);
+        if (snprintf (packs, sizeof packs, "%s/pack", objects) < (int) sizeof packs)
+            git_prune_leftovers (&walk_state, packs, dry_run, verbose, expire);
         DIR *top = opendir (objects);
         if (top) {
             struct dirent *entry;
             while ((entry = readdir (top))) {
                 char path[4096];
-                if (!strncmp (entry->d_name, "tmp_obj_", 8)) {
-                    if ((size_t) snprintf (path, sizeof path, "%s/%s", objects,
-                                           entry->d_name) >= sizeof path)
-                        continue;
-                    struct stat st;
-                    if (lstat (path, &st) < 0 || !S_ISREG (st.st_mode)) continue;
-                    if (expire != (time_t) -1 && st.st_mtime > expire) continue;
-                    if (dry_run || verbose)
-                        printf ("Removing stale temporary file %s\n",
-                                git_fsck_shown_path (&walk_state, path));
-                    if (!dry_run) unlink (path);
-                    continue;
-                }
                 if (strlen (entry->d_name) != 2 ||
                     !isxdigit ((unsigned char) entry->d_name[0]) ||
                     !isxdigit ((unsigned char) entry->d_name[1]))
@@ -18877,6 +18896,7 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
                 if ((size_t) snprintf (dir, sizeof dir, "%s/%s", objects,
                                        entry->d_name) >= sizeof dir)
                     continue;
+                git_prune_leftovers (&walk_state, dir, dry_run, verbose, expire);
                 DIR *inner = opendir (dir);
                 if (!inner) continue;
                 struct dirent *one;
@@ -20431,7 +20451,9 @@ git_pack_scan (const unsigned char *pack, size_t plen,
                            (unsigned long long) at, status);
             else {
                 fprintf (stderr, "error: inflate returned %d\n", status);
-                rc = -2;
+                /* A file above core.bigFileThreshold is written as it comes,
+                   which is another way to fail. */
+                rc = type == BGIT_PACK_BLOB && size > (512u << 20) ? -1 : -2;
             }
             goto done;
         }
@@ -21033,6 +21055,62 @@ git_pack_build (bgit_odb *odb, char (*ids)[41], size_t n, unsigned char **out,
                                   checksum, hex);
 }
 
+/* Write a pack and its index as BASE.pack and BASE.idx, whole and on the disk
+   before either has its name. Another command may be writing the same pack at
+   the same time, and one with that name is as good as this one: so nothing is
+   taken away once it has its name, whatever fails afterwards. A pack without an
+   index does no harm. ENTRIES is put in order. */
+static int
+git_pack_put (const char *base, const unsigned char *pack, size_t len,
+              struct bgit_pack_idx_entry *entries, size_t n,
+              const unsigned char checksum[20])
+{
+    char tmp[4200], tmp_idx[4200], path[4200], idx_path[4200];
+    const char *slash = strrchr (base, '/');
+    if (snprintf (path, sizeof path, "%s.pack", base) >= (int) sizeof path)
+        return git_fatal ("path too long"), -1;
+    snprintf (idx_path, sizeof idx_path, "%s.idx", base);
+    snprintf (tmp, sizeof tmp, "%.*stmp_pack_XXXXXX", slash ? (int) (slash + 1 - base) : 0, base);
+    int fd = mkstemp (tmp);
+    size_t done = 0;
+    mode_t mask = umask (0);
+    umask (mask);
+    if (fd < 0) {
+        git_fatal ("cannot write %s: %s", path, strerror (errno));
+        return -1;
+    }
+    while (done < len) {
+        ssize_t some = write (fd, pack + done, len - done);
+        if (some < 0 && errno == EINTR) continue;
+        if (some <= 0) {
+            if (!some) errno = ENOSPC;
+            break;
+        }
+        done += (size_t) some;
+    }
+    int bad = done < len || fchmod (fd, 0444 & ~mask) < 0 || fsync (fd) < 0;
+    int why = errno;
+    if (close (fd) < 0 && !bad) {
+        bad = 1;
+        why = errno;
+    }
+    if (bad) {
+        unlink (tmp);
+        git_fatal ("cannot write %s: %s", path, strerror (why));
+        return -1;
+    }
+    if (bgit_pack_write_idx_temp (idx_path, entries, n, checksum, tmp_idx, sizeof tmp_idx) < 0) {
+        unlink (tmp);
+        return -1;
+    }
+    int named = rename (tmp, path) == 0;
+    if (named && rename (tmp_idx, idx_path) == 0) return 0;
+    git_fatal ("cannot write %s: %s", named ? idx_path : path, strerror (errno));
+    if (!named) unlink (tmp);
+    unlink (tmp_idx);
+    return -1;
+}
+
 /* git pack-objects: the ids arrive on the input, and the pack is written
    beside its index, named for its own checksum as git names one. */
 static int
@@ -21084,16 +21162,9 @@ git_cmd_pack_objects (git_context *ctx, WORD_LIST *args)
     int status = git_pack_build_deltas (&ctx->odb, ids, n, 1, &body, &body_len,
                                         &entries, checksum,
                                         checksum_hex) < 0 ? GIT_EXIT_FATAL : 0;
-    char pack_path[4096], idx_path[4096];
-    if (!status) {
-        snprintf (pack_path, sizeof pack_path, "%s-%s.pack", base, checksum_hex);
-        snprintf (idx_path, sizeof idx_path, "%s-%s.idx", base, checksum_hex);
-        FILE *out = fopen (pack_path, "w");
-        if (!out || fwrite (body, 1, body_len, out) != body_len ||
-            fclose (out) != 0)
-            status = git_fatal ("cannot write %s", pack_path);
-    }
-    if (!status && bgit_pack_write_idx_v2 (idx_path, entries, n, checksum) < 0)
+    char path[4096];
+    if (!status && (snprintf (path, sizeof path, "%s-%s", base, checksum_hex) >= (int) sizeof path ||
+                    git_pack_put (path, body, body_len, entries, n, checksum) < 0))
         status = GIT_EXIT_FATAL;
     if (!status) printf ("%s\n", checksum_hex);
     free (body);
@@ -21111,6 +21182,8 @@ struct git_old_pack {
     unsigned char *idx;
     size_t idx_len, n;
     time_t when;
+    dev_t device;
+    ino_t inode;
     int kept;                    /* somebody asked to keep it */
 };
 
@@ -21163,6 +21236,8 @@ git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
         snprintf (path, sizeof path, "%s.pack", pack->stem);
         if (stat (path, &st) < 0) continue;
         pack->when = st.st_mtime;
+        pack->device = st.st_dev;
+        pack->inode = st.st_ino;
         snprintf (path, sizeof path, "%s.idx", pack->stem);
         if (bgit_slurp_file (path, &pack->idx, &pack->idx_len) < 0) {
             status = git_fatal ("cannot read %s; nothing is deleted", path);
@@ -21373,22 +21448,10 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
     if (!status && packed_now) {
         mkdir (pack_dir, 0777);   /* objects/ is already there */
         snprintf (base, sizeof base, "%s/pack-%s", pack_dir, checksum_hex);
-        /* Written beside its final name and moved onto it, so a reader never
-           sees half a pack, and on the disk before anything it replaces goes. */
-        char temp[8300];
-        snprintf (temp, sizeof temp, "%s.tmp-%ld", base, (long) getpid ());
-        snprintf (path, sizeof path, "%s.pack", base);
-        FILE *out = fopen (temp, "w");
-        int ok = out && fwrite (body, 1, body_len, out) == body_len && fflush (out) == 0 &&
-                 fsync (fileno (out)) == 0 && fchmod (fileno (out), 0444) == 0;
-        if (out && fclose (out) != 0) ok = 0;
-        if (!ok || rename (temp, path) != 0) {
-            unlink (temp);
-            status = git_fatal ("cannot write %s", path);
-        }
-        snprintf (path, sizeof path, "%s.idx", base);
-        if (!status && bgit_pack_write_idx_v2 (path, entries, n, checksum) < 0)
+        /* On the disk, with its name, before anything it replaces goes. */
+        if (git_pack_put (base, body, body_len, entries, n, checksum) < 0)
             status = GIT_EXIT_FATAL;
+        snprintf (path, sizeof path, "%s.idx", base);
         if (!status && (git_sync_path (path) < 0 || git_sync_path (pack_dir) < 0))
             status = git_fatal ("cannot write %s: %s", path, strerror (errno));
     }
@@ -21413,6 +21476,13 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
         if (old[i].kept) continue;
         snprintf (path, sizeof path, "%s.keep", old[i].stem);
         if (access (path, F_OK) == 0) continue;
+        /* One written anew since then is what a fetch has just brought, and a
+           ref may need by now what nothing needed before. */
+        struct stat now;
+        snprintf (path, sizeof path, "%s.pack", old[i].stem);
+        if (stat (path, &now) < 0 || now.st_ino != old[i].inode ||
+            now.st_dev != old[i].device || now.st_mtime != old[i].when)
+            continue;
         if (!dropped++) git_repack_drop_midx (pack_dir);
         for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) {
             snprintf (path, sizeof path, "%s.%s", old[i].stem, parts[k]);
@@ -23780,46 +23850,6 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
     return 0;
 }
 
-/* Write a pack under a name of its own, let it reach the disk, and only then
-   give it PATH. Nothing stays of one that could not be written. */
-static int
-git_pack_put (const char *dir, const char *path, const unsigned char *pack, size_t len)
-{
-    char tmp[4200];
-    snprintf (tmp, sizeof tmp, "%s/tmp_pack_XXXXXX", dir);
-    int fd = mkstemp (tmp);
-    size_t done = 0;
-    mode_t mask = umask (0);
-    umask (mask);
-    if (fd < 0) {
-        git_fatal ("cannot write %s: %s", path, strerror (errno));
-        return -1;
-    }
-    while (done < len) {
-        ssize_t some = write (fd, pack + done, len - done);
-        if (some < 0 && errno == EINTR) continue;
-        if (some <= 0) {
-            if (!some) errno = ENOSPC;
-            break;
-        }
-        done += (size_t) some;
-    }
-    int bad = done < len || fchmod (fd, 0444 & ~mask) < 0 || fsync (fd) < 0;
-    int why = errno;
-    if (close (fd) < 0 && !bad) {
-        bad = 1;
-        why = errno;
-    }
-    if (!bad && rename (tmp, path) < 0) {
-        bad = 1;
-        why = errno;
-    }
-    if (!bad) return 0;
-    unlink (tmp);
-    git_fatal ("cannot write %s: %s", path, strerror (why));
-    return -1;
-}
-
 /* Keep what a fetch brought back. git explodes a small pack into loose
    objects and keeps a large one as a pack beside a generated index; the
    line between the two is fetch.unpackLimit, a hundred objects. */
@@ -23875,18 +23905,12 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     }
     char hex[41];
     bgit_sha_to_hex (pack + len - 20, hex);
-    char dir[4096], pack_path[4096], idx_path[4096];
+    char dir[4096], base[4096];
     snprintf (dir, sizeof dir, "%s/pack", odb->object_dirs[0]);
     mkdir (dir, 0777);
-    snprintf (pack_path, sizeof pack_path, "%s/pack-%s.pack", dir, hex);
-    snprintf (idx_path, sizeof idx_path, "%s/pack-%s.idx", dir, hex);
-    int had = access (idx_path, F_OK) == 0;
-    status = git_pack_put (dir, pack_path, pack, len);
-    if (!status &&
-        bgit_pack_write_idx_v2 (idx_path, idx_entries, n, pack + len - 20) < 0) {
-        if (!had) unlink (pack_path);
-        status = -1;
-    }
+    if (snprintf (base, sizeof base, "%s/pack-%s", dir, hex) >= (int) sizeof base)
+        status = git_fatal ("path too long"), -1;
+    else status = git_pack_put (base, pack, len, idx_entries, n, pack + len - 20);
     free (idx_entries);
     free (entries);
     /* The store listed the packs when it opened; this is a new one. */

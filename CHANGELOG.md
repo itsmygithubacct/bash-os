@@ -69,6 +69,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch`, `clone`, `receive-pack`, `bundle unbundle`, `index-pack` and `unpack-objects` hold a pack against the checksum at
   its end and refuse one that is damaged or cut short, in Git's words; nothing of it stays and no ref moves. `git receive-pack`
   no longer waits for more after a damaged object.
+- `git` writes a pack and its index whole to the disk before it names them, and a command that fails leaves alone what another has
+  just stored under the same name. `git gc` keeps an old pack that was received anew while it ran, and clears old temporary files
+  of packs and objects.
 - `git gc`, `git prune` and `git repack -a -d` keep what linked worktrees need: their HEAD, index, reflogs, own refs and a rebase or
   bisect under way, also of worktrees that are locked or gone from their place. ORIG_HEAD, FETCH_HEAD and MERGE_HEAD count as well.
   When a ref, an index or an object in use cannot be read, they stop and delete nothing.
