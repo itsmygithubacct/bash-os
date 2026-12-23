@@ -12,6 +12,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `tic`, `captoinfo` and `infotocap`, as in ncurses 6.5: compile descriptions of terminals and translate them between terminfo and termcap, with the options, output and messages of Debian's programs.
 - Command `toe`: lists the terminals whose descriptions are installed, or which entries of a source use which others.
 - Commands `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless` and `zstdless`: page compressed files with `more` and `less`.
+- Commands `znew`, `zforce` and `lzmainfo`: turn files of `compress` into gzip files, give gzip files their usual name, and show the header of `.lzma` files.
 - `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
 
 ### Changed behaviour

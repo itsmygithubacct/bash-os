@@ -1211,6 +1211,14 @@
         "grep"
       ]
     },
+    "znew": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "gzip"
+      ]
+    },
     "zless": {
       "libs": [
         "-lz"

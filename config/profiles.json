@@ -143,6 +143,7 @@
       "lzmore",
       "xzless",
       "lzless",
+      "lzmainfo",
       "lzdiff",
       "lzcmp",
       "tar"
@@ -464,6 +465,8 @@
       "pzstd",
       "zstdgrep",
       "zstdless",
+      "znew",
+      "zforce",
       "lz4",
       "lz4c",
       "unlz4",

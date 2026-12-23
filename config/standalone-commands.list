@@ -434,6 +434,7 @@ xzmore
 lzmore
 xzless
 lzless
+lzmainfo
 lzdiff
 lzcmp
 zcat
@@ -444,6 +445,8 @@ zstdmt
 pzstd
 zstdgrep
 zstdless
+znew
+zforce
 lz4
 lz4c
 unlz4

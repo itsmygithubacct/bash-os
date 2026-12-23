@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "loadable": "znew",
+  "reference": "The same script runs with gzip's znew of Debian. The files of compress are part of the cases.",
+  "coverage": [
+    "Names, modes, times and text of the files before and after, with and without -P, -t, -f, -9 and -K; missing, damaged and wrong files."
+  ],
+  "exclusions": [
+    "How well -v says that a file was compressed is left to gzip.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "Files of compress become gzip files with their mode and time, by either name, and what cannot be converted stays.",
+      "requires": [
+        "znew",
+        "gzip",
+        "base64",
+        "cksum",
+        "od",
+        "stat",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\ns () { for x in *; do printf '   %s %s %s %s\\n' \"$x\" \"$(stat -c '%a %Y' \"$x\")\" \"$(od -An -tx1 -N2 \"$x\")\" \"$(if gzip -t \"$x\" 2> /dev/null; then gzip -cd < \"$x\"; else cat \"$x\"; fi | cksum)\"; done; }\nbig=H52QMRTIUDBDAQ0FNRTYUHBDAQ4FORTEgCExYIyBMQrGOBgjYYyFMRrGeBgjogyKMgLKGCijoIyDMhLKWCijoYyHMiLOoDgj4IyBMwrOODgj4YyFMxrOeDgjIg2KNALSGEijII2DNBLSWEijIY2HNCLWoFgjYI2BNQrWOFgjYY2FNRrWeFgjog2KNgLaGGijoI2DNhLaWGijoY2HNiLeoHgj4I2BNwreOHgj4Y2FNxreeHgjIg6KOALiGIijII6DOBLiWIijIY6HOCLmoJgjYI6BOQrmOJgjYY6FORrmeJgj4kSKEy3CwAhDIwyOMDzCAAlDJAySMIxPrGjxYkWNGyt6/FhR5MiKxk9KTLkeY8v1HGOuB1lzPcmcEnfmt/gzv8ah+Xl0VH4iLZWfcU9JFJWCGFWlIEdZKQhSVwqSFJZEY2Fo0VkYarQWhh69haFIc2Fo3F0S5ZUiRn2lyFFgKYJUWIokJSbRYjda9NiNGk12o0eX3SjSZjca95lEoSGJUWlIcpQakiC1hiRJsUk0m5UW3WalRrtZ6dFvVoo0nJUmwYASDCotJ1Bza8IU3Zo0VbcmTtkJtF1KKnmXkkvhpSQTeSnZdF5KJqm3kkorCfTeSjDJtxJN9a2EE34todSTQP215BKALck0YEs2GdiSSQm+pNJUAjn4EkwRvkQThS/hdGFMKJUlEIcxufRhTDKJGJNNJcZkEoozqbSXQC3OBBOMM9E040w42VgTSo0JtGNNLvlYk0xB1mQTkTWZdORNKo0mEJM3wfTkTTRJeRNOVeaEUm0CaZmTS13mJBOYOdk0Zk46mUkQmgMDxeZORL25E1Jy7sRUnT3xFINP3vUkVHg9GUVeT0qd15NO6v3kU6I/CfUSQfL9hFR9PzGFX1A8XRoUUEERBGBQRg0YlFIGBqVTgkP5hOpQQl1FUIRDIUXhUExdWBRPthYFVFoEfViUUSIWpVSJRemE4lE+HXuUUH8RBONRSM14FFM2JsVTtUkBFRlBPiZlVJBJKUVkUjoduZRP5i4l1GkEPbkUUlIuxVSVTfFEb1NA5UZQl00ZBWZTSo3ZlFMCAw==\nsmall=H52QMRQA\nmk () { echo \"${!1}\" | base64 -d > \"$2\"; chmod 640 \"$2\"; touch -d @1000000000 \"$2\"; }\nmk big a.Z; mk small b.Z; mk big \"c d.Z\"\nt znew a; t znew b.Z nosuch \"c d.Z\"\nmk big a.Z; t znew -f a\nmk big p.Z; mk big q.Z; mk big r.Z; t znew -P p; t znew -t -9 q; t znew -P -t -1 r\nmk big k.Z; t znew -K k\necho plain > n.Z; touch -d @1000000000 n.Z; znew n > /dev/null 2>&1; echo \"rc=$?\"; s\nt znew\n"
+    },
+    {
+      "id": "keeps",
+      "kind": "contract",
+      "purpose": "The file of compress stays when its new form would be larger, when a file is in the way, and when an option is not known.",
+      "requires": [
+        "znew",
+        "gzip",
+        "base64",
+        "cksum",
+        "od",
+        "stat",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\ns () { for x in *; do printf '   %s %s %s %s\\n' \"$x\" \"$(stat -c '%a %Y' \"$x\")\" \"$(od -An -tx1 -N2 \"$x\")\" \"$(if gzip -t \"$x\" 2> /dev/null; then gzip -cd < \"$x\"; else cat \"$x\"; fi | cksum)\"; done; }\nbig=H52QMRTIUDBDAQ0FNRTYUHBDAQ4FORTEgCExYIyBMQrGOBgjYYyFMRrGeBgjogyKMgLKGCijoIyDMhLKWCijoYyHMiLOoDgj4IyBMwrOODgj4YyFMxrOeDgjIg2KNALSGEijII2DNBLSWEijIY2HNCLWoFgjYI2BNQrWOFgjYY2FNRrWeFgjog2KNgLaGGijoI2DNhLaWGijoY2HNiLeoHgj4I2BNwreOHgj4Y2FNxreeHgjIg6KOALiGIijII6DOBLiWIijIY6HOCLmoJgjYI6BOQrmOJgjYY6FORrmeJgj4kSKEy3CwAhDIwyOMDzCAAlDJAySMIxPrGjxYkWNGyt6/FhR5MiKxk9KTLkeY8v1HGOuB1lzPcmcEnfmt/gzv8ah+Xl0VH4iLZWfcU9JFJWCGFWlIEdZKQhSVwqSFJZEY2Fo0VkYarQWhh69haFIc2Fo3F0S5ZUiRn2lyFFgKYJUWIokJSbRYjda9NiNGk12o0eX3SjSZjca95lEoSGJUWlIcpQakiC1hiRJsUk0m5UW3WalRrtZ6dFvVoo0nJUmwYASDCotJ1Bza8IU3Zo0VbcmTtkJtF1KKnmXkkvhpSQTeSnZdF5KJqm3kkorCfTeSjDJtxJN9a2EE34todSTQP215BKALck0YEs2GdiSSQm+pNJUAjn4EkwRvkQThS/hdGFMKJUlEIcxufRhTDKJGJNNJcZkEoozqbSXQC3OBBOMM9E040w42VgTSo0JtGNNLvlYk0xB1mQTkTWZdORNKo0mEJM3wfTkTTRJeRNOVeaEUm0CaZmTS13mJBOYOdk0Zk46mUkQmgMDxeZORL25E1Jy7sRUnT3xFINP3vUkVHg9GUVeT0qd15NO6v3kU6I/CfUSQfL9hFR9PzGFX1A8XRoUUEERBGBQRg0YlFIGBqVTgkP5hOpQQl1FUIRDIUXhUExdWBRPthYFVFoEfViUUSIWpVSJRemE4lE+HXuUUH8RBONRSM14FFM2JsVTtUkBFRlBPiZlVJBJKUVkUjoduZRP5i4l1GkEPbkUUlIuxVSVTfFEb1NA5UZQl00ZBWZTSo3ZlFMCAw==\nsmall=H52QMRQA\nmk () { echo \"${!1}\" | base64 -d > \"$2\"; chmod 640 \"$2\"; touch -d @1000000000 \"$2\"; }\nmk small k.Z; znew -K k; echo \"rc=$?\"; echo *\nmk big a.Z; echo mine > a; znew a 2> /dev/null; echo \"rc=$?\"; cat a; echo *\nmk big b.Z; echo mine > b.gz; znew b 2> /dev/null; echo \"rc=$?\"; cat b.gz; znew -P b 2> /dev/null; echo \"rc=$?\"; cat b.gz; znew -f b; echo \"rc=$?\"; gzip -cd b.gz | cksum; echo *\nmk big c.Z; znew -x c 2> /dev/null; echo \"rc=$?\"; echo *\n",
+      "stdout": "rc=0\nk.Z\nrc=1\nmine\na a.Z k.Z\nrc=1\nmine\nrc=1\nmine\nrc=0\n183440999 1492\na a.Z b.gz k.Z\nrc=1\na a.Z b.gz c.Z k.Z\n"
+    }
+  ]
+}

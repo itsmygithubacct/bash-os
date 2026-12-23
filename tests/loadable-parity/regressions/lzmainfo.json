@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "lzmainfo",
+  "reference": "The same script runs with lzmainfo of xz-utils of Debian.",
+  "coverage": [
+    "All values of the first byte, sizes at the limits of rounding, several files, standard input, and files that are none."
+  ],
+  "exclusions": [
+    "The texts of --help and --version are our own.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "headers",
+      "kind": "parity",
+      "purpose": "What headers of every kind say, and what is refused.",
+      "requires": [
+        "lzmainfo",
+        "xz",
+        "cksum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\ns () { :; }\nh () { printf \"$2\" > \"$1\"; }\nseq 1 500 > a; xz --format=lzma -k a; xz --format=lzma -c --lzma1=dict=5000,lc=2,lp=1,pb=0 a > b.lzma\nF='\\377\\377\\377\\377\\377\\377\\377\\377' N='\\0\\0\\0\\0'\nh d0 \"]$N$F\"; h d1 \"]\\1\\0\\0\\0$F\"; h d4095 \"]\\377\\17\\0\\0$N$N\"; h d4097 \"]\\1\\20\\0\\0\\1\\0\\0\\0$N\"; h dmax \"]\\377\\377\\377\\377\\377\\377\\7\\0$N\"\nh d3m \"]\\0\\0\\60\\0\\0\\0\\10\\0$N\"; h big \"]\\0\\0\\200\\0\\376\\377\\377\\377\\377\\377\\377\\377\"; h short \"]\\0\\0\\200\\0\\5$N\\0\\0\"; : > empty\nt lzmainfo a.lzma b.lzma; for x in d0 d1 d4095 d4097 dmax d3m big short empty a . nosuch -h --bogus --help=x; do t lzmainfo $x; done\nt lzmainfo a.lzma . nosuch short b.lzma; t lzmainfo -- a.lzma\nfor x in a.lzma short; do for o in '' - '- a.lzma' 'a.lzma -' '- -'; do lzmainfo $o < $x 2> err.txt; echo \"rc=$?\"; f < err.txt; done; done\ni=0; while [ $i -lt 256 ]; do h \"$(printf 'p%03d' $i)\" \"\\\\$(printf %03o $i)\\0\\0\\20\\0\\5\\0\\0\\0$N\"; i=$((i + 1)); done\nlzmainfo p??? 2> err.txt; echo \"rc=$?\"; f < err.txt\n"
+    }
+  ]
+}

@@ -313,6 +313,8 @@
         "zcmp",
         "zmore",
         "zless",
+        "znew",
+        "zforce",
         "zcat"
       ],
       "kind": "cli",
@@ -2601,7 +2603,8 @@
         "xzmore",
         "lzmore",
         "xzless",
-        "lzless"
+        "lzless",
+        "lzmainfo"
       ],
       "kind": "cli",
       "packages": [
