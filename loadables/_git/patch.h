@@ -28,7 +28,8 @@ enum {
 typedef struct {
     int context;          /* lines of context; git's default is 3 */
     int inter_context;    /* extra unchanged lines that may join two hunks */
-    int abbrev;           /* how much of an id the index line shows */
+    int abbrev;           /* how much of an id the index line shows; -1 as
+                             suits the repository */
     int new_from_worktree;/* the new side is a file on disk, not a blob */
     const char *prefix_old, *prefix_new;   /* "a/" and "b/" */
     const char *line_prefix;               /* what log -p indents with */
@@ -38,6 +39,11 @@ typedef struct {
     int ignore_blank_lines;/* a run of blank lines on its own says nothing */
     int algorithm;       /* one of BGIT_DIFF_ALGORITHM_* */
 } bgit_patch_options;
+
+/* A rename in one name, with what both have in common said once:
+   dir/{old => new}/file. */
+const char *bgit_rename_name (const char *from, const char *to, char *out,
+                              size_t size);
 
 void bgit_patch_options_init (bgit_patch_options *options);
 
@@ -83,7 +89,8 @@ typedef struct {
 void bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats,
                           size_t n, const char *line_prefix,
                           const bgit_diffstat_layout *layout);
-void bgit_numstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n);
+void bgit_numstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
+                         int zero);
 void bgit_shortstat_write (FILE *out, const bgit_diffstat_entry *stats,
                            size_t n, const char *line_prefix);
 /* " 2 files changed, 3 insertions(+), 1 deletion(-)" */

@@ -365,6 +365,49 @@ bgit_loose_match_prefix (bgit_odb *odb, size_t dir, const char *prefix,
     }
 }
 
+/* How many objects begin with PREFIX, up to two; CANDIDATE is the first. */
+static int
+bgit_odb_match (bgit_odb *odb, const char *prefix, char candidate[41])
+{
+    int matches = 0;
+    for (size_t i = 0; i < odb->n_object_dirs && matches < 2; i++)
+        bgit_loose_match_prefix (odb, i, prefix, candidate, &matches);
+    bgit_odb_scan_packs (odb);
+    for (size_t i = 0; i < odb->n_packs && matches < 2; i++)
+        bgit_pack_match_prefix (&odb->packs[i], prefix, candidate, &matches);
+    return matches;
+}
+
+int
+bgit_odb_abbrev_auto (bgit_odb *odb)
+{
+    /* Half as many digits' worth of bits again as it takes to count them
+       leaves two of them hardly ever the same. */
+    uint64_t packed = 0;
+    int bits = 0;
+    bgit_odb_scan_packs (odb);
+    for (size_t i = 0; i < odb->n_packs; i++)
+        packed += bgit_pack_be32 (odb->packs[i].idx + 8 + 255 * 4);
+    for (; packed; packed >>= 1) bits++;
+    return (bits + 1) / 2 > 7 ? (bits + 1) / 2 : 7;
+}
+
+void
+bgit_odb_abbrev (bgit_odb *odb, const char *full, int len, char out[41])
+{
+    char other[41];
+    if (len < 0) len = bgit_odb_abbrev_auto (odb);
+    if (len < 4) len = 4;
+    for (; len < 40; len++) {
+        memcpy (out, full, (size_t) len);
+        out[len] = '\0';
+        int matches = bgit_odb_match (odb, out, other);
+        if (!matches || (matches == 1 && !strcmp (other, full))) return;
+    }
+    memcpy (out, full, 40);
+    out[40] = '\0';
+}
+
 int
 bgit_odb_resolve (bgit_odb *odb, const char *name, char full[41])
 {
@@ -387,13 +430,8 @@ bgit_odb_resolve (bgit_odb *odb, const char *name, char full[41])
         if (!odb->quiet) builtin_error ("Not a valid object name %s", name);
         return -1;
     }
-    int matches = 0;
     char candidate[41] = "";
-    for (size_t i = 0; i < odb->n_object_dirs && matches < 2; i++)
-        bgit_loose_match_prefix (odb, i, name, candidate, &matches);
-    bgit_odb_scan_packs (odb);
-    for (size_t i = 0; i < odb->n_packs && matches < 2; i++)
-        bgit_pack_match_prefix (&odb->packs[i], name, candidate, &matches);
+    int matches = bgit_odb_match (odb, name, candidate);
     if (matches == 0 && bgit_loose_forget (odb, name))
         for (size_t i = 0; i < odb->n_object_dirs && matches < 2; i++)
             bgit_loose_match_prefix (odb, i, name, candidate, &matches);

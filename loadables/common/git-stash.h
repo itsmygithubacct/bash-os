@@ -353,7 +353,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
         git_subject (&commit, subject, room);
         git_commit_release (&commit);
     }
-    git_abbrev (ctx, state->head, 7, shorter, sizeof shorter);
+    git_abbrev (ctx, state->head, GIT_ABBREV, shorter, sizeof shorter);
     size_t size = strlen (branch) + strlen (subject) + 80 +
                   (how->message ? strlen (how->message) : 0);
     char *text = xmalloc (size);

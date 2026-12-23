@@ -172,6 +172,25 @@ typedef struct {
     char prefix[4096];
 } git_context;
 
+/* A length of ids that git would not take. */
+static int
+git_abbrev_refused (const bgit_config *cfg)
+{
+    for (size_t i = 0; i < cfg->n; i++) {
+        const char *value = cfg->entries[i].value;
+        if (strcmp (cfg->entries[i].key, "core.abbrev") || !value || !git_all_digits (value) ||
+            atoi (value) >= 4)
+            continue;
+        fflush (stdout);
+        fprintf (stderr, "error: abbrev length out of range: %d\n", atoi (value));
+        if (cfg->entries[i].level == 3)
+            git_fatal ("unable to parse 'core.abbrev' from command-line config");
+        else git_fatal ("bad config variable 'core.abbrev'");
+        return 1;
+    }
+    return 0;
+}
+
 /* Set where every path is to be named from the top. */
 static int git_names_whole;
 
@@ -421,6 +440,7 @@ git_context_open (git_context *ctx)
     if (wait) bgit_wait_ref = atoi (wait);
     if ((wait = bgit_config_get (&ctx->cfg, "core.packedrefstimeout")))
         bgit_wait_packed = atoi (wait);
+    if (git_abbrev_refused (&ctx->cfg)) return -1;
     git_convert_use (ctx);
     return 0;
 }
@@ -855,23 +875,30 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 
 /* ---- rev-parse ---------------------------------------------------------- */
 
+/* As many digits of an id as core.abbrev says, or as suit the repository. */
+#define GIT_ABBREV (-1)
+
+static int git_option_bool (const char *value, size_t len);
+
+static int
+git_abbrev_digits (git_context *ctx)
+{
+    const char *value = bgit_config_get (&ctx->cfg, "core.abbrev");
+    if (!value || !strcasecmp (value, "auto")) return bgit_odb_abbrev_auto (&ctx->odb);
+    if (git_all_digits (value)) {
+        int digits = atoi (value);     /* it was looked at with the rest */
+        return digits < 4 ? 4 : digits > 40 ? 40 : digits;
+    }
+    return git_option_bool (value, strlen (value)) == 0 ? 40 : bgit_odb_abbrev_auto (&ctx->odb);
+}
+
 /* The shortest unique abbreviation of at least LEN digits, as git does. */
 static void
 git_abbrev (git_context *ctx, const char *full, int len, char *out, size_t outsz)
 {
-    if (len < 4) len = 4;
-    for (int n = len; n < 40; n++) {
-        char prefix[41];
-        memcpy (prefix, full, (size_t) n);
-        prefix[n] = '\0';
-        char resolved[41];
-        if (bgit_odb_resolve (&ctx->odb, prefix, resolved) == 0 &&
-            strcmp (resolved, full) == 0) {
-            snprintf (out, outsz, "%s", prefix);
-            return;
-        }
-    }
-    snprintf (out, outsz, "%s", full);
+    char id[41];
+    bgit_odb_abbrev (&ctx->odb, full, len < 0 ? git_abbrev_digits (ctx) : len, id);
+    snprintf (out, outsz, "%s", id);
 }
 
 /* ---- rev-parse --------------------------------------------------------- */
@@ -1264,8 +1291,8 @@ git_cmd_rev_parse (git_context *ctx, WORD_LIST *args)
             else if (GIT_REV_IS ("--short")) {
                 verify = 1;
                 how.flags = how.others = 0;
-                how.abbrev = value ? atoi (value) : 7;
-                if (how.abbrev < 4) how.abbrev = 4;
+                how.abbrev = value ? atoi (value) : GIT_ABBREV;
+                if (value && how.abbrev < 4) how.abbrev = 4;
                 if (how.abbrev > 40) how.abbrev = 40;
             }
             else if (GIT_REV_IS ("--default") || GIT_REV_IS ("--git-path") ||
@@ -2012,7 +2039,7 @@ git_cmd_show_ref (git_context *ctx, WORD_LIST *args)
             how.only_id = 1;
             how.abbrev = atoi (w + 7);
         }
-        else if (!strcmp (w, "--abbrev")) how.abbrev = 7;
+        else if (!strcmp (w, "--abbrev")) how.abbrev = GIT_ABBREV;
         else if (!strncmp (w, "--abbrev=", 9) && git_all_digits (w + 9))
             how.abbrev = atoi (w + 9);
         else if (!strcmp (w, "--verify")) verify = 1;
@@ -2023,7 +2050,7 @@ git_cmd_show_ref (git_context *ctx, WORD_LIST *args)
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
-    if (how.abbrev && how.abbrev < 4) how.abbrev = 4;
+    if (how.abbrev > 0 && how.abbrev < 4) how.abbrev = 4;
     if (how.abbrev > 40) how.abbrev = 40;
     if (exists) {
         char id[41], *held = NULL;
@@ -2220,7 +2247,7 @@ git_cmd_reflog (git_context *ctx, WORD_LIST *args)
         if (strlen (line) >= 82) memcpy (new_id, line + 41, 40);
         new_id[40] = '\0';
         char abbreviated[41];
-        git_abbrev (ctx, new_id, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, new_id, GIT_ABBREV, abbreviated, sizeof abbreviated);
         if (!pretty) {
             printf ("%s %s@{%zu}: %s\n", abbreviated, display, n - i,
                     message ? message + 1 : "");
@@ -3053,7 +3080,7 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
         else if (GIT_LS_FLAG (0, "recurse-submodules")) submodules = on;
         /* There is no sparse index here to show in one way or the other. */
         else if (GIT_LS_FLAG (0, "sparse")) ;
-        else if (GIT_LS_FLAG (0, "abbrev")) ls.abbrev = on ? 7 : 40;
+        else if (GIT_LS_FLAG (0, "abbrev")) ls.abbrev = on ? GIT_ABBREV : 40;
         else if (!strncmp (w, "--abbrev=", 9)) {
             ls.abbrev = atoi (value);
             if (!git_all_digits (value)) {
@@ -3437,7 +3464,7 @@ git_ls_tree_show (struct git_ls_tree *ls, const char *mode, const char *type,
         : bgit_quote_path (path, quoted, sizeof quoted);
     if (ls->name_only) { printf ("%s%c", shown, end); return; }
     char id[41];
-    snprintf (id, sizeof id, "%.*s", ls->abbrev ? ls->abbrev : 40, sha);
+    git_abbrev (ls->ctx, sha, ls->abbrev ? ls->abbrev : 40, id, sizeof id);
     if (ls->long_form) {
         /* The size of what is there, and a dash for what has none. */
         char size[32] = "-";
@@ -3513,6 +3540,7 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
                               !strcmp (w, "--name-status")))
             ls.name_only = 1;
         else if (!no_more && !strcmp (w, "--full-name")) ls.full_name = 1;
+        else if (!no_more && !strcmp (w, "--abbrev")) ls.abbrev = GIT_ABBREV;
         else if (!no_more && !strncmp (w, "--abbrev=", 9)) {
             ls.abbrev = atoi (w + 9);
             if (ls.abbrev < 4) ls.abbrev = 4;
@@ -5084,7 +5112,6 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
 
 /* ---- columns ----------------------------------------------------------- */
 
-static int git_option_bool (const char *value, size_t len);
 
 /* The colours, each with the settings that change it. */
 enum git_paint {
@@ -5811,7 +5838,7 @@ git_detached_from (git_context *ctx, const char *head, char *out, size_t outsz)
     }
     /* A branch is named in full, to tell it from being on it. */
     if (named) snprintf (shown, sizeof shown, "%s%s", named == 2 ? "refs/heads/" : "", name);
-    else git_abbrev (ctx, at, 7, shown, sizeof shown);
+    else git_abbrev (ctx, at, GIT_ABBREV, shown, sizeof shown);
     snprintf (out, outsz, "HEAD detached %s %s", strcmp (at, head) ? "from" : "at",
               shown);
 }
@@ -5902,7 +5929,7 @@ git_status_long (git_context *ctx, struct git_state *state,
         char onto[41] = "", head_name[4096] = "", abbreviated[41] = "";
         git_rebase_read (ctx, "onto", onto, sizeof onto);
         git_rebase_read (ctx, "head-name", head_name, sizeof head_name);
-        if (*onto) git_abbrev (ctx, onto, 7, abbreviated, sizeof abbreviated);
+        if (*onto) git_abbrev (ctx, onto, GIT_ABBREV, abbreviated, sizeof abbreviated);
         printf ("interactive rebase in progress; onto %s\n", abbreviated);
 
         /* The last two commands done and the next two to do, as git lists
@@ -5962,7 +5989,7 @@ git_status_long (git_context *ctx, struct git_state *state,
     } else if (picking || reverting) {
         const char *verb = picking ? "cherry-pick" : "revert";
         char abbreviated[41];
-        git_abbrev (ctx, in_progress, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, in_progress, GIT_ABBREV, abbreviated, sizeof abbreviated);
         printf ("You are currently %s commit %s.\n",
                 picking ? "cherry-picking" : "reverting", abbreviated);
         if (unmerged)
@@ -7005,7 +7032,7 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
         char onto[41] = "", head_name[4096] = "", abbreviated[41] = "";
         git_rebase_read (ctx, "onto", onto, sizeof onto);
         git_rebase_read (ctx, "head-name", head_name, sizeof head_name);
-        if (*onto) git_abbrev (ctx, onto, 7, abbreviated, sizeof abbreviated);
+        if (*onto) git_abbrev (ctx, onto, GIT_ABBREV, abbreviated, sizeof abbreviated);
         fprintf (out, "# interactive rebase in progress; onto %s\n",
                  abbreviated);
         char (*lines)[1200] = NULL;
@@ -8375,7 +8402,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     /* The summary git prints: where the commit landed, then what it did. */
     if (!status && !quiet) {
         char abbreviated[41];
-        git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
         const char *branch = state->branch &&
                              !strncmp (state->branch, "refs/heads/", 11)
                              ? state->branch + 11 : NULL;
@@ -10307,7 +10334,7 @@ git_log_look_option (struct git_log_look *look, const char *w)
     else if (!strcmp (w, "--abbrev-commit")) look->abbrev_commit = 1;
     else if (!strcmp (w, "--no-abbrev-commit")) look->abbrev_commit = 0;
     else if (!strcmp (w, "--no-abbrev")) look->abbrev = 40;
-    else if (!strcmp (w, "--abbrev")) look->abbrev = 7;
+    else if (!strcmp (w, "--abbrev")) look->abbrev = GIT_ABBREV;
     else if (!strncmp (w, "--abbrev=", 9)) {
         look->abbrev = atoi (w + 9);
         if (look->abbrev < 4) look->abbrev = 4;
@@ -10875,7 +10902,7 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
     else if (!strcmp (w, "--raw")) format->raw = 1;
     else if (!strcmp (w, "--full-index")) format->patch_abbrev = 40;
     else if (!strcmp (w, "--no-abbrev")) format->abbrev = format->patch_abbrev = 40;
-    else if (!strcmp (w, "--abbrev")) format->abbrev = 7;
+    else if (!strcmp (w, "--abbrev")) format->abbrev = GIT_ABBREV;
     else if (!strncmp (w, "--abbrev=", 9)) {
         int digits = atoi (w + 9);
         format->abbrev = digits < 4 ? 4 : digits > 40 ? 40 : digits;
@@ -11055,6 +11082,12 @@ git_diff_inter_context (git_context *ctx,
     return 0;
 }
 
+static int
+git_diff_entry_order (const void *a, const void *b)
+{
+    return strcmp (((const bgit_diff_entry *) a)->path, ((const bgit_diff_entry *) b)->path);
+}
+
 /* Show a list of changed paths in whichever forms were asked for. The new
    side comes from the working tree when NEW_FROM_WORKTREE, so `git diff`
    reads files rather than blobs that were never written. */
@@ -11106,11 +11139,25 @@ git_diff_emit (git_context *ctx, FILE *out,
             if (!kept) return -1;
             size_t left = 0;
             size_t under = strlen (relative);
-            for (size_t i = 0; i < n; i++)
-                if (!strncmp (entries[i].path, relative, under))
-                    kept[left++] = entries[i];
+            for (size_t i = 0; i < n; i++) {
+                int in = !strncmp (entries[i].path, relative, under);
+                int was_in = entries[i].from && !strncmp (entries[i].from, relative, under);
+                if (!in && !was_in) continue;
+                bgit_diff_entry *entry = &kept[left++];
+                *entry = entries[i];
+                if (!entry->from || (in && was_in)) continue;
+                /* What came from outside is new here, and what left is gone. */
+                entry->from = NULL;
+                entry->status = in ? 'A' : 'D';
+                if (in) entry->old_mode = 0;
+                else {
+                    entry->path = entries[i].from;
+                    entry->new_mode = 0;
+                }
+            }
             entries = kept;
             n = left;
+            qsort (kept, n, sizeof *kept, git_diff_entry_order);
         }
     }
     options.new_from_worktree = new_from_worktree;
@@ -11134,10 +11181,15 @@ git_diff_emit (git_context *ctx, FILE *out,
             memcpy (turned[i].new_sha, entries[i].old_sha, 41);
             turned[i].old_mode = entries[i].new_mode;
             turned[i].new_mode = entries[i].old_mode;
+            if (entries[i].status == 'R' && entries[i].from) {
+                turned[i].path = entries[i].from;
+                turned[i].from = entries[i].path;
+            }
             turned[i].status = entries[i].status == 'A' ? 'D'
                              : entries[i].status == 'D' ? 'A'
                              : entries[i].status;
         }
+        qsort (turned, n, sizeof *turned, git_diff_entry_order);
         entries = turned;
         if (!format->no_prefix) {
             options.prefix_old = "b/";
@@ -11165,6 +11217,7 @@ git_diff_emit (git_context *ctx, FILE *out,
     char record_end = format->zero ? '\0' : '\n';
     if (format->raw) {
         int digits = format->abbrev ? format->abbrev : options.abbrev;
+        if (digits < 0) digits = git_abbrev_digits (ctx);
         /* What each file was and what it became: the two modes, the two
            ids as far as they are abbreviated, and what happened. What is
            in the working tree and not in the index has no id yet. */
@@ -11220,6 +11273,7 @@ git_diff_emit (git_context *ctx, FILE *out,
         bgit_index_free_entries (staged, n_staged);
     }
     if (format->patch_abbrev) options.abbrev = format->patch_abbrev;
+    if (options.abbrev < 0) options.abbrev = git_abbrev_digits (ctx);
     if (named) {
         for (size_t i = 0; i < n; i++) {
             char quoted[BGIT_QUOTED_PATH];
@@ -11256,7 +11310,7 @@ git_diff_emit (git_context *ctx, FILE *out,
         free (kept);
                 return -1;
             }
-            if (format->numstat) bgit_numstat_write (out, counted, n_counted);
+            if (format->numstat) bgit_numstat_write (out, counted, n_counted, format->zero);
             if (format->stat) bgit_diffstat_write (out, counted, n_counted,
                                                    options.line_prefix,
                                                    &format->stat_layout);
@@ -12492,7 +12546,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         if (state->have_head && !state->branch &&
             strcmp (state->head, commit)) {
             char abbreviated[41], subject[4096] = "";
-            git_abbrev (ctx, state->head, 7, abbreviated, sizeof abbreviated);
+            git_abbrev (ctx, state->head, GIT_ABBREV, abbreviated, sizeof abbreviated);
             struct git_commit was;
             if (git_commit_read (ctx, state->head, &was) == 0) {
                 git_subject (&was, subject, sizeof subject);
@@ -12522,7 +12576,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
             fflush (stdout);
         } else {
             char abbreviated[41], subject[4096] = "";
-            git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
+            git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
             struct git_commit now;
             if (git_commit_read (ctx, commit, &now) == 0) {
                 git_subject (&now, subject, sizeof subject);
@@ -12844,7 +12898,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         else if (!quiet && !dashes) {
             fflush (stdout);
             char from[41] = "the index";
-            if (target) git_abbrev (ctx, tree, 7, from, sizeof from);
+            if (target) git_abbrev (ctx, tree, GIT_ABBREV, from, sizeof from);
             fprintf (stderr, "Updated %zu path%s from %s\n", bgit_checkout_count,
                      bgit_checkout_count == 1 ? "" : "s", from);
         }
@@ -13226,7 +13280,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
             struct git_commit landed;
             if (git_commit_read (ctx, commit, &landed) == 0) {
                 char abbreviated[41], subject[4096];
-                git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
+                git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
                 git_subject (&landed, subject, sizeof subject);
                 printf ("HEAD is now at %s %s\n", abbreviated, subject);
                 git_commit_release (&landed);
@@ -13360,7 +13414,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
                         "[--abbrev=<n>] [--exact-match] [--match <pattern>] "
                         "[--candidates=<n>] [--dirty[=<mark>]] "
                         "[<commit-ish>...]";
-    int use_all_tags = 0, long_form = 0, always = 0, abbrev = 7;
+    int use_all_tags = 0, long_form = 0, always = 0, abbrev = GIT_ABBREV;
     int candidates = 10, want_dirty = 0, contains = 0, any_ref = 0;
     const char *match = NULL, *mark = "-dirty";
     const char *named[16];
@@ -13418,7 +13472,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
             if (!strcmp (shown, "undefined")) {
                 if (always) {
                     char abbreviated[41];
-                    git_abbrev (ctx, target, abbrev ? abbrev : 7, abbreviated,
+                    git_abbrev (ctx, target, abbrev ? abbrev : GIT_ABBREV, abbreviated,
                                 sizeof abbreviated);
                     printf ("%s\n", abbreviated);
                 } else rc = git_fatal ("cannot describe '%s'", target);
@@ -13494,7 +13548,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
         if (!best) {
             if (always) {
                 char abbreviated[41];
-                git_abbrev (ctx, target, abbrev ? abbrev : 7, abbreviated,
+                git_abbrev (ctx, target, abbrev ? abbrev : GIT_ABBREV, abbreviated,
                             sizeof abbreviated);
                 printf ("%s%s\n", abbreviated,
                         want_dirty && git_describe_dirty (ctx) ? mark : "");
@@ -13523,7 +13577,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
             continue;
         }
         char abbreviated[41];
-        git_abbrev (ctx, target, abbrev ? abbrev : 7, abbreviated,
+        git_abbrev (ctx, target, abbrev ? abbrev : GIT_ABBREV, abbreviated,
                     sizeof abbreviated);
         printf ("%s-%d-g%s%s\n", best->name, best->depth, abbreviated, dirt);
     }
@@ -14054,6 +14108,20 @@ git_apply_commit_id (const char *text, unsigned char sha[20])
     return bgit_hex_to_sha (id, sha);
 }
 
+/* " rename dir/{old => new} (90%)": the folders both begin with stand in
+   front. */
+static void
+git_apply_renamed (const char *word, const struct git_apply_file *file)
+{
+    const char *from = file->old_path, *to = file->new_path;
+    size_t before = 0;
+    for (size_t i = 0; from[i] && from[i] == to[i]; i++)
+        if (from[i] == '/') before = i + 1;
+    if (before) printf (" %s %.*s{%s => %s} (%d%%)\n", word, (int) before, from,
+                        from + before, to + before, file->score);
+    else printf (" %s %s => %s (%d%%)\n", word, from, to, file->score);
+}
+
 /* What --stat writes, which is not the shape git's diff writes: the name
    in a column of its own, then the count, then the marks. */
 static void
@@ -14063,7 +14131,8 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     for (size_t i = 0; i < n; i++) {
         const char *name = files[i].new_path ? files[i].new_path
                                              : files[i].old_path;
-        size_t len = name ? strlen (name) : 0;
+        char quoted[BGIT_QUOTED_PATH];
+        size_t len = name ? strlen (bgit_quote_path (name, quoted, sizeof quoted)) : 0;
         if (len > max_name) max_name = len;
         size_t change = files[i].added + files[i].removed;
         if (change > max_change) max_change = change;
@@ -14072,10 +14141,11 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     }
     if (max_name > 50) max_name = 50;
     for (size_t i = 0; i < n; i++) {
-        char shown[8192];
+        char shown[BGIT_QUOTED_PATH], quoted[BGIT_QUOTED_PATH];
         const char *name = files[i].new_path ? files[i].new_path
                                              : files[i].old_path;
-        snprintf (shown, sizeof shown, "%s", name ? name : "");
+        snprintf (shown, sizeof shown, "%s",
+                  name ? bgit_quote_path (name, quoted, sizeof quoted) : "");
         if (files[i].is_binary) {
             printf (" %-*s |  Bin\n", (int) max_name, shown);
             continue;
@@ -14240,9 +14310,10 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             for (size_t i = 0; i < n; i++) {
                 const char *name = files[i].new_path ? files[i].new_path
                                                      : files[i].old_path;
-                if (files[i].is_binary) printf ("-\t-\t%s\n", name ? name : "");
-                else printf ("%zu\t%zu\t%s\n", files[i].added, files[i].removed,
-                             name ? name : "");
+                char quoted[BGIT_QUOTED_PATH];
+                if (files[i].is_binary) fputs ("-\t-\t", stdout);
+                else printf ("%zu\t%zu\t", files[i].added, files[i].removed);
+                printf ("%s\n", name ? bgit_quote_path (name, quoted, sizeof quoted) : "");
             }
         if (summary)
             for (size_t i = 0; i < n; i++) {
@@ -14254,11 +14325,9 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                             files[i].is_new ? files[i].new_path : files[i].old_path);
                 }
                 else if (files[i].is_rename)
-                    printf (" rename %s => %s (%d%%)\n", files[i].old_path,
-                            files[i].new_path, files[i].score);
+                    git_apply_renamed ("rename", &files[i]);
                 else if (files[i].is_copy)
-                    printf (" copy %s => %s (%d%%)\n", files[i].old_path,
-                            files[i].new_path, files[i].score);
+                    git_apply_renamed ("copy", &files[i]);
                 if (!files[i].is_new && !files[i].is_delete &&
                     files[i].old_mode && files[i].new_mode &&
                     files[i].old_mode != files[i].new_mode)
@@ -15220,7 +15289,7 @@ git_cmd_cherry (git_context *ctx, WORD_LIST *args)
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
-        else if (!strcmp (w, "--abbrev")) abbrev = 7;
+        else if (!strcmp (w, "--abbrev")) abbrev = GIT_ABBREV;
         else if (!strncmp (w, "--abbrev=", 9)) {
             abbrev = atoi (w + 9);
             if (abbrev < 4) abbrev = 4;
@@ -15810,7 +15879,7 @@ git_blame_tell (struct git_blame *blame, struct git_blame_suspect *one,
     int caret = one->boundary && !annotating;
     char id[41];
     if (long_ids) snprintf (id, sizeof id, "%.*s", caret ? 39 : 40, one->commit);
-    else git_abbrev (ctx, one->commit, caret ? 7 : 8, id, sizeof id);
+    else git_abbrev (ctx, one->commit, git_abbrev_digits (ctx) + !caret, id, sizeof id);
     snprintf (one->shown, sizeof one->shown, "%s%s", caret ? "^" : "", id);
 }
 
@@ -19935,8 +20004,11 @@ static int
 git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git format-patch [--stdout] [-o <dir>] [-<n>] "
-                        "[--numbered | --no-numbered] [<since> | <range>]";
-    int to_stdout = 0, numbered = -1, quiet = 0;
+                        "[--numbered | --no-numbered] [--start-number=<n>] [-v <n>] "
+                        "[--subject-prefix=<prefix>] [--root] [<since> | <range>]";
+    int to_stdout = 0, numbered = -1, quiet = 0, root = 0;
+    long start = 1;
+    const char *version = NULL, *prefix = "PATCH", *value;
     const char *directory = NULL;
     long limit = -1;
     const char *revs[8], *excludes[8];
@@ -19953,6 +20025,14 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         else if (!strncmp (w, "--output-directory=", 19)) directory = w + 19;
         else if (!strcmp (w, "--numbered") || !strcmp (w, "-n")) numbered = 1;
         else if (!strcmp (w, "--no-numbered") || !strcmp (w, "-N")) numbered = 0;
+        else if (!strcmp (w, "--root")) root = 1;
+        else if ((value = git_option_value (&p, NULL, "--start-number"))) {
+            if (!git_all_digits (value))
+                return git_usage (usage);
+            start = atol (value);
+        } else if ((value = git_option_value (&p, "-v", "--reroll-count"))) version = value;
+        else if (w[0] == '-' && w[1] == 'v' && w[2]) version = w + 2;
+        else if ((value = git_option_value (&p, NULL, "--subject-prefix"))) prefix = value;
         else if (w[0] == '-' && git_all_digits (w + 1)) limit = atol (w + 1);
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (strstr (w, "..")) {
@@ -19971,7 +20051,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         else if (n_revs < (int) (sizeof revs / sizeof *revs)) {
             /* A revision on its own is where to start after, as git reads
                it here. */
-            if (limit < 0 && n_excludes < (int) (sizeof excludes / sizeof *excludes))
+            if (!root && limit < 0 && n_excludes < (int) (sizeof excludes / sizeof *excludes))
                 excludes[n_excludes++] = w;
             else revs[n_revs++] = w;
         }
@@ -19982,10 +20062,27 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 
     char (*walk)[41] = NULL;
     size_t n_walk = 0;
-    if (git_collect_commits (ctx, revs, n_revs, excludes, n_excludes, 0, limit,
+    if (git_collect_commits (ctx, revs, n_revs, excludes, n_excludes, 0, -1,
                              &walk, &n_walk) < 0)
         return git_fatal ("cannot read the history");
+    /* A merge is no patch; it is neither written nor counted. */
+    size_t n_kept = 0;
+    for (size_t i = 0; i < n_walk && (limit < 0 || (long) n_kept < limit); i++) {
+        unsigned char raw[20];
+        const bgit_commit_facts *facts =
+            bgit_hex_to_sha (walk[i], raw) == 0 ? bgit_commit_get (&ctx->odb, raw) : NULL;
+        if (facts && facts->n_parents > 1) continue;
+        if (n_kept != i) memcpy (walk[n_kept], walk[i], 41);
+        n_kept++;
+    }
+    n_walk = n_kept;
     if (numbered < 0) numbered = n_walk > 1;
+    if (directory && !to_stdout &&
+        (bgit_mkdir_parents (directory) < 0 ||
+         (mkdir (directory, 0777) < 0 && errno != EEXIST))) {
+        free (walk);
+        return git_fatal ("could not create directory '%s': %s", directory, strerror (errno));
+    }
 
     int status = 0;
     for (size_t i = 0; i < n_walk && !status; i++) {
@@ -20001,10 +20098,11 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         if (!to_stdout) {
             char name[512];
             git_patch_name (subject, name, sizeof name);
-            snprintf (path, sizeof path, "%s%s%04zu-%.52s.patch",
-                      directory ? directory : "", directory ? "/" : "", i + 1,
-                      name);
-            if (directory) mkdir (directory, 0777);
+            snprintf (path, sizeof path, "%s%s%s%s%s%04zu-%.52s.patch",
+                      directory ? directory : "",
+                      directory && directory[strlen (directory) - 1] != '/' ? "/" : "",
+                      version ? "v" : "", version ? version : "", version ? "-" : "",
+                      i + (size_t) start, name);
             out = fopen (path, "w");
             if (!out) {
                 git_commit_release (&commit);
@@ -20012,11 +20110,16 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
                 break;
             }
         }
-        char mark[80] = "[PATCH] ";
+        char mark[1200], label[1024];
+        snprintf (label, sizeof label, "%s%s%s", prefix,
+                  version ? *prefix ? " v" : "v" : "", version ? version : "");
         if (numbered) {
-            int width = snprintf (NULL, 0, "%zu", n_walk);
-            snprintf (mark, sizeof mark, "[PATCH %0*zu/%zu] ", width, i + 1, n_walk);
-        }
+            size_t last = n_walk + (size_t) start - 1;
+            int width = snprintf (NULL, 0, "%zu", last);
+            snprintf (mark, sizeof mark, "[%s%s%0*zu/%zu] ", label, *label ? " " : "", width,
+                      i + (size_t) start, last);
+        } else if (*label) snprintf (mark, sizeof mark, "[%s] ", label);
+        else *mark = '\0';
         struct git_text head = { NULL, 0, 0 };
         git_mail_headers (ctx, &commit, mark, &head);
         fputs (head.s, out);
@@ -20043,8 +20146,10 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         free (changes);
         fprintf (out, "-- \n%s\n\n", GIT_VERSION_STRING + strlen ("git version "));
         if (out != stdout) {
-            fclose (out);
-            if (!quiet) printf ("%s\n", path);
+            int bad = ferror (out);
+            if (fclose (out) || bad) {
+                status = git_fatal ("could not write '%s'", path);
+            } else if (!quiet) printf ("%s\n", path);
         }
         git_commit_release (&commit);
     }
@@ -20349,8 +20454,14 @@ git_shortlog_read (struct git_shortlog *log, int email)
 static int
 git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git shortlog [-n] [-s] [-e] [--no-merges] "
-                        "[<revision range>]";
+    const char *usage = "git shortlog [-n] [-s] [-e] [-c] [-<number>] "
+                        "[--skip=<number>] [--no-merges] [--first-parent] "
+                        "[--all] [<revision range>] [-- <path>...]";
+    long limit = -1, skip = 0;
+    int no_more = 0, all = 0, committer = 0, n_paths = 0;
+    const char *paths[git_words (args) + 1];
+    struct git_walk walk;
+    memset (&walk, 0, sizeof walk);
     int summary = 0, numbered = 0, email = 0;
     struct git_log_filter filter;
     git_log_filter_init (&filter);
@@ -20360,6 +20471,8 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         const char *taken = p->next ? p->next->word->word : NULL;
+        if (no_more) { paths[n_paths++] = w; continue; }
+        if (!strcmp (w, "--")) { no_more = 1; continue; }
         if (w[0] == '-' && w[1] && w[1] != '-' && !git_all_digits (w + 1) &&
             strcmp (w, "-S") && strcmp (w, "-G") && strncmp (w, "-S", 2) &&
             strncmp (w, "-G", 2)) {
@@ -20370,6 +20483,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
                 case 's': summary = 1; break;
                 case 'n': numbered = 1; break;
                 case 'e': email = 1; break;
+                case 'c': committer = 1; break;
                 default: known = 0; break;
                 }
             if (known) continue;
@@ -20377,6 +20491,13 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "--summary")) summary = 1;
         else if (!strcmp (w, "--numbered")) numbered = 1;
         else if (!strcmp (w, "--email")) email = 1;
+        else if (!strcmp (w, "--committer") || !strcmp (w, "--group=committer")) committer = 1;
+        else if (!strcmp (w, "--group=author")) committer = 0;
+        else if (!strcmp (w, "--all")) all = 1;
+        else if (!strcmp (w, "--first-parent")) walk.first_parent = 1;
+        else if (!strncmp (w, "--max-count=", 12)) limit = atol (w + 12);
+        else if (!strncmp (w, "--skip=", 7)) skip = atol (w + 7);
+        else if (w[0] == '-' && git_all_digits (w + 1)) limit = atol (w + 1);
         else if (git_log_filter_option (&filter, w, &taken)) {
             if (!taken && p->next) p = p->next;
         }
@@ -20401,7 +20522,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
     struct git_shortlog log;
     memset (&log, 0, sizeof log);
     int status = 0;
-    if (!n_revs && !isatty (STDIN_FILENO)) {
+    if (!n_revs && !all && !isatty (STDIN_FILENO)) {
         /* With nothing named and something to read, git reads its own log
            from whatever is feeding it. */
         if (git_shortlog_read (&log, email) < 0) {
@@ -20410,28 +20531,50 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
         }
     } else {
         if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-        if (!n_revs) revs[n_revs++] = "HEAD";
-        char (*walk)[41] = NULL;
-        size_t n_walk = 0;
-        if (git_collect_commits (ctx, revs, n_revs, excludes, n_excludes, 0, -1,
-                                 &walk, &n_walk) < 0)
-            return git_fatal ("cannot read the history");
-        for (size_t i = 0; i < n_walk; i++) {
+        if (git_paths_from_here (ctx, paths, n_paths) < 0)
+            return git_fatal ("too many paths");
+        bgit_ref *refs = NULL;
+        size_t n_refs = 0;
+        if (all && bgit_refs_list (&ctx->repo, "refs/", &refs, &n_refs) < 0)
+            return git_fatal ("cannot read refs");
+        const char *starts[n_refs + (size_t) n_revs + 1];
+        int n_starts = 0;
+        for (size_t i = 0; i < n_refs; i++) starts[n_starts++] = refs[i].name;
+        for (int i = 0; i < n_revs; i++) starts[n_starts++] = revs[i];
+        if (!n_starts) starts[n_starts++] = "HEAD";
+        walk.paths = paths;
+        walk.n_paths = n_paths;
+        if (git_walk_start (ctx, &walk, starts, n_starts, excludes, n_excludes) < 0) {
+            int fatal = git_log_start_trouble (ctx, starts, starts, n_starts, excludes,
+                                               excludes, n_excludes);
+            git_walk_release (&walk);
+            bgit_refs_free (refs, n_refs);
+            return fatal;
+        }
+        bgit_refs_free (refs, n_refs);
+        char id[41];
+        for (long shown = 0; limit < 0 || shown < limit;) {
+            int got = git_walk_take (ctx, &walk, id);
+            if (got < 0) status = GIT_EXIT_FATAL;
+            if (got <= 0) break;
             struct git_commit commit;
-            if (git_commit_read (ctx, walk[i], &commit) < 0) continue;
-            if (git_log_keeps (&filter, &commit)) {
+            if (git_commit_read (ctx, id, &commit) < 0) continue;
+            if (git_log_keeps (&filter, &commit) && (skip <= 0 || skip-- <= 0)) {
+                shown++;
                 char who[GIT_WHO_SIZE], subject[4096];
                 if (email)
-                    snprintf (who, sizeof who, "%s <%s>", commit.author_name,
-                              commit.author_email);
-                else snprintf (who, sizeof who, "%s", commit.author_name);
+                    snprintf (who, sizeof who, "%s <%s>",
+                              committer ? commit.committer_name : commit.author_name,
+                              committer ? commit.committer_email : commit.author_email);
+                else snprintf (who, sizeof who, "%s",
+                               committer ? commit.committer_name : commit.author_name);
                 git_subject (&commit, subject, sizeof subject);
                 if (git_shortlog_add (&log, who, subject) < 0) status = GIT_EXIT_FATAL;
             }
             git_commit_release (&commit);
             if (status) break;
         }
-        free (walk);
+        git_walk_release (&walk);
     }
 
     if (!status) {
@@ -25787,12 +25930,12 @@ git_report_ref (git_context *ctx, const char *old, const char *id,
                 const char *from, const char *to, int width)
 {
     char old_short[41], new_short[41];
-    git_abbrev (ctx, id, 7, new_short, sizeof new_short);
+    git_abbrev (ctx, id, GIT_ABBREV, new_short, sizeof new_short);
     if (!old || !*old) {
         fprintf (stderr, " * [new branch]      %-*s -> %s\n", width, from, to);
         return;
     }
-    git_abbrev (ctx, old, 7, old_short, sizeof old_short);
+    git_abbrev (ctx, old, GIT_ABBREV, old_short, sizeof old_short);
     fprintf (stderr, "   %s..%s  %-*s -> %s\n", old_short, new_short, width,
              from, to);
 }
@@ -25841,8 +25984,8 @@ git_report_fetch (git_context *ctx, const char *name,
         return;
     }
     char old_short[41], new_short[41];
-    git_abbrev (ctx, want->old, 7, old_short, sizeof old_short);
-    git_abbrev (ctx, want->id, 7, new_short, sizeof new_short);
+    git_abbrev (ctx, want->old, GIT_ABBREV, old_short, sizeof old_short);
+    git_abbrev (ctx, want->id, GIT_ABBREV, new_short, sizeof new_short);
     if (want->forced_update)
         fprintf (stderr, " + %s...%s %-*s -> %s  (forced update)\n", old_short,
                  new_short, width, from, to);
@@ -25889,9 +26032,9 @@ git_report_push (git_context *ctx, const struct git_push_want *want)
     }
     char old_short[41], new_short[41];
     if (bgit_odb_has (&ctx->odb, want->old))
-        git_abbrev (ctx, want->old, 7, old_short, sizeof old_short);
+        git_abbrev (ctx, want->old, GIT_ABBREV, old_short, sizeof old_short);
     else snprintf (old_short, sizeof old_short, "%.7s", want->old);
-    git_abbrev (ctx, want->id, 7, new_short, sizeof new_short);
+    git_abbrev (ctx, want->id, GIT_ABBREV, new_short, sizeof new_short);
     if (want->forced_update)
         fprintf (stderr, " + %s...%s %s -> %s (forced update)\n", old_short,
                  new_short, from, to);
@@ -28837,7 +28980,7 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
     memcpy (state->head_tree, tree, 41);
     if (!quiet) {
         char abbreviated[41];
-        git_abbrev (ctx, written, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, written, GIT_ABBREV, abbreviated, sizeof abbreviated);
         printf ("[detached HEAD %s] %s\n", abbreviated, subject);
         char author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE];
         git_ident_who (author, author_who, sizeof author_who);
@@ -29173,7 +29316,7 @@ git_rebase_line_render (git_context *ctx, const char *line, int full,
         strcmp (verb, "fixup"))
         return;
     if (!*name || git_resolve (ctx, name, id, NULL) < 0) return;
-    if (!full) git_abbrev (ctx, id, 7, shown, sizeof shown);
+    if (!full) git_abbrev (ctx, id, GIT_ABBREV, shown, sizeof shown);
     snprintf (out, size, "%s %s%s", command, full ? id : shown,
               rest + strlen (name));
 }
@@ -29422,9 +29565,9 @@ git_rebase_todo_note (FILE *out, git_context *ctx, const char *orig,
                       const char *last, const char *onto, int n_commands)
 {
     char from[41], to[41], base[41];
-    git_abbrev (ctx, orig, 7, from, sizeof from);
-    git_abbrev (ctx, last, 7, to, sizeof to);
-    git_abbrev (ctx, onto, 7, base, sizeof base);
+    git_abbrev (ctx, orig, GIT_ABBREV, from, sizeof from);
+    git_abbrev (ctx, last, GIT_ABBREV, to, sizeof to);
+    git_abbrev (ctx, onto, GIT_ABBREV, base, sizeof base);
     fprintf (out,
       "\n# Rebase %s..%s onto %s (%d command%s)\n"
       "#\n"
@@ -29567,7 +29710,7 @@ static void
 git_rebase_line (git_context *ctx, const char *commit, char *out, size_t outsz)
 {
     char abbreviated[41], subject[1024] = "";
-    git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
+    git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
     struct git_commit parsed;
     if (git_commit_read (ctx, commit, &parsed) == 0) {
         git_subject (&parsed, subject, sizeof subject);
@@ -29727,8 +29870,8 @@ git_label_take (git_rebase_plan *plan, const char *id, const char *want)
 
     char base[256], name[256];
     if (want) git_label_clean (want, base, sizeof base);
-    else git_abbrev (plan->ctx, id, 7, base, sizeof base);
-    if (!*base) git_abbrev (plan->ctx, id, 7, base, sizeof base);
+    else git_abbrev (plan->ctx, id, GIT_ABBREV, base, sizeof base);
+    if (!*base) git_abbrev (plan->ctx, id, GIT_ABBREV, base, sizeof base);
     snprintf (name, sizeof name, "%s", base);
     for (int n = 2; git_label_taken (plan, name); n++)
         snprintf (name, sizeof name, "%s-%d", base, n);
@@ -30012,7 +30155,7 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
     for (size_t i = 0; i < plan.n_steps; i++) {
         git_rebase_step *step = &plan.steps[i];
         char abbreviated[41];
-        git_abbrev (ctx, step->id, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, step->id, GIT_ABBREV, abbreviated, sizeof abbreviated);
         if (step->n_parents < 2) {
             snprintf (step->line, sizeof step->line, "pick %s %s", abbreviated,
                       step->subject);
@@ -30117,7 +30260,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         return -1;
     }
     char abbreviated[41], subject[1024];
-    git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
+    git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
     git_subject (&picked, subject, sizeof subject);
     char label[1200];
     snprintf (label, sizeof label, "%s (%s)", abbreviated, subject);
@@ -30664,7 +30807,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             memcpy (state.head_tree, tree, 41);
             if (!quiet) {
                 char abbreviated[41];
-                git_abbrev (ctx, written, 7, abbreviated, sizeof abbreviated);
+                git_abbrev (ctx, written, GIT_ABBREV, abbreviated, sizeof abbreviated);
                 printf ("[detached HEAD %s] %s\n", abbreviated, subject);
                 char author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE];
                 git_ident_who (author, author_who, sizeof author_who);
@@ -30834,7 +30977,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                         if (!memcmp (applied[j], id, 41)) seen = 1;
                 if (seen) {
                     char shown[41];
-                    git_abbrev (ctx, commit, 7, shown, sizeof shown);
+                    git_abbrev (ctx, commit, GIT_ABBREV, shown, sizeof shown);
                     fflush (stdout);
                     if (!quiet) fprintf (stderr, "warning: skipped previously applied "
                                                  "commit %s\n", shown);
@@ -31211,7 +31354,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 git_state_release (&state);
                 fflush (stdout);
                 char short_id[41];
-                git_abbrev (ctx, stopped_at, 7, short_id, sizeof short_id);
+                git_abbrev (ctx, stopped_at, GIT_ABBREV, short_id, sizeof short_id);
                 fprintf (stderr, "Could not apply %s... %s\n", short_id,
                          stopped_arg);
                 return 1;
@@ -31257,7 +31400,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             git_rebase_state_files (ctx, head_name, onto, orig, done_count,
                                     total, content, sizeof content);
             char short_id[41], subject[1024] = "";
-            git_abbrev (ctx, state.head, 7, short_id, sizeof short_id);
+            git_abbrev (ctx, state.head, GIT_ABBREV, short_id, sizeof short_id);
             struct git_commit stopped_at;
             if (git_commit_read (ctx, state.head, &stopped_at) == 0) {
                 git_subject (&stopped_at, subject, sizeof subject);
@@ -31334,7 +31477,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
            still the commit before it then. */
         if (!rc && strcmp (verb, "pick") && (melding || !empty)) {
             char short_id[41], subject[1024] = "";
-            git_abbrev (ctx, id, 7, short_id, sizeof short_id);
+            git_abbrev (ctx, id, GIT_ABBREV, short_id, sizeof short_id);
             struct git_commit applied;
             if (git_commit_read (ctx, empty ? id : state.head, &applied) < 0) {
                 git_state_release (&state);
@@ -31472,7 +31615,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
 
         if (rc == 1) {
             char short_id[41], subject[1024] = "";
-            git_abbrev (ctx, id, 7, short_id, sizeof short_id);
+            git_abbrev (ctx, id, GIT_ABBREV, short_id, sizeof short_id);
             struct git_commit picked;
             if (git_commit_read (ctx, id, &picked) == 0) {
                 git_subject (&picked, subject, sizeof subject);
@@ -31927,11 +32070,13 @@ git_describe_in (const char *repo_path, const char *commit, char *out,
         }
         at++;
     }
+    char near[41];
+    bgit_odb_abbrev (&odb, commit, -1, near);
     if (found > 0) {
         if (!distance) snprintf (out, outsz, "%s", name);
-        else snprintf (out, outsz, "%s-%d-g%.7s", name, distance, commit);
+        else snprintf (out, outsz, "%s-%d-g%s", name, distance, near);
     } else
-        snprintf (out, outsz, "%.7s", commit);
+        snprintf (out, outsz, "%s", near);
     free (seen);
     free (depths);
     bgit_refs_free (refs, n_refs);

@@ -30,7 +30,7 @@ bgit_patch_options_init (bgit_patch_options *options)
 {
     memset (options, 0, sizeof *options);
     options->context = 3;
-    options->abbrev = 7;
+    options->abbrev = -1;
     options->prefix_old = "a/";
     options->prefix_new = "b/";
     options->line_prefix = "";
@@ -358,7 +358,7 @@ bgit_shown_path (const char *path)
 
 /* The header lines every changed path starts with. */
 static void
-bgit_patch_header (FILE *out, const bgit_diff_entry *entry,
+bgit_patch_header (FILE *out, bgit_odb *odb, const bgit_diff_entry *entry,
                    const bgit_patch_options *options, int identical)
 {
     char quoted[BGIT_QUOTED_PATH];
@@ -398,13 +398,14 @@ bgit_patch_header (FILE *out, const bgit_diff_entry *entry,
     }
     if (identical) return;   /* nothing moved but the name or the mode */
 
-    int abbrev = options->abbrev;
-    char zeros[41];
-    memset (zeros, '0', sizeof zeros);
-    zeros[abbrev] = '\0';
-    const char *old_id = entry->status == 'A' ? zeros : entry->old_sha;
-    const char *new_id = entry->status == 'D' ? zeros : entry->new_sha;
-    fprintf (out, "%sindex %.*s..%.*s", lp, abbrev, old_id, abbrev, new_id);
+    int abbrev = options->abbrev < 0 ? bgit_odb_abbrev_auto (odb) : options->abbrev;
+    char old_id[41], new_id[41];
+    memset (old_id, '0', sizeof old_id);
+    memset (new_id, '0', sizeof new_id);
+    old_id[abbrev] = new_id[abbrev] = '\0';
+    if (entry->status != 'A') bgit_odb_abbrev (odb, entry->old_sha, abbrev, old_id);
+    if (entry->status != 'D') bgit_odb_abbrev (odb, entry->new_sha, abbrev, new_id);
+    fprintf (out, "%sindex %s..%s", lp, old_id, new_id);
     if ((entry->status == 'M' || entry->status == 'R') &&
         entry->old_mode == entry->new_mode)
         fprintf (out, " %06o", entry->new_mode);
@@ -567,7 +568,7 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     char *held = NULL;
     size_t held_len = 0;
     FILE *holder = must_show ? NULL : open_memstream (&held, &held_len);
-    bgit_patch_header (holder ? holder : out, entry, options, identical);
+    bgit_patch_header (holder ? holder : out, odb, entry, options, identical);
     if (holder) fclose (holder);
     if (identical) {
         free (held);
@@ -1039,6 +1040,35 @@ bgit_stat_summary (FILE *out, size_t files, size_t added, size_t removed)
     fputc ('\n', out);
 }
 
+const char *
+bgit_rename_name (const char *from, const char *to, char *out, size_t size)
+{
+    char from_quoted[8192], to_quoted[8192];
+    if (bgit_quote_needed (from, 0) || bgit_quote_needed (to, 0)) {
+        snprintf (out, size, "%s => %s", bgit_quote_path (from, from_quoted, sizeof from_quoted),
+                  bgit_quote_path (to, to_quoted, sizeof to_quoted));
+        return out;
+    }
+    /* The folders both begin with, and what both end with from a slash on. The
+       slash between them may belong to both. */
+    size_t n_from = strlen (from), n_to = strlen (to), before = 0, after = 0;
+    for (size_t i = 0; from[i] && from[i] == to[i]; i++)
+        if (from[i] == '/') before = i + 1;
+    size_t least = before ? before - 1 : 0;
+    for (size_t i = 1; n_from >= least + i && n_to >= least + i &&
+                       from[n_from - i] == to[n_to - i]; i++)
+        if (from[n_from - i] == '/') after = i;
+    if (!before && !after) {
+        snprintf (out, size, "%s => %s", from, to);
+        return out;
+    }
+    size_t old_len = n_from > before + after ? n_from - before - after : 0;
+    size_t new_len = n_to > before + after ? n_to - before - after : 0;
+    snprintf (out, size, "%.*s{%.*s => %.*s}%s", (int) before, from, (int) old_len,
+              from + before, (int) new_len, to + before, from + n_from - after);
+    return out;
+}
+
 /* What the stat calls a path: a rename shows where it came from too. */
 static const char *
 bgit_stat_name (const bgit_diff_entry *entry, char *quoted, size_t quoted_size,
@@ -1047,11 +1077,8 @@ bgit_stat_name (const bgit_diff_entry *entry, char *quoted, size_t quoted_size,
     const char *name = bgit_quote_path (bgit_shown_path (entry->path), quoted,
                                         quoted_size);
     if (!entry->from) return name;
-    char from_quoted[BGIT_QUOTED_PATH];
-    const char *from = bgit_quote_path (bgit_shown_path (entry->from),
-                                        from_quoted, sizeof from_quoted);
-    snprintf (both, both_size, "%s => %s", from, name);
-    return both;
+    return bgit_rename_name (bgit_shown_path (entry->from), bgit_shown_path (entry->path),
+                             both, both_size);
 }
 
 void
@@ -1165,16 +1192,20 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
 }
 
 void
-bgit_numstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n)
+bgit_numstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n, int zero)
 {
-    char quoted[BGIT_QUOTED_PATH];
+    char quoted[BGIT_QUOTED_PATH], both[2 * BGIT_QUOTED_PATH];
     for (size_t i = 0; i < n; i++) {
-        const char *name = bgit_quote_path (bgit_shown_path (stats[i].entry->path),
-                                            quoted,
-                                            sizeof quoted);
-        if (stats[i].binary) fprintf (out, "-\t-\t%s\n", name);
-        else fprintf (out, "%zu\t%zu\t%s\n", stats[i].added, stats[i].removed,
-                      name);
+        const bgit_diff_entry *entry = stats[i].entry;
+        if (stats[i].binary) fputs ("-\t-\t", out);
+        else fprintf (out, "%zu\t%zu\t", stats[i].added, stats[i].removed);
+        /* Names that end with a NUL stand as they are, the old one first. */
+        if (!zero) fprintf (out, "%s\n", bgit_stat_name (entry, quoted, sizeof quoted,
+                                                         both, sizeof both));
+        else if (entry->from)
+            fprintf (out, "%c%s%c%s%c", '\0', bgit_shown_path (entry->from), '\0',
+                     bgit_shown_path (entry->path), '\0');
+        else fprintf (out, "%s%c", bgit_shown_path (entry->path), '\0');
     }
 }
 
@@ -1199,14 +1230,15 @@ void
 bgit_diff_summary (FILE *out, const bgit_diff_entry *entries, size_t n,
                    const char *line_prefix)
 {
-    char quoted[BGIT_QUOTED_PATH];
+    char quoted[BGIT_QUOTED_PATH], both[2 * BGIT_QUOTED_PATH];
     for (size_t i = 0; i < n; i++) {
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);
         if (entries[i].status == 'U') continue;
         if (entries[i].status == 'R')
-            fprintf (out, "%s rename %s => %s (%d%%)\n", line_prefix,
-                     entries[i].from, name, entries[i].score * 100 / 60000);
+            fprintf (out, "%s rename %s (%d%%)\n", line_prefix,
+                     bgit_rename_name (entries[i].from, entries[i].path, both, sizeof both),
+                     entries[i].score * 100 / 60000);
         else if (entries[i].status == 'A')
             fprintf (out, "%s create mode %06o %s\n", line_prefix,
                      entries[i].new_mode, name);

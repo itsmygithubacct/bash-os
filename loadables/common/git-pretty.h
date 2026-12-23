@@ -32,7 +32,7 @@ static void
 git_pretty_init (struct git_pretty *pretty)
 {
     memset (pretty, 0, sizeof *pretty);
-    pretty->abbrev = 7;
+    pretty->abbrev = GIT_ABBREV;
     pretty->notes = 1;
 }
 

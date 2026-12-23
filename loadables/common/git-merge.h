@@ -199,8 +199,8 @@ git_merge_forward (git_context *ctx, struct git_state *state,
                    const char *label)
 {
     char old_short[41], new_short[41], reflog[1200];
-    git_abbrev (ctx, state->head, 7, old_short, sizeof old_short);
-    git_abbrev (ctx, theirs, 7, new_short, sizeof new_short);
+    git_abbrev (ctx, state->head, GIT_ABBREV, old_short, sizeof old_short);
+    git_abbrev (ctx, theirs, GIT_ABBREV, new_short, sizeof new_short);
     if (!how->quiet) printf ("Updating %s..%s\n", old_short, new_short);
     git_index_locks = 1;
     git_index_take (ctx);

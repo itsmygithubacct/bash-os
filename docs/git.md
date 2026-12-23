@@ -65,6 +65,7 @@ git show         [-p | -s | --stat] [--oneline] [--format=<format>]
 git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
+                 [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
                  [<since> | <range>]
 git blame        [-s] [-l] [-c] [-w] [-L <start>[,<end>]] [<rev>]
                  [--] <file>
@@ -93,7 +94,9 @@ git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n
 git grep         [-i] [-n] [-l] [-c] [-h] [-w] [-v] [-E | -F]
                  [-e <pattern>] [--cached] [<pattern>] [<tree-ish>]
                  [-- <path>...]
-git shortlog     [-n] [-s] [-e] [--no-merges] [<revision range>]
+git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
+                 [--group=(author | committer)] [--first-parent] [--all]
+                 [<revision range>] [-- <path>...]
 git name-rev     [--name-only] [--tags] [--refs=<pattern>] [--all]
                  [--annotate-stdin] [<commit>...]
 git describe     [--tags] [--long] [--always] [--abbrev=<n>] [--exact-match]
@@ -252,7 +255,7 @@ git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
 git write-tree
 git read-tree    <tree-ish>
 git commit-tree  <tree> [(-p <parent>)...] [(-m <message>)...] [-F <file>]
-git ls-tree      [-d] [-r] [-t] [-l] [-z] [--name-only] [--abbrev=<n>]
+git ls-tree      [-d] [-r] [-t] [-l] [-z] [--name-only] [--abbrev[=<n>]]
                  [--full-name] <tree-ish> [<path>...]
 git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--parents] [--all] [--first-parent]
@@ -544,7 +547,8 @@ stat, the summary and the patch, and a trailer naming what made it. That
 last line is this build's own version rather than git's, which is the one
 thing about the output that is deliberately not the same. Without
 `--stdout` each patch is a file named for its subject, and `-o` says
-where to put them.
+where to put them. A merge is passed over: it is neither written nor
+counted.
 
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
@@ -839,6 +843,10 @@ or by count with `-n`, and with the address as well under `-e`. Named a
 range it walks the history itself; named nothing, with something feeding
 it, it reads git's own log from there, which is how it is usually
 reached — `git log | git shortlog -sn`.
+
+Short ids are as long as git makes them: `core.abbrev` digits, or, left to
+itself, a length that grows with the number of packed objects, seven at
+least, and more where that names two objects.
 
 `git describe` calls a commit by the nearest tag behind it, how far back
 that tag is and the commit's own short id — `<tag>-<n>-g<id>`, or the tag

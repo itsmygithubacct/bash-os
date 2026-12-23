@@ -384,7 +384,7 @@ git_worktree_make (git_context *ctx, const char *where, const struct git_worktre
     if (!want->orphan && want->checkout && !want->quiet) {
         char abbreviated[41], subject[1024] = "";
         struct git_commit parsed;
-        git_abbrev (ctx, want->commit, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, want->commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
         if (git_commit_read (ctx, want->commit, &parsed) == 0) {
             git_subject (&parsed, subject, sizeof subject);
             git_commit_release (&parsed);
@@ -536,13 +536,13 @@ git_worktree_add (git_context *ctx, WORD_LIST *args)
     }
     if (want.quiet) ;
     else if (created && there && again) {
-        git_abbrev (ctx, was, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, was, GIT_ABBREV, abbreviated, sizeof abbreviated);
         fprintf (stderr, "Preparing worktree (resetting branch '%s'; was at %s)\n", created,
                  abbreviated);
     } else if (created) fprintf (stderr, "Preparing worktree (new branch '%s')\n", created);
     else if (want.branch) fprintf (stderr, "Preparing worktree (checking out '%s')\n", shown);
     else {
-        git_abbrev (ctx, want.commit, 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, want.commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
         fprintf (stderr, "Preparing worktree (detached HEAD %s)\n", abbreviated);
     }
 
@@ -614,7 +614,7 @@ git_worktree_list (git_context *ctx, WORD_LIST *args)
         const char *gone = i ? git_worktree_abandoned (tree->admin, expire) : NULL;
         int bare = !i && bgit_config_bool (&ctx->cfg, "core.bare", 0);
         const char *branch = tree->branch;
-        if (*tree->head) git_abbrev (ctx, tree->head, 7, abbreviated, sizeof abbreviated);
+        if (*tree->head) git_abbrev (ctx, tree->head, GIT_ABBREV, abbreviated, sizeof abbreviated);
         if (porcelain) {
             printf ("worktree %s%c", tree->path, end);
             if (bare) printf ("bare%c", end);

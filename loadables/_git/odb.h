@@ -174,6 +174,12 @@ void bgit_odb_release (bgit_odb *odb);
    Returns 0; -1 with git's message for unknown, ambiguous or malformed. */
 int bgit_odb_resolve (bgit_odb *odb, const char *name, char full[41]);
 
+/* The shortest beginning of FULL, of LEN digits or more, that no other object
+   has; the object itself need not be there. With LEN below 0 it begins with
+   as many as suit the number of packed objects, at least 7. */
+void bgit_odb_abbrev (bgit_odb *odb, const char *full, int len, char out[41]);
+int bgit_odb_abbrev_auto (bgit_odb *odb);
+
 /* 1 if the full object id is present, loose or packed. Silent. */
 int bgit_odb_has (bgit_odb *odb, const char *sha);
 
