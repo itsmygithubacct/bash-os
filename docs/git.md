@@ -784,6 +784,18 @@ and `--cached` carry it into the index
 as well, or into the index alone. A binary file is taken from the
 repository where the patch names its whole id (`--full-index`).
 
+In a subfolder, the names of a plain patch begin there, or at the top if they
+lead to the folder that way; what a patch has for other folders is left out
+without a word. Outside a repository the files are those that are there, and
+`--index` and `--cached` are refused. A mode in a patch counts as `100644`,
+`100755`, `120000` or `160000`, and a file does not become a link or a link a
+file but by a patch that deletes the one and makes the other. The commit of a
+submodule is changed in the index, and its folder is made or, if it is empty,
+taken away; a line that names no commit is a corrupt patch. A name that would be
+a file and a folder at once is refused before anything is written, also by
+`--check`. Taking back a deletion with `-R` brings the file's mode back too,
+where Git 2.47 makes every such file an ordinary one.
+
 Patches of other programs are read too: names with a time behind them,
 `f.orig` beside `f`, and `/dev/null` or the first second of 1970 for no file
 at all. Hunks may come in any order but not touch the same lines, a file may

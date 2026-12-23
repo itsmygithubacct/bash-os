@@ -394,7 +394,9 @@ git_stash_apply_patch (git_context *ctx, const char *option, const bgit_diff_ent
     if (!n) return 0;
     if (git_stash_patch (ctx, changes, n, path, sizeof path) < 0) return 1;
     const char *args[] = { option, path };
+    git_apply_top = 1;
     int rc = git_stash_run (ctx, git_cmd_apply, args, 2);
+    git_apply_top = 0;
     unlink (path);
     return rc;
 }

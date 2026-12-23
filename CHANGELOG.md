@@ -379,6 +379,9 @@ All notable changes to bash-os are recorded here. Versions follow
   other names of a hard link alone.
 - `git` reads dates as Git does in more forms: names of time zones, parts in any order, and seconds without a zone.
 - `git apply` and `git am` read quoted names and names with spaces, which became files with other names, and patches of modes, links and empty files; the mode of a file that a patch does not mention stays as it was.
+- `git apply` finds everything that is wrong with a patch before it changes the first file, also a file and a folder of one name. It refuses to turn a file
+  into a link, takes only the modes Git has, applies the commits of submodules, renames links, puts a folder where a link was, works in a subfolder with names
+  from there and outside a repository.
 - `git status` and `git diff` see files behind a directory that was replaced by a link as deleted, and `git status -uall` names repositories inside of the tree.
 - `git diff` names the paths of a merge that is not concluded.
 - The lines `git` puts around a conflict end with CR LF in a file whose lines do; before, the file had both kinds of line ends afterwards.

@@ -683,7 +683,9 @@ git_am_run (struct git_am *am)
             fflush (stdout);
             WORD_LIST *apply = make_word_list (make_word (patch), NULL);
             apply = make_word_list (make_word ("--index"), apply);
+            git_apply_top = 1;
             rc = git_cmd_apply (ctx, apply);
+            git_apply_top = 0;
             dispose_words (apply);
             if (rc) {
                 printf ("Patch failed at %04ld %s\n", am->next, mail.subject);

@@ -22,6 +22,7 @@ struct git_apply_file {
     int is_new, is_delete, is_rename, is_copy, is_binary;
     int maybe_new;                      /* new unless the file is there */
     unsigned was_mode;                  /* of the file the patch meets */
+    unsigned mode;                      /* that it is to have */
     int score;                          /* how alike the two names' files are */
     unsigned old_mode, new_mode;
     char *name;                         /* from the "diff --git" line */
@@ -37,24 +38,28 @@ struct git_apply_reader {
     size_t len;
     long number;                        /* counted as git counts it */
     int strip, given;                   /* -p, and whether it was given */
+    const char *prefix;                 /* the folder this runs in, "d/e/" */
     struct git_apply_file *files;
     size_t n, cap;
 };
 
 static void
+git_apply_drop (struct git_apply_file *file)
+{
+    for (size_t j = 0; j < file->n_hunks; j++) {
+        for (size_t k = 0; k < file->hunks[j].n_lines; k++) free (file->hunks[j].lines[k]);
+        free (file->hunks[j].lines);
+    }
+    free (file->hunks);
+    free (file->name);
+    free (file->old_path);
+    free (file->new_path);
+}
+
+static void
 git_apply_release (struct git_apply_file *files, size_t n)
 {
-    for (size_t i = 0; i < n; i++) {
-        for (size_t j = 0; j < files[i].n_hunks; j++) {
-            for (size_t k = 0; k < files[i].hunks[j].n_lines; k++)
-                free (files[i].hunks[j].lines[k]);
-            free (files[i].hunks[j].lines);
-        }
-        free (files[i].hunks);
-        free (files[i].name);
-        free (files[i].old_path);
-        free (files[i].new_path);
-    }
+    for (size_t i = 0; i < n; i++) git_apply_drop (&files[i]);
     free (files);
 }
 
@@ -117,7 +122,7 @@ git_apply_strip (const char *path, int strip)
     const char *at = strcmp (held, "/dev/null") ? held : NULL;
     for (int i = 0; i < strip && at; i++) {
         at = strchr (at, '/');
-        while (at && *at == '/') at++;
+        if (at) at++;
     }
     char *name = at && *at ? strdup (at) : NULL;
     free (held);
@@ -239,13 +244,25 @@ git_apply_read_hunks (struct git_apply_reader *in, struct git_apply_file *file)
     return 0;
 }
 
+/* A mode as git has it: of a file only whether it can be run counts, and what
+   is no file, link or folder is a submodule. */
+static unsigned
+git_apply_canonical (unsigned mode)
+{
+    if (S_ISREG (mode)) return mode & 0100 ? 0100755 : 0100644;
+    return S_ISLNK (mode) ? 0120000 : S_ISDIR (mode) ? 0040000 : 0160000;
+}
+
 static int
 git_apply_mode (const struct git_apply_reader *in, size_t skip, unsigned *mode)
 {
     size_t at = skip;
     for (*mode = 0; at < in->len && in->line[at] >= '0' && in->line[at] <= '7'; at++)
         *mode = *mode * 8 + (unsigned) (in->line[at] - '0');
-    if (at > skip && (at == in->len || isspace ((unsigned char) in->line[at]))) return 0;
+    if (at > skip && (at == in->len || isspace ((unsigned char) in->line[at]))) {
+        *mode = git_apply_canonical (*mode);
+        return 0;
+    }
     return git_apply_wrong ("invalid mode on line %ld: %.*s", in->number,
                             (int) (in->end - in->line - (long) skip), in->line + skip);
 }
@@ -398,6 +415,36 @@ git_apply_no_time (const char *name)
     return year == 1969 && month == 12 && day == 31 && minutes - 24 * 60 == away;
 }
 
+/* NAME as it is called from the top, for the caller to free. Two slashes in it
+   are one. */
+static char *
+git_apply_from_top (const struct git_apply_reader *in, char *name)
+{
+    char *to = name;
+    for (const char *from = name; from && *from; from++)
+        if (*from != '/' || to == name || to[-1] != '/') *to++ = *from;
+    if (name) *to = '\0';
+    if (!name || !*in->prefix) return name;
+    char *full = xmalloc (strlen (in->prefix) + strlen (name) + 1);
+    strcpy (stpcpy (full, in->prefix), name);
+    free (name);
+    return full;
+}
+
+/* In a folder, a name that has that folder in front, or behind its first part,
+   tells how many parts to take off. Returns -1 for another. */
+static int
+git_apply_guess (const struct git_apply_reader *in, const char *name)
+{
+    size_t len = strlen (in->prefix);
+    int parts = 0;
+    const char *below = strchr (name, '/');
+    if (!len || !below) return -1;
+    for (const char *p = in->prefix; *p; p++) parts += *p == '/';
+    if (!strncmp (name, in->prefix, len)) return parts;
+    return !strncmp (below + 1, in->prefix, len) ? parts + 1 : -1;
+}
+
 /* The two lines an ordinary diff begins with; the first is at hand. */
 static int
 git_apply_plain_header (struct git_apply_reader *in)
@@ -416,6 +463,13 @@ git_apply_plain_header (struct git_apply_reader *in)
     if (!in->given && !no_new && !strchr (new, '/') && (no_old || !strchr (old, '/'))) {
         in->strip = 0;
         in->given = 1;
+    } else if (!in->given) {
+        int strip = no_new ? -1 : git_apply_guess (in, new);
+        if (strip < 0 && !no_old) strip = git_apply_guess (in, old);
+        if (strip >= 0) {
+            in->strip = strip;
+            in->given = 1;
+        }
     }
     struct git_apply_file *file = git_apply_file_new (in);
     char *one = no_old ? NULL : git_apply_strip (old, in->strip);
@@ -434,8 +488,8 @@ git_apply_plain_header (struct git_apply_reader *in)
     free (new);
     if (file->is_new) { free (one); one = NULL; }
     if (file->is_delete) { free (two); two = NULL; }
-    file->old_path = one;
-    file->new_path = two;
+    file->old_path = one = git_apply_from_top (in, one);
+    file->new_path = two = git_apply_from_top (in, two);
     if (!one && !two)
         return git_apply_wrong ("unable to find filename in patch at line %ld", in->number);
     file->maybe_new = !file->is_new && !file->is_delete &&
@@ -452,13 +506,16 @@ git_apply_plain_header (struct git_apply_reader *in)
 
 /* Read a patch into the files and hunks it describes. STRIP below 0 is for one
    that was not given. With SHOWN it is only to be shown, and a file that would
-   not change is no fault. */
+   not change is no fault. In the folder PREFIX, plain names begin there, and
+   what lies outside of it is left out. */
 static int
-git_apply_parse (const char *text, size_t len, int strip, int shown,
-                 struct git_apply_file **out, size_t *n_out)
+git_apply_parse (const char *text, size_t len, int strip, int shown, const char *prefix,
+                 struct git_apply_file **out, size_t *n_out, size_t *n_left_out)
 {
+    size_t left_out = 0;
     struct git_apply_reader in = { .text = text, .end = text + len, .line = text,
-                                   .strip = strip < 0 ? 1 : strip, .given = strip >= 0 };
+                                   .strip = strip < 0 ? 1 : strip, .given = strip >= 0,
+                                   .prefix = prefix };
     int more = git_apply_next (&in);
     while (more) {
         struct git_apply_hunk hunk;
@@ -493,8 +550,16 @@ git_apply_parse (const char *text, size_t len, int strip, int shown,
                 goto wrong;
             }
         }
+        const char *name = file->new_path ? file->new_path : file->old_path;
+        if (name && strncmp (name, prefix, strlen (prefix))) {
+            git_apply_drop (file);
+            in.n--;
+            left_out++;
+        }
         more = in.len > 0;
     }
+    /* A patch for other folders only is still one. */
+    *n_left_out = left_out;
     *out = in.files;
     *n_out = in.n;
     return 0;

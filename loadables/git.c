@@ -13173,15 +13173,69 @@ git_tag_note (git_context *ctx, const char *sha)
 
 #include "git-apply.h"
 
-/* Does one of the first N files of a patch take PATH away? */
+/* Set while a patch is applied whose names begin at the top, wherever this was
+   started. */
+static int git_apply_top;
+
+/* What a patch takes away and what it makes, by name. */
+struct git_apply_plan {
+    const char **gone;                  /* each once */
+    char *done;                         /* which of them are gone already */
+    const struct git_apply_file **made;
+    size_t n_gone, n_made;
+};
+
 static int
-git_apply_gone (const struct git_apply_file *files, size_t n, const char *path)
+git_apply_name_order (const void *a, const void *b)
 {
-    for (size_t i = 0; i < n; i++)
-        if ((files[i].is_delete || files[i].is_rename) && files[i].old_path &&
-            !strcmp (files[i].old_path, path))
-            return 1;
-    return 0;
+    return strcmp (*(const char *const *) a, *(const char *const *) b);
+}
+
+static int
+git_apply_made_order (const void *a, const void *b)
+{
+    return strcmp ((*(const struct git_apply_file *const *) a)->new_path,
+                   (*(const struct git_apply_file *const *) b)->new_path);
+}
+
+static void
+git_apply_plan_make (struct git_apply_plan *plan, const struct git_apply_file *files, size_t n)
+{
+    plan->gone = xmalloc ((n + 1) * sizeof *plan->gone);
+    plan->made = xmalloc ((n + 1) * sizeof *plan->made);
+    plan->n_gone = plan->n_made = 0;
+    for (size_t i = 0; i < n; i++) {
+        if ((files[i].is_delete || files[i].is_rename) && files[i].old_path)
+            plan->gone[plan->n_gone++] = files[i].old_path;
+        if (!files[i].is_delete && files[i].new_path) plan->made[plan->n_made++] = &files[i];
+    }
+    qsort (plan->gone, plan->n_gone, sizeof *plan->gone, git_apply_name_order);
+    size_t kept = 0;
+    for (size_t i = 0; i < plan->n_gone; i++)
+        if (!kept || strcmp (plan->gone[kept - 1], plan->gone[i])) plan->gone[kept++] = plan->gone[i];
+    plan->n_gone = kept;
+    plan->done = xmalloc (kept + 1);
+    memset (plan->done, 0, kept + 1);
+    qsort (plan->made, plan->n_made, sizeof *plan->made, git_apply_made_order);
+}
+
+/* Does the patch take PATH away? Returns its place in the plan, from 1 on. */
+static size_t
+git_apply_gone (const struct git_apply_plan *plan, const char *path)
+{
+    const char **at = bsearch (&path, plan->gone, plan->n_gone, sizeof *plan->gone,
+                               git_apply_name_order);
+    return at ? (size_t) (at - plan->gone) + 1 : 0;
+}
+
+/* The mode of PATH if the patch makes it, or 0. */
+static unsigned
+git_apply_made (const struct git_apply_plan *plan, const char *path)
+{
+    struct git_apply_file key = { .new_path = (char *) path };
+    const struct git_apply_file *at = &key, *const *found =
+        bsearch (&at, plan->made, plan->n_made, sizeof *plan->made, git_apply_made_order);
+    return found ? (*found)->mode : 0;
 }
 
 /* What a binary file becomes, which the ids of the patch tell where the
@@ -13378,7 +13432,7 @@ git_apply_full_path (git_context *ctx, const char *path, char *out, size_t size)
 /* Would nothing but folders be left in the folder PATH, called NAME in the
    repository, once the files a patch takes away are gone? */
 static int
-git_apply_clears (const struct git_apply_file *files, size_t n, const char *path, const char *name)
+git_apply_clears (const struct git_apply_plan *plan, const char *path, const char *name)
 {
     DIR *dir = opendir (path);
     if (!dir) return 0;
@@ -13390,11 +13444,85 @@ git_apply_clears (const struct git_apply_file *files, size_t n, const char *path
         clear = snprintf (below, sizeof below, "%s/%s", path, entry->d_name) < (int) sizeof below &&
                 snprintf (its, sizeof its, "%s/%s", name, entry->d_name) < (int) sizeof its &&
                 lstat (below, &st) == 0 &&
-                (S_ISDIR (st.st_mode) ? git_apply_clears (files, n, below, its)
-                                      : git_apply_gone (files, n, its));
+                (S_ISDIR (st.st_mode) ? git_apply_clears (plan, below, its)
+                                      : git_apply_gone (plan, its));
     }
     closedir (dir);
     return clear;
+}
+
+/* Is FULL there, without a link on the way to it? */
+static int
+git_apply_there (const char *full, struct stat *st)
+{
+    const char *name;
+    int parent = bgit_worktree_parent (full, 0, &name);
+    if (parent < 0) return 0;
+    int there = fstatat (parent, name, st, AT_SYMLINK_NOFOLLOW) == 0;
+    close (parent);
+    return there;
+}
+
+/* Say that NAME cannot be where a link is above it. */
+static int
+git_apply_beyond (const char *name)
+{
+    fflush (stdout);
+    fprintf (stderr, "error: affected file '%s' is beyond a symbolic link\n", name);
+    return 1;
+}
+
+/* Can the file NAME stand where it is to go, with nothing but folders above it
+   and nothing below it, once the whole patch is applied? Returns 0, or the
+   status after saying what is in the way. */
+static int
+git_apply_place (git_context *ctx, const struct git_apply_plan *plan,
+                 const struct git_state *state, const char *name, int with_index, int cached)
+{
+    char full[4096];
+    size_t len = strlen (name);
+    int on_disk = !cached, status = 0;
+    char *part = xmalloc (len + 2);     /* a name in the index can be of any length */
+    for (const char *slash = strchr (name, '/'); slash; slash = strchr (slash + 1, '/')) {
+        memcpy (part, name, slash - name);
+        part[slash - name] = '\0';
+        unsigned mode = git_apply_made (plan, part);
+        int gone = git_apply_gone (plan, part);
+        const bgit_index_entry *entry = mode || gone || !with_index
+            ? NULL : git_index_lookup (state->index, state->n_index, part);
+        if (entry) mode = entry->mode;
+        struct stat st;
+        if (!mode && on_disk) {
+            if (git_apply_full_path (ctx, part, full, sizeof full) < 0) {
+                status = git_fatal ("path too long: '%s'", name);
+                goto out;
+            }
+            if (lstat (full, &st) < 0) on_disk = 0;
+            else if (!S_ISDIR (st.st_mode)) {
+                on_disk = 0;
+                if (!gone) mode = S_ISLNK (st.st_mode) ? 0120000 : 0100644;
+            }
+        }
+        if (mode == 0120000) {
+            status = git_apply_beyond (name);
+            goto out;
+        }
+        if (mode) goto both;
+    }
+    if (with_index) {
+        strcpy (stpcpy (part, name), "/");
+        for (size_t at = git_index_place (state->index, state->n_index, part);
+             at < state->n_index && !strncmp (state->index[at].path, part, len + 1); at++)
+            if (!git_apply_gone (plan, state->index[at].path)) goto both;
+    }
+    goto out;
+both:
+    fflush (stdout);
+    fprintf (stderr, "error: '%s' appears as both a file and as a directory\n", name);
+    status = GIT_EXIT_FATAL;
+out:
+    free (part);
+    return status;
 }
 
 /* Take away a folder that holds nothing but folders. */
@@ -13412,29 +13540,49 @@ git_apply_empty_dir (const char *path)
     rmdir (path);
 }
 
+/* Make the empty folder a submodule stands for. */
+static int
+git_apply_folder (const char *full)
+{
+    const char *name;
+    int parent = bgit_worktree_parent (full, 1, &name);
+    int rc = parent < 0 || mkdirat (parent, name, 0777) < 0 ? -1 : 0;
+    if (rc) git_fatal ("cannot create directory at '%s': %s", full, strerror (errno));
+    if (parent >= 0) close (parent);
+    return rc;
+}
+
 /* Is there something in the way of a new file? Returns 0, or 1 with its
    complaint made. */
 static int
-git_apply_in_way (const struct git_apply_file *files, size_t n, const struct git_state *state,
-                  const char *full, const char *name, int cached)
+git_apply_in_way (const struct git_apply_plan *plan, const struct git_state *state,
+                  const char *full, const char *name, unsigned mode, int with_index, int cached)
 {
     struct stat st;
-    if (git_apply_gone (files, n, name)) return 0;
-    if (cached ? !git_index_lookup (state->index, state->n_index, name)
-               : lstat (full, &st) < 0 ||
-                 (S_ISDIR (st.st_mode) && git_apply_clears (files, n, full, name)))
+    int staged = with_index && git_index_lookup (state->index, state->n_index, name);
+    if (git_apply_gone (plan, name)) return 0;
+    if (!staged && (cached || !git_apply_there (full, &st) ||
+                    (S_ISDIR (st.st_mode) &&
+                     (mode == 0160000 || git_apply_clears (plan, full, name)))))
         return 0;
     fflush (stdout);
     fprintf (stderr, "error: %s: already exists in %s\n", name,
-             cached ? "index" : "working directory");
+             staged ? "index" : "working directory");
     return 1;
 }
 
-/* Take a file away, and the folders above it that are empty then. */
+/* Take a file away, or the folder of a submodule if it is empty, and the
+   folders above it that are empty then. */
 static int
-git_apply_remove (git_context *ctx, const char *name, char *full)
+git_apply_remove (const char *name, char *full, unsigned mode)
 {
-    if (bgit_worktree_unlink (full) < 0) return -1;
+    if (mode == 0160000) {
+        if (rmdir (full) < 0) {
+            fflush (stdout);
+            fprintf (stderr, "warning: unable to rmdir '%s': %s\n", name, strerror (errno));
+            return 0;
+        }
+    } else if (bgit_worktree_unlink (full) < 0) return -1;
     for (size_t left = strlen (name); left > 0; ) {
         char *slash = strrchr (full, '/');
         size_t part = strlen (slash);
@@ -13443,8 +13591,67 @@ git_apply_remove (git_context *ctx, const char *name, char *full)
         *slash = '\0';
         if (!left || rmdir (full) < 0) break;
     }
-    (void) ctx;
     return 0;
+}
+
+/* Settle the modes of a file that was found with the mode WAS: what the patch
+   takes for granted has to be of that type, and stay it. Returns 0, or 1 after
+   saying what is wrong. */
+static int
+git_apply_modes (struct git_apply_file *file, unsigned was)
+{
+    file->was_mode = was;
+    fflush (stdout);
+    if (!file->old_mode) file->old_mode = was;
+    if ((was ^ file->old_mode) & S_IFMT) {
+        fprintf (stderr, "error: %s: wrong type\n", file->old_path);
+        return 1;
+    }
+    if (was != file->old_mode)
+        fprintf (stderr, "warning: %s has type %o, expected %o\n", file->old_path, was,
+                 file->old_mode);
+    if (!file->new_mode) file->new_mode = file->old_mode;
+    if (!file->is_delete && (file->new_mode ^ file->old_mode) & S_IFMT) {
+        int moved = strcmp (file->old_path, file->new_path);
+        fprintf (stderr, "error: new mode (%o) of %s does not match old mode (%o)%s%s\n",
+                 file->new_mode, file->new_path, file->old_mode, moved ? " of " : "",
+                 moved ? file->old_path : "");
+        return 1;
+    }
+    /* A patch that names no other mode leaves it as it was. */
+    file->mode = file->new_mode != file->old_mode ? file->new_mode : was;
+    return 0;
+}
+
+/* The one line a submodule is in a patch. Without an index only the patch
+   itself says what it was. */
+static unsigned char *
+git_apply_submodule (const struct git_apply_file *file, const bgit_index_entry *entry, size_t *len)
+{
+    char id[41] = "";
+    const char *said = NULL;
+    if (entry) bgit_sha_to_hex (entry->sha, id);
+    for (size_t k = 0; !entry && file->n_hunks && k < file->hunks->n_lines && !said; k++)
+        if (*file->hunks->lines[k] == '-') said = file->hunks->lines[k] + 1;
+    if (!entry && !said) {
+        *len = 0;
+        return (unsigned char *) savestring ("");
+    }
+    char *line = xmalloc (said ? strlen (said) + 2 : 64);
+    if (said) sprintf (line, "%s\n", said);
+    else sprintf (line, "Subproject commit %s\n", id);
+    *len = strlen (line);
+    return (unsigned char *) line;
+}
+
+/* The commit in that line. Returns 0, or -1. */
+static int
+git_apply_commit_id (const char *text, unsigned char sha[20])
+{
+    char id[41];
+    if (strncmp (text, "Subproject commit ", 18)) return -1;
+    snprintf (id, sizeof id, "%s", text + 18);
+    return bgit_hex_to_sha (id, sha);
 }
 
 /* What --stat writes, which is not the shape git's diff writes: the name
@@ -13469,6 +13676,10 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
         const char *name = files[i].new_path ? files[i].new_path
                                              : files[i].old_path;
         snprintf (shown, sizeof shown, "%s", name ? name : "");
+        if (files[i].is_binary) {
+            printf (" %-*s |  Bin\n", (int) max_name, shown);
+            continue;
+        }
         size_t width = max_name + strlen (shown) > 70 ? 70 - max_name
                                                       : max_change;
         int add = (int) files[i].added, del = (int) files[i].removed;
@@ -13532,9 +13743,17 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
         for (int i = 0; i < n_names; i++) {
             unsigned char *data = NULL;
             size_t piece = 0;
-            if (bgit_slurp_file (names[i], &data, &piece) < 0) {
+            int fd = !strcmp (names[i], "-") ? STDIN_FILENO
+                                             : open (names[i], O_RDONLY | O_CLOEXEC);
+            int rc = fd < 0 ? -1 : bgit_slurp_fd (fd, &data, &piece);
+            if (rc < 0) {
+                fflush (stdout);
+                fprintf (stderr, "error: can't open patch '%s': %s\n", names[i], strerror (errno));
+            }
+            if (fd > STDIN_FILENO) close (fd);
+            if (rc < 0) {
                 free (text);
-                return git_fatal ("cannot open patch '%s'", names[i]);
+                return GIT_EXIT_FATAL;
             }
             char *grown = realloc (text, len + piece + 1);
             if (!grown) { free (text); free (data); return GIT_EXIT_FATAL; }
@@ -13546,17 +13765,32 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
         }
     }
 
+    /* Outside a repository a patch is applied to the files that are there. */
+    char given_dir[8];
+    int outside = 0;
+    if (!ctx->open && !bgit_env ("GIT_DIR", given_dir, sizeof given_dir)) {
+        bgit_repo here;
+        if (bgit_repo_discover (".", &here) == 0) bgit_repo_release (&here);
+        else outside = !*bgit_repo_refused;
+    }
+    if (outside && with_index) {
+        free (text);
+        fflush (stdout);
+        fprintf (stderr, "error: '%s' outside a repository\n", cached ? "--cached" : "--index");
+        return GIT_EXIT_FATAL;
+    }
+    if (!outside && git_context_open (ctx) != 0) { free (text); return GIT_EXIT_FATAL; }
     struct git_apply_file *files = NULL;
-    size_t n = 0;
+    size_t n = 0, left_out = 0;
     if (git_apply_parse (text ? text : "", len, strip, (stat_only || numstat || summary) && !apply && !check,
-                         &files, &n) < 0) {
+                         outside || git_apply_top ? "" : ctx->prefix, &files, &n, &left_out) < 0) {
         free (text);
         return GIT_EXIT_FATAL;
     }
     free (text);
-    if (!n) {
+    if (!n && !(left_out && (stat_only || numstat || summary))) {
         git_apply_release (files, n);
-        if (allow_empty) return 0;
+        if (allow_empty || left_out) return 0;
         fflush (stdout);
         fprintf (stderr, "error: No valid patches in input (allow with "
                          "\"--allow-empty\")\n");
@@ -13606,19 +13840,19 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             for (size_t i = 0; i < n; i++) {
                 const char *name = files[i].new_path ? files[i].new_path
                                                      : files[i].old_path;
-                printf ("%zu\t%zu\t%s\n", files[i].added, files[i].removed,
-                        name ? name : "");
+                if (files[i].is_binary) printf ("-\t-\t%s\n", name ? name : "");
+                else printf ("%zu\t%zu\t%s\n", files[i].added, files[i].removed,
+                             name ? name : "");
             }
         if (summary)
             for (size_t i = 0; i < n; i++) {
-                if (files[i].is_new)
-                    printf (" create mode %06o %s\n",
-                            files[i].new_mode ? files[i].new_mode : 0100644,
-                            files[i].new_path);
-                else if (files[i].is_delete)
-                    printf (" delete mode %06o %s\n",
-                            files[i].old_mode ? files[i].old_mode : 0100644,
-                            files[i].old_path);
+                if (files[i].is_new || files[i].is_delete) {
+                    unsigned mode = files[i].is_new ? files[i].new_mode : files[i].old_mode;
+                    char shown[16] = "";
+                    if (mode) snprintf (shown, sizeof shown, " mode %06o", mode);
+                    printf (" %s%s %s\n", files[i].is_new ? "create" : "delete", shown,
+                            files[i].is_new ? files[i].new_path : files[i].old_path);
+                }
                 else if (files[i].is_rename)
                     printf (" rename %s => %s (%d%%)\n", files[i].old_path,
                             files[i].new_path, files[i].score);
@@ -13638,10 +13872,10 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             return 0;
         }
     }
-    if (git_context_open (ctx) != 0) { git_apply_release (files, n); return GIT_EXIT_FATAL; }
     if (with_index) git_index_locks = 1;
     struct git_state state;
-    if (git_state_load (ctx, &state) < 0) {
+    memset (&state, 0, sizeof state);
+    if (!outside && git_state_load (ctx, &state) < 0) {
         git_apply_release (files, n);
         return GIT_EXIT_FATAL;
     }
@@ -13651,6 +13885,8 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
     char **results = calloc (n ? n : 1, sizeof *results);
     size_t *result_lens = calloc (n ? n : 1, sizeof *result_lens);
     int status = 0;
+    struct git_apply_plan plan;
+    git_apply_plan_make (&plan, files, n);
     if (!results || !result_lens) status = GIT_EXIT_FATAL;
     for (size_t i = 0; i < n && status != GIT_EXIT_FATAL; i++) {
         struct git_apply_file *file = &files[i];
@@ -13681,18 +13917,6 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 status = git_fatal ("path too long: '%s'", from);
                 break;
             }
-            /* A rename has two paths. Check both before reading its source
-               or publishing any earlier file from the patch. */
-            for (int side = 0; side < 2; side++) {
-                const char *name;
-                int parent = bgit_worktree_parent (side ? source : full, 0, &name);
-                if (parent >= 0) close (parent);
-                else if (errno != ENOENT) {
-                    status = git_fatal ("cannot access '%s' safely", side ? from : target);
-                    break;
-                }
-            }
-            if (status == GIT_EXIT_FATAL) break;
         }
         unsigned char *before = NULL;
         size_t before_len = 0;
@@ -13723,6 +13947,8 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                     status = 1;
                     continue;
                 }
+                if (!earlier->mode) { status = 1; continue; }   /* it did not work out */
+                if (git_apply_modes (file, earlier->mode)) { status = 1; continue; }
                 before_len = result_lens[at];
                 before = xmalloc (before_len + 1);
                 if (before_len) memcpy (before, results[at], before_len);
@@ -13737,13 +13963,10 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                     status = 1;
                     continue;
                 }
-                if (file->old_mode && entry->mode != file->old_mode) {
-                    fflush (stdout);
-                    fprintf (stderr, "warning: %s has type %o, expected %o\n", from,
-                             (unsigned) entry->mode, file->old_mode);
-                }
+                if (git_apply_modes (file, entry->mode)) { status = 1; continue; }
                 bgit_sha_to_hex (entry->sha, hex);
-                if (bgit_odb_read (&ctx->odb, hex, &type, &before,
+                if (entry->mode == 0160000) before = git_apply_submodule (file, entry, &before_len);
+                else if (bgit_odb_read (&ctx->odb, hex, &type, &before,
                                    &before_len) < 0) {
                     status = git_fatal ("cannot read %s", from);
                     break;
@@ -13764,8 +13987,8 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 if (with_index && !cached) {
                     const bgit_index_entry *staged =
                         git_index_lookup (state.index, state.n_index, from);
-                    if (!staged ||
-                        !bgit_worktree_matches (&ctx->odb, source, staged, &st)) {
+                    if (!staged || (staged->mode == 0160000 ? !S_ISDIR (st.st_mode)
+                                    : !bgit_worktree_matches (&ctx->odb, source, staged, &st))) {
                         fflush (stdout);
                         fprintf (stderr, "error: %s: does not %s index\n", from,
                                  staged ? "match" : "exist in");
@@ -13773,25 +13996,33 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                         continue;
                     }
                 }
-                if (!file->old_mode) file->was_mode = bgit_worktree_mode_over (&st, 0);
-                else {
-                    const bgit_index_entry *staged = bgit_no_filemode || bgit_no_symlinks
-                        ? git_index_lookup (state.index, state.n_index, from) : NULL;
-                    unsigned mode = bgit_worktree_mode_over (&st, staged ? staged->mode : 0);
-                    if (!staged && bgit_no_filemode && S_ISREG (st.st_mode) &&
-                        (file->old_mode & 0170000) == 0100000)
-                        mode = file->old_mode;
-                    file->was_mode = mode;
-                    if (mode != file->old_mode) {
-                        fflush (stdout);
-                        fprintf (stderr, "warning: %s has type %o, expected "
-                                         "%o\n", from, mode, file->old_mode);
-                    }
+                const bgit_index_entry *known =
+                    with_index || bgit_no_filemode || bgit_no_symlinks || S_ISDIR (st.st_mode)
+                    ? git_index_lookup (state.index, state.n_index, from) : NULL;
+                unsigned was = bgit_worktree_mode_over (&st, known ? known->mode : 0);
+                if (!known && bgit_no_filemode && S_ISREG (st.st_mode) && S_ISREG (file->old_mode))
+                    was = file->old_mode;
+                if (S_ISDIR (st.st_mode) &&
+                    (file->old_mode == 0160000 || (known && known->mode == 0160000) ||
+                     (!file->old_mode && git_apply_clears (&plan, source, from))))
+                    was = 0160000;
+                if (git_apply_modes (file, was)) { status = 1; continue; }
+                if (was == 0160000) {
+                    before = git_apply_submodule (file, with_index ? known : NULL, &before_len);
+                    goto have_it;
                 }
                 const char *source_name;
                 int parent = bgit_worktree_parent (source, 0, &source_name);
                 int fd = -1, read_rc = -1;
-                if (parent >= 0 && S_ISLNK (st.st_mode) && file->old_mode == 0120000) {
+                if (parent < 0 && (errno == ELOOP || errno == ENOTDIR)) {
+                    fflush (stdout);
+                    if (with_index) fprintf (stderr, "error: %s: does not match index\n", from);
+                    else fprintf (stderr, "error: reading from '%s' beyond a symbolic link\n"
+                                          "error: %s: patch does not apply\n", from, from);
+                    status = 1;
+                    continue;
+                }
+                if (parent >= 0 && S_ISLNK (st.st_mode)) {
                     before = xmalloc (4096);
                     ssize_t got = readlinkat (parent, source_name, (char *) before, 4096);
                     if (got >= 0 && got < 4096) {
@@ -13801,8 +14032,7 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 } else if (parent >= 0) {
                     fd = openat (parent, source_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
                     read_rc = fd < 0 ? -1 : bgit_slurp_fd (fd, &before, &before_len);
-                    if (!read_rc && bgit_convert_in && S_ISREG (st.st_mode) &&
-                        file->old_mode != 0120000)
+                    if (!read_rc && bgit_convert_in && S_ISREG (st.st_mode) && was != 0120000)
                         bgit_convert_in (source, 0, &before, &before_len);
                 }
                 if (parent >= 0) close (parent);
@@ -13815,9 +14045,21 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 }
             }
         }
+have_it:
+        if (file->is_new) {
+            file->mode = file->new_mode ? file->new_mode : 0100644;
+            if (S_ISDIR (file->mode)) {
+                fflush (stdout);
+                fprintf (stderr, "error: new mode (%o) of %s is that of a folder\n", file->mode,
+                         target);
+                status = 1;
+                continue;
+            }
+        }
         if ((file->is_new || (file->old_path && file->new_path &&
                               strcmp (file->old_path, file->new_path))) &&
-            git_apply_in_way (files, n, &state, full, target, cached)) {
+            git_apply_in_way (&plan, &state, full, target, file->mode, with_index, cached)) {
+            file->mode = 0;
             free (before);
             status = 1;
             continue;
@@ -13843,39 +14085,47 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             fprintf (stderr, "error: removal patch leaves file contents\n"
                              "error: %s: patch does not apply\n", from);
             status = 1;
+        } else if (!file->is_delete && file->mode == 0160000 && (with_index || file->n_hunks)) {
+            unsigned char sha[20];
+            if (git_apply_commit_id (results[i], sha) < 0) {
+                fflush (stdout);
+                fprintf (stderr, "error: corrupt patch for submodule %s\n", target);
+                status = GIT_EXIT_FATAL;
+            }
         }
+        if (status) file->mode = 0;
         free (before);
     }
+    /* With all of it known: a file does not go below another, or in the place
+       of a folder. */
+    for (size_t i = 0; i < n && !status; i++)
+        if (!files[i].is_delete && files[i].new_path)
+            status = git_apply_place (ctx, &plan, &state, files[i].new_path, with_index, cached);
 
     /* What goes away goes first: the names may be used again, as when two
        files change places. */
     for (size_t i = 0; !check && i < n && !status; i++) {
         const char *from = files[i].old_path;
         char source[4096];
+        struct stat st;
         if (!from || !(files[i].is_delete || files[i].is_rename)) continue;
+        /* One file may have been renamed to several names. */
+        char *done = &plan.done[git_apply_gone (&plan, from) - 1];
+        if (*done) continue;
+        *done = 1;
         if (!cached && (git_apply_full_path (ctx, from, source, sizeof source) < 0 ||
-                        git_apply_remove (ctx, from, source) < 0))
+                        (git_apply_there (source, &st) &&
+                         git_apply_remove (from, source, files[i].was_mode) < 0)))
             status = git_fatal ("cannot remove '%s'", from);
-        const bgit_index_entry *was = with_index
-            ? git_index_lookup (state.index, state.n_index, from) : NULL;
-        if (was) {
-            files[i].was_mode = was->mode;
-            bgit_index_remove_path (&state.index, &state.n_index, (char *) from);
-        }
+        if (with_index) bgit_index_remove_path (&state.index, &state.n_index, (char *) from);
     }
     if (!status && !check) {
         for (size_t i = 0; i < n && !status; i++) {
             struct git_apply_file *file = &files[i];
             if (file->is_delete) continue;
             const char *target = file->new_path ? file->new_path : file->old_path;
-            const char *from = file->old_path ? file->old_path : target;
             char full[4096];
-            const bgit_index_entry *was = with_index
-                ? git_index_lookup (state.index, state.n_index, from) : NULL;
-            /* A patch that names no other mode leaves it as it was. */
-            unsigned mode = was ? was->mode : file->was_mode ? file->was_mode : 0100644;
-            if (file->new_mode && (file->is_new || file->new_mode != file->old_mode))
-                mode = file->new_mode;
+            unsigned mode = file->mode;
             if (!cached) {
                 /* This path passed the planning checks. It is checked again,
                    so that no future caller can shorten it silently. */
@@ -13885,15 +14135,20 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 }
                 unsigned char *shown = NULL;
                 size_t shown_len = result_lens[i];
-                if (bgit_convert_out && mode != 0120000) {
+                if (bgit_convert_out && S_ISREG (mode)) {
                     shown = xmalloc (shown_len + 1);
                     memcpy (shown, results[i], shown_len);
                     bgit_convert_out (full, NULL, 0, &shown, &shown_len);
                 }
                 struct stat st;
-                if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) git_apply_empty_dir (full);
-                int wrote = bgit_checkout_write (full, shown ? shown : (unsigned char *) results[i],
+                int wrote = 0, folder = lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
+                if (mode == 0160000) {
+                    if (!folder) wrote = git_apply_folder (full);
+                } else {
+                    if (folder) git_apply_empty_dir (full);
+                    wrote = bgit_checkout_write (full, shown ? shown : (unsigned char *) results[i],
                                                  shown_len, mode);
+                }
                 free (shown);
                 if (wrote < 0) {
                     status = GIT_EXIT_FATAL;
@@ -13903,18 +14158,18 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             if (with_index) {
                 {
                     char sha[41];
-                    if (bgit_write_object (ctx->odb.object_dirs[0], "blob",
-                                           (const unsigned char *) results[i],
-                                           result_lens[i], 1, sha) < 0) {
-                        status = GIT_EXIT_FATAL;
-                        break;
-                    }
                     bgit_index_entry entry;
                     memset (&entry, 0, sizeof entry);
+                    if (mode == 0160000) git_apply_commit_id (results[i], entry.sha);
+                    else if (bgit_write_object (ctx->odb.object_dirs[0], "blob",
+                                                (const unsigned char *) results[i],
+                                                result_lens[i], 1, sha) < 0) {
+                        status = GIT_EXIT_FATAL;
+                        break;
+                    } else bgit_hex_to_sha (sha, entry.sha);
                     entry.path = strdup (target);
                     if (!entry.path) { status = GIT_EXIT_FATAL; break; }
                     entry.mode = mode;
-                    bgit_hex_to_sha (sha, entry.sha);
                     size_t plen = strlen (target);
                     entry.flags = (uint16_t) (plen > 0xFFF ? 0xFFF : plen);
                     if (!cached) {
@@ -13942,6 +14197,9 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
         for (size_t i = 0; i < n; i++) free (results[i]);
     free (results);
     free (result_lens);
+    free (plan.gone);
+    free (plan.done);
+    free (plan.made);
     git_state_release (&state);
     git_apply_release (files, n);
     return status;
