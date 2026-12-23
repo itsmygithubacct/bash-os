@@ -289,6 +289,16 @@ def main():
         good = word(now, inode(number, 28)) == (0 if status == 4 else 2) and now[at:at + 91] == b'x' * 90 + b'\0'
         check(f'{options}: a long link without a count of blocks', code == status and good and 'invalid' not in said, f'status {code}\n{said}')
 
+    # 12. it has only one block: a second one, or a block of pointers, is taken out of the map
+    for i, name in ((1, 'a second block'), (12, 'a block of pointers')):
+        now = bytearray(whole)
+        struct.pack_into('<I', now, inode(number, 40 + 4 * i), held)
+        write('p', now)
+        code, said = run('e2fsck -fy', 'p')
+        now = read('p')
+        good = now[inode(number, 44):inode(number, 100)] == bytes(56) and now[held * 1024:held * 1024 + 1024] == whole[held * 1024:held * 1024 + 1024]
+        check(f'a long link with {name}', code == 1 and good and 'causes symlink to be too big' in said and run('e2fsck -fn', 'p')[0] == 0, f'status {code}\n{said}')
+
     # 2. and 3. the path leads to another image while a question waits
     broken = bytearray(whole)
     struct.pack_into('<H', broken, inode(large, 26), 7)

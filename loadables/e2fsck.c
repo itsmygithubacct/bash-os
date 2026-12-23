@@ -1036,7 +1036,7 @@ struct ck_map
     int deep;                   /* the levels of the map */
     uint32_t number;
     unsigned char *inode;
-    int dir, regular, asked, clear, changed, stop, depth;
+    int dir, regular, link, asked, clear, changed, stop, depth;
     unsigned long wrong;
     uint64_t blocks, last, before;      /* clusters counted; one more than the last logical block */
     uint64_t values;                    /* clusters of attributes in inodes of their own */
@@ -1094,11 +1094,11 @@ ck_dir_blocks (const unsigned char *inode)
     return (uint32_t) (n > ck_fs.blocks ? ck_fs.blocks : n);
 }
 
-/* A block of a directory that would make it too large. 1: it has to go. */
+/* A block of a directory that would make it too large, or the second one of a symbolic link. 1: it has to go. */
 static int
 ck_dir_big (struct ck_map *m, uint64_t logical, uint64_t at)
 {
-    if (!m->dir || logical < ck_dir_most ())
+    if (m->link ? logical == 0 : !m->dir || logical < ck_dir_most ())
         return 0;
     if (!m->big)
     {
@@ -1106,7 +1106,8 @@ ck_dir_big (struct ck_map *m, uint64_t logical, uint64_t at)
         m->asked = 1;
         m->clear = m->big > 0;
     }
-    ck_say ("Block #%llu (%llu) causes directory to be too big.  %s.\n", (unsigned long long) logical + (xf_g32 (m->inode + 32) & 0x80000 ? 1 : 0), (unsigned long long) at, m->big > 0 ? "CLEARED" : "IGNORED");
+    ck_say ("Block #%llu (%llu) causes %s to be too big.  %s.\n", (unsigned long long) logical + (xf_g32 (m->inode + 32) & 0x80000 ? 1 : 0), (unsigned long long) at,
+            m->link ? "symlink" : "directory", m->big > 0 ? "CLEARED" : "IGNORED");
     return 1;
 }
 
@@ -1233,7 +1234,7 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
         xf_p32 (slot, 0);
         return 1;
     }
-    if (level == 0)
+    if (level == 0 || m->link)
     {
         if (ck_dir_big (m, logical, at))
         {
@@ -2591,6 +2592,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     }
     m.dir = mode == 0040000;
     m.regular = mode == 0100000;
+    m.link = mode == 0120000 && !(xf_g32 (inode + 32) & 0x80000);
     switch (mode)
     {
     case 0040000: ck_add_dir (number); ck_count.dirs++; break;
