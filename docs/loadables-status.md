@@ -49,11 +49,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **536 loadables** (513 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 536 full-catalog entries.
+Full catalog: **537 loadables** (514 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 537 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 288 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 289 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **288 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **289 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -61,9 +61,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 153 |
 | device | 231 |
-| server | 457 |
+| server | 458 |
 | desktop | 237 |
-| full | 536 |
+| full | 537 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -534,6 +534,7 @@ separate package. Fixture tests use a stand-in
 | [`rename.ul`](../loadables/rename.ul.c) | S F | [Parity](../tests/loadable-parity/regressions/rename.ul.json) | —; rename.ul (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`renice`](../loadables/renice.c) | D S F | [Parity](../tests/loadable-parity/regressions/renice.json); [limited](#scope-notes); [S](../tests/system-process-sanitize.sh) | renice; renice | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`reset`](../loadables/reset.c) | S F | [Parity](../tests/loadable-parity/regressions/reset.json) | reset; reset (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`resize2fs`](../loadables/resize2fs.c) | S F | [Parity](../tests/loadable-parity/regressions/resize2fs.json) | —; resize2fs (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rev`](../loadables/rev.c) | C D S T F | [Parity](../tests/rev-check.sh) | rev; rev | 75.272 / 40.518 / 142.930; [rev](#case-rev), 16 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`rgrep`](../loadables/rgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/rgrep.json) | —; rgrep (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rm`](../loadables/rm.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/rm.json) | rm; rm | 4.760 / 96.093 / 84.547; [rm](#case-rm), 146 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
