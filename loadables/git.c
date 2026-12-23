@@ -23034,11 +23034,11 @@ git_open_remote (const char *url, bgit_repo *repo, bgit_odb *odb)
 /* What the server side of this build can do. A client reads this first
    and asks only for what it names. */
 static int
-git_v2_advertise (void)
+git_v2_advertise (int unborn)
 {
     if (bgit_pkt_writef (1, "version 2\n") < 0 ||
         bgit_pkt_writef (1, "agent=%s\n", GIT_AGENT_STRING) < 0 ||
-        bgit_pkt_writef (1, "ls-refs\n") < 0 ||
+        bgit_pkt_writef (1, unborn ? "ls-refs=unborn\n" : "ls-refs\n") < 0 ||
         bgit_pkt_writef (1, "fetch\n") < 0 ||
         bgit_pkt_writef (1, "object-format=sha1\n") < 0 ||
         bgit_pkt_flush (1) < 0)
@@ -23087,12 +23087,19 @@ git_peel_fully (bgit_odb *odb, const char *sha, char out[41])
    asked for. */
 static int
 git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, char **prefixes,
-                size_t n_prefixes, int want_symrefs, int want_peeled)
+                size_t n_prefixes, int want_symrefs, int want_peeled,
+                int want_unborn)
 {
     char id[41];
     char *symref = NULL;
-    if (bgit_ref_resolve (repo, "HEAD", id, &symref) == 0 &&
-        git_v2_wanted ("HEAD", prefixes, n_prefixes)) {
+    int head = bgit_ref_resolve (repo, "HEAD", id, &symref);
+    if (head == 1 && want_unborn && want_symrefs && symref &&
+        git_v2_wanted ("HEAD", prefixes, n_prefixes) &&
+        bgit_pkt_writef (1, "unborn HEAD symref-target:%s\n", symref) < 0) {
+        free (symref);
+        return -1;
+    }
+    if (head == 0 && git_v2_wanted ("HEAD", prefixes, n_prefixes)) {
         if (want_symrefs && symref) {
             if (bgit_pkt_writef (1, "%s HEAD symref-target:%s\n", id, symref) < 0)
                 { free (symref); return -1; }
@@ -23126,7 +23133,7 @@ git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, char **prefixes,
 struct git_v2_request {
     char **prefixes;             /* ls-refs: which refs to list */
     size_t n_prefixes;
-    int symrefs, peel;
+    int symrefs, peel, unborn;
     char (*ids)[41];             /* fetch: wants first, then haves */
     size_t n_wants, n_haves;
     int done;
@@ -23285,8 +23292,12 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
     if (git_open_remote (dir, &repo, &odb) < 0)
         return git_fatal ("'%s' does not appear to be a git repository", dir);
 
+    bgit_config cfg;
+    bgit_config_load (&cfg, &repo, git_overrides, git_n_overrides);
+    const char *unborn = bgit_config_get (&cfg, "lsrefs.unborn");
     int status = 0;
-    if ((!stateless || advertise_only) && git_v2_advertise () < 0)
+    if ((!stateless || advertise_only) &&
+        git_v2_advertise (!unborn || !strcmp (unborn, "advertise")) < 0)
         status = GIT_EXIT_FATAL;
     if (!advertise_only && !status) {
         bgit_pkt_reader reader;
@@ -23318,6 +23329,8 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                 if (!strcmp (line, "include-tag")) request.include_tag = 1;
                 else if (!strcmp (line, "symrefs")) request.symrefs = 1;
                 else if (!strcmp (line, "peel")) request.peel = 1;
+                else if (!strcmp (line, "unborn"))
+                    request.unborn = !unborn || strcmp (unborn, "ignore");
                 else if (!strcmp (line, "done")) request.done = 1;
                 else if (!strncmp (line, "ref-prefix ", 11)) {
                     char **grown = realloc (request.prefixes,
@@ -23344,7 +23357,7 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
             if (!bad && !strcmp (command, "ls-refs"))
                 bad = git_v2_ls_refs (&repo, &odb, request.prefixes,
                                       request.n_prefixes, request.symrefs,
-                                      request.peel) < 0;
+                                      request.peel, request.unborn) < 0;
             else if (!bad && !strcmp (command, "fetch"))
                 bad = git_v2_fetch (&repo, &odb, &request) < 0;
             else if (!bad)
@@ -23356,6 +23369,7 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
             if (got == BGIT_PKT_EOF) break;
         }
     }
+    bgit_config_release (&cfg);
     bgit_odb_release (&odb);
     bgit_repo_release (&repo);
     return status;
@@ -23968,8 +23982,9 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
         git_conn_close (conn);
         return -1;
     }
-    int can = bgit_proto_cap (&caps, "ls-refs") != NULL &&
-              (!want_fetch || bgit_proto_cap (&caps, "fetch") != NULL);
+    const char *listing = bgit_proto_cap (&caps, "ls-refs");
+    conn->io.ask_unborn = want_fetch && listing && strstr (listing, "unborn");
+    int can = listing != NULL && (!want_fetch || bgit_proto_cap (&caps, "fetch") != NULL);
     bgit_proto_caps_release (&caps);
     if (!can) {
         git_fatal ("the far end cannot %s", want_fetch ? "send objects"
@@ -25928,11 +25943,15 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 
     /* What the far end's HEAD names is what gets checked out, unless a
        branch was asked for by name. */
-    char *head_ref = NULL;
+    char *head_ref = NULL, *far_head = NULL;
     char head_id[41] = "";
     for (size_t i = 0; i < n_refs; i++) {
         if (strcmp (refs[i].name, "HEAD")) continue;
-        if (refs[i].symref) head_ref = strdup (refs[i].symref);
+        if (refs[i].symref) {
+            head_ref = strdup (refs[i].symref);
+            if (!strncmp (refs[i].symref, "refs/heads/", 11))
+                far_head = strdup (refs[i].symref);
+        }
         memcpy (head_id, refs[i].id, 41);
         break;
     }
@@ -25951,9 +25970,31 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("Remote branch %s not found in upstream %s",
                                 wanted, remote_name);
     }
+    /* A HEAD without a commit names the branch the first commit is for; where
+       the far end does not say, it is the one a new repository begins with.
+       That one may exist over there all the same. */
+    char unborn[1024] = "";
+    if (!status && !*head_id && !wanted) {
+        char *begins = NULL;
+        if (!strncmp (conn.io.unborn, "refs/heads/", 11))
+            snprintf (unborn, sizeof unborn, "%s", conn.io.unborn);
+        else if (bgit_symref_read (&ctx->repo, "HEAD", &begins) == 0)
+            snprintf (unborn, sizeof unborn, "%s", begins);
+        free (begins);
+        for (size_t i = 0; i < n_heads; i++) {
+            if (strcmp (heads[i].name, unborn)) continue;
+            free (head_ref);
+            head_ref = strdup (unborn);
+            memcpy (head_id, heads[i].id, 41);
+            *unborn = '\0';
+            break;
+        }
+    }
+
     if (!status && *head_id && !bgit_odb_has (&ctx->odb, head_id))
         status = git_fatal ("remote did not send all necessary objects");
-    if (!status && !n_heads && !n_tags) {
+    int have_refs = n_heads || n_tags;
+    if (!status && !have_refs) {
         fflush (stdout);
         fprintf (stderr, "warning: You appear to have cloned an empty repository.\n");
     }
@@ -25986,10 +26027,11 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         char tracking[4096];
         char head_tracking[4096];
         snprintf (tracking, sizeof tracking, "refs/remotes/%s/%s", remote_name,
-                  branch);
+                  far_head ? far_head + 11 : branch);
         snprintf (head_tracking, sizeof head_tracking, "refs/remotes/%s/HEAD",
                   remote_name);
-        if (!bare && bgit_symref_write (&ctx->repo, head_tracking, tracking,
+        if (!bare && far_head &&
+            bgit_symref_write (&ctx->repo, head_tracking, tracking,
                                         message) < 0)
             status = GIT_EXIT_FATAL;
         snprintf (key, sizeof key, "branch.%s.remote", branch);
@@ -26029,12 +26071,27 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             }
         }
     }
+    if (!status && *unborn) {
+        const char *branch = unborn + 11;
+        if (bgit_symref_write (&ctx->repo, "HEAD", unborn, NULL) < 0)
+            status = GIT_EXIT_FATAL;
+        snprintf (key, sizeof key, "branch.%s.remote", branch);
+        if (!status && !bare && git_config_write (ctx, key, remote_name) < 0)
+            status = GIT_EXIT_FATAL;
+        snprintf (key, sizeof key, "branch.%s.merge", branch);
+        if (!status && !bare && git_config_write (ctx, key, unborn) < 0)
+            status = GIT_EXIT_FATAL;
+    }
     free (head_ref);
+    free (far_head);
     free (heads);
     bgit_refs_free (tags, n_tags);
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
     if (!status && !quiet) fprintf (stderr, "done.\n");
+    if (!status && *unborn && !bare && !no_checkout && have_refs)
+        fprintf (stderr, "warning: remote HEAD refers to nonexistent ref, "
+                         "unable to checkout\n");
     return status;
 }
 

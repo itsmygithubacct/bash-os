@@ -769,6 +769,16 @@
       "expected_status": 0,
       "stdout": "c2cd2173371caacbe6eefc6eabf86f3516963ad7\nrefused 128\nc2cd2173371caacbe6eefc6eabf86f3516963ad7 commit\trefs/heads/x\nc2cd2173371caacbe6eefc6eabf86f3516963ad7 commit\trefs/tags/t\nrefused 1\nc2cd2173371caacbe6eefc6eabf86f3516963ad7 commit\trefs/heads/x\nrefused 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "clone-empty-then-push",
+      "kind": "contract",
+      "purpose": "a clone of an empty repository knows its branch and upstream, so commit and push work; also with other branches there",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global init.defaultBranch master\ngit init -q --bare -b trunk far\nfor v in advertise ignore; do\n  git -C far config lsrefs.unborn $v\n  t clone far one; cat one/.git/HEAD; git -C one config --get-regexp '^branch' || :; rm -r one\ndone\ngit -C far config --unset lsrefs.unborn\nt clone -q far one; cd one\necho 1 > f; git add f; git commit -qm 1; t push -q; t status -sb; t pull; cd ..\ngit -C far for-each-ref\ngit -C far branch side trunk; git -C far symbolic-ref HEAD refs/heads/gone\nt clone -q far two; cat two/.git/HEAD; git -C two config --get-regexp '^branch'; git -C two for-each-ref --format='%(refname)'\ngit -C far symbolic-ref HEAD refs/heads/trunk\nt clone -q -b side far three; cat three/.git/HEAD three/.git/refs/remotes/origin/HEAD\nt clone -q -b nix far four",
+      "expected_status": 0,
+      "stdout": "$ git clone far one\nCloning into 'one'...\nwarning: You appear to have cloned an empty repository.\ndone.\nref: refs/heads/trunk\nbranch.trunk.remote origin\nbranch.trunk.merge refs/heads/trunk\n$ git clone far one\nCloning into 'one'...\nwarning: You appear to have cloned an empty repository.\ndone.\nref: refs/heads/master\nbranch.master.remote origin\nbranch.master.merge refs/heads/master\n$ git clone -q far one\nwarning: You appear to have cloned an empty repository.\n$ git push -q\n$ git status -sb\n## trunk...origin/trunk\n$ git pull\nAlready up to date.\n9f8a5a3509bd78db338b616b3de10ddd4a35014e commit\trefs/heads/trunk\n$ git clone -q far two\nwarning: remote HEAD refers to nonexistent ref, unable to checkout\nref: refs/heads/gone\nbranch.gone.remote origin\nbranch.gone.merge refs/heads/gone\nrefs/remotes/origin/side\nrefs/remotes/origin/trunk\n$ git clone -q -b side far three\nref: refs/heads/side\nref: refs/remotes/origin/trunk\n$ git clone -q -b nix far four\nfatal: Remote branch nix not found in upstream origin\n= 128\n",
+      "stderr": "empty"
     }
   ]
 }

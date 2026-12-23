@@ -590,6 +590,8 @@ bgit_proto_ls_refs (bgit_proto_io *io,
         return -1;
     if (want_peeled && bgit_proto_writef (io, "peel\n") < 0) return -1;
     if (want_symrefs && bgit_proto_writef (io, "symrefs\n") < 0) return -1;
+    *io->unborn = '\0';
+    if (io->ask_unborn && want_symrefs && bgit_proto_writef (io, "unborn\n") < 0) return -1;
     for (size_t i = 0; i < n_prefixes; i++)
         if (bgit_proto_writef (io, "ref-prefix %s\n", prefixes[i]) < 0)
             return -1;
@@ -607,6 +609,12 @@ bgit_proto_ls_refs (bgit_proto_io *io,
             return -1;
         }
         /* "<id> <name>[ symref-target:<ref>][ peeled:<id>]" */
+        if (io->ask_unborn && !strncmp (line, "unborn HEAD symref-target:", 26)) {
+            if (strlen (line + 26) < sizeof io->unborn)
+                strcpy (io->unborn, line + 26);
+            free (line);
+            continue;
+        }
         char *space = strchr (line, ' ');
         if (!space || space - line != 40) { free (line); continue; }
         if (n == cap) {
