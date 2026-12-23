@@ -8,8 +8,8 @@
  *          [skip=N] [seek=N]
  *          [cbs=N]
  *          [conv=notrunc,sync,noerror,swab,fsync,fdatasync,excl,nocreat,ucase,lcase,block,unblock,sparse,ascii,ebcdic,ibm]
- *          [iflag=fullblock,count_bytes,skip_bytes]
- *          [oflag=append,seek_bytes]
+ *          [iflag=fullblock,count_bytes,skip_bytes,OPEN]
+ *          [oflag=append,seek_bytes,OPEN]
  *          [status=none|noxfer|progress]
  *
  * v2 surface is a sbase/toybox-equivalent subset plus cbs= with
@@ -72,6 +72,19 @@
 /* oflag= */
 #define DDO_APPEND    (1<<0)
 #define DDO_SEEK_BYTES (1<<1)
+/* both: how the file is opened */
+#define DDF_DIRECTORY (1<<16)
+#define DDF_DSYNC     (1<<17)
+#define DDF_SYNC      (1<<18)
+#define DDF_NONBLOCK  (1<<19)
+#define DDF_NOATIME   (1<<20)
+#define DDF_NOCTTY    (1<<21)
+#define DDF_NOFOLLOW  (1<<22)
+#define DDF_CACHE     (1<<23)     /* direct, nocache: accepted, the cache is used */
+#define DD_OPEN_FLAGS \
+        { "directory", DDF_DIRECTORY }, { "dsync", DDF_DSYNC }, { "sync", DDF_SYNC }, \
+        { "nonblock", DDF_NONBLOCK }, { "noatime", DDF_NOATIME }, { "noctty", DDF_NOCTTY }, \
+        { "nofollow", DDF_NOFOLLOW }, { "direct", DDF_CACHE }, { "nocache", DDF_CACHE }
 /* status= */
 #define DDS_NONE      (1<<0)
 #define DDS_NOXFER    (1<<1)
@@ -423,6 +436,16 @@ dd_parse_flags (const char *spec, const dd_flag_entry *table, int *out,
     return 0;
 }
 
+/* The open(2) flags for iflag= or oflag= words. */
+static int
+dd_open_flags (int flags)
+{
+    return (flags & DDF_DIRECTORY ? O_DIRECTORY : 0) | (flags & DDF_DSYNC ? O_DSYNC : 0)
+           | (flags & DDF_SYNC ? O_SYNC : 0) | (flags & DDF_NONBLOCK ? O_NONBLOCK : 0)
+           | (flags & DDF_NOATIME ? O_NOATIME : 0) | (flags & DDF_NOCTTY ? O_NOCTTY : 0)
+           | (flags & DDF_NOFOLLOW ? O_NOFOLLOW : 0);
+}
+
 /* Repeatedly read until `want` bytes are filled or EOF/error. Used
    when iflag=fullblock — POSIX dd's default short-read on pipes is
    the canonical bashdd-fixes-everything use case. */
@@ -725,11 +748,13 @@ dd_builtin (WORD_LIST *list)
         { "fullblock", DDI_FULLBLOCK },
         { "count_bytes", DDI_COUNT_BYTES },
         { "skip_bytes",  DDI_SKIP_BYTES  },
+        DD_OPEN_FLAGS,
         { NULL, 0 }
     };
     static const dd_flag_entry oflag_tbl[] = {
         { "append", DDO_APPEND },
         { "seek_bytes", DDO_SEEK_BYTES },
+        DD_OPEN_FLAGS,
         { NULL, 0 }
     };
     static const dd_flag_entry status_tbl[] = {
@@ -740,6 +765,7 @@ dd_builtin (WORD_LIST *list)
     };
 
     /* Parse key=value operands. */
+    int ended = 0;
     for (WORD_LIST *l = list; l; l = l->next) {
         const char *arg = l->word->word;
         if (!strcmp (arg, "--help")) {
@@ -751,10 +777,12 @@ dd_builtin (WORD_LIST *list)
             puts ("dd 1.0 (bash-loadable)");
             return EXECUTION_SUCCESS;
         }
-        /* GNU dd: "--" before the first operand ends the options; other
+        /* GNU dd: the first "--" ends the options, wherever it stands; other
            words starting with '-' are unknown options. */
-        if (l == list && !strcmp (arg, "--"))
+        if (!ended && !strcmp (arg, "--")) {
+            ended = 1;
             continue;
+        }
         if (arg[0] == '-' && arg[1] && l == list) {
             bos_shim_bad_option (arg, arg[1], "dd");
             return EXECUTION_FAILURE;
@@ -851,7 +879,7 @@ dd_builtin (WORD_LIST *list)
     if (!input_owned) {
         ifd = STDIN_FILENO;
     } else {
-        ifd = open (iname, O_RDONLY | O_CLOEXEC);
+        ifd = open (iname, O_RDONLY | O_CLOEXEC | dd_open_flags (iflag));
         if (ifd < 0) {
             dd_file_error ("failed to open", iname, errno);
             return EXECUTION_FAILURE;
@@ -871,7 +899,7 @@ dd_builtin (WORD_LIST *list)
            Like GNU dd, seek_bytes below one obs block still opens truncated. */
         if (!(conv & DDC_NOTRUNC) && seek_bytes / obs == 0) flags |= O_TRUNC;
         if (oflag & DDO_APPEND) flags |= O_APPEND;
-        ofd = open (oname, flags | O_CLOEXEC, 0666);
+        ofd = open (oname, flags | O_CLOEXEC | dd_open_flags (oflag), 0666);
         if (ofd < 0) {
             dd_file_error ("failed to open", oname, errno);
             if (input_owned) close (ifd);
@@ -1277,8 +1305,10 @@ char *dd_doc[] = {
     "           [skip=N] [seek=N]",
     "           [conv=notrunc,sync,noerror,swab,fsync,fdatasync,excl,nocreat,",
     "                 ucase,lcase,block,unblock,sparse,ascii,ebcdic,ibm]",
-    "           [iflag=fullblock,count_bytes,skip_bytes]",
-    "           [oflag=append,seek_bytes]",
+    "           [iflag=fullblock,count_bytes,skip_bytes,OPEN]",
+    "           [oflag=append,seek_bytes,OPEN]",
+    "           OPEN: directory, dsync, sync, nonblock, noatime, noctty, nofollow;",
+    "           direct and nocache are accepted and change nothing",
     "           [status=none|noxfer|progress]",
     "    bashdd --help | --version",
     "",

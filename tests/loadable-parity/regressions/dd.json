@@ -85,7 +85,7 @@
       "requires": [
         "dd"
       ],
-      "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nprintf '%025d' 0 > f\ndd if=f of=o bs=10 2>&1 | head -n 2; wc -c < o\ndd if=f of=o2 ibs=7 obs=3 2>&1 | head -n 2\ndd if=f of=u conv=ucase ibs=7 obs=3 2>&1 | head -n 2; wc -c < u\ndd if=f bs=4 count=2 iflag=count_bytes status=none; echo\ne dd --bogus\ne dd -@\ne dd bs=x\ne dd foo\ne dd if=nosuch\ne dd count=-1\n",
+      "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nprintf '%025d' 0 > f\ndd if=f of=o bs=10 2>&1 | sed -n 1,2p; wc -c < o\ndd if=f of=o2 ibs=7 obs=3 2>&1 | sed -n 1,2p\ndd if=f of=u conv=ucase ibs=7 obs=3 2>&1 | sed -n 1,2p; wc -c < u\ndd if=f bs=4 count=2 iflag=count_bytes status=none; echo\ne dd --bogus\ne dd -@\ne dd bs=x\ne dd foo\ne dd if=nosuch\ne dd count=-1\n",
       "expected_status": 0,
       "stderr": "exact"
     },
@@ -112,6 +112,26 @@
         "dd",
         "grep"
       ]
+    },
+    {
+      "id": "open-flags",
+      "kind": "contract",
+      "purpose": "Words of iflag= and oflag= that say how a file is opened; a link refused with nofollow keeps its target.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\necho 1 > a; echo keep > b; ln -s b l; mkdir d\nq dd if=a of=l oflag=nofollow status=none; cat b\nq dd if=l iflag=nofollow of=c status=none; [[ -e c ]]; echo \"c: $?\"\nq dd if=a of=b oflag=directory status=none; cat b\nfor f in dsync sync nonblock noctty nocache append,sync; do q dd if=a of=n oflag=$f iflag=${f#append,} status=none; cat n; done\nq dd if=a of=n oflag=nolinks status=none 2>&1 | head -n 1\nexit 0",
+      "expected_status": 0,
+      "stdout": "dd: failed to open 'l': Too many levels of symbolic links\nrc=1\nkeep\ndd: failed to open 'l': Too many levels of symbolic links\nrc=1\nc: 1\ndd: failed to open 'b': Invalid argument\nrc=1\nkeep\nrc=0\n1\nrc=0\n1\nrc=0\n1\nrc=0\n1\nrc=0\n1\nrc=0\n1\ndd: invalid output flag: 'nolinks'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "double-dash",
+      "kind": "contract",
+      "purpose": "The first -- ends the options, before or after operands.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\necho 1 > a\nq dd -- if=a status=none\nq dd if=a -- status=none\nq dd if=a status=none --\nq dd -- if=a -- status=none\nexit 0",
+      "expected_status": 0,
+      "stdout": "1\nrc=0\n1\nrc=0\n1\nrc=0\ndd: unrecognized operand '--'\nTry 'dd --help' for more information.\nrc=1\n",
+      "stderr": "empty"
     }
   ]
 }
