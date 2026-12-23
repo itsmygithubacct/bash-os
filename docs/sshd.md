@@ -36,6 +36,13 @@ to use, as there. With `--auth-fail-max N` an address that had `N`
 connections with a refused login within `--auth-fail-window-sec` (60) is cut
 off for `--auth-fail-cooldown-sec` (300); a login starts the count again.
 
+## The agent of the client
+
+`AllowAgentForwarding yes` lets `ssh -A` offer the keys of the client's agent
+to the programs of a session. Without that line it does not, unlike OpenSSH,
+whose default is `yes`. While the session runs, everybody who can act as the
+account, or as root, can use those keys.
+
 ## Subsystem
 
 SFTP is not implicit. A client subsystem request is accepted only when a

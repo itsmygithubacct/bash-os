@@ -268,6 +268,33 @@ def addresses(binary):
         yield "after the time", good(), 0
 
 
+def agent(binary):
+    """ssh -A: the keys of the client's agent, with and without a terminal, for several programs at once."""
+    path = W / ("agent-new" if binary else "agent-ref")
+    daemon = subprocess.Popen(["ssh-agent", "-D", "-a", path], stdout=subprocess.DEVNULL)
+    while not path.exists():
+        time.sleep(.02)
+    subprocess.run(["ssh-add", "-q", W / "id"], env={"PATH": "/usr/bin:/bin", "SSH_AUTH_SOCK": path}, check=True)
+    ask = "[ -n \"$SSH_AUTH_SOCK\" ] || echo none; stat -c '%a %U' ${SSH_AUTH_SOCK%/*}; ssh-add -l | wc -l"
+    many = "for i in 1 2 3 4 5 6; do ssh-add -l > a$i & done; wait; cat a? | wc -l; rm a?"
+    # One connection that says nothing must not hold up the others.
+    held = "python3 -c 'import os, socket, subprocess as p; s = socket.socket(socket.AF_UNIX); s.connect(os.environ[\"SSH_AUTH_SOCK\"]); print(len(p.run([\"ssh-add\", \"-l\"], capture_output=True, timeout=5).stdout.splitlines()))'"
+    before = set(os.listdir("/tmp"))
+    try:
+        for config, want in ("AllowAgentForwarding yes", "700 tester\n1"), ("AllowAgentForwarding no", "none"):
+            with Server(binary, config) as server:
+                for terminal in [], ["-tt"]:
+                    go = lambda text, *o: server.ssh(text, *o, *terminal, "-A", "-o", f"IdentityAgent={path}")[1].replace("\r", "")
+                    yield f"{config} {terminal}", go(ask).startswith(want), True
+                    if config.endswith("yes"):
+                        yield f"six at once {terminal}", go(many), "6"
+                        yield f"one held {terminal}", go(held), "1"
+                yield "not asked for", server.ssh("echo [$SSH_AUTH_SOCK]")[1], "[]"
+        yield "nothing left behind", sorted(n for n in set(os.listdir("/tmp")) - before if "ssh" in n), []
+    finally:
+        daemon.kill()
+
+
 def host_keys(binary):
     """A key is made whole or not at all."""
     if not binary:
@@ -304,7 +331,7 @@ def stopping(binary):
     yield "servers that a TERM did not end", lost, 0
 
 
-CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses]
+CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, agent]
 
 
 def inner(binary):
