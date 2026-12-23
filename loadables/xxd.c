@@ -449,14 +449,14 @@ xx_skip_line (FILE *fi, int c)
     return c;
 }
 
-/* Puts the output at absolute position WANT: a seek when it can, else
-   zeros up to it. */
+/* Puts the output at position WANT, counted from where it stood when xxd
+   began: a seek when it can, else zeros up to it. */
 static int
 xx_move (FILE *fo, int seekable, long long *have, long long want)
 {
     if (seekable) {
         fflush (fo);
-        if (fseeko (fo, (off_t) want, SEEK_SET) == 0) { *have = want; return 0; }
+        if (fseeko (fo, (off_t) (want - *have), SEEK_CUR) == 0) { *have = want; return 0; }
     }
     if (want < *have) return -2;
     for (; *have < want; (*have)++) putc (0, fo);
@@ -469,10 +469,9 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
     int plain = x->kind == XX_PLAIN, bits = x->kind == XX_BITS;
     long cols = x->cols;
     long long base = x->seek_set ? (x->seek_end ? -x->seek : x->seek) : 0;
-    long long want = 0, have = seekable ? (long long) ftello (fo) : 0;
+    long long want = 0, have = 0;
     int c, d1 = -1, d2 = 0, d3, lead = 1, nbits = 0, acc = 0;
     long p = cols;
-    if (have < 0) have = 0;
     while ((c = getc (fi)) != EOF) {
         if (c == '\r') continue;
         if (plain && (c == ' ' || c == '\n' || c == '\t')) continue;
@@ -574,6 +573,8 @@ xxd_builtin (WORD_LIST *list)
         /* a regular file, named or as standard output, is patched by seeking */
         seekable = fstat (fileno (fo), &st) == 0 && S_ISREG (st.st_mode);
         rc = xx_revert (&x, fi, fo, seekable);
+        /* What is written next goes to the end, also after a patch before it. */
+        if (seekable && !rc) { fflush (fo); fseeko (fo, 0, SEEK_END); }
     } else {
         if (x.color < 0) x.color = isatty (fileno (fo));
         if (x.kind == XX_PLAIN || x.kind == XX_INCLUDE) x.color = 0;

@@ -346,6 +346,18 @@
    ],
    "expected_status": 0,
    "stderr": "nonempty"
+  },
+  {
+   "id": "revert-behind-earlier-output",
+   "kind": "parity",
+   "purpose": "Text that is already in the output file stays when xxd -r writes to it, and what follows goes to the end.",
+   "script": "{ echo first line; echo 68690a | xxd -r -p; } > a; cat a; { echo first line; printf '00000003: 6869 0a\\n' | xxd -r; echo after; } > b; od -An -c b; { echo first line; printf '00000005: 4142\\n00000001: 6869\\n' | xxd -r; } > c; od -An -c c; echo 0123456789 > d; printf '00000003: 6869\\n' | xxd -r - d; cat d; { printf '00000009: 6869\\n00000001: 6a6b\\n' | xxd -r; echo end; } 1<> d; cat d",
+   "requires": [
+    "xxd",
+    "od"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
   }
  ]
 }
