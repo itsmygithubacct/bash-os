@@ -69,6 +69,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nunset TERMINFO; export TERM=vt100\nu tabs -x; u tabs --help2; u tabs +mx; t tabs x; t tabs 1,x; t tabs -T nosuch; t tabs -T dumb; t tabs -T unknown; t tabs -T lpr\nrm -f o e\n"
+    },
+    {
+      "id": "order",
+      "kind": "parity",
+      "purpose": "Lists that do not rise, separators, and an empty TERM.",
+      "requires": [
+        "tabs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nu () { echo \"## $*\"; if \"$@\" < /dev/null > o 2>&1; then r=0; else r=$?; fi; grep -v \"^$\" o | sed \"s/^.*line [0-9]*: //;1q\"; rm -f o; echo \"rc=$r\"; }\nunset TERMINFO; export TERM=vt100\nfor a in 1,0,3 3,2,9 \"5 3 1\" \"5 3\" 1,5,5 1,+0 1,5,+0,9 \"-d 3,2,9\" \"-d -n 1,1,1\" , ,, \"-d 1, ,5\" 5, 0,1; do echo \"## $a\"; tabs $a > o 2> e && echo rc=0 || echo rc=$?; od -An -c < o; cat e; done\ntabs -dn \"1  5\" | od -An -c; TERM= t tabs; TERM= t tabs -n\nrm -f o e\n"
     }
   ]
 }

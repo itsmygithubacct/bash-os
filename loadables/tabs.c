@@ -54,9 +54,10 @@ tb_every (int n, int columns)
     return text;
 }
 
-/* The columns of a list, ended by 0, or NULL after a message. */
+/* The columns of a list, ended by 0, or NULL after a message. In a list that
+   does not rise *WRONG is set, after a message; only its end may go back. */
 static int *
-tb_stops (const char *list)
+tb_stops (const char *list, int *wrong)
 {
     size_t n = 0;
     int last = 0;
@@ -64,7 +65,7 @@ tb_stops (const char *list)
 
     for (const char *p = *list == ',' ? "" : list; *p; ) {
         int relative = 0;
-        long value = 0;
+        long value = 0, given;
         if (*p == ',' || isspace ((unsigned char) *p)) {
             p++;
             continue;
@@ -83,8 +84,13 @@ tb_stops (const char *list)
         for (; isdigit ((unsigned char) *p); p++)
             if (value < 1000000)
                 value = value * 10 + (*p - '0');
+        given = value;
         if (relative)
             value += last;
+        if (n && value <= last && p[strspn (p, ", \t\n")] && !*wrong) {
+            fprintf (stderr, "tabs: tab-stops are not in increasing order: %ld %d\n", given, last);
+            *wrong = 1;
+        }
         if (value > 1000000)
             value = 1000000;
         stops[n++] = last = (int) value;
@@ -133,17 +139,25 @@ tb_line_end (int plain)
     fputs (plain ? "\n" : "\r\n", stdout);
 }
 
+/* The first line of -d: the list with commas between the columns. */
+static void
+tb_title (const char *list, int plain)
+{
+    fputs ("tabs ", stdout);
+    for (const char *p = list; *p; ) {
+        size_t n = strcspn (p, ", \t\n"), gap = strspn (p + n, ", \t\n");
+        printf ("%.*s%s", (int) n, p, gap && p[n + gap] ? "," : "");
+        p += n + gap;
+    }
+    tb_line_end (plain);
+}
+
 static void
 tb_ruler (const int *stops, const char *list, int columns, int plain, int more)
 {
-    int used = (int) strlen (list);
-
     char *line = xmalloc ((size_t) columns + 1);
 
-    while (used > 0 && strchr (", ", list[used - 1]))
-        used--;
-    printf ("tabs %.*s", used, list);
-    tb_line_end (plain);
+    tb_title (list, plain);
     for (int i = 1; i <= columns; i++) {
         int tens = i / 10;
         putchar (i % 10 == 0 ? (tens < 10 ? '0' + tens : 'A' + (tens - 10) % 26)
@@ -185,7 +199,7 @@ tabs_builtin (WORD_LIST *list)
     SHELL_VAR *type = find_variable ("TERM");
     const char *term = type && exported_p (type) ? value_cell (type) : NULL;
     char *text = NULL, *every_name = NULL, *clear = NULL, *set = NULL;
-    int debug = 0, quiet = 0, margin = -1, columns = 80, every = 8, status = 0, shift = 0, layout_used = 0, dropped = 0;
+    int debug = 0, quiet = 0, margin = -1, columns = 80, every = 8, status = 0, shift = 0, layout_used = 0, dropped = 0, wrong = 0;
     int *stops = NULL;
     int32_t number = 0;
     struct winsize w;
@@ -265,7 +279,7 @@ tabs_builtin (WORD_LIST *list)
         }
     }
 
-    if (!term || !*term)
+    if (!term)
         term = "ansi+tabs";
     if (bt_compiled_lookup (term, "tbc", NULL, NULL, &clear, NULL) < 0) {
         fprintf (stderr, "'%s': unknown terminal type.\n", term);
@@ -292,7 +306,7 @@ tabs_builtin (WORD_LIST *list)
         status = 1;
         goto done;
     }
-    if (text && !*text) {
+    if (text && !text[strspn (text, ", \t\n")]) {
         free (text);
         text = NULL;
     }
@@ -313,9 +327,16 @@ tabs_builtin (WORD_LIST *list)
             sprintf (every_name, "%d", every);
         }
     }
-    stops = tb_stops (text);
+    stops = tb_stops (text, &wrong);
     if (!stops) {
         status = 1;
+        goto done;
+    }
+    if (wrong) {                        /* the old stops go nevertheless */
+        if (!quiet)
+            fputs (clear, stdout);
+        if (debug)
+            tb_title (text, quiet || !isatty (1));
         goto done;
     }
     if (!quiet) {

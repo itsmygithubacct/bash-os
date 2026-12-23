@@ -88,11 +88,6 @@ ts_mapping (const char *name, struct ts_options *o, const char *text)
         free (copy);
         return -1;
     }
-    if (!*type) {
-        fprintf (stderr, "%s: illegal -m option format: %s\n", name, text);
-        free (copy);
-        return -1;
-    }
     o->maps = xrealloc (o->maps, (o->nmaps + 1) * sizeof *o->maps);
     o->maps[o->nmaps].port = savestring (port);
     o->maps[o->nmaps++].type = savestring (type);
@@ -100,7 +95,8 @@ ts_mapping (const char *name, struct ts_options *o, const char *text)
     return 0;
 }
 
-/* Ask for a type. NULL at the end of the input. */
+/* Ask for a type. NULL at the end of the input, or after an interrupt, which
+   the caller handles when everything is put back. */
 static char *
 ts_ask (const char *preset)
 {
@@ -115,7 +111,8 @@ ts_ask (const char *preset)
             fputs ("Terminal type? ", stderr);
         fflush (stderr);
         while ((got = read (0, &c, 1)) > 0 || (got < 0 && errno == EINTR)) {
-            QUIT;
+            if (interrupt_state || terminating_signal)
+                return NULL;
             if (got < 0)
                 continue;
             if (c == '\n')
@@ -123,7 +120,8 @@ ts_ask (const char *preset)
             if (n < sizeof line - 1)
                 line[n++] = c;
         }
-        QUIT;
+        if (interrupt_state || terminating_signal)
+            return NULL;
         line[n] = '\0';
         if (got <= 0 && !n)
             return preset ? savestring (preset) : NULL;
@@ -223,13 +221,14 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
     }
     term = ts_type (name, o, operand);
     if (!term) {
-        fputc ('\n', stderr);
+        if (!interrupt_state && !terminating_signal)
+            fputc ('\n', stderr);
         status = 1;
         goto done;
     }
     if (o->name_only) {
         puts (term);
-        goto done;
+        goto told;
     }
     if (bt_compiled_lookup (term, "cols", NULL, &number, NULL, NULL) == 1 && number > 0 && number < 4096)
         columns = number;
@@ -270,17 +269,19 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
         }
         tcsetattr (fd, TCSADRAIN, &mode);
     }
-    if (o->termcap) {
-        fprintf (stderr, "%s: The -S option is not supported under terminfo.\n", name);
-        status = 1;
-        goto done;
-    }
     if (o->show)
         fprintf (stderr, "Terminal type is %s.\n", term);
     if (!o->quiet) {
         ts_report ("Erase", before.c_cc[VERASE], mode.c_cc[VERASE], 0177, term);
         ts_report ("Kill", before.c_cc[VKILL], mode.c_cc[VKILL], 025, term);
         ts_report ("Interrupt", before.c_cc[VINTR], mode.c_cc[VINTR], 03, term);
+    }
+told:
+    if (o->termcap) {
+        fflush (stdout);
+        fprintf (stderr, "%s: The -S option is not supported under terminfo.\n", name);
+        status = 1;
+        goto done;
     }
     if (o->shell) {
         const char *shell = get_string_value ("SHELL");
@@ -291,6 +292,8 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
             printf ("TERM=%s;\n", term);
     }
 done:
+    if (status)                         /* the terminal is as it was */
+        tcsetattr (fd, TCSADRAIN, &before);
     free (term);
     if (owned)
         close (fd);
@@ -397,6 +400,7 @@ bashos_tset (WORD_LIST *list, int reset)
     }
     free (o.maps);
     fflush (stderr);
+    QUIT;
     return status;
 }
 
