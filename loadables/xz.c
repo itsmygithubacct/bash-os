@@ -23,6 +23,7 @@
 #include <wctype.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "run-killable.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -1648,7 +1649,7 @@ static int xz_from_list(struct xz_job *j, struct xz_opt *o, struct xz_totals *t)
     return rc;
 }
 
-int xz_builtin(WORD_LIST *list)
+static int xz_command(WORD_LIST *list)
 {
     struct xz_opt o = { .preset = LZMA_PRESET_DEFAULT, .check = LZMA_CHECK_CRC64, .threads_auto = 1,
                         .mem_compress = UINT64_MAX, .mem_decompress = UINT64_MAX };
@@ -1716,6 +1717,13 @@ out:
     bos_getopt_free(&g);
     dispose_words(env);
     return rc;
+}
+
+/* ^C must not leave its descriptors and memory in an interactive shell. */
+int
+xz_builtin (WORD_LIST *list)
+{
+    return bos_interrupt_returns () ? bos_run_killable (xz_command, list, NULL) : xz_command (list);
 }
 
 char *xz_doc[] = {
