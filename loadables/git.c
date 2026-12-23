@@ -61,7 +61,9 @@ extern char **environ;
 #include "_git_index.h"
 #include "_git_merge.h"
 #include "_git_odb.h"
+#include "_git_idset.h"
 #include "_git_pack.h"
+#include "_git_packing.h"
 #include "_git_patch.h"
 #include "_git_xdiff.h"
 #include "_git_proto.h"
@@ -3706,13 +3708,17 @@ git_pickaxe_count (const struct git_log_filter *filter, const char *text,
         free (held);
         return count;
     }
+    if (!filter->ignore_case) {
+        const char *at = text, *end = text + len;
+        while ((at = memmem (at, (size_t) (end - at), needle, needle_len)))
+            count++, at += needle_len;
+        return count;
+    }
     for (size_t at = 0; at + needle_len <= len;) {
         size_t i = 0;
         while (i < needle_len &&
-               (filter->ignore_case
-                ? tolower ((unsigned char) text[at + i]) ==
-                  tolower ((unsigned char) needle[i])
-                : text[at + i] == needle[i]))
+               tolower ((unsigned char) text[at + i]) ==
+               tolower ((unsigned char) needle[i]))
             i++;
         if (i == needle_len) { count++; at += needle_len; }
         else at++;
@@ -3738,7 +3744,21 @@ struct git_walk {
     size_t n_slots;
     struct { char id[41]; long long date; } *pending;
     size_t n_pending, cap_pending;
+    size_t n_excluded;           /* this many of the first seen are left out */
+    int first_parent;
+    /* What git log -- PATH asks after, or none. */
+    const char *const *paths;
+    int n_paths;
 };
+
+static void
+git_walk_release (struct git_walk *walk)
+{
+    free (walk->seen);
+    free (walk->slots);
+    free (walk->pending);
+    memset (walk, 0, sizeof *walk);
+}
 
 static unsigned long
 git_sha_hash (const char *sha)
@@ -3754,28 +3774,27 @@ git_sha_hash (const char *sha)
 static long long
 git_commit_date (git_context *ctx, const char *sha)
 {
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (&ctx->odb, sha, &type, &data, &len) < 0) return 0;
-    long long when = 0;
-    const char *p = (const char *) data;
-    const char *end = p + len;
-    while (p < end) {
-        const char *nl = memchr (p, '\n', (size_t) (end - p));
-        size_t line = nl ? (size_t) (nl - p) : (size_t) (end - p);
-        if (!line) break;
-        if (line > 10 && !memcmp (p, "committer ", 10)) {
-            /* "committer Name <email> <seconds> <zone>" */
-            const char *gt = memchr (p, '>', line);
-            if (gt) when = strtoll (gt + 1, NULL, 10);
-            break;
-        }
-        if (!nl) break;
-        p = nl + 1;
+    unsigned char raw[20];
+    const bgit_commit_facts *facts =
+        bgit_hex_to_sha (sha, raw) < 0 ? NULL : bgit_commit_get (&ctx->odb, raw);
+    return facts ? facts->date : 0;
+}
+
+/* Which of the commits seen this is, or -1 when it is none of them. */
+static long
+git_walk_find (const struct git_walk *walk, const char *sha)
+{
+    if (!walk->slots) {
+        for (size_t i = 0; i < walk->n_seen; i++)
+            if (!strcmp (walk->seen[i], sha)) return (long) i;
+        return -1;
     }
-    free (data);
-    return when;
+    size_t mask = walk->n_slots - 1;
+    for (size_t slot = git_sha_hash (sha) & mask; walk->slots[slot];
+         slot = (slot + 1) & mask)
+        if (!strcmp (walk->seen[walk->slots[slot] - 1], sha))
+            return (long) (walk->slots[slot] - 1);
+    return -1;
 }
 
 /* 1 when this commit has been seen before, 0 when it is new (and is
@@ -3783,17 +3802,7 @@ git_commit_date (git_context *ctx, const char *sha)
 static int
 git_walk_seen (struct git_walk *walk, const char *sha)
 {
-    if (walk->slots) {
-        size_t mask = walk->n_slots - 1;
-        size_t slot = git_sha_hash (sha) & mask;
-        while (walk->slots[slot]) {
-            if (!strcmp (walk->seen[walk->slots[slot] - 1], sha)) return 1;
-            slot = (slot + 1) & mask;
-        }
-    } else
-        for (size_t i = 0; i < walk->n_seen; i++)
-            if (!strcmp (walk->seen[i], sha)) return 1;
-
+    if (git_walk_find (walk, sha) >= 0) return 1;
     if (walk->n_seen == walk->cap_seen) {
         size_t next = walk->cap_seen ? walk->cap_seen * 2 : 64;
         char (*grown)[41] = realloc (walk->seen, next * sizeof *grown);
@@ -4005,7 +4014,7 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
             char *dots = strstr (range, "..");
             *dots = '\0';
             if (n_excludes >= (int) (sizeof excludes / sizeof *excludes) ||
-                n_revs >= (int) (sizeof revs / sizeof *revs)) {
+                n_revs >= (int) (sizeof revs_named / sizeof *revs_named)) {
                 free (range);
                 return git_fatal ("too many revisions");
             }
@@ -4014,7 +4023,7 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
             rev_words[n_revs] = w;
             revs[n_revs++] = dots[2] ? dots + 2 : "HEAD";
         }
-        else if (n_revs < (int) (sizeof revs / sizeof *revs)) {
+        else if (n_revs < (int) (sizeof revs_named / sizeof *revs_named)) {
             rev_words[n_revs] = w;
             revs[n_revs++] = w;
         }
@@ -9132,6 +9141,11 @@ git_log_keeps (const struct git_log_filter *filter,
 
 /* Does the commit's own diff answer to -S or -G? A merge never does:
    git's diff for one is empty unless it is asked for another. */
+static int git_diff_paths (git_context *ctx, const char *before,
+                           const char *after, const char *const *paths,
+                           int n_paths, int enough, bgit_diff_entry **out,
+                           size_t *n_out);
+
 static int
 git_pickaxe_keeps (git_context *ctx, const struct git_log_filter *filter,
                    const struct git_commit *commit,
@@ -9145,8 +9159,14 @@ git_pickaxe_keeps (git_context *ctx, const struct git_log_filter *filter,
         before = parent_tree;
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
-    if (bgit_diff_trees (&ctx->odb, before, commit->tree, &entries, &n) < 0)
+    if (git_diff_paths (ctx, before, commit->tree, paths, n_paths, 0, &entries,
+                        &n) < 0)
         return 0;
+    /* A file that only moved has gained and lost nothing. */
+    if (bgit_detect_renames (&ctx->odb, &entries, &n) < 0) {
+        bgit_diff_free (entries, n);
+        return 0;
+    }
     regex_t compiled;
     int have_regex = 0;
     if (filter->diff_grep) {
@@ -9158,10 +9178,6 @@ git_pickaxe_keeps (git_context *ctx, const struct git_log_filter *filter,
     }
     int hit = 0;
     for (size_t i = 0; i < n && !hit; i++) {
-        if (n_paths && !git_path_named (entries[i].path, paths, n_paths) &&
-            (!entries[i].from || !git_path_named (entries[i].from, paths,
-                                                  n_paths)))
-            continue;
         unsigned char *old_data = NULL, *new_data = NULL;
         size_t old_len = 0, new_len = 0;
         enum bgit_type type;
@@ -9364,6 +9380,160 @@ git_decorations (git_context *ctx, const char *id, int full, char *out,
     git_decorations_with (ctx, id, full, ", ", " -> ", "tag: ", out, outsz);
 }
 
+/* The paths a command was given, as what a comparison is kept to. */
+struct git_paths_wanted {
+    const char *const *paths;
+    int n;
+};
+
+static int
+git_paths_want (void *context, const char *path, int is_dir)
+{
+    const struct git_paths_wanted *wanted = context;
+    if (!is_dir) return git_path_named (path, wanted->paths, wanted->n);
+    for (int i = 0; i < wanted->n; i++)
+        if (git_dir_may_hold (path, wanted->paths[i])) return 1;
+    return 0;
+}
+
+/* What differs between two trees, either of which may be NULL, in what the
+   paths name; with ENOUGH, no more than whether anything does. */
+static int
+git_diff_paths (git_context *ctx, const char *before, const char *after,
+                const char *const *paths, int n_paths, int enough,
+                bgit_diff_entry **out, size_t *n_out)
+{
+    struct git_paths_wanted wanted = { paths, n_paths };
+    bgit_diff_limits limits = { n_paths ? git_paths_want : NULL, &wanted,
+                                enough };
+    return bgit_diff_trees_in (&ctx->odb, before, after, &limits, out, n_out);
+}
+
+/* Is what the paths name different in the two? One that cannot be compared
+   is taken to be, so that it is looked at and not passed by. */
+static int
+git_paths_differ (git_context *ctx, const char *before, const char *after,
+                  const char *const *paths, int n_paths)
+{
+    bgit_diff_entry *entries = NULL;
+    size_t n = 0;
+    if (git_diff_paths (ctx, before, after, paths, n_paths, 1, &entries,
+                        &n) < 0)
+        return 1;
+    bgit_diff_free (entries, n);
+    return n > 0;
+}
+
+/* Set out from REVS, stepping over all that EXCLUDES reach. Returns 0, or -1
+   when one of them is no commit or there is no memory. */
+static int
+git_walk_start (git_context *ctx, struct git_walk *walk,
+                const char *const *revs, int n_revs,
+                const char *const *excludes, int n_excludes)
+{
+    /* What is excluded first, marking it seen; the main walk then steps over
+       all of it, however the two histories meet. */
+    for (int i = 0; i < n_excludes; i++) {
+        char id[41], commit[41];
+        if (git_resolve (ctx, excludes[i], id, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
+            git_walk_push (ctx, walk, commit) < 0)
+            return -1;
+    }
+    while (walk->n_pending) {
+        char current[41];
+        memcpy (current, walk->pending[--walk->n_pending].id, 41);
+        char parents[BGIT_MAX_PARENTS][41];
+        int count = bgit_commit_parents (&ctx->odb, current, parents,
+                                         BGIT_MAX_PARENTS);
+        for (int i = 0; i < count; i++)
+            if (git_walk_push (ctx, walk, parents[i]) < 0) return -1;
+    }
+    walk->n_excluded = walk->n_seen;
+
+    for (int i = 0; i < n_revs; i++) {
+        char id[41], commit[41];
+        if (git_resolve (ctx, revs[i], id, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
+            git_walk_push (ctx, walk, commit) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* Does the commit say anything about the paths, and which parents lead on?
+   A commit that has them as its parent has says nothing. A merge that has
+   them as one of its parents has came to be, as far as they go, by that one
+   alone: the others are not walked. */
+static int
+git_walk_simplify (git_context *ctx, const struct git_walk *walk,
+                   const char *id, char parents[][41], int *n)
+{
+    char tree[41], older[41];
+    if (bgit_commit_tree (&ctx->odb, id, tree) < 0) return 1;
+    if (!*n) return git_paths_differ (ctx, NULL, tree, walk->paths, walk->n_paths);
+    int kept = 0, kept_differ = 0, left_out_differ = 0;
+    for (int i = 0; i < *n; i++) {
+        /* A parent the range leaves out does not stand for the others. */
+        long seen = git_walk_find (walk, parents[i]);
+        int left_out = seen >= 0 && (size_t) seen < walk->n_excluded;
+        int differs = bgit_commit_tree (&ctx->odb, parents[i], older) < 0 ||
+                      git_paths_differ (ctx, older, tree, walk->paths,
+                                        walk->n_paths);
+        if (!differs && !left_out) {
+            if (i) memcpy (parents[0], parents[i], 41);
+            *n = 1;
+            return 0;
+        }
+        if (!left_out) kept++;
+        if (differs && left_out) left_out_differ = 1;
+        else if (differs) kept_differ = 1;
+    }
+    return kept ? kept_differ : left_out_differ;
+}
+
+/* The next commit, newest first by commit date. Returns 1 with its id, 0 when
+   there are no more, or -1. */
+static int
+git_walk_take (git_context *ctx, struct git_walk *walk, char out[41])
+{
+    while (walk->n_pending) {
+        size_t best = 0;
+        for (size_t i = 1; i < walk->n_pending; i++)
+            if (walk->pending[i].date > walk->pending[best].date) best = i;
+        memcpy (out, walk->pending[best].id, 41);
+        memmove (walk->pending + best, walk->pending + best + 1,
+                 (walk->n_pending - best - 1) * sizeof *walk->pending);
+        walk->n_pending--;
+
+        char parents[BGIT_MAX_PARENTS][41];
+        int count = bgit_commit_parents (&ctx->odb, out, parents,
+                                         BGIT_MAX_PARENTS);
+        if (walk->first_parent && count > 1) count = 1;
+        int says = !walk->n_paths || count < 0 ||
+                   git_walk_simplify (ctx, walk, out, parents, &count);
+        for (int i = 0; i < count; i++)
+            if (git_walk_push (ctx, walk, parents[i]) < 0) return -1;
+        if (says) return 1;
+    }
+    return 0;
+}
+
+/* One more id at the end of a list. */
+static int
+git_ids_add (char (**ids)[41], size_t *n, size_t *cap, const char *id)
+{
+    if (*n == *cap) {
+        size_t next = *cap ? *cap * 2 : 32;
+        char (*grown)[41] = realloc (*ids, next * sizeof *grown);
+        if (!grown) return -1;
+        *ids = grown;
+        *cap = next;
+    }
+    memcpy ((*ids)[(*n)++], id, 41);
+    return 0;
+}
+
 /* The commits reachable from REVS but not from EXCLUDES, newest first by
    commit date — which is what `git log A..B` asks for. */
 static int
@@ -9373,76 +9543,23 @@ git_collect_commits (git_context *ctx, const char *const *revs, int n_revs,
 {
     struct git_walk walk;
     memset (&walk, 0, sizeof walk);
-    char (*ordered)[41] = NULL;
+    walk.first_parent = first_parent;
+    char (*ordered)[41] = NULL, id[41];
     size_t n = 0, cap = 0;
-
-    /* Walk what is excluded first, marking it seen; the main walk then
-       steps over all of it, however the two histories meet. */
-    for (int i = 0; i < n_excludes; i++) {
-        char id[41], commit[41];
-        if (git_resolve (ctx, excludes[i], id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) {
-            free (walk.seen); free (walk.slots); free (walk.pending);
-            return -1;
-        }
-        if (git_walk_push (ctx, &walk, commit) < 0) goto fail;
+    int rc = git_walk_start (ctx, &walk, revs, n_revs, excludes, n_excludes);
+    while (!rc && (limit < 0 || (long) n < limit)) {
+        int got = git_walk_take (ctx, &walk, id);
+        if (!got) break;
+        if (got < 0 || git_ids_add (&ordered, &n, &cap, id) < 0) rc = -1;
     }
-    while (walk.n_pending) {
-        char current[41];
-        memcpy (current, walk.pending[--walk.n_pending].id, 41);
-        char parents[BGIT_MAX_PARENTS][41];
-        int count = bgit_commit_parents (&ctx->odb, current, parents,
-                                         BGIT_MAX_PARENTS);
-        for (int i = 0; i < count; i++)
-            if (git_walk_push (ctx, &walk, parents[i]) < 0) goto fail;
+    git_walk_release (&walk);
+    if (rc < 0) {
+        free (ordered);
+        return -1;
     }
-
-    for (int i = 0; i < n_revs; i++) {
-        char id[41], commit[41];
-        if (git_resolve (ctx, revs[i], id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) {
-            free (walk.seen); free (walk.slots); free (walk.pending); free (ordered);
-            return -1;
-        }
-        if (git_walk_push (ctx, &walk, commit) < 0) goto fail;
-    }
-    while (walk.n_pending) {
-        size_t best = 0;
-        for (size_t i = 1; i < walk.n_pending; i++)
-            if (walk.pending[i].date > walk.pending[best].date) best = i;
-        char current[41];
-        memcpy (current, walk.pending[best].id, 41);
-        memmove (walk.pending + best, walk.pending + best + 1,
-                 (walk.n_pending - best - 1) * sizeof *walk.pending);
-        walk.n_pending--;
-
-        if (limit >= 0 && (long) n >= limit) break;
-        if (n == cap) {
-            size_t next = cap ? cap * 2 : 32;
-            char (*grown)[41] = realloc (ordered, next * sizeof *grown);
-            if (!grown) goto fail;
-            ordered = grown;
-            cap = next;
-        }
-        memcpy (ordered[n++], current, 41);
-
-        char parents[BGIT_MAX_PARENTS][41];
-        int count = bgit_commit_parents (&ctx->odb, current, parents,
-                                         BGIT_MAX_PARENTS);
-        if (first_parent && count > 1) count = 1;
-        for (int i = 0; i < count; i++)
-            if (git_walk_push (ctx, &walk, parents[i]) < 0) goto fail;
-    }
-    free (walk.seen); free (walk.slots);
-    free (walk.pending);
     *out = ordered;
     *n_out = n;
     return 0;
-fail:
-    free (walk.seen); free (walk.slots);
-    free (walk.pending);
-    free (ordered);
-    return -1;
 }
 
 /* Leave out the changes --diff-filter does not ask for. */
@@ -9502,23 +9619,8 @@ git_commit_changes (git_context *ctx, const struct git_commit *commit,
     if (commit->n_parents &&
         bgit_commit_tree (&ctx->odb, commit->parents[0], parent_tree) < 0)
         return -1;
-    bgit_diff_entry *entries = NULL;
-    size_t n = 0;
-    if (bgit_diff_trees (&ctx->odb, commit->n_parents ? parent_tree : NULL,
-                         commit->tree, &entries, &n) < 0)
-        return -1;
-    if (n_paths) {
-        size_t kept = 0;
-        for (size_t i = 0; i < n; i++) {
-            int matched = git_path_named (entries[i].path, paths, n_paths);
-            if (matched) entries[kept++] = entries[i];
-            else { free (entries[i].path); free (entries[i].from); }
-        }
-        n = kept;
-    }
-    *out = entries;
-    *n_out = n;
-    return 0;
+    return git_diff_paths (ctx, commit->n_parents ? parent_tree : NULL,
+                           commit->tree, paths, n_paths, 0, out, n_out);
 }
 
 static int
@@ -9551,12 +9653,12 @@ static int
 git_commit_touches (git_context *ctx, const struct git_commit *commit,
                     const char *const *paths, int n_paths)
 {
-    bgit_diff_entry *entries = NULL;
-    size_t n = 0;
-    if (git_commit_changes (ctx, commit, paths, n_paths, &entries, &n) < 0)
+    char parent_tree[41] = "";
+    if (commit->n_parents &&
+        bgit_commit_tree (&ctx->odb, commit->parents[0], parent_tree) < 0)
         return 1;
-    bgit_diff_free (entries, n);
-    return n > 0;
+    return git_paths_differ (ctx, commit->n_parents ? parent_tree : NULL,
+                             commit->tree, paths, n_paths);
 }
 
 /* Is anything left of the commit's change for --diff-filter to show? */
@@ -10229,7 +10331,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
     }
 
     char (*ordered)[41] = NULL;
-    size_t n = 0;
+    size_t n = 0, cap_ordered = 0;
     /* With a pathspec the limit counts what is shown, not what is walked. */
     /* git's log looks at no changes when all it has is a filter that only
        leaves kinds out and nothing to print them in, and so shows nothing. */
@@ -10242,9 +10344,19 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
     /* What is skipped still has to be walked, so the walk's own limit makes
        room for it. */
     long walk_limit = sifting || limit < 0 ? -1 : limit + skip;
-    int rc = git_collect_commits (ctx, starts, n_starts, excludes, n_excludes,
-                                  first_parent, walk_limit, &ordered, &n);
-    if (rc < 0) {
+    /* The commits are found as they are wanted, so that the first ones are
+       shown before the whole history has been read. */
+    struct git_walk walk;
+    memset (&walk, 0, sizeof walk);
+    walk.first_parent = first_parent;
+    if (!follow) {
+        walk.paths = paths;
+        walk.n_paths = n_paths;
+    }
+    int walking = 1;
+    if (git_walk_start (ctx, &walk, starts, n_starts, excludes,
+                        n_excludes) < 0) {
+        git_walk_release (&walk);
         int fatal = git_log_start_trouble (ctx, starts, start_words, n_starts,
                                            excludes, exclude_words, n_excludes);
         free (starts);
@@ -10278,7 +10390,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
        skipping waits for the loop. */
     size_t from = 0;
     if (!sifting) {
-        from = (size_t) skip < n ? (size_t) skip : n;
+        from = skip > 0 ? (size_t) skip : 0;
         skip = 0;
     }
     /* Oldest first, --skip and a limit still count from the newest: so the
@@ -10286,6 +10398,19 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
     int selecting = reverse && sifting && !follow && (skip > 0 || limit >= 0);
     size_t n_selected = 0;
     for (size_t k = 0; ; k++) {
+        /* From the oldest on, all of them have to be known first. */
+        while (walking && (reverse || k + from >= n)) {
+            char found[41];
+            int got = walk_limit >= 0 && (long) n >= walk_limit
+                      ? 0 : git_walk_take (ctx, &walk, found);
+            if (got > 0) got = git_ids_add (&ordered, &n, &cap_ordered, found);
+            else walking = 0;
+            if (got < 0) {
+                git_walk_release (&walk);
+                free (ordered);
+                return GIT_EXIT_FATAL;
+            }
+        }
         if (selecting && (k >= n || (limit >= 0 && (long) n_selected >= limit))) {
             n = n_selected;
             selecting = 0;
@@ -10319,7 +10444,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
                 n_against = 2;
             }
         }
-        if (n_paths && !git_commit_touches (ctx, &commit, against, n_against)) {
+        if (follow && !git_commit_touches (ctx, &commit, against, n_against)) {
             git_commit_release (&commit);
             free (renamed);
             continue;
@@ -10403,6 +10528,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         }
         git_commit_release (&commit);
     }
+    git_walk_release (&walk);
     free (ordered);
     return git_check_complained ? 2 : 0;
 }
@@ -14664,14 +14790,38 @@ git_cmd_cherry (git_context *ctx, WORD_LIST *args)
 
 /* ---- blame ------------------------------------------------------------- */
 
-/* Where one line of the file is thought to have come from, until a commit
-   is found that changed it. */
-struct git_blame_line {
-    char commit[41];     /* the commit still suspected of it */
-    char *path;          /* what the file was called there */
-    long at;             /* which line of that commit's file it is */
-    int settled;         /* the suspect changed it: the answer */
-    int boundary;        /* and had nothing before it, as git's ^ says */
+/* A run of lines of the file being blamed, and where in a suspect's own copy
+   it stands. */
+struct git_blame_run {
+    long at;                     /* the first of them there */
+    long final;                  /* and in the file that was asked about */
+    long n;
+};
+
+/* A commit under suspicion, with what the file was called in it. */
+struct git_blame_suspect {
+    char commit[41];
+    char *path;
+    char blob[41];               /* the copy's id; empty for the working tree */
+    long long date;
+    int done;                    /* it has been looked into */
+    int boundary;                /* it had nothing before it, as git's ^ says */
+    int loaded;
+    unsigned char *data;
+    bgit_xdiff_file file;        /* the copy, cut into lines */
+    struct git_blame_run *runs;  /* what is held against it, in its order */
+    size_t n_runs, cap_runs;
+    /* What it says about itself, once that has been read. */
+    int told;
+    char shown[64], who[1024], when[128];
+};
+
+struct git_blame {
+    git_context *ctx;
+    int ignore_ws;
+    struct git_blame_suspect *suspects;
+    size_t n, cap;
+    size_t *whose;               /* by line: the suspect it is, plus one */
 };
 
 /* The id git shows for a line that is in the working tree and in no commit,
@@ -14698,77 +14848,6 @@ git_blame_known (git_context *ctx, const char *commit, const char *path)
     return found;
 }
 
-/* The lines of a file, without their newlines. */
-struct git_blame_text {
-    char **line;
-    size_t n, cap;
-    int missing_newline;
-};
-
-static int
-git_blame_split (const char *text, size_t len, struct git_blame_text *out)
-{
-    memset (out, 0, sizeof *out);
-    for (size_t at = 0; at < len;) {
-        const char *nl = memchr (text + at, '\n', len - at);
-        size_t line_len = nl ? (size_t) (nl - (text + at)) : len - at;
-        if (out->n == out->cap) {
-            size_t next = out->cap ? out->cap * 2 : 64;
-            char **grown = realloc (out->line, next * sizeof *grown);
-            if (!grown) return -1;
-            out->line = grown;
-            out->cap = next;
-        }
-        out->line[out->n] = malloc (line_len + 1);
-        if (!out->line[out->n]) return -1;
-        memcpy (out->line[out->n], text + at, line_len);
-        out->line[out->n][line_len] = '\0';
-        out->n++;
-        if (!nl) { out->missing_newline = 1; break; }
-        at += line_len + 1;
-    }
-    return 0;
-}
-
-static void
-git_blame_text_release (struct git_blame_text *lines)
-{
-    for (size_t i = 0; i < lines->n; i++) free (lines->line[i]);
-    free (lines->line);
-}
-
-/* The copy of a path one commit holds, split into lines — or the working
-   tree's own copy, which is where a blame with no revision named begins.
-   Returns 0, or -1 when there is no such path. */
-static int
-git_blame_content (git_context *ctx, const char *commit, const char *path,
-                   struct git_blame_text *out)
-{
-    if (!strcmp (commit, GIT_BLAME_WORKTREE)) {
-        char *data = NULL;
-        size_t len = 0;
-        if (bgit_read_worktree_file (&ctx->repo, path, &data, &len) < 0)
-            return -1;
-        int rc = git_blame_split (data, len, out);
-        free (data);
-        return rc;
-    }
-    char spec[8192];
-    if ((size_t) snprintf (spec, sizeof spec, "%s:%s", commit, path) >=
-        sizeof spec)
-        return -1;
-    char id[41];
-    if (bgit_rev_parse (&ctx->repo, &ctx->odb, spec, id, NULL) < 0) return -1;
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0) return -1;
-    if (type != BGIT_BLOB) { free (data); return -1; }
-    int rc = git_blame_split ((const char *) data, len, out);
-    free (data);
-    return rc;
-}
-
 /* What the path was called in the parent, when the change that made this
    commit renamed it. The caller frees the result. */
 static char *
@@ -14781,7 +14860,22 @@ git_blame_renamed_from (git_context *ctx, const char *parent,
         return NULL;
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
-    if (bgit_diff_trees (&ctx->odb, old_tree, new_tree, &entries, &n) < 0)
+    /* Only a commit that brought the path can have renamed something to it,
+       and whether it did takes no more than a look at the path. */
+    char exact[4096 + 4];
+    if ((size_t) snprintf (exact, sizeof exact, "%c+l-%s", GIT_SPEC_MAGIC,
+                           path) >= sizeof exact)
+        return NULL;
+    const char *only = exact;
+    if (git_diff_paths (ctx, old_tree, new_tree, &only, 1, 0, &entries, &n) < 0)
+        return NULL;
+    int brought = 0;
+    for (size_t i = 0; i < n; i++)
+        if (entries[i].status == 'A' && !strcmp (entries[i].path, path))
+            brought = 1;
+    bgit_diff_free (entries, n);
+    if (!brought ||
+        bgit_diff_trees (&ctx->odb, old_tree, new_tree, &entries, &n) < 0)
         return NULL;
     struct git_diff_format format;
     git_diff_format_init (&format);
@@ -14796,79 +14890,384 @@ git_blame_renamed_from (git_context *ctx, const char *parent,
     return from;
 }
 
-/* Lines that the parent has in the same shape pass to it; the rest stay
-   with the commit under suspicion. Returns 1 when the parent had the file
-   at all. */
-static int
-git_blame_pass (git_context *ctx, struct git_blame_line *lines, size_t n_lines,
-                const char *commit, const char *path, const char *parent,
-                const struct git_blame_text *now, int ignore_ws)
+/* The suspect for a path in a commit, made when there is none yet that is still
+   to be looked into. Returns its number, or -1. Moves the list. */
+static long
+git_blame_suspect (struct git_blame *blame, const char *commit,
+                   const char *path, const char *blob)
 {
-    char *from = NULL;
-    struct git_blame_text before;
-    if (git_blame_content (ctx, parent, path, &before) < 0) {
-        from = git_blame_renamed_from (ctx, parent, commit, path);
-        if (!from) return 0;
-        if (git_blame_content (ctx, parent, from, &before) < 0) {
-            free (from);
+    for (size_t i = blame->n; i-- > 0;) {
+        struct git_blame_suspect *one = &blame->suspects[i];
+        if (!one->done && !strcmp (one->commit, commit) &&
+            !strcmp (one->path, path))
+            return (long) i;
+    }
+    if (blame->n == blame->cap) {
+        size_t next = blame->cap ? blame->cap * 2 : 32;
+        struct git_blame_suspect *grown = realloc (blame->suspects,
+                                                   next * sizeof *grown);
+        if (!grown) return -1;
+        blame->suspects = grown;
+        blame->cap = next;
+    }
+    struct git_blame_suspect *made = &blame->suspects[blame->n];
+    memset (made, 0, sizeof *made);
+    memcpy (made->commit, commit, 41);
+    snprintf (made->blob, sizeof made->blob, "%s", blob);
+    made->path = strdup (path);
+    if (!made->path) return -1;
+    made->date = strcmp (commit, GIT_BLAME_WORKTREE)
+                 ? git_commit_date (blame->ctx, commit) : (long long) 1 << 62;
+    return (long) blame->n++;
+}
+
+/* Have a suspect's copy in hand, cut into lines. */
+static int
+git_blame_load (struct git_blame *blame, struct git_blame_suspect *one)
+{
+    if (one->loaded) return 0;
+    size_t len = 0;
+    if (!*one->blob) {
+        char *data = NULL;
+        if (bgit_read_worktree_file (&blame->ctx->repo, one->path, &data,
+                                     &len) < 0)
+            return -1;
+        one->data = (unsigned char *) data;
+    } else {
+        enum bgit_type type;
+        if (bgit_odb_read (&blame->ctx->odb, one->blob, &type, &one->data,
+                           &len) < 0)
+            return -1;
+        if (type != BGIT_BLOB) {
+            free (one->data);
+            one->data = NULL;
+            return -1;
+        }
+    }
+    if (bgit_xdiff_load_lines (&one->file, (const char *) one->data, len) < 0) {
+        free (one->data);
+        one->data = NULL;
+        return -1;
+    }
+    one->loaded = 1;
+    return 0;
+}
+
+static void
+git_blame_unload (struct git_blame_suspect *one)
+{
+    if (!one->loaded) return;
+    bgit_xdiff_release (&one->file);
+    free (one->data);
+    one->data = NULL;
+    one->loaded = 0;
+}
+
+/* Hold N more lines against a suspect. Runs that carry on from each other in
+   both files are one. */
+static int
+git_blame_hold (struct git_blame_suspect *one, long at, long final, long n)
+{
+    if (one->n_runs) {
+        struct git_blame_run *last = &one->runs[one->n_runs - 1];
+        if (last->at + last->n == at && last->final + last->n == final) {
+            last->n += n;
             return 0;
         }
     }
-    /* The two versions, line by line. */
-    char *old_text = NULL, *new_text = NULL;
-    size_t old_len = 0, new_len = 0;
-    FILE *builder = open_memstream (&old_text, &old_len);
-    if (builder) {
-        for (size_t i = 0; i < before.n; i++)
-            fprintf (builder, "%s\n", before.line[i]);
-        fclose (builder);
+    if (one->n_runs == one->cap_runs) {
+        size_t next = one->cap_runs ? one->cap_runs * 2 : 16;
+        struct git_blame_run *grown = realloc (one->runs, next * sizeof *grown);
+        if (!grown) return -1;
+        one->runs = grown;
+        one->cap_runs = next;
     }
-    builder = open_memstream (&new_text, &new_len);
-    if (builder) {
-        for (size_t i = 0; i < now->n; i++)
-            fprintf (builder, "%s\n", now->line[i]);
-        fclose (builder);
-    }
-    bgit_xdiff_file old_file, new_file;
-    bgit_xdiff_load (&old_file, old_text ? old_text : "", old_len);
-    bgit_xdiff_load (&new_file, new_text ? new_text : "", new_len);
+    one->runs[one->n_runs++] = (struct git_blame_run) { at, final, n };
+    return 0;
+}
+
+/* The copy a parent has of a suspect's file, under its name or the one it was
+   renamed from. Returns 0 and fills BLOB, *FROM being the name when it is
+   another; -1 when the parent has none. */
+static int
+git_blame_before (git_context *ctx, const struct git_blame_suspect *one,
+                  const char *parent, char blob[41], char **from)
+{
+    char tree[41];
+    uint32_t mode = 0;
+    *from = NULL;
+    if (bgit_commit_tree (&ctx->odb, parent, tree) < 0) return -1;
+    if (bgit_tree_find (&ctx->odb, tree, one->path, blob, &mode) == 0 &&
+        ((mode & 0170000) == 0100000 || (mode & 0170000) == 0120000))
+        return 0;
+    if (!*one->blob) return -1;
+    *from = git_blame_renamed_from (ctx, parent, one->commit, one->path);
+    if (*from && bgit_tree_find (&ctx->odb, tree, *from, blob, NULL) == 0)
+        return 0;
+    free (*from);
+    *from = NULL;
+    return -1;
+}
+
+/* The lines a parent has in the same shape pass to it; the rest stay with the
+   suspect. Both by number, as the list of them may move. */
+static int
+git_blame_pass (struct git_blame *blame, size_t suspect, size_t parent)
+{
+    struct git_blame_suspect *one = &blame->suspects[suspect];
+    struct git_blame_suspect *before = &blame->suspects[parent];
+    if (git_blame_load (blame, one) < 0 || git_blame_load (blame, before) < 0)
+        return 0;
     bgit_xdiff_result result;
-    long *to_parent = calloc (now->n ? now->n : 1, sizeof *to_parent);
+    long *there = calloc (one->file.n ? one->file.n : 1, sizeof *there);
+    if (!there) return -1;
     /* git's blame takes the indent heuristic from the diff options, where
        it is on unless turned off. */
-    int ok = to_parent &&
-             bgit_xdiff_opts (&old_file, &new_file, 0,
-                              BGIT_XDIFF_INDENT_HEURISTIC |
-                              BGIT_XDIFF_TRIM_TAIL | ignore_ws, &result) == 0;
-    if (ok) {
-        size_t oi = 0;
-        for (size_t ni = 0; ni < now->n; ni++) {
-            if (result.new_changed[ni]) { to_parent[ni] = -1; continue; }
-            while (oi < before.n && result.old_changed[oi]) oi++;
-            to_parent[ni] = (long) oi++;
-        }
-        for (size_t i = 0; i < n_lines; i++) {
-            struct git_blame_line *line = &lines[i];
-            if (line->settled || strcmp (line->commit, commit)) continue;
-            if (strcmp (line->path, path)) continue;
-            if (line->at < 0 || (size_t) line->at >= now->n) continue;
-            long there = to_parent[line->at];
-            if (there < 0) continue;      /* this commit changed it */
-            memcpy (line->commit, parent, 41);
-            free (line->path);
-            line->path = strdup (from ? from : path);
-            line->at = there;
-        }
-        bgit_xdiff_result_release (&result);
+    if (bgit_xdiff_opts (&before->file, &one->file, 0,
+                         BGIT_XDIFF_INDENT_HEURISTIC | BGIT_XDIFF_TRIM_TAIL |
+                         blame->ignore_ws, &result) < 0) {
+        free (there);
+        return -1;
     }
-    free (to_parent);
-    bgit_xdiff_release (&old_file);
-    bgit_xdiff_release (&new_file);
-    free (old_text);
-    free (new_text);
-    git_blame_text_release (&before);
-    free (from);
-    return 1;
+    size_t old = 0;
+    for (size_t i = 0; i < one->file.n; i++) {
+        if (result.new_changed[i]) { there[i] = -1; continue; }
+        while (old < before->file.n && result.old_changed[old]) old++;
+        there[i] = old < before->file.n ? (long) old++ : -1;
+    }
+    bgit_xdiff_result_release (&result);
+
+    struct git_blame_run *runs = one->runs;
+    size_t n_runs = one->n_runs;
+    int rc = 0;
+    one->runs = NULL;
+    one->n_runs = one->cap_runs = 0;
+    for (size_t i = 0; i < n_runs && !rc; i++)
+        for (long k = 0; k < runs[i].n && !rc;) {
+            /* As long as the lines go together, they go as one. */
+            long at = runs[i].at + k, m = 1;
+            long to = at < (long) one->file.n ? there[at] : -1;
+            while (k + m < runs[i].n && at + m < (long) one->file.n &&
+                   there[at + m] == (to < 0 ? -1 : to + m))
+                m++;
+            rc = to < 0 ? git_blame_hold (one, at, runs[i].final + k, m)
+                        : git_blame_hold (before, to, runs[i].final + k, m);
+            k += m;
+        }
+    free (runs);
+    free (there);
+    return rc;
+}
+
+/* Runs in the order of a suspect's own lines, which is how they are gone
+   through; two of its children may have sent it some of the same. */
+static int
+git_blame_run_cmp (const void *a, const void *b)
+{
+    const struct git_blame_run *one = a, *two = b;
+    if (one->at != two->at) return one->at < two->at ? -1 : 1;
+    return one->final < two->final ? -1 : one->final > two->final;
+}
+
+/* Look into one suspect: what its parents had already is theirs to answer
+   for, and the rest is its own. HEAD is what the working tree came from. */
+static int
+git_blame_look (struct git_blame *blame, size_t suspect, const char *head)
+{
+    git_context *ctx = blame->ctx;
+    char parents[BGIT_MAX_PARENTS][41];
+    char blobs[BGIT_MAX_PARENTS][41];
+    char *from[BGIT_MAX_PARENTS];
+    int has[BGIT_MAX_PARENTS], n_parents, whole = -1, rc = 0;
+    struct git_blame_suspect *one = &blame->suspects[suspect];
+    if (!*one->blob) {
+        memcpy (parents[0], head, 41);
+        n_parents = 1;
+    } else
+        n_parents = bgit_commit_parents (&ctx->odb, one->commit, parents,
+                                         BGIT_MAX_PARENTS);
+    if (one->n_runs > 1)
+        qsort (one->runs, one->n_runs, sizeof *one->runs, git_blame_run_cmp);
+    for (int i = 0; i < n_parents; i++) {
+        has[i] = git_blame_before (ctx, one, parents[i], blobs[i], &from[i]) == 0;
+        /* A parent with the very same copy answers for all of it. */
+        if (has[i] && whole < 0 && !strcmp (blobs[i], one->blob)) whole = i;
+    }
+    for (int i = 0; i < n_parents && !rc; i++) {
+        int again = 0;
+        for (int j = 0; j < i; j++)
+            if (has[i] && has[j] && !strcmp (blobs[i], blobs[j])) again = 1;
+        if (!has[i] || again || (whole >= 0 && i != whole)) continue;
+        if (!blame->suspects[suspect].n_runs) break;
+        long to = git_blame_suspect (blame, parents[i],
+                                     from[i] ? from[i]
+                                             : blame->suspects[suspect].path,
+                                     blobs[i]);
+        if (to < 0) rc = -1;
+        else if (whole < 0) rc = git_blame_pass (blame, suspect, (size_t) to);
+        else {
+            one = &blame->suspects[suspect];
+            struct git_blame_suspect *before = &blame->suspects[to];
+            for (size_t k = 0; k < one->n_runs && !rc; k++)
+                rc = git_blame_hold (before, one->runs[k].at,
+                                     one->runs[k].final, one->runs[k].n);
+            one->n_runs = 0;
+            /* And its lines are the ones already cut. */
+            if (!before->loaded && one->loaded) {
+                before->data = one->data;
+                before->file = one->file;
+                before->loaded = 1;
+                one->data = NULL;
+                one->loaded = 0;
+            }
+        }
+    }
+    for (int i = 0; i < n_parents; i++) free (from[i]);
+    one = &blame->suspects[suspect];
+    for (size_t k = 0; k < one->n_runs; k++)
+        for (long i = 0; i < one->runs[k].n; i++)
+            blame->whose[one->runs[k].final + i] = suspect + 1;
+    one->done = 1;
+    one->boundary = n_parents <= 0;
+    free (one->runs);
+    one->runs = NULL;
+    one->n_runs = one->cap_runs = 0;
+    git_blame_unload (one);
+    return rc;
+}
+
+/* One end of an -L range: a line number, +N or -N from FROM, or a pattern
+   looked for from FROM on. Moves *TEXT past it. Returns the line, 0 when
+   nothing was said, or -1 with git's message. */
+static long
+git_blame_range_end (const char **text, const bgit_xdiff_file *file, long from,
+                     int second)
+{
+    const char *at = *text;
+    if (*at == '/') {
+        char pattern[1024];
+        size_t len = 0;
+        for (at++; *at && *at != '/'; at++) {
+            if (*at == '\\' && at[1] == '/') at++;
+            else if (*at == '\\' && at[1] && len + 2 < sizeof pattern)
+                pattern[len++] = *at++;
+            if (len + 1 < sizeof pattern) pattern[len++] = *at;
+        }
+        pattern[len] = '\0';
+        *text = *at ? at + 1 : at;
+        regex_t compiled;
+        if (regcomp (&compiled, pattern, REG_NEWLINE) != 0) {
+            git_fatal ("-L parameter '%s' starting at line %ld: %s", pattern,
+                       from, "Invalid regular expression");
+            return -1;
+        }
+        for (long i = from - 1; i < (long) file->n; i++) {
+            char *line = strndup (file->lines[i], file->lengths[i]);
+            int hit = line && regexec (&compiled, line, 0, NULL, 0) == 0;
+            free (line);
+            if (hit) {
+                regfree (&compiled);
+                return i + 1;
+            }
+        }
+        regfree (&compiled);
+        git_fatal ("-L parameter '%s' starting at line %ld: %s", pattern, from,
+                   "No match");
+        return -1;
+    }
+    char *end = NULL;
+    long value = strtol (at, &end, 10);
+    if (end == at) return 0;
+    *text = end;
+    if (second && (*at == '+' || *at == '-')) {
+        if (!value) {
+            git_fatal ("-L invalid empty range");
+            return -1;
+        }
+        value = value > 0 ? from + value - 1 : from + value + 1;
+        return value > 0 ? value : 1;
+    }
+    if (value <= 0) {
+        git_fatal ("-L invalid line number: %ld", value);
+        return -1;
+    }
+    return value;
+}
+
+/* A range as -L names it, over the lines of FILE. LAST is where the one
+   before it ended, which is where a pattern is looked for from. Returns 0
+   and the two lines, or a status with the message said. */
+static int
+git_blame_range (const char *text, const bgit_xdiff_file *file,
+                 const char *path, long last, long *first, long *end)
+{
+    const char *at = text;
+    if (*at == ':')
+        return git_fatal ("this build's git blame has no -L :<funcname>");
+    *first = git_blame_range_end (&at, file, last + 1 > (long) file->n
+                                             ? 1 : last + 1, 0);
+    if (*first < 0) return GIT_EXIT_FATAL;
+    *end = 0;
+    if (*at == ',') {
+        at++;
+        *end = git_blame_range_end (&at, file, *first + (*at == '/'), 1);
+        if (*end < 0) return GIT_EXIT_FATAL;
+    }
+    if (*at) return -1;
+    if (*first && *end && *end < *first) {
+        long held = *first;
+        *first = *end;
+        *end = held;
+    }
+    if (*first > (long) file->n || (*end && !file->n))
+        return git_fatal ("file %s has only %zu line%s", path, file->n,
+                          file->n == 1 ? "" : "s");
+    if (!*first) *first = 1;
+    if (!*end || *end > (long) file->n) *end = (long) file->n;
+    return 0;
+}
+
+/* What a commit says about itself, read the first time a line of it is
+   shown. */
+static void
+git_blame_tell (struct git_blame *blame, struct git_blame_suspect *one,
+                int long_ids, int annotating)
+{
+    git_context *ctx = blame->ctx;
+    if (one->told) return;
+    one->told = 1;
+    if (!*one->blob) {
+        /* No commit wrote it, and the time it says is now. */
+        snprintf (one->who, sizeof one->who, "%s", GIT_BLAME_NOT_YET);
+        time_t moment = time (NULL);
+        struct tm local;
+        long offset = 0;
+        if (localtime_r (&moment, &local)) offset = local.tm_gmtoff;
+        long away = offset < 0 ? -offset : offset;
+        char raw[64];
+        snprintf (raw, sizeof raw, "%lld %c%02ld%02ld", (long long) moment,
+                  offset < 0 ? '-' : '+', away / 3600, (away % 3600) / 60);
+        git_format_date_mode (raw, GIT_DATE_ISO, one->when, sizeof one->when);
+        /* Nothing but zeros stands for no commit at all, and there is nothing
+           to look up: it is shortened where it stands. */
+        snprintf (one->shown, sizeof one->shown, "%.*s", long_ids ? 40 : 8,
+                  one->commit);
+        return;
+    }
+    struct git_commit commit;
+    if (git_commit_read (ctx, one->commit, &commit) == 0) {
+        snprintf (one->who, sizeof one->who, "%s", commit.author_name);
+        git_format_date_mode (commit.author_date, GIT_DATE_ISO, one->when,
+                              sizeof one->when);
+        git_commit_release (&commit);
+    }
+    /* The caret takes the place of a digit, so the column stays as wide as an
+       id; the older layout writes a boundary commit's id whole. */
+    int caret = one->boundary && !annotating;
+    char id[41];
+    if (long_ids) snprintf (id, sizeof id, "%.*s", caret ? 39 : 40, one->commit);
+    else git_abbrev (ctx, one->commit, caret ? 7 : 8, id, sizeof id);
+    snprintf (one->shown, sizeof one->shown, "%s%s", caret ? "^" : "", id);
 }
 
 static int
@@ -14877,9 +15276,11 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
     const char *usage = "git blame [-s] [-l] [-c] [-w] "
                         "[-L <start>[,<end>]] [<rev>] [--] <file>";
     int short_form = 0, long_ids = 0, no_more = 0, annotating = 0;
-    int ignore_ws = 0;
-    long first = 1, last = -1;
-    const char *path = NULL, *rev = NULL;
+    const char *path = NULL, *rev = NULL, *ranges[32];
+    int n_ranges = 0;
+    struct git_blame blame;
+    memset (&blame, 0, sizeof blame);
+    blame.ctx = ctx;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -14892,18 +15293,11 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
            its spacing changed stays with the commit that wrote it. This is
            the only one of the whitespace options git's blame takes. */
         else if (!no_more && !strcmp (w, "-w"))
-            ignore_ws |= BGIT_XDIFF_IGNORE_WS;
-        else if (!no_more && !strcmp (w, "-L") && p->next) {
-            /* Without an end, the range runs to the end of the file. */
-            const char *range = (p = p->next)->word->word;
-            first = atol (range);
-            const char *comma = strchr (range, ',');
-            last = comma ? atol (comma + 1) : -1;
-        }
-        else if (!no_more && !strncmp (w, "-L", 2) && w[2]) {
-            first = atol (w + 2);
-            const char *comma = strchr (w + 2, ',');
-            last = comma ? atol (comma + 1) : -1;
+            blame.ignore_ws |= BGIT_XDIFF_IGNORE_WS;
+        else if (!no_more && !strncmp (w, "-L", 2) && (w[2] || p->next)) {
+            if (n_ranges == (int) (sizeof ranges / sizeof *ranges))
+                return git_fatal ("too many -L ranges");
+            ranges[n_ranges++] = w[2] ? w + 2 : (p = p->next)->word->word;
         }
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else if (!path) path = w;
@@ -14913,17 +15307,17 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
     if (!path) return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
-    char start[41], head[41] = "";
+    char head[41] = "", tree[41], blob[41] = "";
     if (git_resolve (ctx, rev ? rev : "HEAD", head, NULL) < 0 ||
         bgit_peel_to_type (&ctx->odb, head, BGIT_COMMIT, head) < 0)
         return rev ? git_fatal_ambiguous (rev)
                    : git_fatal ("no such ref: HEAD");
-    memcpy (start, head, 41);
 
     /* With no revision named, the file to blame is the one in the working
        tree, and the lines of it that are in no commit are held against no
        commit — which is what the id of nothing but zeros means. */
-    if (!rev && ctx->repo.work_tree) {
+    int worktree = !rev && ctx->repo.work_tree;
+    if (worktree) {
         /* git asks whether it has ever heard of the path before it asks
            whether there is a file there. */
         if (!git_blame_known (ctx, head, path))
@@ -14933,178 +15327,101 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
         if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
             (int) sizeof full || lstat (full, &st) < 0)
             return git_fatal ("Cannot lstat '%s': %s", path, strerror (errno));
-        memcpy (start, GIT_BLAME_WORKTREE, 41);
-    }
+    } else if (bgit_commit_tree (&ctx->odb, head, tree) < 0 ||
+               bgit_tree_find (&ctx->odb, tree, path, blob, NULL) < 0)
+        return git_fatal ("no such path %s in %s", path, rev ? rev : "HEAD");
+    if (git_blame_suspect (&blame, worktree ? GIT_BLAME_WORKTREE : head, path,
+                           blob) < 0 ||
+        git_blame_load (&blame, blame.suspects) < 0)
+        return git_fatal ("no such path %s in %s", path, rev ? rev : "HEAD");
 
-    struct git_blame_text text;
-    if (git_blame_content (ctx, start, path, &text) < 0)
-        return git_fatal ("no such path '%s' in %s", path, rev ? rev : "HEAD");
-
-    struct git_blame_line *lines = calloc (text.n ? text.n : 1, sizeof *lines);
-    if (!lines) { git_blame_text_release (&text); return GIT_EXIT_FATAL; }
-    for (size_t i = 0; i < text.n; i++) {
-        memcpy (lines[i].commit, start, 41);
-        lines[i].path = strdup (path);
-        lines[i].at = (long) i;
-        if (!lines[i].path) {
-            for (size_t j = 0; j < i; j++) free (lines[j].path);
-            free (lines);
-            git_blame_text_release (&text);
-            return GIT_EXIT_FATAL;
-        }
+    /* The file as it is shown is wanted to the end, whoever its lines turn
+       out to belong to. */
+    bgit_xdiff_file text;
+    unsigned char *held = malloc (blame.suspects->file.len + 1);
+    if (!held) return GIT_EXIT_FATAL;
+    memcpy (held, blame.suspects->data, blame.suspects->file.len);
+    if (bgit_xdiff_load_lines (&text, (const char *) held,
+                               blame.suspects->file.len) < 0)
+        return GIT_EXIT_FATAL;
+    char *wanted = calloc (text.n + 1, 1);
+    blame.whose = calloc (text.n + 1, sizeof *blame.whose);
+    if (!wanted || !blame.whose) return GIT_EXIT_FATAL;
+    long last = 0;
+    for (int i = 0; i < n_ranges; i++) {
+        long first, end;
+        int bad = git_blame_range (ranges[i], &text, path, last, &first, &end);
+        if (bad) return bad < 0 ? git_usage (usage) : bad;
+        for (long k = first; k <= end; k++) wanted[k - 1] = 1;
+        last = end;
     }
+    int rc = 0;
+    for (size_t i = 0; i < text.n && !rc; i++)
+        if (!n_ranges || wanted[i])
+            rc = git_blame_hold (blame.suspects, (long) i, (long) i, 1);
 
-    /* Take the newest suspect each time round, so that a line is held
-       against the commits that could have changed it in order. */
-    for (;;) {
-        long long newest = -1;
-        char suspect[41] = "";
-        const char *suspect_path = NULL;
-        for (size_t i = 0; i < text.n; i++) {
-            if (lines[i].settled) continue;
-            long long when =
-                !strcmp (lines[i].commit, GIT_BLAME_WORKTREE)
-                ? ((long long) 1 << 62) : git_commit_date (ctx, lines[i].commit);
-            if (when > newest) {
-                newest = when;
-                memcpy (suspect, lines[i].commit, 41);
-                suspect_path = lines[i].path;
-            }
-        }
-        if (!*suspect) break;
-        char held_path[4096];
-        snprintf (held_path, sizeof held_path, "%s", suspect_path);
-        struct git_blame_text now;
-        if (git_blame_content (ctx, suspect, held_path, &now) < 0) {
-            for (size_t i = 0; i < text.n; i++)
-                if (!lines[i].settled && !strcmp (lines[i].commit, suspect))
-                    lines[i].settled = 1;
-            continue;
-        }
-        char parents[BGIT_MAX_PARENTS][41];
-        int n_parents;
-        if (!strcmp (suspect, GIT_BLAME_WORKTREE)) {
-            memcpy (parents[0], head, 41);
-            n_parents = 1;
-        } else
-            n_parents = bgit_commit_parents (&ctx->odb, suspect, parents,
-                                             BGIT_MAX_PARENTS);
-        for (int i = 0; i < n_parents; i++)
-            git_blame_pass (ctx, lines, text.n, suspect, held_path,
-                            parents[i], &now, ignore_ws);
-        /* Whatever is still held against it, it is answerable for — and a
-           commit with nothing before it at all is the one git marks. */
-        for (size_t i = 0; i < text.n; i++)
-            if (!lines[i].settled && !strcmp (lines[i].commit, suspect) &&
-                !strcmp (lines[i].path, held_path)) {
-                lines[i].settled = 1;
-                lines[i].boundary = n_parents <= 0;
-            }
-        git_blame_text_release (&now);
+    /* Take the newest suspect each time round, so that a line is held against
+       the commits that could have changed it in order. */
+    while (!rc) {
+        size_t newest = blame.n;
+        for (size_t i = 0; i < blame.n; i++)
+            if (!blame.suspects[i].done &&
+                (newest == blame.n ||
+                 blame.suspects[i].date > blame.suspects[newest].date))
+                newest = i;
+        if (newest == blame.n) break;
+        rc = git_blame_look (&blame, newest, head);
     }
+    if (rc) return git_fatal ("out of memory");
 
     /* What each of them says about itself, and how wide the columns are. */
-    if (last < 0 || (size_t) last > text.n) last = (long) text.n;
-    if (first < 1) first = 1;
-    size_t name_width = 0, number_width = 1, path_width = 0;
-    int show_path = 0;
-    for (long i = first; i <= last; i++) {
-        struct git_commit commit;
-        if (!strcmp (lines[i - 1].commit, GIT_BLAME_WORKTREE)) {
-            size_t len = strlen (GIT_BLAME_NOT_YET);
-            if (len > name_width) name_width = len;
-        } else if (git_commit_read (ctx, lines[i - 1].commit, &commit) == 0) {
-            size_t len = strlen (commit.author_name);
-            if (len > name_width) name_width = len;
-            git_commit_release (&commit);
-        }
-        if (strcmp (lines[i - 1].path, path)) show_path = 1;
-        size_t len = strlen (lines[i - 1].path);
-        if (len > path_width) path_width = len;
-        size_t digits = 1;
-        for (long n = i; n >= 10; n /= 10) digits++;
+    int name_width = 0, number_width = 1, path_width = 0, show_path = 0;
+    for (size_t i = 0; i < text.n; i++) {
+        if (!blame.whose[i]) continue;
+        struct git_blame_suspect *one = &blame.suspects[blame.whose[i] - 1];
+        int digits = 1;
+        for (size_t n = i + 1; n >= 10; n /= 10) digits++;
         if (digits > number_width) number_width = digits;
+        if (one->told) continue;
+        git_blame_tell (&blame, one, long_ids, annotating);
+        int width = git_shown_width (one->who);
+        if (width > name_width) name_width = width;
+        if (strcmp (one->path, path)) show_path = 1;
+        width = git_shown_width (one->path);
+        if (width > path_width) path_width = width;
     }
-    for (long i = first; i <= last; i++) {
-        struct git_blame_line *line = &lines[i - 1];
-        int not_yet = !strcmp (line->commit, GIT_BLAME_WORKTREE);
-        char id[64];
-        if (long_ids)
-            /* The caret takes the place of a digit, so the column stays
-               as wide as an id. */
-            snprintf (id, sizeof id, "%s%.*s", line->boundary ? "^" : "",
-                      line->boundary ? 39 : 40, line->commit);
-        else {
-            char abbreviated[41];
-            /* Nothing but zeros stands for no commit at all, and there is
-               nothing to look up: it is shortened where it stands. */
-            if (not_yet)
-                snprintf (abbreviated, sizeof abbreviated, "%.*s", 8,
-                          line->commit);
-            else
-                git_abbrev (ctx, line->commit, line->boundary ? 7 : 8,
-                            abbreviated, sizeof abbreviated);
-            snprintf (id, sizeof id, "%s%s", line->boundary ? "^" : "",
-                      abbreviated);
-        }
-        if (short_form) {
-            if (show_path)
-                printf ("%s %-*s %*ld) %s\n", id, (int) path_width, line->path,
-                        (int) number_width, i, text.line[i - 1]);
-            else printf ("%s %*ld) %s\n", id, (int) number_width, i,
-                         text.line[i - 1]);
-            continue;
-        }
-        struct git_commit commit;
-        char who[1024] = "", when[128] = "";
-        if (not_yet) {
-            /* No commit wrote it, and the time it says is now. */
-            snprintf (who, sizeof who, "%s", GIT_BLAME_NOT_YET);
-            time_t moment = time (NULL);
-            struct tm local;
-            long offset = 0;
-            if (localtime_r (&moment, &local)) offset = local.tm_gmtoff;
-            long away = offset < 0 ? -offset : offset;
-            char raw[64];
-            snprintf (raw, sizeof raw, "%lld %c%02ld%02ld", (long long) moment,
-                      offset < 0 ? '-' : '+', away / 3600, (away % 3600) / 60);
-            git_format_date_mode (raw, GIT_DATE_ISO, when, sizeof when);
-        } else if (git_commit_read (ctx, line->commit, &commit) == 0) {
-            snprintf (who, sizeof who, "%s", commit.author_name);
-            git_format_date_mode (commit.author_date, GIT_DATE_ISO, when,
-                                  sizeof when);
-            git_commit_release (&commit);
-        }
+    for (size_t i = 0; i < text.n; i++) {
+        if (!blame.whose[i]) continue;
+        const struct git_blame_suspect *one =
+            &blame.suspects[blame.whose[i] - 1];
         /* The older layout sets the parts apart with tabs, lets each stand
-           at its own width, and writes a boundary commit's id whole rather
-           than marking it with a caret. */
-        if (annotating) {
-            if (line->boundary) {
-                char abbreviated[41];
-                git_abbrev (ctx, line->commit, long_ids ? 40 : 8, abbreviated,
-                            sizeof abbreviated);
-                snprintf (id, sizeof id, "%s", abbreviated);
-            }
+           at its own width, and says nothing of another name. */
+        if (annotating)
+            printf ("%s\t(%10s\t%10s\t%zu)", one->shown, one->who, one->when,
+                    i + 1);
+        else {
+            fputs (one->shown, stdout);
+            /* Where the file has been called something else, git says so
+               between the id and the author. */
             if (show_path)
-                printf ("%s\t(%10s\t%10s\t%s\t%ld)%s\n", id, who, when,
-                        line->path, i, text.line[i - 1]);
-            else printf ("%s\t(%10s\t%10s\t%ld)%s\n", id, who, when, i,
-                         text.line[i - 1]);
-            continue;
+                printf (" %s%*s", one->path,
+                        path_width - git_shown_width (one->path), "");
+            if (short_form)
+                printf (" %*zu) ", number_width, i + 1);
+            else
+                printf (" (%s%*s %s %*zu) ", one->who,
+                        name_width - git_shown_width (one->who), "", one->when,
+                        number_width, i + 1);
         }
-        /* Where the file has been called something else, git says so
-           between the id and the author. */
-        if (show_path)
-            printf ("%s %-*s (%-*s %s %*ld) %s\n", id, (int) path_width,
-                    line->path, (int) name_width, who, when,
-                    (int) number_width, i, text.line[i - 1]);
-        else
-            printf ("%s (%-*s %s %*ld) %s\n", id, (int) name_width, who, when,
-                    (int) number_width, i, text.line[i - 1]);
+        fwrite (text.lines[i], 1, text.lengths[i], stdout);
+        putchar ('\n');
     }
-    for (size_t i = 0; i < text.n; i++) free (lines[i].path);
-    free (lines);
-    git_blame_text_release (&text);
+    for (size_t i = 0; i < blame.n; i++) free (blame.suspects[i].path);
+    free (blame.suspects);
+    free (blame.whose);
+    free (wanted);
+    bgit_xdiff_release (&text);
+    free (held);
     return 0;
 }
 
@@ -17437,10 +17754,11 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
 
 /* Both written out further down, beside the pack reading and writing that
    a fetch does; a bundle is the same pack in a file. */
-static int git_pack_build_deltas (bgit_odb *odb, char (*ids)[41], size_t n,
+static int git_pack_build_deltas (bgit_odb *odb, char (*ids)[41],
+                                  const uint32_t *names, size_t n,
                                   int ofs_ok, unsigned char **out,
                                   size_t *out_len,
-                                  struct bgit_pack_idx_entry **entries_out,
+                                  struct bgit_pack_idx_entry **entries,
                                   unsigned char checksum[20], char hex[41]);
 static int git_store_bundle (git_context *ctx, unsigned char *pack, size_t len);
 
@@ -17760,12 +18078,13 @@ git_cmd_bundle (git_context *ctx, WORD_LIST *args)
         const char **roots = calloc (n_tips ? n_tips : 1, sizeof *roots);
         const char **stop = calloc (n_stops ? n_stops : 1, sizeof *stop);
         char (*send)[41] = NULL, missing[41] = "";
+        uint32_t *names = NULL;
         size_t n_send = 0;
         if (!roots || !stop) rc = GIT_EXIT_FATAL;
         for (size_t i = 0; !rc && i < n_tips; i++) roots[i] = tips[i];
         for (size_t i = 0; !rc && i < n_stops; i++) stop[i] = stops[i];
         if (!rc && bgit_reachable_objects (&ctx->odb, roots, n_tips, stop,
-                                           n_stops, &send, &n_send, missing) < 0)
+                                           n_stops, &send, &names, &n_send, missing) < 0)
             rc = GIT_EXIT_FATAL;
         /* A bundle with a hole in it is no copy of anything. */
         if (!rc && *missing) {
@@ -17775,12 +18094,13 @@ git_cmd_bundle (git_context *ctx, WORD_LIST *args)
         struct bgit_pack_idx_entry *entries = NULL;
         unsigned char checksum[20];
         char checksum_hex[41] = "";
-        if (!rc && git_pack_build_deltas (&ctx->odb, send, n_send, 1, &pack,
+        if (!rc && git_pack_build_deltas (&ctx->odb, send, names, n_send, 1, &pack,
                                           &pack_len, &entries, checksum,
                                           checksum_hex) < 0)
             rc = GIT_EXIT_FATAL;
         free (entries);
         free (send);
+        free (names);
         free (roots);
         free (stop);
     }
@@ -20719,339 +21039,45 @@ git_pack_resolve (const unsigned char *pack, size_t plen,
     return failed ? -1 : 0;
 }
 
-/* How many of the objects written before it a new one is held against,
-   and how long a chain of deltas may grow: git's own defaults. */
-#define GIT_PACK_WINDOW 10
-#define GIT_PACK_DEPTH 50
-
-/* One object on its way into a pack. */
-struct git_pack_item {
-    char id[41];
-    int type;                 /* as the pack numbers the four kinds */
-    size_t size;
-    size_t at;                /* which index entry is this object's */
-    uint32_t named;           /* the path it was found at, hashed */
-    size_t parent;            /* the tree that named it, or none */
-    char name[64];            /* what that tree called it */
-};
-
-/* The path an object was found at, as git hashes one for packing: the last
-   characters count most, so things whose names end alike sort together —
-   which is what puts one revision of a file next to another. */
-static uint32_t
-git_pack_name_hash (const char *name)
-{
-    uint32_t hash = 0;
-    for (; *name; name++) {
-        unsigned char ch = (unsigned char) *name;
-        if (isspace (ch)) continue;
-        hash = (hash >> 2) + ((uint32_t) ch << 24);
-    }
-    return hash;
-}
-
-/* One of the objects already written, kept to hold the next ones against.
-   The index over its bytes is made once and asked many times. */
-struct git_pack_held {
-    unsigned char sha[20];
-    unsigned char *content;
-    size_t len;
-    uint64_t off;
-    int type;
-    int depth;
-    bgit_delta_index *index;
-};
-
-/* Like with like, then by name, then the larger first: two objects of a
-   kind that are nearly the same are then near each other, which is what
-   gives a window of ten anything to find. git orders a pack this way for
-   the same reason. */
+/* Build a pack holding exactly the objects named, with NAMES as the walk that
+   found them gives them, or NULL. Gives back the bytes, the entries an index is
+   made from, and the pack's own checksum. Returns 0, or -1 with git's message
+   already said. */
 static int
-git_pack_order (const void *one, const void *two)
-{
-    const struct git_pack_item *a = one, *b = two;
-    if (a->type != b->type) return a->type > b->type ? -1 : 1;
-    if (a->named != b->named) return a->named > b->named ? -1 : 1;
-    if (a->size != b->size) return a->size > b->size ? -1 : 1;
-    /* Everything else equal, the order they were gathered in, which walks
-       a history from its tip: one revision of a tree then the one before
-       it, which is where the good deltas are. */
-    return a->at < b->at ? -1 : 1;
-}
-
-static void
-git_pack_held_release (struct git_pack_held *held, size_t n)
-{
-    for (size_t i = 0; i < n; i++) {
-        free (held[i].content);
-        bgit_delta_index_free (held[i].index);
-    }
-}
-
-/* Build a pack holding exactly the objects named. Each one goes in whole
-   or as a delta against one of the ten written before it, whichever is
-   smaller, which is how git packs. With OFS_OK a delta names its base by
-   how far back it is, which is shorter and what git writes into a pack of
-   its own; without it the base is named by its id, which every reader
-   takes however the two ends agreed to talk. Gives back the bytes, the
-   entries an index is made from, and the pack's own checksum. Returns 0,
-   or -1 with git's message already said. */
-static int
-git_pack_build_deltas (bgit_odb *odb, char (*ids)[41], size_t n, int ofs_ok,
-                       unsigned char **out, size_t *out_len,
-                       struct bgit_pack_idx_entry **entries_out,
+git_pack_build_deltas (bgit_odb *odb, char (*ids)[41], const uint32_t *names,
+                       size_t n, int ofs_ok, unsigned char **out,
+                       size_t *out_len, struct bgit_pack_idx_entry **entries,
                        unsigned char checksum[20], char hex[41])
 {
-    unsigned char *body = NULL;
-    size_t body_len = 0, body_cap = 0;
-    struct bgit_pack_idx_entry *entries = calloc (n ? n : 1, sizeof *entries);
-    struct git_pack_item *items = calloc (n ? n : 1, sizeof *items);
-    if (!entries || !items) {
-        free (entries);
-        free (items);
+    bgit_packing packing;
+    memset (&packing, 0, sizeof packing);
+    packing.odb = odb;
+    packing.ids = ids;
+    packing.names = names;
+    packing.n = n;
+    packing.ofs_ok = ofs_ok;
+    if (bgit_pack_make (&packing) < 0) {
+        if (*packing.failed) git_fatal ("cannot read %s", packing.failed);
+        else git_fatal ("cannot make a pack");
         return -1;
     }
-
-    /* Where each object is in this list, so that a tree can say what its
-       entries are called. */
-    size_t table = 4;
-    while (table < n * 2) table <<= 1;
-    size_t *slots = calloc (table, sizeof *slots);
-    if (!slots) {
-        free (entries);
-        free (items);
-        return -1;
-    }
-    for (size_t i = 0; i < n; i++) {
-        items[i].parent = SIZE_MAX;
-        snprintf (items[i].id, sizeof items[i].id, "%s", ids[i]);
-        size_t slot = (size_t) (git_sha_hash (ids[i]) & (table - 1));
-        while (slots[slot] && strcmp (items[slots[slot] - 1].id, ids[i]))
-            slot = (slot + 1) & (table - 1);
-        if (!slots[slot]) slots[slot] = i + 1;
-    }
-
-    /* What each object is and how big, so that like can be put with like,
-       and what the trees call the objects under them. The content is read
-       again when its turn comes: holding all of it at once would cost as
-       much memory as the repository. */
-    int failed = 0;
-    for (size_t i = 0; i < n && !failed; i++) {
-        enum bgit_type type;
-        unsigned char *content = NULL;
-        size_t len = 0;
-        if (bgit_odb_read (odb, ids[i], &type, &content, &len) < 0) {
-            git_fatal ("cannot read %s", ids[i]);
-            failed = 1;
-            break;
-        }
-        items[i].type = type == BGIT_COMMIT ? BGIT_PACK_COMMIT
-                      : type == BGIT_TREE ? BGIT_PACK_TREE
-                      : type == BGIT_BLOB ? BGIT_PACK_BLOB : BGIT_PACK_TAG;
-        items[i].size = len;
-        items[i].at = i;
-
-        if (type == BGIT_TREE) {
-            const unsigned char *at = content, *end = content + len;
-            while (at < end) {
-                const unsigned char *space = memchr (at, ' ', (size_t) (end - at));
-                if (!space) break;
-                const unsigned char *nul = memchr (space, '\0',
-                                                  (size_t) (end - space));
-                if (!nul || end - nul < 21) break;
-                char child[41];
-                bgit_sha_to_hex (nul + 1, child);
-                size_t slot = (size_t) (git_sha_hash (child) & (table - 1));
-                while (slots[slot] && strcmp (items[slots[slot] - 1].id, child))
-                    slot = (slot + 1) & (table - 1);
-                if (slots[slot]) {
-                    struct git_pack_item *held = &items[slots[slot] - 1];
-                    if (held->parent == SIZE_MAX && !*held->name) {
-                        held->parent = i;
-                        snprintf (held->name, sizeof held->name, "%.*s",
-                                  (int) (nul - space - 1),
-                                  (const char *) space + 1);
-                    }
-                }
-                at = nul + 21;
-            }
-        }
-        free (content);
-    }
-    free (slots);
-
-    /* The whole path, put back together from the trees above it, is what
-       git hashes to decide what sits next to what. */
-    for (size_t i = 0; i < n && !failed; i++) {
-        const char *parts[64];
-        size_t n_parts = 0, cursor = i;
-        while (cursor != SIZE_MAX && n_parts < 64 && *items[cursor].name) {
-            parts[n_parts++] = items[cursor].name;
-            cursor = items[cursor].parent;
-        }
-        char path[4096];
-        size_t at = 0;
-        path[0] = '\0';
-        for (size_t part = n_parts; part-- > 0 && at < sizeof path; )
-            at += (size_t) snprintf (path + at, sizeof path - at, "%s%s",
-                                     at ? "/" : "", parts[part]);
-        items[i].named = git_pack_name_hash (path);
-    }
-    if (!failed) qsort (items, n, sizeof *items, git_pack_order);
-
-    unsigned char header[12] = { 'P', 'A', 'C', 'K', 0, 0, 0, 2 };
-    header[8] = (unsigned char) ((n >> 24) & 0xff);
-    header[9] = (unsigned char) ((n >> 16) & 0xff);
-    header[10] = (unsigned char) ((n >> 8) & 0xff);
-    header[11] = (unsigned char) (n & 0xff);
-    if (!failed)
-        failed = bgit_pack_buf_append (&body, &body_len, &body_cap, header,
-                                       12) < 0;
-
-    struct git_pack_held window[GIT_PACK_WINDOW];
-    memset (window, 0, sizeof window);
-    size_t n_window = 0;
-
-    for (size_t i = 0; i < n && !failed; i++) {
-        struct git_pack_item *item = &items[i];
-        enum bgit_type type;
-        unsigned char *content = NULL;
-        size_t len = 0;
-        if (bgit_odb_read (odb, item->id, &type, &content, &len) < 0) {
-            git_fatal ("cannot read %s", item->id);
-            failed = 1;
-            break;
-        }
-
-        /* Held against the ones written before it, newest first, keeping
-           whichever delta comes out smallest. A delta has to be half the
-           object or better to be worth the base it drags along. */
-        unsigned char *delta = NULL;
-        size_t delta_len = 0;
-        size_t against = 0;
-        for (size_t j = n_window; j-- > 0; ) {
-            if (window[j].type != item->type || !window[j].index ||
-                window[j].depth >= GIT_PACK_DEPTH)
-                continue;
-            /* What a delta has to beat: half the object, less the twenty
-               bytes a base costs to name, and less again for a base that
-               already stands deep in a chain — which is how git keeps the
-               chains from growing without end. A base far smaller than
-               the object cannot get there, and is not tried. */
-            size_t max = delta ? delta_len - 1 : (len > 20 ? len / 2 - 20 : 0);
-            max = max * (size_t) (GIT_PACK_DEPTH - window[j].depth) /
-                  GIT_PACK_DEPTH;
-            if (!max) continue;
-            if (window[j].len < len && len - window[j].len >= max) continue;
-            unsigned char *tried = NULL;
-            size_t tried_len = 0;
-            if (bgit_delta_create (window[j].index, content, len, max, &tried,
-                                   &tried_len) < 0)
-                continue;
-            free (delta);
-            delta = tried;
-            delta_len = tried_len;
-            against = j;
-        }
-
-        uint64_t offset = body_len;
-        unsigned char object_header[16];
-        size_t header_len = 0;
-        bgit_pack_encode_obj_header (delta ? (ofs_ok ? BGIT_PACK_OFS_DELTA
-                                                    : BGIT_PACK_REF_DELTA)
-                                           : item->type,
-                                     delta ? delta_len : len, object_header,
-                                     &header_len);
-        if (bgit_pack_buf_append (&body, &body_len, &body_cap, object_header,
-                                  header_len) < 0)
-            failed = 1;
-        if (!failed && delta && ofs_ok) {
-            /* How far back the base is, seven bits to a byte, high bits
-               first, each byte after the first standing for one more. */
-            unsigned char back[16];
-            size_t at = sizeof back - 1;
-            uint64_t distance = offset - window[against].off;
-            back[at] = (unsigned char) (distance & 127);
-            while ((distance >>= 7))
-                back[--at] = (unsigned char) (128 | (--distance & 127));
-            if (bgit_pack_buf_append (&body, &body_len, &body_cap, back + at,
-                                      sizeof back - at) < 0)
-                failed = 1;
-        } else if (!failed && delta &&
-                   bgit_pack_buf_append (&body, &body_len, &body_cap,
-                                         window[against].sha, 20) < 0)
-            failed = 1;
-
-        unsigned char *deflated = NULL;
-        size_t deflated_len = 0;
-        if (!failed && bgit_deflate (delta ? delta : content,
-                                     delta ? delta_len : len, &deflated,
-                                     &deflated_len) < 0)
-            failed = 1;
-        if (!failed && bgit_pack_buf_append (&body, &body_len, &body_cap,
-                                            deflated, deflated_len) < 0)
-            failed = 1;
-        free (deflated);
-        if (failed) {
-            free (delta);
-            free (content);
-            break;
-        }
-
-        struct bgit_pack_idx_entry *entry = &entries[item->at];
-        bgit_hex_to_sha (item->id, entry->sha);
-        entry->off = offset;
-        entry->crc = bgit_pack_crc32 (body + offset,
-                                      (size_t) (body_len - offset));
-
-        /* This object now stands as a base for the next ones. */
-        int depth = delta ? window[against].depth + 1 : 0;
-        free (delta);
-        if (n_window == GIT_PACK_WINDOW) {
-            free (window[0].content);
-            bgit_delta_index_free (window[0].index);
-            memmove (window, window + 1, (GIT_PACK_WINDOW - 1) * sizeof *window);
-            n_window--;
-        }
-        struct git_pack_held *held = &window[n_window++];
-        memset (held, 0, sizeof *held);
-        memcpy (held->sha, entry->sha, 20);
-        held->content = content;
-        held->len = len;
-        held->off = offset;
-        held->type = item->type;
-        held->depth = depth;
-        held->index = bgit_delta_index_create (content, len);
-    }
-
-    git_pack_held_release (window, n_window);
-    free (items);
-
-    if (!failed) {
-        bgit_sha1 (body, body_len, checksum);
-        bgit_sha_to_hex (checksum, hex);
-        if (bgit_pack_buf_append (&body, &body_len, &body_cap, checksum, 20) < 0)
-            failed = 1;
-    }
-    if (failed) {
-        free (body);
-        free (entries);
-        return -1;
-    }
-    *out = body;
-    *out_len = body_len;
-    *entries_out = entries;
+    *out = packing.body;
+    *out_len = packing.len;
+    *entries = packing.entries;
+    memcpy (checksum, packing.checksum, 20);
+    memcpy (hex, packing.checksum_hex, 41);
     return 0;
 }
 
 /* A pack for the far end of a connection, where the two sides have not
    said whether a delta may name its base by position. */
 static int
-git_pack_build (bgit_odb *odb, char (*ids)[41], size_t n, unsigned char **out,
-                size_t *out_len, struct bgit_pack_idx_entry **entries_out,
+git_pack_build (bgit_odb *odb, char (*ids)[41], const uint32_t *names, size_t n,
+                unsigned char **out, size_t *out_len,
+                struct bgit_pack_idx_entry **entries,
                 unsigned char checksum[20], char hex[41])
 {
-    return git_pack_build_deltas (odb, ids, n, 0, out, out_len, entries_out,
+    return git_pack_build_deltas (odb, ids, names, n, 0, out, out_len, entries,
                                   checksum, hex);
 }
 
@@ -21132,36 +21158,55 @@ git_cmd_pack_objects (git_context *ctx, WORD_LIST *args)
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     /* The ids to pack arrive on the input, one to a line; anything after
-       the id on a line is a path, which pack-objects ignores. A builtin
+       the id on a line is a path, which helps to find what is alike. One
+       named twice goes in once. A builtin
        that read the input before this one leaves the end-of-file mark on
        the stream, so clear it before reading a word of the new input. */
     char (*ids)[41] = NULL;
+    uint32_t *names = NULL;
     size_t n = 0, cap = 0;
     char line[4096];
+    bgit_idset seen;
+    memset (&seen, 0, sizeof seen);
     clearerr (stdin);
     while (fgets (line, sizeof line, stdin)) {
-        char *space = strpbrk (line, " \t\n\r");
-        if (space) *space = '\0';
-        if (strlen (line) != 40) continue;
-        if (n == cap) {
+        unsigned char sha[20];
+        int is_new = 0;
+        size_t id_len = strcspn (line, " \t\n\r");
+        const char *path = line[id_len] ? line + id_len + 1 : "";
+        line[id_len] = '\0';
+        if (id_len != 40 || bgit_hex_to_sha (line, sha) < 0) continue;
+        int failed = bgit_idset_add (&seen, sha, &is_new) < 0;
+        if (!failed && !is_new) continue;
+        if (!failed && n == cap) {
             size_t next = cap ? cap * 2 : 64;
             char (*grown)[41] = realloc (ids, next * sizeof *grown);
-            if (!grown) { free (ids); return GIT_EXIT_FATAL; }
-            ids = grown;
+            if (grown) ids = grown;
+            uint32_t *more = grown ? realloc (names, next * sizeof *more) : NULL;
+            if (more) names = more;
+            failed = !more;
             cap = next;
         }
-        memcpy (ids[n], line, 41);
-        n++;
+        if (failed) {
+            free (ids);
+            free (names);
+            bgit_idset_release (&seen);
+            return GIT_EXIT_FATAL;
+        }
+        bgit_sha_to_hex (sha, ids[n]);
+        names[n++] = bgit_name_hash (path);
     }
+    bgit_idset_release (&seen);
 
     unsigned char *body = NULL;
     size_t body_len = 0;
     struct bgit_pack_idx_entry *entries = NULL;
     unsigned char checksum[20];
     char checksum_hex[41] = "";
-    int status = git_pack_build_deltas (&ctx->odb, ids, n, 1, &body, &body_len,
-                                        &entries, checksum,
+    int status = git_pack_build_deltas (&ctx->odb, ids, names, n, 1, &body,
+                                        &body_len, &entries, checksum,
                                         checksum_hex) < 0 ? GIT_EXIT_FATAL : 0;
+    free (names);
     char path[4096];
     if (!status && (snprintf (path, sizeof path, "%s-%s", base, checksum_hex) >= (int) sizeof path ||
                     git_pack_put (path, body, body_len, entries, n, checksum) < 0))
@@ -21442,8 +21487,8 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
     unsigned char checksum[20];
     char checksum_hex[41] = "";
     if (!status && packed_now &&
-        git_pack_build_deltas (&ctx->odb, ids, n, 1, &body, &body_len, &entries,
-                               checksum, checksum_hex) < 0)
+        git_pack_build_deltas (&ctx->odb, ids, NULL, n, 1, &body, &body_len,
+                               &entries, checksum, checksum_hex) < 0)
         status = GIT_EXIT_FATAL;
     if (!status && packed_now) {
         mkdir (pack_dir, 0777);   /* objects/ is already there */
@@ -22411,10 +22456,40 @@ git_local_only (const char *url)
 /* Somewhere this build can reach: a path, an address over HTTP, or a host
    to run the far end on over ssh. git's own port is not done. */
 static int
+git_url_is_file (const char *url)
+{
+    return !strncmp (url, "file://", 7);
+}
+
+/* The folder a file URL names, its %XX undone: what stands from the first
+   slash after the host's place, which is most often empty. Returns 0, or -1
+   for one that names nothing. */
+static int
+git_file_url_path (const char *url, char *out, size_t outsz)
+{
+    const char *from = strchr (url + 7, '/');
+    size_t at = 0;
+    if (!from) return -1;
+    while (*from) {
+        unsigned char ch = (unsigned char) *from++;
+        if (ch == '%' && isxdigit ((unsigned char) from[0]) &&
+            isxdigit ((unsigned char) from[1])) {
+            char digits[3] = { from[0], from[1], '\0' };
+            ch = (unsigned char) strtoul (digits, NULL, 16);
+            from += 2;
+        }
+        if (!ch || at + 1 >= outsz) return -1;
+        out[at++] = (char) ch;
+    }
+    out[at] = '\0';
+    return 0;
+}
+
+static int
 git_can_reach (const char *url)
 {
     return git_local_only (url) || git_url_is_http (url) ||
-           git_url_is_ssh (url);
+           git_url_is_ssh (url) || git_url_is_file (url);
 }
 
 static int
@@ -23057,9 +23132,11 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
     }
 
     char (*send)[41] = NULL, missing[41] = "";
+    uint32_t *names = NULL;
     size_t n_send = 0;
     if (!status && bgit_reachable_objects (odb, wants, request->n_wants, haves,
-                                           request->n_haves, &send, &n_send, missing) < 0)
+                                           request->n_haves, &send, &names,
+                                           &n_send, missing) < 0)
         status = -1;
     if (!status && *missing) {
         fprintf (stderr, "fatal: git upload-pack: object %s is missing here; nothing is sent\n", missing);
@@ -23074,22 +23151,39 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
     if (!status && request->include_tag) {
         bgit_ref *tags = NULL;
         size_t n_tags = 0;
-        if (bgit_refs_list (repo, "refs/tags/", &tags, &n_tags) == 0) {
+        bgit_idset going;
+        memset (&going, 0, sizeof going);
+        for (size_t k = 0; !status && k < n_send; k++) {
+            unsigned char sha[20];
+            if (bgit_hex_to_sha (send[k], sha) < 0 ||
+                bgit_idset_add (&going, sha, NULL) < 0)
+                status = -1;
+        }
+        if (!status &&
+            bgit_refs_list (repo, "refs/tags/", &tags, &n_tags) == 0) {
             for (size_t i = 0; i < n_tags; i++) {
                 char peeled[41];
-                if (git_peel_fully (odb, tags[i].sha, peeled) != 0) continue;
-                int wanted = 0;
-                for (size_t k = 0; k < n_send && !wanted; k++)
-                    if (!memcmp (send[k], peeled, 40)) wanted = 1;
-                if (!wanted) continue;
+                unsigned char sha[20];
+                int is_new = 0;
+                if (git_peel_fully (odb, tags[i].sha, peeled) != 0 ||
+                    bgit_hex_to_sha (peeled, sha) < 0 ||
+                    bgit_idset_find (&going, sha) < 0 ||
+                    bgit_hex_to_sha (tags[i].sha, sha) < 0)
+                    continue;
+                if (bgit_idset_add (&going, sha, &is_new) < 0) break;
+                if (!is_new) continue;         /* asked for by itself */
                 char (*grown)[41] = realloc (send, (n_send + 1) * sizeof *grown);
                 if (!grown) break;
                 send = grown;
+                uint32_t *more = realloc (names, (n_send + 1) * sizeof *more);
+                if (!more) break;
+                names = more;
                 memcpy (send[n_send], tags[i].sha, 41);
-                n_send++;
+                names[n_send++] = 0;
             }
             bgit_refs_free (tags, n_tags);
         }
+        bgit_idset_release (&going);
     }
 
     unsigned char *body = NULL;
@@ -23097,10 +23191,11 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
     struct bgit_pack_idx_entry *entries = NULL;
     unsigned char checksum[20];
     char checksum_hex[41] = "";
-    if (!status && git_pack_build (odb, send, n_send, &body, &body_len, &entries,
-                                   checksum, checksum_hex) < 0)
+    if (!status && git_pack_build (odb, send, names, n_send, &body, &body_len,
+                                   &entries, checksum, checksum_hex) < 0)
         status = -1;
     free (send);
+    free (names);
     free (entries);
 
     if (!status && (bgit_pkt_writef (1, "packfile\n") < 0 ||
@@ -23786,7 +23881,14 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
         return 0;
     }
 
-    char command[64];
+    char command[64], folder[4096];
+    if (git_url_is_file (url)) {
+        if (git_file_url_path (url, folder, sizeof folder) < 0) {
+            git_fatal ("no path specified; see 'git help pull' for valid url syntax");
+            return -1;
+        }
+        url = folder;
+    }
     snprintf (command, sizeof command, "builtin git %s", service + 4);
     conn->child = git_start_far_end (program, command, url, &conn->to_far,
                                      &conn->from_far);
@@ -25656,17 +25758,20 @@ git_clone_source (const char *path, char *out, size_t outsz)
 static int
 git_clone_run (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git clone [-q] [--bare] [-n|--no-checkout] "
+    const char *usage = "git clone [-q] [-l|--local] [--no-local] [--bare] "
+                        "[-n|--no-checkout] "
                         "[-b|--branch <name>] [-o|--origin <name>] "
                         "<path> | <http url> [<directory>]";
     const char *source = NULL, *where = NULL;
     const char *wanted = NULL, *remote_name = "origin";
-    int quiet = 0, bare = 0, no_checkout = 0;
+    int quiet = 0, bare = 0, no_checkout = 0, local = 1;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "--bare")) bare = 1;
+        else if (!strcmp (w, "-l") || !strcmp (w, "--local")) local = 1;
+        else if (!strcmp (w, "--no-local")) local = 0;
         else if (!strcmp (w, "-n") || !strcmp (w, "--no-checkout")) no_checkout = 1;
         else if (!strncmp (w, "--branch=", 9)) wanted = w + 9;
         else if ((!strcmp (w, "-b") || !strcmp (w, "--branch")) && p->next) {
@@ -25723,6 +25828,9 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!*target) return git_fatal ("cannot work out a directory name");
 
     char absolute[4096], *instead = NULL;
+    bgit_repo near;                     /* the source, when it is a folder */
+    bgit_odb near_odb;
+    int is_near = 0;
     {
         struct stat st;
         char with_git[4200];
@@ -25743,7 +25851,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         return git_clone_bundle (ctx, absolute, source, target, remote_name,
                                  wanted, quiet, bare, no_checkout);
     }
-    if (instead || git_url_is_http (source) || git_url_is_ssh (source))
+    if (instead || git_url_is_http (source) || git_url_is_ssh (source) ||
+        git_url_is_file (source))
         snprintf (absolute, sizeof absolute, "%s", source);
     else {
         if (git_clone_source (source, absolute, sizeof absolute) < 0)
@@ -25753,7 +25862,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
            that a missing one is its own message rather than the far
            end's. A URL has no such shortcut: the far end answers. */
         bgit_repo check;
-        if (bgit_repo_open (absolute, &check) < 0)
+        if (bgit_repo_open (absolute, &near) < 0)
             return git_fatal ("repository '%s' does not exist", source);
         /* Whom it belongs to is for the far end to say, before anything in it
            is read. The way there stays as it was given: a link on it may be
@@ -25765,9 +25874,12 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         /* With a slash at its end the path is what the link leads to. */
         size_t len = strlen (source);
         int through = len && source[len - 1] == '/';
-        instead = savestring (inside ? (S_ISDIR (st.st_mode) ? inner : check.git_dir)
-                                     : through ? check.git_dir : absolute);
-        bgit_repo_release (&check);
+        instead = savestring (inside ? (S_ISDIR (st.st_mode) ? inner : near.git_dir)
+                                     : through ? near.git_dir : absolute);
+        char shallow[4096];
+        snprintf (shallow, sizeof shallow, "%s/shallow", near.common_dir);
+        is_near = local && !git_path_exists (shallow);
+        if (!is_near) bgit_repo_release (&near);
     }
 
     /* A clone has no repository of its own yet, but there is still a
@@ -25775,14 +25887,21 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
        credential for it is kept. */
     bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
     int placed = git_clone_place (target);
-    if (placed) return placed;
+    if (placed) {
+        if (is_near) bgit_repo_release (&near);
+        return placed;
+    }
+    int by_path = !strstr (source, "://") && !git_url_is_ssh (source) && local;
     if (!quiet)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
                               : "Cloning into '%s'...\n", target);
     git_conn conn;
     int opened = git_far_end_open (&conn, ctx, instead ? instead : absolute, NULL, 1);
     free (instead);
-    if (opened < 0) return GIT_EXIT_FATAL;
+    if (opened < 0) {
+        if (is_near) bgit_repo_release (&near);
+        return GIT_EXIT_FATAL;
+    }
 
     /* What the far end has: its branches, its tags, and what its HEAD
        points at, which is the branch a clone checks out. */
@@ -25792,7 +25911,17 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (bgit_proto_ls_refs (&conn.io, prefixes, 3, 1, 0, &refs, &n_refs) < 0) {
         git_far_end_gone ();
         git_conn_close (&conn);
+        if (is_near) bgit_repo_release (&near);
         return GIT_EXIT_FATAL;
+    }
+
+    /* The far end has looked at whom it belongs to by now, so what is in it
+       may be read here as well. */
+    if (is_near) {
+        if (git_format_wrong (&near) || bgit_odb_open (&near, &near_odb) < 0) {
+            bgit_repo_release (&near);
+            is_near = 0;
+        } else near_odb.quiet = 1;
     }
 
     /* A fresh repository, then everything the far end has. */
@@ -25814,6 +25943,10 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (status) {
         bgit_proto_refs_release (refs, n_refs);
         git_conn_close (&conn);
+        if (is_near) {
+            bgit_odb_release (&near_odb);
+            bgit_repo_release (&near);
+        }
         return status;
     }
 
@@ -25854,7 +25987,26 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     size_t n_roots = 0;
     for (size_t i = 0; !status && i < n_heads; i++) roots[n_roots++] = heads[i].id;
     for (size_t i = 0; !status && i < n_tags; i++) roots[n_roots++] = tags[i].sha;
-    if (!status && n_roots) {
+    /* A folder on this machine has them as files already, which are taken as
+       they are when they are sound. When something is wrong with them the
+       far end is asked, and finds what it can read or says what it cannot. */
+    int linked = 0;
+    if (is_near && !status && n_roots) {
+        linked = bgit_link_objects (&near_odb, ctx->odb.object_dirs[0], roots,
+                                    n_roots);
+        if (linked < 0) status = GIT_EXIT_FATAL;
+        if (linked > 0) {
+            /* The store was opened before the packs came. */
+            bgit_odb_release (&ctx->odb);
+            if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0) status = GIT_EXIT_FATAL;
+            else ctx->odb.quiet = 1;
+        }
+    }
+    if (is_near) {
+        bgit_odb_release (&near_odb);
+        bgit_repo_release (&near);
+    }
+    if (!status && n_roots && !linked) {
         unsigned char *pack = NULL;
         size_t pack_len = 0;
         if (bgit_proto_fetch (&conn.io, roots, n_roots, NULL, 0, &pack,
@@ -25867,14 +26019,13 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 
     /* What the far end's HEAD names is what gets checked out, unless a
        branch was asked for by name. */
-    char *head_ref = NULL, *far_head = NULL;
+    char *head_ref = NULL, *far_head = NULL;    /* the second is its own */
     char head_id[41] = "";
     for (size_t i = 0; i < n_refs; i++) {
         if (strcmp (refs[i].name, "HEAD")) continue;
         if (refs[i].symref) {
             head_ref = strdup (refs[i].symref);
-            if (!strncmp (refs[i].symref, "refs/heads/", 11))
-                far_head = strdup (refs[i].symref);
+            far_head = strdup (refs[i].symref);
         }
         memcpy (head_id, refs[i].id, 41);
         break;
@@ -25946,18 +26097,18 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (!status && !bare && git_config_write (ctx, key, value) < 0)
             status = GIT_EXIT_FATAL;
     }
-    if (!status && head_ref && !strncmp (head_ref, "refs/heads/", 11)) {
-        const char *branch = head_ref + 11;
-        char tracking[4096];
-        char head_tracking[4096];
+    if (!status && !bare && far_head && !strncmp (far_head, "refs/heads/", 11)) {
+        char tracking[4096], head_tracking[4096];
         snprintf (tracking, sizeof tracking, "refs/remotes/%s/%s", remote_name,
-                  far_head ? far_head + 11 : branch);
+                  far_head + 11);
         snprintf (head_tracking, sizeof head_tracking, "refs/remotes/%s/HEAD",
                   remote_name);
-        if (!bare && far_head &&
-            bgit_symref_write (&ctx->repo, head_tracking, tracking,
+        if (bgit_symref_write (&ctx->repo, head_tracking, tracking,
                                         message) < 0)
             status = GIT_EXIT_FATAL;
+    }
+    if (!status && head_ref && !strncmp (head_ref, "refs/heads/", 11)) {
+        const char *branch = head_ref + 11;
         snprintf (key, sizeof key, "branch.%s.remote", branch);
         if (!status && !bare && git_config_write (ctx, key, remote_name) < 0)
             status = GIT_EXIT_FATAL;
@@ -26012,7 +26163,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     bgit_refs_free (tags, n_tags);
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
-    if (!status && !quiet) fprintf (stderr, "done.\n");
+    if (!status && !quiet && by_path) fprintf (stderr, "done.\n");
     if (!status && *unborn && !bare && !no_checkout && have_refs)
         fprintf (stderr, "warning: remote HEAD refers to nonexistent ref, "
                          "unable to checkout\n");
@@ -26413,7 +26564,8 @@ git_push_hook (const struct git_push_job *job)
 /* What the far end is to have and does not: into SEND. All of it has to be
    here, or nothing goes. */
 static int
-git_push_objects (const struct git_push_job *job, char (**send)[41], size_t *n_send)
+git_push_objects (const struct git_push_job *job, char (**send)[41], uint32_t **names,
+                  size_t *n_send)
 {
     const char **stop = calloc (job->n_theirs + 1, sizeof *stop);
     const char **roots = calloc (job->n + 1, sizeof *roots);
@@ -26425,8 +26577,8 @@ git_push_objects (const struct git_push_job *job, char (**send)[41], size_t *n_s
         if (!job->wants[i].refused && !job->wants[i].same && strcmp (job->wants[i].id, GIT_NULL_ID))
             roots[n_roots++] = job->wants[i].id;
     if (!rc && n_roots)
-        rc = bgit_reachable_objects (&job->ctx->odb, roots, n_roots, stop, job->n_theirs, send, n_send,
-                                     missing);
+        rc = bgit_reachable_objects (&job->ctx->odb, roots, n_roots, stop, job->n_theirs, send, names,
+                                     n_send, missing);
     free (stop);
     free (roots);
     if (rc < 0) return git_fatal ("out of memory");
@@ -26441,7 +26593,8 @@ git_push_objects (const struct git_push_job *job, char (**send)[41], size_t *n_s
 
 /* The commands and the pack, and what the far end says to them. */
 static int
-git_push_send (struct git_push_job *job, git_conn *conn, char (*send)[41], size_t n_send)
+git_push_send (struct git_push_job *job, git_conn *conn, char (*send)[41],
+               const uint32_t *names, size_t n_send)
 {
     int status = 0, first = 1, only_gone = 1;
     for (size_t i = 0; !status && i < job->n; i++) {
@@ -26474,7 +26627,7 @@ git_push_send (struct git_push_job *job, git_conn *conn, char (*send)[41], size_
     unsigned char checksum[20];
     char checksum_hex[41] = "";
     if (!status && !only_gone &&
-        git_pack_build (&job->ctx->odb, send, n_send, &pack, &pack_len, &entries, checksum,
+        git_pack_build (&job->ctx->odb, send, names, n_send, &pack, &pack_len, &entries, checksum,
                         checksum_hex) < 0)
         status = GIT_EXIT_FATAL;
     free (entries);
@@ -26588,15 +26741,17 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
 
     int status = 0;
     char (*send)[41] = NULL;
+    uint32_t *names = NULL;
     size_t n_send = 0;
     if (hooks && moving && git_push_hook (job)) {
         fprintf (stderr, "error: failed to push some refs to '%s'\n", job->url);
         return 1;
     }
     if (moving && !dry_run) {
-        status = git_push_objects (job, &send, &n_send);
-        if (!status) status = git_push_send (job, conn, send, n_send);
+        status = git_push_objects (job, &send, &names, &n_send);
+        if (!status) status = git_push_send (job, conn, send, names, n_send);
         free (send);
+        free (names);
         if (status) return status;
         moving = 0;
         for (size_t i = 0; i < job->n; i++) {

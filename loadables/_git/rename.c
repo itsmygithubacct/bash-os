@@ -129,51 +129,58 @@ bgit_read_side (bgit_odb *odb, const bgit_repo *repo, const char *sha,
     return bgit_worktree_read (full, &st, 0, data, len);
 }
 
+/* One file of a comparison, cut up the first time it is measured and kept for
+   the others it is measured against. */
+struct bgit_measured {
+    int state;                   /* 0 not looked at, 1 cut up, -1 unreadable */
+    struct bgit_chunks chunks;
+};
+
 static int
-bgit_score_sides (bgit_odb *odb, const bgit_repo *repo,
-                  const char *old_sha, const char *old_path,
-                  const char *new_sha, const char *new_path)
+bgit_measure (bgit_odb *odb, const bgit_repo *repo, const char *sha,
+              const char *path, struct bgit_measured *side)
 {
-    if (old_sha && new_sha && *old_sha && *new_sha && !strcmp (old_sha, new_sha))
-        return BGIT_RENAME_MAX_SCORE;
-    unsigned char *old_data = NULL, *new_data = NULL;
-    size_t old_len = 0, new_len = 0;
-    if (bgit_read_side (odb, repo, old_sha, old_path, &old_data, &old_len) < 0)
-        return 0;
-    if (bgit_read_side (odb, repo, new_sha, new_path, &new_data, &new_len) < 0) {
-        free (old_data);
-        return 0;
-    }
-    unsigned long max_size = old_len > new_len ? old_len : new_len;
-    unsigned long min_size = old_len < new_len ? old_len : new_len;
-    int score = 0;
-    if (max_size) {
-        /* Too different in size to be worth measuring: git gives up when
-           the difference alone puts the score under the threshold. */
-        unsigned long delta = max_size - min_size;
-        if (max_size * (unsigned long) (BGIT_RENAME_MAX_SCORE -
-                                        BGIT_RENAME_THRESHOLD) >=
-            delta * BGIT_RENAME_MAX_SCORE) {
-            struct bgit_chunks src, dst;
-            if (bgit_chunk_file (old_data, old_len, &src) == 0) {
-                if (bgit_chunk_file (new_data, new_len, &dst) == 0) {
-                    unsigned long copied = bgit_copied (&src, &dst);
-                    score = (int) (copied * BGIT_RENAME_MAX_SCORE / max_size);
-                    free (dst.items);
-                }
-                free (src.items);
-            }
+    if (!side->state) {
+        unsigned char *data = NULL;
+        size_t len = 0;
+        side->state = -1;
+        if (bgit_read_side (odb, repo, sha, path, &data, &len) == 0) {
+            if (bgit_chunk_file (data, len, &side->chunks) == 0) side->state = 1;
+            free (data);
         }
     }
-    free (old_data);
-    free (new_data);
-    return score;
+    return side->state > 0 ? 0 : -1;
+}
+
+/* How alike two measured files are. */
+static int
+bgit_score (const struct bgit_chunks *src, const struct bgit_chunks *dst)
+{
+    unsigned long max_size = src->size > dst->size ? src->size : dst->size;
+    unsigned long min_size = src->size < dst->size ? src->size : dst->size;
+    /* Too different in size to be worth measuring: git gives up when the
+       difference alone puts the score under the threshold. */
+    if (!max_size ||
+        max_size * (unsigned long) (BGIT_RENAME_MAX_SCORE -
+                                    BGIT_RENAME_THRESHOLD) <
+        (max_size - min_size) * BGIT_RENAME_MAX_SCORE)
+        return 0;
+    return (int) (bgit_copied (src, dst) * BGIT_RENAME_MAX_SCORE / max_size);
 }
 
 int
 bgit_similarity (bgit_odb *odb, const char *old_sha, const char *new_sha)
 {
-    return bgit_score_sides (odb, NULL, old_sha, NULL, new_sha, NULL);
+    if (old_sha && new_sha && *old_sha && *new_sha && !strcmp (old_sha, new_sha))
+        return BGIT_RENAME_MAX_SCORE;
+    struct bgit_measured was = {0}, now = {0};
+    int score = 0;
+    if (bgit_measure (odb, NULL, old_sha, NULL, &was) == 0 &&
+        bgit_measure (odb, NULL, new_sha, NULL, &now) == 0)
+        score = bgit_score (&was.chunks, &now.chunks);
+    if (was.state > 0) free (was.chunks.items);
+    if (now.state > 0) free (now.chunks.items);
+    return score;
 }
 
 /* One possible pairing, while the best ones are being chosen. */
@@ -223,20 +230,26 @@ bgit_detect_renames_in (bgit_odb *odb, const bgit_repo *repo,
     /* Then the near matches, best first, each path used once. */
     struct bgit_pair *pairs = NULL;
     size_t n_pairs = 0, cap = 0;
-    for (size_t gone = 0; gone < count; gone++) {
+    struct bgit_measured *sides = calloc (count ? count : 1, sizeof *sides);
+    int short_of_memory = !sides;
+    for (size_t gone = 0; gone < count && !short_of_memory; gone++) {
         if (list[gone].status != 'D' || paired[gone]) continue;
         for (size_t added = 0; added < count; added++) {
             if (list[added].status != 'A' || paired[added]) continue;
-            int score = bgit_score_sides (odb, repo, list[gone].old_sha,
-                                          list[gone].from ? list[gone].from
-                                                          : list[gone].path,
-                                          list[added].new_sha,
-                                          list[added].path);
+            const char *gone_path = list[gone].from ? list[gone].from
+                                                    : list[gone].path;
+            if (bgit_measure (odb, repo, list[gone].old_sha, gone_path,
+                              &sides[gone]) < 0)
+                break;
+            if (bgit_measure (odb, repo, list[added].new_sha, list[added].path,
+                              &sides[added]) < 0)
+                continue;
+            int score = bgit_score (&sides[gone].chunks, &sides[added].chunks);
             if (score < BGIT_RENAME_THRESHOLD) continue;
             if (n_pairs == cap) {
                 size_t next = cap ? cap * 2 : 32;
                 struct bgit_pair *grown = realloc (pairs, next * sizeof *grown);
-                if (!grown) { free (pairs); free (paired); return -1; }
+                if (!grown) { short_of_memory = 1; break; }
                 pairs = grown;
                 cap = next;
             }
@@ -246,6 +259,10 @@ bgit_detect_renames_in (bgit_odb *odb, const bgit_repo *repo,
             n_pairs++;
         }
     }
+    for (size_t i = 0; sides && i < count; i++)
+        if (sides[i].state > 0) free (sides[i].chunks.items);
+    free (sides);
+    if (short_of_memory) { free (pairs); free (paired); return -1; }
     if (n_pairs > 1) qsort (pairs, n_pairs, sizeof *pairs, bgit_pair_cmp);
     for (size_t i = 0; i < n_pairs; i++) {
         size_t gone = pairs[i].deleted, added = pairs[i].added;

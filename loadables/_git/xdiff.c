@@ -38,13 +38,22 @@
 int
 bgit_xdiff_load (bgit_xdiff_file *file, const char *text, size_t len)
 {
+    if (memchr (text, '\0', len > 8000 ? 8000 : len)) {
+        memset (file, 0, sizeof *file);
+        file->text = text;
+        file->len = len;
+        file->binary = 1;
+        return 0;
+    }
+    return bgit_xdiff_load_lines (file, text, len);
+}
+
+int
+bgit_xdiff_load_lines (bgit_xdiff_file *file, const char *text, size_t len)
+{
     memset (file, 0, sizeof *file);
     file->text = text;
     file->len = len;
-    size_t scan = len > 8000 ? 8000 : len;
-    for (size_t i = 0; i < scan; i++)
-        if (!text[i]) { file->binary = 1; return 0; }
-
     size_t n = 0;
     for (size_t i = 0; i < len; i++)
         if (text[i] == '\n') n++;

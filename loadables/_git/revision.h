@@ -34,6 +34,27 @@
 int bgit_rev_parse (const bgit_repo *repo, bgit_odb *odb, const char *spec,
                     char out[41], char **symref);
 
+/* What a commit says of itself that a walk over a history asks for: its tree,
+   its parents, and when it was committed. Read once and kept with the store,
+   since a walk asks for the same commit several times over. */
+typedef struct {
+    unsigned char id[20];
+    unsigned char tree[20];
+    int has_tree;                    /* the first line did name one */
+    int n_parents;
+    unsigned char (*parents)[20];
+    long long date;                  /* in seconds; 0 when it says none */
+} bgit_commit_facts;
+
+/* The facts of the commit SHA, or NULL when it cannot be read or is no
+   commit. They stay good until the store is released or another commit is
+   asked for. */
+const bgit_commit_facts *bgit_commit_get (bgit_odb *odb,
+                                          const unsigned char sha[20]);
+
+/* Let go of all of them. */
+void bgit_commits_forget (bgit_odb *odb);
+
 /* A commit's parent ids, in order. Returns how many, or -1. */
 int bgit_commit_parents (bgit_odb *odb, const char *sha,
                          char parents[][41], int max);

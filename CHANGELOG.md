@@ -317,6 +317,13 @@ All notable changes to bash-os are recorded here. Versions follow
 - `grep` with a long list of patterns (`grep -Fvf LIST LOG`) looks for all of them in one pass over the text; 20,000 patterns on 200,000 lines take 0.1 seconds, not 19. `grep -F -o -w` finds a word straight behind the last one, as in Debian.
 - `arp -Ds HOST INTERFACE` names the interface to the kernel only with `pub`, and keeps the type of its hardware address, as in Debian; a line of blanks in a file for `arp -f` is an error, and `--symbolic` is the long name of `-N`.
 - `route` names a wrong netmask as it was given (`bogus netmask 16`) and knows `--symbolic`.
+- `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
+- `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
+- `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
+- `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
+- `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
+- `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
+- `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
 - `xxd -r` counts its addresses from where the output stands, so it no longer writes over what is already in the file.
 - `vi` and `ex` follow 'backup', 'backupext' and 'backupskip', and keep the set-user-ID and set-group-ID bits of a file they write.
 - `pax` reports an archive or member that it cannot write, with the reason.

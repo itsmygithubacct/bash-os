@@ -33,8 +33,31 @@ int bgit_read_tree (bgit_odb *odb, const char *tree_sha,
    id, and the path with any prefix. With RECURSIVE, subtrees are entered;
    SHOW_TREES also reports the subtree entries themselves. FN returning
    non-zero stops the walk, and that value is returned. */
+#define BGIT_TREE_SKIP 0x5c1b     /* from FN, for a tree not to be entered */
 typedef int (*bgit_tree_fn) (void *ctx, const char *mode, const char *type,
                              const char *sha, const char *path);
+/* A tree object, read an entry at a time. The names point into DATA. */
+typedef struct {
+    const unsigned char *data;
+    size_t len, pos;
+    const char *mode_text;       /* as stored, up to the space after it */
+    size_t mode_len;
+    uint32_t mode;
+    int is_dir;
+    const char *name;
+    size_t name_len;
+    const unsigned char *sha;
+} bgit_tree_scan;
+
+/* The next entry: 1 when there is one, 0 at the end, -1 when the tree is
+   damaged or holds a name no path may have. */
+int bgit_tree_next (bgit_tree_scan *scan);
+
+/* The entry PATH names below a tree, one step at a time and reading only the
+   trees on the way. MODE may be NULL. Returns 0, or -1 when there is none. */
+int bgit_tree_find (bgit_odb *odb, const char *tree_sha, const char *path,
+                    char out[41], uint32_t *mode);
+
 int bgit_tree_walk (bgit_odb *odb, const char *tree_sha, const char *prefix,
                     int recursive, int show_trees, bgit_tree_fn fn, void *ctx);
 

@@ -135,11 +135,15 @@ bgit_pack_remember_verified (const unsigned char *pack, size_t plen)
 
 /* The objects kept from delta chains, thrown away with the rest. */
 static void bgit_pack_objects_forget (void);
+static z_stream bgit_inflater;        /* one state, made once and started over */
+static int bgit_inflater_made;
 
 void
 bgit_pack_cache_release (void)
 {
     bgit_pack_objects_forget ();
+    if (bgit_inflater_made) inflateEnd (&bgit_inflater);
+    bgit_inflater_made = 0;
 
     free (bgit_verified_pack);
     bgit_verified_pack = NULL;
@@ -187,6 +191,22 @@ bgit_pack_write_loose (const char *repo, const char *sha,
     return 0;
 }
 
+uint64_t
+bgit_pack_offset_at (const unsigned char *idx, size_t ilen, uint32_t i)
+{
+    uint32_t total = bgit_pack_be32 (idx + 8 + 255 * 4);
+    const unsigned char *ofs = idx + 1032 + (size_t) total * 24;
+    uint32_t v = bgit_pack_be32 (ofs + (size_t) i * 4);
+    if (!(v & 0x80000000U)) return v;
+    /* Too far for 32 bits: V says which of the 64-bit offsets that follow it
+       is, and that has to lie in the file, whatever V claims. */
+    const unsigned char *ofs64 = ofs + (size_t) total * 4;
+    size_t room = ilen - (size_t) (ofs64 - idx);
+    size_t which = v & 0x7FFFFFFFU;
+    if (which >= room / 8) return (uint64_t) -1;
+    return bgit_pack_be64 (ofs64 + which * 8);
+}
+
 /* --- pack object lookup: idx → offset ----------------------------------
  *
  * Returns pack offset for SHA, or (uint64_t)-1 if not found OR if the
@@ -218,32 +238,14 @@ bgit_pack_lookup_offset (const unsigned char *idx, size_t ilen,
     if (obj_bytes > SIZE_MAX - 1032) return (uint64_t) -1;
     size_t base_size = 1032 + obj_bytes;
     if (ilen < base_size) return (uint64_t) -1;
-    /* Linear search in [lo, up). Could binary-search but range is small. */
-    for (uint32_t i = lo; i < up; i++) {
-        const unsigned char *cand = idx + 1032 + (size_t) i * 20;
-        if (memcmp (cand, sha, 20) == 0) {
-            const unsigned char *ofs = idx + 1032 + (size_t) total * 24;
-            uint32_t v = bgit_pack_be32 (ofs + (size_t) i * 4);
-            if (v & 0x80000000U) {
-                /* 64-bit overflow; index = v & 0x7FFFFFFF. The 64-bit
-                 * table sits at `ofs + total*4` and must accommodate
-                 * `(idx64 + 1) * 8` bytes before any trailer. Bound
-                 * (idx64 + 1) * 8 against the residual room in idx
-                 * with explicit multiplication-overflow guards (idx64
-                 * is uint32 up to ~2.1G; * 8 can overflow size_t on
-                 * 32-bit hosts). */
-                uint32_t idx64 = v & 0x7FFFFFFFU;
-                const unsigned char *ofs64 = ofs + (size_t) total * 4;
-                size_t hdr_offset = (size_t) (ofs64 - idx);
-                if (hdr_offset > ilen) return (uint64_t) -1;
-                size_t room = ilen - hdr_offset;
-                size_t need = (size_t) idx64;
-                if (need > (SIZE_MAX / 8) - 1) return (uint64_t) -1;
-                need = (need + 1) * 8;
-                if (need > room) return (uint64_t) -1;
-                return bgit_pack_be64 (ofs64 + (size_t) idx64 * 8);
-            }
-            return v;
+    /* The names stand in order, so half of what is left goes each time. */
+    while (lo < up) {
+        uint32_t i = lo + (up - lo) / 2;
+        int order = memcmp (idx + 1032 + (size_t) i * 20, sha, 20);
+        if (order < 0) lo = i + 1;
+        else if (order > 0) up = i;
+        else {
+            return bgit_pack_offset_at (idx, ilen, i);
         }
     }
     return (uint64_t) -1;
@@ -294,8 +296,11 @@ int
 bgit_pack_inflate (const unsigned char *src, size_t srcn, size_t expected,
                    unsigned char **out, size_t *out_len, size_t *bytes_used)
 {
-    z_stream s = {0};
-    if (inflateInit (&s) != Z_OK) return -1;
+    if (bgit_inflater_made ? inflateReset (&bgit_inflater) != Z_OK
+                           : inflateInit (&bgit_inflater) != Z_OK)
+        return -1;
+    bgit_inflater_made = 1;
+    z_stream *stream = &bgit_inflater;
     /* The size an object's header claims is not to be trusted with a
        malloc: a pack from the other end of a fetch can claim anything at
        all, and asking for it is how a clone is turned into an
@@ -309,38 +314,37 @@ bgit_pack_inflate (const unsigned char *src, size_t srcn, size_t expected,
     if (cap > ceiling) cap = ceiling;
     if (cap < 64) cap = 64;
     unsigned char *buf = malloc (cap);
-    if (!buf) { inflateEnd (&s); return -1; }
+    if (!buf) return -1;
     size_t total = 0, consumed = 0;
     int rc;
     do {
         if (total == cap) {
             if (cap > (SIZE_MAX - 4096) / 2) {
-                free (buf); inflateEnd (&s); return -1;
+                free (buf); return -1;
             }
             cap = cap * 2 + 4096;
             unsigned char *nb = realloc (buf, cap);
-            if (!nb) { free (buf); inflateEnd (&s); return -1; }
+            if (!nb) { free (buf); return -1; }
             buf = nb;
         }
         size_t input = srcn - consumed;
         size_t output = cap - total;
-        s.next_in = (unsigned char *) src + consumed;
-        s.avail_in = input > UINT_MAX ? UINT_MAX : (uInt) input;
-        s.next_out = buf + total;
-        s.avail_out = output > UINT_MAX ? UINT_MAX : (uInt) output;
-        uInt available_in = s.avail_in, available_out = s.avail_out;
-        rc = inflate (&s, Z_FINISH);
-        size_t read_count = available_in - s.avail_in;
-        size_t write_count = available_out - s.avail_out;
+        stream->next_in = (unsigned char *) src + consumed;
+        stream->avail_in = input > UINT_MAX ? UINT_MAX : (uInt) input;
+        stream->next_out = buf + total;
+        stream->avail_out = output > UINT_MAX ? UINT_MAX : (uInt) output;
+        uInt available_in = stream->avail_in, available_out = stream->avail_out;
+        rc = inflate (stream, Z_FINISH);
+        size_t read_count = available_in - stream->avail_in;
+        size_t write_count = available_out - stream->avail_out;
         consumed += read_count;
         total += write_count;
         if ((rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) ||
             (rc != Z_STREAM_END && read_count == 0 && write_count == 0)) {
-            free (buf); inflateEnd (&s); return -1;
+            free (buf); return -1;
         }
     } while (rc != Z_STREAM_END);
     *bytes_used = consumed;
-    inflateEnd (&s);
     *out = buf;
     *out_len = total;
     return 0;
@@ -730,118 +734,193 @@ bgit_pack_apply_delta (const unsigned char *base, size_t baselen,
     return 0;
 }
 
-int bgit_pack_read_object_at (const unsigned char *pack, size_t plen,
-                              const unsigned char *idx, size_t ilen,
-                              const char *repo, uint64_t off, int *type_out,
-                              unsigned char **out, size_t *out_len, int depth);
+/* The objects deltas lean on, kept for a while. A walk over a history asks
+   for the same base over and over, so an object that was built is kept until
+   its room is wanted: found by where it stands in its pack, handed out
+   without a copy, and the one asked for longest ago is the first to go. */
+#define BGIT_PACK_CACHE_SLOTS 4096
+#define BGIT_PACK_CACHE_BYTES ((size_t) 96 * 1024 * 1024)
 
-/* The objects a chain of deltas leans on, kept for a moment. Resolving a
-   pack asks for the same base over and over — every object in a chain of
-   fifty asks for the ones under it — so an object just built is kept
-   until the room is wanted for another. Bounded in both count and bytes,
-   and thrown away with the rest of the pack caches. */
-#define BGIT_PACK_CACHE_SLOTS 256
-#define BGIT_PACK_CACHE_BYTES (8u * 1024u * 1024u)
-
-static struct bgit_pack_cached {
+struct bgit_pack_cached {
     const unsigned char *pack;
     size_t plen;
     uint64_t off;
     int type;
     unsigned char *data;
     size_t len;
-    unsigned long used;
-} bgit_pack_cache[BGIT_PACK_CACHE_SLOTS];
-static size_t bgit_pack_cache_bytes;
-static unsigned long bgit_pack_cache_clock;
+    struct bgit_pack_cached *chain;          /* the next in the same slot */
+    struct bgit_pack_cached *newer, *older;
+};
 
-static int
-bgit_pack_cache_take (const unsigned char *pack, size_t plen, uint64_t off,
-                      int *type, unsigned char **out, size_t *len)
+static struct bgit_pack_cached **bgit_pack_cache;
+static struct bgit_pack_cached *bgit_pack_newest, *bgit_pack_oldest;
+static size_t bgit_pack_cache_bytes;
+
+static size_t
+bgit_pack_cache_slot (const unsigned char *pack, uint64_t off)
 {
-    for (size_t i = 0; i < BGIT_PACK_CACHE_SLOTS; i++) {
-        struct bgit_pack_cached *slot = &bgit_pack_cache[i];
-        if (!slot->data || slot->pack != pack || slot->plen != plen ||
-            slot->off != off)
-            continue;
-        unsigned char *copy = malloc (slot->len ? slot->len : 1);
-        if (!copy) return 0;
-        memcpy (copy, slot->data, slot->len);
-        slot->used = ++bgit_pack_cache_clock;
-        *type = slot->type;
-        *out = copy;
-        *len = slot->len;
-        return 1;
-    }
-    return 0;
+    uint64_t mixed = (off ^ ((uint64_t) (uintptr_t) pack >> 12)) *
+                     UINT64_C (0x9e3779b97f4a7c15);
+    return (size_t) (mixed >> 52) & (BGIT_PACK_CACHE_SLOTS - 1);
 }
 
 static void
-bgit_pack_cache_drop (struct bgit_pack_cached *slot)
+bgit_pack_cache_unlink (struct bgit_pack_cached *held)
 {
-    bgit_pack_cache_bytes -= slot->len;
-    free (slot->data);
-    memset (slot, 0, sizeof *slot);
+    if (held->newer) held->newer->older = held->older;
+    else bgit_pack_newest = held->older;
+    if (held->older) held->older->newer = held->newer;
+    else bgit_pack_oldest = held->newer;
 }
 
+static void
+bgit_pack_cache_lead (struct bgit_pack_cached *held)
+{
+    held->newer = NULL;
+    held->older = bgit_pack_newest;
+    if (bgit_pack_newest) bgit_pack_newest->newer = held;
+    else bgit_pack_oldest = held;
+    bgit_pack_newest = held;
+}
+
+/* What is kept of the object at OFF, or NULL. It stays the cache's own, and
+   good until something is put into the cache or thrown out of it. */
+static const struct bgit_pack_cached *
+bgit_pack_cache_find (const unsigned char *pack, size_t plen, uint64_t off)
+{
+    if (!bgit_pack_cache) return NULL;
+    struct bgit_pack_cached *held =
+        bgit_pack_cache[bgit_pack_cache_slot (pack, off)];
+    while (held && (held->off != off || held->pack != pack ||
+                    held->plen != plen))
+        held = held->chain;
+    if (held && held != bgit_pack_newest) {
+        bgit_pack_cache_unlink (held);
+        bgit_pack_cache_lead (held);
+    }
+    return held;
+}
+
+static void
+bgit_pack_cache_drop (struct bgit_pack_cached *held)
+{
+    struct bgit_pack_cached **link =
+        &bgit_pack_cache[bgit_pack_cache_slot (held->pack, held->off)];
+    while (*link != held) link = &(*link)->chain;
+    *link = held->chain;
+    bgit_pack_cache_unlink (held);
+    bgit_pack_cache_bytes -= held->len + sizeof *held;
+    free (held->data);
+    free (held);
+}
+
+/* Keep DATA, which is the cache's from here on, whether it stays or not. */
 static void
 bgit_pack_cache_keep (const unsigned char *pack, size_t plen, uint64_t off,
-                      int type, const unsigned char *data, size_t len)
+                      int type, unsigned char *data, size_t len)
 {
-    if (len > BGIT_PACK_CACHE_BYTES / 4) return;
-    struct bgit_pack_cached *slot = NULL;
-    for (size_t i = 0; i < BGIT_PACK_CACHE_SLOTS; i++) {
-        struct bgit_pack_cached *held = &bgit_pack_cache[i];
-        if (!held->data) { slot = held; break; }
-        if (!slot || held->used < slot->used) slot = held;
+    struct bgit_pack_cached *held = NULL;
+    if (!bgit_pack_cache)
+        bgit_pack_cache = calloc (BGIT_PACK_CACHE_SLOTS,
+                                  sizeof *bgit_pack_cache);
+    if (bgit_pack_cache && len <= BGIT_PACK_CACHE_BYTES / 2 &&
+        !bgit_pack_cache_find (pack, plen, off))
+        held = malloc (sizeof *held);
+    if (!held) {
+        free (data);
+        return;
     }
-    if (!slot) return;
-    if (slot->data) bgit_pack_cache_drop (slot);
-    slot->data = malloc (len ? len : 1);
-    if (!slot->data) return;
-    memcpy (slot->data, data, len);
-    slot->pack = pack;
-    slot->plen = plen;
-    slot->off = off;
-    slot->type = type;
-    slot->len = len;
-    slot->used = ++bgit_pack_cache_clock;
-    bgit_pack_cache_bytes += len;
-    /* Room made by throwing away whatever was asked for longest ago. */
-    while (bgit_pack_cache_bytes > BGIT_PACK_CACHE_BYTES) {
-        struct bgit_pack_cached *oldest = NULL;
-        for (size_t i = 0; i < BGIT_PACK_CACHE_SLOTS; i++) {
-            struct bgit_pack_cached *held = &bgit_pack_cache[i];
-            if (held->data && held != slot &&
-                (!oldest || held->used < oldest->used))
-                oldest = held;
-        }
-        if (!oldest) break;
-        bgit_pack_cache_drop (oldest);
-    }
+    size_t need = len + sizeof *held;
+    while (bgit_pack_oldest &&
+           bgit_pack_cache_bytes + need > BGIT_PACK_CACHE_BYTES)
+        bgit_pack_cache_drop (bgit_pack_oldest);
+    struct bgit_pack_cached **slot =
+        &bgit_pack_cache[bgit_pack_cache_slot (pack, off)];
+    held->pack = pack;
+    held->plen = plen;
+    held->off = off;
+    held->type = type;
+    held->data = data;
+    held->len = len;
+    held->chain = *slot;
+    *slot = held;
+    bgit_pack_cache_lead (held);
+    bgit_pack_cache_bytes += need;
 }
 
 static void
 bgit_pack_objects_forget (void)
 {
-    for (size_t i = 0; i < BGIT_PACK_CACHE_SLOTS; i++)
-        if (bgit_pack_cache[i].data) bgit_pack_cache_drop (&bgit_pack_cache[i]);
+    while (bgit_pack_oldest) bgit_pack_cache_drop (bgit_pack_oldest);
+    free (bgit_pack_cache);
+    bgit_pack_cache = NULL;
 }
 
-/* Read the base an object leans on, from what is kept if it is there. */
-static int
-bgit_pack_read_base (const unsigned char *pack, size_t plen,
-                     const unsigned char *idx, size_t ilen, const char *repo,
-                     uint64_t off, int *type, unsigned char **out, size_t *len,
-                     int depth)
+void
+bgit_pack_forget (const unsigned char *pack)
 {
-    if (bgit_pack_cache_take (pack, plen, off, type, out, len)) return 0;
-    if (bgit_pack_read_object_at (pack, plen, idx, ilen, repo, off, type, out,
-                                  len, depth) < 0)
-        return -1;
-    bgit_pack_cache_keep (pack, plen, off, *type, *out, *len);
+    struct bgit_pack_cached *held = bgit_pack_oldest;
+    while (held) {
+        struct bgit_pack_cached *next = held->newer;
+        if (held->pack == pack) bgit_pack_cache_drop (held);
+        held = next;
+    }
+}
+
+/* Where the base of the delta whose header ends at *CUR stands, counted
+   back from the delta at OFF. Moves *CUR past what says so.
+   Three defects are guarded against here:
+     1. *CUR can already be at the end of the pack.
+     2. A forged offset at the end of the pack, with the continuation bit
+        set, would read on past it.
+     3. The arithmetic can overflow for a chain of continuation bytes no
+        git would write, so their number is capped.
+   The base has to stand strictly before the delta, as git's format has it. */
+int
+bgit_pack_base_at (const unsigned char *pack, size_t plen, uint64_t off,
+                   uint64_t *cur, uint64_t *base_off)
+{
+    if (*cur >= plen) return -1;
+    unsigned char b = pack[(*cur)++];
+    uint64_t back = b & 0x7F;
+    for (int iters = 0; b & 0x80; iters++) {
+        if (*cur >= plen || iters >= 9) return -1;
+        if (back >= (UINT64_MAX >> 7)) return -1;
+        b = pack[(*cur)++];
+        back = ((back + 1) << 7) | (b & 0x7F);
+    }
+    if (back == 0 || back > off) return -1;
+    *base_off = off - back;
     return 0;
 }
+
+int
+bgit_pack_type_at (const unsigned char *pack, size_t plen,
+                   const unsigned char *idx, size_t ilen, uint64_t off)
+{
+    for (int depth = 0; depth <= BGIT_PACK_MAX_DELTA_DEPTH; depth++) {
+        int type;
+        uint64_t size, cur;
+        if (bgit_pack_read_obj_header (pack, plen, off, &type, &size, &cur) < 0)
+            return -1;
+        if (type == BGIT_PACK_OFS_DELTA) {
+            if (bgit_pack_base_at (pack, plen, off, &cur, &off) < 0) return -1;
+        } else if (type == BGIT_PACK_REF_DELTA) {
+            if (cur > plen || plen - cur < 20) return -1;
+            off = bgit_pack_lookup_offset (idx, ilen, pack + cur);
+            if (off == (uint64_t) -1) return -1;
+        } else
+            return type >= BGIT_PACK_COMMIT && type <= BGIT_PACK_TAG ? type : -1;
+    }
+    return -1;
+}
+
+/* A delta on the way from an object down to what it is built from. */
+struct bgit_pack_step {
+    uint64_t off;            /* the object the delta makes */
+    uint64_t data;           /* where its compressed bytes begin */
+    uint64_t size;           /* and how long the delta is */
+};
 
 int
 bgit_pack_read_object_at (const unsigned char *pack, size_t plen,
@@ -850,112 +929,115 @@ bgit_pack_read_object_at (const unsigned char *pack, size_t plen,
                           int *type_out, unsigned char **out, size_t *out_len,
                           int depth)
 {
-    if (depth > BGIT_PACK_MAX_DELTA_DEPTH) return -1;
-    int type;
-    uint64_t expected;
-    uint64_t cur;
-    if (bgit_pack_read_obj_header (pack, plen, off, &type, &expected, &cur) < 0)
-        return -1;
+    struct bgit_pack_step few[64], *steps = few;
+    size_t n = 0, cap = sizeof few / sizeof *few;
+    /* The object as far as it is built: ours to free, or the cache's. */
+    unsigned char *own = NULL;
+    const unsigned char *data = NULL;
+    size_t len = 0;
+    int type = 0, rc = -1;
+    uint64_t at = off;           /* what DATA is the object of */
+    int kept = 0;                /* DATA has a place in the pack */
 
-    if (type == BGIT_PACK_COMMIT || type == BGIT_PACK_TREE ||
-        type == BGIT_PACK_BLOB || type == BGIT_PACK_TAG) {
-        size_t used;
-        if (bgit_pack_inflate (pack + cur, plen - cur, (size_t) expected, out,
-                               out_len, &used) < 0)
-            return -1;
-        if (*out_len != expected) { free (*out); *out = NULL; return -1; }
-        *type_out = type;
-        return 0;
-    }
-    if (type == BGIT_PACK_OFS_DELTA) {
-        /* base offset = current offset - varint (negative).
-         * Three defects guarded here:
-         *   1. cur could already be at plen (the header consumed all
-         *      remaining bytes). Reading pack[cur++] would walk OOB.
-         *   2. The continuation-byte loop didn't bounds-check cur, so
-         *      a forged OFS_DELTA pointing at the end of the pack
-         *      with the continuation bit set would read indefinitely.
-         *   3. The arithmetic `((base_off_delta + 1) << 7) | ...` can
-         *      overflow uint64_t for >9 iterations. Cap iterations at
-         *      10 (max sensible varint width). */
-        if (cur >= plen) return -1;
-        unsigned char b = pack[cur++];
-        uint64_t base_off_delta = b & 0x7F;
-        int iters = 0;
-        while (b & 0x80) {
-            if (cur >= plen) return -1;
-            if (iters >= 9) return -1;
-            if (base_off_delta >= (UINT64_MAX >> 7)) return -1;
-            base_off_delta = ((base_off_delta + 1) << 7) | (pack[cur] & 0x7F);
-            b = pack[cur++];
-            iters++;
+    /* Down the chain, to an object that stands on its own or is kept. */
+    for (;;) {
+        uint64_t size, cur;
+        const struct bgit_pack_cached *held =
+            bgit_pack_cache_find (pack, plen, at);
+        if (held) {
+            data = held->data;
+            len = held->len;
+            type = held->type;
+            break;
         }
-        /* base_off must reference a position strictly before the
-         * current OFS_DELTA header — git's wire format guarantees this
-         * (delta points back). A malicious pack with base_off_delta
-         * greater than off would underflow base_off and the recursive
-         * call would then chase a wild pointer that the plen check
-         * happens to bound — but the call still recurses with a bogus
-         * offset that may legally collide with a real header far
-         * downstream. Reject explicitly. */
-        if (base_off_delta == 0 || base_off_delta > off) return -1;
-        uint64_t base_off = off - base_off_delta;
-        size_t used;
-        unsigned char *delta;
-        size_t dlen;
-        if (bgit_pack_inflate (pack + cur, plen - cur, (size_t) expected,
-                               &delta, &dlen, &used) < 0)
-            return -1;
-        if (dlen != expected) { free (delta); return -1; }
-        int base_type;
-        unsigned char *base;
-        size_t base_len;
-        if (bgit_pack_read_base (pack, plen, idx, ilen, repo, base_off,
-                                 &base_type, &base, &base_len, depth + 1) < 0) {
-            free (delta); return -1;
+        if (bgit_pack_read_obj_header (pack, plen, at, &type, &size, &cur) < 0)
+            goto done;
+        if (type == BGIT_PACK_COMMIT || type == BGIT_PACK_TREE ||
+            type == BGIT_PACK_BLOB || type == BGIT_PACK_TAG) {
+            size_t used;
+            if (bgit_pack_inflate (pack + cur, plen - cur, (size_t) size, &own,
+                                   &len, &used) < 0)
+                goto done;
+            if (len != size) goto done;
+            data = own;
+            kept = 1;
+            break;
         }
-        int rc = bgit_pack_apply_delta (base, base_len, delta, dlen, out, out_len);
-        free (delta); free (base);
-        if (rc < 0) return -1;
-        *type_out = base_type;
-        return 0;
-    }
-    if (type == BGIT_PACK_REF_DELTA) {
-        if (cur + 20 > plen) return -1;
-        unsigned char base_sha[20];
-        memcpy (base_sha, pack + cur, 20);
-        cur += 20;
-        size_t used;
-        unsigned char *delta;
-        size_t dlen;
-        if (bgit_pack_inflate (pack + cur, plen - cur, (size_t) expected,
-                               &delta, &dlen, &used) < 0)
-            return -1;
-        if (dlen != expected) { free (delta); return -1; }
-        /* Look up base in same pack first. */
-        uint64_t base_off = bgit_pack_lookup_offset (idx, ilen, base_sha);
-        unsigned char *base; size_t base_len; int base_type;
+        if (type != BGIT_PACK_OFS_DELTA && type != BGIT_PACK_REF_DELTA)
+            goto done;
+        if ((size_t) depth + n >= BGIT_PACK_MAX_DELTA_DEPTH) goto done;
+        if (n == cap) {
+            struct bgit_pack_step *grown =
+                steps == few ? malloc (2 * cap * sizeof *grown)
+                             : realloc (steps, 2 * cap * sizeof *grown);
+            if (!grown) goto done;
+            if (steps == few) memcpy (grown, few, sizeof few);
+            steps = grown;
+            cap *= 2;
+        }
+        struct bgit_pack_step *step = &steps[n++];
+        step->off = at;
+        step->size = size;
+        if (type == BGIT_PACK_OFS_DELTA) {
+            if (bgit_pack_base_at (pack, plen, at, &cur, &at) < 0) goto done;
+            step->data = cur;
+            continue;
+        }
+        if (cur > plen || plen - cur < 20) goto done;
+        step->data = cur + 20;
+        uint64_t base_off = bgit_pack_lookup_offset (idx, ilen, pack + cur);
         if (base_off != (uint64_t) -1) {
-            if (bgit_pack_read_base (pack, plen, idx, ilen, repo, base_off,
-                                     &base_type, &base, &base_len,
-                                     depth + 1) < 0) {
-                free (delta); return -1;
-            }
-        } else {
-            /* Try loose object. */
-            char hex[41]; bgit_sha_to_hex (base_sha, hex);
-            if (bgit_pack_read_loose (repo ? repo : ".", hex, &base_type,
-                                      &base, &base_len) < 0) {
-                free (delta); return -1;
-            }
+            at = base_off;
+            continue;
         }
-        int rc = bgit_pack_apply_delta (base, base_len, delta, dlen, out, out_len);
-        free (delta); free (base);
-        if (rc < 0) return -1;
-        *type_out = base_type;
-        return 0;
+        /* Not in this pack: a loose object, perhaps. */
+        char hex[41];
+        bgit_sha_to_hex (pack + cur, hex);
+        if (bgit_pack_read_loose (repo ? repo : ".", hex, &type, &own,
+                                  &len) < 0)
+            goto done;
+        data = own;
+        break;
     }
-    return -1;
+
+    /* And up again, each delta making the next object out of the last. */
+    while (n) {
+        const struct bgit_pack_step *step = &steps[--n];
+        unsigned char *delta = NULL, *made = NULL;
+        size_t delta_len = 0, made_len = 0, used;
+        if (step->data > plen ||
+            bgit_pack_inflate (pack + step->data, plen - (size_t) step->data,
+                               (size_t) step->size, &delta, &delta_len,
+                               &used) < 0)
+            goto done;
+        int bad = delta_len != step->size ||
+                  bgit_pack_apply_delta (data, len, delta, delta_len, &made,
+                                         &made_len) < 0;
+        free (delta);
+        if (bad) goto done;
+        /* A base has done its work here, and is the next one's base too. */
+        if (own && kept) bgit_pack_cache_keep (pack, plen, at, type, own, len);
+        else free (own);
+        data = own = made;
+        len = made_len;
+        at = step->off;
+        kept = 1;
+    }
+    if (!own) {
+        own = malloc (len ? len : 1);
+        if (!own) goto done;
+        memcpy (own, data, len);
+    }
+    *type_out = type;
+    *out = own;
+    *out_len = len;
+    own = NULL;
+    rc = 0;
+
+done:
+    if (steps != few) free (steps);
+    free (own);
+    return rc;
 }
 
 /* A pack past 2 GiB is never one buffer. These reads take the bytes an
@@ -1800,9 +1882,9 @@ bgit_pack_verify_idx_crc32 (const unsigned char *idx, size_t ilen,
         }
         uint32_t stored = bgit_pack_be32 (crc_table + (size_t) offs[sorted].index * 4);
         if ((uint32_t) crc != stored) {
-            free (offs);
             builtin_error ("verify-idx: CRC32 mismatch for object %u",
                            offs[sorted].index);
+            free (offs);
             return -1;
         }
     }

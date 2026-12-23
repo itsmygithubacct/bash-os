@@ -17,6 +17,7 @@
 #define BASH_OS_GIT_ODB_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "repo.h"
 
@@ -132,9 +133,12 @@ typedef struct {
     size_t n_object_dirs;
     bgit_pack_file *packs;
     size_t n_packs;
+    size_t last_pack;         /* the one that answered last */
     int packs_scanned;
     bgit_loose_dir *listed;
     size_t n_listed, cap_listed;
+    /* What commits say of themselves, kept by revision.c. */
+    struct bgit_commit_table *commits;
     /* Set by a caller that words its own messages, such as the git builtin,
        which says "fatal: ..." the way git does. */
     int quiet;
@@ -161,6 +165,31 @@ int bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
 
 /* 1 if a pack in the store holds the full object id. Silent. */
 int bgit_odb_packed (bgit_odb *odb, const char *sha);
+
+/* One object in a pack of the store, as the bytes stand there. */
+typedef struct {
+    size_t which;                /* the pack, by number */
+    const unsigned char *pack;
+    uint64_t off, end;           /* its header, and where the next one begins */
+    uint32_t crc;                /* of all that, as the index has it */
+} bgit_packed;
+
+/* Find an object in the packs. Returns 0, or -1 when none has it. Silent. */
+int bgit_odb_locate (bgit_odb *odb, const unsigned char sha[20],
+                     bgit_packed *at);
+
+/* The id of the object at OFF in the pack NEXT_TO is in. Returns 0, or -1.
+   Silent. */
+int bgit_odb_id_at (bgit_odb *odb, const bgit_packed *next_to, uint64_t off,
+                    unsigned char sha[20]);
+
+/* 1 when every pack and its index still have the bytes they were written with,
+   by the checksums they end in, and belong together. 0 otherwise. Silent. */
+int bgit_odb_packs_sound (bgit_odb *odb);
+
+/* What kind of object an id names, without unpacking what is packed; -1 when
+   it is not here or cannot be told. Silent. */
+int bgit_odb_type (bgit_odb *odb, const unsigned char sha[20]);
 
 /* Every object the store holds, loose and packed, as 40 hex digits plus NUL,
    sorted and without repeats. What a command that has to look at all of them

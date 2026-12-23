@@ -172,8 +172,9 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | add <name> <url> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
-git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
-                 [-o|--origin <name>] <path> | <http url> [<directory>]
+git clone        [-q] [-l|--local] [--no-local] [--bare]
+                 [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
+                 <path> | <file or http url> [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]
                  [--upload-pack=<command>]
@@ -636,6 +637,16 @@ what it needs, `list-heads` lists the refs, and `unbundle` puts the
 objects into the repository and prints the refs for the caller to make,
 which is where git leaves it too.
 
+`git clone <path>` of a folder on this machine gives the new repository the
+packs and loose objects of the old one as they are, by hard link where the
+file system allows it and as copies elsewhere. Before that every pack is held
+against its checksum, every loose object against its name, and everything the
+branches and tags reach has to be there; when something is not right the far
+end is asked over the protocol, which finds what can still be read or says
+what cannot. git itself does not look. A `file://` address and `--no-local`
+always go over the protocol. A clone goes into a new folder or an empty one
+and nowhere else, and one that fails takes away what it began.
+
 `git clone <file>` clones straight from a bundle: the refs come out of the
 header, the objects out of the pack, and what is made is a clone like any
 other — tracking refs, the branch the bundle's HEAD was on, that branch
@@ -748,7 +759,8 @@ merge is asked, so a line that came in from the side is the side's and
 not the merge's, and a file that was called something else is followed
 back through the rename, with the old name in a column of its own.
 `-s` leaves out the author and the date, `-l` writes the whole id, and
-`-L` narrows it to a range of lines.
+`-L` narrows it to a range of lines, given by numbers, by a count (`3,+5`)
+or by a pattern (`/^main/,+9`), and may be given more than once.
 
 Over this project's own history blame agrees with git on all but about
 one line in four hundred, and those are almost all blank ones: where a

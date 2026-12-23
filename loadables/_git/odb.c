@@ -93,22 +93,29 @@ bgit_sha_to_hex (const unsigned char *sha, char *out)
     out[40] = '\0';
 }
 
+/* What a hexadecimal digit is worth, or -1. */
+static int
+bgit_hex_digit (unsigned char c)
+{
+    static const signed char worth[256] = {
+        ['0'] = 1, ['1'] = 2, ['2'] = 3, ['3'] = 4, ['4'] = 5, ['5'] = 6,
+        ['6'] = 7, ['7'] = 8, ['8'] = 9, ['9'] = 10,
+        ['a'] = 11, ['b'] = 12, ['c'] = 13, ['d'] = 14, ['e'] = 15, ['f'] = 16,
+        ['A'] = 11, ['B'] = 12, ['C'] = 13, ['D'] = 14, ['E'] = 15, ['F'] = 16,
+    };
+    return worth[c] - 1;
+}
+
 int
 bgit_hex_to_sha (const char *hex, unsigned char *sha)
 {
-    if (strlen (hex) != 40) return -1;
     for (int i = 0; i < 20; i++) {
-        int hi = hex[2*i],   lo = hex[2*i+1];
-        hi = (hi >= '0' && hi <= '9') ? hi - '0'
-             : (hi >= 'a' && hi <= 'f') ? hi - 'a' + 10
-             : (hi >= 'A' && hi <= 'F') ? hi - 'A' + 10 : -1;
-        lo = (lo >= '0' && lo <= '9') ? lo - '0'
-             : (lo >= 'a' && lo <= 'f') ? lo - 'a' + 10
-             : (lo >= 'A' && lo <= 'F') ? lo - 'A' + 10 : -1;
-        if (hi < 0 || lo < 0) return -1;
+        int hi = bgit_hex_digit ((unsigned char) hex[2*i]);
+        int lo = hi < 0 ? -1 : bgit_hex_digit ((unsigned char) hex[2*i+1]);
+        if (lo < 0) return -1;
         sha[i] = (unsigned char) ((hi << 4) | lo);
     }
-    return 0;
+    return hex[40] ? -1 : 0;
 }
 
 long
