@@ -7,6 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+- `git merge`, `cherry-pick` and `revert` take a commit that moves a submodule to another commit; they ended with 128 and no message. A folder
+  with a submodule in it no longer stops a switch back to a branch that has the submodule.
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
 - `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
