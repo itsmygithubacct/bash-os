@@ -24,6 +24,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "run-killable.h"
+#include "temp-output.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -66,6 +67,8 @@ static const struct { const char *name; lzma_vli id; } xz_bcj[] = {
     { "riscv", LZMA_FILTER_RISCV },
 #endif
 };
+
+static const char *xz_out_name;      /* the file being written, for messages */
 
 static int xz_stopped(void)
 {
@@ -753,7 +756,7 @@ static int xz_run(struct xz_job *j, lzma_stream *strm, struct xz_input *in, int 
         if (!strm->avail_out || ret != LZMA_OK) {
             size_t n = sizeof out - strm->avail_out;
             if (n && out_fd >= 0 && xz_write_all(out_fd, out, n) < 0) {
-                rc = xz_stopped() ? 1 : xz_fail(o, "%s: Write error: %s", out_fd == STDOUT_FILENO ? "(stdout)" : xz_shown(name),
+                rc = xz_stopped() ? 1 : xz_fail(o, "%s: Write error: %s", out_fd == STDOUT_FILENO ? "(stdout)" : xz_shown(xz_out_name ? xz_out_name : name),
                                                 strerror(errno));
                 break;
             }
@@ -959,7 +962,7 @@ static int xz_one(struct xz_job *j, const char *file)
             goto out;
         }
         sprintf(temp, "%s.XXXXXX", dest);
-        if ((out = mkstemp(temp)) < 0) {
+        if ((out = bos_temp_open(temp)) < 0) {
             rc = xz_fail(o, "%s: %s", xz_shown(dest), strerror(errno));
             goto out;
         }
@@ -971,6 +974,7 @@ static int xz_one(struct xz_job *j, const char *file)
         else
             fprintf(stderr, "%s (%d/%d)\n", xz_shown(name), 1, 1);
     }
+    xz_out_name = dest;
     rc = start ? xz_copy(in, out, name, o) : xz_run(j, &strm, in, out, name, format, &packed, &plain);
     if (temp) {
         if (!rc || rc == 2) {
@@ -988,10 +992,11 @@ static int xz_one(struct xz_job *j, const char *file)
         if (close(out) < 0 && rc != 1)
             rc = xz_fail(o, "%s: Closing the file failed: %s", xz_shown(dest), strerror(errno));
         if (rc != 1 && rename(temp, dest) < 0)
-            rc = xz_fail(o, "%s: %s", xz_shown(dest), strerror(errno));
+            rc = xz_fail(o, errno == EISDIR ? "%s: Cannot remove: %s" : "%s: %s", xz_shown(dest), strerror(errno));
         if (rc == 1)
             unlink(temp);
-        else if (!o->keep && unlink(file) < 0)
+        bos_temp_done();
+        if (rc != 1 && !o->keep && unlink(file) < 0)
             rc = xz_merge(rc, xz_warn(o, "%s: Cannot remove: %s", xz_shown(file), strerror(errno)));
     }
     if (rc != 1 && !start && o->verbose && o->quiet < 1) {

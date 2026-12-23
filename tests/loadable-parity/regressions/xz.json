@@ -80,6 +80,16 @@
         "head",
         "cat"
       ]
+    },
+    {
+      "id": "output-cannot-be-written",
+      "kind": "contract",
+      "purpose": "The message, the status, no unfinished file, and the input stays.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\nseq 40000 > a; seq 20000 | xz -c > b.xz; cp b.xz c.xz\n(trap '' XFSZ; ulimit -f 4; q xz a; q unxz b.xz) \n(xz -c a > /dev/full) 2>&1; echo \"rc=$?\"\nls; [[ $(tail -n 1 a) == 40000 ]] && cmp b.xz c.xz && echo inputs whole\nexit 0",
+      "expected_status": 0,
+      "stdout": "xz: a.xz: Write error: File too large\nrc=1\nunxz: b: Write error: File too large\nrc=1\nxz: (stdout): Write error: No space left on device\nrc=1\na\nb.xz\nc.xz\ninputs whole\n",
+      "stderr": "empty"
     }
   ]
 }
