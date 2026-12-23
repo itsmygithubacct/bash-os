@@ -136,8 +136,15 @@ with tempfile.TemporaryDirectory(prefix='git-integrity-') as directory:
     (repo/'link').symlink_to(outside, target_is_directory=True)
     nested = tree(b'link', tree(b'victim', blob), b'40000')
     result = run('restore', '--source=' + nested, '--worktree', '--', '.')
-    check(result.returncode != 0, 'restore followed parent symlink', result.stderr)
+    # As in Git, a folder of the repository's own takes the place of the link.
+    check(result.returncode == 0, 'restore refused a link in the way', result.stderr)
     check(victim.read_bytes() == b'outside sentinel\n', 'symlink checkout escaped')
+    check([p.name for p in outside.iterdir()] == ['victim'], 'symlink checkout wrote outside')
+    check(not (repo/'link').is_symlink() and (repo/'link'/'victim').is_file(),
+          'restore left the link in place')
+    (repo/'link'/'victim').unlink()
+    (repo/'link').rmdir()
+    (repo/'link').symlink_to(outside, target_is_directory=True)
     index.write_bytes(index_bytes('link/victim', blob))
     empty = obj('tree', b'')
     run('restore', '--source=' + empty, '--staged', '--worktree', '--', '.')
