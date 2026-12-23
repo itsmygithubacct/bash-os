@@ -161,7 +161,8 @@
 #define BCURL_VERSION          "8.14.1"
 
 typedef struct {
-  char  scheme[8];
+  char  scheme[16];
+  char  userinfo[512];         /* "user:password", decoded; empty: none */
   char  host[256];
   char  port[8];
   char  path[BCURL_URL_MAX];
@@ -236,6 +237,8 @@ typedef struct {
   const char *trace_ascii;     /* --trace-ascii FILE */
   const char *resolve[16];     /* --resolve HOST:PORT:ADDR */
   int         nresolve;
+  int         path_as_is;      /* --path-as-is */
+  const char *proto_default;   /* --proto-default PROTOCOL */
   time_t      tc_time;         /* -z time */
   int         tc_mode;         /* 0 none, 1 If-Modified-Since, 2 If-Unmodified-Since */
 } bc_opts;
@@ -361,7 +364,168 @@ bc_wo_address (const struct sockaddr_storage *ss, char *ip, size_t ipsz, int *po
     }
 }
 
-/* ---- url parser (mirrors http's, with bigger path buffer) ---- */
+/* ---- URLs ---- */
+
+/* Error 3 (or CODE) with curl's words; the caller gives up on -1. */
+static int
+bc_url_error (int code, const char *why)
+{
+  bc_curl_error (code, "URL rejected: %s", why);
+  bc_errcode = code;
+  return -1;
+}
+
+/* Copy N bytes of IN to OUT with %XX decoded; -1 when they do not fit. */
+static int
+bc_url_decode (const char *in, size_t n, char *out, size_t cap)
+{
+  size_t o = 0;
+  for (size_t i = 0; i < n; i++)
+    {
+      if (o + 1 >= cap) return -1;
+      if (in[i] == '%' && i + 2 < n && isxdigit ((unsigned char) in[i + 1])
+          && isxdigit ((unsigned char) in[i + 2]))
+        {
+          char hx[3] = { in[i + 1], in[i + 2], 0 };
+          out[o++] = (char) strtol (hx, NULL, 16);
+          i += 2;
+        }
+      else
+        out[o++] = in[i];
+    }
+  out[o] = '\0';
+  return 0;
+}
+
+static void bc_remove_dot_segments (char *path);
+
+/* Write URL to OUT in full: "scheme://[user@]host[:port]/path[?query][#part]".
+   Without a scheme it is PROTO, or what the host's first label says, or http.
+   Dot segments go away unless AS_IS. OUT holds BCURL_URL_MAX bytes. */
+static int
+bc_url_normalize (const char *url, const char *proto, int as_is, char *out)
+{
+  static const char *const guess[] = { "ftp", "dict", "ldap", "imap", "smtp", "pop3" };
+  static const char hex[] = "0123456789abcdef";
+  const char malformed[] = "Malformed input to a URL function";
+  char scheme[16] = "", host[256], port[8] = "";
+  const char *p = url;
+
+  if (strlen (url) >= BCURL_URL_MAX)
+    {
+      bc_curl_error (3, "URL is longer than %d bytes", BCURL_URL_MAX - 1);
+      bc_errcode = 3;
+      return -1;
+    }
+  for (const char *q = url; *q; q++)
+    if ((unsigned char) *q <= ' ' || *q == 0x7f)
+      return bc_url_error (3, malformed);
+
+  size_t sl = 0;
+  while (isalnum ((unsigned char) p[sl]) || (sl && p[sl] && strchr ("+-.", p[sl]))) sl++;
+  if (sl && sl < sizeof scheme && isalpha ((unsigned char) *p) && p[sl] == ':' && p[sl + 1] == '/')
+    {
+      for (size_t i = 0; i < sl; i++) scheme[i] = (char) tolower ((unsigned char) p[i]);
+      p += sl + 1;
+      size_t slashes = strspn (p, "/");
+      if (!strcmp (scheme, "file"))
+        {
+          if (snprintf (out, BCURL_URL_MAX, "file://%s", slashes >= 2 ? p + 2 : p) >= BCURL_URL_MAX)
+            return bc_url_error (3, malformed);
+          char *path = strchr (out + 7, '/');
+          if (path && !as_is && !strpbrk (path, "?#")) bc_remove_dot_segments (path);
+          return 0;
+        }
+      if (slashes > 3)
+        return bc_url_error (3, "Unsupported number of slashes following scheme");
+      p += slashes;
+    }
+
+  size_t alen = strcspn (p, "/?#");
+  const char *rest = p + alen, *at = NULL, *h = p, *end = rest;
+  for (const char *q = p; q < rest && !at; q++) if (*q == '@') at = q;
+  if (at) h = at + 1;
+  if (*h == '[')
+    {
+      const char *close = memchr (h, ']', (size_t) (end - h));
+      struct in6_addr a6;
+      if (!close || (size_t) (close - h) + 2 > sizeof host) return bc_url_error (3, "Bad IPv6 address");
+      memcpy (host, h, (size_t) (close - h) + 1);
+      host[close - h + 1] = '\0';
+      char bare[256];
+      snprintf (bare, sizeof bare, "%.*s", (int) strcspn (host + 1, "%]"), host + 1);
+      if (inet_pton (AF_INET6, bare, &a6) != 1) return bc_url_error (3, "Bad IPv6 address");
+      h = close + 1;
+    }
+  else
+    {
+      size_t hl = 0;
+      while (h + hl < end && h[hl] != ':') hl++;
+      if (!hl) return bc_url_error (3, "No host part in the URL");
+      if (bc_url_decode (h, hl, host, sizeof host) < 0) return bc_url_error (3, "Bad hostname");
+      for (const char *q = host; *q; q++)
+        if ((unsigned char) *q <= ' ' || strchr ("/:#?!@{}[]\\$'\"^`*<>=;,+&()|%\x7f", *q))
+          return bc_url_error (3, "Bad hostname");
+      h += hl;
+      /* 127.1, 0x7f000001 and the like are addresses. */
+      struct in_addr a4;
+      if (strspn (host, "0123456789abcdefABCDEFxX.") == strlen (host)
+          && isdigit ((unsigned char) *host) && host[strlen (host) - 1] != '.'
+          && inet_aton (host, &a4))
+        inet_ntop (AF_INET, &a4, host, sizeof host);
+    }
+  if (h < end)
+    {
+      size_t pl = (size_t) (end - h) - 1;
+      if (*h != ':' || strspn (h + 1, "0123456789") < pl || pl > 5
+          || (!pl && !*scheme) || (pl > 1 && h[1] == '0') || atol (h + 1) > 65535)
+        return bc_url_error (3, "Port number was not a decimal number between 0 and 65535");
+      if (pl) snprintf (port, sizeof port, ":%.*s", (int) pl, h + 1);
+    }
+  if (!*scheme)
+    {
+      snprintf (scheme, sizeof scheme, "%s", proto && *proto ? proto : "http");
+      if (!proto || !*proto)
+        for (size_t i = 0; i < sizeof guess / sizeof guess[0]; i++)
+          if (!strncasecmp (host, guess[i], strlen (guess[i])) && host[strlen (guess[i])] == '.')
+            snprintf (scheme, sizeof scheme, "%s", guess[i]);
+    }
+
+  int n = snprintf (out, BCURL_URL_MAX, "%s://%.*s%s%s", scheme,
+                    at ? (int) (at + 1 - p) : 0, p, host, port);
+  if (n < 0 || n + 2 >= BCURL_URL_MAX) return bc_url_error (3, malformed);
+  size_t o = (size_t) n, path_at = o;
+  size_t plen = strcspn (rest, "?#");
+  if (!plen) out[o++] = '/';
+  for (const char *q = rest; *q; q++)
+    {
+      unsigned char c = (unsigned char) *q;
+      if (q == rest + plen && !as_is)
+        {
+          out[o] = '\0';
+          bc_remove_dot_segments (out + path_at);
+          o = path_at + strlen (out + path_at);
+        }
+      if (o + 4 >= BCURL_URL_MAX) return bc_url_error (3, malformed);
+      if (c > 0x7f) { out[o++] = '%'; out[o++] = hex[c >> 4]; out[o++] = hex[c & 15]; }
+      else out[o++] = (char) c;
+    }
+  out[o] = '\0';
+  if (!rest[plen] && !as_is) bc_remove_dot_segments (out + path_at);
+  return 0;
+}
+
+/* The host as it is written in a URL or a Host line: IPv6 in brackets. */
+static const char *
+bc_url_host (const bc_url *u, char *buf, size_t cap)
+{
+  if (!strchr (u->host, ':')) return u->host;
+  snprintf (buf, cap, "[%.*s]", (int) strcspn (u->host, "%"), u->host);
+  return buf;
+}
+
+/* Take a URL from bc_url_normalize apart. The host has no brackets and the
+   path no "#part", which is never sent. */
 static int
 bc_parse_url (const char *url, bc_url *u)
 {
@@ -372,26 +536,64 @@ bc_parse_url (const char *url, bc_url *u)
   if (sl == 0 || sl >= sizeof u->scheme) return -1;
   memcpy (u->scheme, url, sl);
   p += 3;
-  const char *slash = strchr (p, '/');
-  const char *end = slash ? slash : url + strlen (url);
-  const char *colon = NULL;
-  for (const char *q = p; q < end; q++)
-    if (*q == ':') { colon = q; break; }
-  size_t hl = (size_t) ((colon ? colon : end) - p);
-  if (hl == 0 || hl >= sizeof u->host) return -1;
-  memcpy (u->host, p, hl);
-  if (colon)
+  const char *end = p + strcspn (p, "/?#");
+  const char *at = memchr (p, '@', (size_t) (end - p));
+  if (at)
     {
-      size_t pl = (size_t) (end - colon - 1);
-      if (pl == 0 || pl >= sizeof u->port) return -1;
-      memcpy (u->port, colon + 1, pl);
+      if (bc_url_decode (p, (size_t) (at - p), u->userinfo, sizeof u->userinfo - 1) < 0) return -1;
+      if (!memchr (p, ':', (size_t) (at - p))) strcat (u->userinfo, ":");
+      p = at + 1;
+    }
+  const char *colon = NULL, *hend;
+  if (*p == '[')
+    {
+      p++;
+      hend = memchr (p, ']', (size_t) (end - p));
+      if (!hend) return -1;
+      if (hend[1] == ':') colon = hend + 1;
     }
   else
-    snprintf (u->port, sizeof u->port, "%s",
-              strcasecmp (u->scheme, "https") == 0 ? "443" : "80");
-  if (snprintf (u->path, sizeof u->path, "%s", slash ? slash : "/") >= (int) sizeof u->path)
-    return -1;
+    {
+      colon = memchr (p, ':', (size_t) (end - p));
+      hend = colon ? colon : end;
+    }
+  if (hend == p || bc_url_decode (p, (size_t) (hend - p), u->host, sizeof u->host) < 0) return -1;
+  size_t pl = colon ? (size_t) (end - colon) - 1 : 0;
+  if (pl >= sizeof u->port) return -1;
+  if (pl) memcpy (u->port, colon + 1, pl);
+  else snprintf (u->port, sizeof u->port, "%s", strcasecmp (u->scheme, "https") == 0 ? "443" : "80");
+  int n = snprintf (u->path, sizeof u->path, "%s%.*s", *end == '/' ? "" : "/", (int) strcspn (end, "#"), end);
+  return n >= (int) sizeof u->path ? -1 : 0;
+}
+
+/* Put "?DATA" or "&DATA" behind the query of URL, before its "#part". */
+static int
+bc_url_add_query (char *url, size_t cap, const char *data, size_t n)
+{
+  size_t at = strcspn (url, "#"), len = strlen (url);
+  const char *q = memchr (url, '?', at);
+  int join = !q || q + 1 < url + at;
+  if (len + n + 2 > cap)
+    {
+      builtin_error ("URL is longer than %d bytes", BCURL_URL_MAX - 1);
+      return -1;
+    }
+  memmove (url + at + join + n, url + at, len - at + 1);
+  if (join) url[at] = q ? '&' : '?';
+  memcpy (url + at + join, data, n);
   return 0;
+}
+
+/* The name -O gives the file: the last part of the path. */
+static void
+bc_url_basename (const char *path, char *out, size_t cap)
+{
+  const char *end = path + strcspn (path, "?#");
+  while (end > path && end[-1] == '/') end--;
+  const char *base = end;
+  while (base > path && base[-1] != '/') base--;
+  if (base == end) snprintf (out, cap, "curl_response");
+  else snprintf (out, cap, "%.*s", (int) (end - base), base);
 }
 
 /* ---- minimal base64 encoder (RFC 4648) for Basic auth ---- */
@@ -507,10 +709,11 @@ bc_build_request (const bc_opts *o, const bc_url *u, size_t *out_len)
   /* Basic auth: only injected when -u is set and the caller did not
    * already supply an Authorization header. As in curl, a redirect that
    * leaves the first origin drops -u for the rest of the transfer. */
-  if (o->userpass && !o->auth_dropped && !bc_user_header (o, "Authorization"))
+  const char *login = o->userpass && !o->auth_dropped ? o->userpass
+                      : u->userinfo[0] ? u->userinfo : NULL;
+  if (login && !bc_user_header (o, "Authorization"))
     {
-      char *b64 = bc_b64encode ((const unsigned char *) o->userpass,
-                                strlen (o->userpass));
+      char *b64 = bc_b64encode ((const unsigned char *) login, strlen (login));
       if (!b64) { bc_error ("out of memory"); return NULL; }
       char line[BCURL_HDRBUF_MAX];
       snprintf (line, sizeof line, "Authorization: Basic %s", b64);
@@ -530,12 +733,13 @@ bc_build_request (const bc_opts *o, const bc_url *u, size_t *out_len)
     }
 
   /* RFC 9110 7.2: Host carries the port unless it is the scheme default. */
-  char host[sizeof u->host + sizeof u->port + 1];
+  char host[sizeof u->host + sizeof u->port + 4], hbuf[sizeof u->host + 3];
+  const char *uhost = bc_url_host (u, hbuf, sizeof hbuf);
   int is_https = strcasecmp (u->scheme, "https") == 0;
   if (strcmp (u->port, is_https ? "443" : "80") != 0)
-    snprintf (host, sizeof host, "%s:%s", u->host, u->port);
+    snprintf (host, sizeof host, "%s:%s", uhost, u->port);
   else
-    snprintf (host, sizeof host, "%s", u->host);
+    snprintf (host, sizeof host, "%s", uhost);
 
   /* A -H header of the same name replaces (or, when empty, removes) these. */
   char builtin_hdrs[BCURL_HDRBUF_MAX + 64];
@@ -606,7 +810,7 @@ bc_build_request (const bc_opts *o, const bc_url *u, size_t *out_len)
       snprintf (framing + used, sizeof framing - used, "Content-Type: %s\r\n", ctype);
     }
   /* Through an HTTP proxy, a plain http:// request names its absolute URL. */
-  char target_prefix[sizeof u->host + sizeof u->port + 16] = "";
+  char target_prefix[sizeof host + 16] = "";
   if (o->proxy && strcasecmp (u->scheme, "http") == 0)
     snprintf (target_prefix, sizeof target_prefix, "http://%s", host);
   if (strlen (target_prefix) > SIZE_MAX - need)
@@ -1813,13 +2017,7 @@ bc_emit (bc_opts *o, const bc_url *u, const bc_response *r)
   char nbuf[BCURL_URL_MAX];
   if (!out && o->use_basename)
     {
-      const char *end = u->path + strcspn (u->path, "?#");
-      const char *base = end;
-      while (base > u->path && base[-1] != '/') base--;
-      size_t len = (size_t) (end - base);
-      if (!len) { base = "index.html"; len = strlen (base); }
-      memcpy (nbuf, base, len);
-      nbuf[len] = '\0';
+      bc_url_basename (u->path, nbuf, sizeof nbuf);
       out = nbuf;
     }
   FILE *fp;
@@ -1978,7 +2176,15 @@ bc_wo_var (const bc_opts *o, const bc_response *r, const char *name, size_t n, F
     {
       buf[0] = '\0';
       if (r->status >= 300 && r->status < 400 && r->location[0] && bc_wo.effective)
-        bc_resolve_redirect (bc_wo.effective, r->location, buf, sizeof buf);
+        {
+          char raw[BCURL_URL_MAX];
+          int quiet = bc_quiet;
+          bc_quiet = 1;
+          if (bc_resolve_redirect (bc_wo.effective, r->location, raw, sizeof raw) < 0
+              || bc_url_normalize (raw, NULL, o->path_as_is, buf) < 0)
+            buf[0] = '\0';
+          bc_quiet = quiet;
+        }
       fputs (buf, fp);
     }
   else if (IS ("num_redirects")) fprintf (fp, "%d", bc_wo.redirects);
@@ -2163,8 +2369,10 @@ bc_proxy_tunnel (const bc_opts *o, const bc_url *u, int connect_timeout, int tim
   if (fd < 0) return -1;
   char req[1024];
   const char *ua = o->user_agent ? o->user_agent : "curl/" BCURL_VERSION;
+  char hbuf[sizeof u->host + 3];
+  const char *host = bc_url_host (u, hbuf, sizeof hbuf);
   int n = snprintf (req, sizeof req, "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n%s%s%s%s%s%sProxy-Connection: Keep-Alive\r\n\r\n",
-                    u->host, u->port, u->host, u->port,
+                    host, u->port, host, u->port,
                     auth[0] ? "Proxy-Authorization: Basic " : "", auth, auth[0] ? "\r\n" : "",
                     *ua ? "User-Agent: " : "", ua, *ua ? "\r\n" : "");
   if (n < 0 || (size_t) n >= sizeof req || bc_write_all (fd, req, (size_t) n) < 0)
@@ -2319,7 +2527,7 @@ bc_file_url (bc_opts *o, const char *url)
     {
       size_t hl = strcspn (p, "/");
       if (!(hl == 9 && strncasecmp (p, "localhost", 9) == 0))
-        { bc_curl_error (3, "URL using bad/illegal format or missing URL"); return 3; }
+        { bc_url_error (3, "Bad file:// URL"); return 3; }
       p += hl;
     }
   char path[BCURL_URL_MAX];
@@ -2432,7 +2640,11 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
   int is_https = (strcasecmp (u.scheme, "https") == 0);
   int is_http  = (strcasecmp (u.scheme, "http")  == 0);
   if (!is_http && !is_https)
-    { bc_error ("(1) Protocol \"%s\" not supported", u.scheme); return -1; }
+    {
+      bc_curl_error (1, "Protocol \"%s\" not supported", u.scheme);
+      bc_errcode = 1;
+      return -1;
+    }
 
   size_t reqlen = 0;
   char *req = bc_build_request (o, &u, &reqlen);
@@ -2594,41 +2806,25 @@ bc_remove_dot_segments (char *path)
 static int
 bc_resolve_redirect (const char *cur, const char *loc, char *out, size_t cap)
 {
-  if (strstr (loc, "://"))
+  size_t sl = 0;
+  while (isalnum ((unsigned char) loc[sl])) sl++;
+  if (sl && loc[sl] == ':' && loc[sl + 1] == '/')
     return snprintf (out, cap, "%s", loc) >= (int) cap ? -1 : 0;
-  bc_url u;
-  if (bc_parse_url (cur, &u) < 0) return -1;
-  const char *port_sep = "";
-  const char *port_str = "";
-  int is_https = (strcasecmp (u.scheme, "https") == 0);
-  if ((is_https && strcmp (u.port, "443") != 0) ||
-      (!is_https && strcmp (u.port, "80") != 0))
-    { port_sep = ":"; port_str = u.port; }
-  if (loc[0] == '/')
+  const char *auth = strstr (cur, "://");
+  if (!auth) return -1;
+  /* How much of the current URL stays in front of LOC. */
+  const char *path = auth + 3 + strcspn (auth + 3, "/?#");
+  size_t keep;
+  if (loc[0] == '/' && loc[1] == '/') keep = (size_t) (auth + 1 - cur);
+  else if (loc[0] == '/') keep = (size_t) (path - cur);
+  else if (loc[0] == '#') keep = strcspn (cur, "#");
+  else
     {
-      char path[BCURL_URL_MAX];
-      size_t plen = strcspn (loc, "?#");
-      if (plen >= sizeof path) return -1;
-      memcpy (path, loc, plen);
-      path[plen] = '\0';
-      bc_remove_dot_segments (path);
-      return snprintf (out, cap, "%s://%s%s%s%s%s", u.scheme, u.host, port_sep,
-                       port_str, path, loc + plen) >= (int) cap ? -1 : 0;
+      keep = (size_t) (path - cur) + strcspn (path, "?#");
+      if (loc[0] != '?')
+        while (keep > (size_t) (path - cur) && cur[keep - 1] != '/') keep--;
     }
-
-  /* A query in the base URL is not part of its directory. */
-  char path[BCURL_URL_MAX];
-  size_t base_len = strcspn (u.path, "?#");
-  while (base_len && u.path[base_len - 1] != '/') base_len--;
-  size_t loc_len = strcspn (loc, "?#");
-  if (base_len + loc_len >= sizeof path) return -1;
-  memcpy (path, u.path, base_len);
-  memcpy (path + base_len, loc, loc_len);
-  path[base_len + loc_len] = '\0';
-  bc_remove_dot_segments (path);
-  return snprintf (out, cap, "%s://%s%s%s%s%s", u.scheme, u.host,
-                   port_sep, port_str, path, loc + loc_len)
-         >= (int) cap ? -1 : 0;
+  return snprintf (out, cap, "%.*s%s", (int) keep, cur, loc) >= (int) cap ? -1 : 0;
 }
 
 /* -z/--time-cond: a file's modification time, or a date curl_getdate(3)
@@ -3174,13 +3370,24 @@ bc_set_upload (bc_opts *o, char *url_buf, size_t url_cap)
     {
       const char *base = strrchr (o->upload, '/');
       base = base ? base + 1 : o->upload;
-      const char *rest = strstr (url_buf, "://");
-      rest = rest ? rest + 3 : url_buf;
-      const char *slash = strchr (rest, '/');
-      size_t ul = strlen (url_buf);
-      if (!slash || url_buf[ul - 1] == '/')
-        if (snprintf (url_buf + ul, url_cap - ul, "%s%s", slash ? "" : "/", base) >= (int) (url_cap - ul))
-          { builtin_error ("URL is longer than %d bytes", BCURL_URL_MAX - 1); return EX_USAGE; }
+      size_t ul = strlen (url_buf), nl;
+      if (url_buf[ul - 1] == '/' && !strpbrk (url_buf, "?#"))
+        {
+          char *name = bc_urlencode (base, strlen (base), &nl);
+          if (!name) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+          int fits = 1;
+          for (char *c = name; *c && fits; c++)
+            {
+              fits = ul + 4 < url_cap;
+              if (!fits) break;
+              if (*c == '+') { memcpy (url_buf + ul, "%20", 3); ul += 3; }
+              else url_buf[ul++] = *c;
+            }
+          url_buf[ul] = '\0';
+          free (name);
+          if (!fits)
+            { builtin_error ("URL is longer than %d bytes", BCURL_URL_MAX - 1); return EX_USAGE; }
+        }
     }
   return EXECUTION_SUCCESS;
 }
@@ -3917,18 +4124,21 @@ bc_main (WORD_LIST *list)
     }
   bc_resolve_list = o.resolve;
   bc_nresolve = o.nresolve;
+  char cur_url[BCURL_URL_MAX];
+  if (strlen (o.url) >= sizeof cur_url)
+    {
+      builtin_error ("URL is longer than %d bytes", BCURL_URL_MAX - 1);
+      BC_PARSE_FAIL (EX_USAGE);
+    }
+  if (bc_url_normalize (o.url, o.proto_default, o.path_as_is, cur_url) < 0)
+    { BC_PARSE_FAIL (3); }
   {
     bc_url pu;
-    const char *sep = strstr (o.url, "://");
     char scheme[16];
-    if (sep && (size_t) (sep - o.url) < sizeof scheme)
-      snprintf (scheme, sizeof scheme, "%.*s", (int) (sep - o.url), o.url);
-    else
-      snprintf (scheme, sizeof scheme, "http");
-    for (char *c = scheme; *c; c++) *c = (char) tolower ((unsigned char) *c);
+    snprintf (scheme, sizeof scheme, "%.*s", (int) strcspn (cur_url, ":"), cur_url);
     if (o.proto && !bc_proto_allowed (o.proto, scheme))
       { bc_curl_error (1, "Protocol \"%s\" disabled", scheme); BC_PARSE_FAIL (1); }
-    int have_pu = bc_parse_url (o.url, &pu) == 0;
+    int have_pu = bc_parse_url (cur_url, &pu) == 0;
     if (o.noproxy && have_pu && bc_noproxy_match (o.noproxy, pu.host))
       o.proxy = NULL;
     if (o.netrc && !o.userpass && have_pu && (o.netrc_alloc = bc_netrc_lookup (pu.host)))
@@ -3978,12 +4188,6 @@ bc_main (WORD_LIST *list)
         { bc_curl_error (23, "Failed to open %s: %s", o.trace_ascii, strerror (errno)); BC_PARSE_FAIL (23); }
     }
 
-  char cur_url[BCURL_URL_MAX];
-  if (snprintf (cur_url, sizeof cur_url, "%s", o.url) >= (int) sizeof cur_url)
-    {
-      builtin_error ("URL is longer than %d bytes", BCURL_URL_MAX - 1);
-      BC_PARSE_FAIL (EX_USAGE);
-    }
   if (o.upload)
     {
       int urc = bc_set_upload (&o, cur_url, sizeof cur_url);
@@ -3992,14 +4196,7 @@ bc_main (WORD_LIST *list)
   /* -G: the -d data becomes the query string of a GET (or HEAD). */
   if (o.get_query && o.body_set && !o.upload)
     {
-      size_t ul = strlen (cur_url);
-      const char *join = strchr (cur_url, '?') ? "&" : "?";
-      if (ul + 1 + o.body_len >= sizeof cur_url)
-        {
-          builtin_error ("URL is longer than %d bytes", BCURL_URL_MAX - 1);
-          BC_PARSE_FAIL (EX_USAGE);
-        }
-      snprintf (cur_url + ul, sizeof cur_url - ul, "%s%.*s", join, (int) o.body_len, o.body);
+      if (bc_url_add_query (cur_url, sizeof cur_url, o.body, o.body_len) < 0) BC_PARSE_FAIL (EX_USAGE);
       o.body_set = 0;
       o.body_len = 0;
       if (!o.method_set) o.method = o.head ? "HEAD" : "GET";
@@ -4015,9 +4212,7 @@ bc_main (WORD_LIST *list)
           bc_url tu;
           if (bc_parse_url (cur_url, &tu) == 0)
             {
-              const char *end = tu.path + strcspn (tu.path, "?#"), *base = end;
-              while (base > tu.path && base[-1] != '/') base--;
-              snprintf (nbuf, sizeof nbuf, "%.*s", (int) (end - base), base);
+              bc_url_basename (tu.path, nbuf, sizeof nbuf);
               target = nbuf;
             }
         }
@@ -4146,10 +4341,9 @@ bc_main (WORD_LIST *list)
               bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc);
               return 3; /* CURLE_URL_MALFORMAT */ }
           char next[BCURL_URL_MAX];
-          if (bc_resolve_redirect (cur_url, r.location, next, sizeof next) < 0)
-            { if (show_errs) builtin_error ("bad redirect target: %s", r.location);
-              bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc); return EXECUTION_FAILURE; }
-          snprintf (cur_url, sizeof cur_url, "%s", next);
+          if (bc_resolve_redirect (cur_url, r.location, next, sizeof next) < 0
+              || bc_url_normalize (next, NULL, o.path_as_is, cur_url) < 0)
+            { bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc); return 3; }
           bc_wo.redirects++;
           if (o.head || o.include)
             {

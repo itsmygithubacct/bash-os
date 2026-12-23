@@ -194,6 +194,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `fold -c` and file operands of `col` are refused.
 - `find` refuses `-exec ... {} +` with more than one `{}` or with other text beside it. `dd` refuses conflicting conversions, and `diff` two different `-S` names.
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
+- `curl` takes a URL without `http://`, with a login (`http://user:password@host/`), an IPv6 address, a query
+  behind the host or a `#part`, removes `.` and `..` from the path, and names the fault of a URL it refuses.
 - `prlimit` without a process, and `ionice`, `chrt` and `renice` with process 0, change only their own short life and no longer the shell. `prlimit --pid $$` still changes the shell.
 - `chrt --sched-runtime` works with `--other` and `--batch`.
 
