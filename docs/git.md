@@ -121,7 +121,8 @@ git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
 git mv           [-v] [-f] [-k] [-n] <source>... <destination>
-git clean        [-d] [-f] [-n] [-q] [-x | -X] [--] [<path>...]
+git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
+                 [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | (--independent | --octopus) <commit>...
 git merge-file   [-p] [-L <label>]... <current> <base> <other>
@@ -148,8 +149,14 @@ git help         [-a] [<command>]
 git submodule    [status [--cached]] | init | update [--init] [-q]
                  | add <url> [<path>] | deinit [-f] [--all]
                  | foreach [-q] <command> [<path>...]
-git stash        [push] [-m <message>] [-u] | list | show [-p] [<stash>]
-                 | apply [<stash>] | pop [<stash>] | drop [<stash>] | clear
+git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
+                 [--pathspec-from-file=<file> [--pathspec-file-nul]]
+                 [--] [<path>...]
+                 | save [-k] [-S] [-u | -a] [-q] [<message>] | list
+                 | show [-u | --only-untracked] [<diff option>...] [<stash>]
+                 | (pop | apply) [--index] [-q] [<stash>]
+                 | drop [-q] [<stash>] | clear | branch <name> [<stash>]
+                 | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
                  [--update-refs] [--reapply-cherry-picks]
                  <upstream> [<branch>] | --continue | --abort | --skip
@@ -725,7 +732,8 @@ say what a patch would do, `-R` turns it around, `-p<n>` says how much of
 each path to drop (`rename from` and `rename to` have already lost the
 `a/` and `b/` prefix, so they drop one fewer component), and `--index`
 and `--cached` carry it into the index
-as well, or into the index alone.
+as well, or into the index alone. A binary file is taken from the
+repository where the patch names its whole id (`--full-index`).
 
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or a
@@ -1007,12 +1015,24 @@ keeps the entry and says so.
 become a third commit with no parent of its own — `untracked files on
 <branch>: …` — standing as the stash's third parent, which is how git
 marks that it has them; they then leave the working tree, and a
-directory left empty goes with them. An ignored file is not one of
-them. Popping puts them back where nothing stands in their way, and
+directory left empty goes with them. An ignored file is one of them only
+with `-a`, and a repository of its own never is. Popping puts them back where nothing stands in their way, and
 where something does it says `<path> already exists, no checkout`,
 leaves that file alone and keeps the entry. Even a pop whose tracked
 half is refused puts the untracked half back and says where it stands,
 which is what git does.
+
+With paths only those are saved and taken back to HEAD. `-S` takes what is
+staged and leaves the rest, `-k` leaves what is staged in place, and
+`--index` brings back what was staged as staged. `git stash branch` starts a
+branch where the stash was taken and pops it there. Choosing the changes by
+hand (`-p`) is refused, and `list` takes no options of `git log`.
+
+`git clean` takes a directory without tracked files as one where all in it
+goes, and else what may go, file by file: ignored files stay without `-x`, and
+so does a repository of its own without a second `-f`. `-i` is refused. Where
+git removes a whole ignored directory although only a part of it was named
+(`git clean -fX build/part`), only that part goes here.
 
 A repository that holds another one is read the way git reads it. The
 index entry for a submodule is a commit id, not a file: what the

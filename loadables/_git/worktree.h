@@ -89,6 +89,9 @@ int bgit_submodule_head (const char *full_path, char out[41]);
    is no repository there to ask. */
 int bgit_submodule_dirt (const char *full_path, int *changed, int *untracked);
 
+/* Is a directory on the way to PATH, which the work tree has, a link? */
+int bgit_worktree_beyond_link (const bgit_repo *repo, const char *path);
+
 int bgit_worktree_matches (bgit_odb *odb, const char *full_path,
                            const bgit_index_entry *entry, const struct stat *st);
 

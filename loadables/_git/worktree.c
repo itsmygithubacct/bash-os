@@ -267,6 +267,33 @@ bgit_worktree_walk (const bgit_repo *repo, bgit_walk_fn fn, void *ctx)
     return bgit_walk_at (repo, "", fn, ctx);
 }
 
+/* Is a directory on the way to PATH a link? What is behind it is not the
+   file the path means. */
+int
+bgit_worktree_beyond_link (const bgit_repo *repo, const char *path)
+{
+    /* Paths come in order, so most are in the directory of the one before. */
+    static char last[4096];
+    static int was;
+    const char *end = strrchr (path, '/');
+    char full[4096];
+    if (!end) return 0;
+    if ((size_t) snprintf (full, sizeof full, "%s/%.*s", repo->work_tree,
+                           (int) (end - path), path) >= sizeof full)
+        return 0;
+    if (!strcmp (full, last)) return was;
+    strcpy (last, full);
+    was = 0;
+    for (char *slash = full + strlen (repo->work_tree); slash && !was; ) {
+        struct stat st;
+        slash = strchr (slash + 1, '/');
+        if (slash) *slash = '\0';
+        was = lstat (full, &st) == 0 && S_ISLNK (st.st_mode);
+        if (slash) *slash = '/';
+    }
+    return was;
+}
+
 /* ---- status ------------------------------------------------------------ */
 
 struct bgit_status_build {
@@ -710,7 +737,10 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
             }
             return 1;
         }
-        if (ctx->untracked_all) return 0;
+        char full[4200];
+        snprintf (full, sizeof full, "%s/%s/.git", ctx->repo->work_tree, path);
+        /* A repository of its own is named, never what is in it. */
+        if (ctx->untracked_all && access (full, F_OK) < 0) return 0;
         if (within) return 0;   /* the name above it stands for this too */
         char name[4096];
         snprintf (name, sizeof name, "%s/", path);
@@ -892,7 +922,7 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         bgit_status_entry *entry = NULL;
         if ((index[j].flags & 0x8000) || (index[j].flags2 & 0x4000)) continue;
         /* A directory where the file was is no change to the file. */
-        if (lstat (full, &st) < 0 ||
+        if (bgit_worktree_beyond_link (repo, index[j].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[j].mode != 0160000)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;

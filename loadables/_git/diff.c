@@ -216,7 +216,7 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
         if (stage && stage != 2) continue;
         if ((index[i].flags & 0x8000) || (index[i].flags2 & 0x4000)) continue;
         /* A directory where the file was is no change to the file. */
-        if (lstat (full, &st) < 0 ||
+        if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
             if (bgit_diff_push (&build, index[i].path, 'D', index[i].mode,
                                 old_hex, 0, NULL) < 0)
@@ -296,7 +296,7 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
             continue;
         struct stat st;
         if (n && !strcmp (entries[n - 1].path, index[i].path)) continue;
-        if (lstat (full, &st) < 0 ||
+        if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[i].mode != 0160000))
             continue;                             /* deleted: not in the tree */
         bgit_index_entry *entry = &entries[n];

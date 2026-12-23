@@ -1,0 +1,366 @@
+/* SPDX-License-Identifier: MIT */
+/* git-clean.h - `git clean`.
+
+   Included by git.c behind the helpers for the index and for paths.
+
+   The tree is walked once. A directory without a tracked file is named as one
+   when all in it is of one kind, and is taken apart otherwise, so that what is
+   ignored, left out or a repository of its own survives. */
+
+#ifndef BASH_OS_GIT_CLEAN_H
+#define BASH_OS_GIT_CLEAN_H
+
+/* What was met below a directory. */
+enum { CLEAN_UNTRACKED = 1, CLEAN_IGNORED = 2, CLEAN_LEFT_OUT = 4 };
+
+struct git_clean_list {
+    char **paths;               /* a directory ends in a slash */
+    size_t n, cap;
+};
+
+struct git_clean {
+    git_context *ctx;
+    struct git_state state;
+    bgit_ignore ignore, extra;  /* the files' rules, and those of -e */
+    const char *const *paths;
+    int n_paths, directories, force, dry_run, quiet, with_ignored, only_ignored;
+    struct git_clean_list found;
+    int failed;
+};
+
+static int
+git_clean_add (struct git_clean_list *list, const char *path, const char *end)
+{
+    if (list->n == list->cap) {
+        size_t cap = list->cap ? list->cap * 2 : 32;
+        char **grown = realloc (list->paths, cap * sizeof *grown);
+        if (!grown) return -1;
+        list->paths = grown;
+        list->cap = cap;
+    }
+    size_t size = strlen (path) + strlen (end) + 1;
+    char *copy = malloc (size);
+    if (!copy) return -1;
+    snprintf (copy, size, "%s%s", path, end);
+    list->paths[list->n++] = copy;
+    return 0;
+}
+
+static void
+git_clean_cut (struct git_clean_list *list, size_t n)
+{
+    while (list->n > n) free (list->paths[--list->n]);
+}
+
+static int
+git_clean_cmp (const void *a, const void *b)
+{
+    return strcmp (*(char *const *) a, *(char *const *) b);
+}
+
+/* The names in a directory, sorted. */
+static int
+git_clean_names (const char *full, struct git_clean_list *names)
+{
+    memset (names, 0, sizeof *names);
+    DIR *dir = opendir (full);
+    if (!dir) return -1;
+    int rc = 0;
+    for (struct dirent *at; !rc && (at = readdir (dir)); )
+        if (strcmp (at->d_name, ".") && strcmp (at->d_name, ".."))
+            rc = git_clean_add (names, at->d_name, "");
+    closedir (dir);
+    if (names->n > 1) qsort (names->paths, names->n, sizeof *names->paths, git_clean_cmp);
+    return rc;
+}
+
+static void
+git_clean_free (struct git_clean_list *list)
+{
+    git_clean_cut (list, 0);
+    free (list->paths);
+    memset (list, 0, sizeof *list);
+}
+
+/* Is a repository of its own at FULL? */
+static int
+git_clean_repository (const char *full)
+{
+    char path[4200];
+    struct stat st;
+    if ((size_t) snprintf (path, sizeof path, "%s/.git", full) >= sizeof path) return 1;
+    if (lstat (path, &st) < 0) return 0;
+    if (!S_ISDIR (st.st_mode)) return 1;
+    if ((size_t) snprintf (path, sizeof path, "%s/.git/HEAD", full) >= sizeof path) return 1;
+    return lstat (path, &st) == 0;
+}
+
+/* Was PATH asked for? Without paths, all below where the command runs is. */
+static int
+git_clean_named (const struct git_clean *clean, const char *path)
+{
+    const char *prefix = clean->ctx->prefix;
+    size_t len = strlen (path);
+    if (clean->n_paths) return git_path_named (path, clean->paths, clean->n_paths);
+    return !strncmp (path, prefix, strlen (prefix)) ||
+           (!strncmp (path, prefix, len) && !strcmp (prefix + len, "/"));
+}
+
+static int
+git_clean_ignored (const struct git_clean *clean, const char *path, int directory)
+{
+    const bgit_ignore_rule *rule = NULL;
+    int ignored = bgit_ignore_match (&clean->extra, path, directory, &rule);
+    if (rule) return ignored;
+    return !clean->with_ignored &&
+           bgit_ignore_match (&clean->ignore, path, directory, &rule);
+}
+
+/* Walk the directory DIR, "" for the top. TRACKED is whether the index holds
+   something in it, IGNORED whether a rule covers all of it. Returns what was
+   met, or -1. */
+static int
+git_clean_walk (struct git_clean *clean, const char *dir, int tracked, int ignored)
+{
+    char full[4096], path[4096];
+    struct git_clean_list names;
+    int met = 0;
+    if ((size_t) snprintf (full, sizeof full, "%s/%s", clean->ctx->repo.work_tree, dir) >=
+        sizeof full)
+        return -1;
+    if (*dir && !ignored && !clean->with_ignored)
+        bgit_ignore_add_dir (&clean->ignore, &clean->ctx->repo, dir);
+    if (git_clean_names (full, &names) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "warning: could not open directory '%s/': %s\n", dir,
+                 strerror (errno));
+        /* What is in there is not known, so the directory stays whole. */
+        git_clean_free (&names);
+        return CLEAN_UNTRACKED | CLEAN_IGNORED;
+    }
+    for (size_t i = 0; met >= 0 && i < names.n; i++) {
+        struct stat st;
+        if (!*dir && !strcmp (names.paths[i], ".git")) continue;
+        if ((size_t) snprintf (path, sizeof path, "%s%s%s", dir, *dir ? "/" : "",
+                               names.paths[i]) >= sizeof path ||
+            (size_t) snprintf (full, sizeof full, "%s/%s", clean->ctx->repo.work_tree,
+                               path) >= sizeof full) {
+            met = -1;
+            break;
+        }
+        if (git_index_lookup (clean->state.index, clean->state.n_index, path)) continue;
+        if (lstat (full, &st) < 0) continue;
+        if (!S_ISDIR (st.st_mode)) {
+            int kind = ignored || git_clean_ignored (clean, path, 0) ? CLEAN_IGNORED
+                                                                     : CLEAN_UNTRACKED;
+            met |= kind;
+            if (!git_clean_named (clean, path)) met |= CLEAN_LEFT_OUT;
+            else if (kind == (clean->only_ignored ? CLEAN_IGNORED : CLEAN_UNTRACKED) &&
+                     git_clean_add (&clean->found, path, "") < 0)
+                met = -1;
+            continue;
+        }
+        size_t len = strlen (path);
+        path[len] = '/';
+        path[len + 1] = '\0';
+        size_t at = git_index_place (clean->state.index, clean->state.n_index, path);
+        int holds = at < clean->state.n_index &&
+                    !strncmp (clean->state.index[at].path, path, len + 1);
+        path[len] = '\0';
+        int away = ignored || (!holds && git_clean_ignored (clean, path, 1));
+        if (!holds && git_clean_repository (full)) {
+            /* Only a second -f takes one away. */
+            int kind = away ? CLEAN_IGNORED : CLEAN_UNTRACKED;
+            met |= kind;
+            if (clean->force < 2) continue;
+            if (!git_clean_named (clean, path)) met |= CLEAN_LEFT_OUT;
+            else if (kind == (clean->only_ignored ? CLEAN_IGNORED : CLEAN_UNTRACKED) &&
+                     git_clean_add (&clean->found, path, "/") < 0)
+                met = -1;
+            continue;
+        }
+        if (!holds && !clean->directories && !clean->only_ignored) {
+            met |= CLEAN_UNTRACKED;
+            continue;
+        }
+        size_t before = clean->found.n;
+        int inside = git_clean_walk (clean, path, holds, away);
+        if (inside < 0) met = -1;
+        if (inside < 0 || holds) continue;
+        if (!(inside & (CLEAN_UNTRACKED | CLEAN_IGNORED)))
+            inside |= away ? CLEAN_IGNORED : CLEAN_UNTRACKED;
+        int kinds = inside & (CLEAN_UNTRACKED | CLEAN_IGNORED);
+        if (kinds != (CLEAN_UNTRACKED | CLEAN_IGNORED) && !(inside & CLEAN_LEFT_OUT) &&
+            git_clean_named (clean, path)) {
+            git_clean_cut (&clean->found, before);
+            if (kinds == (clean->only_ignored ? CLEAN_IGNORED : CLEAN_UNTRACKED) &&
+                git_clean_add (&clean->found, path, "/") < 0)
+                met = -1;
+        } else if (!git_clean_named (clean, path)) inside |= CLEAN_LEFT_OUT;
+        if (met >= 0) met |= inside;
+    }
+    git_clean_free (&names);
+    return met;
+}
+
+/* Take the directory at FULL away with all in it. HERE is what it is called
+   in the messages. Returns whether it is gone, and leaves in DONE what went if
+   it is not. */
+static int
+git_clean_remove (struct git_clean *clean, const char *full, const char *here,
+                  struct git_clean_list *done)
+{
+    if (clean->force < 2 && git_clean_repository (full)) {
+        if (!clean->quiet)
+            printf ("%s repository %s\n", clean->dry_run ? "Would skip" : "Skipping", here);
+        return 0;
+    }
+    struct git_clean_list names;
+    char path[4096], name[4200], cwd[4096];
+    int gone = 1;
+    if (git_clean_names (full, &names) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "warning: failed to remove %s: %s\n", here, strerror (errno));
+        git_clean_free (&names);
+        clean->failed = 1;
+        return 0;
+    }
+    size_t len = strlen (here);
+    for (size_t i = 0; i < names.n; i++) {
+        struct stat st;
+        size_t before = done->n;
+        int went = 0;
+        if ((size_t) snprintf (path, sizeof path, "%s/%s", full, names.paths[i]) <
+                sizeof path &&
+            (size_t) snprintf (name, sizeof name, "%s%s%s", here,
+                               len && here[len - 1] == '/' ? "" : "/", names.paths[i]) <
+                sizeof name && lstat (path, &st) == 0) {
+            if (S_ISDIR (st.st_mode)) {
+                went = git_clean_remove (clean, path, name, done);
+                if (went) git_clean_cut (done, before);
+            } else {
+                went = clean->dry_run || bgit_worktree_unlink (path) == 0;
+                if (!went) {
+                    fflush (stdout);
+                    fprintf (stderr, "warning: failed to remove %s: %s\n", name,
+                             strerror (errno));
+                    clean->failed = 1;
+                }
+            }
+        }
+        if (went) git_clean_add (done, name, "");
+        else gone = 0;
+    }
+    git_clean_free (&names);
+    if (!gone) return 0;
+    if (getcwd (cwd, sizeof cwd) && !strcmp (cwd, full)) {
+        printf ("%s\n", clean->dry_run ? "Would refuse to remove current working directory"
+                                       : "Refusing to remove current working directory");
+        return 0;
+    }
+    if (!clean->dry_run && rmdir (full) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "warning: failed to remove %s: %s\n", here, strerror (errno));
+        clean->failed = 1;
+        return 0;
+    }
+    return 1;
+}
+
+static void
+git_clean_take (struct git_clean *clean, const char *path)
+{
+    const char *verb = clean->dry_run ? "Would remove" : "Removing";
+    char full[4096], here[8192];
+    size_t len = strlen (path);
+    int directory = len && path[len - 1] == '/';
+    if ((size_t) snprintf (full, sizeof full, "%s/%.*s", clean->ctx->repo.work_tree,
+                           (int) (len - directory), path) >= sizeof full) {
+        clean->failed = 1;
+        return;
+    }
+    const char *name = git_path_from_here (clean->ctx, path, here, sizeof here);
+    if (!*name) name = "./";
+    if (directory) {
+        struct git_clean_list done = { NULL, 0, 0 };
+        int gone = git_clean_remove (clean, full, name, &done);
+        if (gone && !clean->quiet) printf ("%s %s\n", verb, name);
+        for (size_t i = 0; !gone && !clean->quiet && i < done.n; i++)
+            printf ("%s %s\n", verb, done.paths[i]);
+        git_clean_free (&done);
+    } else if (clean->dry_run || bgit_worktree_unlink (full) == 0) {
+        if (!clean->quiet) printf ("%s %s\n", verb, name);
+    } else {
+        fflush (stdout);
+        fprintf (stderr, "warning: failed to remove %s: %s\n", name, strerror (errno));
+        clean->failed = 1;
+    }
+}
+
+static int
+git_cmd_clean (git_context *ctx, WORD_LIST *args)
+{
+    const char *usage = "git clean [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--] "
+                        "[<path>...]";
+    struct git_clean clean;
+    const char *paths[git_words (args) + 1], *value;
+    int no_more = 0, by_hand = 0;
+    memset (&clean, 0, sizeof clean);
+    clean.ctx = ctx;
+    for (WORD_LIST *p = args; p; p = p->next) {
+        const char *w = p->word->word;
+        if (no_more || w[0] != '-' || !w[1]) paths[clean.n_paths++] = w;
+        else if (!strcmp (w, "--")) no_more = 1;
+        else if (!strcmp (w, "-d")) clean.directories = 1;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) clean.force++;
+        else if (!strcmp (w, "--no-force")) clean.force = 0;
+        else if (!strcmp (w, "-n") || !strcmp (w, "--dry-run")) clean.dry_run = 1;
+        else if (!strcmp (w, "--no-dry-run")) clean.dry_run = 0;
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) clean.quiet = 1;
+        else if (!strcmp (w, "--no-quiet")) clean.quiet = 0;
+        else if (!strcmp (w, "-x")) clean.with_ignored = 1;
+        else if (!strcmp (w, "-X")) clean.only_ignored = 1;
+        else if (!strcmp (w, "-i") || !strcmp (w, "--interactive")) by_hand = 1;
+        else if ((value = git_option_value (&p, "-e", "--exclude"))) {
+            if (bgit_ignore_add_pattern (&clean.extra, value) < 0) return GIT_EXIT_FATAL;
+        }
+        else return git_usage (usage);
+    }
+    int status = git_context_open (ctx) ? GIT_EXIT_FATAL : 0;
+    if (!status && !ctx->repo.work_tree)
+        status = git_fatal ("this operation must be run in a work tree");
+    if (!status && by_hand)
+        status = git_fatal ("choosing the files by hand (-i) is not supported here; look "
+                            "at the list of -n and name the paths");
+    if (!status && !clean.force && !clean.dry_run &&
+        bgit_config_bool (&ctx->cfg, "clean.requireForce", 1))
+        status = git_fatal ("clean.requireForce is true and -f not given: refusing to clean");
+    if (!status && clean.with_ignored && clean.only_ignored)
+        status = git_fatal ("options '-x' and '-X' cannot be used together");
+    if (!status && git_paths_from_here (ctx, paths, clean.n_paths) < 0)
+        status = git_fatal ("too many paths");
+    if (status || git_state_load (ctx, &clean.state) < 0) {
+        bgit_ignore_release (&clean.extra);
+        return status ? status : GIT_EXIT_FATAL;
+    }
+    clean.paths = paths;
+    /* A path that is named is meant, directory or not. */
+    int directories = clean.directories || clean.n_paths;
+    clean.directories = directories;
+    bgit_ignore_load (&clean.ignore, &ctx->repo, &ctx->cfg);
+    if (git_clean_walk (&clean, "", 1, 0) < 0)
+        status = git_fatal ("cannot read the working tree");
+    if (clean.found.n > 1)
+        qsort (clean.found.paths, clean.found.n, sizeof *clean.found.paths, git_clean_cmp);
+    for (size_t i = 0; !status && i < clean.found.n; i++) {
+        const char *path = clean.found.paths[i];
+        if (directories || path[strlen (path) - 1] != '/') git_clean_take (&clean, path);
+    }
+    git_clean_free (&clean.found);
+    bgit_ignore_release (&clean.ignore);
+    bgit_ignore_release (&clean.extra);
+    git_state_release (&clean.state);
+    return status ? status : clean.failed;
+}
+
+#endif /* BASH_OS_GIT_CLEAN_H */

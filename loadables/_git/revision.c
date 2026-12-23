@@ -264,7 +264,8 @@ bgit_rev_reflog (const bgit_repo *repo, const char *refname, long n,
         }
     } else if ((size_t) n <= count) {
         const char *line = lines[count - (size_t) n];
-        if (strlen (line) >= 40) {
+        /* Before the first entry there was nothing. */
+        if (strlen (line) >= 40 && strspn (line, "0") < 40) {
             memcpy (out, line, 40);
             out[40] = '\0';
             rc = 0;
