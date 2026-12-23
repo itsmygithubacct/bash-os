@@ -78,6 +78,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` knows the empty tree `4b825dc...` in every repository, also where no file holds it, as `git` does: hooks compare the first commit with it. It was "not a valid object name".
 - `git branch`, `tag` and `for-each-ref` with `--contains`, `--merged` and their opposites, `merge-base --independent` and `branch -d`: when a commit on the way is missing or damaged they said so in no way and
   left branches out, or deleted one. They end with an error now where it cannot be told.
+- `git diff`, `log --follow` and others that look for renames: a text that got other line ends (LF, CRLF) with its new name was not found as renamed, and the percentages differed from `git`'s.
+  The last of several `-M` and `-C` sets the limit, also without a number.
 
 ## 0.1.8 — 2026-12-23
 

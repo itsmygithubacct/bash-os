@@ -45,21 +45,24 @@ bgit_chunk_cmp (const void *a, const void *b)
     return 0;
 }
 
-/* Cut a blob into chunks and count the bytes of each. */
+/* Cut a blob into chunks and count the bytes of each. In a text a CR before a
+   newline is left out, so that other line ends do not make another file. */
 static int
 bgit_chunk_file (const unsigned char *data, size_t len, struct bgit_chunks *out)
 {
     memset (out, 0, sizeof *out);
     out->size = (unsigned long) len;
-    size_t start = 0;
+    int text = !memchr (data, 0, len < 8000 ? len : 8000);
+    const unsigned long seed = 1469598103934665603UL;
+    unsigned long hash = seed;
+    size_t run = 0;
     for (size_t i = 0; i < len; i++) {
-        size_t run = i - start + 1;
-        if (data[i] != '\n' && run < 64 && i + 1 < len) continue;
-        unsigned long hash = 1469598103934665603UL;
-        for (size_t k = start; k <= i; k++) {
-            hash ^= data[k];
+        if (!text || data[i] != '\r' || i + 1 == len || data[i + 1] != '\n') {
+            hash ^= data[i];
             hash *= 1099511628211UL;
-        }
+            run++;
+            if (data[i] != '\n' && run < 64 && i + 1 < len) continue;
+        } else continue;
         if (out->n == out->cap) {
             size_t next = out->cap ? out->cap * 2 : 64;
             struct bgit_chunk *grown = realloc (out->items, next * sizeof *grown);
@@ -70,7 +73,8 @@ bgit_chunk_file (const unsigned char *data, size_t len, struct bgit_chunks *out)
         out->items[out->n].hash = hash;
         out->items[out->n].length = (unsigned int) run;
         out->n++;
-        start = i + 1;
+        hash = seed;
+        run = 0;
     }
     if (out->n > 1) qsort (out->items, out->n, sizeof *out->items, bgit_chunk_cmp);
     return 0;
