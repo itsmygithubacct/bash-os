@@ -404,22 +404,21 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     }
     /* Empty directories may be left where the file goes, and a file where
        a directory above it goes. */
-    if (lstat (full, &st) == 0) {
-        if (S_ISDIR (st.st_mode)) bgit_checkout_clear_dir (full);
-    } else {
-        char part[4096];
-        size_t top = strlen (full) - strlen (entry->path);
-        strcpy (part, full);
-        for (char *slash = strchr (part + top, '/'); slash; slash = strchr (slash + 1, '/')) {
-            *slash = '\0';
-            if (lstat (part, &st) < 0) break;
-            if (!S_ISDIR (st.st_mode)) {
-                bgit_worktree_unlink (part);
-                break;
-            }
-            *slash = '/';
+    char part[4096];
+    size_t top = strlen (full) - strlen (entry->path);
+    strcpy (part, full);
+    for (char *slash = strchr (part + top, '/'); slash; slash = strchr (slash + 1, '/')) {
+        *slash = '\0';
+        if (lstat (part, &st) < 0) break;
+        /* A link to a directory is in the way too; what it leads to is not
+           looked at. */
+        if (!S_ISDIR (st.st_mode)) {
+            bgit_worktree_unlink (part);
+            break;
         }
+        *slash = '/';
     }
+    if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) bgit_checkout_clear_dir (full);
     bgit_sha_to_hex (entry->sha, sha);
     if (bgit_checkout_file (odb, full, sha, entry->mode) < 0) return -1;
     return bgit_checkout_stat (repo, entry);
