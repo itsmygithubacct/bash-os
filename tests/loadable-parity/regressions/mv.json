@@ -534,6 +534,16 @@
       "script": "printf data > f\nmkdir locked\nchmod 555 locked\nfor dest in 'no such' \"it's\" '' locked; do\n  rc=0; mv f \"./$dest/\" || rc=$?\n  [[ $rc == 1 && $(<f) == data ]]\ndone",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "backup-would-replace-source",
+      "kind": "contract",
+      "purpose": "A source that has the name of the backup is refused; its text and the old file stay.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\necho old > b; echo new > b~; q mv -b b~ b; cat b b~\necho old > c; echo new > c.k; q mv -S .k c.k c; cat c c.k\necho old > d; echo new > d.~1~; q mv --backup=numbered d.~1~ d; cat d d.~2~\nmkdir e; echo old > e/f; echo new > f~; q mv -bT f~ e/f; cat e/f e/f~\nexit 0",
+      "expected_status": 0,
+      "stdout": "mv: backing up 'b' might destroy source;  'b~' not moved\nrc=1\nold\nnew\nmv: backing up 'c' might destroy source;  'c.k' not moved\nrc=1\nold\nnew\nrc=0\nnew\nold\nrc=0\nnew\nold\n",
+      "stderr": "empty"
     }
   ]
 }

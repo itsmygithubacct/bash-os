@@ -413,6 +413,42 @@ bos_backup_highest (const char *dir, const char *base)
     return result;
 }
 
+/* Is SRC the very file that moving DST aside to its simple backup name would
+   replace? The name has to be the same, not only the file: another hard link
+   of it keeps the data. */
+static inline int
+bos_backup_hits_source (const char *src, const char *dst, int kind, const char *suffix)
+{
+    struct stat a, b;
+    size_t sl = strlen (src), dl = strlen (dst), sb, db, xl;
+    char *name;
+    int same;
+
+    if (kind != BOS_BACKUP_SIMPLE && kind != BOS_BACKUP_EXISTING)
+        return 0;
+    suffix = bos_backup_suffix (suffix);
+    while (sl > 1 && src[sl - 1] == '/')
+        sl--;
+    while (dl > 1 && dst[dl - 1] == '/')
+        dl--;
+    for (sb = sl; sb > 0 && src[sb - 1] != '/'; sb--)
+        ;
+    for (db = dl; db > 0 && dst[db - 1] != '/'; db--)
+        ;
+    xl = strlen (suffix);
+    if (sl - sb != dl - db + xl || memcmp (src + sb, dst + db, dl - db)
+        || memcmp (src + sb + dl - db, suffix, xl))
+        return 0;
+    name = malloc (dl + xl + 1);
+    if (name == NULL)
+        return 0;
+    memcpy (name, dst, dl);
+    memcpy (name + dl, suffix, xl + 1);
+    same = lstat (src, &a) == 0 && lstat (name, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    free (name);
+    return same;
+}
+
 static inline char *
 bos_backup_name (const char *file, int kind, const char *suffix)
 {

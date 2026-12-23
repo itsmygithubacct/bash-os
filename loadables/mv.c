@@ -1024,6 +1024,10 @@ mv_one (const char *src, const char *dst, mv_opts *o, int stripped)
             }
         }
         if (o->backup) {
+            if (bos_backup_hits_source (src, dst, o->backup_kind, o->suffix)) {
+                mv_error2 ("backing up %s might destroy source;  %s not moved", dst, src, 0);
+                return -1;
+            }
             backup = bos_backup_name (dst, o->backup_kind, o->suffix);
             if (!backup) {
                 mv_error1 ("cannot backup %s: %s", dst, errno ? errno : ENOMEM);
