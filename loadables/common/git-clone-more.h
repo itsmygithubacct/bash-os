@@ -67,55 +67,6 @@ git_template_copy (const char *from, const char *to)
 
 /* ---- what clone is told in one word --------------------------------------- */
 
-/* Take apart what stands together behind one dash, as in -qb NAME: a new list of
-   words, which the caller disposes of. */
-static WORD_LIST *
-git_clone_words (WORD_LIST *args)
-{
-    static const char *const takes[] = {
-        "--branch", "--origin", "--config", "--reference", "--reference-if-able", "--template",
-        "--separate-git-dir", "--upload-pack", "--jobs", "--filter", "--depth", "--shallow-since",
-        "--shallow-exclude", "--ref-format", "--server-option", "--bundle-uri", NULL
-    };
-    WORD_LIST *out = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        int value = 0;
-        if (!strcmp (w, "--")) {
-            for (; p->next; p = p->next) out = make_word_list (make_word (p->word->word), out);
-        } else if (w[0] == '-' && w[1] && w[1] != '-') {
-            const char *at = w + 1;
-            for (; *at && strchr ("qvlsn", *at) && at[1]; at++) {
-                char one[3] = { '-', *at, 0 };
-                out = make_word_list (make_word (one), out);
-            }
-            if (strchr ("bocuj", *at)) {
-                char one[3] = { '-', *at, 0 };
-                out = make_word_list (make_word (one), out);
-                if (at[1]) out = make_word_list (make_word ((char *) at + 1), out);
-                else value = 1;
-            } else {
-                char *rest = xmalloc (strlen (at) + 2);
-                sprintf (rest, "-%s", at);
-                out = make_word_list (make_word (rest), out);
-                free (rest);
-            }
-            if (value && p->next) {
-                p = p->next;
-                out = make_word_list (make_word (p->word->word), out);
-            }
-            continue;
-        } else
-            for (int i = 0; takes[i] && !value; i++) value = !strcmp (w, takes[i]);
-        out = make_word_list (make_word (p->word->word), out);
-        if (value && p->next) {
-            p = p->next;
-            out = make_word_list (make_word (p->word->word), out);
-        }
-    }
-    return REVERSE_LIST (out, WORD_LIST *);
-}
-
 /* Is SPEC a way to leave objects out that --filter knows? */
 static int
 git_filter_ok (const char *spec)

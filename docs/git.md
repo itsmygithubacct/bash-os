@@ -335,6 +335,8 @@ git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
                  [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
+git sparse-checkout (init | list | set | add | reapply | disable | check-rules)
+                 [--[no-]cone] [--skip-checks] [--stdin] [<path>...]
 git checkout-index [-u] [-q] [-a] [-f] [-n] [--prefix=<string>] [--temp]
                  [--stage=(<number> | all)] [--ignore-skip-worktree-bits]
                  [-z] [--stdin] [--] [<file>...]
@@ -1578,7 +1580,7 @@ clone needs that repository: what is deleted and pruned there is gone here,
 as with git. `--dissociate` copies everything and then lets go of it, but
 only after each object has been found here. `--filter` is understood, but this
 build has no partial clones: it says so and fetches everything. `--sparse`
-takes only the files at the top. `--server-option` is not sent, and a warning
+takes only the files at the top, and `git sparse-checkout add` more. `--server-option` is not sent, and a warning
 says so.
 
 `git add` stages a directory that holds a repository of its own as the
@@ -2275,8 +2277,13 @@ unreachable objects into. Nor is the commit-graph, or a `packed-refs`
 written by gc. Nothing reads any of them that this build cannot answer
 another way, and git rebuilds them when it wants them.
 
-A sparse checkout is kept to, but not set up here: there is no
-`git sparse-checkout`. Where `core.sparseCheckout` is set, the patterns of
+`git sparse-checkout set <folder>...` has only those folders in the working
+tree, with the files of the folders above them; `add` takes more in, `disable`
+brings everything back, and `--no-cone` takes patterns as in `.gitignore`
+instead. The setting is for one worktree, in `config.worktree`. A file with
+changes is not taken away, one of yours that stands in the way is not written
+over, and a warning names both. A submodule that is checked out stays. There is
+no sparse index: `--sparse-index` is noted and the index stays whole. Where `core.sparseCheckout` is set, the patterns of
 `info/sparse-checkout` say which files are in the working tree; the others
 are in the index only, marked skip-worktree, and every command that writes
 files leaves them out, but for one with a conflict.

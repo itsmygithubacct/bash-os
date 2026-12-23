@@ -30098,10 +30098,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 static int
 git_cmd_clone (git_context *ctx, WORD_LIST *args)
 {
-    WORD_LIST *words = git_clone_words (args);
-    int status = git_clone_run (ctx, words);
+    int status = git_clone_run (ctx, args);
     if (status) git_clone_undo ();
-    dispose_words (words);
     return status;
 }
 
@@ -35353,6 +35351,10 @@ git_ignore_dirs_for (bgit_ignore *ignore, git_context *ctx, const char *path,
 
 #include "git-check-ignore.h"
 
+/* ---- sparse-checkout ----------------------------------------------------- */
+
+#include "git-sparse-cmd.h"
+
 /* ---- attributes -------------------------------------------------------- */
 
 struct git_attr_rule {
@@ -35865,6 +35867,7 @@ static const struct {
     { "unpack-objects", git_cmd_unpack_objects },
     { "update-index", git_cmd_update_index },
     { "checkout-index", git_cmd_checkout_index },
+    { "sparse-checkout", git_cmd_sparse_checkout },
     { "update-ref",   git_cmd_update_ref },
     { "upload-pack",  git_cmd_upload_pack },
     { "var",          git_cmd_var },
