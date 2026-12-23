@@ -229,6 +229,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git status` has `--long`, `-v`, `-vv`, `--show-stash`, `--no-ahead-behind`, `--column`, `--ignored=MODE`, `--ignore-submodules`, `--find-renames`, paths, a bare `-u`, the settings under `status.` and colours.
 - `git ls-files` has all options of git but `--recurse-submodules`, `git rev-parse` all but `--parseopt` and `--bisect`. Revisions may be `:/TEXT`, `REV^{/TEXT}`, `:PATH`, `:N:PATH` and `BRANCH@{upstream}`.
 - Paths given to `git` may be patterns and may begin with `:!`, `:/`, `:(glob)`, `:(icase)` and so on. `git add`, `branch`, `commit`, `for-each-ref`, `ls-files`, `status` and `tag` take shortened long options.
+- `git add` has `-N`, `--chmod`, `--refresh`, `--renormalize`, `--ignore-errors`, `--ignore-missing`, `--no-all` and `--pathspec-from-file`. A path that matches nothing is an error, and nothing is added then; without a path it says so and ends with 0.
+- `git stash push FILE` is refused; it saved all changes, not those of FILE. `git stash save TEXT` takes TEXT as the message.
 - `git diff` names the paths of a merge that is not concluded.
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.
 - `make` sees the environment: variables set for it alone (`CC=clang make`) and exported ones. With `-s` it no longer reports ignored errors.

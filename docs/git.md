@@ -16,7 +16,10 @@ exercise them. Phase 1, the everyday commands: adding, committing, looking
 at what changed, branching, switching, restoring and tagging.
 
 ```
-git add          [-A | -u] [-n] [-f] [--] [<pathspec>...]
+git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
+                 [--refresh] [--renormalize] [--ignore-errors]
+                 [--ignore-missing] [--pathspec-from-file=<file>
+                 [--pathspec-file-nul]] [--] [<pathspec>...]
 git commit       [-a] [-m <message>] [-F <file>] [--amend] [--allow-empty]
                  [-e | --no-edit] [-q] [-S[<key>]] [--no-gpg-sign]
 git status       [-s | --short | --long | --porcelain[=<version>]] [-b]

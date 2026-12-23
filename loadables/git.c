@@ -4429,6 +4429,8 @@ git_cmd_var (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
+static int git_advice_wanted (git_context *ctx, const char *name);
+
 /* ---- add, status and commit -------------------------------------------- */
 
 /* The index, the HEAD tree and the status of everything, in one place. */
@@ -4527,239 +4529,678 @@ git_index_holds_under (const struct git_state *state, const char *path)
     return 0;
 }
 
-struct git_add_ctx {
+/* How the working tree is taken into the index: by git add, and by git
+   commit for -a, -i and -o. */
+struct git_stage_how {
+    const char *const *paths;       /* as git_paths_from_here leaves them */
+    int n_paths;
+    int new_files;                  /* what the index does not hold, too */
+    int keep_gone;                  /* files that are gone stay */
+    int force;                      /* ignored files as well */
+    int dry_run, verbose;
+    int intent;                     /* only say that a file is to come */
+    int whole;                      /* write even what has not changed */
+    int skip_errors;                /* go on after a file that failed */
+    int warn_embedded;
+    int changed;                    /* set when the index is another now */
+};
+
+/* Is one of the directories above PATH, itself left out, no directory of
+   the working tree but a link or a file? 1 for a link, 2 for the rest. */
+static int
+git_path_beyond (const git_context *ctx, const char *path)
+{
+    char full[4096];
+    int base = snprintf (full, sizeof full, "%s/", ctx->repo.work_tree);
+    if (base < 0 || (size_t) base + strlen (path) >= sizeof full) return 0;
+    strcpy (full + base, path);
+    for (char *at = full + base; (at = strchr (at, '/')); at++) {
+        struct stat st;
+        *at = '\0';
+        int rc = lstat (full, &st);
+        *at = '/';
+        if (rc < 0) return 2;
+        if (S_ISLNK (st.st_mode)) return 1;
+        if (!S_ISDIR (st.st_mode)) return 2;
+    }
+    return 0;
+}
+
+/* Say why PATH cannot be taken in. Returns 1. */
+static int
+git_stage_failed (const char *path, const char *full)
+{
+    int problem = errno;
+    fflush (stdout);
+    int fd = open (full, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0 && errno != ELOOP)
+        fprintf (stderr, "error: open(\"%s\"): %s\n", path, strerror (errno));
+    else fprintf (stderr, "error: %s: %s\n", path, strerror (problem));
+    if (fd >= 0) close (fd);
+    fprintf (stderr, "error: unable to index file '%s'\n", path);
+    return 1;
+}
+
+/* Take one file into the index. Returns 0, 1 when that failed and has been
+   said, or -1. */
+static int
+git_stage_one (git_context *ctx, struct git_state *state, const char *path,
+               const struct stat *st, struct git_stage_how *how, int is_new)
+{
+    char full[4096];
+    if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
+        (int) sizeof full)
+        return -1;
+    int reads = S_ISLNK (st->st_mode) || access (full, R_OK) == 0;
+    if (how->intent && !is_new) return 0;
+    if (!how->intent && !reads && !how->dry_run)
+        return git_stage_failed (path, full);
+    how->changed = 1;
+    if (how->verbose || how->dry_run) printf ("add '%s'\n", path);
+    if (how->dry_run) return 0;
+    if (!how->intent) return git_stage_file (ctx, state, path, st);
+    char id[41];
+    bgit_index_entry entry;
+    memset (&entry, 0, sizeof entry);
+    size_t len = strlen (path);
+    entry.mode = bgit_worktree_mode (st);
+    entry.flags = (uint16_t) (0x4000 | (len > 0xFFF ? 0xFFF : len));
+    entry.flags2 = 0x2000;
+    if (bgit_write_object (ctx->odb.object_dirs[0], "blob",
+                           (const unsigned char *) "", 0, 1, id) < 0 ||
+        bgit_hex_to_sha (id, entry.sha) < 0 || !(entry.path = strdup (path)))
+        return -1;
+    return git_index_put (&state->index, &state->n_index, &state->cap_index,
+                          &entry);
+}
+
+/* Take a repository inside this one into the index, as the commit it stands
+   at. Returns as git_stage_one does. */
+static int
+git_stage_repository (git_context *ctx, struct git_state *state,
+                      const char *path, struct git_stage_how *how)
+{
+    char full[4096], head[41];
+    struct stat st;
+    if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
+        (int) sizeof full)
+        return -1;
+    if (bgit_submodule_head (full, head) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "error: '%s/' does not have a commit checked out\n",
+                 path);
+        return 1;
+    }
+    how->changed = 1;
+    if (how->warn_embedded) {
+        fflush (stdout);
+        fprintf (stderr, "warning: adding embedded git repository: %s\n", path);
+        if (git_advice_wanted (ctx, "addEmbeddedRepo"))
+            fprintf (stderr,
+              "hint: You've added another git repository inside your "
+              "current repository.\n"
+              "hint: Clones of the outer repository will not contain "
+              "the contents of\n"
+              "hint: the embedded repository and will not know how to "
+              "obtain it.\n"
+              "hint: If you meant to add a submodule, use:\n"
+              "hint:\n"
+              "hint: \tgit submodule add <url> %s\n"
+              "hint:\n"
+              "hint: If you added this path by mistake, you can remove "
+              "it from the\n"
+              "hint: index with:\n"
+              "hint:\n"
+              "hint: \tgit rm --cached %s\n"
+              "hint:\n"
+              "hint: See \"git help submodule\" for more "
+              "information.\n"
+              "hint: Disable this message with \"git config "
+              "advice.addEmbeddedRepo false\"\n", path, path);
+    }
+    if (how->verbose || how->dry_run) printf ("add '%s/'\n", path);
+    if (how->dry_run) return 0;
+    if (lstat (full, &st) < 0) return -1;
+    bgit_index_entry entry;
+    memset (&entry, 0, sizeof entry);
+    bgit_index_entry_set_stat (&entry, &st);
+    entry.mode = 0160000;
+    entry.size = 0;
+    bgit_hex_to_sha (head, entry.sha);
+    size_t len = strlen (path);
+    entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
+    if (!(entry.path = strdup (path))) return -1;
+    return git_index_put (&state->index, &state->n_index, &state->cap_index,
+                          &entry);
+}
+
+/* The files the index does not hold, as a walk finds them. */
+struct git_new_files {
     git_context *ctx;
     struct git_state *state;
     const bgit_ignore *ignore;
-    const char *pathspec;      /* "" for everything */
-    int force;                 /* -f: an ignore rule does not stand in the way */
-    int update_only;           /* -u: only what the index already has */
-    int dry_run;
-    int verbose;               /* -v or -n: name each file */
-    int warn_embedded;         /* say so when a repository is staged as one */
-    int *changed;
+    const struct git_stage_how *how;
+    char **paths;                   /* one with a '/' behind is a repository */
+    size_t n, cap;
 };
 
 static int
-git_add_visit (void *vctx, const char *path, int is_dir, const struct stat *st)
+git_new_file (void *vctx, const char *path, int is_dir, const struct stat *st)
 {
-    struct git_add_ctx *add = vctx;
-    if (is_dir) {
-        /* Skip a directory outside the pathspec, or one that is ignored. */
-        size_t len = strlen (path);
-        if (*add->pathspec && strcmp (add->pathspec, ".") &&
-            strncmp (add->pathspec, path, len) != 0 &&
-            !git_path_in_spec (path, add->pathspec))
-            return 1;
-        const bgit_ignore_rule *rule = NULL;
-        if (!add->force && bgit_ignore_match (add->ignore, path, 1, &rule) &&
-            !git_index_holds_under (add->state, path))
-            return 1;
-        /* A submodule is staged as the commit it has checked out, and what
-           is inside it belongs to that repository, not to this one. */
-        bgit_index_entry *linked = git_index_lookup (add->state->index,
-                                                    add->state->n_index, path);
-        /* A repository inside this one that nothing knows about yet is
-           staged as the commit it stands at, and git says so out loud
-           unless it was a submodule being taken in. */
-        if (!linked && git_path_in_spec (path, add->pathspec)) {
-            char full[4096], head[41];
-            if (snprintf (full, sizeof full, "%s/%s", add->ctx->repo.work_tree,
-                          path) < (int) sizeof full &&
-                bgit_submodule_head (full, head) == 0) {
-                *add->changed = 1;
-                if (add->warn_embedded) {
-                    fflush (stdout);
-                    fprintf (stderr, "warning: adding embedded git "
-                                     "repository: %s\n", path);
-                    fprintf (stderr,
-                      "hint: You've added another git repository inside your "
-                      "current repository.\n"
-                      "hint: Clones of the outer repository will not contain "
-                      "the contents of\n"
-                      "hint: the embedded repository and will not know how to "
-                      "obtain it.\n"
-                      "hint: If you meant to add a submodule, use:\n"
-                      "hint:\n"
-                      "hint: \tgit submodule add <url> %s\n"
-                      "hint:\n"
-                      "hint: If you added this path by mistake, you can remove "
-                      "it from the\n"
-                      "hint: index with:\n"
-                      "hint:\n"
-                      "hint: \tgit rm --cached %s\n"
-                      "hint:\n"
-                      "hint: See \"git help submodule\" for more "
-                      "information.\n"
-                      "hint: Disable this message with \"git config "
-                      "advice.addEmbeddedRepo false\"\n", path, path);
-                }
-                if (!add->dry_run) {
-                    bgit_index_entry entry;
-                    memset (&entry, 0, sizeof entry);
-                    entry.path = strdup (path);
-                    if (!entry.path) return -1;
-                    bgit_index_entry_set_stat (&entry, st);
-                    entry.mode = 0160000;
-                    entry.size = 0;
-                    bgit_hex_to_sha (head, entry.sha);
-                    size_t len = strlen (path);
-                    entry.flags = (uint16_t) (len > 0xfff ? 0xfff : len);
-                    if (git_index_put (&add->state->index,
-                                       &add->state->n_index,
-                                       &add->state->cap_index, &entry) < 0)
-                        return -1;
-                }
-                return 1;
-            }
-        }
-        if (linked && linked->mode == 0160000) {
-            if (!git_path_in_spec (path, add->pathspec)) return 1;
-            char full[4096], head[41], stored[41];
-            if (snprintf (full, sizeof full, "%s/%s", add->ctx->repo.work_tree,
-                          path) < (int) sizeof full &&
-                bgit_submodule_head (full, head) == 0) {
-                bgit_sha_to_hex (linked->sha, stored);
-                if (strcmp (head, stored)) {
-                    *add->changed = 1;
-                    if (!add->dry_run) {
-                        /* The commit, and the directory's stat data with
-                           it, which is what git records for a gitlink. */
-                        bgit_hex_to_sha (head, linked->sha);
-                        bgit_index_entry_set_stat (linked, st);
-                        linked->mode = 0160000;
-                    }
-                }
-            }
-            return 1;
-        }
-        return 0;
-    }
-    if (!git_path_in_spec (path, add->pathspec)) return 0;
-    /* What the index already holds is staged whatever the ignore rules
-       say. */
-    bgit_index_entry *staged = git_index_lookup (add->state->index,
-                                                 add->state->n_index, path);
+    struct git_new_files *found = vctx;
+    const struct git_stage_how *how = found->how;
     const bgit_ignore_rule *rule = NULL;
-    if (!staged && !add->force &&
-        bgit_ignore_match (add->ignore, path, 0, &rule))
-        return 0;
-
-    if (staged) {
-        char full[4096];
-        snprintf (full, sizeof full, "%s/%s", add->ctx->repo.work_tree, path);
-        if (bgit_worktree_matches (&add->ctx->odb, full, staged, st))
+    bgit_index_entry *held = git_index_lookup (found->state->index,
+                                               found->state->n_index, path);
+    int repository = 0;
+    if (is_dir) {
+        if (held && held->mode == 0160000) return 1;
+        int wanted = !how->n_paths;
+        for (int i = 0; i < how->n_paths && !wanted; i++)
+            wanted = git_dir_may_hold (path, how->paths[i]);
+        if (!wanted) return 1;
+        if (!how->force && bgit_ignore_match (found->ignore, path, 1, &rule) &&
+            !git_index_holds_under (found->state, path))
+            return 1;
+        char nested[4096];
+        if (snprintf (nested, sizeof nested, "%s/%s/.git",
+                      found->ctx->repo.work_tree, path) >= (int) sizeof nested ||
+            access (nested, F_OK) != 0 ||
+            git_index_holds_under (found->state, path))
             return 0;
-        *add->changed = 1;
-        if (add->verbose) printf ("add '%s'\n", path);
-        if (add->dry_run) return 0;
-        return git_stage_file (add->ctx, add->state, path, st) < 0 ? -1 : 0;
+        repository = 1;
     }
-    if (add->update_only) return 0;      /* -u leaves new files alone */
-    *add->changed = 1;
-    if (add->verbose) printf ("add '%s'\n", path);
-    if (add->dry_run) return 0;
-    return git_stage_file (add->ctx, add->state, path, st) < 0 ? -1 : 0;
+    else if (held || (!S_ISREG (st->st_mode) && !S_ISLNK (st->st_mode)) ||
+             (!how->force && bgit_ignore_match (found->ignore, path, 0, &rule)))
+        return 0;
+    if (!git_path_named (path, how->paths, how->n_paths)) return repository;
+    if (found->n == found->cap) {
+        size_t next = found->cap ? found->cap * 2 : 64;
+        char **grown = realloc (found->paths, next * sizeof *grown);
+        if (!grown) return -1;
+        found->paths = grown;
+        found->cap = next;
+    }
+    size_t len = strlen (path);
+    char *name = malloc (len + 2);
+    if (!name) return -1;
+    memcpy (name, path, len);
+    strcpy (name + len, repository ? "/" : "");
+    found->paths[found->n++] = name;
+    return repository;
+}
+
+static int
+git_names_order (const void *a, const void *b)
+{
+    return strcmp (*(char *const *) a, *(char *const *) b);
+}
+
+/* What the index holds already: changed files are taken in as they are now,
+   files that are gone go from the index. Returns 0, 1 after an error that
+   was passed over, or the status to end with. */
+static int
+git_stage_held (git_context *ctx, struct git_state *state,
+                struct git_stage_how *how)
+{
+    int status = 0;
+    char **names = malloc ((state->n_index + 1) * sizeof *names);
+    size_t n = 0;
+    if (!names) return git_fatal ("out of memory");
+    for (size_t i = 0; i < state->n_index; i++)
+        if ((!i || strcmp (state->index[i].path, state->index[i - 1].path)) &&
+            git_path_named (state->index[i].path, how->paths, how->n_paths) &&
+            !(state->index[i].flags2 & 0x4000) &&
+            (names[n] = strdup (state->index[i].path)))
+            n++;
+    for (size_t i = 0; i < n && status < 2; i++) {
+        char full[4096], head[41], stored[41];
+        struct stat st;
+        bgit_index_entry *entry = git_index_lookup (state->index,
+                                                    state->n_index, names[i]);
+        if (!entry || snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
+                                names[i]) >= (int) sizeof full)
+            continue;
+        int link = entry->mode == 0160000;
+        int gone = lstat (full, &st) < 0 || git_path_beyond (ctx, names[i]);
+        if (!gone && S_ISDIR (st.st_mode) && !link) gone = 1;
+        if (gone) {
+            if (how->whole)
+                status = git_fatal ("unable to stat '%s': %s", names[i],
+                                    strerror (ENOENT));
+            if (how->keep_gone || how->whole) continue;
+            how->changed = 1;
+            if (how->verbose || how->dry_run) printf ("remove '%s'\n", names[i]);
+            if (!how->dry_run)
+                bgit_index_remove_path (&state->index, &state->n_index, names[i]);
+            continue;
+        }
+        if (link && S_ISDIR (st.st_mode)) {
+            if (bgit_submodule_head (full, head) < 0) continue;
+            bgit_sha_to_hex (entry->sha, stored);
+            if (!strcmp (head, stored) && !((entry->flags >> 12) & 3)) continue;
+            how->changed = 1;
+            if (how->verbose || how->dry_run) printf ("add '%s'\n", names[i]);
+            if (how->dry_run) continue;
+            bgit_index_entry moved = *entry;
+            bgit_index_entry_set_stat (&moved, &st);
+            moved.mode = 0160000;
+            moved.size = 0;
+            moved.flags &= 0xFFF;
+            moved.flags2 = 0;
+            bgit_hex_to_sha (head, moved.sha);
+            if (!(moved.path = strdup (names[i])) ||
+                git_index_put (&state->index, &state->n_index,
+                               &state->cap_index, &moved) < 0)
+                status = GIT_EXIT_FATAL;
+            continue;
+        }
+        if (!how->whole && !((entry->flags >> 12) & 3) &&
+            !(entry->flags2 & 0x2000) &&
+            bgit_worktree_matches (&ctx->odb, full, entry, &st))
+            continue;
+        int rc = git_stage_one (ctx, state, names[i], &st, how, 0);
+        if (rc < 0) status = GIT_EXIT_FATAL;
+        else if (rc && how->skip_errors) status = 1;
+        else if (rc) status = git_fatal ("updating files failed");
+    }
+    for (size_t i = 0; i < n; i++) free (names[i]);
+    free (names);
+    return status;
+}
+
+/* And what it does not hold yet. */
+static int
+git_stage_new (git_context *ctx, struct git_state *state,
+               struct git_new_files *found, struct git_stage_how *how)
+{
+    int status = 0;
+    for (size_t i = 0; i < found->n && status < 2; i++) {
+        char *path = found->paths[i], full[4096];
+        size_t len = strlen (path);
+        struct stat st;
+        int rc;
+        if (len && path[len - 1] == '/') {
+            path[len - 1] = '\0';
+            rc = git_stage_repository (ctx, state, path, how);
+        }
+        else if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
+                           path) >= (int) sizeof full || lstat (full, &st) < 0)
+            continue;
+        else rc = git_stage_one (ctx, state, path, &st, how, 1);
+        if (rc < 0) status = GIT_EXIT_FATAL;
+        else if (rc && how->skip_errors) status = 1;
+        else if (rc) status = git_fatal ("adding files failed");
+    }
+    return status;
+}
+
+/* The paths named in FILE, "-" being standard input: one on a line, where
+   one in quotes is read as C would read it, or with NUL behind each. They
+   join PATHS, which is allocated here. Returns 0 or a status. */
+static int
+git_paths_from_file (const char *file, int nul, const char ***paths, int *n)
+{
+    FILE *in = strcmp (file, "-") ? fopen (file, "re") : fdopen (dup (0), "r");
+    if (!in)
+        return git_fatal ("could not open '%s' for reading: %s", file,
+                          strerror (errno));
+    char *line = NULL;
+    size_t size = 0;
+    ssize_t got;
+    int cap = 0, status = 0;
+    *paths = NULL;
+    *n = 0;
+    while (!status && (got = getdelim (&line, &size, nul ? 0 : '\n', in)) > 0) {
+        size_t len = (size_t) got;
+        if (line[len - 1] == (nul ? '\0' : '\n')) line[--len] = '\0';
+        if (!nul && len && line[len - 1] == '\r') line[--len] = '\0';
+        if (!nul && *line == '"') {
+            char *to = line, *at = line + 1;
+            while (*at && *at != '"') {
+                if (*at != '\\') { *to++ = *at++; continue; }
+                static const char letters[] = "abfnrtv\\\"", bytes[] = "\a\b\f\n\r\t\v\\\"";
+                const char *known = *++at ? strchr (letters, *at) : NULL;
+                if (known) { *to++ = bytes[known - letters]; at++; }
+                else if (*at >= '0' && *at <= '3' && at[1] >= '0' &&
+                         at[1] <= '7' && at[2] >= '0' && at[2] <= '7') {
+                    *to++ = (char) ((at[0] - '0') * 64 + (at[1] - '0') * 8 +
+                                    at[2] - '0');
+                    at += 3;
+                }
+                else break;
+            }
+            if (*at != '"' || at[1]) {
+                status = git_fatal ("line is badly quoted: %s", line);
+                break;
+            }
+            *to = '\0';
+        }
+        if (*n == cap) {
+            cap = cap ? cap * 2 : 16;
+            const char **grown = realloc ((void *) *paths, (size_t) cap * sizeof *grown);
+            if (!grown) { status = git_fatal ("out of memory"); break; }
+            *paths = grown;
+        }
+        if (!((*paths)[(*n)++] = strdup (line))) status = git_fatal ("out of memory");
+    }
+    free (line);
+    fclose (in);
+    return status;
+}
+
+/* Settle --pathspec-from-file and --pathspec-file-nul for a command given
+   the paths in PATHS, N of them, which those of the file replace. */
+static int
+git_paths_given (const char *file, int nul, const char ***paths, int *n)
+{
+    if (file && *n)
+        return git_fatal ("'--pathspec-from-file' and pathspec arguments "
+                          "cannot be used together");
+    if (file) return git_paths_from_file (file, nul, paths, n);
+    if (nul)
+        return git_fatal ("the option '--pathspec-file-nul' requires "
+                          "'--pathspec-from-file'");
+    return 0;
+}
+
+/* The path of a pathspec without its magic. */
+static const char *
+git_spec_path (const char *spec)
+{
+    return *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
+}
+
+/* Does every path given name something? FOUND holds the files that are new.
+   SAID is what was typed. A path that names nothing ends the command, unless
+   it is there and only has nothing in it to take; one that is ignored is
+   named, and makes 1 of the status. */
+static int
+git_add_named (git_context *ctx, struct git_state *state,
+               const struct git_new_files *found,
+               const struct git_stage_how *how, const char *const *said,
+               int only_held, int missing_too)
+{
+    char **ignored = calloc ((size_t) how->n_paths + 1, sizeof *ignored);
+    size_t n = 0;
+    int status = 0;
+    if (!ignored) return git_fatal ("out of memory");
+    for (int i = 0; i < how->n_paths && !status; i++) {
+        const char *spec = how->paths[i], *path = git_spec_path (spec);
+        if ((*spec == GIT_SPEC_MAGIC && spec[1] == '!') || !*path) continue;
+        int seen = 0;
+        for (size_t j = 0; j < state->n_index && !seen; j++)
+            seen = git_path_in_spec (state->index[j].path, spec);
+        for (size_t j = 0; j < found->n && !seen; j++) {
+            char bare[4096];
+            snprintf (bare, sizeof bare, "%s", found->paths[j]);
+            size_t len = strlen (bare);
+            if (len && bare[len - 1] == '/') bare[len - 1] = '\0';
+            seen = git_path_in_spec (bare, spec);
+        }
+        if (seen) continue;
+        char full[4096];
+        struct stat st;
+        size_t typed = strlen (said[i]);
+        int there = snprintf (full, sizeof full, "%s/%s%s",
+                              ctx->repo.work_tree, path,
+                              typed && said[i][typed - 1] == '/' ? "/" : "") <
+                    (int) sizeof full && lstat (full, &st) == 0;
+        if (only_held && there) continue;
+        /* The first directory above it that is ignored, or the path. */
+        char part[4096];
+        const bgit_ignore_rule *rule = NULL;
+        int hidden = 0;
+        snprintf (part, sizeof part, "%s", path);
+        if (!how->force && !only_held && (there || missing_too))
+            for (char *at = part; !hidden; ) {
+                char *slash = strchr (at, '/');
+                if (slash) *slash = '\0';
+                hidden = bgit_ignore_match (found->ignore, part,
+                                            slash || (there && S_ISDIR (st.st_mode)),
+                                            &rule);
+                if (!slash) break;
+                if (!hidden) *slash = '/';
+                at = slash + 1;
+            }
+        if (hidden) {
+            size_t j = 0;
+            while (j < n && strcmp (ignored[j], part)) j++;
+            if (j == n) ignored[n++] = strdup (part);
+        }
+        else if (!there && !missing_too)
+            status = git_fatal ("pathspec '%s' did not match any files", said[i]);
+    }
+    if (n && !status) {
+        qsort (ignored, n, sizeof *ignored, git_names_order);
+        fflush (stdout);
+        fprintf (stderr, "The following paths are ignored by one of your "
+                         ".gitignore files:\n");
+        for (size_t i = 0; i < n; i++) fprintf (stderr, "%s\n", ignored[i]);
+        if (git_advice_wanted (ctx, "addIgnoredFile"))
+            fprintf (stderr, "hint: Use -f if you really want to add them.\n"
+                             "hint: Disable this message with \"git config "
+                             "advice.addIgnoredFile false\"\n");
+        status = 1;
+    }
+    for (size_t i = 0; i < n; i++) free (ignored[i]);
+    free (ignored);
+    return status;
+}
+
+/* git add --refresh: only look again at the files the index holds. */
+static int
+git_add_refresh (git_context *ctx, struct git_state *state,
+                 const char *const *paths, const char *const *said,
+                 int n_paths, int verbose)
+{
+    for (int i = 0; i < n_paths; i++) {
+        int seen = !*git_spec_path (paths[i]) ||
+                   (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!');
+        for (size_t j = 0; j < state->n_index && !seen; j++)
+            seen = git_path_in_spec (state->index[j].path, paths[i]);
+        if (!seen)
+            return git_fatal ("pathspec '%s' did not match any files", said[i]);
+    }
+    int headed = 0;
+    for (size_t i = 0; i < state->n_index; i++) {
+        bgit_index_entry *entry = &state->index[i];
+        if ((i && !strcmp (entry->path, entry[-1].path)) ||
+            !git_path_named (entry->path, paths, n_paths))
+            continue;
+        char full[4096], kind = 0;
+        struct stat st;
+        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
+        if ((entry->flags >> 12) & 3) kind = 'U';
+        else if (lstat (full, &st) < 0 || git_path_beyond (ctx, entry->path))
+            kind = 'D';
+        else if (entry->flags2 & 0x2000) kind = 'A';
+        else if (!bgit_worktree_matches (&ctx->odb, full, entry, &st))
+            kind = (entry->mode & 0170000) ==
+                   (bgit_worktree_mode (&st) & 0170000) ? 'M' : 'T';
+        else if (entry->mode != 0160000 && !(entry->flags2 & 0x4000)) {
+            uint32_t mode = entry->mode;
+            bgit_index_entry_set_stat (entry, &st);
+            entry->mode = mode;
+        }
+        if (!kind || !verbose) continue;
+        if (!headed++) printf ("Unstaged changes after refreshing the index:\n");
+        char shown[4096 * 4 + 4];
+        printf ("%c\t%s\n", kind, bgit_quote_path (entry->path, shown,
+                                                  sizeof shown));
+    }
+    return git_index_store (ctx, state->index, state->n_index) < 0
+           ? GIT_EXIT_FATAL : 0;
 }
 
 static int
 git_cmd_add (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git add [-A | --all] [-u | --update] [-n | --dry-run] [-v] "
-                        "[-f | --force] [--no-warn-embedded-repo] [--] "
-                        "<pathspec>...";
-    int all = 0, update_only = 0, dry_run = 0, force = 0, no_more = 0;
-    int verbose = 0;
-    int warn_embedded = 1;
-    const char *specs[git_words (args)];
-    int n_specs = 0;
+    const char *usage = "git add [-A | --all | --no-all] [-u | --update] "
+                        "[-N | --intent-to-add] [-n | --dry-run] [-v] "
+                        "[-f | --force] [--chmod=(+|-)x] [--refresh] "
+                        "[--renormalize] [--ignore-errors] [--ignore-missing] "
+                        "[--no-warn-embedded-repo] "
+                        "[--pathspec-from-file=<file> [--pathspec-file-nul]] "
+                        "[--] [<pathspec>...]";
+    int all = -1, held_only = 0, refresh = 0, missing = 0, no_more = 0;
+    int skip_errors = -1, nul = 0;
+    const char *mode = NULL, *file = NULL, *missing_part = NULL;
+    const char *room[git_words (args) + 1];
+    const char **paths = room;
+    int n = 0;
+    struct git_stage_how how = { .new_files = 1, .warn_embedded = 1 };
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
-        if (!no_more && !strcmp (w, "--no-warn-embedded-repo")) {
-            warn_embedded = 0;
-            continue;
-        }
-        if (!no_more && (!strcmp (w, "-A") || !strcmp (w, "--all"))) all = 1;
-        else if (!no_more && (!strcmp (w, "-u") || !strcmp (w, "--update"))) update_only = 1;
-        else if (!no_more && (!strcmp (w, "-n") || !strcmp (w, "--dry-run"))) dry_run = 1;
-        else if (!no_more && (!strcmp (w, "-v") || !strcmp (w, "--verbose"))) verbose = 1;
-        else if (!no_more && (!strcmp (w, "-f") || !strcmp (w, "--force"))) force = 1;
-        else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_specs < (int) (sizeof specs / sizeof *specs)) specs[n_specs++] = w;
-        else return git_fatal ("too many paths");
+        int on = strncmp (w, "--no-", 5) != 0;
+        const char *name = on ? w + 2 : w + 5;
+        if (no_more || w[0] != '-' || !w[1]) { paths[n++] = w; continue; }
+        if (!strcmp (w, "--")) { no_more = 1; continue; }
+        if (w[1] != '-') name = "";
+#define GIT_ADD_IS(SHORT, LONG) (!strcmp (w, SHORT) || !strcmp (name, LONG))
+        if (GIT_ADD_IS ("-A", "all")) all = on;
+        else if (!strcmp (name, "ignore-removal")) all = !on;
+        else if (GIT_ADD_IS ("-u", "update")) held_only = on;
+        else if (GIT_ADD_IS ("-n", "dry-run")) how.dry_run = on;
+        else if (GIT_ADD_IS ("-v", "verbose")) how.verbose = on;
+        else if (GIT_ADD_IS ("-f", "force")) how.force = on;
+        else if (GIT_ADD_IS ("-N", "intent-to-add")) how.intent = on;
+        else if (!strcmp (name, "renormalize")) how.whole = on;
+        else if (!strcmp (name, "refresh")) refresh = on;
+        else if (!strcmp (name, "ignore-errors")) skip_errors = on;
+        else if (!strcmp (name, "ignore-missing")) missing = on;
+        else if (!strcmp (name, "warn-embedded-repo")) how.warn_embedded = on;
+        /* Every path is inside the cone of a tree that is not sparse. */
+        else if (!strcmp (name, "sparse")) ;
+        else if (!strcmp (name, "chmod") && !on) mode = NULL;
+        else if (!strncmp (w, "--chmod=", 8)) mode = w + 8;
+        else if (!strcmp (w, "--no-pathspec-from-file")) file = NULL;
+        else if (!strncmp (w, "--pathspec-from-file=", 21)) file = w + 21;
+        else if (!strcmp (name, "pathspec-file-nul")) nul = on;
+        else if (GIT_ADD_IS ("-i", "interactive")) missing_part = on ? "--interactive" : NULL;
+        else if (GIT_ADD_IS ("-p", "patch")) missing_part = on ? "--patch" : NULL;
+        else if (GIT_ADD_IS ("-e", "edit")) missing_part = on ? "--edit" : NULL;
+        else return git_usage (usage);
+#undef GIT_ADD_IS
     }
-    if (!n_specs && !all && !update_only) return git_usage (usage);
+    if (missing_part)
+        return git_fatal ("git add %s is not supported here", missing_part);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    /* A path was written from where the command was run. */
-    if (git_paths_from_here (ctx, specs, n_specs) < 0)
-        return git_fatal ("too many paths");
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
+    if (all > 0 && held_only)
+        return git_fatal ("options '-A' and '-u' cannot be used together");
+    if (missing && !how.dry_run)
+        return git_fatal ("the option '--ignore-missing' requires '--dry-run'");
+    if (mode && strcmp (mode, "+x") && strcmp (mode, "-x"))
+        return git_fatal ("--chmod param '%s' must be either -x or +x", mode);
+    int status = git_paths_given (file, nul, &paths, &n);
+    if (status) return status;
+    if (!n && !held_only && all <= 0) {
+        fflush (stdout);
+        fprintf (stderr, "Nothing specified, nothing added.\n");
+        if (git_advice_wanted (ctx, "addEmptyPathspec"))
+            fprintf (stderr, "hint: Maybe you wanted to say 'git add .'?\n"
+                             "hint: Disable this message with \"git config "
+                             "advice.addEmptyPathspec false\"\n");
+        return 0;
+    }
+    const char **said = calloc ((size_t) n + 1, sizeof *said);
+    if (!said) return git_fatal ("out of memory");
+    memcpy ((void *) said, (void *) paths, (size_t) n * sizeof *said);
+    if (git_paths_from_here (ctx, paths, n) < 0)
+        return git_fatal ("too many paths");
 
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    if (refresh) {
+        status = git_add_refresh (ctx, &state, paths, said, n, how.verbose);
+        git_state_release (&state);
+        return status;
+    }
+    for (int i = 0; i < n; i++) {
+        const char *path = git_spec_path (paths[i]);
+        size_t typed = strlen (said[i]);
+        char through[4096], full[4096];
+        struct stat st;
+        snprintf (through, sizeof through, "%s%s", path,
+                  typed && said[i][typed - 1] == '/' ? "/" : "");
+        if (typed && said[i][typed - 1] == '/' &&
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) <
+            (int) sizeof full && lstat (full, &st) == 0 && S_ISREG (st.st_mode)) {
+            git_state_release (&state);
+            return git_fatal ("pathspec '%s' did not match any files", said[i]);
+        }
+        if (*path && !strpbrk (path, "*?[\\") &&
+            git_path_beyond (ctx, through) == 1) {
+            git_state_release (&state);
+            return git_fatal ("pathspec '%s' is beyond a symbolic link", said[i]);
+        }
+        char above[4096];
+        snprintf (above, sizeof above, "%s", path);
+        for (char *at = above; (at = strchr (at, '/')); at++) {
+            *at = '\0';
+            bgit_index_entry *entry = git_index_lookup (state.index,
+                                                        state.n_index, above);
+            if (entry && entry->mode == 0160000) {
+                status = git_fatal ("Pathspec '%s' is in submodule '%s'",
+                                    said[i], above);
+                git_state_release (&state);
+                return status;
+            }
+            *at = '/';
+        }
+    }
     bgit_ignore ignore;
     if (bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) < 0) {
         git_state_release (&state);
         return git_fatal ("cannot read the exclude files");
     }
-
-    /* A named file that an ignore rule covers is refused without -f. */
-    int status = 0, changed = 0;
-    for (int i = 0; i < n_specs && !force; i++) {
-        struct stat st;
-        char full[4096];
-        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, specs[i]);
-        if (lstat (full, &st) < 0 || S_ISDIR (st.st_mode)) continue;
-        if (git_index_holds_under (&state, specs[i])) continue;
-        const bgit_ignore_rule *rule = NULL;
-        if (!bgit_ignore_match (&ignore, specs[i], 0, &rule)) continue;
-        fflush (stdout);
-        fprintf (stderr, "The following paths are ignored by one of your "
-                         ".gitignore files:\n%s\n", specs[i]);
-        status = 1;
-        break;
-    }
-
-    const char *everything[1] = { "" };
-    const char *const *spec_list = n_specs ? specs : everything;
-    int spec_count = n_specs ? n_specs : 1;
-    for (int i = 0; i < spec_count && !status; i++) {
-        struct git_add_ctx add = {
-            .ctx = ctx, .state = &state, .ignore = &ignore,
-            .pathspec = spec_list[i], .force = force,
-            .update_only = update_only, .dry_run = dry_run,
-            .verbose = verbose || dry_run,
-            .warn_embedded = warn_embedded, .changed = &changed
-        };
-        if (bgit_worktree_walk (&ctx->repo, git_add_visit, &add) < 0) {
-            status = GIT_EXIT_FATAL;
-            break;
-        }
-        /* A file that has gone is staged as a removal, which is what
-           `git add <dir>`, `-A` and `-u` all do. */
-        for (size_t j = 0; j < state.n_index;) {
-            if (!git_path_in_spec (state.index[j].path, spec_list[i])) { j++; continue; }
-            char full[4096];
-            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                      state.index[j].path);
-            struct stat st;
-            if (lstat (full, &st) == 0) { j++; continue; }
-            changed = 1;
-            if (verbose || dry_run) printf ("remove '%s'\n", state.index[j].path);
-            if (dry_run) { j++; continue; }
-            char *gone = strdup (state.index[j].path);
-            if (!gone) { status = GIT_EXIT_FATAL; break; }
-            bgit_index_remove_path (&state.index, &state.n_index, gone);
-            free (gone);
-        }
-    }
-
-    if (!status && changed && !dry_run &&
-        git_index_store (ctx, state.index, state.n_index) < 0)
+    how.paths = paths;
+    how.n_paths = n;
+    how.keep_gone = !all;
+    how.new_files = !held_only && !how.whole;
+    how.skip_errors = skip_errors >= 0 ? skip_errors
+        : bgit_config_bool (&ctx->cfg, "add.ignoreErrors",
+                            bgit_config_bool (&ctx->cfg, "add.ignore-errors", 0));
+    struct git_new_files found = { .ctx = ctx, .state = &state,
+                                   .ignore = &ignore, .how = &how };
+    if (how.new_files &&
+        bgit_worktree_walk (&ctx->repo, git_new_file, &found) < 0)
         status = GIT_EXIT_FATAL;
+    if (found.n > 1)
+        qsort (found.paths, found.n, sizeof *found.paths, git_names_order);
+    int named = status ? status
+        : git_add_named (ctx, &state, &found, &how, said, !how.new_files, missing);
+    if (named > 1) status = named;
+    if (status < 2) status = git_stage_held (ctx, &state, &how);
+    if (status < 2) {
+        int more = git_stage_new (ctx, &state, &found, &how);
+        if (more > status) status = more;
+    }
+    if (status < 2 && named) status = named;
+    /* The mode is changed in the index alone. */
+    int store = status < 2 && how.changed && !how.dry_run;
+    for (size_t i = 0; mode && status < 2 && i < state.n_index; i++) {
+        bgit_index_entry *entry = &state.index[i];
+        if (!n || !git_path_named (entry->path, paths, n)) continue;
+        if ((entry->mode & 0170000) != 0100000) {
+            fflush (stdout);
+            fprintf (stderr, "error: cannot chmod %s '%s'\n", mode, entry->path);
+            named = 255;
+        }
+        else if (!how.dry_run) {
+            uint32_t wanted = *mode == '+' ? 0100755 : 0100644;
+            if (entry->mode != wanted) store = 1;
+            entry->mode = wanted;
+        }
+    }
+    if (named == 255) status = 255;
+    if (store && git_index_store (ctx, state.index, state.n_index) < 0)
+        status = GIT_EXIT_FATAL;
+    for (size_t i = 0; i < found.n; i++) free (found.paths[i]);
+    free (found.paths);
     bgit_ignore_release (&ignore);
     git_state_release (&state);
     return status;
@@ -6938,30 +7379,8 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     int status = 0;
     if (all) {
         /* -a stages every tracked file that changed or went away. */
-        bgit_ignore ignore;
-        if (bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) < 0) {
-            git_state_release (&state);
-            return git_fatal ("cannot read the exclude files");
-        }
-        int changed = 0;
-        struct git_add_ctx add = {
-            .ctx = ctx, .state = &state, .ignore = &ignore, .pathspec = "",
-            .update_only = 1, .dry_run = 0, .changed = &changed
-        };
-        if (bgit_worktree_walk (&ctx->repo, git_add_visit, &add) < 0)
-            status = GIT_EXIT_FATAL;
-        for (size_t j = 0; j < state.n_index && !status;) {
-            char full[4096];
-            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                      state.index[j].path);
-            struct stat st;
-            if (lstat (full, &st) == 0) { j++; continue; }
-            char *gone = strdup (state.index[j].path);
-            if (!gone) { status = GIT_EXIT_FATAL; break; }
-            bgit_index_remove_path (&state.index, &state.n_index, gone);
-            free (gone);
-        }
-        bgit_ignore_release (&ignore);
+        struct git_stage_how how = { 0 };
+        status = git_stage_held (ctx, &state, &how);
         if (!status && git_index_store (ctx, state.index, state.n_index) < 0)
             status = GIT_EXIT_FATAL;
     }
@@ -27780,7 +28199,7 @@ git_cmd_stash (git_context *ctx, WORD_LIST *args)
                         "[<stash>] | drop [<stash>] | clear";
     const char *verb = "push", *message = NULL, *which = NULL;
     int quiet = 0, patch = 0, stat_only = 0, include_untracked = 0;
-    int first = 1;
+    int first = 1, named = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -27788,7 +28207,8 @@ git_cmd_stash (git_context *ctx, WORD_LIST *args)
                       !strcmp (w, "list") || !strcmp (w, "show") ||
                       !strcmp (w, "apply") || !strcmp (w, "pop") ||
                       !strcmp (w, "drop") || !strcmp (w, "clear"))) {
-            verb = !strcmp (w, "save") ? "push" : w;
+            named = !strcmp (w, "save");
+            verb = named ? "push" : w;
             first = 0;
             continue;
         }
@@ -27844,6 +28264,22 @@ git_cmd_stash (git_context *ctx, WORD_LIST *args)
             git_state_release (&state);
             return git_fatal ("You do not have the initial commit yet");
         }
+        /* A saved name is a message; paths are not taken here. */
+        if (which && named) message = which;
+        else if (which) {
+            git_state_release (&state);
+            return git_fatal ("git stash push of single paths is not supported "
+                              "here");
+        }
+        for (size_t i = 0; i < state.n_index; i++)
+            if (state.index[i].flags2 & 0x2000) {
+                fflush (stdout);
+                fprintf (stderr, "error: Entry '%s' not uptodate. Cannot merge.\n"
+                                 "Cannot save the current worktree state\n",
+                         state.index[i].path);
+                git_state_release (&state);
+                return 1;
+            }
         /* Nothing changed means nothing to save. */
         bgit_diff_entry *changes = NULL;
         size_t n_changes = 0;

@@ -109,7 +109,8 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
     bgit_index_entry *index = NULL;
     size_t n_index = 0;
     snprintf (index_path, sizeof index_path, "%s/index", repo.git_dir);
-    if (bgit_index_read (index_path, &index, &n_index) < 0) {
+    if (access (index_path, F_OK) < 0 ||
+        bgit_index_read (index_path, &index, &n_index) < 0) {
         index = NULL;
         n_index = 0;
     }

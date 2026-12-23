@@ -95,6 +95,8 @@ bgit_write_tree_at (bgit_odb *odb, const char *objects_dir,
         const char *rest = entry->path + prefix_len;
         const char *slash = strchr (rest, '/');
         if (!slash) {
+            /* A file that is only to come is in no tree yet. */
+            if (entry->flags2 & 0x2000) { (*pos)++; continue; }
             char mode[8];
             snprintf (mode, sizeof mode, "%o", entry->mode);
             if (bgit_tree_entries_push (&children, &count, &cap, rest,
@@ -113,6 +115,8 @@ bgit_write_tree_at (bgit_odb *odb, const char *objects_dir,
         if (bgit_write_tree_at (odb, objects_dir, entries, n, pos, sub_prefix,
                                 prefix_len + dir_len, sub_sha) < 0)
             goto fail;
+        if (!strcmp (sub_sha, "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))
+            continue;
         unsigned char binary[20];
         if (bgit_hex_to_sha (sub_sha, binary) < 0) goto fail;
         if (bgit_tree_entries_push (&children, &count, &cap, rest, dir_len - 1,
