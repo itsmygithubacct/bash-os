@@ -320,6 +320,10 @@ def inner(ours, reference):
                 a, b = squeeze(a), squeeze(b)
             if a == b:
                 return
+        if "cgroup" in words and "Invalid cgroup2 path" in a and b.endswith("status 0"):
+            count -= 1          # in some containers Debian's ss does not find the cgroups
+            print("SKIP ss", *words, "(Debian's ss: Invalid cgroup2 path)")
+            return
         failed += 1
         print("FAIL ss", *words, f"COLUMNS={columns}" if columns else "")
         print("\n".join(list(difflib.unified_diff(a.split("\n"), b.split("\n"), "debian", "bash-os", lineterm="", n=0))[:12]))
