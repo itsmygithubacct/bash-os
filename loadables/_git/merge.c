@@ -106,30 +106,14 @@ bgit_marks_release (struct bgit_marks *marks)
     memset (marks, 0, sizeof *marks);
 }
 
-/* The committer date a commit records, which is what orders the walk. */
+/* The committer date a commit records, which is what orders the walk; 0 when
+   it cannot be read. */
 static long long
 bgit_commit_date (bgit_odb *odb, const char *sha)
 {
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return 0;
-    long long date = 0;
-    const char *p = (const char *) data, *end = p + len;
-    while (p < end) {
-        const char *nl = memchr (p, '\n', (size_t) (end - p));
-        size_t line = nl ? (size_t) (nl - p) : (size_t) (end - p);
-        if (!line) break;
-        if (line > 10 && !memcmp (p, "committer ", 10)) {
-            const char *close = memchr (p, '>', line);
-            if (close) date = strtoll (close + 1, NULL, 10);
-            break;
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-    free (data);
-    return date;
+    unsigned char id[20];
+    const bgit_commit_facts *facts = bgit_hex_to_sha (sha, id) < 0 ? NULL : bgit_commit_get (odb, id);
+    return facts ? facts->date : 0;
 }
 
 /* Commits waiting to be walked: newest first, and among commits of the same
@@ -217,6 +201,8 @@ bgit_paint_gap (bgit_odb *odb, const char *sha)
     fprintf (stderr, "error: Could not read %s\nerror: could not parse commit %s\n", sha, sha);
 }
 
+static size_t bgit_painted;     /* the commits all walks have looked at */
+
 /* Paint down to the common ancestors, as git does: the commits carrying
    both marks, oldest ancestors dropped as stale. What comes out may be wrong
    when a commit on the way cannot be read. Without GAP that is said and is an
@@ -247,6 +233,7 @@ bgit_paint_down (bgit_odb *odb, const char *one, const char *const *twos,
     while (bgit_queue_has_fresh (&queue, &marks)) {
         char current[41];
         if (bgit_queue_get (&queue, current) < 0) break;
+        bgit_painted++;
         mark = bgit_marks_at (&marks, current);
         if (!mark) goto done;
         unsigned flags = mark->flags & (BGIT_PARENT1 | BGIT_PARENT2 | BGIT_STALE);
@@ -318,6 +305,142 @@ int
 bgit_is_ancestor_whole (bgit_odb *odb, const char *ancestor, const char *commit)
 {
     return bgit_reaches (odb, ancestor, commit, 1);
+}
+
+/* ---- the same question for many commits ---- */
+
+#define BGIT_YES  1u
+#define BGIT_NO   2u
+#define BGIT_OPEN 4u            /* on the way that is being walked */
+
+/* The commits that may be looked at in walks for one commit each, before the
+   whole history is walked once. Few refs, or refs that are near to each other,
+   never need that. */
+#define BGIT_REACH_ALONE 20000
+
+/* One side of the question that stays the same. */
+struct bgit_reach {
+    struct bgit_reach *next;
+    char id[41];
+    int tip;                    /* what is behind ID; else: what has ID behind it */
+    int state;                  /* 0: a walk for each, 1: marks answer, -1: they cannot */
+    size_t looked;
+    struct bgit_marks marks;
+};
+
+/* Mark all that is behind the tip. -1: something cannot be read. */
+static int
+bgit_reach_behind (bgit_odb *odb, struct bgit_reach *reach)
+{
+    char (*parents)[41] = malloc (BGIT_MAX_PARENTS * sizeof *parents);
+    struct bgit_ids todo;
+    memset (&todo, 0, sizeof todo);
+    struct bgit_mark *mark = bgit_marks_at (&reach->marks, reach->id);
+    int rc = !parents || !mark || bgit_ids_add (&todo, reach->id) < 0 ? -1 : 0;
+    if (!rc) mark->flags = BGIT_YES;
+    while (!rc && todo.n) {
+        int n = bgit_commit_parents (odb, todo.ids[--todo.n], parents, BGIT_MAX_PARENTS);
+        if (n < 0) rc = -1;
+        for (int i = 0; i < n && !rc; i++) {
+            if (!(mark = bgit_marks_at (&reach->marks, parents[i]))) rc = -1;
+            else if (!mark->flags) {
+                mark->flags = BGIT_YES;
+                rc = bgit_ids_add (&todo, parents[i]);
+            }
+        }
+    }
+    free (parents);
+    free (todo.ids);
+    return rc;
+}
+
+/* Has COMMIT the one of REACH behind it? What is found on the way is kept, so
+   that each commit is looked at once for all questions. -1: something cannot
+   be read. */
+static int
+bgit_reach_ahead (bgit_odb *odb, struct bgit_reach *reach, const char *commit)
+{
+    char (*parents)[41] = malloc (BGIT_MAX_PARENTS * sizeof *parents);
+    struct bgit_ids way;
+    memset (&way, 0, sizeof way);
+    int rc = !parents || bgit_ids_add (&way, commit) < 0 ? -1 : 0;
+    unsigned answer = 0;
+    while (!rc && way.n) {
+        const char *at = way.ids[way.n - 1];
+        struct bgit_mark *mark = bgit_marks_at (&reach->marks, at);
+        if (!mark) { rc = -1; break; }
+        int onward = -1;
+        answer = mark->flags & (BGIT_YES | BGIT_NO);
+        if (!answer && !memcmp (at, reach->id, 40)) answer = BGIT_YES;
+        if (!answer) {
+            mark->flags = BGIT_OPEN;
+            int n = bgit_commit_parents (odb, at, parents, BGIT_MAX_PARENTS);
+            if (n < 0) { rc = -1; break; }
+            for (int i = 0; i < n && !answer; i++) {
+                struct bgit_mark *parent = bgit_marks_at (&reach->marks, parents[i]);
+                if (!parent) { rc = -1; break; }
+                if (parent->flags & BGIT_YES || !memcmp (parents[i], reach->id, 40)) answer = BGIT_YES;
+                else if (!parent->flags && onward < 0) onward = i;
+            }
+            if (rc) break;
+            if (!answer && onward < 0) answer = BGIT_NO;
+        }
+        if (answer) {
+            /* the table may have grown since */
+            if (!(mark = bgit_marks_at (&reach->marks, at))) { rc = -1; break; }
+            mark->flags = answer;
+            way.n--;
+        } else rc = bgit_ids_add (&way, parents[onward]);
+    }
+    free (parents);
+    free (way.ids);
+    return rc ? -1 : answer == BGIT_YES;
+}
+
+int
+bgit_reach_ask (struct bgit_reach **all, bgit_odb *odb, const char *ancestor,
+                const char *commit, int tip, int whole)
+{
+    const char *id = tip ? commit : ancestor;
+    struct bgit_reach *reach = *all;
+    while (reach && (reach->tip != tip || memcmp (reach->id, id, 40))) reach = reach->next;
+    if (!reach) {
+        if (!(reach = calloc (1, sizeof *reach))) return -1;
+        memcpy (reach->id, id, 40);
+        reach->tip = tip;
+        reach->next = *all;
+        *all = reach;
+    }
+    if (!reach->state && reach->looked > BGIT_REACH_ALONE)
+        reach->state = tip && bgit_reach_behind (odb, reach) < 0 ? -1 : 1;
+    if (reach->state == 1) {
+        unsigned char raw[20];
+        /* A commit that cannot be read is said by the walk for it alone. */
+        int found = bgit_hex_to_sha (ancestor, raw) < 0 || !bgit_commit_get (odb, raw) ||
+                    bgit_hex_to_sha (commit, raw) < 0 || !bgit_commit_get (odb, raw) ? -1 : 0;
+        if (!found && !tip) found = bgit_reach_ahead (odb, reach, commit);
+        else if (!found) {
+            struct bgit_mark *mark = bgit_marks_at (&reach->marks, ancestor);
+            found = mark ? mark->flags == BGIT_YES : -1;
+        }
+        if (found >= 0) return found;
+        reach->state = -1;
+    }
+    size_t before = bgit_painted;
+    int found = whole ? bgit_is_ancestor_whole (odb, ancestor, commit) : bgit_is_ancestor (odb, ancestor, commit);
+    reach->looked += bgit_painted - before;
+    return found;
+}
+
+void
+bgit_reach_free (struct bgit_reach **all)
+{
+    while (*all) {
+        struct bgit_reach *reach = *all;
+        *all = reach->next;
+        bgit_marks_release (&reach->marks);
+        free (reach);
+    }
 }
 
 /* Drop any candidate another candidate already reaches. */

@@ -130,6 +130,7 @@ struct git_refs {
     struct git_ref_item *items;
     size_t n;
     int unsure;                         /* whether a ref belongs in the listing */
+    struct bgit_reach *reaches;         /* what the walks for the options above found */
 };
 
 /* The "short", "lstrip=" and "rstrip=" a name may be asked for with:
@@ -1098,6 +1099,7 @@ git_refs_release (struct git_refs *refs)
     free (refs->not_merged.ids);
     free (refs->contains.ids);
     free (refs->not_contains.ids);
+    bgit_reach_free (&refs->reaches);
     free (refs->head);
     free (refs->trees);
     bgit_refs_broken = NULL;
@@ -1107,7 +1109,7 @@ git_refs_release (struct git_refs *refs)
 static int
 git_ref_contains (struct git_refs *refs, const char *new, const char *old)
 {
-    int found = bgit_is_ancestor_whole (&refs->ctx->odb, old, new);
+    int found = bgit_reach_ask (&refs->reaches, &refs->ctx->odb, old, new, 0, 1);
     if (found < 0) refs->unsure = 1;
     return found > 0;
 }
@@ -1117,7 +1119,7 @@ git_ref_contains (struct git_refs *refs, const char *new, const char *old)
 static int
 git_ref_merged (struct git_refs *refs, const char *commit, const char *tip)
 {
-    int found = bgit_is_ancestor (&refs->ctx->odb, commit, tip);
+    int found = bgit_reach_ask (&refs->reaches, &refs->ctx->odb, commit, tip, 1, 0);
     if (found < 0 && bgit_odb_stored (&refs->ctx->odb, refs->ctx->odb.lost)) refs->unsure = 1;
     return found > 0;
 }

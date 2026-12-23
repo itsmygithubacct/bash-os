@@ -45,6 +45,14 @@ int bgit_is_ancestor (bgit_odb *odb, const char *ancestor, const char *commit);
    cannot be read, also when a way was found. */
 int bgit_is_ancestor_whole (bgit_odb *odb, const char *ancestor, const char *commit);
 
+/* The same question for many refs. ALL begins as NULL and keeps what is found
+   on the way; with TIP it is COMMIT that stays the same, else ANCESTOR. WHOLE:
+   as bgit_is_ancestor_whole. */
+struct bgit_reach;
+int bgit_reach_ask (struct bgit_reach **all, bgit_odb *odb, const char *ancestor,
+                    const char *commit, int tip, int whole);
+void bgit_reach_free (struct bgit_reach **all);
+
 /* Those of COMMITS that no other reaches: `merge-base --independent`. */
 int bgit_independent (bgit_odb *odb, const char *const *commits, int n,
                       char (**out)[41], size_t *n_out);
