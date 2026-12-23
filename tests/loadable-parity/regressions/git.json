@@ -1159,6 +1159,16 @@
       "expected_status": 0,
       "stdout": "the shallow one is in order\nclone: 128 1\nclone --bare: 128 1\nclone of a bundle: 128 1\nclone into a folder: 128 1\nleft: \nfetch: 128 1\nrefs: \nclone of a whole one: 0 0\nwhole\nfetch with the older history here: 0 0\nwhole\nc5 c4 c3 c2 c1 \na whole branch from the same: 0 0\ntags on leftovers: \nwhole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-stash-left-out",
+      "kind": "contract",
+      "purpose": "A file that a sparse checkout leaves out is saved by git stash as it is staged, and is not deleted by the next commit -a.",
+      "requires": [],
+      "script": "git init -q -b main .\ngit config user.name t; git config user.email t@example.com\necho in > here; echo out > left-out\ngit add .; git commit -q -m one\nrm left-out\necho 'RElSQwAAAAMAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBpAAAAAAAAAAAAAAAAEk16I0yPnlzMI3XPMzyg3/Dx94iAARoZXJlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBpAAAAAAAAAAAAAAAAB/LFSn45eQwN8RxDOCdoL7NKII6QAhAAGxlZnQtb3V0AAAAAAAAAABIJ2DfigqIC+DTIlVSSQp3Xqbmrw==' | base64 -d > .git/index\necho edit > here\ngit stash push -q\necho \"saved: $(git ls-tree -r --name-only stash | tr '\\n' ' ')\"\nrm -f left-out\ngit checkout -q -- .\ngit stash pop -q\ncat here\ngit commit -q -a -m two\necho \"kept: $(git ls-tree -r --name-only HEAD | tr '\\n' ' ')\"\n",
+      "expected_status": 0,
+      "stdout": "saved: here left-out \nedit\nkept: here left-out \n",
+      "stderr": "empty"
     }
   ]
 }
