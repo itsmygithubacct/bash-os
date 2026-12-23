@@ -439,12 +439,15 @@ used_candidates (bl_names *v)
     fclose (f);
 }
 
-/* Select the used loop named NAME into LC; 0 when it qualifies. */
+static int lc_is_lost (bl_lc *lc);
+
+/* Select the used loop named NAME into LC; 0 when it qualifies. One without a
+   node in /dev, as in a container, is listed too. */
 static int
 used_select (bl_lc *lc, const char *name)
 {
     lc_set (lc, name);
-    if (!bl_is_loopdev (lc->device))
+    if (!bl_is_loopdev (lc->device) && !lc_is_lost (lc))
         return -1;
     return lc_used (lc) ? 0 : -1;
 }
@@ -590,11 +593,15 @@ cell_value (bl_lc *lc, int col, int compact)
     uint64_t x;
     char buf[64];
     struct loop_info64 *lo;
-    struct stat st;
+    dev_t number;
 
     switch (col) {
     case C_NAME:
-        return savestring (lc->device);
+    {
+        char shown[sizeof lc->device + 8];
+        snprintf (shown, sizeof shown, "%s%s", lc->device, lc_is_lost (lc) ? " (lost)" : "");
+        return savestring (shown);
+    }
     case C_BACK_FILE:
         return lc_backing_file (lc);
     case C_OFFSET:
@@ -615,16 +622,15 @@ cell_value (bl_lc *lc, int col, int compact)
                       major (lo->lo_device), minor (lo->lo_device));
         return savestring (buf);
     case C_MAJMIN: case C_MAJ: case C_MIN:
-        if (stat (lc->device, &st) != 0 || !S_ISBLK (st.st_mode)
-            || major (st.st_rdev) != BL_LOOP_MAJOR)
+        if (lc_devno (lc, &number) < 0 || major (number) != BL_LOOP_MAJOR)
             return NULL;
         if (col == C_MAJ)
-            snprintf (buf, sizeof buf, "%u", major (st.st_rdev));
+            snprintf (buf, sizeof buf, "%u", major (number));
         else if (col == C_MIN)
-            snprintf (buf, sizeof buf, "%u", minor (st.st_rdev));
+            snprintf (buf, sizeof buf, "%u", minor (number));
         else
             snprintf (buf, sizeof buf, compact ? "%u:%u" : "%3u:%-3u",
-                      major (st.st_rdev), minor (st.st_rdev));
+                      major (number), minor (number));
         return savestring (buf);
     case C_AUTOCLR:
         return savestring (lc_flag (lc, "loop/autoclear", LO_FLAGS_AUTOCLEAR) ? "1" : "0");
@@ -808,12 +814,13 @@ print_loopdev (bl_lc *lc)
     char *fname = lc_backing_file (lc);
     if (!fname)
         return -1;
+    const char *lost = lc_is_lost (lc) ? " (lost)" : "";
     struct loop_info64 *lo = lc_info (lc);
     uint64_t dev = lo ? lo->lo_device : 0, ino = lo ? lo->lo_inode : 0;
     if (!dev && !ino)
-        printf ("%s: []: (%s)", lc->device, fname);
+        printf ("%s%s: []: (%s)", lc->device, lost, fname);
     else
-        printf ("%s: [%04" PRIu64 "]:%" PRIu64 " (%s)", lc->device, dev, ino, fname);
+        printf ("%s%s: [%04" PRIu64 "]:%" PRIu64 " (%s)", lc->device, lost, dev, ino, fname);
     if (lc_offset (lc, &x) == 0 && x)
         printf (", offset %" PRIu64, x);
     if (lc_sizelimit (lc, &x) == 0 && x)
