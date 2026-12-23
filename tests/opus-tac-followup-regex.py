@@ -496,17 +496,21 @@ done
         for sample in samples[:2]:
             compare(['-r', '-s', 'é'], sample.encode(), 'pipe', environment=utf8, label='utf8')
 
-        # 4. Bounded memory: a 48 MiB record never fits under a 44 MiB address
-        # space limit, so a buffering matcher would fail. The full shell and
-        # its libraries map more than 32 MiB before tac starts. GNU's output is
-        # computed without the limit as an independent oracle.
+        # 4. Bounded memory: a 48 MiB record never fits into the 16 MiB of
+        # address space that tac has beside what the shell maps by itself, so
+        # a buffering matcher would fail. GNU's output is computed without the
+        # limit as an independent oracle.
         if args.emulated:
             print('SKIP address-space checks: qemu-user reserves a 128 MiB JIT buffer')
         if not args.module and not args.emulated:
             big = root / 'big'
             big.write_bytes(b'BEGIN' + b'A' * (48 * 1024 * 1024) + b'\nB\n::xyz')
+            peak = subprocess.run([args.binary, '--noprofile', '--norc', '-c',
+                                   'while read -r a b c; do [[ $a == VmPeak: ]] && echo "$b"; done < /proc/$$/status; :'],
+                                  env=env, capture_output=True, check=True).stdout
+            room = int(peak) * 1024 + 16 * 1024 * 1024
             def limit_memory():
-                resource.setrlimit(resource.RLIMIT_AS, (44 * 1024 * 1024,) * 2)
+                resource.setrlimit(resource.RLIMIT_AS, (room, room))
             for text in ['BEGIN.*END', 'x\\(y\\|q\\)z', '^B$', '::\\w+', 'A\\>', '\\`BEGIN',
                          '[:,]\\{2\\}', '\\(A\\|B\\)\\(B\\|\n\\)', 'Q*::', "z\\'"]:
                 for before in [[], ['-b']]:

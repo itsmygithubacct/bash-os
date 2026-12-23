@@ -143,7 +143,11 @@ after=(/proc/$$/fd/*); [[ ${{#before[@]}} == ${{#after[@]}} ]]''')
         try:
             proc.stdin.write(b'Az\n'); proc.stdin.flush()
             assert select.select([master], [], [], 3)[0], 'terminal line was held until EOF'
-            assert os.read(master, 64) == b'Nm\r\n'
+            # The terminal may hand over the line in pieces.
+            line = b''
+            while not line.endswith(b'\n') and select.select([master], [], [], 3)[0]:
+                line += os.read(master, 64)
+            assert line == b'Nm\r\n', line
             proc.stdin.close()
             assert proc.wait(timeout=5) == 0, proc.stderr.read()
             checks += 1

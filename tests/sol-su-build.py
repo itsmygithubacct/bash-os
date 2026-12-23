@@ -19,7 +19,7 @@ a.output.mkdir(parents=True, exist_ok=True)
 #define SOL_SU_LOADABLES_H
 typedef struct word_desc { char *word; int flags; } WORD_DESC;
 typedef struct word_list { struct word_list *next; WORD_DESC *word; } WORD_LIST;
-struct builtin { char *name; int (*function)(WORD_LIST *); int flags; char **doc; char *usage; void *handle; };
+struct builtin { char *name; int (*function)(WORD_LIST *); int flags; char *const *long_doc; const char *usage; void *handle; };
 #define BUILTIN_ENABLED 1
 #define EXECUTION_SUCCESS 0
 #define EXECUTION_FAILURE 1
@@ -34,11 +34,18 @@ extern char **environ;
 # The shell's side of command-run.h; nothing here is interactive.
 (a.output/'command-run.h').write_text('''extern int interactive_shell, job_control;
 extern char *the_printed_command_except_trap;
+extern struct builtin *current_builtin;
+void restore_original_signals(void);
 pid_t make_child(char *, int);
 int stop_pipeline(int, void *);
 int wait_for(pid_t, int);
 #define savestring(x) strdup(x)
 #define bos_prepare_child() ((void) 0)
+''')
+# newgrp and sg run apart from the shell; this fixture only runs su.
+(a.output/'run-apart.h').write_text('''static int
+bos_run_apart(WORD_LIST *list, void (*main_part)(int, char **))
+{ (void) list; (void) main_part; abort(); }
 ''')
 for directory in ['_bashauth', '_bashos_authcrypto', '_monocypher']:
     for header in Path('loadables', directory).glob('*.h'):

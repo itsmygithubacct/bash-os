@@ -1,6 +1,7 @@
 #ifndef SOL_PGREP_LOADABLES_H
 #define SOL_PGREP_LOADABLES_H
 #include <stdarg.h>
+#include <signal.h>
 #include <stdio.h>
 #define EXECUTION_SUCCESS 0
 #define EXECUTION_FAILURE 1
@@ -25,6 +26,8 @@ char *this_command_name;
 typedef int sh_builtin_func_t (WORD_LIST *);
 sh_builtin_func_t *this_shell_builtin;
 int executing_builtin;
+/* What ends a wait in the shell; no signal is caught here. */
+volatile sig_atomic_t interrupt_state, terminating_signal;
 static SHELL_VAR *find_variable(const char *name) { (void) name; return 0; }
 #define exported_p(var) ((var)->attributes & 1)
 #define array_p(var) ((var)->attributes & 4)

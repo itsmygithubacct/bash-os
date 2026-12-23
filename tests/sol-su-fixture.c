@@ -203,6 +203,8 @@ void builtin_error(const char *fmt,...) {
 void builtin_warning(const char *fmt,...) { (void)fmt; }
 int interactive_shell, job_control;
 char *the_printed_command_except_trap;
+struct builtin *current_builtin;
+void restore_original_signals(void) { abort(); }  /* for runuser only */
 pid_t make_child(char *name,int flags) { (void)name;(void)flags;abort(); }
 int stop_pipeline(int async,void *c) { (void)async;(void)c;abort(); }
 int wait_for(pid_t p,int flags) { (void)p;(void)flags;abort(); }

@@ -27,6 +27,9 @@ static char last_error[512];
 void builtin_error (const char *fmt, ...)
 { va_list a; va_start (a, fmt); vsnprintf (last_error, sizeof last_error, fmt, a); va_end (a); fprintf (stderr, "%s: %s\n", this_command_name, last_error); }
 volatile sig_atomic_t interrupt_state, terminating_signal;
+/* What temp-files.h asks the shell: there are no traps here. */
+int signal_is_trapped (int sig) { (void) sig; return 0; }
+int signal_is_ignored (int sig) { (void) sig; return 0; }
 sighandler termsig_handler (int sig) { exit (128 + sig); }
 void throw_to_top_level (void) { exit (130); }
 void builtin_usage (void) { fputs ("usage: zstd ...\n", stderr); }
