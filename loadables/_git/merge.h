@@ -88,6 +88,7 @@ typedef struct {
     int deleted_in_ours;       /* for modify/delete, which side let it go */
     int absent;                /* our side is known here, but not by this name:
                                   there is no file of it to replace or remove */
+    int stale;                 /* our side is not what stands in the file yet */
     int lines;                 /* the two sides' lines were merged */
     char *note;                /* what git says about it, whole lines, or NULL */
     char *warning;             /* and what it says on standard error */
@@ -102,6 +103,8 @@ int bgit_merge_trees (bgit_odb *odb, const char *objects_dir,
                       const char *their_tree, const char *our_label,
                       const char *their_label,
                       bgit_merge_path **out, size_t *n_out);
+/* Compare lines the ordinary way in bgit_merge_trees too. */
+extern int bgit_merge_plain;
 void bgit_merge_paths_free (bgit_merge_path *paths, size_t n);
 
 #endif /* BASH_OS_GIT_MERGE_H */

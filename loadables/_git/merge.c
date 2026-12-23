@@ -572,6 +572,11 @@ bgit_text_marker (struct bgit_text *text, const char *mark, const char *label, i
     return bgit_text_add (text, "\r\n" + !crlf, crlf ? 2 : 1);
 }
 
+/* How lines are compared. Trees are merged with the histogram, single files and
+   the letters of git am the ordinary way, as git does it. */
+int bgit_merge_plain;
+static int bgit_merge_flags = BGIT_XDIFF_INDENT_HEURISTIC;
+
 /* Write one conflict, refined the way git refines it: the two sides are
    compared with each other, so whatever they turned out to agree on is
    settled outside the markers, and only what is left is in dispute. Two
@@ -597,7 +602,7 @@ bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *base_file,
         bgit_xdiff_result refined;
         memset (&refined, 0, sizeof refined);
         if (bgit_xdiff_opts (&ours, &theirs, 0,
-                         BGIT_XDIFF_INDENT_HEURISTIC, &refined) == 0) {
+                         bgit_merge_flags, &refined) == 0) {
             if (bgit_xdiff_changes (&refined, ours.n, theirs.n, &changes,
                                     &n_changes) < 0)
                 n_changes = 0;
@@ -689,9 +694,9 @@ bgit_merge_content (const char *base, size_t base_len,
     memset (&ours_diff, 0, sizeof ours_diff);
     memset (&theirs_diff, 0, sizeof theirs_diff);
     if (bgit_xdiff_opts (&base_file, &our_file, 0,
-                         BGIT_XDIFF_INDENT_HEURISTIC, &ours_diff) < 0 ||
+                         bgit_merge_flags, &ours_diff) < 0 ||
         bgit_xdiff_opts (&base_file, &their_file, 0,
-                         BGIT_XDIFF_INDENT_HEURISTIC, &theirs_diff) < 0 ||
+                         bgit_merge_flags, &theirs_diff) < 0 ||
         bgit_xdiff_changes (&ours_diff, base_file.n, our_file.n,
                             &ours_changes, &n_ours) < 0 ||
         bgit_xdiff_changes (&theirs_diff, base_file.n, their_file.n,
@@ -897,6 +902,7 @@ struct bgit_item {
     int drop;                   /* ours has it here, and it is to go */
     char *note;
     enum { BGIT_ITEM_MERGE, BGIT_ITEM_STAGES, BGIT_ITEM_DELETED } how;
+    int stale;                  /* and our side stands for more than our file */
     char sha[41];               /* BGIT_ITEM_STAGES: what to leave there */
     uint32_t mode;
     char *text;
@@ -1148,10 +1154,12 @@ bgit_merge_lines (struct bgit_merge_ctx *merge, const struct bgit_item *item,
     their_label = named ? bgit_text_of ("%s:%s", merge->their_label, item->their_name)
                         : strdup (merge->their_label);
     bgit_merge_result merged;
-    if (!our_label || !their_label ||
-        bgit_merge_content (base, base_len, ours, our_len, theirs, their_len, our_label,
-                            their_label, &merged) < 0)
-        goto done;
+    if (!our_label || !their_label) goto done;
+    if (!bgit_merge_plain) bgit_merge_flags |= BGIT_XDIFF_HISTOGRAM;
+    int wrong = bgit_merge_content (base, base_len, ours, our_len, theirs, their_len,
+                                    our_label, their_label, &merged) < 0;
+    bgit_merge_flags &= ~BGIT_XDIFF_HISTOGRAM;
+    if (wrong) goto done;
     if (merged.conflicts) {
         result->text = merged.text;
         result->len = merged.len;
@@ -1208,6 +1216,7 @@ bgit_item_settle (struct bgit_merge_ctx *merge, struct bgit_item *item)
     bgit_fill_side (theirs, &result->their_mode, result->their_sha);
     if (item->how == BGIT_ITEM_STAGES) {
         result->kind = BGIT_MERGE_OTHER;
+        result->stale = item->stale;
         result->mode = item->mode;
         memcpy (result->sha, item->sha, 41);
         result->text = item->text;
@@ -1342,7 +1351,10 @@ bgit_items_rename (struct bgit_merge_ctx *merge, const struct bgit_moves *mine,
                 made->mode = mode;
                 /* What our side holds is compared by its own id. */
                 if (s) sides[s]->theirs = made;
-                else sides[s]->ours = made;
+                else {
+                    sides[s]->stale = !bgit_same_entry (made, sides[s]->ours);
+                    sides[s]->ours = made;
+                }
                 sides[s]->how = BGIT_ITEM_STAGES;
                 sides[s]->mode = mode;
                 memcpy (sides[s]->sha, merged.sha, 41);

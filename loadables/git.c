@@ -21533,7 +21533,8 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     size_t n_changes = 0;
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
-        if (!path->absent && !path->text && path->mode == path->our_mode &&
+        unsigned char sha[20];
+        if (!path->absent && !path->stale && !path->text && path->mode == path->our_mode &&
             !strcmp (path->sha, path->our_sha))
             continue;
         changes[n_changes].path = path->path;
@@ -21623,7 +21624,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 return -1;
             }
         } else if (path->mode &&
-                   (path->absent || path->mode != path->our_mode ||
+                   (path->absent || path->stale || path->mode != path->our_mode ||
                     strcmp (path->sha, path->our_sha))) {
             if (bgit_checkout_file (&ctx->odb, full, path->sha, path->mode) < 0) {
                 bgit_index_free_entries (entries, n_entries);
@@ -21736,6 +21737,7 @@ git_merge_summary (git_context *ctx, const char *old_tree, const char *new_tree)
     git_diff_format_init (&format);
     format.stat = 1;
     format.summary = 1;
+    git_find_renames (ctx, &format, &entries, &n, 0);
     int rc = git_diff_emit (ctx, stdout, &format, entries, n, 0, "");
     bgit_diff_free (entries, n);
     return rc;
@@ -29535,6 +29537,7 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
         size_t n_entries = 0;
         if (bgit_diff_trees (&ctx->odb, *before ? before : NULL, tree,
                              &entries, &n_entries) == 0) {
+            git_find_renames (ctx, &format, &entries, &n_entries, 0);
             git_diff_emit (ctx, stdout, &format, entries, n_entries, 0, "");
             bgit_diff_free (entries, n_entries);
         }
@@ -32168,17 +32171,19 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             fflush (stdout);
             fprintf (stderr, "error: could not apply %s... %s\n", short_id,
                      subject);
-            fprintf (stderr, "hint: Resolve all conflicts manually, mark them "
-                             "as resolved with\n");
-            fprintf (stderr, "hint: \"git add/rm <conflicted_files>\", then run "
-                             "\"git rebase --continue\".\n");
-            fprintf (stderr, "hint: You can instead skip this commit: run "
-                             "\"git rebase --skip\".\n");
-            fprintf (stderr, "hint: To abort and get back to the state before "
-                             "\"git rebase\", run \"git rebase --abort\".\n");
-            if (git_advice_wanted (ctx, "mergeConflict"))
-                fprintf (stderr, "hint: Disable this message with \"git config "
-                                 "advice.mergeConflict false\"\n");
+            if (bgit_config_bool (&ctx->cfg, "advice.mergeConflict", 1)) {
+                fprintf (stderr, "hint: Resolve all conflicts manually, mark them "
+                                 "as resolved with\n");
+                fprintf (stderr, "hint: \"git add/rm <conflicted_files>\", then run "
+                                 "\"git rebase --continue\".\n");
+                fprintf (stderr, "hint: You can instead skip this commit: run "
+                                 "\"git rebase --skip\".\n");
+                fprintf (stderr, "hint: To abort and get back to the state before "
+                                 "\"git rebase\", run \"git rebase --abort\".\n");
+                if (git_advice_wanted (ctx, "mergeConflict"))
+                    fprintf (stderr, "hint: Disable this message with \"git config "
+                                     "advice.mergeConflict false\"\n");
+            }
             fprintf (stderr, "Could not apply %s... %s\n", short_id, subject);
             return 1;
         }
