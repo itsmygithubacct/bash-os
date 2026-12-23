@@ -75,6 +75,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
   already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
   follow the umask.
+- After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
 - `git gc`, `git prune` and `git repack -a -d` keep what linked worktrees need: their HEAD, index, reflogs, own refs and a rebase or
   bisect under way, also of worktrees that are locked or gone from their place. ORIG_HEAD, FETCH_HEAD and MERGE_HEAD count as well.
   When a ref, an index or an object in use cannot be read, they stop and delete nothing.

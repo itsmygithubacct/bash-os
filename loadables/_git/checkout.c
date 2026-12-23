@@ -450,7 +450,7 @@ bgit_entry_copy (bgit_index_entry *to, const bgit_index_entry *from)
 
 /* Put a file, or a submodule's directory, where it belongs, and note what is
    there now in the entry. */
-static int
+int
 bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
                      struct bgit_checkout_place *place)
 {
