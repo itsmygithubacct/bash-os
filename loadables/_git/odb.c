@@ -606,7 +606,13 @@ bgit_slurp_file (const char *path, unsigned char **out, size_t *out_len)
         return -1;
     }
 
+    /* As much as the file says it has and one more, so that the end is seen
+       with the second read; what it says need not be so. */
+    struct stat st;
     size_t cap = 8192, n = 0;
+    if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_size > 0 &&
+        (uintmax_t) st.st_size < SIZE_MAX / 4)
+        cap = (size_t) st.st_size + 1;
     unsigned char *buf = malloc (cap);
     if (!buf) { close (fd); return -1; }
 

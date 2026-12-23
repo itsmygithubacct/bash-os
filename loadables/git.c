@@ -19710,142 +19710,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 
 /* ---- grep -------------------------------------------------------------- */
 
-struct git_grep {
-    regex_t *patterns;
-    const char **fixed;          /* the same patterns, when they stand for
-                                    themselves */
-    int n_patterns;
-    int ignore_case, line_numbers, names_only, count_only, no_name;
-    int word, invert;
-};
-
-/* Is the match at [start, end) a whole word? */
-static int
-git_grep_word (const char *line, size_t len, size_t start, size_t end)
-{
-    if (start && (isalnum ((unsigned char) line[start - 1]) ||
-                  line[start - 1] == '_'))
-        return 0;
-    if (end < len && (isalnum ((unsigned char) line[end]) ||
-                      line[end] == '_'))
-        return 0;
-    return 1;
-}
-
-/* Does one run of text — a line, or a piece of one between NUL bytes —
-   answer to any of the patterns? */
-static int
-git_grep_piece (const struct git_grep *grep, const char *line, size_t len,
-                int at_start, int at_end)
-{
-    char held[65536];
-    if (len >= sizeof held) len = sizeof held - 1;
-    memcpy (held, line, len);
-    held[len] = '\0';
-    for (int i = 0; i < grep->n_patterns; i++) {
-        if (grep->fixed[i]) {
-            size_t needle = strlen (grep->fixed[i]);
-            if (!needle) return 1;
-            for (size_t at = 0; at + needle <= len; at++) {
-                size_t j = 0;
-                while (j < needle &&
-                       (grep->ignore_case
-                        ? tolower ((unsigned char) held[at + j]) ==
-                          tolower ((unsigned char) grep->fixed[i][j])
-                        : held[at + j] == grep->fixed[i][j]))
-                    j++;
-                if (j < needle) continue;
-                if (!grep->word || git_grep_word (held, len, at, at + needle))
-                    return 1;
-            }
-            continue;
-        }
-        regmatch_t where;
-        size_t from = 0;
-        /* A piece that does not start the line cannot answer to ^, and
-           one that does not end it cannot answer to $. */
-        int edges = (at_end ? 0 : REG_NOTEOL);
-        while (from <= len &&
-               regexec (&grep->patterns[i], held + from, 1, &where,
-                        edges | (from || !at_start ? REG_NOTBOL : 0)) == 0) {
-            size_t start = from + (size_t) where.rm_so;
-            size_t end = from + (size_t) where.rm_eo;
-            if (!grep->word || git_grep_word (held, len, start, end)) return 1;
-            from = end > start ? end : start + 1;
-        }
-    }
-    return 0;
-}
-
-/* A line of a binary file has NUL bytes in it, and a pattern is matched
-   against text, so each run between them is searched on its own. */
-static int
-git_grep_line (const struct git_grep *grep, const char *line, size_t len)
-{
-    size_t at = 0;
-    while (at <= len) {
-        size_t piece = 0;
-        while (at + piece < len && line[at + piece]) piece++;
-        if (piece && git_grep_piece (grep, line + at, piece, at == 0,
-                                     at + piece >= len))
-            return 1;
-        if (at + piece >= len) break;
-        at += piece + 1;
-    }
-    return 0;
-}
-
-/* One file's content, however it was reached. */
-static int
-git_grep_file (const struct git_grep *grep, const char *shown,
-               const char *text, size_t len, int *matched_any)
-{
-    /* git calls a file binary when a NUL turns up near the start of it,
-       and then says so instead of writing its lines out. */
-    int binary = 0;
-    size_t look = len < 8000 ? len : 8000;
-    for (size_t i = 0; i < look && !binary; i++) if (!text[i]) binary = 1;
-
-    size_t hits = 0, line_no = 0;
-    char **lines = NULL;
-    size_t *lengths = NULL;
-    size_t n_lines = 0;
-    /* Walk the lines once, printing as they match unless only counts or
-       names are wanted. */
-    for (size_t at = 0; at <= len;) {
-        if (at == len && len) break;
-        const char *nl = memchr (text + at, '\n', len - at);
-        size_t line_len = nl ? (size_t) (nl - (text + at)) : len - at;
-        if (!nl && !line_len) break;
-        line_no++;
-        int hit = git_grep_line (grep, text + at, line_len);
-        if (grep->invert) hit = !hit;
-        if (hit) {
-            hits++;
-            *matched_any = 1;
-            if (!grep->names_only && !grep->count_only && !binary) {
-                if (grep->no_name) {
-                    if (grep->line_numbers) printf ("%zu:", line_no);
-                } else if (grep->line_numbers)
-                    printf ("%s:%zu:", shown, line_no);
-                else printf ("%s:", shown);
-                printf ("%.*s\n", (int) line_len, text + at);
-            }
-        }
-        if (!nl) break;
-        at += line_len + 1;
-    }
-    free (lines);
-    free (lengths);
-    if (!hits) return 0;
-    if (grep->names_only) printf ("%s\n", shown);
-    else if (grep->count_only) {
-        if (grep->no_name) printf ("%zu\n", hits);
-        else printf ("%s:%zu\n", shown, hits);
-    }
-    else if (binary && !grep->invert) printf ("Binary file %s matches\n", shown);
-    return 0;
-}
+#include "common/git-grep.h"
 
 static int
 git_cmd_grep (git_context *ctx, WORD_LIST *args)
@@ -19939,21 +19804,13 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
 
     grep.n_patterns = n_patterns;
     grep.patterns = calloc ((size_t) n_patterns, sizeof *grep.patterns);
-    grep.fixed = calloc ((size_t) n_patterns, sizeof *grep.fixed);
-    if (!grep.patterns || !grep.fixed) {
-        free (grep.patterns);
-        free (grep.fixed);
-        return GIT_EXIT_FATAL;
-    }
+    if (!grep.patterns) return git_fatal ("out of memory");
     for (int i = 0; i < n_patterns; i++) {
-        if (fixed) { grep.fixed[i] = patterns[i]; continue; }
-        int flags = (extended ? REG_EXTENDED : 0) |
-                    (grep.ignore_case ? REG_ICASE : 0);
-        if (regcomp (&grep.patterns[i], patterns[i], flags) != 0) {
-            free (grep.patterns);
-            free (grep.fixed);
-            return git_fatal ("invalid pattern: %s", patterns[i]);
-        }
+        int bad = git_grep_compile (&grep, &grep.patterns[i], patterns[i], fixed, extended);
+        if (!bad) continue;
+        git_grep_release (&grep);
+        return bad < 0 ? git_fatal ("out of memory")
+                       : git_fatal ("invalid pattern: %s", patterns[i]);
     }
 
     int status = 0, matched = 0;
@@ -19986,7 +19843,15 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
             char hex[41];
             enum bgit_type type;
             bgit_sha_to_hex (entries[i].sha, hex);
-            if (bgit_odb_read (&ctx->odb, hex, &type, &data, &len) < 0) continue;
+            if (bgit_odb_read (&ctx->odb, hex, &type, &data, &len) < 0) {
+                /* One that is not here is said and passed over, as git does;
+                   with a damaged one nothing can be said about the rest. */
+                fflush (stdout);
+                if (bgit_odb_has (&ctx->odb, hex))
+                    status = git_fatal ("object %s is corrupt", hex);
+                else fprintf (stderr, "error: '%s': unable to read %s\n", shown, hex);
+                continue;
+            }
         } else {
             char full[4096];
             if ((size_t) snprintf (full, sizeof full, "%s/%s",
@@ -19995,16 +19860,19 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
                 continue;
             struct stat st;
             if (lstat (full, &st) < 0 || !S_ISREG (st.st_mode)) continue;
+            if (access (full, R_OK) < 0) {
+                fflush (stdout);
+                fprintf (stderr, "error: failed to stat '%s': %s\n", shown, strerror (errno));
+                continue;
+            }
             if (bgit_slurp_file (full, &data, &len) < 0) continue;
         }
-        git_grep_file (&grep, shown, (const char *) data, len, &matched);
+        if (git_grep_file (&grep, shown, (const char *) data, len, &matched) < 0)
+            status = git_fatal ("out of memory");
         free (data);
     }
     bgit_index_free_entries (entries, n);
-    if (!fixed)
-        for (int i = 0; i < n_patterns; i++) regfree (&grep.patterns[i]);
-    free (grep.patterns);
-    free (grep.fixed);
+    git_grep_release (&grep);
     return status ? status : (matched ? 0 : 1);
 }
 

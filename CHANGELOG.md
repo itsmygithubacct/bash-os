@@ -75,6 +75,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
 - `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
 - `git diff`, `git show`, `git log -p` and `git log --stat` take half the time or less for large files, and the text after the second `@@` no longer ends inside a character.
+- `git grep` is five to ten times faster. It finds empty lines, matches far into a very long line, writes lines with NUL bytes whole, and says so when a file of the repository cannot be read instead of passing it over.
   already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
   follow the umask.
 - After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
