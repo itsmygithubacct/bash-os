@@ -256,6 +256,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git checkout NAME` and `git switch NAME` make a branch that only a remote has, and take `-t`, `--no-track`, `--no-guess` and `--ignore-other-worktrees`. `git checkout FILE` works without `--`.
 - `git for-each-ref`, `git branch` and `git tag` have all fields, filters and orders of git but four, which are refused by name; `git branch` has `-c`, `-u`, `--unset-upstream`, `--track`, `--edit-description`, and renames and deletes the settings with the branch; `git tag` has `-F`, `-e`, `-v`, `--trailer` and `--cleanup`.
 - `git config` writes values quoted as git does.
+- `git pull` joins the branch that is followed. Before, it took the first branch of the remote in the order of the names, and `git pull --rebase` the one named like the branch here; it also passed over `branch.NAME.remote`, `branch.NAME.rebase` and further `fetch` lines of a remote.
+- `git merge`, `git cherry-pick`, `git revert`, `git rebase` and `git stash pop` refuse to write over an untracked file or directory in every case, let ignored files go as git does, and no longer write through a link among the directories.
+- `git rebase` replays a first commit, keeps commits that are empty on purpose, works without a branch, and has `--quit`. `--skip` drops what the commit left behind. It no longer ends without a message, and refuses to start when the changes here cannot be read.
+- `git push :A :B` deletes nothing when one of the two is not there.
 - `git push` with only deletions no longer fails now and then with "Could not read from remote repository" after the branch is gone.
 - `git stash push FILE` is refused; it saved all changes, not those of FILE. `git stash save TEXT` takes TEXT as the message.
 - `git diff` names the paths of a merge that is not concluded.

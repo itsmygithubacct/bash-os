@@ -47,6 +47,21 @@ struct bgit_lost {
     char *first;              /* the first of them all, by itself, and its */
     int kind;                 /* list: 'c', 's', 'u' or 'd' */
 };
+/* A path that is about to be written, or else removed. */
+struct bgit_checkout_change {
+    const char *path;
+    int written;
+};
+/* What these changes would destroy that nobody has a copy of: files that are
+   not what is staged, and untracked ones in the way. Returns 1 with LOST
+   filled in, 0 when nothing would be, -1 when that cannot be told. */
+int bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
+                        const struct bgit_checkout_change *changes, size_t n_changes,
+                        const bgit_index_entry *index, size_t n, struct bgit_lost *lost);
+/* Write DATA as the file or link MODE says, through no link on the way. */
+int bgit_checkout_write (const char *full_path, const unsigned char *data, size_t len,
+                         uint32_t mode);
+void bgit_checkout_clear_dir (const char *full);
 int bgit_lost_add (char **list, const char *path);
 void bgit_lost_release (struct bgit_lost *lost);
 

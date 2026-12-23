@@ -85,28 +85,25 @@ bgit_worktree_unlink (const char *path)
 }
 
 int
-bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
-                    uint32_t mode)
+bgit_checkout_write (const char *full_path, const unsigned char *data, size_t len,
+                     uint32_t mode)
 {
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
-    if (type != BGIT_BLOB) { free (data); return -1; }
     const char *name;
     int parent = bgit_worktree_parent (full_path, 1, &name);
     if (parent < 0) {
         builtin_error ("cannot write %s: %s", full_path, strerror (errno));
-        free (data);
         return -1;
     }
     if (unlinkat (parent, name, 0) < 0 && errno != ENOENT) {
-        close (parent); free (data); return -1;
+        int saved = errno;
+        close (parent);
+        builtin_error ("cannot write %s: %s", full_path, strerror (saved));
+        return -1;
     }
     int rc = 0;
     if (mode == 0120000) {
         char *target = malloc (len + 1);
-        if (!target) { close (parent); free (data); return -1; }
+        if (!target) { close (parent); return -1; }
         memcpy (target, data, len);
         target[len] = '\0';
         rc = symlinkat (target, parent, name) < 0 ? -1 : 0;
@@ -133,30 +130,52 @@ bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
     int saved_errno = errno;
     close (parent);
     errno = saved_errno;
-    free (data);
     if (rc < 0)
         builtin_error ("cannot write %s: %s", full_path, strerror (errno));
     return rc;
 }
 
-/* Take away a directory with nothing but directories in it. */
-static void
+int
+bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
+                    uint32_t mode)
+{
+    enum bgit_type type;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
+    int rc = type == BGIT_BLOB ? bgit_checkout_write (full_path, data, len, mode) : -1;
+    free (data);
+    return rc;
+}
+
+/* Take a directory out of the way of a file. Whoever asks has made sure that
+   what is left in it may go; another repository in it stays all the same. */
+void
 bgit_checkout_clear_dir (const char *full)
 {
+    char inner[4096];
+    const char *name;
+    struct stat st;
+    if (snprintf (inner, sizeof inner, "%s/.git", full) >= (int) sizeof inner ||
+        lstat (inner, &st) == 0)
+        return;
     DIR *dir = opendir (full);
     struct dirent *entry;
     while (dir && (entry = readdir (dir)) != NULL) {
-        char inner[4096];
-        struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
             snprintf (inner, sizeof inner, "%s/%s", full, entry->d_name) >=
-            (int) sizeof inner)
+            (int) sizeof inner || lstat (inner, &st) < 0)
             continue;
-        if (lstat (inner, &st) == 0 && S_ISDIR (st.st_mode))
+        if (S_ISDIR (st.st_mode)) {
             bgit_checkout_clear_dir (inner);
+            continue;
+        }
+        int parent = bgit_worktree_parent (inner, 0, &name);
+        if (parent < 0) continue;
+        unlinkat (parent, name, 0);
+        close (parent);
     }
     if (dir) closedir (dir);
-    const char *name;
     int parent = bgit_worktree_parent (full, 0, &name);
     if (parent < 0) return;
     unlinkat (parent, name, AT_REMOVEDIR);
@@ -251,9 +270,12 @@ bgit_entry_search (const bgit_index_entry *entries, size_t n, const char *path)
     return NULL;
 }
 
-/* Is there a file in this directory that the index does not hold? */
+static int bgit_path_ignored (const bgit_ignore *ignore, const char *path);
+
+/* Is there a file in this directory that the index does not hold, and that
+   is not one of the ignored ones? */
 static int
-bgit_dir_untracked (const bgit_repo *repo, const char *path,
+bgit_dir_untracked (const bgit_repo *repo, const bgit_ignore *ignore, const char *path,
                     const bgit_index_entry *index, size_t n)
 {
     char full[4096];
@@ -273,7 +295,13 @@ bgit_dir_untracked (const bgit_repo *repo, const char *path,
         snprintf (place, sizeof place, "%s/%s", repo->work_tree, inner);
         if (bgit_entry_search (index, n, inner)) continue;
         if (lstat (place, &st) < 0) continue;
-        found = S_ISDIR (st.st_mode) ? bgit_dir_untracked (repo, inner, index, n) : 1;
+        if (S_ISDIR (st.st_mode)) {
+            /* Another repository in here is never one that may go. */
+            char inside[8300];
+            snprintf (inside, sizeof inside, "%s/.git", place);
+            found = access (inside, F_OK) == 0 ||
+                    bgit_dir_untracked (repo, ignore, inner, index, n);
+        } else found = !bgit_path_ignored (ignore, inner);
     }
     closedir (dir);
     return found;
@@ -326,7 +354,7 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
     }
     if (lstat (full, &st) < 0) return 0;
     if (S_ISDIR (st.st_mode))
-        return bgit_dir_untracked (repo, path, index, n)
+        return bgit_dir_untracked (repo, ignore, path, index, n)
                ? bgit_lost_add (&lost->directories, path) : 0;
     if (bgit_path_ignored (ignore, path)) return 0;
     return bgit_lost_add (&lost->untracked, path);
@@ -374,6 +402,58 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     bgit_sha_to_hex (entry->sha, sha);
     if (bgit_checkout_file (odb, full, sha, entry->mode) < 0) return -1;
     return bgit_checkout_stat (repo, entry);
+}
+
+/* Read the rules of the directories PATH is in. */
+static void
+bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path)
+{
+    for (const char *slash = strchr (path, '/'); slash; slash = strchr (slash + 1, '/')) {
+        char dir[4096];
+        if (slash - path >= (long) sizeof dir) break;
+        snprintf (dir, sizeof dir, "%.*s", (int) (slash - path), path);
+        int known = 0;
+        for (size_t k = 0; k < ignore->n && !known; k++)
+            known = !strcmp (ignore->rules[k].base, dir);
+        if (!known) bgit_ignore_add_dir (ignore, repo, dir);
+    }
+}
+
+int
+bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
+                    const struct bgit_checkout_change *changes, size_t n_changes,
+                    const bgit_index_entry *index, size_t n, struct bgit_lost *lost)
+{
+    memset (lost, 0, sizeof *lost);
+    bgit_ignore ignore;
+    bgit_config cfg;
+    memset (&cfg, 0, sizeof cfg);
+    if (bgit_config_load (&cfg, repo, NULL, 0) < 0) return -1;
+    if (bgit_ignore_load (&ignore, repo, &cfg) < 0) {
+        bgit_config_release (&cfg);
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; !rc && i < n_changes; i++) {
+        const char *path = changes[i].path;
+        const bgit_index_entry *staged = bgit_entry_search (index, n, path);
+        if (staged) {
+            char full[4096];
+            struct stat st;
+            if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
+                (int) sizeof full) rc = -1;
+            else if (staged->mode != 0160000 && lstat (full, &st) == 0 &&
+                     (S_ISDIR (st.st_mode) ||
+                      !bgit_worktree_matches (odb, full, staged, &st)))
+                rc = bgit_lost_add (&lost->stale, path);
+        } else if (changes[i].written) {
+            bgit_ignore_on_the_way (&ignore, repo, path);
+            rc = bgit_in_the_way (repo, &ignore, path, index, n, lost);
+        }
+    }
+    bgit_ignore_release (&ignore);
+    bgit_config_release (&cfg);
+    return rc < 0 ? -1 : lost->stale || lost->untracked || lost->directories;
 }
 
 /* The work behind the two below. With RESET there is no tree to come from:
@@ -448,17 +528,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         } else if (!mine) {
             if (!wanted) continue;
             if (!old) {
-                size_t depth = 0;
-                for (const char *slash = strchr (path, '/'); slash;
-                     slash = strchr (slash + 1, '/'), depth++) {
-                    char dir[4096];
-                    if (slash - path >= (long) sizeof dir) break;
-                    snprintf (dir, sizeof dir, "%.*s", (int) (slash - path), path);
-                    int known = 0;
-                    for (size_t k = 0; k < ignore.n && !known; k++)
-                        known = !strcmp (ignore.rules[k].base, dir);
-                    if (!known) bgit_ignore_add_dir (&ignore, repo, dir);
-                }
+                bgit_ignore_on_the_way (&ignore, repo, path);
                 if (bgit_in_the_way (repo, &ignore, path, now, n_now, lost) < 0)
                     goto out;
                 moving = 1;

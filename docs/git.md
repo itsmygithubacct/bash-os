@@ -149,6 +149,7 @@ git stash        [push] [-m <message>] [-u] | list | show [-p] [<stash>]
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
                  [--update-refs] [--reapply-cherry-picks]
                  <upstream> [<branch>] | --continue | --abort | --skip
+                 | --quit
 git worktree     add [-b <branch>] [--detach] <path> [<commit>] | list
                  [--porcelain] | remove [-f] <path> | prune
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
