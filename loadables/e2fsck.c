@@ -1627,6 +1627,21 @@ ck_one_inode (uint32_t number, unsigned char *inode)
 
     ck_claiming = number;
     mode = xf_g16 (inode) & 0170000;
+    if (xf_g32 (inode + 20) && xf_g32 (inode + 20) < ck_fs.inodes && number >= own)
+    {   /* no time, but the number of the next one in the list of deleted files */
+        if (ck_orphans_broken ())
+        {
+            xf_p32 (inode + 20, links ? 0 : (uint32_t) ck_w.now);
+            if (links)
+                m.changed = 1;
+            else
+            {
+                ck_put (number, inode);
+                whole = 1;
+            }
+        }
+        ck_say ("Inode %u was part of the orphaned inode list.  %s.\n", number, ck_orphans_broken () ? "FIXED" : "IGNORED");
+    }
     if (links == 0 && !reserved)
     {
         if (xf_g32 (inode + 20) == 0 && xf_g16 (inode) && ck_ask (CK_PREEN, &ck_fix, "Deleted inode %u has zero dtime.  ", number))
@@ -1651,16 +1666,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             ck_put (number, inode);
         return;
     }
-    if (xf_g32 (inode + 20) && xf_g32 (inode + 20) < ck_fs.inodes && links && number >= own)
-    {   /* no time, but the number of the next one in the list of deleted files */
-        if (ck_orphans_broken ())
-        {
-            xf_p32 (inode + 20, 0);
-            m.changed = 1;
-        }
-        ck_say ("Inode %u was part of the orphaned inode list.  %s.\n", number, ck_orphans_broken () ? "FIXED" : "IGNORED");
-    }
-    else if (xf_g32 (inode + 20) && links && ck_ask (CK_PREEN, &ck_fix, "Inode %u is in use, but has dtime set.  ", number))
+    if (xf_g32 (inode + 20) && links && ck_ask (CK_PREEN, &ck_fix, "Inode %u is in use, but has dtime set.  ", number))
     {
         xf_p32 (inode + 20, 0);
         m.changed = 1;
@@ -2868,7 +2874,7 @@ ck_orphan_file (void)
 
     if (x->compat & FC_ORPHAN_FILE && !(x->compat & FC_HAS_JOURNAL) && ck_ask (CK_PREEN, &ck_clear, "Superblock has orphan file without journal.\n") && !ck_no)
         ck_drop_orphan_file (file);
-    if (!(x->compat & FC_ORPHAN_FILE) || x->ro_compat & FR_ORPHANS || file == 0 || file > x->inodes || !ck_get (ck_inodes, file))
+    if (!(x->compat & FC_ORPHAN_FILE) || (x->ro_compat & FR_ORPHANS && !ck_no) || file == 0 || file > x->inodes || !ck_get (ck_inodes, file))
         return;
     own = xf_alloc (x->inode_size);
     b = xf_alloc (x->bs);
@@ -2928,7 +2934,10 @@ ck_orphans (void)
         }
     }
     else if (!ck_orphans_whole ())
+    {
         next = 0;
+        ck_force |= !ck_no;     /* nothing is cleared by such a list; the passes find the inodes */
+    }
     for (uint32_t steps = 0; next && !ck_no; steps++)
     {
         uint32_t now = next;
@@ -3064,8 +3073,8 @@ ck_orphans_left (void)
 
     if (number == 0)
         return;
-    if (ck_no && ck_orphans_whole ())
-        return;
+    if (ck_no)
+        return;                 /* the inodes on it were named already */
     if (ck_orphans_broken () && !ck_no)
         xf_p32 (ck_fs.sb + SB_LAST_ORPHAN, 0);
 }
@@ -4411,7 +4420,7 @@ ck_pass_4 (void)
 
 /* ---- pass 5: the bitmaps and counts ---- */
 
-struct ck_runs { const char *title; int asked, sign; uint64_t from, last; };
+struct ck_runs { const char *title; int asked, sign; uint64_t from, last, step; };
 
 static void
 ck_run_end (struct ck_runs *r)
@@ -4438,7 +4447,7 @@ ck_run (struct ck_runs *r, int sign, uint64_t n)
         r->asked = 1;
         r->from = UINT64_MAX;
     }
-    if (r->from != UINT64_MAX && r->sign == sign && r->last + 1 == n)
+    if (r->from != UINT64_MAX && r->sign == sign && r->last + (r->step ? r->step : 1) == n)
     {
         r->last = n;
         return;
@@ -4528,6 +4537,30 @@ ck_map_sums (int kind)
     }
 }
 
+/* How many inodes at the end of each group were never used: up to the last
+   one in use, as Debian's sets it after a check that may write. The next
+   check then has less to read. It says nothing, and is no error. */
+static void
+ck_unused_marks (void)
+{
+    struct xf *x = &ck_fs;
+
+    for (uint32_t g = 0; !ck_no && !ck_invalid && xw_lazy (x) && g < x->groups; g++)
+    {
+        const unsigned char *map = xw_inode_map (&ck_w, g);
+        uint32_t n = x->group_inodes;
+
+        while (n && !xf_bit (map, n - 1) && !ck_get (ck_inodes, g * x->group_inodes + n))
+            n--;
+        if (xf_gd_count (x, g, GD_UNUSED) != x->group_inodes - n)
+        {
+            xw_set_count (x, g, GD_UNUSED, x->group_inodes - n);
+            ck_w.changed[g] |= 4;
+            ck_wrote = 1;
+        }
+    }
+}
+
 /* Groups that are said to be unused, and are not. */
 static void
 ck_not_unused (void)
@@ -4569,7 +4602,7 @@ static void
 ck_pass_5 (void)
 {
     struct xf *x = &ck_fs;
-    struct ck_runs blocks = { .title = "Block bitmap" }, inodes = { .title = "Inode bitmap" };
+    struct ck_runs blocks = { .title = "Block bitmap", .step = ck_fs.ratio }, inodes = { .title = "Inode bitmap" };
     uint32_t *free_blocks = xf_alloc (x->groups * sizeof *free_blocks), *free_inodes = xf_alloc (x->groups * sizeof *free_inodes),
              *directories = xf_alloc (x->groups * sizeof *directories);
     uint64_t all_blocks = 0, had;
@@ -4692,6 +4725,7 @@ ck_pass_5 (void)
     if (xf_g32 (x->sb + SB_FREE_INODES) != all_inodes
         && ck_ask (CK_PREEN | CK_QUIET | CK_NO_OK, &ck_fix, "Free inodes count wrong (%u, counted=%u).\n", xf_g32 (x->sb + SB_FREE_INODES), all_inodes))
         xf_p32 (x->sb + SB_FREE_INODES, all_inodes);
+    ck_unused_marks ();
     ck_padding ();
     if (x->ro_compat & FR_CSUM)
     {
