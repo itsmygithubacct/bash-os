@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""The output of `ssh exec', and files through a master.
+
+Usage: python3 tests/ssh-exec.py [BINARY]
+
+What a command says is handed on while it runs, with the memory level, over a
+handle and through `ssh master'. A reader that leaves, a full disk and a
+connection that breaks each have their status. `ssh sftp -S' does several
+files at one time, also beside a client that stops in the middle of one.
+
+Everything is on 127.0.0.1. ssh looks into ~/.ssh of the account whatever HOME
+says, so all of it runs where that folder is an empty one.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import pty
+import pwd
+import re
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+binary = Path(sys.argv[1] if len(sys.argv) > 1 else 'out/bash')
+if not binary.is_absolute():
+    binary = (ROOT/binary).resolve()
+account = pwd.getpwuid(os.getuid())
+folder = Path(account.pw_dir)/'.ssh'
+
+INSIDE = ('mount --make-rprivate / && mount -t tmpfs -o mode=700 none "$1" && '
+          'ip link set lo up || exit 77; shift; exec "$@"')
+if os.environ.get('SSH_EXEC_INSIDE') != '1':
+    if folder.is_dir():
+        apart = ['unshare', '-Umnpf', '--map-current-user', '--keep-caps',
+                 '--mount-proc', '--kill-child', 'sh', '-c', INSIDE, 'sh', str(folder)]
+    else:
+        apart = []
+    done = subprocess.run([*apart, sys.executable, __file__, str(binary)],
+                          env={**os.environ, 'SSH_EXEC_INSIDE': '1'})
+    if apart and done.returncode in (1, 77) and subprocess.run(
+            [*apart, 'true'], capture_output=True).returncode:
+        print('ssh-exec: skipped, no namespace of its own can be had here')
+        sys.exit(0)
+    sys.exit(done.returncode)
+assert not folder.is_dir() or not os.listdir(folder), 'the real ~/.ssh is in sight'
+
+checks = 0
+os.umask(0o022)
+
+
+def check(condition, *context):
+    global checks
+    assert condition, context
+    checks += 1
+
+
+DATA = b'0123456789abcde\n'*125_000
+
+
+def free_port():
+    with socket.socket() as reserve:
+        reserve.bind(('127.0.0.1', 0))
+        return reserve.getsockname()[1]
+
+
+# In a namespace /tmp has an owner sshd does not trust, so the files go into
+# the folder that was made for this.
+with tempfile.TemporaryDirectory(prefix='ssh-exec-',
+                                 dir=folder if folder.is_dir() else None) as name:
+    tmp = Path(name)
+    tmp.chmod(0o700)
+    for key in ('id', 'host'):
+        subprocess.run([shutil.which('ssh-keygen') or 'ssh-keygen', '-q', '-t', 'ed25519',
+                        '-N', '', '-f', str(tmp/key)], check=True, timeout=60)
+    (tmp/'in').write_bytes(DATA)
+    (tmp/'config').write_text('AllowTcpForwarding yes\nAllowAgentForwarding yes\nAcceptEnv WHO\nSubsystem sftp internal-sftp\n')
+    port = str(free_port())
+    env = {'LC_ALL': 'C', 'PATH': '/usr/bin:/bin', 'HOME': name,
+           'BASHSSH_KNOWN_HOSTS': str(tmp/'known')}
+    server = subprocess.Popen(
+        [str(binary), '--noprofile', '--norc', '-c',
+         'sshd run --encrypted -F "$3" -a 127.0.0.1 -p "$1" -k "$2"', '_', port,
+         str(tmp/'host'), str(tmp/'config')],
+        env={**env, 'BASHSSHD_RUN_DIR': str(tmp/'run'),
+             'BASHSSHD_AUTHORIZED_KEYS': str(tmp/'id.pub')},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        start_new_session=True)
+    started = []
+
+    def start(*command, **more):
+        process = subprocess.Popen(command, env={**env, **more.pop('env', {})}, **more)
+        started.append(process)
+        return process
+
+    try:
+        said = bytearray()
+        deadline = time.monotonic() + 20
+        while b'listening' not in said:
+            assert time.monotonic() < deadline and server.poll() is None, said
+            said.extend(os.read(server.stderr.fileno(), 4096))
+        threading.Thread(target=server.stderr.read, daemon=True).start()
+
+        def shell(script, *args, to=40, **more):
+            script = re.sub(r'\bEXEC\b', way, script)
+            return subprocess.run([str(binary), '--noprofile', '--norc', '-c', script, '_', port,
+                                   account.pw_name, str(tmp), *map(str, args)],
+                                  env=env, capture_output=True, timeout=to, **more)
+
+        def same(what, got, out=None, status=0, err=None):
+            check(got.returncode == status and out in (None, got.stdout)
+                  and (err is None or err in got.stderr if err else not got.stderr or err is None),
+                  way[:12], what, got.returncode, got.stdout[-200:], got.stderr[-300:])
+
+        connect = 'ssh connect --encrypted 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -h h > /dev/null || exit 99; '
+        way = ''
+        got = shell('ssh master 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -S "$3/m" --persist yes')
+        check(got.returncode == 0, 'a master', got.stderr)
+        told = shell('ssh -O check -S "$3/m"')
+        master = int(re.search(rb'pid=?\s*(\d+)', told.stdout + told.stderr)[1])
+
+        def most(pid):
+            return int(re.search(r'VmHWM:\s*(\d+)', Path(f'/proc/{pid}/status').read_text())[1]) // 1024
+
+        for first, way in ((connect, 'ssh exec "$h"'), ('', 'ssh exec -S "$3/m" -o ControlMaster=yes')):
+            # While it runs, and to the end of a command that has none.
+            runs = start(str(binary), '--noprofile', '--norc', '-c',
+                         first + way + " 'echo first; echo other >&2; exec sleep 100'", '_', port,
+                         account.pw_name, str(tmp), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            for stream, want in (runs.stdout, b'first\n'), (runs.stderr, b'other\n'):
+                ready = select.select([stream], [], [], 10)[0]
+                check(ready and stream.readline() == want, way[:12], 'while it runs')
+            check(runs.poll() is None, 'it runs on')
+            runs.kill()
+            runs.communicate()
+
+            same('level memory', shell(first + """EXEC 'head -c 300000000 /dev/zero; echo end >&2' > "$3/much"
+                 while read -r name size _; do [ "$name" = VmHWM: ] && (( size < 90000 )) && echo level; done < /proc/$$/status; true"""),
+                 b'level\n', 0, b'end\n')
+            check((tmp/'much').stat().st_size == 300000000, way[:12], 'all of it')
+            (tmp/'much').unlink()
+
+            same('a reader that leaves', shell(first + "EXEC yes -R rc | head -1"), b'y\n', 0, b'')
+            same('its status', shell(first + "{ EXEC yes -R rc; echo $? $rc >&2; } | head -1"), b'y\n', 0, b'1 255\n')
+            same('also without the signal', shell("trap '' PIPE; " + first + "EXEC yes | head -1"), b'y\n', 0, b'')
+            for where in '> /dev/full', '-o /dev/full':
+                got = shell(first + f'EXEC "cat /dev/zero" -R rc {where}; echo $? $rc >&2')
+                same('a full disk ' + where, got, b'', 0, b'No space left on device')
+                check(got.stderr.endswith(b'\n1 1\n') and got.stderr.count(b'No space') == 1, got.stderr)
+            same('no output', shell(first + 'EXEC "echo x; exit 3" -R rc -i "$3/id.pub" >&-; echo $? $rc >&2'), b'', 0, b'1 3\n')
+
+            same('each to its place', shell(first + """EXEC 'echo out; echo err >&2; exit 4' -o "$3/o" -e "$3/e" -V o -V e -R rc
+                 echo "$?,$o,$e,$rc,$(<"$3/o"),$(<"$3/e")" """), b'1,out\n,err\n,4,out,err\n', 0, b'')
+            same('both into one file', shell(first + """EXEC 'echo out; sleep .3; echo err >&2' -o "$3/b" -e "$3/b"; cat "$3/b" """),
+                 b'out\nerr\n', 0, b'')
+            same('into its input', shell(first + """echo old > "$3/f"; EXEC 'cat; echo new' -i "$3/f" -o "$3/f"; cat "$3/f" """),
+                 b'old\nnew\n', 0, b'')
+            (tmp/'f').write_text('kept')
+            got = shell('ssh exec -S "$3/none" -o ControlMaster=yes true -o "$3/f"; ssh exec ssh://bad true -o "$3/f"')
+            check((tmp/'f').read_text() == 'kept', 'a file of a command that never ran', got)
+            same('a file that cannot be', shell(first + 'EXEC "touch $3/ran" -o "$3/no/file"'), b'', 1, b'No such file')
+            check(not (tmp/'ran').exists(), 'it did not run')
+
+            # An answer to what was said so far.
+            talks = start(str(binary), '--noprofile', '--norc', '-c', first + way + ' cat -i /dev/stdin', '_', port,
+                          account.pw_name, str(tmp), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            for line in b'one\n', b'two\n':
+                talks.stdin.write(line)
+                talks.stdin.flush()
+                check(select.select([talks.stdout], [], [], 10)[0] and talks.stdout.readline() == line, way[:12], 'an answer')
+            check(talks.communicate(timeout=20)[0] == b'' and talks.returncode == 0, 'its end')
+
+            # Ctrl-C stops one that has no end, and the next one works.
+            pid, terminal = pty.fork()
+            if not pid:
+                os.execve(str(binary), ['bash', '--noprofile', '--norc', '-i'], {**env, 'PS1': '', 'TERM': 'dumb'})
+
+            def types(line, until):
+                heard = b''
+                os.write(terminal, line)
+                deadline = time.monotonic() + 15
+                while until not in heard and time.monotonic() < deadline:
+                    if select.select([terminal], [], [], .2)[0]:
+                        heard += os.read(terminal, 65536)
+                check(until in heard, way[:12], 'at a terminal', line, heard[-300:])
+
+            types(f'set -- {port} {account.pw_name} {tmp}; stty -echo; {first or "true;"} echo rea""dy\n'.encode(), b'ready')
+            types(way.encode() + b" 'echo beg''un; exec sleep 100'\n", b'begun')
+            types(b'\x03', b'\n')
+            types(b'echo status $?\n', b'status 130')
+            types(way.encode() + b" 'yes to''o' > /dev/null\n", b'')
+            time.sleep(.5)
+            types(b'\x03', b'\n')
+            types(way.encode() + b" 'echo aft''er'\n", b'after')
+            os.write(terminal, b'exit\n')
+            os.close(terminal)
+            os.waitpid(pid, 0)
+
+        # Files through the master, beside commands and a client that stops.
+        way = 'ssh exec -S "$3/m" -o ControlMaster=yes'
+        big = os.urandom(3000001)
+        (tmp/'big').write_bytes(big)
+        (tmp/'none').write_bytes(b'')
+        for number in range(3):
+            stopped = start(str(binary), '--noprofile', '--norc', '-c', 'ssh sftp -S "$1" ' +
+                            ('get /dev/zero /dev/null', 'put /dev/zero /dev/null', 'get /dev/zero /dev/null')[number],
+                            '_', str(tmp/'m'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(.3)
+            check(stopped.poll() is None, 'in the middle of a file')
+            if number < 2:
+                stopped.send_signal(signal.SIGSTOP)
+            else:
+                stopped.kill()
+
+        def files(number):
+            return shell(f"""ssh sftp -S "$3/m" put "$3/big" "$3/there {number}" --mode 640 -V how &&
+                ssh sftp -S "$3/m" get "$3/there {number}" "$3/back {number}" && echo "$how" """)
+
+        with ThreadPoolExecutor(4) as pool:
+            copies = [pool.submit(files, number) for number in range(8)]
+            commands = [pool.submit(shell, 'EXEC "cat; exit 7" -i "$3/big" -o "$3/$4" -R rc; echo $rc', f'c{number}')
+                        for number in range(8)]
+            for number in range(8):
+                same('put and get', copies[number].result(), b'done\n', 0, b'')
+                same('beside them', commands[number].result(), b'7\n', 0, b'')
+                check((tmp/f'back {number}').read_bytes() == big and (tmp/f'c{number}').read_bytes() == big, 'the same')
+                check((tmp/f'there {number}').stat().st_mode & 0o777 == 0o640, 'its mode')
+        same('an empty file', shell('ssh sftp -S "$3/m" put "$3/none" "$3/n1" && ssh sftp -S "$3/m" get "$3/n1" "$3/n2"'), b'', 0, b'')
+        check((tmp/'n2').read_bytes() == b'', 'empty')
+        same('no such file', shell('ssh sftp -S "$3/m" get "$3/not there" "$3/f"'), b'', 1, b'not there: No such file')
+        check((tmp/'f').read_text() == 'kept', 'the file here stays')
+        same('no such folder', shell('ssh sftp -S "$3/m" put "$3/big" "$3/no/file"'), b'', 1, b'No such file')
+        same('a full disk here', shell('ssh sftp -S "$3/m" get "$3/big" /dev/full'), b'', 1, b'No space left')
+        same('a full disk there', shell('ssh sftp -S "$3/m" put "$3/big" /dev/full'), b'', 1, b'/dev/full')
+        check(most(master) < 90, 'the memory of the master', most(master))
+
+        # The connection breaks in the middle.
+        for first, way in ((connect, 'ssh exec "$h"'), ('', 'ssh exec -S "$3/m" -o ControlMaster=yes')):
+            late = start(str(binary), '--noprofile', '--norc', '-c',
+                         first + way + " 'head -c 900000 /dev/zero; exec sleep 100' 2> /dev/null | { sleep 3; wc -c; }", '_', port,
+                         account.pw_name, str(tmp), stdout=subprocess.PIPE)
+            time.sleep(1)
+            broken = start(str(binary), '--noprofile', '--norc', '-c',
+                           first + way + " 'echo here; exec sleep 100' -R rc; echo $? $rc", '_', port,
+                           account.pw_name, str(tmp), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            check(broken.stdout.readline() == b'here\n', 'it runs')
+            for served in Path(f'/proc/{server.pid}/task/{server.pid}/children').read_text().split():
+                os.kill(int(served), signal.SIGKILL)
+            out, err = broken.communicate(timeout=20)
+            check(out == b'255 255\n' and err, way[:12], 'a broken connection', out, err)
+            check(int(late.communicate(timeout=20)[0]) >= 65536, way[:12], 'what had come before')
+            if first:           # the master went with it
+                got = shell('ssh master 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -S "$3/m" --persist yes')
+                check(got.returncode == 0, 'a new master', got.stderr)
+    finally:
+        for process in started:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+        if server.poll() is None:
+            os.killpg(server.pid, signal.SIGTERM)
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(server.pid, signal.SIGKILL)
+                server.wait()
+
+print(f'ssh-exec: {checks} checks passed')
