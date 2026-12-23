@@ -29,8 +29,8 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nprintf '\\n# note\\n \\t \\n10.1.0.9\\n' > blank; t arp -f blank; t arp --symbolic -n; t arp -N\nrm -f .o .e blank\n",
-      "stdout": "## arp -f blank\nstatus 0\n2: arp: format error on line 3 of etherfile blank !\n2: arp: format error on line 4 of etherfile blank !\n## arp --symbolic -n\nstatus 0\n2: arp: -N not yet supported.\n## arp -N\nstatus 0\n2: arp: -N not yet supported.\n"
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nprintf '\\n# note\\n \\t \\n10.1.0.9\\n' > blank; t arp -f blank; t arp --symbolic -n 192.0.2.77; t arp -N -n 192.0.2.77\nrm -f .o .e blank\n",
+      "stdout": "## arp -f blank\nstatus 0\n2: arp: format error on line 3 of etherfile blank !\n2: arp: format error on line 4 of etherfile blank !\n## arp --symbolic -n 192.0.2.77\nstatus 0\n192.0.2.77 (192.0.2.77) -- no entry\n2: arp: -N not yet supported.\n## arp -N -n 192.0.2.77\nstatus 0\n192.0.2.77 (192.0.2.77) -- no entry\n2: arp: -N not yet supported.\n"
     }
   ]
 }
