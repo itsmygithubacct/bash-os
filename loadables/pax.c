@@ -126,7 +126,7 @@ static int pax_tar_uneven;      /* the last record is a short one */
 static void pax_tar_bounds(FILE *f, off_t origin, int stream){
     struct stat st;
     pax_tar_origin = origin;
-    pax_tar_end = pax_tar_words && !stream && origin >= 0 && fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)
+    pax_tar_end = pax_tar_words && !stream && origin >= 0 && fstat(bashos_pax_style && bashos_pax_style->seek_fd > 0 ? bashos_pax_style->seek_fd : fileno(f), &st) == 0 && S_ISREG(st.st_mode)
                   ? (st.st_size - origin) / 512 : -1;
     pax_tar_uneven = pax_tar_end >= 0 && (st.st_size - origin) % (512 * PAX_RECORD);
 }
@@ -161,6 +161,8 @@ static int skip_bytes(FILE *f, unsigned long n){
         off_t start = (ftello(f) - pax_tar_origin) / 512, blocks = (off_t)((n + 511) / 512);
         if(start + blocks > pax_tar_end) return pax_skip_cut(f, start, n);
     }
+    /* tar --totals: what nobody reads is passed over, as GNU tar does. */
+    if(pax_tar_end >= 0 && bashos_pax_style && bashos_pax_style->seek_fd > 0) return fseeko(f, (off_t)n, SEEK_CUR);
     unsigned char sink[4096];
     while(n){
         size_t want = n > sizeof sink ? sizeof sink : (size_t)n;
@@ -1117,7 +1119,6 @@ out:
     saved = errno; if(dfd >= 0) close(dfd); free(copy); errno = saved; return rc;
 }
 
-struct bashos_pax_style *bashos_pax_style;
 static FILE *pax_archive_out;       /* the archive being written, for tar -R */
 
 /* Where tar's listing goes. */
@@ -2366,6 +2367,7 @@ static int pax_scan_member(FILE *f, struct bashos_pax_scan *s, long padded, int 
         builtin_error("Cannot seek: %s", strerror(errno)); return -1;
     }
     if(drop){
+        if(!s->dropped) s->first_drop = s->end;
         if(bashos_pax_copy_span(f, s->keep, s->copied, s->end)){
             builtin_error("Cannot copy archive: %s", strerror(errno)); return -1;
         }
@@ -2532,6 +2534,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         free(archived_heap); archived_heap = NULL;
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
         size_t got = fread(h,1,512,f);
+        if(look && look->touch && scan && !scan->dropped && got == 512) look->touch((long long)((ftello(f) - 1) / 512));
         if(look && look->block_number && !scan){
             off_t at = ftello(f);
             block = at < 0 || origin < 0 ? -1 : (long long)((at - origin - (off_t)got) / 512);
@@ -3523,10 +3526,15 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         else rc = 1;
     }
     free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
-    if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
-    else if(rc && rc != 141 && options->tar_mode && options->extract && !no_dir && !options->quiet_end)
+    if(pax_unexpected_eof){
+        if(look) bashos_pax_style->fatal = 1;
+        builtin_error("Error is not recoverable: exiting now"); rc = 1;
+    }
+    else if(rc && rc != 141 && options->tar_mode && options->extract && !no_dir && !options->quiet_end){
         /* A member tar could not extract: GNU's closing line, status 2. */
+        if(look && look->closing) look->closing();
         builtin_error("Exiting with failure status due to previous errors");
+    }
     if(options->fatal) *options->fatal = pax_unexpected_eof;
     pax_tar_words = pax_unexpected_eof = 0; pax_tar_end = -1;
     tar_warn_old_times = 0;
@@ -6867,3 +6875,5 @@ char *pax_doc[] = {
 };
 struct builtin bashpax_struct = {"bashpax",pax_builtin,BUILTIN_ENABLED,pax_doc,"bashpax [-r|-w] [-acdklnuvHLP] [-f ARCHIVE] [-s REPLSTR] [-o OPTION] [-p STRING] [-x FORMAT] [FILE...]",0};
 struct builtin pax_struct    = {"pax",   pax_builtin,BUILTIN_ENABLED,pax_doc,"pax [-r|-w] [-acdklnuvHLP] [-f ARCHIVE] [-s REPLSTR] [-o OPTION] [-p STRING] [-x FORMAT] [FILE...]",0};
+
+struct bashos_pax_style *bashos_pax_style;

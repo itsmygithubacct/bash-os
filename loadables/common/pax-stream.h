@@ -29,7 +29,7 @@ struct bashos_pax_dirs { struct bashos_pax_dir *v; size_t current; };
 struct bashos_pax_scan {
     FILE *keep;
     struct bashos_pax_write_context *update;
-    off_t size, end, copied;
+    off_t size, end, copied, first_drop;
     int dropped, missing, extended;
     int format, posix;
 };
@@ -50,6 +50,10 @@ struct bashos_pax_style {
     const char *label;          /* -V when reading: the label asked for */
     const char *start;          /* -K: the member to begin at */
     int label_only;             /* --test-label: stop at the first member */
+    int seek_fd;                /* the archive's descriptor when it is counted, or 0 */
+    void (*touch)(long long block);      /* a scan has read this block */
+    void (*closing)(void);      /* before the line that ends a failed run */
+    int fatal;                  /* the archive could not be read to its end */
     char *found_label;          /* the archive's label, malloc'd */
 };
 extern struct bashos_pax_style *bashos_pax_style;

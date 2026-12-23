@@ -1965,6 +1965,26 @@
       "stdout": "a\nb c\nrc:0\na\nrc:0\ntar: non-option arguments in TAR_OPTIONS\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: cannot split TAR_OPTIONS: missing closing quote\ntar: Error is not recoverable: exiting now\nrc:2\ntar: unrecognized option '--nosuch'\nTry 'tar --help' or 'tar --usage' for more information.\ntar: error parsing TAR_OPTIONS\nrc:64\ntar: option requires an argument -- 'f'\nTry 'tar --help' or 'tar --usage' for more information.\ntar: error parsing TAR_OPTIONS\nrc:64\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "totals",
+      "kind": "contract",
+      "purpose": "--totals reports the archive in whole records; --totals=SIGNAL only when the signal comes.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nsize() { local l; while IFS= read -r l; do echo \"${l%%, *}\"; done; }\nhead -c 60000 /dev/zero > a; echo 1 > b\ntar --totals -cf t.tar a 2>&1 | size; tar --totals -tf t.tar 2>&1 | size; tar --totals -czf t.gz a 2>&1 | size; tar --totals -xzf t.gz 2>&1 | size\ntar --totals -rf t.tar b 2>&1 | size; tar --totals -tf t.tar nosuch 2>&1 | size; tar --totals -df t.tar 2>&1 | size; tar --totals -Wcf t.tar a 2>&1 | size\ntar --totals --delete -f t.tar a 2>&1 | size; tar --totals -cf - a 2>&1 >/dev/null | size\nq tar --totals=USR1 -cf t.tar a; q tar --totals=KILL -cf t.tar a; q tar --totals -tf nosuch.tar\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "Total bytes written: 71680 (70KiB\na\nTotal bytes read: 71680 (70KiB\nTotal bytes written: 71680 (70KiB\nTotal bytes read: 71680 (70KiB\nTotal bytes written: 20480 (20KiB\ntar: nosuch: Not found in archive\nTotal bytes read: 71680 (70KiB\ntar: Exiting with failure status due to previous errors\nTotal bytes read: 71680 (70KiB\nTotal bytes written: 71680 (70KiB\nTotal bytes read: 61440 (60KiB\nTotal bytes written: 10240 (10KiB\nTotal bytes deleted: 51200\nTotal bytes written: 71680 (70KiB\nrc:0\ntar: Unknown signal name: KILL\ntar: Error is not recoverable: exiting now\nrc:2\ntar: nosuch.tar: Cannot open: No such file or directory\ntar: Error is not recoverable: exiting now\nrc:2\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "checkpoints",
+      "kind": "contract",
+      "purpose": "--checkpoint counts records; its actions print, wait or run a command.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nhead -c 300000 /dev/zero > a\nq tar --checkpoint -cf t.tar a; q tar --checkpoint=15 -xf t.tar; q tar --checkpoint=.15 -cf t.tar a; tar --checkpoint=10 --checkpoint-action=dot --checkpoint-action='echo=%u %s %%\\ty' -cf t.tar a 2>&1\ntar --checkpoint=10 --checkpoint-action='echo=%{10}*|%{r,w,d}T' -cf t.tar a 2>&1 | cut -d, -f1\nq tar --checkpoint=15 --checkpoint-action='exec=echo $TAR_CHECKPOINT $TAR_ARCHIVE $TAR_SUBCOMMAND $TAR_BLOCKING_FACTOR $TAR_FORMAT; exit 3' -cf t.tar a\nq tar --checkpoint=15 --checkpoint-action=sleep=0 -df t.tar; q tar --checkpoint=x -cf t.tar a; q tar --checkpoint-action=sleep=x -cf t.tar a; q tar --checkpoint-action=exec -cf t.tar a; q tar --checkpoint=0 -cf t.tar a\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "tar: Write checkpoint 10\ntar: Write checkpoint 20\ntar: Write checkpoint 30\nrc:0\ntar: Read checkpoint 15\ntar: Read checkpoint 30\nrc:0\n..rc:0\n.tar: 10 write %%\ty\n.tar: 20 write %%\ty\n.tar: 30 write %%\ty\ntar:      |w: 92160 (90KiB\ntar:      |w: 194560 (190KiB\ntar:      |w: 296960 (290KiB\n15 t.tar -c 20 gnu\n30 t.tar -c 20 gnu\nrc:0\nrc:0\ntar: --checkpoint value is not an integer\ntar: Error is not recoverable: exiting now\nrc:2\ntar: sleep=x: not a valid timeout\ntar: Error is not recoverable: exiting now\nrc:2\ntar: exec: unknown checkpoint action\ntar: Error is not recoverable: exiting now\nrc:2\nrc:0\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
