@@ -12,6 +12,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git diff`, `show` and `log -p` take `--submodule=log`, `--submodule=diff` and `diff.submodule`, and `--output=FILE`; `git diff` takes `--ita-visible-in-index`. A submodule with changes that are not committed has `-dirty` behind its id, and `git diff HEAD` names it.
+- `git stash list` takes the options of `git log`, such as `--format`, `--stat` and `-p`.
 - `git checkout-index` is there, with `-a`, `-f`, `-n`, `-u`, `--prefix`, `--stage`, `--temp` and `--stdin`; `git update-index` takes `--again`.
 - `git grep` takes `-L` and `--untracked`, searches a file marked `--assume-unchanged` as the index has it, and passes over one marked `--skip-worktree`.
 - `git diff HEAD`, `reset`, `add -A` and `commit -a` no longer take a file marked `--assume-unchanged` or `--skip-worktree` for deleted when it is not there.

@@ -6990,6 +6990,9 @@ git_cmd_status (git_context *ctx, WORD_LIST *args)
    commit, log, show and diff all take these, so the shape is declared before
    the first of them; the code is written out below, beside git diff. */
 struct git_diff_format {
+    int submodule;                      /* GIT_SUBMODULE_*: how a submodule's change
+                                           is shown, or 0 where nothing said so */
+    int ita_visible;                    /* what add -N noted is an empty file */
     int patch, stat, numstat, shortstat, summary, name_only, name_status;
     int raw;                            /* the :<modes> <ids> <status> lines */
     int check;                          /* --check: the whitespace a change brings */
@@ -10999,6 +11002,11 @@ git_diff_format_done (struct git_diff_format *format)
 }
 
 /* Take W if it selects a format, and say whether it did. */
+static int git_run_in_to (const char *directory, const char *const *args, int n_args,
+                          int submodule, FILE *out, int silent);
+static int git_submodule_name_ok (const char *name);
+#include "git-submodule-diff.h"
+
 static int git_diff_more_option (struct git_diff_format *format, const char *w);
 
 static int
@@ -11007,6 +11015,10 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
 {
     if (!strcmp (w, "-p") || !strcmp (w, "-u") || !strcmp (w, "--patch"))
         format->patch = 1;
+    else if (!strcmp (w, "--output") && next) {
+        git_diff_output (next);
+        return 2;
+    }
     else if (!strcmp (w, "--stat")) format->stat = 1;
     else if (!strcmp (w, "--word-diff")) format->word_diff = 1;
     else if (!strncmp (w, "--word-diff=", 12)) {
@@ -11298,6 +11310,11 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
     if (format->prefix_old) options->prefix_old = format->prefix_old;
     if (format->prefix_new) options->prefix_new = format->prefix_new;
     if (format->no_prefix) options->prefix_old = options->prefix_new = "";
+    git_submodule_form = format->submodule;
+    if (format->submodule > GIT_SUBMODULE_SHORT) {
+        options->submodule = git_submodule_change;
+        options->submodule_ctx = ctx;
+    }
     return 0;
 }
 
@@ -11575,6 +11592,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         : which == GIT_DIFF_FILES ? "git diff-files [-q] [<option>...] [<path>...]"
         : "git diff [-p] [--stat] [--name-only | --name-status] "
           "[--cached] [--ignore-submodules[=<when>]] "
+          "[--submodule[=(short | log | diff)]] [--output=<file>] "
           "[<commit> [<commit>]] [-- <path>...]\n"
           "   or: git diff [<option>...] --no-index <path> <path>";
     struct git_diff_format format;
@@ -11661,6 +11679,9 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (which) {
         if (format.color == 1) git_paint_start (ctx, "diff", 1);
     } else {
+        /* What is for scripts does not follow the setting. */
+        if (which != GIT_DIFF_ITSELF && !format.submodule)
+            format.submodule = GIT_SUBMODULE_SHORT;
         int bad = git_diff_format_settle (ctx, &format);
         if (bad) return bad;
         const char *named = bgit_config_get (&ctx->cfg, "diff.mnemonicPrefix");
@@ -11734,6 +11755,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     /* The index alone is held against it. */
     git_state_no_head = cached && !n_revs ? 1 : 2;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    for (size_t i = 0; format.ita_visible && i < state.n_index; i++)
+        state.index[i].flags2 &= (uint16_t) ~0x2000;
 
     git_submodules_paths = paths;
     git_submodules_n_paths = n_paths;
@@ -11792,6 +11815,28 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         }
         git_whole_old_tree (ctx, &format, tree);
         rc = bgit_diff_entries (files, n_files, working, n_working, &entries, &n);
+        /* A submodule at the same commit with changes of its own. */
+        size_t n_before = n, at = 0;
+        for (size_t i = 0; rc >= 0 && i < n_working; i++) {
+            if (working[i].mode != 0160000) continue;
+            while (at < n_files && strcmp (files[at].path, working[i].path) < 0) at++;
+            if (at == n_files) break;
+            if (strcmp (files[at].path, working[i].path) || files[at].mode != 0160000 ||
+                memcmp (files[at].sha, working[i].sha, 20) ||
+                !bgit_submodule_state (&ctx->repo, working[i].path)) continue;
+            bgit_diff_entry *grown = realloc (entries, (n + 1) * sizeof *grown);
+            if (!grown) { rc = -1; break; }
+            entries = grown;
+            bgit_diff_entry *entry = &entries[n];
+            memset (entry, 0, sizeof *entry);
+            if (!(entry->path = strdup (working[i].path))) { rc = -1; break; }
+            entry->status = 'M';
+            entry->old_mode = entry->new_mode = 0160000;
+            bgit_sha_to_hex (working[i].sha, entry->old_sha);
+            memcpy (entry->new_sha, entry->old_sha, sizeof entry->new_sha);
+            n++;
+        }
+        if (n > n_before) qsort (entries, n, sizeof *entries, git_diff_entry_order);
         if (rc >= 0 && (format.merges == GIT_MERGES_COMBINED ||
                         format.merges == GIT_MERGES_DENSE))
             git_worktree_sides (ctx, &state, files, n_files, working, n_working, paths,
@@ -34635,12 +34680,33 @@ git_describe_in (const char *repo_path, const char *commit, char *out,
 static int
 git_run_in (const char *directory, const char *const *args, int n_args, int submodule)
 {
+    return git_run_in_to (directory, args, n_args, submodule, NULL, 0);
+}
+
+/* The same with what it prints written to OUT, if that is not NULL, and
+   nothing said of what fails where it is to be SILENT. With DIRECTORY NULL
+   it runs here. */
+static int
+git_run_in_to (const char *directory, const char *const *args, int n_args, int submodule,
+               FILE *out, int silent)
+{
+    int back[2] = { -1, -1 };
     fflush (stdout);
     fflush (stderr);
+    if (out && pipe (back) < 0) return -1;
     pid_t child = fork ();
-    if (child < 0) return -1;
+    if (child < 0) {
+        if (out) { close (back[0]); close (back[1]); }
+        return -1;
+    }
     if (!child) {
         git_restore_caller_pipe ();
+        if (out) {
+            close (back[0]);
+            if (back[1] != 1) { dup2 (back[1], 1); close (back[1]); }
+        }
+        int nowhere = silent ? open ("/dev/null", O_WRONLY) : -1;
+        if (nowhere >= 0 && nowhere != 2) { dup2 (nowhere, 2); close (nowhere); }
         git_settings_environment ();
         /* A submodule is this repository's, whoever its folder belongs to. */
         char **env = git_far_environ (submodule ? 2 : 1);
@@ -34652,12 +34718,22 @@ git_run_in (const char *directory, const char *const *args, int n_args, int subm
         argv[at++] = "-c";
         argv[at++] = "builtin git \"$@\"";
         argv[at++] = "git";
-        argv[at++] = "-C";
-        argv[at++] = directory;
+        if (directory) {
+            argv[at++] = "-C";
+            argv[at++] = directory;
+        }
         for (int i = 0; i < n_args && at < 23; i++) argv[at++] = args[i];
         argv[at] = NULL;
         execve ("/proc/self/exe", (char *const *) argv, env);
         _exit (127);
+    }
+    if (out) {
+        char part[16384];
+        ssize_t got;
+        close (back[1]);
+        while ((got = read (back[0], part, sizeof part)) > 0 || (got < 0 && errno == EINTR))
+            if (got > 0) fwrite (part, 1, (size_t) got, out);
+        close (back[0]);
     }
     int status = 0;
     while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;

@@ -37,7 +37,7 @@ typedef struct {
 /* What was begun with a colour ends with this. */
 #define BGIT_PAINT_END "\033[m"
 
-typedef struct {
+typedef struct bgit_patch_options {
     int context;          /* lines of context; git's default is 3 */
     int inter_context;    /* extra unchanged lines that may join two hunks */
     int abbrev;           /* how much of an id the index line shows; -1 as
@@ -57,6 +57,13 @@ typedef struct {
     int headers_only;     /* -D: a removed file is named, not shown */
     int no_indent;        /* --no-indent-heuristic */
     const char *word_regex;                /* what a word is, or NULL */
+    /* Writes the change of a submodule, where not the two ids are wanted.
+       DIRT is what bgit_submodule_state says of its working tree. */
+    int (*submodule) (void *ctx, FILE *out, const bgit_diff_entry *entry,
+                      const struct bgit_patch_options *options, int dirt);
+    void *submodule_ctx;
+    int dirty;            /* the submodule being written has changes that no
+                             commit holds */
 } bgit_patch_options;
 
 /* Read one part of a "GIT binary patch" from the line TEXT points at, which says

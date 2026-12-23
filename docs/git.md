@@ -415,7 +415,14 @@ does not end in a newline says so. `-U<n>` and `--unified=<n>` set how many
 lines of context a hunk carries, three by default, and ask for the patch as
 git does — so `git diff -U0 --stat` gives the summary and the patch both.
 `--stat` scales its graph the way git does, to the width of the screen or
-eighty columns, less what `--graph` takes.
+eighty columns, less what `--graph` takes. `--output=<file>` writes all of it
+into a file, the messages of `git log` and `git show` as well.
+
+A submodule that changed is shown as the two ids it stood at. With
+`--submodule=log`, or `diff.submodule=log`, it is the subjects of the commits
+between them, and with `--submodule=diff` the patch its own repository gives,
+with what is changed there and not committed. Where its folder is empty the
+repository kept under `.git/modules` answers; Debian's says `(diff failed)` there.
 
 `--raw` writes a line for each file instead of a patch — the two modes,
 the two ids as far as they are abbreviated, and what happened to it, as

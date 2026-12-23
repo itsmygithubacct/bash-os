@@ -198,6 +198,23 @@ bgit_submodule_differs (const char *full_path, const bgit_index_entry *entry)
 }
 
 int
+bgit_submodule_state (const bgit_repo *repo, const char *path)
+{
+    int (*ignored) (const char *) = bgit_submodule_ignored;
+    int level = ignored ? ignored (path) : 0, changed = 0, untracked = 0;
+    char full[4200];
+    struct stat st;
+    if (level > 1 || !repo->work_tree || bgit_worktree_beyond_link (repo, path) ||
+        snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >= (int) sizeof full ||
+        lstat (full, &st) < 0 || !S_ISDIR (st.st_mode))
+        return 0;
+    bgit_submodule_ignored = NULL;
+    bgit_submodule_dirt (full, &changed, &untracked);
+    bgit_submodule_ignored = ignored;
+    return (changed ? 2 : 0) | (untracked && !level ? 1 : 0);
+}
+
+int
 bgit_worktree_matches (bgit_odb *odb, const char *full_path,
                        const bgit_index_entry *entry, const struct stat *st)
 {

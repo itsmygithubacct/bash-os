@@ -15,7 +15,7 @@
 static const char git_stash_usage[] =
     "git stash [push] [-k] [-S] [-u | -a] [-q] [-m <message>] "
     "[--pathspec-from-file=<file> [--pathspec-file-nul]] [--] [<path>...] | "
-    "save [-k] [-S] [-u | -a] [-q] [<message>] | list | "
+    "save [-k] [-S] [-u | -a] [-q] [<message>] | list [<log option>...] | "
     "show [-u | --only-untracked] [<diff option>...] [<stash>] | "
     "(pop | apply) [--index] [-q] [<stash>] | drop [-q] [<stash>] | clear | "
     "branch <name> [<stash>] | create [<message>] | "
@@ -950,8 +950,27 @@ git_stash_show (git_context *ctx, WORD_LIST *args)
 static int
 git_stash_list (git_context *ctx, WORD_LIST *args)
 {
-    /* What else git log could do here, it cannot do on a reflog yet. */
-    if (args) return git_usage (git_stash_usage);
+    if (args) {
+        /* The rest is what git log makes of the reflog. */
+        const char *words[64] = { "--format=%gd: %gs", "-g", "--first-parent" };
+        int n_words = 3;
+        char there[41];
+        if (bgit_ref_read (&ctx->repo, "refs/stash", there) != 0) return 0;
+        for (; args; args = args->next) {
+            const char *w = args->word->word;
+            if (n_words > 61) return git_usage (git_stash_usage);
+            /* A path has no place here: what follows is the stash. */
+            if (!strcmp (w, "--") && args->next) w = args->next->word->word;
+            if (*w != '-' && strcmp (args->word->word, w)) {
+                git_fatal ("bad revision '%s'", w);
+                return 1;
+            }
+            words[n_words++] = w;
+        }
+        words[n_words++] = "refs/stash";
+        words[n_words++] = "--";
+        return git_stash_run (ctx, git_cmd_log, words, n_words) ? 1 : 0;
+    }
     char **lines = NULL;
     size_t n = 0;
     if (bgit_reflog_lines (&ctx->repo, "refs/stash", &lines, &n) < 0) return 0;

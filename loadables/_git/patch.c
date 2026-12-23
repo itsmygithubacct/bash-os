@@ -445,7 +445,9 @@ bgit_patch_content (bgit_odb *odb, const bgit_repo *repo,
        names the commit it points at. */
     if ((side ? entry->new_mode : entry->old_mode) == 0160000) {
         char line[80];
-        int wrote = snprintf (line, sizeof line, "Subproject commit %s\n", sha);
+        int here = side ? options->new_from_worktree : options->old_from_worktree;
+        int wrote = snprintf (line, sizeof line, "Subproject commit %s%s\n", sha,
+                              here && options->dirty ? "-dirty" : "");
         if (wrote < 0 || wrote >= (int) sizeof line) return -1;
         *data = malloc ((size_t) wrote + 1);
         if (!*data) return -1;
@@ -879,7 +881,7 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     bgit_patch_header (holder ? holder : out, odb, entry, &whole, identical);
     if (holder) fclose (holder);
     if (must_show) bgit_patch_held (out, &held, held_len, options);
-    if (identical || (options->headers_only && entry->status == 'D')) {
+    if ((identical && !options->dirty) || (options->headers_only && entry->status == 'D')) {
         free (held);
         bgit_xdiff_release (&old_file);
         bgit_xdiff_release (&new_file);
@@ -1082,12 +1084,25 @@ bgit_patch_one (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         fprintf (out, "%s* Unmerged path %s\n", options->line_prefix, entry->path);
         return 0;
     }
+    bgit_patch_options module;
+    if (entry->status != 'T' &&
+        ((entry->status != 'A' && entry->old_mode == 0160000) ||
+         (entry->status != 'D' && entry->new_mode == 0160000))) {
+        int dirt = entry->status != 'A' && entry->status != 'D' &&
+                   (options->new_from_worktree || options->old_from_worktree)
+                   ? bgit_submodule_state (repo, entry->path) : 0;
+        if (options->submodule)
+            return options->submodule (options->submodule_ctx, out, entry, options, dirt);
+        module = *options;
+        module.dirty = dirt != 0;
+        options = &module;
+    }
     if (entry->status == 'T') {
         bgit_diff_entry removed = *entry, added = *entry;
         removed.status = 'D';
         added.status = 'A';
-        return bgit_patch_single (out, odb, repo, &removed, options, word) < 0 ||
-               bgit_patch_single (out, odb, repo, &added, options, word) < 0 ? -1 : 0;
+        return bgit_patch_one (out, odb, repo, &removed, options, word) < 0 ||
+               bgit_patch_one (out, odb, repo, &added, options, word) < 0 ? -1 : 0;
     }
     return bgit_patch_single (out, odb, repo, entry, options, word);
 }
