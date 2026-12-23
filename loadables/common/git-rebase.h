@@ -307,11 +307,15 @@ git_rebase_only_go (git_context *ctx, struct git_state *state,
     if (rc > 0) return 1;
     if (rc < 0 || git_index_store (ctx, state->index, state->n_index) < 0) return GIT_EXIT_FATAL;
     snprintf (message, sizeof message, "%s: checkout %s", git_action ("rebase"), plan->shown);
-    if (strncmp (plan->head_name, "refs/", 5))
-        return git_head_detach (ctx, state, plan->tip, message) < 0 ? GIT_EXIT_FATAL : 0;
+    if (strncmp (plan->head_name, "refs/", 5)) {
+        if (git_head_detach (ctx, state, plan->tip, message) < 0) return GIT_EXIT_FATAL;
+        git_post_checkout (ctx, state->have_head ? state->head : NULL, plan->tip, 1);
+        return 0;
+    }
     if (bgit_symref_write (&ctx->repo, "HEAD", plan->head_name, NULL) < 0) return GIT_EXIT_FATAL;
     bgit_reflog_append (&ctx->repo, "HEAD", state->have_head ? state->head : NULL, plan->tip,
                         message);
+    git_post_checkout (ctx, state->have_head ? state->head : NULL, plan->tip, 1);
     return 0;
 }
 

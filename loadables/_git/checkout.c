@@ -434,6 +434,103 @@ bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
     return bgit_checkout_file_in (NULL, odb, full_path, full_path, sha, mode);
 }
 
+/* ---- a submodule that gives way to a file ------------------------------ */
+
+/* Is there a repository in the folder FULL? With OWN only one whose git directory is
+   in there with it. 1 also when that cannot be told. */
+static int
+bgit_folder_has_repo (const char *full, int own, int deep)
+{
+    DIR *dir = deep > 64 ? NULL : opendir (full);
+    if (!dir) return 1;
+    int found = 0;
+    for (struct dirent *entry; !found && (errno = 0, entry = readdir (dir)); ) {
+        char inner[4096];
+        struct stat st;
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+        if (snprintf (inner, sizeof inner, "%s/%s", full, entry->d_name) >= (int) sizeof inner ||
+            lstat (inner, &st) < 0) found = 1;
+        else if (!strcmp (entry->d_name, ".git") && (!own || !S_ISREG (st.st_mode))) found = 1;
+        else if (S_ISDIR (st.st_mode)) found = bgit_folder_has_repo (inner, own, deep + 1);
+    }
+    if (errno) found = 1;
+    closedir (dir);
+    return found;
+}
+
+/* Does the folder FULL hold no more than the commit SHA of a submodule whose git
+   directory is elsewhere? Then nothing is lost with it. A file that is marked, so
+   that its changes are not seen, counts as something. */
+static int
+bgit_submodule_spent (const char *full, const char *sha)
+{
+    char link[4200], head[41];
+    struct stat st;
+    int changed = 0, untracked = 0, spent = 1;
+    snprintf (link, sizeof link, "%s/.git", full);
+    if (lstat (link, &st) < 0 || !S_ISREG (st.st_mode) || bgit_folder_has_repo (full, 1, 0) ||
+        bgit_submodule_head (full, head) < 0 || strcmp (head, sha) ||
+        bgit_submodule_dirt (full, &changed, &untracked) < 0 || changed || untracked)
+        return 0;
+    bgit_repo repo;
+    bgit_index_entry *index = NULL;
+    size_t n = 0;
+    if (bgit_repo_open (full, &repo) < 0) return 0;
+    if (snprintf (link, sizeof link, "%s/index", repo.git_dir) >= (int) sizeof link ||
+        bgit_index_read (link, &index, &n) < 0) spent = 0;
+    for (size_t i = 0; i < n && spent; i++)
+        spent = !(index[i].flags & 0x8000) && !(index[i].flags2 & BGIT_SKIP_WORKTREE);
+    if (index) bgit_index_free_entries (index, n);
+    bgit_repo_release (&repo);
+    return spent;
+}
+
+/* The submodules that were looked at and may go, with the commit each is at. */
+static struct { char *full, sha[41]; } *bgit_yielding;
+static size_t bgit_n_yielding;
+
+/* May the submodule ENTRY, in the folder FULL, give way to a file? */
+static int
+bgit_submodule_yields (const char *full, const bgit_index_entry *entry)
+{
+    char sha[41];
+    if (!entry || entry->mode != 0160000) return 0;
+    bgit_sha_to_hex (entry->sha, sha);
+    if (!bgit_submodule_spent (full, sha)) return 0;
+    void *more = realloc (bgit_yielding, (bgit_n_yielding + 1) * sizeof *bgit_yielding);
+    if (!more) return 0;
+    bgit_yielding = more;
+    if (!(bgit_yielding[bgit_n_yielding].full = strdup (full))) return 0;
+    strcpy (bgit_yielding[bgit_n_yielding++].sha, sha);
+    return 1;
+}
+
+static void
+bgit_folder_remove (const char *full)
+{
+    char inner[4096];
+    const char *name;
+    struct stat st;
+    DIR *dir = opendir (full);
+    for (struct dirent *entry; dir && (entry = readdir (dir)); ) {
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
+            snprintf (inner, sizeof inner, "%s/%s", full, entry->d_name) >= (int) sizeof inner ||
+            lstat (inner, &st) < 0)
+            continue;
+        int parent;
+        if (S_ISDIR (st.st_mode)) bgit_folder_remove (inner);
+        else if ((parent = bgit_worktree_parent (inner, 0, &name)) >= 0) {
+            unlinkat (parent, name, 0);
+            close (parent);
+        }
+    }
+    if (dir) closedir (dir);
+    int parent = bgit_worktree_parent (full, 0, &name);
+    if (parent < 0) return;
+    unlinkat (parent, name, AT_REMOVEDIR);
+    close (parent);
+}
+
 /* Take a directory out of the way of a file. Whoever asks has made sure that
    what is left in it may go; another repository in it stays all the same. */
 void
@@ -442,9 +539,16 @@ bgit_checkout_clear_dir (const char *full)
     char inner[4096];
     const char *name;
     struct stat st;
-    if (snprintf (inner, sizeof inner, "%s/.git", full) >= (int) sizeof inner ||
-        lstat (inner, &st) == 0)
+    if (snprintf (inner, sizeof inner, "%s/.git", full) >= (int) sizeof inner) return;
+    if (lstat (inner, &st) == 0) {
+        /* Looked at once more: somebody may have been in there since. */
+        for (size_t i = 0; i < bgit_n_yielding; i++)
+            if (!strcmp (bgit_yielding[i].full, full)) {
+                if (bgit_submodule_spent (full, bgit_yielding[i].sha)) bgit_folder_remove (full);
+                break;
+            }
         return;
+    }
     DIR *dir = opendir (full);
     struct dirent *entry;
     while (dir && (entry = readdir (dir)) != NULL) {
@@ -680,7 +784,8 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
     }
     if (lstat (full, &st) < 0) return 0;
     if (S_ISDIR (st.st_mode))
-        return !module && bgit_dir_untracked (repo, ignore, path, index, n)
+        return !module && bgit_dir_untracked (repo, ignore, path, index, n) &&
+               !bgit_submodule_yields (full, bgit_entry_search (index, n, path))
                ? bgit_lost_add (&lost->directories, path) : 0;
     /* The same for PATH itself, unless a submodule stays one: then the file stays. */
     const bgit_index_entry *known = bgit_entry_search (index, n, path);
@@ -1121,6 +1226,33 @@ bgit_checkout_reset (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     return bgit_checkout_carry (repo, odb, NULL, tree, index, n, 1, lost);
 }
 
+/* A repository is never taken away for a file, not even by what throws changes
+   away, unless it is a submodule in INDEX and all in it is kept elsewhere. TO are
+   the entries to be written, but for those in LEAVE. Says which are in the way, before
+   anything is written; returns -1 if there are any. */
+static int
+bgit_checkout_repos (const bgit_repo *repo, const bgit_index_entry *to, size_t n_to,
+                     const char *leave, const bgit_index_entry *index, size_t n)
+{
+    int found = 0;
+    for (size_t i = 0; i < n_to; i++) {
+        char full[4096];
+        struct stat st;
+        if (leave[i] || to[i].mode == 0160000 ||
+            snprintf (full, sizeof full, "%s/%s", repo->work_tree, to[i].path) >= (int) sizeof full ||
+            lstat (full, &st) < 0 || !S_ISDIR (st.st_mode) || !bgit_folder_has_repo (full, 0, 0) ||
+            bgit_submodule_yields (full, bgit_entry_search (index, n, to[i].path)))
+            continue;
+        fflush (stdout);
+        if (!found++)
+            fprintf (stderr, "error: Updating the following directories would lose "
+                             "untracked files in them:\n");
+        fprintf (stderr, "\t%s\n", to[i].path);
+    }
+    if (found) fprintf (stderr, "\nAborting\n");
+    return found ? -1 : 0;
+}
+
 int
 bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     bgit_index_entry **index, size_t *n)
@@ -1173,7 +1305,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         if (!bgit_checkout_there (odb, target[i].path, target[i].sha, target[i].mode))
             missing = 1;
     }
-    if (!whole || missing) {
+    if (!whole || missing || bgit_checkout_repos (repo, target, n_target, right, *index, *n) < 0) {
         free (right);
         free (write);
         bgit_index_free_entries (target, n_target);
@@ -1366,6 +1498,22 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         bgit_index_free_entries (source, n_source);
         free (passed);
         return -2;
+    }
+
+    if (to_worktree) {
+        char *leave = malloc (n_from + 1);
+        for (size_t i = 0; leave && i < n_from; i++) {
+            leave[i] = 1;
+            for (size_t p = 0; p < n_paths && leave[i] && !passed[i]; p++)
+                leave[i] = !bgit_specs_name (from[i].path, paths, n_paths, p);
+        }
+        int bad = !leave || bgit_checkout_repos (repo, from, n_from, leave, *index, *n) < 0;
+        free (leave);
+        if (bad) {
+            bgit_index_free_entries (source, n_source);
+            free (passed);
+            return -1;
+        }
     }
 
     /* git restore: a file the tree does not have is not to be there. */

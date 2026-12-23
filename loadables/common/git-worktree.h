@@ -307,6 +307,27 @@ git_worktree_sparse (git_context *ctx, const char *admin)
     }
 }
 
+/* The hook in the new checkout PATH, which finds the repository by itself. */
+static int
+git_worktree_made (git_context *ctx, const char *path, const char *commit)
+{
+    git_context there = *ctx;
+    char own[4200];
+    snprintf (own, sizeof own, "%s/.git", path);
+    there.repo.work_tree = (char *) path;
+    there.repo.git_dir = own;
+    *there.prefix = '\0';
+    char hook[8192], full[12400];
+    if (git_hook_path (ctx, "post-checkout", hook, sizeof hook, full, sizeof full) < 0) return 1;
+    full[strlen (full) - strlen ("/post-checkout")] = '\0';
+    git_child_variable ("GIT_DIR", NULL);
+    git_child_variable ("GIT_WORK_TREE", NULL);
+    git_hooks_from = full;
+    int status = git_post_checkout (&there, NULL, commit, 1);
+    git_hooks_from = NULL;
+    return status;
+}
+
 static int
 git_worktree_make (git_context *ctx, const char *where, const struct git_worktree_new *want)
 {
@@ -439,7 +460,7 @@ git_worktree_make (git_context *ctx, const char *where, const struct git_worktre
         snprintf (text, sizeof text, "%s/locked", admin);
         unlink (text);
     }
-    return 0;
+    return want->orphan || !want->checkout ? 0 : git_worktree_made (ctx, path, want->commit);
 }
 
 static int

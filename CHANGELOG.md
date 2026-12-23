@@ -27,6 +27,15 @@ All notable changes to bash-os are recorded here. Versions follow
 - `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
 - `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.
+- `git checkout -b NAME` and `git switch -c NAME` work before the first commit. They said that `HEAD` is not a commit.
+- `git rebase` runs the hooks `pre-rebase`, `post-checkout`, `prepare-commit-msg`, `pre-commit`, `commit-msg`, `post-commit` and `post-rewrite`, and stops where one refuses. `--no-verify` leaves out `pre-rebase`.
+- `git rebase -i` asks for the message of a run of `squash` and `fixup` once, at its end.
+- `git fetch`, `pull`, `push` and `ls-remote` without a name take the only remote there is when it is not called `origin`.
+- A subject over two lines is written on one in what `git rebase` says, and only its first line goes into the reflog, the marks of a conflict and the title of a revert, as in Git.
+- `git update-index` takes every `--cacheinfo` it is given and a path with a comma in it. It took the first alone and said nothing, and cut the path at the comma.
+- A submodule gives way to a file in `git checkout`, `switch`, `merge`, `rebase`, `cherry-pick`, `reset` and `restore` when it holds nothing of its own. With changes, files or commits that are nowhere else it stays and the command stops before it writes anything, also with `-f` and `--hard`; Git takes them away.
+- `git merge` tells its hooks what is merged in `GIT_REFLOG_ACTION`, and `git merge --squash` runs `post-merge` also after a conflict.
+- `git checkout`, `switch`, `restore`, `worktree add`, `clone`, `bisect` and `submodule` run the hook `post-checkout`. Every hook gets the settings of `-c`, and `GIT_DIR` in a linked worktree or a submodule.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
