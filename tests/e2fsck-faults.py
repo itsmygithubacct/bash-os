@@ -210,6 +210,24 @@ def main():
                     good = moved != held and now[moved * 1024:moved * 1024 + 1024] == bytes(1024) and word(now, inode(large, 40 + 12)) == word(whole, inode(large, 40 + 12))
                 check(f'{options}: {name} unreadable', refused and code == status and good, f'status {code}, {refused} reads refused\n{said}')
 
+    # 6. inode 7 is made anew: no file loses a block for it, whatever the bitmap says
+    held = word(whole, inode(large, 40))
+    for name in ('its map is gone, the bitmap calls a file free', 'its map is a block of a file', 'a file has a block kept for descriptors'):
+        now = bytearray(whole)
+        struct.pack_into('<I', now, inode(7, 40 + 52), held if 'its map is a' in name else 0)
+        if 'bitmap' in name:
+            for n in range(held, held + 12):
+                now[word(whole, 2048) * 1024 + (n - 1) // 8] &= ~(1 << (n - 1) % 8)
+        if 'kept' in name:
+            now[5 * 1024:6 * 1024] = now[held * 1024:held * 1024 + 1024]
+            struct.pack_into('<I', now, inode(large, 40), 5)
+        write('p', now)
+        code, said = run('e2fsck -fy', 'p')
+        now = read('p')
+        parts = [word(now, inode(large, 40 + 4 * i)) for i in range(12)]
+        good = b''.join(now[n * 1024:n * 1024 + 1024] for n in parts) == read('t/large')[:12288]
+        check(f'the resize inode: {name}', code == 1 and good and run('e2fsck -fn', 'p')[0] == 0, f'status {code}\n{said}')
+
     # 2. and 3. the path leads to another image while a question waits
     broken = bytearray(whole)
     struct.pack_into('<H', broken, inode(large, 26), 7)

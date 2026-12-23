@@ -364,6 +364,10 @@ ck_place (uint64_t block)
 
 static uint32_t ck_claiming;            /* the inode in work */
 static int ck_resize_bad;               /* what inode 7 says of blocks is not to be believed */
+static int ck_resize_anew;              /* and it is made anew when all claims are known */
+static void ck_resize_blocks (void (*see) (uint64_t at));
+static void ck_resize_share (uint64_t at);
+static void ck_resize_claim (uint64_t at);
 
 static void
 ck_claim (uint64_t block)
@@ -2221,6 +2225,13 @@ ck_one_inode (uint32_t number, unsigned char *inode)
                  || (ck_fs.ro_compat & FR_PROJECT && number == xf_g32 (ck_fs.sb + SB_PROJECT_QUOTA));
 
     ck_claiming = number;
+    if (number == 7 && ck_resize_anew)
+    {
+        ck_set (ck_inodes, 7, 1);
+        ck_said[7] = 1;
+        ck_resize_blocks (ck_resize_claim);
+        return;
+    }
     mode = xf_g16 (inode) & 0170000;
     if (xf_g32 (inode + 20) && xf_g32 (inode + 20) < ck_fs.inodes)
     {   /* no time, but the number of the next one in the list of deleted files */
@@ -3358,9 +3369,11 @@ ck_shared (void)
 
         if (!ck_get (ck_inodes, i) || xf_inode (x, i, inode) || (i == 7 && ck_resize_bad))
             continue;
-        if (xg_mapped (x, inode))
+        if (i == 7 && ck_resize_anew)
+            ck_resize_blocks (ck_resize_share);
+        else if (xg_mapped (x, inode))
             xg_walk (x, inode, ck_claim_run, &i);
-        file = ck_ea_block (inode);
+        file = i == 7 && ck_resize_anew ? 0 : ck_ea_block (inode);
         if (file && ck_find_ea (file))
             ck_claim_add (i, file, 1);
         else if (file && !ck_in_heads (file))
@@ -4184,16 +4197,65 @@ ck_resize_inode (void)
         }
     ck_resize_bad = !good;
     if (!good && ck_ask (0, &ck_recreate, "Resize inode not valid.  ") && !ck_no)
-    {
+    {   /* not yet: the bitmap can call a block free that a file has */
         ck_resize_bad = 0;
-        if (ck_place (dind) && !ck_in_heads (dind))
-            xw_mark (&ck_w, dind, 0);
-        xw_make_resize (&ck_w);
+        ck_resize_anew = 1;
     }
 out:
     free (inode);
     free (top);
     free (part);
+}
+
+/* The blocks that a new inode 7 is going to have; SEE gets each of them. */
+static void
+ck_resize_blocks (void (*see) (uint64_t at))
+{
+    struct xf *x = &ck_fs;
+    uint32_t reserved = xf_g16 (x->sb + SB_RESERVED_GDT);
+    uint64_t first = x->first + (uint64_t) (x->first == 0 && x->bs == 1024) + 1 + x->desc_blocks;
+
+    for (uint32_t g = 0; g < x->groups; g++)
+        for (uint32_t i = 0; i < reserved && (g == 0 || xf_has_super (x, g)); i++)
+            if (ck_place (first + i + (uint64_t) g * x->group_blocks))
+                see (first + i + (uint64_t) g * x->group_blocks);
+}
+
+static void
+ck_resize_claim (uint64_t at)
+{
+    ck_claim (at);
+}
+
+static void
+ck_resize_share (uint64_t at)
+{
+    ck_claim_add (7, at, 0);
+}
+
+/* All claims are known, and whoever had one of its blocks has a copy. */
+static void
+ck_resize_make (void)
+{
+    struct xf *x = &ck_fs;
+    unsigned char *inode;
+    uint64_t dind;
+
+    if (!ck_resize_anew || ck_failed)
+        return;
+    inode = xf_alloc (x->inode_size);
+    dind = xf_inode (x, 7, inode) ? 0 : xf_g32 (inode + 40 + 13 * 4);
+    free (inode);
+    if (ck_place (dind) && !ck_get (ck_used, ck_cluster (dind)))
+        xw_mark (&ck_w, dind, 0);       /* its old one, which nobody else has */
+    ck_w.resize_at = ck_room (x->first + 2 + xf_g16 (x->sb + SB_RESERVED_GDT) + x->desc_blocks + x->table_blocks, 1);
+    if (ck_w.resize_at == 0)
+    {
+        printf ("%s: There is no free block for the resize inode. Make room in the filesystem, or make it larger, and check it again.\n", ck_device);
+        ck_invalid = 1;
+        ck_aborted ();
+    }
+    xw_make_resize (&ck_w);
 }
 
 /* What is left of the list of orphans leads nowhere. */
@@ -4255,6 +4317,7 @@ ck_pass_1 (void)
     ck_orphans_left ();
     ck_attribute_counts ();
     ck_shared ();
+    ck_resize_make ();
     if (!ck_get (ck_dirs, 2))
     {
         printf ("Root inode not allocated.\n");
