@@ -59,7 +59,7 @@ bgit_line_hash (const char *line, size_t len)
 int
 bgit_xdiff_load (bgit_xdiff_file *file, const char *text, size_t len)
 {
-    if (memchr (text, '\0', len > 8000 ? 8000 : len)) {
+    if (len && memchr (text, 0, len > 8000 ? 8000 : len)) {
         memset (file, 0, sizeof *file);
         file->text = text;
         file->len = len;

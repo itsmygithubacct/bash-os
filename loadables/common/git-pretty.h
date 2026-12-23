@@ -293,6 +293,7 @@ git_color_read (const char *s, size_t len, struct git_text *out)
 static int
 git_color_wanted (git_context *ctx)
 {
+    if (git_paint_decided) return git_painting;
     const char *value = bgit_config_get (&ctx->cfg, "color.diff");
     if (!value) value = bgit_config_get (&ctx->cfg, "color.ui");
     if (value && !strcasecmp (value, "always")) return 1;
@@ -503,6 +504,7 @@ struct git_expand {
     const struct git_commit *commit;
     const struct git_date_format *date;
     int full, abbrev, color;
+    int automatic;                      /* %C(auto): names and ids in their colours */
     int pad, pad_to, pad_width, cut;    /* waiting for the next placeholder */
     size_t wrap_from;                   /* what %w() applies to, and how */
     int wrap_width, wrap_first, wrap_rest;
@@ -553,6 +555,7 @@ git_expand_color (struct git_expand *x, struct git_text *out, const char *p)
     if (p[1] != '(') {
         for (int i = 0; names[i]; i++)
             if (!strncmp (p + 1, names[i], strlen (names[i]))) {
+                x->automatic = 0;
                 if (x->color) git_color_read (names[i], strlen (names[i]), out);
                 return 1 + strlen (names[i]);
             }
@@ -562,7 +565,11 @@ git_expand_color (struct git_expand *x, struct git_text *out, const char *p)
     if (!end) return 0;
     size_t whole = (size_t) (end - p) + 1;
     int color = x->color;
-    if (!strncmp (start, "auto)", 5)) return whole;
+    x->automatic = !strncmp (start, "auto)", 5) && color && git_painting;
+    if (!strncmp (start, "auto)", 5)) {
+        if (color && out->n) git_text_put (out, "\033[m");
+        return whole;
+    }
     if (!strncmp (start, "auto,", 5)) start += 5;
     else if (!strncmp (start, "always,", 7)) { start += 7; color = 1; }
     if (!color) return whole;
@@ -605,9 +612,11 @@ git_expand_decorate (struct git_expand *x, struct git_text *out, const char *p)
         git_trailer_text (s, (size_t) (stop - s), part[which], sizeof part[0]);
         s = stop < end ? stop + 1 : end;
     }
-    const char *names_here = git_decorations_all (x->ctx, x->commit->id, x->full, part[2],
-                                                  part[3], part[4]);
-    if (*names_here) git_text_printf (out, "%s%s%s", part[0], names_here, part[1]);
+    const struct git_decoration_words words = { part[0], part[1], part[2], part[3],
+                                                part[4], !x->automatic };
+    char *names_here = git_decorations (x->ctx, x->commit->id, x->full, &words);
+    git_text_put (out, names_here);
+    free (names_here);
     return (size_t) (end - p) + 1;
 }
 
@@ -776,10 +785,11 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
             return (size_t) (end - p) + 1;
         }
         return 0;
-    case 'H': git_text_put (out, commit->id); return 1;
+    case 'H':
     case 'h':
-        git_abbrev (ctx, commit->id, x->abbrev, buffer, 41);
-        git_text_put (out, buffer);
+        if (*p == 'H') snprintf (buffer, sizeof buffer, "%s", commit->id);
+        else git_abbrev (ctx, commit->id, x->abbrev, buffer, 41);
+        git_text_put (out, x->automatic ? git_painted (PAINT_COMMIT, buffer) : buffer);
         return 1;
     case 'T': git_text_put (out, commit->tree); return 1;
     case 't':
@@ -850,12 +860,14 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
         return 1;
     case 'd':
     case 'D':
-        /* What names point here, the way git decorates a log line. */
-        {
-            const char *names = git_decorations_all (ctx, commit->id, x->full, ", ", " -> ",
-                                                     "tag: ");
-            if (*names) git_text_printf (out, *p == 'd' ? " (%s)" : "%s", names);
-        }
+    {   /* What names point here, the way git decorates a log line. */
+        const struct git_decoration_words words = { *p == 'd' ? " (" : "",
+                                                    *p == 'd' ? ")" : "", ", ", " -> ",
+                                                    "tag: ", !x->automatic };
+        char *names_here = git_decorations (ctx, commit->id, x->full, &words);
+        git_text_put (out, names_here);
+        free (names_here);
+    }
         return 1;
     case 'N': {
         char *text = NULL;
@@ -1213,6 +1225,8 @@ git_pretty_person (struct git_text *out, const char *label, const char *name,
 /* What `log --graph` puts at the start of a line under a commit, and
    whether the message last written stopped short of a line end. */
 static const char *git_graph_margin;
+/* The parent a merge is being shown against, where that has to be said. */
+static const char *git_from_parent;
 static int git_message_unended;
 
 /* One commit as `git log` and `git show` print it: the header, the message,
@@ -1249,17 +1263,28 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
     } else {
         /* What the commit is decorated with: the one-line summary and the
            header line both carry it. */
-        const char *decoration = "";
+        static const struct git_decoration_words words = { " (", ")", ", ", " -> ",
+                                                           "tag: ", 0 };
         char id[41];
-        if (decorate != GIT_DECORATE_NO)
-            decoration = git_decorations_all (ctx, commit->id, decorate == GIT_DECORATE_FULL,
-                                              ", ", " -> ", "tag: ");
         if (pretty->abbrev_commit)
             git_abbrev (ctx, commit->id, pretty->abbrev, id, sizeof id);
         else memcpy (id, commit->id, sizeof id);
         int oneline = pretty->kind == GIT_PRETTY_ONELINE;
-        fprintf (out, *decoration ? "%s%s (%s)" : "%s%s", oneline ? "" : "commit ",
-                 id, decoration);
+        fprintf (out, "%s%s%s", git_paint (PAINT_COMMIT), oneline ? "" : "commit ",
+                 id);
+        if (git_from_parent) {
+            if (pretty->abbrev_commit)
+                git_abbrev (ctx, git_from_parent, pretty->abbrev, id, sizeof id);
+            else memcpy (id, git_from_parent, sizeof id);
+            fprintf (out, " (from %s)", id);
+        }
+        fputs (git_unpaint (PAINT_COMMIT), out);
+        if (decorate != GIT_DECORATE_NO) {
+            char *names = git_decorations (ctx, commit->id,
+                                           decorate == GIT_DECORATE_FULL, &words);
+            fputs (names, out);
+            free (names);
+        }
         fputc (oneline ? ' ' : '\n', out);
         if (show_signature) git_show_commit_signature (ctx, out, commit->id);
         if (oneline) {
@@ -1329,7 +1354,8 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
             snprintf (margin, sizeof margin, "%s%s", git_graph_margin, separator);
             separator = margin;
         }
-        git_commit_diff (ctx, out, commit, diff, paths, n_paths, separator);
+        git_commit_diff (ctx, out, commit, diff, paths, n_paths, separator,
+                         git_pretty_is_silent (pretty));
     }
 }
 

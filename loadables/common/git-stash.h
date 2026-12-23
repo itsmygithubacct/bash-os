@@ -893,6 +893,7 @@ git_stash_show (git_context *ctx, WORD_LIST *args)
     if (rc || bgit_diff_trees (&ctx->odb, untracked == 2 ? NULL : base, tree, &changes, &n) < 0)
         status = GIT_EXIT_FATAL;
     else {
+        git_find_renames (ctx, &format, &changes, &n, 0);
         git_diff_emit (ctx, stdout, &format, changes, n, 0, "");
         if (format.exit_code && n) status = 1;
     }

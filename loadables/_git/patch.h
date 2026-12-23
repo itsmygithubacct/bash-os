@@ -17,6 +17,7 @@
 #include "diff.h"
 #include "odb.h"
 #include "repo.h"
+#include "xdiff.h"
 
 enum {
     BGIT_DIFF_ALGORITHM_DEFAULT,
@@ -24,6 +25,17 @@ enum {
     BGIT_DIFF_ALGORITHM_PATIENCE,
     BGIT_DIFF_ALGORITHM_HISTOGRAM
 };
+
+/* The colours of a patch, each the escape that begins it, or an empty string.
+   What was begun ends with the plain reset. */
+typedef struct {
+    const char *meta, *frag, *func, *old, *fresh, *context, *space;
+    int show_space;       /* the kinds of line whose stray white space is
+                             marked: 1 for added, 2 removed, 4 unchanged */
+} bgit_patch_paint;
+
+/* What was begun with a colour ends with this. */
+#define BGIT_PAINT_END "\033[m"
 
 typedef struct {
     int context;          /* lines of context; git's default is 3 */
@@ -38,11 +50,28 @@ typedef struct {
     int function_context; /* -W: a hunk covers the definition it sits in */
     int ignore_blank_lines;/* a run of blank lines on its own says nothing */
     int algorithm;       /* one of BGIT_DIFF_ALGORITHM_* */
+    const bgit_patch_paint *paint;         /* NULL for no colours at all */
+    int old_from_worktree;/* the old side is the file on disk: -R */
+    int text;             /* -a: nothing is taken for binary */
+    int binary;           /* --binary: a patch that holds such a change */
+    int headers_only;     /* -D: a removed file is named, not shown */
+    int no_indent;        /* --no-indent-heuristic */
+    const char *word_regex;                /* what a word is, or NULL */
 } bgit_patch_options;
 
-/* A rename in one name, with what both have in common said once:
-   dir/{old => new}/file. */
-const char *bgit_rename_name (const char *from, const char *to, char *out,
+/* Split one side of a change into lines, as the options have it. */
+int bgit_patch_load (bgit_xdiff_file *file, const char *text, size_t len,
+                     const bgit_patch_options *options);
+
+/* A line with its sign, coloured as the options say; WHICH is a bit of
+   show_space. BLANK_END is set for a blank line added at the end of a file.
+   No line end is written. */
+void bgit_paint_line (FILE *out, const bgit_patch_paint *paint, int which,
+                      char sign, const char *line, size_t len, int blank_end);
+
+/* A path's old and new name in one, as a stat has it: what the two have in
+   common stands once, as in "dir/{old => new}/file". */
+const char *bgit_rename_name (const char *from, const char *to, char *buf,
                               size_t size);
 
 void bgit_patch_options_init (bgit_patch_options *options);
@@ -84,13 +113,16 @@ typedef struct {
     int name_width;    /* the column the paths sit in */
     int graph_width;   /* the column of + and - marks */
     int count;         /* how many files to show, the rest as " ..." */
+    int compact;       /* --compact-summary: what came, went or changed its
+                          mode is marked beside its name */
+    const bgit_patch_paint *paint;
 } bgit_diffstat_layout;
 
 void bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats,
                           size_t n, const char *line_prefix,
                           const bgit_diffstat_layout *layout);
 void bgit_numstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
-                         int zero);
+                         const char *line_prefix, int zero);
 void bgit_shortstat_write (FILE *out, const bgit_diffstat_entry *stats,
                            size_t n, const char *line_prefix);
 /* " 2 files changed, 3 insertions(+), 1 deletion(-)" */

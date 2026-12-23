@@ -40,17 +40,28 @@ git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat[=<width>[,<name>[,<count>]]]] [--numstat]
                  [--shortstat] [--summary]
                  [--name-only] [--name-status] [-s] [-U<n>] [--cached]
-                 [-R] [--no-prefix] [-w] [-b] [--ignore-space-at-eol]
+                 [-R] [--no-prefix] [--src-prefix=<text>]
+                 [--dst-prefix=<text>] [--line-prefix=<text>]
+                 [--color[=<when>] | --no-color] [--color-words[=<regex>]]
+                 [--word-diff-regex=<regex>] [--ws-error-highlight=<kinds>]
+                 [-a | --text] [--binary] [--full-index] [-M[<n>]] [-C[<n>]]
+                 [--find-copies-harder] [-l<n>] [-D | --irreversible-delete]
+                 [--compact-summary] [--dirstat[=<how>]] [-X[<how>]]
+                 [--cumulative] [--patch-with-stat] [--patch-with-raw]
+                 [-c | --cc] [--base | --ours | --theirs] [--merge-base]
+                 [-w] [-b] [--ignore-space-at-eol]
                  [--ignore-cr-at-eol] [--ignore-blank-lines] [-W]
                  [--inter-hunk-context=<n>] [--ignore-submodules[=<when>]]
                  [--check] [--exit-code] [--quiet] [-z]
                  [--relative[=<path>] | --no-relative]
                  [--stat-width=<n>] [--stat-name-width=<n>]
                  [--stat-graph-width=<n>] [--stat-count=<n>]
-                 [<commit> [<commit>]] [-- <path>...]
+                 [<commit>... | <commit>..<commit> | <commit>...<commit>]
+                 [-- <path>...]
 git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [-n <number>] [--skip=<n>] [--reverse] [--first-parent]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
+                 [--clear-decorations]
                  [--show-signature] [--grep=<pattern>] [--author=<pattern>]
                  [--committer=<pattern>] [-i] [-E] [-F] [--invert-grep]
                  [--all-match] [--merges | --no-merges]
@@ -61,6 +72,7 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [<revision>...] [[--] <path>...]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
+                 [--clear-decorations]
                  [--show-signature] [--inter-hunk-context=<n>] [<object>...]
 git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
@@ -552,7 +564,30 @@ counted.
 
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
-those letters off. `git reflog` takes a `--format=` of its own, where
+those letters off.
+
+`--color` shows a patch, a stat or a commit's header in git's colours, `auto`
+only on a terminal, and the `color.diff.<slot>` and `color.decorate.<slot>`
+settings change them. Space at the end of a new line, or before a tab, stands
+out as `--ws-error-highlight` says. `--color-words` and `--word-diff=color`
+mark words. `-a` reads every file as text, `--binary` writes a patch that `git
+apply` can put a binary file back with, and `-C` finds copies as well as
+renames, with `--find-copies-harder` among all files. `--compact-summary` puts
+new, gone and mode changes into the stat, and `--dirstat` gives each folder its
+share of the change; that share can be a tenth of a percent beside git's.
+
+`git diff` during a merge with conflicts shows the files that are not merged
+against both sides at once, dense (`--cc`) or whole (`-c`), or against one side
+with `--base`, `--ours` and `--theirs`. `git show` does the same for a merge,
+and `git log` when asked: `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=` with
+every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
+`--merge-base`, two blobs, and one commit against several.
+
+Not there: `-B`, `-O`, `--output`, `--output-indicator-*`, `--color-moved`,
+`--submodule`, `--anchored`, `--ext-diff`, `--textconv`, `--no-index`, and a
+blob against a file. They are refused, not passed over.
+
+`git reflog` takes a `--format=` of its own, where
 `%gd` is the entry's name and `%gs` what it says, and the commit's own
 placeholders stand beside them. `git count-objects` counts what the store
 holds: the loose objects and what they take up on disk, and with `-v` the
@@ -1066,8 +1101,8 @@ letters name, or leaves out those in small letters.
 
 `git diff-tree`, `git diff-index` and `git diff-files` are the comparisons
 `git diff` makes, told with the modes and ids in full for a script to read.
-`diff-tree` does not go into directories without `-r`. A combined diff of a
-merge (`-c`, `--cc`) is not there.
+`diff-tree` does not go into directories without `-r`. All three take `-c` and
+`--cc` for merges.
 
 `git cherry` says which of one branch's commits another already has, by the
 name of the change rather than the name of the commit: a patch id, which is
