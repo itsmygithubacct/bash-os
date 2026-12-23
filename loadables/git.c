@@ -24107,6 +24107,9 @@ git_http_moved (git_conn *conn, const char *url)
     return 1;
 }
 
+/* Whether the command is to say only what is wrong. */
+static int git_far_quiet;
+
 /* Ask, and if the far end wants a name and secret, find one and ask
    again. The first ask carries none, not even one from the address: a far end
    that wants none does not get to see it. */
@@ -24133,7 +24136,7 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         int more = git_http_moved (conn, url);
         if (more < 0) rc = -1;
         if (more > 0 || (moved && !rc))
-            fprintf (stderr, "warning: redirecting to %s/\n", conn->url);
+            if (!git_far_quiet) fprintf (stderr, "warning: redirecting to %s/\n", conn->url);
     }
     free (again);
     if (rc != 401) return rc;
@@ -25377,6 +25380,7 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
     if (!named && !quiet) fprintf (stderr, "From %s\n", where);
 
     git_conn conn;
+    git_far_quiet = quiet;
     if (git_far_end_open (&conn, ctx, where, program, 0) < 0) return GIT_EXIT_FATAL;
     int status = 0;
 
@@ -25901,6 +25905,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     /* The far end is asked over the protocol, the way git asks it, even
        when it is a directory on this machine. */
     git_conn conn;
+    git_far_quiet = quiet;
     if (git_far_end_open (&conn, ctx, url, program, 1) < 0) return GIT_EXIT_FATAL;
 
     const char *prefixes[34 * GIT_REF_PLACES + 1];
@@ -26602,6 +26607,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
                               : "Cloning into '%s'...\n", target);
     git_conn conn;
+    git_far_quiet = quiet;
     int opened = git_far_end_open (&conn, ctx, instead ? instead : absolute, NULL, 1);
     free (instead);
     if (opened < 0) return GIT_EXIT_FATAL;
