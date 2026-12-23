@@ -22,7 +22,7 @@
    FREE (command_line);
    dispose_words (words);
    if (builtin)
-@@ -5079,6 +5085,280 @@
+@@ -5079,6 +5085,283 @@
    return (r);
  }
  
@@ -103,6 +103,9 @@
 +    WORD_LIST *w;
 +    int found = 0, first_only;
 +
++    /* curl --help takes the name of a group of options. */
++    if (strcmp (name, "curl") == 0 && args->next)
++      return -1;
 +    first_only = getenv ("POSIXLY_CORRECT") != 0
 +                 || strcmp (name, "env") == 0 || strcmp (name, "nice") == 0
 +                 || strcmp (name, "nohup") == 0 || strcmp (name, "timeout") == 0
@@ -303,7 +306,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5473,17 @@
+@@ -5193,7 +5476,17 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;

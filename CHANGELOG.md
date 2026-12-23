@@ -166,6 +166,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `mkswap` can make the swap file itself (`--file`, `--size`), takes `--offset`, `--endianness`, `--check` and `--lock`, and warns about holes and file modes.
 - `hwclock` has `--get`, `--set`, `--predict`, `--systz`, `--verbose` and `--test`. `lsattr` has `-l`, `-p` and `-v`, `chattr` `-V`, `-f`, `-p` and `-v`, `killall` `-i` and `-n`, `uuencode` `-e` and `uudecode` `-c`. `fincore` has `--json` and all of util-linux's columns. `tput` takes several capabilities in one run.
 - The standalone `tar` reads and writes bzip2 archives. `dd` has `iseek=` and `oseek=`. `cal`, `bc`, `jq` and others gained the options and functions Debian has.
+- `curl` knows every option of curl 8.14: SOCKS proxies and tunnels, Digest logins, multipart forms with nested parts,
+  `--next`, `.curlrc`, `--variable`, `--output-dir`, `-J`, `--etag-save`, uploads from a pipe, time and size limits,
+  and all variables of `-w` with `%{json}`. Options that would change what is sent or trusted and are not supported,
+  such as `--hsts`, `--ntlm` or `--aws-sigv4`, end with status 4 instead of being passed over.
+- `curl` has `--cert`, `--key`, `--capath`, `--tlsv1.2`, `--tlsv1.3` and `--tls-max` for HTTPS, and `crypto tls connect`
+  has `--cert`, `--key`, `--ca-path`, `--min-tls` and `--max-tls`. Private keys with a password are not supported.
 
 ### Changed behaviour
 
@@ -196,6 +202,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
 - `curl` takes a URL without `http://`, with a login (`http://user:password@host/`), an IPv6 address, a query
   behind the host or a `#part`, removes `.` and `..` from the path, and names the fault of a URL it refuses.
+- `curl` uses the variables `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`, refuses options that do not go
+  together, follows redirects with the method curl uses, and gives curl's messages and exit statuses.
 - `prlimit` without a process, and `ionice`, `chrt` and `renice` with process 0, change only their own short life and no longer the shell. `prlimit --pid $$` still changes the shell.
 - `chrt --sched-runtime` works with `--other` and `--batch`.
 

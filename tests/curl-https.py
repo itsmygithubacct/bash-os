@@ -53,7 +53,8 @@ def authority(tmp):
     leaf = (builder(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')]), leaf_key)
             .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),
                            critical=False)
-            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]),
+                           critical=False)
             .sign(ca_key, hashes.SHA256()))
     encoding = serialization.Encoding.PEM
     return (pem(tmp / 'ca.pem', ca.public_bytes(encoding)),
@@ -108,13 +109,30 @@ with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
     ca, leaf, key = authority(Path(directory))
     other_dir = Path(directory) / 'other'
     other_dir.mkdir()
-    other_ca, _, _ = authority(other_dir)
+    other_ca, _, other_key = authority(other_dir)
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(leaf, key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f'https://127.0.0.1:{server.server_address[1]}'
+    # A second server wants a client certificate and speaks TLS 1.3 only.
+    strict = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(leaf, key)
+    context.load_verify_locations(ca)
+    context.verify_mode = ssl.CERT_REQUIRED
+    strict.socket = context.wrap_socket(strict.socket, server_side=True)
+    strict.handle_error = lambda *args: None
+    threading.Thread(target=strict.serve_forever, daemon=True).start()
+    mutual = f'https://127.0.0.1:{strict.server_address[1]}'
+    folder = Path(directory) / 'folder'
+    folder.mkdir()
+    pem(folder / 'one.pem', ca.read_bytes())
+    own_key = serialization.load_pem_private_key(key.read_bytes(), None)
+    locked = pem(Path(directory) / 'locked.key', own_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b'pw')))
     try:
         curl('-fsS', '--cacert', ca, f'{base}/asset?sig=abc', stdout='payload 3\n')
         curl('-fsSL', '--cacert', ca, f'{base}/absolute', stdout=f'payload {len(LONG)}\n')
@@ -133,9 +151,25 @@ with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
              status=60, stdout='', stderr='')
         curl('-fsS', '--cacert', other_ca, f'{base}/asset?sig=wrong-ca',
              status=60, stdout='', stderr='certificate')
+        # Client certificates, trust folders and version limits.
+        curl('-fsS', '--cacert', ca, '--cert', leaf, '--key', key, f'{mutual}/asset?sig=abc', stdout='payload 3\n')
+        curl('-fsS', '--cacert', ca, '--cert', leaf, '--key', other_key, f'{mutual}/asset?sig=abc', status=58,
+             stderr='unable to set private key file')
+        curl('-fsS', '--cacert', ca, '--cert', leaf, '--key', locked, '--pass', 'pw', f'{mutual}/asset?sig=abc',
+             status=58, stderr='a key with a password is not supported')
+        curl('-fsS', '--cacert', ca, '--cert', Path(directory) / 'none', f'{mutual}/asset?sig=abc', status=58)
+        curl('-fsS', '--cacert', ca, f'{mutual}/asset?sig=abc', status=56, stdout='')
+        curl('-fsS', '--capath', folder, f'{base}/asset?sig=abc', stdout='payload 3\n')
+        curl('-fsS', '--cacert', ca, '--tls-max', '1.2', f'{base}/asset?sig=abc', stdout='payload 3\n')
+        curl('-fsS', '--cacert', ca, '--tls-max', '1.2', f'{mutual}/asset?sig=abc', status=35)
+        curl('-fsS', '--cacert', ca, '--tlsv1.3', '--tls-max', '1.2', f'{base}/asset?sig=abc', status=35)
+        curl('-fsS', '-k', '--connect-to', f'name.invalid:443:127.0.0.1:{base.rsplit(":", 1)[1]}',
+             '-w', '%{remote_ip}\n', 'https://name.invalid/asset?sig=abc', stdout='payload 3\n127.0.0.1\n')
+        curl('-fsS', '--cacert', ca, '--resolve', f'name.invalid:{base.rsplit(":", 1)[1]}:127.0.0.1',
+             base.replace('127.0.0.1', 'name.invalid') + '/asset?sig=abc', status=60, stderr='name.invalid')
         # A CA file load failure is not a peer certificate rejection.
         curl('-fs', '--cacert', Path(directory) / 'missing.pem',
-             f'{base}/asset?sig=missing-ca', status=1, stdout='', stderr='')
+             f'{base}/asset?sig=missing-ca', status=77, stdout='', stderr='')
         curl('-fsS', '--cacert', ca, f'{base}/asset?sig={TOO_LONG}', status=2, stderr='URL is longer than')
         wget('-q', f'--ca-certificate={ca}', f'{base}/asset?sig=abc', stdout='payload 3\n', stderr='')
         wget('-q', f'--ca-certificate={ca}', f'{base}/absolute', f'{base}/relative',
