@@ -159,7 +159,7 @@ sf_read_attrs (const char *s, uint64_t *out)
                 }
             }
         if (bit < 0 || (*s && !strchr (", \t", *s))) {
-            sf_warn ("unsupported GPT attribute bit '%s'", word);
+            sf_warn ("unsupported GPT attribute bit '%s'", strncmp (word, "GUID:", 5) ? word : word + 5);
             return -1;
         }
         bits |= (uint64_t) 1 << bit;
@@ -1089,7 +1089,8 @@ sf_new_gpt (struct dl_disk *d, const struct sf_want *w)
         end = d->grain == 1 ? start + (size ? size - 1 : 0) : sf_near_end (d, start, start + (size ? size - 1 : 0), limit);
     else
         end = start + size - 1;
-    if (end <= start && !w->has_size) {
+    /* A size of 0, or one past the last number there is, ends before START. */
+    if (w->has_size ? end < start : end <= start) {
         sf_warn ("Could not create partition %d", slot + 1);
         rc = EINVAL;
         goto out;
@@ -1252,6 +1253,8 @@ sf_change (struct dl_disk *d, int i, const struct sf_want *w)
         size = w->size_sign > 0 ? size + much : w->size_sign < 0 ? size > much ? size - much : 0 : much;
     if (start == was.start && size == was.size && !w->size_max)
         return 0;
+    int wraps = (w->has_start && w->start_sign > 0 && start < by) || (w->has_start && w->start_sign < 0 && by > was.start)
+                || (w->has_size && w->size_sign > 0 && size < much);
     r = malloc (((size_t) d->slots + 2) * sizeof *r);
     if (!r)
         return -1;
@@ -1267,7 +1270,7 @@ sf_change (struct dl_disk *d, int i, const struct sf_want *w)
     free (r);
     if (w->size_max && fits)
         size = limit - start + 1;
-    if (!fits || start > limit || (w->has_size && w->size_sign < 0 && much > was.size) || (size && size - 1 > limit - start)) {
+    if (!fits || wraps || start > limit || (w->has_size && w->size_sign < 0 && much > was.size) || (size && size - 1 > limit - start)) {
         *p = was;
         sf_warn ("Failed to resize partition #%d.", i + 1);
         return -1;
@@ -2062,6 +2065,8 @@ sf_part_number (const char *s)
     char *end;
     errno = 0;
     long v = strtol (s, &end, 10);
+    if (end != s && !*end && !v)
+        sf_die ("partition number must be a positive number");
     if (end == s || *end || errno || v < 1 || v > INT_MAX)
         sf_die ("failed to parse partition number: '%s'", s);
     return (int) v - 1;

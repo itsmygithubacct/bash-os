@@ -95,6 +95,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport HOME=$PWD\nid () { sed -E 's/[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/ID/g; s/(identifier:?|label-id:) 0x[0-9a-f]+/\\1 ID/'; }\nnew () { rm -f d; truncate -s \"$1\" d; }\ns () { local in=$1; shift; echo \"## '${in//$'\\n'/;}' $*\"; { \"$@\" 2>&1 < <(printf '%s' \"$in\" 2> /dev/null) && echo \"rc=0\" || echo \"rc=$?\"; } | id; }\nD=$'label: dos\\nlabel-id: 0x11223344\\n'; G=$'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\n'\nU=uuid=AAAAAAAA-BBBB-CCCC-DDDD-00000000000\nnew 6M; for o in '-d' '-d nofile' '-d d' '-V d' '-F d' '-l d' '-s nofile' '-d d d' '-x' '--bogus' '--del' '--dis d' '-X x d' '-N x d' '-N 0 d' '-N 1 d' '-w x d' '-u M d' '-o' '-l -o BAD d' '-O x' '--sector-size 100 -d d' '--sector-size x -d d' '--part-type d' '-A d' '-r d' '--delete d' '--relocate x' '--color=x -d d' '--lock=x -d d' '-d .'; do t sfdisk $o; done\nfor y in dos gpt; do echo \"= $y\"; sfdisk -X $y -T | cksum; done; new 0; s , sfdisk d; t sfdisk -s d; new 100; t sfdisk -d d\nnew 6M; for n in 1024 4096; do for l in \"$D\" \"$G\"; do s \"$l\"$',1M\\n,100K' sfdisk --sector-size $n d; t sfdisk --sector-size $n -d d 2>&1 | id; done; done\nfor x in 'start=2048 size=1M bootable' 'START=2048,Size=1MiB,Id=82' ',1M,83,+' ',1M,83,*,5' ',1M,83,x' 'bootable=1' 'size=1MB' 'size=1.5M' 'size=-5' 'size=0x800' '2048 1M 83 *' 'type=linux' 'type=\"Linux swap\"' 'type=zz' 'name=\"x' ''; do s \"$D$x\" sfdisk -q d; t sfdisk -d d; done; s ',' sfdisk -n d\nrm -rf ./*\n"
+    },
+    {
+      "id": "sizes",
+      "kind": "parity",
+      "purpose": "Sizes of 0 and past the last number there is: no partition is made and the file keeps its content.",
+      "requires": [
+        "sfdisk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nfor z in 0 18446744073709551614; do\n  truncate -s 8M f; rc=0\n  printf 'label: gpt\\nlabel-id: 11111111-2222-3333-4444-555555555555\\nsize=%s\\n' $z | sfdisk -q f > out 2>&1 || rc=$?\n  echo \"$z rc=$rc $(head -c 4096 f | tr -d '\\0' | wc -c)\"; rm out f\ndone\ntruncate -s 8M f\nfor a in 0 -1 x; do sfdisk --delete f $a 2>&1 || echo \"rc=$?\"; done\nprintf 'label: gpt\\n,1M\\n' | sfdisk -q f\nfor a in GUID:64 GUID:47 64; do sfdisk --part-attrs f 1 $a 2>&1 || echo \"rc=$?\"; done\nrm f\n"
     }
   ]
 }
