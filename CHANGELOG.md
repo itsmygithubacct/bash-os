@@ -7,6 +7,12 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `sshd` serves all that one connection carries at the same time: up to ten commands, shells and subsystems (as with
+  OpenSSH's `MaxSessions 10`) and the forwarded connections. Before, a second command waited for the end of the first, and
+  often both stood still for good, for example with a `ControlMaster`. A command or a forward that is not read, or does not
+  read, no longer holds up the others, and neither does a forward to a host that does not answer.
+- `sshd`: a command with agent forwarding (`ssh -A`) gets its input as it comes, and a session with a terminal has the agent
+  too.
 - `ssh exec`, on a handle or through a `ssh master`, gives the output and the status of a command that ends without reading all of its input (`-i FILE`).
   Before, it reported a failure and dropped both, and through a master it could end the shell itself. A command that writes much while it reads much, such
   as `cat` on a large file, no longer waits forever. An input file that is missing is reported before the command starts.

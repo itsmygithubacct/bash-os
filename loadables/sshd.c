@@ -75,14 +75,9 @@ bsshd_libssh_ensure_initialized (void)
   bsshd_libssh_initialized = 1;
   return 0;
 }
-static int bsshd_channel_write_all (ssh_channel ch, const void *data,
-                                    size_t n, int stderr_stream);
-extern int bashos_channel_service (ssh_channel);
 extern int bashos_channel_is_eow (ssh_channel);
+extern int bashos_channel_is_closing (ssh_channel);
 extern int bashos_channel_send_eow (ssh_channel);
-static void bsshd_fwd_service (ssh_session session, int wait_ms);
-static int g_n_rfwd, g_n_relay;         /* listeners and connections that are forwarded */
-static int bsshd_forward_request (ssh_session session, ssh_message msg);
 #endif
 
 typedef struct {
@@ -949,22 +944,6 @@ static int bsshd_acceptenv_allows (const char *name)
   return 0;
 }
 
-static void bsshd_sessenv_reset (void)
-{
-  for (int i = 0; i < g_n_sessenv; i++) { free (g_sessenv_name[i]); free (g_sessenv_val[i]); }
-  g_n_sessenv = 0;
-}
-
-static void bsshd_sessenv_add (const char *n, const char *v)
-{
-  if (g_n_sessenv >= BSSHD_MAX_SESSENV || !n) return;
-  char *dn = strdup (n), *dv = strdup (v ? v : "");
-  if (!dn || !dv) { free (dn); free (dv); return; }
-  g_sessenv_name[g_n_sessenv] = dn;
-  g_sessenv_val[g_n_sessenv] = dv;
-  g_n_sessenv++;
-}
-
 /* OpenSSH puts the accepted TCP tuple in the session environment even when
    the command has no pty (g1-009). SSH_TTY is set only by the pty path.
    Filled from getpeername/getsockname on the accepted socket. */
@@ -1339,204 +1318,6 @@ bsshd_send_status (ssh_channel ch, int rc)
   return ssh_channel_request_send_exit_signal (ch, name, 0, "", "");
 }
 
-/* direct is 1 for a Subsystem command, which is exec'd as given, and 2 for
-   internal-sftp, which runs in the child itself. Zero runs cmd through the
-   user's shell, as an exec channel does. */
-static int run_local_stream (const char *cmd, const bsshd_target_user *target,
-                             ssh_channel ch, int direct)
-{
-  int ip[2], op[2], ep[2];
-  if (pipe (ip) < 0) return 127;
-  if (pipe (op) < 0) { close (ip[0]); close (ip[1]); return 127; }
-  if (pipe (ep) < 0)
-    { close (ip[0]); close (ip[1]); close (op[0]); close (op[1]); return 127; }
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
-  pid_t pid = fork ();
-  if (pid < 0)
-    {
-      bsshd_child_guard_parent_end (&guard);
-      close (ip[0]); close (ip[1]); close (op[0]);
-      close (op[1]); close (ep[0]); close (ep[1]);
-      return 127;
-    }
-  if (pid == 0)
-    {
-      bsshd_child_guard_child_end (&guard);
-      bsshd_session_child_enter (target);
-      close (ip[1]); close (op[0]); close (ep[0]);
-      bsshd_give_session_fd (ip[0], target);
-      bsshd_give_session_fd (op[1], target);
-      bsshd_give_session_fd (ep[1], target);
-      if (dup2 (ip[0], STDIN_FILENO) < 0 || dup2 (op[1], STDOUT_FILENO) < 0
-          || dup2 (ep[1], STDERR_FILENO) < 0)
-        _exit (127);
-      close (ip[0]); close (op[1]); close (ep[1]);
-      const char *shell = "/bin/bash";
-      if (target && target->enabled)
-        {
-          char drop_err[BC_PD_ERR_MAX];
-          if (target->user.home[0] && chdir (target->user.home) < 0)
-            {
-              fprintf (stderr, "sshd: chdir %s: %s\n",
-                       target->user.home, strerror (errno));
-              _exit (127);
-            }
-          if (geteuid () == 0 &&
-              bc_privdrop_to_user (target->user.uid, target->user.gid,
-                                   target->groups, target->ngroups,
-                                   drop_err, sizeof drop_err) < 0)
-            {
-              fprintf (stderr, "sshd: privdrop %s: %s\n",
-                       target->user.name, drop_err);
-              _exit (127);
-            }
-          if (geteuid () != target->user.uid || getegid () != target->user.gid)
-            _exit (127);
-          shell = target->user.shell[0] ? target->user.shell : "/bin/bash";
-        }
-      if (direct)
-        {
-          char storage[512];
-          char *argv[16];
-          snprintf (storage, sizeof storage, "%s", cmd ? cmd : "");
-          int argc = bsshd_split_command (storage, argv, 16);
-          if (argc < 1)
-            _exit (127);
-          if (direct == 2 || bsshd_debian_sftp_server (argv[0]))
-            {
-              bsshd_session_child_signals ();
-              bsshd_close_from (3);
-              sv.from = g_ssh_have_conn ? g_ssh_connection_env : "";
-              sv_main (argc, argv);
-            }
-          bsshd_exec_direct (argv, target);
-          _exit (127);
-        }
-      bsshd_exec_child (shell, cmd, target, NULL, NULL);
-      _exit (127);
-    }
-  close (ip[0]); close (op[1]); close (ep[1]);
-  /* A command that is not reading must not stop the other direction, so
-     what has arrived for it waits here instead of in a blocking write. */
-  int flags = fcntl (ip[1], F_GETFL, 0);
-  if (flags >= 0) fcntl (ip[1], F_SETFL, flags | O_NONBLOCK);
-  /* Nor must one that ends without reading take the connection with it. */
-  struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
-  sigaction (SIGPIPE, &ignore, &before);
-
-  char pending[65536];
-  size_t pending_len = 0, pending_at = 0;
-  int in_open = 1, client_done = 0, ended = 0, lost = 0, st = 0;
-  int done[2] = { 0, 0 };                     /* stdout, then stderr */
-  for (;;)
-    {
-      int moved = 0;
-      /* A command that has closed all its output may still read, as in
-         `exec cat > FILE 2>&1': it gets its input until it has ended. */
-      if (done[0] && done[1])
-        {
-          pid_t w = in_open ? waitpid (pid, &st, WNOHANG) : 0;
-          if (w == pid) ended = 1;
-          if (!in_open || ended || (w < 0 && errno != EINTR)) break;
-        }
-      /* A command may use the connection's own forwards (ssh -R with a
-         command that connects to the forwarded port), so they keep moving. */
-      bsshd_fwd_service (ssh_channel_get_session (ch), 0);
-      /* What is already held for the command goes to it first. */
-      while (in_open && pending_at < pending_len)
-        {
-          ssize_t w = write (ip[1], pending + pending_at,
-                             pending_len - pending_at);
-          if (w > 0) { pending_at += (size_t) w; moved = 1; }
-          else if (w < 0 && errno == EINTR) continue;
-          else if (w < 0 && errno == EAGAIN) break;   /* full for now */
-          else                                  /* it reads no more */
-            {
-              close (ip[1]);
-              in_open = 0;
-              bashos_channel_send_eow (ch);
-            }
-        }
-      if (pending_at == pending_len) pending_at = pending_len = 0;
-      if (in_open && !pending_len && client_done)
-        { close (ip[1]); in_open = 0; }       /* the command sees the end */
-
-      /* Then whatever the client has said since. */
-      if (!pending_len && !client_done)
-        {
-          int avail = ssh_channel_poll_timeout (ch, 0, 0);
-          if (avail == SSH_EOF || avail == SSH_ERROR)
-            client_done = moved = 1;
-          else if (avail > 0)
-            {
-              uint32_t chunk = (uint32_t) (avail < (int) sizeof pending
-                                           ? avail : (int) sizeof pending);
-              int r = ssh_channel_read (ch, pending, chunk, 0);
-              moved = 1;
-              if (r > 0) pending_len = in_open ? (size_t) r : 0;
-              else client_done = 1;
-            }
-        }
-
-      if (client_done && bashos_channel_service (ch) < 0)
-        break;                                /* the connection is lost */
-      /* The client reads no more: the command finds out by writing. */
-      if (!done[0] && bashos_channel_is_eow (ch))
-        {
-          close (op[0]);
-          op[0] = -1;
-          done[0] = moved = 1;
-        }
-
-      /* And whatever the command has written goes back the same way. Wait
-         only when there was nothing to do, for either side; forwards have
-         descriptors of their own, which are looked at often instead. */
-      struct pollfd fds[4] = {
-        { done[0] ? -1 : op[0], POLLIN, 0 },
-        { done[1] ? -1 : ep[0], POLLIN, 0 },
-        { pending_len ? -1
-          : ssh_get_fd (ssh_channel_get_session (ch)), POLLIN, 0 },
-        { in_open && (pending_len || (done[0] && done[1])) ? ip[1] : -1,
-          pending_len ? POLLOUT : 0, 0 }
-      };
-      int ready = poll (fds, 4, moved ? 0 : g_n_rfwd || g_n_relay ? 10
-                                          : done[0] && done[1] ? 100 : 1000);
-      if (ready < 0 && errno != EINTR) break;
-      /* Here nobody is left to read, which ends it as well. */
-      if (ready > 0 && !pending_len && fds[3].revents & POLLERR)
-        {
-          close (ip[1]);
-          in_open = 0;
-          bashos_channel_send_eow (ch);
-        }
-      for (int is_err = 0; ready > 0 && is_err < 2; is_err++)
-        {
-          static char buf[65536];
-          if (!fds[is_err].revents) continue;
-          ssize_t r = read (fds[is_err].fd, buf, sizeof buf);
-          if (r > 0)
-            {
-              if (bsshd_channel_write_all (ch, buf, (size_t) r, is_err) < 0)
-                { lost = 1; break; }
-            }
-          else if (r == 0 || (errno != EINTR && errno != EAGAIN))
-            done[is_err] = 1;
-        }
-      if (lost) break;
-    }
-  if (op[0] >= 0) close (op[0]);
-  close (ep[0]);
-  if (in_open) close (ip[1]);
-  sigaction (SIGPIPE, &before, NULL);
-  pid_t w = ended ? pid : -1;
-  while (!ended && (w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bsshd_child_guard_parent_end (&guard);
-  if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
-  if (w == pid && WIFSIGNALED (st)) return BSSHD_BY_SIGNAL + WTERMSIG (st);
-  return 127;
-}
-
 static int listen_tcp (const char *addr, const char *port)
 {
   struct addrinfo hints, *res = NULL, *rp;
@@ -1558,26 +1339,6 @@ static int listen_tcp (const char *addr, const char *port)
     }
   freeaddrinfo (res);
   if (fd < 0) builtin_error ("listen %s:%s: %s", addr, port, strerror (errno));
-  return fd;
-}
-
-static int connect_tcp (const char *host, const char *port)
-{
-  struct addrinfo hints, *res = NULL, *rp;
-  memset (&hints, 0, sizeof hints);
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  int gai = getaddrinfo (host, port, &hints, &res);
-  if (gai != 0) return -1;
-  int fd = -1;
-  for (rp = res; rp; rp = rp->ai_next)
-    {
-      fd = socket (rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
-      if (fd < 0) continue;
-      if (connect (fd, rp->ai_addr, rp->ai_addrlen) == 0) break;
-      close (fd); fd = -1;
-    }
-  freeaddrinfo (res);
   return fd;
 }
 
@@ -1637,279 +1398,6 @@ bsshd_peer_name_port (int fd, char *host, size_t hostlen, int *port)
   return 0;
 }
 
-/* Port forwards of this connection. Forwarded connections are relayed by
-   bsshd_fwd_service from each place the connection waits (the request
-   loop, a streaming command, a shell), so a forward neither ends the
-   connection nor takes it over: the client can open more channels, run a
-   command that uses a remote forward, or cancel one, as with OpenSSH. */
-#define BSSHD_MAX_RFWD 16
-#define BSSHD_MAX_RELAY 64
-
-typedef struct { int fd; char *addr; int port; } bsshd_rfwd;
-typedef struct { int fd; ssh_channel ch; int sock_eof, chan_eof; } bsshd_relay;
-
-static bsshd_rfwd g_rfwd[BSSHD_MAX_RFWD];
-static bsshd_relay g_relay[BSSHD_MAX_RELAY];
-static int g_fwd_allowed;
-
-/* A forwarded peer may be gone: report that, rather than die of SIGPIPE. */
-static int
-bsshd_send_all (int fd, const char *p, size_t n)
-{
-  while (n)
-    {
-      ssize_t w = send (fd, p, n, MSG_NOSIGNAL);
-      if (w < 0 && errno == EINTR)
-        continue;
-      if (w <= 0)
-        return -1;
-      p += w;
-      n -= (size_t) w;
-    }
-  return 0;
-}
-
-static int
-bsshd_relay_add (int fd, ssh_channel ch)
-{
-  if (g_n_relay == BSSHD_MAX_RELAY)
-    return -1;
-  g_relay[g_n_relay].fd = fd;
-  g_relay[g_n_relay].ch = ch;
-  g_relay[g_n_relay].sock_eof = g_relay[g_n_relay].chan_eof = 0;
-  g_n_relay++;
-  return 0;
-}
-
-/* Move what is ready on one forwarded connection. Each direction ends on
-   its own: the socket's EOF becomes the channel's, and the channel's EOF
-   shuts the socket for writing, so a peer that answers only after the
-   other side has finished still gets its answer through. Returns 1 once
-   both have ended, the channel is closed, or a side has failed. */
-static int
-bsshd_relay_step (bsshd_relay *r, int readable)
-{
-  char buf[8192];
-  int avail;
-
-  if (!r->sock_eof && readable)
-    {
-      ssize_t n = read (r->fd, buf, sizeof buf);
-      if (n > 0)
-        {
-          if (bsshd_channel_write_all (r->ch, buf, (size_t) n, 0) < 0)
-            return 1;
-        }
-      else if (n == 0 || errno != EINTR)
-        {
-          r->sock_eof = 1;
-          ssh_channel_send_eof (r->ch);
-        }
-    }
-  while ((avail = ssh_channel_poll_timeout (r->ch, 0, 0)) > 0)
-    {
-      uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
-      int n = ssh_channel_read (r->ch, buf, chunk, 0);
-      if (n <= 0)
-        break;
-      if (bsshd_send_all (r->fd, buf, (size_t) n) < 0)
-        return 1;
-    }
-  if (!r->chan_eof && ssh_channel_is_eof (r->ch))
-    {
-      r->chan_eof = 1;
-      shutdown (r->fd, SHUT_WR);
-    }
-  return !ssh_channel_is_open (r->ch) || (r->sock_eof && r->chan_eof);
-}
-
-static void
-bsshd_relay_end (int i)
-{
-  ssh_channel_close (g_relay[i].ch);
-  ssh_channel_free (g_relay[i].ch);
-  close (g_relay[i].fd);
-  g_relay[i] = g_relay[--g_n_relay];
-}
-
-/* A connection to a remote-forward listener becomes a forwarded-tcpip
-   channel back to the client. */
-static void
-bsshd_rfwd_accept (ssh_session session, const bsshd_rfwd *l)
-{
-  char origin[64] = "127.0.0.1";
-  int origin_port = 0;
-  int cfd = accept4 (l->fd, NULL, NULL, SOCK_CLOEXEC);
-  if (cfd < 0)
-    return;
-  bsshd_peer_name_port (cfd, origin, sizeof origin, &origin_port);
-  ssh_channel ch = ssh_channel_new (session);
-  if (!ch || ssh_channel_open_reverse_forward (ch, l->addr, l->port,
-                                               origin, origin_port) != SSH_OK
-      || bsshd_relay_add (cfd, ch) < 0)
-    {
-      if (ch)
-        ssh_channel_free (ch);
-      close (cfd);
-    }
-}
-
-/* Accept on remote-forward listeners and move data on forwarded
-   connections, waiting up to WAIT_MS for any of them or the transport.
-   Channel data libssh has already buffered is read whether or not a
-   descriptor is ready. */
-static void
-bsshd_fwd_service (ssh_session session, int wait_ms)
-{
-  fd_set rfds;
-  int top = -1, i;
-  struct timeval tv;
-
-  if (!g_n_rfwd && !g_n_relay)
-    return;
-  FD_ZERO (&rfds);
-  int sfd = ssh_get_fd (session);
-  if (sfd >= 0)
-    {
-      FD_SET (sfd, &rfds);
-      top = sfd;
-    }
-  for (i = 0; i < g_n_rfwd; i++)
-    {
-      FD_SET (g_rfwd[i].fd, &rfds);
-      if (g_rfwd[i].fd > top) top = g_rfwd[i].fd;
-    }
-  for (i = 0; i < g_n_relay; i++)
-    if (!g_relay[i].sock_eof)
-      {
-        FD_SET (g_relay[i].fd, &rfds);
-        if (g_relay[i].fd > top) top = g_relay[i].fd;
-      }
-  tv.tv_sec = wait_ms / 1000;
-  tv.tv_usec = (wait_ms % 1000) * 1000;
-  if (select (top + 1, &rfds, NULL, NULL, &tv) < 0)
-    FD_ZERO (&rfds);
-
-  int listeners = g_n_rfwd, relays = g_n_relay;
-  for (i = 0; i < listeners; i++)
-    if (FD_ISSET (g_rfwd[i].fd, &rfds))
-      bsshd_rfwd_accept (session, &g_rfwd[i]);
-  /* Connections accepted just now were not in the set; their turn is next. */
-  for (i = 0; i < g_n_relay; )
-    {
-      int ready = i < relays && !g_relay[i].sock_eof && FD_ISSET (g_relay[i].fd, &rfds);
-      if (bsshd_relay_step (&g_relay[i], ready))
-        {
-          bsshd_relay_end (i);
-          if (relays > i)
-            relays--;
-        }
-      else
-        i++;
-    }
-}
-
-/* The next request on the connection, serving forwards while it waits.
-   NULL once the connection has ended. */
-static ssh_message
-bsshd_next_message (ssh_session session)
-{
-  for (;;)
-    {
-      ssh_message msg;
-      if (!g_n_rfwd && !g_n_relay)
-        return ssh_message_get (session);
-      ssh_set_blocking (session, 0);
-      msg = ssh_message_get (session);
-      ssh_set_blocking (session, 1);
-      if (msg)
-        return msg;
-      if (!ssh_is_connected (session)
-          || (ssh_get_status (session) & (SSH_CLOSED | SSH_CLOSED_ERROR | SSH_READ_EOF)))
-        return NULL;
-      bsshd_fwd_service (session, 50);
-    }
-}
-
-/* tcpip-forward, cancel-tcpip-forward and direct-tcpip, refused unless
-   forwarding is allowed. A request that fails is answered with a failure
-   and the connection goes on, as OpenSSH sshd does. Returns 1 when MSG
-   was one of these and has been answered (the caller still frees it). */
-static int
-bsshd_forward_request (ssh_session session, ssh_message msg)
-{
-  int type = ssh_message_type (msg), subtype = ssh_message_subtype (msg);
-  (void) session;
-
-  if (type == SSH_REQUEST_GLOBAL && subtype == SSH_GLOBAL_REQUEST_TCPIP_FORWARD)
-    {
-      const char *requested = ssh_message_global_request_address (msg);
-      const char *addr = requested ? requested : "127.0.0.1";
-      int port = ssh_message_global_request_port (msg), lfd = -1;
-      char *copy = NULL;
-      if (g_fwd_allowed && g_n_rfwd < BSSHD_MAX_RFWD
-          && (lfd = bsshd_listen_forward (addr, port, &port)) >= 0)
-        copy = strdup (addr);
-      if (!copy)
-        {
-          if (lfd >= 0)
-            close (lfd);
-          ssh_message_reply_default (msg);
-          return 1;
-        }
-      g_rfwd[g_n_rfwd].fd = lfd;
-      g_rfwd[g_n_rfwd].addr = copy;
-      g_rfwd[g_n_rfwd].port = port;
-      g_n_rfwd++;
-      ssh_message_global_request_reply_success (msg, (uint16_t) port);
-      return 1;
-    }
-  if (type == SSH_REQUEST_GLOBAL
-      && subtype == SSH_GLOBAL_REQUEST_CANCEL_TCPIP_FORWARD)
-    {
-      const char *addr = ssh_message_global_request_address (msg);
-      int port = ssh_message_global_request_port (msg);
-      for (int i = 0; i < g_n_rfwd; i++)
-        if (addr && !strcmp (addr, g_rfwd[i].addr) && port == g_rfwd[i].port)
-          {
-            close (g_rfwd[i].fd);
-            free (g_rfwd[i].addr);
-            g_rfwd[i] = g_rfwd[--g_n_rfwd];
-            ssh_message_global_request_reply_success (msg, 0);
-            return 1;
-          }
-      ssh_message_reply_default (msg);
-      return 1;
-    }
-  if (type == SSH_REQUEST_CHANNEL_OPEN && subtype == SSH_CHANNEL_DIRECT_TCPIP)
-    {
-      const char *dst = ssh_message_channel_request_open_destination (msg);
-      int dport = ssh_message_channel_request_open_destination_port (msg);
-      char portbuf[32];
-      int rfd = -1;
-      ssh_channel ch = NULL;
-      snprintf (portbuf, sizeof portbuf, "%d", dport);
-      if (g_fwd_allowed && g_n_relay < BSSHD_MAX_RELAY)
-        rfd = connect_tcp (dst ? dst : "127.0.0.1", portbuf);
-      if (rfd < 0)
-        {
-          ssh_message_reply_default (msg);
-          return 1;
-        }
-      ch = ssh_message_channel_request_open_reply_accept (msg);
-      if (!ch || bsshd_relay_add (rfd, ch) < 0)
-        {
-          if (ch)
-            {
-              ssh_channel_close (ch);
-              ssh_channel_free (ch);
-            }
-          close (rfd);
-        }
-      return 1;
-    }
-  return 0;
-}
 #endif
 
 static int handle_client (int fd, const bsshd_target_user *target)
@@ -2099,27 +1587,6 @@ static int keygen (WORD_LIST *args)
 }
 
 #if BSSHD_HAVE_LIBSSH_SERVER
-static int
-bsshd_channel_write_all (ssh_channel ch, const void *data, size_t n, int stderr_stream)
-{
-  const char *p = (const char *) data;
-  while (n)
-    {
-      uint32_t chunk = n > 32768 ? 32768 : (uint32_t) n;
-      int w = stderr_stream ? ssh_channel_write_stderr (ch, p, chunk)
-                            : ssh_channel_write (ch, p, chunk);
-      if (w == SSH_ERROR)
-        return -1;
-      if (w == SSH_AGAIN)
-        continue;
-      if (w <= 0)
-        return -1;
-      p += w;
-      n -= (size_t) w;
-    }
-  return 0;
-}
-
 typedef struct {
   int requested;
 } bsshd_agent_req_state;
@@ -2175,71 +1642,6 @@ bsshd_cleanup_agent_listener (int lfd, const char *path, const char *dir)
     unlink (path);
   if (dir && dir[0])
     rmdir (dir);
-}
-
-static int
-bsshd_spawn_local (const char *cmd, const char *infile,
-                   const bsshd_target_user *target, const char *agent_sock,
-                   int *out_fd, int *err_fd)
-{
-  int op[2], ep[2];
-  if (pipe (op) < 0 || pipe (ep) < 0)
-    return -1;
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
-  pid_t pid = fork ();
-  if (pid < 0)
-    {
-      bsshd_child_guard_parent_end (&guard);
-      close (op[0]); close (op[1]); close (ep[0]); close (ep[1]);
-      return -1;
-    }
-  if (pid == 0)
-    {
-      bsshd_child_guard_child_end (&guard);
-      bsshd_session_child_enter (target);
-      close (op[0]); close (ep[0]);
-      if (infile)
-        {
-          int in = open (infile, O_RDONLY);
-          if (in < 0) _exit (127);
-          bsshd_give_session_fd (in, target);
-          dup2 (in, STDIN_FILENO);
-          close (in);
-        }
-      bsshd_give_session_fd (op[1], target);
-      bsshd_give_session_fd (ep[1], target);
-      dup2 (op[1], STDOUT_FILENO);
-      dup2 (ep[1], STDERR_FILENO);
-      close (op[1]); close (ep[1]);
-      const char *shell = "/bin/bash";
-      if (target && target->enabled)
-        {
-          char drop_err[BC_PD_ERR_MAX];
-          if (target->user.home[0] && chdir (target->user.home) < 0)
-            _exit (127);
-          if (geteuid () == 0 &&
-              bc_privdrop_to_user (target->user.uid, target->user.gid,
-                                   target->groups, target->ngroups,
-                                   drop_err, sizeof drop_err) < 0)
-            _exit (127);
-          if (geteuid () != target->user.uid || getegid () != target->user.gid)
-            _exit (127);
-          shell = target->user.shell[0] ? target->user.shell : "/bin/bash";
-        }
-      /* Explicit-envp exec (agent path): login vars + AcceptEnv session vars +
-         SSH_AUTH_SOCK for the forwarded agent. setenv()+execl() doesn't
-         propagate here (see bsshd_exec_child). */
-      bsshd_exec_child (shell, cmd, target,
-                        (agent_sock && agent_sock[0]) ? "SSH_AUTH_SOCK" : NULL,
-                        (agent_sock && agent_sock[0]) ? agent_sock : NULL);
-      _exit (127);
-    }
-  bsshd_child_guard_parent_end (&guard);
-  close (op[1]); close (ep[1]);
-  *out_fd = op[0];
-  *err_fd = ep[0];
-  return pid;
 }
 
 static int
@@ -2319,280 +1721,6 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
   bsshd_child_guard_parent_end (&guard);
   *master_fd = mfd;
   return pid;
-}
-
-/* F06 item 3 slice 3: mid-session window-resize. The client sends a
-   window-change channel request on SIGWINCH. This is a message-API server
-   (ssh_message_get), which queues channel requests as messages rather than
-   dispatching them to channel callbacks — so handle_shell drains the
-   SSH_CHANNEL_REQUEST_WINDOW_CHANGE message and resizes the PTY master, making
-   the remote shell observe the new geometry (`stty size`, `$LINES`/`$COLUMNS`). */
-static int
-bsshd_encrypted_handle_shell (ssh_session session, ssh_channel ch,
-                              const bsshd_target_user *target,
-                              int rows, int cols, const char *cmd)
-{
-  int mfd = -1;
-  bsshd_pty_owner owner;
-  memset (&owner, 0, sizeof owner);
-  pid_t pid = bsshd_spawn_pty_shell (target, rows, cols, cmd, &mfd, &owner);
-  if (pid < 0)
-    return -1;
-
-  char buf[8192];
-  int child_done = 0, channel_eof = 0, status = 0;
-  while (ssh_channel_is_open (ch))
-    {
-      if (!child_done)
-        {
-          pid_t w = waitpid (pid, &status, WNOHANG);
-          if (w == pid) child_done = 1;
-        }
-      if (ssh_channel_is_eof (ch))
-        channel_eof = 1;
-
-      fd_set rfds;
-      FD_ZERO (&rfds);
-      int sfd = ssh_get_fd (session);
-      if (mfd >= 0) FD_SET (mfd, &rfds);
-      if (!channel_eof && sfd >= 0) FD_SET (sfd, &rfds);
-      int maxfd = mfd > sfd ? mfd : sfd;
-      struct timeval tv;
-      tv.tv_sec = 0; tv.tv_usec = 100000;
-      int sel = select (maxfd + 1, &rfds, NULL, NULL, &tv);
-      if (sel < 0 && errno == EINTR) continue;
-      if (sel < 0) break;
-
-      /* Drain pending channel requests (notably window-change) via the message
-         API — this message-based server does not dispatch them to channel
-         callbacks during the read loop. Run this EVERY iteration (not only when
-         FD_ISSET(sfd) shows fresh socket data): libssh buffers incoming packets
-         internally, so a request already read into its buffer during prior shell
-         I/O leaves sfd not-readable; gating the drain on FD_ISSET could strand
-         such a buffered control request until unrelated socket activity. The
-         100ms select timeout means draining every iteration bounds that latency.
-         ssh_message_get is non-blocking here, so an empty queue is cheap and
-         shell I/O isn't stalled. (NB: this hardens buffered-message servicing
-         generally; it did NOT resolve the intermittent f06 second-resize flake,
-         which has a deeper cause — see the f06-ssh-shell-resize-flaky-tcg memo.) */
-      if (sfd >= 0)
-        {
-          ssh_set_blocking (session, 0);
-          ssh_message m;
-          while ((m = ssh_message_get (session)) != NULL)
-            {
-              ssh_set_blocking (session, 1);
-              if (bsshd_forward_request (session, m))
-                ;
-              else if (ssh_message_type (m) == SSH_REQUEST_CHANNEL
-                  && ssh_message_subtype (m) == SSH_CHANNEL_REQUEST_WINDOW_CHANGE)
-                {
-                  int wcols = ssh_message_channel_request_pty_width (m);
-                  int wrows = ssh_message_channel_request_pty_height (m);
-                  if (mfd >= 0 && wcols > 0 && wrows > 0)
-                    {
-                      struct winsize ws;
-                      memset (&ws, 0, sizeof ws);
-                      ws.ws_row = (unsigned short) wrows;
-                      ws.ws_col = (unsigned short) wcols;
-                      ioctl (mfd, TIOCSWINSZ, &ws);
-                    }
-                  ssh_message_channel_request_reply_success (m);
-                }
-              else
-                ssh_message_reply_default (m);
-              ssh_message_free (m);
-              ssh_set_blocking (session, 0);
-            }
-          ssh_set_blocking (session, 1);
-          bsshd_fwd_service (session, 0);
-        }
-
-      if (mfd >= 0 && FD_ISSET (mfd, &rfds))
-        {
-          ssize_t n = read (mfd, buf, sizeof buf);
-          if (n <= 0)
-            break;
-          if (bsshd_channel_write_all (ch, buf, (size_t) n, 0) < 0)
-            break;
-        }
-
-      if (channel_eof)
-        continue;
-      int avail = ssh_channel_poll_timeout (ch, 0, 0);
-      while (avail > 0)
-        {
-          uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
-          int n = ssh_channel_read (ch, buf, chunk, 0);
-          if (n <= 0) { channel_eof = 1; break; }
-          if (write_all (mfd, buf, (size_t) n) < 0)
-            { avail = 0; break; }
-          avail -= n;
-        }
-    }
-
-  if (!child_done)
-    {
-      kill (pid, SIGHUP);
-      while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
-        ;
-    }
-  bsshd_pty_restore (&owner);
-  close (mfd);
-  int rc = 1;
-  if (WIFEXITED (status)) rc = WEXITSTATUS (status);
-  else if (WIFSIGNALED (status)) rc = BSSHD_BY_SIGNAL + WTERMSIG (status);
-  bsshd_send_status (ch, rc);
-  ssh_channel_send_eof (ch);
-  ssh_channel_close (ch);
-  return rc;
-}
-
-static void
-bsshd_agent_proxy_close (int *afd, ssh_channel *ach)
-{
-  if (ach && *ach)
-    {
-      ssh_channel_close (*ach);
-      ssh_channel_free (*ach);
-      *ach = NULL;
-    }
-  if (afd && *afd >= 0)
-    {
-      close (*afd);
-      *afd = -1;
-    }
-}
-
-static void
-bsshd_agent_proxy_pump (ssh_session session, int *afd, ssh_channel *ach)
-{
-  if (!ach || !*ach || !afd || *afd < 0)
-    return;
-  int sfd = ssh_get_fd (session);
-  if (sfd < 0)
-    { bsshd_agent_proxy_close (afd, ach); return; }
-  char buf[8192];
-  fd_set rfds;
-  FD_ZERO (&rfds);
-  FD_SET (*afd, &rfds);
-  FD_SET (sfd, &rfds);
-  int maxfd = *afd > sfd ? *afd : sfd;
-  struct timeval tv;
-  tv.tv_sec = 0; tv.tv_usec = 0;
-  int sel = select (maxfd + 1, &rfds, NULL, NULL, &tv);
-  if (sel < 0 && errno != EINTR)
-    { bsshd_agent_proxy_close (afd, ach); return; }
-  if (sel > 0 && FD_ISSET (*afd, &rfds))
-    {
-      ssize_t n = read (*afd, buf, sizeof buf);
-      if (n <= 0)
-        ssh_channel_send_eof (*ach);
-      else if (bsshd_channel_write_all (*ach, buf, (size_t) n, 0) < 0)
-        { bsshd_agent_proxy_close (afd, ach); return; }
-    }
-  int avail = ssh_channel_poll_timeout (*ach, 0, 0);
-  while (avail > 0)
-    {
-      uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
-      int n = ssh_channel_read (*ach, buf, chunk, 0);
-      if (n <= 0)
-        break;
-      if (write_all (*afd, buf, (size_t) n) < 0)
-        { bsshd_agent_proxy_close (afd, ach); return; }
-      avail -= n;
-    }
-  if (*ach && (ssh_channel_is_eof (*ach) || !ssh_channel_is_open (*ach)))
-    bsshd_agent_proxy_close (afd, ach);
-}
-
-static int
-run_local_agent_proxy (ssh_session session, const char *cmd, const char *infile,
-                       const bsshd_target_user *target, int enable_agent,
-                       blob *out, blob *err)
-{
-  char agent_dir[64] = "";
-  char agent_path[108] = "";
-  int lfd = -1;
-  if (enable_agent)
-    lfd = bsshd_make_agent_listener (agent_dir, sizeof agent_dir,
-                                     agent_path, sizeof agent_path, target);
-
-  int ofd = -1, efd = -1;
-  pid_t pid = bsshd_spawn_local (cmd, infile, target,
-                                 lfd >= 0 ? agent_path : NULL, &ofd, &efd);
-  if (pid < 0)
-    {
-      bsshd_cleanup_agent_listener (lfd, agent_path, agent_dir);
-      return 127;
-    }
-
-  int afd = -1;
-  ssh_channel ach = NULL;
-  int out_open = 1, err_open = 1, child_done = 0, status = 0;
-  char buf[4096];
-  while (out_open || err_open || !child_done)
-    {
-      fd_set rfds;
-      FD_ZERO (&rfds);
-      int maxfd = -1;
-      if (out_open) { FD_SET (ofd, &rfds); if (ofd > maxfd) maxfd = ofd; }
-      if (err_open) { FD_SET (efd, &rfds); if (efd > maxfd) maxfd = efd; }
-      if (lfd >= 0 && afd < 0) { FD_SET (lfd, &rfds); if (lfd > maxfd) maxfd = lfd; }
-      int sfd = ssh_get_fd (session);
-      if (ach && sfd >= 0) { FD_SET (sfd, &rfds); if (sfd > maxfd) maxfd = sfd; }
-      struct timeval tv;
-      tv.tv_sec = 0; tv.tv_usec = 100000;
-      int sel = maxfd >= 0 ? select (maxfd + 1, &rfds, NULL, NULL, &tv) : 0;
-      if (sel < 0 && errno != EINTR)
-        break;
-      if (sel > 0 && out_open && FD_ISSET (ofd, &rfds))
-        {
-          ssize_t n = read (ofd, buf, sizeof buf);
-          if (n <= 0) { close (ofd); out_open = 0; }
-          else blob_append (out, buf, (size_t) n);
-        }
-      if (sel > 0 && err_open && FD_ISSET (efd, &rfds))
-        {
-          ssize_t n = read (efd, buf, sizeof buf);
-          if (n <= 0) { close (efd); err_open = 0; }
-          else blob_append (err, buf, (size_t) n);
-        }
-      if (sel > 0 && lfd >= 0 && afd < 0 && FD_ISSET (lfd, &rfds))
-        {
-          afd = accept4 (lfd, NULL, NULL, SOCK_CLOEXEC);
-          if (afd >= 0)
-            {
-              ach = ssh_channel_new (session);
-              if (!ach || ssh_channel_open_auth_agent (ach) != SSH_OK)
-                bsshd_agent_proxy_close (&afd, &ach);
-              else
-                ssh_channel_set_blocking (ach, 0);
-            }
-        }
-      bsshd_agent_proxy_pump (session, &afd, &ach);
-      if (!child_done)
-        {
-          pid_t w = waitpid (pid, &status, WNOHANG);
-          if (w == pid)
-            child_done = 1;
-          else if (w < 0 && errno == ECHILD)
-            child_done = 1;
-        }
-    }
-  if (out_open) close (ofd);
-  if (err_open) close (efd);
-  bsshd_agent_proxy_close (&afd, &ach);
-  /* Channel blocking mode belongs to the session, not the individual channel. */
-  ssh_set_blocking (session, 1);
-  bsshd_cleanup_agent_listener (lfd, agent_path, agent_dir);
-  if (!child_done)
-    waitpid (pid, &status, 0);
-  if (WIFEXITED (status))
-    return WEXITSTATUS (status);
-  if (WIFSIGNALED (status))
-    return 128 + WTERMSIG (status);
-  return 127;
 }
 
 static char *
@@ -3422,318 +2550,894 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
     }
 }
 
-static int
-bsshd_encrypted_handle_session (ssh_session session,
-                                const bsshd_target_user *target,
-                                int allow_agent_forwarding,
-                                const bsshd_authz_options *authz)
+/* Everything one connection carries. Each channel is a link: a session that is
+   being set up, a command, a terminal, or a forwarded connection. All of them
+   are served by one loop (bsshd_serve) that never waits for a single one: every
+   descriptor is non-blocking, and what one side cannot take yet stays in the
+   link's own buffers. So a client can run several commands at once, and one that
+   writes much, or reads nothing, does not hold up the others. */
+#define BSSHD_MAX_RFWD 16
+#define BSSHD_MAX_RELAY 64
+#define BSSHD_MAX_SESSIONS 10           /* at one time, as MaxSessions of sshd_config(5) */
+#define BSSHD_MAX_LINK 128              /* also commands that run on after their client has gone */
+#define BSSHD_LINK_ROOM 65536
+
+typedef struct { int fd; char *addr; int port; } bsshd_rfwd;
+
+enum { LINK_SETUP, LINK_COMMAND, LINK_PTY, LINK_RELAY };
+
+typedef struct {
+  int kind;
+  ssh_channel ch;                       /* NULL once the client has closed it */
+  int dead;                             /* nothing more to do: to be removed */
+  int opening;                          /* opened from here, the client has not answered: 1 forward, 2 agent */
+  ssh_message asked;                    /* direct-tcpip: answered when the connection is there */
+  struct addrinfo *ways, *way;          /* the addresses to try, and the one being tried */
+  int fd;                               /* socket or terminal: one descriptor for both directions */
+  int in, out[2];                       /* for the client's data; stdout and stderr. -1: ended */
+  char held[BSSHD_LINK_ROOM];           /* from the client, not taken yet */
+  size_t held_at, held_n;
+  char back[2][BSSHD_LINK_ROOM];        /* for the client, no room in its window yet */
+  size_t back_at[2], back_n[2];
+  int client_done, eof_sent;
+  pid_t pid;
+  int pidfd, exited, status, hung_up;
+  bsshd_pty_owner owner;
+  int pty, rows, cols;
+  char *env_name[BSSHD_MAX_SESSENV], *env_value[BSSHD_MAX_SESSENV];
+  int n_env;
+  struct ssh_channel_callbacks_struct callbacks;
+  bsshd_agent_req_state agent;
+  int agent_fd;                         /* the socket the command finds its agent at */
+  char agent_dir[64], agent_path[108];
+} bsshd_link;
+
+static bsshd_rfwd g_rfwd[BSSHD_MAX_RFWD];
+static int g_n_rfwd;
+static bsshd_link *g_link[BSSHD_MAX_LINK];
+static int g_n_link;
+static int g_fwd_allowed;
+
+static void
+bsshd_nonblocking (int fd)
 {
-  ssh_channel channel = NULL;
-  char *cmd_copy = NULL;
-  bsshd_agent_req_state agent_req;
-  struct ssh_channel_callbacks_struct channel_callbacks;
-  memset (&agent_req, 0, sizeof agent_req);
-  memset (&channel_callbacks, 0, sizeof channel_callbacks);
-  for (;;)
-    {
-      ssh_message msg = ssh_message_get (session);
-      if (!msg)
-        return -1;
-      if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL_OPEN
-          && ssh_message_subtype (msg) == SSH_CHANNEL_SESSION)
-        {
-          channel = ssh_message_channel_request_open_reply_accept (msg);
-          ssh_message_free (msg);
-          break;
-        }
-      ssh_message_reply_default (msg);
-      ssh_message_free (msg);
-    }
-  if (allow_agent_forwarding)
-    {
-      channel_callbacks.userdata = &agent_req;
-      channel_callbacks.channel_auth_agent_req_function = bsshd_agent_req_cb;
-      ssh_callbacks_init (&channel_callbacks);
-      ssh_set_channel_callbacks (channel, &channel_callbacks);
-    }
+  int flags = fcntl (fd, F_GETFL, 0);
+  if (flags >= 0)
+    fcntl (fd, F_SETFL, flags | O_NONBLOCK);
+}
 
-  for (;;)
-    {
-      ssh_message msg = ssh_message_get (session);
-      if (!msg)
-        { ssh_channel_free (channel); return -1; }
-      if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL
-          && ssh_message_subtype (msg) == SSH_CHANNEL_REQUEST_EXEC)
-        {
-          const char *cmd = ssh_message_channel_request_command (msg);
-          cmd_copy = strdup ((authz && authz->forced_command[0])
-                             ? authz->forced_command : (cmd ? cmd : ""));
-          ssh_message_channel_request_reply_success (msg);
-          ssh_message_free (msg);
-          break;
-        }
-      ssh_message_reply_default (msg);
-      ssh_message_free (msg);
-    }
-
-  blob in = {0}, out = {0}, err = {0};
-  char buf[4096];
-  int idle = 0;
-  while (!ssh_channel_is_eof (channel) && idle < 20)
-    {
-      int r = ssh_channel_read_timeout (channel, buf, sizeof buf, 0, 100);
-      if (r == SSH_ERROR)
-        break;
-      if (r > 0)
-        {
-          blob_append (&in, buf, (size_t) r);
-          idle = 0;
-        }
-      else
-        idle++;
-    }
-  char inpath[64] = "";
-  if (in.n)
-    write_blob_temp (&in, inpath, sizeof inpath);
-  int rc = (allow_agent_forwarding && agent_req.requested)
-           ? run_local_agent_proxy (session, cmd_copy ? cmd_copy : "",
-                                    in.n ? inpath : NULL, target, 1, &out, &err)
-           : run_local (cmd_copy ? cmd_copy : "", in.n ? inpath : NULL,
-                        target, &out, &err);
-  bsshd_channel_write_all (channel, out.p ? out.p : "", out.n, 0);
-  bsshd_channel_write_all (channel, err.p ? err.p : "", err.n, 1);
-  ssh_channel_request_send_exit_status (channel, rc);
-  ssh_channel_send_eof (channel);
-  ssh_channel_close (channel);
-  ssh_channel_free (channel);
-  if (inpath[0]) unlink (inpath);
-  free (cmd_copy); free (in.p); free (out.p); free (err.p);
-  return 0;
+static bsshd_link *
+bsshd_link_new (int kind, ssh_channel ch)
+{
+  bsshd_link *l = g_n_link < BSSHD_MAX_LINK ? calloc (1, sizeof *l) : NULL;
+  if (!l)
+    return NULL;
+  l->kind = kind;
+  l->ch = ch;
+  l->fd = l->in = l->out[0] = l->out[1] = l->pidfd = l->agent_fd = -1;
+  l->rows = 24;
+  l->cols = 80;
+  g_link[g_n_link++] = l;
+  return l;
 }
 
 static int
-bsshd_encrypted_handle_direct_tcpip (ssh_session session,
-                                     const bsshd_target_user *target,
-                                     int allow_forwarding,
-                                     int allow_agent_forwarding,
-                                     const bsshd_authz_options *authz)
+bsshd_link_count (int relays)
 {
-  int completed_session = 0;
-  if (authz)
+  int n = 0;
+  for (int i = 0; i < g_n_link; i++)
+    n += relays ? g_link[i]->kind == LINK_RELAY : g_link[i]->kind != LINK_RELAY && g_link[i]->ch;
+  return n;
+}
+
+static bsshd_link *
+bsshd_link_of (ssh_channel ch)
+{
+  for (int i = 0; ch && i < g_n_link; i++)
+    if (g_link[i]->ch == ch)
+      return g_link[i];
+  return NULL;
+}
+
+/* FD carries both directions of L. */
+static void
+bsshd_link_use (bsshd_link *l, int fd)
+{
+  bsshd_nonblocking (fd);
+  l->fd = l->in = l->out[0] = fd;
+}
+
+static void
+bsshd_link_close (bsshd_link *l, int *end)
+{
+  if (*end >= 0 && *end != l->fd)
+    close (*end);
+  *end = -1;
+}
+
+/* No more of the client's data goes to the other side. */
+static void
+bsshd_link_end_in (bsshd_link *l)
+{
+  if (l->kind == LINK_RELAY && l->in >= 0)
+    shutdown (l->in, SHUT_WR);
+  bsshd_link_close (l, &l->in);
+  l->held_n = 0;
+}
+
+static void
+bsshd_link_hang_up (bsshd_link *l)
+{
+  if (l->kind == LINK_PTY && !l->hung_up && !l->exited)
+    kill (l->pid, SIGHUP);
+  l->hung_up = 1;
+}
+
+/* Nobody at the client takes what L still has to say. */
+static void
+bsshd_link_end_out (bsshd_link *l)
+{
+  for (int e = 0; e < 2; e++)
     {
-      if (authz->no_port_forwarding)
-        allow_forwarding = 0;
-      if (authz->no_agent_forwarding)
-        allow_agent_forwarding = 0;
+      bsshd_link_close (l, &l->out[e]);
+      l->back_n[e] = 0;
     }
-  g_fwd_allowed = allow_forwarding;
-  for (;;)
+}
+
+/* The client has closed the channel. What it had sent still goes over. */
+static void
+bsshd_link_leave (bsshd_link *l)
+{
+  if (l->ch)
+    ssh_channel_free (l->ch);
+  l->ch = NULL;
+  l->client_done = 1;
+  bsshd_link_end_out (l);
+  bsshd_link_hang_up (l);
+  if (l->kind == LINK_PTY && l->fd >= 0)
+    {   /* nothing can wait for this terminal any longer */
+      bsshd_pty_restore (&l->owner);
+      close (l->fd);
+      l->fd = l->in = -1;
+      l->held_n = 0;
+    }
+}
+
+/* Give back all that L holds. A process that still runs is waited for when WAIT is set. */
+static void
+bsshd_link_free (bsshd_link *l, int wait)
+{
+  if (l->asked)
+    ssh_message_free (l->asked);
+  if (l->ways)
+    freeaddrinfo (l->ways);
+  bsshd_link_close (l, &l->in);
+  bsshd_link_close (l, &l->out[0]);
+  bsshd_link_close (l, &l->out[1]);
+  if (wait && l->pid > 0 && !l->exited)
     {
-      ssh_message msg = bsshd_next_message (session);
-      if (!msg)
+      bsshd_link_hang_up (l);
+      while (waitpid (l->pid, &l->status, 0) < 0 && errno == EINTR)
+        ;
+    }
+  bsshd_pty_restore (&l->owner);
+  if (l->fd >= 0)
+    close (l->fd);
+  if (l->pidfd >= 0)
+    close (l->pidfd);
+  if (l->agent_fd >= 0)
+    bsshd_cleanup_agent_listener (l->agent_fd, l->agent_path, l->agent_dir);
+  if (l->ch)
+    ssh_channel_free (l->ch);           /* closes it as well */
+  for (int i = 0; i < l->n_env; i++)
+    {
+      free (l->env_name[i]);
+      free (l->env_value[i]);
+    }
+  free (l);
+}
+
+static void
+bsshd_link_env (bsshd_link *l, const char *name, const char *value)
+{
+  char *n = name ? strdup (name) : NULL, *v = strdup (value ? value : "");
+  if (!n || !v || l->n_env == BSSHD_MAX_SESSENV)
+    {
+      free (n);
+      free (v);
+      return;
+    }
+  l->env_name[l->n_env] = n;
+  l->env_value[l->n_env++] = v;
+}
+
+/* ---- connections that are forwarded ---- */
+
+/* Try the addresses of L from the next one on. 0: under way or there. */
+static int
+bsshd_link_connect (bsshd_link *l)
+{
+  for (; l->way; l->way = l->way->ai_next)
+    {
+      int fd = socket (l->way->ai_family, l->way->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, l->way->ai_protocol);
+      if (fd < 0)
+        continue;
+      if (connect (fd, l->way->ai_addr, l->way->ai_addrlen) == 0 || errno == EINPROGRESS)
         {
-          /* The independent client may close its transport after receiving
-             the final status/EOF/close of a completed channel. Keep serving
-             additional channels on this connection until that real EOF;
-             an idle/auth-only disconnect or protocol error is still failure.
-             This result reports connection lifetime, never grants authority. */
-          return completed_session && (ssh_get_status (session) & SSH_READ_EOF)
-                 ? 0 : -1;
+          l->fd = fd;
+          return 0;
         }
-      if (bsshd_forward_request (session, msg))
+      close (fd);
+    }
+  return -1;
+}
+
+/* A direct-tcpip link whose connection is on its way: answer the client once that is decided. */
+static int
+bsshd_link_connected (bsshd_link *l)
+{
+  struct pollfd ready = { l->fd, POLLOUT, 0 };
+  int error = 0;
+  socklen_t size = sizeof error;
+
+  if (poll (&ready, 1, 0) <= 0)
+    return 0;
+  if (getsockopt (l->fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0)
+    error = errno;
+  if (error)
+    {
+      close (l->fd);
+      l->fd = -1;
+      l->way = l->way->ai_next;
+      if (bsshd_link_connect (l) == 0)
+        return 1;
+      ssh_message_reply_default (l->asked);
+      l->dead = 1;
+    }
+  else
+    {
+      l->ch = ssh_message_channel_request_open_reply_accept (l->asked);
+      if (l->ch)
+        bsshd_link_use (l, l->fd);
+      else
+        l->dead = 1;
+    }
+  ssh_message_free (l->asked);
+  l->asked = NULL;
+  return 1;
+}
+
+/* Ask the client for a channel for a connection made here (KIND 1: to a
+   listener of tcpip-forward, 2: to the agent). It may answer later. */
+static void
+bsshd_link_open (ssh_session session, bsshd_link *l, int kind, const char *addr,
+                 int port, const char *origin, int origin_port)
+{
+  ssh_set_blocking (session, 0);
+  int rc = kind == 2 ? ssh_channel_open_auth_agent (l->ch)
+                     : ssh_channel_open_reverse_forward (l->ch, addr, port, origin, origin_port);
+  ssh_set_blocking (session, 1);
+  l->opening = rc == SSH_AGAIN ? kind : 0;
+  if (rc != SSH_OK && rc != SSH_AGAIN)
+    l->dead = 1;
+}
+
+/* Take the connections that wait at LFD, each on a channel of its own. */
+static int
+bsshd_link_accept (ssh_session session, int lfd, const bsshd_rfwd *forward)
+{
+  int moved = 0, fd;
+
+  while (moved < 8 && (fd = accept4 (lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK)) >= 0)
+    {
+      char origin[64] = "127.0.0.1";
+      int origin_port = 0;
+      ssh_channel ch = bsshd_link_count (1) < BSSHD_MAX_RELAY ? ssh_channel_new (session) : NULL;
+      bsshd_link *l = ch ? bsshd_link_new (LINK_RELAY, ch) : NULL;
+
+      moved++;
+      if (!l)
         {
-          /* A forward or forwarded channel is this connection's work too,
-             so the client ending the connection afterwards is the end. */
-          completed_session = 1;
-          ssh_message_free (msg);
+          if (ch)
+            ssh_channel_free (ch);
+          close (fd);
           continue;
         }
-      if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL_OPEN
-          && ssh_message_subtype (msg) == SSH_CHANNEL_SESSION)
+      bsshd_link_use (l, fd);
+      if (forward)
+        bsshd_peer_name_port (fd, origin, sizeof origin, &origin_port);
+      bsshd_link_open (session, l, forward ? 1 : 2, forward ? forward->addr : "",
+                       forward ? forward->port : 0, origin, origin_port);
+    }
+  return moved;
+}
+
+/* tcpip-forward, cancel-tcpip-forward and direct-tcpip, refused unless
+   forwarding is allowed. A request that fails is answered with a failure
+   and the connection goes on, as OpenSSH sshd does. Returns 0 when MSG is
+   none of these, 1 when it has been answered, 2 when it is kept. */
+static int
+bsshd_forward_request (ssh_message msg)
+{
+  int type = ssh_message_type (msg), subtype = ssh_message_subtype (msg);
+
+  if (type == SSH_REQUEST_GLOBAL && subtype == SSH_GLOBAL_REQUEST_TCPIP_FORWARD)
+    {
+      const char *requested = ssh_message_global_request_address (msg);
+      const char *addr = requested ? requested : "127.0.0.1";
+      int port = ssh_message_global_request_port (msg), lfd = -1;
+      char *copy = NULL;
+      if (g_fwd_allowed && g_n_rfwd < BSSHD_MAX_RFWD
+          && (lfd = bsshd_listen_forward (addr, port, &port)) >= 0)
+        copy = strdup (addr);
+      if (!copy)
         {
-          bsshd_agent_req_state agent_req;
-          struct ssh_channel_callbacks_struct channel_callbacks;
-          memset (&agent_req, 0, sizeof agent_req);
-          memset (&channel_callbacks, 0, sizeof channel_callbacks);
-          ssh_channel sch = ssh_message_channel_request_open_reply_accept (msg);
-          ssh_message_free (msg);
-          if (!sch) return -1;
-          if (allow_agent_forwarding)
+          if (lfd >= 0)
+            close (lfd);
+          ssh_message_reply_default (msg);
+          return 1;
+        }
+      bsshd_nonblocking (lfd);
+      g_rfwd[g_n_rfwd].fd = lfd;
+      g_rfwd[g_n_rfwd].addr = copy;
+      g_rfwd[g_n_rfwd].port = port;
+      g_n_rfwd++;
+      ssh_message_global_request_reply_success (msg, (uint16_t) port);
+      return 1;
+    }
+  if (type == SSH_REQUEST_GLOBAL
+      && subtype == SSH_GLOBAL_REQUEST_CANCEL_TCPIP_FORWARD)
+    {
+      const char *addr = ssh_message_global_request_address (msg);
+      int port = ssh_message_global_request_port (msg);
+      for (int i = 0; i < g_n_rfwd; i++)
+        if (addr && !strcmp (addr, g_rfwd[i].addr) && port == g_rfwd[i].port)
+          {
+            close (g_rfwd[i].fd);
+            free (g_rfwd[i].addr);
+            g_rfwd[i] = g_rfwd[--g_n_rfwd];
+            ssh_message_global_request_reply_success (msg, 0);
+            return 1;
+          }
+      ssh_message_reply_default (msg);
+      return 1;
+    }
+  if (type == SSH_REQUEST_CHANNEL_OPEN && subtype == SSH_CHANNEL_DIRECT_TCPIP)
+    {
+      const char *dst = ssh_message_channel_request_open_destination (msg);
+      int dport = ssh_message_channel_request_open_destination_port (msg);
+      char portbuf[32];
+      struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM };
+      bsshd_link *l = g_fwd_allowed && bsshd_link_count (1) < BSSHD_MAX_RELAY
+                      ? bsshd_link_new (LINK_RELAY, NULL) : NULL;
+      snprintf (portbuf, sizeof portbuf, "%d", dport);
+      if (l)
+        {
+          if (getaddrinfo (dst ? dst : "127.0.0.1", portbuf, &hints, &l->ways) != 0)
+            l->ways = NULL;
+          l->way = l->ways;
+          if (bsshd_link_connect (l) == 0)
             {
-              channel_callbacks.userdata = &agent_req;
-              channel_callbacks.channel_auth_agent_req_function = bsshd_agent_req_cb;
-              ssh_callbacks_init (&channel_callbacks);
-              ssh_set_channel_callbacks (sch, &channel_callbacks);
+              l->asked = msg;
+              return 2;
             }
-	          char *cmd_copy = NULL;
-	          int pty_rows = 24, pty_cols = 80, pty_granted = 0;
-	          bsshd_sessenv_reset ();          /* fresh AcceptEnv state per session */
-	          for (;;)
-	            {
-	              msg = bsshd_next_message (session);
-	              if (!msg)
-	                { ssh_channel_free (sch); return -1; }
-	              /* F06 item 3 slice 1: env requests — accept only AcceptEnv-allowed
-	                 names (fail-closed), stash for the command child. */
-	              if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL
-	                  && ssh_message_subtype (msg) == SSH_CHANNEL_REQUEST_ENV)
-	                {
-	                  const char *en = ssh_message_channel_request_env_name (msg);
-	                  const char *ev = ssh_message_channel_request_env_value (msg);
-	                  if (en && bsshd_acceptenv_allows (en))
-	                    { bsshd_sessenv_add (en, ev); ssh_message_channel_request_reply_success (msg); }
-	                  else
-	                    ssh_message_reply_default (msg);
-	                  ssh_message_free (msg);
-	                  continue;
-	                }
-	              if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL
-	                  && ssh_message_subtype (msg) == SSH_CHANNEL_REQUEST_PTY)
-	                {
-                      /* F06 item 6a: PermitTTY no (global) or authz no-pty (per-key). */
-                      if (!g_permit_tty || (authz && authz->no_pty))
-                        {
-                          ssh_message_reply_default (msg);
-                          ssh_message_free (msg);
-                          continue;
-                        }
-	                  int w = ssh_message_channel_request_pty_width (msg);
-	                  int h = ssh_message_channel_request_pty_height (msg);
-	                  if (w > 0) pty_cols = w;
-	                  if (h > 0) pty_rows = h;
-	                  pty_granted = 1;
-	                  ssh_message_channel_request_reply_success (msg);
-	                  ssh_message_free (msg);
-	                  continue;
-	                }
-	              if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL
-	                  && ssh_message_subtype (msg) == SSH_CHANNEL_REQUEST_SHELL)
-	                {
-                      if (authz && authz->forced_command[0])
-                        {
-                          cmd_copy = strdup (authz->forced_command);
-                          ssh_message_channel_request_reply_success (msg);
-                          ssh_message_free (msg);
-                          break;
-                        }
-	                  /* F06 item 6a: an interactive shell requires a PTY. If none
-	                     was granted (PermitTTY no, or the client never requested
-	                     one), refuse the shell — the client sees a clean
-	                     request-shell failure. `exec` (a command, no tty) is
-	                     unaffected. */
-	                  if (!pty_granted)
-	                    {
-	                      ssh_message_reply_default (msg);
-	                      ssh_message_free (msg);
-	                      continue;
-	                    }
-	                  ssh_message_channel_request_reply_success (msg);
-	                  ssh_message_free (msg);
-	                  int rc = bsshd_encrypted_handle_shell (session, sch, target,
-	                                                          pty_rows, pty_cols, NULL);
-	                  ssh_channel_free (sch);
-	                  if (rc < 0) return -1;
-	                  completed_session = 1;
-	                  goto bsshd_next_request;
-	                }
-	              if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL
-	                  && ssh_message_subtype (msg) == SSH_CHANNEL_REQUEST_SUBSYSTEM)
-	                {
-	                  const char *sub = ssh_message_channel_request_subsystem (msg);
-	                  const struct bsshd_subsystem *ss = bsshd_subsystem_lookup (sub);
-	                  /* No Subsystem line for this name: refuse. SFTP is not implicit. */
-	                  if (!ss)
-	                    {
-	                      ssh_message_reply_default (msg);
-	                      ssh_message_free (msg);
-	                      continue;
-	                    }
-	                  /* A key with a command of its own gets that one here too. */
-	                  if (authz && authz->forced_command[0])
-	                    {
-	                      cmd_copy = strdup (authz->forced_command);
-	                      ssh_message_channel_request_reply_success (msg);
-	                      ssh_message_free (msg);
-	                      break;
-	                    }
-	                  ssh_message_channel_request_reply_success (msg);
-	                  ssh_message_free (msg);
-	                  int rc = run_local_stream (ss->command, target, sch,
-	                                             ss->internal_sftp ? 2 : 1);
-	                  int finished = (rc >= 0 &&
-	                                  bsshd_send_status (sch, rc) == SSH_OK &&
-	                                  ssh_channel_send_eof (sch) == SSH_OK &&
-	                                  ssh_channel_close (sch) == SSH_OK);
-	                  ssh_channel_free (sch);
-	                  if (!finished) return -1;
-	                  completed_session = 1;
-	                  goto bsshd_next_request;
-	                }
-	              if (ssh_message_type (msg) == SSH_REQUEST_CHANNEL
-	                  && ssh_message_subtype (msg) == SSH_CHANNEL_REQUEST_EXEC)
-	                {
-                  const char *cmd = ssh_message_channel_request_command (msg);
-                  cmd_copy = strdup ((authz && authz->forced_command[0])
-                                     ? authz->forced_command : (cmd ? cmd : ""));
-                  ssh_message_channel_request_reply_success (msg);
-                  ssh_message_free (msg);
-                  break;
-                }
-              ssh_message_reply_default (msg);
-              ssh_message_free (msg);
-            }
-          if (pty_granted)
-            {
-              int rc = bsshd_encrypted_handle_shell (session, sch, target,
-                                                    pty_rows, pty_cols, cmd_copy);
-              ssh_channel_free (sch);
-              free (cmd_copy);
-              if (rc < 0) return -1;
-              completed_session = 1;
-              goto bsshd_next_request;
-            }
-          int rc;
-          char inpath[64] = "";
-          if (allow_agent_forwarding && agent_req.requested)
-            {
-              /* With an agent to proxy, the pumping is the proxy's own and
-                 the command's input is collected before it starts. */
-              blob in = {0}, out = {0}, err = {0};
-              char sbuf[4096];
-              int idle = 0;
-              while (!ssh_channel_is_eof (sch) && idle < 20)
-                {
-                  int n = ssh_channel_read_timeout (sch, sbuf, sizeof sbuf, 0, 100);
-                  if (n == SSH_ERROR) break;
-                  if (n > 0) { blob_append (&in, sbuf, (size_t) n); idle = 0; }
-                  else idle++;
-                }
-              if (in.n) write_blob_temp (&in, inpath, sizeof inpath);
-              rc = run_local_agent_proxy (session, cmd_copy ? cmd_copy : "",
-                                          in.n ? inpath : NULL, target, 1,
-                                          &out, &err);
-              bsshd_channel_write_all (sch, out.p ? out.p : "", out.n, 0);
-              bsshd_channel_write_all (sch, err.p ? err.p : "", err.n, 1);
-              free (in.p); free (out.p); free (err.p);
-            }
-          else
-            rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0);
-          int finished = (rc >= 0 &&
-                          bsshd_send_status (sch, rc) == SSH_OK &&
-                          ssh_channel_send_eof (sch) == SSH_OK &&
-                          ssh_channel_close (sch) == SSH_OK);
-          ssh_channel_free (sch);
-          if (inpath[0]) unlink (inpath);
-          free (cmd_copy);
-          if (!finished) return -1;
-          completed_session = 1;
-          goto bsshd_next_request;
+          l->dead = 1;
         }
       ssh_message_reply_default (msg);
-      ssh_message_free (msg);
-    bsshd_next_request:
-      continue;
+      return 1;
     }
+  return 0;
+}
+
+/* ---- sessions ---- */
+
+/* direct is 1 for a Subsystem command, which is exec'd as given, and 2 for
+   internal-sftp, which runs in the child itself. Zero runs cmd through the
+   user's shell, as an exec channel does. The descriptors of the other links
+   are closed on exec: a command that held one would keep its reader waiting. */
+static int
+bsshd_spawn_command (bsshd_link *l, const char *cmd,
+                     const bsshd_target_user *target, int direct)
+{
+  int ip[2], op[2], ep[2];
+  if (pipe2 (ip, O_CLOEXEC) < 0) return -1;
+  if (pipe2 (op, O_CLOEXEC) < 0) { close (ip[0]); close (ip[1]); return -1; }
+  if (pipe2 (ep, O_CLOEXEC) < 0)
+    { close (ip[0]); close (ip[1]); close (op[0]); close (op[1]); return -1; }
+  struct bsshd_child_guard guard;
+  bsshd_child_guard_begin (&guard);
+  pid_t pid = fork ();
+  if (pid < 0)
+    {
+      bsshd_child_guard_parent_end (&guard);
+      close (ip[0]); close (ip[1]); close (op[0]);
+      close (op[1]); close (ep[0]); close (ep[1]);
+      return -1;
+    }
+  if (pid == 0)
+    {
+      bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
+      close (ip[1]); close (op[0]); close (ep[0]);
+      bsshd_give_session_fd (ip[0], target);
+      bsshd_give_session_fd (op[1], target);
+      bsshd_give_session_fd (ep[1], target);
+      if (dup2 (ip[0], STDIN_FILENO) < 0 || dup2 (op[1], STDOUT_FILENO) < 0
+          || dup2 (ep[1], STDERR_FILENO) < 0)
+        _exit (127);
+      close (ip[0]); close (op[1]); close (ep[1]);
+      const char *shell = "/bin/bash";
+      if (target && target->enabled)
+        {
+          char drop_err[BC_PD_ERR_MAX];
+          if (target->user.home[0] && chdir (target->user.home) < 0)
+            {
+              fprintf (stderr, "sshd: chdir %s: %s\n",
+                       target->user.home, strerror (errno));
+              _exit (127);
+            }
+          if (geteuid () == 0 &&
+              bc_privdrop_to_user (target->user.uid, target->user.gid,
+                                   target->groups, target->ngroups,
+                                   drop_err, sizeof drop_err) < 0)
+            {
+              fprintf (stderr, "sshd: privdrop %s: %s\n",
+                       target->user.name, drop_err);
+              _exit (127);
+            }
+          if (geteuid () != target->user.uid || getegid () != target->user.gid)
+            _exit (127);
+          shell = target->user.shell[0] ? target->user.shell : "/bin/bash";
+        }
+      if (direct)
+        {
+          char storage[512];
+          char *argv[16];
+          snprintf (storage, sizeof storage, "%s", cmd ? cmd : "");
+          int argc = bsshd_split_command (storage, argv, 16);
+          if (argc < 1)
+            _exit (127);
+          if (direct == 2 || bsshd_debian_sftp_server (argv[0]))
+            {
+              bsshd_session_child_signals ();
+              bsshd_close_from (3);
+              sv.from = g_ssh_have_conn ? g_ssh_connection_env : "";
+              sv_main (argc, argv);
+            }
+          bsshd_exec_direct (argv, target);
+          _exit (127);
+        }
+      bsshd_exec_child (shell, cmd, target, NULL, NULL);
+      _exit (127);
+    }
+  bsshd_child_guard_parent_end (&guard);
+  close (ip[0]); close (op[1]); close (ep[1]);
+  l->pid = pid;
+  l->in = ip[1];
+  l->out[0] = op[0];
+  l->out[1] = ep[0];
+  bsshd_nonblocking (l->in);
+  bsshd_nonblocking (l->out[0]);
+  bsshd_nonblocking (l->out[1]);
+  return 0;
+}
+
+/* The session of L has its request: start it. CMD is NULL for a shell. */
+static void
+bsshd_link_start (bsshd_link *l, const char *cmd, const bsshd_target_user *target, int direct)
+{
+  int rc;
+
+  if (l->agent.requested && !direct)
+    {
+      l->agent_fd = bsshd_make_agent_listener (l->agent_dir, sizeof l->agent_dir, l->agent_path,
+                                               sizeof l->agent_path, target);
+      if (l->agent_fd >= 0)
+        {
+          bsshd_nonblocking (l->agent_fd);
+          bsshd_link_env (l, "SSH_AUTH_SOCK", l->agent_path);
+        }
+    }
+  /* The child reads these. */
+  memcpy (g_sessenv_name, l->env_name, sizeof g_sessenv_name);
+  memcpy (g_sessenv_val, l->env_value, sizeof g_sessenv_val);
+  g_n_sessenv = l->n_env;
+  if (l->pty && !direct)
+    {
+      int fd = -1;
+      l->kind = LINK_PTY;
+      rc = l->pid = bsshd_spawn_pty_shell (target, l->rows, l->cols, cmd, &fd, &l->owner);
+      if (rc >= 0)
+        bsshd_link_use (l, fd);
+    }
+  else
+    {
+      l->kind = LINK_COMMAND;
+      rc = bsshd_spawn_command (l, cmd, target, direct);
+    }
+  g_n_sessenv = 0;
+  if (rc < 0)
+    {
+      l->pid = 0;
+      l->exited = 1;
+      l->status = 127 << 8;
+      return;
+    }
+#ifdef SYS_pidfd_open
+  l->pidfd = (int) syscall (SYS_pidfd_open, l->pid, 0);
+#endif
+}
+
+/* A request on the connection. 1: MSG is kept, the caller does not free it. */
+static int
+bsshd_link_message (ssh_session session, ssh_message msg, const bsshd_target_user *target,
+                    int allow_agent_forwarding, const bsshd_authz_options *authz, int *served)
+{
+  int type = ssh_message_type (msg), subtype = ssh_message_subtype (msg);
+  int forward = bsshd_forward_request (msg);
+  const char *forced = authz && authz->forced_command[0] ? authz->forced_command : NULL;
+  bsshd_link *l;
+
+  if (forward)
+    {
+      *served = 1;
+      return forward == 2;
+    }
+  if (type == SSH_REQUEST_CHANNEL_OPEN && subtype == SSH_CHANNEL_SESSION && bsshd_link_count (0) < BSSHD_MAX_SESSIONS
+      && (l = bsshd_link_new (LINK_SETUP, NULL)) != NULL)
+    {
+      l->ch = ssh_message_channel_request_open_reply_accept (msg);
+      if (!l->ch)
+        l->dead = 1;
+      else if (allow_agent_forwarding)
+        {
+          l->callbacks.userdata = &l->agent;
+          l->callbacks.channel_auth_agent_req_function = bsshd_agent_req_cb;
+          ssh_callbacks_init (&l->callbacks);
+          ssh_set_channel_callbacks (l->ch, &l->callbacks);
+        }
+      return 0;
+    }
+  if (type != SSH_REQUEST_CHANNEL)
+    {
+      ssh_message_reply_default (msg);
+      return 0;
+    }
+  l = bsshd_link_of (ssh_message_channel_request_channel (msg));
+  if (!l)
+    return 0;                           /* its channel is gone: nobody to answer */
+  if (l->kind == LINK_PTY && subtype == SSH_CHANNEL_REQUEST_WINDOW_CHANGE)
+    {
+      struct winsize size = { .ws_row = (unsigned short) ssh_message_channel_request_pty_height (msg),
+                              .ws_col = (unsigned short) ssh_message_channel_request_pty_width (msg) };
+      if (l->fd >= 0 && size.ws_row > 0 && size.ws_col > 0)
+        ioctl (l->fd, TIOCSWINSZ, &size);
+      ssh_message_channel_request_reply_success (msg);
+      return 0;
+    }
+  if (l->kind == LINK_SETUP && subtype == SSH_CHANNEL_REQUEST_ENV)
+    {
+      /* Only names AcceptEnv allows; one place is left for the agent. */
+      const char *name = ssh_message_channel_request_env_name (msg);
+      if (name && bsshd_acceptenv_allows (name))
+        {
+          if (l->n_env < BSSHD_MAX_SESSENV - 1)
+            bsshd_link_env (l, name, ssh_message_channel_request_env_value (msg));
+          ssh_message_channel_request_reply_success (msg);
+          return 0;
+        }
+    }
+  /* PermitTTY no (global) or no-pty of the key: refused below. */
+  else if (l->kind == LINK_SETUP && subtype == SSH_CHANNEL_REQUEST_PTY && g_permit_tty && !(authz && authz->no_pty))
+    {
+      int width = ssh_message_channel_request_pty_width (msg), height = ssh_message_channel_request_pty_height (msg);
+      if (width > 0) l->cols = width;
+      if (height > 0) l->rows = height;
+      l->pty = 1;
+      ssh_message_channel_request_reply_success (msg);
+      return 0;
+    }
+  else if (l->kind == LINK_SETUP && (subtype == SSH_CHANNEL_REQUEST_EXEC || subtype == SSH_CHANNEL_REQUEST_SHELL
+                                     || subtype == SSH_CHANNEL_REQUEST_SUBSYSTEM))
+    {
+      const char *cmd = subtype == SSH_CHANNEL_REQUEST_EXEC ? ssh_message_channel_request_command (msg) : NULL;
+      const struct bsshd_subsystem *sub = NULL;
+      int direct = 0;
+
+      if (subtype == SSH_CHANNEL_REQUEST_EXEC && !cmd)
+        cmd = "";
+      if (subtype == SSH_CHANNEL_REQUEST_SUBSYSTEM && (sub = bsshd_subsystem_lookup (ssh_message_channel_request_subsystem (msg))))
+        {
+          cmd = sub->command;
+          direct = sub->internal_sftp ? 2 : 1;
+        }
+      /* A key with a command of its own gets that one, whatever is asked for. */
+      if (forced && (subtype != SSH_CHANNEL_REQUEST_SUBSYSTEM || sub))
+        {
+          cmd = forced;
+          direct = 0;
+        }
+      /* A shell needs a terminal, and a subsystem a Subsystem line: SFTP is not implicit. */
+      if (cmd || (subtype == SSH_CHANNEL_REQUEST_SHELL && l->pty))
+        {
+          char *copy = cmd ? strdup (cmd) : NULL;
+          ssh_message_channel_request_reply_success (msg);
+          bsshd_link_start (l, cmd ? copy ? copy : "" : NULL, target, direct);
+          free (copy);
+          *served = 1;
+          return 0;
+        }
+    }
+  ssh_message_reply_default (msg);
+  return 0;
+}
+
+/* Move what can be moved on L without waiting. 1: something was. */
+static int
+bsshd_link_step (ssh_session session, bsshd_link *l)
+{
+  int moved = 0;
+
+  if (l->dead)
+    return 1;
+  if (l->asked)
+    return bsshd_link_connected (l);
+  if (l->opening)
+    {
+      bsshd_link_open (session, l, l->opening, "", 0, "", 0);
+      return !l->opening;
+    }
+  if (l->ch && !ssh_channel_is_open (l->ch))
+    {
+      bsshd_link_leave (l);
+      moved = 1;
+    }
+  if (l->kind == LINK_SETUP)
+    {
+      l->dead = !l->ch;
+      return moved;
+    }
+  if (l->agent_fd >= 0)
+    moved |= bsshd_link_accept (session, l->agent_fd, NULL);
+
+  /* From the client. */
+  if (!l->held_n && !l->client_done)
+    {
+      int avail = ssh_channel_poll_timeout (l->ch, 0, 0);
+      if (avail > 0)
+        avail = ssh_channel_read (l->ch, l->held, avail < BSSHD_LINK_ROOM ? (uint32_t) avail : BSSHD_LINK_ROOM, 0);
+      if (avail > 0)
+        l->held_n = l->in >= 0 ? (size_t) avail : 0;
+      else if (avail < 0 || ssh_channel_is_eof (l->ch))
+        l->client_done = 1;
+      l->held_at = 0;
+      moved |= avail != 0 || l->client_done;
+    }
+  while (l->held_n && l->in >= 0)
+    {
+      ssize_t w = write (l->in, l->held + l->held_at, l->held_n);
+      if (w > 0)
+        {
+          l->held_at += (size_t) w;
+          l->held_n -= (size_t) w;
+          moved = 1;
+        }
+      else if (w < 0 && errno == EINTR)
+        continue;
+      else if (w < 0 && errno == EAGAIN)
+        break;                          /* full for now */
+      else                              /* nobody reads there any more */
+        {
+          if (l->kind == LINK_RELAY)
+            {
+              l->dead = 1;
+              return 1;
+            }
+          bsshd_link_end_in (l);
+          if (l->kind == LINK_COMMAND && l->ch)
+            bashos_channel_send_eow (l->ch);
+          moved = 1;
+        }
+    }
+  if (l->client_done && !l->held_n && l->in >= 0)
+    {
+      bsshd_link_end_in (l);            /* the command sees the end */
+      moved = 1;
+    }
+
+  /* To the client. When it reads no more, the command finds out by writing.
+     The channel stays open here as long as there is input to read from it. */
+  if ((l->out[0] >= 0 || l->out[1] >= 0) && l->ch && bashos_channel_is_closing (l->ch))
+    {
+      bsshd_link_end_out (l);
+      moved = 1;
+    }
+  if (l->kind == LINK_COMMAND && l->out[0] >= 0 && l->ch && bashos_channel_is_eow (l->ch))
+    {
+      bsshd_link_close (l, &l->out[0]);
+      l->back_n[0] = 0;
+      moved = 1;
+    }
+  for (int e = 0; e < 2; e++)
+    {
+      if (!l->back_n[e] && l->out[e] >= 0)
+        {
+          ssize_t r = read (l->out[e], l->back[e], sizeof l->back[e]);
+          l->back_at[e] = 0;
+          if (r > 0)
+            l->back_n[e] = (size_t) r;
+          else if (r == 0 || (errno != EINTR && errno != EAGAIN))
+            {
+              bsshd_link_close (l, &l->out[e]);
+              moved = 1;
+            }
+        }
+      size_t room = l->back_n[e] && l->ch ? ssh_channel_window_size (l->ch) : 0;
+      if (room > l->back_n[e])
+        room = l->back_n[e];
+      if (room)
+        {
+          const char *p = l->back[e] + l->back_at[e];
+          int w = e ? ssh_channel_write_stderr (l->ch, p, (uint32_t) room) : ssh_channel_write (l->ch, p, (uint32_t) room);
+          moved = 1;
+          if (w < 0)
+            {
+              bsshd_link_leave (l);
+              break;
+            }
+          l->back_at[e] += (size_t) w;
+          l->back_n[e] -= (size_t) w;
+        }
+    }
+  int ended = l->out[0] < 0 && l->out[1] < 0 && !l->back_n[0] && !l->back_n[1];
+
+  if (l->kind == LINK_RELAY)
+    {   /* each direction ends on its own, so a peer that answers only after
+           the other side has finished still gets its answer through */
+      if (ended && l->ch && !l->eof_sent)
+        {
+          ssh_channel_send_eof (l->ch);
+          l->eof_sent = moved = 1;
+        }
+      l->dead = ended && l->in < 0;
+      return moved | l->dead;
+    }
+
+  if (!l->exited)
+    {
+      pid_t w = waitpid (l->pid, &l->status, WNOHANG);
+      if (w == l->pid || (w < 0 && errno == ECHILD))
+        {
+          if (w < 0)
+            l->status = 127 << 8;
+          l->exited = moved = 1;
+          if (l->pidfd >= 0)
+            close (l->pidfd);
+          l->pidfd = -1;
+        }
+    }
+  if (ended && !l->exited)
+    {   /* a command may read on although it has closed its output, as in
+           `exec cat > FILE 2>&1'; when nobody reads either, the client is told */
+      struct pollfd reader = { l->in, 0, 0 };
+      bsshd_link_hang_up (l);
+      if (l->kind == LINK_COMMAND && l->in >= 0 && poll (&reader, 1, 0) > 0 && reader.revents & POLLERR)
+        {
+          bsshd_link_end_in (l);
+          if (l->ch)
+            bashos_channel_send_eow (l->ch);
+          moved = 1;
+        }
+    }
+  if (ended && l->exited)
+    {
+      if (l->ch && bsshd_send_status (l->ch, WIFSIGNALED (l->status) ? BSSHD_BY_SIGNAL + WTERMSIG (l->status)
+                                                                    : WEXITSTATUS (l->status)) == SSH_OK)
+        ssh_channel_send_eof (l->ch);
+      l->dead = 1;
+    }
+  return moved | l->dead;
+}
+
+/* Wait until something can move. */
+static void
+bsshd_serve_wait (ssh_session session)
+{
+  struct pollfd fds[1 + BSSHD_MAX_RFWD + 5 * BSSHD_MAX_LINK];
+  nfds_t n = 0;
+
+#define WATCH(f, e) (fds[n++] = (struct pollfd) { (f), (e), 0 })
+  WATCH (ssh_get_fd (session), POLLIN);
+  for (int i = 0; i < g_n_rfwd; i++)
+    WATCH (g_rfwd[i].fd, POLLIN);
+  for (int i = 0; i < g_n_link; i++)
+    {
+      const bsshd_link *l = g_link[i];
+      if (l->asked)
+        WATCH (l->fd, POLLOUT);
+      if (l->asked || l->opening)
+        continue;
+      if (l->agent_fd >= 0)
+        WATCH (l->agent_fd, POLLIN);
+      if (l->in >= 0 && (l->held_n || (l->kind == LINK_COMMAND && l->out[0] < 0 && l->out[1] < 0)))
+        WATCH (l->in, l->held_n ? POLLOUT : 0);
+      for (int e = 0; e < 2; e++)
+        if (!l->back_n[e] && l->out[e] >= 0)
+          WATCH (l->out[e], POLLIN);
+      if (l->pidfd >= 0)
+        WATCH (l->pidfd, POLLIN);
+    }
+#undef WATCH
+  poll (fds, n, 1000);
+}
+
+/* Serve an authenticated connection until the client ends it. */
+static int
+bsshd_serve (ssh_session session, const bsshd_target_user *target, int allow_forwarding,
+             int allow_agent_forwarding, const bsshd_authz_options *authz)
+{
+  int served = 0;
+  struct bsshd_child_guard guard;
+  struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
+
+  if (authz && authz->no_port_forwarding)
+    allow_forwarding = 0;
+  if (authz && authz->no_agent_forwarding)
+    allow_agent_forwarding = 0;
+  g_fwd_allowed = allow_forwarding;
+  bsshd_child_guard_begin (&guard);     /* the shell's own handler must not take the commands' status */
+  sigaction (SIGPIPE, &ignore, &before);
+  for (;;)
+    {
+      int moved = 0;
+      ssh_message msg;
+
+      ssh_set_blocking (session, 0);
+      msg = ssh_message_get (session);
+      ssh_set_blocking (session, 1);
+      if (msg)
+        {
+          if (!bsshd_link_message (session, msg, target, allow_agent_forwarding, authz, &served))
+            ssh_message_free (msg);
+          moved = 1;
+        }
+      else if (!ssh_is_connected (session)
+               || ssh_get_status (session) & (SSH_CLOSED | SSH_CLOSED_ERROR | SSH_READ_EOF))
+        break;
+      for (int i = 0; i < g_n_rfwd; i++)
+        moved |= bsshd_link_accept (session, g_rfwd[i].fd, &g_rfwd[i]);
+      for (int i = 0; i < g_n_link; i++)
+        moved |= bsshd_link_step (session, g_link[i]);
+      for (int i = 0; i < g_n_link; )
+        if (g_link[i]->dead)
+          {
+            bsshd_link_free (g_link[i], 0);
+            g_link[i] = g_link[--g_n_link];
+          }
+        else
+          i++;
+      if (!moved)
+        bsshd_serve_wait (session);
+    }
+  /* Whether the client ended it by itself after some work, or something failed. */
+  int rc = served && (ssh_get_status (session) & SSH_READ_EOF) ? 0 : -1;
+  for (int i = 0; i < g_n_rfwd; i++)
+    {
+      close (g_rfwd[i].fd);
+      free (g_rfwd[i].addr);
+    }
+  g_n_rfwd = 0;
+  /* First all descriptors go, then the wait: one command may wait for another. */
+  for (int i = 0; i < g_n_link; i++)
+    {
+      bsshd_link_leave (g_link[i]);
+      bsshd_link_end_in (g_link[i]);
+    }
+  while (g_n_link)
+    bsshd_link_free (g_link[--g_n_link], 1);
+  sigaction (SIGPIPE, &before, NULL);
+  bsshd_child_guard_parent_end (&guard);
+  return rc;
 }
 
 static void bsshd_reload_config_if_requested (const char *config_path,
@@ -3930,7 +3634,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
                   hc = -1;
                 }
               else
-                hc = bsshd_encrypted_handle_direct_tcpip (session, session_target,
+                hc = bsshd_serve (session, session_target,
                                                      allow_forwarding,
                                                      allow_agent_forwarding,
                                                      &authz);

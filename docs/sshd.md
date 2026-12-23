@@ -30,3 +30,11 @@ status 255, as with OpenSSH. When the reader at the client goes away, the `ssh`
 of this project tells the server, and the command gets a broken pipe. The
 client of OpenSSH only tells servers that name themselves OpenSSH, which this
 one does not: with it, `ssh HOST 'cat BIG' | head` reads to the end.
+
+## Several sessions on one connection
+
+A client can have ten commands, shells and subsystems open on one connection,
+as with `MaxSessions 10` of OpenSSH; one more is refused. All of them and the
+forwarded connections, up to 64, are served at the same time. There is no
+`MaxSessions` directive. The name of a host to forward to is still looked up
+one at a time: while a name server does not answer, the connection waits.
