@@ -92,7 +92,16 @@ typedef struct {
     int lines;                 /* the two sides' lines were merged */
     char *note;                /* what git says about it, whole lines, or NULL */
     char *warning;             /* and what it says on standard error */
+    char *advice;              /* a submodule that did not settle: the first
+                                  step for a person, as hints; else NULL */
 } bgit_merge_path;
+
+/* Asked when both sides moved a submodule, with BASE NULL when both added it.
+   Returns 1 with the commit to take in SHA, or 0. NOTE and ADVICE, malloc'd,
+   go into the result. Without it a submodule both moved is a conflict. */
+extern int (*bgit_merge_submodule) (const char *path, const char *base, const char *ours,
+                                    const char *theirs, char sha[41], char **note,
+                                    char **advice);
 
 /* Merge two trees over their base. Blobs that merge cleanly are written to
    OBJECTS_DIR; a path that does not settle comes back with its three sides

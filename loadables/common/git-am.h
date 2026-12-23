@@ -799,7 +799,7 @@ git_am_merge (struct git_am *am, const char *text, size_t len, const char *patch
         char *said = NULL;
         size_t size = 0;
         FILE *saying = open_memstream (&said, &size);
-        left = saying ? git_merge_report (saying, paths, n) : -1;
+        left = saying ? git_merge_report (ctx, saying, paths, n) : -1;
         if (saying) fclose (saying);
         for (size_t i = n; !am->quiet && i-- > 0; )
             if (paths[i].kind == BGIT_MERGE_CLEAN && !paths[i].mode && paths[i].our_mode &&
@@ -1103,7 +1103,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
     size_t len = 0;
     char *text = git_am_box (names, n_names, &len);
     if (!text) return GIT_EXIT_FATAL;
-    if (mkdir (dir, 0777) < 0) {
+    if (bgit_mkdir (dir) < 0) {
         free (text);
         return git_fatal ("failed to create directory '%s'", dir);
     }

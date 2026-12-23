@@ -27,6 +27,7 @@
 
 #include "loadables.h"
 
+#include "lock.h"
 #include "pack.h"
 #include "odb.h"
 
@@ -157,14 +158,14 @@ bgit_pack_write_loose (const char *repo, const char *sha,
     char objdir[4096], dir[4096], path[4096], tmp[4096];
     char dotgit[4096];
     snprintf (dotgit, sizeof dotgit, "%s/.git", repo);
-    mkdir (dotgit, 0755);
+    mkdir (dotgit, 0777);
     snprintf (objdir, sizeof objdir, "%s/.git/objects", repo);
-    mkdir (objdir, 0755);
+    mkdir (objdir, 0777);
     snprintf (dir, sizeof dir, "%s/%c%c", objdir, sha[0], sha[1]);
     snprintf (path, sizeof path, "%s/%s", dir, sha + 2);
     struct stat st;
     if (stat (path, &st) == 0) return 0;
-    if (mkdir (dir, 0755) < 0 && errno != EEXIST) {
+    if (mkdir (dir, 0777) < 0 && errno != EEXIST) {
         builtin_error ("mkdir %s: %s", dir, strerror (errno));
         return -1;
     }
@@ -1644,6 +1645,7 @@ bgit_pack_write_idx_temp (const char *idx_path, struct bgit_pack_idx_entry *ents
     }
     int bad = off < idx_len || fchmod (fd, bgit_file_mode (0444)) < 0 || fdatasync (fd) < 0;
     int why = errno;
+    if (!bad) bgit_share (tmp);
     if (close (fd) < 0 && !bad) {
         bad = 1;
         why = errno;

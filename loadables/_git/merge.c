@@ -831,6 +831,7 @@ bgit_merge_paths_free (bgit_merge_path *paths, size_t n)
         free (paths[i].path);
         free (paths[i].text);
         free (paths[i].note);
+        free (paths[i].advice);
         free (paths[i].warning);
     }
     free (paths);
@@ -1179,6 +1180,9 @@ done:
     return rc;
 }
 
+int (*bgit_merge_submodule) (const char *, const char *, const char *, const char *, char[41],
+                             char **, char **);
+
 static uint32_t
 bgit_merge_mode (const struct bgit_item *item)
 {
@@ -1278,6 +1282,18 @@ bgit_item_settle (struct bgit_merge_ctx *merge, struct bgit_item *item)
             "one of them so each can be recorded somewhere.\n", item->path));
     }
     result->mode = bgit_merge_mode (item);
+    if (BGIT_KIND (ours) == 0160000 && bgit_merge_submodule) {
+        char one[41], two[41], old[41], *said = NULL;
+        bgit_sha_to_hex (ours->sha, one);
+        bgit_sha_to_hex (theirs->sha, two);
+        if (base) bgit_sha_to_hex (base->sha, old);
+        bgit_sha_to_hex (ours->sha, result->sha);
+        int settled = bgit_merge_submodule (item->path, base ? old : NULL, one, two, result->sha,
+                                            &said, &result->advice);
+        if (!said || bgit_note_add (&result->note, said) < 0) return -1;
+        if (!settled) result->kind = base ? BGIT_MERGE_CONTENT : BGIT_MERGE_ADD_ADD;
+        return 0;
+    }
     if (BGIT_KIND (ours) != 0100000) {
         /* Two links or two submodules cannot be mixed: ours stays. */
         if (bgit_merge_favor != BGIT_FAVOR_NONE) {
@@ -1498,7 +1514,7 @@ bgit_paths_part (struct bgit_merge_ctx *merge)
         char *kept = moved->path;
         *moved = *path;
         moved->path = kept;
-        path->note = path->warning = path->text = NULL;
+        path->note = path->warning = path->advice = path->text = NULL;
         path->len = 0;
         path->mode = 0;
         path->sha[0] = '\0';

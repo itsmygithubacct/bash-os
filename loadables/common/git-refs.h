@@ -1948,13 +1948,67 @@ static void
 git_ref_sweep (git_context *ctx, const char *place, const char *ref)
 {
     char path[8400];
-    size_t keep = (size_t) snprintf (path, sizeof path, "%s/%srefs/heads",
-                                     ctx->repo.common_dir, place);
-    snprintf (path + keep, sizeof path - keep, "%s", ref + 10);
+    const char *kind = strchr (ref + 5, '/');       /* behind refs/heads */
+    snprintf (path, sizeof path, "%s/%s%s", ctx->repo.common_dir, place, ref);
+    size_t keep = strlen (path) - strlen (kind);
     for (char *slash; (slash = strrchr (path, '/')) && slash > path + keep; ) {
         *slash = '\0';
         if (rmdir (path) < 0) break;
     }
+}
+
+/* Give OLD_REF, which holds ID, the name NEW_REF, or COPY it, with its log and
+   MESSAGE at the end of that. THERE: one of the new name gives way. When it
+   cannot be done the old one stays: -1. */
+static int
+git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const char *id,
+              int copy, int there, const char *message)
+{
+    char log_path[8400];
+    unsigned char *log = NULL;
+    size_t log_len = 0;
+    snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, old_ref);
+    if (access (log_path, F_OK) < 0 || bgit_slurp_file (log_path, &log, &log_len) < 0)
+        log = NULL;
+    if (!copy && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
+        free (log);
+        return -1;
+    }
+    if (!copy) {
+        git_ref_sweep (ctx, "", old_ref);
+        git_ref_sweep (ctx, "logs/", old_ref);
+    }
+    if (bgit_ref_set (&ctx->repo, new_ref, id, NULL) < 0) {
+        /* What cannot have the new name keeps the old one. */
+        if (!copy && bgit_ref_set (&ctx->repo, old_ref, id, NULL) == 0 && log) {
+            FILE *file = fopen (log_path, "w");
+            if (file) { fwrite (log, 1, log_len, file); fclose (file); bgit_share (log_path); }
+        }
+        free (log);
+        return -1;
+    }
+    if (there) {
+        /* The log is the one of the branch that takes the name. */
+        snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
+        unlink (log_path);
+    }
+    bgit_reflog_append (&ctx->repo, new_ref, id, id, message);
+    if (log) {
+        /* The entry just written goes behind the ones there were. */
+        unsigned char *entry = NULL;
+        size_t entry_len = 0;
+        snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
+        FILE *file = bgit_slurp_file (log_path, &entry, &entry_len) < 0
+                     ? NULL : fopen (log_path, "w");
+        if (file) {
+            fwrite (log, 1, log_len, file);
+            fwrite (entry, 1, entry_len, file);
+            fclose (file);
+        }
+        free (entry);
+        free (log);
+    }
+    return 0;
 }
 
 /* Give a branch another name, or make a second one of it, with its log and
@@ -2002,52 +2056,12 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
                  old_ref, copy ? "copying" : "renaming");
         return git_fatal ("branch %s failed", copy ? "copy" : "rename");
     }
-    char message[8400], log_path[8400];
+    char message[8400];
     snprintf (message, sizeof message, "Branch: %s %s to %s",
               copy ? "copied" : "renamed", old_ref, new_ref);
     if (born) {
-        unsigned char *log = NULL;
-        size_t log_len = 0;
-        snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, old_ref);
-        if (bgit_slurp_file (log_path, &log, &log_len) < 0) log = NULL;
-        if (!copy && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
-            free (log);
+        if (git_ref_move (ctx, old_ref, new_ref, id, copy, there, message) < 0)
             return git_fatal ("branch %s failed", copy ? "copy" : "rename");
-        }
-        if (!copy) {
-            git_ref_sweep (ctx, "", old_ref);
-            git_ref_sweep (ctx, "logs/", old_ref);
-        }
-        if (bgit_ref_set (&ctx->repo, new_ref, id, NULL) < 0) {
-            /* What cannot have the new name keeps the old one. */
-            if (!copy && bgit_ref_set (&ctx->repo, old_ref, id, NULL) == 0 && log) {
-                FILE *file = fopen (log_path, "w");
-                if (file) { fwrite (log, 1, log_len, file); fclose (file); }
-            }
-            free (log);
-            return git_fatal ("branch %s failed", copy ? "copy" : "rename");
-        }
-        if (there) {
-            /* The log is the one of the branch that takes the name. */
-            snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
-            unlink (log_path);
-        }
-        bgit_reflog_append (&ctx->repo, new_ref, id, id, message);
-        if (log) {
-            /* The entry just written goes behind the ones there were. */
-            unsigned char *entry = NULL;
-            size_t entry_len = 0;
-            snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
-            FILE *file = bgit_slurp_file (log_path, &entry, &entry_len) < 0
-                         ? NULL : fopen (log_path, "w");
-            if (file) {
-                fwrite (log, 1, log_len, file);
-                fwrite (entry, 1, entry_len, file);
-                fclose (file);
-            }
-            free (entry);
-            free (log);
-        }
     }
     git_branch_settings (ctx, from, to, copy);
     if (copy) return 0;
@@ -2903,6 +2917,7 @@ git_cmd_tag (git_context *ctx, WORD_LIST *args)
         char path[8400];
         snprintf (path, sizeof path, "%s/logs/%s", ctx->repo.common_dir, ref);
         FILE *log = bgit_mkdir_parents (path) < 0 ? NULL : fopen (path, "a");
+        if (log) bgit_share (path);
         if (log) fclose (log);
     }
     if (bgit_ref_update (&ctx->repo, ref, id, NULL, message) < 0) status = GIT_EXIT_FATAL;

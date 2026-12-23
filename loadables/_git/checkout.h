@@ -72,6 +72,9 @@ void bgit_checkout_clear_dir (const char *full);
 struct bgit_checkout_place;
 int bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
                          struct bgit_checkout_place *place);
+/* Take the folder of a submodule away if it is empty, and say so if it is not:
+   what is in it stays. */
+void bgit_checkout_remove_submodule (const bgit_repo *repo, const char *path);
 int bgit_lost_add (char **list, const char *path);
 void bgit_lost_release (struct bgit_lost *lost);
 

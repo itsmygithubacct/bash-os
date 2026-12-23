@@ -358,8 +358,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     size_t n_paths = 0;
     int conflicts = 0;
     if (!ours) {
-        if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0],
-                              *base_tree ? base_tree : NULL, state->head_tree, tree, "HEAD",
+        if (git_merge_trees (ctx, *base_tree ? base_tree : NULL, state->head_tree, tree, "HEAD",
                               name, &paths, &n_paths) < 0)
             return GIT_EXIT_FATAL;
         if (git_merge_safe (ctx, state, paths, n_paths) < 0) {
@@ -367,7 +366,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
             fprintf (stderr, "Merge with strategy %s failed.\n", how->strategy);
             return 2;
         }
-        conflicts = git_merge_report (stdout, paths, n_paths);
+        conflicts = git_merge_report (ctx, stdout, paths, n_paths);
         if (git_merge_apply (ctx, state, paths, n_paths) < 0) {
             bgit_merge_paths_free (paths, n_paths);
             return GIT_EXIT_FATAL;

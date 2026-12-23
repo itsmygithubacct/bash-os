@@ -103,6 +103,8 @@ git fsck         [--unreachable] [--[no-]dangling] [--root] [--tags]
 git prune        [-n | --dry-run] [-v] [--expire <time>] [<head>...]
 git repack       [-a] [-d] [-q] [-l] [-f] [--window=<n>] [--depth=<n>]
 git gc           [-q] [--auto] [--aggressive] [--prune=<date> | --no-prune]
+git pack-refs    [--all] [--no-prune] [--auto] [--include <pattern>]...
+                 [--exclude <pattern>]...
 git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
@@ -199,13 +201,13 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  remove [-f] <path> | prune [-n] [-v] [--expire <time>] |
                  repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
-                 | add <name> <url> | remove <name> | set-url <name>
+                 | add <name> <url> | rename <old> <new> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
-git clone        [-q] [-l|--local] [--no-local] [--bare]
+git clone        [-q] [-l|--[no-]local] [--no-hardlinks] [--bare]
                  [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
                  [--[no-]single-branch] [--no-tags] [--depth <n>]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
-                 <path> | <file or http url> [<directory>]
+                 (<path> | <url>) [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]
                  [--depth <n>] [--deepen <n>] [--unshallow]
@@ -232,7 +234,8 @@ git tag          [-a] [-s] [-u <key>] [-m <message> | -F <file>] [-e] [-f]
                  [--no-contains [<commit>]] [--merged [<commit>]]
                  [--no-merged [<commit>]] [--points-at <object>]
                  [<pattern>...]
-git init         [-q] [--bare] [-b <branch>] [<directory>]
+git init         [-q] [--bare] [-b <branch>] [--shared[=<permissions>]]
+                 [<directory>]
 git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--git-path <path>] [--show-toplevel] [--show-prefix]
                  [--show-cdup] [--path-format=(absolute | relative)]
@@ -264,7 +267,8 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                  [--type=<type> | --bool | --int | --path]
                  [--default <value>]
                  (--list | --get <key> | --get-all <key>
-                  | --get-regexp <pattern> | --unset <key>
+                  | --get-regexp <pattern> | --get-urlmatch <name> <url>
+                  | --unset <key>
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
@@ -297,6 +301,10 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
 git check-ignore [-v] [--non-matching] [<pathname>...]
+git credential   (fill | approve | reject)
+git credential-cache [--timeout <seconds>] [--socket <path>]
+                 (get | store | erase | exit)
+git credential-store [--file <path>] (get | store | erase)
 git pack-objects [-q] <base-name> < <object-list>
 git index-pack   [-v] [-o <index-file>] <pack-file>
 git unpack-objects [-q] < <pack-file>
@@ -547,9 +555,13 @@ the top of the working tree with `GIT_PREFIX` saying where it was called. An
 alias cannot replace a command of git. Similar names are not suggested when
 nothing is found.
 
-Configuration is read in git's order — the system file unless
-`GIT_CONFIG_NOSYSTEM`, then `GIT_CONFIG_GLOBAL` or `~/.gitconfig` and
-`~/.config/git/config`, then the repository's, then `GIT_CONFIG_COUNT` and
+The repository is looked for from the current folder upwards, up to the folders
+in `GIT_CEILING_DIRECTORIES`, whose links are followed unless an empty name
+stands before them. File systems are crossed on the way.
+
+Configuration is read in git's order — `GIT_CONFIG_SYSTEM` or
+`/etc/gitconfig` unless `GIT_CONFIG_NOSYSTEM` says yes, then `GIT_CONFIG_GLOBAL` or `~/.config/git/config` and
+`~/.gitconfig`, then the repository's, then `GIT_CONFIG_COUNT` and
 `GIT_CONFIG_PARAMETERS`, then `-c` — with git's
 syntax: subsections, a valueless key meaning true, comments, continued
 lines, quoted values with escapes, and `include.path`. A section and a
@@ -1308,6 +1320,18 @@ changing. A submodule that was never cloned has nothing to say, which is
 also git's answer. `checkout` and `restore` of a path that is a submodule set
 the commit in the index and leave its folder as it is.
 
+Where two sides moved a submodule, `merge`, `cherry-pick`, `revert`, `rebase`
+and `stash pop` look into its repository: the commit that contains the other is
+taken, and anything else is a conflict with a hint of what to do. Nothing is
+changed in the submodule; `git submodule update` brings it to the new commit.
+
+`rm` and `mv` take a submodule as they take a file, and keep its three parts
+together: the index, its section in `.gitmodules`, and the paths by which the
+folder and its git directory find each other. Both stop when `.gitmodules`
+has changes that are not staged. The git directory stays in `.git/modules`.
+A file is not moved into the folder of a submodule; Git does that and drops
+the submodule from the index.
+
 Reading the files of a submodule runs the filters its settings name, so only
 `status`, `diff`, `describe --dirty`, `commit` and `submodule deinit` do that.
 `reset`, `checkout`, `stash`, `ls-files -m`, `add` and `update-index` look at
@@ -1611,13 +1635,62 @@ talking — the builtin when this build has it, and the command otherwise,
 which is how `pkg` fetches — so TLS, and everything else about reaching
 a host, is settled in one place. What comes back is read from memory
 rather than from a descriptor, which the pkt-line reader does either way.
-A far end that asks for a name and secret is answered from the file
-`credential.helper store` keeps them in, after the first request comes
-back without one — which is when git asks too. With nothing to answer
-with, it says so in git's words rather than waiting for a terminal it
-has not got. `http.extraHeader` is said with every request, and a
-redirect is followed on the first request and no other, which is what
-git means by `http.followRedirects = initial`.
+A far end that asks for a name and secret is answered from the address, by
+the helpers of `credential.helper`, by a program that asks, or at the
+terminal, in this order. None goes with the first request, only once that
+came back without an answer, which is when git asks too.
+
+- `store` keeps them in a file, and `cache` in the memory of a process of its
+  own, for 15 minutes or `--timeout=<seconds>`. Any other helper is a program:
+  `!command` is a line for the shell, a path is that program, and a name stands
+  for `git-credential-<name>` beside git's own programs or in `PATH`. It is told
+  `get`, and afterwards `store` for what was accepted or `erase` for what was
+  refused, and reads and writes lines of `name=value` as git's helpers do
+  (gitcredentials(7)). It is not offered `authtype`, so it answers with a name
+  and a password.
+- `GIT_ASKPASS`, `core.askPass` or `SSH_ASKPASS`, the first of them that is
+  set, is a program that gets the question as its argument.
+- The terminal is asked last, whatever standard input is, and does not show the
+  password. `GIT_TERMINAL_PROMPT=0` and `credential.interactive=false` turn the
+  questions off; then it says so and ends with 128.
+
+`credential.<address>.*`, `username`, `useHttpPath`, `sanitizePrompt` and
+`protectProtocol` are read. `git credential fill`, `approve` and `reject`,
+`git credential-store` and `git credential-cache` do the same for scripts;
+`git credential-cache exit` forgets all at once.
+
+A redirect is followed on the first request and no other, which is what
+git means by `http.followRedirects = initial`; `true` and `false` are taken too: what follows goes to the
+address it ended up at, and a name and password are asked and sent for that one.
+
+These settings of `http.*` are read: `sslVerify`, `sslCAInfo`, `sslCAPath`,
+`sslCert`, `sslKey`, `sslVersion`, `proxy` (and `remote.<name>.proxy`),
+`extraHeader`, `userAgent`, `cookieFile`, `saveCookies`, `lowSpeedLimit`,
+`lowSpeedTime` and `followRedirects`, with the variables that go before them,
+such as `GIT_SSL_CAINFO`. As `http.<address>.<name>` one is for what lies below
+that address, compared as git does it; `git config --get-urlmatch http.<name>
+<address>` shows which one counts.
+
+**A setting for one address is never used for another**, and here this goes
+further than git: where a server sends on to another one, the request to that one
+has what the settings say of its own address, while git keeps to those of the
+first, an `sslVerify = false`, a client certificate and a header with a token among
+them. An `Authorization` or `Cookie` in an `http.extraHeader` for all addresses is
+left out there too; a header of any other name, such as `X-Token`, is sent on, as
+by git: one that is a secret belongs in `http.<address>.extraHeader`.
+
+A server that asks for a login gets the one `~/.netrc` has for its host, before
+any helper is asked; with a name in the address only the password of that name
+will do. With `http.cookieFile` set, even to nothing, cookies a server sets are
+kept for the other requests of the same command, and with `http.saveCookies` in
+that file. A proxy too gets a login only once it asks for one.
+
+`pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
+for is refused. A key with a password is not opened, a proxy is not spoken to by
+https, and one that wants a login gets it as `Basic`. `.curlrc` is not read.
+
+`core.sharedRepository` and `git init --shared` give the files of the repository the
+modes git gives them, for others of the group or for all.
 
 Both ends stand on their own. git's client clones and fetches through
 this build's `upload-pack` and gets the history it would get from git's;
@@ -1843,6 +1916,18 @@ files, configurations and reflogs have any length, and so have quoted paths
 in a patch. A commit may have 1024 parents and an author's name or address
 4095 bytes; with more, a command that would make another commit out of it
 ends with 128. A line of a rebase's todo list holds 1199 bytes.
+
+## Which addresses may be used
+
+A repository is named by a path, `file://`, `ssh://`, `[user@]host:path`,
+`http://` or `https://`. In a `file://` address `%XX` stands for a byte, and
+what is between the slashes in front of the path is not looked at. Each kind
+may be allowed or not, as in Git: `GIT_ALLOW_PROTOCOL` lists the kinds, and
+without it `protocol.<kind>.allow` and then `protocol.allow` say `always`,
+`never` or `user`. `user` is for addresses the user gives and not for those
+of a submodule, and it is what a path and `file://` are when nothing is set:
+a repository from elsewhere could otherwise have another one on this disk
+copied. `git -c protocol.file.allow=always submodule update` allows it once.
 
 ## Each call runs in a child
 

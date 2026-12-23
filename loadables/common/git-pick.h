@@ -657,7 +657,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     for (int i = 0; i < pick->n_favor; i++)
         if (!strcmp (pick->favor[i], "ours")) bgit_merge_favor = BGIT_FAVOR_OURS;
         else if (!strcmp (pick->favor[i], "theirs")) bgit_merge_favor = BGIT_FAVOR_THEIRS;
-    int merged = bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0], base,
+    int merged = git_merge_trees (ctx, base,
                                    state.head_tree,
                                    pick->reverting ? parent_tree : picked.tree, "HEAD",
                                    label, &paths, &n_paths);
@@ -667,7 +667,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         status = git_pick_failed (pick);
         goto done;
     }
-    int conflicts = git_merge_report (stdout, paths, n_paths);
+    int conflicts = git_merge_report (ctx, stdout, paths, n_paths);
     if (git_merge_apply (ctx, &state, paths, n_paths) < 0) goto done;
 
     /* The message the commit will carry, whichever way this went. */

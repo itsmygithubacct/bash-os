@@ -53,7 +53,7 @@ git_autostash_begin (git_context *ctx, struct git_state *state, const char *file
     char *slash = strchr (file, '/') ? strrchr (path, '/') : NULL;
     if (!rc && slash) {
         *slash = '\0';
-        rc = mkdir (path, 0777) < 0 && errno != EEXIST;
+        rc = bgit_mkdir (path) < 0 && errno != EEXIST;
         *slash = '/';
     }
     int fd = rc ? -1 : open (path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
