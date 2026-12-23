@@ -39,7 +39,8 @@ typedef struct {
 int bgit_config_read_file (bgit_config *cfg, const char *path, int level);
 
 /* Read every file that applies to REPO (which may be NULL, for outside a
-   repository), then apply OVERRIDES, the "key=value" strings from `git -c`. */
+   repository), then apply OVERRIDES, the settings from `git -c`: each a key and, after
+   a line feed, its value. One without a line feed has no value. */
 int bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                       const char *const *overrides, size_t n_overrides);
 

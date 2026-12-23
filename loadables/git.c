@@ -151,9 +151,8 @@ static char git_notes_showing[512];
 
 
 /* Values from `git -c key=value`, applied over every configuration file. */
-#define GIT_MAX_OVERRIDES 32
-static const char *git_overrides[GIT_MAX_OVERRIDES];
-static size_t git_n_overrides;
+static const char **git_overrides;
+static size_t git_n_overrides, git_overrides_cap;
 
 /* One repository plus its object store and configuration, opened when a
    command needs them. */
@@ -32126,7 +32125,6 @@ git_run (WORD_LIST *list)
 {
     struct git_alias alias = { 0 };
     git_given_settings ();
-    bgit_config_given = git_overrides;
 again:
     /* Global options come before the command, as in git. */
     while (list) {
@@ -32156,10 +32154,7 @@ again:
             return 0;
         }
         if (!strcmp (w, "-c") && list->next) {
-            if (git_n_overrides < GIT_MAX_OVERRIDES)
-                git_overrides[git_n_overrides++] = list->next->word->word;
-            else
-                return git_fatal ("too many -c options");
+            git_setting_add_text (list->next->word->word);
             list = list->next->next;
             continue;
         }
@@ -32207,9 +32202,15 @@ again:
                           "[--work-tree=<path>] <command> [<args>]");
     }
 
+    const char *command = list->word->word;
+    if (git_settings_wrong && (strcmp (command, "help") || list->next)) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s\n", git_settings_wrong);
+        return git_fatal ("unable to parse command-line config");
+    }
+    bgit_config_given = git_overrides;
     bgit_config_n_given = git_n_overrides;
     bgit_repo_own_work = 0;
-    const char *command = list->word->word;
     for (int i = 0; git_commands[i].name; i++) {
         if (strcmp (command, git_commands[i].name) != 0) continue;
         git_context ctx;

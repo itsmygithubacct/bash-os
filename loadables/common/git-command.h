@@ -3,7 +3,86 @@
 
    Written for bash-os from observed behaviour and the manual. MIT. */
 
-/* Take the settings that a git before this one was given with -c. */
+/* What is wrong with the settings given, once something is. */
+static char *git_settings_wrong;
+
+static void
+git_setting_wrong (const char *what, const char *which, size_t len)
+{
+    if (git_settings_wrong) return;
+    struct git_text text = { NULL, 0, 0 };
+    git_text_put (&text, what);
+    git_text_add (&text, which, len);
+    git_settings_wrong = text.s;
+}
+
+/* Add the setting KEY, of LEN bytes, with VALUE or without one (NULL). It is
+   kept as KEY, a line feed and the value: a key has no line feed in it, but
+   its middle part may have a "=". */
+static void
+git_setting_add (const char *key, size_t len, const char *value)
+{
+    const char *last = len ? memrchr (key, '.', len) : NULL;
+    if (!len) git_setting_wrong ("empty config key", "", 0);
+    else if (!last || last == key) git_setting_wrong ("key does not contain a section: ", key, len);
+    else if (last + 1 == key + len) git_setting_wrong ("key does not contain variable name: ", key, len);
+    int middle = 0;
+    for (const char *p = key; p < key + len && !git_settings_wrong; p++) {
+        if (*p == '.' && p <= last) middle = 1;
+        else if (middle && p < last) {
+            if (*p == '\n') git_setting_wrong ("invalid key (newline): ", key, len);
+        } else if ((!isalnum ((unsigned char) *p) && *p != '-') ||
+                   (p == last + 1 && !isalpha ((unsigned char) *p)))
+            git_setting_wrong ("invalid key: ", key, len);
+    }
+    if (git_settings_wrong) return;
+    struct git_text text = { NULL, 0, 0 };
+    git_text_add (&text, key, len);
+    if (value) {
+        git_text_put (&text, "\n");
+        git_text_put (&text, value);
+    }
+    if (git_n_overrides == git_overrides_cap) {
+        git_overrides_cap = git_overrides_cap ? git_overrides_cap * 2 : 16;
+        git_overrides = xrealloc (git_overrides, git_overrides_cap * sizeof *git_overrides);
+    }
+    git_overrides[git_n_overrides++] = text.s;
+}
+
+/* The same for "KEY=VALUE" or "KEY". */
+static void
+git_setting_add_text (const char *text)
+{
+    size_t len = strcspn (text, "=");
+    git_setting_add (text, len, text[len] ? text + len + 1 : NULL);
+}
+
+/* Read what stands in single quotes at *FROM, where a quote is written '\''
+   and an exclamation mark '\!', and go past it. NULL when it is not that. */
+static char *
+git_setting_unquoted (const char **from)
+{
+    struct git_text text = { NULL, 0, 0 };
+    const char *p = *from;
+    git_text_put (&text, "");
+    while (*p == '\'') {
+        size_t len = strcspn (++p, "'");
+        git_text_add (&text, p, len);
+        p += len;
+        if (!*p++) break;
+        if (*p != '\\' || (p[1] != '\'' && p[1] != '!') || p[2] != '\'') {
+            *from = p;
+            return text.s;
+        }
+        git_text_add (&text, p + 1, 1);
+        p += 2;
+    }
+    free (text.s);
+    return NULL;
+}
+
+/* Take the settings that a git before this one was given with -c, or that
+   the caller put into the environment. */
 static void
 git_given_settings (void)
 {
@@ -11,38 +90,51 @@ git_given_settings (void)
     if (done) return;
     done = 1;
     const char *given = getenv ("GIT_CONFIG_COUNT");
-    int count = given ? atoi (given) : 0;
-    for (int i = 0; i < count && git_n_overrides < GIT_MAX_OVERRIDES; i++) {
+    char *end = NULL;
+    unsigned long count = given ? strtoul (given, &end, 10) : 0;
+    if (given && *end) git_setting_wrong ("bogus count in GIT_CONFIG_COUNT", "", 0);
+    else if (count > INT_MAX) git_setting_wrong ("too many entries in GIT_CONFIG_COUNT", "", 0);
+    for (unsigned long i = 0; i < count && !git_settings_wrong; i++) {
         char name[48];
-        snprintf (name, sizeof name, "GIT_CONFIG_KEY_%d", i);
+        snprintf (name, sizeof name, "GIT_CONFIG_KEY_%lu", i);
+        /* The shell's getenv may use one buffer for every answer. */
         const char *found = getenv (name);
-        if (!found) continue;
-        struct git_text text = { NULL, 0, 0 };
-        git_text_put (&text, found);
-        snprintf (name, sizeof name, "GIT_CONFIG_VALUE_%d", i);
+        char *key = found ? savestring (found) : NULL;
+        if (!key) git_setting_wrong ("missing config key ", name, strlen (name));
+        snprintf (name, sizeof name, "GIT_CONFIG_VALUE_%lu", i);
         const char *value = getenv (name);
-        if (!value) { free (text.s); continue; }
-        git_text_put (&text, "=");
-        git_text_put (&text, value);
-        git_overrides[git_n_overrides++] = text.s;
+        if (!value) git_setting_wrong ("missing config value ", name, strlen (name));
+        if (key && value) git_setting_add (key, strlen (key), value);
+        free (key);
     }
-    /* 'KEY'='VALUE' with a space between two, or 'KEY=VALUE' of an old git;
-       a quote inside is written '\'' and an exclamation mark '\!'. */
+    /* 'KEY'='VALUE' or, without a value, 'KEY'=; an old git wrote
+       'KEY=VALUE'. White space stands between two. */
     given = getenv ("GIT_CONFIG_PARAMETERS");
-    while (given && *given && git_n_overrides < GIT_MAX_OVERRIDES) {
-        struct git_text text = { NULL, 0, 0 };
-        int quoted = 0;
-        given += strspn (given, " \t\n");
-        if (!*given) break;
-        for (; *given && (quoted || !strchr (" \t\n", *given)); given++) {
-            if (*given == '\'') quoted = !quoted;
-            else if (!quoted && *given == '\\' && given[1]) git_text_add (&text, ++given, 1);
-            else git_text_add (&text, given, 1);
+    char *held = given ? savestring (given) : NULL;
+    const char *at = held;
+    while (at && *at && !git_settings_wrong) {
+        char *key = git_setting_unquoted (&at), *value = NULL;
+        int joined = key && (!*at || isspace ((unsigned char) *at));
+        if (key && !joined && *at == '=') {
+            at++;
+            if (*at == '\'') value = git_setting_unquoted (&at);
         }
-        /* 'KEY'= is a key that was given no value. */
-        if (text.n > 1 && given[-1] == '=' && !quoted) text.s[text.n - 1] = '\0';
-        if (text.s) git_overrides[git_n_overrides++] = text.s;
+        if (!key || (*at && !isspace ((unsigned char) *at)))
+            git_setting_wrong ("bogus format in GIT_CONFIG_PARAMETERS", "", 0);
+        else if (!joined) git_setting_add (key, strlen (key), value);
+        else if (*key == '=') git_setting_wrong ("bogus config parameter: ", key, strlen (key));
+        else {
+            size_t from = strspn (key, " \t\n\r\f\v"), len = strcspn (key, "=");
+            const char *equal = key[len] ? key + len + 1 : NULL;
+            while (len > from && isspace ((unsigned char) key[len - 1])) len--;
+            if (from > len) from = len;
+            git_setting_add (key + from, len - from, equal);
+        }
+        free (key);
+        free (value);
+        while (isspace ((unsigned char) *at)) at++;
     }
+    free (held);
 }
 
 static void
@@ -72,7 +164,7 @@ git_command_environment (void)
     if (git_n_overrides) {
         struct git_text text = { NULL, 0, 0 };
         for (size_t i = 0; i < git_n_overrides; i++) {
-            const char *one = git_overrides[i], *equal = strchr (one, '=');
+            const char *one = git_overrides[i], *equal = strchr (one, '\n');
             if (i) git_text_put (&text, " ");
             git_setting_quoted (&text, one, equal ? (size_t) (equal - one) : strlen (one));
             git_text_put (&text, "=");

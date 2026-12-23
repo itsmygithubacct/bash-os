@@ -45,6 +45,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` refuses a repository that belongs to another user, as Git does ("detected dubious ownership"), unless `safe.directory` names
   it. Before, `git status` in such a folder ran the filters its owner had put into the settings there, and `git commit` the
   hooks. `clone`, `fetch` and `push` from and to a path refuse it too, and `safe.bareRepository` is followed.
+- `git` takes every setting given with `-c` or in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`); before, those after
+  the 32nd were dropped without a word. A malformed one ends the command with 128, as in Git, and is no longer passed over.
 - `git remote rm origin` works in a normal clone, where `origin/HEAD` names another ref; before, it ended with 1 half way through.
 - `git status`, `git diff` and `git commit -a` see a change made within the second a file was added in also when the file has
   another owner or group since.

@@ -411,21 +411,16 @@ bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
         snprintf (path, sizeof path, "%s/config.worktree", repo->git_dir) < (int) sizeof path)
         bgit_config_read_file (cfg, path, 2);
     for (size_t i = 0; i < n_overrides; i++) {
-        const char *eq = strchr (overrides[i], '=');
-        char key[1100];
-        if (eq) {
-            size_t n = (size_t) (eq - overrides[i]);
-            if (n >= sizeof key) n = sizeof key - 1;
-            memcpy (key, overrides[i], n);
-            key[n] = '\0';
-        } else {
-            snprintf (key, sizeof key, "%s", overrides[i]);
-        }
+        const char *end = strchrnul (overrides[i], '\n');
+        char *key = strndup (overrides[i], (size_t) (end - overrides[i]));
+        if (!key) return -1;
         /* A subsection keeps its case; the rest is folded. */
         char *first = strchr (key, '.'), *last = strrchr (key, '.');
         for (char *p = key; *p; p++)
             if (!first || p < first || p > last) *p = (char) tolower ((unsigned char) *p);
-        if (bgit_config_add (cfg, key, eq ? eq + 1 : NULL, 3) < 0) return -1;
+        int rc = bgit_config_add (cfg, key, *end ? end + 1 : NULL, 3);
+        free (key);
+        if (rc < 0) return -1;
     }
     return 0;
 }
