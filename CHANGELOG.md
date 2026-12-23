@@ -569,6 +569,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` takes `{` and `[` in an `http` address as they stand; before, one such address became several requests.
 - A branch, remote or submodule with a quote or a backslash in its name no longer makes `.git/config` unreadable, and renaming a
   branch with a `]` in its name keeps the file in order.
+- `git config` refuses a name such as `user.first_name`, as Git does. It wrote such a name before, and then no `git` command could read
+  the file.
 - `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.

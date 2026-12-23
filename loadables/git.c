@@ -32559,6 +32559,17 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     int status = 0;
     int writing = add || unset || remove_section ||
                   (!list && !get && !get_all && !get_regexp && positional[1]);
+    if (positional[0] && !list && !get_regexp && !remove_section &&
+        (status = bgit_config_key_wrong (positional[0]))) {
+        const char *dot = strchr (positional[0], '.');
+        fflush (stdout);
+        fprintf (stderr, status == 1 ? "error: invalid key: %s\n"
+                         : dot && dot > positional[0]
+                         ? "error: key does not contain variable name: %s\n"
+                         : "error: key does not contain a section: %s\n", positional[0]);
+        if (!writing) status = 1;
+        goto done;
+    }
     if (writing) {
         char path[4096];
         if (file) {

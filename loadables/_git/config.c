@@ -542,6 +542,24 @@ bgit_config_bool (const bgit_config *cfg, const char *key, int fallback)
 
 /* ---- writing ----------------------------------------------------------- */
 
+/* What is wrong with KEY as the name of a setting: 0 nothing, 1 a letter that
+   cannot be read back, 2 no section or no name. The first part has letters,
+   digits and '-', and so has the last, which begins with a letter. */
+int
+bgit_config_key_wrong (const char *key)
+{
+    static const char other[] = "0123456789-",
+        letters[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const char *first = strchr (key, '.'), *last = strrchr (key, '.');
+    if (!first || first == key || !last[1]) return 2;
+    if (strchr (key, '\n') || !strchr (letters, last[1])) return 1;
+    for (const char *p = key; *p; p++) {
+        if (p == first) p = last;
+        else if (!strchr (letters, *p) && !strchr (other, *p)) return 1;
+    }
+    return 0;
+}
+
 /* Split "section.subsection.key" into its parts. The subsection, if any, is
    everything between the first and last dot. */
 static int
@@ -551,7 +569,7 @@ bgit_config_split (const char *key, char *section, size_t section_sz,
 {
     const char *first = strchr (key, '.');
     const char *last = strrchr (key, '.');
-    if (!first || first == key || !last[1] || strchr (key, '\n')) return -1;
+    if (bgit_config_key_wrong (key)) return -1;
     size_t sn = (size_t) (first - key);
     if (sn >= section_sz) return -1;
     memcpy (section, key, sn);

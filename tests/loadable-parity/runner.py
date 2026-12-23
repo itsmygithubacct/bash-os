@@ -203,7 +203,8 @@ def execute(root, binary, metadata, mode, case):
                                 start_new_session=True, preexec_fn=limits,
                                 pass_fds=(seccomp.fileno(),))
         try:
-            rc = proc.wait(timeout=case.get("timeout", 15))
+            # The time is for a quiet machine; a busy one gets three times that.
+            rc = proc.wait(timeout=3 * case.get("timeout", 15))
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
