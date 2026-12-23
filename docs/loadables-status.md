@@ -61,7 +61,7 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 153 |
 | device | 231 |
-| server | 456 |
+| server | 457 |
 | desktop | 237 |
 | full | 536 |
 
@@ -204,7 +204,7 @@ separate package. Fixture tests use a stand-in
 | [`bashclear`](../loadables/bashclear.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/bashclear.json); [limited](#scope-notes) | clear; ncurses clear | N/M | P3 | Decide required option scope; see limitations. |
 | [`bashclock`](../loadables/bashclock.c) | D S F | [Parity](../tests/loadable-parity/suites/bashclock.json) | —; Bash EPOCHREALTIME / Python time | 11.268 / 101.577 / 86.586; [bashclock-sleep](#case-bashclock-sleep), 126 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`bashdhcp`](../loadables/bashdhcp.c) | D S F | [Contract](../tests/loadable-parity/suites/bashdhcp.json) | udhcpc; dhclient / udhcpc | 5.662 / — / —; [bashdhcp-parse-message](#case-bashdhcp-parse-message), 126 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
-| [`bashgettext`](../loadables/bashgettext.c) | F | [Contract](../tests/gettext-catalog.sh) | —; API fixture | N/M | P3 | Define an API workload and metric, then measure. |
+| [`bashgettext`](../loadables/bashgettext.c) | S F | [Contract](../tests/gettext-catalog.sh) | —; API fixture | N/M | P3 | Define an API workload and metric, then measure. |
 | [`bashinotify`](../loadables/bashinotify.c) | D S F | [Contract](../tests/loadable-parity/regressions/bashinotify.json) | inotifyd (not in build); inotifywait (missing) | 11.727 / — / —; [bashinotify-drain](#case-bashinotify-drain), 123 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`bashio`](../loadables/bashio.c) | D S F | [Parity](../tests/loadable-parity/suites/bashio.json) | —; Python os.pread/os.pwrite | 13.266 / 417.067 / 119.680; [bashio-pread-hex](#case-bashio-pread-hex), 80 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`bashjson`](../loadables/bashjson.c) | D S F | [Parity](../tests/loadable-parity/regressions/bashjson.json) | —; jq | 35.133 / — / 282.417; [bashjson](#case-bashjson), 67 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

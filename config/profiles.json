@@ -389,6 +389,7 @@
       "umount",
       "mount",
       "getent",
+      "bashgettext",
       "gettext",
       "ngettext",
       "envsubst",

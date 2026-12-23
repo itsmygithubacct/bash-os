@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import tempfile
 
@@ -105,4 +106,30 @@ run('--show-config','--list-loadables',ok=False)
 run('--list-profiles')
 run('--list-loadables')
 run('--help')
+# A command that calls a function of another command must say so in
+# config/helpers.json, or a build with the one and not the other fails to link.
+requires={n:e.get('requires',[]) for n,e in json.loads((ROOT/'config/helpers.json').read_text())['commands'].items()}
+sources,defined={},{}
+for name in plan('--profile','full')['names']:
+    source=ROOT/'loadables'/f'{name}.c'
+    if not source.is_file(): continue
+    text=sources[name]=re.sub(r'/\*.*?\*/','',source.read_text(errors='replace'),flags=re.S)
+    lines=text.split('\n')
+    for before,line in zip(lines,lines[1:]):
+        found=re.match(r'([A-Za-z_]\w*) \(',line)
+        if found and re.fullmatch(r'(?!.*\bstatic\b)[A-Za-z_][\w *]*',before) and not line.rstrip().endswith(');'):
+            defined.setdefault(found[1],set()).add(name)
+undeclared=[]
+for name,text in sources.items():
+    have,todo={name},[name]
+    while todo:
+        for other in requires.get(todo.pop(),[]):
+            if other not in have: have.add(other); todo.append(other)
+    for call in sorted(set(re.findall(r'\b([A-Za-z_]\w*) \(',text))):
+        there=defined.get(call)
+        if not there or there&have or re.search(rf'(?m)^{call} \(',text): continue
+        if re.search(rf'\b{call} \([^;{{]*\)[^;{{]*\bweak\b',text) or re.search(rf'weak[^;{{]*\b{call} \(',text): continue
+        undeclared.append(f'{name} calls {call} of {", ".join(sorted(there))}')
+assert not undeclared,undeclared
+checks+=1
 print(f'profiles: {checks} selection checks passed')

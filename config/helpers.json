@@ -1,5 +1,12 @@
 {
   "commands": {
+    "mailx": { "requires": ["mail"] },
+    "gettext": { "requires": ["bashgettext"] },
+    "ngettext": { "requires": ["gettext"] },
+    "ncal": { "requires": ["cal"] },
+    "tput": { "requires": ["tinfo"] },
+    "ul": { "requires": ["tinfo"] },
+    "setterm": { "requires": ["tinfo"] },
     "hd": { "requires": ["hexdump"] },
     "ping4": { "requires": ["ping"] },
     "ping6": { "requires": ["ping"] },
@@ -148,11 +155,17 @@
     "lz4cat": {
       "helpers": [
         "_lz4"
+      ],
+      "requires": [
+        "lz4"
       ]
     },
     "unlz4": {
       "helpers": [
         "_lz4"
+      ],
+      "requires": [
+        "lz4"
       ]
     },
     "zstdcat": {

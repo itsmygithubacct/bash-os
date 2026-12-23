@@ -474,6 +474,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Building and testing
 
+- The `server` profile builds again, and every command names the commands whose code it uses, so a build with a selection of its own says what is missing instead of failing in the linker. `tests/profiles.py` checks this.
 - The jq smoke tests check the compile error for `leaf_paths` and still verify the paths to `false` and `null` with a supported filter.
 - The large-module tests compare default `awk` with `mawk` even when Debian selects `gawk` as the system alternative. The reference image requires both programs.
 - The standalone grep sanitizer tests supply the command name that selects the matcher.
