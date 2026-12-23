@@ -1458,8 +1458,9 @@ bgit_pack_crc32 (const unsigned char *p, size_t n)
 }
 
 int
-bgit_pack_write_idx_v2 (const char *idx_path, struct bgit_pack_idx_entry *ents,
-                        size_t n, const unsigned char pack_sha[20])
+bgit_pack_write_idx_temp (const char *idx_path, struct bgit_pack_idx_entry *ents,
+                          size_t n, const unsigned char pack_sha[20],
+                          char *tmp, size_t tmp_size)
 {
     unsigned char *idx = NULL;
     size_t idx_len = 0, idx_cap = 0;
@@ -1534,9 +1535,11 @@ bgit_pack_write_idx_v2 (const char *idx_path, struct bgit_pack_idx_entry *ents,
     if (bgit_pack_buf_append (&idx, &idx_len, &idx_cap, idx_sha, 20) < 0)
         goto oom;
 
-    char tmp[4096];
-    int nr = snprintf (tmp, sizeof tmp, "%s.tmpXXXXXX", idx_path);
-    if (nr < 0 || (size_t) nr >= sizeof tmp) {
+    /* Beside the place it is for, under a name that gc knows for a leftover. */
+    const char *slash = strrchr (idx_path, '/');
+    int dir_len = slash ? (int) (slash + 1 - idx_path) : 0;
+    int nr = snprintf (tmp, tmp_size, "%.*stmp_idx_XXXXXX", dir_len, idx_path);
+    if (nr < 0 || (size_t) nr >= tmp_size) {
         builtin_error ("create: idx path too long: %s", idx_path);
         free (idx); free (ofs64);
         return -1;
@@ -1547,35 +1550,46 @@ bgit_pack_write_idx_v2 (const char *idx_path, struct bgit_pack_idx_entry *ents,
         free (idx); free (ofs64);
         return -1;
     }
-    fchmod (fd, 0444);
+    mode_t mask = umask (0);
+    umask (mask);
     size_t off = 0;
     while (off < idx_len) {
         ssize_t w = write (fd, idx + off, idx_len - off);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            builtin_error ("create: write %s: %s", tmp, strerror (errno));
-            close (fd); unlink (tmp);
-            free (idx); free (ofs64);
-            return -1;
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) {
+            if (!w) errno = ENOSPC;
+            break;
         }
         off += (size_t) w;
     }
-    fdatasync (fd);
-    close (fd);
-    if (rename (tmp, idx_path) < 0) {
-        builtin_error ("create: rename %s -> %s: %s",
-                       tmp, idx_path, strerror (errno));
-        unlink (tmp);
-        free (idx); free (ofs64);
-        return -1;
+    int bad = off < idx_len || fchmod (fd, 0444 & ~mask) < 0 || fdatasync (fd) < 0;
+    int why = errno;
+    if (close (fd) < 0 && !bad) {
+        bad = 1;
+        why = errno;
     }
-
     free (idx); free (ofs64);
-    return 0;
+    if (!bad) return 0;
+    builtin_error ("create: write %s: %s", tmp, strerror (why));
+    unlink (tmp);
+    return -1;
 
 oom:
     builtin_error ("create: out of memory");
     free (idx); free (ofs64);
+    return -1;
+}
+
+int
+bgit_pack_write_idx_v2 (const char *idx_path, struct bgit_pack_idx_entry *ents,
+                        size_t n, const unsigned char pack_sha[20])
+{
+    char tmp[4200];
+    if (bgit_pack_write_idx_temp (idx_path, ents, n, pack_sha, tmp, sizeof tmp) < 0)
+        return -1;
+    if (rename (tmp, idx_path) == 0) return 0;
+    builtin_error ("create: rename %s -> %s: %s", tmp, idx_path, strerror (errno));
+    unlink (tmp);
     return -1;
 }
 

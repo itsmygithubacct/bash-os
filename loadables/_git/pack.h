@@ -171,6 +171,13 @@ int bgit_pack_write_idx_v2 (const char *idx_path,
                             struct bgit_pack_idx_entry *ents, size_t n,
                             const unsigned char pack_sha[20]);
 
+/* The same, written and on the disk, but still under a temporary name beside
+   IDX_PATH, which goes into TMP: whoever writes a pack gives the pack its name
+   first and then this one its own. */
+int bgit_pack_write_idx_temp (const char *idx_path, struct bgit_pack_idx_entry *ents,
+                              size_t n, const unsigned char pack_sha[20],
+                              char *tmp, size_t tmp_size);
+
 /* Validate a v2 .idx: magic, version, fanout monotonicity, an exact size for
    its object and overflow counts, and the SHA-1 trailer. With
    EXPECTED_PACK_SHA20, also check the embedded pack id. */
