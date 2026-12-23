@@ -925,8 +925,10 @@ say what a patch would do, `-R` turns it around, `-p<n>` says how much of
 each path to drop (`rename from` and `rename to` have already lost the
 `a/` and `b/` prefix, so they drop one fewer component), and `--index`
 and `--cached` carry it into the index
-as well, or into the index alone. A binary file is taken from the
-repository where the patch names its whole id (`--full-index`).
+as well, or into the index alone. A binary file comes from the data in the
+patch, or from the repository if it has what the patch names. A patch with
+damaged data is refused as a whole; Git leaves out the file and what follows
+it, and says so on standard error alone.
 
 In a subfolder, the names of a plain patch begin there, or at the top if they
 lead to the folder that way; what a patch has for other folders is left out
