@@ -339,7 +339,10 @@ bgit_rev_parse (const bgit_repo *repo, bgit_odb *odb, const char *spec,
             char *end = NULL;
             long n = strtol (inside, &end, 10);
             if (!end || *end || n < 0) { free (base_ref); return -1; }
-            if (bgit_rev_reflog (repo, base_ref, n, current) < 0) {
+            /* HEAD has a log of its own, which also knows of the moves from
+               one branch to another. */
+            const char *log = strcmp (base, "HEAD") ? base_ref : "HEAD";
+            if (bgit_rev_reflog (repo, log, n, current) < 0) {
                 free (base_ref);
                 return -1;
             }
