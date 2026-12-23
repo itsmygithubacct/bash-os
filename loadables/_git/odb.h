@@ -16,6 +16,7 @@
 #ifndef BASH_OS_GIT_ODB_H
 #define BASH_OS_GIT_ODB_H
 
+#include <zlib.h>
 #include <stddef.h>
 #include <sys/types.h>
 #include <stdint.h>
@@ -87,8 +88,9 @@ int bgit_sha1_fd (int fd, unsigned long long n, unsigned char digest[20],
 int bgit_object_id (enum bgit_type type, const unsigned char *content,
                     size_t len, unsigned char digest[20]);
 
-/* Deflate DATA into a malloc'd buffer. Caller frees *out. Silent. */
-int bgit_deflate (const unsigned char *data, size_t n,
+/* Deflate DATA into a malloc'd buffer, with LEVEL as in zlib. Caller frees *out.
+   Silent. */
+int bgit_deflate (const unsigned char *data, size_t n, int level,
                   unsigned char **out, size_t *out_len);
 
 /* Read the loose object SHA (40 hex digits) from one objects directory.

@@ -2557,6 +2557,16 @@
       "expected_status": 0,
       "stdout": "== plain: git submodule deinit --all -f\nwarning: Submodule work tree 'o' contains a .git directory. This will be replaced with a .git file by using absorbgitdirs.\nMigrating git directory of 'o' from\n'P/r/o/.git' to\n'P/r/.git/modules/o'\nCleared directory 'o'\nSubmodule 'o' (./o) unregistered for path 'o'\nrc 0\n   r/.git/modules/o: o1 only \n   r/.git: isfile none with \nt1/r:\n.git\n.gitmodules\na\no\n\nt1/r/o:\n== plain: git mv o p; git -C p log --oneline --all\nf961d3f o1\na920ec6 only\nrc 0\n   r/.git: isfile none with \n   r/p/.git: o1 only \nls: cannot access 't2/r/o': No such file or directory\nt2/r:\n.git\n.gitmodules\na\np\nM  .gitmodules\nR  o -> p\n== plain: git switch -f none\nwarning: unable to rmdir 'o': Directory not empty\nSwitched to branch 'none'\nrc 0\n   r/.git: isfile none with \n   r/o/.git: o1 only \nt3/r:\n.git\na\no\n\nt3/r/o:\n.git\n.gitignore\nf\n?? o/\n== plain: git checkout isfile\nerror: Updating the following directories would lose untracked files in them:\n\to\n\nAborting\nrc 1\n   r/.git: isfile none with \n   r/o/.git: o1 only \nt4/r:\n.git\n.gitmodules\na\no\n\nt4/r/o:\n.git\n.gitignore\nf\n== plain: git reset --hard isfile\nerror: Updating the following directories would lose untracked files in them:\n\to\n\nAborting\nfatal: Could not reset index file to revision 'isfile'.\nrc 128\n   r/.git: isfile none with \n   r/o/.git: o1 only \nt5/r:\n.git\n.gitmodules\na\no\n\nt5/r/o:\n.git\n.gitignore\nf\n== plain: git merge -q none\nrc 0\n   r/.git: isfile none with \n   r/o/.git: o1 only \nt6/r:\n.git\n.gitmodules\na\no\n\nt6/r/o:\n.git\n.gitignore\nf\n== plain: git checkout -q none; git clean -fdq\nwarning: unable to rmdir 'o': Directory not empty\nrc 0\n   r/.git: isfile none with \n   r/o/.git: o1 only \nt7/r:\n.git\na\no\n\nt7/r/o:\n.git\n.gitignore\nf\n?? o/\n== plain: git checkout none -- .\nrc 0\n   r/.git: isfile none with \n   r/o/.git: o1 only \nt8/r:\n.git\n.gitmodules\na\no\n\nt8/r/o:\n.git\n.gitignore\nf\n",
       "stderr": "empty"
+    },
+    {
+      "id": "commit-all-marked-files",
+      "kind": "contract",
+      "purpose": "commit -a takes the new times of a touched file into the index, but not those of one that is marked and so was not compared: its change is seen when the mark goes.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nset +e; set +o pipefail; exec 2>&1\ngit init -q -b main r; cd r; for f in a s t u; do echo one > $f; done; git add a s t u; git commit -qm 1\ngit update-index --assume-unchanged a; git update-index --skip-worktree s\necho two > a; echo two > s; touch -d '1 hour ago' a s t; sleep 3; echo x >> u; git commit -qam 2; git diff-tree -r --name-only HEAD~1 HEAD\ngit update-index --no-assume-unchanged a; git update-index --no-skip-worktree s; git status -s",
+      "expected_status": 0,
+      "stdout": "u\n M a\n M s\n",
+      "stderr": "empty"
     }
   ]
 }

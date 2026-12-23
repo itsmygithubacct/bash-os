@@ -32,7 +32,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
 - `git` is faster on a larger repository, and as careful as before. `git add` and `git commit` see all new objects, the index and the branch onto the disk
   in one go instead of one after the other: ten commits take a third less time. `git add` of 20,000 new files takes 1.4 s, not 4.6, and of one
-  file in a repository of that size no longer looks at all the others. `git log` reads the notes once, not for each commit, and `git gc`,
+  file in a repository of that size no longer looks at all the others. `git commit -a` looks at each file once, not twice. A single object is
+  compressed quickly, as Debian's `git` does it, and with care when it goes into a pack. `git log` reads the notes once, not for each commit, and `git gc`,
   `git repack` and `git prune` find the objects of a tree more quickly.
 - `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.
 - `git checkout -b NAME` and `git switch -c NAME` work before the first commit. They said that `HEAD` is not a commit.

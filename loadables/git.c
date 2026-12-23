@@ -4989,6 +4989,7 @@ git_stage_held (git_context *ctx, struct git_state *state,
 {
     /* The folder of the last path, which was there: its neighbours follow. */
     char folder[4096] = "";
+    time_t settled = time (NULL) - 2;
     int status = 0;
     char **names = malloc ((state->n_index + 1) * sizeof *names);
     size_t n = 0;
@@ -5052,8 +5053,18 @@ git_stage_held (git_context *ctx, struct git_state *state,
         }
         if (!how->whole && !((entry->flags >> 12) & 3) &&
             !(entry->flags2 & 0x2000) &&
-            bgit_worktree_matches (&ctx->odb, full, entry, &st))
+            bgit_worktree_matches (&ctx->odb, full, entry, &st)) {
+            /* The same, but touched: the index has its new times, unless they
+               are so new that a change could still hide behind them, or the
+               file was not compared because somebody said so. */
+            if (st.st_mtim.tv_sec < settled && st.st_ctim.tv_sec < settled &&
+                S_ISREG (st.st_mode) && !(entry->flags & 0x8000) && !entry->flags2) {
+                uint32_t mode = entry->mode;
+                bgit_index_entry_set_stat (entry, &st);
+                entry->mode = mode;
+            }
             continue;
+        }
         int rc = git_stage_one (ctx, state, names[i], &st, how, 0);
         if (rc < 0) status = GIT_EXIT_FATAL;
         else if (rc && how->skip_errors) status = 1;
@@ -8501,6 +8512,8 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
 
     struct git_commit_job job = { .ctx = ctx };
     struct git_state *state = &job.state;
+    /* -a compares every file with the index below; once is enough. */
+    if (all) git_index_looked = 1;
     if (git_state_load (ctx, state) < 0) return GIT_EXIT_FATAL;
     job.now = state;
 
@@ -26975,7 +26988,7 @@ git_pack_complete (unsigned char **pack, size_t *len, unsigned char **whole,
         int kind = type == BGIT_COMMIT ? BGIT_PACK_COMMIT
                  : type == BGIT_TREE ? BGIT_PACK_TREE
                  : type == BGIT_BLOB ? BGIT_PACK_BLOB : BGIT_PACK_TAG;
-        int bad = bgit_deflate (content, size, &deflated, &packed) < 0;
+        int bad = bgit_deflate (content, size, Z_DEFAULT_COMPRESSION, &deflated, &packed) < 0;
         free (content);
         if (bad) goto done;
         header[h] = (unsigned char) (kind << 4 | (size & 15));

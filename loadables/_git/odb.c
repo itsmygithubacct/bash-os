@@ -300,11 +300,11 @@ fail:
 }
 
 int
-bgit_deflate (const unsigned char *data, size_t n,
+bgit_deflate (const unsigned char *data, size_t n, int level,
               unsigned char **out, size_t *out_len)
 {
     z_stream s = {0};
-    if (deflateInit (&s, Z_DEFAULT_COMPRESSION) != Z_OK) return -1;
+    if (deflateInit (&s, level) != Z_OK) return -1;
     size_t cap = deflateBound (&s, n);
     unsigned char *buf = malloc (cap);
     if (!buf) { deflateEnd (&s); return -1; }
@@ -587,7 +587,8 @@ bgit_write_object (const char *objects_dir, const char *type,
     if (do_write) {
         unsigned char *deflated;
         size_t dlen;
-        if (bgit_deflate (pre, pre_len, &deflated, &dlen) < 0) {
+        /* As git: quickly for now; a pack is made with more care. */
+        if (bgit_deflate (pre, pre_len, Z_BEST_SPEED, &deflated, &dlen) < 0) {
             free (pre);
             builtin_error ("deflate failed");
             return -1;
