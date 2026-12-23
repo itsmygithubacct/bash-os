@@ -85,6 +85,8 @@ static inline void xf_p16 (void *p, uint32_t v) { unsigned char *b = p; b[0] = (
 static inline void xf_p32 (void *p, uint32_t v) { xf_p16 (p, v); xf_p16 ((unsigned char *) p + 2, v >> 16); }
 static inline void xf_p64 (void *p, uint64_t v) { xf_p32 (p, (uint32_t) v); xf_p32 ((unsigned char *) p + 4, (uint32_t) (v >> 32)); }
 
+static int xf_no_memory = 1;    /* the status then */
+
 static void *
 xf_alloc (size_t n)
 {
@@ -93,7 +95,7 @@ xf_alloc (size_t n)
     if (p == NULL)
     {
         fputs ("out of memory\n", stderr);
-        _exit (1);
+        _exit (xf_no_memory);
     }
     return p;
 }

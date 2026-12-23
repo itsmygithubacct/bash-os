@@ -1441,6 +1441,13 @@ where the submodule stays, or stops before it changes anything where something
 else is to go there; Git overwrites the file when the submodule changes. `stash`
 takes such a file along when there is something else to stash.
 
+A submodule gives way to a file when nothing is lost with its folder: it is at
+the commit the index has, without changes or files of its own, and its
+repository is in `.git/modules`, where it stays. Otherwise the command stops
+before it writes anything, also `checkout -f` and `reset --hard`; Git removes
+the folder with all that is in it. Ignored files count for nothing, as in
+`git rm`.
+
 A file is not moved into the folder of a submodule; Git does that and drops
 the submodule from the index.
 
@@ -1541,10 +1548,15 @@ where that really points, and stages both the file and the gitlink.
 `deinit` is the other way round: the working tree of the submodule is
 emptied and this repository forgets where it came from, while what is
 under `.git/modules` stays, so a later `update` puts it back without
-fetching anything. Where the repository lies in the folder of the submodule
-itself it is moved under `.git/modules` first. A submodule with changes of
-its own, and a folder with files that is no repository, is not let go of
-without `-f`, in git's words. `foreach` runs a command in each submodule
+fetching anything. A submodule with changes of its own is not let go of
+without `-f`, in git's words. Where the repository of the submodule, or of one
+that it has itself, lies in the folder, it is moved under `.git/modules`
+first, as `absorbgitdirs` does by itself and `rm` does too. When that cannot
+be done, since that place is taken, on another device or not writable, or the
+repository has worktrees or borrows objects by a relative path, the command
+stops before anything is removed. Another repository somewhere in the folder,
+also one that is ignored, stops it as well without `-f`; Git deletes that one.
+`foreach` runs a command in each submodule
 that is there, with `$name`, `$sm_path`, `$displaypath`, `$sha1` and
 `$toplevel` set as git sets them, saying `Entering '<path>'` first unless
 told to be quiet, and stopping at the first command that fails. A command in
@@ -2046,8 +2058,27 @@ hint.
 and `post-commit`; `git am` runs `applypatch-msg`, `pre-applypatch` and
 `post-applypatch`. `--no-verify` of `merge` and `am` leaves out those that
 may refuse, except `prepare-commit-msg`. `git push` runs `pre-push`, and
-`git receive-pack` its own. Not run yet are `pre-rebase`, `post-checkout`
-and those of the commits a rebase makes.
+`git receive-pack` its own.
+
+`git rebase`, and `git pull --rebase`, run `pre-rebase` with what the branch
+is put on, and with the branch when it was named, before anything moves; a
+refusal ends the rebase and `--no-verify` leaves the hook out. Then come
+`post-checkout` for the start, the hooks of each commit, and at the end
+`post-rewrite rebase`, which reads the old and the new name of every commit.
+A commit that is taken over runs `prepare-commit-msg` and `post-commit`, one
+that `reword` asks for also `pre-commit` and `commit-msg`. When one of them
+refuses, the rebase stops there and `git rebase --continue` goes on. A commit
+that needs nothing but a step forward runs none. A run of `squash` and
+`fixup` asks for its message once, at its end.
+
+`git checkout`, `switch`, `restore`, `worktree add` and `clone` run
+`post-checkout` when they are done, with the commit `HEAD` was at, the one it
+is at, and 1, or 0 where only files were taken. So do `git bisect`,
+`stash branch` and `submodule` for the checkouts they make. The hook cannot
+undo anything, but the command leaves with an error when it does.
+
+A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
+the `.git` folder it is started beside.
 
 ## Pathspecs
 

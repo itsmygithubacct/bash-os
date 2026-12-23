@@ -14,10 +14,6 @@ struct git_submodule_how {
     int dissociate, shallow;    /* SHALLOW: as .gitmodules recommends, unless 0 */
 };
 
-/* What stands before each path that is shown: where this repository is in
-   the one the command was given in. */
-static const char *git_submodule_above = "";
-
 static const char *
 git_submodule_shown (const git_context *ctx, const char *path, char *buf, size_t size)
 {
@@ -814,20 +810,21 @@ git_submodule_deinit (git_context *ctx, struct git_state *state,
             status = GIT_EXIT_FATAL;
             break;
         }
-        /* What is no folder of this tree, but a link to one, is left as it is. */
-        int there = lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
+        /* A link of the user's in its place leads elsewhere, and stays. */
+        int there = lstat (full, &st) == 0 && S_ISDIR (st.st_mode) && !git_folder_empty (full);
         char own[4200];
         snprintf (own, sizeof own, "%s/.git", full);
-        if (there && lstat (own, &st) == 0 && S_ISDIR (st.st_mode)) {
-            /* Its history is in the folder itself, and must not go with it. */
-            if (!how->quiet) {
+        if (there && lstat (own, &st) == 0) {
+            /* What is in the folder goes with it, so its history must not be there:
+               not its own, nor that of a submodule it has. */
+            if (S_ISDIR (st.st_mode) && !how->quiet) {
                 fflush (stdout);
                 fprintf (stderr, "warning: Submodule work tree '%s' contains a .git directory. This will "
                                  "be replaced with a .git file by using absorbgitdirs.\n", subs[i].path);
             }
-            if ((status = git_submodule_absorb (ctx, subs, n, subs[i].path))) break;
+            if ((status = git_submodule_make_safe (ctx, subs, n, full, subs[i].path))) break;
         }
-        if (there && !how->force && !git_folder_empty (full)) {
+        if (there && !how->force) {
             int changed = 0, untracked = 0;
             if (bgit_submodule_head (full, head) < 0 || strcmp (head, subs[i].sha) ||
                 bgit_submodule_dirt (full, &changed, &untracked) < 0 || changed || untracked) {
@@ -842,6 +839,7 @@ git_submodule_deinit (git_context *ctx, struct git_state *state,
                 break;
             }
         }
+        if (there && (status = git_submodule_may_go (full, subs[i].path, how->force))) break;
         if (there && git_empty_directory (full) < 0) {
             status = git_fatal ("could not empty '%s'", subs[i].path);
             break;
@@ -1143,17 +1141,10 @@ git_submodule_take_over (git_context *ctx, struct git_state *state, const char *
     if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
     int status = git_submodule_unknown (subs, n, paths, typed, n_paths);
     for (size_t i = 0; i < n && !status; i++) {
-        char full[4200], head[41];
         if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
-        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, subs[i].path);
         if (git_submodule_through_link (ctx, subs[i].path)) status = 1;
         else if (git_submodule_inside_other (ctx, subs[i].name)) status = GIT_EXIT_FATAL;
         else status = git_submodule_absorb (ctx, subs, n, subs[i].path);
-        if (!status && bgit_submodule_head (full, head) == 0) {
-            struct git_submodule_how how;
-            memset (&how, 0, sizeof how);
-            status = git_submodule_deeper (full, subs[i].path, "absorbgitdirs", &how, NULL, 0);
-        }
     }
     free (subs);
     return status;

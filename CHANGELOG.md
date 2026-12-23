@@ -12,8 +12,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
-- `git submodule deinit` no longer deletes the history of a submodule whose repository lies in its own folder: it is moved to `.git/modules` first. It refuses a folder that holds other files, unless `-f` is given.
-- `git submodule update` fetches a commit that is missing in the submodule, as after a pull that moved it, and takes `--recursive`, `--remote`, `--merge`, `--rebase`, `--force`, `--no-fetch`, `--depth`, `--reference` and `submodule.<name>.update`; `submodule.active` is followed. New are `submodule sync`, `summary`, `set-url`, `set-branch` and `absorbgitdirs`; `status`, `foreach` and `sync` take `--recursive`, `add` takes `-b`, `-f`, `--name` and an existing repository. Paths are read and shown from the current folder, and one outside the repository is refused.
+- `git submodule deinit` refuses a folder that holds files but no repository, unless `-f` is given.
+- `git submodule update` fetches a commit that is missing in the submodule, as after a pull that moved it, and takes `--recursive`, `--remote`, `--merge`, `--rebase`, `--force`, `--no-fetch`, `--depth`, `--reference` and `submodule.<name>.update`; `submodule.active` is followed. New are `submodule sync`, `summary`, `set-url` and `set-branch`; `status`, `foreach` and `sync` take `--recursive`, `add` takes `-b`, `-f`, `--name` and an existing repository. Paths are read and shown from the current folder, and one outside the repository is refused.
 - `git clone` takes `--reference`, `--reference-if-able`, `--dissociate`, `--sparse`, `--template`, `--filter` (everything is fetched, and it says so), `--reject-shallow`, `--shallow-submodules`, `--remote-submodules`, `--recurse-submodules=PATH`, `--upload-pack`, and short options in one word; `git init` takes `--template`.
 - `git check-ignore` takes `-q`, `--stdin` and `-z`, does not name files that are in the index unless `--no-index` is given, and shows paths as they were typed.
 - `git` over http goes on to a second host that asks as well when the login for the first came from `~/.netrc`, stores a login with `credential.useHttpPath` under the path that was asked for, and no longer prints curl's `CONNECT tunnel failed` when the proxy then takes the login.
@@ -247,6 +247,29 @@ All notable changes to bash-os are recorded here. Versions follow
   background; `up`, `down` and `once` print nothing. A wrong command line ends with 100. Under the name `bashsv` all of this is as before.
 - `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
 - `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
+- `git submodule deinit` deleted the whole history of a submodule whose repository lies in its own folder (`PATH/.git` is a folder, as after `git submodule add` of a repository that was there), with every branch that was only there, without `-f` and with status 0; this holds for 0.1.8 and before. `deinit` and `rm` now move such a repository, and those of submodules in it, to `.git/modules` first, and stop before anything is removed when that cannot be done. New is `git submodule absorbgitdirs`, which does only that.
+- `git checkout -b NAME` and `git switch -c NAME` work before the first commit. They said that `HEAD` is not a commit.
+- `git rebase` runs the hooks `pre-rebase`, `post-checkout`, `prepare-commit-msg`, `pre-commit`, `commit-msg`, `post-commit` and `post-rewrite`, and stops where one refuses. `--no-verify` leaves out `pre-rebase`.
+- `git rebase -i` asks for the message of a run of `squash` and `fixup` once, at its end.
+- `git fetch`, `pull`, `push` and `ls-remote` without a name take the only remote there is when it is not called `origin`.
+- A subject over two lines is written on one in what `git rebase` says, and only its first line goes into the reflog, the marks of a conflict and the title of a revert, as in Git.
+- `git update-index` takes every `--cacheinfo` it is given and a path with a comma in it. It took the first alone and said nothing, and cut the path at the comma.
+- A submodule gives way to a file in `git checkout`, `switch`, `merge`, `rebase`, `cherry-pick`, `reset` and `restore` when it holds nothing of its own. With changes, files or commits that are nowhere else it stays and the command stops before it writes anything, also with `-f` and `--hard`; Git takes them away.
+- `git merge` tells its hooks what is merged in `GIT_REFLOG_ACTION`, and `git merge --squash` runs `post-merge` also after a conflict.
+- `git checkout`, `switch`, `restore`, `worktree add`, `clone`, `bisect` and `submodule` run the hook `post-checkout`. Every hook gets the settings of `-c`, and `GIT_DIR` in a linked worktree or a submodule.
+- `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
+  free, or that the damaged inode pointed to, before it knew which blocks the files have.
+- A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power
+  failure) no longer costs a file its contents: the copies are written first, and what they replace after them. An image gets
+  the room it needs before anything is written; when there is none, nothing is changed.
+  This holds as well when the check has to begin again before anything is written.
+- `e2fsck -y` keeps a symbolic link of 60 characters or more whose count of blocks is too small, and a shorter one whose count is too large. They were deleted.
+- `e2fsck -y` corrects the count of an attribute block that a file has among its data, too, after each has its own copy. It
+  was refused with 12.
+- `e2fsck -y` takes a second block out of the map of a symbolic link, which has only one. It counted the block and ended with 1.
+- `e2fsck` tells of a file whose blocks lie wrong in their cluster (`bigalloc`): status 4 with `-n` and `-p`, else 12, as
+  this is not repaired here. It was 0, without a word.
+- `e2fsck` ends with 8 when there is not enough memory. It was 1, which says that the filesystem is repaired.
 
 ## 0.1.8 — 2026-12-23
 

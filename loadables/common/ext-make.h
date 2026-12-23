@@ -62,6 +62,7 @@ struct xw
     uint64_t base;                      /* where the filesystem begins, in bytes */
     uint64_t leaf;                      /* a block taken already for the next leaf of extents */
     unsigned char *also;                /* by cluster: in use, whatever the bitmaps say; or NULL */
+    const unsigned char *late;          /* by cluster: taken only when nothing else is free; or NULL */
     int only_also;                      /* and what is not there is free, whatever the bitmaps say */
     const struct xw_bits *before;       /* the same, but never changed here; or NULL */
     struct xw_bits again;               /* of those: given back, so that they may be taken again */
@@ -295,12 +296,21 @@ xw_mark_run (struct xw *w, uint64_t block, uint64_t n, int used)
         xw_mark (w, block + i, used);
 }
 
+static int
+xw_is_late (const struct xw *w, uint64_t block)
+{
+    uint64_t c = (block - w->x->first) / w->x->ratio;
+
+    return w->late && w->late[c >> 3] >> (c & 7) & 1;
+}
+
 /* The first place at or behind GOAL with N free blocks in a row, then from the
    beginning; 0 when there is none. */
 static uint64_t
 xw_find (struct xw *w, uint64_t goal, uint64_t n)
 {
     struct xf *x = w->x;
+    const unsigned char *late = w->late;
 
     if (goal < x->first || goal >= x->blocks)
         goal = x->first;
@@ -311,7 +321,7 @@ xw_find (struct xw *w, uint64_t goal, uint64_t n)
         if (end > x->blocks)
             end = x->blocks;
         for (uint64_t at = turn ? x->first : goal; at < end; at++)
-            if (xw_used (w, at))
+            if (xw_used (w, at) || xw_is_late (w, at))
             {
                 run = 0;
                 /* Go on with the next cluster. */
@@ -321,6 +331,13 @@ xw_find (struct xw *w, uint64_t goal, uint64_t n)
                 return at - n + 1;
         if (goal == x->first)
             break;
+    }
+    if (late)
+    {
+        w->late = NULL;
+        goal = xw_find (w, goal, n);
+        w->late = late;
+        return goal;
     }
     return 0;
 }
