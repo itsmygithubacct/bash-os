@@ -34,6 +34,17 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt unshare /bin/sh -c \"exit 3\"; t unshare -- echo -n a b; t unshare --wd=/usr pwd; t unshare --wd=/nosuch pwd; t unshare nosuch; t unshare /etc/passwd; t unshare -f /bin/sh -c \"exit 4\"; t unshare /bin/sh -c \"echo \\$0\" a; t unshare -U true; t unshare -n true; t unshare --uts=nosuch true\n"
+    },
+    {
+      "id": "kill-child-names",
+      "kind": "parity",
+      "requires": [
+        "unshare"
+      ],
+      "purpose": "unshare --kill-child takes the names util-linux knows, with RTMIN+N and RTMAX-N, and no numbers.",
+      "script": "export LC_ALL=C\nfor s in RTMIN RTMAX RTMIN+31 9 +1 EXIT ERR; do unshare --kill-child=\"$s\" true 2>&1 || echo $?; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

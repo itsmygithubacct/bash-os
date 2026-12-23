@@ -111,6 +111,7 @@ extern int executing_builtin;
 /* Bash preserves $$ across pipeline and subshell forks. */
 extern pid_t dollar_dollar_pid;
 #include "shell-copies.h"
+#include "signal-names.h"
 
 /* ---- /proc helpers ------------------------------------------------------ */
 
@@ -581,6 +582,9 @@ static const struct { const char *name; int num; } bp_signals[] = {
 static int
 bp_parse_signal (const char *spec, int mode)
 {
+    int number;
+    if (mode == BP_MODE_KILL)
+        return bos_signal_procps (spec, 1, &number) < 0 ? -1 : number;
     /* Strip leading SIG if present. */
     if (strncasecmp (spec, "SIG", 3) == 0) spec += 3;
     /* Numeric form. */
@@ -588,10 +592,7 @@ bp_parse_signal (const char *spec, int mode)
         char *end = NULL;
         errno = 0;
         unsigned long v = strtoul (spec, &end, 10);
-        /* procps accepts numeric pkill options through 127 - SIGRTMIN,
-           even if the kernel will reject the signal at delivery. */
-        unsigned long max = mode == BP_MODE_KILL ? 127 - SIGRTMIN : NSIG - 1;
-        if (errno || end == spec || *end != '\0' || v > max) return -1;
+        if (errno || end == spec || *end != '\0' || v >= NSIG) return -1;
         return (int)v;
     }
     for (int i = 0; bp_signals[i].name; i++)
@@ -975,10 +976,10 @@ bp_deliver (int pid, int sig)
     if (bp_x.queue_set) {
         union sigval v = { .sival_int = bp_x.queue_value };
         ok = sigqueue (pid, sig, v) == 0;
-        if (!ok && errno != ESRCH)
-            builtin_error ("kill (%d): %s", pid, strerror (errno));
     } else
-        ok = bp_signal_pid (pid, sig);
+        ok = kill (pid, sig) == 0;
+    if (!ok && errno != ESRCH)
+        builtin_error ("killing pid %d failed: %s", pid, strerror (errno));
     if (ok && bp_x.echo) {
         char comm[64];
         if (bp_read_comm (pid, comm, sizeof comm) < 0) snprintf (comm, sizeof comm, "%d", pid);
@@ -1641,8 +1642,8 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 case 7: bp_x.cgroups = value; has_selection = 1; break;
                 case 8: bp_x.require_handler = 1; break;
                 case 9: {
-                    int sv = bp_parse_signal (value, mode);
-                    if (sv < 0) {
+                    int sv;
+                    if (bos_signal_procps (value, 0, &sv) < 0) {
                         fprintf (stderr, "Unknown signal \"%s\".", value);
                         return bp_bad_option (NULL, 0, mode);
                     }

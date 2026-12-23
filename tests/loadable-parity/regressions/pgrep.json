@@ -234,6 +234,17 @@
       "script": "export LC_ALL=C\nfor pattern in '[' '[a' '(' '\\' '*' '[z-a]' '[[:bad:]]' 'a{' 'a{2,1}' '\\1'; do\n    rc=0\n    pgrep -P \"$BASHPID\" -- \"$pattern\" > output 2> error || rc=$?\n    [[ $rc == 2 && ! -s output ]]\n    printf '%s\\n' \"$(< error)\"\ndone\nrc=0\npgrep -x -P \"$BASHPID\" -- '[' > output 2> error || rc=$?\n[[ $rc == 2 && ! -s output ]]\nprintf '%s\\n' \"$(< error)\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "pkill-signal-names",
+      "kind": "parity",
+      "requires": [
+        "pkill"
+      ],
+      "purpose": "pkill sends the signals of every name procps knows, RTMIN+N among them, in both forms.",
+      "script": "export LC_ALL=C\nmkfifo up hold; exec 7<>hold\nfor s in STKFLT IOT POLL IO rtmin RTMIN+3 SIGRTMIN+30; do\n  for form in \"-$s\" \"--signal=$s\"; do\n    \"$BASH\" -c 'for ((i = 1; i < 65; i++)); do trap \"echo $i; exit\" $i; done 2>/dev/null; echo > up; while :; do read -t .05 -u 7 x; done' catches-all > got &\n    read -r _ < up || :\n    rc=0; pkill \"$form\" -P $$ -f catches-all || rc=$?; wait $! || :; echo \"$form $rc $(<got)\"\n  done\ndone\nfor s in CLD RTMAX RTMIN-1 LOST SIG ''; do pkill --signal=\"$s\" -P $$ -x none 2>/dev/null || echo \"$s: $?\"; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
