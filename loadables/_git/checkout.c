@@ -213,6 +213,42 @@ bgit_checkout_remove_path (const bgit_repo *repo, const char *path)
     }
 }
 
+void
+bgit_checkout_remove_submodule (const bgit_repo *repo, const char *path)
+{
+    char full[4096];
+    struct stat st;
+    const char *name;
+    if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >= (int) sizeof full ||
+        lstat (full, &st) < 0 || !S_ISDIR (st.st_mode))
+        return;
+    int parent = bgit_worktree_parent (full, 0, &name);
+    if (parent < 0) return;
+    if (unlinkat (parent, name, AT_REMOVEDIR) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "warning: unable to rmdir '%s': %s\n", path, strerror (errno));
+    }
+    close (parent);
+}
+
+/* Take away what ENTRY has in the working tree. */
+static void
+bgit_checkout_remove_entry (const bgit_repo *repo, const bgit_index_entry *entry)
+{
+    if (entry->mode == 0160000) bgit_checkout_remove_submodule (repo, entry->path);
+    else bgit_checkout_remove_path (repo, entry->path);
+}
+
+/* Is there a folder at PATH already? A submodule leaves it as it is. */
+static int
+bgit_folder_there (const bgit_repo *repo, const char *path)
+{
+    char full[4096];
+    struct stat st;
+    return snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) < (int) sizeof full &&
+           lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
+}
+
 /* Fill in an index entry from what was just written. */
 static int
 bgit_checkout_stat (const bgit_repo *repo, bgit_index_entry *entry)
@@ -605,7 +641,8 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             }
             if (!old) {
                 bgit_ignore_on_the_way (&ignore, repo, path);
-                if (bgit_in_the_way (repo, &ignore, path, now, n_now, lost) < 0)
+                if (!(wanted->mode == 0160000 && bgit_folder_there (repo, path)) &&
+                    bgit_in_the_way (repo, &ignore, path, now, n_now, lost) < 0)
                     goto out;
                 moving = 1;
             } else if (bgit_same_content (old, wanted)) continue;  /* taken out */
@@ -654,7 +691,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
 
     for (size_t k = 0; k < n_now; k++)
         if (!bgit_entry_search (result, n_result, now[k].path))
-            bgit_checkout_remove_path (repo, now[k].path);
+            bgit_checkout_remove_entry (repo, &now[k]);
     if (bgit_convert_result) bgit_convert_result (repo, result, n_result);
     for (size_t k = 0; k < n_result; k++)
         if (write[k] && bgit_checkout_entry (repo, odb, &result[k]) < 0) goto out;
@@ -717,7 +754,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     /* Remove what the new tree does not have, then write what it does. */
     for (size_t i = 0; i < *n; i++)
         if (!bgit_entry_search (target, n_target, (*index)[i].path))
-            bgit_checkout_remove_path (repo, (*index)[i].path);
+            bgit_checkout_remove_entry (repo, &(*index)[i]);
     if (bgit_convert_result) bgit_convert_result (repo, target, n_target);
     for (size_t i = 0; i < n_target; i++) {
         char full[4096];

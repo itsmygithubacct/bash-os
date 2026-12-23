@@ -1121,6 +1121,11 @@ changing. A submodule that was never cloned has nothing to say, which is
 also git's answer. `checkout` and `restore` of a path that is a submodule set
 the commit in the index and leave its folder as it is.
 
+Where two sides moved a submodule, `merge`, `cherry-pick`, `revert`, `rebase`
+and `stash pop` look into its repository: the commit that contains the other is
+taken, and anything else is a conflict with a hint of what to do. Nothing is
+changed in the submodule; `git submodule update` brings it to the new commit.
+
 Reading the files of a submodule runs the filters its settings name, so only
 `status`, `diff`, `describe --dirty`, `commit` and `submodule deinit` do that.
 `reset`, `checkout`, `stash`, `ls-files -m`, `add` and `update-index` look at

@@ -11941,7 +11941,11 @@ git_lost_first (struct bgit_lost *lost)
 
 static void git_forget_operation (git_context *ctx);
 static const char *git_index_marked (const struct git_state *state);
-static int git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths);
+static int git_merge_trees (git_context *ctx, const char *base_tree, const char *our_tree,
+                            const char *their_tree, const char *our_label, const char *their_label,
+                            bgit_merge_path **out, size_t *n_out);
+static void git_submodule_advise (git_context *ctx, const bgit_merge_path *paths, size_t n);
+static int git_merge_report (git_context *ctx, FILE *out, const bgit_merge_path *paths, size_t n_paths);
 
 /* What `git reset --merge` does: take TREE where the index or a conflict has
    something else, and leave changes that are not staged alone. */
@@ -20372,6 +20376,34 @@ git_merge_goes (const bgit_merge_path *path)
     return path->our_mode && !path->mode && !path->absent && path->kind == BGIT_MERGE_CLEAN;
 }
 
+/* Is PATH a submodule that stays, comes or goes, and a folder now? */
+static int
+git_merge_folder (git_context *ctx, const bgit_merge_path *path)
+{
+    char full[4096];
+    struct stat st;
+    if ((path->mode ? path->mode : path->our_mode) != 0160000) return 0;
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path->path);
+    return lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
+}
+
+/* Make the folder of a submodule if there is none. */
+static int
+git_submodule_folder_make (const char *full)
+{
+    struct stat st;
+    const char *name;
+    if (lstat (full, &st) == 0) {
+        if (S_ISDIR (st.st_mode)) return 0;
+        if (bgit_worktree_unlink (full) < 0) return -1;
+    }
+    int parent = bgit_worktree_parent (full, 1, &name);
+    if (parent < 0) return -1;
+    int rc = mkdirat (parent, name, 0777);
+    close (parent);
+    return rc;
+}
+
 static int
 git_merge_safe (git_context *ctx, struct git_state *state,
                 const bgit_merge_path *paths, size_t n)
@@ -20381,6 +20413,8 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     size_t n_changes = 0;
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
+        /* The folder of a submodule is left as it is, whatever is in it. */
+        if (git_merge_folder (ctx, path)) continue;
         if (!path->absent && !path->stale && !path->text &&
             path->mode == path->our_mode &&
             !strcmp (path->sha, path->our_sha))
@@ -20451,8 +20485,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
     size_t n_entries = 0, capacity = 0;
     /* What goes, goes first: a directory may be about to take its place. */
     for (size_t i = 0; i < n; i++)
-        if (git_merge_goes (&paths[i]))
-            git_stash_sweep (ctx, paths[i].path);
+        if (git_merge_goes (&paths[i])) {
+            if (paths[i].our_mode == 0160000) bgit_checkout_remove_submodule (&ctx->repo, paths[i].path);
+            else git_stash_sweep (ctx, paths[i].path);
+        }
     git_merge_attributes (ctx, state, paths, n);
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
@@ -20461,13 +20497,19 @@ git_merge_apply (git_context *ctx, struct git_state *state,
 
         if (!git_merge_stands (path) && path->kind == BGIT_MERGE_CLEAN) continue;
         struct stat there;
-        if (git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
+        int folder = path->mode == 0160000;
+        if (!folder && git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
         int written = 0;
         if (path->text) {
             /* A conflict: the working tree gets the marked-up text. */
             if (git_write_worktree_file (full, path->text, path->len,
                                          path->mode) < 0) {
+                bgit_index_free_entries (entries, n_entries);
+                return -1;
+            }
+        } else if (folder) {
+            if (git_submodule_folder_make (full) < 0) {
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
             }
@@ -28027,8 +28069,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         return -1;
     bgit_merge_path *paths = NULL;
     size_t n_paths = 0;
-    if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0],
-                          have_base ? base_tree : NULL, our_tree, their_tree,
+    if (git_merge_trees (ctx, have_base ? base_tree : NULL, our_tree, their_tree,
                           "HEAD", shown_label, &paths, &n_paths) < 0)
         return -1;
     if (git_merge_safe (ctx, state, paths, n_paths) < 0) {
@@ -28042,7 +28083,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         bgit_merge_paths_free (paths, n_paths);
         return -1;
     }
-    int conflicts = git_merge_report (saying, paths, n_paths);
+    int conflicts = git_merge_report (ctx, saying, paths, n_paths);
     fclose (saying);
     if (conflicts) fputs (said, stdout);
     free (said);
@@ -29089,9 +29130,10 @@ git_index_marked (const struct git_state *state)
    A rebase holds this back unless something did not settle — git buffers
    the same words and throws them away when the merge came out clean. */
 static int
-git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths)
+git_merge_report (git_context *ctx, FILE *out, const bgit_merge_path *paths, size_t n_paths)
 {
     int conflicts = 0;
+    git_submodule_advise (ctx, paths, n_paths);
     for (size_t i = 0; i < n_paths; i++) {
         const bgit_merge_path *path = &paths[i];
         if (path->warning) {
@@ -29129,8 +29171,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
 
     bgit_merge_path *paths = NULL;
     size_t n_paths = 0;
-    if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0],
-                          picked.n_parents ? parent_tree : NULL,
+    if (git_merge_trees (ctx, picked.n_parents ? parent_tree : NULL,
                           state->head_tree, picked.tree, "HEAD", label,
                           &paths, &n_paths) < 0) {
         git_commit_release (&picked);
@@ -29149,7 +29190,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         git_commit_release (&picked);
         return -1;
     }
-    int conflicts = git_merge_report (saying, paths, n_paths);
+    int conflicts = git_merge_report (ctx, saying, paths, n_paths);
     fclose (saying);
     if (conflicts) fputs (said, stdout);
     free (said);
@@ -30592,8 +30633,7 @@ git_merge_to_tree (git_context *ctx, const char *ours, const char *theirs,
         return -1;
     bgit_merge_path *paths = NULL;
     size_t n_paths = 0;
-    if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0],
-                          have_base ? base_tree : NULL, our_tree, their_tree,
+    if (git_merge_trees (ctx, have_base ? base_tree : NULL, our_tree, their_tree,
                           "ours", "theirs", &paths, &n_paths) < 0)
         return -1;
 
@@ -30801,6 +30841,8 @@ git_submodules (git_context *ctx, struct git_state *state,
     *n_out = n;
     return 0;
 }
+
+#include "git-submodule-merge.h"
 
 /* Was this submodule asked for? With no paths named, all of them were. */
 static int

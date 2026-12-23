@@ -792,14 +792,14 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
                 fprintf (stderr, "  %s\n", state.index[i].path);
         status = 1;
     }
-    else if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0], base, ours,
+    else if (git_merge_trees (ctx, base, ours,
                                entry->commit.tree, "Updated upstream", "Stashed changes",
                                &paths, &n) < 0) {
         status = GIT_EXIT_FATAL;
         back = 0;
     } else if (git_merge_safe (ctx, &state, paths, n) < 0) status = 1;
     else {
-        status = git_merge_report (stdout, paths, n) != 0;
+        status = git_merge_report (ctx, stdout, paths, n) != 0;
         if (git_merge_apply (ctx, &state, paths, n) < 0) {
             status = GIT_EXIT_FATAL;
             back = 0;

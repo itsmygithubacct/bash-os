@@ -3,6 +3,12 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.9 — unreleased
+
+### Changed behaviour
+
+- `git cherry-pick`, `revert`, `merge`, `rebase` and `stash pop` take a submodule along: of two commits the one that contains the other is used, and otherwise they stop with a conflict and say what to do, as in Git. Before, `cherry-pick` of a commit that moves a submodule ended with 128 and no message, with other files changed already. The folder of a submodule stays when it is not empty, and changing to a branch that has the submodule is no longer refused because of it.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
