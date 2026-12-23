@@ -1057,6 +1057,11 @@ link, of the same name on the other are parted: the file is left beside it as
 strategies there are; merging several commits at once is refused, as is
 signing.
 
+A merge that ends in a conflict in a file with changes that are not staged is refused
+before anything is touched, also where git would leave the file as it is, as for one
+that the other side deleted: `--abort` writes such a file anew, and the changes
+would be gone.
+
 With `--autostash`, or `merge.autoStash` and `rebase.autoStash` in the
 configuration, `merge`, `rebase` and `pull` put changes that are not committed
 aside before they begin and bring them back when they are through, also after

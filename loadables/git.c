@@ -21941,8 +21941,10 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
         unsigned char sha[20];
-        if (!path->absent && !path->stale && !path->text && path->mode == path->our_mode &&
-            !strcmp (path->sha, path->our_sha))
+        /* A conflict that leaves our file as it is counts as well: --abort writes
+           that file anew, and a change that is not staged would go. */
+        if (path->kind == BGIT_MERGE_CLEAN && !path->absent && !path->stale && !path->text &&
+            path->mode == path->our_mode && !strcmp (path->sha, path->our_sha))
             continue;
         if (!path->text && path->mode &&
             (bgit_hex_to_sha (path->sha, sha) < 0 ||
