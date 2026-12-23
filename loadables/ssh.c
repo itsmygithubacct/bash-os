@@ -1287,7 +1287,14 @@ static int run_libssh_stream (const ssh_handle *h, const char *cmd)
               if (n > 0)
                 {
                   if (ssh_channel_write (channel, buf, (uint32_t) n)
-                      == SSH_ERROR)
+                      != SSH_ERROR)
+                    ;
+                  /* A command over there that has ended reads no more. That
+                     is no fault: what it said and its status still count. */
+                  else if (ssh_get_error_code (slot->session)
+                           == SSH_REQUEST_DENIED)
+                    sending = 0;
+                  else
                     {
                       builtin_error ("libssh: write failed: %s",
                                      ssh_get_error (slot->session));

@@ -331,6 +331,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `ssh` no longer reports a failure when the command on the other side has ended before the last of the input reaches it. `git push` over it could end with
+  128 and "Remote channel is closed" although the push was done.
 - `git stash` saves the files that a sparse checkout leaves out as they are staged. Before, it recorded them as deleted, and after `git stash pop` the next `git commit -a` deleted them.
 - `git`: `HEAD@{1}` and the like are read from HEAD's own log. After a change of branch they were looked up in the log of the branch, so that `git reset --hard HEAD@{1}` found no commit or another one than Debian's.
 - `grep` with a long list of patterns (`grep -Fvf LIST LOG`) looks for all of them in one pass over the text; 20,000 patterns on 200,000 lines take 0.1 seconds, not 19. `grep -F -o -w` finds a word straight behind the last one, as in Debian.
