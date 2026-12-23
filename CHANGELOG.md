@@ -623,6 +623,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git am` and `git apply --index` refuse a patch to a file that is marked `--assume-unchanged` or `--skip-worktree` and has an edit;
   the edit went into the commit. `git reset COMMIT` keeps the `--skip-worktree` mark, and `git stash` keeps such an edit.
 - `e2fsck -y` of a filesystem with `bigalloc` no longer deletes a file that shares a cluster with another. It cannot repair that and says so.
+- `e2fsck -y` no longer deletes a file of ext4 when it shares a block with another and the free blocks lie in pieces too short for its copy.
+  It says so and changes nothing.
 - `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.

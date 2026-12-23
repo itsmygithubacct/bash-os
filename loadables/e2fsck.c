@@ -2504,7 +2504,11 @@ ck_shared (void)
             }
             if (ck_clone_file (number) == 0)
                 continue;
-            ck_say ("Couldn't clone file: No space left on device\n");
+            /* An extent gets its copy in one piece only, so there may be free blocks enough. Who said yes to a copy did
+               not ask for the end of the file. */
+            printf ("%s: Couldn't clone file: not enough free blocks in one piece.\n", ck_device);
+            ck_invalid = 1;
+            ck_aborted ();
         }
         if (number >= ck_own && ck_ask (0, &ck_delete, "%s", ""))
             ck_kill (number);
