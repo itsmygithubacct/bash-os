@@ -439,6 +439,7 @@ bw_bad_usage (void)
          " -h, --no-header     leave out the header\n"
          " -u, --no-current    accepted; ignores the caller's user name\n"
          " -s, --short         leave out LOGIN@, JCPU and PCPU\n"
+         " -t, --terminal      accepted: terminals are what is shown\n"
          " -f, --from          toggle the FROM column\n"
          " -o, --old-style     old-style times: a minute or less is blank\n"
          " -i, --ip-addr       show the IP address in FROM\n"
@@ -525,13 +526,13 @@ w_builtin (WORD_LIST *list)
         { show_from = !show_from; list = list->next; continue; }
       if (!strcmp (w, "--old-style"))
         { old_style = 1; list = list->next; continue; }
-      if (!strcmp (w, "--no-current"))
+      if (!strcmp (w, "--no-current") || !strcmp (w, "--terminal"))
         { list = list->next; continue; }
       if (!strcmp (w, "--ip-addr"))
         { ip_addr = 1; list = list->next; continue; }
       if (!strcmp (w, "--pids"))
         { show_pids = 1; list = list->next; continue; }
-      if (w[1] != '-' && strspn (w + 1, "hHsfouip") == strlen (w + 1))
+      if (w[1] != '-' && strspn (w + 1, "hHsfouipt") == strlen (w + 1))
         {
           /* -s drops LOGIN@, JCPU and PCPU; -f toggles FROM. */
           for (const char *c = w + 1; *c; c++)
@@ -540,7 +541,7 @@ w_builtin (WORD_LIST *list)
             else if (*c == 'o') old_style = 1;
             else if (*c == 'i') ip_addr = 1;
             else if (*c == 'p') show_pids = 1;
-            else if (*c == 'u') ;
+            else if (*c == 'u' || *c == 't') ;
             else no_header = 1;
           list = list->next;
           continue;
@@ -550,7 +551,7 @@ w_builtin (WORD_LIST *list)
         fprintf (stderr, "%s: unrecognized option '%s'\n", bos_shim_prog_name ("w"), w);
       else
         fprintf (stderr, "%s: invalid option -- '%c'\n", bos_shim_prog_name ("w"),
-                 w[1 + strspn (w + 1, "hHsfouip")]);
+                 w[1 + strspn (w + 1, "hHsfouipt")]);
       bw_bad_usage ();
       return EXECUTION_FAILURE;
     }

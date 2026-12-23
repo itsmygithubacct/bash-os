@@ -1171,6 +1171,12 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             cp_err (0, "not replacing %s", cp_q (dst));
             return -1;
         }
+        if (c->update == CP_UPDATE_OLDER && as != CP_AS_HARDLINK && !earlier
+            && !(as == CP_AS_SYMBOLIC && !cp_same_name (src, dst))
+            && cp_conflict (c, as, src, dst, &ss, &dl, &ds, ds_ok)) {
+            cp_err (0, "%s and %s are the same file", cp_q (src), cp_q (dst));
+            return -1;
+        }
         if (c->update == CP_UPDATE_OLDER) {
             const struct stat *cur = (as == CP_AS_DATA && ds_ok) ? &ds : &dl;
             if (cur->st_mtim.tv_sec > ss.st_mtim.tv_sec

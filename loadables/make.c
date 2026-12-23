@@ -962,6 +962,11 @@ mk_remake_makefiles (void)
 static void __attribute__ ((noreturn))
 mk_run (WORD_LIST *list, int restarts)
 {
+    /* What the shell exports, also for this one command, may not be in environ
+       yet. */
+    maybe_make_export_env ();
+    if (export_env)
+        environ = export_env;
     mk.prog = "make";
     const char *shown = bos_shim_prog_name ("make");
     if (strrchr (shown, '/'))

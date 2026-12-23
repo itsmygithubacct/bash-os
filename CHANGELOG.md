@@ -127,6 +127,12 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.
+- `make` sees the environment: variables set for it alone (`CC=clang make`) and exported ones. With `-s` it no longer reports ignored errors.
+- `bc` adds up tens of thousands of terms and lets functions call themselves as often.
+- `cp -u` of a file onto itself is an error, as in GNU cp.
+- `git init` follows `init.defaultBranch`, `GIT_DIR` and `GIT_WORK_TREE`.
+- `w` accepts `-t`, `--terminal`.
+- `env`, `find -exec`, `xargs` and the like start `pwd`, `echo`, `true`, `false`, `[` and `kill` as the programs of these names: with long options, `pwd` without links, and the signal lists of procps `kill`.
 - `realpath -a` and `ssh connect -h` set their variable also while a limit of `ulimit` is in force.
 - `tar` reads compressed archives with `gzip`, `bzip2`, `xz` or `zstd` in a process of its own, as GNU tar does: damaged data gives the messages of these commands and `Child returned status 1`, and what came before the damage is still listed or extracted. An archive that ends inside a member gives GNU's messages for files and pipes.
 - `sh -c` runs its last command as a child, as dash does; it replaced the shell before, so `$$` could name another program.

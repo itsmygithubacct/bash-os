@@ -6168,6 +6168,8 @@ bcu_mknod_cmd (WORD_LIST *list)
   return rc;
 }
 
+#include "shell-programs.h"
+
 /* ===================================================================
  * Bash builtin dispatch.
  * =================================================================== */
@@ -6191,8 +6193,10 @@ bcu_dispatch (WORD_LIST *list)
   if (strcmp (verb, "groups")  == 0) return bcu_groups_cmd  (args);
   if (strcmp (verb, "install") == 0) return bcu_install_cmd (args);
   if (strcmp (verb, "mknod")   == 0) return bcu_mknod_cmd   (args);
+  int rc = bcu_shell_program (verb, args);
+  if (rc >= 0) return rc;
   builtin_error ("coreutils: unknown verb: %s", verb);
-  builtin_error ("usage: coreutils {tac|shuf|factor|yes|fmt|tsort|printf|nproc|numfmt|shred|groups|install|mknod} ARGS");
+  builtin_error ("usage: coreutils {tac|shuf|factor|yes|fmt|tsort|printf|nproc|numfmt|shred|groups|install|mknod|pwd|echo|true|false|test|[|kill} ARGS");
   return EX_USAGE;
 }
 
@@ -6210,7 +6214,7 @@ coreutils_builtin (WORD_LIST *list)
 }
 
 char *coreutils_doc[] = {
-  "Bundle of 13 small POSIX coreutils as a single bash loadable.",
+  "Bundle of small POSIX coreutils as a single bash loadable.",
   "",
   "    coreutils tac    [FILE...]",
   "    coreutils shuf   [-erz] [-i LO-HI] [-n COUNT] [-o FILE] [--random-source=FILE]",
@@ -6247,6 +6251,8 @@ char *coreutils_doc[] = {
   "        -T, -v/--verbose, --debug, -Z/--context (no SELinux here); long-option",
   "        prefixes; diagnostics read \"install: ...\"; see coreutils install --help.",
   "    coreutils mknod  [-m MODE] PATH {b|c|p} [MAJ MIN]",
+  "    coreutils pwd [-LP] | echo | true | false | test | [ | kill",
+  "        The programs of these names, as env, find -exec and xargs start them.",
   "",
   "POSIX cmd-name wrappers in /bash-os/<verb>.sh exec the verb directly.",
   (char *)NULL

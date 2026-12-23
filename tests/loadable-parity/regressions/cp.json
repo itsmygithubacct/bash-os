@@ -820,6 +820,16 @@
       "script": "printf x > f\ncp f /no/such/ || e1=$?\ncp f no/such/x/ || e2=$?\ncp f missing/ || e3=$?\ntest \"$e1\" = 1 && test \"$e2\" = 1 && test \"$e3\" = 1",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "update-same-file",
+      "kind": "contract",
+      "purpose": "With -u, one file under two names is an error; -n leaves it alone.",
+      "requires": [],
+      "script": "echo hi > c; ln -s c l; ln c h\nfor a in '-u c l' '-u l c' '-u c c' '-u c h' '-a -u c l' '-n c l' '-u --remove-destination c h'; do cp $a 2>&1 && s=0 || s=$?; echo \"$a: $s\"; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "cp: 'c' and 'l' are the same file\n-u c l: 1\ncp: 'l' and 'c' are the same file\n-u l c: 1\ncp: 'c' and 'c' are the same file\n-u c c: 1\ncp: 'c' and 'h' are the same file\n-u c h: 1\ncp: 'c' and 'l' are the same file\n-a -u c l: 1\n-n c l: 0\n-u --remove-destination c h: 0\n"
     }
   ]
 }

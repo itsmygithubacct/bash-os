@@ -4046,6 +4046,34 @@ bc_update (bc_interp *ip, bc_node *n, int want)
     return v;
 }
 
+/* A chain like 1+2+3+... is as deep as it is long, but only to the left: its
+   operators are applied here one after the other, from the innermost on. */
+static bc_num
+bc_eval_chain (bc_interp *ip, bc_node *n)
+{
+    size_t count = 0, at = 0;
+    bc_node *first = n;
+    for (; first->kind == E_BIN; first = first->a) count++;
+    bc_node **chain = malloc (count * sizeof *chain);
+    if (!chain) {
+        bc_rt_failure (ip, "out of memory", NULL);
+        return bc_zero ();
+    }
+    for (first = n; first->kind == E_BIN; first = first->a) chain[at++] = first;
+    bc_num v = bc_eval (ip, first);
+    while (at-- && !ip->err && !ip->stop) {
+        bc_num rt, next;
+        const bc_num *r = bc_eval_ref (ip, chain[at]->b, &rt);
+        ip->addr = chain[at]->addr;
+        next = ip->err ? bc_zero () : bc_arith (ip, chain[at]->op, &v, r);
+        bc_release (&rt);
+        bc_free (&v);
+        v = next;
+    }
+    free (chain);
+    return v;
+}
+
 static bc_num
 bc_eval (bc_interp *ip, bc_node *n)
 {
@@ -4100,6 +4128,8 @@ bc_eval (bc_interp *ip, bc_node *n)
     }
     case E_BIN: {
         const bc_num *lp, *rp;
+        if (n->a->kind == E_BIN && n->a->a->kind == E_BIN && n->a->a->a->kind == E_BIN)
+            return bc_eval_chain (ip, n);
         bc_operands (ip, n, &lp, &l, &rp, &r);
         ip->addr = n->addr;
         v = ip->err ? bc_zero () : bc_arith (ip, n->op, lp, rp);
@@ -4983,7 +5013,7 @@ bc_run_args (WORD_LIST *list)
     ip->out.line_size = bc_line_length ();
 
     struct rlimit rl;
-    size_t budget = 8u << 20;
+    size_t budget = 96u << 20;          /* bc_builtin makes room for that */
     if (getrlimit (RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < budget)
         budget = (size_t) rl.rlim_cur;
     ip->stack_base = __builtin_frame_address (0);
@@ -5101,11 +5131,42 @@ bc_free_words (void *words)
     dispose_words (words);
 }
 
+static void
+bc_restore_stack (void *limit)
+{
+    setrlimit (RLIMIT_STACK, limit);
+}
+
+/* A deep recursion in a bc program is one here. The stack of the process grows
+   up to its limit, and at least 128 MiB below it are kept free for that: use
+   more of it than the usual 8 while bc runs. Not when memory is limited: then
+   the stack could end before its limit. */
+static int
+bc_run_deep (WORD_LIST *list)
+{
+    static struct rlimit was;
+    struct rlimit rl, memory;
+    const rlim_t want = 100u << 20;
+    if (getrlimit (RLIMIT_STACK, &was) < 0 || was.rlim_cur == RLIM_INFINITY || was.rlim_cur >= want
+        || (was.rlim_max != RLIM_INFINITY && was.rlim_max < want)
+        || getrlimit (RLIMIT_AS, &memory) < 0 || memory.rlim_cur != RLIM_INFINITY
+        || getrlimit (RLIMIT_DATA, &memory) < 0 || memory.rlim_cur != RLIM_INFINITY)
+        return bc_run_args (list);
+    rl = was;
+    rl.rlim_cur = want;
+    setrlimit (RLIMIT_STACK, &rl);
+    begin_unwind_frame ("bc-stack");
+    add_unwind_protect (bc_restore_stack, &was);
+    int rc = bc_run_args (list);
+    run_unwind_frame ("bc-stack");
+    return rc;
+}
+
 int
 bc_builtin (WORD_LIST *list)
 {
     const char *env = bc_exported_value ("BC_ENV_ARGS");
-    if (!env || !*env) return bc_run_args (list);
+    if (!env || !*env) return bc_run_deep (list);
     WORD_LIST *args = NULL, **tail = &args;
     char *copy = savestring (env), *save = NULL;
     for (char *word = strtok_r (copy, " \t\r\n", &save); word;
@@ -5117,7 +5178,7 @@ bc_builtin (WORD_LIST *list)
     *tail = copy_word_list (list);
     begin_unwind_frame ("bc-env-args");
     add_unwind_protect (bc_free_words, args);
-    int rc = bc_run_args (args);
+    int rc = bc_run_deep (args);
     run_unwind_frame ("bc-env-args");
     return rc;
 }

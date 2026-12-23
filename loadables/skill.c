@@ -23,24 +23,10 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
+#include "signal-names.h"
 
 enum { SK_NS = 6, SK_OPT_NS = BOS_OPT_FIRST, SK_OPT_NSLIST };
 static const char *const sk_ns_names[SK_NS] = { "ipc", "mnt", "net", "pid", "user", "uts" };
-
-static const struct { const char *name; int number; } sk_signals[] = {
-    { "HUP", SIGHUP }, { "INT", SIGINT }, { "QUIT", SIGQUIT }, { "ILL", SIGILL },
-    { "TRAP", SIGTRAP }, { "ABRT", SIGABRT }, { "BUS", SIGBUS }, { "FPE", SIGFPE },
-    { "KILL", SIGKILL }, { "USR1", SIGUSR1 }, { "SEGV", SIGSEGV }, { "USR2", SIGUSR2 },
-    { "PIPE", SIGPIPE }, { "ALRM", SIGALRM }, { "TERM", SIGTERM },
-#ifdef SIGSTKFLT
-    { "STKFLT", SIGSTKFLT },
-#endif
-    { "CHLD", SIGCHLD }, { "CONT", SIGCONT }, { "STOP", SIGSTOP }, { "TSTP", SIGTSTP },
-    { "TTIN", SIGTTIN }, { "TTOU", SIGTTOU }, { "URG", SIGURG }, { "XCPU", SIGXCPU },
-    { "XFSZ", SIGXFSZ }, { "VTALRM", SIGVTALRM }, { "PROF", SIGPROF }, { "WINCH", SIGWINCH },
-    { "POLL", SIGIO }, { "PWR", SIGPWR }, { "SYS", SIGSYS }
-};
-enum { SK_SIGNALS = sizeof sk_signals / sizeof *sk_signals };
 
 struct sk_list { long *v; size_t n; };
 
@@ -137,20 +123,6 @@ sk_number_or_end (const char *text)
         sk_exit (1);
     }
     return v;
-}
-
-static int
-sk_signal (const char *text)
-{
-    long v;
-    if (isdigit ((unsigned char) *text))
-        return sk_number (text, &v) && v >= 0 && v < SIGRTMIN ? (int) v : -1;
-    if (!strncasecmp (text, "SIG", 3))
-        text += 3;
-    for (int i = 0; i < SK_SIGNALS; i++)
-        if (!strcasecmp (sk_signals[i].name, text))
-            return sk_signals[i].number;
-    return -1;
 }
 
 static void
@@ -320,29 +292,6 @@ sk_processes (void)
 }
 
 static void
-sk_list_signals (int table)
-{
-    int at = 0;
-    for (int i = 0; i < SK_SIGNALS; i++)
-        if (table) {
-            if (i % 7 == 6)
-                printf ("%2d %s\n", sk_signals[i].number, sk_signals[i].name);
-            else
-                printf ("%2d %-8s", sk_signals[i].number, sk_signals[i].name);
-        } else {
-            int len = (int) strlen (sk_signals[i].name) + 1;
-            if (at + len > 80) {
-                putchar ('\n');
-                at = 0;
-            }
-            printf ("%s%s", at ? " " : "", sk_signals[i].name);
-            at += len;
-        }
-    putchar ('\n');
-    sk_exit (0);
-}
-
-static void
 sk_run (int argc, char **argv)
 {
     static const struct bos_longopt longs[] = {
@@ -393,7 +342,7 @@ sk_run (int argc, char **argv)
         case 'd': case 'w': break;
         case 'f': sk.fast = 1; break;
         case 'i': sk.ask = 1; break;
-        case 'l': case 'L': sk_list_signals (c == 'L'); break;
+        case 'l': case 'L': sk_list_signals (c == 'L'); sk_exit (0);
         case 'n': sk.dry = 1; break;
         case 'p': sk_add (&sk.pids, sk_number_or_end (g.optarg)); break;
         case 't': sk_terminal (g.optarg); break;

@@ -1316,7 +1316,8 @@ mk_reaped (struct mk_job *job, int status)
         else
             how = mk_format ("Error %d", WEXITSTATUS (status));
         if (job->ignore) {
-            mk_say_job (job, stderr, mk_format ("%s: [%s] %s (ignored)\n", mk_name (), where, how));
+            if (!mk.silent && !mk.silent_all)
+                mk_say_job (job, stderr, mk_format ("%s: [%s] %s (ignored)\n", mk_name (), where, how));
             bad = 0;
         } else {
             mk_say_missing ();

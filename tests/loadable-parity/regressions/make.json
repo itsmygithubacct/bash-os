@@ -118,6 +118,26 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C SH=$BASH; unset MAKEFLAGS MAKELEVEL MFLAGS\nmkdir -p p/src p/lib bin; PATH=$PWD/bin:$PATH\nprintf '#!/bin/sh\\necho \"cc $*\"\\nout=; while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift;; -MF) o=${2##*/}; echo \"obj/${o%%.d}.o: src/x.h\" > \"$2\"; shift;; esac; shift; done\\necho made > \"$out\"\\n' > bin/mycc\nchmod +x bin/mycc; cd p\ntouch -d '2026-01-01' src/main.c src/util.c src/x.h lib/l.c\ncat > Makefile <<'EOF'\nCC := mycc\nSHELL := $(SH)\nSRCS := $(wildcard src/*.c)\nOBJS := $(patsubst src/%.c,obj/%.o,$(SRCS))\nall: app\napp: $(OBJS) lib/lib.x\n\t$(CC) -o $@ $^\nobj/%.o: src/%.c | obj\n\t$(CC) -MF $(@:.o=.d) -c $< -o $@\nobj:\n\tmkdir -p $@\nlib/lib.x: FORCE\n\t@$(MAKE) --no-print-directory -C lib\nFORCE:\n-include $(OBJS:.o=.d)\n.PHONY: all FORCE\nEOF\nprintf 'lib.x: l.c\\n\\t$(CC) -o $@ $<\\nCC = mycc\\nSHELL := $(SH)\\n' > lib/Makefile\nfor a in '' '' '-W src/x.h -n' '-B -j3 -Otarget -s' '-q'; do echo \"== $a\"; make $a 2>&1 | sort || :; done\ntouch src/util.c; make 2>&1; make -t; echo $?; make -q && echo $? || echo $?\n"
+    },
+    {
+      "id": "environment-of-the-shell",
+      "kind": "contract",
+      "purpose": "make sees what is set for it alone and what the shell exports, and -e lets it win.",
+      "requires": [],
+      "script": "printf 'V = file\\nall: ; @echo $(Q) $(V)\\n' > M\nQ=one make -f M; export Q=two; make -f M; V=env make -e -f M; unset Q; make -f M",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "one file\ntwo file\ntwo env\nfile\n"
+    },
+    {
+      "id": "silent-ignored-error",
+      "kind": "contract",
+      "purpose": "With -s nothing is said of an error that is ignored.",
+      "requires": [],
+      "script": "printf 'all:\\n\\t-@exit 2\\n\\t@echo k\\n' > M\nmake -s -f M",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "k\n"
     }
   ]
 }

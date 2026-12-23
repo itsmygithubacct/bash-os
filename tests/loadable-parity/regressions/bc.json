@@ -311,6 +311,16 @@
       "script": "rc=0\ntext=$(bc -q --mathlib=x </dev/null 2>&1) || rc=$?\nprintf '%s\\n' \"${text%%$'\\n'*}\"\nexit \"$rc\"",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "long-sums-and-deep-recursion",
+      "kind": "contract",
+      "purpose": "A sum of many terms and a function that calls itself often are not nested too deeply.",
+      "requires": [],
+      "script": "{ echo -n 0; for ((i = 1; i <= 20000; i++)); do echo -n \"+$i\"; done; echo; } > sum\nbc sum < /dev/null\necho 'define f(n) { if (n == 0) return (0); return (1 + f(n - 1)); }\nf(20000)\nx = 1; x + x++ + x - 2 * x + 5 % 3 - (x == 2)' | bc",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "200010000\n20000\n1\n"
     }
   ]
 }

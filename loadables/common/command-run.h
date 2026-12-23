@@ -155,15 +155,22 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         return;
     /* The external printf these wrappers stand in for is coreutils printf
        (no -v, %q as 'a b'), not Bash's builtin: while printf is enabled,
-       run `coreutils printf`. A disabled printf still reaches PATH. */
+       run `coreutils printf`, and so for the others that are both a program
+       and a builtin of the shell. A disabled one still reaches PATH. */
     const char *verb = NULL;
-    if (!strcmp (program, "printf")) {
+    static const char *const both[] = {
+        "printf", "pwd", "echo", "true", "false", "test", "[", "kill", NULL
+    };
+    int as_program = 0;
+    while (both[as_program] && strcmp (program, both[as_program]))
+        as_program++;
+    if (both[as_program]) {
         struct builtin *cu = builtin_address_internal ("coreutils", 0);
         if (!cu)
             cu = builtin_address_internal ("bashcoreutils", 0);
         if (cu) {
             entry = cu;
-            verb = "printf";
+            verb = both[as_program];
         }
     }
 

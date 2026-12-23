@@ -453,8 +453,8 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     const char *usage = "git init [-q | --quiet] [--bare] "
                         "[-b <branch-name>] [<directory>]";
     int quiet = 0, bare = 0;
-    const char *branch = "master";   /* git's default without configuration */
-    const char *where = ".";
+    const char *branch = NULL, *where = NULL;
+    char held_dir[4096], held_work[4096], *work = NULL;
 
     (void) ctx;
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -465,11 +465,32 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
             branch = p->next->word->word;
             p = p->next;
         } else if (!strncmp (w, "--initial-branch=", 17)) branch = w + 17;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
+        else if ((w[0] == '-' && w[1]) || where) return git_usage (usage);
         else where = w;
     }
-    if (!bgit_ref_name_ok (branch))
-        return git_fatal ("invalid branch name: '%s'", branch);
+    int given = branch != NULL;
+    if (given) {
+        if (!bgit_ref_name_ok (branch))
+            return git_fatal ("invalid initial branch name: '%s'", branch);
+    } else {
+        bgit_config cfg;
+        bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides);
+        const char *set = bgit_config_get (&cfg, "init.defaultbranch");
+        branch = savestring (set ? set : "master");
+        bgit_config_release (&cfg);
+        if (!bgit_ref_name_ok (branch))
+            return git_fatal ("invalid branch name: init.defaultBranch = %s", branch);
+    }
+    /* GIT_DIR says where the repository goes, unless --bare DIR does. */
+    const char *env_dir = bgit_env ("GIT_DIR", held_dir, sizeof held_dir);
+    const char *env_work = bgit_env ("GIT_WORK_TREE", held_work, sizeof held_work);
+    if (env_dir && bare && where)
+        env_dir = NULL;
+    if (env_work && !env_dir)
+        return git_fatal ("GIT_WORK_TREE (or --work-tree=<directory>) not allowed without "
+                          "specifying GIT_DIR (or --git-dir=<directory>)");
+    int in_place = !where;
+    if (!where) where = ".";
 
     /* Every directory above it as well, which is what git makes. */
     {
@@ -487,8 +508,19 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     if (mkdir (where, 0777) < 0 && errno != EEXIST)
         return git_fatal ("cannot mkdir %s: %s", where, strerror (errno));
     char git_dir[4096];
-    if (snprintf (git_dir, sizeof git_dir, bare ? "%s" : "%s/.git", where) >=
-        (int) sizeof git_dir)
+    if (env_dir) {
+        if (!in_place && chdir (where) < 0)
+            return git_fatal ("cannot chdir to %s: %s", where, strerror (errno));
+        snprintf (git_dir, sizeof git_dir, "%s", env_dir);
+        size_t n = strlen (git_dir);
+        int inside = !strcmp (git_dir, ".git") || (n > 5 && !strcmp (git_dir + n - 5, "/.git"));
+        if (env_work && !bare) {
+            if (!(work = realpath (env_work, NULL)))
+                return git_fatal ("Cannot access work tree '%s': %s", env_work, strerror (errno));
+        } else if (!inside)
+            bare = 1;
+    } else if (snprintf (git_dir, sizeof git_dir, bare ? "%s" : "%s/.git", where) >=
+               (int) sizeof git_dir)
         return git_fatal ("path too long: %s", where);
     struct stat st;
     int existed = stat (git_dir, &st) == 0 && S_ISDIR (st.st_mode);
@@ -510,6 +542,10 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 
     char path[4096], content[4096];
     snprintf (path, sizeof path, "%s/HEAD", git_dir);
+    if (given && access (path, F_OK) == 0) {
+        fflush (stdout);
+        fprintf (stderr, "warning: re-init: ignored --initial-branch=%s\n", branch);
+    }
     snprintf (content, sizeof content, "ref: refs/heads/%s\n", branch);
     if (access (path, F_OK) != 0 && git_write_file (path, content) < 0)
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
@@ -522,8 +558,11 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
               "\tbare = %s\n%s",
               bare ? "true" : "false",
               bare ? "" : "\tlogallrefupdates = true\n");
-    if (access (path, F_OK) != 0 && git_write_file (path, content) < 0)
+    if (access (path, F_OK) != 0 &&
+        (git_write_file (path, content) < 0 ||
+         (work && bgit_config_set_file (path, "core.worktree", work, 0) < 0)))
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
+    free (work);
 
     snprintf (path, sizeof path, "%s/description", git_dir);
     if (access (path, F_OK) != 0 &&
@@ -21512,6 +21551,9 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
     init = make_word_list (make_word ("-q"), init);
     git_context fresh;
     memset (&fresh, 0, sizeof fresh);
+    /* A clone has a place of its own, whatever these say. */
+    unsetenv ("GIT_DIR");
+    unsetenv ("GIT_WORK_TREE");
     int status = git_cmd_init (&fresh, init);
     dispose_words (init);
     if (!status && chdir (target) < 0)
@@ -21741,6 +21783,9 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
     init = make_word_list (make_word ("-q"), init);
     git_context fresh;
     memset (&fresh, 0, sizeof fresh);
+    /* A clone has a place of its own, whatever these say. */
+    unsetenv ("GIT_DIR");
+    unsetenv ("GIT_WORK_TREE");
     int status = git_cmd_init (&fresh, init);
     dispose_words (init);
     if (!status && chdir (target) < 0)
