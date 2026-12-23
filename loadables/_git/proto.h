@@ -88,6 +88,7 @@ typedef struct bgit_proto_io {
     int (*done) (struct bgit_proto_io *io);
     int ask_unborn;              /* ls-refs: ask for a HEAD without a commit */
     char unborn[1024];           /* the branch such a HEAD names, or "" */
+    int shallow;                 /* the answer to a fetch told of an end */
 } bgit_proto_io;
 
 /* Point IO at a descriptor, where a write is a write and nothing has to

@@ -1149,6 +1149,16 @@
       "expected_status": 0,
       "stdout": "# git mv d/two three, and apply  in d\ng d/two \ng d/two \n# git mv g d/g, and apply  in d\nd/g d/two \n D g\n?? d/g\nd/g d/two \nR  g -> d/g\n# git mv d/two three, and apply -R in d\ng d/two \n D three\n?? d/two\ng d/two \nR  three -> d/two\n# git mv g d/g, and apply -R in d\nd/g d/two \nd/g d/two \n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-shallow-refused",
+      "kind": "contract",
+      "purpose": "git clone and fetch refuse a shallow repository rather than leave a broken one",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit config --global init.defaultBranch main\ngit init -q full; cd full; for i in 1 2 3 4 5; do echo $i > f; git add f; git commit -qm c$i; done; old=$(git rev-parse HEAD~3); cd ..\ncp -r full cut; cd cut; a=$(git rev-parse HEAD~3) b=$(git rev-parse HEAD~4); git rev-parse HEAD~2 > .git/shallow; rm -rf .git/logs; rm -f .git/objects/${a:0:2}/${a:2} .git/objects/${b:0:2}/${b:2}\ngit fsck > /dev/null 2>&1 && echo \"the shallow one is in order\"; git bundle create -q ../b main; cd ..\nt () { \"${@:2}\" > /dev/null 2> said && s=0 || s=$?; echo \"$1: $s $(grep -c 'shallow repository' said)\"; }\nt clone git clone -q cut c1; t \"clone --bare\" git clone -q --bare cut c2; t \"clone of a bundle\" git clone -q b c4\nmkdir there; t \"clone into a folder\" git clone -q cut there; echo \"left: $(ls -d c[1-4] there/* there/.git 2> /dev/null)\"\ngit init -q to; t fetch git -C to fetch -q ../cut main:x; echo \"refs: $(git -C to for-each-ref)\"\nt \"clone of a whole one\" git clone -q full c5; git -C c5 fsck > /dev/null 2>&1 && echo whole\ngit init -q half; git -C full branch old $old; git -C half fetch -q ../full old:old\nt \"fetch with the older history here\" git -C half fetch -q ../cut main:x; git -C half fsck > /dev/null 2>&1 && echo whole; git -C half log --format=%s x | tr '\\n' ' '; echo\ngit -C cut tag light main; git -C cut update-ref refs/heads/alone $(git -C cut commit-tree -m alone main^{tree}); git -C to remote add o ../cut\nt \"a whole branch from the same\" git -C to fetch -q o alone:alone; echo \"tags on leftovers: $(git -C to tag)\"; git -C to fsck > /dev/null 2>&1 && echo whole",
+      "expected_status": 0,
+      "stdout": "the shallow one is in order\nclone: 128 1\nclone --bare: 128 1\nclone of a bundle: 128 1\nclone into a folder: 128 1\nleft: \nfetch: 128 1\nrefs: \nclone of a whole one: 0 0\nwhole\nfetch with the older history here: 0 0\nwhole\nc5 c4 c3 c2 c1 \na whole branch from the same: 0 0\ntags on leftovers: \nwhole\n",
+      "stderr": "empty"
     }
   ]
 }

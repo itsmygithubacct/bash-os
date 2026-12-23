@@ -514,6 +514,7 @@ bgit_proto_fetch (bgit_proto_io *io,
 {
     *pack = NULL;
     *pack_len = 0;
+    io->shallow = 0;
     if (bgit_proto_writef (io, "command=fetch\n") < 0 ||
         bgit_proto_writef (io, "object-format=sha1\n") < 0 ||
         bgit_proto_delim (io) < 0)
@@ -550,6 +551,7 @@ bgit_proto_fetch (bgit_proto_io *io,
             /* Section headers, and the acknowledgments of a far end that
                answers one even though this one said it was done. */
             if (bgit_proto_refused (data, got)) { free (body); return -1; }
+            if (got >= 12 && !memcmp (data, "shallow-info", 12)) io->shallow = 1;
             if (got >= 8 && !memcmp (data, "packfile", 8)) in_pack = 1;
             continue;
         }

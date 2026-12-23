@@ -1470,6 +1470,11 @@ With nothing else on the machine the whole of it is this build: the
 builtin hosting it, and a far end at the other end. The test does
 exactly that, over the loopback address.
 
+A shallow repository — one git made with `--depth` — cannot be cloned
+from here, over any way there, nor a bundle whose history is cut short:
+`git clone` and `git fetch` end with 128, move no ref, and a clone leaves
+nothing behind. A fetch works where the older history is here already.
+
 A commit or a tag can be signed with an ssh key, which is what
 `gpg.format = ssh` asks for: `user.signingKey` names the private key,
 `-S` or `commit.gpgsign` signs a commit, and `-s` or `tag.gpgSign` signs

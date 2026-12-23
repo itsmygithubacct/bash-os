@@ -24212,6 +24212,27 @@ git_store_fetched (git_context *ctx, unsigned char *pack, size_t len, int clone)
                       : "fetch-pack: invalid index-pack output");
 }
 
+/* No ref may point at a history with holes in it: refuse what came when ROOTS
+   reach something that is not here, which HELD does not account for. A far end
+   that is shallow is no reason by itself, since what it lacks may be here. */
+static int
+git_fetched_all (git_context *ctx, const char *const *roots, size_t n_roots,
+                 const char *const *held, size_t n_held)
+{
+    char missing[41] = "";
+    return !n_roots || bgit_connected (&ctx->odb, roots, n_roots, held, n_held, missing) > 0;
+}
+
+static int
+git_fetched_whole (git_context *ctx, const char *const *roots, size_t n_roots,
+                   const char *const *held, size_t n_held, int shallow)
+{
+    if (git_fetched_all (ctx, roots, n_roots, held, n_held)) return 0;
+    return git_fatal (shallow ? "the remote is a shallow repository, and what lies behind the end "
+                                "of its history is missing here"
+                      : "remote did not send all necessary objects; it may be a shallow repository");
+}
+
 /* The pack of a bundle. */
 static int
 git_store_bundle (git_context *ctx, unsigned char *pack, size_t len)
@@ -25435,10 +25456,12 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 
     /* Ask for what is missing here, saying what is already here so the
        far end sends no more than it must. */
+    char (*have_ids)[41] = NULL;
+    size_t n_haves = 0;
+    conn.io.shallow = 0;
     if (!status && n_wants) {
         const char **asked = calloc (n_wants, sizeof *asked);
-        char (*have_ids)[41] = NULL;
-        size_t n_asked = 0, n_haves = 0;
+        size_t n_asked = 0;
         if (!asked || git_local_haves (ctx, &have_ids, &n_haves) < 0)
             status = GIT_EXIT_FATAL;
         for (size_t i = 0; !status && i < n_wants; i++)
@@ -25457,32 +25480,10 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             free (pack);
             free (haves);
         }
-        /* No ref may point at a history with holes in it. */
-        if (!status) {
-            const char **new_ids = calloc (n_wants, sizeof *new_ids);
-            const char **held = calloc (n_haves ? n_haves : 1, sizeof *held);
-            char missing[41];
-            size_t n_new = 0;
-            if (!new_ids || !held) status = GIT_EXIT_FATAL;
-            for (size_t i = 0; !status && i < n_haves; i++) held[i] = have_ids[i];
-            for (size_t i = 0; !status && i < n_wants; i++) {
-                size_t k = 0;
-                while (k < n_haves && strcmp (have_ids[k], wants[i].id)) k++;
-                if (k == n_haves) new_ids[n_new++] = wants[i].id;
-            }
-            if (!status && n_new &&
-                bgit_connected (&ctx->odb, new_ids, n_new, held, n_haves, missing) <= 0) {
-                fflush (stdout);
-                fprintf (stderr, "error: %s did not send all necessary objects\n", url);
-                status = 1;
-            }
-            free (new_ids);
-            free (held);
-        }
-        free (have_ids);
         free (asked);
     }
 
+    size_t n_set = n_wants;
     /* A tag that came with the objects is written down here, which is
        what git does with the tags of what it fetched. */
     for (size_t i = 0; !status && auto_tags && i < n_refs; i++) {
@@ -25493,6 +25494,36 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             continue;
         status = git_fetch_add (ctx, &wants, &n_wants, &cap_wants, &refs[i], refs[i].name, 0, 0);
     }
+    /* A tag that came along may lead to a hole as well, on objects that a
+       refused fetch left here: that one is left out, the rest is not. */
+    if (!status && n_wants) {
+        const char **new_ids = calloc (n_wants, sizeof *new_ids);
+        const char **held = calloc (n_haves ? n_haves : 1, sizeof *held);
+        size_t n_new = 0, n_new_set = 0;
+        if (!new_ids || !held) status = GIT_EXIT_FATAL;
+        for (size_t i = 0; !status && i < n_haves; i++) held[i] = have_ids[i];
+        for (size_t i = 0; !status && i < n_wants; i++) {
+            size_t k = 0;
+            while (k < n_haves && strcmp (have_ids[k], wants[i].id)) k++;
+            if (k == n_haves) new_ids[n_new++] = wants[i].id;
+            if (i < n_set) n_new_set = n_new;
+        }
+        if (!status && !git_fetched_all (ctx, new_ids, n_new, held, n_haves)) {
+            status = git_fetched_whole (ctx, new_ids, n_new_set, held, n_haves, conn.io.shallow);
+            size_t kept = n_set;
+            for (size_t i = n_set; !status && i < n_wants; i++) {
+                const char *id = wants[i].id;
+                if (!git_fetched_all (ctx, &id, 1, held, n_haves))
+                    fprintf (stderr, "warning: %s is left out, not all it leads to is here\n",
+                             wants[i].src);
+                else if (kept++ != i) wants[kept - 1] = wants[i];
+            }
+            if (!status) n_wants = kept;
+        }
+        free (new_ids);
+        free (held);
+    }
+    free (have_ids);
     /* What was asked for by name is also what the remote-tracking branch, if
        there is one, has to know. */
     size_t n_named = n_wants;
@@ -25825,6 +25856,13 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
 
     if (git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0)
         status = git_fatal ("remote transport reported error");
+    const char **roots = calloc (bundle.n ? bundle.n : 1, sizeof *roots);
+    size_t n_roots = 0;
+    if (!roots) status = GIT_EXIT_FATAL;
+    for (size_t i = 0; !status && i < bundle.n; i++)
+        if (bundle.names[i]) roots[n_roots++] = bundle.ids[i];
+    if (!status) status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, 0);
+    free (roots);
 
     /* What the bundle says HEAD was, so that the clone stands where the
        bundle was made. */
@@ -26140,6 +26178,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             status = git_far_end_gone ();
         if (!status) status = git_store_fetched (ctx, pack, pack_len, 1);
         free (pack);
+        if (!status) status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, conn.io.shallow);
     }
     free (roots);
 
