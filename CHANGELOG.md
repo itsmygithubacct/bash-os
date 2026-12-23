@@ -42,8 +42,6 @@ All notable changes to bash-os are recorded here. Versions follow
   `# stop-timeout: TIME` in its run script sets another time (`20`, `1min 30s`, `infinity`). `sv restart` and `sv shutdown` wait as long,
   and `sv up` waits for a service that is still stopping.
 
-### Fixed
-
 - `sv` could run a service twice, on the same data: when two `sv up` came at the same time, and when its supervisor had been killed and
   the service itself ran on. There is one supervisor for a service now, and what a killed one has left is ended first.
 - `sv` called a service down when its first process had ended, and `restart` started the new one while others of its group (a program started

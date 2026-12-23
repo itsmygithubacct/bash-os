@@ -333,16 +333,36 @@ bsv_super_running (const char *name)
   return held;
 }
 
+/* The locks of this process. A process that comes between the supervisor and the
+   service must not keep them. */
+static int bsv_service_lock = -1;
+
+/* Open the lock file LEAF of a service. Only its owner may, or any account could
+   hold the lock. The number is 3 or more: the lower ones may be closed here and
+   are given to /dev/null and to the log later. */
+static int
+bsv_open_lock (const char *name, const char *leaf)
+{
+  char p[512];
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, leaf) < 0)
+    { errno = ENAMETOOLONG; return -1; }
+  int low = open (p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (low < 0) return -1;
+  int fd = low > STDERR_FILENO ? low : fcntl (low, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+  int saved = errno;
+  if (fd != low) close (low);
+  if (fd >= 0) fchmod (fd, 0600);
+  errno = saved;
+  return fd;
+}
+
 /* Take the lock that lets one supervisor only run a service. It belongs to the
    descriptor, so it passes to the supervisor with fork and ends with it, however
    that ends. -1 with EAGAIN or EACCES: another one has it. */
 static int
 bsv_lock (const char *name)
 {
-  char p[512];
-  if (bsv_path (p, sizeof p, bsv_run_dir, name, "lock") < 0)
-    { errno = ENAMETOOLONG; return -1; }
-  int fd = open (p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  int fd = bsv_open_lock (name, "lock");
   if (fd < 0) return -1;
   struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
   if (fcntl (fd, F_OFD_SETLK, &fl) < 0)
@@ -1784,6 +1804,7 @@ bsv_fork_service_logged (const char *name, const char *run_script,
   if (pid == 0)
     {
       setpgid (0, 0);
+      if (bsv_service_lock >= 0) close (bsv_service_lock);
       signal (SIGTERM, SIG_DFL);
       signal (SIGINT, SIG_DFL);
       sigset_t empty_mask;
@@ -3094,6 +3115,7 @@ bsv_up_locked (const char *name, int lock)
          out=$(systemctl start X >/dev/null) wait forever (a1-115). */
       for (int k = 3; k < 1024; k++)
         if (k != lock) close (k);
+      bsv_service_lock = lock;
       bsv_supervise (name);
     }
   close (told[1]);

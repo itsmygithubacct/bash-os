@@ -98,6 +98,12 @@ while o < len(b):
         if pid := self.text(name, 'super-pid'):
             self.pids.add(int(pid))
 
+    def kill(self, pid):
+        """End PID, and wait until it has let go of its locks."""
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        self.pids.discard(pid)
+
     def reap(self):
         while True:
             try:
@@ -405,8 +411,7 @@ sv log fixture > /dev/null''')
             assert '++' not in log.read_text() and '--' not in log.read_text(), log.read_text()
             # A supervisor that is killed leaves its service; the next one ends that first.
             log.write_text('')
-            os.kill(int(f.text('single','super-pid')), signal.SIGKILL)
-            f.reap()
+            f.kill(int(f.text('single','super-pid')))
             f.up('single')
             f.wait(lambda: log.read_text().endswith('+'), 'instance after a killed supervisor')
             assert log.read_text() == '-+', log.read_text()
@@ -447,6 +452,19 @@ sv log fixture > /dev/null''')
             finally:
                 foreign.kill()
                 foreign.wait()
+            # The lock is also there when the first numbers are free, and is no one else's.
+            f.run(script='PATH=; sv up single <&-')
+            pid=f.text('single','super-pid')
+            f.pids.add(int(pid))
+            f.wait(lambda: f.text('single','pid'), 'start with a closed input')
+            f.up('single')
+            assert f.text('single','super-pid') == pid, 'a second supervisor'
+            assert (f.root/'run/single/lock').stat().st_mode & 0o777 == 0o600
+            service=int(f.text('single','pid'))
+            held={os.path.basename(os.readlink(x)) for x in Path(f'/proc/{service}/fd').iterdir() if os.path.islink(x)}
+            assert not held & {'lock','log-lock'}, held
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
             print('start: one supervisor and one instance; a service left behind is ended first',flush=True)
             # A log that takes nothing for a while: go on, say so, and restart as always.
             f.service('fulllog', 'echo one; until [ -e "$SV_TEST_ROOT/go" ]; do read -t .05 < <(:); done; echo two; '
