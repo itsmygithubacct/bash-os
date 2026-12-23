@@ -23,6 +23,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git submodule deinit` deleted the whole history of a submodule whose repository lies in its own folder (`PATH/.git` is a folder, as after `git submodule add` of a repository that was there), with every branch that was only there, without `-f` and with status 0; this holds for 0.1.8 and before. `deinit` and `rm` now move such a repository, and those of submodules in it, to `.git/modules` first, and stop before anything is removed when that cannot be done. New is `git submodule absorbgitdirs`, which does only that.
 - `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
 - `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
