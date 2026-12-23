@@ -84,6 +84,12 @@ class Shell:
             self.close()
 
 
+def listening(path):
+    """The file of a socket is there at bind(), but connections are taken from listen() on."""
+    rows = (line.split(None, 7) for line in Path('/proc/net/unix').read_text().splitlines()[1:])
+    return any(len(row) == 8 and row[7] == str(path) and int(row[3], 16) & 0x10000 for row in rows)
+
+
 class Daemon:
     def __init__(self, shell, root, limit=None):
         self.shell = shell
@@ -96,7 +102,7 @@ class Daemon:
             args += ['--conf', conf]
         shell.send(words(*args))
         for _ in range(500):
-            if self.sock.exists():
+            if listening(self.sock):
                 break
             assert shell.p.poll() is None
             time.sleep(.01)
