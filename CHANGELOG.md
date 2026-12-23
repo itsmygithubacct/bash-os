@@ -54,6 +54,19 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
   attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
   same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
+- `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
+  free, or that the damaged inode pointed to, before it knew which blocks the files have.
+- A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power
+  failure) no longer costs a file its contents: the copies are written first, and what they replace after them. An image gets
+  the room it needs before anything is written; when there is none, nothing is changed.
+  This holds as well when the check has to begin again before anything is written.
+- `e2fsck -y` keeps a symbolic link of 60 characters or more whose count of blocks is too small, and a shorter one whose count is too large. They were deleted.
+- `e2fsck -y` corrects the count of an attribute block that a file has among its data, too, after each has its own copy. It
+  was refused with 12.
+- `e2fsck -y` takes a second block out of the map of a symbolic link, which has only one. It counted the block and ended with 1.
+- `e2fsck` tells of a file whose blocks lie wrong in their cluster (`bigalloc`): status 4 with `-n` and `-p`, else 12, as
+  this is not repaired here. It was 0, without a word.
+- `e2fsck` ends with 8 when there is not enough memory. It was 1, which says that the filesystem is repaired.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
   repository can be cloned; the copy ends where it does.
