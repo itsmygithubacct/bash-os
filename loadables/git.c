@@ -22010,7 +22010,10 @@ static int git_gitmodules_stage (git_context *ctx, struct git_state *state);
 static int git_submodule_absorb (git_context *ctx, const struct git_submodule *subs, size_t n,
                                  const char *path);
 static int git_submodule_in_use (const char *full, const bgit_index_entry *entry);
+static int git_submodule_make_safe (git_context *ctx, const struct git_submodule *subs, size_t n,
+                                    const char *full, const char *path);
 static int git_submodule_delete (git_context *ctx, const char *path);
+static int git_submodule_may_go (const char *full, const char *path, int force);
 
 static int
 git_cmd_rm (git_context *ctx, WORD_LIST *args)
@@ -22087,6 +22090,15 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         for (size_t j = 0; j < state.n_index && !status && !dry_run; j++)
             if (marks[j] && state.index[j].mode == 0160000)
                 status = git_submodule_absorb (ctx, subs, n_subs, state.index[j].path);
+        /* All of them are looked at before the first one goes. */
+        for (size_t j = 0; j < state.n_index && !status && !dry_run; j++) {
+            char full[4096];
+            struct stat st;
+            if (!marks[j] || state.index[j].mode != 0160000) continue;
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, state.index[j].path);
+            if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode))
+                status = git_submodule_may_go (full, state.index[j].path, force);
+        }
     }
 
     if (!status) git_sparse_advise (ctx, out, n_out);
@@ -34325,6 +34337,18 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
    where it came from. What is under .git/modules stays, so that taking it
    up again costs nothing. */
 static int
+git_folder_empty (const char *path)
+{
+    DIR *dir = opendir (path);
+    struct dirent *entry;
+    int empty = dir != NULL;
+    while (empty && (entry = readdir (dir)))
+        empty = !strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..");
+    if (dir) closedir (dir);
+    return empty;
+}
+
+static int
 git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
                       int all, const char *const *paths, int n_paths)
 {
@@ -34356,11 +34380,28 @@ git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
         char full[4096];
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
                   subs[i].path);
-        char head[41];
-        int there = bgit_submodule_head (full, head) == 0;
+        char head[41], own[4200];
+        struct stat st;
+        if (git_submodule_through_link (ctx, subs[i].path)) {
+            status = GIT_EXIT_FATAL;
+            break;
+        }
+        /* A link of the user's in its place leads elsewhere, and stays. */
+        int there = lstat (full, &st) == 0 && S_ISDIR (st.st_mode) && !git_folder_empty (full);
+        snprintf (own, sizeof own, "%s/.git", full);
+        if (there && lstat (own, &st) == 0) {
+            /* What is in the folder goes with it, so its history must not be there:
+               not its own, nor that of a submodule it has. */
+            if (S_ISDIR (st.st_mode)) {
+                fflush (stdout);
+                fprintf (stderr, "warning: Submodule work tree '%s' contains a .git directory. This will "
+                                 "be replaced with a .git file by using absorbgitdirs.\n", subs[i].path);
+            }
+            if ((status = git_submodule_make_safe (ctx, subs, n, full, subs[i].path))) break;
+        }
         if (there && !force) {
             int changed = 0, untracked = 0;
-            if (strcmp (head, subs[i].sha) ||
+            if (bgit_submodule_head (full, head) < 0 || strcmp (head, subs[i].sha) ||
                 bgit_submodule_dirt (full, &changed, &untracked) < 0 || changed || untracked) {
                 fflush (stdout);
                 fprintf (stderr, "error: the following file has local "
@@ -34373,6 +34414,7 @@ git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
                 break;
             }
         }
+        if (there && (status = git_submodule_may_go (full, subs[i].path, force))) break;
         if (there && git_empty_directory (full) < 0) {
             status = git_fatal ("could not empty '%s'", subs[i].path);
             break;
@@ -34385,6 +34427,33 @@ git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
         bgit_config_unset_file (config_path, key);
         printf ("Submodule '%s' (%s) unregistered for path '%s'\n",
                 subs[i].name, subs[i].url, subs[i].path);
+    }
+    free (subs);
+    return status;
+}
+
+/* git submodule absorbgitdirs. */
+static int
+git_submodule_absorb_all (git_context *ctx, struct git_state *state,
+                          const char *const *paths, int n_paths)
+{
+    struct git_submodule *subs = NULL;
+    size_t n = 0;
+    int status = 0;
+    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
+    for (int i = 0; i < n_paths && !status; i++) {
+        size_t k = 0;
+        while (k < n && !git_submodule_wanted (&subs[k], &paths[i], 1)) k++;
+        if (k < n) continue;
+        fflush (stdout);
+        fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n", paths[i]);
+        status = 1;
+    }
+    for (size_t i = 0; i < n && !status; i++) {
+        if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
+        if (git_submodule_through_link (ctx, subs[i].path)) status = 1;
+        else if (git_submodule_inside_other (ctx, subs[i].name)) status = GIT_EXIT_FATAL;
+        else status = git_submodule_absorb (ctx, subs, n, subs[i].path);
     }
     free (subs);
     return status;
@@ -34654,7 +34723,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git submodule [status [--cached]] | init | "
                         "update [--init] [-q] | add <url> [<path>] | "
-                        "deinit [-f] [--all] | foreach [-q] <command> [<argument>...]";
+                        "deinit [-f] [--all] | absorbgitdirs [<path>...] | foreach [-q] <command> [<argument>...]";
     const char *verb = "status";
     const char *paths[git_words (args) + 1];
     int n_paths = 0, cached = 0, init = 0, quiet = 0, first = 1;
@@ -34664,7 +34733,8 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
         const char *w = p->word->word;
         if (first && (!strcmp (w, "status") || !strcmp (w, "init") ||
                       !strcmp (w, "update") || !strcmp (w, "add") ||
-                      !strcmp (w, "deinit") || !strcmp (w, "foreach"))) {
+                      !strcmp (w, "deinit") || !strcmp (w, "foreach") ||
+                      !strcmp (w, "absorbgitdirs"))) {
             verb = w;
             first = 0;
             continue;
@@ -34677,6 +34747,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
             continue;
         }
         if (!strcmp (w, "--cached")) cached = 1;
+        else if (!strncmp (w, "--super-prefix=", 15)) git_submodule_above = w + 15;
         else if (!strcmp (w, "--init")) init = 1;
         else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
@@ -34707,6 +34778,8 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
                                     n_paths > 1 ? paths[1] : NULL, quiet);
     } else if (!strcmp (verb, "deinit"))
         status = git_submodule_deinit (ctx, &state, force, all, paths, n_paths);
+    else if (!strcmp (verb, "absorbgitdirs"))
+        status = git_submodule_absorb_all (ctx, &state, paths, n_paths);
     else if (!strcmp (verb, "foreach")) {
         if (!n_paths) {
             git_state_release (&state);
