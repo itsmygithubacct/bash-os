@@ -172,6 +172,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tar` reads an archive from a pipe to the end of its last record, and never further: `git archive ... | tar t` could end with 141 under `pipefail`, and with a small `-b` tar took what followed the archive.
 - `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
 - `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
+- `git branch -d` no longer deletes a branch with commits of its own when `HEAD` has no commit yet, as after `git switch --orphan`.
 
 ## 0.1.8 — 2026-12-23
 
