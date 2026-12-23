@@ -52,12 +52,15 @@ static struct
 } tn;
 
 static uint32_t tn_old_compat, tn_old_incompat, tn_old_ro;      /* the features before */
+static int tn_replayed;                 /* the journal was replayed, in memory */
 static int tn_check_after;              /* e2fsck has to follow */
 
 static void __attribute__ ((noreturn))
 tn_exit (int status)
 {
     fflush (stdout);
+    fflush (stderr);
+    xh_drop ();                         /* what was not released does not count */
     if (tn_locked)
         xc_mmp_end (&tn_fs, &tn_mmp, tn_device);
     _exit (status);
@@ -1133,45 +1136,6 @@ tn_big_attributes (void)
 
 /* Write everything back; the checksums anew when they came, went or have
    another seed than OLD_SEED. BEFORE is the superblock as it was. */
-static void
-tn_write (uint32_t old_seed, const unsigned char *before)
-{
-    struct xf *x = &tn_fs;
-    int had = (tn_old_ro & FR_CSUM) != 0, have = (x->ro_compat & FR_CSUM) != 0, r = 0;
-    int lazy = (tn_old_ro & (FR_CSUM | FR_GDT_CSUM)) != 0;
-    int all = have != had || (have && x->seed != old_seed);
-    unsigned long bare = 0;
-
-    if (all)
-    {
-        unsigned char sb[1024];
-
-        /* Whoever reads the filesystem after a power failure must know. */
-        memcpy (sb, before, sizeof sb);
-        xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
-        if (had)
-            xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
-        r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
-        if (r == 0 && fsync (x->fd) < 0 && errno != EINVAL)
-            r = errno;
-    }
-    if (r == 0 && lazy != xw_lazy (x))
-        tn_group_marks (lazy);
-    if (r == 0 && all)
-        r = xg_all_sums (&tn_w, had, 0, &bare);
-    if (r == 0)
-        r = tn_w.error;
-    if (r == 0)
-        r = xw_write_groups (&tn_w);
-    if (r)
-        tn_die (0, "%s while writing out and closing file system", tn_why (r));
-    if (bare && !had)
-    {
-        xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) & ~1u);
-        tn_fresh (1);
-    }
-}
-
 /* ---- the command ---- */
 
 static void
@@ -1214,18 +1178,118 @@ tn_not_ours (const char *why)
     tn_exit (1);
 }
 
-/* Put what the journal still holds into the filesystem. */
+/* Put what the journal still holds into the filesystem: into memory while
+   writes are held, otherwise in the order that a power failure needs. */
+static int
+tn_replay (struct xw *w)
+{
+    struct xf *x = w->x;
+    unsigned char sb[1024];
+    int r = xj_replay (w);
+
+    if (r == 0)
+        r = xf_pread (x->fd, sb, sizeof sb, 1024);
+    if (r)
+        return r;
+    /* The journal may have held the superblock too. */
+    xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) & ~(uint32_t) FI_RECOVER);
+    if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
+        xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+    r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
+    return r == 0 && fsync (x->fd) < 0 && errno != EINVAL ? errno : r;
+}
+
+/* Everything was looked at: what was held goes out. BEFORE is the superblock
+   as it was. */
+static int
+tn_release (const unsigned char *before)
+{
+    struct xf *x = &tn_fs;
+    unsigned char sb[1024];
+    int r = 0;
+
+    if (xh.n && !tn_in_use ())
+    {   /* whoever reads the filesystem after a power failure must know */
+        memcpy (sb, before, sizeof sb);
+        xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
+        if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
+            xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+        r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
+        if (r)
+            return r;
+        if (tn_replayed)
+        {
+            struct xf y;
+            struct xw w;
+            int no_sum;
+
+            xh.on = 0;
+            if (xf_open (&y, tn_device, XF_WRITE, 0, 0, &no_sum))
+                return EIO;
+            memset (&w, 0, sizeof w);
+            xw_init (&w, &y);
+            r = tn_replay (&w);
+            xw_free (&w);
+            xf_close (&y);
+            xh.on = 1;
+            if (r)
+                return r < 0 ? EIO : r;
+        }
+        r = xf_pwrite_now (x->fd, sb, sizeof sb, 1024);
+        if (r == 0 && fsync (x->fd) < 0 && errno != EINVAL)
+            r = errno;
+    }
+    return r ? r : xh_release (x->fd);
+}
+
+static void
+tn_write (uint32_t old_seed, const unsigned char *before)
+{
+    struct xf *x = &tn_fs;
+    int had = (tn_old_ro & FR_CSUM) != 0, have = (x->ro_compat & FR_CSUM) != 0, r = 0;
+    int lazy = (tn_old_ro & (FR_CSUM | FR_GDT_CSUM)) != 0;
+    int all = have != had || (have && x->seed != old_seed);
+    unsigned long bare = 0;
+
+    r = tn_release (before);
+    if (r == 0 && all)
+    {
+        unsigned char sb[1024];
+
+        /* Whoever reads the filesystem after a power failure must know. */
+        memcpy (sb, before, sizeof sb);
+        xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
+        if (had)
+            xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+        r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
+        if (r == 0 && fsync (x->fd) < 0 && errno != EINVAL)
+            r = errno;
+    }
+    if (r == 0 && lazy != xw_lazy (x))
+        tn_group_marks (lazy);
+    if (r == 0 && all)
+        r = xg_all_sums (&tn_w, had, 0, &bare);
+    if (r == 0)
+        r = tn_w.error;
+    if (r == 0)
+        r = xw_write_groups (&tn_w);
+    if (r)
+        tn_die (0, "%s while writing out and closing file system", tn_why (r));
+    if (bare && !had)
+    {
+        xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) & ~1u);
+        tn_fresh (1);
+    }
+}
+
 static void
 tn_recover (void)
 {
     struct xf *x = &tn_fs;
-    unsigned char sb[1024];
     int r;
 
     puts ("Recovering journal.");
-    r = xj_replay (&tn_w);
-    if (r == 0)
-        r = xf_pread (x->fd, sb, sizeof sb, 1024);
+    r = tn_replay (&tn_w);
     if (r)
     {
         fflush (stdout);
@@ -1233,15 +1297,7 @@ tn_recover (void)
                  : r == EUCLEAN ? "The journal superblock is corrupt" : strerror (r < 0 ? EIO : r), tn_device);
         tn_exit (1);
     }
-    /* The journal may have held the superblock too. */
-    xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) & ~(uint32_t) FI_RECOVER);
-    if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
-        xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
-    r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
-    if (r == 0 && fsync (x->fd) < 0 && errno != EINVAL)
-        r = errno;
-    if (r)
-        tn_die (0, "%s while recovering journal.", strerror (r));
+    tn_replayed = 1;
     xw_free (&tn_w);
     xf_close (x);
     tn_open (XF_WRITE);
@@ -1555,6 +1611,7 @@ tn_main (int argc, char **argv)
     tn_use = xm_use (tn_device, where, sizeof where);
     if (tn.clear_mmp)
     {
+        xh_begin (x->bs);
         if (!(x->incompat & FI_MMP))
             tn_exit (1);
         tn_mmp.block = xf_g64 (x->sb + SB_MMP_BLOCK);
@@ -1571,6 +1628,8 @@ tn_main (int argc, char **argv)
         tn_not_ours (wrong);
     else
         tn_locked = tn_mmp.data != NULL;
+    if (!xh.on)
+        xh_begin (x->bs);
     xw_init (&tn_w, x);
     if (x->incompat & FI_RECOVER && !tn_in_use ())
         tn_recover ();

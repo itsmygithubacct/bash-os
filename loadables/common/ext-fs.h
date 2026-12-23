@@ -135,7 +135,7 @@ xf_crc16 (uint32_t crc, const void *data, size_t n)
 
 /* Read N bytes at AT; 0, an error, or -1 when the file ends before. */
 static int
-xf_pread (int fd, void *to, size_t n, uint64_t at)
+xf_pread_now (int fd, void *to, size_t n, uint64_t at)
 {
     char *p = to;
 
@@ -156,7 +156,7 @@ xf_pread (int fd, void *to, size_t n, uint64_t at)
 }
 
 static int XF_UNUSED
-xf_pwrite (int fd, const void *from, size_t n, uint64_t at)
+xf_pwrite_now (int fd, const void *from, size_t n, uint64_t at)
 {
     const char *p = from;
 
@@ -172,6 +172,25 @@ xf_pwrite (int fd, const void *from, size_t n, uint64_t at)
         at += (uint64_t) r;
     }
     return 0;
+}
+
+#include "ext-held.h"
+
+/* The same two, as long as writes are held through what is in memory. */
+static int
+xf_pread (int fd, void *to, size_t n, uint64_t at)
+{
+    int r = xf_pread_now (fd, to, n, at);
+
+    if (r == 0 && xh.on)
+        xh_show (to, n, at);
+    return r;
+}
+
+static int XF_UNUSED
+xf_pwrite (int fd, const void *from, size_t n, uint64_t at)
+{
+    return xh.on ? xh_write (fd, from, n, at) : xf_pwrite_now (fd, from, n, at);
 }
 
 static int
