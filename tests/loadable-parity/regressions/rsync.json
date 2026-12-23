@@ -713,6 +713,16 @@
       "expected_status": 0,
       "stdout": "== plain\nrc:0\n./d/a=new\n./d/b=two\n== hard link\nrc:0\n./d/a=new\n./d/b=two\n== group\nrc:0\n./d/a=new\n./d/b=two\n./d/h=new\n2\n== group over older\nrc:0\n./d/a=new\n./d/b=two\n./d/h=new\n./d/i=new\n3\n== group without removal\nrc:0\n./d/a=new\n./d/b=two\n./d/h=new\n./s/a=new\n./s/b=two\n./s/h=new\n2\n== folder in the way\nrc:23\n./d/a/x=x\n./d/b=two\n./s/a=new\n",
       "stderr": "empty"
+    },
+    {
+      "id": "late-update-where-a-folder-lies",
+      "kind": "contract",
+      "purpose": "--delay-updates with a folder of the name of the file in the folder for partial files: the source stays.",
+      "requires": [],
+      "script": "set +e; export LC_ALL=C; umask 022; i=0\nnew() { i=$((i+1)); mkdir $i $i/s $i/d; echo \"== $*\"; cd $i; echo new > s/a; echo two > s/b; }\nend() { echo \"rc:$1\"; LC_ALL=C sort o | grep -o 'ERROR: Skipping.*\\|sender removed.*'; find . -type f ! -name o | LC_ALL=C sort | while IFS= read -r f; do echo \"$f=$(cat \"$f\")\"; done; cd ..; }\nR=\"rsync -a --delay-updates --remove-source-files\"\nnew folder; mkdir -p d/.~tmp~/a; $R s/ d/ > o 2>&1; end $?; ls -d $i/d/.~tmp~/a $i/d/a 2>/dev/null\nnew full folder; mkdir -p d/p/a; echo x > d/p/a/x; $R --partial-dir=p s/ d/ > o 2>&1; end $?\nnew group; ln s/a s/h; mkdir -p d/.~tmp~/a d/.~tmp~/h; $R -H s/ d/ > o 2>&1; end $?\nnew older file; mkdir d/.~tmp~; echo older > d/.~tmp~/a; $R s/ d/ > o 2>&1; end $?\nexit 0",
+      "expected_status": 0,
+      "stdout": "== folder\nrc:23\n./d/b=two\n./s/a=new\n1/d/.~tmp~/a\n== full folder\nrc:23\n./d/b=two\n./d/p/a/x=x\n./s/a=new\n== group\nrc:23\n./d/b=two\n./s/a=new\n./s/h=new\n== older file\nrc:0\n./d/a=new\n./d/b=two\n",
+      "stderr": "empty"
     }
   ]
 }
