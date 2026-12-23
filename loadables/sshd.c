@@ -35,7 +35,6 @@
 #include <limits.h>
 #include <arpa/inet.h>
 #include <grp.h>
-#include <pwd.h>
 
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -2336,39 +2335,140 @@ bsshd_path_under (const char *path, const char *dir)
   return path[n] == '\0' || path[n] == '/';
 }
 
+/* A file of lines such as /etc/passwd. An error on the way, of the disk or for
+   want of memory, is told apart from its end, which fgetpwent() does not. */
+struct bsshd_lines
+{
+  FILE *file;
+  char *line;
+  size_t size;
+  int whole;                    /* it was read to its end */
+};
+
+/* The next line, without its newline; NULL when there is none. */
+static char *
+bsshd_line_next (struct bsshd_lines *in)
+{
+  errno = 0;
+  ssize_t n = in->file ? getline (&in->line, &in->size, in->file) : -1;
+  if (n < 0)
+    {
+      in->whole = in->file && feof (in->file) && !ferror (in->file) && errno != ENOMEM;
+      return NULL;
+    }
+  if (strlen (in->line) != (size_t) n)
+    return NULL;                /* NUL bytes: none of these files */
+  in->line[strcspn (in->line, "\n")] = '\0';
+  return in->line;
+}
+
+static int
+bsshd_lines_end (struct bsshd_lines *in)
+{
+  free (in->line);
+  if (in->file) fclose (in->file);
+  return in->whole;
+}
+
+/* Cut LINE at its colons into N fields, the last one with the rest. */
+static int
+bsshd_fields (char *line, char **field, int n)
+{
+  int have = 0;
+  while (have < n && line)
+    {
+      field[have++] = line;
+      line = strchr (line, ':');
+      if (line && have < n) *line++ = '\0';
+    }
+  return have;
+}
+
+static int
+bsshd_is_number (const char *text, unsigned long number)
+{
+  char *end;
+  return *text >= '0' && *text <= '9' && strtoul (text, &end, 10) == number && !*end;
+}
+
+/* Does a line of PATH begin with a +, which takes in accounts of NIS? Also 1
+   when that cannot be told. */
+static int
+bsshd_names_nis (const char *path)
+{
+  struct bsshd_lines in = { .file = fopen (path, "re") };
+  int found = 0;
+  for (char *line; !found && (line = bsshd_line_next (&in)); )
+    found = *line == '+';
+  return !bsshd_lines_end (&in) || found;
+}
+
+/* Are all accounts and groups in /etc/passwd and /etc/group? With LDAP, NIS or
+   sssd in /etc/nsswitch.conf somebody may be in a group whom these files do
+   not name. Without that file, or a line in it, only they are read. */
+static int
+bsshd_accounts_in_files (void)
+{
+  static const char *const about[] = { "passwd", "group", "initgroups", "passwd_compat", "group_compat" };
+  struct bsshd_lines in = { .file = fopen ("/etc/nsswitch.conf", "re") };
+  int known = 1, compat = 0;
+  if (!in.file) return errno == ENOENT;
+  for (char *line; known && (line = bsshd_line_next (&in)); )
+    {
+      line[strcspn (line, "#")] = '\0';
+      char *name = line + strspn (line, " \t"), *colon = strchr (name, ':'), *save;
+      size_t len = strcspn (name, ": \t");
+      int wanted = 0;
+      for (size_t i = 0; colon && i < sizeof about / sizeof *about; i++)
+        wanted |= strlen (about[i]) == len && !strncmp (name, about[i], len);
+      /* What stands in [] says what to do after a source, and is none. */
+      for (char *p = colon; wanted && (p = strchr (p, '[')); )
+        while (*p && *p != ']') *p++ = ' ';
+      for (char *source = wanted ? strtok_r (colon + 1, " \t\r]", &save) : NULL; source;
+           source = strtok_r (NULL, " \t\r]", &save))
+        {
+          if (!strcmp (source, "compat")) compat = 1;
+          else if (strcmp (source, "files") && strcmp (source, "systemd")) known = 0;
+        }
+    }
+  return bsshd_lines_end (&in) && known && !(compat && (bsshd_names_nis ("/etc/passwd") || bsshd_names_nis ("/etc/group")));
+}
+
 /* Is GID the group of UID alone? Debian gives each account a group of its own,
    and with it a umask that lets the group write. All that have it, as their
    own or in its list, are this user, and there has to be one. A name in the
-   list without an account, or a group without a line, is not known to be. */
+   list without an account, or a group without a line, is not known to be, and
+   nothing is when the files cannot be read to their end or are not all. */
 static int
 bsshd_group_is_own (gid_t gid, uid_t uid)
 {
   int found = 0, named = 0, others = 0;
-  struct passwd *pw;
-  struct group *gr;
-  FILE *f = fopen ("/etc/passwd", "re");
-  if (!f) return 0;
-  while (!others && (pw = fgetpwent (f)))
-    if (pw->pw_gid == gid)
+  char *field[5];
+  if (!bsshd_accounts_in_files ()) return 0;
+  struct bsshd_lines accounts = { .file = fopen ("/etc/passwd", "re") };
+  for (char *line; !others && (line = bsshd_line_next (&accounts)); )
+    if (bsshd_fields (line, field, 5) >= 4 && bsshd_is_number (field[3], gid))
       {
         found = 1;
-        others = pw->pw_uid != uid;
+        others = !bsshd_is_number (field[2], uid);
       }
-  fclose (f);
-  f = others ? NULL : fopen ("/etc/group", "re");
-  if (!f) return 0;
-  while (!others && (gr = fgetgrent (f)))
-    if (gr->gr_gid == gid)
+  others |= !bsshd_lines_end (&accounts);
+  if (others) return 0;
+  struct bsshd_lines groups = { .file = fopen ("/etc/group", "re") };
+  for (char *line; !others && (line = bsshd_line_next (&groups)); )
+    if (bsshd_fields (line, field, 4) == 4 && bsshd_is_number (field[2], gid))
       {
+        char *save;
         named = 1;
-        for (char **name = gr->gr_mem; *name && !others; name++)
+        for (char *name = strtok_r (field[3], ", \t\r", &save); name && !others;
+             name = strtok_r (NULL, ", \t\r", &save))
           {
             bc_user_info member;
             found = 1;
-            others = bc_lookup_user_by_name (*name, &member) < 0 || member.uid != uid;
+            others = bc_lookup_user_by_name (name, &member) < 0 || member.uid != uid;
           }
       }
-  fclose (f);
+  others |= !bsshd_lines_end (&groups);
   return named && found && !others;
 }
 

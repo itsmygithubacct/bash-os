@@ -13,6 +13,7 @@ import base64
 import ctypes
 import hashlib
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -214,7 +215,7 @@ def system_language(environment, locale):
 def own_group(binary):
     """A group that the user alone is in may write to the home, .ssh and the key file."""
     files = {name: Path(f"/etc/{name}").read_text() for name in ("passwd", "group")}
-    home = W / "tester"
+    home, switch = W / "tester", Path("/etc/nsswitch.conf")
     places = home, home / ".ssh", home / ".ssh" / "authorized_keys"
     def account(name, gid):
         return f"{name}:x:1000:{gid}::{home}:/bin/bash\n"
@@ -233,7 +234,41 @@ def own_group(binary):
                 for place, mode in zip(places, modes):
                     place.chmod(mode)
                 yield what, server.ssh("echo in")[1], want
+            if not binary:
+                return
+            # What ours cannot know refuses. Debian's asks all sources.
+            def shut(home_mode):
+                for place, mode in zip(places, (home_mode, 0o700, 0o600)):
+                    place.chmod(mode)
+            Path("/etc/passwd").write_text(alone)
+            Path("/etc/group").write_text(files["group"])
+            for text, want in ((None, "in"), ("", "in"), ("passwd: files systemd\ngroup:compat [SUCCESS=merge] systemd\nhosts: files dns\n", "in"), ("# passwd: ldap\ngroup: files # sss\n", "in"),
+                               ("passwd: files sss\n", ""), ("group: files [NOTFOUND=continue] ldap\n", ""), ("initgroups: winbind\n", ""), ("  group : nis files\n", ""), ("passwd:files\ngroup:sss", "")):
+                switch.unlink(missing_ok=True)
+                if text is not None:
+                    switch.write_text(text)
+                shut(0o775)
+                yield f"nsswitch.conf {text!r}", server.ssh("echo in")[1], want
+            shut(0o755)
+            yield "accounts from elsewhere, a home of the user alone", server.ssh("echo in")[1], "in"
+            shut(0o775)
+            switch.write_text("group: compat\n")
+            Path("/etc/group").write_text(files["group"] + "+:::\n")
+            yield "compat with NIS", server.ssh("echo in")[1], ""
+            switch.write_text("")
+            # A line without an end: there is not enough memory to read on.
+            Path("/etc/group").write_text(files["group"])
+            with open("/etc/group", "a") as group:
+                for _ in range(100):
+                    group.write("x" * (1 << 20))
+            size = int(Path(f"/proc/{server.process.pid}/statm").read_text().split()[0]) * resource.getpagesize() + (40 << 20)
+            resource.prlimit(server.process.pid, resource.RLIMIT_AS, (size, size))
+            yield "group not read to its end", server.ssh("echo in")[1], ""
+            shut(0o755)
+            yield "the same, a home of the user alone", server.ssh("echo in")[1], "in"
     finally:
+        switch.unlink(missing_ok=True)
+        os.symlink("/mnt/etc/nsswitch.conf", switch)
         for name, text in files.items():
             Path(f"/etc/{name}").write_text(text)
         for place, mode in zip(places, (0o755, 0o700, 0o600)):

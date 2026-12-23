@@ -54,6 +54,9 @@ nobody else may write to them; otherwise no key in the file counts. As with
 Debian's sshd, the group may write when the user is the only one in it: each
 account that has it in `/etc/passwd` and each name that `/etc/group` lists for
 it has the uid of the user. All lines of `/etc/group` with that number count.
+Accounts from elsewhere are not seen: when `/etc/nsswitch.conf` names another
+source than `files`, `compat` or `systemd` for `passwd`, `group` or
+`initgroups`, such as `sss` or `ldap`, a group that may write is refused.
 
 ## Options before a key
 
