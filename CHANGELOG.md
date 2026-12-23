@@ -477,6 +477,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - The full build exposes `numfmt` and `shuf` directly as builtins.
 - `fold` honors `--help` after flags such as `-s` and `-b`.
 - `paste` now prints help to stdout when `--help` follows other options.
+- `make 'a b'` makes the target `a b`; before, it took the first word for the target. So with `-o` and `-W`, and with a first target of that kind. An empty argument is no target.
 
 ### Building and testing
 

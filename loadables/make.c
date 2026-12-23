@@ -458,10 +458,8 @@ mk_read_options (char **words, int n, int from_env)
             mk_apply_command_line (&def);
         } else if (from_env)
             continue;
-        else if (!*word)
-            mk_fatal (NULL, "empty string invalid as file name");
-        else
-            mk_add_name (&mk_opt_goals, mk_file_names (word, 0).v[0]);
+        else if (*word)
+            mk_add_name (&mk_opt_goals, mk_command_line_file (word));
     }
 }
 
@@ -1103,13 +1101,13 @@ mk_run (WORD_LIST *list, int restarts)
     mk_set_usual_rules ();
     mk_settle_special ();
     for (int i = 0; i < mk_opt_old.n; i++) {
-        struct mk_file *f = mk_file (mk_file_names (mk_opt_old.v[i], 0).v[0]);
+        struct mk_file *f = mk_file (mk_command_line_file (mk_opt_old.v[i]));
         f->time = MK_ANCIENT;
         f->done = 1;
         f->stage = MK_FINISHED;
     }
     for (int i = 0; i < mk_opt_new.n && restarts; i++)
-        mk_file (mk_file_names (mk_opt_new.v[i], 0).v[0])->time = MK_NOW;
+        mk_file (mk_command_line_file (mk_opt_new.v[i]))->time = MK_NOW;
 
     mk_debug (MK_DEBUG_BASIC, "Updating makefiles....\n");
     if (mk_remake_makefiles ()) {
@@ -1117,11 +1115,15 @@ mk_run (WORD_LIST *list, int restarts)
         mk_exit (0);
     }
     for (int i = 0; i < mk_opt_new.n; i++)
-        mk_file (mk_file_names (mk_opt_new.v[i], 0).v[0])->time = MK_NOW;
+        mk_file (mk_command_line_file (mk_opt_new.v[i]))->time = MK_NOW;
 
     if (!mk_opt_goals.n) {
         char *goal = mk_get (".DEFAULT_GOAL");
-        struct mk_names names = mk_file_names (goal, 1);
+        struct mk_names names = { 0 };
+        if (*goal && mk_known (goal))  /* one name, blanks and all */
+            mk_add_name (&names, savestring (goal));
+        else
+            names = mk_file_names (goal, 1);
         if (names.n > 1)
             mk_fatal (NULL, ".DEFAULT_GOAL contains more than one target");
         if (!names.n) {

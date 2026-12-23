@@ -253,6 +253,23 @@ mk_file_names (const char *text, int globs)
     return names;
 }
 
+/* A file named on the command line is one word, whatever is in it. */
+static char *
+mk_command_line_file (const char *word)
+{
+    if (!*word)
+        mk_fatal (NULL, "empty string invalid as file name");
+    char *name = mk_tilde (word);
+    if (!name)
+        name = savestring (word);
+    while (name[0] == '.' && name[1] == '/') {
+        name += 2;
+        while (*name == '/')
+            name++;
+    }
+    return *name ? name : "./";
+}
+
 /* The prerequisites a text lists: those after a `|' are only for order. */
 static struct mk_dep *
 mk_read_deps (const char *text)

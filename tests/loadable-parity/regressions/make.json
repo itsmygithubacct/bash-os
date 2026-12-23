@@ -148,6 +148,18 @@
       "expected_status": 0,
       "stdout": "touch d/x\nmake: touch: open: d/x: Permission denied\nrc=2\ntouch d/x\nrc=0\ntouched\n",
       "stderr": "empty"
+    },
+    {
+      "id": "names-with-blanks",
+      "kind": "parity",
+      "purpose": "A target or a file for -o and -W on the command line is one name, blanks and all; an empty one is no target.",
+      "requires": [
+        "make",
+        "touch"
+      ],
+      "script": "printf 'a\\\\ b:\\n\\t@echo \"made <$@> of <$(MAKECMDGOALS)>\"\\nx:\\n\\t@echo \"x $(MAKECMDGOALS)\"\\nz: x\\n\\ttouch z\\n' > Makefile\nfor g in 'a b' 'x y=1' ./x .//x '' ' x' 'x ' 'a*' 'no such' 'l(m n)' 'a:b'; do echo \"[$g]\"; make \"$g\" 2>&1 && echo \"0\" || echo \"$?\"; done\nmake x ./x 'a b' 2>&1; touch z; make -o ./x z 2>&1; make -W 'x y' z 2>&1; rm -f z\nexit 0",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
