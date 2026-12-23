@@ -2174,15 +2174,18 @@ git_cmd_reflog (git_context *ctx, WORD_LIST *args)
                                        : NULL;
     if (bad) return bad;
 
-    /* A name like "main" means refs/heads/main for a reflog. */
+    /* A short name is a tag, a branch or a branch of a remote. */
     char resolved[4096];
     snprintf (resolved, sizeof resolved, "%s", ref);
     char probe[4096];
-    if (strcmp (ref, "HEAD") != 0 && strncmp (ref, "refs/", 5) != 0 &&
-        snprintf (probe, sizeof probe, "refs/heads/%s", ref) < (int) sizeof probe) {
+    static const char *const places[] = { "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s" };
+    for (int i = 0; strcmp (ref, "HEAD") && strncmp (ref, "refs/", 5) && i < 4; i++) {
         char id[41];
-        if (bgit_ref_read (&ctx->repo, probe, id) == 0)
+        if (snprintf (probe, sizeof probe, places[i], ref) < (int) sizeof probe &&
+            bgit_ref_read (&ctx->repo, probe, id) == 0) {
             snprintf (resolved, sizeof resolved, "%s", probe);
+            break;
+        }
     }
 
     char **lines = NULL;
@@ -2191,11 +2194,7 @@ git_cmd_reflog (git_context *ctx, WORD_LIST *args)
     if (rc < 0) return git_fatal ("cannot read the reflog for %s", ref);
     if (rc > 0) return 0;   /* no reflog: git prints nothing */
 
-    const char *display = resolved;
-    static const char *const strip[] = { "refs/heads/", "refs/remotes/", NULL };
-    for (int i = 0; strip[i]; i++)
-        if (!strncmp (display, strip[i], strlen (strip[i])))
-            display = display + strlen (strip[i]);
+    const char *display = ref;
 
     /* Newest first, numbered from 0, as git shows them. */
     long shown = 0;

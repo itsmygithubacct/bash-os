@@ -85,8 +85,19 @@ bgit_first_line (const char *path)
     return strdup (buf);
 }
 
+/* Whether one name is that of a folder the other one is in. */
 static int
-bgit_packed_refs_read (const bgit_repo *repo, const char *refname, char full[41])
+bgit_ref_in_way (const char *a, const char *b)
+{
+    size_t x = strlen (a), y = strlen (b);
+    return x < y ? b[x] == '/' && !memcmp (a, b, x) : y < x && a[y] == '/' && !memcmp (a, b, y);
+}
+
+/* Look REFNAME up among the packed refs: 0 when it is there, 1 when not. A ref
+   that cannot be beside it is left in WAY, when asked. */
+static int
+bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41],
+                       char *way, size_t way_size)
 {
     char path[4096];
     if (snprintf (path, sizeof path, "%s/packed-refs", repo->common_dir) >=
@@ -102,7 +113,11 @@ bgit_packed_refs_read (const bgit_repo *repo, const char *refname, char full[41]
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
             line[--n] = '\0';
         if (n < 42 || line[40] != ' ') continue;
-        if (strcmp (line + 41, refname) != 0) continue;
+        if (strcmp (line + 41, refname) != 0) {
+            if (way && !*way && bgit_ref_in_way (line + 41, refname))
+                snprintf (way, way_size, "%s", line + 41);
+            continue;
+        }
         memcpy (full, line, 40);
         full[40] = '\0';
         found = 0;
@@ -110,6 +125,12 @@ bgit_packed_refs_read (const bgit_repo *repo, const char *refname, char full[41]
     }
     fclose (f);
     return found;
+}
+
+static int
+bgit_packed_refs_read (const bgit_repo *repo, const char *refname, char full[41])
+{
+    return bgit_packed_refs_look (repo, refname, full, NULL, 0);
 }
 
 int
@@ -256,6 +277,22 @@ bgit_mkdir_parents (const char *path)
     return mkdir (buf, 0777) == 0 || errno == EEXIST ? 0 : -1;
 }
 
+/* Take away a folder that holds nothing but folders. */
+static void
+bgit_ref_empty_dirs (const char *path)
+{
+    DIR *dir = opendir (path);
+    struct dirent *entry;
+    while (dir && (entry = readdir (dir))) {
+        char below[4096];
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+        if (snprintf (below, sizeof below, "%s/%s", path, entry->d_name) < (int) sizeof below)
+            bgit_ref_empty_dirs (below);
+    }
+    if (dir) closedir (dir);
+    rmdir (path);
+}
+
 int
 bgit_reflog_append (const bgit_repo *repo, const char *refname,
                     const char *old_sha, const char *new_sha,
@@ -279,6 +316,9 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
     }
     char ident[512];
     if (bgit_committer_ident (ident, sizeof ident) < 0) return -1;
+    /* Folders of logs that are gone are no hindrance. */
+    struct stat st;
+    if (stat (path, &st) == 0 && S_ISDIR (st.st_mode)) bgit_ref_empty_dirs (path);
     FILE *f = fopen (path, "a");
     if (!f) {
         builtin_error ("cannot append to %s: %s", path, strerror (errno));
@@ -442,6 +482,35 @@ bgit_ref_check_old (const bgit_repo *repo, const char *refname,
 
 /* Lock REFNAME for a change; where HEAD is on it, HEAD first, for its log
    goes along. */
+/* A ref can be neither made inside another one nor in place of a folder of
+   them. Says so when REFNAME, which is not there, would be; takes away folders
+   that are empty. */
+static int
+bgit_ref_no_room (const bgit_repo *repo, const char *refname)
+{
+    char way[4096] = "", path[4096], none[41];
+    struct stat st;
+    bgit_packed_refs_look (repo, refname, none, way, sizeof way);
+    /* One that was packed and is gone since does not count. */
+    if (*way && bgit_ref_read (repo, way, none) != 0) *way = '\0';
+    if (!*way && bgit_ref_path (repo, refname, path, sizeof path) == 0 &&
+        stat (path, &st) == 0 && S_ISDIR (st.st_mode)) {
+        char inside[4200];
+        bgit_ref *refs = NULL;
+        size_t n = 0;
+        snprintf (inside, sizeof inside, "%s/", refname);
+        if (bgit_refs_list (repo, inside, &refs, &n) == 0 && n)
+            snprintf (way, sizeof way, "%s", refs[0].name);
+        bgit_refs_free (refs, n);
+        if (!*way) bgit_ref_empty_dirs (path);
+    }
+    if (!*way) return 0;
+    fflush (stdout);
+    fprintf (stderr, "error: cannot lock ref '%s': '%s' exists; cannot create '%s'\n", refname, way,
+             refname);
+    return 1;
+}
+
 static int
 bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit_lock *head)
 {
@@ -461,6 +530,17 @@ bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit
         }
         if (bgit_lock_try (i ? lock : head, path, bgit_wait_ref) == 0) continue;
         int why = errno;
+        /* A folder of the name may be a ref. */
+        char part[4096], none[41];
+        snprintf (part, sizeof part, "%s", refname);
+        for (char *slash; why == ENOTDIR && i && (slash = strrchr (part, '/')); ) {
+            *slash = '\0';
+            if (bgit_ref_read (repo, part, none) != 0) continue;
+            fflush (stdout);
+            fprintf (stderr, "%s'%s' exists; cannot create '%s'\n", before, part, refname);
+            bgit_lock_rollback (head);
+            return -1;
+        }
         snprintf (lock_path, sizeof lock_path, "%s.lock", path);
         bgit_lock_complain (before, lock_path, why);
         bgit_lock_rollback (head);
@@ -488,6 +568,7 @@ bgit_ref_update (const bgit_repo *repo, const char *refname,
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", new_sha);
     if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
+        (!exists && bgit_ref_no_room (repo, refname)) ||
         bgit_lock_write (&lock, line, (size_t) len) < 0 ||
         bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
@@ -522,6 +603,7 @@ bgit_ref_set (const bgit_repo *repo, const char *refname, const char *new_sha,
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", new_sha);
     int rc = bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
+             (!exists && bgit_ref_no_room (repo, refname)) ||
              bgit_lock_write (&lock, line, (size_t) len) < 0 ||
              bgit_lock_commit (&lock) < 0 ? -1 : 0;
     if (rc) bgit_lock_rollback (&lock);

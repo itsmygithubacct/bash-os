@@ -51,6 +51,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone` refuses a folder that is not empty; before, it replaced the files and even the history there. A clone that fails
   takes away what it made.
 - `git gc` and `git prune` refuse a date they do not understand; `never` and typing errors meant now before.
+- `git` makes no ref inside another one, or in place of a folder of refs, when those are packed; before, one of the two was lost
+  from sight. `git reflog show` finds `origin/main`.
 - `git diff-tree`, `git diff-index` and `git diff-files` compare trees, the index and the working tree in the form scripts read. `git log`, `git show` and the `git diff` commands take `--diff-filter`.
 - `git cherry-pick` and `git revert` take several commits and ranges, `-x`, `-s`, `-e`, `--ff`, `-m`, `-X`, `--allow-empty`, `--empty`, `--skip` and `--quit`. `git checkout` has `--orphan`, and `--detach` without a commit.
 - Command `wget`: fetch files over HTTP and HTTPS, as on Debian; fetching whole sites and FTP are not supported.
