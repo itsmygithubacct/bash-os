@@ -35,6 +35,21 @@ typedef struct {
 int bgit_diff_trees (bgit_odb *odb, const char *old_tree, const char *new_tree,
                      bgit_diff_entry **out, size_t *n_out);
 
+/* Which changes a caller wants. WANTED says whether a path is one, or for a
+   directory whether anything under it may be; NULL wants all. ENOUGH stops at
+   the first change found, for a caller that only asks whether there is one. */
+typedef struct {
+    int (*wanted) (void *ctx, const char *path, int is_dir);
+    void *ctx;
+    int enough;
+} bgit_diff_limits;
+
+/* The same comparison, kept to LIMITS. A subtree that is one and the same
+   object on both sides is not read, nor is one nothing is wanted of. */
+int bgit_diff_trees_in (bgit_odb *odb, const char *old_tree,
+                        const char *new_tree, const bgit_diff_limits *limits,
+                        bgit_diff_entry **out, size_t *n_out);
+
 /* Compare a tree with the index: what `git diff --cached` reports. */
 int bgit_diff_tree_index (bgit_odb *odb, const char *tree,
                           const bgit_index_entry *index, size_t n_index,

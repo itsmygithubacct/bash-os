@@ -353,7 +353,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
         git_subject (&commit, subject, room);
         git_commit_release (&commit);
     }
-    git_abbrev (ctx, state->head, 7, shorter, sizeof shorter);
+    git_abbrev (ctx, state->head, GIT_ABBREV, shorter, sizeof shorter);
     size_t size = strlen (branch) + strlen (subject) + 80 +
                   (how->message ? strlen (how->message) : 0);
     char *text = xmalloc (size);
@@ -913,6 +913,7 @@ git_stash_show (git_context *ctx, WORD_LIST *args)
     if (rc || bgit_diff_trees (&ctx->odb, untracked == 2 ? NULL : base, tree, &changes, &n) < 0)
         status = GIT_EXIT_FATAL;
     else {
+        git_find_renames (ctx, &format, &changes, &n, 0);
         git_diff_emit (ctx, stdout, &format, changes, n, 0, "");
         if (format.exit_code && n) status = 1;
     }

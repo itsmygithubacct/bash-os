@@ -17,6 +17,8 @@
 #define BASH_OS_GIT_ODB_H
 
 #include <stddef.h>
+#include <sys/types.h>
+#include <stdint.h>
 
 #include "repo.h"
 
@@ -81,6 +83,10 @@ int bgit_fd_spans_add (struct bgit_fd_spans *spans, unsigned long long off,
 int bgit_sha1_fd (int fd, unsigned long long n, unsigned char digest[20],
                   struct bgit_fd_spans *spans, int *changed);
 
+/* The id an object of TYPE with this content has. Returns as bgit_sha1. */
+int bgit_object_id (enum bgit_type type, const unsigned char *content,
+                    size_t len, unsigned char digest[20]);
+
 /* Deflate DATA into a malloc'd buffer. Caller frees *out. Silent. */
 int bgit_deflate (const unsigned char *data, size_t n,
                   unsigned char **out, size_t *out_len);
@@ -93,6 +99,17 @@ int bgit_read_loose_at (const char *objects_dir, const char *sha,
 
 /* Write deflated bytes as a loose object under OBJECTS_DIR, atomically and
    mode 0444 as git does. An object already present is left alone. */
+/* Many objects at once: after bgit_loose_hold those written are kept under
+   temporary names, and bgit_loose_settle sees all of them onto the disk before
+   any gets its own name. That is as safe as one after the other, without the
+   wait for each. Until then none of them can be read. Settling returns -1 when
+   an object could not be kept; without a hold it does nothing. */
+void bgit_loose_hold (void);
+int bgit_loose_settle (void);
+
+/* MODE without what the umask takes away, for a file made by mkstemp. */
+mode_t bgit_file_mode (mode_t mode);
+
 int bgit_write_loose_at (const char *objects_dir, const char *sha,
                          const unsigned char *deflated, size_t dlen);
 
@@ -132,17 +149,21 @@ typedef struct {
     size_t n_object_dirs;
     bgit_pack_file *packs;
     size_t n_packs;
+    size_t last_pack;         /* the one that answered last */
     int packs_scanned;
+    uint64_t packs_stamp;     /* when their folders had last changed */
     bgit_loose_dir *listed;
     size_t n_listed, cap_listed;
-    /* The commits a shallow history ends with, read when first asked for. */
-    char *shallow;               /* the file that lists them */
-    unsigned char (*ends)[20];
-    size_t n_ends;
-    int ends_read;
+    /* What commits say of themselves, kept by revision.c, and the file that
+       lists the ones a shallow history ends with. */
+    struct bgit_commit_table *commits;
+    char *shallow;
     /* Set by a caller that words its own messages, such as the git builtin,
        which says "fatal: ..." the way git does. */
     int quiet;
+    /* The first object that was asked for by its whole id and could not be read,
+       for a caller that has to know whether something was left out. */
+    char lost[41];
 } bgit_odb;
 
 /* Open the store for REPO. Packs are indexed on first use. */
@@ -156,6 +177,12 @@ void bgit_odb_release (bgit_odb *odb);
    Returns 0; -1 with git's message for unknown, ambiguous or malformed. */
 int bgit_odb_resolve (bgit_odb *odb, const char *name, char full[41]);
 
+/* The shortest beginning of FULL, of LEN digits or more, that no other object
+   has; the object itself need not be there. With LEN below 0 it begins with
+   as many as suit the number of packed objects, at least 7. */
+void bgit_odb_abbrev (bgit_odb *odb, const char *full, int len, char out[41]);
+int bgit_odb_abbrev_auto (bgit_odb *odb);
+
 /* 1 if the full object id is present, loose or packed. Silent. */
 int bgit_odb_has (bgit_odb *odb, const char *sha);
 
@@ -166,6 +193,58 @@ int bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
 
 /* 1 if a pack in the store holds the full object id. Silent. */
 int bgit_odb_packed (bgit_odb *odb, const char *sha);
+
+/* One object in a pack of the store, as the bytes stand there. */
+typedef struct {
+    size_t which;                /* the pack, by number */
+    const unsigned char *pack;
+    uint64_t off, end;           /* its header, and where the next one begins */
+    uint32_t crc;                /* of all that, as the index has it */
+} bgit_packed;
+
+/* Find an object in the packs. Returns 0, or -1 when none has it. Silent. */
+int bgit_odb_locate (bgit_odb *odb, const unsigned char sha[20],
+                     bgit_packed *at);
+
+/* 1 when a pack has the object and its bytes there, and those of all it is a
+   delta of, are the ones the index has the checksums of. Silent. */
+int bgit_odb_packed_sound (bgit_odb *odb, const unsigned char sha[20]);
+
+/* The id of the object at OFF in the pack NEXT_TO is in. Returns 0, or -1.
+   Silent. */
+int bgit_odb_id_at (bgit_odb *odb, const bgit_packed *next_to, uint64_t off,
+                    unsigned char sha[20]);
+
+/* 1 when every pack and its index still have the bytes they were written with,
+   by the checksums they end in, and belong together. 0 otherwise. Silent. */
+int bgit_odb_packs_sound (bgit_odb *odb);
+
+/* What bgit_odb_check_packs has to say. */
+enum bgit_pack_fault {
+    BGIT_FAULT_INDEX,            /* the index is not as it was written */
+    BGIT_FAULT_FOREIGN,          /* pack and index are not of one another */
+    BGIT_FAULT_PACK,             /* the pack is not as it was written */
+    BGIT_FAULT_CRC,              /* an object's bytes, against the index */
+    BGIT_FAULT_UNREADABLE,       /* an object that cannot be unpacked */
+    BGIT_FAULT_OTHER             /* one that is not what it is named */
+};
+
+struct bgit_pack_check {
+    void (*fault) (void *arg, enum bgit_pack_fault what, const char *pack,
+                   const char *sha, uint64_t off);
+    /* Every object that is what its name says, with its content. */
+    void (*object) (void *arg, const char *sha, enum bgit_type type,
+                    const unsigned char *data, size_t len);
+    void *arg;
+};
+
+/* Go through every pack from front to back: checksums, and each object read
+   and named anew. */
+void bgit_odb_check_packs (bgit_odb *odb, const struct bgit_pack_check *check);
+
+/* What kind of object an id names, without unpacking what is packed; -1 when
+   it is not here or cannot be told. Silent. */
+int bgit_odb_type (bgit_odb *odb, const unsigned char sha[20]);
 
 /* Every object the store holds, loose and packed, as 40 hex digits plus NUL,
    sorted and without repeats. What a command that has to look at all of them

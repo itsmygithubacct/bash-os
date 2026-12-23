@@ -10,6 +10,7 @@
 #  include <unistd.h>
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,107 +18,313 @@
 
 #include "loadables.h"
 
+#include "idset.h"
+#include "lock.h"
 #include "odb.h"
 #include "refs.h"
 #include "repo.h"
 #include "revision.h"
 #include "tree.h"
 
-/* One step of `<rev>:<path>`: the entry in a tree with exactly that path. */
-struct bgit_rev_path_ctx {
-    const char *want;
-    char *out;
-    int found;
+/* The commits that have been read, found by their ids. */
+struct bgit_commit_table {
+    bgit_commit_facts *held;
+    size_t n, cap;
+    size_t *slots;                   /* which one, plus one; 0 when empty */
+    size_t n_slots;
+    bgit_idset ends;                 /* where a shallow history ends */
+    int ends_read;
+    bgit_idset found;                /* the ends as the file had them */
 };
 
-static int
-bgit_rev_path_visit (void *context, const char *mode, const char *type,
-                     const char *sha, const char *path)
+static size_t
+bgit_commit_slot (const struct bgit_commit_table *table,
+                  const unsigned char sha[20])
 {
-    (void) mode;
-    (void) type;
-    struct bgit_rev_path_ctx *ctx = context;
-    if (strcmp (path, ctx->want)) return 0;
-    memcpy (ctx->out, sha, 41);
-    ctx->found = 1;
-    return 1;
+    size_t slot;
+    memcpy (&slot, sha, sizeof slot);
+    slot &= table->n_slots - 1;
+    while (table->slots[slot] &&
+           memcmp (table->held[table->slots[slot] - 1].id, sha, 20))
+        slot = (slot + 1) & (table->n_slots - 1);
+    return slot;
+}
+
+void
+bgit_commits_forget (bgit_odb *odb)
+{
+    if (!odb->commits) return;
+    for (size_t i = 0; i < odb->commits->n; i++)
+        free (odb->commits->held[i].parents);
+    free (odb->commits->held);
+    free (odb->commits->slots);
+    bgit_idset_release (&odb->commits->ends);
+    bgit_idset_release (&odb->commits->found);
+    free (odb->commits);
+    odb->commits = NULL;
+}
+
+/* Room for one more, with the slots at least twice what is held. */
+static int
+bgit_commits_room (struct bgit_commit_table *table)
+{
+    if (table->n == table->cap) {
+        size_t next = table->cap ? table->cap * 2 : 64;
+        bgit_commit_facts *grown = realloc (table->held, next * sizeof *grown);
+        if (!grown) return -1;
+        table->held = grown;
+        table->cap = next;
+    }
+    if (table->n_slots >= (table->n + 1) * 2) return 0;
+    size_t want = table->n_slots ? table->n_slots * 2 : 256;
+    size_t *slots = calloc (want, sizeof *slots);
+    if (!slots) return -1;
+    free (table->slots);
+    table->slots = slots;
+    table->n_slots = want;
+    for (size_t i = 0; i < table->n; i++)
+        slots[bgit_commit_slot (table, table->held[i].id)] = i + 1;
+    return 0;
+}
+
+/* Read the header of a commit. Returns 0, or -1 for one that is damaged. */
+static int
+bgit_commit_read_facts (const char *data, size_t len, bgit_commit_facts *facts)
+{
+    const char *p = data, *end = data + len;
+    char hex[41];
+    int dated = 0, cap = 0;
+    hex[40] = '\0';
+    if (len > 45 && !memcmp (data, "tree ", 5)) {
+        memcpy (hex, data + 5, 40);
+        facts->has_tree = bgit_hex_to_sha (hex, facts->tree) == 0;
+    }
+    while (p < end) {
+        const char *nl = memchr (p, '\n', (size_t) (end - p));
+        size_t line = nl ? (size_t) (nl - p) : (size_t) (end - p);
+        if (!line) break;                       /* the header ends */
+        if (line > 7 && !memcmp (p, "parent ", 7)) {
+            if (line < 47) return -1;
+            memcpy (hex, p + 7, 40);
+            if (facts->n_parents == cap) {
+                int next = cap ? cap * 2 : 1;
+                void *grown = realloc (facts->parents,
+                                       (size_t) next * sizeof *facts->parents);
+                if (!grown) return -1;
+                facts->parents = grown;
+                cap = next;
+            }
+            if (bgit_hex_to_sha (hex, facts->parents[facts->n_parents]) < 0)
+                return -1;
+            facts->n_parents++;
+        } else if (!dated && line > 10 && !memcmp (p, "committer ", 10)) {
+            /* "committer Name <email> <seconds> <zone>" */
+            const char *gt = memchr (p, '>', line);
+            char when[32];
+            dated = 1;
+            if (gt) {
+                size_t rest = line - (size_t) (gt + 1 - p);
+                if (rest >= sizeof when) rest = sizeof when - 1;
+                memcpy (when, gt + 1, rest);
+                when[rest] = '\0';
+                facts->date = strtoll (when, NULL, 10);
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+/* The ids in the file "shallow" at PATH, or none without such a file. */
+static int
+bgit_ends_read (const char *path, bgit_idset *out)
+{
+    char line[256];
+    unsigned char id[20];
+    FILE *file = fopen (path, "re");
+    int rc = 0;
+    if (!file) return errno == ENOENT ? 0 : -1;
+    while (!rc && fgets (line, sizeof line, file)) {
+        line[strcspn (line, "\r\n")] = '\0';
+        if (bgit_hex_to_sha (line, id) == 0) rc = bgit_idset_add (out, id, NULL) < 0 ? -1 : 0;
+    }
+    if (ferror (file)) rc = -1;
+    fclose (file);
+    return rc;
+}
+
+static int
+bgit_ends_copy (bgit_idset *out, const bgit_idset *from)
+{
+    int rc = 0;
+    memset (out, 0, sizeof *out);
+    for (size_t i = 0; !rc && i < from->n; i++)
+        rc = bgit_idset_add (out, from->ids[i], NULL) < 0 ? -1 : 0;
+    if (rc) bgit_idset_release (out);
+    return rc;
+}
+
+/* The table of the store, with the commits a shallow history ends with: they
+   stand in the file "shallow". NULL without memory. */
+static struct bgit_commit_table *
+bgit_commits_of (bgit_odb *odb)
+{
+    if (!odb->commits) odb->commits = calloc (1, sizeof *odb->commits);
+    struct bgit_commit_table *table = odb->commits;
+    if (!table || table->ends_read || !odb->shallow) return table;
+    if (bgit_ends_read (odb->shallow, &table->ends) < 0 ||
+        bgit_ends_copy (&table->found, &table->ends) < 0)
+        return NULL;
+    table->ends_read = 1;
+    return table;
 }
 
 int
-bgit_commit_is_end (bgit_odb *odb, const char *sha)
+bgit_commit_ends (bgit_odb *odb, const char *sha)
 {
     unsigned char id[20];
-    if (!odb->ends_read) {
-        char line[128];
-        odb->ends_read = 1;
-        FILE *file = odb->shallow ? fopen (odb->shallow, "r") : NULL;
-        while (file && fgets (line, sizeof line, file)) {
-            line[strcspn (line, "\n")] = '\0';
-            if (bgit_hex_to_sha (line, id) < 0) continue;
-            void *more = realloc (odb->ends, (odb->n_ends + 1) * sizeof *odb->ends);
-            if (!more) break;
-            odb->ends = more;
-            memcpy (odb->ends[odb->n_ends++], id, 20);
-        }
-        if (file) fclose (file);
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    return table && bgit_hex_to_sha (sha, id) == 0 &&
+           bgit_idset_find (&table->ends, id) >= 0;
+}
+
+const bgit_idset *
+bgit_odb_ends (bgit_odb *odb)
+{
+    static const bgit_idset none;
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    return table ? &table->ends : &none;
+}
+
+int
+bgit_odb_ends_set (bgit_odb *odb, const bgit_idset *ends)
+{
+    bgit_idset now, found;
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    if (!table || bgit_ends_copy (&now, ends) < 0) return -1;
+    if (bgit_ends_copy (&found, &table->found) < 0) {
+        bgit_idset_release (&now);
+        return -1;
     }
-    if (!odb->n_ends || bgit_hex_to_sha (sha, id) < 0) return 0;
-    for (size_t i = 0; i < odb->n_ends; i++)
-        if (!memcmp (odb->ends[i], id, 20)) return 1;
+    /* What was read of a commit goes by where the history ended then. */
+    bgit_commits_forget (odb);
+    if (!(odb->commits = calloc (1, sizeof *odb->commits))) {
+        bgit_idset_release (&now);
+        bgit_idset_release (&found);
+        return -1;
+    }
+    odb->commits->ends = now;
+    odb->commits->found = found;
+    odb->commits->ends_read = 1;
     return 0;
+}
+
+/* Has another command changed the file since it was read here? What it wrote
+   would be lost, and with it where its part of the history ends. */
+static int
+bgit_ends_moved (const char *path, const bgit_idset *found)
+{
+    bgit_idset now;
+    memset (&now, 0, sizeof now);
+    int moved = bgit_ends_read (path, &now) < 0 || now.n != found->n;
+    for (size_t i = 0; !moved && i < now.n; i++) moved = bgit_idset_find (found, now.ids[i]) < 0;
+    bgit_idset_release (&now);
+    return moved;
+}
+
+int
+bgit_odb_ends_write (bgit_odb *odb)
+{
+    const char *path = odb->shallow;
+    bgit_lock lock;
+    const bgit_idset *ends = bgit_odb_ends (odb);
+    if (!path || !odb->commits || bgit_lock_acquire (&lock, path) < 0) return -1;
+    if (bgit_ends_moved (path, &odb->commits->found)) {
+        bgit_lock_rollback (&lock);
+        fflush (stdout);
+        fprintf (stderr, "fatal: shallow file has changed since we read it\n");
+        return -1;
+    }
+    int rc = 0;
+    for (size_t i = 0; !rc && i < ends->n; i++) {
+        char line[42];
+        bgit_sha_to_hex (ends->ids[i], line);
+        line[40] = '\n';
+        rc = bgit_lock_write (&lock, line, 41);
+    }
+    /* A list with nobody on it is no list: a whole history has none. */
+    if (!rc && !ends->n && unlink (path) < 0 && errno != ENOENT) rc = -1;
+    int why = errno;
+    if (rc || !ends->n) bgit_lock_rollback (&lock);
+    else if ((rc = bgit_lock_commit (&lock)) < 0) why = errno;
+    if (rc) fprintf (stderr, "error: could not write '%s': %s\n", path, strerror (why));
+    else {
+        bgit_idset_release (&odb->commits->found);
+        rc = bgit_ends_copy (&odb->commits->found, &odb->commits->ends);
+    }
+    return rc;
+}
+
+const bgit_commit_facts *
+bgit_commit_get (bgit_odb *odb, const unsigned char sha[20])
+{
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    if (!table) return NULL;
+    if (table->n_slots) {
+        size_t held = table->slots[bgit_commit_slot (table, sha)];
+        if (held) return &table->held[held - 1];
+    }
+    char hex[41];
+    enum bgit_type type;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    bgit_sha_to_hex (sha, hex);
+    if (bgit_odb_read (odb, hex, &type, &data, &len) < 0) return NULL;
+    bgit_commit_facts facts;
+    memset (&facts, 0, sizeof facts);
+    memcpy (facts.id, sha, 20);
+    int bad = type != BGIT_COMMIT ||
+              bgit_commit_read_facts ((const char *) data, len, &facts) < 0 ||
+              bgit_commits_room (table) < 0;
+    free (data);
+    if (bad) {
+        free (facts.parents);
+        return NULL;
+    }
+    if (bgit_idset_find (&table->ends, sha) >= 0) facts.n_parents = 0;
+    table->held[table->n] = facts;
+    table->slots[bgit_commit_slot (table, sha)] = ++table->n;
+    return &table->held[table->n - 1];
 }
 
 int
 bgit_commit_parents (bgit_odb *odb, const char *sha, char parents[][41], int max)
 {
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
-    if (type != BGIT_COMMIT) { free (data); return -1; }
-    int n = 0;
-    if (bgit_commit_is_end (odb, sha)) max = 0;
-    const char *p = (const char *) data;
-    const char *end = p + len;
-    while (p < end) {
-        const char *nl = memchr (p, '\n', (size_t) (end - p));
-        size_t line = nl ? (size_t) (nl - p) : (size_t) (end - p);
-        if (!line) break;                       /* header ends */
-        if (line > 7 && !memcmp (p, "parent ", 7) && n == BGIT_MAX_PARENTS) {
-            /* A part of its parents would be a history with holes in it. */
-            builtin_error ("commit %s has more than %d parents", sha, BGIT_MAX_PARENTS);
-            free (data);
-            return -1;
-        }
-        if (line > 7 && !memcmp (p, "parent ", 7) && n < max) {
-            size_t take = line - 7 < 40 ? line - 7 : 40;
-            memcpy (parents[n], p + 7, take);
-            parents[n][take] = '\0';
-            n++;
-        }
-        if (!nl) break;
-        p = nl + 1;
+    unsigned char raw[20];
+    const bgit_commit_facts *facts =
+        bgit_hex_to_sha (sha, raw) < 0 ? NULL : bgit_commit_get (odb, raw);
+    if (!facts) return -1;
+    if (facts->n_parents > BGIT_MAX_PARENTS) {
+        /* A part of its parents would be a history with holes in it. */
+        builtin_error ("commit %s has more than %d parents", sha, BGIT_MAX_PARENTS);
+        return -1;
     }
-    free (data);
+    int n = facts->n_parents < max ? facts->n_parents : max;
+    for (int i = 0; i < n; i++)
+        bgit_sha_to_hex (facts->parents[i], parents[i]);
     return n;
 }
 
 int
 bgit_commit_tree (bgit_odb *odb, const char *sha, char out[41])
 {
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (odb, sha, &type, &data, &len) < 0) return -1;
-    if (type != BGIT_COMMIT) { free (data); return -1; }
-    int rc = -1;
-    if (len > 5 && !memcmp (data, "tree ", 5)) {
-        memcpy (out, data + 5, 40);
-        out[40] = '\0';
-        rc = 0;
-    }
-    free (data);
-    return rc;
+    unsigned char raw[20];
+    const bgit_commit_facts *facts =
+        bgit_hex_to_sha (sha, raw) < 0 ? NULL : bgit_commit_get (odb, raw);
+    if (!facts || !facts->has_tree) return -1;
+    bgit_sha_to_hex (facts->tree, out);
+    return 0;
 }
 
 /* The object a tag points at. */
@@ -329,9 +536,7 @@ bgit_rev_parse (const bgit_repo *repo, bgit_odb *odb, const char *spec,
             bgit_peel_to_type (odb, id, BGIT_TREE, tree) < 0)
             return -1;
         if (!colon[1]) { memcpy (out, tree, 41); return 0; }
-        struct bgit_rev_path_ctx ctx = { colon + 1, out, 0 };
-        bgit_tree_walk (odb, tree, "", 1, 1, bgit_rev_path_visit, &ctx);
-        return ctx.found ? 0 : -1;
+        return bgit_tree_find (odb, tree, colon + 1, out, NULL);
     }
 
     /* Split the base from its suffixes. Ref names cannot hold ^ or ~, and a

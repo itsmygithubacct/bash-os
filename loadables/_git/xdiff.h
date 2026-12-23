@@ -49,6 +49,10 @@ typedef struct {
 
 /* Split TEXT into lines. Caller frees with bgit_xdiff_release. */
 int bgit_xdiff_load (bgit_xdiff_file *file, const char *text, size_t len);
+
+/* The same for a file that is lines whatever bytes are in it, as blame
+   and --text take one. */
+int bgit_xdiff_load_lines (bgit_xdiff_file *file, const char *text, size_t len);
 void bgit_xdiff_release (bgit_xdiff_file *file);
 
 /* One run of changed lines, as a replacement: COUNT lines of the old file

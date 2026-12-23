@@ -40,33 +40,57 @@ git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat[=<width>[,<name>[,<count>]]]] [--numstat]
                  [--shortstat] [--summary]
                  [--name-only] [--name-status] [-s] [-U<n>] [--cached]
-                 [-R] [--no-prefix] [-w] [-b] [--ignore-space-at-eol]
+                 [-R] [--no-prefix] [--src-prefix=<text>]
+                 [--dst-prefix=<text>] [--line-prefix=<text>]
+                 [--color[=<when>] | --no-color] [--color-words[=<regex>]]
+                 [--word-diff-regex=<regex>] [--ws-error-highlight=<kinds>]
+                 [-a | --text] [--binary] [--full-index] [-M[<n>]] [-C[<n>]]
+                 [--find-copies-harder] [-l<n>] [-D | --irreversible-delete]
+                 [--compact-summary] [--dirstat[=<how>]] [-X[<how>]]
+                 [--cumulative] [--patch-with-stat] [--patch-with-raw]
+                 [-c | --cc] [--base | --ours | --theirs] [--merge-base]
+                 [-w] [-b] [--ignore-space-at-eol]
                  [--ignore-cr-at-eol] [--ignore-blank-lines] [-W]
                  [--inter-hunk-context=<n>] [--ignore-submodules[=<when>]]
                  [--check] [--exit-code] [--quiet] [-z]
                  [--relative[=<path>] | --no-relative]
                  [--stat-width=<n>] [--stat-name-width=<n>]
                  [--stat-graph-width=<n>] [--stat-count=<n>]
-                 [<commit> [<commit>]] [-- <path>...]
+                 [<commit>... | <commit>..<commit> | <commit>...<commit>]
+                 [-- <path>...]
 git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [-n <number>] [--skip=<n>] [--reverse] [--first-parent]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
+                 [--clear-decorations]
                  [--show-signature] [--grep=<pattern>] [--author=<pattern>]
                  [--committer=<pattern>] [-i] [-E] [-F] [--invert-grep]
                  [--all-match] [--merges | --no-merges]
                  [--min-parents=<n>] [--max-parents=<n>]
                  [--since=<date>] [--until=<date>] [-S<string>]
                  [-G<pattern>] [--pickaxe-regex] [--follow]
-                 [--inter-hunk-context=<n>]
+                 [--inter-hunk-context=<n>] [--graph] [--source]
+                 [--topo-order | --date-order | --author-date-order]
+                 [--all] [--branches[=<pattern>]] [--tags[=<pattern>]]
+                 [--remotes[=<pattern>]] [--glob=<pattern>]
+                 [--exclude=<pattern>] [--not] [--boundary] [--parents]
+                 [--left-right] [--left-only | --right-only]
+                 [--cherry-pick | --cherry-mark | --cherry]
+                 [--children] [--ancestry-path[=<commit>]]
+                 [--full-history] [--sparse] [-g | --walk-reflogs]
+                 [-L (<start>,<end> | :<funcname>):<file>]...
+                 [--no-walk[=(sorted | unsorted)]]
                  [<revision>...] [[--] <path>...]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
-                 [--show-signature] [--inter-hunk-context=<n>] [<object>...]
+                 [--clear-decorations]
+                 [--show-signature] [--inter-hunk-context=<n>] [--exit-code]
+                 [<options of git log>] [<object> | <range>]... [[--] <path>...]
 git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
+                 [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
                  [<since> | <range>]
-git blame        [-s] [-l] [-c] [-w] [-L <start>[,<end>]] [<rev>]
+git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
 git whatchanged  [<log options>]
@@ -93,7 +117,9 @@ git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n
 git grep         [-i] [-n] [-l] [-c] [-h] [-w] [-v] [-E | -F]
                  [-e <pattern>] [--cached] [<pattern>] [<tree-ish>]
                  [-- <path>...]
-git shortlog     [-n] [-s] [-e] [--no-merges] [<revision range>]
+git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
+                 [--group=(author | committer)] [--first-parent] [--all]
+                 [<revision range>] [-- <path>...]
 git name-rev     [--name-only] [--tags] [--refs=<pattern>] [--all]
                  [--annotate-stdin] [<commit>...]
 git describe     [--tags] [--long] [--always] [--abbrev=<n>] [--exact-match]
@@ -172,13 +198,19 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | add <name> <url> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
-git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
-                 [-o|--origin <name>] <path> | <http url> [<directory>]
+git clone        [-q] [-l|--local] [--no-local] [--bare]
+                 [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
+                 [--[no-]single-branch] [--no-tags] [--depth <n>]
+                 [--shallow-since=<date>] [--shallow-exclude=<ref>]
+                 <path> | <file or http url> [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]
-                 [--upload-pack=<command>]
+                 [--depth <n>] [--deepen <n>] [--unshallow]
+                 [--shallow-since=<date>] [--shallow-exclude=<ref>]
+                 [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
 git pull         [-q] [--ff-only] [--no-ff] [--rebase]
+                 [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
                  [--tags] [--all] [-u|--set-upstream] [--no-verify]
@@ -246,13 +278,19 @@ git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
 git write-tree
 git read-tree    <tree-ish>
 git commit-tree  <tree> [(-p <parent>)...] [(-m <message>)...] [-F <file>]
-git ls-tree      [-d] [-r] [-t] [-l] [-z] [--name-only] [--abbrev=<n>]
+git ls-tree      [-d] [-r] [-t] [-l] [-z] [--name-only] [--abbrev[=<n>]]
                  [--full-name] <tree-ish> [<path>...]
 git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--parents] [--all] [--first-parent]
                  [--grep=<pattern>] [--author=<pattern>] [--merges]
                  [--no-merges] [--since=<date>] [--until=<date>]
-                 <commit>...
+                 [--topo-order | --date-order | --author-date-order]
+                 [--reverse] [--boundary] [--left-right] [--left-only]
+                 [--right-only] [--cherry-pick | --cherry-mark | --cherry]
+                 [--children] [--ancestry-path[=<commit>]]
+                 [--full-history] [--no-walk] [--timestamp]
+                 [--abbrev-commit] [--quiet] [--branches] [--tags]
+                 [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
 git check-ignore [-v] [--non-matching] [<pathname>...]
 git pack-objects [-q] <base-name> < <object-list>
@@ -268,11 +306,51 @@ git receive-pack <directory>
 Revisions take git's suffixes: `^` and `^<n>` for a parent, `~<n>` for n
 first-parent steps, `^{}` and `^{<type>}` to peel, `@{<n>}` for a ref's nth
 previous value, read from its reflog, and `<rev>:<path>` for what a path
-held in that revision. `log` and `rev-list` take ranges — `A..B` for what
-B has and A does not, `^A` to exclude — and `log` takes a pathspec after
-`--`, showing only the commits that changed something it names. `log
---graph` draws the column git draws, for a history without merges; a merge
-in the walk is refused rather than drawn wrongly.
+held in that revision. `HEAD@{<n>}` is read from HEAD's own log, which knows of
+changes of branch, `@{<n>}` from that of the branch.
+
+An id is shortened to seven digits, or more where the packs hold many objects,
+or as many as `core.abbrev` says, and always as far as it takes to tell it from
+the others. A shallow history, one that `.git/shallow` cuts off, ends there for
+every command, and `--decorate` calls such a commit `grafted`.
+
+`log` and `rev-list` take ranges: `A..B` for what B has and A does not,
+`A...B` for what only one of them has, `^A` and `--not` to leave out, and
+`A^@`, `A^!` and `A^-<n>` for a commit's parents. `--all`, `--branches`,
+`--tags`, `--remotes` and `--glob` stand for refs, and `--exclude` before one of
+them takes some away. `--left-right` says with `<` and `>` which side of
+`A...B` a commit is on, `--boundary` adds the commits a range ends at with
+`-`, and `--source` names the ref a commit was reached from.
+
+The newest commit comes first unless `--topo-order`, `--date-order` or
+`--author-date-order` keeps every parent behind all of its children. `log
+--graph` does so too, and draws the lines git draws, in the colours of
+`log.graphColors`: merges of any number of parents, `o` for a boundary and
+`...` where a commit was passed over. With a path, a merge that has all of it
+from one parent is followed there alone; `--full-history` follows every parent,
+and with `--parents` or `--graph` each commit is shown with its nearest parents
+that are shown. `log -g` goes through the log of a ref in place of a history.
+
+For `A...B`, `--cherry-pick` leaves out the commits that change the same on both
+sides, `--cherry-mark` shows them with `=`, and `--cherry` is that for the right
+side without merges. `--children` names after each commit the shown ones that
+stand on it, and `--ancestry-path` keeps to the commits between the two ends of a
+range, or to those a given commit is related to.
+
+`log -L <start>,<end>:<file>` follows lines through the history and shows what
+each commit changed about them. An end can be a number, `+<n>`, `-<n>` or a
+`/<pattern>/`, and `:<funcname>:<file>` is a whole definition. The lines are
+followed through renames, and through the one side of a merge that has them all.
+`show -L` prints the lines as they stand in one commit.
+
+Not there: `--simplify-merges`, `--simplify-by-decoration`, `--show-pulls`,
+`--decorate-refs` and `--stdin`. `rev-list --objects` keeps to the options it
+had. Five things differ from Debian's Git on purpose: commits whose dates run
+backwards never make a range show what it should leave out, `--left-only` and
+`--right-only` also hold for two histories that share nothing, beside a graph
+every line of a combined diff and of `-L` is set in, `log -L` shows every one of several
+ranges a first commit brought, where Debian's shows the first one, and
+`--ancestry-path=<commit>` finds the ancestors of a commit whatever the dates say.
 
 A patch is git's: the same hunks, in the same places, down to which of
 several equally short descriptions of a change gets written — how that is
@@ -281,7 +359,8 @@ two changes closer than twice the context become one hunk, and a file that
 does not end in a newline says so. `-U<n>` and `--unified=<n>` set how many
 lines of context a hunk carries, three by default, and ask for the patch as
 git does — so `git diff -U0 --stat` gives the summary and the patch both.
-`--stat` scales its graph the way git does, to the same eighty columns.
+`--stat` scales its graph the way git does, to the width of the screen or
+eighty columns, less what `--graph` takes.
 
 `--raw` writes a line for each file instead of a patch — the two modes,
 the two ids as far as they are abbreviated, and what happened to it, as
@@ -538,11 +617,36 @@ stat, the summary and the patch, and a trailer naming what made it. That
 last line is this build's own version rather than git's, which is the one
 thing about the output that is deliberately not the same. Without
 `--stdout` each patch is a file named for its subject, and `-o` says
-where to put them.
+where to put them. A merge is passed over: it is neither written nor
+counted.
 
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
-those letters off. `git reflog` takes a `--format=` of its own, where
+those letters off.
+
+`--color` shows a patch, a stat or a commit's header in git's colours, `auto`
+only on a terminal, and the `color.diff.<slot>` and `color.decorate.<slot>`
+settings change them. Space at the end of a new line, or before a tab, stands
+out as `--ws-error-highlight` says. `--color-words` and `--word-diff=color`
+mark words. `-a` reads every file as text, `--binary` writes a patch that `git
+apply` can put a binary file back with, and `-C` finds copies as well as
+renames, with `--find-copies-harder` among all files. `--compact-summary` puts
+new, gone and mode changes into the stat, and `--dirstat` gives each folder its
+share of the change; that share can be a tenth of a percent beside git's.
+
+`git diff` during a merge with conflicts shows the files that are not merged
+against both sides at once, dense (`--cc`) or whole (`-c`), or against one side
+with `--base`, `--ours` and `--theirs`. `git show` does the same for a merge,
+and `git log` when asked: `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=` with
+every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
+`--merge-base`, two blobs, and one commit against several. `git diff --cc` with
+one commit shows a file of the working tree against the index and that commit.
+
+Not there: `-B`, `-O`, `--output`, `--output-indicator-*`, `--color-moved`,
+`--submodule`, `--anchored`, `--ext-diff`, `--textconv`, `--no-index`, and a
+blob against a file. They are refused, not passed over.
+
+`git reflog` takes a `--format=` of its own, where
 `%gd` is the entry's name and `%gs` what it says, and the commit's own
 placeholders stand beside them. `git count-objects` counts what the store
 holds: the loose objects and what they take up on disk, and with `-v` the
@@ -637,6 +741,17 @@ what it needs, `list-heads` lists the refs, and `unbundle` puts the
 objects into the repository and prints the refs for the caller to make,
 which is where git leaves it too.
 
+`git clone <path>` of a folder on this machine gives the new repository the
+packs and loose objects of the old one as they are, by hard link where the
+file system allows it and as copies elsewhere. Before that every pack is held
+against its checksum, every loose object against its name, and everything the
+branches and tags reach has to be there; when something is not right the far
+end is asked over the protocol, which finds what can still be read or says
+what cannot. What has arrived is looked at once more, since a `gc` over there
+can move objects meanwhile. git itself does not look. A `file://` address and `--no-local`
+always go over the protocol. A clone goes into a new folder or an empty one
+and nowhere else, and one that fails takes away what it began.
+
 `git clone <file>` clones straight from a bundle: the refs come out of the
 header, the objects out of the pack, and what is made is a clone like any
 other — tracking refs, the branch the bundle's HEAD was on, that branch
@@ -662,13 +777,18 @@ ends words of one's own, which the refs and the transcript then use.
 
 Which commit is offered next is git's own choice: the one that halves
 what is left best, counted as how many of the remaining commits each one
-reaches, with ties going to the oldest. That count is worked out parents
+reaches. Of two alike the older is taken. That count is worked out parents
 first, taking a parent's count and adding one where a commit has a single
 parent still in play, and walking only where two lines of history meet.
+Once a commit was skipped git picks one at random from the better ones;
+here it is always the best that is left, so the order may differ, not the
+result. Where only skipped commits are left, all of them are named.
 
 `git bisect run <cmd>` tests each commit by running a command: zero says
 good, 125 says the commit cannot be tested and is skipped, anything else
-says bad. git hands the words to the system; here they go through this
+up to 127 says bad, and from 128 on the test itself is taken for broken and
+the run ends. A first 126 or 127 is tried on a good commit too, since a
+command that cannot be run says nothing. git hands the words to the system; here they go through this
 shell, so that a builtin can be the test, which in a tree with nothing
 else in it is the only kind of command there is.
 
@@ -749,7 +869,8 @@ merge is asked, so a line that came in from the side is the side's and
 not the merge's, and a file that was called something else is followed
 back through the rename, with the old name in a column of its own.
 `-s` leaves out the author and the date, `-l` writes the whole id, and
-`-L` narrows it to a range of lines.
+`-L` narrows it to a range of lines, given by numbers, by a count (`3,+5`)
+or by a pattern (`/^main/,+9`), and may be given more than once.
 
 Over this project's own history blame agrees with git on all but about
 one line in four hundred, and those are almost all blank ones: where a
@@ -822,6 +943,10 @@ range it walks the history itself; named nothing, with something feeding
 it, it reads git's own log from there, which is how it is usually
 reached — `git log | git shortlog -sn`.
 
+Short ids are as long as git makes them: `core.abbrev` digits, or, left to
+itself, a length that grows with the number of packed objects, seven at
+least, and more where that names two objects.
+
 `git describe` calls a commit by the nearest tag behind it, how far back
 that tag is and the commit's own short id — `<tag>-<n>-g<id>`, or the tag
 alone when it names the commit. Only annotated tags count unless `--tags`
@@ -866,8 +991,18 @@ in a file, and `-G<pattern>` those that added or took away a line the
 pattern matches; either may be written with its argument beside it or after
 it. A pattern is read the extended way, as git reads one, and
 `--pickaxe-regex` makes `-S` read its string as a pattern too; `-i` covers
-both. A merge answers to neither, as it does not for git: the diff git shows
-for one is empty unless it is asked for another.
+both. What is then shown of a commit are the files that the search has found;
+`--pickaxe-all` shows all of the commit, and `--full-diff` does the same where
+paths have chosen it. A merge answers to neither search, as it does not for git:
+the diff git shows for one is empty unless it is asked for another, with `-m`,
+`-c`, `--cc`, `--diff-merges=` or `--first-parent`.
+
+`git show` takes all of these options too. It shows what it is given one after
+another and does not walk, unless there is a range among it: `git show A..B`
+shows each commit of the range. With paths it shows only commits that changed
+them, and of those only the changes there. `--exit-code` makes the status of
+either command 1 when something was changed, and `git show` ends with the first
+object of that kind.
 
 `--skip=<n>` passes over the first few commits that would have been shown —
 in the order the walk found them, before `--reverse` turns them round and
@@ -1035,8 +1170,8 @@ letters name, or leaves out those in small letters.
 
 `git diff-tree`, `git diff-index` and `git diff-files` are the comparisons
 `git diff` makes, told with the modes and ids in full for a script to read.
-`diff-tree` does not go into directories without `-r`. A combined diff of a
-merge (`-c`, `--cc`) is not there.
+`diff-tree` does not go into directories without `-r`. All three take `-c` and
+`--cc` for merges.
 
 `git cherry` says which of one branch's commits another already has, by the
 name of the change rather than the name of the commit: a patch id, which is
@@ -1231,6 +1366,11 @@ commit it stands at — a gitlink — and says what git says about adding an
 embedded repository, unless `--no-warn-embedded-repo` says not to, which
 is what `submodule add` passes. A gitlink is not an object of this
 repository, so `rev-list --objects` leaves it out, as git's does.
+
+`git rev-list --objects` writes the commits first and then the tags, trees and
+files, each once and with the path it was found at; it also takes a tree or a
+file by itself (`HEAD:docs`), and with paths names only what lies under them.
+`--parents` cannot be combined with paths yet.
 
 `git rebase` replays what a branch has that its upstream does not, one
 commit at a time, each replay being the same three-way merge a cherry-pick
@@ -1472,10 +1612,26 @@ With nothing else on the machine the whole of it is this build: the
 builtin hosting it, and a far end at the other end. The test does
 exactly that, over the loopback address.
 
-A shallow repository — one git made with `--depth` — cannot be cloned
-from here, over any way there, nor a bundle whose history is cut short:
-`git clone` and `git fetch` end with 128, move no ref, and a clone leaves
-nothing behind. A fetch works where the older history is here already.
+A clone or fetch need not bring the whole history. `--depth <n>` brings so
+many commits down from each branch, `--shallow-since=<date>` those not older
+than the date, and `--shallow-exclude=<ref>` those the ref does not reach. The
+commits such a history ends with are listed in `.git/shallow`, and every
+command takes them for the first ones. Later on, `git fetch --deepen <n>`
+goes further down from there, `--depth <n>` counts anew from the branches,
+and `--unshallow` brings what is missing. All of this works both ways: this
+build asks for it, and answers another git that does.
+
+With any of these a clone takes one branch, that of the far end's HEAD or
+the one `-b` names, and the tags that point into what it brings;
+`--no-single-branch` takes them all. `-b` also takes the name of a tag, which
+leaves HEAD detached there. A clone from a path brings everything and says
+so; `file://` before the path makes it ask for less.
+
+A shallow repository can be cloned: the copy ends where it does. A fetch from
+one leaves out, with a warning, what would cut the history short here;
+`--update-shallow` accepts it. A bundle whose history is cut short cannot be
+cloned or fetched from, a push into a shallow repository is refused when the
+receiving end misses something, and `git submodule` has no `--depth`.
 
 A commit or a tag can be signed with an ssh key, which is what
 `gpg.format = ssh` asks for: `user.signingKey` names the private key,

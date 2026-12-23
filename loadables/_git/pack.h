@@ -35,10 +35,9 @@ enum bgit_pack_type {
     BGIT_PACK_TAG = 4, BGIT_PACK_OFS_DELTA = 6, BGIT_PACK_REF_DELTA = 7
 };
 
-/* Maximum delta chain depth for OFS_DELTA/REF_DELTA resolution. Prevents
-   stack overflow from maliciously deep delta chains. Real git defaults to
-   50; we match that limit. */
-#define BGIT_PACK_MAX_DELTA_DEPTH 50
+/* How long a chain of deltas may be: what git itself allows a pack to be
+   made with. A longer one, or one that goes round, is a damaged pack. */
+#define BGIT_PACK_MAX_DELTA_DEPTH 4095
 
 /* "commit" / "tree" / "blob" / "tag", or "delta" for a delta type. */
 const char *bgit_pack_type_name (int type);
@@ -72,6 +71,17 @@ int bgit_pack_read_loose (const char *repo, const char *sha_hex, int *type_out,
    idx is too small or malformed for the indexed read. Silent. */
 uint64_t bgit_pack_lookup_offset (const unsigned char *idx, size_t ilen,
                                   const unsigned char *sha);
+
+/* Where the I-th object the idx names stands in the pack, or (uint64_t)-1.
+   I has to be less than the count, and the idx large enough for it. */
+uint64_t bgit_pack_offset_at (const unsigned char *idx, size_t ilen,
+                              uint32_t i);
+
+/* Where the base of an offset delta stands: OFF is the delta's own place and
+   *CUR the end of its header, which is moved past what says so. Returns 0,
+   or -1 for one that leads nowhere. Silent. */
+int bgit_pack_base_at (const unsigned char *pack, size_t plen, uint64_t off,
+                       uint64_t *cur, uint64_t *base_off);
 
 /* Decode an object's type and size header at OFF. Returns 0, or -1 for a
    header no git would have written. Silent. */
@@ -126,6 +136,15 @@ int bgit_pack_read_object_fd (int fd, uint64_t pack_size,
                               const char *repo, uint64_t off, int *type_out,
                               unsigned char **out, size_t *out_len, int depth,
                               struct bgit_fd_spans *spans);
+
+/* Throw away what is kept of the objects of PACK, whose memory is about to
+   be something else's. */
+void bgit_pack_forget (const unsigned char *pack);
+
+/* What kind of object stands at OFF, by the headers of the deltas it is made
+   of; nothing is unpacked. One of the four kinds, or -1. Silent. */
+int bgit_pack_type_at (const unsigned char *pack, size_t plen,
+                       const unsigned char *idx, size_t ilen, uint64_t off);
 
 /* Encode an object's type and size header. OUT needs at least 16 bytes. */
 void bgit_pack_encode_obj_header (int type, size_t size, unsigned char *out,

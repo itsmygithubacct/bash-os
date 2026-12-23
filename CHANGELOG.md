@@ -3,6 +3,37 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+- `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
+  `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
+  repository can be cloned; the copy ends where it does.
+- `git clone` takes `--single-branch`, `--no-single-branch`, `--no-tags`, and the name of a tag after `-b`.
+- `git fetch` from a remote without a `fetch` line writes `FETCH_HEAD` alone, brings a new annotated tag of a commit that is
+  here already, and empties `FETCH_HEAD` before it begins. A bare number is taken for seconds since 1970 where a date is read.
+- `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
+- `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
+- `git diff`, `git show`, `git log -p` and `git log --stat` take half the time or less for large files, and the text after the second `@@` no longer ends inside a character.
+- `git grep` is five to ten times faster. It finds empty lines, matches far into a very long line, writes lines with NUL bytes whole, and says so when a file of the repository cannot be read instead of passing it over.
+- `git status` looks at each file once instead of three times. `git status`, `git ls-files -o` and `git clean` pass over pipes, sockets and devices, as git does; `git clean -f` deleted them.
+  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
+  follow the umask.
+- After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
+- `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
+- `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
+- `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
+- `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
+- `git status` and `git diff` write into the index which files they found unchanged, so that the next command need not read them again. They leave the index alone while another command holds its lock, and with `GIT_OPTIONAL_LOCKS=0`.
+- `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
+- `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
+- `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
+- `git gc`, `repack`, `push` and `bundle create` compare an object read from a pack with its name before they pack it anew, so that a damaged pack cannot give wrong objects to a new one.
+- `git` finds objects that another `git gc` or `repack` moves into a new pack in the meantime.
+- `git fetch` from this git brings all tags when a tag is of another tag.
+- `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
+- `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
+- `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `sshd`, `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
@@ -66,6 +97,12 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `git diff` takes `-R` with everything, `--color`, `--color-words`, `--text`, `--binary`, `-C`, `--compact-summary`, `--dirstat`, `--patch-with-stat`, `--src-prefix` and more, and shows files with conflicts as a combined diff. `git show` and `git log` show merges with `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=`, and `git show` of a merge its combined diff.
+- `git log --graph` draws histories with merges, in colours too. `git log` and `git rev-list` take `A...B`, `--topo-order`, `--date-order`, `--author-date-order`, `--branches`, `--tags`, `--remotes`, `--glob`, `--exclude`, `--not`, `--boundary`, `--left-right`, `--left-only`, `--right-only`, `--parents`, `--full-history`, `--no-walk` and `A^@`, `A^!`, `A^-`; `git log` also `--source` and `-g`, which walks a reflog, and `git rev-list` paths. `--stat` is as wide as the screen in `git log`, `show` and `diff`.
+- `git log -L START,END:FILE` and `-L :FUNCNAME:FILE` follow lines through the history, renames and merges, `git show -L` shows them in one commit, and `git blame -L` takes `:FUNCNAME` and `^/PATTERN/`. `git log` and `git rev-list` take `--children`, `--ancestry-path`, `--cherry-pick`, `--cherry-mark` and `--cherry`.
+- `git show` takes the options of `git log`, ranges (`git show A..B`) and paths (`git show REV -- FILE`). `git log` and `git show` take `--exit-code`, `--full-diff`, `--pickaxe-all` and `--line-prefix`, and `-S`, `-G` and `--diff-filter` choose files as well as commits, in merges too.
+- Shortened ids in git grow with the number of packed objects, follow `core.abbrev`, and are never ambiguous in a patch. `git ls-tree` takes `--abbrev`. A shallow clone made by another git can be read by every command.
+- `git log --decorate` shows names in colours and leaves out those outside branches, remotes, tags and the stash, as git does; `--clear-decorations` shows all.
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.
 - `mail`, `mail -f FILE` and `mail -u USER` read a mailbox as on Debian: list, show, delete, save, reply, search and move messages at the `&` prompt.
 - `mailx` is the same command as `mail` under its other name on Debian.
@@ -648,6 +685,9 @@ All notable changes to bash-os are recorded here. Versions follow
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
+- `git log`, `git show`, `git blame`, `git shortlog`, `git format-patch` and `git rev-list -- PATH` name a commit, tree or file that is missing or
+  damaged and end with 128; before, they ended with 0 without what lies behind it, and `format-patch` wrote a patch without its change.
+  A loose object with bytes behind its end counts as damaged, for `git fsck` too.
 
 ### Building and testing
 

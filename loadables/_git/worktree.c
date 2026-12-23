@@ -270,9 +270,12 @@ bgit_walk_at (const bgit_repo *repo, const char *relative, bgit_walk_fn fn,
             names = grown;
             cap = next;
         }
-        names[n] = strdup (entry->d_name);
+        /* What the folder says of its kind stands behind the name. */
+        size_t len = strlen (entry->d_name);
+        names[n] = malloc (len + 2);
         if (!names[n]) { closedir (handle); goto oom; }
-        n++;
+        memcpy (names[n], entry->d_name, len + 1);
+        names[n++][len + 1] = (char) entry->d_type;
     }
     closedir (handle);
     if (n > 1) qsort (names, n, sizeof *names, bgit_name_cmp);
@@ -286,10 +289,15 @@ bgit_walk_at (const bgit_repo *repo, const char *relative, bgit_walk_fn fn,
         if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
             (int) sizeof full)
             continue;
-        struct stat st;
-        if (lstat (full, &st) < 0) continue;
-        int is_dir = S_ISDIR (st.st_mode);
-        int answer = fn (ctx, path, is_dir, &st);
+        int kind = names[i][strlen (names[i]) + 1];
+        if (kind != DT_DIR && kind != DT_REG && kind != DT_LNK) {
+            struct stat st;
+            if (lstat (full, &st) < 0) continue;
+            kind = S_ISDIR (st.st_mode) ? DT_DIR : S_ISREG (st.st_mode) ? DT_REG
+                   : S_ISLNK (st.st_mode) ? DT_LNK : DT_UNKNOWN;
+        }
+        int is_dir = kind == DT_DIR;
+        int answer = fn (ctx, path, is_dir, is_dir || kind != DT_UNKNOWN);
         if (answer < 0) { rc = -1; break; }
         if (is_dir && answer == 0) {
             /* A directory holding its own .git is another repository. */
@@ -566,6 +574,7 @@ bgit_dir_has_content (const bgit_repo *repo, const bgit_ignore *ignore,
         struct stat st;
         if (lstat (full, &st) < 0) continue;
         int is_dir = S_ISDIR (st.st_mode);
+        if (!is_dir && !S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) continue;
         const bgit_ignore_rule *rule = NULL;
         if (ignore && bgit_ignore_match (ignore, path, is_dir, &rule)) continue;
         found = is_dir ? bgit_dir_has_content (repo, ignore, path) : 1;
@@ -637,10 +646,10 @@ bgit_path_under (const char *path, const char *root)
 
 static int
 bgit_others_visit (void *vctx, const char *path, int is_dir,
-                   const struct stat *st)
+                   int plain)
 {
     struct bgit_others_ctx *ctx = vctx;
-    (void) st;
+    if (!is_dir && !plain) return 0;
     int within = bgit_path_under (path, ctx->ignored_root);
     if (!within) *ctx->ignored_root = '\0';
     const bgit_ignore_rule *rule = NULL;
@@ -726,10 +735,23 @@ bgit_others_free (char **paths, size_t n)
     free (paths);
 }
 
+/* The mode of something the index does not hold; 0 when it is gone. */
+static uint32_t
+bgit_worktree_mode_of (const bgit_repo *repo, const char *path)
+{
+    char full[4096];
+    struct stat st;
+    if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >= (int) sizeof full ||
+        lstat (full, &st) < 0)
+        return 0;
+    return bgit_worktree_mode (&st);
+}
+
 static int
 bgit_untracked_visit (void *vctx, const char *path, int is_dir,
-                      const struct stat *st)
+                      int plain)
 {
+    if (!is_dir && !plain) return 0;
     struct bgit_untracked_ctx *ctx = vctx;
     int within = bgit_path_under (path, ctx->untracked_root);
     if (!within) *ctx->untracked_root = '\0';
@@ -796,7 +818,7 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
         bgit_status_entry *entry = bgit_status_append (ctx->build, name);
         if (!entry) return -1;
         entry->untracked = 1;
-        entry->worktree_mode = bgit_worktree_mode (st);
+        entry->worktree_mode = bgit_worktree_mode_of (ctx->repo, path);
         /* git names the directory, not its contents — but an ignored file
            under it is still named, so the walk goes on when it must. */
         if (!ctx->want_ignored) return 1;
@@ -807,7 +829,7 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
     bgit_status_entry *entry = bgit_status_append (ctx->build, path);
     if (!entry) return -1;
     entry->untracked = 1;
-    entry->worktree_mode = bgit_worktree_mode (st);
+    entry->worktree_mode = bgit_worktree_mode_of (ctx->repo, path);
     return 0;
 }
 
@@ -835,6 +857,8 @@ bgit_status_kind (uint32_t mode)
 {
     return mode == 0120000 ? 1 : mode == 0160000 ? 2 : 0;
 }
+
+struct bgit_status_known bgit_status_known;
 
 int
 bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
@@ -972,6 +996,9 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         if ((index[j].flags & 0x8000) || (index[j].flags2 & 0x4000)) continue;
         int module = index[j].mode == 0160000;
         if (module && bgit_submodule_ignored && bgit_submodule_ignored (index[j].path) > 2) continue;
+        if (bgit_status_known.index == index && bgit_status_known.n == n_index &&
+            bgit_status_known.same[j] && !module && !(index[j].flags2 & 0x2000))
+            continue;
         /* A directory where the file was is no change to the file. */
         if (bgit_worktree_beyond_link (repo, index[j].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[j].mode != 0160000)) {

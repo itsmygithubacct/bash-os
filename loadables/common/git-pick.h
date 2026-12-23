@@ -247,7 +247,7 @@ git_sequence_write_todo (git_context *ctx, const struct git_pick *pick,
     for (size_t i = 0; i < n; i++) {
         struct git_commit commit;
         char abbreviated[41], subject[4096] = "";
-        git_abbrev (ctx, ids[i], 7, abbreviated, sizeof abbreviated);
+        git_abbrev (ctx, ids[i], GIT_ABBREV, abbreviated, sizeof abbreviated);
         if (git_commit_read (ctx, ids[i], &commit) == 0) {
             git_subject (&commit, subject, sizeof subject);
             git_commit_release (&commit);
@@ -334,7 +334,7 @@ git_pick_summary (git_context *ctx, const struct git_pick *pick,
                   const char *new_tree)
 {
     char abbreviated[41], author_who[GIT_WHO_SIZE], committer_who[GIT_WHO_SIZE], shown[128];
-    git_abbrev (ctx, commit, 7, abbreviated, sizeof abbreviated);
+    git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
     const char *branch = state->branch && !strncmp (state->branch, "refs/heads/", 11)
                          ? state->branch + 11 : "detached HEAD";
     printf ("[%s%s %s] %s\n", branch, state->have_head ? "" : " (root-commit)",
@@ -522,13 +522,13 @@ git_revert_message (git_context *ctx, const struct git_pick *pick,
         struct git_date_format date;
         git_date_format_init (&date);
         date.mode = GIT_DATE_SHORT;
-        char *shown = git_format_commit (ctx, picked, "%h (%s, %ad)", &date, 0, 7, &len);
+        char *shown = git_format_commit (ctx, picked, "%h (%s, %ad)", &date, 0, GIT_ABBREV, &len);
         git_text_put (text, shown);
         free (shown);
     } else git_text_put (text, name);
     if (picked->n_parents > 1) {
         git_text_put (text, ", reversing\nchanges made to ");
-        if (pick->reference) git_abbrev (ctx, parent, 7, name, 41);
+        if (pick->reference) git_abbrev (ctx, parent, GIT_ABBREV, name, 41);
         else snprintf (name, sizeof name, "%s", parent);
         git_text_put (text, name);
     }
@@ -648,7 +648,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     /* Forwards, the commit's own tree is what is wanted; backwards, its
        parent's is, and the commit itself is what both are held against. */
     git_subject (&picked, subject, sizeof subject);
-    git_abbrev (ctx, target, 7, abbreviated, sizeof abbreviated);
+    git_abbrev (ctx, target, GIT_ABBREV, abbreviated, sizeof abbreviated);
     if (pick->reverting && !*parent) snprintf (label, sizeof label, "(empty tree)");
     else snprintf (label, sizeof label, "%s%s (%s)", pick->reverting ? "parent of " : "",
                    abbreviated, subject);

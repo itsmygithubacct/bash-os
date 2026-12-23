@@ -199,8 +199,8 @@ git_merge_forward (git_context *ctx, struct git_state *state,
                    const char *label)
 {
     char old_short[41], new_short[41], reflog[1200];
-    git_abbrev (ctx, state->head, 7, old_short, sizeof old_short);
-    git_abbrev (ctx, theirs, 7, new_short, sizeof new_short);
+    git_abbrev (ctx, state->head, GIT_ABBREV, old_short, sizeof old_short);
+    git_abbrev (ctx, theirs, GIT_ABBREV, new_short, sizeof new_short);
     if (!how->quiet) printf ("Updating %s..%s\n", old_short, new_short);
     git_index_locks = 1;
     git_index_take (ctx);
@@ -244,6 +244,26 @@ git_merge_first (git_context *ctx, struct git_state *state, const char *theirs,
     if (state->branch)
         bgit_reflog_append (&ctx->repo, "HEAD", NULL, theirs, "initial pull");
     return 0;
+}
+
+/* After a merge that was refused for what is staged Git puts that back, and a
+   new file that is staged but gone from the folder is there again. */
+static void
+git_merge_put_back (git_context *ctx, struct git_state *state)
+{
+    char tree[41], sha[41];
+    if (bgit_commit_tree (&ctx->odb, state->head, tree) < 0) return;
+    for (size_t i = 0; i < state->n_index; i++) {
+        bgit_index_entry *entry = &state->index[i];
+        char full[4096];
+        struct stat st;
+        if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path) >= (int) sizeof full ||
+            lstat (full, &st) == 0 || errno != ENOENT ||
+            (entry->flags & 0x3000) || (entry->flags2 & 0x6000) || entry->mode == 0160000 ||
+            bgit_tree_find (&ctx->odb, tree, entry->path, sha, NULL) == 0)
+            continue;
+        bgit_checkout_entry (&ctx->repo, &ctx->odb, entry, NULL);
+    }
 }
 
 static int
@@ -311,6 +331,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
                              "be overwritten by merge:\n  %s\n", names);
         fprintf (stderr, "Merge with strategy %s failed.\n", how->strategy);
         free (names);
+        git_merge_put_back (ctx, state);
         git_forget_operation (ctx);
         snprintf (reflog, sizeof reflog, "merge %s: updating HEAD", label);
         bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, reflog);

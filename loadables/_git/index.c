@@ -1181,7 +1181,7 @@ bgit_index_write_ext (const char *path, bgit_index_entry *entries, size_t n,
     }
     int fd = mkstemp (tmp);
     if (fd < 0) { free (buf); builtin_error ("mkstemp: %s", strerror (errno)); return -1; }
-    fchmod (fd, 0644);
+    fchmod (fd, bgit_file_mode (0644));
     size_t off = 0;
     while (off < len) {
         ssize_t w = write (fd, buf + off, len - off);
@@ -1548,4 +1548,48 @@ bgit_index_cache_tree (const char *path, char (**out)[41], size_t *n_out)
     *out = ids;
     *n_out = n;
     return 0;
+}
+
+int
+bgit_index_restat (const char *path, const bgit_index_entry *entries, size_t n,
+                   const unsigned char *fresh,
+                   int (*write) (void *arg, const void *data, size_t len),
+                   void *arg)
+{
+    bgit_index_view *views;
+    unsigned char *file;
+    size_t n_views, len;
+    int rc = 0;
+    if (bgit_index_read_views_len (path, &views, &n_views, &file, &len) < 0)
+        return 1;
+    if (n_views != n) rc = 1;
+    for (size_t i = 0; !rc && i < n; i++) {
+        const bgit_index_entry *e = &entries[i];
+        unsigned char *disk = file + (views[i].disk - file);
+        if (strcmp (views[i].path, e->path) || memcmp (disk + 40, e->sha, 20)) {
+            rc = 1;
+            break;
+        }
+        if (fresh[i]) {
+            bgit_put_be32 (disk, e->ctime_sec);
+            bgit_put_be32 (disk + 4, e->ctime_nsec);
+            bgit_put_be32 (disk + 8, e->mtime_sec);
+            bgit_put_be32 (disk + 12, e->mtime_nsec);
+            bgit_put_be32 (disk + 16, e->dev);
+            bgit_put_be32 (disk + 20, e->ino);
+            bgit_put_be32 (disk + 28, e->uid);
+            bgit_put_be32 (disk + 32, e->gid);
+            bgit_put_be32 (disk + 36, e->size);
+        } else if (bgit_index_racy (e))
+            /* The new file is younger than the old one, against which this
+               entry said too little by itself. It still does. */
+            bgit_put_be32 (disk + 36, 0);
+    }
+    if (!rc) {
+        bgit_index_sha1 (file, len - 20, file + len - 20);
+        if (write (arg, file, len) < 0) rc = -1;
+    }
+    free (views);
+    free (file);
+    return rc;
 }

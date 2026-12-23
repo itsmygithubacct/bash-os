@@ -183,71 +183,117 @@ bgit_tree_type (const char *mode)
 }
 
 int
+bgit_tree_next (bgit_tree_scan *scan)
+{
+    const unsigned char *data = scan->data;
+    size_t pos = scan->pos, len = scan->len, start = pos;
+    if (pos >= len) return 0;
+    uint32_t mode = 0;
+    int octal = 1;
+    for (; pos < len && data[pos] != ' '; pos++) {
+        if (data[pos] < '0' || data[pos] > '7') octal = 0;
+        if (octal) mode = mode * 8 + (uint32_t) (data[pos] - '0');
+    }
+    if (pos >= len || pos - start >= 16) return -1;
+    scan->mode_text = (const char *) data + start;
+    scan->mode_len = pos - start;
+    scan->mode = mode;
+    scan->is_dir = (scan->mode_len == 5 && !memcmp (data + start, "40000", 5)) ||
+                   (scan->mode_len == 6 && !memcmp (data + start, "040000", 6));
+    pos++;
+    const unsigned char *nul = memchr (data + pos, '\0', len - pos);
+    if (!nul) return -1;
+    scan->name = (const char *) data + pos;
+    scan->name_len = (size_t) (nul - data) - pos;
+    /* A tree entry is one component, never an index-style path. Validate
+       before recursion or callbacks can use it on disk. */
+    if (!scan->any_name &&
+        (!bgit_index_path_valid (scan->name) ||
+         memchr (scan->name, '/', scan->name_len))) {
+        builtin_error ("invalid tree entry name '%s'", scan->name);
+        return -1;
+    }
+    pos += scan->name_len + 1;
+    if (len - pos < 20) return -1;
+    scan->sha = data + pos;
+    scan->pos = pos + 20;
+    return 1;
+}
+
+int
+bgit_tree_find (bgit_odb *odb, const char *tree_sha, const char *path,
+                char out[41], uint32_t *mode)
+{
+    char tree[41];
+    memcpy (tree, tree_sha, 41);
+    for (;;) {
+        size_t step = strcspn (path, "/");
+        enum bgit_type type;
+        bgit_tree_scan scan;
+        unsigned char *data = NULL;
+        int got;
+        memset (&scan, 0, sizeof scan);
+        if (!step || bgit_odb_read (odb, tree, &type, &data, &scan.len) < 0)
+            return -1;
+        scan.data = data;
+        if (type != BGIT_TREE) { free (data); return -1; }
+        while ((got = bgit_tree_next (&scan)) == 1)
+            if (scan.name_len == step && !memcmp (scan.name, path, step) &&
+                (!path[step] || scan.is_dir))
+                break;
+        if (got == 1) {
+            bgit_sha_to_hex (scan.sha, tree);
+            if (mode) *mode = scan.mode;
+        }
+        free (data);
+        if (got != 1) return -1;
+        path += step;
+        if (!*path || !path[1]) {          /* the last, or it and a slash */
+            memcpy (out, tree, 41);
+            return 0;
+        }
+        path++;
+    }
+}
+
+int
 bgit_tree_walk (bgit_odb *odb, const char *tree_sha, const char *prefix,
                 int recursive, int show_trees, bgit_tree_fn fn, void *ctx)
 {
     enum bgit_type type;
     unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (odb, tree_sha, &type, &data, &len) < 0) return -1;
+    bgit_tree_scan scan;
+    memset (&scan, 0, sizeof scan);
+    if (bgit_odb_read (odb, tree_sha, &type, &data, &scan.len) < 0) return -1;
     if (type != BGIT_TREE) { free (data); return -1; }
-    int rc = 0;
-    size_t pos = 0;
-    while (pos < len) {
-        size_t mode_start = pos;
-        while (pos < len && data[pos] != ' ') pos++;
-        if (pos >= len) { rc = -1; break; }
-        size_t mode_len = pos - mode_start;
-        char mode[16];
-        if (mode_len >= sizeof mode) { rc = -1; break; }
-        memcpy (mode, data + mode_start, mode_len);
-        mode[mode_len] = '\0';
-        pos++;
-        size_t name_start = pos;
-        while (pos < len && data[pos] != '\0') pos++;
-        if (pos >= len) { rc = -1; break; }
-        size_t name_len = pos - name_start;
-        /* A tree entry is one component, never an index-style path.
-           Validate before recursion or callbacks can use it on disk. */
-        if (!bgit_index_path_valid ((const char *) data + name_start) ||
-            memchr (data + name_start, '/', name_len)) {
-            builtin_error ("invalid tree entry name '%s'", data + name_start);
-            rc = -1;
-            break;
-        }
-        pos++;
-        if (pos + 20 > len) { rc = -1; break; }
-        char hex[41];
-        bgit_sha_to_hex (data + pos, hex);
-        pos += 20;
-
-        char path[4096];
-        if (snprintf (path, sizeof path, "%s%.*s", prefix ? prefix : "",
-                      (int) name_len, (const char *) (data + name_start)) >=
-            (int) sizeof path) {
-            rc = -1;
-            break;
-        }
-        const char *kind = bgit_tree_type (mode);
-        int is_tree = !strcmp (kind, "tree");
-        if (!is_tree || !recursive || show_trees) {
-            rc = fn (ctx, mode, kind, hex, path);
+    scan.data = data;
+    if (!prefix) prefix = "";
+    /* One buffer for the paths: the place in front stays as it is. */
+    char path[4096];
+    size_t at = strlen (prefix);
+    int rc = 0, got = 0;
+    if (at >= sizeof path) { free (data); return -1; }
+    memcpy (path, prefix, at);
+    while (!rc && (got = bgit_tree_next (&scan)) == 1) {
+        char mode[16], hex[41];
+        if (scan.name_len + 1 >= sizeof path - at) { rc = -1; break; }
+        memcpy (mode, scan.mode_text, scan.mode_len);
+        mode[scan.mode_len] = '\0';
+        memcpy (path + at, scan.name, scan.name_len + 1);
+        bgit_sha_to_hex (scan.sha, hex);
+        int enter = scan.is_dir && recursive;
+        if (!enter || show_trees) {
+            rc = fn (ctx, mode, bgit_tree_type (mode), hex, path);
+            if (rc == BGIT_TREE_SKIP) { rc = 0; continue; }
             if (rc) break;
         }
-        if (is_tree && recursive) {
-            char sub_prefix[4096];
-            if (snprintf (sub_prefix, sizeof sub_prefix, "%s/", path) >=
-                (int) sizeof sub_prefix) {
-                rc = -1;
-                break;
-            }
-            rc = bgit_tree_walk (odb, hex, sub_prefix, recursive, show_trees,
-                                 fn, ctx);
-            if (rc) break;
-        }
+        if (!enter) continue;
+        path[at + scan.name_len] = '/';
+        path[at + scan.name_len + 1] = '\0';
+        rc = bgit_tree_walk (odb, hex, path, recursive, show_trees, fn, ctx);
     }
     free (data);
-    return rc;
+    return rc ? rc : got < 0 ? -1 : 0;
 }
 
 /* Collect a tree into index entries. */

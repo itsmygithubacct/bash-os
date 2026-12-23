@@ -32,7 +32,7 @@ static void
 git_pretty_init (struct git_pretty *pretty)
 {
     memset (pretty, 0, sizeof *pretty);
-    pretty->abbrev = 7;
+    pretty->abbrev = GIT_ABBREV;
     pretty->notes = 1;
 }
 
@@ -293,6 +293,7 @@ git_color_read (const char *s, size_t len, struct git_text *out)
 static int
 git_color_wanted (git_context *ctx)
 {
+    if (git_paint_decided) return git_painting;
     const char *value = bgit_config_get (&ctx->cfg, "color.diff");
     if (!value) value = bgit_config_get (&ctx->cfg, "color.ui");
     if (value && !strcasecmp (value, "always")) return 1;
@@ -503,6 +504,7 @@ struct git_expand {
     const struct git_commit *commit;
     const struct git_date_format *date;
     int full, abbrev, color;
+    int automatic;                      /* %C(auto): names and ids in their colours */
     int pad, pad_to, pad_width, cut;    /* waiting for the next placeholder */
     size_t wrap_from;                   /* what %w() applies to, and how */
     int wrap_width, wrap_first, wrap_rest;
@@ -512,8 +514,32 @@ struct git_expand {
 
 /* The reflog entry being written, for %gd and %gs. */
 static const char *git_expand_selector, *git_expand_message;
+/* The same entry with the ref as it was named, and whose it is: "Name
+   <mail>", with more behind it. */
+static const char *git_expand_selector_full, *git_expand_who;
 /* The word the walk began at, for %S. */
 static const char *git_expand_source;
+
+/* What the walk that came upon a commit has to say of it. */
+static struct {
+    const char *mark;                   /* the sign before its id, or NULL */
+    const char *sign;                   /* and %m */
+    char (*parents)[41];                /* in place of its own, when not NULL */
+    int n_parents;
+    int with_parents;                   /* named behind its id */
+    char (*children)[41];               /* named there instead */
+    int n_children;
+    const char *source;                 /* where it was reached from, to be shown */
+} git_walked;
+
+/* The parents a commit is shown to have. */
+static int
+git_shown_parents (const struct git_commit *commit, const char (**parents)[41])
+{
+    *parents = (const char (*)[41]) (git_walked.parents ? git_walked.parents
+                                     : (char (*)[41]) commit->parents);
+    return git_walked.parents ? git_walked.n_parents : commit->n_parents;
+}
 
 static void
 git_expand_signature (struct git_expand *x)
@@ -553,6 +579,7 @@ git_expand_color (struct git_expand *x, struct git_text *out, const char *p)
     if (p[1] != '(') {
         for (int i = 0; names[i]; i++)
             if (!strncmp (p + 1, names[i], strlen (names[i]))) {
+                x->automatic = 0;
                 if (x->color) git_color_read (names[i], strlen (names[i]), out);
                 return 1 + strlen (names[i]);
             }
@@ -562,7 +589,11 @@ git_expand_color (struct git_expand *x, struct git_text *out, const char *p)
     if (!end) return 0;
     size_t whole = (size_t) (end - p) + 1;
     int color = x->color;
-    if (!strncmp (start, "auto)", 5)) return whole;
+    x->automatic = !strncmp (start, "auto)", 5) && color && git_painting;
+    if (!strncmp (start, "auto)", 5)) {
+        if (color && out->n) git_text_put (out, "\033[m");
+        return whole;
+    }
     if (!strncmp (start, "auto,", 5)) start += 5;
     else if (!strncmp (start, "always,", 7)) { start += 7; color = 1; }
     if (!color) return whole;
@@ -605,9 +636,11 @@ git_expand_decorate (struct git_expand *x, struct git_text *out, const char *p)
         git_trailer_text (s, (size_t) (stop - s), part[which], sizeof part[0]);
         s = stop < end ? stop + 1 : end;
     }
-    const char *names_here = git_decorations_all (x->ctx, x->commit->id, x->full, part[2],
-                                                  part[3], part[4]);
-    if (*names_here) git_text_printf (out, "%s%s%s", part[0], names_here, part[1]);
+    const struct git_decoration_words words = { part[0], part[1], part[2], part[3],
+                                                part[4], !x->automatic };
+    char *names_here = git_decorations (x->ctx, x->commit->id, x->full, &words);
+    git_text_put (out, names_here);
+    free (names_here);
     return (size_t) (end - p) + 1;
 }
 
@@ -776,10 +809,11 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
             return (size_t) (end - p) + 1;
         }
         return 0;
-    case 'H': git_text_put (out, commit->id); return 1;
+    case 'H':
     case 'h':
-        git_abbrev (ctx, commit->id, x->abbrev, buffer, 41);
-        git_text_put (out, buffer);
+        if (*p == 'H') snprintf (buffer, sizeof buffer, "%s", commit->id);
+        else git_abbrev (ctx, commit->id, x->abbrev, buffer, 41);
+        git_text_put (out, x->automatic ? git_painted (PAINT_COMMIT, buffer) : buffer);
         return 1;
     case 'T': git_text_put (out, commit->tree); return 1;
     case 't':
@@ -787,13 +821,16 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
         git_text_put (out, buffer);
         return 1;
     case 'P':
-    case 'p':
-        for (int i = 0; i < commit->n_parents; i++) {
-            if (*p == 'P') memcpy (buffer, commit->parents[i], 41);
-            else git_abbrev (ctx, commit->parents[i], x->abbrev, buffer, 41);
+    case 'p': {
+        const char (*parents)[41];
+        int n_parents = git_shown_parents (commit, &parents);
+        for (int i = 0; i < n_parents; i++) {
+            if (*p == 'P') memcpy (buffer, parents[i], 41);
+            else git_abbrev (ctx, parents[i], x->abbrev, buffer, 41);
             git_text_printf (out, "%s%s", i ? " " : "", buffer);
         }
         return 1;
+    }
     case 'a':
     case 'c': {
         int author = *p == 'a';
@@ -844,18 +881,20 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
     /* The whole message, subject and body alike, as it was written. */
     case 'B': git_text_put (out, git_message_start (commit->message)); return 1;
     case 'e': git_text_put (out, commit->encoding); return 1;
-    case 'm': git_text_put (out, ">"); return 1;
+    case 'm': git_text_put (out, git_walked.sign ? git_walked.sign : ">"); return 1;
     case 'S':
         if (git_expand_source) git_text_put (out, git_expand_source);
         return 1;
     case 'd':
     case 'D':
-        /* What names point here, the way git decorates a log line. */
-        {
-            const char *names = git_decorations_all (ctx, commit->id, x->full, ", ", " -> ",
-                                                     "tag: ");
-            if (*names) git_text_printf (out, *p == 'd' ? " (%s)" : "%s", names);
-        }
+    {   /* What names point here, the way git decorates a log line. */
+        const struct git_decoration_words words = { *p == 'd' ? " (" : "",
+                                                    *p == 'd' ? ")" : "", ", ", " -> ",
+                                                    "tag: ", !x->automatic };
+        char *names_here = git_decorations (ctx, commit->id, x->full, &words);
+        git_text_put (out, names_here);
+        free (names_here);
+    }
         return 1;
     case 'N': {
         char *text = NULL;
@@ -870,9 +909,20 @@ git_expand_one (struct git_expand *x, struct git_text *out, const char *p)
     case 'g': {
         const char *said = NULL;
         switch (p[1]) {
-        case 'd': case 'D': said = git_expand_selector; break;
+        case 'd': said = git_expand_selector; break;
+        case 'D':
+            said = git_expand_selector_full ? git_expand_selector_full : git_expand_selector;
+            break;
         case 's': said = git_expand_message; break;
-        case 'n': case 'N': case 'e': case 'E': break;
+        case 'n': case 'N': case 'e': case 'E': {
+            const char *open = git_expand_who ? strstr (git_expand_who, " <") : NULL;
+            const char *close = open ? strchr (open, '>') : NULL;
+            if (!close) break;
+            if (tolower ((unsigned char) p[1]) == 'n')
+                git_text_add (out, git_expand_who, (size_t) (open - git_expand_who));
+            else git_text_add (out, open + 2, (size_t) (close - open - 2));
+            break;
+        }
         default: return 0;
         }
         if (said) git_text_put (out, said);
@@ -1210,9 +1260,13 @@ git_pretty_person (struct git_text *out, const char *label, const char *name,
     git_text_printf (out, " <%s>\n", mail);
 }
 
-/* What `log --graph` puts at the start of a line under a commit, and
-   whether the message last written stopped short of a line end. */
-static const char *git_graph_margin;
+/* Told, where a graph is drawn beside it, that a part of the output is
+   complete. */
+enum git_part { GIT_PART_MESSAGE, GIT_PART_END, GIT_PART_DIFF };
+static void (*git_part_done) (enum git_part part);
+/* The parent a merge is being shown against, where that has to be said. */
+static const char *git_from_parent;
+/* Whether the message last written stopped short of a line end. */
 static int git_message_unended;
 
 /* One commit as `git log` and `git show` print it: the header, the message,
@@ -1249,36 +1303,70 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
     } else {
         /* What the commit is decorated with: the one-line summary and the
            header line both carry it. */
-        const char *decoration = "";
+        static const struct git_decoration_words words = { " (", ")", ", ", " -> ",
+                                                           "tag: ", 0 };
         char id[41];
-        if (decorate != GIT_DECORATE_NO)
-            decoration = git_decorations_all (ctx, commit->id, decorate == GIT_DECORATE_FULL,
-                                              ", ", " -> ", "tag: ");
         if (pretty->abbrev_commit)
             git_abbrev (ctx, commit->id, pretty->abbrev, id, sizeof id);
         else memcpy (id, commit->id, sizeof id);
         int oneline = pretty->kind == GIT_PRETTY_ONELINE;
-        fprintf (out, *decoration ? "%s%s (%s)" : "%s%s", oneline ? "" : "commit ",
-                 id, decoration);
+        fprintf (out, "%s%s%s%s%s", git_paint (PAINT_COMMIT), oneline ? "" : "commit ",
+                 git_walked.mark ? git_walked.mark : "", git_walked.mark ? " " : "", id);
+        if (git_walked.with_parents) {
+            const char (*parents)[41];
+            int n_parents = git_shown_parents (commit, &parents);
+            if (git_walked.children) {
+                parents = (const char (*)[41]) git_walked.children;
+                n_parents = git_walked.n_children;
+            }
+            for (int i = 0; i < n_parents; i++) {
+                if (pretty->abbrev_commit)
+                    git_abbrev (ctx, parents[i], pretty->abbrev, id, sizeof id);
+                else memcpy (id, parents[i], sizeof id);
+                fprintf (out, " %s", id);
+            }
+        }
+        if (git_from_parent) {
+            if (pretty->abbrev_commit)
+                git_abbrev (ctx, git_from_parent, pretty->abbrev, id, sizeof id);
+            else memcpy (id, git_from_parent, sizeof id);
+            fprintf (out, " (from %s)", id);
+        }
+        fputs (git_unpaint (PAINT_COMMIT), out);
+        if (git_walked.source) fprintf (out, "\t%s", git_walked.source);
+        if (decorate != GIT_DECORATE_NO) {
+            char *names = git_decorations (ctx, commit->id,
+                                           decorate == GIT_DECORATE_FULL, &words);
+            fputs (names, out);
+            free (names);
+        }
         fputc (oneline ? ' ' : '\n', out);
         if (show_signature) git_show_commit_signature (ctx, out, commit->id);
-        if (oneline) {
+        const char *entry = git_expand_selector_full;
+        if (entry && oneline) git_text_printf (&text, "%s: %s", entry, git_expand_message);
+        else if (entry)
+            fprintf (out, "Reflog: %s (%.*s)\nReflog message: %s\n", entry,
+                     (int) (strcspn (git_expand_who, ">") + 1), git_expand_who,
+                     git_expand_message);
+        if (oneline && !entry) {
             size_t room = strlen (commit->message) + 1;
             char *subject = xmalloc (room);
             git_subject (commit, subject, room);
             git_text_put (&text, subject);
             free (subject);
-        } else {
+        } else if (!oneline) {
             if (pretty->kind == GIT_PRETTY_RAW)
                 git_pretty_raw_headers (ctx, commit->id, &text);
             else {
                 char shown[128];
                 int fuller = pretty->kind == GIT_PRETTY_FULLER;
-                if (commit->n_parents > 1) {
+                const char (*parents)[41];
+                int n_parents = git_shown_parents (commit, &parents);
+                if (n_parents > 1) {
                     git_text_put (&text, "Merge:");
-                    for (int j = 0; j < commit->n_parents; j++) {
+                    for (int j = 0; j < n_parents; j++) {
                         char parent[41];
-                        git_abbrev (ctx, commit->parents[j], pretty->abbrev,
+                        git_abbrev (ctx, parents[j], pretty->abbrev,
                                     parent, sizeof parent);
                         git_text_printf (&text, " %s", parent);
                     }
@@ -1312,7 +1400,11 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
         fwrite (text.s, 1, text.n, out);
     }
     free (text.s);
-    if (pretty->ends && !git_pretty_is_silent (pretty)) fputc (end, out);
+    if (git_part_done) git_part_done (GIT_PART_MESSAGE);
+    if (pretty->ends && !git_pretty_is_silent (pretty)) {
+        fputc (end, out);
+        if (git_part_done) git_part_done (GIT_PART_END);
+    }
     if (diff && git_diff_wanted (diff)) {
         /* The long formats keep a blank line between message and diff; the
            one-line format runs straight into it. With a count and a patch
@@ -1322,14 +1414,9 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
         const char *separator = pretty->kind == GIT_PRETTY_ONELINE ||
                                 git_pretty_is_silent (pretty) ? NULL
                               : diff->patch && diff->stat ? "---\n" : "\n";
-        /* Beside a graph the margin comes first, even on a line that the
-           message has left open. */
-        char margin[16];
-        if (separator && git_graph_margin && git_message_unended && !pretty->ends) {
-            snprintf (margin, sizeof margin, "%s%s", git_graph_margin, separator);
-            separator = margin;
-        }
-        git_commit_diff (ctx, out, commit, diff, paths, n_paths, separator);
+        git_commit_diff (ctx, out, commit, diff, paths, n_paths, separator,
+                         git_pretty_is_silent (pretty));
+        if (git_part_done) git_part_done (GIT_PART_DIFF);
     }
 }
 
