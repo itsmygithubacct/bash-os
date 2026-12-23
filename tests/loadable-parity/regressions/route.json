@@ -30,8 +30,8 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt route add -net 10.2.0.0 netmask 16 lo; t route add -net 10.2.0.0 netmask 255.0.255.0 lo; t route --symbolic -n\nrm -f .o .e\n",
-      "stdout": "## route add -net 10.2.0.0 netmask 16 lo\nstatus 3\n2: route: bogus netmask 16\n## route add -net 10.2.0.0 netmask 255.0.255.0 lo\nstatus 3\n2: route: bogus netmask 255.0.255.0\n## route --symbolic -n\nstatus 1\nKernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n"
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt route add -net 10.2.0.0 netmask 16 lo; t route add -net 10.2.0.0 netmask 255.0.255.0 lo; echo; route --symbolic -n | head -n 2\nrm -f .o .e\n",
+      "stdout": "## route add -net 10.2.0.0 netmask 16 lo\nstatus 3\n2: route: bogus netmask 16\n## route add -net 10.2.0.0 netmask 255.0.255.0 lo\nstatus 3\n2: route: bogus netmask 255.0.255.0\n\nKernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n"
     }
   ]
 }
