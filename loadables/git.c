@@ -384,6 +384,32 @@ static char git_convert_ref[1024], git_convert_treeish[41];
 /* The status to end with when a filter that is required fails. */
 static int git_convert_status = GIT_EXIT_FATAL;
 
+/* Take VALUE, from KEY, for core.sharedRepository. 0, or -1 with a message. */
+static int
+git_shared_use (const char *value, const char *key)
+{
+    int wrong = bgit_shared_value (value, &bgit_shared);
+    if (wrong < 0) git_fatal ("bad boolean config value '%s' for '%s'", value, key);
+    if (wrong > 0)
+        git_fatal ("core.sharedRepository is 0%.3o, but the owner must be able to read and "
+                   "write", (unsigned) bgit_shared);
+    return wrong ? -1 : 0;
+}
+
+static int
+git_shared_settings (const bgit_config *cfg)
+{
+    const char *key = "core.sharedrepository", *value = NULL;
+    int set = 0;
+    for (size_t i = 0; i < cfg->n; i++)
+        if (!strcmp (cfg->entries[i].key, key)) {
+            value = cfg->entries[i].value;
+            set = 1;
+        }
+    bgit_shared = 0;
+    return set ? git_shared_use (value, key) : 0;
+}
+
 static int
 git_context_open (git_context *ctx)
 {
@@ -425,6 +451,7 @@ git_context_open (git_context *ctx)
     if ((wait = bgit_config_get (&ctx->cfg, "core.packedrefstimeout")))
         bgit_wait_packed = atoi (wait);
     git_convert_use (ctx);
+    if (git_shared_settings (&ctx->cfg) < 0) return GIT_EXIT_FATAL;
     return 0;
 }
 
@@ -713,9 +740,9 @@ git_write_file (const char *path, const char *content)
 static int
 git_cmd_init (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git init [-q | --quiet] [--bare] "
+    const char *usage = "git init [-q | --quiet] [--bare] [--shared[=<permissions>]] "
                         "[-b <branch-name>] [<directory>]";
-    int quiet = 0, bare = 0;
+    int quiet = 0, bare = 0, sharing = 0;
     const char *branch = NULL, *where = NULL;
     char held_dir[4096], held_work[4096], *work = NULL;
 
@@ -724,6 +751,10 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         const char *w = p->word->word;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "--bare")) bare = 1;
+        else if (!strcmp (w, "--shared") || !strncmp (w, "--shared=", 9)) {
+            if (git_shared_use (w[8] ? w + 9 : NULL, "arg") < 0) return GIT_EXIT_FATAL;
+            sharing = 1;
+        }
         else if ((!strcmp (w, "-b") || !strcmp (w, "--initial-branch")) && p->next) {
             branch = p->next->word->word;
             p = p->next;
@@ -793,7 +824,18 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         bgit_repo_release (&there);
         if (wrong) return wrong;
     }
-    if (mkdir (git_dir, 0777) < 0 && errno != EEXIST)
+    /* Without the option it is as the settings have it. */
+    if (!sharing) {
+        bgit_config cfg;
+        int again = existed && bgit_repo_open (git_dir, &there) == 0;
+        bgit_config_load (&cfg, again ? &there : NULL, git_overrides, git_n_overrides);
+        if (again) bgit_repo_release (&there);
+        int wrong = git_shared_settings (&cfg) < 0;
+        bgit_config_release (&cfg);
+        if (wrong) return GIT_EXIT_FATAL;
+    }
+    int shared = bgit_shared;
+    if (bgit_mkdir (git_dir) < 0 && errno != EEXIST)
         return git_fatal ("cannot mkdir %s: %s", git_dir, strerror (errno));
 
     static const char *const subdirs[] = {
@@ -805,7 +847,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         if (snprintf (path, sizeof path, "%s/%s", git_dir, subdirs[i]) >=
             (int) sizeof path)
             return git_fatal ("path too long: %s", git_dir);
-        if (mkdir (path, 0777) < 0 && errno != EEXIST)
+        if (bgit_mkdir (path) < 0 && errno != EEXIST)
             return git_fatal ("cannot mkdir %s: %s", path, strerror (errno));
     }
 
@@ -820,6 +862,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     snprintf (content, sizeof content, "ref: refs/heads/%s\n", branch);
     if (access (path, F_OK) != 0 && git_write_file (path, content) < 0)
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
+    bgit_share (path);
 
     snprintf (path, sizeof path, "%s/config", git_dir);
     snprintf (content, sizeof content,
@@ -834,6 +877,15 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
          (work && bgit_config_set_file (path, "core.worktree", work, 0) < 0)))
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
     free (work);
+    bgit_share (path);
+    if (shared) {
+        char mode[16];
+        snprintf (mode, sizeof mode, shared < 0 ? "0%o" : "%d",
+                  shared < 0 ? -shared : shared == 0660 ? 1 : 2);
+        if (bgit_config_set_file (path, "core.sharedRepository", mode, 0) < 0 ||
+            bgit_config_set_file (path, "receive.denyNonFastforwards", "true", 0) < 0)
+            return GIT_EXIT_FATAL;
+    }
 
     snprintf (path, sizeof path, "%s/description", git_dir);
     if (access (path, F_OK) != 0 &&
@@ -850,8 +902,9 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 
     if (!quiet) {
         char *absolute = realpath (git_dir, NULL);
-        printf ("%s Git repository in %s/\n",
+        printf ("%s%s Git repository in %s/\n",
                 existed ? "Reinitialized existing" : "Initialized empty",
+                shared ? " shared" : "",
                 absolute ? absolute : git_dir);
         free (absolute);
     }
@@ -20266,7 +20319,10 @@ git_write_state_file (git_context *ctx, const char *name, const char *content)
     char path[4096];
     if (git_state_file (ctx, name, path, sizeof path) < 0) return -1;
     FILE *file = fopen (path, "w");
+    /* One that somebody else of the group left gives way to a new one. */
+    if (!file && errno == EACCES && unlink (path) == 0) file = fopen (path, "w");
     if (!file) return -1;
+    bgit_share (path);
     fputs (content, file);
     return fclose (file) == 0 ? 0 : -1;
 }
@@ -21518,6 +21574,7 @@ git_pack_put (const char *base, const unsigned char *pack, size_t len,
     }
     int bad = done < len || fchmod (fd, 0444 & ~mask) < 0 || fsync (fd) < 0;
     int why = errno;
+    if (!bad) bgit_share (tmp);
     if (close (fd) < 0 && !bad) {
         bad = 1;
         why = errno;
@@ -21874,7 +21931,7 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
                                checksum, checksum_hex) < 0)
         status = GIT_EXIT_FATAL;
     if (!status && packed_now) {
-        mkdir (pack_dir, 0777);   /* objects/ is already there */
+        bgit_mkdir (pack_dir);   /* objects/ is already there */
         snprintf (base, sizeof base, "%s/pack-%s", pack_dir, checksum_hex);
         /* On the disk, with its name, before anything it replaces goes. */
         if (git_pack_put (base, body, body_len, entries, n, checksum) < 0)
@@ -22175,6 +22232,7 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
                 int ok = kept_len == 0 ||
                          fwrite (kept, 1, kept_len, out) == kept_len;
                 if (fclose (out) != 0) ok = 0;
+                bgit_share (temp);
                 if (!ok || rename (temp, path) != 0) unlink (temp);
             }
         }
@@ -24616,7 +24674,7 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     bgit_sha_to_hex (pack + len - 20, hex);
     char dir[4096], base[4096];
     snprintf (dir, sizeof dir, "%s/pack", odb->object_dirs[0]);
-    mkdir (dir, 0777);
+    bgit_mkdir (dir);
     if (snprintf (base, sizeof base, "%s/pack-%s", dir, hex) >= (int) sizeof base)
         status = git_fatal ("path too long"), -1;
     else status = git_pack_put (base, pack, len, idx_entries, n, pack + len - 20);

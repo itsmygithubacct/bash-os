@@ -43,6 +43,8 @@ All notable changes to bash-os are recorded here. Versions follow
   among them. A setting for one address is never used for another, also not when a server sends on to it. `http.pinnedPubkey` and
   `sslCipherList`, which cannot be done, are an error. `~/.curlrc` no longer has a say in what `git` does.
 - `git config --get-urlmatch`.
+- `core.sharedRepository` and `git init --shared`. New folders of objects were always 755, so that others of the group could not add
+  to a repository even with a umask of 002, and the index and the objects did not follow the umask either.
 - `git` over http sends the name and password of an address only to a server that asks for them.
 - `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in
   Git: names and passwords with `%XX`, the name of the address, `--file FILE`, `~/.config/git/credentials`, several helpers,

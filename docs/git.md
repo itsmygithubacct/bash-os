@@ -200,7 +200,8 @@ git tag          [-a] [-s] [-u <key>] [-m <message> | -F <file>] [-e] [-f]
                  [--no-contains [<commit>]] [--merged [<commit>]]
                  [--no-merged [<commit>]] [--points-at <object>]
                  [<pattern>...]
-git init         [-q] [--bare] [-b <branch>] [<directory>]
+git init         [-q] [--bare] [-b <branch>] [--shared[=<permissions>]]
+                 [<directory>]
 git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--git-path <path>] [--show-toplevel] [--show-prefix]
                  [--show-cdup] [--path-format=(absolute | relative)]
@@ -1489,6 +1490,9 @@ left out there too.
 `pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
 for is refused. A key with a password is not opened, a proxy is not spoken to by
 https, and one that wants a login gets it as `Basic`. `.curlrc` is not read.
+
+`core.sharedRepository` and `git init --shared` give the files of the repository the
+modes git gives them, for others of the group or for all.
 
 Both ends stand on their own. git's client clones and fetches through
 this build's `upload-pack` and gets the history it would get from git's;

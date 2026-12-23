@@ -28,6 +28,7 @@
 #include "loadables.h"
 
 #include "index.h"
+#include "lock.h"
 #include "odb.h"
 
 uint32_t
@@ -1181,7 +1182,8 @@ bgit_index_write_ext (const char *path, bgit_index_entry *entries, size_t n,
     }
     int fd = mkstemp (tmp);
     if (fd < 0) { free (buf); builtin_error ("mkstemp: %s", strerror (errno)); return -1; }
-    fchmod (fd, 0644);
+    fchmod (fd, 0666 & ~bgit_umask ());
+    bgit_share (tmp);
     size_t off = 0;
     while (off < len) {
         ssize_t w = write (fd, buf + off, len - off);

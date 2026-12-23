@@ -317,13 +317,13 @@ git_worktree_make (git_context *ctx, const char *where, const struct git_worktre
     len = strlen (name);
     if (len > 5 && !strcmp (name + len - 5, ".lock")) name[len - 5] = '-';
     snprintf (admin, sizeof admin, "%s/worktrees", ctx->repo.common_dir);
-    if (mkdir (admin, 0777) < 0 && errno != EEXIST)
+    if (bgit_mkdir (admin) < 0 && errno != EEXIST)
         return git_fatal ("could not create directory of '%s': %s", admin, strerror (errno));
     for (int i = 0;; i++) {
         char number[16] = "";
         if (i) snprintf (number, sizeof number, "%d", i);
         snprintf (admin, sizeof admin, "%s/worktrees/%s%s", ctx->repo.common_dir, name, number);
-        if (mkdir (admin, 0777) == 0) break;
+        if (bgit_mkdir (admin) == 0) break;
         if (errno != EEXIST)
             return git_fatal ("could not create directory of '%s': %s", admin, strerror (errno));
     }

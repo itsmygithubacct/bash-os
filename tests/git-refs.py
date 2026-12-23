@@ -157,4 +157,38 @@ with tempfile.TemporaryDirectory(prefix='git-refs-') as directory:
     said = [one.communicate(timeout=60)[0] for one in running]
     check(said == [b''] * 4, 'no branch is lost while others pack', said)
 
+    # A repository for a group: whatever is made in it has git's modes.
+    def modes(run, name, umask, *option):
+        """The modes of a repository RUN made and worked in, without the names
+        of its objects."""
+        repo = tmp/f'shared-{name}'
+        repo.mkdir()
+        old = os.umask(umask)
+        try:
+            run(repo, 'init', '-q', '-b', 'main', *option)
+            for n in range(2):
+                (repo/'a').write_text(f'{n}\n')
+                run(repo, 'add', 'a')
+                run(repo, 'commit', '-q', '-m', 'm')
+            run(repo, 'branch', 'b/c')
+            run(repo, 'tag', 't')
+            run(repo, 'reset', '-q', '--hard', 'HEAD~1')
+            run(repo, 'pack-refs', '--all')
+        finally:
+            os.umask(old)
+        found = set()
+        for path in (repo/'.git').rglob('*'):
+            where = str(path.relative_to(repo/'.git'))
+            if where.startswith(('hooks', 'branches', 'info', 'description')):
+                continue
+            if where.startswith('objects/') and where[8:10] not in ('in', 'pa'):
+                where = 'object' if path.is_file() else 'folder'
+            found.add((where, oct(path.stat().st_mode & 0o7777)))
+        return found
+
+    for name, umask, option in (('none', 0o027, ()), ('group', 0o077, ('--shared',)),
+                                ('all', 0o022, ('--shared=all',)), ('mode', 0o002, ('--shared=0640',))):
+        ours, theirs = modes(bgit, 'ours-' + name, umask, *option), modes(git, 'git-' + name, umask, *option)
+        check(ours == theirs, f'modes, shared {name}', sorted(ours ^ theirs))
+
 print(f'git-refs: {checks} checks passed')

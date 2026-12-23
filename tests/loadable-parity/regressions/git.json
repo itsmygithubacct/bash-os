@@ -1555,6 +1555,16 @@
       "expected_status": 0,
       "stdout": "https://e.org host\nhttps://e.org/ host\nhttps://E.ORG:443/x host\nhttps://e.org/a/b path\nhttps://e.org/ab host\nhttps://e.org/x/../a path\nhttps://e.org/%61/b path\nhttps://u@e.org/a/b user\nhttps://v@e.org/a path\nhttps://w.e.org/a star\nhttps://x.w.e.org/a all\nhttps://e.org:8443/a port\nhttp://e.org/a all\nhttps://e.org.evil.org/a all\nfalse\nnone 1\nhttp.extraheader port\nhttp.sslverify no\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-init-shared",
+      "kind": "contract",
+      "purpose": "core.sharedRepository and init --shared set the modes of what is made",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.c GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.c\ntry () {\n    umask \"$2\"; git init -q -b main ${3:+\"$3\"} \"$1\"; cd \"$1\"\n    echo x > f; git add f; git commit -q -m m; git branch b/c\n    git config --get core.sharedRepository || echo unset\n    stat -c '%a %n' .git .git/HEAD .git/config .git/index .git/refs/heads/main .git/refs/heads/b \\\n        .git/refs/heads/b/c .git/logs .git/logs/HEAD .git/objects .git/objects/58 \\\n        .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n    cd ..\n}\ntry none 027\ntry group 077 --shared\ntry all 077 --shared=all\ntry mode 022 --shared=0640\numask 077\ngit init -b main --shared=group again | sed \"s, in .*,,\"; git init again | sed \"s, in .*,,\"\ngit init -q --shared=0440 no 2>/dev/null || echo \"no $?\"\n",
+      "expected_status": 0,
+      "stdout": "unset\n750 .git\n640 .git/HEAD\n640 .git/config\n640 .git/index\n640 .git/refs/heads/main\n750 .git/refs/heads/b\n640 .git/refs/heads/b/c\n750 .git/logs\n640 .git/logs/HEAD\n750 .git/objects\n750 .git/objects/58\n440 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n1\n2770 .git\n660 .git/HEAD\n660 .git/config\n660 .git/index\n660 .git/refs/heads/main\n2770 .git/refs/heads/b\n660 .git/refs/heads/b/c\n2770 .git/logs\n660 .git/logs/HEAD\n2770 .git/objects\n2770 .git/objects/58\n440 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n2\n2775 .git\n664 .git/HEAD\n664 .git/config\n664 .git/index\n664 .git/refs/heads/main\n2775 .git/refs/heads/b\n664 .git/refs/heads/b/c\n2775 .git/logs\n664 .git/logs/HEAD\n2775 .git/objects\n2775 .git/objects/58\n444 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n0640\n2750 .git\n640 .git/HEAD\n640 .git/config\n640 .git/index\n640 .git/refs/heads/main\n2750 .git/refs/heads/b\n640 .git/refs/heads/b/c\n2750 .git/logs\n640 .git/logs/HEAD\n2750 .git/objects\n2750 .git/objects/58\n440 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\nInitialized empty shared Git repository\nReinitialized existing shared Git repository\nno 128\n",
+      "stderr": "empty"
     }
   ]
 }

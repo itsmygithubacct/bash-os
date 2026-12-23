@@ -287,10 +287,10 @@ bgit_mkdir_parents (const char *path)
     for (char *p = buf + 1; *p; p++) {
         if (*p != '/') continue;
         *p = '\0';
-        if (mkdir (buf, 0777) < 0 && errno != EEXIST) return -1;
+        if (bgit_mkdir (buf) < 0 && errno != EEXIST) return -1;
         *p = '/';
     }
-    return mkdir (buf, 0777) == 0 || errno == EEXIST ? 0 : -1;
+    return bgit_mkdir (buf) == 0 || errno == EEXIST ? 0 : -1;
 }
 
 /* Take away a folder that holds nothing but folders. */
@@ -335,7 +335,9 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
     /* Folders of logs that are gone are no hindrance. */
     struct stat st;
     if (stat (path, &st) == 0 && S_ISDIR (st.st_mode)) bgit_ref_empty_dirs (path);
+    int fresh = access (path, F_OK) < 0;
     FILE *f = fopen (path, "a");
+    if (f && fresh) bgit_share (path);
     if (!f) {
         builtin_error ("cannot append to %s: %s", path, strerror (errno));
         return -1;

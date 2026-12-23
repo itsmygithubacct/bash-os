@@ -26,6 +26,24 @@ struct bgit_lock {
     bgit_lock *next;   /* registry of held locks */
 };
 
+/* core.sharedRepository: 0 leaves the modes of new files to the umask, above 0
+   it is what everybody gets on top, below 0 what they have instead. */
+extern int bgit_shared;
+
+/* What VALUE of core.sharedRepository stands for, NULL being the name alone.
+   Returns 0, 1 for a mode that shuts the owner out, given in OUT, or -1 for what
+   is none. */
+int bgit_shared_value (const char *value, int *out);
+
+/* Give the new file or folder PATH the mode it has in a shared repository. */
+void bgit_share (const char *path);
+
+/* mkdir for a folder of the repository. */
+int bgit_mkdir (const char *path);
+
+/* The umask, as it is. */
+int bgit_umask (void);
+
 /* Take the lock for PATH. Returns 0, or -1 with git's message, including
    "Unable to create '<path>.lock': File exists." when another writer holds
    it. */

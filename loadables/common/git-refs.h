@@ -1982,7 +1982,7 @@ git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const 
         /* What cannot have the new name keeps the old one. */
         if (!copy && bgit_ref_set (&ctx->repo, old_ref, id, NULL) == 0 && log) {
             FILE *file = fopen (log_path, "w");
-            if (file) { fwrite (log, 1, log_len, file); fclose (file); }
+            if (file) { fwrite (log, 1, log_len, file); fclose (file); bgit_share (log_path); }
         }
         free (log);
         return -1;
@@ -2917,6 +2917,7 @@ git_cmd_tag (git_context *ctx, WORD_LIST *args)
         char path[8400];
         snprintf (path, sizeof path, "%s/logs/%s", ctx->repo.common_dir, ref);
         FILE *log = bgit_mkdir_parents (path) < 0 ? NULL : fopen (path, "a");
+        if (log) bgit_share (path);
         if (log) fclose (log);
     }
     if (bgit_ref_update (&ctx->repo, ref, id, NULL, message) < 0) status = GIT_EXIT_FATAL;
