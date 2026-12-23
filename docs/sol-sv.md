@@ -52,7 +52,7 @@ handles short writes and `EINTR`, and uses a bounded pipe drain with readiness
 polling. A failed timestamp sink is remembered while the supervisor continues to
 drain and reap its child; `once` fails and an asynchronous supervisor publishes
 `log-failed errno=...`. Log open failures prevent service launch. Shutdown drains
-while waiting for TERM, escalates to KILL after two seconds, and removes PID
+while waiting for TERM, escalates to KILL after the `# stop-timeout:` of the service (90 seconds without one), and removes PID
 state after reaping. Restart waits for the previous supervisor and finish hook
 instead of relying on a one-second sleep.
 

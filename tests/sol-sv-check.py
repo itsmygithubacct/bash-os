@@ -338,7 +338,8 @@ sv log fixture > /dev/null''')
             # Shutdown drains a large TERM-handler record and escalates an owned
             # TERM-ignoring child; both paths must remove live PID state.
             for name, handler in [('termflush','emit() or sys.exit(0)'), ('termonce','count()'), ('termdown','count()'), ('stubborn','None')]:
-                f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/'+name+'.py"', '# restart: never\n', 't\ns0\n')
+                f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/'+name+'.py"', '# restart: never\n'
+                          + ('# stop-timeout: 1\n' if name == 'stubborn' else ''), 't\ns0\n')
                 (f.root/(name+'.py')).write_text("import os, signal, sys, time\n"
                     "def count(): os.write(1,b'T\\n'); time.sleep(0.5); sys.exit(0)\n"
                     "def emit():\n"
@@ -380,6 +381,23 @@ sv log fixture > /dev/null''')
                 if name in ('termonce','termdown'):
                     assert unframe((f.root/'logs'/name).read_bytes()) == b'T\n', ('TERM came twice', name, (f.root/'logs'/name).read_bytes())
                 f.reap()
+            # Without a stop-timeout there is time to end; a start waits for that.
+            f.service('slow', 'trap "read -t 4 < <(sleep 5); echo end >> \\"$SV_TEST_ROOT/slow.log\\"; exit 0" TERM\n'
+                      'echo start >> "$SV_TEST_ROOT/slow.log"\nwhile :; do read -t .05 < <(:) || :; done')
+            f.up('slow')
+            f.wait(lambda: (f.root/'slow.log').exists(), 'slow service')
+            f.run('down','slow')
+            f.up('slow')
+            f.wait(lambda: (f.root/'slow.log').read_text() == 'start\nend\nstart\n', 'start after a slow stop')
+            f.run('down','slow')
+            f.wait(lambda: not f.text('slow','super-pid'), 'slow stop')
+            assert f.text('slow','last-exit') == 'success 0\n', f.text('slow','last-exit')
+            for value, good in [('1min 30s',True),('infinity',True),('500ms',True),('soon',False),('5 miles',False),('',False)]:
+                f.service('value', 'exit 0', '# restart: never\n# stop-timeout: '+value+'\n')
+                f.run('up','value')
+                f.wait(lambda: not f.text('value','super-pid') and f.text('value','status') != 'starting\n', 'value '+value)
+                assert (f.text('value','status') == 'exited rc=0\n') == good, (value, f.text('value','status'))
+            print('shutdown: stop-timeout, and time to end without one',flush=True)
             # A stop holds, also right after the start and in the pause before the next one.
             for n in range(8):
                 f.service('brief'+str(n), 'while :; do read -t .05 < <(:) || :; done')

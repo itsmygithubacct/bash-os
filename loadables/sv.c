@@ -49,6 +49,9 @@
  *                            grammar over a FIFO at $BASHSV_RUNDIR/<name>/notify
  *                            because bash cannot bind AF_UNIX datagram sockets.)
  *   # readiness-timeout: 30
+ *   # stop-timeout: 1min 30s (how long the service may take to end after TERM
+ *                            before KILL; default 90 seconds; a number alone is
+ *                            seconds; 0 or infinity: no limit)
  * `boot` starts services in dependency order; `shutdown` stops them in the
  * reverse of that order (dependents before their dependencies).
  * matching the bash fallback wrapper. `# user:` now resolves and drops
@@ -176,6 +179,7 @@ static const struct { const char *name; int flag; } bsv_ns_flags[] = {
 #define BSV_RESTART_MAX_LIMIT 1000
 #define BSV_RESTART_WINDOW_MAX 86400
 #define BSV_RESTART_DELAY_MAX 3600
+#define BSV_STOP_TIMEOUT_DEFAULT 90
 
 struct bsv_service_meta {
   char name[97];
@@ -626,6 +630,71 @@ bsv_restart_sleep (const struct bsv_restart_policy *rp, int *backoff,
     *backoff *= 2;
 }
 
+/* The value of `# stop-timeout:`, as TimeoutStopSec= of a unit writes it: "90",
+   "1min 30s", "infinity". Seconds, rounded up, 0 for no limit, or -1. */
+static long
+bsv_stop_time (const char *p)
+{
+  static const struct { const char *name; double seconds; } units[] = {
+    { "", 1 }, { "s", 1 }, { "sec", 1 }, { "second", 1 }, { "seconds", 1 },
+    { "ms", 0.001 }, { "msec", 0.001 }, { "us", 0.000001 }, { "usec", 0.000001 },
+    { "m", 60 }, { "min", 60 }, { "minute", 60 }, { "minutes", 60 },
+    { "h", 3600 }, { "hr", 3600 }, { "hour", 3600 }, { "hours", 3600 },
+    { "d", 86400 }, { "day", 86400 }, { "days", 86400 }
+  };
+  double all = 0;
+  int parts = 0;
+  char value[64];
+  size_t n;
+  p += strspn (p, " \t");
+  n = strcspn (p, "\r\n");
+  while (n && (p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+  if (n >= sizeof value) return -1;
+  memcpy (value, p, n);
+  value[n] = '\0';
+  if (strcmp (value, "infinity") == 0) return 0;
+  for (p = value; *p; parts++)
+    {
+      double number = 0, place = 1;
+      size_t digits = strspn (p, "0123456789"), i;
+      if (!digits) return -1;
+      for (; digits; digits--) number = number * 10 + (*p++ - '0');
+      if (*p == '.')
+        for (p++; isdigit ((unsigned char) *p); p++) number += (*p - '0') * (place /= 10);
+      p += strspn (p, " \t");
+      n = strcspn (p, " \t0123456789");
+      for (i = 0; i < sizeof units / sizeof units[0]; i++)
+        if (strlen (units[i].name) == n && strncmp (p, units[i].name, n) == 0) break;
+      if (i == sizeof units / sizeof units[0]) return -1;
+      all += number * units[i].seconds;
+      p += n;
+      p += strspn (p, " \t");
+    }
+  if (!parts || all > 365 * 86400.0) return -1;
+  long whole = (long) all;
+  return whole < all ? whole + 1 : whole;
+}
+
+/* How long the service of RUN_SCRIPT may take to stop, as it says there now;
+   0 is for ever, -1 for a value that is none. */
+static long
+bsv_stop_timeout (const char *run_script)
+{
+  FILE *f = fopen (run_script, "r");
+  char line[256];
+  long found = BSV_STOP_TIMEOUT_DEFAULT;
+  if (!f) return found;
+  while (fgets (line, sizeof line, f))
+    {
+      char *p = line + strspn (line, " \t");
+      if (*p++ != '#') break;
+      p += strspn (p, " \t");
+      if (strncmp (p, "stop-timeout:", 13) == 0) found = bsv_stop_time (p + 13);
+    }
+  fclose (f);
+  return found;
+}
+
 static int
 bsv_parse_run_directives (const char *run_script, char *ns, size_t ns_sz,
                           char *user, size_t user_sz,
@@ -641,6 +710,12 @@ bsv_parse_run_directives (const char *run_script, char *ns, size_t ns_sz,
   if (restart_policy)
     bsv_restart_policy_init (restart_policy);
   if (!f) return -1;
+  if (bsv_stop_timeout (run_script) < 0)
+    {
+      fprintf (stderr, "sv: invalid stop-timeout directive in %s\n", run_script);
+      fclose (f);
+      return -1;
+    }
   while (fgets (line, sizeof line, f))
     {
       char *p = line;
@@ -1527,9 +1602,11 @@ bsv_log_wait (int rfd)
    draining can deadlock a TERM handler that writes more than pipe capacity. */
 static void
 bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
-                int *line_start, int *log_error)
+                int *line_start, int *log_error, const char *run_script)
 {
   struct timespec start, now;
+  long limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
   clock_gettime (CLOCK_MONOTONIC, &start);
   /* Once only: many programs take a second one as an order to give up what
      they are doing to end in order. The group may not be there yet. */
@@ -1540,8 +1617,8 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
       pid_t w = waitpid (pid, st, WNOHANG);
       if (w == pid || (w < 0 && errno != EINTR)) break;
       clock_gettime (CLOCK_MONOTONIC, &now);
-      if (now.tv_sec - start.tv_sec > 2 ||
-          (now.tv_sec - start.tv_sec == 2 && now.tv_nsec >= start.tv_nsec))
+      if (limit && (now.tv_sec - start.tv_sec > limit ||
+                    (now.tv_sec - start.tv_sec == limit && now.tv_nsec >= start.tv_nsec)))
         {
           kill (-pid, SIGKILL);
           kill (pid, SIGKILL);
@@ -2423,7 +2500,8 @@ bsv_supervise (const char *name)
           bsv_log_wait (pipe_read);
         }
       if (!ended)
-        bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error);
+        bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error,
+                        run_script);
       if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
       if (pipe_read >= 0)
         {
@@ -2539,6 +2617,27 @@ bsv_signal_service (const char *name, const char *sig_name)
   return EXECUTION_SUCCESS;
 }
 
+/* Wait for a service's supervisor to end. During an ordered shutdown this keeps
+   a dependency alive until its dependent is fully down, so that the reverse
+   order holds, not just the order in which TERM was sent. The supervisor ends
+   the service when its stop-timeout is over; it gets ten seconds more for that
+   and for the finish script. */
+static void
+bsv_wait_stopped (const char *name)
+{
+  char run_script[512];
+  long limit = BSV_STOP_TIMEOUT_DEFAULT;
+  if (bsv_service_exists (name, run_script, sizeof run_script))
+    limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  for (long i = 0; !limit || i < (limit + 10) * 20; i++)
+    {
+      if (!bsv_super_running (name))
+        return;
+      usleep (50000);
+    }
+}
+
 static int
 bsv_up (const char *name)
 {
@@ -2552,6 +2651,14 @@ bsv_up (const char *name)
       bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
       access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
     { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
+  /* One that is about to stop is waited for: it would end after all. */
+  if (bsv_super_running (name) &&
+      bsv_path (down, sizeof down, bsv_run_dir, name, "down") == 0 && access (down, F_OK) == 0)
+    {
+      bsv_wait_stopped (name);
+      if (bsv_super_running (name))
+        { builtin_error ("start %s: it is still stopping", name); return EXECUTION_FAILURE; }
+    }
   if (bsv_super_running (name))
     { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
   /* s6-rc oneshot semantics: a oneshot that completed successfully is
@@ -3130,21 +3237,6 @@ bsv_start_enabled_ordered (void)
    or a missing hard `requires`), fall back to downing every service unordered
    so shutdown never wedges. Disabled services are downed last (order among
    them is irrelevant; they carry no graph edges that were honored at boot). */
-/* Bounded wait for a service's supervisor to actually exit. During an ordered
-   shutdown this keeps a dependency alive until its dependent is fully down,
-   so the reverse-order guarantee is real (and observable by finish hooks),
-   not just the order in which SIGTERM was delivered. ~5s ceiling. */
-static void
-bsv_wait_stopped (const char *name)
-{
-  for (int i = 0; i < 100; i++)
-    {
-      if (!bsv_super_running (name))
-        return;
-      usleep (50000);
-    }
-}
-
 static int
 bsv_stop_enabled_ordered (void)
 {
@@ -4173,7 +4265,10 @@ char *sv_doc[] = {
   "",
   "Run-script directives: # restart: always|on-failure|never,",
   "  # restart-max: N, # restart-window: SECONDS, # restart-delay: SECONDS,",
-  "  # readiness: ./check|COMMAND|notify, # readiness-timeout: SECONDS.",
+  "  # readiness: ./check|COMMAND|notify, # readiness-timeout: SECONDS,",
+  "  # stop-timeout: TIME (90 without it; 1min 30s, infinity).",
+  "",
+  "A service gets TERM once and has stop-timeout to end; then it gets KILL.",
   "",
   "Readiness `notify` (sd_notify subset): the supervisor binds an abstract",
   "AF_UNIX datagram socket, exports NOTIFY_SOCKET=@sv/<NAME>, and the",
