@@ -441,6 +441,16 @@
         "ln",
         "grep"
       ]
+    },
+    {
+      "id": "target-not-reachable",
+      "kind": "contract",
+      "purpose": "A target below a file, or a file written with a slash, is not touched and named in the message.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\necho a > a; echo b > b; ln -s b l\nfor o in -f -sf -sfn -sfT -sb -s; do for t in b/ l/ b/c; do echo \"$o $t\"; q ln $o a $t; done; done\ncat a b; stat -c '%N %h' a b l\nexit 0",
+      "expected_status": 0,
+      "stdout": "-f b/\nln: failed to access 'b/': Not a directory\nrc=1\n-f l/\nln: failed to access 'l/': Not a directory\nrc=1\n-f b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sf b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sf l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sf b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sfn b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sfn l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sfn b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sfT b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sfT l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sfT b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sb b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sb l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sb b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-s b/\nln: failed to create symbolic link 'b/': File exists\nrc=1\n-s l/\nln: failed to create symbolic link 'l/': File exists\nrc=1\n-s b/c\nln: failed to create symbolic link 'b/c': Not a directory\nrc=1\na\nb\n'a' 1\n'b' 1\n'l' -> 'b' 1\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -357,7 +357,13 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
         real = abs_src;
     }
 
-    if (lstat (dst, &dst_st) == 0) {
+    int there = lstat (dst, &dst_st) == 0;
+    if (!there && errno != ENOENT && (o->backup || o->force || o->inter)) {
+        ln_err ("failed to access %s: %s", bos_qaf (dst), strerror (errno));
+        rc = 1;
+        goto out;
+    }
+    if (there) {
         /* Removing DST must not remove SRC. A symbolic link made after a
            backup is the exception: it may refer to itself. */
         if ((o->sym ? o->force && !o->backup : o->force || o->backup)
