@@ -29,7 +29,7 @@
 
 #include "bos-gnu-help.h"
 #include "loadables.h"
-#include "child-wait.h"
+#include "own-life.h"
 
 static const char *
 renice_kind (int which)
@@ -130,58 +130,6 @@ renice_donice (int which, int who, int prio, int relative, int *write_error)
     return 0;
 }
 
-/* who 0 and PRIO_PROCESS means the calling process. External renice changes
-   only itself. Apply that in a child so the shell is left alone. */
-static int
-renice_donice_self (int prio, int relative)
-{
-    bos_child_wait child_wait;
-    pid_t pid, waited;
-    int status, rc, write_error = 0;
-
-    if (bos_child_wait_begin (&child_wait) < 0) {
-        renice_warn ("cannot block SIGCHLD");
-        return 1;
-    }
-    fflush (stdout);
-    fflush (stderr);
-    pid = fork ();
-    if (pid < 0) {
-        int saved = errno;
-        bos_child_wait_end (&child_wait);
-        errno = saved;
-        renice_warn ("fork");
-        return 1;
-    }
-    if (pid == 0) {
-        bos_child_wait_child (&child_wait);
-        rc = renice_donice (PRIO_PROCESS, 0, prio, relative, &write_error);
-        if (fflush (stdout) == EOF && errno != EPIPE && write_error == 0)
-            write_error = errno;
-        if (write_error) {
-            errno = write_error;
-            renice_warn ("write error");
-            rc = 1;
-        }
-        fflush (stdout);
-        fflush (stderr);
-        _exit (rc ? 1 : 0);
-    }
-    while ((waited = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
-        ;
-    if (waited < 0) {
-        int saved = errno;
-        bos_child_wait_end (&child_wait);
-        errno = saved;
-        renice_warn ("waitpid");
-        return 1;
-    }
-    bos_child_wait_end (&child_wait);
-    if (!WIFEXITED (status) || WEXITSTATUS (status) != 0)
-        return 1;
-    return 0;
-}
-
 static int
 renice_finish (int status, int write_error)
 {
@@ -199,14 +147,64 @@ renice_finish (int status, int write_error)
     return status;
 }
 
+typedef struct { WORD_LIST *list; int prio, relative; char *endptr; } renice_job;
+
+/* Change every target in the list; process 0 is whoever runs this. */
+static int
+renice_targets (void *arg)
+{
+    renice_job *job = arg;
+    int which = PRIO_PROCESS, errs = 0, write_error = 0;
+    char *endptr = job->endptr;
+    const char *text;
+    for (WORD_LIST *list = job->list; list; list = list->next) {
+        int who;
+        text = list->word->word;
+        if (!strcmp (text, "-g") || !strcmp (text, "--pgrp")) {
+            which = PRIO_PGRP;
+            continue;
+        }
+        if (!strcmp (text, "-u") || !strcmp (text, "--user")) {
+            which = PRIO_USER;
+            continue;
+        }
+        if (!strcmp (text, "-p") || !strcmp (text, "--pid")) {
+            which = PRIO_PROCESS;
+            continue;
+        }
+        if (which == PRIO_USER) {
+            struct passwd *pw = getpwnam (text);
+            if (pw)
+                who = renice_i32_uid (pw->pw_uid);
+            else
+                who = renice_i32 (text, &endptr);
+            /* endptr is left unchanged when getpwnam succeeds, matching
+               util-linux 2.41.5. A previous failed numeric parse can make
+               the next resolved name fail this check. */
+            if (who < 0 || !endptr || *endptr) {
+                renice_warnx ("unknown user %s", text);
+                errs = 1;
+                continue;
+            }
+        } else {
+            who = renice_i32 (text, &endptr);
+            if (who < 0 || !endptr || *endptr) {
+                renice_warnx ("bad %s value: %s", renice_kind (which), text);
+                errs = 1;
+                continue;
+            }
+        }
+        errs |= renice_donice (which, who, job->prio, job->relative, &write_error);
+    }
+    return renice_finish (errs ? EXECUTION_FAILURE : EXECUTION_SUCCESS, write_error);
+}
+
 int
 renice_builtin (WORD_LIST *list)
 {
     int which = PRIO_PROCESS;
     int relative = 0;
     int prio = 0;
-    int errs = 0;
-    int write_error = 0;
     char *endptr = NULL;
     const char *text;
 
@@ -252,49 +250,21 @@ renice_builtin (WORD_LIST *list)
     }
     list = list->next;
 
-    for (; list; list = list->next) {
-        int who;
-        text = list->word->word;
-        if (!strcmp (text, "-g") || !strcmp (text, "--pgrp")) {
-            which = PRIO_PGRP;
-            continue;
-        }
-        if (!strcmp (text, "-u") || !strcmp (text, "--user")) {
-            which = PRIO_USER;
-            continue;
-        }
-        if (!strcmp (text, "-p") || !strcmp (text, "--pid")) {
-            which = PRIO_PROCESS;
-            continue;
-        }
-        if (which == PRIO_USER) {
-            struct passwd *pw = getpwnam (text);
-            if (pw)
-                who = renice_i32_uid (pw->pw_uid);
-            else
-                who = renice_i32 (text, &endptr);
-            /* endptr is left unchanged when getpwnam succeeds, matching
-               util-linux 2.41.5. A previous failed numeric parse can make
-               the next resolved name fail this check. */
-            if (who < 0 || !endptr || *endptr) {
-                renice_warnx ("unknown user %s", text);
-                errs = 1;
-                continue;
-            }
-        } else {
-            who = renice_i32 (text, &endptr);
-            if (who < 0 || !endptr || *endptr) {
-                renice_warnx ("bad %s value: %s", renice_kind (which), text);
-                errs = 1;
-                continue;
-            }
-        }
-        if (which == PRIO_PROCESS && who == 0)
-            errs |= renice_donice_self (prio, relative);
-        else
-            errs |= renice_donice (which, who, prio, relative, &write_error);
+    /* External renice changes only itself for process 0, and for group 0
+       where job control gives programs a group of their own. The shell is
+       left alone: that work is done in a child. */
+    renice_job job = { list, prio, relative, endptr };
+    which = PRIO_PROCESS;
+    int own = 0;
+    for (WORD_LIST *w = list; w && !own; w = w->next) {
+        text = w->word->word;
+        if (!strcmp (text, "-g") || !strcmp (text, "--pgrp")) which = PRIO_PGRP;
+        else if (!strcmp (text, "-u") || !strcmp (text, "--user")) which = PRIO_USER;
+        else if (!strcmp (text, "-p") || !strcmp (text, "--pid")) which = PRIO_PROCESS;
+        else if (which == PRIO_PROCESS || (which == PRIO_PGRP && job_control))
+            own = renice_i32 (text, &endptr) == 0 && endptr && !*endptr;
     }
-    return renice_finish (errs ? EXECUTION_FAILURE : EXECUTION_SUCCESS, write_error);
+    return own ? bos_own_life ("renice", renice_targets, &job) : renice_targets (&job);
 }
 
 char *renice_doc[] = {
@@ -320,8 +290,8 @@ char *renice_doc[] = {
     "Success prints \"ID (kind) old priority OLD, new priority NEW\". Linux",
     "clamps the nice value to -20 through 19. A bad priority or a missing",
     "target fails before any change. A bad id or a syscall error is reported",
-    "and later ids are still attempted. Process id 0 changes a short-lived",
-    "child, not the shell. -h/--help and -V/--version need exactly one argument.",
+    "and later ids are still attempted. Process id 0 is renice itself, which ends",
+    "at once: the shell is not changed. -h/--help and -V/--version need exactly one argument.",
     (char *)NULL
 };
 

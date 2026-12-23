@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -31,6 +32,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "child-wait.h"
+#include "own-life.h"
 
 #ifndef SCHED_BATCH
 #  define SCHED_BATCH 3
@@ -282,7 +284,8 @@ bchrt_set_pid_quiet (pid_t pid, int policy, int reset_on_fork, int prio,
   int base = policy & ~SCHED_RESET_ON_FORK;
   if (reset_on_fork) policy |= SCHED_RESET_ON_FORK;
 
-  if (base == SCHED_DEADLINE)
+  /* With this call OTHER and BATCH take a runtime too, a time slice of their
+     own; without one the default slice returns. */
     {
       struct bchrt_sched_attr attr;
       memset (&attr, 0, sizeof attr);
@@ -290,16 +293,23 @@ bchrt_set_pid_quiet (pid_t pid, int policy, int reset_on_fork, int prio,
       attr.sched_policy = (uint32_t) base;
       if (reset_on_fork) attr.sched_flags = 1; /* SCHED_FLAG_RESET_ON_FORK */
       attr.sched_priority = (uint32_t) prio;
+      if (base != SCHED_DEADLINE)
+        {
+          errno = 0;            /* the call sets the nice value too: keep it */
+          attr.sched_nice = getpriority (PRIO_PROCESS, (id_t) pid);
+          if (attr.sched_nice == -1 && errno) attr.sched_nice = 0;
+        }
       attr.sched_runtime = runtime;
       attr.sched_deadline = deadline;
       attr.sched_period = period;
-      if (bchrt_set_attr (pid, &attr) < 0)
+      if (bchrt_set_attr (pid, &attr) == 0)
+        return EXECUTION_SUCCESS;
+      if (errno != ENOSYS || base == SCHED_DEADLINE)
         {
           fprintf (stderr, "chrt: failed to set pid %ld's policy: %s\n",
                    (long) pid, strerror (errno));
           return EXECUTION_FAILURE;
         }
-      return EXECUTION_SUCCESS;
     }
 
   struct sched_param sp;
@@ -341,16 +351,19 @@ bchrt_all_tasks (pid_t pid, int set, int policy, int reset_on_fork, int prio,
   struct dirent *entry;
   int result = EXECUTION_SUCCESS;
 
-  if (pid == 0)
-    snprintf (path, sizeof path, "/proc/self/task");
-  else
-    snprintf (path, sizeof path, "/proc/%ld/task", (long) pid);
+  if (pid == 0 && set)
+    {
+      fprintf (stderr, "chrt: cannot obtain the list of tasks: %s\n", strerror (ENOENT));
+      return EXECUTION_FAILURE;
+    }
+  snprintf (path, sizeof path, "/proc/%ld/task", (long) pid);
   dir = opendir (path);
   if (!dir)
     {
-      fprintf (stderr, "chrt: failed to %s pid %ld's policy: %s\n",
-               set ? "set" : "get", (long) pid,
-               strerror (errno == ENOENT ? ESRCH : errno));
+      /* A process that is gone has no tasks to show. */
+      if (!set)
+        return EXECUTION_SUCCESS;
+      fprintf (stderr, "chrt: cannot obtain the list of tasks: %s\n", strerror (errno));
       return EXECUTION_FAILURE;
     }
   for (;;)
@@ -424,6 +437,38 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
   if (WIFEXITED (status)) return WEXITSTATUS (status);
   if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
   return EXECUTION_FAILURE;
+}
+
+typedef struct {
+  pid_t pid;
+  int all_tasks, policy, reset_on_fork, prio;
+  uint64_t runtime, deadline, period;
+  char **words;
+} bchrt_change;
+
+static int
+bchrt_change_work (void *arg)
+{
+  const bchrt_change *w = arg;
+  return w->all_tasks
+         ? bchrt_all_tasks (w->pid, 1, w->policy, w->reset_on_fork, w->prio, w->runtime, w->deadline, w->period)
+         : bchrt_set_pid (w->pid, w->policy, w->reset_on_fork, w->prio, w->runtime, w->deadline, w->period);
+}
+
+/* Process 0 is chrt itself. As in util-linux it changes its own policy, and
+   the rest of the line is then a command, "0" and what follows. */
+static int
+bchrt_own_work (void *arg)
+{
+  const bchrt_change *w = arg;
+  int rc = bchrt_change_work (arg);
+  if (rc != EXECUTION_SUCCESS)
+    return rc;
+  fflush (stdout);
+  execvp (w->words[0], w->words);
+  int err = errno;
+  fprintf (stderr, "chrt: failed to execute %s: %s\n", w->words[0], strerror (err));
+  return err == ENOENT ? 127 : 126;
 }
 
 /* An option's count of nanoseconds. */
@@ -515,14 +560,21 @@ chrt_builtin (WORD_LIST *list)
       fprintf (stderr, "chrt: --sched-{deadline,period} options are supported for SCHED_DEADLINE only\n");
       goto done;
     }
+  if (runtime && policy != SCHED_DEADLINE && policy != SCHED_OTHER && policy != SCHED_BATCH)
+    {
+      fprintf (stderr, "chrt: --sched-runtime option is supported for SCHED_OTHER, SCHED_BATCH and SCHED_DEADLINE\n");
+      goto done;
+    }
   if (prio < sched_get_priority_min (policy) || prio > sched_get_priority_max (policy))
     {
       fprintf (stderr, "chrt: unsupported priority value for the policy: %ld: see --max for valid range\n", prio);
       goto done;
     }
   if (pid_mode)
-    rc = all_tasks ? bchrt_all_tasks (pid, 1, policy, reset_on_fork, (int) prio, runtime, deadline, period)
-                   : bchrt_set_pid (pid, policy, reset_on_fork, (int) prio, runtime, deadline, period);
+    {
+      bchrt_change change = { pid, all_tasks, policy, reset_on_fork, (int) prio, runtime, deadline, period, g.operands + 1 };
+      rc = pid ? bchrt_change_work (&change) : bos_own_life ("chrt", bchrt_own_work, &change);
+    }
   else
     {
       char **command = g.operands + 1;
@@ -541,6 +593,8 @@ char *chrt_doc[] = {
   "    chrt -p PID",
   "    chrt [policy] PRIO COMMAND [ARG...]",
   "    chrt [policy] --pid PRIO PID",
+  "",
+  "PID 0 is chrt itself, which ends at once: the shell keeps its policy.",
   "",
   "Policy flags: -o/-b/-i/-f/-r/-d for OTHER/BATCH/IDLE/FIFO/RR/DEADLINE.",
   (char *) NULL

@@ -106,6 +106,16 @@
       "expected_status": 0,
       "stdout": "renice: invalid priority '--prio'\nTry 'renice --help' for more information.\nrc:1\nrenice: invalid priority 'x'\nTry 'renice --help' for more information.\nrc:1\nrenice: not enough arguments\nTry 'renice --help' for more information.\nrc:1\nrenice: bad process ID value: x\nrc:1\nrenice: unknown user no-such-user\nrc:1\nrenice: failed to get priority for 999999999 (process ID): No such process\nrc:1\nrenice: not enough arguments\nTry 'renice --help' for more information.\nrc:1\n1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "shell-keeps-its-priority",
+      "kind": "contract",
+      "purpose": "Process 0 is renice itself for all targets of the line; $$ is the shell.",
+      "script": "n=$(nice); (( n < 15 )) || exit 1\nrenice --relative 1 0 0 >out; while read -r a b c d e old f g new; do echo \"$((${old%,} - n)) $((new - n))\"; done <out\n(( $(nice) == n )) && echo kept\nrenice --relative 1 $$ >out; echo $(( $(nice) - n ))\n",
+      "expected_status": 0,
+      "stdout": "0 1\n1 2\nkept\n1\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

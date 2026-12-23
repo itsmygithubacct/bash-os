@@ -118,6 +118,16 @@
       "expected_status": 0,
       "stdout": "prlimit: failed to set the NOFILE resource limit: No such process\nNew NOFILE limit for pid 999999999: <99:99>\nrc:1\nprlimit: failed to execute nosuch-command: No such file or directory\nrc:127\n20 24 files\n 0  0 bytes\nDESCRIPTION HARD\nmax\\x20number\\x20of\\x20open\\x20files 24\nprlimit: failed to parse NOFILE limit\nrc:1\nprlimit: failed to parse NOFILE limit\nrc:1\nprlimit: the soft limit NOFILE cannot exceed the hard limit\nrc:1\nprlimit: failed to parse NOFILE limit\nrc:1\nprlimit: invalid PID argument: '99999999999': Numerical result out of range\nrc:1\nprlimit: invalid PID argument: 'x'\nrc:1\nprlimit: unknown column: FOO\nrc:1\nprlimit: option '--no' is ambiguous; possibilities: '--nofile' '--noheadings'\nTry 'prlimit --help' for more information.\nrc:1\nprlimit: unrecognized option '--bogus'\nTry 'prlimit --help' for more information.\nrc:1\nprlimit: invalid option -- 'Z'\nTry 'prlimit --help' for more information.\nrc:1\nprlimit: options --pid and COMMAND are mutually exclusive\nrc:1\nprlimit: failed to execute nosuch-command: No such file or directory\nrc:127\n",
       "stderr": "empty"
+    },
+    {
+      "id": "shell-keeps-its-limits",
+      "kind": "contract",
+      "purpose": "Without a process prlimit changes only itself; --pid $$ changes the shell.",
+      "script": "set +e\ns=$(ulimit -Sn) h=$(ulimit -Hn)\nprlimit --nofile=60:70; echo \"rc $?\"\nprlimit --nofile=60:70 --raw --noheadings -o SOFT,HARD --nofile\nprlimit -p 0 --nofile=50:70; echo \"rc $?\"\n[[ $(ulimit -Sn):$(ulimit -Hn) == \"$s:$h\" ]] && echo kept\nprlimit --pid $$ --nofile=40:80; ulimit -Sn; ulimit -Hn\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc 0\n60 70\nrc 0\nkept\n40\n80\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

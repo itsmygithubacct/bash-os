@@ -33,6 +33,7 @@
 
 #include "loadables.h"
 #include "child-wait.h"
+#include "own-life.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 
@@ -161,6 +162,32 @@ print_ioprio (int who, int id)
     return EXECUTION_SUCCESS;
 }
 
+typedef struct {
+    int who, set, klass, level, ignore_fail;
+    const int *ids; int nids;
+    char **words; int nwords;           /* more targets, read one by one */
+    const char *bad_id;
+} ion_targets;
+
+static int
+ion_target_work (void *arg)
+{
+    const ion_targets *t = arg;
+    for (int i = 0; i < t->nids + t->nwords; i++) {
+        int id = i < t->nids ? t->ids[i] : 0;
+        if (i >= t->nids && ion_s32 (t->words[i - t->nids], &id, t->bad_id) < 0)
+            return EXECUTION_FAILURE;
+        if (!t->set) {
+            if (print_ioprio (t->who, id) != EXECUTION_SUCCESS)
+                return EXECUTION_FAILURE;
+        } else if (ioprio_set_id (t->who, id, t->klass, t->level) < 0 && !t->ignore_fail) {
+            fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
+            return EXECUTION_FAILURE;
+        }
+    }
+    return EXECUTION_SUCCESS;
+}
+
 int
 ionice_builtin (WORD_LIST *list)
 {
@@ -241,26 +268,14 @@ ionice_builtin (WORD_LIST *list)
     }
 
     if (npid > 0) {
-        int set_mode = class_set || data_set;
-        int rc = EXECUTION_SUCCESS;
-        /* Words after the options are more targets, read one by one. */
-        for (int i = 0; i < npid + argc; i++) {
-            int id = i < npid ? pids[i] : 0;
-            if (i >= npid && ion_s32 (argv[i - npid], &id, bad_id) < 0) {
-                rc = EXECUTION_FAILURE;
-                break;
-            }
-            if (set_mode) {
-                if (ioprio_set_id (who, id, klass, level) < 0 && !ignore_fail) {
-                    fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
-                    rc = EXECUTION_FAILURE;
-                    break;
-                }
-            } else if (print_ioprio (who, id) != EXECUTION_SUCCESS) {
-                rc = EXECUTION_FAILURE;
-                break;
-            }
-        }
+        ion_targets t = { who, class_set || data_set, klass, level, ignore_fail, pids, npid, argv, argc, bad_id };
+        int own = 0, rc;
+        /* Process 0 is ionice itself, not the shell; so is group 0 where
+           programs have groups of their own. */
+        if (t.set && (who == IOPRIO_WHO_PROCESS || (who == IOPRIO_WHO_PGRP && job_control)))
+            for (int i = 0; i < npid + argc && !own; i++)
+                own = i < npid ? !pids[i] : !strtol (argv[i - npid], NULL, 10);
+        rc = own ? bos_own_life ("ionice", ion_target_work, &t) : ion_target_work (&t);
         free (pids);
         bos_getopt_free (&g);
         return rc;
@@ -321,6 +336,8 @@ char *ionice_doc[] = {
     "    -P PGID   operate on a process group",
     "    -u UID    operate on all processes of a user",
     "    -t        ignore set failures",
+    "",
+    "PID 0 is ionice itself, which ends at once: the shell keeps its class.",
     "",
     "On a kernel without I/O priorities every process reads as none, and",
     "setting a class has no effect.",

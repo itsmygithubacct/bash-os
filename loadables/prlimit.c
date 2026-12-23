@@ -41,6 +41,7 @@
 #include "bos-gnu-help.h"
 #include "text-table.h"
 #include "child-wait.h"
+#include "own-life.h"
 
 typedef struct bpl_res {
   const char *name;
@@ -524,6 +525,26 @@ bpl_spawn (const bpl_request *selected, int nselected, char **argv, int verbose)
   return EXECUTION_FAILURE;
 }
 
+typedef struct {
+  pid_t pid;
+  const bpl_view *view;
+  const bpl_request *selected;
+  int nselected;
+} bpl_job;
+
+/* Set the limits that have a value, then show the ones that have none. */
+static int
+bpl_work (void *arg)
+{
+  const bpl_job *job = arg;
+  pid_t pid = job->pid ? job->pid : getpid ();
+  for (int i = 0; i < job->nselected; i++)
+    if (job->selected[i].spec
+        && bpl_set_one (pid, job->selected[i].res, job->selected[i].spec, job->view->verbose) != EXECUTION_SUCCESS)
+      return EXECUTION_FAILURE;
+  return bpl_show (pid, job->view, job->selected, job->nselected);
+}
+
 int
 prlimit_builtin (WORD_LIST *list)
 {
@@ -622,16 +643,14 @@ prlimit_builtin (WORD_LIST *list)
       rc = bpl_spawn (selected, nselected, g.operands, view.verbose);
       goto done;
     }
-  if (!pid && (view.json || new_values))
-    pid = getpid ();
   if (!nselected)
     for (; bpl_resources[nselected].name; nselected++)
       selected[nselected] = (bpl_request) { &bpl_resources[nselected], NULL };
-  /* Set the limits that have a value, then show the ones that have none. */
-  for (int i = 0; i < nselected; i++)
-    if (selected[i].spec && bpl_set_one (pid, selected[i].res, selected[i].spec, view.verbose) != EXECUTION_SUCCESS)
-      goto done;
-  rc = bpl_show (pid, &view, selected, nselected);
+  {
+    bpl_job job = { pid, &view, selected, nselected };
+    /* Without a process prlimit changes only itself, not the shell. */
+    rc = !pid && new_values ? bos_own_life ("prlimit", bpl_work, &job) : bpl_work (&job);
+  }
 done:
   bos_getopt_free (&g);
   return rc;
@@ -640,7 +659,7 @@ done:
 char *prlimit_doc[] = {
   "Show or set the resource limits of a process.",
   "",
-  "    prlimit [--resource RES]            (no --pid: the calling process)",
+  "    prlimit [--resource RES]            (no --pid: its own limits)",
   "    prlimit --pid PID",
   "    prlimit --pid PID --resource RES",
   "    prlimit --pid PID --resource RES SOFT[:HARD]",
@@ -650,7 +669,9 @@ char *prlimit_doc[] = {
   "    prlimit [--nofile=SOFT[:HARD]]... COMMAND [ARG...]",
   "    prlimit --help | --version",
   "",
-  "Without a process it shows its own limits, or runs COMMAND with new ones.",
+  "Without a process it shows its own limits, which are those of the shell, or",
+  "runs COMMAND with new ones. New limits without a process or COMMAND end with",
+  "prlimit: the shell keeps its own. Use --pid $$ or ulimit to change those.",
   "",
   "Options:",
   "  -p, --pid PID           the process",
