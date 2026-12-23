@@ -331,6 +331,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- The SHA-1 code of `git`, `obj`, `index` and `pack` no longer reads words from odd addresses on Intel processors.
+  The digests were right; the C standard does not allow it, and a sanitizer stopped there.
 - `ssh` no longer reports a failure when the command on the other side has ended before the last of the input reaches it. `git push` over it could end with
   128 and "Remote channel is closed" although the push was done.
 - `git stash` saves the files that a sparse checkout leaves out as they are staged. Before, it recorded them as deleted, and after `git stash pop` the next `git commit -a` deleted them.
