@@ -9,6 +9,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
 - `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
+- Commands `tic`, `captoinfo` and `infotocap`, as in ncurses 6.5: compile descriptions of terminals and translate them between terminfo and termcap, with the options, output and messages of Debian's programs.
+- `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
 
 ### Changed behaviour
 

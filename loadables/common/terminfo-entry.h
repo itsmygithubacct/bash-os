@@ -59,8 +59,9 @@ struct ti_style {
   char form;                    /* 'I', 'L' or 'C' */
   char sort;                    /* 'd', 'i', 'l', 'c', or 0 for the usual one */
   int width;                    /* 0: one line; 1: a capability per line */
-  int wrap, indent, extended, literals, unlimited, restricted, bsd, no_dots, quiet;
+  int wrap, indent, extended, literals, unlimited, restricted, bsd, no_dots, quiet, plain;
   const char *subset;
+  const char *me;               /* who speaks in messages, when not infocmp */
 };
 
 int bashos_ti_load (const char *file, int extended, struct ti_entry *e);
@@ -73,6 +74,7 @@ char *bashos_ti_escape (const char *text, int form);
 struct ti_ext *bashos_ti_ext (struct ti_entry *e, const char *name, int type, int add);
 int bashos_ti_first_name (const char *names);
 size_t bashos_ti_dirs (char ***list);
+int bashos_tic (WORD_LIST *list, const char *me, int form);
 void bashos_ti_dump (const unsigned char *data, size_t len, int how, FILE *to);
 
 static inline int

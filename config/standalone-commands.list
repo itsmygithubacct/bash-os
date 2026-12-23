@@ -165,6 +165,9 @@ fallocate
 tabs
 reset
 infocmp
+tic
+captoinfo
+infotocap
 tset
 tload
 snice

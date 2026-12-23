@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "infotocap",
+  "reference": "The same script runs with the infotocap of ncurses 6.5 of Debian.",
+  "coverage": [
+    "Terminfo entries as termcap."
+  ],
+  "exclusions": [
+    "The usage text is worded differently, and -v tells less.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "convert",
+      "kind": "parity",
+      "purpose": "Parameters, delays and characters of terminfo as termcap, and what termcap cannot say.",
+      "requires": [
+        "infotocap"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 30,
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, bce, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tcivis=\\E[?25l, clear=\\E[H\\E[J$<50>, cnorm=\\E[?25h,\n\tcr=\\r, cub=\\E[%p1%dD, cub1=^H, cud1=\\n, cuf1=\\E[C$<2>,\n\tcup=\\E[%i%p1%d;%p2%dH$<5>, cuu1=\\E[A$<2/>, ed=\\E[J$<50>,\n\tel=\\E[K$<3>, ht=^I, ind=\\n, op=\\E[39;49m, rev=\\E[7m,\n\trmacs=^O, smacs=^N, setaf=\\E[3%p1%dm, setab=\\E[4%p1%dm,\n\tsgr=\\E[0%?%p1%p6%|%t;1%;%?%p2%t;4%;%?%p1%p3%|%t;7%;m%?%p9%t^N%e^O%;,\n\tsgr0=\\E[m^O, acsc=``aaffggjjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,\n\tE3=\\E[3J, Smulx=\\E[4:%p1%dm, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, use=pa,\nE\nt infotocap a.ti; t infotocap -x a.ti; t infotocap -r a.ti; t infotocap -1 a.ti\nwhile IFS= read -r m; do echo \"== $m\"; printf \"$m\" > m; t infotocap m; t infotocap -x m; done <<'X'\ni|z z,\\n\\tcup=\\\\E[%%i%%p1%%d;%%p2%%dH,\\n\ni|z z,\\n\\tcup=%%p2%%d%%p1%%d,\\n\ni|z z,\\n\\tcup=%%p1%%2d%%p2%%3d,\\n\ni|z z,\\n\\tcup=%%p1%%c%%p2%%c,\\n\ni|z z,\\n\\tcup=%%p1%%p2%%+%%d,\\n\ni|z z,\\n\\tcup=%%?%%p1%%t%%p1%%d%%;x,\\n\ni|z z,\\n\\tel=\\\\E[K$<3*>,\\n\ni|z z,\\n\\til1=\\\\E[L$<2.5*/>,\\n\ni|z z,\\n\\thpa=^P%%p1%%c^?,\\n\ni|z z,\\n\\thpa=^P:%%p1%%d,\\n\ni|z z,\\n\\thpa=^P^?5a,\\n\ni|z z,\\n\\tkf1=^B\\\\E^?^C,\\n\ni|z z,\\n\\tel=^^^^^?,\\n\ni|z z,\\n\\tbel=\\\\,:\\\\^\\\\\\\\,\\n\ni|z z,\\n\\tsetaf=\\\\E[3%%p1%%dm,\\n\ni|z z,\\n\\tkf11=x, kf0=y, kf10=z,\\n\ni|z z,\\n\\tsgr0=\\\\E[m^O, rmacs=^O, smacs=^N,\\n\ni|z z,\\n\\tkmous=\\\\E[M, zork=5,\\n\ni|z z,\\n\\trs2=x, rs1=y, is3=z,\\n\nX\n"
+    }
+  ]
+}

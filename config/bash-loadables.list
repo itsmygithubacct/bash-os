@@ -221,6 +221,9 @@ fallocate|fallocate [OPTION]... [-o OFFSET] -l LENGTH FILE
 tabs|tabs [-0..9acdfnpsu] [-T NAME] [-V] [+mN] [LIST]
 reset|reset [-cIQqrSsVw] [-e CHAR] [-i CHAR] [-k CHAR] [-m MAP] [TERMINAL]
 infocmp|infocmp [-01cCdDeEfgGIKlLnpqrtTuUVWx] [-A DIR] [-B DIR] [-Q N] [-R SUBSET] [-s KEY] [-v N] [-w N] [TERMINAL...]
+tic|tic [-01acCDfgGIKLNqrstTUVWx] [-e NAMES] [-o DIR] [-Q[N]] [-R SUBSET] [-v[N]] [-w[N]] FILE
+captoinfo|captoinfo [-1afLNqrtTUVWx] [-e NAMES] [-w[N]] [FILE]
+infotocap|infotocap [-1aKfNqrtTUVWx] [-e NAMES] [-w[N]] FILE
 tset|tset [-cIQqrSsVw] [-e CHAR] [-i CHAR] [-k CHAR] [-m MAP] [TERMINAL]
 tload|tload [-d SECS] [-s NUM] [TTY]
 snice|snice [+PRIORITY|-PRIORITY] [OPTION]... EXPRESSION

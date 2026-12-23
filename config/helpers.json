@@ -809,6 +809,21 @@
         "tset"
       ]
     },
+    "tic": {
+      "requires": [
+        "infocmp"
+      ]
+    },
+    "captoinfo": {
+      "requires": [
+        "tic"
+      ]
+    },
+    "infotocap": {
+      "requires": [
+        "tic"
+      ]
+    },
     "pmap": {
       "requires": [
         "procstat"

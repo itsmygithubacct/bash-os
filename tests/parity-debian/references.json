@@ -3811,6 +3811,18 @@
     },
     {
       "loadables": [
+        "tic",
+        "captoinfo",
+        "infotocap"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ncurses-bin"
+      ],
+      "notes": "Sources that the cases bring along, compiled and printed; -v tells less."
+    },
+    {
+      "loadables": [
         "tabs",
         "reset",
         "tset"

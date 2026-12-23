@@ -315,7 +315,7 @@ ic_obsolete (int i)
 static int
 ic_flag_byte (const struct ti_value *v)
 {
-  return v->state == TI_SET ? 1 : v->state == TI_CANCELLED ? 0xfe : 0;
+  return v->state == TI_SET;
 }
 
 int
@@ -554,11 +554,19 @@ bashos_ti_find (const char *dir, const char *name, int extended, struct ti_entry
 
 /* ---- printing ---- */
 
-/* Is this the character that termcap's %+ adds? */
+/* Is this the character that termcap's %+ adds, or one of the two of %>? */
 static int
 ic_after_plus (const unsigned char *s, const unsigned char *p)
 {
-  return p >= s + 2 && p[-1] == '+' && p[-2] == '%';
+  return (p >= s + 2 && (p[-1] == '+' || p[-1] == '>') && p[-2] == '%')
+         || (p >= s + 3 && p[-2] == '>' && p[-3] == '%');
+}
+
+/* A backslash after an operator's percent sign, or after a caret has no second one, and a blank after a percent sign no escape. */
+static int
+ic_plain_after (const unsigned char *s, const unsigned char *p, int operator)
+{
+  return (operator && (*p == '\\' || *p == ' ')) || (*p == '\\' && p > s && p[-1] == '^');
 }
 
 /* The escapes of a source file in form I, L or C. Control characters are ^X
@@ -568,7 +576,9 @@ bashos_ti_escape (const char *text, int form)
 {
   struct ic_text t = { 0 };
   int termcap = form == 'C' || form == 'K';
-  int controls = 0, rest = 0;
+  int controls = 0, rest = 0, sign = 0;
+  /* With parameters these two count for one more in termcap. */
+  int extra = termcap && strchr (text, '%');
   const unsigned char *s = (const unsigned char *) text, *tail = s + strlen (text);
 
   while (tail > s && tail[-1] == ' ')
@@ -578,21 +588,24 @@ bashos_ti_escape (const char *text, int form)
       {
         rest += 2;
         p++;
+        sign = 0;
       }
+    else if (sign = p > s && p[-1] == '%' && !sign, ic_plain_after (s, p, sign))
+      rest += termcap && *p == '\\' ? 4 : 1;
     else if (*p == 033 || *p == '\n' || *p == '\r' || *p == '\\' || *p == '^' || (*p == ',' && !termcap)
         || *p == 0200 || (*p == ' ' && (p == s || p >= tail) && !(termcap && ic_after_plus (s, p))))
       rest += 2;
-    else if (*p > 0200 || (*p == 0177 && termcap))
+    else if (*p > 0200)
       rest += 4;
     else if (termcap && *p < ' ' && ic_after_plus (s, p))
       rest += 2;
     else if (*p < ' ' || *p == 0177)
       {
         controls++;
-        rest += isdigit (p[1]) ? 2 : 0;
+        rest += (isdigit (p[1]) && !(termcap && *p == 0177)) || (*p == 0177 && extra) ? 2 : 0;
       }
     else
-      rest++;
+      rest += *p == ':' && extra ? 2 : 1;
   int caret = controls <= 10 && rest <= 3;
   int percent = 0, operator = 0, left = 10;
   ic_add (&t, "", 0);
@@ -603,14 +616,19 @@ bashos_ti_escape (const char *text, int form)
       operator = percent;
       percent = *p == '%' && !percent;
       int in_literal = p >= s + 2 && p[-1] == '\'' && p[-2] == '%' && p[1] == '\'';
-      if (*p == 033)
+      if (form != 'L' && ic_plain_after (s, p, operator))
+        {
+          if (termcap && *p == '\\')
+            strcpy (b, "\\134");
+        }
+      else if (*p == 033)
         strcpy (b, "\\E");
       else if (*p == '\n')
         strcpy (b, "\\n");
       else if (*p == '\r')
         strcpy (b, "\\r");
       else if (*p == 0200)
-        strcpy (b, form == 'K' ? "\\200" : "\\0");
+        strcpy (b, form == 'K' || (termcap && ic_after_plus (s, p)) ? "\\200" : "\\0");
       else if (*p > 0200)
         sprintf (b, "\\%03o", *p);
       else if (*p == 0177)
@@ -634,12 +652,12 @@ bashos_ti_escape (const char *text, int form)
       else if (*p == ' ' && (p == s || p >= tail) && !in_literal
                && !(termcap && ic_after_plus (s, p)))
         strcpy (b, form == 'K' ? "\\040" : "\\s");
-      else if (*p == '^' && !operator)
+      else if (*p == '^' && !operator && !(termcap && ic_after_plus (s, p)))
         strcpy (b, termcap ? "\\136" : "\\^");
       else if (*p == ',' && !termcap)
         strcpy (b, "\\,");
       else if (*p == ':' && form != 'I')
-        strcpy (b, termcap ? "\\072" : "\\:");
+        strcpy (b, termcap && !ic_after_plus (s, p) ? "\\072" : "\\:");
       ic_adds (&t, b);
     }
   return t.s;
@@ -720,7 +738,7 @@ ic_item (struct ic_out *o, const char *text)
   if (o->col && (o->s->width == 1 || strchr (text, '\n') || o->used + n > o->s->width - (o->s->form == 'C' ? 9 : 10)))
     ic_break (o);
   /* In long form a blank at the end of the last item goes, with the comma. */
-  o->held = o->s->form == 'L' && n && text[n - 1] == ' ';
+  o->held = (o->s->form == 'L' || (o->s->plain && o->s->form == 'I')) && n && text[n - 1] == ' ';
   if (o->held)
     end = "";
   if (o->s->form == 'C')
@@ -737,16 +755,27 @@ ic_by_first (const void *a, const void *b)
   return *(const unsigned char *) a - *(const unsigned char *) b;
 }
 
-/* The line drawing pairs in order. */
+/* The line drawing pairs in order. Of two for the same line the later counts. */
 static void
 ic_sort_pairs (char *s)
 {
-  size_t n = strlen (s) / 2;
-  int sorted = 1;
-  for (size_t i = 1; i < n; i++)
-    sorted &= ic_by_first (s + 2 * i - 2, s + 2 * i) <= 0;
-  if (!sorted)
-    qsort (s, n, 2, ic_by_first);
+  size_t all = strlen (s), n = 0;
+
+  for (size_t i = 0; i + 1 < all; i += 2)
+    {
+      size_t later = i + 2;
+      while (later + 1 < all && s[later] != s[i])
+        later += 2;
+      if (later + 1 < all)
+        continue;
+      s[2 * n] = s[i];
+      s[2 * n++ + 1] = s[i + 1];
+    }
+  /* an odd one at the end stays there */
+  if (all % 2)
+    s[2 * n] = s[all - 1];
+  s[2 * n + all % 2] = '\0';
+  qsort (s, n, 2, ic_by_first);
 }
 
 /* ---- conversion to termcap ---- */
@@ -957,15 +986,65 @@ ic_only_indexed (char *s)
   return s;
 }
 
+/* What stands for a constant: %'c' or %{n}. Returns its length. */
+static int
+ic_constant (const char *s, int *value)
+{
+  int used = 0;
+  if (!strncmp (s, "%'", 2) && s[2] && s[3] == '\'')
+    {
+      *value = (unsigned char) s[2];
+      return 4;
+    }
+  return sscanf (s, "%%{%3d}%n", value, &used) == 1 && used && *value > 0 && *value < 256 ? used : 0;
+}
+
+/* The expressions that termcap has a letter for, with a parameter pushed at
+   their start. Returns the length and the letters in TO. */
+static int
+ic_termcap_letters (const char *s, char to[8])
+{
+  static const char *const forms[][2] = {
+    { "%p1%{10}%/%{16}%*%p1%{10}%m%+", "%B" }, { "%p1%p1%{2}%*%-", "%D" },
+  };
+  int low, more, a, b;
+  if (s[0] != '%' || s[1] != 'p' || !s[2])
+    return 0;
+  for (size_t i = 0; i < sizeof forms / sizeof *forms; i++)
+    {
+      size_t k = 0;
+      /* The same parameter each time, whichever it is. */
+      while (forms[i][0][k] && (s[k] == forms[i][0][k] || (k > 1 && s[k - 1] == 'p' && s[k] == s[2]) || k == 2))
+        k++;
+      if (!forms[i][0][k])
+        {
+          strcpy (to, forms[i][1]);
+          return (int) k;
+        }
+    }
+  if (strncmp (s + 3, s, 3) || strncmp (s + 6, "%?", 2))
+    return 0;
+  if (!(a = ic_constant (s + 8, &low)) || strncmp (s + 8 + a, "%>%t", 4) || !(b = ic_constant (s + 12 + a, &more))
+      || strncmp (s + 12 + a + b, "%+%;", 4))
+    return 0;
+  to[0] = '%';
+  to[1] = '>';
+  to[2] = (char) low;
+  to[3] = (char) more;
+  to[4] = '\0';
+  return 16 + a + b;
+}
+
 /* Turn the parameters into termcap's; 0 when it cannot say that. */
 static int
 ic_termcap_params (const char *s, struct ic_text *t, int bsd)
 {
-  int seen = 0;
+  int seen = 0, changed = 0;
 
   while (*s)
     {
       int p = 0, wide = 0, used = 0;
+      char letters[8];
       if (*s != '%')
         {
           ic_add (t, s++, 1);
@@ -985,11 +1064,28 @@ ic_termcap_params (const char *s, struct ic_text *t, int bsd)
           if (!seen && p == 2)
             ic_adds (t, "%r");
           seen = 1;
+          if ((used = ic_termcap_letters (s, letters)))
+            {
+              ic_adds (t, letters);
+              s += used;
+              continue;
+            }
           s += 3;
+          /* %n and %m hold for all parameters, and are said once. */
+          if (!strncmp (s, "%{96}%^", 7) || !strncmp (s, "%{127}%^", 8) || !strncmp (s, "%'`'%^", 6))
+            {
+              int with = s[2] == '1' ? 'm' : 'n';
+              if (changed && changed != with)
+                return 0;
+              if (!changed)
+                ic_adds (t, with == 'm' ? "%m" : "%n");
+              changed = with;
+              s += s[1] == '\'' ? 6 : with == 'm' ? 8 : 7;
+            }
           if (*s != '%')
             continue;
           /* The next operator may take it right away. */
-          if (s[1] == 'p')
+          if (s[1] == 'p' || s[1] == '%')
             continue;
         }
       const char *q = s + 1;
@@ -1022,19 +1118,17 @@ ic_termcap_params (const char *s, struct ic_text *t, int bsd)
         }
       else if (s[1] == '\'' || s[1] == '{')
         {
-          int ch = s[1] == '\'' ? (unsigned char) s[2] : atoi (s + 2);
-          const char *end = s[1] == '\'' ? (s[2] && s[3] == '\'' ? s + 4 : NULL) : strchr (s, '}');
-          if (s[1] == '{' && end)
-            end++;
-          if (!end || ch <= 0 || ch > 255 || strncmp (end, "%+%c", 4))
+          int ch, n = ic_constant (s, &ch);
+          if (!n || strncmp (s + n, "%+%c", 4))
             return 0;
+          const char *end = s + n;
           char c = (char) ch;
           ic_adds (t, "%+");
           ic_add (t, &c, 1);
           s = end + 4;
           continue;
         }
-      else if (isalpha ((unsigned char) s[1]) && !strchr ("aeglmotuxAOPSX", s[1]))
+      else if (isalpha ((unsigned char) s[1]) && !strchr ("aeglmostuxAOPSX", s[1]))
         {
           ic_add (t, s, 2);
           used = 2;
@@ -1247,12 +1341,13 @@ ic_has_params (int number)
 {
   static const char *const names[] = {
     "birep", "chr", "cpi", "csnm", "csr", "cub", "cud", "cuf", "cup", "cuu", "cvr", "cwin",
-    "dch", "defbi", "defc", "dial", "dispc", "dl", "ech", "hpa", "ich", "il", "indn", "initc",
+    "dch", "defc", "dial", "dispc", "dl", "ech", "hpa", "ich", "il", "indn", "initc",
     "initp", "lpi", "mc5p", "mrcup", "pfkey", "pfloc", "pfx", "pfxl", "pln", "qdial", "rep",
     "rin", "scp", "scs", "scsd", "setab", "setaf", "setb", "setcolor", "setf", "sgr", "sgr1",
     "slength", "slines", "smgbp", "smglp", "smglr", "smgrp", "smgtb", "smgtp", "tsl", "u6",
-    "vpa", "wind", "wingo", "mvpa", "mhpa", "mcub", "mcud", "mcuf", "mcuu", "u0", "u1", "u2",
-    "u3", "u4", "u5", "u7", "u8", "u9"
+    "vpa", "wind", "wingo", "mvpa", "u0", "u1", "u2",
+    "u3", "u4", "u5", "u7", "u8", "u9",
+    "colornm", "getm", "kHLP", "kHOM", "kIC", "kLFT", "rcsd", "sclk"
   };
   if (number < 0)
     return 1;
@@ -1264,7 +1359,7 @@ ic_has_params (int number)
 
 /* NAME=VALUE as it is shown, or NULL when it is left out. */
 static char *
-ic_capability (const struct ti_entry *e, const struct ic_key *k, const struct ti_style *s)
+ic_capability (const struct ic_key *k, const struct ti_style *s)
 {
   struct ic_text t = { 0 };
   char number[24];
@@ -1320,7 +1415,7 @@ ic_capability (const struct ti_entry *e, const struct ic_key *k, const struct ti
           free (d.s);
           free (copy);
         }
-      shown = bashos_ti_escape (text, form == 'C' && s->bsd ? 'K' : form);
+      shown = bashos_ti_escape (text, form == 'C' && s->bsd ? 'K' : form == 'I' && s->plain ? 'L' : form);
       if (s->indent && s->form != 'C' && k->type == TI_STR)
         {
           more = ic_indented (shown);
@@ -1372,7 +1467,7 @@ ic_print_body (const struct ti_entry *e, const struct ti_style *s, FILE *to)
       struct ic_key *key = ic_keys (e, s, k, &n);
       for (size_t i = 0, begun = 0; i < n; i++)
         {
-          char *text = ic_capability (e, &key[i], s);
+          char *text = ic_capability (&key[i], s);
           if (!text)
             continue;
           fputs (next, to);
@@ -1476,19 +1571,23 @@ bashos_ti_print (const struct ti_entry *e, const struct ti_style *style, FILE *t
           *i2 = c.v[TI_IS3];
           c.v[TI_IS3].state = TI_ABSENT;
         }
-      if (rs->state == TI_ABSENT && c.v[TI_RS1].state != TI_SET && c.v[TI_RS3].state != TI_SET && c.v[TI_RS2].state == TI_SET)
+      if (rs->state != TI_SET && c.v[TI_RS1].state != TI_SET && c.v[TI_RS3].state != TI_SET && c.v[TI_RS2].state == TI_SET)
         {
           *rs = c.v[TI_RS2];
           c.v[TI_RS2].state = TI_ABSENT;
         }
+      /* What only repeats the reset string is left out. */
+      static const int repeat[] = { TI_RS2, TI_IS3 };
+      for (size_t i = 0; i < 2; i++)
+        if (rs->state == TI_SET && c.v[repeat[i]].state == TI_SET && !strcmp (rs->str, c.v[repeat[i]].str))
+          c.v[repeat[i]].state = TI_ABSENT;
       if ((c.v[TI_ICH1].state == TI_SET || c.v[TI_ICH].state == TI_SET) && c.v[TI_SMIR].state == TI_ABSENT)
         {
           c.v[TI_SMIR] = (struct ti_value) { TI_SET, 0, empty };
           if (c.v[TI_RMIR].state == TI_ABSENT)
             c.v[TI_RMIR] = c.v[TI_SMIR];
         }
-      if (c.v[TI_NEL].state == TI_SET && !strcmp (c.v[TI_NEL].str, "\n"))
-        c.v[TI_OTNL].state = TI_SET;
+      c.v[TI_OTNL].state = c.v[TI_NEL].state == TI_SET && !strcmp (c.v[TI_NEL].str, "\n") ? TI_SET : TI_ABSENT;
       if (c.v[TI_OTUG].state == TI_ABSENT && c.v[TI_SMUL].state == TI_SET)
         c.v[TI_OTUG] = c.v[TI_XMC];
       if (c.v[TI_SGR0].state == TI_SET)
@@ -1568,8 +1667,9 @@ bashos_ti_print (const struct ti_entry *e, const struct ti_style *style, FILE *t
       if (n > 1023)
         {
           fprintf (to, "# WARNING: this entry, %zu bytes long, may core-dump older termcap libraries!\n", n);
-          fflush (to);
-          fprintf (stderr, "infocmp: %.*s entry is %zu bytes long\n", bashos_ti_first_name (e->names), e->names, n);
+          if (!s.me)
+            fflush (to);
+          fprintf (stderr, "%s: %.*s entry is %zu bytes long\n", s.me ? s.me : "infocmp", bashos_ti_first_name (e->names), e->names, n);
         }
     }
   fputs (text, to);
