@@ -44,11 +44,17 @@ bos_owns_process (void)
 static void
 bos_prepare_child (void)
 {
+    /* Without a job of its own ("builtin nice CMD") the child is in the
+       process group of a shell at a prompt, which waits for it and could not
+       take the terminal back after ^Z. */
+    int with_shell = interactive_shell && job_control && getpgrp () == shell_pgrp;
     interactive = interactive_shell = login_shell = 0;
     function_trace_mode = error_trace_mode = 0;
     reset_terminating_signals ();
     restore_original_signals ();
     without_job_control ();
+    if (with_shell)
+        signal (SIGTSTP, SIG_IGN);
     clear_unwind_protect_list (0);
     subshell_environment |= SUBSHELL_FORK;
     subshell_level++;

@@ -1747,10 +1747,6 @@ ms_main (int argc, char **argv)
         sigaction (SIGHUP, NULL, &was);
         if (was.sa_handler != SIG_IGN)
             sigaction (SIGHUP, &sa, NULL);
-        /* A shell in the same process group waits for this process and could
-           not take the terminal back after ^Z. */
-        if (getpgid (getppid ()) == getpgrp ())
-            signal (SIGTSTP, SIG_IGN);
     }
     const char *sender = from ? from : ms_value ("from");
     const char *reply = bos_exported ("REPLYTO");

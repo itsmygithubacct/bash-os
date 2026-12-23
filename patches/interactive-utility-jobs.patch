@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,70 @@
+@@ -4915,6 +4915,95 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -29,6 +29,30 @@
 +          else if (interactive_shell || (cmdflags & CMD_NO_FORK))
 +            for (int i = 0; bashos_tty_utilities[i]; i++)
 +              if (STREQ (n, bashos_tty_utilities[i])) { bashos_util = bashos_tty_utilities[i]; break; }
++          /* At a prompt every builtin that stands in for a program is a job
++             of its own, as the program would be. In the shell's process
++             group it could be stopped, or wait for a stopped command, with
++             nobody left to take the terminal back. */
++          if (interactive_shell && bashos_ps == 0)
++            {
++              /* programs too, though they also have verbs of bash-os */
++              static const char *const others[] = {
++                "mail", "git", "uv", "lpr", "acme", "payload", "sftp-server", NULL };
++              /* These only calculate or tell something: no time to stop. */
++              static const char *const quick[] = {
++                "basename", "dirname", "expr", "pathchk", "uname", "nproc", "tty",
++                "logname", "whoami", "hostid", "printenv", "getconf", NULL };
++              int here = bashos_sets_variable (words);
++              for (int i = 0; quick[i] && here == 0; i++)
++                here = STREQ (n, quick[i]);
++              if (here)
++                bashos_util = NULL;
++              else if (bashos_standalone_command (n))
++                bashos_util = n;
++              else
++                for (int i = 0; others[i]; i++)
++                  if (STREQ (n, others[i])) { bashos_util = others[i]; break; }
++            }
 +        }
 +      /* "bash -c UTILITY": the shell becomes the utility, as an exec would. */
 +      if (bashos_util && ((!interactive_shell && (cmdflags & CMD_NO_FORK)) ||
@@ -63,7 +87,8 @@
 +            extern int prctl (int, ...);
 +            prctl (15 /* PR_SET_NAME */, this_command_name, 0, 0, 0);
 +          }
-+          set_signal_handler (SIGTSTP, SIG_DFL);
++          extern void bashos_job_signals (void);
++          bashos_job_signals ();
 +          set_signal_handler (SIGTTIN, SIG_DFL);
 +          set_signal_handler (SIGTTOU, SIG_DFL);
 +        }
@@ -71,12 +96,68 @@
        if (already_forked)
  	{
  	  /* The builtin runs in this process. Release the parent before
-@@ -5774,6 +5825,9 @@
+@@ -5774,6 +5825,65 @@
     VAR points at the body of a function to execute.  WORDS is the arguments
     to the command, REDIRECTS specifies redirections to perform before the
     command is executed. */
 +/* Set in a utility forked for job control: the interrupt key kills it. */
 +int bashos_util_child;
++
++/* A program puts its terminal modes back when it goes on after a stop. A
++   utility that reads with the line editor of the shell, or that switched the
++   echo off, cannot know that it was stopped: do it for all of them here. */
++#include <termios.h>
++extern int shell_tty;
++
++static struct termios bashos_job_modes;
++static volatile sig_atomic_t bashos_job_modes_kept;
++
++static void
++bashos_job_stop (int sig)
++{
++  int e = errno;
++  struct sigaction def, mine;
++  sigset_t set;
++
++  if (tcgetpgrp (shell_tty) == getpgrp ())
++    bashos_job_modes_kept = tcgetattr (shell_tty, &bashos_job_modes) == 0;
++  memset (&def, 0, sizeof def);
++  def.sa_handler = SIG_DFL;
++  sigaction (sig, &def, &mine);
++  raise (sig);
++  sigemptyset (&set);
++  sigaddset (&set, sig);
++  sigprocmask (SIG_UNBLOCK, &set, (sigset_t *)NULL);	/* stops here */
++  sigaction (sig, &mine, (struct sigaction *)NULL);
++  errno = e;
++}
++
++static void
++bashos_job_go_on (int sig)
++{
++  int e = errno;
++
++  if (bashos_job_modes_kept && tcgetpgrp (shell_tty) == getpgrp ())
++    {
++      tcsetattr (shell_tty, TCSANOW, &bashos_job_modes);
++      bashos_job_modes_kept = 0;
++    }
++  errno = e;
++}
++
++void
++bashos_job_signals (void)
++{
++  struct sigaction act;
++
++  memset (&act, 0, sizeof act);
++  sigemptyset (&act.sa_mask);
++  act.sa_flags = SA_RESTART;
++  act.sa_handler = bashos_job_stop;
++  sigaction (SIGTSTP, &act, (struct sigaction *)NULL);
++  act.sa_handler = bashos_job_go_on;
++  sigaction (SIGCONT, &act, (struct sigaction *)NULL);
++}
 +
  static void
  execute_subshell_builtin_or_function (WORD_LIST *words, REDIRECT *redirects,

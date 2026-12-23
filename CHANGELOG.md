@@ -292,6 +292,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `curl` asks for the password when `-u` or `-U` names only a user.
 - `curl --location-trusted` with `-H Host:` no longer sends that header, or the cookies of its name, to other hosts.
 - `curl` refuses an empty value, as from an unset variable, for the 64 options that need one, such as `-o` and `--cacert`.
+- Ctrl-Z at a prompt stops every builtin that stands in for a program, as it stops the program: the terminal comes back, and `fg`, `bg` and Ctrl-C work. Before, about 60 commands (`find`, `cp`, `make`, `nc`, `env`, `mail` and others) could leave the terminal hanging. `top`, `ncdu`, `slabtop` and `vi` stop too.
 - `realpath -a` and `ssh connect -h` set their variable also while a limit of `ulimit` is in force.
 - `tar` reads compressed archives with `gzip`, `bzip2`, `xz` or `zstd` in a process of its own, as GNU tar does: damaged data gives the messages of these commands and `Child returned status 1`, and what came before the damage is still listed or extracted. An archive that ends inside a member gives GNU's messages for files and pipes.
 - `sh -c` runs its last command as a child, as dash does; it replaced the shell before, so `$$` could name another program.
