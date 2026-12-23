@@ -1288,7 +1288,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             exists = 0;
         }
     }
-    if (exists && c->attr_only && !c->force && !earlier && (as == CP_AS_SYMLINK || as == CP_AS_SPECIAL)) {
+    if (exists && c->attr_only && !earlier && ((as == CP_AS_SYMLINK && !c->force) || as == CP_AS_SPECIAL)) {
         /* only attributes were asked for: what is there stays */
         cp_verbose (c, src, dst);
         cp_err (EEXIST, as == CP_AS_SYMLINK ? "cannot create symbolic link %s"
