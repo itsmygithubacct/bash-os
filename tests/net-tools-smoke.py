@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""ifconfig, route, arp, netstat, nstat and bridge.
+"""ifconfig, route, arp, netstat, nstat, rtacct, lnstat, rtstat, ctstat and bridge.
 
 Every scenario runs twice, with Debian's programs and with bash-os, each time
 as root of a private user, network and mount namespace with virtual devices of
@@ -115,6 +115,39 @@ bump () { sed -i 's/ 5555 / 5655 /; s/^Udp: 1000 /Udp: 3500 /' snmp; sed -i 's/7
 t nstat; t nstat; bump; t nstat; for a in -z -a -az -s -as -r -n -rn -j -aj -ajp '-t 5' '-t x' '-d x' -V -x --bogus '-a Udp*' '-a ip*' '-a IpInReceives' '-aj nosuch' '-az *Err?rs' '--zeros --ignore Tcp*' '--json --pretty --ignore Udp*'; do set -f; t nstat $a; set +f; done
 for w in '#kernel\\nIpInReceives 5000 0.5\\n' 'garbage\\n' 'IpInReceives 5000\\n' 'IpInReceives x y\\n' 'IpInReceives 9999 0.0\\n' 'Other 5 0\\nIpInReceives 5000 0\\n' ''; do printf "$w" > h; t nstat; done
 rm h; ln -s nowhere h; t nstat; rm h; mkdir h; t nstat; rmdir h; NSTAT_HISTORY=/nosuch/x t nstat; printf 'Ip: A B\\n' > snmp; t nstat -a; PROC_NET_SNMP=/nosuch t nstat -a"""),
+    "lnstat": ("lnstat", """
+mount -t tmpfs t /proc; mkdir -p /proc/net/stat
+printf 'entries  allocs destroys\\n0000000a 00000001 00000002\\n0000000a 00000003 00000004\\n' > /proc/net/stat/arp_cache
+printf 'entries in_hit averyverylongcolumnname x\\n00000005 000000ff 00000001 ffffffff\\n00000005 00000001 00000001 ffffffff\\n' > /proc/net/stat/rt_cache
+for a in "-d" "-c 1" "-c 1 -f arp_cache" "-c 1 -f rt_cache -f arp_cache" "-c 1 -f nosuch" "-d -f nosuch" "-d -f rt_cache" "-c 1 -f arp_cache -f nosuch" "-c 1 -f arp_cache -s 0" "-c 1 -f arp_cache -s 5" "-c 1 -f arp_cache -s x" "-c 0 -f arp_cache" "-c x -f arp_cache" "-c 1 -i x -f arp_cache" "-c 1 -k entries" "-c 1 -k arp_cache:entries,rt_cache:in_hit,arp_cache:destroys" "-c 1 -k nosuch" "-c 1 -k entries,nosuch" "-c 1 -k nosuch:entries" "-c 1 -k arp_cache:nosuch" "-c 1 -k ''" "-c 1 -k ,entries" "-c 1 -k entries,,allocs" "-c 1 -k entries -k allocs" "-c 1 -k entries,entries" "-c 1 -f rt_cache -k entries,allocs" "-c 1 -f rt_cache -k arp_cache:allocs" "-c 1 -f rt_cache -k entries -w 4" "-c 1 -f rt_cache -w 4,5,6,20" "-c 1 -f rt_cache -w 4,5" "-c 1 -f rt_cache -w 0" "-c 1 -f rt_cache -w 1" "-c 1 -f rt_cache -w 2,,12" "-c 1 -f rt_cache -w x" "-c 1 -f rt_cache -w 30" "-c 1 -f rt_cache -w ''" "--dump --file arp_cache" "--count 1 --file=arp_cache --subject 0 --width 5" "--count 1 --keys entries --interval 1" "-c 1 -f uneven" "-c 1 -f headonly" "-c 1 -f one" "-c 1 -f small" "-c 1 -f /proc/net/stat/small" "-c 1 -f ../stat/small" "-c 1 -f ''" "--bogus" "-x" "-c" "-c 1 operand" "-c 1 -f small operand" "-c 1 -s -f small" "-c -1 -i 1 -f small" "-f small" "-c 1 -k 'entries allocs'" "-c 1 -k rt_cache:x -w 3" "-c 1 -k averyverylongcolumnname -w 3" "-c 1 -k x,averyverylongcolumnname -w 3" "-c 1 -i -1 -k allocs" "-c 0x1 -k allocs" "-c 1 -f rt_cache -w 1,2,3,4,5,6,7" "-c 1 -w 1,2,3,4,5,6,7,8" "-c 1 -f arp" "-c 1 -f arp_cache,rt_cache" "-c 1 -f arp_cache -f arp_cache" "-c 1 -s 1 -k allocs" "-c 1 -s 3 -k allocs" "-c 1 -s -1 -k allocs" "-c 1 -w 21 -k allocs" "-c 1 -w 20 -k allocs" "-c 1 -w '3 4' -k allocs,destroys" "-dc 1" "-d -k entries" "-d -k nosuch" "-dV" "--key allocs --count=1" "-c 010 -k allocs" "-c 1 -w 5, -k entries,allocs" "-c 1 -w , -k entries,allocs" "-c 1 -w 5,x -k entries,allocs,destroys" "-c 1 -f odd" "-c 1 -i 1x -k allocs" "-c 1 -s 0x1 -k allocs" "-c 1x -k allocs" '-c 2 -i 1 -f arp_cache' '-j -c 1 -f arp_cache'; do eval "t lnstat $a"; done"""),
+    "rtstat": ("rtstat", """
+mount -t tmpfs t /proc; mkdir -p /proc/net/stat
+printf 'entries  allocs destroys\\n0000000a 00000001 00000002\\n0000000a 00000003 00000004\\n' > /proc/net/stat/arp_cache
+printf 'entries in_hit averyverylongcolumnname x\\n00000005 000000ff 00000001 ffffffff\\n00000005 00000001 00000001 ffffffff\\n' > /proc/net/stat/rt_cache
+for a in "-c 1" "-c 1 -k entries" "-c 1 -f arp_cache" "-c 1 -f nosuch" "-d" "-c 1 -k in_hit -w 9" "-c 1 -s 0" "-c 1 -k nosuch" "-j -c 1" "-c 1 -k ''" "-c 1 -f arp_cache -k allocs"; do eval "t rtstat $a"; done"""),
+    "ctstat": ("ctstat", """
+mount -t tmpfs t /proc; mkdir -p /proc/net/stat
+printf 'entries  allocs destroys\\n0000000a 00000001 00000002\\n0000000a 00000003 00000004\\n' > /proc/net/stat/arp_cache
+printf 'entries in_hit averyverylongcolumnname x\\n00000005 000000ff 00000001 ffffffff\\n00000005 00000001 00000001 ffffffff\\n' > /proc/net/stat/ip_conntrack
+for a in "-c 1" "-c 1 -k entries" "-c 1 -f arp_cache" "-c 1 -f nosuch" "-d" "-c 1 -k in_hit -w 9" "-c 1 -s 0" "-c 1 -k nosuch" "-j -c 1" "-c 1 -k ''" "-c 1 -f arp_cache -k allocs"; do eval "t ctstat $a"; done"""),
+    "rtacct": ("rtacct", """
+mount -t tmpfs t /proc; mkdir -p /proc/net; echo 1000.5 9 > /proc/uptime; export RTACCT_HISTORY=/tmp/h
+mk () { python3 - "$@" <<'END'
+import struct, sys
+r = {}
+for a in sys.argv[1:]:
+    k, v = a.split('='); r[int(k)] = [int(x) for x in v.split(',')]
+open('/proc/net/rt_acct', 'wb').write(b''.join(struct.pack('=4I', *r.get(i, [0] * 4)) for i in range(256)))
+END
+}
+chg () { [ -f h ] && { stat -c 'h: %s %a' h; tail -c +4097 h | cksum; }; }
+mk 0=100,2,300,4 1=1,2,3,4 5=5000,60,7000000,8000 200=4000000000,1,2,3; t rtacct; t rtacct; mk 0=1100,12,1300,14 5=6000,70,8000000,9000 200=4000000001,1,2,3
+for a in -s "" -a -n -r "-a 5" "-a 0 5 200" "-a 5 0" "-a local" "-a unknown" "-a 256" "-a x" "-a 0x5" "-a ''" "-z 7" "-a cosmos" -d "-d x" "-t x" "-t 0" "-d 0" "-t 5 5" "-rn" "-as 1" --bogus "-n --x" "-- 5" "5 -a"; do eval "t rtacct $a"; done
+printf '5 five\\n0x6 averylongrealmname\\n7 7seven\\n300 big\\n1 one\\n' > r; mount --bind r /usr/share/iproute2/rt_realms
+mk 0=1,1,1,1 5=1,1,1,1 6=1,2,3,4 7=1,1,1,1 9=1048575,1048576,1048577,1073741823 10=1073741824,1073741825,1024,2047; t rtacct -a; t rtacct -a five 0 6 7seven; t rtacct -a big; t rtacct -a 05; t rtacct -a 5x
+for a in "" -a "-a 5" 5 -n -an "-n 5" -ra "-z 5" "-az 5 6" "-r 5" "-as 5" "-s 0 6"; do
+  rm -f h; mk 0=9,9,9,9 5=7,7,7,7 6=4,0,0,0 200=4,4,4,4; t rtacct -n; mk 0=10,9,8,9 6=0,1,0,0 7=1,1,1,1; t rtacct $a; t rtacct; done
+rm -f h; ln -s nowhere h; t rtacct; rm h; mkdir h; t rtacct; rmdir h; RTACCT_HISTORY=/nosuch/x t rtacct; rm -f /proc/net/rt_acct; t rtacct -a; : > /proc/net/rt_acct; t rtacct -a"""),
     "bridge": ("bridge", """
 b; dump > old
 for o in '' -d -s '-d -s' -j '-j -d' '-j -p' -o -c; do for a in link 'link show dev p1' 'vlan' 'vlan show dev p2' 'vlan show vid 1' 'vlan tunnelshow' 'vlan global show dev br1' 'fdb show dev vx0' 'fdb show brport p1' vni mst; do
@@ -150,6 +183,10 @@ def run(folder, side, name):
                      (r"\d+ bytes \d+ packets", "N"), (r'"([rt]x_\w+)": ?\d+', r'"\1":N'), (r"(?<=used )\d+/\d+", "N"), (r"mcast_startup_query_interval \d+", ""),
                      (r"(?<=unspec )[-0-9A-F]+", "A")):
         text = re.sub(what, by, text)
+    if name in ("lnstat", "rtstat", "ctstat"):
+        # Debian's help begins with the version, and is no more than that after -V.
+        text = re.sub(r"(?m)^2: \w+ Version [\d.]+\n2: Copyright.*\n(?:2: .*\n)*", "2: USAGE\n", text)
+        text = re.sub(r"(?m)^(## .* -d?V\n(?:.*\n)*?2: )(?:USAGE|\w+ Version [\d.]+)$", r"\1VERSION", text)
     if name == "netstat":
         text = re.sub(r"(?m)^2: usage:.*\n(?:2: .*\n)*", "2: USAGE\n", text)
         text = re.sub(r"(?m)^usage:.*\n(?:(?!## |2: ).*\n)*", "USAGE\n", text)
@@ -189,7 +226,9 @@ def main():
             if "status 0" not in want and ("unshare:" in want or "net-tools-smoke:" in want):
                 print(f"SKIP {name}: {want.strip().splitlines()[-1]}")
                 continue
-            good = want == have and want.count("status 0") > 9
+            good = want == have and want.count("\nstatus ") > 9
+            # Those of lnstat end with 1 in any case; the others must also have done something.
+            good = good and (name in ("lnstat", "rtstat", "ctstat") or want.count("status 0") > 9)
             failed += not good
             print("ok" if good else "FAIL", name, f"({want.count(chr(10) + 'status ')} commands)")
             if not good:

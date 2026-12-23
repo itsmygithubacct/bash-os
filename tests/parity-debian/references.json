@@ -3713,7 +3713,11 @@
     },
     {
       "loadables": [
-        "nstat"
+        "nstat",
+        "rtacct",
+        "lnstat",
+        "rtstat",
+        "ctstat"
       ],
       "kind": "cli",
       "packages": [

@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 609 commands. See the
+The `full` profile grows from 571 to 613 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 38 new names.
+smaller builds include each of the 42 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -42,6 +42,8 @@ smaller builds include each of the 38 new names.
 - `zdump` prints time zone data and `pldd` lists the shared objects of a
   process, as in glibc 2.41. `runlevel` prints the previous and current
   runlevel. `gmake` and `pico` are names for `make` and `nano`.
+- `lnstat`, `rtstat` and `ctstat` show the counters of the kernel's network
+  caches, and `rtacct` the traffic of each routing realm, as in iproute2 6.15.
 
 ### Fixed
 

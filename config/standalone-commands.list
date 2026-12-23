@@ -100,6 +100,10 @@ ifconfig
 route
 arp
 nstat
+rtacct
+lnstat
+rtstat
+ctstat
 bridge
 sg
 newgrp

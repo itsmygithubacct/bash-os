@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "loadable": "lnstat",
+  "reference": "The same script runs with the lnstat of the package iproute2 6.15 of Debian 13.",
+  "coverage": [
+    "The columns of a table, chosen columns, headings, widths and JSON on the tables of the kernel.",
+    "Wrong keys and files."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Made-up tables, widths, files with several names and all options are compared in tests/net-tools-smoke.py, in a mount namespace.",
+    "Debian's lnstat ends with SIGFPE at an interval of 0; here it is an error.",
+    "Numbers that change from call to call are not compared."
+  ],
+  "cases": [
+    {
+      "id": "tables",
+      "kind": "parity",
+      "purpose": "The columns that a table has, chosen ones in their widths and headings, and JSON; numbers are hidden.",
+      "requires": [
+        "lnstat",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e; echo \"status $?\"; cat .o; sed \"/^Usage:/,\\$d; /^[a-z]* Version/,\\$d; s/^/2: /\" .e; }\nn () { \"$@\" | sed \"s/ *[0-9][0-9]*|/N|/g; s/:[0-9][0-9]*/:N/g\"; }\nt lnstat -d -f arp_cache; t lnstat --dump --file=rt_cache\nfor a in \"-c 1\" \"-c 1 -s 0\" \"-c 1 -s 1 -w 12\" \"-c 1 -w 3,,20\" \"--count 1 --keys entries,lookups\" \"-c 1 -k arp_cache:entries\" \"-j -c 1\" \"-d -j -c 1\"; do t n lnstat -f arp_cache $a; done\nrm -f .o .e\n"
+    },
+    {
+      "id": "refused",
+      "kind": "parity",
+      "purpose": "Unknown keys, files that are not there, and the version.",
+      "requires": [
+        "lnstat",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e; echo \"status $?\"; cat .o; sed \"/^Usage:/,\\$d; /^[a-z]* Version/,\\$d; s/^/2: /\" .e; }\nt lnstat -c 1 -f arp_cache -k nosuch; t lnstat -c 1 -k nosuch:entries; t lnstat -d -f nosuch; t lnstat -c 1 -f nosuch; t lnstat --bogus; t lnstat -c\nrm -f .o .e\n"
+    }
+  ]
+}

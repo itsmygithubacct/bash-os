@@ -27,9 +27,9 @@ Three uses drive it:
 
 ## Build
 
-The `full` profile in the 0.1.12 source tree adds **609 builtins** to Bash.
+The `full` profile in the 0.1.12 source tree adds **613 builtins** to Bash.
 The [profile guide](docs/build-profiles.md#commands-added-in-0112) lists the
-38 names added since 0.1.11, including `getfattr`, `modprobe`, `nm` and
+42 names added since 0.1.11, including `getfattr`, `modprobe`, `nm` and
 `sensible-editor`. See the [changelog](CHANGELOG.md) for the change to
 `less` when reading a named pipe or device.
 

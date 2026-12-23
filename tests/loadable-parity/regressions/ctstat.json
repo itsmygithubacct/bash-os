@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "ctstat",
+  "reference": "The same script runs with the ctstat of the package iproute2 6.15 of Debian 13.",
+  "coverage": [
+    "The file ip_conntrack, which only old kernels have."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Made-up tables, widths, files with several names and all options are compared in tests/net-tools-smoke.py, in a mount namespace."
+  ],
+  "cases": [
+    {
+      "id": "its-file",
+      "kind": "parity",
+      "purpose": "Without its file ctstat has nothing to show, but for what -f names.",
+      "requires": [
+        "ctstat",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e; echo \"status $?\"; cat .o; sed \"/^Usage:/,\\$d; /^[a-z]* Version/,\\$d; s/^/2: /\" .e; }\nt ctstat -d; t ctstat -c 1; t ctstat -c 1 -k entries; t ctstat -d -f arp_cache; t ctstat --bogus\nrm -f .o .e\n"
+    }
+  ]
+}

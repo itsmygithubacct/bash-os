@@ -16,24 +16,12 @@
 
 #include "loadables.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <fnmatch.h>
-#include <math.h>
-#include <poll.h>
-#include <signal.h>
-#include <stddef.h>
-#include <sys/file.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <time.h>
-#include <unistd.h>
 
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
+#include "sampler.h"
 
 struct ns_counter {
     char *name;
@@ -51,23 +39,6 @@ struct ns_table {
 
 static int ns_json, ns_pretty, ns_zeros;
 
-static void ns_end (int) __attribute__ ((noreturn));
-static void
-ns_end (int status)
-{
-    if (fflush (stdout) && !status)
-        status = 1;
-    _exit (status);
-}
-
-static void ns_fail (const char *) __attribute__ ((noreturn));
-static void
-ns_fail (const char *what)
-{
-    fprintf (stderr, "nstat: %s: %s\n", what, strerror (errno));
-    ns_end (255);
-}
-
 /* ---- reading ---- */
 
 /* A line that cannot be read. The number is the one Debian's nstat shows. */
@@ -76,7 +47,7 @@ static void
 ns_damaged (int place)
 {
     fprintf (stderr, "nstat.c:%d: error parsing history file\n", place);
-    ns_end (254);
+    sa_end (254);
 }
 
 static void
@@ -168,13 +139,6 @@ ns_read_pairs (struct ns_table *t, FILE *f)
     free (numbers);
 }
 
-static const char *
-ns_setting (const char *name)
-{
-    SHELL_VAR *v = find_variable (name);
-    return v && exported_p (v) && !array_p (v) && !assoc_p (v) ? value_cell (v) : NULL;
-}
-
 static void
 ns_read_kernel (struct ns_table *t)
 {
@@ -182,11 +146,11 @@ ns_read_kernel (struct ns_table *t)
         { "PROC_NET_SCTP_SNMP", "sctp/snmp", 0 }, { "PROC_NET_SNMP", "snmp", 1 },
         { "PROC_NET_SNMP6", "snmp6", 0 }, { "PROC_NET_NETSTAT", "netstat", 1 },
     };
-    const char *root = ns_setting ("PROC_ROOT");
+    const char *root = sa_setting ("PROC_ROOT");
     if (!root || !*root)
         root = "/proc";
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
-        const char *own = ns_setting (files[i].variable);
+        const char *own = sa_setting (files[i].variable);
         char *path = xmalloc (strlen (root) + 32);
         sprintf (path, "%s/net/%s", root, files[i].path);
         FILE *f = fopen (own && *own ? own : path, "re");
@@ -258,31 +222,12 @@ ns_write (FILE *f, const struct ns_table *t, char **patterns, int n)
 
 /* ---- the process that takes samples ---- */
 
-static socklen_t
-ns_address (struct sockaddr_un *a)
-{
-    memset (a, 0, sizeof *a);
-    a->sun_family = AF_UNIX;
-    int n = sprintf (a->sun_path + 1, "nstat%d", (int) getuid ());
-    return (socklen_t) (offsetof (struct sockaddr_un, sun_path) + 1 + (size_t) n);
-}
-
-static long long
-ns_now (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
-/* A new sample after MS milliseconds; a rate loses nine tenths of its old
-   value in CONSTANT seconds. */
+/* A new sample after MS milliseconds; WEIGHT is that of the new rate. */
 static void
-ns_sample (struct ns_table *t, long long ms, int constant)
+ns_sample (void *table, long long ms, double weight)
 {
-    struct ns_table now = { .n = 0 };
+    struct ns_table *t = table, now = { .n = 0 };
     size_t next = 0;
-    double weight = 1 - exp (-M_LN10 * (double) ms / 1000 / constant);
     ns_read_kernel (&now);
     for (size_t i = 0; i < t->n; i++) {
         struct ns_counter *c = &t->rows[i];
@@ -301,104 +246,13 @@ ns_sample (struct ns_table *t, long long ms, int constant)
     free (now.rows);
 }
 
-static void ns_serve (int, int, int) __attribute__ ((noreturn));
 static void
-ns_serve (int s, int interval, int constant)
+ns_send (void *table, FILE *f)
 {
-    struct ns_table t = { .n = 0 };
-    ns_read_kernel (&t);
-    pid_t pid = fork ();
-    if (pid < 0)
-        ns_fail ("daemon");
-    if (pid)
-        ns_end (0);
-    setsid ();
-    prctl (PR_SET_NAME, "nstat");
-    int null = open ("/dev/null", O_RDWR | O_CLOEXEC);
-    if (chdir ("/") < 0 || null < 0)
-        _exit (1);
-    for (int fd = 0; fd < 3; fd++)
-        dup2 (null, fd);
-    long most = sysconf (_SC_OPEN_MAX);
-    for (int fd = 3; fd < (most > 0 && most < 4096 ? most : 4096); fd++)
-        if (fd != s)
-            close (fd);
-    for (int sig = 1; sig < 32; sig++)
-        signal (sig, sig == SIGPIPE ? SIG_IGN : SIG_DFL);
-    snprintf (t.source, sizeof t.source, "%d.%lu sampling_interval=%d time_const=%d", (int) getpid (),
-              (unsigned long) random (), interval, constant);
-    ns_zeros = 0;
-    long long last = ns_now ();
-    for (;;) {
-        long long passed = ns_now () - last, whole = interval * 1000LL;
-        if (passed >= whole) {
-            ns_sample (&t, passed, constant);
-            last += passed;
-            passed = 0;
-        }
-        struct pollfd p = { .fd = s, .events = POLLIN };
-        long long left = whole - passed;
-        if (poll (&p, 1, left > INT_MAX ? INT_MAX : (int) left) <= 0)
-            continue;
-        int client = accept (s, NULL, NULL);
-        if (client < 0)
-            continue;
-        /* One that does not read must not stop the samples. */
-        struct timeval patience = { .tv_sec = 1 };
-        setsockopt (client, SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof patience);
-        FILE *f = fdopen (client, "w");
-        if (!f) {
-            close (client);
-            continue;
-        }
-        ns_write (f, &t, NULL, 0);
-        fclose (f);
-    }
-}
-
-/* The table of the process that takes samples; 0 when there is none of this
-   user or of root. */
-static int
-ns_ask (struct ns_table *t)
-{
-    struct sockaddr_un a;
-    socklen_t size = ns_address (&a);
-    struct ucred who;
-    socklen_t who_size = sizeof who;
-    int s = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (s < 0)
-        return 0;
-    if (connect (s, (struct sockaddr *) &a, size) < 0
-        || getsockopt (s, SOL_SOCKET, SO_PEERCRED, &who, &who_size) < 0
-        || (who.uid != getuid () && who.uid != 0)) {
-        close (s);
-        return 0;
-    }
-    FILE *f = fdopen (s, "r");
-    if (!f) {
-        close (s);
-        return 0;
-    }
-    ns_read_rows (t, f);
-    fclose (f);
-    return 1;
+    ns_write (f, table, NULL, 0);
 }
 
 /* ---- the history ---- */
-
-/* Was the file last written before this machine started? */
-static int
-ns_aged (const struct stat *st)
-{
-    double up = -1;
-    FILE *f = fopen ("/proc/uptime", "re");
-    if (f) {
-        if (fscanf (f, "%lf", &up) != 1)
-            up = -1;
-        fclose (f);
-    }
-    return up >= 0 && (double) time (NULL) >= (double) st->st_mtime + up;
-}
 
 static void
 ns_subtract (struct ns_table *t, const struct ns_table *old)
@@ -426,7 +280,7 @@ ns_usage (void)
     fflush (stdout);
     if (dup2 (2, 1) < 0 || !bos_gnu_help ("nstat"))
         fputs ("Usage: nstat [OPTION] [ PATTERN [ PATTERN ] ]\n", stderr);
-    ns_end (255);
+    sa_end (255);
 }
 
 static void
@@ -443,6 +297,7 @@ ns_main (int argc, char **argv)
         words = make_word_list (make_word (argv[i]), words);
     int absolute = 0, quiet = 0, reset = 0, keep = 0, interval = 0, constant = 60, c;
     ns_json = ns_pretty = ns_zeros = 0;
+    sa_called = "nstat";
     bos_getopt g;
     bos_getopt_init (&g, "nstat", "h?vVzrnasd:t:jp", longs, words);
     g.no_hint = 1;
@@ -460,60 +315,33 @@ ns_main (int argc, char **argv)
             constant = atoi (g.optarg);
             if (constant <= 0) {
                 fputs ("nstat: invalid time constant divisor\n", stderr);
-                ns_end (255);
+                sa_end (255);
             }
             break;
         case 'v': case 'V':
             puts ("nstat utility, iproute2-6.15.0");
-            ns_end (0);
+            sa_end (0);
         default:
             ns_usage ();
         }
 
     if (interval > 0) {
-        struct sockaddr_un a;
-        socklen_t size = ns_address (&a);
-        int s = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (s < 0)
-            ns_fail ("socket");
-        if (bind (s, (struct sockaddr *) &a, size) < 0)
-            ns_fail ("bind");
-        if (listen (s, 5) < 0)
-            ns_fail ("listen");
-        ns_serve (s, interval, constant);
+        struct ns_table t = { .n = 0 };
+        int s = sa_listen ();
+        ns_read_kernel (&t);
+        sa_detach (s);
+        sa_describe (t.source, sizeof t.source, interval, constant);
+        ns_zeros = 0;
+        sa_serve (s, &t, interval, constant, ns_sample, ns_send);
     }
 
-    char standard[40];
-    const char *path = ns_setting ("NSTAT_HISTORY");
-    if (!path) {
-        sprintf (standard, "/tmp/.nstat.u%d", (int) getuid ());
-        path = standard;
-    }
-    int fd = open (path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0)
-        ns_fail ("open history file");
-    FILE *history = fdopen (fd, "r+");
-    if (!history)
-        ns_fail ("fdopen history file");
-    if (flock (fd, LOCK_EX) < 0)
-        ns_fail ("flock history file");
-    struct stat st;
-    if (fstat (fd, &st) < 0)
-        ns_fail ("fstat history file");
-    if (st.st_nlink != 1 || st.st_uid != getuid ()) {
-        fputs ("nstat: something is so wrong with history file, that I prefer not to proceed.\n", stderr);
-        ns_end (255);
-    }
-    if (!reset && !absolute && ns_aged (&st)) {
-        fputs ("nstat: history is aged out, resetting\n", stderr);
-        reset = 1;
-    }
-    if (reset && ftruncate (fd, 0) < 0)
-        ns_fail ("ftruncate");
-
+    FILE *history = sa_history ("NSTAT_HISTORY", &reset, absolute), *sampler;
     struct ns_table old = { .n = 0 }, now = { .n = 0 };
     ns_read_rows (&old, history);
-    if (!ns_ask (&now))
+    if ((sampler = sa_ask ())) {
+        ns_read_rows (&now, sampler);
+        fclose (sampler);
+    } else
         ns_read_kernel (&now);
     int stale = old.mixed || (*old.source && strcmp (old.source, now.source));
     if (stale)
@@ -522,8 +350,8 @@ ns_main (int argc, char **argv)
     /* The history gets the absolute numbers, whatever is shown. */
     if (!keep) {
         rewind (history);
-        if (ftruncate (fd, 0) < 0)
-            ns_fail ("ftruncate");
+        if (ftruncate (fileno (history), 0) < 0)
+            sa_fail ("ftruncate");
         ns_write (history, &now, NULL, 0);
         fflush (history);
     }
@@ -533,7 +361,7 @@ ns_main (int argc, char **argv)
         ns_write (stdout, &now, g.operands, g.noperands);
     }
     fclose (history);
-    ns_end (0);
+    sa_end (0);
 }
 
 int

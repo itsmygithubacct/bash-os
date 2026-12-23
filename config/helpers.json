@@ -955,6 +955,21 @@
         "-lm"
       ]
     },
+    "rtacct": {
+      "libs": [
+        "-lm"
+      ]
+    },
+    "rtstat": {
+      "requires": [
+        "lnstat"
+      ]
+    },
+    "ctstat": {
+      "requires": [
+        "lnstat"
+      ]
+    },
     "scp": {
       "requires": [
         "sftp"
