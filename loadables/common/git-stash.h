@@ -281,7 +281,20 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                          known->path);
                 there = -1;
             } else if (gone && held && (held->flags2 & BGIT_SKIP_WORKTREE)) ;   /* as staged */
-            else if (!gone && S_ISDIR (st.st_mode)) changed = changed || held;
+            else if (!gone && S_ISDIR (st.st_mode)) {
+                /* One git was told not to look at is no reason to stash. Else the file
+                   is put back; what a folder in its place holds is saved with -u only,
+                   and with files named it is not thrown away. */
+                if (held && !(held->flags & 0x8000) && !(held->flags2 & BGIT_SKIP_WORKTREE)) {
+                    changed = 1;
+                    if (how->n_paths && !how->untracked && !git_folder_empty (full)) {
+                        fflush (stdout);
+                        fprintf (stderr, "error: unable to write file '%s' mode %o: "
+                                         "Directory not empty\n", known->path, known->mode);
+                        there = -1;
+                    }
+                }
+            }
             else if (gone && held && !was && !(held->flags2 & 0x2000)) {
                 /* What is staged as new and stands nowhere else goes along. */
                 changed = 1;

@@ -217,7 +217,8 @@ git_sparse_apply (git_context *ctx, const char *text)
                 bgit_checkout_remove_entry (&ctx->repo, entry->path, entry->mode);
                 if (lstat (full, &st) == 0) continue;
             } else if (there) {
-                if (S_ISDIR (st.st_mode) || !bgit_worktree_matches (&ctx->odb, full, entry, &st)) {
+                /* The file itself is looked at, whatever marks it has in the index. */
+                if (bgit_checkout_edited (&ctx->repo, &ctx->odb, entry)) {
                     git_sparse_put (&changed, entry->path, strlen (entry->path));
                     continue;
                 }
@@ -234,7 +235,7 @@ git_sparse_apply (git_context *ctx, const char *text)
         /* What is in the way there, or above, is not git's. */
         entry->flags2 &= (unsigned) ~BGIT_SKIP_WORKTREE;
         if (there || (beyond && git_sparse_blocked (ctx, entry->path))) {
-            if (!there || !bgit_worktree_matches (&ctx->odb, full, entry, &st))
+            if (!there || bgit_checkout_edited (&ctx->repo, &ctx->odb, entry))
                 git_sparse_put (&present, entry->path, strlen (entry->path));
             continue;
         }
