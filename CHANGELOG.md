@@ -12,6 +12,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
+  attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
+  same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
   repository can be cloned; the copy ends where it does.
