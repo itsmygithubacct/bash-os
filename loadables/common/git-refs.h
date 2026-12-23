@@ -1829,9 +1829,10 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
         bgit_reflog_append (&ctx->repo, "HEAD", commit, commit, message);
         fflush (stdout);
         if (!quiet) fprintf (stderr, "Switched to a new branch '%s'\n", name);
+        git_operation_over (ctx, quiet);
     } else
         status = git_switch_to_saying (ctx, state, name, 0, force,
-                                       quiet ? GIT_SAY_NOTHING
+                                       quiet ? GIT_SAY_QUIET
                                              : GIT_SAY_MOVE | GIT_SAY_NEW |
                                                (there ? GIT_SAY_RESET : 0));
     if (status) {

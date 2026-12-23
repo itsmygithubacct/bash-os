@@ -302,60 +302,12 @@ static int
 git_pick_reset (git_context *ctx, const char *commit)
 {
     struct git_state state;
-    bgit_index_entry *target = NULL;
-    size_t n_target = 0;
-    char tree[41], full[4096], sha[41];
+    char tree[41];
     if (git_state_load (ctx, &state) < 0) return -1;
-    if (bgit_commit_tree (&ctx->odb, commit, tree) < 0 ||
-        bgit_read_tree (&ctx->odb, tree, &target, &n_target) < 0) {
-        git_state_release (&state);
-        return -1;
-    }
-    int rc = 0;
-    /* 0 looks for what stands in the way; 1 does the work. */
-    for (int pass = 0; pass < 2 && !rc; pass++) {
-        for (size_t i = 0; i < state.n_index && !rc; i++) {
-            const bgit_index_entry *was = &state.index[i];
-            const bgit_index_entry *to = git_index_lookup (target, n_target, was->path);
-            int unmerged = (was->flags >> 12) & 3;
-            struct stat st;
-            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, was->path);
-            if (to && !unmerged && to->mode == was->mode &&
-                !memcmp (to->sha, was->sha, 20))
-                continue;
-            if (!pass) {
-                if (!unmerged && lstat (full, &st) == 0 &&
-                    !bgit_worktree_matches (&ctx->odb, full, was, &st)) {
-                    git_pick_error ("Entry '%s' not uptodate. Cannot merge.", was->path);
-                    git_fatal ("Could not reset index file to revision '%s'.", commit);
-                    rc = -1;
-                }
-            } else if (!to) bgit_checkout_remove_path (&ctx->repo, was->path);
-        }
-        for (size_t i = 0; i < n_target && pass && !rc; i++) {
-            bgit_index_entry *to = &target[i];
-            const bgit_index_entry *was = git_index_lookup (state.index, state.n_index,
-                                                            to->path);
-            if (was && !((was->flags >> 12) & 3) && was->mode == to->mode &&
-                !memcmp (was->sha, to->sha, 20)) {
-                char *path = to->path;
-                *to = *was;
-                to->path = path;
-                continue;
-            }
-            struct stat st;
-            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, to->path);
-            bgit_sha_to_hex (to->sha, sha);
-            if (bgit_checkout_file (&ctx->odb, full, sha, to->mode) < 0) rc = -1;
-            else if (lstat (full, &st) == 0) {
-                uint32_t mode = to->mode;
-                bgit_index_entry_set_stat (to, &st);
-                to->mode = mode;
-            }
-        }
-    }
-    if (!rc && git_index_store (ctx, target, n_target) < 0) rc = -1;
-    if (!rc) {
+    int rc = bgit_commit_tree (&ctx->odb, commit, tree) < 0
+             ? -1 : git_reset_merge (ctx, &state, tree);
+    if (rc) git_fatal ("Could not reset index file to revision '%s'.", commit);
+    else {
         char reflog[128];
         snprintf (reflog, sizeof reflog, "reset: moving to %s", commit);
         if (strcmp (commit, state.head) &&
@@ -364,13 +316,10 @@ git_pick_reset (git_context *ctx, const char *commit)
             rc = -1;
         if (!rc && (state.branch || !strcmp (commit, state.head)))
             bgit_reflog_append (&ctx->repo, "HEAD", state.head, commit, reflog);
-        git_remove_state_file (ctx, "CHERRY_PICK_HEAD");
-        git_remove_state_file (ctx, "REVERT_HEAD");
-        git_remove_state_file (ctx, "MERGE_MSG");
+        if (!rc) git_forget_operation (ctx);
     }
-    bgit_index_free_entries (target, n_target);
     git_state_release (&state);
-    return rc;
+    return rc ? -1 : 0;
 }
 
 /* ---- making the commit -------------------------------------------------- */

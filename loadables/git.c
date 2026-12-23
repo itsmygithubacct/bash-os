@@ -11157,11 +11157,12 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
 
 /* What a move says for itself: nothing, or the lines git says about it.
    GIT_SAY_NEW is for a branch this command has just made, and
+   GIT_SAY_QUIET says nothing either, but ends what was in progress, and
    GIT_SAY_ADVICE adds the paragraph git puts in front of a detached HEAD
    nobody asked for outright. */
 enum { GIT_SAY_NOTHING = 0, GIT_SAY_MOVE = 1, GIT_SAY_NEW = 2,
        GIT_SAY_RESET = 64,
-       GIT_SAY_ADVICE = 4 };
+       GIT_SAY_ADVICE = 4, GIT_SAY_QUIET = 128 };
 
 /* The paragraph git sets in front of a detached HEAD, worded as git words
    it, for a checkout that detached without being asked to. */
@@ -11364,6 +11365,8 @@ git_lost_first (struct bgit_lost *lost)
     bgit_lost_release (lost);
 }
 
+static void git_forget_operation (git_context *ctx);
+
 /* What `git reset --merge` does: take TREE where the index or a conflict has
    something else, and leave changes that are not staged alone. */
 static int
@@ -11398,6 +11401,100 @@ git_move_to (git_context *ctx, struct git_state *state, const char *tree,
     return rc;
 }
 
+/* The same without regard for changes to what is tracked. FORCE 1, as git
+   switch --discard-changes, still spares what is not; 2 spares nothing.
+   Returns 1 and 2 after saying what stopped it. */
+static int
+git_go_to (git_context *ctx, struct git_state *state, const char *tree, int force)
+{
+    if (!force) return git_move_to (ctx, state, tree, "checkout");
+    if (force == 1 && tree) {
+        bgit_index_entry *target = NULL;
+        size_t n = 0, n_changes = 0;
+        struct bgit_lost lost;
+        if (bgit_read_tree (&ctx->odb, tree, &target, &n) < 0) return -1;
+        struct bgit_checkout_change *changes = xmalloc ((n + 1) * sizeof *changes);
+        for (size_t i = 0; i < n; i++)
+            if (!git_index_lookup (state->index, state->n_index, target[i].path)) {
+                changes[n_changes].path = target[i].path;
+                changes[n_changes++].written = 1;
+            }
+        int rc = bgit_checkout_lost (&ctx->repo, &ctx->odb, changes, n_changes,
+                                     state->index, state->n_index, &lost);
+        free (changes);
+        bgit_index_free_entries (target, n);
+        if (rc > 0) git_lost_first (&lost);
+        else bgit_lost_release (&lost);
+        if (rc) return rc < 0 ? -1 : 2;
+    }
+    return bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index,
+                               &state->n_index);
+}
+
+/* Whether a conflict is still open, said the way checkout does. */
+static int
+git_still_unmerged (const struct git_state *state)
+{
+    int open = 0;
+    for (size_t i = 0; i < state->n_index; i++) {
+        const bgit_index_entry *entry = &state->index[i];
+        if (!((entry->flags >> 12) & 3) ||
+            (i && !strcmp (entry[-1].path, entry->path)))
+            continue;
+        if (!open++) {
+            fflush (stdout);
+            fprintf (stderr, "error: you need to resolve your current index first\n");
+        }
+        printf ("%s: needs merge\n", entry->path);
+    }
+    fflush (stdout);
+    return open;
+}
+
+/* HEAD is somewhere else now: a cherry-pick, revert or merge that was going
+   on is given up. */
+static void
+git_operation_over (git_context *ctx, int quiet)
+{
+    char id[41];
+    fflush (stdout);
+    if (!quiet && git_read_state_id (ctx, "CHERRY_PICK_HEAD", id))
+        fprintf (stderr, "warning: cancelling a cherry picking in progress\n");
+    if (!quiet && git_read_state_id (ctx, "REVERT_HEAD", id))
+        fprintf (stderr, "warning: cancelling a revert in progress\n");
+    git_forget_operation (ctx);
+}
+
+/* git switch goes nowhere while something else is going on. */
+static int
+git_switch_blocked (git_context *ctx)
+{
+    char id[41], path[4200];
+    struct stat st;
+    const char *doing = NULL, *quit = NULL;
+    int verb = git_sequence_verb (ctx);
+#define GIT_THERE(name) (snprintf (path, sizeof path, "%s/" name, ctx->repo.git_dir) > 0 \
+                         && lstat (path, &st) == 0)
+    if (git_read_state_id (ctx, "MERGE_HEAD", id)) doing = "while merging", quit = "merge";
+    else if (GIT_THERE ("rebase-merge") || GIT_THERE ("rebase-apply/rebasing"))
+        doing = "while rebasing", quit = "rebase";
+    else if (GIT_THERE ("rebase-apply"))
+        doing = "in the middle of an am session", quit = "am";
+    else if (git_read_state_id (ctx, "CHERRY_PICK_HEAD", id))
+        doing = "while cherry-picking", quit = "cherry-pick";
+    else if (git_read_state_id (ctx, "REVERT_HEAD", id))
+        doing = "while reverting", quit = "revert";
+    else if (verb == 1) doing = "while cherry-picking", quit = "cherry-pick";
+    else if (verb == 2) doing = "while reverting", quit = "revert";
+    else if (GIT_THERE ("BISECT_START")) {
+        fflush (stdout);
+        fprintf (stderr, "warning: you are switching branch while bisecting\n");
+    }
+#undef GIT_THERE
+    return doing ? git_fatal ("cannot switch branch %s\nConsider \"git %s --quit\" or "
+                              "\"git worktree add\".", doing, quit) : 0;
+}
+
 /* Move HEAD to another branch or commit, updating the working tree. With
    ANNOUNCE, what git says about the move is said as well: where HEAD was
    when it was on nothing but a commit, where it is now, and how the branch
@@ -11420,11 +11517,9 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
     if (bgit_commit_tree (&ctx->odb, commit, tree) < 0)
         return git_fatal ("cannot read %s", commit);
 
-    int rc = force ? bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index,
-                                         &state->n_index)
-                   : git_move_to (ctx, state, tree, "checkout");
-    if (rc > 0) return 1;
-    if (rc < 0) return GIT_EXIT_FATAL;
+    int rc = git_go_to (ctx, state, tree, force);
+    if (rc == 1) return 1;
+    if (rc) return GIT_EXIT_FATAL;
     if (git_index_store (ctx, state->index, state->n_index) < 0)
         return GIT_EXIT_FATAL;
     if ((announce & GIT_SAY_MOVE) && !force) git_carried_say (ctx, state, tree);
@@ -11466,6 +11561,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
             else if (state->branch && !strcmp (state->branch, ref))
                 fprintf (stderr, "Already on '%s'\n", target);
             else fprintf (stderr, "Switched to branch '%s'\n", target);
+            git_operation_over (ctx, 0);
             fflush (stderr);
             /* How far the branch is from what it follows, not the one HEAD
                was on until now. */
@@ -11485,6 +11581,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
             fprintf (stderr, "HEAD is now at %s %s\n", abbreviated, subject);
         }
     }
+    if (announce) git_operation_over (ctx, !(announce & GIT_SAY_MOVE));
     return 0;
 }
 
@@ -11497,7 +11594,7 @@ git_switch_to (git_context *ctx, struct git_state *state, const char *target,
 
 static int git_checkout_orphan (git_context *ctx, struct git_state *state,
                                 const char *branch, const char *start, int force,
-                                int quiet);
+                                int quiet, int switching);
 
 /* From git-refs.h: a new branch and what it follows, or a guess at one. */
 static int git_track_option (const char *w, int *track);
@@ -11532,8 +11629,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         }
         else if ((value = git_option_value (&p, NULL, "--orphan"))) orphan = value;
         else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force") ||
-                 !strcmp (w, "--discard-changes")) force = 1;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 2;
+        else if (!strcmp (w, "--discard-changes")) force = force ? force : 1;
         else if (!strcmp (w, "-t")) track = 1;
         else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
             trouble = git_track_option (w, &track);
@@ -11568,8 +11665,6 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     if (target && !strcmp (target, "-") &&
         git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
         target = previous;
-    snprintf (path, sizeof path, "%s/BISECT_START", ctx->repo.git_dir);
-    int bisecting = access (path, F_OK) == 0;
     char id[41], *ref = NULL;
     if (!create && !orphan && !detach) {
         snprintf (path, sizeof path, "refs/heads/%s", target);
@@ -11601,16 +11696,16 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
             }
         } else if (!others && (status = git_branch_held (ctx, target))) goto done;
     }
-    if (bisecting) {
-        fflush (stdout);
-        fprintf (stderr, "warning: you are switching branch while bisecting\n");
+    if ((status = git_switch_blocked (ctx))) goto done;
+    if (orphan) {
+        if (target) status = git_fatal ("'--orphan' cannot take <start-point>");
+        else status = git_checkout_orphan (ctx, &state, orphan, NULL, force, quiet, 1);
     }
-    if (orphan) status = git_checkout_orphan (ctx, &state, orphan, target, force, quiet);
     else if (create)
         status = git_checkout_new (ctx, &state, create, target, again, force, quiet, track, 1);
     else
         status = git_switch_to_saying (ctx, &state, target ? target : "HEAD", detach, force,
-                                       quiet ? GIT_SAY_NOTHING : GIT_SAY_MOVE);
+                                       quiet ? GIT_SAY_QUIET : GIT_SAY_MOVE);
 done:
     free (ref);
     git_state_release (&state);
@@ -11621,30 +11716,34 @@ done:
    what is staged now without one, is ready to be its first commit. */
 static int
 git_checkout_orphan (git_context *ctx, struct git_state *state, const char *branch,
-                     const char *start, int force, int quiet)
+                     const char *start, int force, int quiet, int switching)
 {
-    char ref[4096], held[41];
+    char ref[4096], held[41], tree[41] = "";
+    if (state->have_head) memcpy (tree, state->head_tree, 41);
     snprintf (ref, sizeof ref, "refs/heads/%s", branch);
     if (bgit_ref_read (&ctx->repo, ref, held) == 0)
         return git_fatal ("a branch named '%s' already exists", branch);
-    if (start) {
-        char id[41], tree[41];
-        if (git_resolve (ctx, start, id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)
+    if (start || switching || force) {
+        /* git switch starts with nothing at all. */
+        char id[41];
+        if (switching && !start) *tree = '\0';
+        else if (start &&
+                 (git_resolve (ctx, start, id, NULL) < 0 ||
+                  bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0))
             return git_fatal ("'%s' is not a commit and a branch '%s' cannot be "
                               "created from it", start, branch);
-        int rc = force ? bgit_checkout_tree (&ctx->repo, &ctx->odb, tree,
-                                             &state->index, &state->n_index)
-                       : git_move_to (ctx, state, tree, "checkout");
-        if (rc) return rc > 0 ? 1 : GIT_EXIT_FATAL;
+        int rc = git_go_to (ctx, state, *tree ? tree : NULL, force);
+        if (rc) return rc == 1 ? 1 : GIT_EXIT_FATAL;
         if (git_index_store (ctx, state->index, state->n_index) < 0)
             return GIT_EXIT_FATAL;
-    }
+    } else if (git_still_unmerged (state)) return 1;
     if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0) return GIT_EXIT_FATAL;
     if (!quiet) {
         fflush (stdout);
         fprintf (stderr, "Switched to a new branch '%s'\n", branch);
     }
+    git_operation_over (ctx, quiet);
+    if (!quiet && !force && *tree && !switching) git_carried_say (ctx, state, tree);
     return 0;
 }
 
@@ -11690,7 +11789,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         }
         else if ((value = git_option_value (&p, NULL, "--orphan"))) orphan = value;
         else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 2;
         else if (!strcmp (w, "-l")) ;           /* every branch has a log here */
         else if (!strcmp (w, "-t")) track = 1;
         else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
@@ -11800,14 +11899,25 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         goto done;
     }
     if (orphan) {
-        status = git_checkout_orphan (ctx, &state, orphan, target, force, quiet);
+        status = git_checkout_orphan (ctx, &state, orphan, target, force, quiet, 0);
         goto done;
     }
     if (!target) target = "HEAD";
-    if (!detach && (!strcmp (target, "HEAD") || !strcmp (target, "@")) && !force &&
+    if (!detach && (!strcmp (target, "HEAD") || !strcmp (target, "@")) &&
         state.have_head) {
         /* No move at all, only what has been changed. */
-        if (!quiet) git_carried_say (ctx, &state, state.head_tree);
+        if (force) {
+            if (git_go_to (ctx, &state, state.head_tree, force) ||
+                git_index_store (ctx, state.index, state.n_index) < 0) {
+                status = GIT_EXIT_FATAL;
+                goto done;
+            }
+        } else if (git_still_unmerged (&state)) {
+            status = 1;
+            goto done;
+        }
+        git_operation_over (ctx, quiet);
+        if (!quiet && !force) git_carried_say (ctx, &state, state.head_tree);
         if (!quiet && state.branch)
             git_upstream_summary (ctx, &state, state.branch + (strncmp (state.branch,
                                   "refs/heads/", 11) ? 0 : 11), 0);
@@ -11816,7 +11926,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     {
         /* A detached HEAD nobody asked for outright gets git's paragraph
            about it in front of the move. */
-        int say = quiet ? GIT_SAY_NOTHING : GIT_SAY_MOVE;
+        int say = quiet ? GIT_SAY_QUIET : GIT_SAY_MOVE;
         char branch_ref[4200], held[41];
         snprintf (branch_ref, sizeof branch_ref, "refs/heads/%s", target);
         int names_branch = bgit_ref_resolve (&ctx->repo, branch_ref, held, NULL) == 0;
@@ -19535,8 +19645,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         if (!status)
             bgit_reflog_append (&ctx->repo, "HEAD", state.head, state.head,
                                 "reset: moving to HEAD");
-        git_remove_state_file (ctx, "MERGE_HEAD");
-        git_remove_state_file (ctx, "MERGE_MSG");
+        git_forget_operation (ctx);
         git_state_release (&state);
         return status;
     }
@@ -19712,6 +19821,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         char content[8192];
         snprintf (content, sizeof content, "%s\n", their_commit);
         git_write_state_file (ctx, "MERGE_HEAD", content);
+        git_write_state_file (ctx, "MERGE_MODE", no_ff ? "no-ff" : "");
         size_t at = (size_t) snprintf (content, sizeof content,
                                        "%s\n\n# Conflicts:\n", subject);
         for (size_t i = 0; i < n_paths && at < sizeof content; i++)
@@ -19737,6 +19847,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         char content[128];
         snprintf (content, sizeof content, "%s\n", their_commit);
         git_write_state_file (ctx, "MERGE_HEAD", content);
+        git_write_state_file (ctx, "MERGE_MODE", no_ff ? "no-ff" : "");
         snprintf (content, sizeof content, "%s\n", subject);
         git_write_state_file (ctx, "MERGE_MSG", content);
         bgit_merge_paths_free (paths, n_paths);

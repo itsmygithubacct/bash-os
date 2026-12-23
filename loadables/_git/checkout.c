@@ -395,13 +395,37 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
         close (parent);
         return rc;
     }
-    /* Empty directories may be left where the file goes. */
-    if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) {
-        bgit_checkout_clear_dir (full);
+    /* Empty directories may be left where the file goes, and a file where
+       a directory above it goes. */
+    if (lstat (full, &st) == 0) {
+        if (S_ISDIR (st.st_mode)) bgit_checkout_clear_dir (full);
+    } else {
+        char part[4096];
+        size_t top = strlen (full) - strlen (entry->path);
+        strcpy (part, full);
+        for (char *slash = strchr (part + top, '/'); slash; slash = strchr (slash + 1, '/')) {
+            *slash = '\0';
+            if (lstat (part, &st) < 0) break;
+            if (!S_ISDIR (st.st_mode)) {
+                bgit_worktree_unlink (part);
+                break;
+            }
+            *slash = '/';
+        }
     }
     bgit_sha_to_hex (entry->sha, sha);
     if (bgit_checkout_file (odb, full, sha, entry->mode) < 0) return -1;
     return bgit_checkout_stat (repo, entry);
+}
+
+/* The first thing in the way: PATH, or the file one of its directories is. */
+static char *
+bgit_lost_name (const struct bgit_lost *lost, const char *path)
+{
+    if (lost->kind != 'u') return strdup (path);
+    const char *name = lost->untracked;
+    while (*name == '\t' || *name == '\n') name++;
+    return strndup (name, strcspn (name, "\n"));
 }
 
 /* Read the rules of the directories PATH is in. */
@@ -449,6 +473,11 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
         } else if (changes[i].written) {
             bgit_ignore_on_the_way (&ignore, repo, path);
             rc = bgit_in_the_way (repo, &ignore, path, index, n, lost);
+        }
+        if (!lost->first) {
+            lost->kind = lost->stale ? 's' : lost->directories ? 'd'
+                       : lost->untracked ? 'u' : 0;
+            if (lost->kind && !(lost->first = bgit_lost_name (lost, path))) rc = -1;
         }
     }
     bgit_ignore_release (&ignore);
@@ -566,7 +595,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         if (!lost->first) {
             lost->kind = stopped ? 'c' : stale ? 's' : lost->directories ? 'd'
                        : lost->untracked ? 'u' : 0;
-            if (lost->kind && !(lost->first = strdup (path))) goto out;
+            if (lost->kind && !(lost->first = bgit_lost_name (lost, path))) goto out;
         }
         if (moving) {
             if (bgit_entry_copy (&result[n_result], wanted) < 0) goto out;
@@ -709,6 +738,9 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             fprintf (stderr, "error: path '%s' is unmerged\n", from[i].path);
             held = 1;
         }
+        /* One that names only what the tree does not have is as good. */
+        for (size_t j = 0; !found && tree && to_worktree && !to_index && j < *n; j++)
+            found = bgit_specs_name ((*index)[j].path, paths, n_paths, p);
         if (!found && !matched) {
             fflush (stdout);
             fprintf (stderr, "error: pathspec '%s' did not match any file(s) "
@@ -723,21 +755,34 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         return -2;
     }
 
+    /* git restore: a file the tree does not have is not to be there. */
+    for (size_t j = 0; tree && to_worktree && !to_index && j < *n; j++) {
+        const char *path = (*index)[j].path;
+        if ((j && !strcmp ((*index)[j - 1].path, path)) ||
+            bgit_entry_for (source, n_source, path))
+            continue;
+        for (size_t p = 0; p < n_paths; p++)
+            if (bgit_specs_name (path, paths, n_paths, p)) {
+                bgit_checkout_remove_path (repo, path);
+                break;
+            }
+    }
+
     for (size_t p = 0; p < n_paths; p++) {
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
             const char *path = from[i].path;
             if (!bgit_specs_name (path, paths, n_paths, p)) continue;
             found = 1;
-            char full[4096], sha[41];
+            char full[4096];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
-            bgit_sha_to_hex (from[i].sha, sha);
             struct stat st;
             /* A file that is as it should be stays untouched. */
             if (to_worktree &&
                 !(lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
                   bgit_worktree_matches (odb, full, &from[i], &st))) {
-                if (bgit_checkout_file (odb, full, sha, from[i].mode) < 0) {
+                bgit_index_entry fresh = from[i];
+                if (bgit_checkout_entry (repo, odb, &fresh) < 0) {
                     bgit_index_free_entries (source, n_source);
                     return -1;
                 }
@@ -755,6 +800,23 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 }
                 entry.flags = (uint16_t) (strlen (path) > 0xFFF ? 0xFFF : strlen (path));
                 if (to_worktree) bgit_checkout_stat (repo, &entry);
+                /* A file and a directory of one name cannot both be staged. */
+                size_t length = strlen (path);
+                for (size_t j = 0; j < *n;) {
+                    const char *other = (*index)[j].path;
+                    size_t its = strlen (other);
+                    if (!((its > length && other[length] == '/' &&
+                           !strncmp (other, path, length)) ||
+                          (its < length && path[its] == '/' &&
+                           !strncmp (other, path, its)))) {
+                        j++;
+                        continue;
+                    }
+                    char *gone = strdup (other);
+                    if (!gone) break;
+                    bgit_index_remove_path (index, n, gone);
+                    free (gone);
+                }
                 /* Replace whatever the index held for this path. */
                 int replaced = 0;
                 for (size_t j = 0; j < *n; j++) {
@@ -836,12 +898,7 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             matched[p] = 1;
             char *gone = strdup (path);
             if (!gone) { rc = -1; break; }
-            if (to_worktree) {
-                char full[4096];
-                if ((size_t) snprintf (full, sizeof full, "%s/%s",
-                                       repo->work_tree, gone) < sizeof full)
-                    bgit_worktree_unlink (full);
-            }
+            if (to_worktree) bgit_checkout_remove_path (repo, gone);
             bgit_index_remove_path (index, n, gone);
             free (gone);
         }
