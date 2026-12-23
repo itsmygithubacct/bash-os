@@ -5139,8 +5139,8 @@ bc_restore_stack (void *limit)
 
 /* A deep recursion in a bc program is one here. The stack of the process grows
    up to its limit, and at least 128 MiB below it are kept free for that: use
-   more of it than the usual 8 while bc runs. Not when memory is limited: then
-   the stack could end before its limit. */
+   more of it than the usual 8 while bc runs. Not when memory is limited to
+   little: then the stack could end before its limit. */
 static int
 bc_run_deep (WORD_LIST *list)
 {
@@ -5149,8 +5149,8 @@ bc_run_deep (WORD_LIST *list)
     const rlim_t want = 100u << 20;
     if (getrlimit (RLIMIT_STACK, &was) < 0 || was.rlim_cur == RLIM_INFINITY || was.rlim_cur >= want
         || (was.rlim_max != RLIM_INFINITY && was.rlim_max < want)
-        || getrlimit (RLIMIT_AS, &memory) < 0 || memory.rlim_cur != RLIM_INFINITY
-        || getrlimit (RLIMIT_DATA, &memory) < 0 || memory.rlim_cur != RLIM_INFINITY)
+        || getrlimit (RLIMIT_AS, &memory) < 0 || memory.rlim_cur < 5 * want
+        || getrlimit (RLIMIT_DATA, &memory) < 0 || memory.rlim_cur < 5 * want)
         return bc_run_args (list);
     rl = was;
     rl.rlim_cur = want;

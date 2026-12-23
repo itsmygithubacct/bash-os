@@ -27739,7 +27739,7 @@ git_config_shown (git_context *ctx, const char *type, const char *key,
 static int
 git_cmd_config (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git config [--global | --local | --file <file>] [-z] "
+    const char *usage = "git config [--global | --local | -f <file> | --file <file>] [-z] "
                         "[--name-only] [--type=<type> | --bool | --int] "
                         "[--default <value>] (--list | --get <key> | "
                         "--get-all <key> | --get-regexp <pattern> | "
@@ -27777,7 +27777,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--global")) global = 1;
         else if (!strcmp (w, "--local")) local = 1;
         else if (!strcmp (w, "--system")) system_scope = 1;
-        else if (!strcmp (w, "--file") && p->next) { file = p->next->word->word; p = p->next; }
+        else if ((!strcmp (w, "--file") || !strcmp (w, "-f")) && p->next) { file = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--file=", 7)) file = w + 7;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (n < 2) positional[n++] = w;
@@ -27790,10 +27790,40 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     bgit_repo repo;
     int have_repo = bgit_repo_discover (".", &repo) == 0;
     bgit_config cfg;
-    if (bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
-                          git_n_overrides) < 0) {
+    char held_file[4096];
+    if (!file && !global && !local && !system_scope)
+        file = bgit_env ("GIT_CONFIG", held_file, sizeof held_file);
+    int loaded;
+    if (file) {
+        /* Only what this file has. */
+        memset (&cfg, 0, sizeof cfg);
+        loaded = bgit_config_read_file (&cfg, strcmp (file, "-") ? file : "/dev/stdin", 2);
+        if (loaded > 0 && list) {
+            if (have_repo) bgit_repo_release (&repo);
+            return git_fatal ("unable to read config file '%s': %s", file, strerror (ENOENT));
+        }
+    } else
+        loaded = bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
+                                   git_n_overrides);
+    if (loaded < 0) {
         if (have_repo) bgit_repo_release (&repo);
         return git_fatal ("cannot read configuration");
+    }
+    /* --system, --global and --local each keep to the file they name. */
+    if (!file && (system_scope || global || local)) {
+        int only = system_scope ? 0 : global ? 1 : 2;
+        size_t kept = 0;
+        for (size_t i = 0; i < cfg.n; i++)
+            if (cfg.entries[i].level == only) {
+                bgit_config_entry e = cfg.entries[kept];
+                cfg.entries[kept++] = cfg.entries[i];
+                cfg.entries[i] = e;
+            }
+        for (size_t i = kept; i < cfg.n; i++) {
+            free (cfg.entries[i].key);
+            free (cfg.entries[i].value);
+        }
+        cfg.n = kept;
     }
 
     int status = 0;
@@ -27838,11 +27868,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     }
 
     if (list) {
-        /* --system, --global and --local each keep to the file they name,
-           which is what makes `--list --local` the repository's own. */
-        int only = system_scope ? 0 : global ? 1 : local ? 2 : -1;
         for (size_t i = 0; i < cfg.n; i++) {
-            if (only >= 0 && cfg.entries[i].level != only) continue;
             /* A key with no value is listed on its own, as git lists it. */
             const char *key = cfg.entries[i].key, *value = cfg.entries[i].value;
             if (name_only)

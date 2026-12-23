@@ -9,7 +9,6 @@
 #ifndef BASHOS_SHELL_PROGRAMS_H
 #define BASHOS_SHELL_PROGRAMS_H
 
-#include "gnu-longopt.h"
 #include "signal-names.h"
 
 static int
@@ -47,38 +46,68 @@ bcu_only_word (const char *name, WORD_LIST *args, const char *usage)
 static int
 bcu_pwd_cmd (WORD_LIST *args)
 {
-  static const struct bos_longopt longs[] = {
-    { "logical", BOS_NO_ARG, 'L' }, { "physical", BOS_NO_ARG, 'P' },
-    { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
+  static const struct { const char *name; int letter; } longs[] = {
+    { "--logical", 'L' }, { "--physical", 'P' }, { "--help", 'h' }, { "--version", 'v' }
   };
-  bos_getopt g;
-  int c, logical = getenv ("POSIXLY_CORRECT") != NULL;
-  bos_getopt_init (&g, "pwd", "LP", longs, args);
-  while ((c = bos_getopt_next (&g)) != -1)
-    switch (c)
-      {
-      case 'L': logical = 1; break;
-      case 'P': logical = 0; break;
-      case BOS_OPT_HELP:
-        fputs ("Usage: pwd [OPTION]...\n"
-               "Show the folder this runs in.\n\n"
-               "  -L, --logical   as PWD has it, with links, when that is right\n"
-               "  -P, --physical  without links; so it is unless POSIXLY_CORRECT is set\n"
-               "      --help      show this help and exit\n"
-               "      --version   show the version and exit\n", stdout);
-        bos_getopt_free (&g);
-        return EXECUTION_SUCCESS;
-      case BOS_OPT_VERSION:
-        puts ("pwd (bash-os coreutils)");
-        bos_getopt_free (&g);
-        return EXECUTION_SUCCESS;
-      default:
-        bos_getopt_free (&g);
-        return EXECUTION_FAILURE;
-      }
-  if (g.noperands)
+  int logical = getenv ("POSIXLY_CORRECT") != NULL, only = 0, operands = 0;
+  for (WORD_LIST *l = args; l; l = l->next)
+    {
+      const char *w = l->word->word;
+      if (only || *w != '-' || !w[1])
+        {
+          operands = 1;
+          only |= getenv ("POSIXLY_CORRECT") != NULL;
+          continue;
+        }
+      if (!strcmp (w, "--"))
+        {
+          only = 1;
+          continue;
+        }
+      if (w[1] == '-')
+        {
+          size_t n = strcspn (w, "="), k = 0;
+          while (k < 4 && strncmp (w, longs[k].name, n))
+            k++;
+          if (k == 4 || w[n])
+            {
+              if (k == 4)
+                bcu_err ("pwd", "unrecognized option '%s'", w);
+              else
+                bcu_err ("pwd", "option '%s' doesn't allow an argument", longs[k].name);
+              bcu_try_help ("pwd");
+              return EXECUTION_FAILURE;
+            }
+          switch (longs[k].letter)
+            {
+            case 'L': logical = 1; break;
+            case 'P': logical = 0; break;
+            case 'v':
+              puts ("pwd (bash-os coreutils)");
+              return EXECUTION_SUCCESS;
+            default:
+              fputs ("Usage: pwd [OPTION]...\n"
+                     "Show the folder this runs in.\n\n"
+                     "  -L, --logical   as PWD has it, with links, when that is right\n"
+                     "  -P, --physical  without links; so it is unless POSIXLY_CORRECT is set\n"
+                     "      --help      show this help and exit\n"
+                     "      --version   show the version and exit\n", stdout);
+              return EXECUTION_SUCCESS;
+            }
+          continue;
+        }
+      for (const char *p = w + 1; *p; p++)
+        if (*p == 'L' || *p == 'P')
+          logical = *p == 'L';
+        else
+          {
+            bcu_err ("pwd", "invalid option -- '%c'", *p);
+            bcu_try_help ("pwd");
+            return EXECUTION_FAILURE;
+          }
+    }
+  if (operands)
     bcu_err ("pwd", "ignoring non-option arguments");
-  bos_getopt_free (&g);
 
   const char *set = getenv ("PWD");
   struct stat here, there;
@@ -281,6 +310,17 @@ bcu_shell_program (const char *name, WORD_LIST *args)
                           "  --help     show this help and exit\n"
                           "  --version  show the version and exit\n")
            ? EXECUTION_SUCCESS : bcu_shell_builtin (name, args);
+  if (!strcmp (name, "[") && !(args && !args->next && args->word->word[0] == '-' && args->word->word[1] == '-'))
+    {
+      WORD_LIST *last = args;
+      while (last && last->next)
+        last = last->next;
+      if (!last || strcmp (last->word->word, "]"))
+        {
+          bcu_err ("[", "missing %s", bos_q ("]"));
+          return 2;
+        }
+    }
   if (!strcmp (name, "["))
     return bcu_only_word (name, args,
                           "Usage: test EXPRESSION\n"

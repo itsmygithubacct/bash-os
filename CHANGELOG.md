@@ -131,6 +131,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `bc` adds up tens of thousands of terms and lets functions call themselves as often.
 - `cp -u` of a file onto itself is an error, as in GNU cp.
 - `git init` follows `init.defaultBranch`, `GIT_DIR` and `GIT_WORK_TREE`.
+- `git config` accepts `-f`, and reads only the file of `--file`, `--global` or `--local`.
 - `w` accepts `-t`, `--terminal`.
 - `env`, `find -exec`, `xargs` and the like start `pwd`, `echo`, `true`, `false`, `[` and `kill` as the programs of these names: with long options, `pwd` without links, and the signal lists of procps `kill`.
 - `realpath -a` and `ssh connect -h` set their variable also while a limit of `ulimit` is in force.

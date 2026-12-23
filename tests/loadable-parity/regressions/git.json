@@ -259,6 +259,16 @@
       "expected_status": 0,
       "stdout": "a.git ref: refs/heads/master true\nb.git ref: refs/heads/master false\nc/.git ref: refs/heads/main false\nd/.git ref: refs/heads/trunk false\ne/.git ref: refs/heads/own false\nfatal: invalid branch name: init.defaultBranch = a b\n128\n",
       "stderr": "empty"
+    },
+    {
+      "id": "config-of-one-file",
+      "kind": "contract",
+      "purpose": "git config reads only the file it is given, and with --global or --local only that one.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1\nprintf '[a \"B\"]\\n\\tk = 1\\n\\tk = 2\\n' > f\ngit config --global g.x glob; git init -q r; cd r; git config l.x loc; git config g.x here\ngit config -f ../f a.B.k; git config --file ../f --get-all a.B.k; git config --file=../f --list\ngit config -f ../f g.x || echo $?; git config -f none x.y || echo $?; git config -f none --list 2>&1 || echo $?\ngit config --global g.x; git config --local g.x; git config --global l.x || echo $?; git config g.x\ngit config -f - z.q < <(echo '[z]'; echo 'q = in')",
+      "expected_status": 0,
+      "stdout": "2\n1\n2\na.B.k=1\na.B.k=2\n1\n1\nfatal: unable to read config file 'none': No such file or directory\n128\nglob\nhere\n1\nhere\nin\n",
+      "stderr": "empty"
     }
   ]
 }
