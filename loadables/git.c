@@ -27720,9 +27720,7 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
     if (rc < 0) return -1;
 
     char subject[1024] = "";
-    const char *nl = strchr (message, '\n');
-    snprintf (subject, nl ? (size_t) (nl - message) + 1 : sizeof subject, "%s",
-              message);
+    snprintf (subject, sizeof subject, "%.*s", (int) strcspn (message, "\n"), message);
     char before[41] = "";
     if (parent && *parent) bgit_commit_tree (&ctx->odb, parent, before);
     if (git_head_detach (ctx, state, written, reflog) < 0) return -1;
@@ -27818,8 +27816,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         char reflog[1200];
         snprintf (reflog, sizeof reflog, "rebase (reset): '%s'", name);
         if (bgit_commit_tree (&ctx->odb, target, tree) < 0 ||
-            bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index,
-                                &state->n_index) < 0 ||
+            git_go_to (ctx, state, tree, 1) != 0 ||
             git_index_store (ctx, state->index, state->n_index) < 0 ||
             git_head_detach (ctx, state, target, reflog) < 0)
             return -1;
@@ -27963,11 +27960,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         }
     }
     char subject[1024];
-    {
-        const char *end = strchr (message, '\n');
-        snprintf (subject, end ? (size_t) (end - message) + 1 : sizeof subject,
-                  "%s", message);
-    }
+    snprintf (subject, sizeof subject, "%.*s", (int) strcspn (message, "\n"), message);
 
     if (conflicts) {
         /* Where it stopped, so that taking it up again can finish the
@@ -29221,9 +29214,9 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             return git_fatal ("cannot read the rebase state");
         }
         char tree[41];
+        /* A file that nobody added is not written over. */
         if (bgit_commit_tree (&ctx->odb, orig, tree) < 0 ||
-            bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state.index,
-                                &state.n_index) < 0 ||
+            git_go_to (ctx, &state, tree, 1) != 0 ||
             git_index_store (ctx, state.index, state.n_index) < 0)
             status = GIT_EXIT_FATAL;
         if (!status) {
@@ -29273,8 +29266,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         if (git_rebase_read (ctx, "quiet", quietly, sizeof quietly) == 0) quiet = 1;
         if (skip_it) {
             /* What the commit left behind goes, whatever has been done to it. */
-            if (bgit_checkout_tree (&ctx->repo, &ctx->odb, state.head_tree, &state.index,
-                                    &state.n_index) < 0 ||
+            if (git_go_to (ctx, &state, state.head_tree, 1) != 0 ||
                 git_index_store (ctx, state.index, state.n_index) < 0) {
                 git_state_release (&state);
                 return git_fatal ("could not discard worktree changes");
@@ -29363,9 +29355,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                                      "changes.\n");
                     return 1;
                 }
-                const char *nl = strchr (written, '\n');
-                snprintf (subject, nl ? (size_t) (nl - written) + 1
-                                      : sizeof subject, "%s", written);
+                snprintf (subject, sizeof subject, "%.*s", (int) strcspn (written, "\n"),
+                          written);
                 char reflog[1200];
                 snprintf (reflog, sizeof reflog, "rebase (continue): %s",
                           subject);

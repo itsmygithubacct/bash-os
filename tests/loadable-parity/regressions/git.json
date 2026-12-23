@@ -1239,6 +1239,16 @@
       "expected_status": 0,
       "stdout": "# ../../x sm sub\n= 128\nfatal: No url found for submodule path 'sm' in .gitmodules\nwarning: ignoring suspicious submodule name: ../../x\nok\nmine\n# a/../../../y sm sub\n= 128\nfatal: No url found for submodule path 'sm' in .gitmodules\nwarning: ignoring suspicious submodule name: a/../../../y\nok\nmine\n# a\\..\\b sm sub\na..b\nok\nmine\n.git\nf\n# .. sm sub\n= 128\nfatal: No url found for submodule path 'sm' in .gitmodules\nwarning: ignoring suspicious submodule name: ..\nok\nmine\n# n sm run\n= 128\nfatal: No url found for submodule path 'sm' in .gitmodules\nwarning: ignoring 'submodule.n.url' which may be interpreted as a command-line option: -u/run\nok\nmine\n# n sm --template=t\n= 128\nfatal: No url found for submodule path 'sm' in .gitmodules\nwarning: ignoring 'submodule.n.url' which may be interpreted as a command-line option: --template=t\nok\nmine\n# a..b sm sub\na..b\nok\nmine\n.git\nf\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-rebase-back",
+      "kind": "contract",
+      "purpose": "git rebase --abort writes over no file that was never added, and a subject of 4096 bytes is taken by reword and by a commit changed at a stop",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nset +e; set +o pipefail\nc () { echo \"$2\" > \"$1\"; git add \"$1\"; git commit -q -m \"$3\"; }\nnew () { cd \"$HOME\"; echo \"## $1\"; git init -q -b main \"$1\"; cd \"$1\"; c a 1 A; git checkout -q -b t; c a 2 T; c f theirs F; git checkout -q main; c \"$2\" 3 M; git checkout -q t; }\nnew abort a; git rebase main > /dev/null 2>&1; echo mine > f; git rebase --abort 2> /dev/null; echo \"$? $(<f)\"; git status -s; rm f; git rebase --abort; echo \"$? $(<f)\"; git status -sb\nnew folder a; git rebase main > /dev/null 2>&1; mkdir f; echo mine > f/x; git rebase --abort 2> /dev/null; echo \"$? $(<f/x)\"\ncd \"$HOME\"; echo 'm=x; while [ ${#m} -lt 4000 ]; do m=$m$m; done; echo $m > \"$1\"' > ed\necho 'o=; while read -r a b; do [ \"$a\" != pick ] || o=\"$o$W $b\n\"; done < \"$1\"; printf %s \"$o\" > \"$1\"' > seq\nfor W in reword edit; do export W; new $W b; GIT_SEQUENCE_EDITOR=\"/bin/sh $HOME/seq\" GIT_EDITOR=\"/bin/sh $HOME/ed\" git rebase -i main > /dev/null 2>&1; echo $?\n  [ $W = reword ] || for i in 1 2; do echo $i > n$i; git add n$i; GIT_EDITOR=\"/bin/sh $HOME/ed\" git rebase --continue > /dev/null 2>&1; echo $?; done\n  git log --format=%s -2 | wc -c; git fsck --no-dangling 2> /dev/null; git status -sb; done\n",
+      "expected_status": 0,
+      "stdout": "## abort\n128 mine\nUU a\n?? f\n0 theirs\n## t\n## folder\n128 mine\n## reword\n0\n8194\n## t\n## edit\n0\n0\n0\n8194\n## t\n",
+      "stderr": "empty"
     }
   ]
 }
