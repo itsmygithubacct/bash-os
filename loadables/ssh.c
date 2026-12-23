@@ -285,6 +285,7 @@ static int write_all (int fd, const void *p, size_t n)
 }
 
 #include "ssh-output.h"
+#include "ssh-target.h"
 
 static int connect_tcp (const char *host, const char *port)
 {
@@ -1459,6 +1460,19 @@ static int run_libssh_shell (const ssh_handle *h)
   return rc;
 }
 
+#if BASHSSH_HAVE_LIBSSH_SFTP
+/* A side of a copy there, as it is now; A is freed. */
+static struct ce_side bssh_side_there (sftp_attributes a)
+{
+  struct ce_side f = { 0 };
+  if (a)
+    f = (struct ce_side) { .has_size = !!(a->flags & SSH_FILEXFER_ATTR_SIZE), .size = a->size,
+                           .has_time = !!(a->flags & SSH_FILEXFER_ATTR_ACMODTIME), .time = a->mtime };
+  sftp_attributes_free (a);
+  return f;
+}
+#endif
+
 static int libssh_sftp_put (const ssh_handle *h, const char *local,
                             const char *remote, unsigned int mode)
 {
@@ -1475,6 +1489,15 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
       builtin_error ("sftp put: %s: %s", local, strerror (errno));
       return -1;
     }
+  /* Only a file that can be read replaces the one there. */
+  char buf[8192];
+  ssize_t r = bssh_first_read (lfd, buf, sizeof buf);
+  if (r < 0)
+    {
+      builtin_error ("sftp put: read %s: %s", local, strerror (errno));
+      close (lfd);
+      return -1;
+    }
   sftp_session sftp = sftp_new (slot->session);
   if (!sftp)
     {
@@ -1489,7 +1512,9 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
       close (lfd);
       return -1;
     }
-  sftp_file rf = sftp_open (sftp, remote, O_WRONLY | O_CREAT | O_TRUNC, mode);
+  struct ce_side there = bssh_side_there (sftp_stat (sftp, remote));
+  int had = sftp_get_error (sftp) != SSH_FX_NO_SUCH_FILE && !(there.has_size && !there.size);
+  sftp_file rf = sftp_open (sftp, remote, O_WRONLY | O_CREAT, mode);
   if (!rf)
     {
       builtin_error ("sftp put: %s: %s", remote, ssh_get_error (slot->session));
@@ -1497,36 +1522,55 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
       close (lfd);
       return -1;
     }
-  char buf[8192];
+  uint64_t at = 0;
   int rc = 0;
-  for (;;)
+  enum ce_end last = CE_KEEP;
+  for (int round = 0;; round++)
     {
-      ssize_t r = read (lfd, buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r < 0)
+      uint64_t before = at;
+      while (rc == 0)
         {
-          builtin_error ("sftp put: read %s: %s", local, strerror (errno));
-          rc = -1;
-          break;
-        }
-      if (r == 0) break;
-      char *p = buf;
-      size_t n = (size_t) r;
-      while (n)
-        {
-          ssize_t w = sftp_write (rf, p, n);
-          if (w < 0)
+          if (bssh_copy_stopped ()) { rc = -1; break; }
+          if (round || at) r = read (lfd, buf, sizeof buf);
+          if (r < 0 && errno == EINTR) continue;
+          if (r < 0)
             {
-              builtin_error ("sftp put: write %s: %s", remote,
-                             ssh_get_error (slot->session));
+              builtin_error ("sftp put: read %s: %s", local, strerror (errno));
               rc = -1;
-              break;
             }
-          p += w;
-          n -= (size_t) w;
+          if (r <= 0) break;
+          for (char *p = buf; rc == 0 && r > 0;)
+            {
+              ssize_t w = sftp_write (rf, p, (size_t) r);
+              if (w < 0)
+                {
+                  builtin_error ("sftp put: write %s: %s", remote,
+                                 ssh_get_error (slot->session));
+                  rc = -1;
+                  break;
+                }
+              p += w;
+              r -= w;
+              at += (uint64_t) w;
+            }
         }
-      if (rc < 0) break;
+      if (!had) break;
+      there = bssh_side_there (sftp_fstat (rf));
+      struct ce_side here = bssh_side_here (lfd);
+      last = ce_decide (rc == 0, at, round, at > before, &there, &here);
+      if (last != CE_MORE) break;
     }
+  if (last == CE_CUT)
+    {
+      struct sftp_attributes_struct cut = { .flags = SSH_FILEXFER_ATTR_SIZE, .size = at };
+      if (sftp_setstat (sftp, remote, &cut) < 0)
+        {
+          builtin_error ("sftp put: %s: %s", remote, ssh_get_error (slot->session));
+          rc = -1;
+          last = CE_MIXED;
+        }
+    }
+  if (last == CE_MIXED) bssh_copy_mixed ("sftp put", remote);
   if (sftp_close (rf) != SSH_OK && rc == 0)
     {
       builtin_error ("sftp put: close %s: %s", remote, ssh_get_error (slot->session));
@@ -1571,35 +1615,38 @@ static int libssh_sftp_get (const ssh_handle *h, const char *remote,
       sftp_free (sftp);
       return -1;
     }
-  int lfd = open (local, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-  if (lfd < 0)
-    {
-      builtin_error ("sftp get: %s: %s", local, strerror (errno));
-      sftp_close (rf);
-      sftp_free (sftp);
-      return -1;
-    }
+  bssh_target to = { .fd = -1 };
   char buf[8192];
   int rc = 0;
-  for (;;)
+  enum ce_end last = CE_KEEP;
+  for (int round = 0;; round++)
     {
-      ssize_t r = sftp_read (rf, buf, sizeof buf);
-      if (r < 0)
+      uint64_t before = to.n;
+      while (rc == 0)
         {
-          builtin_error ("sftp get: read %s: %s", remote,
-                         ssh_get_error (slot->session));
-          rc = -1;
-          break;
+          if (bssh_copy_stopped ()) { rc = -1; break; }
+          ssize_t r = sftp_read (rf, buf, sizeof buf);
+          if (r < 0)
+            {
+              builtin_error ("sftp get: read %s: %s", remote,
+                             ssh_get_error (slot->session));
+              rc = -1;
+              break;
+            }
+          if (bssh_target_write (&to, local, buf, (size_t) r) < 0)
+            {
+              builtin_error (to.fd < 0 ? "sftp get: %s: %s" : "sftp get: write %s: %s", local, strerror (errno));
+              rc = -1;
+            }
+          if (r == 0) break;
         }
-      if (r == 0) break;
-      if (write_all (lfd, buf, (size_t) r) < 0)
-        {
-          builtin_error ("sftp get: write %s: %s", local, strerror (errno));
-          rc = -1;
-          break;
-        }
+      if (!to.had) break;
+      struct ce_side here = bssh_side_here (to.fd), there = bssh_side_there (sftp_fstat (rf));
+      last = ce_decide (rc == 0, to.n, round, to.n > before, &here, &there);
+      if (last != CE_MORE) break;
     }
-  if (close (lfd) < 0 && rc == 0)
+  if (last == CE_MIXED) bssh_copy_mixed ("sftp get", local);
+  if (bssh_target_end (&to, last) < 0 && rc == 0)
     {
       builtin_error ("sftp get: close %s: %s", local, strerror (errno));
       rc = -1;
@@ -4725,8 +4772,10 @@ static int sftp_cmd (WORD_LIST *args)
               return EX_USAGE;
             }
         }
+      bssh_copy_begin ();
       int rc = sh.mux ? bssh_mux_sftp_put (sh.host, local, remote, mode)
                       : libssh_sftp_put (&sh, local, remote, mode);
+      bssh_copy_end ();
       if (progress_var)
         builtin_bind_variable ((char *) progress_var, rc == 0 ? "done" : "failed", 0);
       return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
@@ -4740,8 +4789,10 @@ static int sftp_cmd (WORD_LIST *args)
           builtin_error ("sftp get: REMOTE LOCAL required");
           return EX_USAGE;
         }
+      bssh_copy_begin ();
       int rc = sh.mux ? bssh_mux_sftp_get (sh.host, remote, local)
                       : libssh_sftp_get (&sh, remote, local);
+      bssh_copy_end ();
       return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
   builtin_error ("sftp: unknown operation: %s", op);

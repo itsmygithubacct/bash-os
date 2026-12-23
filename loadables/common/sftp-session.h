@@ -452,9 +452,19 @@ sx_copy (const char *from, const char *to)
         sf_say ("remote open(\"%s\"): %s", from, sf_error (status));
         return -1;
     }
+    /* Emptied first only if it is another file for certain: looked at before
+       the source, it is longer. If not, the copy leaves nothing of it. */
+    uint64_t had = sf_old_size (sx.c, to);
+    struct ce_side source = sf_side_there (sx.c, SF_STAT, from, strlen (from));
+    if (had && (had == UINT64_MAX || !source.has_size)) {
+        sf_say ("Cannot copy over \"%s\": the server does not tell the size of the files", to);
+        sf_close (sx.c, &in);
+        return -1;
+    }
+    int over = source.size >= had;
     a.mode = a.flags & SF_HAS_MODE ? a.mode & 0777 : 0666;
     a.flags = SF_HAS_MODE;
-    if ((status = sf_open (sx.c, to, SF_FOR_WRITE | SF_CREATE | SF_TRUNCATE, &a, &out))) {
+    if ((status = sf_open (sx.c, to, SF_FOR_WRITE | SF_CREATE | (over ? 0 : SF_TRUNCATE), &a, &out))) {
         sf_say ("remote open(\"%s\"): %s", to, sf_error (status));
         sf_close (sx.c, &in);
         return -1;

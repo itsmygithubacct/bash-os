@@ -23,6 +23,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- With `sv`, the last order counts. A `restart` that had run out of time started the service later on, also when `sv down`, `sv exit` or
+  `bashsv down` had been said in the meantime. It now looks for a newer order right before the start.
+- `sv down`, `stop` and `exit` stop a service also when the disk is full or can only be read, and say that the order could not be noted.
+- `git submodule deinit` deleted the whole history of a submodule whose repository lies in its own folder (`PATH/.git` is a folder, as after `git submodule add` of a repository that was there), with every branch that was only there, without `-f` and with status 0; this holds for 0.1.8 and before. `deinit` and `rm` now move such a repository, and those of submodules in it, to `.git/modules` first, and stop before anything is removed when that cannot be done. New is `git submodule absorbgitdirs`, which does only that.
 - `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
 - `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
@@ -36,6 +40,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - A submodule gives way to a file in `git checkout`, `switch`, `merge`, `rebase`, `cherry-pick`, `reset` and `restore` when it holds nothing of its own. With changes, files or commits that are nowhere else it stays and the command stops before it writes anything, also with `-f` and `--hard`; Git takes them away.
 - `git merge` tells its hooks what is merged in `GIT_REFLOG_ACTION`, and `git merge --squash` runs `post-merge` also after a conflict.
 - `git checkout`, `switch`, `restore`, `worktree add`, `clone`, `bisect` and `submodule` run the hook `post-checkout`. Every hook gets the settings of `-c`, and `GIT_DIR` in a linked worktree or a submodule.
+- A hook that stages a file or makes a commit during `git rebase`, `cherry-pick`, `revert`, `merge` or `am` no longer stops the command half way with "another program changed the index meanwhile". What it stages goes where Git puts it.
+- `git rebase --abort` brings back the branch, the index and the files also when a hook changed something, when the branch was moved meanwhile, and when the rebase was killed. It refused, or left the branch where it was.
+- `git rebase -r` keeps a change that a hook or a command of the list left in a file when it goes back to a label. It was thrown away.
+- `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
+- A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
@@ -323,6 +332,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
 - `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
 - `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
+- Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read, and is written over in its place, as `scp` does; what it had after the new data is cut away at the end. When a copy breaks off and old data can be left behind the new, a message says so. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
 
 ### New
 

@@ -388,6 +388,17 @@ git_pick_edit (git_context *ctx, struct git_state *state, const char *author,
     return 0;
 }
 
+/* The tree of the commit that was just made, when a hook has run there. */
+static char git_pick_seen[41];
+
+static void
+git_pick_forget (git_context *ctx)
+{
+    git_remove_state_file (ctx, "CHERRY_PICK_HEAD");
+    git_remove_state_file (ctx, "REVERT_HEAD");
+    git_remove_state_file (ctx, "MERGE_MSG");
+}
+
 /* Write a commit of TREE, move the branch to it and say so. WHY is what
    the reflog says before the subject. */
 static int
@@ -434,6 +445,8 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
             return 1;
         }
     }
+    if (git_hook_ran && !git_head_stands (ctx, state, concluding ? "fatal: " : "error: "))
+        return concluding ? GIT_EXIT_FATAL : git_pick_failed (pick);
     struct git_text body = { NULL, 0, 0 };
     git_text_printf (&body, "tree %s\n", tree);
     if (state->have_head) git_text_printf (&body, "parent %s\n", state->head);
@@ -478,12 +491,13 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
         if (state->branch)
             bgit_reflog_append (&ctx->repo, "HEAD",
                                 state->have_head ? state->head : NULL, commit, reflog);
-        git_remove_state_file (ctx, "CHERRY_PICK_HEAD");
-        git_remove_state_file (ctx, "REVERT_HEAD");
-        git_remove_state_file (ctx, "MERGE_MSG");
         if (state->have_head) memcpy (before, state->head_tree, 41);
         else git_empty_tree (ctx, before);
+        if (concluding) git_pick_forget (ctx);
         git_commit_hook (ctx, "post-commit", NULL, NULL, !edit);
+        if (!concluding) git_pick_forget (ctx);
+        snprintf (git_pick_seen, sizeof git_pick_seen, "%s", git_hook_ran ? tree : "");
+        git_hook_ran = 0;
         git_pick_summary (ctx, pick, state, commit, title, author, committer,
                           before, tree);
         rc = 0;
@@ -645,8 +659,10 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
                          state.n_index, staged) < 0 ||
         (!state.have_head && git_empty_tree (ctx, state.head_tree) < 0))
         goto done;
+    /* What the hook of the commit before has staged goes along with this one. */
     if (pick->no_commit) memcpy (state.head_tree, staged, 41);
-    else if (strcmp (staged, state.head_tree) || git_index_marked (&state)) {
+    else if (*git_pick_seen ? strcmp (git_pick_seen, state.head_tree)
+             : strcmp (staged, state.head_tree) || git_index_marked (&state)) {
         git_pick_error ("your local changes would be overwritten by %s.", verb);
         fputs ("hint: commit your changes or stash them to proceed.\n", stderr);
         status = git_pick_failed (pick);
@@ -691,13 +707,16 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     else snprintf (base_label, sizeof base_label, "%s%s (%s)", *parent ? "parent of " : "",
                    abbreviated, subject);
     bgit_merge_way.base_label = pick->reverting || *parent ? base_label : "(empty tree)";
-    int merged = git_merge_trees (ctx, base,
-                                   state.head_tree,
+    char from[41];
+    git_state_hooked = *git_pick_seen != '\0';
+    if (git_merge_from (ctx, &state, from) < 0) goto done;
+    int merged = git_merge_trees (ctx, base, from,
                                    pick->reverting ? parent_tree : picked.tree, "HEAD",
                                    label, &paths, &n_paths);
     git_strategy_usual ();
     if (merged < 0) goto done;
-    if (git_merge_safe (ctx, &state, paths, n_paths) < 0) {
+    if (git_merge_over_staged (ctx, &state, from, paths, n_paths) ||
+        git_merge_safe (ctx, &state, paths, n_paths) < 0) {
         status = git_pick_failed (pick);
         goto done;
     }
@@ -761,9 +780,16 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         status = git_fatal ("cannot determine the identity to use");
         goto done;
     }
+    /* A hook that uses git sees what is under way. */
+    if (!pick->reverting && (git_hook_there (ctx, "prepare-commit-msg") ||
+                             git_hook_there (ctx, "post-commit")))
+        git_write_state_file (ctx, "CHERRY_PICK_HEAD", id);
     status = git_pick_commit (ctx, pick, &state, tree, &message, author, verb);
     /* It is applied already: the next commit has to know of what. */
-    if (status && !pick->reverting) git_write_state_file (ctx, "CHERRY_PICK_HEAD", id);
+    char now[41] = "";
+    bgit_ref_resolve (&ctx->repo, "HEAD", now, NULL);
+    if (status && !pick->reverting && !strcmp (now, state.have_head ? state.head : ""))
+        git_write_state_file (ctx, "CHERRY_PICK_HEAD", id);
 
 done:
     free (message);

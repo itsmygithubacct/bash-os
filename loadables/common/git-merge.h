@@ -147,21 +147,17 @@ git_merge_commit (git_context *ctx, struct git_state *state,
                   struct git_text *text)
 {
     char tree[41], commit[41], author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
+    /* What a hook stages is not part of the merge: it waits for the next commit. */
+    if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index, state->n_index,
+                         tree) < 0)
+        return GIT_EXIT_FATAL;
+    git_hook_ran = 0;
     if (!how->unverified && git_hook_there (ctx, "pre-merge-commit")) {
         if (git_commit_hook (ctx, "pre-merge-commit", NULL, NULL, !how->edit)) {
             git_merge_leave (ctx, theirs, text->s, how->ff == 0 || !strcmp (how->strategy, "ours"), NULL, 0);
             return git_merge_refused ();
         }
-        /* The hook may have staged something. */
-        struct git_state now;
-        if (git_state_load (ctx, &now) < 0) return GIT_EXIT_FATAL;
-        int bad = bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], now.index, now.n_index,
-                                   tree) < 0;
-        git_state_release (&now);
-        if (bad) return GIT_EXIT_FATAL;
-    } else if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index,
-                                state->n_index, tree) < 0)
-        return GIT_EXIT_FATAL;
+    }
     int trouble = git_identities (ctx, author, sizeof author, committer, sizeof committer);
     if (trouble) return trouble;
     if (how->signoff) {
@@ -199,8 +195,9 @@ git_merge_commit (git_context *ctx, struct git_state *state,
             git_commit_hook (ctx, "commit-msg", "MERGE_MSG", NULL, !how->edit))
             return git_merge_refused ();
         char *edited = how->edit ? git_message_body (path, &len)
-                                 : git_message_get (ctx, "MERGE_MSG", &len);
-        if (!edited) return GIT_EXIT_FATAL;
+                                 : access (path, R_OK) < 0 ? NULL : git_message_get (ctx, "MERGE_MSG", &len);
+        if (!edited)
+            return git_fatal ("Could not read from '%s': %s", ".git/MERGE_MSG", strerror (errno));
         if (!how->edit) len = git_message_clean (edited, len, 0);
         if (!len) {
             free (edited);
@@ -213,6 +210,9 @@ git_merge_commit (git_context *ctx, struct git_state *state,
         text->n = len;
         text->cap = len + 1;
     }
+    if (git_hook_ran &&
+        !git_head_stands (ctx, state, "fatal: update_ref failed for ref 'HEAD': "))
+        return GIT_EXIT_FATAL;
     char *body = NULL;
     size_t body_len = 0;
     FILE *builder = open_memstream (&body, &body_len);
@@ -231,15 +231,17 @@ git_merge_commit (git_context *ctx, struct git_state *state,
                          state->head, reflog) < 0)
         return GIT_EXIT_FATAL;
     if (state->branch) bgit_reflog_append (&ctx->repo, "HEAD", state->head, commit, reflog);
-    if (how->edit || asked) {
-        static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG" };
-        for (int i = 0; i < 3; i++) git_remove_state_file (ctx, over[i]);
-    }
     if (!how->quiet) {
         printf ("Merge made by the '%s' strategy.\n", how->strategy);
         if (how->stat) git_merge_summary (ctx, state->head_tree, tree);
     }
+    /* To the hook the merge is still going on. */
+    if (!how->edit && !asked && git_hook_there (ctx, "post-merge"))
+        git_merge_leave (ctx, theirs, text->s, how->ff == 0 || !strcmp (how->strategy, "ours"),
+                         NULL, 0);
     git_merge_done (ctx, 0);
+    static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG" };
+    for (int i = 0; i < 3; i++) git_remove_state_file (ctx, over[i]);
     return 0;
 }
 

@@ -21,9 +21,14 @@ typedef struct {
   blob all;
 } bssh_sink;
 
+/* Signals that came while a file is copied (ssh-target.h): the first one ends
+   the copy in good order, what is under way is still read. */
+static volatile sig_atomic_t bssh_copying, bssh_signals;
+
 /* Is the user, or the end of the shell, waiting for this to stop? */
 static int bssh_interrupted (void)
 {
+  if (bssh_copying && bssh_signals == 1) return 0;
   int trap = first_pending_trap ();
   return interrupt_state || terminating_signal || trap == SIGINT || trap == SIGQUIT;
 }
