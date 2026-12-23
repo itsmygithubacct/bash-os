@@ -10,6 +10,8 @@ static const struct og_suite { unsigned number; const char *name, *standard, *ve
     { 0x1302, "TLS_AES_256_GCM_SHA384", "TLS_AES_256_GCM_SHA384", "TLSv1.3", "any", "any", "AESGCM(256)", "AEAD", 0 },
     { 0x1303, "TLS_CHACHA20_POLY1305_SHA256", "TLS_CHACHA20_POLY1305_SHA256", "TLSv1.3", "any", "any", "CHACHA20/POLY1305(256)", "AEAD", 0 },
     { 0x1301, "TLS_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256", "TLSv1.3", "any", "any", "AESGCM(128)", "AEAD", 0 },
+    { 0x1304, "TLS_AES_128_CCM_SHA256", "TLS_AES_128_CCM_SHA256", "TLSv1.3", "any", "any", "AESCCM(128)", "AEAD", 1 },
+    { 0x1305, "TLS_AES_128_CCM_8_SHA256", "TLS_AES_128_CCM_8_SHA256", "TLSv1.3", "any", "any", "AESCCM8(128)", "AEAD", 1 },
     { 0xc02c, "ECDHE-ECDSA-AES256-GCM-SHA384", "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLSv1.2", "ECDH", "ECDSA", "AESGCM(256)", "AEAD", 0 },
     { 0xc030, "ECDHE-RSA-AES256-GCM-SHA384", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLSv1.2", "ECDH", "RSA", "AESGCM(256)", "AEAD", 0 },
     { 0x00a3, "DHE-DSS-AES256-GCM-SHA384", "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384", "TLSv1.2", "DH", "DSS", "AESGCM(256)", "AEAD", 1 },
@@ -167,7 +169,7 @@ static const struct og_suite { unsigned number; const char *name, *standard, *ve
     { 0x002c, "PSK-NULL-SHA", "TLS_PSK_WITH_NULL_SHA", "SSLv3", "PSK", "PSK", "None", "SHA1", 0 },
 };
 
-enum { OG_N = sizeof og_suites / sizeof *og_suites, OG_FIRST = 3 };     /* the first three are for TLS 1.3 */
+enum { OG_N = sizeof og_suites / sizeof *og_suites, OG_FIRST = 5, OG_USUAL = 3 };   /* the first are for TLS 1.3, not all of them usual */
 
 struct og_list { short at[OG_N]; char on[OG_N]; int n, level; };
 
@@ -417,7 +419,7 @@ og_usable (const struct og_suite *s, int version, int level, int psk, int srp)
 static int
 os_ciphers (void)
 {
-    int option, details = 0, numbers = 0, standard = 0, usable = 0, version = 0, psk = 0, srp = 0, n13 = OG_FIRST, shown = 0;
+    int option, details = 0, numbers = 0, standard = 0, usable = 0, version = 0, psk = 0, srp = 0, n13 = OG_USUAL, shown = 0;
     int suites[OG_FIRST] = { 0, 1, 2 };
     const char *convert = NULL, *given = NULL, *text = "DEFAULT";
     struct og_list l;

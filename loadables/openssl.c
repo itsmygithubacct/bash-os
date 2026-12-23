@@ -1642,7 +1642,7 @@ os_kdf (void)
             else if (!strcmp (options[i], "digest"))
                 good = (known = 1, digest = od_find (value)) && digest->size;
             else if (!hkdf && !strcmp (options[i], "iter"))
-                good = (rounds = atol (value)) > 0;
+                good = (known = 1, rounds = strtol (value, NULL, 0)) > 0;
             else if (hkdf && !strcmp (options[i], "mode"))
                 known = 1, good = !strcasecmp (value, "EXTRACT_AND_EXPAND");
             for (int k = 0; k < 4; k++) {

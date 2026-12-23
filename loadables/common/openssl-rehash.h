@@ -16,7 +16,7 @@ static const struct os_option oh_options[] = {
 /* A file for one link, or a link that was there already: then SUM is not
    known. */
 struct oh_entry { unsigned long hash; int is_list, number, needed, group; uint8_t sum[20]; char *file; };
-struct oh_folder { struct oh_entry *e; int n, groups, keep, verbose, bad; };
+struct oh_folder { struct oh_entry *e; int n, groups, keep, verbose, bad; const char *name, *slash; };
 
 /* The group of entries with the same hash and kind, or a new one. */
 static int
@@ -108,6 +108,7 @@ oh_read_file (struct oh_folder *d, const char *path, const char *name, int hashe
     /* A key belongs to the certificate or list next to it. */
     while (!failed && all.n && (found = ok_next_pem (&at, end, &block)) != 0) {
         size_t n = strlen (block.label);
+        damaged |= found < 0;
         int kind = found < 0 ? 0 : ox_is_cert_label (block.label) ? 1 : !strcmp (block.label, "X509 CRL") ? 2
                    : n >= 11 && !strcmp (block.label + n - 11, "PRIVATE KEY") ? 4 : 0;
         if (kind) {
@@ -180,9 +181,12 @@ oh_write_group (struct oh_folder *d, int dir, int group)
                 fprintf (os_out, "link %s -> %s\n", e->file, name);
             if (stays)
                 continue;
-            unlinkat (dir, name, 0);
+            if (unlinkat (dir, name, 0) < 0 && errno != ENOENT) {
+                fprintf (stderr, "%s: Can't unlink %s%s%s, %s\n", os_prog, d->name, d->slash, name, strerror (errno));
+                d->bad++;
+            }
             if (symlinkat (e->file, dir, name) < 0) {
-                fprintf (stderr, "%s: Can't symlink %s, %s\n", os_prog, name, strerror (errno));
+                fprintf (stderr, "%s: Can't symlink %s, %s\n", os_prog, e->file, strerror (errno));
                 d->bad++;
             }
             continue;                   /* a link it had with a higher number stays */
@@ -193,7 +197,7 @@ oh_write_group (struct oh_folder *d, int dir, int group)
         if (d->verbose)
             fprintf (os_out, "unlink %s\n", name);
         if (unlinkat (dir, name, 0) < 0 && errno != ENOENT) {
-            fprintf (stderr, "%s: Can't unlink %s, %s\n", os_prog, name, strerror (errno));
+            fprintf (stderr, "%s: Can't unlink %s%s%s, %s\n", os_prog, d->name, d->slash, name, strerror (errno));
             d->bad++;
         }
     }
@@ -204,23 +208,25 @@ oh_write_group (struct oh_folder *d, int dir, int group)
 static int
 oh_folder (const char *name, int hashes, int keep, int verbose)
 {
-    struct oh_folder d = { .keep = keep, .verbose = verbose };
+    size_t end = strlen (name);
+    struct oh_folder d = { .keep = keep, .verbose = verbose, .name = name, .slash = end && name[end - 1] == '/' ? "" : "/" };
     char **names = NULL;
     int n = 0;
-    DIR *dir = access (name, W_OK) ? NULL : opendir (name);
-    if (!dir) {
+    if (access (name, W_OK)) {
         fprintf (stderr, "Skipping %s, can't write\n", name);
         return 1;
     }
     if (verbose)
         fprintf (os_out, "Doing %s\n", name);
+    DIR *dir = opendir (name);
+    if (!dir)
+        return 0;                       /* nothing is said, as in OpenSSL */
     for (struct dirent *e; (e = readdir (dir));) {
         names = xrealloc (names, (n + 1) * sizeof *names);
         names[n++] = savestring (e->d_name);
     }
     if (n)
         qsort (names, n, sizeof *names, oh_compare);
-    size_t end = strlen (name);
     for (int i = 0; i < n; i++) {
         struct stat st;
         unsigned long hash;
@@ -243,7 +249,7 @@ oh_folder (const char *name, int hashes, int keep, int verbose)
             wanted |= !strcasecmp (dot + 1, kinds[j]);
         if (wanted) {
             char *path = xmalloc (end + strlen (names[i]) + 2);
-            sprintf (path, "%s%s%s", name, end && name[end - 1] == '/' ? "" : "/", names[i]);
+            sprintf (path, "%s%s%s", name, d.slash, names[i]);
             oh_read_file (&d, path, names[i], hashes);
             free (path);
         }
@@ -289,7 +295,8 @@ os_rehash (void)
         const char *given = getenv ("SSL_CERT_DIR");
         char *all = savestring (given ? given : "/usr/lib/ssl/certs"), *rest = all, *one;
         while ((one = strsep (&rest, ":")))
-            bad += oh_folder (one, hashes, keep, verbose);
+            if (*one)
+                bad += oh_folder (one, hashes, keep, verbose);
         free (all);
     }
     return bad > 255 ? 255 : bad;

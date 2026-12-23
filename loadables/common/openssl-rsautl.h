@@ -55,8 +55,8 @@ os_rsautl (void)
         case KO_OUT: out = os_opt.arg; break;
         case KO_KEY: name = os_opt.arg; break;
         case KO_INFORM: form = os_opt.number; break;
-        case KO_PUBIN: public = 1; break;
-        case OS_R_CERT: cert = 1; break;
+        case KO_PUBIN: public = 1, cert = 0; break;
+        case OS_R_CERT: cert = 1, public = 0; break;
         case KO_REV: reverse = 1; break;
         case KO_PASSIN: passin = os_opt.arg; break;
         case OS_R_RAW: use.padding = OP_NONE, x931 = 0; break;

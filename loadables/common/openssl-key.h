@@ -1572,7 +1572,7 @@ ok_rsa_decrypt (const struct ok_key *k, const struct ok_use *use, const uint8_t 
 {
     size_t size = ok_rsa_size (k);
     uint8_t whole[MBEDTLS_MPI_MAX_SIZE] = { 0 }, block[MBEDTLS_MPI_MAX_SIZE];
-    if (n > size || size < 11)
+    if (!n || n > size || size < 11)
         return -1;
     if (n)
         memcpy (whole + size - n, data, n);

@@ -915,7 +915,7 @@ os_pkeyutl (void)
         case KO_OUT: out = os_opt.arg; break;
         case KO_KEY: key = os_opt.arg; break;
         case KO_INFORM: form = os_opt.number; break;
-        case KO_PUBIN: public = 1; break;
+        case KO_PUBIN: public = 1, cert = 0; break;
         case KO_PASSIN: passin = os_opt.arg; break;
         case KO_PEER: peer = os_opt.arg; break;
         case KO_PEERFORM: peer_form = os_opt.number; break;
@@ -925,7 +925,7 @@ os_pkeyutl (void)
         case KO_RAWIN: raw = 1; break;
         case KO_DIGEST: digest = os_opt.arg; break;
         case KO_REV: reverse = 1; break;
-        case KO_CERT: cert = 1; break;
+        case KO_CERT: cert = 1, public = 0; break;
         case KO_ELSEWHERE:
             fprintf (stderr, "%s: Option %s is not supported\n", os_prog, os_opt.argv[os_opt.at - 1 - (os_opt.arg != NULL)]);
             return 1;

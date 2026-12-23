@@ -592,6 +592,18 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "rehash_obstacles_suites_nomac",
+      "purpose": "rehash with a folder or a file in the way and damaged certificates, the CCM suites of TLS 1.3, PKCS#12 without a MAC, the last of -pubin and -certin, RSA with empty input.",
+      "kind": "parity",
+      "requires": [
+        "openssl"
+      ],
+      "script": "export LC_ALL=C; unset OPENSSL_CONF SSL_CERT_FILE; export SSL_CERT_DIR=/nodir\nt () { echo \"## $*\"; { openssl \"$@\" < /dev/null && echo rc=0 || echo rc=$?; } 2>&1 | grep -av ':error:' || :; }\nkey () { printf %s \"$2\" | openssl base64 -d -A | openssl pkey -inform DER -out $1; }\nprintf '%s' '-----BEGIN CERTIFICATE-----\nMIIBcjCCARigAwIBAgIBATAKBggqhkjOPQQDAjAQMQ4wDAYDVQQDDAV2cm9vdDAe\nFw0yNTAxMDEwMDAwMDBaFw00NTAxMDEwMDAwMDBaMBAxDjAMBgNVBAMMBXZyb290\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEC8rEz4jQjB2Lw86DW3vEccLuUcRE\nAQOdQwuOPjHYQOXSNzNVSjT3bCFVzV2uYBudvU5mnQ2Vn6LKfoHmkDMv4qNjMGEw\nHQYDVR0OBBYEFI83WsL3E+BVCSXpMUzM6Dn9lutwMB8GA1UdIwQYMBaAFI83WsL3\nE+BVCSXpMUzM6Dn9lutwMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEG\nMAoGCCqGSM49BAMCA0gAMEUCIGrJUgAl55akxeQBRhGalDEbZhbhK1Tp3m8bQ6oG\nawv+AiEAkDf/yASZ8hJBFhQg3qa/OlyKnKjk9iTYqTZYxXTnXiw=\n-----END CERTIFICATE-----\n' > vroot.pem\nh=$(openssl x509 -hash -noout -in vroot.pem); u=.0\nmkdir a b c d; for x in a b c; do cp vroot.pem $x/r.pem; done\nmkdir a/$h$u; t rehash -v a; t rehash -v a/\necho old > b/$h$u; t rehash -v b; [ -L b/$h$u ] && echo link\nhead -c 300 vroot.pem > c/cut.pem; echo x > c/none.pem; t rehash -v c\nt rehash -v vroot.pem; t rehash none; export SSL_CERT_DIR=:d:; t rehash -v; SSL_CERT_DIR=/nodir\nfor x in TLS_AES_128_CCM_SHA256 TLS_AES_128_CCM_8_SHA256:TLS_AES_128_GCM_SHA256 nope; do t ciphers -V -ciphersuites $x AES128-SHA; done\nt ciphers -s -ciphersuites TLS_AES_128_CCM_8_SHA256:TLS_AES_128_CCM_SHA256 AES128-SHA\nt ciphers -convert TLS_AES_128_CCM_SHA256; t ciphers DEFAULT\nt kdf -keylen 8 -kdfopt pass:p -kdfopt salt:s -kdfopt digest:sha256 -kdfopt iter:0x10 PBKDF2\nopenssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out k 2> /dev/null; openssl pkey -in k -pubout -out p\nopenssl pkcs12 -export -nomac -keypbe NONE -certpbe NONE -passout pass: -inkey k -nocerts -out n.p12 2> /dev/null\nopenssl pkcs12 -export -nomac -keypbe NONE -certpbe NONE -passout pass: -nokeys -in vroot.pem -out o.p12\nopenssl pkey -in n.p12 | cmp - k && echo same; t x509 -in o.p12 -noout -subject; t storeutl -noout o.p12\nopenssl pkcs12 -export -nomac -passout pass: -inkey k -in vroot.pem -nocerts -out q.p12 2> /dev/null; t pkey -noout -in q.p12; t pkey -noout -passin pass:x -in q.p12\necho hello > m; for x in \"-pubin -certin\" \"-certin -pubin\"; do for y in p vroot.pem; do echo \"$x $y\"; openssl pkeyutl -encrypt $x -inkey $y -in m 2> /dev/null | openssl pkeyutl -decrypt -inkey k 2> /dev/null || echo no; done; done\nt pkeyutl -decrypt -inkey k; t rsautl -decrypt -inkey k\nrm -rf k p m a b c d *.p12\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

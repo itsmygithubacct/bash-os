@@ -641,15 +641,28 @@ op_unpack (const struct ok_buf *all, char **password, struct ok_key *k, struct o
     struct op_mac mac = { 0 };
     struct op_view v = { .pass = "", .to_key = k, .to_certs = l, .nokeys = !k, .nocerts = !l };
     int status = op_outside (top, &auth, &mac);
-    if (!status && mac.there) {
-        /* First without a password. */
-        if (!op_mac_fits (&mac, "", auth)) {
+    if (!status) {
+        /* First without a password, also when there is no MAC to check. */
+        if (mac.there && !op_mac_fits (&mac, "", auth)) {
             if (op_mac_fits (&mac, NULL, auth))
                 v.pass = NULL;
             else if (!(v.pass = ok_need_password (password, "PKCS12 import pass phrase")) || !op_mac_fits (&mac, v.pass, auth))
                 goto done;
         }
-        status = op_show_all (op_tidy (auth, &tidy), &v) >= 0;
+        struct ok_der inside = op_tidy (auth, &tidy);
+        if (!mac.there) {
+            /* Then all of it has to open, also what is not wanted. */
+            struct ok_key key;
+            struct ox_list certs = { 0 };
+            struct op_view whole = { .pass = v.pass, .to_key = &key, .to_certs = &certs };
+            ok_key_init (&key);
+            int open = op_show_all (inside, &whole) >= 0;
+            ok_key_free (&key);
+            ox_list_free (&certs);
+            if (!open)
+                goto done;
+        }
+        status = op_show_all (inside, &v) >= 0;
         if (!status && k) {
             ok_key_free (k);
             ok_key_init (k);
