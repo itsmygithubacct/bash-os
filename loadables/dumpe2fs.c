@@ -141,15 +141,43 @@ de_read_map (uint32_t group, int inodes, unsigned char *map)
     }
 }
 
+/* Whether the file is long enough for all bitmaps. Without one of them no
+   group shows what is free. */
+static int
+de_maps_there (unsigned char *map)
+{
+    const struct xf *x = &de_fs;
+
+    for (uint32_t g = 0; g < x->groups; g++)
+        for (int inodes = 0; inodes < 2; inodes++)
+        {
+            uint64_t at = xf_gd_block (x, g, inodes ? GD_INODE_MAP : GD_BLOCK_MAP);
+
+            if (x->ro_compat & (FR_CSUM | FR_GDT_CSUM)
+                && xf_g16 (xf_gd (x, g) + GD_FLAGS) & (inodes ? GF_INODE_UNINIT : GF_BLOCK_UNINIT))
+                continue;
+            if (at == 0 || at >= x->blocks || xf_read (x, at, map) == 0)
+                continue;
+            fflush (stdout);
+            fprintf (stderr, "dumpe2fs: Can't read %s bitmap while trying to read '%s' bitmaps\n\n",
+                     inodes ? "an inode" : "a block", de_path);
+            de_status = inodes ? 28 : 30;
+            de_damaged = 1;
+            return 0;
+        }
+    return 1;
+}
+
 static void
 de_groups (void)
 {
     const struct xf *x = &de_fs;
     static const char *const flags[] = { "INODE_UNINIT", "BLOCK_UNINIT", "ITABLE_ZEROED" };
     unsigned char *map = xf_alloc (x->bs);
-    int sums = x->ro_compat & (FR_CSUM | FR_GDT_CSUM);
+    int sums = x->ro_compat & (FR_CSUM | FR_GDT_CSUM), maps = de_maps_there (map);
     const char *unit = x->ratio > 1 ? "clusters" : "blocks";
 
+    fputs (maps ? "\n\n" : "\n", stdout);
     for (uint32_t g = 0; g < x->groups; g++)
     {
         const unsigned char *d = xf_gd (x, g);
@@ -212,6 +240,8 @@ de_groups (void)
         if (xf_gd_count (x, g, GD_UNUSED))
             printf (", %u unused inodes", xf_gd_count (x, g, GD_UNUSED));
         putchar ('\n');
+        if (!maps)
+            continue;
         de_read_map (g, 0, map);
         printf ("  Free blocks: ");
         de_free (map, (uint32_t) ((last - first) / x->ratio + 1), first, x->ratio, last);
@@ -413,10 +443,7 @@ de_main (int argc, char **argv)
         if (de_fs.incompat & FI_MMP)
             xs_mmp (&de_fs, "dumpe2fs", de_path);
         if (!header && !de_fs.journal_dev)
-        {
-            fputs ("\n\n", stdout);
             de_groups ();
-        }
         else if (!de_fs.journal_dev)
             putchar ('\n');
     }

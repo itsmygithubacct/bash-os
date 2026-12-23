@@ -385,7 +385,13 @@ xs_journal (const struct xf *x, const char *program)
             return 1;
         }
         at = xf_file_block (x, inode, 0);
-        if (at == 0 || xf_read (x, at, j) || xf_b32 (j) != 0xC03B3998u)
+        if (at && (r = xf_read (x, at, j)))
+        {
+            fprintf (stderr, "%s: %s while reading journal super block\n", program,
+                     r < 0 ? "Attempt to read block from filesystem resulted in short read" : strerror (r));
+            return 1;
+        }
+        if (at == 0 || xf_b32 (j) != 0xC03B3998u)
         {
             fputs ("Journal superblock magic number invalid!\n", stderr);
             return 1;
@@ -456,7 +462,9 @@ xs_mmp (const struct xf *x, const char *program, const char *path)
     else if (!x->unchecked && x->ro_compat & FR_CSUM && xf_crc (x->seed, m, 1020) != xf_g32 (m + 1020))
         wrong = "MMP block checksum does not match";
     fflush (stdout);
-    if (wrong)
+    if (block == 0)
+        ;                       /* the feature without a block: not in use */
+    else if (wrong)
         fprintf (stderr, "%s: %s reading MMP block %llu from '%s'\n\n", program, wrong, (unsigned long long) block, path);
     else
     {
@@ -477,7 +485,7 @@ xs_mmp_state (const struct xf *x, const char *program, const char *path)
     unsigned char *m;
     uint32_t sequence;
 
-    if (!(x->incompat & FI_MMP))
+    if (!(x->incompat & FI_MMP) || xf_g64 (x->sb + SB_MMP_BLOCK) == 0)
     {
         fprintf (stderr, "%s: MMP feature not enabled.\n", program);
         return 2;

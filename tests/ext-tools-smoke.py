@@ -37,27 +37,32 @@ IMAGES = {
     "two": ("40M", "-t ext4 -O sparse_super2 -E stride=16,stripe_width=64"),
     "names": ("20M", "-t ext4 -O encrypt,casefold,verity,inline_data"),
     "journal": ("4M", "-O journal_dev"),
+    "shared": ("20M", "-t ext4 -b 1024 -O mmp,^metadata_csum"),
 }
+# The block that says who uses the filesystem: checked, damaged, or none.
+SHARED = {"checked": (4, b"\x50\x4d\x4d\xe2"), "nommp": (0, b"\0"), "noblock": (None, bytes(8))}
 # NAME: (image, [(offset, bytes)...])
 DAMAGED = {
     "badsum": ("e4", [(1500, b"x")]),
     "nomagic": ("e4", [(1080, b"zz")]),
+    "csumkind": ("e4", [(1024 + 373, b"\2")]),
+    "names2": ("e2", [(1024 + 92, b"\x80\1"), (1024 + 100, b"\x83")]),
     "future": ("e3", [(1024 + 96, b"\0\0\0\x80")]),
     "group": ("e4", [(2060, b"\xff"), (2130, b"\7")]),
     "errors": ("e3", [(1024 + 58, b"\3"), (1024 + 60, b"\2"), (1024 + 68, b"\x80\x51\x01\0"), (1024 + 256, b"\xff\xff"), (1024 + 404, b"\5" + b"\1" * 80)]),
 }
 
 STEPS = {
-    "dumpe2fs": [["dumpe2fs", *options, image] for image in [*IMAGES, *DAMAGED] for options in ([], ["-h"], ["-g"], ["-x"])]
-    + [["dumpe2fs", *line.split()] for line in ("", "nosuch", "e4 e3", "-V", "-Z e4", "-b e4", "-m e4", "-f future", "-o x e4", "-o superblock=x e4",
+    "dumpe2fs": [["dumpe2fs", *options, image] for image in [*IMAGES, *DAMAGED, *SHARED] for options in ([], ["-h"], ["-g"], ["-x"])]
+    + [["dumpe2fs", *line.split()] for line in ("", "nosuch", "e4 e3", "-V", "-Z e4", "-b e4", "short", "-m e4", "-m noblock", "-f future", "-o x e4", "-o superblock=x e4",
                                                 "-o blocksize=1024,superblock=8193 e4", "-o superblock=8193 -h e4", "-o superblock=5 e4", "/dev/null", ".")],
-    "e2label": [["e2label", image] for image in [*IMAGES, *DAMAGED]] + [["e2label", image, "new name"] for image in [*IMAGES, *DAMAGED]]
+    "e2label": [["e2label", image] for image in [*IMAGES, *DAMAGED, *SHARED]] + [["e2label", image, "new name"] for image in [*IMAGES, *DAMAGED, *SHARED]]
     + [["e2label", *line.split()] for line in ("", "nosuch", "nosuch x", "a b c", "e4 much_too_long_a_label", "e4", "-x")] + [["e2label", "e3", ""], ["e2label", "e3"]],
     # The contents that these leave are compared as well.
     "badblocks": [["badblocks", *line.split()] for line in (
         "", "-v e4", "-sv -c 100 e4", "-nsv e2", "-n -t 5 -t 0x1234 -v e3", "-wsv -t 0x123456 -c 7 two 700 290", "-wv narrow", "-v -t 5 e4 20", "-v e2 4100",
         "-v -p 1 -e 2 e2 4105", "-v -i skip e2 4100", "-o found e2 4099", "-w -n e4", "-b 3000 e4", "-c 0 e4", "-t 1 -t 2 e4", "-t random e4", "-t x e4", "e4 5 9", "nosuch",
-        "nosuch 5", "-B e4 100", "-Z e4", "-v -b 4096 e4", "-e 99999999999 e4", "-i e4 e4 5")],
+        "nosuch 5", "-B e4 100", "-Z e4", "-h e3 -w e2 30 20", "-h nosuch e4 5", "-v -b 4096 e4", "-e 99999999999 e4", "-i e4 e4 5")],
     # Written with fsync, so that the places on the disk are known.
     "filefrag": [["filefrag", *line.split()] for line in (
         "", "pieces", "-v pieces", "-e pieces", "-Xv pieces", "-vk pieces", "-v -b65536 pieces", "-v -b1M pieces", "-b4G pieces", "-V", "-Vv", "-Z", "nosuch", "pieces nosuch small", "-v small",
@@ -78,6 +83,15 @@ def prepare(folder):
             for offset, data in places:
                 file.seek(offset)
                 file.write(data)
+    image = (folder / "shared").read_bytes()
+    place = int.from_bytes(image[1024 + 360:1024 + 368], "little") * 1024
+    for name, (offset, data) in SHARED.items():
+        subprocess.run(["cp", "--sparse=always", "shared", name], cwd=folder, check=True)
+        with open(folder / name, "r+b") as file:
+            file.seek(1024 + 360 if offset is None else place + offset)
+            file.write(data)
+    # The end of the file is missing.
+    (folder / "short").write_bytes((folder / "e2").read_bytes()[:20 * 1024])
     (folder / "skip").write_text("4096\n4098\n")
     (folder / "small").write_text("text")
     chance = random.Random(3)
@@ -94,11 +108,16 @@ def content(path):
     """The image, without the times of writing and the checksums over them."""
     data = path.read_bytes()
     out = bytearray(data)
+    if path.name == "shared":
+        place = int.from_bytes(data[1024 + 360:1024 + 368], "little") * 1024
+        out[place + 8:place + 16] = bytes(8)
     at = data.find(b"\x53\xef", 1024)
     while at >= 0:
         start = at - 56
         if start % 1024 == 0:
             out[start + 48:start + 52] = bytes(4)
+            if path.name == "shared":
+                out[start + 376:start + 384] = bytes(8)     # what was written in all
             out[start + 1020:start + 1024] = bytes(4)
         at = data.find(b"\x53\xef", at + 2)
     return bytes(out)
@@ -110,6 +129,8 @@ def run(folder, binary, side, name):
         command = step if side == "ref" else [str(binary), "--norc", "--noprofile", "-c", 'BASHOS_SHIM_COMMAND=$0=$0; "$0" "$@"', *step]
         result = subprocess.run(["timeout", "-k", "2", "60", *command], cwd=folder, env=ENV, stdin=subprocess.DEVNULL, capture_output=True)
         text = f"## {' '.join(step)}\nstatus {result.returncode}\n" + result.stdout.decode("latin-1") + re.sub("(?m)^", "2: ", result.stderr.decode("latin-1"))
+        # How often the progress is shown depends on the time that the test takes.
+        text = re.sub(r"(?: *\d+\.\d\d% done, \d+:\d\d elapsed\. \([\d/]+ errors\)\x08*)+", " PROGRESS ", text)
         # The time of the last write is that of the test.
         report.append(re.sub(r"(?m)^(Last write time: |Checksum:  ).*", r"\1", text))
     return "\n".join(report)

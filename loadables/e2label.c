@@ -13,10 +13,32 @@
 #include "ext-open.h"
 #include "run-apart.h"
 
+/* Say WHY the filesystem at PATH is not written to; M is its block of MMP. */
+static void __attribute__ ((noreturn))
+el_in_use (const char *path, const char *why, const unsigned char *m)
+{
+    time_t when = m ? (time_t) xf_g64 (m + XC_WHEN) : 0;
+
+    fprintf (stderr, "e2label: %s while trying to open %s\n", why, path);
+    if (strcmp (why, "MMP: invalid magic number") == 0)
+        fprintf (stderr, "MMP block magic is bad. Try to fix it by running:\n'e2fsck -f %s'\n", path);
+    else if (strcmp (why, "MMP: block number beyond filesystem range") == 0)
+        fputs ("Couldn't find valid filesystem superblock.\n", stderr);
+    else if (strstr (why, "being run"))
+        puts ("MMP check failed: If you are sure the filesystem is not in use on any node, run:\n"
+              "'tune2fs -f -E clear_mmp {device}'\n");
+    if (strstr (why, "being run") || strstr (why, "currently active"))
+        printf ("MMP error info: node: %.64s, device: %.32s, updated: %s", (const char *) m + XC_NODE,
+                (const char *) m + XC_DEVICE, ctime (&when));
+    fflush (stdout);
+    _exit (1);
+}
+
 static void
 el_main (int argc, char **argv)
 {
     struct xf x;
+    struct xc_mmp mmp;
     const char *wrong;
 
     signal (SIGPIPE, SIG_DFL);
@@ -42,6 +64,8 @@ el_main (int argc, char **argv)
         fputs ("Cannot modify a journal device.\n", stderr);
         _exit (1);
     }
+    if (argc > 2 && (wrong = xc_mmp_begin (&x, &mmp, argv[1])))
+        el_in_use (argv[1], wrong, mmp.data);
     if (argc > 2)
     {
         size_t n = strlen (argv[2]);
@@ -52,6 +76,8 @@ el_main (int argc, char **argv)
         memset (x.sb + SB_LABEL, 0, 16);
         memcpy (x.sb + SB_LABEL, argv[2], n > 16 ? 16 : n);
         bad = xc_write_supers (&x);
+        int left = xc_mmp_end (&x, &mmp, argv[1]);
+        bad = bad ? bad : left;
         if (bad)
         {
             fprintf (stderr, "e2label: %s while trying to write %s\n", strerror (bad), argv[1]);

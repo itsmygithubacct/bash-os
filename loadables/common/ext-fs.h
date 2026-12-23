@@ -185,7 +185,7 @@ struct xf_name { uint32_t bit; const char *name; };
 
 static const struct xf_name xf_compat_names[] = {
     { 1, "dir_prealloc" }, { 2, "imagic_inodes" }, { 4, "has_journal" }, { 8, "ext_attr" }, { 0x10, "resize_inode" },
-    { 0x20, "dir_index" }, { 0x40, "lazy_bg" }, { 0x80, "snapshot_bitmap" }, { 0x200, "sparse_super2" },
+    { 0x20, "dir_index" }, { 0x40, "lazy_bg" }, { 0x100, "snapshot_bitmap" }, { 0x200, "sparse_super2" },
     { 0x400, "fast_commit" }, { 0x800, "stable_inodes" }, { 0x1000, "orphan_file" }, { 0, NULL }
 };
 static const struct xf_name xf_incompat_names[] = {
@@ -196,7 +196,7 @@ static const struct xf_name xf_incompat_names[] = {
 };
 static const struct xf_name xf_ro_names[] = {
     { 1, "sparse_super" }, { 2, "large_file" }, { 8, "huge_file" }, { 0x10, "uninit_bg" }, { 0x20, "dir_nlink" },
-    { 0x40, "extra_isize" }, { 0x80, "snapshot" }, { 0x100, "quota" }, { 0x200, "bigalloc" },
+    { 0x40, "extra_isize" }, { 0x100, "quota" }, { 0x200, "bigalloc" },
     { 0x400, "metadata_csum" }, { 0x800, "replica" }, { 0x1000, "read-only" }, { 0x2000, "project" },
     { 0x4000, "shared_blocks" }, { 0x8000, "verity" }, { 0x10000, "orphan_present" }, { 0, NULL }
 };
@@ -458,10 +458,10 @@ xf_open (struct xf *x, const char *path, int how, uint64_t super, uint32_t block
         wrong = NULL;
         if (ro & FR_CSUM && !(how & XF_NO_CSUM) && xf_g32 (x->sb + SB_REV) == 1)
         {
-            if (x->sb[SB_CSUM_TYPE] != 1)
-                wrong = "Unknown checksum algorithm";
-            else if (xf_g32 (x->sb + SB_CSUM) != xf_super_csum (x->sb))
+            if (xf_g32 (x->sb + SB_CSUM) != xf_super_csum (x->sb))
                 wrong = "Superblock checksum does not match superblock";
+            else if (x->sb[SB_CSUM_TYPE] != 1)
+                wrong = "Unknown checksum algorithm";
             if (wrong && csum)
                 *csum = 1;
         }
