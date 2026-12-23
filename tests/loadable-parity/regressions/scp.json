@@ -156,6 +156,15 @@
       "stdout": "[0]\n  \\0  \\0  \\0\nabc\n[0]\n  \\0  \\0  \\0\nabc\n600\n[0]\n  \\0  \\0  \\0  \\0  \\0  \\0  \\0\ndd/g 600 1 2\ndd 755 7\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       r   e   c   e   i   v   e   d    \n   d   i   r   e   c   t   o   r   y       w   i   t   h   o   u\n   t       -   r  \\n\n[1]\n  \\0 001   s   c   p   :       e   r   r   o   r   :       u   n\n   e   x   p   e   c   t   e   d       f   i   l   e   n   a   m\n   e   :       .   .   /   f  \\n\n[1]\n  \\0 001   s   c   p   :       e   r   r   o   r   :       u   n\n   e   x   p   e   c   t   e   d       f   i   l   e   n   a   m\n   e   :       .   .  \\n\n[1]\n  \\0 001   s   c   p   :       e   r   r   o   r   :       u   n\n   e   x   p   e   c   t   e   d       f   i   l   e   n   a   m\n   e   :      \\n\n[1]\n  \\0 001   s   c   p   :       X  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       b   a   d       m   o   d   e  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       s   i   z   e       n   o   t    \n   p   r   e   s   e   n   t  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       s   i   z   e       n   o   t    \n   d   e   l   i   m   i   t   e   d  \\n\n[1]\n  \\0 001   s   c   p   :       p   r   o   t   o   c   o   l    \n   e   r   r   o   r   :       u   n   e   x   p   e   c   t   e\n   d       <   n   e   w   l   i   n   e   >  \\n\n[1]\n 001   s   c   p   :       f   :       N   o   t       a       d\n   i   r   e   c   t   o   r   y  \\n\n[1]\n 001   s   c   p   :       a   m   b   i   g   u   o   u   s    \n   t   a   r   g   e   t  \\n\n[1]\n  \\0  \\0 001   s   c   p   :       B   r   o   k   e   n       p\n   i   p   e  \\n\ndd\ne\nf\no\none\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "native-is-gone",
+      "kind": "contract",
+      "purpose": "The way without encryption is refused by name, not taken for something else; nothing is connected to.",
+      "script": "scp --native 127.0.0.1:a b 2>&1 || echo $?\nBASHSSH_TRANSPORT=native scp a 127.0.0.1: 2>&1 || echo $?",
+      "stdout": "scp: --native is gone: it had no encryption and no login; without it, ssh makes the connection\n1\nscp: BASHSSH_TRANSPORT=native is gone: it had no encryption and no login; without it, ssh makes the connection\n1\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

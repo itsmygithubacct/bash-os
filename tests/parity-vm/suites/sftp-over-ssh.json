@@ -1,0 +1,284 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "sftp-ssh-navigation-quoted",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "pwd, cd to a folder with a blank in its name (quoted), pwd and ls in one session over ssh; the listing is of that folder only.",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/session-navigation-listing"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep"
+      ],
+      "files": {
+        "commands.batch": "pwd\ncd \"space dir\"\npwd\nls\nbye\n",
+        "remote/root-needle": "root\n",
+        "remote/other/decoy-needle": "other\n",
+        "remote/space dir/selected-needle": "selected\n"
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp internal-sftp\" \"ForceCommand internal-sftp -d $PWD/remote\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> pwd\nRemote working directory: /tmp/parity-case/remote\nsftp> cd \"space dir\"\nsftp> pwd\nRemote working directory: /tmp/parity-case/remote/space dir\nsftp> ls\nselected-needle     \nsftp> bye\nstatus=0\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ]
+    },
+    {
+      "id": "sftp-ssh-navigation-escaped",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "pwd, cd to a folder with a blank in its name (escaped), pwd and ls in one session over ssh; the listing is of that folder only.",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/session-navigation-listing"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep"
+      ],
+      "files": {
+        "commands.batch": "pwd\ncd space\\ dir\npwd\nls\nbye\n",
+        "remote/root-needle": "root\n",
+        "remote/other/decoy-needle": "other\n",
+        "remote/space dir/selected-needle": "selected\n"
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp internal-sftp\" \"ForceCommand internal-sftp -d $PWD/remote\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> pwd\nRemote working directory: /tmp/parity-case/remote\nsftp> cd space\\ dir\nsftp> pwd\nRemote working directory: /tmp/parity-case/remote/space dir\nsftp> ls\nselected-needle     \nsftp> bye\nstatus=0\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ]
+    },
+    {
+      "id": "sftp-ssh-confined-put-quoted",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "All 256 byte values go over ssh to a server that sees only its own folder, under a name with a blank (quoted).",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/binary-get-put"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep",
+        "bwrap"
+      ],
+      "files": {
+        "commands.batch": "put \"local payload.bin\" \"remote put.bin\"\nbye\n",
+        "local payload.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        },
+        "remote/other": "other\n"
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group --proc /proc --dev /dev --bind $PWD/remote /srv --chdir /srv /usr/lib/openssh/sftp-server\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> put \"local payload.bin\" \"remote put.bin\"\nsftp> bye\nstatus=0\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ],
+      "expected_files": {
+        "remote/remote put.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        }
+      }
+    },
+    {
+      "id": "sftp-ssh-confined-get-quoted",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "All 256 byte values come over ssh from a server that sees only its own folder, under a name with a blank (quoted).",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/binary-get-put"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep",
+        "bwrap"
+      ],
+      "files": {
+        "commands.batch": "get \"remote get.bin\" \"local result.bin\"\nbye\n",
+        "remote/remote get.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        }
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group --proc /proc --dev /dev --bind $PWD/remote /srv --chdir /srv /usr/lib/openssh/sftp-server\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> get \"remote get.bin\" \"local result.bin\"\nsftp> bye\nstatus=0\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ],
+      "expected_files": {
+        "local result.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        }
+      }
+    },
+    {
+      "id": "sftp-ssh-confined-put-escaped",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "All 256 byte values go over ssh to a server that sees only its own folder, under a name with a blank (escaped).",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/binary-get-put"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep",
+        "bwrap"
+      ],
+      "files": {
+        "commands.batch": "put local\\ payload.bin remote\\ put.bin\nbye\n",
+        "local payload.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        },
+        "remote/other": "other\n"
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group --proc /proc --dev /dev --bind $PWD/remote /srv --chdir /srv /usr/lib/openssh/sftp-server\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> put local\\ payload.bin remote\\ put.bin\nsftp> bye\nstatus=0\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ],
+      "expected_files": {
+        "remote/remote put.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        }
+      }
+    },
+    {
+      "id": "sftp-ssh-confined-get-escaped",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "All 256 byte values come over ssh from a server that sees only its own folder, under a name with a blank (escaped).",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/binary-get-put"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep",
+        "bwrap"
+      ],
+      "files": {
+        "commands.batch": "get remote\\ get.bin local\\ result.bin\nbye\n",
+        "remote/remote get.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        }
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group --proc /proc --dev /dev --bind $PWD/remote /srv --chdir /srv /usr/lib/openssh/sftp-server\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> get remote\\ get.bin local\\ result.bin\nsftp> bye\nstatus=0\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ],
+      "expected_files": {
+        "local result.bin": {
+          "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+        }
+      }
+    },
+    {
+      "id": "sftp-ssh-confined-outside",
+      "loadable": "sftp",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "parity",
+      "purpose": "A name outside the folder of the server is not reached, neither to read nor to write, and the batch ends at the first failure without a - before it.",
+      "oracle": "OpenSSH's sftp of Debian 13 as the client, with the same options, against the same server: Debian's sshd on 127.0.0.1, with a host key and a login by key; sftp(1), sshd_config(5).",
+      "comparison": "Standard output, the status and every file of the case folder, exactly.",
+      "covers": [
+        "sftp/binary-get-put"
+      ],
+      "requires": [
+        "sftp",
+        "ssh",
+        "ssh-keygen",
+        "sshd",
+        "grep",
+        "bwrap"
+      ],
+      "files": {
+        "commands.batch": "pwd\n-get /tmp/parity-case/outside got\n-put mine ../../tmp/parity-case/escaped\nput mine /usr/bin/inside\nput mine never\n",
+        "outside": "outside\n",
+        "mine": "mine\n",
+        "remote/other": "other\n"
+      },
+      "setup_script": "set -e; umask 077\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-host -f \"$HOME/hk\"\n/usr/bin/ssh-keygen -q -t ed25519 -N '' -C fixture-client -f \"$HOME/id\"\nread -r type key _ < \"$HOME/hk.pub\"; printf '[127.0.0.1]:20522 %s %s\\n' \"$type\" \"$key\" > \"$HOME/kh\"\nprintf '%s\\n' \"Port 20522\" \"ListenAddress 127.0.0.1\" \"HostKey $HOME/hk\" \"PidFile none\" \\\n  \"AuthorizedKeysFile $HOME/id.pub\" \"StrictModes no\" \"UsePAM no\" \"PasswordAuthentication no\" \\\n  \"KbdInteractiveAuthentication no\" \"PerSourcePenalties no\" \"PrintMotd no\" \"LogLevel ERROR\" > \"$HOME/sshd_config\"\nprintf '%s\\n' \"Subsystem sftp /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group --proc /proc --dev /dev --bind $PWD/remote /srv --chdir /srv /usr/lib/openssh/sftp-server\" >> \"$HOME/sshd_config\"\n",
+      "setup_timeout": 30,
+      "script": "/usr/sbin/sshd -D -e -f \"$HOME/sshd_config\" < /dev/null 2> \"$HOME/server.log\" & server=$!\nfor ((i = 0; i < 200; i++)); do\n  grep -q ' 0100007F:502A 00000000:0000 0A ' /proc/net/tcp && break\n  kill -0 \"$server\" 2> /dev/null || { echo \"no server\"; break; }\n  sleep .05\ndone\nsftp -F /dev/null -b commands.batch -P 20522 -i \"$HOME/id\" -o BatchMode=yes -o IdentitiesOnly=yes \\\n  -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$HOME/kh\" -o GlobalKnownHostsFile=/dev/null \\\n  -o ConnectTimeout=5 \"$(id -un)@127.0.0.1\" 2> \"$HOME/client.stderr\"\necho \"status=$?\"\nfor f in got escaped remote/never; do [[ -e $f ]] && echo \"$f is there\"; done\nkill \"$server\"; wait \"$server\" 2> /dev/null || :\n",
+      "stdout": "sftp> pwd\nRemote working directory: /srv\nsftp> -get /tmp/parity-case/outside got\nsftp> -put mine ../../tmp/parity-case/escaped\nsftp> put mine /usr/bin/inside\nstatus=1\n",
+      "expected_status": 0,
+      "timeout": 30,
+      "diagnostic_files": [
+        "client.stderr",
+        "server.log"
+      ]
+    }
+  ]
+}

@@ -193,6 +193,47 @@ git_span_before (const struct git_line_pair *pair, const struct git_span *span,
     return touched;
 }
 
+/* Do -S, -G or --diff-filter take the change of PATH out of what -L goes by?
+   As git has it they only do in a commit where one of the followed files is
+   new or has a new name, for only then does it look at the files as a whole;
+   and what is taken out counts as if nothing had happened to it. */
+static int
+git_lines_left_out (struct git_history *history, const struct git_node *node,
+                    const struct git_node *parent, const char *path)
+{
+    git_context *ctx = history->ctx;
+    char tree[41], older[41] = "", id[41];
+    int any = 0;
+    if (!history->line_filter || history->lines_stay) return 0;
+    if (parent && bgit_commit_tree (&ctx->odb, parent->id, older) < 0) return 0;
+    for (const struct git_line_file *file = node->lines; file && !any; file = file->next)
+        any = !*older || bgit_tree_find (&ctx->odb, older, file->path, id, NULL) < 0;
+    if (!any) return 0;
+    bgit_diff_entry *entry = xmalloc (sizeof *entry);
+    memset (entry, 0, sizeof *entry);
+    entry->path = savestring (path);
+    entry->status = 'A';
+    entry->new_mode = 0100644;
+    if (bgit_commit_tree (&ctx->odb, node->id, tree) < 0 ||
+        bgit_tree_find (&ctx->odb, tree, path, entry->new_sha, NULL) < 0) {
+        bgit_diff_free (entry, 1);
+        return 0;
+    }
+    if (*older && bgit_tree_find (&ctx->odb, older, path, entry->old_sha, NULL) == 0)
+        entry->status = 'M';
+    else if (*older && (entry->from = git_blame_renamed_from (ctx, parent->id, node->id, path)) &&
+             bgit_tree_find (&ctx->odb, older, entry->from, entry->old_sha, NULL) == 0)
+        entry->status = 'R';
+    if (entry->status != 'A') entry->old_mode = 0100644;
+    size_t n = 1;
+    if (entry->status != 'M' || strcmp (entry->old_sha, entry->new_sha)) {
+        git_pickaxe_changes (ctx, history->line_filter, entry, &n, 0);
+        git_filter_changes (history->line_filter, entry, &n);
+    }
+    bgit_diff_free (entry, n);
+    return !n;
+}
+
 /* Find out what NODE says of its lines and hand them on. */
 static int
 git_lines_pass (struct git_history *history, struct git_node *node)
@@ -203,13 +244,28 @@ git_lines_pass (struct git_history *history, struct git_node *node)
         node->flags |= GIT_NODE_SAME;
         return 0;
     }
-    if (!n) return 0;                           /* here they all came to be */
+    if (!n) {                                   /* here they all came to be */
+        int left = 0;
+        for (const struct git_line_file *file = node->lines; file; file = file->next)
+            left += !git_lines_left_out (history, node, NULL, file->path);
+        if (!left) node->flags |= GIT_NODE_SAME;
+        return 0;
+    }
     struct git_line_file **before = xmalloc ((size_t) n * sizeof *before);
     memset (before, 0, (size_t) n * sizeof *before);
     for (int i = 0; i < n; i++) {
         int touched = 0;
         for (const struct git_line_file *file = node->lines; file; file = file->next) {
             struct git_line_pair pair;
+            if (git_lines_left_out (history, node, node->born[i], file->path)) {
+                char older[41], id[41];
+                if (bgit_commit_tree (&history->ctx->odb, node->born[i]->id, older) == 0 &&
+                    bgit_tree_find (&history->ctx->odb, older, file->path, id, NULL) == 0)
+                    for (size_t j = 0; j < file->n; j++)
+                        git_lines_add (&before[i], file->asked, file->path, file->at[j].start,
+                                       file->at[j].end);
+                continue;
+            }
             if (git_line_compare (history, node, node->born[i], file->path, &pair) < 0) {
                 for (int j = 0; j < n; j++) git_lines_release (before[j]);
                 free (before);
@@ -400,6 +456,9 @@ git_lines_show (git_context *ctx, FILE *out, const struct git_diff_format *forma
     if (node->n_born > 1 || node->flags & GIT_NODE_OUT) return 1;
     for (const struct git_line_file *file = node->lines; file; file = file->next) {
         struct git_line_pair pair;
+        if (git_lines_left_out (git_lines_now.history, node,
+                                node->n_born ? node->born[0] : NULL, file->path))
+            continue;
         if (git_line_compare (git_lines_now.history, node, node->n_born ? node->born[0] : NULL,
                               file->path, &pair) < 0)
             return -1;

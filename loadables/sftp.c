@@ -4,23 +4,11 @@
  * The command line, the session and the SFTP protocol are in
  * common/sftp-session.h and common/sftp-client.h; ssh makes the connection.
  *
- * This file also has an older transport of this project, which sends every
- * command as a shell command through its sshd. It is used only when it is
- * asked for: with --native, --openssh or --ssh, or with BASHSSH_TRANSPORT in
- * the environment. scp shares it.
- *
- * Wire protocol (verbatim with ssh/sshd, "BASHSSH1"):
- *   client → server  BASHSSH1\n
- *                    cmd-len NNN\n
- *                    stdin-len MMM\n
- *                    \n
- *                    <NNN bytes of cmd> <MMM bytes of stdin>
- *   server → client  BASHSSH1-RESP\n
- *                    rc N\n
- *                    stdout-len SSS\n
- *                    stderr-len EEE\n
- *                    \n
- *                    <SSS bytes of stdout> <EEE bytes of stderr>
+ * This file also has an older way of this project, which runs a shell command
+ * over ssh(1) for each step. It is used only when it is asked for: with
+ * --openssh or --ssh, or with BASHSSH_TRANSPORT=openssh in the environment.
+ * scp shares it. It could once do without ssh, and without encryption; that is
+ * gone.
  *
  * --- LICENSE ---
  * MIT — same boilerplate shape as other project-local loadables.
@@ -33,9 +21,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
-#include <netdb.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <signal.h>
@@ -97,37 +83,6 @@ static int write_all (int fd, const void *p, size_t n)
   return 0;
 }
 
-static int read_line_fd (int fd, char *buf, size_t sz)
-{
-  size_t n = 0;
-  while (n + 1 < sz)
-    {
-      char c;
-      ssize_t r = read (fd, &c, 1);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      buf[n++] = c;
-      if (c == '\n') break;
-    }
-  buf[n] = '\0';
-  return 0;
-}
-
-static int read_exact_blob (int fd, blob *b, size_t want)
-{
-  char buf[8192];
-  while (want)
-    {
-      size_t chunk = want < sizeof buf ? want : sizeof buf;
-      ssize_t r = read (fd, buf, chunk);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      if (blob_append (b, buf, (size_t) r) < 0) return -1;
-      want -= (size_t) r;
-    }
-  return 0;
-}
-
 static int read_file_blob (const char *path, blob *out)
 {
   int fd = open (path, O_RDONLY);
@@ -155,27 +110,6 @@ static int write_file_blob (const char *path, const blob *b)
   return rc;
 }
 
-static int connect_tcp (const char *host, const char *port)
-{
-  struct addrinfo hints, *res = NULL, *rp;
-  memset (&hints, 0, sizeof hints);
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  int gai = getaddrinfo (host, port, &hints, &res);
-  if (gai != 0) { builtin_error ("getaddrinfo %s:%s: %s", host, port, gai_strerror (gai)); return -1; }
-  int fd = -1;
-  for (rp = res; rp; rp = rp->ai_next)
-    {
-      fd = socket (rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
-      if (fd < 0) continue;
-      if (connect (fd, rp->ai_addr, rp->ai_addrlen) == 0) break;
-      close (fd); fd = -1;
-    }
-  freeaddrinfo (res);
-  if (fd < 0) builtin_error ("connect %s:%s: %s", host, port, strerror (errno));
-  return fd;
-}
-
 /* ---------- session state ---------- */
 
 typedef struct {
@@ -184,7 +118,6 @@ typedef struct {
   char user[128];
   char key[512];
   char rcwd[1024];   /* tracked remote cwd; "" = let remote shell decide */
-  int openssh;        /* 1 → shell out to ssh(1); 0 → native ssh wire */
 } sftp_session;
 
 struct bsftp_child_guard {
@@ -307,48 +240,10 @@ static int run_local_helper (char *const argv[], const blob *in, blob *out, blob
   return 127;
 }
 
-/* ---------- one-shot remote command (native wire) ---------- */
+/* ---------- one-shot remote command ---------- */
 
-static int run_remote_native (const sftp_session *s, const char *cmd,
-                              const blob *in, blob *out, blob *err)
-{
-  int fd = connect_tcp (s->host, s->port);
-  if (fd < 0) return -1;
-  size_t cmdlen = strlen (cmd);
-  size_t inlen = in ? in->n : 0;
-  char hdr[256];
-  int hn = snprintf (hdr, sizeof hdr,
-                     "BASHSSH1\ncmd-len %zu\nstdin-len %zu\n\n", cmdlen, inlen);
-  if (hn < 0 || (size_t) hn >= sizeof hdr
-      || write_all (fd, hdr, (size_t) hn) < 0
-      || write_all (fd, cmd, cmdlen) < 0
-      || (inlen && write_all (fd, in->p, inlen) < 0))
-    { builtin_error ("write request: %s", strerror (errno)); close (fd); return -1; }
-
-  char line[256];
-  size_t outlen = 0, errlen = 0;
-  int rc = 127;
-  if (read_line_fd (fd, line, sizeof line) < 0
-      || strcmp (line, "BASHSSH1-RESP\n") != 0)
-    { builtin_error ("sftp: bad sshd response"); close (fd); return -1; }
-  while (read_line_fd (fd, line, sizeof line) == 0)
-    {
-      if (strcmp (line, "\n") == 0) break;
-      if (sscanf (line, "rc %d", &rc) == 1) continue;
-      if (sscanf (line, "stdout-len %zu", &outlen) == 1) continue;
-      if (sscanf (line, "stderr-len %zu", &errlen) == 1) continue;
-    }
-  if (read_exact_blob (fd, out, outlen) < 0
-      || read_exact_blob (fd, err, errlen) < 0)
-    { builtin_error ("sftp: short response"); close (fd); return -1; }
-  close (fd);
-  return rc;
-}
-
-/* ---------- one-shot remote command (openssh wire) ---------- */
-
-static int run_remote_openssh (const sftp_session *s, const char *cmd,
-                               const blob *in, blob *out, blob *err)
+static int run_remote (const sftp_session *s, const char *cmd,
+                       const blob *in, blob *out, blob *err)
 {
   char target[512];
   if (s->user[0]) snprintf (target, sizeof target, "%s@%s", s->user, s->host);
@@ -364,13 +259,6 @@ static int run_remote_openssh (const sftp_session *s, const char *cmd,
   argv[n++] = target; argv[n++] = (char *) cmd; argv[n] = NULL;
   blob empty = {0};
   return run_local_helper (argv, in ? in : &empty, out, err, 0, 0);
-}
-
-static int run_remote (const sftp_session *s, const char *cmd,
-                       const blob *in, blob *out, blob *err)
-{
-  if (s->openssh) return run_remote_openssh (s, cmd, in, out, err);
-  return run_remote_native (s, cmd, in, out, err);
 }
 
 /* Wrap raw verbs with the session's tracked cwd so the remote shell
@@ -866,10 +754,6 @@ sftp_private (WORD_LIST *list)
   snprintf (s.port, sizeof s.port, "%s", "22");
 
   const char *host_arg = NULL, *batch = NULL, *w;
-  const char *env_transport = getenv ("BASHSSH_TRANSPORT");
-  if (env_transport
-      && (!strcmp (env_transport, "openssh") || !strcmp (env_transport, "ssh")))
-    s.openssh = 1;
   while ((w = nw (&list)))
     {
       if (!strcmp (w, "-p") || !strcmp (w, "-P"))
@@ -887,8 +771,7 @@ sftp_private (WORD_LIST *list)
       else if (!strcmp (w, "-b"))
         { batch = nw (&list);
           if (!batch) { builtin_error ("missing batch file after -b"); return EX_USAGE; } }
-      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) s.openssh = 1;
-      else if (!strcmp (w, "--native")) s.openssh = 0;
+      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) ;
       else if (!strcmp (w, "--help") || !strcmp (w, "-h"))
         { sftp_print_help (); return EXECUTION_SUCCESS; }
       else if (w[0] == '-')
@@ -942,23 +825,33 @@ sftp_private (WORD_LIST *list)
   return last_rc;
 }
 
-/* Is the older transport asked for? */
+/* Is the older way asked for? 1: yes; -1: the one without encryption, which is
+   gone, and that has been said. */
 int
 bashsftp_private_wanted (WORD_LIST *list)
 {
-  const char *transport = getenv ("BASHSSH_TRANSPORT");
-  if (transport && *transport)
-    return 1;
+  const char *transport = getenv ("BASHSSH_TRANSPORT"), *no = NULL;
+  int yes = transport && (!strcmp (transport, "openssh") || !strcmp (transport, "ssh"));
+  if (transport && !strcmp (transport, "native"))
+    no = "BASHSSH_TRANSPORT=native";
   for (; list && strcmp (list->word->word, "--"); list = list->next)
-    if (!strcmp (list->word->word, "--native") || !strcmp (list->word->word, "--openssh") || !strcmp (list->word->word, "--ssh"))
-      return 1;
-  return 0;
+    if (!strcmp (list->word->word, "--native"))
+      no = "--native";
+    else if (!strcmp (list->word->word, "--openssh") || !strcmp (list->word->word, "--ssh"))
+      yes = 1;
+  if (!no)
+    return yes;
+  builtin_error ("%s is gone: it had no encryption and no login; without it, ssh makes the connection", no);
+  return -1;
 }
 
 int
 sftp_builtin (WORD_LIST *list)
 {
-  return bashsftp_private_wanted (list) ? sftp_private (list) : bos_run_apart (list, sx_main);
+  int older = bashsftp_private_wanted (list);
+  if (older < 0)
+    return EXECUTION_FAILURE;
+  return older ? sftp_private (list) : bos_run_apart (list, sx_main);
 }
 
 char *sftp_doc[] = {
@@ -982,8 +875,8 @@ char *sftp_doc[] = {
   "The exit status is 0, 1 when a command of -b or the only transfer fails,",
   "or 255 when there is no connection.",
   "",
-  "With --native or --openssh, or with BASHSSH_TRANSPORT set, the older transport",
-  "of this shell is used: sftp --native [-p PORT] [-l USER] [-i KEY] [-b FILE] HOST",
+  "With --openssh, or with BASHSSH_TRANSPORT=openssh, each step is a command of the",
+  "shell there, run over ssh: sftp --openssh [-p PORT] [-l USER] [-i KEY] [-b FILE] HOST",
   (char *) NULL
 };
 
@@ -1024,10 +917,6 @@ bashsftp_scp_dispatch (WORD_LIST *list)
   sftp_session s;
   memset (&s, 0, sizeof s);
   snprintf (s.port, sizeof s.port, "%s", "22");
-  const char *env_transport = getenv ("BASHSSH_TRANSPORT");
-  if (env_transport
-      && (!strcmp (env_transport, "openssh") || !strcmp (env_transport, "ssh")))
-    s.openssh = 1;
 
   int recursive = 0;
   const char *src = NULL, *dst = NULL, *w;
@@ -1046,8 +935,7 @@ bashsftp_scp_dispatch (WORD_LIST *list)
         { const char *u = nw (&list);
           if (!u) { builtin_error ("missing user"); return EX_USAGE; }
           snprintf (s.user, sizeof s.user, "%s", u); }
-      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) s.openssh = 1;
-      else if (!strcmp (w, "--native")) s.openssh = 0;
+      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) ;
       else if (w[0] == '-' && w[1])
         { builtin_error ("unknown option: %s", w); return EX_USAGE; }
       else if (!src) src = w;

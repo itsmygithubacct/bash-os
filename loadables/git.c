@@ -4153,6 +4153,10 @@ git_state_release (struct git_state *state)
 /* Whether this command has compared the index with the files already. */
 static int git_index_looked;
 
+/* Whether this command can do without the commit that HEAD names. If that is
+   gone, it goes on as if there were none. */
+static int git_state_no_head;
+
 static int
 git_state_load (git_context *ctx, struct git_state *state)
 {
@@ -4170,8 +4174,14 @@ git_state_load (git_context *ctx, struct git_state *state)
         state->have_head = 1;
         if (bgit_peel_to_type (&ctx->odb, state->head, BGIT_TREE,
                                state->head_tree) < 0) {
-            free (symref);
-            return -1;
+            if (!git_state_no_head) {
+                free (symref);
+                git_state_release (state);
+                git_something_lost (ctx);
+                return -1;
+            }
+            state->have_head = 0;
+            *state->head = *state->head_tree = '\0';
         }
     }
     if (!symref) {
@@ -9271,10 +9281,12 @@ static int git_diff_paths (git_context *ctx, const char *before,
                            int n_paths, int enough, bgit_diff_entry **out,
                            size_t *n_out);
 
-/* Does the change of one file answer to -S or -G? */
+/* Does the change of one file answer to -S or -G? FILES says which side is
+   read from the working tree: 1 the new one, 2 the old one, 0 neither. A
+   change that cannot be read ends the command, as nobody would miss it. */
 static int
 git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
-                   const bgit_diff_entry *entry)
+                   const bgit_diff_entry *entry, int files)
 {
     regex_t compiled;
     int have_regex = 0, hit = 0;
@@ -9289,13 +9301,16 @@ git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
     size_t old_len = 0, new_len = 0;
     bgit_patch_options options;
     bgit_patch_options_init (&options);
-    if (bgit_patch_content (&ctx->odb, &ctx->repo, entry, 0, &options,
-                            (char **) &old_data, &old_len) < 0 ||
-        bgit_patch_content (&ctx->odb, &ctx->repo, entry, 1, &options,
-                            (char **) &new_data, &new_len) < 0) {
-        free (old_data);
-        if (have_regex) regfree (&compiled);
-        return 0;               /* what could not be read is told later */
+    options.new_from_worktree = files == 1;
+    options.old_from_worktree = files == 2;
+    int unread = bgit_patch_content (&ctx->odb, &ctx->repo, entry, 0, &options,
+                                     (char **) &old_data, &old_len) < 0 ? 2
+               : bgit_patch_content (&ctx->odb, &ctx->repo, entry, 1, &options,
+                                     (char **) &new_data, &new_len) < 0 ? 1 : 0;
+    if (unread) {
+        fflush (stdout);
+        exit (unread == files ? git_fatal ("unable to read %s", entry->path)
+              : git_fatal ("unable to read %s", unread == 2 ? entry->old_sha : entry->new_sha));
     }
     if (filter->pickaxe)
         hit = git_pickaxe_count (filter, (const char *) old_data, old_len) !=
@@ -9450,8 +9465,9 @@ static char *
 git_decorations (git_context *ctx, const char *id, int full,
                  const struct git_decoration_words *words)
 {
-    char *text = NULL, head[41], *symref = NULL;
+    char *text = NULL, head[41], *symref = NULL, lost[41];
     size_t len = 0, n_refs = 0;
+    memcpy (lost, ctx->odb.lost, sizeof lost);
     int any = 0;
     FILE *out = open_memstream (&text, &len);
     if (!out) return savestring ("");
@@ -9502,6 +9518,8 @@ git_decorations (git_context *ctx, const char *id, int full,
         bgit_refs_free (refs, n_refs);
     }
     if (any) git_decoration_put (out, words, PAINT_COMMIT, words->after);
+    /* A tag for something that is gone takes nothing from what is shown. */
+    memcpy (ctx->odb.lost, lost, sizeof lost);
     fclose (out);
     free (symref);
     return text;
@@ -9929,6 +9947,44 @@ static int git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage
 static int git_commit_patch_id (git_context *ctx, const char *id, const char *const *paths,
                                 int n_paths, char out[41]);
 
+/* Put the commits that "A^@", "A^!" and "A^-2" stand for in their place. The
+   names live as long as the command does. */
+static int
+git_rev_write_out (git_context *ctx, struct git_rev_named **named, size_t *n)
+{
+    for (size_t i = 0; i < *n; i++) {
+        struct git_rev_named one = (*named)[i];
+        const char *mark = strrchr (one.name, '^');
+        char base[4096], id[41], commit[41], parents[BGIT_MAX_PARENTS][41];
+        if (one.against || !mark || mark == one.name || !mark[1] || !strchr ("@!-", mark[1]) ||
+            (mark[2] && (mark[1] != '-' || !git_all_digits (mark + 2))) ||
+            (size_t) snprintf (base, sizeof base, "%.*s", (int) (mark - one.name),
+                               one.name) >= sizeof base ||
+            git_resolve (ctx, base, id, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0)
+            continue;
+        int count = bgit_commit_parents (&ctx->odb, commit, parents, BGIT_MAX_PARENTS);
+        int only = mark[1] == '-' ? mark[2] ? atoi (mark + 2) : 1 : 0;
+        if (count < 0 || (mark[1] == '-' && (only < 1 || only > count))) continue;
+        struct git_rev_named *grown = realloc (*named, (*n + (size_t) count + 2) * sizeof *grown);
+        if (!grown) return -1;
+        *named = grown;
+        size_t made = 0, after = *n - i - 1;
+        struct git_rev_named put[BGIT_MAX_PARENTS + 1];
+        for (int k = 0; k < count; k++)
+            if (!only || only == k + 1)
+                put[made++] = (struct git_rev_named) { one.word, savestring (parents[k]),
+                                                       mark[1] == '@' ? one.out : !one.out, NULL };
+        if (mark[1] != '@')
+            put[made++] = (struct git_rev_named) { one.word, savestring (commit), one.out, NULL };
+        memmove (grown + i + made, grown + i + 1, after * sizeof *grown);
+        memcpy (grown + i, put, made * sizeof *put);
+        *n = i + made + after;
+        i += made - 1;
+    }
+    return 0;
+}
+
 /* With --objects the walk here names them too; without, git-log.h has it. */
 static int
 git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
@@ -10009,6 +10065,8 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
         free (named);
         return git_fatal ("this build's git rev-list has no --parents with paths yet");
     }
+
+    if (git_rev_write_out (ctx, &named, &n_named) < 0) return git_fatal ("out of memory");
 
     /* --all stands for every ref there is, and HEAD. */
     bgit_ref *refs = NULL;
@@ -10174,12 +10232,13 @@ git_pickaxe_settle (const struct git_log_filter *filter, struct git_diff_format 
 /* And those that -S or -G does not find anything in. */
 static void
 git_pickaxe_changes (git_context *ctx, const struct git_diff_format *format,
-                     bgit_diff_entry *entries, size_t *n)
+                     bgit_diff_entry *entries, size_t *n, int from_worktree)
 {
     size_t kept = 0;
     if (!format->pickaxe) return;
     for (size_t i = 0; i < *n; i++) {
-        int wanted = git_pickaxe_wants (ctx, format->pickaxe, &entries[i]);
+        int wanted = git_pickaxe_wants (ctx, format->pickaxe, &entries[i],
+                                        !from_worktree ? 0 : format->reverse ? 2 : 1);
         if (wanted && format->pickaxe_all) return;
         if (wanted) entries[kept++] = entries[i];
         else if (!format->pickaxe_all) { free (entries[i].path); free (entries[i].from); }
@@ -10215,7 +10274,7 @@ git_find_renames (git_context *ctx, const struct git_diff_format *format,
     if (format->reverse) git_diff_turn (*entries, *n);
     if (!format->no_renames)
         git_find_moves (ctx, format, entries, n, from_worktree);
-    git_pickaxe_changes (ctx, format, *entries, n);
+    git_pickaxe_changes (ctx, format, *entries, n, from_worktree);
     git_filter_changes (format, *entries, n);
 }
 
@@ -10238,8 +10297,9 @@ git_parent_changes (git_context *ctx, const struct git_commit *commit, int paren
                     bgit_diff_entry **out, size_t *n_out)
 {
     char parent_tree[41] = "";
+    /* `git diff` with several revisions may put a tree in a parent's place. */
     if (commit->n_parents &&
-        bgit_commit_tree (&ctx->odb, commit->parents[parent], parent_tree) < 0)
+        bgit_peel_to_type (&ctx->odb, commit->parents[parent], BGIT_TREE, parent_tree) < 0)
         return -1;
     if (format) git_whole_old_tree (ctx, format, parent_tree);
     return git_diff_paths (ctx, commit->n_parents ? parent_tree : NULL,
@@ -11466,13 +11526,24 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         if (!git_word_is_path (revs[i])) return git_fatal_ambiguous (revs[i]);
         paths[n_paths++] = revs[i];
     }
+    /* Two revisions are all that a range leaves room for, and the index can be
+       compared with only one. */
+    if ((sides.ranges && sides.n != 2) || (cached && sides.n > 1) ||
+        (merge_base && sides.n > 2))
+        return git_usage (usage);
+    if (merge_base && !sides.n && !cached) {
+        fprintf (stderr, "error: invalid option: --merge-base\n");
+        return git_usage (usage);
+    }
     if (merge_base && sides.n) {
         char base[41], head[41];
-        if (sides.n > 2) return git_fatal ("--merge-base only works with two commits");
-        if ((sides.n == 1 && git_resolve (ctx, "HEAD", head, NULL) < 0) ||
-            git_diff_base (ctx, sides.ids[0], sides.n == 2 ? sides.ids[1] : head,
-                           base) < 0)
-            return git_fatal ("no merge base found");
+        for (int i = 0; i < sides.n; i++)
+            if (sides.against[i]) return git_fatal ("--merge-base does not work with ranges");
+        int found = sides.n == 1 && git_resolve (ctx, "HEAD", head, NULL) < 0
+                    ? 0 : git_diff_base (ctx, sides.ids[0], sides.n == 2 ? sides.ids[1] : head,
+                                         base);
+        if (found < 1) return git_fatal ("no merge base found");
+        if (found > 1) return git_fatal ("multiple merge bases found");
         memcpy (sides.ids[0], base, 41);
     }
     n_revs = sides.n;
@@ -11493,6 +11564,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         return git_diff_several (ctx, &format, &sides, paths, n_paths);
 
     struct git_state state;
+    git_state_no_head = 1;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
     git_submodules_paths = paths;
@@ -11514,7 +11586,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
             bgit_peel_to_type (&ctx->odb, a, BGIT_TREE, tree_a) < 0 ||
             bgit_peel_to_type (&ctx->odb, b, BGIT_TREE, tree_b) < 0) {
             git_state_release (&state);
-            return git_fatal ("bad revision");
+            return git_fatal ("bad object %s", *ctx->odb.lost ? ctx->odb.lost : revs[0]);
         }
         git_whole_old_tree (ctx, &format, tree_a);
         rc = bgit_diff_trees (&ctx->odb, tree_a, tree_b, &entries, &n);
@@ -11526,7 +11598,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
             if (git_resolve (ctx, base, id, NULL) < 0 ||
                 bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0) {
                 git_state_release (&state);
-                return git_fatal ("bad revision");
+                return git_fatal ("bad object %s", *ctx->odb.lost ? ctx->odb.lost : revs[0]);
             }
         }
         git_whole_old_tree (ctx, &format, tree);
@@ -11538,7 +11610,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         if (git_resolve (ctx, revs[0], id, NULL) < 0 ||
             bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0) {
             git_state_release (&state);
-            return git_fatal ("bad revision");
+            return git_fatal ("bad object %s", *ctx->odb.lost ? ctx->odb.lost : revs[0]);
         }
         bgit_index_entry *files = NULL, *working = NULL;
         size_t n_files = 0, n_working = 0;
@@ -21598,7 +21670,13 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
     }
 
     if (is_ancestor) {
-        int reaches = bgit_is_ancestor (&ctx->odb, ids[0], ids[1]);
+        char (*bases)[41] = NULL;
+        size_t n_bases = 0;
+        int reaches = bgit_merge_bases_many (&ctx->odb, commits[0], commits + 1, 1, &bases,
+                                             &n_bases);
+        for (size_t i = 0; i < n_bases && !reaches; i++)
+            reaches = !strcmp (bases[i], ids[0]);
+        free (bases);
         free (ids);
         free (commits);
         return reaches < 0 ? GIT_EXIT_FATAL : (reaches ? 0 : 1);
@@ -21619,7 +21697,7 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
     free (commits);
     if (rc < 0) {
         free (bases);
-        return GIT_EXIT_FATAL;
+        return independent || octopus ? GIT_EXIT_FATAL : 255;
     }
     /* Only --all asks for more than the first, and --independent is a list
        by its nature. */
