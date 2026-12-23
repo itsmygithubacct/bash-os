@@ -65,6 +65,8 @@ bgit_xdiff_load (bgit_xdiff_file *file, const char *text, size_t len)
         unsigned long hash = 5381;
         for (size_t k = start; k < i; k++)
             hash = hash * 33 + (unsigned char) text[k];
+        /* "c" without its newline is not the line "c". */
+        if (i == len) hash = ~hash;
         file->hashes[index] = hash;
         index++;
         start = i + 1;
@@ -179,12 +181,20 @@ bgit_bogosqrt (long n)
     return i;
 }
 
+/* Whether line I is one that its file ends without a newline. */
+static int
+bgit_line_ragged (const bgit_xdiff_file *file, size_t i)
+{
+    return file->missing_newline && i + 1 == file->n;
+}
+
 /* Is line I of A the same line as line J of B? */
 static int
 bgit_line_same (const bgit_xdiff_file *a, long i,
                 const bgit_xdiff_file *b, long j)
 {
     return a->hashes[i] == b->hashes[j] && a->lengths[i] == b->lengths[j] &&
+           bgit_line_ragged (a, i) == bgit_line_ragged (b, j) &&
            !memcmp (a->lines[i], b->lines[j], a->lengths[i]);
 }
 
@@ -209,7 +219,8 @@ bgit_line_ref_cmp (const void *pa, const void *pb)
     int order = shorter ? memcmp (a->file->lines[a->index],
                                   b->file->lines[b->index], shorter) : 0;
     if (order) return order;
-    return (la > lb) - (la < lb);
+    if (la != lb) return la > lb ? 1 : -1;
+    return bgit_line_ragged (a->file, a->index) - bgit_line_ragged (b->file, b->index);
 }
 
 static int
@@ -1014,6 +1025,7 @@ bgit_lines_match (const bgit_xdiff_file *file, long i, long j)
 {
     return file->hashes[i] == file->hashes[j] &&
            file->lengths[i] == file->lengths[j] &&
+           bgit_line_ragged (file, i) == bgit_line_ragged (file, j) &&
            !memcmp (file->lines[i], file->lines[j], file->lengths[i]);
 }
 

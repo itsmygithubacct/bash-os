@@ -440,6 +440,15 @@ bgit_text_lines (struct bgit_text *text, const bgit_xdiff_file *file,
     return 0;
 }
 
+/* The same between conflict markers, which start on a line of their own. */
+static int
+bgit_text_side (struct bgit_text *text, const bgit_xdiff_file *file, size_t from, size_t to)
+{
+    if (bgit_text_lines (text, file, from, to) < 0) return -1;
+    return from < to && to == file->n && file->missing_newline
+        ? bgit_text_add (text, "\n", 1) : 0;
+}
+
 /* Where a base line sits in one side, counting only the changes that end
    before it — a change that starts exactly there belongs to what follows,
    which matters when both sides add lines at the same place. */
@@ -474,6 +483,8 @@ bgit_lines_equal (const bgit_xdiff_file *a, size_t a0, size_t a1,
     if (a1 - a0 != b1 - b0) return 0;
     for (size_t i = 0; i < a1 - a0; i++) {
         if (a->lengths[a0 + i] != b->lengths[b0 + i] ||
+            (a->missing_newline && a0 + i + 1 == a->n) !=
+            (b->missing_newline && b0 + i + 1 == b->n) ||
             memcmp (a->lines[a0 + i], b->lines[b0 + i], a->lengths[a0 + i]))
             return 0;
     }
@@ -563,9 +574,9 @@ bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *our_file,
         if (bgit_text_add (text, "<<<<<<< ", 8) < 0 ||
             bgit_text_add (text, our_label, strlen (our_label)) < 0 ||
             bgit_text_add (text, "\n", 1) < 0 ||
-            bgit_text_lines (text, our_file, our_start, our_end) < 0 ||
+            bgit_text_side (text, our_file, our_start, our_end) < 0 ||
             bgit_text_add (text, "=======\n", 8) < 0 ||
-            bgit_text_lines (text, their_file, their_start, their_end) < 0 ||
+            bgit_text_side (text, their_file, their_start, their_end) < 0 ||
             bgit_text_add (text, ">>>>>>> ", 8) < 0 ||
             bgit_text_add (text, their_label, strlen (their_label)) < 0 ||
             bgit_text_add (text, "\n", 1) < 0)
@@ -595,10 +606,10 @@ bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *our_file,
         if (bgit_text_add (text, "<<<<<<< ", 8) < 0 ||
             bgit_text_add (text, our_label, strlen (our_label)) < 0 ||
             bgit_text_add (text, "\n", 1) < 0 ||
-            bgit_text_lines (text, &ours, changes[i].old_start,
+            bgit_text_side (text, &ours, changes[i].old_start,
                              changes[i].old_start + changes[i].old_count) < 0 ||
             bgit_text_add (text, "=======\n", 8) < 0 ||
-            bgit_text_lines (text, &theirs, changes[i].new_start,
+            bgit_text_side (text, &theirs, changes[i].new_start,
                              changes[i].new_start + changes[i].new_count) < 0 ||
             bgit_text_add (text, ">>>>>>> ", 8) < 0 ||
             bgit_text_add (text, their_label, strlen (their_label)) < 0 ||
