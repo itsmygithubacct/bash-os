@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Who may log in to sshd, and what a session gets.
+
+A server runs in a private network, mount and PID namespace with accounts made
+for this run; OpenSSH's client goes to it. Where Debian's sshd is installed it
+has to give the same answers. No other host is contacted, the real accounts
+and the home of the user are hidden.
+
+usage: sshd-login.py [BASH_OS_BINARY]   (needs unprivileged user namespaces)
+"""
+import base64
+import hashlib
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+W = Path("/tmp/w")
+ACCOUNTS = {"tester": ("*", "", "/bin/bash")}   # name: password field, expiry day, shell
+
+
+def isolate():
+    """Runs as uid 1000 of the namespace, with rights over its mounts only."""
+    run = lambda *a: subprocess.run(a, check=True)
+    run("mount", "--make-rprivate", "/")
+    home = os.environ["OUTER_HOME"]
+    if home != "/" and os.path.isdir(home):
+        run("mount", "-t", "tmpfs", "none", home)
+    run("mount", "-t", "tmpfs", "none", "/tmp")
+    run("ip", "link", "set", "lo", "up")
+    W.mkdir()
+    passwd, shadow = ["root:x:0:0::/root:/bin/sh", "sshd:x:100:65534::/run/sshd:/usr/sbin/nologin"], []
+    for name, (password, expiry, shell) in ACCOUNTS.items():
+        passwd.append(f"{name}:x:1000:1000::{W}/{name}:{shell}")
+        shadow.append(f"{name}:{password}:19000:0:99999:7::{expiry}:")
+    for name, lines in ("passwd", passwd), ("shadow", shadow), ("group", ["root:x:0:", "users:x:1000:"]):
+        (W / name).write_text("\n".join(lines) + "\n")
+        run("mount", "--bind", W / name, f"/etc/{name}")
+    for key in "host", "id", "other":
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", key, "-f", W / key)
+    for name in ACCOUNTS:
+        keys(name, (W / "id.pub").read_text())
+    if os.path.exists(home + "/.ssh"):
+        sys.exit("the home is not hidden")
+
+
+def keys(name, text):
+    folder = W / name / ".ssh"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (folder / "authorized_keys").write_text(text)
+    (folder / "authorized_keys").chmod(0o600)
+
+
+class Server:
+    port = 2200
+
+    def __init__(self, binary, config="", options=(), **env):
+        Server.port += 1
+        self.port, self.log = str(Server.port), W / f"log{Server.port}"
+        conf = W / f"conf{self.port}"
+        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": str(W), **env}
+        if binary:
+            env["BASHSSHD_RUN_DIR"] = f"{W}/run{self.port}"
+            command = [binary, "--norc", "--noprofile", "-c", 'sshd run "$@"', "_", "-a", "127.0.0.1", "-p", self.port,
+                       "-k", W / "host", "-F", conf, *options]
+        else:
+            config += f"\nListenAddress 127.0.0.1\nPort {self.port}\nHostKey {W}/host\nPidFile none\nUsePAM no\nPerSourcePenalties no\n"
+            command = ["/usr/sbin/sshd", "-D", "-e", "-f", conf]
+        conf.write_text(config + "\n")
+        with open(self.log, "w") as log:
+            self.process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        for _ in range(200):
+            try:
+                socket.create_connection(("127.0.0.1", int(self.port)), 1).close()
+                break
+            except OSError:
+                time.sleep(.05)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.kill()
+        self.process.wait()
+
+    def ssh(self, command, *options, user="tester", key="id", program="ssh", text="", timeout=20):
+        """Returns the status, the output and the messages."""
+        args = [program, "-F", "none", "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no",
+                "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", f"Port={self.port}", *options]
+        if key:
+            args += ["-o", "IdentitiesOnly=yes", "-i", W / key]
+        args += [f"{user}@127.0.0.1"] + ([command] if command else [])
+        r = subprocess.run(args, input=text, capture_output=True, text=True, timeout=timeout, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+class SecurityKey:
+    """An agent with one ed25519-sk key made here. Its signatures carry the flags it is told."""
+
+    def __init__(self, name):
+        self.path, self.flags = W / f"{name}.agent", 1
+        self.pem = W / f"{name}.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", self.pem], check=True)
+        der = subprocess.run(["openssl", "pkey", "-in", self.pem, "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout
+        self.kind = b"sk-ssh-ed25519@openssh.com"
+        self.blob = b"".join(map(self.string, (self.kind, der[-32:], b"ssh:")))
+        self.line = f"{self.kind.decode()} {base64.b64encode(self.blob).decode()}\n"
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(str(self.path))
+        self.listener.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    @staticmethod
+    def string(data):
+        return struct.pack(">I", len(data)) + data
+
+    def serve(self):
+        while True:
+            peer = self.listener.accept()[0].makefile("rwb")
+            while len(head := peer.read(4)) == 4:
+                request = peer.read(struct.unpack(">I", head)[0])
+                peer.write(self.string(self.answer(request)))
+                peer.flush()
+
+    def answer(self, request):
+        if request[0] == 11:                    # which keys are there?
+            return b"\x0c" + struct.pack(">I", 1) + self.string(self.blob) + self.string(b"")
+        if request[0] != 13:                    # sign
+            return b"\x05"
+        at = 5 + struct.unpack(">I", request[1:5])[0]
+        size = struct.unpack(">I", request[at:at + 4])[0]
+        data = request[at + 4:at + 4 + size]
+        tail = bytes([self.flags]) + struct.pack(">I", 1)
+        message = W / "to-sign"
+        message.write_bytes(hashlib.sha256(b"ssh:").digest() + tail + hashlib.sha256(data).digest())
+        signed = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", self.pem, "-in", message], check=True, capture_output=True).stdout
+        return b"\x0e" + self.string(self.string(self.kind) + self.string(signed) + tail)
+
+
+def security_key(binary):
+    """A key of this kind counts only when somebody has touched it."""
+    key = SecurityKey("sk" + ("new" if binary else "ref"))
+    keys("tester", key.line)
+    try:
+        with Server(binary) as server:
+            for flags, want in (1, 0), (0, 255), (4, 255), (5, 0):
+                key.flags = flags
+                yield f"flags {flags}", server.ssh("echo in", "-o", f"IdentityAgent={key.path}", key=None)[0], want
+    finally:
+        keys("tester", (W / "id.pub").read_text())
+
+
+CHECKS = [security_key]
+
+
+def inner(binary):
+    isolate()
+    failed = count = 0
+    for side in ("", binary):
+        if not side and not os.path.exists("/usr/sbin/sshd"):
+            continue
+        for check in CHECKS:
+            for what, have, want in check(side):
+                count += 1
+                if have != want:
+                    failed += 1
+                    print(f"FAIL {'bash-os' if side else 'Debian'}: {check.__name__}: {what}: {have!r}, expected {want!r}")
+    print(f"sshd-login: {count} checks, {failed} failed")
+    return 1 if failed else 0
+
+
+def main():
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "out/bash").resolve()
+    if os.environ.get("SSHD_LOGIN_INNER"):
+        return inner("/mnt/bash")
+    if any(not shutil.which(name) for name in ("ssh", "ssh-keygen", "ip", "openssl")):
+        print("SKIP sshd login: OpenSSH's client, ip or openssl is not installed")
+        return 0
+    space = ["unshare", "--map-user=1000", "--map-group=1000", "--keep-caps", "-Umnpi", "--fork", "--mount-proc", "--kill-child"]
+    if subprocess.run([*space, "ip", "link", "set", "lo", "up"], capture_output=True).returncode:
+        print("SKIP sshd login: user namespaces are not available")
+        return 0
+    # The binary may lie below the home that is hidden.
+    script = ('mount --make-rprivate / && mount -t tmpfs none /mnt && : > /mnt/bash && : > /mnt/test && mount --bind "$1" /mnt/bash '
+              '&& mount --bind "$2" /mnt/test && cd / && exec python3 -B /mnt/test')
+    return subprocess.run(["timeout", "-k", "2", "120", *space, "sh", "-c", script, "_", binary, Path(__file__).resolve()], stdin=subprocess.DEVNULL,
+                          env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SSHD_LOGIN_INNER": "1", "OUTER_HOME": os.path.expanduser("~")}).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
