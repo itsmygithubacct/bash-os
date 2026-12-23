@@ -49,6 +49,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sv` called a service down when its first process had ended, and `restart` started the new one while others of its group (a program started
   without `exec`, a worker) were still writing. It waits for all of them now, and sends them `KILL` when `stop-timeout` is over. Before a restart after
   a failure they are ended as well. `^C` at the prompt no longer reaches the supervisors that were started there.
+- After one failed write to a log with timestamps (a disk that is full for a moment) `sv` logged nothing more, and did not restart the service
+  when it ended. It tries again with the next output, says in the log how much is missing, and restarts the service as always.
 
 ## 0.1.8 — 2026-12-23
 

@@ -107,6 +107,18 @@ struct bsv_log_policy {
   int timestamp;
 };
 
+/* The way from a service to its log when the supervisor writes the time to each
+   line. RFD is -1 when the service writes to the log itself. */
+struct bsv_sink {
+  int rfd;
+  int fd;
+  int line_start;
+  int error;                    /* of the last write; 0 when it worked */
+  int failed;                   /* the first error there was */
+  unsigned long long lost;      /* bytes not written since the last note */
+};
+#define BSV_NO_SINK { .rfd = -1, .fd = -1, .line_start = 1 }
+
 /* bash hands a loadable one buffer for a variable set for a single command
    (VAR=x sv ...) and frees it when the next one is asked for, so a value has
    to be taken away before another is read. */
@@ -1578,16 +1590,16 @@ bsv_fork_service_logged (const char *name, const char *run_script,
                          const char *caps_drop, const char *logfile,
                          const struct bsv_log_policy *policy,
                          const char *notify_socket,
-                         int *pipe_read, int *log_fd)
+                         struct bsv_sink *k)
 {
   int pfd[2] = { -1, -1 };
-  *pipe_read = -1;
-  *log_fd = bsv_open_log (logfile, policy);
-  if (*log_fd < 0) return -1;
+  *k = (struct bsv_sink) BSV_NO_SINK;
+  k->fd = bsv_open_log (logfile, policy);
+  if (k->fd < 0) return -1;
   if (policy && policy->timestamp)
     {
       if (pipe (pfd) < 0)
-        { int saved = errno; close (*log_fd); errno = saved; return -1; }
+        { int saved = errno; close (k->fd); errno = saved; return -1; }
       fcntl (pfd[0], F_SETFD, FD_CLOEXEC);
       fcntl (pfd[1], F_SETFD, FD_CLOEXEC);
     }
@@ -1610,7 +1622,7 @@ bsv_fork_service_logged (const char *name, const char *run_script,
     {
       if (pfd[0] >= 0) close (pfd[0]);
       if (pfd[1] >= 0) close (pfd[1]);
-      if (*log_fd >= 0) close (*log_fd);
+      if (k->fd >= 0) close (k->fd);
       return -1;
     }
   if (pid == 0)
@@ -1627,13 +1639,13 @@ bsv_fork_service_logged (const char *name, const char *run_script,
           dup2 (pfd[1], STDOUT_FILENO);
           dup2 (pfd[1], STDERR_FILENO);
           if (pfd[1] > STDERR_FILENO) close (pfd[1]);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       else
         {
-          dup2 (*log_fd, STDOUT_FILENO);
-          dup2 (*log_fd, STDERR_FILENO);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          dup2 (k->fd, STDOUT_FILENO);
+          dup2 (k->fd, STDERR_FILENO);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       bsv_exec_service (name, run_script, ns_flags, run_user, caps_drop,
                         notify_socket);
@@ -1642,33 +1654,76 @@ bsv_fork_service_logged (const char *name, const char *run_script,
     {
       close (pfd[1]);
       fcntl (pfd[0], F_SETFL, fcntl (pfd[0], F_GETFL, 0) | O_NONBLOCK);
-      *pipe_read = pfd[0];
+      k->rfd = pfd[0];
     }
   if (pfd[0] < 0)
-    { close (*log_fd); *log_fd = -1; }
+    { close (k->fd); k->fd = -1; }
   return pid;
 }
 
+/* When output was lost, say so in the log as soon as it takes something again. */
+static int
+bsv_sink_note (struct bsv_sink *k)
+{
+  char note[256];
+  if (!k->lost) return 0;
+  int n = snprintf (note, sizeof note, "%ssv: up to %llu bytes of output are missing here: %s\n",
+                    k->line_start ? "" : "\n", k->lost, strerror (k->error));
+  if (bsv_write_timestamped_chunk (k->fd, note, n, &k->line_start) < 0)
+    return -1;
+  k->lost = 0;
+  k->error = 0;
+  return 0;
+}
+
 static void
-bsv_drain_log_pipe_once (int rfd, int lfd, int *line_start, int *log_error)
+bsv_sink_write (struct bsv_sink *k, const char *buf, ssize_t n)
+{
+  struct stat before, after;
+  int start = k->line_start;
+  if (bsv_sink_note (k) == 0)
+    {
+      start = k->line_start;
+      int seen = fstat (k->fd, &before) == 0;
+      if (bsv_write_timestamped_chunk (k->fd, buf, n, &k->line_start) == 0)
+        {
+          k->error = 0;
+          return;
+        }
+      k->error = errno ? errno : EIO;
+      if (!k->failed) k->failed = k->error;
+      /* Part of a line may be there; the note has to begin a new one. */
+      if (!seen || fstat (k->fd, &after) < 0 || before.st_size != after.st_size)
+        start = 0;
+    }
+  k->line_start = start;
+  k->lost += (unsigned long long) n;
+}
+
+
+static void
+bsv_drain_log_pipe_once (struct bsv_sink *k)
 {
   char buf[16384];
   /* Bound each turn so a continuously writing child cannot starve stop,
      waitpid or readiness handling. After a sink error keep draining the
-     pipe: the child must be able to finish and be reaped. */
+     pipe: the child must be able to go on, finish and be reaped. The next
+     chunk is tried again, for a disk may be full for a moment only. */
   for (size_t total = 0; total < 262144; )
     {
-      ssize_t n = read (rfd, buf, sizeof buf);
+      ssize_t n = read (k->rfd, buf, sizeof buf);
       if (n < 0 && errno == EINTR) continue;
       if (n <= 0)
         {
-          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && !*log_error)
-            *log_error = errno;
+          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+            {
+              k->error = errno;
+              if (!k->failed) k->failed = errno;
+            }
           break;
         }
       total += (size_t) n;
-      if (!*log_error && bsv_write_timestamped_chunk (lfd, buf, n, line_start) < 0)
-        *log_error = errno ? errno : EIO;
+      bsv_sink_write (k, buf, n);
     }
 }
 
@@ -1682,6 +1737,18 @@ bsv_log_wait (int rfd)
     }
   else
     usleep (100000);
+}
+
+/* The writers have ended: take what is left and say what is missing. */
+static void
+bsv_sink_close (struct bsv_sink *k)
+{
+  if (k->rfd < 0) return;
+  bsv_drain_log_pipe_once (k);
+  bsv_sink_note (k);
+  close (k->rfd);
+  close (k->fd);
+  k->rfd = k->fd = -1;
 }
 
 /* Whether a process of the group PGID still runs. One that has ended and was
@@ -1722,8 +1789,7 @@ bsv_group_alive (pid_t pgid)
    Stop while still servicing the child's log pipe. A blocking wait before
    draining can deadlock a TERM handler that writes more than pipe capacity. */
 static void
-bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
-                int *line_start, int *log_error, const char *run_script,
+bsv_stop_child (pid_t pid, int *st, struct bsv_sink *k, const char *run_script,
                 int reaped)
 {
   struct timespec start, now;
@@ -1735,7 +1801,7 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
   if (kill (-pid, SIGTERM) < 0 && !reaped) kill (pid, SIGTERM);
   while (1)
     {
-      if (rfd >= 0) bsv_drain_log_pipe_once (rfd, lfd, line_start, log_error);
+      if (k->rfd >= 0) bsv_drain_log_pipe_once (k);
       if (!reaped)
         {
           pid_t w = waitpid (pid, st, WNOHANG);
@@ -1751,7 +1817,7 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
         }
       /* With the writers gone the pipe is always ready: do not spin. */
       if (reaped) usleep (20000);
-      else bsv_log_wait (rfd);
+      else bsv_log_wait (k->rfd);
     }
 }
 
@@ -1778,16 +1844,16 @@ bsv_fork_readiness_logged (const char *name,
                            const struct bsv_readiness_policy *ready,
                            const char *logfile,
                            const struct bsv_log_policy *policy,
-                           int *pipe_read, int *log_fd)
+                           struct bsv_sink *k)
 {
   int pfd[2] = { -1, -1 };
-  *pipe_read = -1;
-  *log_fd = bsv_open_log (logfile, policy);
-  if (*log_fd < 0) return -1;
+  *k = (struct bsv_sink) BSV_NO_SINK;
+  k->fd = bsv_open_log (logfile, policy);
+  if (k->fd < 0) return -1;
   if (policy && policy->timestamp)
     {
       if (pipe (pfd) < 0)
-        { int saved = errno; close (*log_fd); errno = saved; return -1; }
+        { int saved = errno; close (k->fd); errno = saved; return -1; }
       fcntl (pfd[0], F_SETFD, FD_CLOEXEC);
       fcntl (pfd[1], F_SETFD, FD_CLOEXEC);
     }
@@ -1797,7 +1863,7 @@ bsv_fork_readiness_logged (const char *name,
     {
       if (pfd[0] >= 0) close (pfd[0]);
       if (pfd[1] >= 0) close (pfd[1]);
-      if (*log_fd >= 0) close (*log_fd);
+      if (k->fd >= 0) close (k->fd);
       return -1;
     }
   if (pid == 0)
@@ -1813,13 +1879,13 @@ bsv_fork_readiness_logged (const char *name,
           dup2 (pfd[1], STDOUT_FILENO);
           dup2 (pfd[1], STDERR_FILENO);
           if (pfd[1] > STDERR_FILENO) close (pfd[1]);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       else
         {
-          dup2 (*log_fd, STDOUT_FILENO);
-          dup2 (*log_fd, STDERR_FILENO);
-          if (*log_fd > STDERR_FILENO) close (*log_fd);
+          dup2 (k->fd, STDOUT_FILENO);
+          dup2 (k->fd, STDERR_FILENO);
+          if (k->fd > STDERR_FILENO) close (k->fd);
         }
       bsv_restore_caller_hup ();
       if (ready->use_shell)
@@ -1834,10 +1900,10 @@ bsv_fork_readiness_logged (const char *name,
     {
       close (pfd[1]);
       fcntl (pfd[0], F_SETFL, fcntl (pfd[0], F_GETFL, 0) | O_NONBLOCK);
-      *pipe_read = pfd[0];
+      k->rfd = pfd[0];
     }
   if (pfd[0] < 0)
-    { close (*log_fd); *log_fd = -1; }
+    { close (k->fd); k->fd = -1; }
   return pid;
 }
 
@@ -1849,11 +1915,10 @@ bsv_run_readiness_probe (const char *name,
                          const char *transition,
                          const char *logfile,
                          const struct bsv_log_policy *policy,
-                         int svc_rfd, int svc_lfd,
-                         int *svc_line_start, int *svc_log_error,
+                         struct bsv_sink *svc,
                          const char *down)
 {
-  int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
+  struct bsv_sink sink = BSV_NO_SINK;
   int st = 0;
   time_t deadline;
   pid_t w;
@@ -1862,8 +1927,7 @@ bsv_run_readiness_probe (const char *name,
     return EXECUTION_SUCCESS;
 
   bsv_writef (transition, "readiness-checking\n");
-  w = bsv_fork_readiness_logged (name, ready, logfile, policy, &pipe_read,
-                                 &log_fd);
+  w = bsv_fork_readiness_logged (name, ready, logfile, policy, &sink);
   if (w < 0)
     {
       bsv_writef (transition, "readiness-failed fork errno=%d\n", errno);
@@ -1880,10 +1944,10 @@ bsv_run_readiness_probe (const char *name,
     {
       /* The probe may wait for work that the service performs after writing
          its startup log. Drain both pipes while readiness is pending. */
-      if (svc_rfd >= 0)
-        bsv_drain_log_pipe_once (svc_rfd, svc_lfd, svc_line_start, svc_log_error);
-      if (pipe_read >= 0)
-        bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+      if (svc->rfd >= 0)
+        bsv_drain_log_pipe_once (svc);
+      if (sink.rfd >= 0)
+        bsv_drain_log_pipe_once (&sink);
       pid_t got = waitpid (w, &st, WNOHANG);
       if (got == w)
         break;
@@ -1895,10 +1959,10 @@ bsv_run_readiness_probe (const char *name,
           bsv_log_notice (name, policy,
                           "sv: readiness failed: wait: %s\n",
                           strerror (errno));
-          if (pipe_read >= 0)
+          if (sink.rfd >= 0)
             {
-              close (pipe_read);
-              close (log_fd);
+              close (sink.rfd);
+              close (sink.fd);
             }
           return EXECUTION_FAILURE;
         }
@@ -1912,14 +1976,14 @@ bsv_run_readiness_probe (const char *name,
               kill (w, SIGKILL);
               waitpid (w, &st, 0);
             }
-          if (pipe_read >= 0)
-            bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+          if (sink.rfd >= 0)
+            bsv_drain_log_pipe_once (&sink);
           if (unwanted)
             {
-              if (pipe_read >= 0)
+              if (sink.rfd >= 0)
                 {
-                  close (pipe_read);
-                  close (log_fd);
+                  close (sink.rfd);
+                  close (sink.fd);
                 }
               return EXECUTION_FAILURE;
             }
@@ -1929,29 +1993,18 @@ bsv_run_readiness_probe (const char *name,
           bsv_log_notice (name, policy,
                           "sv: readiness failed: timeout after %d seconds\n",
                           ready->timeout);
-          if (pipe_read >= 0)
+          if (sink.rfd >= 0)
             {
-              close (pipe_read);
-              close (log_fd);
+              close (sink.rfd);
+              close (sink.fd);
             }
           return EXECUTION_FAILURE;
         }
-      bsv_log_wait (pipe_read);
+      bsv_log_wait (sink.rfd);
     }
 
-  if (pipe_read >= 0)
-    {
-      bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-      close (pipe_read);
-      close (log_fd);
-    }
+  bsv_sink_close (&sink);
 
-  if (log_error)
-    {
-      bsv_writef (transition, "readiness-failed log errno=%d\n", log_error);
-      bsv_writef (status, "readiness-failed log errno=%d\n", log_error);
-      return EXECUTION_FAILURE;
-    }
   if (WIFEXITED (st) && WEXITSTATUS (st) == 0)
     {
       bsv_writef (transition, "ready\n");
@@ -2535,11 +2588,11 @@ bsv_supervise (const char *name)
 
       bsv_writef (transition, "starting\n");
       bsv_writef (status, "starting\n");
-      int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
+      struct bsv_sink sink = BSV_NO_SINK;
       pid_t pid = bsv_fork_service_logged (name, run_script, ns_flags, run_user,
                                            caps_drop, logfile, &log_policy,
                                            notify_mode ? notify_env : NULL,
-                                           &pipe_read, &log_fd);
+                                           &sink);
       if (pid < 0)
         {
           bsv_writef (status, "failed fork errno=%d\n", errno);
@@ -2558,24 +2611,18 @@ bsv_supervise (const char *name)
           if ((bsv_stop_wanted (down) ||
                (!oneshot && bsv_will_restart (&restart_policy, st))) &&
               bsv_group_alive (pid))
-            bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error,
-                            run_script, 1);
+            bsv_stop_child (pid, &st, &sink, run_script, 1);
           if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-          if (pipe_read >= 0)
-            {
-              bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-              close (pipe_read);
-              close (log_fd);
-            }
+          bsv_sink_close (&sink);
           unlink (pidfile);
           bsv_write_exit_status_pair (status, transition, st);
           bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
                       WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
           bsv_run_finish (name, st, logfile);
-          if (log_error)
+          if (sink.error && (oneshot || !bsv_will_restart (&restart_policy, st)))
             {
-              bsv_writef (transition, "log-failed errno=%d\n", log_error);
-              bsv_writef (status, "log-failed errno=%d\n", log_error);
+              bsv_writef (transition, "log-failed errno=%d\n", sink.error);
+              bsv_writef (status, "log-failed errno=%d\n", sink.error);
               break;
             }
           if (oneshot)
@@ -2604,10 +2651,10 @@ bsv_supervise (const char *name)
       if (first < 0 && errno == ECHILD)
         {
           if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-          if (pipe_read >= 0)
+          if (sink.rfd >= 0)
             {
-              close (pipe_read);
-              close (log_fd);
+              close (sink.rfd);
+              close (sink.fd);
             }
           bsv_writef (transition, "exited wait-lost\n");
           bsv_writef (status, "exited wait-lost\n");
@@ -2619,8 +2666,7 @@ bsv_supervise (const char *name)
       if (!oneshot && (ready_policy.mode == BSV_READY_PROBE ||
                        ready_policy.mode == BSV_READY_COMMAND))
         bsv_run_readiness_probe (name, &ready_policy, pid, status, transition,
-                                 logfile, &log_policy, pipe_read, log_fd,
-                                 &line_start, &log_error, down);
+                                 logfile, &log_policy, &sink, down);
       time_t notify_deadline = 0;
       if (notify_mode)
         {
@@ -2631,8 +2677,8 @@ bsv_supervise (const char *name)
       int ended = 0;
       while (!bsv_stop)
         {
-          if (pipe_read >= 0)
-            bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+          if (sink.rfd >= 0)
+            bsv_drain_log_pipe_once (&sink);
           if (notify_mode && nstate.fd >= 0)
             {
               bsv_notify_drain (&nstate, pid, status, transition, pidfile);
@@ -2657,30 +2703,24 @@ bsv_supervise (const char *name)
           if (w == pid) { ended = 1; break; }
           if (access (down, F_OK) == 0)
             break;
-          bsv_log_wait (pipe_read);
+          bsv_log_wait (sink.rfd);
         }
       if (!ended || ((bsv_stop_wanted (down) ||
                       (!oneshot && bsv_will_restart (&restart_policy, st))) &&
                      bsv_group_alive (pid)))
-        bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error,
-                        run_script, ended);
+        bsv_stop_child (pid, &st, &sink, run_script, ended);
       if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
-      if (pipe_read >= 0)
-        {
-          bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-          close (pipe_read);
-          close (log_fd);
-        }
+      bsv_sink_close (&sink);
 
       unlink (pidfile);
       bsv_write_exit_status_pair (status, transition, st);
       bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
                   WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
       bsv_run_finish (name, st, logfile);
-      if (log_error)
+      if (sink.error && (oneshot || !bsv_will_restart (&restart_policy, st)))
         {
-          bsv_writef (transition, "log-failed errno=%d\n", log_error);
-          bsv_writef (status, "log-failed errno=%d\n", log_error);
+          bsv_writef (transition, "log-failed errno=%d\n", sink.error);
+          bsv_writef (status, "log-failed errno=%d\n", sink.error);
           break;
         }
 
@@ -2977,10 +3017,10 @@ bsv_once (const char *name)
         return EXECUTION_FAILURE;
       }
 
-    int pipe_read = -1, log_fd = -1, line_start = 1, log_error = 0;
+    struct bsv_sink sink = BSV_NO_SINK;
     pid_t pid = bsv_fork_service_logged (name, run_script, ns_flags, run_user,
                                          caps_drop, logfile, &log_policy,
-                                         NULL, &pipe_read, &log_fd);
+                                         NULL, &sink);
     if (pid < 0)
       {
         sigprocmask (SIG_SETMASK, &old_set, NULL);
@@ -2993,26 +3033,21 @@ bsv_once (const char *name)
     pid_t w;
     while (1)
       {
-        if (pipe_read >= 0)
-          bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
+        if (sink.rfd >= 0)
+          bsv_drain_log_pipe_once (&sink);
         w = waitpid (pid, &st, WNOHANG);
         if (w == pid || (w < 0 && errno != EINTR))
           break;
-        bsv_log_wait (pipe_read);
+        bsv_log_wait (sink.rfd);
       }
-    if (pipe_read >= 0)
-      {
-        bsv_drain_log_pipe_once (pipe_read, log_fd, &line_start, &log_error);
-        close (pipe_read);
-        close (log_fd);
-      }
+    bsv_sink_close (&sink);
 
-    if (log_error)
+    if (sink.failed)
       {
         bsv_run_finish (name, st, logfile);
         sigprocmask (SIG_SETMASK, &old_set, NULL);
         sigaction (SIGCHLD, &chld_save, NULL);
-        builtin_error ("log: write/read error: %s", strerror (log_error));
+        builtin_error ("log: write/read error: %s", strerror (sink.failed));
         return EXECUTION_FAILURE;
       }
     if (w < 0)

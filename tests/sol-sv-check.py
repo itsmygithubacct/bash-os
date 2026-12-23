@@ -448,6 +448,26 @@ sv log fixture > /dev/null''')
                 foreign.kill()
                 foreign.wait()
             print('start: one supervisor and one instance; a service left behind is ended first',flush=True)
+            # A log that takes nothing for a while: go on, say so, and restart as always.
+            f.service('fulllog', 'echo one; until [ -e "$SV_TEST_ROOT/go" ]; do read -t .05 < <(:); done; echo two; '
+                      'until [ -e "$SV_TEST_ROOT/end" ]; do read -t .05 < <(:); done; exit 1', '# restart-delay: 0\n', 't\n')
+            limit=f.root/'logs/fulllog'
+            limit.write_bytes(b'x'*4095+b'\n')
+            f.run(script='PATH=; ulimit -f 4; trap "" XFSZ; sv up fulllog')
+            f.pids.add(int(f.text('fulllog','super-pid')))
+            f.wait(lambda: 'running' in f.text('fulllog','status'), 'full log')
+            time.sleep(.3)
+            assert limit.stat().st_size == 4096
+            limit.write_bytes(b'')
+            (f.root/'go').touch()
+            f.wait(lambda: b'two' in limit.read_bytes(), 'log after room again')
+            assert b'sv: up to 4 bytes of output are missing here' in limit.read_bytes(), limit.read_bytes()
+            pid=f.text('fulllog','pid')
+            (f.root/'end').touch()
+            f.wait(lambda: f.text('fulllog','pid') not in ('',pid), 'restart after a log error')
+            f.run('down','fulllog')
+            f.wait(lambda: not f.text('fulllog','super-pid'), 'fulllog stop')
+            print('log: goes on after a failed write, with a note, and the service is restarted',flush=True)
             for value, good in [('1min 30s',True),('infinity',True),('500ms',True),('soon',False),('5 miles',False),('',False)]:
                 f.service('value', 'exit 0', '# restart: never\n# stop-timeout: '+value+'\n')
                 f.run('up','value')

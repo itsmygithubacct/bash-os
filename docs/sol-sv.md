@@ -49,9 +49,11 @@ instance begins a fresh timestamped record.
 
 The implementation batches timestamped records into a 16 KiB output buffer,
 handles short writes and `EINTR`, and uses a bounded pipe drain with readiness
-polling. A failed timestamp sink is remembered while the supervisor continues to
-drain and reap its child; `once` fails and an asynchronous supervisor publishes
-`log-failed errno=...`. Log open failures prevent service launch. Shutdown drains
+polling. After a failed write to a timestamped log the supervisor
+goes on draining, tries again with the next chunk and then notes in the log how
+many bytes are missing at most. `once` fails; an asynchronous supervisor restarts
+the service by its policy, and publishes `log-failed errno=...` when the log still
+fails and there is no restart. Log open failures prevent service launch. Shutdown drains
 while waiting for TERM, escalates to KILL after the `# stop-timeout:` of the service (90 seconds without one), and removes PID
 state after reaping. Restart waits for the previous supervisor and finish hook
 instead of relying on a one-second sleep.
