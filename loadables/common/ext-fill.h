@@ -162,6 +162,11 @@ xq_count (struct xw *w, int kind, struct xq *q)
     free (inode);
 }
 
+/* What a quota file said before it is written anew: entries of 72 bytes, whose
+   limits stay, and its header. */
+struct xq_old { unsigned char *entries, head[24]; size_t n; };
+static const struct xq_old *xq_before;
+
 /* Write the quota file of KIND as inode NUMBER. */
 static void
 xq_write (struct xw *w, int kind, uint32_t number)
@@ -180,6 +185,21 @@ xq_write (struct xw *w, int kind, uint32_t number)
     for (uint64_t reach = 1; reach < (uint64_t) 1 << 32; reach *= refs)
         depth++;
     xq_count (w, kind, &q);
+    for (size_t i = 0; xq_before && i < xq_before->n; i++)
+    {
+        uint32_t id = xf_g32 (xq_before->entries + i * 72);
+        size_t had = q.n, k;
+
+        for (k = 0; k < had && q.use[k].id != id; k++)
+            ;
+        if (k == had)
+        {
+            xq_add (&q, id, 0);
+            q.use[had].inodes = 0;
+        }
+    }
+    if (xq_before && q.n)
+        qsort (q.use, q.n, sizeof *q.use, xq_order);
     most = 2 + q.n * (depth + 1);
     file = xf_alloc ((most + per) * QB);
     for (size_t i = 0; i < q.n; i++)
@@ -211,6 +231,9 @@ xq_write (struct xw *w, int kind, uint32_t number)
         e = file + (size_t) leaf * QB;
         xf_p16 (e + 8, used + 1);
         e += 16 + used++ * 72;
+        for (size_t k = 0; xq_before && k < xq_before->n; k++)
+            if (xf_g32 (xq_before->entries + k * 72) == q.use[i].id)
+                memcpy (e, xq_before->entries + k * 72, 72);
         xf_p32 (e, q.use[i].id);
         xf_p64 (e + 24, q.use[i].inodes);
         xf_p64 (e + 48, q.use[i].bytes);
@@ -219,6 +242,8 @@ xq_write (struct xw *w, int kind, uint32_t number)
     xf_p32 (file + 4, 1);
     xf_p32 (file + 8, 7 * 86400);
     xf_p32 (file + 12, 7 * 86400);
+    if (xq_before)
+        memcpy (file + 8, xq_before->head + 8, 12);
     xf_p32 (file + 20, blocks);
     xf_p32 (file + 28, used < room ? leaf : 0);
     /* The root of the tree is the last block to be written, and so to get a

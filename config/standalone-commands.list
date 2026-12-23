@@ -68,6 +68,10 @@ wget
 make
 openssl
 logger
+e2fsck
+fsck.ext2
+fsck.ext3
+fsck.ext4
 mailx
 tune2fs
 mke2fs

@@ -21,6 +21,8 @@ struct xw
     time_t now;
     uint64_t base;                      /* where the filesystem begins, in bytes */
     uint64_t leaf;                      /* a block taken already for the next leaf of extents */
+    unsigned char *also;                /* by cluster: in use, whatever the bitmaps say; or NULL */
+    int first;                          /* leave the copies of the superblock and descriptors alone */
 };
 
 /* A piece of a file on the disk. */
@@ -183,6 +185,8 @@ xw_used (struct xw *w, uint64_t block)
 
     if (block < w->x->first || block >= w->x->blocks)
         return 1;
+    if (w->also && xf_bit (w->also, (uint32_t) ((block - w->x->first) / w->x->ratio)))
+        return 1;
     group = xw_group_of (w->x, block);
     return xf_bit (xw_block_map (w, group), (uint32_t) ((block - xf_group_first (w->x, group)) / w->x->ratio));
 }
@@ -201,6 +205,12 @@ xw_mark (struct xw *w, uint64_t block, int used)
     bit = (uint32_t) ((block - xf_group_first (x, group)) / x->ratio);
     map = xw_block_map (w, group);
     mask = (unsigned char) (1u << (bit & 7));
+    if (w->also)
+    {
+        uint64_t c = (block - x->first) / x->ratio;
+
+        w->also[c >> 3] = (unsigned char) ((w->also[c >> 3] & ~(1u << (c & 7))) | (used ? 1u << (c & 7) : 0));
+    }
     if (!(map[bit >> 3] & mask) == !used)
         return;
     map[bit >> 3] ^= mask;
@@ -942,6 +952,8 @@ xw_write_groups (struct xw *w)
         uint32_t count;
 
         xf_group_heads (x, g, &super, &table, &single, &count);
+        if (w->first && (g % per || (table && g)))
+            continue;
         if (table)
             xw_bytes (w, x->gdt, (size_t) old * x->bs, table * x->bs);
         if (single)
@@ -957,7 +969,7 @@ xw_write_supers (struct xw *w)
     struct xf *x = w->x;
 
     for (uint32_t g = x->groups; g-- > 0;)
-        if (xf_has_super (x, g))
+        if (xf_has_super (x, g) && !(w->first && g))
         {
             unsigned char sb[1024];
 

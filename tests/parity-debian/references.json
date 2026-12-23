@@ -545,6 +545,46 @@
     },
     {
       "loadables": [
+        "e2fsck"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fsck.ext2"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fsck.ext3"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fsck.ext4"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "tune2fs"
       ],
       "kind": "cli",

@@ -456,7 +456,6 @@ xf_open (struct xf *x, const char *path, int how, uint64_t super, uint32_t block
 {
     static char text[200];
     const char *wrong;
-    struct stat st;
     int r;
 
     memset (x, 0, sizeof *x);
@@ -491,10 +490,11 @@ xf_open (struct xf *x, const char *path, int how, uint64_t super, uint32_t block
     if (wrong == NULL && !x->journal_dev && !(how & XF_SUPER_ONLY))
     {
         uint32_t per = x->bs / x->desc_size, old = xf_old_descs (x);
+        off_t end;
         uint64_t from = super ? super : x->first + (uint64_t) (x->first == 0 && x->bs == 1024);
 
         /* The table in memory cannot be larger than what the file can hold. */
-        if (fstat (x->fd, &st) == 0 && S_ISREG (st.st_mode) && x->desc_blocks > (uint64_t) st.st_size / x->bs)
+        if ((end = lseek (x->fd, 0, SEEK_END)) >= 0 && x->desc_blocks > (uint64_t) end / x->bs)
             wrong = "Attempt to read block from filesystem resulted in short read";
         else
             x->gdt = xf_alloc ((size_t) x->desc_blocks * x->bs);

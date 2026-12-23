@@ -24,9 +24,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SEARCH = "/usr/sbin:/usr/bin:/sbin:/bin"
-ENV = {"PATH": SEARCH, "LC_ALL": "C", "TZ": "UTC", "E2FSPROGS_FAKE_TIME": "1700000000"}
+ENV = {"PATH": SEARCH, "LC_ALL": "C", "TZ": "UTC", "E2FSPROGS_FAKE_TIME": "1700000000", "E2FSCK_TIME": "1700000000"}
 UUID = "11111111-2222-3333-4444-555555555555"
-COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "tune2fs")
+COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "tune2fs", "e2fsck", "fsck.ext2", "fsck.ext3", "fsck.ext4")
 
 IMAGES = {
     "e4": ("20M", "-t ext4 -L four"),
@@ -67,6 +67,14 @@ STEPS = {
     + [["tune2fs", *line.split()] for line in (
         "", "-V", "-Z e4", "-c x e4", "-i 5y e4", "-m 60 e4", "-e x e4", "-O x e4", "-O ^extent e4", "-O ^extent,x -o x e3", "-E x e4", "-J x e2", "-j e2", "-Q x e4", "-Q usr,grp e3",
         "-O ^has_journal e3", "-j e4", "-T x e4", "-U x e4", "-g nosuch e4", "-r 99999999 e4", "-L x e4 e3", "-O dir_index,uninit_bg e2", "-O ^uninit_bg narrow", "-O ^dir_nlink big")],
+    # What needs no rebuilt folders: Debian's program rewrites some of them. With a copy of
+    # the superblock it keeps some groups marked as never used.
+    "e2fsck": [["e2fsck", *options.split(), image] for image in ("e4", "e3", "e2", "big", "narrow", "meta", "cluster", "quota", "two", "errors", "nosuch", "badsum", "future", "nomagic")
+               for options in ("-n", "-fn", "-p", "-fp", "-fvy") if options != "-fvy" or image not in ("badsum", "nomagic")]
+    + [["e2fsck", *line.split()] for line in ("", "-V", "-Z e4", "-n -y e4", "-b 8193 -n e4", "-b x e4", "-C x e4", "-E x e4", "short", "e4 e3")],
+    "fsck.ext2": [["fsck.ext2", "-fn", "e2"], ["fsck.ext2", "-p", "nosuch"], ["fsck.ext2", "-V"]],
+    "fsck.ext3": [["fsck.ext3", "-fn", "e3"], ["fsck.ext3", "-p", "nosuch"], ["fsck.ext3", "-V"]],
+    "fsck.ext4": [["fsck.ext4", "-fn", "e4"], ["fsck.ext4", "-p", "nosuch"], ["fsck.ext4", "-V"]],
     # The contents that these leave are compared as well.
     "badblocks": [["badblocks", *line.split()] for line in (
         "", "-v e4", "-sv -c 100 e4", "-nsv e2", "-n -t 5 -t 0x1234 -v e3", "-wsv -t 0x123456 -c 7 two 700 290", "-wv narrow", "-v -t 5 e4 20", "-v e2 4100",
@@ -103,6 +111,8 @@ NAMED = ["mke2fs", "-U", UUID, "-E", "hash_seed=" + UUID]
 STEPS["terminal"] = [[answer, *NAMED, *line.split()] for answer, line in (
     ("n", "e4"), ("\x04", "e3"), ("n", "-q e2"), ("n", "-n big"), ("n", "-S narrow"), ("n", "table"), ("n", "quota 8M"), ("n", "-t ext4 -O journal_dev two"),
     ("n", "journal"), ("n", "-I 77 e4"), ("n", "-U nosuch names"), ("y", "-t ext4 e4"), ("yes", "-q e3"), ("y", "table"), ("n", "-F e2"), ("n", "empty"))]
+# e2fsck takes one key without Enter.
+STEPS["terminal"] += [[key, "e2fsck", "-f", image] for key, image in (("n", "links"), ("a", "links2"), (" ", "links3"), ("y", "narrow"))]
 
 
 def on_terminal(answer, command, folder):
@@ -121,9 +131,9 @@ def on_terminal(answer, command, folder):
         if not data:
             break
         out += data
-        if out.count(b"(y,N)") > asked:
+        if out.count(b"(y,N)") + len(re.findall(rb"<[yn]>\? ", out)) > asked:
             asked += 1
-            os.write(terminal, answer.encode() + (b"" if answer == "\x04" else b"\n"))
+            os.write(terminal, answer.encode() + (b"" if answer == "\x04" or "e2fsck" in command else b"\n"))
     else:
         child.kill()
     status = child.wait()
@@ -175,6 +185,13 @@ def prepare(folder):
             for offset, data in places:
                 file.seek(offset)
                 file.write(data)
+    image = (folder / "e2").read_bytes()
+    root = int.from_bytes(image[4096 + 8:4096 + 12], "little") * 2048 + 256        # a wrong count of links
+    for name in ("links", "links2", "links3"):
+        subprocess.run(["cp", "--sparse=always", "e2", name], cwd=folder, check=True)
+        with open(folder / name, "r+b") as file:
+            file.seek(root + 26)
+            file.write(b"\7")
     image = (folder / "shared").read_bytes()
     place = int.from_bytes(image[1024 + 360:1024 + 368], "little") * 1024
     for name, (offset, data) in SHARED.items():

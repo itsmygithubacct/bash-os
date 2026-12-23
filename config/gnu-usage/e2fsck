@@ -1,0 +1,3 @@
+Usage: e2fsck [-panyrcdfktvDFV] [-b superblock] [-B blocksize]
+		[-l|-L bad_blocks_file] [-C fd] [-j external_journal]
+		[-E extended-options] [-z undo_file] device

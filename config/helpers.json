@@ -853,6 +853,26 @@
         "mke2fs"
       ]
     },
+    "e2fsck": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
+    "fsck.ext2": {
+      "requires": [
+        "e2fsck"
+      ]
+    },
+    "fsck.ext3": {
+      "requires": [
+        "e2fsck"
+      ]
+    },
+    "fsck.ext4": {
+      "requires": [
+        "e2fsck"
+      ]
+    },
     "nstat": {
       "libs": [
         "-lm"

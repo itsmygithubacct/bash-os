@@ -24,6 +24,9 @@ CASES = (
     ('mkfs.ext4 -q -t ext4 image', 1, 'image is mounted; will not make a filesystem here!'),
     ('tune2fs -O ^has_journal image', 1, 'The has_journal feature may only be cleared when the filesystem is'),
     ('tune2fs -O ^metadata_csum image', 1, 'Cannot disable metadata_csum on a mounted filesystem!'),
+    ('e2fsck -fy image', 8, 'Cannot continue, aborting.'),
+    ('e2fsck -p image', 8, 'Cannot continue, aborting.'),
+    ('fsck.ext4 -n image', 0, 'Warning!  image is mounted.'),
     ('tune2fs -O quota image', 1, 'The quota feature may only be changed when the filesystem is unmounted'),
 )
 # Settings may be changed, but the journal belongs to the kernel now: only the
