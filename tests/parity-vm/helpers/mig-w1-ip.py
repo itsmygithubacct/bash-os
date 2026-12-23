@@ -262,10 +262,15 @@ def addr_facts_ref(args, scope_names=False):
 
 def addr_facts_text(text):
     out = set()
+    name = None
     for ln in text.splitlines():
-        m = re.match(r"^\d+: (\S+)\s+(inet6?) (\S+) scope (\S+)", ln)
+        head = re.match(r"^\d+: ([^\s:@]+)", ln)
+        if head:
+            name = head.group(1)
+            continue
+        m = re.match(r"^    (inet6?) (\S+) (?:brd \S+ )?scope (\S+)", ln)
         if m:
-            out.add((m.group(1), m.group(2), m.group(3), int(m.group(4)) if m.group(4).isdigit() else m.group(4)))
+            out.add((name, m.group(1), m.group(2), int(m.group(3)) if m.group(3).isdigit() else SCOPES[m.group(3)]))
     return out
 
 
@@ -337,12 +342,12 @@ def parse_link_text(text, oneline=False):
     cur = None
     for ln in text.splitlines():
         if oneline:
-            m = re.match(r"^(\d+): (\S+): <([^>]*)> mtu (\d+) state (\S+) \\\s+link/(\S+)(?: (\S+))?", ln)
+            m = re.match(r"^(\d+): (\S+): <([^>]*)> mtu (\d+) .*?state (\S+) .*?\\\s+link/(\S+)(?: (\S+))?", ln)
             if m:
                 rows[m.group(2).split("@")[0]] = {"ifindex": int(m.group(1)), "flags": set(filter(None, m.group(3).split(","))),
                                                   "mtu": int(m.group(4)), "state": m.group(5), "mac": m.group(7)}
             continue
-        m = re.match(r"^(\d+): (\S+): <([^>]*)> mtu (\d+) state (\S+)", ln)
+        m = re.match(r"^(\d+): (\S+): <([^>]*)> mtu (\d+) .*?state (\S+)", ln)
         if m:
             cur = {"ifindex": int(m.group(1)), "flags": set(filter(None, m.group(3).split(","))), "mtu": int(m.group(4)), "state": m.group(5), "mac": None}
             rows[m.group(2).split("@")[0]] = cur
@@ -366,7 +371,7 @@ def parse_link_brief(text):
 def ref_facts(ref):
     out = {}
     for n, l in ref.items():
-        out[n] = {"ifindex": l["ifindex"], "flags": set(l["flags"]) - {"M-DOWN"}, "mtu": l["mtu"], "state": l["operstate"], "mac": l.get("address")}
+        out[n] = {"ifindex": l["ifindex"], "flags": set(l["flags"]), "mtu": l["mtu"], "state": l["operstate"], "mac": l.get("address")}
     return out
 
 
@@ -412,8 +417,7 @@ def sc_show_link_json():
             return
         L.check("link-show-json link-names", set(got) == set(ref), "candidate=%s iproute2=%s" % (sorted(got), sorted(ref)))
         for f in ("ifindex", "mtu", "operstate", "link_type", "address", "broadcast", "flags"):
-            fix = (lambda v: [x for x in v if x != "M-DOWN"]) if f == "flags" else (lambda v: v)
-            bad = {n: (got[n].get(f), ref[n].get(f)) for n in ref if n in got and fix(got[n].get(f)) != fix(ref[n].get(f))}
+            bad = {n: (got[n].get(f), ref[n].get(f)) for n in ref if n in got and got[n].get(f) != ref[n].get(f)}
             L.check("link-show-json field " + f, not bad, "differences(candidate,iproute2)=%s" % bad)
     with_seed(body)
 
@@ -437,13 +441,14 @@ def norm_dst(d):
     return re.sub(r"/(32|128)$", "", d)
 
 
-def parse_route_text(text):
+def parse_route_text(text, fixdev=None):
+    """The rows; with a selected device ip leaves its name out, then it is FIXDEV."""
     out = set()
     for ln in text.splitlines():
         t = ln.split()
         if not t:
             continue
-        d = {"dst": norm_dst(t[0]), "via": None, "dev": None, "metric": None, "src": None}
+        d = {"dst": norm_dst(t[0]), "via": None, "dev": fixdev, "metric": None, "src": None}
         i = 1
         while i < len(t) - 1:
             if t[i] in ("via", "dev", "metric", "src"):
@@ -468,7 +473,7 @@ def sc_show_route(name, selector, flag=None):
         L.check(name + " rc0", rc == 0, "rc=%s err=%s" % (rc, err))
         fixdev = selector[selector.index("dev") + 1] if "dev" in selector else None
         refset = ref_routes((["-4"] if "all" not in selector else []) + ["route", "show"] + selector, fixdev)
-        cmp_sets(name + " text", parse_route_text(out), refset)
+        cmp_sets(name + " text", parse_route_text(out, fixdev), refset)
     with_seed(body)
 
 
@@ -564,15 +569,15 @@ def neigh_facts_ref(args, fixdev=None, only=None):
     return out
 
 
-def neigh_facts_text(text, only=None):
+def neigh_facts_text(text, only=None, fixdev=None):
     out = set()
     for ln in text.splitlines():
-        m = re.match(r"^(\S+) dev (\S+) lladdr (\S+) (\S+)", ln)
+        m = re.match(r"^(\S+) (?:dev (\S+) )?lladdr (\S+) (\S+)", ln)
         if m:
             st = (m.group(4),)
             if only and st != (only,):
                 continue
-            out.add((m.group(1), m.group(2), m.group(3), st))
+            out.add((m.group(1), m.group(2) or fixdev, m.group(3), st))
     return out
 
 
@@ -585,7 +590,7 @@ def sc_show_neigh(name, selector, perm_only):
         exp_lit = {("192.0.2.99", "d0", "02:00:00:00:00:99", ("PERMANENT",))}
         if not selector:
             exp_lit.add(("203.0.113.50", "d1", "02:00:00:00:00:50", ("PERMANENT",)))
-        cmp_sets(name + " text", neigh_facts_text(out, only), neigh_facts_ref(["neigh", "show"] + selector, fixdev, only), exp_lit if perm_only else None)
+        cmp_sets(name + " text", neigh_facts_text(out, only, fixdev), neigh_facts_ref(["neigh", "show"] + selector, fixdev, only), exp_lit if perm_only else None)
         rc, out, err = L.cand_ip(["-j", "neigh", "show"] + selector)
         try:
             data = json.loads(out)
