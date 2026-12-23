@@ -11301,18 +11301,16 @@ git_changed_since (git_context *ctx, struct git_state *state)
     return found;
 }
 
-/* Changes that are not committed would be mixed up with what VERB does:
-   refuse, as git does. */
-static int
-git_want_clean (git_context *ctx, struct git_state *state, const char *verb)
+/* Name what git_changed_since found. */
+static void
+git_say_changes (int found, const char *verb)
 {
-    int found = git_changed_since (ctx, state);
-    if (!found) return 0;
+    if (!found) return;
     fflush (stdout);
     if (found < 0) {
         /* What cannot be compared may be work that would be lost. */
         fprintf (stderr, "error: cannot %s: the changes here cannot be read\n", verb);
-        return -1;
+        return;
     }
     if (found & 1)
         fprintf (stderr, "error: cannot %s: You have unstaged changes.\n", verb);
@@ -11322,7 +11320,17 @@ git_want_clean (git_context *ctx, struct git_state *state, const char *verb)
     else if (found & 2)
         fprintf (stderr, "error: cannot %s: Your index contains uncommitted "
                          "changes.\n", verb);
-    fprintf (stderr, "error: Please commit or stash them.\n");
+}
+
+/* Changes that are not committed would be mixed up with what VERB does:
+   refuse, as git does. */
+static int
+git_want_clean (git_context *ctx, struct git_state *state, const char *verb)
+{
+    int found = git_changed_since (ctx, state);
+    if (!found) return 0;
+    git_say_changes (found, verb);
+    if (found > 0) fprintf (stderr, "error: Please commit or stash them.\n");
     return -1;
 }
 
@@ -26910,14 +26918,31 @@ static int
 git_cmd_rebase (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git rebase [-i] [-r] [--update-refs] "
-                        "[--reapply-cherry-picks] <upstream> [<branch>] "
+                        "[--reapply-cherry-picks] [-x <command>] <upstream> [<branch>] "
                         "| --continue | --abort | --skip | --quit";
     const char *upstream = NULL, *branch = NULL;
     int continue_it = 0, abort_it = 0, skip_it = 0, quit_it = 0, quiet = 0, interactive = 0;
     int rebase_merges = 0, cousins = 0, update_refs = -1, reapply = 0;
 
+    const char *commands_after[git_words (args) + 1], *value;
+    int n_after = 0;
+
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        if ((value = git_option_value (&p, "-x", "--exec"))) {
+            if (strchr (value, '\n'))
+                return git_fatal ("exec commands cannot contain newlines");
+            if (!value[strspn (value, " \t")])
+{
+                fflush (stdout);
+                fprintf (stderr, "error: empty exec command\n");
+                return 1;
+            }
+            if (strlen (value) > 1100)
+                return git_fatal ("the exec command is too long");
+            commands_after[n_after++] = value;
+            continue;
+        }
         if (!strcmp (w, "--continue")) continue_it = 1;
         else if (!strcmp (w, "--abort")) abort_it = 1;
         else if (!strcmp (w, "--skip")) skip_it = 1;
@@ -26944,6 +26969,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
     }
     if (!upstream && !continue_it && !abort_it && !skip_it && !quit_it)
         return git_usage (usage);
+    if (n_after && rebase_merges)
+        return git_fatal ("-x together with --rebase-merges is not supported here");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
@@ -27034,16 +27061,16 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             }
             git_forget_operation (ctx);
         }
-        for (size_t i = 0; i < state.n_index; i++)
-            if ((state.index[i].flags >> 12) & 3) {
-                git_state_release (&state);
-                fflush (stdout);
-                fprintf (stderr, "error: Committing is not possible because "
-                                 "you have unmerged files.\n");
-                fprintf (stderr, "fatal: Exiting because of an unresolved "
-                                 "conflict.\n");
-                return 1;
-            }
+        if (!skip_it && (git_changed_since (ctx, &state) & 1)) {
+            for (size_t i = 0; i < state.n_index; i++)
+                if (((state.index[i].flags >> 12) & 3) &&
+                    (!i || strcmp (state.index[i - 1].path, state.index[i].path)))
+                    printf ("%s: needs merge\n", state.index[i].path);
+            printf ("You must edit all merge conflicts and then\n"
+                    "mark them as resolved using git add\n");
+            git_state_release (&state);
+            return 1;
+        }
         /* A stop for amending leaves the commit already made: what was
            staged since goes into it, which is what git does when a rebase
            told to edit is taken up again. */
@@ -27399,6 +27426,10 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                     bgit_refs_free (heads, n_heads);
                 }
             }
+            for (int k = 0; k < n_after; k++) {
+                git_rebase_room (&todo, n_todo);
+                snprintf (todo[n_todo++], sizeof todo[0], "exec %s", commands_after[k]);
+            }
         }
         free (applied);
         if (passed_over && git_advice_wanted (ctx, "skippedCherryPicks")) {
@@ -27413,7 +27444,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
            unless the point is to go over what it has, which is what -i is
            for, or to put its merges back together, which goes through the
            list either way. */
-        if (!interactive && !rebase_merges &&
+        if (!interactive && !rebase_merges && !n_after &&
             bgit_is_ancestor (&ctx->odb, onto, state.head) > 0) {
             const char *shown = head_name;
             if (!strncmp (shown, "refs/heads/", 11)) shown += 11;
@@ -27720,16 +27751,26 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             if (!strcmp (verb, "drop")) continue;
             if (!strcmp (verb, "exec")) {
                 fflush (stdout);
-                fprintf (stderr, "Executing: %s\n", rest);
+                if (!quiet) fprintf (stderr, "Executing: %s\n", rest);
                 int ran = git_run_shell (rest);
-                if (ran == 0) continue;
+                /* The command may have made commits, or left something. */
+                git_state_release (&state);
+                if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+                int left = git_changed_since (ctx, &state);
+                git_say_changes (left, "rebase");
+                if (ran == 0 && !left) continue;
                 git_rebase_state_files (ctx, head_name, onto, orig, done_count,
                                         total, content, sizeof content);
                 git_state_release (&state);
                 fflush (stdout);
-                fprintf (stderr, "warning: execution failed: %s\n", rest);
-                fprintf (stderr, "You can fix the problem, and then run\n\n"
-                                 "  git rebase --continue\n\n\n");
+                fprintf (stderr, "warning: execution %s: %s\n%s", ran ? "failed" : "succeeded",
+                         rest, left ? ran ? "and made changes to the index and/or the "
+                                            "working tree.\n"
+                                          : "but left changes to the index and/or the "
+                                            "working tree.\n" : "");
+                fprintf (stderr, "%s, and then run\n\n  git rebase --continue\n\n\n",
+                         ran ? "You can fix the problem"
+                             : "Commit or stash your changes");
                 return 1;
             }
             /* break: stop where this leaves off, and say where that is. */

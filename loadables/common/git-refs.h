@@ -1794,6 +1794,8 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
     snprintf (ref, sizeof ref, "refs/heads/%s", name);
     if (!git_branch_name_ok (name)) return git_branch_misnamed (ctx, name);
     int there = bgit_ref_read (&ctx->repo, ref, id) == 0;
+    char id_was[41];
+    memcpy (id_was, id, 41);
     if (there && !again) return git_fatal ("a branch named '%s' already exists", name);
     if (there) {
         int held = git_branch_held (ctx, name);
@@ -1820,15 +1822,18 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
               from);
     if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) return GIT_EXIT_FATAL;
     /* From where HEAD is there is nothing to move, and a merge that is not
-       concluded goes on over there. */
-    if (!start && !there && !force && state->have_head && !switching) {
+       concluded goes on over there. git checkout looks
+       at it all the same with -q or -B. */
+    if (!start && !force && state->have_head && (switching || (!again && !quiet))) {
         char was[128];
         git_head_label (state, was, sizeof was);
         snprintf (message, sizeof message, "checkout: moving from %s to %s", was, name);
         if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0) return GIT_EXIT_FATAL;
         bgit_reflog_append (&ctx->repo, "HEAD", commit, commit, message);
         fflush (stdout);
-        if (!quiet) fprintf (stderr, "Switched to a new branch '%s'\n", name);
+        if (!quiet)
+            fprintf (stderr, there ? "Switched to and reset branch '%s'\n"
+                                   : "Switched to a new branch '%s'\n", name);
         git_operation_over (ctx, quiet);
     } else
         status = git_switch_to_saying (ctx, state, name, 0, force,
@@ -1838,6 +1843,7 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
     if (status) {
         /* It could not go there: the branch is not left behind either. */
         if (!there) bgit_ref_delete (&ctx->repo, ref, NULL, NULL);
+        else bgit_ref_update (&ctx->repo, ref, id_was, NULL, "branch: Reset to where it was");
         return status;
     }
     status = git_track_store (ctx, name, &follows);

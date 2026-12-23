@@ -158,7 +158,7 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--reapply-cherry-picks]
+                 [--update-refs] [--reapply-cherry-picks] [-x <command>]
                  <upstream> [<branch>] | --continue | --abort | --skip
                  | --quit
 git worktree     add [-b <branch>] [--detach] <path> [<commit>] | list

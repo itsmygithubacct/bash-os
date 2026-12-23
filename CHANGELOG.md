@@ -278,6 +278,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git push :A :B` deletes nothing when one of the two is not there.
 - `git push` with only deletions no longer fails now and then with "Could not read from remote repository" after the branch is gone.
 - `git stash push FILE` saves the changes of FILE alone; before, it saved all. `git stash` has `-k`, `-S`, `-a`, `--index`, `branch`, `create`, `store` and `save TEXT`, saves files that were taken out of the index with `git rm --cached`, which were lost, leaves deletions unstaged when they come back, and never drops an entry whose files did not all come back.
+- `git rebase` has `-x`. `git rebase --continue` refuses while there are changes that are not staged. `git checkout -q -b` and `-B` refuse in the middle of a conflict, and a branch that `-B` cannot go to keeps its place.
 - `git clean` leaves repositories inside of untracked directories, and ignored files in them, alone; it removed both. It refuses to remove the current directory and has `-e`.
 - `git mv` refuses to move a file in conflict or one that is not tracked, does not make directories that are missing, checks every move before the first, and notes what was moved if a later one fails.
 - `git apply` and `git am` read quoted names and names with spaces, which became files with other names, and patches of modes, links and empty files; the mode of a file that a patch does not mention stays as it was.
