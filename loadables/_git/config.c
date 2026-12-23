@@ -843,7 +843,31 @@ oom:
 static int
 bgit_date_zone (const char *text, long *offset, size_t *read)
 {
-    if (*text == 'Z' || *text == 'z') {
+    static const struct { const char *name; int hours; } zones[] = {
+        { "IDLW", -12 }, { "NT", -11 }, { "CAT", -10 }, { "HST", -10 }, { "HDT", -9 },
+        { "YST", -9 }, { "MST", -7 }, { "PDT", -7 }, { "MDT", -6 }, { "CST", -6 },
+        { "CDT", -5 }, { "EST", -5 }, { "EDT", -4 }, { "AST", -3 }, { "ADT", -2 },
+        { "WAT", -1 }, { "GMT", 0 }, { "UTC", 0 }, { "WET", 0 }, { "BST", 1 },
+        { "CET", 1 }, { "FWT", 1 }, { "MET", 1 }, { "MEWT", 1 }, { "CEST", 2 },
+        { "EET", 2 }, { "FST", 2 }, { "MESZ", 2 }, { "MEST", 2 }, { "EEST", 3 },
+        { "WAST", 7 }, { "CCT", 8 }, { "JST", 9 }, { "EAST", 10 }, { "GST", 10 },
+        { "EADT", 11 }, { "IDLE", 12 }, { "NZST", 12 }, { "NZT", 12 }, { "NZDT", 13 }
+    };
+    size_t word = 0;
+    while (isalpha ((unsigned char) text[word])) word++;
+    for (size_t i = 0; word > 1 && i < sizeof zones / sizeof *zones; i++)
+        if (strlen (zones[i].name) == word && !strncasecmp (text, zones[i].name, word)) {
+            /* "GMT+0200" is what stands behind the name. */
+            if (!zones[i].hours && bgit_date_zone (text + word, offset, read) == 0 &&
+                *read >= 5) {
+                *read += word;
+                return 0;
+            }
+            *offset = zones[i].hours * 3600L;
+            *read = word;
+            return 0;
+        }
+    if ((*text == 'Z' || *text == 'z') && word == 1) {
         *offset = 0;
         *read = 1;
         return 0;
@@ -891,41 +915,10 @@ bgit_date_written (long long seconds, long offset, char *out, size_t outsz)
               offset < 0 ? '-' : '+', away / 3600, (away % 3600) / 60);
 }
 
-/* A date and time named exactly, which is all git accepts for an author or
-   committer line: the raw form it writes itself, "@<seconds>", a date and
-   time with -, . or / between the parts of the day and an optional zone, or
-   the RFC 2822 form with the month by name. A day with no time of it, and
-   anything relative, is not a date git takes here. Returns 0 and fills OUT
-   with "<seconds> <+hhmm>", or -1. */
-int
-bgit_date_raw (const char *text, char *out, size_t outsz)
+/* The parts of a date as RFC 2822 and ISO 8601 have them. */
+static int
+bgit_date_usual (const char *text, struct tm *when, int *zoned, long *offset)
 {
-    while (*text == ' ' || *text == '\t') text++;
-    if (!*text) return -1;
-
-    /* The raw form, and the one with an @ in front of the seconds. */
-    {
-        const char *at = text;
-        if (*at == '@') at++;
-        if (isdigit ((unsigned char) *at)) {
-            char *end = NULL;
-            long long seconds = strtoll (at, &end, 10);
-            const char *rest = end;
-            while (*rest == ' ') rest++;
-            long offset = 0;
-            size_t read = 0;
-            int has_zone = *rest && bgit_date_zone (rest, &offset, &read) == 0;
-            if (has_zone) rest += read;
-            while (*rest == ' ' || *rest == '\t') rest++;
-            /* A run of digits on its own is only a moment when it could not
-               be a year: "2025-06-15" has to go the other way. */
-            if (!*rest && (at != text || has_zone || end - at > 4)) {
-                bgit_date_written (seconds, offset, out, outsz);
-                return 0;
-            }
-        }
-    }
-
     int year = 0, month = 0, day = 0, hour = -1, minute = 0, second = 0;
     const char *at = text;
     /* RFC 2822 starts with the day of the week, which says nothing. */
@@ -987,28 +980,154 @@ bgit_date_raw (const char *text, char *out, size_t outsz)
     }
     while (*at == ' ') at++;
 
-    long offset = 0;
-    int named_zone = 0;
     if (*at) {
         size_t read = 0;
-        if (bgit_date_zone (at, &offset, &read) < 0) return -1;
-        named_zone = 1;
+        if (bgit_date_zone (at, offset, &read) == 0) *zoned = 1;
+        else {
+            /* A zone nobody knows by that name says nothing. */
+            while (isalnum ((unsigned char) at[read])) read++;
+            if (!read) return -1;
+        }
         at += read;
+        while (*at == ' ' || *at == '\t') at++;
+        /* Mail repeats the zone's name behind its number. */
+        if (*at == '(') at += strcspn (at, ")") + (strchr (at, ')') != NULL);
         while (*at == ' ' || *at == '\t') at++;
         if (*at) return -1;
     }
-    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 ||
-        minute > 59 || second > 61)
-        return -1;
+    memset (when, 0, sizeof *when);
+    when->tm_year = year;
+    when->tm_mon = month;
+    when->tm_mday = day;
+    when->tm_hour = hour;
+    when->tm_min = minute;
+    when->tm_sec = second;
+    return 0;
+}
+
+/* A date whose parts stand in some other order, as in "Tue Nov 14 22:13:20 2023
+   +0100" or "11/14/2023 10:13 pm". Words that say nothing are passed over.
+   Returns 0 with the parts filled in; it takes a day, a month, a year and a
+   time. */
+static int
+bgit_date_loose (const char *at, struct tm *when, int *zoned, long *offset)
+{
+    int year = 0, month = 0, day = 0, hour = -1, minute = 0, second = 0, half = 0;
+    char before = ' ';
+    while (*at) {
+        size_t read = 0;
+        if (isalpha ((unsigned char) *at)) {
+            while (isalpha ((unsigned char) at[read])) read++;
+            int named = read >= 3 ? bgit_date_month (at) : 0;
+            if (named && !month) month = named;
+            else if (read == 2 && !strncasecmp (at, "am", 2)) half = 1;
+            else if (read == 2 && !strncasecmp (at, "pm", 2)) half = 2;
+            else if (read > 1 && bgit_date_zone (at, offset, &read) == 0) *zoned = 1;
+        } else if (isdigit ((unsigned char) *at)) {
+            char *end;
+            long first = strtol (at, &end, 10);
+            size_t digits = (size_t) (end - at);
+            if (*end == ':' && isdigit ((unsigned char) end[1]) && hour < 0) {
+                hour = (int) (digits > 2 ? 99 : first);
+                minute = (int) strtol (end + 1, &end, 10);
+                if (*end == ':' && isdigit ((unsigned char) end[1]))
+                    second = (int) strtol (end + 1, &end, 10);
+                if (*end == '.') end += 1 + strspn (end + 1, "0123456789");
+            } else if (strchr ("-/.", *end) && *end && isdigit ((unsigned char) end[1])) {
+                char mark = *end;
+                long next = strtol (end + 1, &end, 10), last = 0;
+                if (*end != mark || !isdigit ((unsigned char) end[1])) return -1;
+                last = strtol (end + 1, &end, 10);
+                int by_day = mark == '.' || (first > 12 && next <= 12);
+                year = (int) (first > 70 ? first : last);
+                month = (int) (first > 70 ? next : by_day ? next : first);
+                day = (int) (first > 70 ? last : by_day ? first : next);
+                if (month > 12) { int held = month; month = day; day = held; }
+            } else if (digits == 8 && !year) {
+                year = (int) (first / 10000);
+                month = (int) (first / 100 % 100);
+                day = (int) (first % 100);
+            } else if (hour < 0 && (before == 'T' || before == 't') && !(digits & 1) &&
+                       digits <= 6) {
+                long value = first * (digits == 2 ? 10000 : digits == 4 ? 100 : 1);
+                hour = (int) (value / 10000);
+                minute = (int) (value / 100 % 100);
+                second = (int) (value % 100);
+            } else if (digits == 4 && !year) year = (int) first;
+            else if (digits <= 2 && !day && first >= 1 && first <= 31) day = (int) first;
+            else if (digits == 2 && !year && first >= 70) year = (int) first;
+            read = (size_t) (end - at);
+        } else if ((*at == '+' || *at == '-') && hour >= 0) {
+            if (bgit_date_zone (at, offset, &read) == 0) *zoned = 1;
+        } else if (*at == '(') read = strcspn (at, ")");
+        if (!read) read = 1;
+        before = at[read - 1];
+        at += read;
+    }
+    if (half && hour >= 0) hour = hour % 12 + (half == 2 ? 12 : 0);
+    if (!year || !month || !day || hour < 0) return -1;
+    memset (when, 0, sizeof *when);
+    when->tm_year = year;
+    when->tm_mon = month;
+    when->tm_mday = day;
+    when->tm_hour = hour;
+    when->tm_min = minute;
+    when->tm_sec = second;
+    return 0;
+}
+
+/* A date and time named exactly, which is all git accepts for an author or
+   committer line: the raw form it writes itself, "@<seconds>", a date and
+   time with -, . or / between the parts of the day and an optional zone, or
+   the RFC 2822 form with the month by name. A day with no time of it, and
+   anything relative, is not a date git takes here. Returns 0 and fills OUT
+   with "<seconds> <+hhmm>", or -1. */
+int
+bgit_date_raw (const char *text, char *out, size_t outsz)
+{
+    while (*text == ' ' || *text == '\t') text++;
+    if (!*text) return -1;
+
+    /* The raw form, and the one with an @ in front of the seconds. */
+    {
+        const char *at = text;
+        if (*at == '@') at++;
+        if (isdigit ((unsigned char) *at)) {
+            char *end = NULL;
+            long long seconds = strtoll (at, &end, 10);
+            const char *rest = end;
+            while (*rest == ' ') rest++;
+            long offset = 0;
+            size_t read = 0;
+            int has_zone = *rest && bgit_date_zone (rest, &offset, &read) == 0;
+            if (has_zone) rest += read;
+            while (*rest == ' ' || *rest == '\t') rest++;
+            /* A run of digits on its own is only a moment when it could not
+               be a year: "2025-06-15" has to go the other way. */
+            if (!*rest && (at != text || has_zone || end - at > 4)) {
+                struct tm here;
+                time_t then = (time_t) seconds;
+                if (!has_zone && localtime_r (&then, &here)) offset = here.tm_gmtoff;
+                bgit_date_written (seconds, offset, out, outsz);
+                return 0;
+            }
+        }
+    }
 
     struct tm when;
-    memset (&when, 0, sizeof when);
+    long offset = 0;
+    int named_zone = 0;
+    if (bgit_date_usual (text, &when, &named_zone, &offset) < 0) {
+        named_zone = 0;
+        if (bgit_date_loose (text, &when, &named_zone, &offset) < 0) return -1;
+    }
+    int year = when.tm_year, month = when.tm_mon;
+    if (year >= 70 && year < 100) year += 1900;
+    if (year < 1970 || month < 1 || month > 12 || when.tm_mday < 1 || when.tm_mday > 31 ||
+        when.tm_hour > 24 || when.tm_min > 59 || when.tm_sec > 61)
+        return -1;
     when.tm_year = year - 1900;
     when.tm_mon = month - 1;
-    when.tm_mday = day;
-    when.tm_hour = hour;
-    when.tm_min = minute;
-    when.tm_sec = second;
     when.tm_isdst = -1;
     long long seconds;
     if (named_zone) {
