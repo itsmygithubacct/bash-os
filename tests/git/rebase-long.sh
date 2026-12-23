@@ -15,7 +15,7 @@ git checkout -q main
 echo y > y; git add y; git commit -q -m y
 git checkout -q long
 git rebase -q main
-git log --format=%s | sort | uniq | wc -l
+git log --format=%s | sort -u | wc -l
 git log --format=%s -2
 
 echo '=== stopping early ==='
@@ -25,5 +25,5 @@ git checkout -q long
 git rebase -q main > /dev/null 2>&1 || echo "stopped"
 echo 3 > f3; git add f3
 git -c core.editor=true rebase --continue > /dev/null 2>&1
-git log --format=%s | sort | uniq | wc -l
+git log --format=%s | sort -u | wc -l
 git log --format=%s -2

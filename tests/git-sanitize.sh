@@ -278,6 +278,11 @@ git config --add many.things two
 git config --get-all many.things
 git config --unset-all many.things
 git config --remove-section many 2>/dev/null || true
+# What was moved away further up goes back; the long file then has a history
+# of two renames to follow.
+git mv nest/renamed-long.txt long.txt
+mkdir -p nest/deeper && git mv other-deeper/file.txt nest/deeper/file.txt
+git commit -q -m 'the long file is back'
 git log --oneline --follow long.txt > /dev/null
 git log --follow --stat -1 long.txt > /dev/null
 git blame long.txt > /dev/null
