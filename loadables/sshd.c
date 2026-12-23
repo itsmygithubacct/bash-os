@@ -2658,6 +2658,7 @@ static int g_n_rfwd;
 static bsshd_link *g_link[BSSHD_MAX_LINK];
 static int g_n_link;
 static int g_fwd_allowed;
+static uid_t g_fwd_uid;                /* whose connection it is */
 
 static void
 bsshd_nonblocking (int fd)
@@ -2974,6 +2975,22 @@ bsshd_listen_forward (const char *addr, int *port, int fds[], int max)
   return n;
 }
 
+/* May the account have PORT listened at? This process may still be root's, for
+   which the kernel would refuse none. */
+static int
+bsshd_port_allowed (int port)
+{
+  int first = 1024;
+  FILE *f = g_fwd_uid ? fopen ("/proc/sys/net/ipv4/ip_unprivileged_port_start", "re") : NULL;
+  if (f)
+    {
+      if (fscanf (f, "%d", &first) != 1)
+        first = 1024;
+      fclose (f);
+    }
+  return !g_fwd_uid || !port || port >= first;
+}
+
 /* tcpip-forward, cancel-tcpip-forward and direct-tcpip, refused unless
    forwarding is allowed. A request that fails is answered with a failure
    and the connection goes on, as OpenSSH sshd does. Returns 0 when MSG is
@@ -2989,7 +3006,7 @@ bsshd_forward_request (ssh_message msg)
       int port = ssh_message_global_request_port (msg), fds[16], n = 0;
       if (!addr)
         addr = "";
-      if (g_fwd_allowed & BSSHD_FWD_REMOTE)
+      if (g_fwd_allowed & BSSHD_FWD_REMOTE && bsshd_port_allowed (port))
         n = bsshd_listen_forward (addr, &port, fds,
                                   BSSHD_MAX_RFWD - g_n_rfwd < 16
                                   ? BSSHD_MAX_RFWD - g_n_rfwd : 16);
@@ -3512,6 +3529,7 @@ bsshd_serve (ssh_session session, const bsshd_target_user *target, int allow_for
   if (authz && authz->no_agent_forwarding)
     allow_agent_forwarding = 0;
   g_fwd_allowed = allow_forwarding;
+  g_fwd_uid = target && target->enabled ? target->user.uid : geteuid ();
   bsshd_child_guard_begin (&guard);     /* the shell's own handler must not take the commands' status */
   sigaction (SIGPIPE, &ignore, &before);
   for (;;)

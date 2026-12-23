@@ -53,6 +53,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tail` reports an input that cannot be read in every form: from standard input without an operand, and for files whose size is not known. It ended with 0 and said nothing.
 - `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
 - Stopping `sshd` as a service leaves the logins that are open alone, as with OpenSSH. `sv restart sshd` typed over `ssh` ended itself in the middle, and the server stayed down.
+- `sshd` with `AllowTcpForwarding yes`: every account could listen at ports below 1024 with `ssh -R 80:...`, as the server did it with its own rights. Only root can now, or as far as `net.ipv4.ip_unprivileged_port_start` says.
 
 ## 0.1.8 — 2026-12-23
 

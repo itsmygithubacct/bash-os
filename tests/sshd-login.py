@@ -340,7 +340,17 @@ def stopping(binary):
     yield "servers that a TERM did not end", lost, 0
 
 
-CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, agent]
+def low_ports(binary):
+    """The process that listens for -R has more rights than the account."""
+    if not binary:
+        return                      # OpenSSH's asks the kernel, which lets this whole namespace have them
+    with Server(binary, "AllowTcpForwarding yes\nGatewayPorts clientspecified") as server:
+        for port, want in (("80", False), ("127.0.0.1:1023", False), ("1024", True), ("0", True)):
+            have = server.ssh("echo up", "-o", "ExitOnForwardFailure=yes", "-R", f"{port}:127.0.0.1:1")
+            yield f"listen at {port}", have[1] == "up", want
+
+
+CHECKS = [low_ports, stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, agent]
 
 
 def inner(binary):
