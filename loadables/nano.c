@@ -1118,7 +1118,9 @@ bn_may_replace (const char *path, const struct stat *st)
 }
 
 /* Write into the file PATH itself. When that fails, a regular file gets its
-   old text back. ST is NULL for a file that is not there yet. */
+   old text back: it is kept first, or nothing is written. The file is cut only
+   after the new text is in it, so that the old one always has its place on the
+   disk. ST is NULL for a file that is not there yet. */
 static int
 bn_save_in_place (const char *path, const struct stat *st)
 {
@@ -1127,20 +1129,29 @@ bn_save_in_place (const char *path, const struct stat *st)
     char *old = size ? malloc (size) : NULL;
     if (old) {
         int in = open (path, O_RDONLY | O_CLOEXEC);
-        ssize_t r;
+        ssize_t r = 0;
         while (in >= 0 && have < size && ((r = read (in, old + have, size - have)) > 0 || (r < 0 && errno == EINTR)))
             if (r > 0) have += (size_t) r;
+        saved = in < 0 || r < 0 ? errno : 0;
         if (in >= 0) close (in);
     }
-    int fd = open (path, O_WRONLY | O_TRUNC | O_CLOEXEC | (st ? 0 : O_CREAT), 0666);
+    if (have < size) { free (old); errno = !old ? ENOMEM : saved ? saved : EIO; return -1; }
+    saved = 0;
+    /* A fifo that nobody reads is an error; waiting for a reader could not be
+       ended from the keyboard. */
+    int fifo = st && S_ISFIFO (st->st_mode);
+    int fd = open (path, O_WRONLY | O_CLOEXEC | (st ? 0 : O_CREAT) | (fifo ? O_NONBLOCK : 0), 0666);
     if (fd < 0) { saved = errno; free (old); errno = saved; return -1; }
-    if (bn_pt_write_fd (fd) < 0 || (fdatasync (fd) < 0 && errno != EINVAL && errno != EROFS)) {
+    if (fifo) (void) fcntl (fd, F_SETFL, O_WRONLY);
+    if (bn_pt_write_fd (fd) < 0 || (regular && ftruncate (fd, lseek (fd, 0, SEEK_CUR)) < 0)
+        || (fdatasync (fd) < 0 && errno != EINVAL && errno != EROFS)) {
         saved = errno;
-        if (old && have == size && ftruncate (fd, 0) == 0) {
+        if (regular) {
             size_t off = 0;
             ssize_t w;
             while (off < have && ((w = pwrite (fd, old + off, have - off, (off_t) off)) > 0 || (w < 0 && errno == EINTR)))
                 if (w > 0) off += (size_t) w;
+            if (off == have) (void) !ftruncate (fd, (off_t) have);
         }
     }
     if (close (fd) < 0 && !saved) saved = errno;

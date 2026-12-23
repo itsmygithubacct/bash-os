@@ -82,7 +82,7 @@ CASES = {
     "device": ("ln -s /dev/null a; ", "a", lambda: os.path.islink("a") and stat.S_ISCHR(os.stat("a").st_mode)),
     "attributes": (THREE, "a", lambda: text("a") == SAVED and os.getxattr("a", "user.k") == b"v"),
     "target full": (LONG + FULL, "a", lambda: text("a") == "".join(f"{i}\n" for i in range(1, 30001))),
-    "target full, two names": (LONG + "ln a b; " + FULL, "a", lambda: text("b").startswith("1\n2\n3\n")),
+    "target full, two names": (LONG + "ln a b; " + FULL, "a", lambda: text("b") == "".join(f"{i}\n" for i in range(1, 30001))),
 }
 
 
