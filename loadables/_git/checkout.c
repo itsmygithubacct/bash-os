@@ -435,6 +435,17 @@ bgit_checkout_seen (const bgit_index_entry *entry)
     return seen;
 }
 
+static int bgit_same_content (const bgit_index_entry *, const bgit_index_entry *);
+
+/* FRESH takes the place of STAGED in the index: with the same content it keeps
+   the marks. */
+static void
+bgit_checkout_keep_marks (bgit_index_entry *fresh, const bgit_index_entry *staged)
+{
+    if (!staged || (staged->flags & 0x3000) || !bgit_same_content (staged, fresh)) return;
+    fresh->flags |= staged->flags & 0x8000;
+}
+
 /* Does the file of an entry with such a mark hold an edit? */
 static int
 bgit_checkout_hidden (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry)
@@ -626,14 +637,14 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         else stopped = 1;
 
         /* The file has to be what the index says before it may change. */
-        int stale = 0;
+        int stale = 0, was_there = 0;
         if (!stopped && !merging && mine && mine->mode != 0160000) {
             char full[4096];
             struct stat st;
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) goto out;
             bgit_index_entry seen = bgit_checkout_seen (mine);
-            if (lstat (full, &st) == 0)
+            if ((was_there = lstat (full, &st) == 0))
                 stale = S_ISDIR (st.st_mode) ||
                         !bgit_worktree_matches (odb, full, &seen, &st);
         }
@@ -647,6 +658,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         }
         if (moving) {
             if (bgit_entry_copy (&result[n_result], wanted) < 0) goto out;
+            if (was_there) result[n_result].flags2 |= mine->flags2 & 0x4000;
             write[n_result++] = 1;
         }
     }
@@ -743,6 +755,11 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             bgit_index_free_entries (target, n_target);
             return -1;
         }
+        /* A file stays marked as one not to look at, the one way while its content
+           is the same, the other also with another; but what a sparse checkout had
+           left out is there now. */
+        bgit_checkout_keep_marks (&target[i], staged);
+        if (staged && exists) target[i].flags2 |= staged->flags2 & 0x4000;
     }
 
     bgit_index_free_entries (*index, *n);
@@ -778,6 +795,24 @@ bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
 size_t bgit_checkout_count;
 const char *const *bgit_checkout_given;
 
+/* The files among FROM that git is to do without, so that naming them does not
+   write them, as a list of marks; NULL when there is none. */
+static char *
+bgit_checkout_skipped (const bgit_index_entry *index, size_t n, const bgit_index_entry *from,
+                       size_t n_from)
+{
+    char *skipped = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (!(index[i].flags2 & 0x4000) || (index[i].flags & 0x3000)) continue;
+        const bgit_index_entry *found = from == index ? &from[i]
+                                        : bgit_entry_search (from, n_from, index[i].path);
+        if (!found || !bgit_same_content (&index[i], found)) continue;
+        if (!skipped && !(skipped = calloc (n_from + 1, 1))) return NULL;
+        skipped[found - from] = 1;
+    }
+    return skipped;
+}
+
 /* The work behind bgit_checkout_paths. With MATCHED, a pathspec that names
    nothing is recorded there instead of being an error: the caller is
    looking somewhere else for it as well. */
@@ -792,6 +827,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     if (tree && bgit_read_tree (odb, tree, &source, &n_source) < 0) return -1;
     const bgit_index_entry *from = tree ? source : *index;
     size_t n_from = tree ? n_source : *n;
+    char *skipped = to_worktree ? bgit_checkout_skipped (*index, *n, from, n_from) : NULL;
 
     /* Nothing is written unless every path is there to be restored. */
     int held = 0;
@@ -799,6 +835,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
             if (!bgit_specs_name (from[i].path, paths, n_paths, p)) continue;
+            if (!matched && skipped && skipped[i]) continue;
             found = 1;
             if (tree || !((from[i].flags >> 12) & 3) ||
                 (i && !strcmp (from[i - 1].path, from[i].path)))
@@ -821,6 +858,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     bgit_checkout_count = 0;
     if (held) {
         bgit_index_free_entries (source, n_source);
+        free (skipped);
         return -2;
     }
 
@@ -844,6 +882,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             const char *path = from[i].path;
             if (!bgit_specs_name (path, paths, n_paths, p)) continue;
             found = 1;
+            if (skipped && skipped[i]) continue;
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
             struct stat st;
@@ -854,6 +893,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 bgit_index_entry fresh = from[i];
                 if (bgit_checkout_entry (repo, odb, &fresh) < 0) {
                     bgit_index_free_entries (source, n_source);
+                    free (skipped);
                     return -1;
                 }
                 bgit_checkout_count++;
@@ -866,6 +906,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 entry.path = strdup (path);
                 if (!entry.path) {
                     bgit_index_free_entries (source, n_source);
+                    free (skipped);
                     return -1;
                 }
                 entry.flags = (uint16_t) (strlen (path) > 0xFFF ? 0xFFF : strlen (path));
@@ -892,6 +933,10 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 for (size_t j = 0; j < *n; j++) {
                     if (strcmp ((*index)[j].path, path)) continue;
                     char *keep = (*index)[j].path;
+                    bgit_checkout_keep_marks (&entry, &(*index)[j]);
+                    if (!((*index)[j].flags & 0x3000) &&
+                        (!to_worktree || bgit_same_content (&entry, &(*index)[j])))
+                        entry.flags2 |= (*index)[j].flags2 & 0x4000;
                     (*index)[j] = entry;
                     (*index)[j].path = keep;
                     free (entry.path);
@@ -910,6 +955,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     if (!grown) {
                         free (entry.path);
                         bgit_index_free_entries (source, n_source);
+                        free (skipped);
                         return -1;
                     }
                     *index = grown;
@@ -926,6 +972,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     }
     if (*n > 1) qsort (*index, *n, sizeof **index, bgit_index_path_cmp);
     bgit_index_free_entries (source, n_source);
+    free (skipped);
     return 0;
 }
 

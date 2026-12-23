@@ -1415,6 +1415,25 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "git-marks-stay",
+      "kind": "contract",
+      "purpose": "A file that git was told not to look at stays marked when its content is put in place again, so that a later commit -a leaves a hidden edit out.",
+      "requires": [
+        "git",
+        "head",
+        "tail",
+        "sha1sum",
+        "cat",
+        "grep",
+        "rm"
+      ],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.invalid GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.invalid\n# Mark the first entry, a file with a name of one letter, as another git may have\n# done: h is assume-unchanged, S is skip-worktree.\nmark () {\n  if [ $1 = h ]; then head -c 72 .git/index; printf '\\200'; tail -c +74 .git/index | head -c -20\n  else printf 'DIRC\\0\\0\\0\\3'; head -c 72 .git/index | tail -c +9; printf '\\100\\1\\100\\0a\\0\\0\\0\\0\\0\\0\\0'; tail -c +77 .git/index | head -c -20; fi > ../i\n  read -r sum _ < <(sha1sum ../i); for ((k = 0; k < 40; k += 2)); do printf \"\\\\x${sum:k:2}\"; done >> ../i\n  cat ../i > .git/index\n}\ngit init -q -b main r; cd r\necho 1 > a; echo g > g; git add .; git commit -qm 0; git branch old\necho 2 > a; git commit -qam 1; git branch side; echo 3 > g; git commit -qam 2; git branch top\ntry () {\nrm .git/index; git checkout -q -f -B main top; mark $1; [ $1 = S ] || echo PASSWORD >> a\necho more >> g; r=0; git $2 > ../out 2>&1 || r=$?\nm=$(git ls-files -v a); [ $1 = h ] || echo PASSWORD >> a\ncase $2 in stash*) git stash pop > ../out 2>&1 || :;; esac\necho x >> g; git commit -qam later; echo \"$1 $2: $r $m $(git show HEAD:a | grep -c PASSWORD || :)\"\n}\nfor how in stash 'reset --hard' 'reset --hard side' 'checkout -q -f side' 'checkout HEAD -- .'; do try h \"$how\"; try S \"$how\"; done\nfor how in 'reset --hard old' 'checkout -q -f old' 'reset -q old -- a'; do try S \"$how\"; done\n",
+      "stdout": "h stash: 0 h a 0\nS stash: 0 S a 0\nh reset --hard: 0 h a 0\nS reset --hard: 0 S a 0\nh reset --hard side: 0 h a 0\nS reset --hard side: 0 S a 0\nh checkout -q -f side: 0 h a 0\nS checkout -q -f side: 0 S a 0\nh checkout HEAD -- .: 0 h a 0\nS checkout HEAD -- .: 0 S a 0\nS reset --hard old: 0 S a 0\nS checkout -q -f old: 0 S a 0\nS reset -q old -- a: 0 S a 0\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

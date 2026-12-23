@@ -11,6 +11,9 @@ All notable changes to bash-os are recorded here. Versions follow
   changes, two commands at once could undo each other's work, and files that need a filter (`git-lfs`, `git-crypt`) were
   stored unfiltered. `git gc` or `git repack -d` in a clone made with `--shared` could delete objects of the repository it
   borrows from. Check such a repository, and the one it borrows from, with `git fsck` of Debian's Git.
+- `git stash`, `git reset --hard`, `git checkout -f` and others took the mark `--assume-unchanged` or `--skip-worktree` off
+  a file. The next `git commit -a` could then commit an edit that was meant to stay out, such as a password. The mark
+  stays now, as with Git.
 - `git reset --hard COMMIT` wrote over an edit in a file marked `--assume-unchanged` or `--skip-worktree`. It stops now, as
   Git does.
 - `git` with `credential.helper store` could send a kept password to another server: an address such as

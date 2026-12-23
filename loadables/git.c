@@ -20463,7 +20463,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
         struct stat there;
         if (git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
-        int written = 0;
+        int written = 0, was_there = lstat (full, &there) == 0;
         if (path->text) {
             /* A conflict: the working tree gets the marked-up text. */
             if (git_write_worktree_file (full, path->text, path->len,
@@ -20544,6 +20544,9 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 uint32_t mode = entry->mode;
                 bgit_index_entry_set_stat (entry, &st);
                 entry->mode = mode;
+                /* Still one that git is to do without. */
+                if (held && !(held->flags & 0x3000) && was_there)
+                    entry->flags2 |= held->flags2 & 0x4000;
             } else if (held && !((held->flags >> 12) & 3) &&
                        held->mode == entry->mode &&
                        !memcmp (held->sha, entry->sha, 20)) {

@@ -699,10 +699,11 @@ git_stash_staged_tree (git_context *ctx, struct git_state *state,
 }
 
 /* Make the index TREE and, without --index, add the files that are new in what
-   was merged. What was merged is in STATE, with the stat of its files. */
+   was merged. What was merged is in STATE, with the stat of its files. MARKED are
+   the files git was told not to look at, as they were in the index before. */
 static int
 git_stash_settle_index (git_context *ctx, struct git_state *state, const char *tree,
-                        int with_new)
+                        int with_new, const struct git_stash_list *marked)
 {
     bgit_index_entry *entries = NULL;
     size_t n = 0, cap = 0, n_tree;
@@ -713,10 +714,17 @@ git_stash_settle_index (git_context *ctx, struct git_state *state, const char *t
     for (size_t i = 0; i < n_tree; i++) {
         const bgit_index_entry *now = git_index_lookup (state->index, state->n_index,
                                                         entries[i].path);
-        if (!git_stash_same (now, &entries[i])) continue;
-        char *path = entries[i].path;
-        entries[i] = *now;
-        entries[i].path = path;
+        if (git_stash_same (now, &entries[i])) {
+            char *path = entries[i].path;
+            entries[i] = *now;
+            entries[i].path = path;
+        }
+        const bgit_index_entry *was = marked->n ? git_index_lookup (
+            marked->entries, marked->n, entries[i].path) : NULL;
+        if (was && git_stash_same (was, &entries[i])) {
+            entries[i].flags |= was->flags & 0x8000;
+            entries[i].flags2 |= was->flags2 & 0x4000;
+        }
     }
     for (size_t i = 0; with_new && !rc && i < state->n_index; i++) {
         bgit_index_entry added = state->index[i];
@@ -780,6 +788,17 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
         if (rc == 1) index = 0;
         if (rc == -2) status = 1;
     }
+    struct git_stash_list hidden = { 0 };
+    for (size_t i = 0; i < state.n_index; i++) {
+        const bgit_index_entry *entry_now = &state.index[i];
+        if (!(entry_now->flags & 0x8000) && !(entry_now->flags2 & 0x4000)) continue;
+        if (git_stash_add (&hidden, entry_now) < 0) {
+            status = GIT_EXIT_FATAL;
+            break;
+        }
+        hidden.entries[hidden.n - 1].flags |= entry_now->flags & 0x8000;
+        hidden.entries[hidden.n - 1].flags2 = entry_now->flags2 & 0x4000;
+    }
     bgit_merge_path *paths = NULL;
     size_t n = 0;
     if (status) ;
@@ -807,8 +826,9 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     }
     bgit_merge_paths_free (paths, n);
     if (!status && !marked &&
-        git_stash_settle_index (ctx, &state, index ? staged : ours, !index) < 0)
+        git_stash_settle_index (ctx, &state, index ? staged : ours, !index, &hidden) < 0)
         status = GIT_EXIT_FATAL;
+    git_stash_free (&hidden);
     git_state_release (&state);
     if (status && given) git_stash_complain ("Index was not unstashed.");
     if (back && entry->commit.n_parents > 2 &&
