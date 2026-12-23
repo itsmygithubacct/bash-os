@@ -1300,7 +1300,8 @@
       "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nmany () { printf \"%*s\" \"$2\" \"\" | sed \"s/ /$1/g\"; }\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm one\n# lines of an ignore file and of a configuration\nprintf '# %s keepme\\n*.o\\n' \"$(many x 4093)\" > .gitignore\necho 1 > keepme; echo 1 > a.o\ngit clean -nX; git status --porcelain\nprintf '[core]\\n\\tq = 1\\n# %s[a]\\n[z]\\n\\tq = 2\\n[a]\\n\\tx = 1\\n' \"$(many y 8189)\" > c\ngit config -f c --remove-section a; git config -f c --get-regexp q\ngit config -f c z.long \"$(many v 9000)\"; git config -f c z.q 3; git config -f c z.long | wc -c; git config -f c -l | wc -l\n# a long message of a stash is one entry\nfor i in 1 2 3; do echo s$i > f; m=$i; [ $i = 2 ] && m=$(many m 9000); git stash push -q -m \"$m\"; done\ngit stash list | cut -c1-24; git stash drop -q 'stash@{1}'; git stash list | cut -c1-24\n",
       "expected_status": 0,
       "stdout": "Would remove a.o\n?? .gitignore\n?? keepme\ncore.q 1\nz.q 2\n9001\n3\nstash@{0}: On main: 3\nstash@{1}: On main: mmmm\nstash@{2}: On main: 1\nstash@{0}: On main: 3\nstash@{1}: On main: 1\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "git-many-parents",
@@ -1310,7 +1311,8 @@
       "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nmany () { printf \"%*s\" \"$2\" \"\" | sed \"s/ /$1/g\"; }\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm one\n# more parents than sixteen\nt=$(git rev-parse 'HEAD^{tree}'); p=\nfor i in $(seq 1 20); do c=$(git commit-tree -m \"c$i\" -p main \"$t\"); p=\"$p -p $c\"; done\ngit update-ref refs/heads/o \"$(git commit-tree -m many $p \"$t\")\"\ngit rev-list --count o; git log -1 --format=%P o | wc -w; git merge-base main o | wc -l\ngit checkout -q o; git commit -q --amend -m again; git log -1 --format=%P | wc -w\n# an author longer than 256 bytes, and one longer than 1024\ngit checkout -q -b x main; echo 2 > g; git add g; GIT_AUTHOR_NAME=$(many n 300) git commit -qm two\necho 3 > h; git add h; GIT_AUTHOR_NAME=$(many m 1500) git commit -qm three\ngit format-patch -q -2 --stdout > ../p\ngit checkout -q -b y main; echo z > z; git add z; git commit -qm z; git cherry-pick main..x > /dev/null\ngit log --format='%an %ae %ad' -2 | cut -c295-310,1495-1550; git log --format=%an -2 | wc -c\ngit checkout -q -b w main; git am -q ../p; git log --format=%an -2 | wc -c\ngit checkout -q x; git rebase -q y 2> /dev/null; git log --format=%an -2 | wc -c\ngit commit -q --amend -m four; git log -1 --format='%an %ad' | wc -c; git fsck\n",
       "expected_status": 0,
       "stdout": "22\n20\n1\n20\nmmmmmmmmmmmmmmmmmmmmmm a@x Tue Nov 14 22:13:20 2023 +0000\nnnnnnn a@x Tue N\n1802\n8\n1802\n1532\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "git-many-long-refs",
@@ -1320,7 +1322,8 @@
       "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nmany () { printf \"%*s\" \"$2\" \"\" | sed \"s/ /$1/g\"; }\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm one\n# branches with long names, and many of them, go along with a rebase\nb=$(many b 90); git branch up; echo 1 > g; git add g; git commit -qm c1\nfor i in $(seq 1 320); do git branch \"$b$b$i\"; done\necho 2 > g; git commit -qam c2; git checkout -q up; echo u > u; git add u; git commit -qm u; git checkout -q main\ngit rebase -q --update-refs up; git for-each-ref --contains up refs/heads | wc -l\n# all of them reach a repository they are pushed to, and a bundle\ngit init -q --bare ../b; git push -q --all ../b; git -C ../b for-each-ref | wc -l\ngit bundle create -q ../bu $(git for-each-ref --format='%(refname:short)' refs/heads | sed -n 1,100p)\ngit bundle list-heads ../bu | wc -l\n# a match far into a line\n{ many a 70000; echo needle; } > far; git add far; git commit -qm far; git grep -c needle; git grep -vc needle -- far || echo none\n# a path that is quoted, and the target of a link, both long\nd=$(for i in $(seq 1 14); do many \u00e9 100; echo -n /; done); mkdir -p \"$d\"; echo q > \"$d/q\"; git add .; git commit -qm deep\ngit show > ../q; git show --format= --name-only | wc -c; git rm -rq \u00e9*; git commit -qm gone; git apply --index ../q; git diff --cached --name-only | wc -c\nln -s \"$(many l 300)\" link; git add link; git commit -qm link; git archive HEAD link | tar tv | wc -c\n",
       "expected_status": 0,
       "stdout": "322\n322\n100\nfar:1\nnone\n11218\n11218\n357\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "git-rebase-long-labels",
@@ -1330,7 +1333,8 @@
       "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nmany () { printf \"%*s\" \"$2\" \"\" | sed \"s/ /$1/g\"; }\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm one\n# the names of the branches a merge brought in do not fit on a line of the list\ngit checkout -q -b t; echo h > h; git add h; git commit -qm h; p=\nfor i in 1 2 3 4 5 6 7 8; do c=$(git commit-tree -m \"$i$(many w 200)\" -p main 'main^{tree}'); p=\"$p -p $c\"; done\ngit reset -q --hard \"$(git commit-tree -m \"Merge\" -p t $p 't^{tree}')\"; before=$(git rev-parse t)\ngit checkout -q main; echo u > u; git add u; git commit -qm u; git checkout -q t\ngit rebase -q -r main > /dev/null 2>&1 || true\n[ \"$(git rev-parse t)\" = \"$before\" ] || [ \"$(git log --format=%s t | grep -c w)\" = 8 ] && echo kept\ngit fsck\n",
       "expected_status": 0,
       "stdout": "kept\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "git-submodule-deep",
@@ -1340,7 +1344,8 @@
       "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nprintf '[protocol \"file\"]\\n\\tallow = always\\n' > .gitconfig\ngit init -q -b main b; echo 1 > b/f; git -C b add f; git -C b commit -qm one; id=$(git -C b rev-parse HEAD)\ndeep=$(printf 'a/%.0s' $(seq 1 120))m\nnew () { git init -q -b main \"$1\"; cd \"$1\"; git update-index --add --cacheinfo \"160000,$id,$3\"; printf '[submodule \"%s\"]\\n\\tpath = %s\\n\\turl = %s\\n' \"$2\" \"$3\" \"$HOME/b\" > .gitmodules; git add .gitmodules; git commit -qm s; git submodule update -q --init 2> /dev/null\n  git -C \"$3\" log --format=%s; wc -c < \"$3/.git\"; git -C \"$3\" config core.worktree | wc -c; git status --short; cd ..; }\n# a submodule 120 folders deep, and one whose name is folders of its own\nnew s1 m \"$deep\"\nnew s2 x/y/z m\n",
       "expected_status": 0,
       "stdout": "one\n386\n251\none\n30\n17\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

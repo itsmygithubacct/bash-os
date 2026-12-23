@@ -23569,22 +23569,31 @@ git_url_host (const char *url, char *out, size_t outsz)
     out[scheme + len] = '\0';
 }
 
-/* An address as a message shows it, without the name and secret in it. */
+/* An address as a message, a reflog and FETCH_HEAD show it, without the name
+   and secret in it. What it gives holds until the next call. */
 static const char *
 git_url_shown (const char *url)
 {
     static char *shown;
-    const char *after = strstr (url, "://");
-    if (!after) return url;
-    after += 3;
-    const char *host = after;
-    size_t len = strcspn (after, "/?#");
-    for (size_t i = 0; i < len; i++) if (after[i] == '@') host = after + i + 1;
+    const char *after = strstr (url, "://"), *host;
+    if (after) {
+        after += 3;
+        host = after;
+        size_t len = strcspn (after, "/?#");
+        for (size_t i = 0; i < len; i++) if (after[i] == '@') host = after + i + 1;
+    } else {
+        /* name@host:path, and no path of this machine */
+        const char *colon = strchr (url, ':'), *slash = strchr (url, '/');
+        after = host = url;
+        if (colon && (!slash || colon < slash))
+            for (const char *p = url; p < colon; p++) if (*p == '@') host = p + 1;
+    }
     if (host == after) return url;
-    shown = xrealloc (shown, strlen (url) + 1);
-    memcpy (shown, url, (size_t) (after - url));
-    strcpy (shown + (after - url), host);
-    return shown;
+    char *made = xmalloc (strlen (url) + 1);
+    memcpy (made, url, (size_t) (after - url));
+    strcpy (made + (after - url), host);
+    free (shown);
+    return shown = made;
 }
 
 /* A name and secret for URL, out of the file `credential.helper store`
@@ -25703,7 +25712,9 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         free (wants);
         wants = sorted;
     }
-    /* The address is told without what every address may end with. */
+    /* The address is told without what every address may end with, and without
+       a name and password in it: FETCH_HEAD goes into the message of a merge. */
+    url = git_url_shown (url);
     int shown = (int) strlen (url);
     while (shown > 1 && url[shown - 1] == '/') shown--;
     if (shown > 5 && !strncmp (url + shown - 4, ".git", 4)) shown -= 4;
@@ -26314,7 +26325,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     n_refs = 0;
 
     char message[4096];
-    snprintf (message, sizeof message, "clone: from %s", absolute);
+    snprintf (message, sizeof message, "clone: from %s", git_url_shown (absolute));
     for (size_t i = 0; !status && i < n_heads; i++)
         if (bgit_ref_set (&ctx->repo, heads[i].local, heads[i].id, NULL) < 0)
             status = GIT_EXIT_FATAL;
@@ -26820,7 +26831,7 @@ git_push_objects (const struct git_push_job *job, char (**send)[41], size_t *n_s
     if (*missing) {
         fflush (stdout);
         fprintf (stderr, "fatal: object %s, which the push needs, is missing\n"
-                         "error: failed to push some refs to '%s'\n", missing, job->url);
+                         "error: failed to push some refs to '%s'\n", missing, git_url_shown (job->url));
         return 1;
     }
     return 0;
@@ -26977,7 +26988,7 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
     char (*send)[41] = NULL;
     size_t n_send = 0;
     if (hooks && moving && git_push_hook (job)) {
-        fprintf (stderr, "error: failed to push some refs to '%s'\n", job->url);
+        fprintf (stderr, "error: failed to push some refs to '%s'\n", git_url_shown (job->url));
         return 1;
     }
     if (moving && !dry_run) {
@@ -26993,7 +27004,7 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
     }
 
     fflush (stdout);
-    if (refused || (!quiet && (moving || (verbose && job->n)))) fprintf (stderr, "To %s\n", job->url);
+    if (refused || (!quiet && (moving || (verbose && job->n)))) fprintf (stderr, "To %s\n", git_url_shown (job->url));
     for (int turn = 0; turn < 3; turn++)
         for (size_t i = 0; i < job->n; i++) {
             const struct git_push_want *want = &job->wants[i];
@@ -27001,7 +27012,7 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
             if (want->same ? verbose && !quiet : want->refused || !quiet) git_report_push (ctx, want);
         }
     if (refused) {
-        fprintf (stderr, "error: failed to push some refs to '%s'\n", job->url);
+        fprintf (stderr, "error: failed to push some refs to '%s'\n", git_url_shown (job->url));
         git_push_rejection_advice (ctx, job->wants, job->n, head);
     }
 
@@ -27237,7 +27248,7 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         job.wrong = 0;
         /* The far end is asked over the protocol, which for a push is the
            first one git spoke and the one it still uses. */
-        if (verbose) fprintf (stderr, "Pushing to %s\n", job.url);
+        if (verbose) fprintf (stderr, "Pushing to %s\n", git_url_shown (job.url));
         git_conn conn;
         if (git_conn_open (&conn, ctx, job.url, program, "git-receive-pack") < 0) {
             status = GIT_EXIT_FATAL;
@@ -27255,7 +27266,7 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
                 if (many == (strchr (specs[i], '*') || !strcmp (specs[i], ":") || !strcmp (specs[i], "+:")))
                     status = git_push_spec (&job, specs[i], deleting);
         if (!status && job.wrong) {
-            fprintf (stderr, "error: failed to push some refs to '%s'\n", job.url);
+            fprintf (stderr, "error: failed to push some refs to '%s'\n", git_url_shown (job.url));
             status = 1;
         }
         if (!status)

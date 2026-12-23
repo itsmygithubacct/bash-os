@@ -290,6 +290,26 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
                       status=128)
         check(b'not-it' not in result.stderr, 'no secret in a message', result.stderr[:200])
 
+        # A secret in the address stays in the configuration, and does not get
+        # into reflogs, FETCH_HEAD, messages and the commits of a merge.
+        kept = tmp/'kept'
+        named = f'http://someone:a-secret@{host}/private.git'
+        said = bgit('clone', named, str(kept), cwd=bare).stderr
+        git(kept, 'commit', '-q', '--allow-empty', '-m', 'here')
+        git(served/'private.git', 'update-ref', 'refs/heads/side', git(
+            served/'private.git', 'commit-tree', '-m', 'there', 'HEAD^{tree}',
+            '-p', 'HEAD').stdout.decode().strip())
+        for words in (('fetch',), ('fetch', named, 'side'),
+                      ('pull', '--no-rebase', named, 'side')):
+            said += bgit(*words, cwd=kept).stderr
+        said += git(kept, 'log', '--format=%B').stdout + git(kept, 'reflog').stdout
+        check(b"Merge branch 'side' of http://" + host.encode() + b'/private' in said,
+              'a merge of an address', said[-400:])
+        check(b'a-secret' not in said, 'a secret in an address is not said', said[-600:])
+        held = [str(p.relative_to(kept)) for p in kept.rglob('*')
+                if p.is_file() and b'a-secret' in p.read_bytes()]
+        check(held == ['.git/config'], 'nor written down again', held)
+
         # What http.extraHeader says is said with every request.
         marked = tmp/'marked'
         marked.mkdir()

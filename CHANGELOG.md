@@ -558,6 +558,9 @@ All notable changes to bash-os are recorded here. Versions follow
   that do not fit on a line of the list, where it wrote past the end of its memory.
 - `git bundle create`, `git prune`, `git fsck`, `git notes` and `git bisect` take more than 64 names; before, a bundle was made without
   the rest, and `prune` did not keep what they name.
+- `git clone`, `fetch`, `pull` and `push` no longer write the name and password of an address like `https://name:password@host/` into
+  `FETCH_HEAD`, the reflogs, their messages and the message of a merge. A repository cloned that way still has them in `.git/config`
+  and, from earlier versions, in `.git/logs`.
 - `git submodule update` takes submodules more than 85 folders deep; before, such a repository made it write past the end of an
   array. A submodule with a name of several folders finds its working tree.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
