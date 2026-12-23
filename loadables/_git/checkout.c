@@ -16,6 +16,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -436,10 +437,9 @@ bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
 
 /* ---- a submodule that gives way to a file ------------------------------ */
 
-/* Is there a repository in the folder FULL? With OWN only one whose git directory is
-   in there with it. 1 also when that cannot be told. */
+/* Is there a repository in the folder FULL? 1 also when that cannot be told. */
 static int
-bgit_folder_has_repo (const char *full, int own, int deep)
+bgit_folder_has_repo (const char *full, int deep)
 {
     DIR *dir = deep > 64 ? NULL : opendir (full);
     if (!dir) return 1;
@@ -450,25 +450,80 @@ bgit_folder_has_repo (const char *full, int own, int deep)
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         if (snprintf (inner, sizeof inner, "%s/%s", full, entry->d_name) >= (int) sizeof inner ||
             lstat (inner, &st) < 0) found = 1;
-        else if (!strcmp (entry->d_name, ".git") && (!own || !S_ISREG (st.st_mode))) found = 1;
-        else if (S_ISDIR (st.st_mode)) found = bgit_folder_has_repo (inner, own, deep + 1);
+        else if (!strcmp (entry->d_name, ".git")) found = 1;
+        else if (S_ISDIR (st.st_mode)) found = bgit_folder_has_repo (inner, deep + 1);
     }
     if (errno) found = 1;
     closedir (dir);
     return found;
 }
 
-/* Does the folder FULL hold no more than the commit SHA of a submodule whose git
-   directory is elsewhere? Then nothing is lost with it. A file that is marked, so
-   that its changes are not seen, counts as something. */
+/* Is the folder PATH outside of TOP, also when links are followed? */
 static int
-bgit_submodule_spent (const char *full, const char *sha)
+bgit_folder_outside (const char *path, const char *top)
+{
+    char real[PATH_MAX], real_top[PATH_MAX];
+    if (!path || !realpath (path, real) || !realpath (top, real_top)) return 0;
+    size_t len = strlen (real_top);
+    return strncmp (real, real_top, len) || (real[len] && real[len] != '/');
+}
+
+static int bgit_submodule_alone (const char *top, const char *full, const char *sha, int deep);
+static const bgit_index_entry *bgit_entry_search (const bgit_index_entry *entries, size_t n,
+                                                  const char *path);
+
+/* Is every repository below REL in the submodule FULL one of its own submodules,
+   in its INDEX, with nothing to lose either? */
+static int
+bgit_submodule_inner (const char *top, const char *full, const char *rel,
+                      const bgit_index_entry *index, size_t n, int deep)
+{
+    char place[4096];
+    struct stat st;
+    int alone = 1;
+    if (deep > 64 || snprintf (place, sizeof place, "%s%s%s", full, *rel ? "/" : "", rel) >=
+        (int) sizeof place) return 0;
+    DIR *dir = opendir (place);
+    if (!dir) return 0;
+    for (struct dirent *entry; alone && (errno = 0, entry = readdir (dir)); ) {
+        char path[4096], inner[8200], sha[41];
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
+            (!*rel && !strcmp (entry->d_name, ".git")))
+            continue;
+        if (snprintf (path, sizeof path, "%s%s%s", rel, *rel ? "/" : "", entry->d_name) >=
+            (int) sizeof path) { alone = 0; break; }
+        snprintf (inner, sizeof inner, "%s/%s/.git", full, path);
+        int repo = lstat (inner, &st) == 0;
+        inner[strlen (inner) - 5] = '\0';
+        if (lstat (inner, &st) < 0) alone = 0;
+        else if (!S_ISDIR (st.st_mode)) continue;
+        else if (!repo) alone = bgit_submodule_inner (top, full, path, index, n, deep + 1);
+        else {
+            const bgit_index_entry *known = bgit_entry_search (index, n, path);
+            if (!known || known->mode != 0160000) alone = 0;
+            else {
+                bgit_sha_to_hex (known->sha, sha);
+                alone = bgit_submodule_alone (top, inner, sha, deep + 1);
+            }
+        }
+    }
+    if (errno) alone = 0;
+    closedir (dir);
+    return alone;
+}
+
+/* Does the folder FULL hold no more than the commit SHA of a submodule whose git
+   directory is outside of the folder TOP? A file that is marked, so that its changes
+   are not seen, counts as something, and so does any repository that is not a
+   submodule in turn, ignored or not. */
+static int
+bgit_submodule_alone (const char *top, const char *full, const char *sha, int deep)
 {
     char link[4200], head[41];
     struct stat st;
-    int changed = 0, untracked = 0, spent = 1;
+    int changed = 0, untracked = 0;
     snprintf (link, sizeof link, "%s/.git", full);
-    if (lstat (link, &st) < 0 || !S_ISREG (st.st_mode) || bgit_folder_has_repo (full, 1, 0) ||
+    if (deep > 64 || lstat (link, &st) < 0 || !S_ISREG (st.st_mode) ||
         bgit_submodule_head (full, head) < 0 || strcmp (head, sha) ||
         bgit_submodule_dirt (full, &changed, &untracked) < 0 || changed || untracked)
         return 0;
@@ -476,13 +531,23 @@ bgit_submodule_spent (const char *full, const char *sha)
     bgit_index_entry *index = NULL;
     size_t n = 0;
     if (bgit_repo_open (full, &repo) < 0) return 0;
-    if (snprintf (link, sizeof link, "%s/index", repo.git_dir) >= (int) sizeof link ||
-        bgit_index_read (link, &index, &n) < 0) spent = 0;
-    for (size_t i = 0; i < n && spent; i++)
-        spent = !(index[i].flags & 0x8000) && !(index[i].flags2 & BGIT_SKIP_WORKTREE);
+    int alone = bgit_folder_outside (repo.git_dir, top) &&
+                bgit_folder_outside (repo.common_dir, top) &&
+                snprintf (link, sizeof link, "%s/index", repo.git_dir) < (int) sizeof link &&
+                bgit_index_read (link, &index, &n) == 0;
+    for (size_t i = 0; i < n && alone; i++)
+        alone = !(index[i].flags & 0x8000) && !(index[i].flags2 & BGIT_SKIP_WORKTREE);
+    if (alone) alone = bgit_submodule_inner (top, full, "", index, n, deep);
     if (index) bgit_index_free_entries (index, n);
     bgit_repo_release (&repo);
-    return spent;
+    return alone;
+}
+
+/* The same for one that is not in another: nothing is lost with it. */
+static int
+bgit_submodule_spent (const char *full, const char *sha)
+{
+    return bgit_submodule_alone (full, full, sha, 0);
 }
 
 /* The submodules that were looked at and may go, with the commit each is at. */
@@ -783,8 +848,11 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
         if (gone) return 0;
     }
     if (lstat (full, &st) < 0) return 0;
+    /* A repository further down keeps its folder as well: found out now, and not
+       when the files before it are written. */
     if (S_ISDIR (st.st_mode))
-        return !module && bgit_dir_untracked (repo, ignore, path, index, n) &&
+        return !module && (bgit_dir_untracked (repo, ignore, path, index, n) ||
+                           bgit_folder_has_repo (full, 0)) &&
                !bgit_submodule_yields (full, bgit_entry_search (index, n, path))
                ? bgit_lost_add (&lost->directories, path) : 0;
     /* The same for PATH itself, unless a submodule stays one: then the file stays. */
@@ -1226,21 +1294,56 @@ bgit_checkout_reset (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     return bgit_checkout_carry (repo, odb, NULL, tree, index, n, 1, lost);
 }
 
+/* The submodule in the index that PATH is below, or NULL. */
+static const bgit_index_entry *
+bgit_module_above (const bgit_index_entry *index, size_t n, const char *path)
+{
+    char part[4096];
+    if (strlen (path) >= sizeof part) return NULL;
+    strcpy (part, path);
+    for (char *slash = strchr (part, '/'); slash; slash = strchr (slash + 1, '/')) {
+        *slash = '\0';
+        const bgit_index_entry *known = bgit_entry_search (index, n, part);
+        if (known && known->mode == 0160000) return known;
+        *slash = '/';
+    }
+    return NULL;
+}
+
 /* A repository is never taken away for a file, not even by what throws changes
    away, unless it is a submodule in INDEX and all in it is kept elsewhere. TO are
-   the entries to be written, but for those in LEAVE. Says which are in the way, before
-   anything is written; returns -1 if there are any. */
+   the entries to be written, but for those in LEAVE. The files of a folder that takes
+   the place of a submodule are not written over what somebody has in there. Says which
+   are in the way, before anything is written; returns -1 if there are any. */
 static int
 bgit_checkout_repos (const bgit_repo *repo, const bgit_index_entry *to, size_t n_to,
                      const char *leave, const bgit_index_entry *index, size_t n)
 {
-    int found = 0;
+    int found = 0, busy = 0, modules = 0;
+    char module[4096] = "";
+    for (size_t i = 0; i < n && !modules; i++) modules = index[i].mode == 0160000;
     for (size_t i = 0; i < n_to; i++) {
-        char full[4096];
+        char full[4096], sha[41];
         struct stat st;
-        if (leave[i] || to[i].mode == 0160000 ||
+        const bgit_index_entry *above = leave[i] || !modules ? NULL :
+                                        bgit_module_above (index, n, to[i].path);
+        if (above && strcmp (module, above->path)) {
+            snprintf (module, sizeof module, "%s", above->path);
+            bgit_sha_to_hex (above->sha, sha);
+            busy = snprintf (full, sizeof full, "%s/%s", repo->work_tree, module) <
+                       (int) sizeof full && lstat (full, &st) == 0 && S_ISDIR (st.st_mode) &&
+                   bgit_folder_has_repo (full, 0) && !bgit_submodule_spent (full, sha);
+            if (busy) {
+                fflush (stdout);
+                if (!found++)
+                    fprintf (stderr, "error: Updating the following directories would lose "
+                                     "untracked files in them:\n");
+                fprintf (stderr, "\t%s\n", module);
+            }
+        }
+        if (leave[i] || (above && busy) || to[i].mode == 0160000 ||
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, to[i].path) >= (int) sizeof full ||
-            lstat (full, &st) < 0 || !S_ISDIR (st.st_mode) || !bgit_folder_has_repo (full, 0, 0) ||
+            lstat (full, &st) < 0 || !S_ISDIR (st.st_mode) || !bgit_folder_has_repo (full, 0) ||
             bgit_submodule_yields (full, bgit_entry_search (index, n, to[i].path)))
             continue;
         fflush (stdout);

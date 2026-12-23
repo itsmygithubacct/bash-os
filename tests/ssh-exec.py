@@ -9,6 +9,8 @@ handle and through `ssh master'. A reader that leaves, a full disk and a
 connection that breaks each have their status. `ssh sftp -S' does several
 files at one time, also beside a client that stops in the middle of one.
 
+A copy whose source cannot be read, or is the target itself, empties nothing.
+
 Everything is on 127.0.0.1. ssh looks into ~/.ssh of the account whatever HOME
 says, so all of it runs where that folder is an empty one.
 """
@@ -108,6 +110,186 @@ with tempfile.TemporaryDirectory(prefix='ssh-exec-',
             assert time.monotonic() < deadline and server.poll() is None, said
             said.extend(os.read(server.stderr.fileno(), 4096))
         threading.Thread(target=server.stderr.read, daemon=True).start()
+
+        # What is left of a file that something is copied to. Both sides are
+        # this host, so a source may be the target, under another name, too.
+        (tmp/'client').write_text(
+            f'Host h\n HostName 127.0.0.1\n Port {port}\n User {account.pw_name}\n'
+            f' IdentityFile {name}/id\n IdentitiesOnly yes\n LogLevel ERROR\n'
+            f' UserKnownHostsFile {name}/known2\n StrictHostKeyChecking no\n')
+        OLD, NEW = b'before\n'*12_000, b'anew\n'*50_000
+        MASTER = 'ssh sftp -S "$3/mt" '
+        HANDLE = ('ssh connect --encrypted 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -h h > /dev/null; '
+                  'ssh sftp "$h" ')
+        BATCH = ' > "$D/../batch"; sftp -F "$3/client" -b "$D/../batch" h'
+        COPIES = {
+            'put, master': MASTER + 'put "$S" "$D/T"', 'get, master': MASTER + 'get "$D/$S" T',
+            'put, handle': HANDLE + 'put "$S" "$D/T"', 'get, handle': HANDLE + 'get "$D/$S" T',
+            'sftp put': 'echo "put $S $D/T"' + BATCH, 'sftp get': 'echo "get $D/$S T"' + BATCH,
+            'sftp put -p': 'echo "put -p $S $D/T"' + BATCH, 'sftp copy': 'echo "copy $D/$S $D/T"' + BATCH,
+            'scp put': 'scp -F "$3/client" "$S" "h:$D/T"', 'scp get': 'scp -F "$3/client" "h:$D/$S" T',
+            'scp -3': 'scp -3 -F "$3/client" "h:$D/$S" "h:$D/T"',
+            'curl': 'curl -sS -o T "file://$D/$S"', 'curl -T': 'curl -sS -T "$S" "file://$D/T"'}
+
+        def copied(case):
+            """The status of one copy, and what the file T has after it."""
+            number, (way, source) = case
+            d = tmp/f'copy{number}'/'w'
+            d.mkdir(parents=True)
+            (d/'T').write_bytes(OLD)
+            os.link(d/'T', d/'hard')
+            os.symlink('T', d/'link')
+            (d/'folder').mkdir()
+            (d/'secret').write_bytes(NEW)
+            (d/'secret').chmod(0)
+            (d/'long').write_bytes(NEW)
+            (d/'short').write_bytes(b'x')
+            (d/'empty').touch()
+            done = subprocess.run([str(binary), '--noprofile', '--norc', '-c', COPIES[way], '_', port,
+                                   account.pw_name, str(tmp)], cwd=d, env={**env, 'S': source, 'D': str(d)},
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            left = (d/'T').read_bytes()
+            return done.returncode, {OLD: 'old', NEW: 'long', b'x': 'short', b'': 'empty'}.get(left, left[:99]), done
+
+        begun = subprocess.run([str(binary), '--noprofile', '--norc', '-c',
+                                'ssh master 127.0.0.1 -p "$1" -l "$2" -i "$3/id" -S "$3/mt" --persist yes',
+                                '_', port, account.pw_name, str(tmp)], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        check(begun.returncode == 0, 'a master for the copies')
+        # Whoever may read all files has no file that cannot be read.
+        (tmp/'closed').touch(0)
+        closed = subprocess.run(['cat', str(tmp/'closed')], capture_output=True).returncode != 0
+        nothing = ['folder', 'folder/', 'missing', 'long/'] + ['secret']*closed
+        cases = [(way, source) for way in COPIES
+                 for source in nothing + ['T', './T', 'link', 'hard', 'long', 'short', 'empty']
+                 if not (way == 'curl' and source.startswith('folder'))]     # it lists them
+        with ThreadPoolExecutor(4) as pool:
+            for (way, source), (status, left, done) in zip(cases, pool.map(copied, enumerate(cases))):
+                if source in nothing:
+                    check(status and left == 'old', way, source, status, left, done.stderr)
+                elif source in ('long', 'short', 'empty'):
+                    check(not status and left == source, way, source, status, left, done.stderr)
+                else:       # some call it an error; the file is whole in any case
+                    check(left == 'old', way, source, status, left, done.stderr)
+
+        # Broken off in the middle: a file that is its own source is as it was.
+        # Of another one the old end is cut away while the server can still be
+        # asked, and if not, it is said that it can be there.
+        SLOW = BATCH.replace('sftp -F', 'sftp -l 40000 -F')
+        BREAKS = {**{way: COPIES[way] for way in COPIES if way.endswith(('master', 'handle'))},
+                  'sftp put': 'echo "put $S $D/T"' + SLOW, 'sftp get': 'echo "get $D/$S T"' + SLOW,
+                  'scp put': 'scp -l 40000 -F "$3/client" "$S" "h:$D/T"',
+                  'scp get': 'scp -l 40000 -F "$3/client" "h:$D/$S" T',
+                  'scp -3': 'scp -3 -l 40000 -F "$3/client" "h:$D/$S" "h:$D/T"'}
+        for number, (way, source, end_by) in enumerate(
+                (w, s, e) for w in BREAKS for s in ('new', 'T') for e in (signal.SIGINT, signal.SIGKILL)):
+            d = tmp/f'break{number}'/'w'
+            d.mkdir(parents=True)
+            for file, word, size in (('new', b'new', 60 << 20), ('T', b'old', 80 << 20)):
+                with open(d/file, 'wb') as f:
+                    f.write(word)
+                    f.truncate(size)
+                    os.pwrite(f.fileno(), word, size - 3)
+            os.utime(d/'new', (1e9, 1e9))
+            process = start(str(binary), '--noprofile', '--norc', '-c', BREAKS[way] + '; exit $?', '_', port,
+                            account.pw_name, str(tmp), cwd=d, env={'S': source, 'D': str(d)},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            start_new_session=True)
+            deadline = time.monotonic() + 30
+            while source == 'new' and process.poll() is None and time.monotonic() < deadline:
+                with open(d/'T', 'rb') as f:
+                    if f.read(3) == b'new':
+                        break
+            if source == 'T':
+                time.sleep(.2 if way.endswith(('master', 'handle')) else 1)
+            if process.poll() is None:
+                os.killpg(process.pid, end_by)
+            said = process.communicate(timeout=30)[1]
+            time.sleep(.2)          # what was on its way there
+            size = (d/'T').stat().st_size
+            with open(d/'T', 'rb') as f:
+                f.seek(max(0, size - 3))
+                end = f.read()
+            if source == 'T':
+                check(end == b'old' and size == 80 << 20, way, 'broken off, its own source', size, end)
+            elif end_by == signal.SIGINT:
+                check((end != b'old' and size < 80 << 20) if not way.startswith('scp')
+                      else b'incomplete' in said, way, 'broken off', size, end, said)
+
+        # Nothing that a server says of a file, or leaves out, costs the source
+        # when it is the target. It is long: a short one is read before anything
+        # could be taken from it.
+        LONG = b''.join(b'%07d\n' % i for i in range(400_000))
+        filter_ = tmp/'filter.py'
+        filter_.write_text('''import os, struct, subprocess, sys, threading
+drop = int(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def up():
+    while data := os.read(0, 65536):
+        p.stdin.write(data)
+        p.stdin.flush()
+    p.stdin.close()
+threading.Thread(target=up, daemon=True).start()
+while head := p.stdout.read(4):
+    data = p.stdout.read(struct.unpack('>I', head)[0])
+    if data[0] == 105:
+        flags, at, kept = struct.unpack('>I', data[5:9])[0], 9, b''
+        for flag, size in ((1, 8), (2, 8), (4, 4), (8, 8)):
+            if flags & flag:
+                if not drop & flag:
+                    kept += data[at:at+size]
+                at += size
+        data = data[:5] + struct.pack('>I', flags & ~drop & 15) + kept
+    os.write(1, struct.pack('>I', len(data)) + data)
+''')
+        inner = f"'{binary}' --noprofile --norc -c sftp-server"
+        SERVERS = {'plain': f'exec {inner}', 'other owners': f'exec unshare -U --map-root-user {inner}'}
+        for drop in (1, 2, 4, 8, 15):
+            SERVERS[f'without {drop}'] = f"exec '{sys.executable}' '{filter_}' {drop} {inner}"
+        if subprocess.run(['unshare', '-U', '--map-root-user', 'true'], capture_output=True).returncode:
+            del SERVERS['other owners']
+        DIRECT = {'sftp put': 'echo "put $S $D/T"' + BATCH, 'sftp get': 'echo "get $D/$S T"' + BATCH,
+                  'sftp copy': 'echo "copy $D/$S $D/T"' + BATCH, 'scp put': COPIES['scp put'],
+                  'scp get': COPIES['scp get'], 'scp -3': COPIES['scp -3']}
+        for number, (server_, line) in enumerate(SERVERS.items()):
+            (tmp/f'serve{number}').write_text(f'#!/bin/sh\n{line}\n')
+            (tmp/f'serve{number}').chmod(0o755)
+
+        def upon_itself(case):
+            number, (server_, way, source, grows) = case
+            d = tmp/f'self{number}'/'w'
+            d.mkdir(parents=True)
+            (d/'T').write_bytes(LONG)
+            os.link(d/'T', d/'hard')
+            (d/'less').write_bytes(LONG[:1 << 20])
+            command = DIRECT.get(way) or COPIES[way]
+            if way in DIRECT:
+                program = (tmp/f'serve{list(SERVERS).index(server_)}')
+                command = command.replace('sftp -F', f"sftp -D '{program}' -F").replace(
+                    'scp ', f"scp -D '{program}' ")
+            process = start(str(binary), '--noprofile', '--norc', '-c', command, '_', port,
+                            account.pw_name, str(tmp), cwd=d, env={'S': source, 'D': str(d)},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            added = 0
+            if grows:
+                with open(d/'T', 'ab', buffering=0) as f:
+                    while process.poll() is None and added < 4000:
+                        f.write(b'%07d\n' % (400_000 + added))
+                        added += 1
+                        time.sleep(.0005)
+            said = process.communicate(timeout=60)[1]
+            want = LONG + b''.join(b'%07d\n' % (400_000 + i) for i in range(added))
+            return process.returncode, (d/'T').read_bytes() == (LONG[:1 << 20] if source == 'less' else want), (
+                (d/'T').stat().st_size, len(want), said)
+
+        cases = [(s, way, source, False) for s in SERVERS for way in DIRECT for source in ('T', 'hard', 'less')]
+        cases += [('plain', way, 'hard', True) for way in COPIES if not way.startswith('curl') for _ in range(3)]
+        with ThreadPoolExecutor(4) as pool:
+            for case, (status, right, more) in zip(cases, pool.map(upon_itself, enumerate(cases))):
+                if case[1] == 'sftp copy' and case[0] in ('without 1', 'without 15') and status:
+                    right = more[0] == len(LONG)        # refused, and nothing is touched
+                    status = 0
+                check(right and (not status or case[1:3] == ('sftp copy', 'T')), case, status, more)
 
         def shell(script, *args, to=40, **more):
             script = re.sub(r'\bEXEC\b', way, script)

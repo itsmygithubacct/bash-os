@@ -375,6 +375,71 @@ bsv_lock (const char *name)
   return fd;
 }
 
+/* ---- the last order counts ----
+
+   A start may have to wait until the service has stopped, and a restart always
+   does, often in a process that nobody waits for any more. Another order can
+   come in the meantime. So each has a number, in the file `order` of the
+   service, and one that has waited looks for a newer one before it starts
+   anything. All that is written for an order is written under a lock, and that
+   look and the start as well, so nothing comes between. */
+
+struct bsv_order { char name[97]; unsigned long number; };
+static struct bsv_order *bsv_restarting;        /* what the restart under way has stopped */
+static int bsv_nrestarting;
+
+/* Hold the orders of a service. -1: it cannot be done, or not within the time
+   that a start takes at most. */
+static int
+bsv_order_hold (const char *name)
+{
+  int fd = bsv_open_lock (name, "order-lock");
+  struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  for (int i = 0; fd >= 0 && fcntl (fd, F_OFD_SETLK, &fl) < 0; i++)
+    {
+      int err = errno;
+      if ((err != EAGAIN && err != EACCES && err != EINTR) || i >= 1500)
+        { close (fd); errno = err == EACCES ? EAGAIN : err; return -1; }
+      usleep (10000);
+    }
+  return fd;
+}
+
+/* The number of the last order; KIND is what it was: u or d. */
+static unsigned long
+bsv_order_last (const char *name, char *kind)
+{
+  char p[512];
+  unsigned long number = 0;
+  *kind = 0;
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "order") < 0) return 0;
+  FILE *f = fopen (p, "r");
+  if (!f) return 0;
+  if (fscanf (f, "%lu %c", &number, kind) != 2) number = 0;
+  fclose (f);
+  return number;
+}
+
+/* A new order; it is held. 0 when it cannot be written. */
+static unsigned long
+bsv_order_new (const char *name, char kind)
+{
+  char p[512], last;
+  unsigned long number = bsv_order_last (name, &last) + 1;
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "order") < 0)
+    { errno = ENAMETOOLONG; return 0; }
+  return bsv_writef (p, "%lu %c\n", number, kind) < 0 ? 0 : number;
+}
+
+/* The number that the restart under way has for NAME, or 0. */
+static unsigned long
+bsv_order_owed (const char *name)
+{
+  for (int i = 0; i < bsv_nrestarting; i++)
+    if (!strcmp (bsv_restarting[i].name, name)) return bsv_restarting[i].number;
+  return 0;
+}
+
 /* When PID was started, in clock ticks after the boot; 0 when it is not there
    or has ended and only waits to be reaped. */
 static unsigned long long
@@ -3192,7 +3257,8 @@ bsv_wait_stopped (const char *name)
   return 0;
 }
 
-/* The second half of sv up; LOCK is held and goes over to the supervisor. */
+/* The second half of sv up; LOCK is held and goes over to the supervisor, the
+   orders are held as well. */
 static int
 bsv_up_locked (const char *name, int lock)
 {
@@ -3277,6 +3343,16 @@ bsv_up_locked (const char *name, int lock)
   return EXECUTION_SUCCESS;
 }
 
+/* A newer order, of the KIND u or d, has come while this start waited. To a
+   caller of runit's commands the state tells it. */
+static int
+bsv_overtaken (const char *name, char kind)
+{
+  if (bsv_quiet || kind == 'u') return EXECUTION_SUCCESS;
+  builtin_error ("start %s: it has been told to stop in the meantime", name);
+  return EXECUTION_FAILURE;
+}
+
 static int
 bsv_up (const char *name)
 {
@@ -3290,12 +3366,26 @@ bsv_up (const char *name)
       bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
       access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
     { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
-  /* `sv once` leaves a word that the service is not to be started again, also
-     for one that runs already; any other start takes it away. */
-  if (bsv_path (down, sizeof down, bsv_run_dir, name, "once") < 0 ||
+  /* The start of a restart has the number of its stop. For any other this is a
+     new order. `sv once` leaves a word that the service is not to be started
+     again, also for one that runs already; any other start takes it away. */
+  unsigned long number = bsv_order_owed (name);
+  int held = bsv_order_hold (name);
+  char kind;
+  if (held < 0)
+    { builtin_error ("start %s: order-lock: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
+  if (number && bsv_order_last (name, &kind) != number)
+    { close (held); return bsv_overtaken (name, kind); }
+  if ((!number && !(number = bsv_order_new (name, 'u'))) ||
+      bsv_path (down, sizeof down, bsv_run_dir, name, "once") < 0 ||
       (bsv_start_once ? bsv_writef (down, "1\n") < 0
                       : unlink (down) < 0 && errno != ENOENT))
-    { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
+    {
+      builtin_error ("start %s: %s", name, strerror (errno));
+      close (held);
+      return EXECUTION_FAILURE;
+    }
+  close (held);
   /* The supervisor will hold the lock, so there is one only, also when several
      sv up run at the same time. One that is about to stop is waited for: it
      would end after all. */
@@ -3309,6 +3399,8 @@ bsv_up (const char *name)
     { builtin_error ("start %s: %s", name, strerror (ENAMETOOLONG)); return EXECUTION_FAILURE; }
   for (long i = 0; ; i++)
     {
+      if (bsv_order_last (name, &kind) != number)
+        return bsv_overtaken (name, kind);
       if (bsv_super_running (name))
         {
           if (access (down, F_OK) < 0)
@@ -3322,7 +3414,16 @@ bsv_up (const char *name)
         { builtin_error ("start %s: it is still stopping", name); return EXECUTION_FAILURE; }
       usleep (20000);
     }
-  int rc = bsv_up_locked (name, lock);
+  held = bsv_order_hold (name);
+  if (held < 0)
+    {
+      builtin_error ("start %s: order-lock: %s", name, strerror (errno));
+      close (lock);
+      return EXECUTION_FAILURE;
+    }
+  int rc = bsv_order_last (name, &kind) != number ? bsv_overtaken (name, kind)
+                                                  : bsv_up_locked (name, lock);
+  close (held);
   close (lock);
   return rc;
 }
@@ -3445,18 +3546,58 @@ bsv_once (const char *name)
   return rc;
 }
 
+/* Stop NAME although nothing can be written, for ERR: the disk is full, or can
+   only be read. The supervisor takes TERM as it takes the file `down`, and does
+   not start the service again. 0 when this is not the case, or does not help. */
+static int
+bsv_down_unnoted (const char *name, int err)
+{
+  char p[512];
+  pid_t super;
+  struct bsv_left left;
+  if (err != ENOSPC && err != EDQUOT && err != EROFS && err != EFBIG && err != EIO) return 0;
+  if (bsv_super_running (name))
+    {
+      if (bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid") < 0 ||
+          bsv_read_pid (p, &super) < 0 || (kill (super, SIGTERM) < 0 && errno != ESRCH))
+        return 0;
+    }
+  else if (bsv_find_left (name, &left) && bsv_left_kill (name, &left, SIGTERM) < 0 &&
+           errno != ESRCH)
+    return 0;
+  builtin_error ("stop %s: the order could not be noted: %s; a restart under way may start it again",
+                 name, strerror (err));
+  if (!bsv_quiet) printf ("%s: down\n", name);
+  return 1;
+}
+
 static int
 bsv_down (const char *name)
 {
   char p[512];
   if (!bsv_valid_name (name)) { builtin_error ("bad service name"); return EX_USAGE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, NULL);
-  if (bsv_mkdir_p (p, 0755) < 0 ||
+  int held = bsv_mkdir_p (p, 0755) < 0 ? -1 : bsv_order_hold (name);
+  unsigned long number = held < 0 ? 0 : bsv_order_new (name, bsv_restarting ? 'u' : 'd');
+  if (!number ||
       bsv_path (p, sizeof p, bsv_run_dir, name, "down") < 0 ||
       bsv_writef (p, "1\n") < 0 ||
       bsv_path (p, sizeof p, bsv_run_dir, name, "want") < 0 ||
       bsv_writef (p, "down\n") < 0)
-    { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
+    {
+      int err = errno;
+      if (held >= 0) close (held);
+      if (!bsv_restarting && bsv_down_unnoted (name, err)) return EXECUTION_SUCCESS;
+      builtin_error ("stop %s: %s", name, strerror (err));
+      return EXECUTION_FAILURE;
+    }
+  close (held);
+  if (bsv_restarting && bsv_nrestarting < BSV_SERVICE_MAX)
+    {
+      struct bsv_order *o = &bsv_restarting[bsv_nrestarting++];
+      snprintf (o->name, sizeof o->name, "%s", name);
+      o->number = number;
+    }
   /* Its supervisor sees the file and sends TERM. Another one from here would be
      the second; it is only for a service that has lost its supervisor. */
   struct bsv_left left;
@@ -3893,7 +4034,7 @@ bsv_stop_enabled_ordered (void)
    fixed one-second sleep races a slow stop (or TERM-to-KILL escalation) and
    makes up report "already up" just before the old instance goes down. */
 static int
-bsv_restart_target (const char *name)
+bsv_restart_under_way (const char *name)
 {
   if (bsv_down_target (name) != EXECUTION_SUCCESS)
     return EXECUTION_FAILURE;
@@ -3918,6 +4059,20 @@ bsv_restart_target (const char *name)
         }
     }
   return bsv_up_target (name);
+}
+
+static int
+bsv_restart_target (const char *name)
+{
+  bsv_nrestarting = 0;
+  bsv_restarting = calloc (BSV_SERVICE_MAX, sizeof *bsv_restarting);
+  if (!bsv_restarting)
+    { builtin_error ("restart: %s: out of memory", name); return EXECUTION_FAILURE; }
+  int rc = bsv_restart_under_way (name);
+  free (bsv_restarting);
+  bsv_restarting = NULL;
+  bsv_nrestarting = 0;
+  return rc;
 }
 
 static int
@@ -4896,7 +5051,7 @@ char *sv_doc[] = {
   "For the services of bash-os only:",
   "    sv list [NAME]              state in one word, with pid=, want=",
   "    sv status, sv shutdown      without a service: tell or stop all",
-  "    sv foreground NAME          run once, wait, pass on how it ended",
+  "    sv foreground NAME          run once and wait: 0 when it ended with 0",
   "    sv timer NAME -- 'MIN HOUR DOM MON DOW'",
   "    sv timer NAME --cancel",
   "    sv socket NAME -- ADDR:PORT [--once]",

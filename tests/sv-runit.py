@@ -132,9 +132,11 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         text = re.sub(r'\b\d+s\b', lambda m: 'Ts' if len(m[0]) == 2 else 'LONG', text)
         equal(f'{name} {line} {more}', (text, r.returncode), (wanted, rc))
 
-    usage = 'usage: sv [-v] [-w sec] command service ...\n'
-    for line in ('', 'up', 'nothing x', '-q status x', '-w', 'restart', "'' x"):
+    usage = 'usage: sv [-v] [-w sec] command service ...\n\n'
+    for line in ('', 'up', 'nothing x', 'restart', "'' x"):
         sv(line, usage, 100)
+    sv('-w', 'sv: option requires an argument -- w\n' + usage, 100)
+    sv('-q status x', 'sv: illegal option -- q\n' + usage, 100)
 
     # Folders without a runsv.
     gone = 'unable to change to service directory: file does not exist\n'
@@ -213,6 +215,8 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
     service('web', 'echo x >> "$BASHSV_RUNDIR/../starts"\nexec sleep 60\n')
     service('setup', '# type: oneshot\nexit 0\n')
     service('slow', '# stop-timeout: 3\ntrap "" TERM\nwhile :; do sleep .1; done\n')
+    for i in range(1, 9):
+        service(f'late{i}', '# stop-timeout: 2\necho x >> "$BASHSV_DIR/late%d/n"\ntrap "" TERM\nwhile :; do sleep .1; done\n' % i)
     service('off', 'exec sleep 60\n')
     (top / 'own/off/disabled').write_text('')
 
@@ -238,6 +242,7 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         sv('-v exit web', 'ok: web: runsv not running\n')
         equal('starts', starts(), 3)
         sv('-v term web', 'ok: down: web: Ts, normally up\n')
+        sv('-v pause web', 'ok: down: web: Ts, normally up\n')
         sv('start setup off', f'ok: down: setup: Ts, normally up, oneshot-ok\nok: {run % "off"}, normally down\n')
         sv('start slow', f'ok: {run % "slow"}\n')
         out = subprocess.run([SHELL, '-c', (f'enable -f "{MODULE}" sv; ' if MODULE else '') +
@@ -247,6 +252,38 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         time.sleep(3)
         sv('check slow', f'ok: {run % "slow"}\n')
         sv('-w 1 force-stop slow', f'kill: {run % "slow"}, want down, got TERM\n', 1)
+
+        # A restart that nobody waits for any more is over when another order comes.
+        load = f'enable -f "{MODULE}" sv; ' if MODULE else ''
+        late = [subprocess.Popen([SHELL, '-c', load + '; '.join(f'sv {x} late{i} >/dev/null 2>&1' for x in lines.split(', ')) +
+                                  f'; s=$?; sleep 3; sv status late{i}; exit $s'],
+                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+                for i, lines in enumerate(('start, -w 0 restart, down', 'start, -w 0 force-restart, exit',
+                                           'start, -w 0 try-restart, -w 6 stop', 'start, -w 0 restart, shutdown',
+                                           'start, -w 0 stop, -w 6 start, -w 0 stop, -w 0 start, down',
+                                           'start, -w 0 restart, down, up', 'start, -w 0 restart, -w 0 restart, once',
+                                           'start, -w 0 restart, down, -w 6 restart'), 1)]
+        ends = [(p.communicate(timeout=40)[0], p.returncode) for p in late]
+        ends = [(re.sub(r'\d+s', 'Ns', re.sub(r'pid \d+', 'pid P', said)), rc) for said, rc in ends]
+        up = 'run: late%d: (pid P) Ns'
+        equal('after a restart that is not done', ends,
+              [(f'down: late{i}: Ns, normally up\n', 0) for i in range(1, 6)] +
+              [(up % 6 + '\n', 0), (up % 7 + ', want down\n', 0), (up % 8 + '\n', 0)])
+        equal('starts', [len((top / f'own/late{i}/n').read_text()) // 2 for i in range(1, 9)], [1, 1, 1, 1, 2, 2, 2, 2])
+        sv('up web', '')
+        # No room for the order: what stops goes through, a restart changes nothing.
+        full = subprocess.run([SHELL, '-c', load + 'trap "" XFSZ; ulimit -f 0; for c in "restart web" "stop web"; do '
+                               'sv $c 2>&1; echo "$?"; done | cat; sleep .5; sv status web | cat'],
+                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=30).stdout
+        full = re.sub(r'\d+s', 'Ns', re.sub(r'pid \d+', 'pid P', full)).split('\n')
+        equal('no room', (len(full), 'File too large' in full[0], full[1], 'could not be noted: File too large' in full[2], full[3:]),
+              (7, True, '1', True, ['ok: down: web: Ns, normally up', '0', 'down: web: Ns, normally up', '']))
+        sv('start web', f'ok: {run % "web"}\n')
+        sv('-v pause web', f'ok: {run % "web"}, paused\n')
+        sv('-v cont web', f'ok: {run % "web"}\n')
+        before = starts()
+        sv('-v kill web', f'ok: {run % "web"}\n')
+        equal('starts', starts(), before + 1)
         sv('foreground setup', 'setup: exited rc=0\n')
         sv('list nothing', 'nothing              stopped\n')
     finally:

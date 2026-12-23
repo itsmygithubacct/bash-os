@@ -55,6 +55,8 @@ struct svr_service {
 
 static int svr_failed;          /* how many went wrong */
 static int svr_wait;            /* seconds */
+static unsigned svr_looks;      /* how often it was looked; every other time is one of runit's,
+                                   and only then a ./check is run */
 
 /* The words that go with an error number in runit's messages. */
 static const char *
@@ -236,7 +238,7 @@ svr_own_state (const char *name, struct svr_state *s)
 
 /* Whether one of ours is as far as its readiness goes. With NOW its ./check is
    run again: it was ready once, and the question is whether it still is. */
-static int svr_check_script (int dir);
+static int svr_check_script (int dir, const char *service);
 
 static int
 svr_own_ready (const char *name, int now)
@@ -254,7 +256,7 @@ svr_own_ready (const char *name, int now)
   if (bsv_path (folder, sizeof folder, bsv_sv_dir, name, NULL) < 0) return 0;
   int dir = open (folder, O_PATH | O_DIRECTORY | O_CLOEXEC);
   if (dir < 0) return 0;
-  int ready = svr_check_script (dir);
+  int ready = svr_check_script (dir, NULL);
   close (dir);
   return ready;
 }
@@ -334,6 +336,19 @@ svr_own_order (struct svr_service *v, const char *letters, int later)
   return 1;
 }
 
+/* What the job for V has said so far. */
+static void
+svr_job_says (struct svr_service *v)
+{
+  char buf[1024];
+  ssize_t n;
+  if (v->job_err < 0) return;
+  fflush (stdout);
+  fcntl (v->job_err, F_SETFL, O_NONBLOCK);
+  while ((n = read (v->job_err, buf, sizeof buf)) > 0) fwrite (buf, 1, (size_t) n, stderr);
+  fflush (stderr);
+}
+
 /* Whether the job for V is done. -1: it went wrong, which is said here. */
 static int
 svr_job_done (struct svr_service *v)
@@ -344,13 +359,7 @@ svr_job_done (struct svr_service *v)
   if (!w || (w < 0 && errno == EINTR)) return 0;
   v->job = 0;
   int bad = w > 0 && !(WIFEXITED (st) && !WEXITSTATUS (st));
-  char buf[1024];
-  ssize_t n = 0;
-  fflush (stdout);
-  fcntl (v->job_err, F_SETFL, O_NONBLOCK);
-  while (bad && (n = read (v->job_err, buf, sizeof buf)) > 0)
-    fwrite (buf, 1, (size_t) n, stderr);
-  fflush (stderr);
+  svr_job_says (v);
   close (v->job_err);
   v->job_err = -1;
   if (bad) svr_failed++;
@@ -388,10 +397,12 @@ svr_print (const char *name, const struct svr_state *s)
 static void
 svr_status (struct svr_service *v)
 {
+  char what[4200];
   struct svr_state s;
   if (svr_state_of (v, &s, 0) <= 0) return;
   svr_print (v->word, &s);
   int log = *v->own ? -1 : openat (v->dir, "log", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  int err = errno;
   if (log >= 0)
     {
       printf ("; ");
@@ -399,17 +410,25 @@ svr_status (struct svr_service *v)
       close (log);
       return;
     }
-  if (!*v->own && errno != ENOENT)
-    { printf ("; "); svr_say ("warning", v->word, "unable to change to log service directory", errno); return; }
+  if (!*v->own && err != ENOENT)
+    { printf ("; "); snprintf (what, sizeof what, "%s/log", v->word); svr_say ("warning", what, "unable to change directory", err); return; }
   putchar ('\n');
 }
 
-/* Run ./check in DIR, when there is one: whether it is content. */
+/* Run ./check in DIR, when there is one: whether it is content. One that cannot
+   be run is no hindrance; for SERVICE that is said. */
 static int
-svr_check_script (int dir)
+svr_check_script (int dir, const char *service)
 {
   struct stat st;
-  if (fstatat (dir, "check", &st, 0) < 0 || !(st.st_mode & 0111)) return 1;
+  if (fstatat (dir, "check", &st, 0) < 0) return 1;
+  if (!(st.st_mode & 0111))
+    {
+      fflush (stdout);
+      if (service)
+        fprintf (stderr, "warning: unable to run %s/check: %s\n", service, svr_why (EACCES));
+      return 1;
+    }
   fflush (stdout);
   pid_t pid = fork ();
   if (pid < 0) return 0;
@@ -451,7 +470,7 @@ svr_reached (struct svr_service *v, const char *letters, const struct timespec *
   int before = s.since < start->tv_sec || (s.since == start->tv_sec && s.part < start->tv_nsec);
   int once_done = own && bsv_service_name_is_oneshot (v->own) &&
                   !strcmp (s.more, "oneshot-ok");
-#define SVR_READY(now) (own ? svr_own_ready (v->own, now) : svr_check_script (v->dir))
+#define SVR_READY(now) (own ? svr_own_ready (v->own, now) : (!(svr_looks & 1) && svr_check_script (v->dir, v->word)))
   switch (*letters)
     {
     case 'x': return 0;
@@ -464,12 +483,21 @@ svr_reached (struct svr_service *v, const char *letters, const struct timespec *
     case 'C':
       if (s.pid && !SVR_READY (1)) return 0;
       break;
+    case 'k':
     case 't':
       /* A restart brings up what is down; runsv may not have read it yet. */
       if (once_done || (!s.pid && s.want == 'd' && strcmp (letters, "tcu"))) break;
       if (own && !s.pid && !bsv_super_running (v->own) && strcmp (letters, "tcu")) break;
       if (own ? !up || s.pid == v->pid0 : before || !s.pid || s.termed) return 0;
+      /* The process of ./finish will do after `term`, but not after `restart`. */
+      if (!strcmp (letters, "tcu") && !up) return 0;
       if (!SVR_READY (0)) return 0;
+      break;
+    case 'p':
+      if (s.pid && !s.paused) return 0;
+      break;
+    case 'c':
+      if (s.pid && s.paused) return 0;
       break;
     case 'o':
       if (own ? !s.pid && s.since < start->tv_sec - 1
@@ -496,7 +524,7 @@ static const struct svr_command {
   { "pause", "p", 0, 0 }, { "cont", "c", 0, 0 }, { "hup", "h", 0, 0 },
   { "alarm", "a", 0, 0 }, { "interrupt", "i", 0, 0 }, { "quit", "q", 0, 0 },
   { "1", "1", 0, 0 }, { "2", "2", 0, 0 }, { "term", "t", 0, 0 },
-  { "kill", "k", 0, 0 }, { "exit", "x", 0, 0 },
+  { "kill", "k", 0, 0 }, { "exit", "x", 0, 0 }, { "x", "x", 0, 0 },
   { "check", "C", 1, 0 }, { "start", "u", 1, 0 }, { "stop", "d", 1, 0 },
   { "reload", "h", 1, 0 }, { "restart", "tcu", 1, 0 }, { "shutdown", "x", 1, 0 },
   { "try-restart", "tc", 1, 0 }, { "force-stop", "d", 1, 1 },
@@ -518,19 +546,20 @@ svr_command_of (const char *word)
 }
 
 static int
-svr_usage (void)
+svr_usage (int option)
 {
   fflush (stdout);
-  fprintf (stderr, "usage: sv [-v] [-w sec] command service ...\n");
+  if (option == 'w') fprintf (stderr, "sv: option requires an argument -- w\n");
+  else if (option && option != '-') fprintf (stderr, "sv: illegal option -- %c\n", option);
+  fprintf (stderr, "usage: sv [-v] [-w sec] command service ...\n\n");
   return SVR_USAGE;
 }
 
-/* Digits at the start of WORD, as seconds; what there is before when none. */
+/* Digits at the start of WORD, as seconds. */
 static int
-svr_seconds (const char *word, int before)
+svr_seconds (const char *word)
 {
   long n = 0;
-  if (!isdigit ((unsigned char) *word)) return before;
   for (; isdigit ((unsigned char) *word); word++)
     if ((n = n * 10 + (*word - '0')) > 100000000) n = 100000000;
   return (int) n;
@@ -639,7 +668,11 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
                       : svr_runit_order (&list[i], letters)) < 0)
       svr_drop (&list[i]);
   if (!wait) return;
+  /* runit looks every 0.42 s, and ends with the first look after one that came
+     too late. The same end, but what is done is seen earlier. */
   struct timespec begin, now;
+  long long limit = ((long long) svr_wait * 1000 / 420 + 2) * 420;
+  svr_looks = 0;
   clock_gettime (CLOCK_MONOTONIC, &begin);
   while (!interrupt_state && !terminating_signal)
     {
@@ -657,16 +690,17 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
       fflush (stdout);
       if (!left) return;
       clock_gettime (CLOCK_MONOTONIC, &now);
-      if (now.tv_sec - begin.tv_sec >= svr_wait &&
-          (now.tv_sec - begin.tv_sec > svr_wait || now.tv_nsec >= begin.tv_nsec))
+      if ((now.tv_sec - begin.tv_sec) * 1000LL + (now.tv_nsec - begin.tv_nsec) / 1000000 >= limit)
         break;
-      usleep (200000);
+      svr_looks++;
+      usleep (210000);
     }
   for (size_t i = 0; i < all && !interrupt_state && !terminating_signal; i++)
     {
       struct svr_service *v = &list[i];
       struct svr_state s;
       if (!v->word) continue;
+      svr_job_says (v);
       printf (c->kill ? "kill: " : "timeout: ");
       if (svr_state_of (v, &s, 0) > 0) { svr_print (v->word, &s); putchar ('\n'); svr_failed++; }
       fflush (stdout);
@@ -687,7 +721,8 @@ svr_main (WORD_LIST *list)
   int elsewhere = v != NULL;
   if (!v) strcpy (services, "/etc/service");
   v = bsv_env ("SVWAIT", held, sizeof held);
-  svr_wait = v ? svr_seconds (v, SVR_WAIT) : SVR_WAIT;
+  /* One that is there but empty is 0, as any other that is no number. */
+  svr_wait = v ? svr_seconds (v) : find_variable ("SVWAIT") ? 0 : SVR_WAIT;
   svr_failed = 0;
   for (; list && list->word->word[0] == '-' && list->word->word[1]; list = list->next)
     {
@@ -699,14 +734,14 @@ svr_main (WORD_LIST *list)
           {
             if (!w[1]) { list = list->next; w = list->word->word; }
             else w++;
-            svr_wait = svr_seconds (w, svr_wait);
+            svr_wait = svr_seconds (w);
             verbose = 1;
             break;
           }
-        else return svr_usage ();
+        else return svr_usage (*w);
     }
   const struct svr_command *c = list ? svr_command_of (list->word->word) : NULL;
-  if (!c || !list->next) return svr_usage ();
+  if (!c || !list->next) return svr_usage (0);
   list = list->next;
 
   size_t n = (size_t) list_length ((GENERIC_LIST *) list), all = n;

@@ -272,6 +272,15 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck` tells of a file whose blocks lie wrong in their cluster (`bigalloc`): status 4 with `-n` and `-p`, else 12, as
   this is not repaired here. It was 0, without a word.
 - `e2fsck` ends with 8 when there is not enough memory. It was 1, which says that the filesystem is repaired.
+- With `sv`, the last order counts. A `restart` that had run out of time started the service later on, also when `sv down`, `sv exit` or
+  `bashsv down` had been said in the meantime. It now looks for a newer order right before the start.
+- `sv down`, `stop` and `exit` stop a service also when the disk is full or can only be read, and say that the order could not be noted.
+- A hook that stages a file or makes a commit during `git rebase`, `cherry-pick`, `revert`, `merge` or `am` no longer stops the command half way with "another program changed the index meanwhile". What it stages goes where Git puts it.
+- `git rebase --abort` brings back the branch, the index and the files also when a hook changed something, when the branch was moved meanwhile, and when the rebase was killed. It refused, or left the branch where it was.
+- `git rebase -r` keeps a change that a hook or a command of the list left in a file when it goes back to a label. It was thrown away.
+- `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
+- A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
+- Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read, and is written over in its place, as `scp` does; what it had after the new data is cut away at the end. When a copy breaks off and old data can be left behind the new, a message says so. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
 
 ## 0.1.8 — 2026-12-23
 
