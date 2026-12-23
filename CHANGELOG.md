@@ -31,6 +31,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `sdiff`: show two files side by side, or merge them by hand with `-o`, as on Debian.
 - Command `diff3`: compare three files, or merge two changed copies of a file (`-m`, and the ed scripts of `-e`, `-E`, `-A`, `-x`, `-X` and `-3`), as on Debian.
 - Command `which`: show the program file that a command name leads to, as on Debian.
+- `git` refuses a repository whose format or extensions it does not know, as Git does. Those Git knows but this build cannot
+  read (SHA-256, reftable, partial clones) are refused too: before, `git gc` or `git add` could ruin them. `prune` and
+  `repack -d` delete nothing under `extensions.preciousObjects`, and `config.worktree` is read.
 - `git diff-tree`, `git diff-index` and `git diff-files` compare trees, the index and the working tree in the form scripts read. `git log`, `git show` and the `git diff` commands take `--diff-filter`.
 - `git cherry-pick` and `git revert` take several commits and ranges, `-x`, `-s`, `-e`, `--ff`, `-m`, `-X`, `--allow-empty`, `--empty`, `--skip` and `--quit`. `git checkout` has `--orphan`, and `--detach` without a commit.
 - Command `wget`: fetch files over HTTP and HTTPS, as on Debian; fetching whole sites and FTP are not supported.

@@ -84,6 +84,11 @@ bgit_submodule_head (const char *full_path, char out[41])
 {
     bgit_repo repo;
     if (bgit_repo_open (full_path, &repo) < 0) return -1;
+    char why[4096];
+    if (bgit_repo_format (&repo, why, sizeof why)) {
+        bgit_repo_release (&repo);
+        return -1;
+    }
     int rc = bgit_head_id (&repo, out);
     bgit_repo_release (&repo);
     return rc;
@@ -97,6 +102,11 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
     bgit_repo repo;
     bgit_odb odb;
     if (bgit_repo_open (full_path, &repo) < 0) return -1;
+    char why[4096];
+    if (bgit_repo_format (&repo, why, sizeof why)) {
+        bgit_repo_release (&repo);
+        return -1;
+    }
     if (!repo.work_tree || bgit_odb_open (&repo, &odb) < 0) {
         bgit_repo_release (&repo);
         return -1;

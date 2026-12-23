@@ -282,6 +282,104 @@ bgit_config_repo_file (const bgit_repo *repo, char *out, size_t outsz)
 }
 
 int
+bgit_repo_format (const bgit_repo *repo, char *why, size_t whysz)
+{
+    char path[4096], unknown[1024] = "", newer[1024] = "";
+    bgit_config cfg;
+    memset (&cfg, 0, sizeof cfg);
+    *why = '\0';
+    if (bgit_config_repo_file (repo, path, sizeof path) < 0) return 0;
+    int got = bgit_config_read_file (&cfg, path, 2), rc = 0;
+    if (got) {
+        bgit_config_release (&cfg);
+        if (got > 0) return 0;
+        snprintf (why, whysz, "cannot read the configuration of the repository");
+        return 1;
+    }
+    const char *text = bgit_config_get (&cfg, "core.repositoryformatversion");
+    char *end = NULL;
+    long version = text ? strtol (text, &end, 10) : 0;
+    if (text && (!*text || *end)) {
+        snprintf (why, whysz, "bad numeric config value '%s' for "
+                  "'core.repositoryformatversion' in file %s: invalid unit", text, path);
+        rc = 1;
+    } else if (version > 1) {
+        snprintf (why, whysz, "Expected git repo version <= 1, found %ld", version);
+        rc = 1;
+    }
+    for (size_t i = 0; i < cfg.n && rc != 1; i++) {
+        const char *name = cfg.entries[i].key, *value = cfg.entries[i].value;
+        if (strncmp (name, "extensions.", 11)) continue;
+        name += 11;
+        /* These count in the oldest format as well. */
+        if (!strcmp (name, "noop") || !strcmp (name, "preciousobjects") ||
+            !strcmp (name, "worktreeconfig"))
+            continue;
+        if (!strcmp (name, "partialclone")) {
+            rc = 2;
+            snprintf (why, whysz, "this build's git cannot work in a partial clone "
+                      "(extensions.partialClone)");
+            continue;
+        }
+        int format = !strcmp (name, "objectformat");
+        int storage = !strcmp (name, "refstorage");
+        int known = format || storage || !strcmp (name, "noop-v1") ||
+                    !strcmp (name, "compatobjectformat");
+        /* An old repository may use other names for its own purposes. */
+        if (version < 1 && !known) continue;
+        char *list = version < 1 ? newer : known ? NULL : unknown;
+        if (list) {
+            size_t at = strlen (list);
+            snprintf (list + at, sizeof unknown - at, "\n\t%s", name);
+            continue;
+        }
+        if ((format && value && !strcmp (value, "sha1")) ||
+            (storage && value && !strcmp (value, "files")) || !strcmp (name, "noop-v1"))
+            continue;
+        if ((format && (!value || strcmp (value, "sha256"))) ||
+            (storage && (!value || strcmp (value, "reftable")))) {
+            snprintf (why, whysz, "invalid value for 'extensions.%s': '%s'", name,
+                      value ? value : "");
+            rc = 1;
+        } else {
+            snprintf (why, whysz, "this build's git cannot work in a repository with "
+                      "extensions.%s = %s", name, value ? value : "true");
+            rc = 2;
+        }
+    }
+    if (rc != 1 && *unknown) {
+        snprintf (why, whysz, "unknown repository extension%s found:%s",
+                  strchr (unknown + 1, '\n') ? "s" : "", unknown);
+        rc = 1;
+    } else if (rc != 1 && *newer) {
+        snprintf (why, whysz, "repo version is 0, but v1-only extension%s found:%s",
+                  strchr (newer + 1, '\n') ? "s" : "", newer);
+        rc = 1;
+    }
+    bgit_config_release (&cfg);
+    return rc;
+}
+
+/* The repository's own word on a yes or no: -c cannot take it back. */
+static int
+bgit_config_own_bool (const bgit_config *cfg, const char *key)
+{
+    bgit_config own = { NULL, 0, 0 };
+    for (size_t i = 0; i < cfg->n; i++)
+        if (cfg->entries[i].level == 2 && !strcmp (cfg->entries[i].key, key)) {
+            own.entries = &cfg->entries[i];
+            own.n = own.cap = 1;
+        }
+    return own.n && bgit_config_bool (&own, key, 1);
+}
+
+int
+bgit_repo_precious (const bgit_config *cfg)
+{
+    return bgit_config_own_bool (cfg, "extensions.preciousobjects");
+}
+
+int
 bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                   const char *const *overrides, size_t n_overrides)
 {
@@ -304,6 +402,10 @@ bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
         }
     }
     if (repo && bgit_config_repo_file (repo, path, sizeof path) == 0)
+        bgit_config_read_file (cfg, path, 2);
+    /* What only this worktree is told, where the repository says so. */
+    if (repo && bgit_config_own_bool (cfg, "extensions.worktreeconfig") &&
+        snprintf (path, sizeof path, "%s/config.worktree", repo->git_dir) < (int) sizeof path)
         bgit_config_read_file (cfg, path, 2);
     for (size_t i = 0; i < n_overrides; i++) {
         const char *eq = strchr (overrides[i], '=');

@@ -72,6 +72,14 @@ int bgit_config_remove_section_file (const char *path, const char *section);
 int bgit_config_move_section_file (const char *path, const char *from,
                                    const char *to, int copy);
 
+/* Whether REPO is kept in a way this code can read and write. Returns 0; 1
+   when no git may touch it, with git's reason in WHY; or 2 when git could,
+   but this code cannot. Nothing may be read or changed after 1 or 2. */
+int bgit_repo_format (const bgit_repo *repo, char *why, size_t whysz);
+
+/* extensions.preciousObjects: nothing may ever be deleted from the store. */
+int bgit_repo_precious (const bgit_config *cfg);
+
 /* Where `git config` writes without --file: the repository's config. */
 int bgit_config_repo_file (const bgit_repo *repo, char *out, size_t outsz);
 /* And with --global: GIT_CONFIG_GLOBAL, or ~/.gitconfig. */

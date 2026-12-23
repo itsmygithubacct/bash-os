@@ -340,12 +340,26 @@ static void git_format_date (const char *raw, int keep_raw, char *out,
                              size_t outsz);
 static void git_ident_who (const char *ident, char *out, size_t outsz);
 
+/* Say why REPO cannot be used, if it cannot: its objects or refs are kept in
+   a way this build would misread, and gc and commit would do harm. */
+static int
+git_format_wrong (const bgit_repo *repo)
+{
+    char why[4096];
+    if (!bgit_repo_format (repo, why, sizeof why)) return 0;
+    return git_fatal ("%s", why);
+}
+
 static int
 git_context_open (git_context *ctx)
 {
     if (ctx->open) return 0;
     if (bgit_repo_discover (".", &ctx->repo) < 0)
         return git_fatal ("not a git repository (or any of the parent directories): .git");
+    if (git_format_wrong (&ctx->repo)) {
+        bgit_repo_release (&ctx->repo);
+        return GIT_EXIT_FATAL;
+    }
     if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0) {
         bgit_repo_release (&ctx->repo);
         return git_fatal ("cannot read the object store");
@@ -733,6 +747,12 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         return git_fatal ("path too long: %s", where);
     struct stat st;
     int existed = stat (git_dir, &st) == 0 && S_ISDIR (st.st_mode);
+    bgit_repo there;
+    if (existed && bgit_repo_open (git_dir, &there) == 0) {
+        int wrong = git_format_wrong (&there);
+        bgit_repo_release (&there);
+        if (wrong) return wrong;
+    }
     if (mkdir (git_dir, 0777) < 0 && errno != EEXIST)
         return git_fatal ("cannot mkdir %s: %s", git_dir, strerror (errno));
 
@@ -18448,6 +18468,8 @@ git_cmd_prune (git_context *ctx, WORD_LIST *args)
         else if (n_heads < sizeof heads / sizeof heads[0]) heads[n_heads++] = w;
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (bgit_repo_precious (&ctx->cfg))
+        return git_fatal ("cannot prune in a precious-objects repo");
     return git_prune_run (ctx, dry_run, verbose, expire, heads, n_heads);
 }
 
@@ -20696,6 +20718,8 @@ git_cmd_repack (git_context *ctx, WORD_LIST *args)
         else return git_usage (usage);
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (remove_redundant && bgit_repo_precious (&ctx->cfg))
+        return git_fatal ("cannot delete packs in a precious-objects repo");
     return git_repack_run (ctx, all, remove_redundant);
 }
 
@@ -21089,6 +21113,7 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
         }
     }
 
+    if (bgit_repo_precious (&ctx->cfg)) return 0;
     int status = git_repack_run (ctx, 1, 1);
     if (status) return status;
     /* The pack that was just written is not one the store knows about yet,
@@ -21771,6 +21796,12 @@ git_open_remote (const char *url, bgit_repo *repo, bgit_odb *odb)
     int rc = url && !strcmp (url, ".") ? bgit_repo_discover (".", repo)
                                        : bgit_repo_open (url, repo);
     if (rc < 0) return -1;
+    /* Its callers would call it no repository at all. */
+    if (git_format_wrong (repo)) {
+        bgit_lock_release_all ();
+        fflush (stderr);
+        _exit (GIT_EXIT_FATAL);
+    }
     if (bgit_odb_open (repo, odb) < 0) {
         bgit_repo_release (repo);
         return -1;
@@ -29842,6 +29873,14 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
 
     bgit_repo repo;
     int have_repo = bgit_repo_discover (".", &repo) == 0;
+    /* One that no git may touch counts as none, as git has it here. */
+    char why[4096];
+    if (have_repo && bgit_repo_format (&repo, why, sizeof why) == 1) {
+        fflush (stdout);
+        fprintf (stderr, "warning: %s\n", why);
+        bgit_repo_release (&repo);
+        have_repo = 0;
+    }
     bgit_config cfg;
     char held_file[4096];
     if (!file && !global && !local && !system_scope)
