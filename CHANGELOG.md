@@ -379,6 +379,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `sort -o FILE` wrote over `FILE` with what it had, or with nothing, when an input could not be read to its end: a
+  folder, a disk error, or a pipe when a signal ended the script. It writes nothing then, as on Debian. `iconv -o FILE`
+  keeps the file when nothing could be read. `tail` reports a read error and ends with 1; it said nothing.
 - `sv` and `systemctl stop` sent `TERM` to a service twice, one right after the other. Many programs take the second as an order
   to end at once, without finishing their work. It is sent once now.
 - A service that was stopped right after its start went on running, and one that was stopped in the pause before a restart was

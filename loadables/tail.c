@@ -99,6 +99,16 @@ bt_write (const void *p, size_t n)
     return 0;
 }
 
+/* Why an input could not be read to its end, or 0. */
+static int bt_read_error;
+
+static void
+bt_note_read_error (FILE *f)
+{
+    if (ferror (f) && !bt_read_error)
+        bt_read_error = errno ? errno : EIO;
+}
+
 /* Print last N lines of a seekable file by reading it from the END: blocks
    backwards until N+1 delimiters (or the start) are found, then copy from
    there. Measured on the appliance (2026-09-06): the ring below read an
@@ -133,7 +143,11 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
         size_t want = (size_t) (pos - begin > (off_t) sizeof buf ? (off_t) sizeof buf : pos - begin);
         pos -= (off_t) want;
         if (fseeko (f, pos, SEEK_SET) != 0) { clearerr (f); return 0; }
-        if (fread (buf, 1, want, f) != want) { clearerr (f); return 0; }
+        if (fread (buf, 1, want, f) != want) {
+            bt_note_read_error (f);
+            clearerr (f);
+            return bt_read_error ? 1 : 0;
+        }
         for (size_t i = want; i > 0; i--) {
             if (buf[i - 1] == delim) {
                 if (trailing && pos + (off_t) i == size) continue;   /* the trailing one */
@@ -146,6 +160,7 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
     size_t r;
     while ((r = fread (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
+    bt_note_read_error (f);
     return 1;
 }
 
@@ -199,6 +214,8 @@ bt_tail_lines (FILE *f, long long n, char delim)
     }
     if (!oom && ferror (f) && errno == ENOMEM)
         oom = 1;
+    else if (!oom)
+        bt_note_read_error (f);
     free (line);
     int status = 0;
     if (oom) {
@@ -234,6 +251,7 @@ bt_tail_lines_from (FILE *f, long long start, char delim)
         }
         nr++;
     }
+    bt_note_read_error (f);
     free (line);
     return 0;
 }
@@ -254,6 +272,7 @@ bt_tail_bytes (FILE *f, long long c)
                 size_t r;
                 while ((r = fread (buf, 1, sizeof buf, f)) > 0)
                     if (bt_write (buf, r) < 0) return -1;
+                bt_note_read_error (f);
                 return 0;
             }
         }
@@ -285,6 +304,7 @@ bt_tail_bytes (FILE *f, long long c)
             total = keep;
         }
     }
+    bt_note_read_error (f);
     size_t off = total > keep ? total - keep : 0;
     int status = bt_write (buf + off, total - off);
     free (buf);
@@ -313,12 +333,16 @@ bt_tail_bytes_from (FILE *f, long long start)
         while (left > 0) {
             size_t want = left > sizeof buf ? sizeof buf : (size_t) left;
             r = fread (buf, 1, want, f);
-            if (r == 0) return 0;
+            if (r == 0) {
+                bt_note_read_error (f);
+                return 0;
+            }
             left -= r;
         }
     }
     while ((r = fread (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
+    bt_note_read_error (f);
     return 0;
 }
 
@@ -1403,9 +1427,16 @@ operands:;
                 }
             }
             if (!initial_zero) {
+                errno = bt_read_error = 0;
                 if (bt_process (f, n_bytes, from_start, start_count,
                                 n_lines, delim) < 0)
                     rc = EXECUTION_FAILURE;
+                if (bt_read_error) {
+                    fflush (stdout);
+                    fprintf (stderr, "tail: error reading %s: %s\n",
+                             is_stdin ? "'standard input'" : bos_qaf (p->word->word), strerror (bt_read_error));
+                    rc = EXECUTION_FAILURE;
+                }
             }
             /* A pipe or FIFO on "-" is not followed. A regular file is. */
             if (is_stdin && follow && bt_stdin_regular (f)) {
