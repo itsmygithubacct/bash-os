@@ -69,6 +69,8 @@ All notable changes to bash-os are recorded here. Versions follow
   superblock names a wrong inode, and uses the superblock's copy of the map when inode 8 is damaged. A filesystem with its
   journal on another device is refused. A damaged superblock and a journal with changes in it can be repaired together; that
   ended with 8 every time.
+- `e2fsck -y` deleted the names of files whose inodes the group calls unused, as can be after a damaged journal was given up, and the
+  files with them. The group is now corrected and the check begins again, as with Debian's; `-p` repairs it, too.
 - `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
   word, and with them files that had been synced; now `e2fsck -p` and `tune2fs` stop, since only the kernel can replay them. After
   a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".

@@ -57,7 +57,7 @@ static struct
 /* The repair is done by a child, whose writes stay in memory. Its parent, that
    has not looked at anything yet, has another child check what came out, and
    only when that finds nothing any more it goes to the device. */
-enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_NO_MEMORY = 98, CK_STOPPED = -2 };
+enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_KEEP = 'k', CK_AGAIN = 99, CK_NO_MEMORY = 98, CK_STOPPED = -2 };
 static int ck_read_fd = -1, ck_write_fd = -1;   /* the device, from the start to the end */
 static struct xf ck_mmp_fs;
 static struct xc_mmp ck_mmp;                    /* multiple mount protection, taken by the parent */
@@ -70,6 +70,7 @@ static int ck_ask_fd = -1, ck_told_fd = -1;     /* to the parent, and from it */
 static int ck_store = -1;               /* a file in memory with the blocks */
 static int ck_replayed;                 /* the journal was replayed, in memory */
 static int ck_last_round;
+enum { CK_ROUNDS = 3 };         /* how often a check may begin again */
 
 static void ck_cancel (void);
 static void ck_signals (void (*how) (int));
@@ -204,6 +205,13 @@ ck_hand_over (int what)
     if (answer == CK_STOPPED)
         ck_cancel ();
     return answer;
+}
+
+static void __attribute__ ((noreturn))
+ck_refuse (void)
+{
+    printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n%s: They cannot all be repaired here, so none was; the filesystem is only marked as having errors.\n", ck_device, ck_device);
+    ck_exit (4);
 }
 
 static const char *const ck_reserved[] = { "", "<The bad blocks inode>", "/", "<The user quota inode>", "<The group quota inode>", "<The boot loader inode>",
@@ -4515,19 +4523,33 @@ ck_index_node (const unsigned char *inode, uint32_t logical, const unsigned char
     return xf_g32 (b) == 0 && xf_g16 (b + 4) == ck_fs.bs && b[6] == 0 && b[7] == 0;
 }
 
-/* An entry leads to an inode that is not in use: say so when it lies where
-   the group says that none was ever used. */
+/* A group said of inodes with a name that they were never in use. The first
+   pass did not look at them, so all begins again. */
+static int ck_anew;
+
+/* An entry leads to an inode that is not in use. Where the group says that
+   none was ever used, the group is taken to be wrong, not the name. Returns
+   whether the name is known to lead nowhere. */
 static int
 ck_unused_area (const unsigned char *e, uint32_t dir, uint32_t number)
 {
     struct xf *x = &ck_fs;
     uint32_t g = (number - 1) / x->group_inodes, unused = xw_lazy (x) ? xf_gd_count (x, g, GD_UNUSED) : 0;
+    int yes;
 
     if (xw_lazy (x) && xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT)
-        ck_ask (0, &ck_fix, "Entry '%s' in %s (%u) references inode %u in group %u where _INODE_UNINIT is set.\n", ck_name (e), ck_path (dir), dir, number, g);
+        yes = ck_ask (CK_PREEN, &ck_fix, "Entry '%s' in %s (%u) references inode %u in group %u where _INODE_UNINIT is set.\n", ck_name (e), ck_path (dir), dir, number, g);
     else if (unused && (number - 1) % x->group_inodes >= x->group_inodes - (unused > x->group_inodes ? x->group_inodes : unused))
-        ck_ask (0, &ck_fix, "Entry '%s' in %s (%u) references inode %u found in group %u's unused inodes area.\n", ck_name (e), ck_path (dir), dir, number, g);
-    return 1;
+        yes = ck_ask (CK_PREEN, &ck_fix, "Entry '%s' in %s (%u) references inode %u found in group %u's unused inodes area.\n", ck_name (e), ck_path (dir), dir, number, g);
+    else
+        return !ck_anew;
+    if (yes)
+    {
+        xf_p16 (xf_gd (x, g) + GD_FLAGS, xf_g16 (xf_gd (x, g) + GD_FLAGS) & ~(uint32_t) GF_INODE_UNINIT);
+        xw_set_count (x, g, GD_UNUSED, 0);
+        ck_anew = 1;
+    }
+    return !ck_anew;
 }
 
 /* Whether the entries from AT to the end of the block look right. */
@@ -5244,6 +5266,27 @@ ck_index_hashes (void)
     free (inode);
 }
 
+/* What was repaired so far stays, the groups say the truth, and the next round
+   reads all of their inodes. */
+static void __attribute__ ((noreturn))
+ck_begin_anew (void)
+{
+    int r = -1;
+
+    if (!ck_last_round)
+    {
+        if (xw_write_groups (&ck_w) || xw_write_supers (&ck_w))
+            ck_die ("%s while beginning again", strerror (ck_w.error));
+        r = ck_hand_over (CK_KEEP);
+        if (r > 0)
+            ck_die ("%s while beginning again", strerror (r));
+        ck_remember ();
+        puts ("Restarting e2fsck from the beginning...");
+        ck_exit (CK_AGAIN);
+    }
+    ck_refuse ();
+}
+
 static void
 ck_pass_2 (void)
 {
@@ -5256,6 +5299,8 @@ ck_pass_2 (void)
         ck_names (ck_piece + i);
     ck_index_hashes ();
     ck_find_doubles ();
+    if (ck_anew)
+        ck_begin_anew ();
 }
 
 /* ---- pass 3: everything hangs together ---- */
@@ -6464,6 +6509,20 @@ ck_super (void)
                 ck_w.changed[g] |= 4;
             }
         }
+        for (uint32_t g = 0; g < x->groups; g++)
+            if (xf_gd_count (x, g, GD_UNUSED) > xf_gd_count (x, g, GD_FREE_INODES))
+            {   /* more that were never used than are free: this alone does not count as an error either */
+                int changed = ck_changed;
+
+                if (ck_ask (CK_PREEN, &ck_fix, "Group descriptor %u has invalid unused inodes count %u.  ", g, xf_gd_count (x, g, GD_UNUSED)))
+                {
+                    xw_set_count (x, g, GD_UNUSED, 0);
+                    ck_w.changed[g] |= 4;
+                    ck_wrote = 1;
+                }
+                ck_changed = changed;
+                ck_force = 1;
+            }
     }
 }
 
@@ -7088,7 +7147,9 @@ ck_divide (void)
             ck_ask_fd = ask[1];
             ck_told_fd = told[0];
             ck_store = store;
-            ck_last_round = round == 2;
+            ck_last_round = round == CK_ROUNDS;
+            if (round)          /* what the rounds before have done was not written yet */
+                ck_force = ck_changed = 1;
             if (!xh.on)
                 xh_begin (1024);
             return 0;
@@ -7149,6 +7210,8 @@ ck_divide (void)
                 answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED
                          : WIFEXITED (status) && WEXITSTATUS (status) == CK_NO_MEMORY ? ENOMEM : -1;
             }
+            else if (answer == 0 && say.what == CK_KEEP)
+                answer = -1;
             if (answer == 0)
             {
                 answer = ck_write_out (ck_replayed);
@@ -7163,7 +7226,7 @@ ck_divide (void)
         while (waitpid (child, &status, 0) < 0 && errno == EINTR)
             ;
         ck_child = 0;
-        if (WIFEXITED (status) && WEXITSTATUS (status) == CK_AGAIN && !written && round < 2)
+        if (WIFEXITED (status) && WEXITSTATUS (status) == CK_AGAIN && !written && round < CK_ROUNDS)
             continue;
         if (!WIFEXITED (status))
         {
@@ -7672,6 +7735,7 @@ ck_main (int argc, char **argv)
             {   /* the kernel brings the totals up to date only when it is done with a filesystem */
                 xw_set_free_blocks (x, sum);
                 xf_p32 (x->sb + SB_FREE_INODES, inodes);
+                xf_p32 (x->sb + SB_WTIME, (uint32_t) ck_w.now);
                 if (xw_write_supers (&ck_w))
                     ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
             }
@@ -7753,10 +7817,7 @@ ck_main (int argc, char **argv)
             ck_exit (CK_AGAIN);
         }
         if (r < 0)
-        {
-            printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n%s: They cannot all be repaired here, so none was; the filesystem is only marked as having errors.\n", ck_device, ck_device);
-            ck_exit (4);
-        }
+            ck_refuse ();
         ck_ask_fd = -1;
         if (r)
             ck_die ("%s while writing out and closing file system", strerror (r));
