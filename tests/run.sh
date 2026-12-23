@@ -353,6 +353,7 @@ check 'DNS tools beside those of Debian' python3 tests/dns-tools-smoke.py out/ba
 check 'kernel module tools beside those of Debian' python3 tests/kmod-tools-smoke.py out/bash
 check 'ext2, ext3 and ext4 tools beside those of Debian' python3 tests/ext-tools-smoke.py out/bash
 check 'filesystems mounted through a loop device' python3 tests/ext-in-use.py out/bash
+check 'e2fsck: reads that fail, an exchanged path, signals, MMP' python3 tests/e2fsck-faults.py out/bash
 check 'network tools beside those of Debian' python3 tests/net-tools-smoke.py out/bash
 check 'ss beside that of Debian' python3 tests/ss-smoke.py out/bash
 check 'ip leaves the shell in its namespace' python3 tests/ip-namespaces.py out/bash

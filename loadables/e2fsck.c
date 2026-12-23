@@ -57,11 +57,22 @@ static struct
 /* The repair is done by a child, whose writes stay in memory. Its parent, that
    has not looked at anything yet, has another child check what came out, and
    only when that finds nothing any more it goes to the device. */
-enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99 };
+enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_STOPPED = -2 };
+static int ck_read_fd = -1, ck_write_fd = -1;   /* the device, from the start to the end */
+static struct xf ck_mmp_fs;
+static struct xc_mmp ck_mmp;                    /* multiple mount protection, taken by the parent */
+static int ck_noted;                            /* an error in the journal was taken over */
+static int ck_mmp_taken, ck_look;               /* ck_look: this is the second look */
+static const char *ck_doing;                    /* what is being read, for the message of an error */
+static volatile sig_atomic_t ck_signal;
+static volatile pid_t ck_child, ck_second;
 static int ck_ask_fd = -1, ck_told_fd = -1;     /* to the parent, and from it */
 static int ck_store = -1;               /* a file in memory with the blocks */
 static int ck_replayed;                 /* the journal was replayed, in memory */
 static int ck_last_round;
+
+static void ck_cancel (void);
+static void ck_signals (void (*how) (int));
 
 static void __attribute__ ((noreturn))
 ck_exit (int status)
@@ -88,8 +99,13 @@ ck_hand_over (int what)
                 return ENOMEM;
         }
     fflush (stdout);
+    if (ck_signal)
+        ck_cancel ();
+    ck_signals (SIG_IGN);               /* from here on the parent decides */
     if (write (ck_ask_fd, &say, sizeof say) != sizeof say || read (ck_told_fd, &answer, sizeof answer) != sizeof answer)
         return EIO;
+    if (answer == CK_STOPPED)
+        ck_cancel ();
     return answer;
 }
 
@@ -112,9 +128,60 @@ static void
 ck_stop_note (void)
 {
     if (ck_changed && ck_ask_fd >= 0)
-        printf ("\n%s: The repair did not come to its end, so nothing was changed.\n", ck_device);
+        printf ("\n%s: The repair did not come to its end, so nothing was %s.\n", ck_device, ck_invalid ? "repaired" : "changed");
     else if (ck_changed)
         printf ("\n%s: ***** FILE SYSTEM WAS MODIFIED *****\n", ck_device);
+}
+
+/* ---- signals ----
+
+   The process that checks notes a signal and ends in an orderly way, with the
+   terminal as it was. The parent hands it on, and is not stopped by it while
+   it writes. */
+
+static void
+ck_note_signal (int number)
+{
+    ck_signal = number;
+}
+
+static void
+ck_forward (int number)
+{
+    int before = errno;
+
+    ck_signal = number;
+    if (ck_child > 0)
+        kill (ck_child, number);
+    if (ck_second > 0)
+        kill (ck_second, SIGKILL);
+    errno = before;
+}
+
+static void
+ck_signals (void (*how) (int))
+{
+    static const int all[] = { SIGINT, SIGTERM, SIGHUP };
+
+    for (int i = 0; i < 3; i++)
+    {
+        struct sigaction now, act;
+
+        if (sigaction (all[i], NULL, &now) == 0 && now.sa_handler == SIG_IGN && how != SIG_IGN)
+            continue;                   /* as with nohup */
+        memset (&act, 0, sizeof act);
+        act.sa_handler = how;
+        act.sa_flags = how == ck_forward ? SA_RESTART : 0;
+        sigaction (all[i], &act, NULL);
+    }
+}
+
+static void
+ck_cancel (void)
+{
+    printf ("\n%s: e2fsck canceled.\n", ck_device);
+    ck_stop_note ();
+    ck_exit (32);
 }
 
 /* A key from the terminal: 1 yes, 0 no. */
@@ -139,15 +206,13 @@ ck_key (const char *ask)
         unsigned char c;
         ssize_t n = read (0, &c, 1);
 
-        if (n < 0 && errno == EINTR)
+        if (n < 0 && errno == EINTR && !ck_signal)
             continue;
         if (n <= 0 || c == 3 || c == 4)
         {
             if (have)
                 tcsetattr (0, TCSANOW, &old);
-            printf ("\n%s: e2fsck canceled.\n", ck_device);
-            ck_stop_note ();
-            ck_exit (32);
+            ck_cancel ();
         }
         if (c == 'y' || c == 'Y' || c == ' ' || c == '\n' || c == '\r')
             answer = 1;
@@ -171,6 +236,8 @@ ck_ask (int how, const struct ck_word *word, const char *format, ...)
     va_list args;
     int answer;
 
+    if (ck_signal)
+        ck_cancel ();
     if (ck_preen && how & CK_QUIET)
     {
         if (how & CK_NO_OK)
@@ -235,6 +302,8 @@ ck_pass (const char *text)
         dprintf (ck_progress, "%d 0 1 %s\n", now, ck_device);
     if (text == NULL)
         return;
+    if (ck_signal)
+        ck_cancel ();
     if (!ck_preen)
         puts (text);
 }
@@ -547,6 +616,10 @@ ck_find_ea (uint64_t at)
 
 struct ck_map
 {
+    uint32_t seen[2];           /* the last extent that was seen: its place in the file, its length */
+    uint64_t seen_at;
+    uint64_t end;               /* behind the last extent that is good */
+    int deep;                   /* the levels of the map */
     uint32_t number;
     unsigned char *inode;
     int dir, regular, asked, clear, changed, stop, depth;
@@ -633,6 +706,18 @@ ck_add_piece (uint32_t dir, uint32_t logical, uint64_t at)
     ck_piece[ck_npieces++] = (struct ck_piece) { dir, logical, at };
 }
 
+/* Is this one of the blocks behind a copy of the descriptors that are kept for
+   more of them? Inode 7 has these and no others. */
+static int
+ck_kept_block (uint64_t block)
+{
+    struct xf *x = &ck_fs;
+    uint32_t group = (uint32_t) ((block - x->first) / x->group_blocks);
+    uint64_t at = block - xf_group_first (x, group);
+
+    return xf_has_super (x, group) && at > x->desc_blocks && at <= x->desc_blocks + xf_g16 (x->sb + SB_RESERVED_GDT);
+}
+
 static void
 ck_note (struct ck_map *m, uint64_t at, uint64_t logical, int data)
 {
@@ -661,7 +746,8 @@ ck_note (struct ck_map *m, uint64_t at, uint64_t logical, int data)
         return;
     m->cluster = c;
     m->blocks++;
-    ck_claim (at);
+    if (m->number != 7 || ck_kept_block (at))
+        ck_claim (at);
 }
 
 /* A block of numbers of the old map. *AT is cleared when it goes. */
@@ -672,7 +758,8 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
     uint64_t per = ck_fs.bs / 4, span = 1;
     uint32_t at = xf_g32 (slot);
     unsigned char *b;
-    int changed = 0;
+    char doing[60];
+    int changed = 0, r;
 
     if (at == 0)
         return 0;
@@ -702,11 +789,9 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
         if (m->number < 11)
         {   /* to repair this means to guess */
             printf ("Inode %u: %s %u is part of the filesystem's own data; this cannot be repaired here.\n", m->number, names[level], at);
+            ck_invalid = 1;
             if (ck_no)
-            {
-                ck_invalid = 1;
                 return 0;
-            }
             ck_changed = 1;
             ck_aborted ();
         }
@@ -729,7 +814,11 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
     ck_claim (at);
     m->before = at;
     b = xf_alloc (ck_fs.bs);
-    if (xf_read (&ck_fs, at, b) == 0)
+    snprintf (doing, sizeof doing, "reading indirect blocks of inode %u", m->number);
+    ck_doing = doing;
+    r = xf_read (&ck_fs, at, b);
+    ck_doing = NULL;
+    if (r == 0)
     {
         for (int i = 1; i < level; i++)
             span *= per;
@@ -753,6 +842,23 @@ ck_cut (unsigned char *node, uint32_t i)
     xf_p16 (node + 2, n - 1);
 }
 
+/* Does the checksum of this block of a map agree? */
+static int
+ck_extent_sum (const struct ck_map *m, const unsigned char *node)
+{
+    unsigned char *copy;
+    int same;
+
+    if (!(ck_fs.ro_compat & FR_CSUM))
+        return 1;
+    copy = xf_alloc (ck_fs.bs);
+    memcpy (copy, node, ck_fs.bs);
+    xw_extent_csum (&ck_fs, m->number, m->inode, copy);
+    same = memcmp (copy, node, ck_fs.bs) == 0;
+    free (copy);
+    return same;
+}
+
 static int
 ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint64_t from)
 {
@@ -768,6 +874,12 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
 
         if (count > 32768)
             count -= 32768;
+        if (depth == 0)
+        {
+            m->seen[0] = logical;
+            m->seen[1] = count;
+            m->seen_at = at;
+        }
         if (depth == 0 && (raw == 0 || !ck_place (at) || !ck_place (at + count - 1)))
             wrong = "an invalid extent";
         else if (depth == 0 && logical < next)
@@ -781,7 +893,7 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
             if (depth)
                 clear = ck_ask (0, &ck_clear, "Inode %u has an invalid extent node (blk %llu, lblk %u)\n", m->number, (unsigned long long) at, logical);
             else if (strstr (wrong, "order"))
-                clear = ck_ask (0, &ck_clear, "Inode %u has an out of order extent\n\t(invalid logical block %u, physical block %llu, len %u)\n", m->number, logical,
+                clear = ck_ask (0, &ck_clear, "Inode %u has out of order extents\n\t(invalid logical block %u, physical block %llu, len %u)\n", m->number, logical,
                                 (unsigned long long) at, count);
             else
                 clear = ck_ask (0, &ck_clear, "Inode %u has an invalid extent\n\t(logical block %u, invalid physical block %llu, len %u)\n", m->number, logical,
@@ -812,12 +924,12 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
         {
             for (uint32_t k = 0; k < count; k++)
                 ck_note (m, at + k, (uint64_t) logical + k, 1);
-            next = (uint64_t) logical + count;
+            next = m->end = (uint64_t) logical + count;
         }
         else
         {
             unsigned char *b = xf_alloc (ck_fs.bs);
-            int bad = xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || (int) xf_g16 (b + 6) != depth - 1 || xf_g16 (b + 2) > xf_g16 (b + 4)
+            int bad = xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 2) == 0 || (int) xf_g16 (b + 6) != depth - 1 || xf_g16 (b + 2) > xf_g16 (b + 4)
                       || (uint32_t) (xf_g16 (b + 4) + 1) * 12 > ck_fs.bs || (uint32_t) (xf_g16 (b + 4) + 3) * 12 < ck_fs.bs - 12;
 
             if (bad)
@@ -832,12 +944,50 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
             }
             else
             {
-                m->blocks++;
-                ck_claim (at);
-                if (ck_extents (m, b, ck_fs.bs, depth - 1, logical) && !ck_no)
+                uint32_t start = xf_g32 (b + 12);
+                int new;
+
+                if (depth > m->deep)
+                    m->deep = depth;
+                if (start != logical
+                    && ck_ask (0, &ck_fix, "Interior extent node level %d of inode %u:\nLogical start %u does not match logical start %u at next level.  ",
+                               m->deep - depth, m->number, logical, start))
                 {
-                    xw_extent_csum (&ck_fs, m->number, m->inode, b);
-                    xw_block (&ck_w, at, b);
+                    xf_p32 (e, start);
+                    changed = 1;
+                }
+                m->end = next;
+                new = ck_extents (m, b, ck_fs.bs, depth - 1, next);
+                next = m->end;
+                if (!new && !ck_extent_sum (m, b))
+                {
+                    int before = ck_changed;
+
+                    new = ck_ask (0, &ck_fix, "Inode %u extent block passes checks, but checksum does not match extent\n"
+                                  "\t(logical block %u, physical block %llu, len %u)\n", m->number, m->seen[0], (unsigned long long) m->seen_at, m->seen[1]);
+                    ck_changed = before;        /* as Debian's: not worth a status */
+                    ck_wrote |= new;
+                }
+                if (new && xf_g16 (b + 2) == 0)
+                {   /* nothing is left in it */
+                    ck_cut (node, i);
+                    changed = 1;
+                    i--;
+                }
+                else
+                {
+                    m->blocks++;
+                    ck_claim (at);
+                    if (new && xf_g32 (e) != xf_g32 (b + 12))
+                    {   /* the first one went */
+                        xf_p32 (e, xf_g32 (b + 12));
+                        changed = 1;
+                    }
+                    if (new && !ck_no)
+                    {
+                        xw_extent_csum (&ck_fs, m->number, m->inode, b);
+                        xw_block (&ck_w, at, b);
+                    }
                 }
             }
             free (b);
@@ -1328,6 +1478,7 @@ ck_htree (uint32_t number, unsigned char *inode)
 static void
 ck_one_inode (uint32_t number, unsigned char *inode)
 {
+    int special;
     struct ck_map m = { .number = number, .inode = inode };
     uint32_t own = ck_own, links = xf_g16 (inode + 26), mode, flags, extra;
     int keep = 0, whole = xf_inode_whole (&ck_fs, number, inode), asked = ck_changed + ck_invalid, reserved = number < own && number != 2,
@@ -1430,6 +1581,11 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         if (xf_g32 (inode + 28) && ck_ask (CK_PREEN, &ck_fix, "Inode %u, i_blocks is %u, should be 0.  ", number, xf_g32 (inode + 28)))
         {
             xf_p32 (inode + 28, 0);
+            m.changed = 1;
+        }
+        if (flags & 0x1000 && ck_ask (CK_PREEN, &ck_index, "Inode %u has INDEX_FL flag set but is not a directory.\n", number))
+        {
+            xf_p32 (inode + 32, flags & ~0x1000u);
             m.changed = 1;
         }
         if (m.changed)
@@ -1535,7 +1691,35 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     case 0140000: ck_count.sock++; break;
     default: break;
     }
-    if ((mode == 0020000 || mode == 0060000 || mode == 0010000 || mode == 0140000) && xg_length (inode)
+    special = mode == 0020000 || mode == 0060000 || mode == 0010000 || mode == 0140000;
+    if (special && xf_g32 (inode + 32) & 0x80000 && ck_fs.incompat & FI_EXTENTS)
+    {   /* it cannot have a map; pass 2 tells it with the name */
+        ck_set (ck_badmode, number, 1);
+        return;
+    }
+    if ((special || mode == 0120000) && xf_g32 (inode + 32) & 0x30)
+    {
+        static const char text[] = "Special (device/socket/fifo/symlink) file (inode %u) has immutable\nor append-only flag set.  ";
+
+        if (ck_preen)
+        {
+            printf ("%s: ", ck_device);
+            printf (text, number);
+            puts ("IGNORED.");
+        }
+        else if (ck_ask (CK_NO_OK, &ck_clear, text, number))
+        {
+            xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x30u);
+            m.changed = 1;
+        }
+    }
+    if (mode == 0120000 && xf_g32 (inode + 32) & 0x80000 && xg_length (inode) && xg_length (inode) < 60 && xf_g16 (inode + 40) != 0xF30A
+        && strnlen ((const char *) inode + 40, 60) == xg_length (inode) && ck_ask (0, &ck_clear, "Fast symlink %u has EXTENT_FL set.  ", number))
+    {   /* the name stands there, not a map */
+        xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x80000u);
+        m.changed = 1;
+    }
+    if (special && xg_length (inode)
         && ck_ask (CK_PREEN, &ck_fix, "Special (device/socket/fifo) inode %u has non-zero size.  ", number))
     {
         xw_set_size (inode, 0);
@@ -2291,6 +2475,76 @@ ck_orphans_whole (void)
     return next == 0;
 }
 
+/* The checksum of a block of the orphan file, whose inode is OWN. */
+static uint32_t
+ck_orphan_sum (const unsigned char *own, uint64_t at, const unsigned char *b)
+{
+    struct xf *x = &ck_fs;
+    unsigned char id[8];
+    uint32_t crc;
+
+    xf_p32 (id, xf_g32 (x->sb + SB_ORPHAN_FILE));
+    crc = xf_crc (xf_crc (x->seed, id, 4), own + 100, 4);
+    xf_p64 (id, at);
+    return xf_crc (xf_crc (crc, id, 8), b, x->bs - 8);
+}
+
+static int
+ck_orphan_block_good (const unsigned char *own, uint64_t at, const unsigned char *b)
+{
+    size_t bs = ck_fs.bs;
+
+    return xf_g32 (b + bs - 8) == 0x0B10CA04 && (!(ck_fs.ro_compat & FR_CSUM) || xf_g32 (b + bs - 4) == ck_orphan_sum (own, at, b));
+}
+
+/* When no inodes are noted there, each of its blocks is empty. */
+static void
+ck_orphan_file (void)
+{
+    struct xf *x = &ck_fs;
+    uint32_t file = xf_g32 (x->sb + SB_ORPHAN_FILE);
+    unsigned char *own, *b;
+    int refused = 0;
+
+    if (x->compat & FC_ORPHAN_FILE && !(x->compat & FC_HAS_JOURNAL) && ck_ask (CK_PREEN, &ck_clear, "Superblock has orphan file without journal.\n") && !ck_no)
+    {
+        if (file >= ck_own && file <= x->inodes && ck_get (ck_inodes, file))
+            ck_kill (file);
+        x->compat &= ~(uint32_t) FC_ORPHAN_FILE;
+        x->ro_compat &= ~(uint32_t) FR_ORPHANS;
+        xf_p32 (x->sb + SB_COMPAT, x->compat);
+        xf_p32 (x->sb + SB_RO_COMPAT, x->ro_compat);
+        xf_p32 (x->sb + SB_ORPHAN_FILE, 0);
+        ck_wrote = 1;
+    }
+    if (!(x->compat & FC_ORPHAN_FILE) || x->ro_compat & FR_ORPHANS || file == 0 || file > x->inodes || !ck_get (ck_inodes, file))
+        return;
+    own = xf_alloc (x->inode_size);
+    b = xf_alloc (x->bs);
+    if (xf_inode (x, file, own) == 0 && (xf_g16 (own) & 0170000) == 0100000)
+        for (uint64_t i = 0; i < xg_length (own) / x->bs && i < x->blocks; i++)
+        {
+            uint64_t at = xf_file_block (x, own, i);
+
+            if (at == 0 || xf_read (x, at, b) || (ck_orphan_block_good (own, at, b) && xf_is_zero (b, x->bs - 8)))
+                continue;
+            if (!ck_ask (CK_PREEN, &ck_clear, "Orphan file (inode %u) block %llu is not clean.\n", file, (unsigned long long) i) || ck_no)
+            {
+                refused = 1;
+                continue;
+            }
+            memset (b, 0, x->bs);
+            xf_p32 (b + x->bs - 8, 0x0B10CA04);
+            if (x->ro_compat & FR_CSUM)
+                xf_p32 (b + x->bs - 4, ck_orphan_sum (own, at, b));
+            xw_block (&ck_w, at, b);
+        }
+    if (refused && ck_no)
+        ck_ask (0, &ck_recreate, "Failed to initialize orphan file.\n");
+    free (own);
+    free (b);
+}
+
 static void
 ck_orphans (void)
 {
@@ -2332,8 +2586,8 @@ ck_orphans (void)
             {
                 uint64_t at = xf_file_block (x, own, i);
 
-                if (at == 0 || xf_read (x, at, b) || xf_g32 (b + x->bs - 8) != 0x0B10CA04)
-                    continue;
+                if (at == 0 || xf_read (x, at, b) || !ck_orphan_block_good (own, at, b))
+                    continue;       /* pass 1 finds what is left */
                 for (uint32_t k = 0; k + 8 < x->bs; k += 4)
                     if (xf_g32 (b + k) && ck_orphan_good (xf_g32 (b + k), inode))
                         ck_orphan (xf_g32 (b + k), inode);
@@ -2341,15 +2595,7 @@ ck_orphans (void)
                     continue;
                 memset (b, 0, x->bs - 8);
                 if (x->ro_compat & FR_CSUM)
-                {
-                    unsigned char id[8];
-                    uint32_t crc;
-
-                    xf_p32 (id, file);
-                    crc = xf_crc (xf_crc (x->seed, id, 4), own + 100, 4);
-                    xf_p64 (id, at);
-                    xf_p32 (b + x->bs - 4, xf_crc (xf_crc (crc, id, 8), b, x->bs - 8));
-                }
+                    xf_p32 (b + x->bs - 4, ck_orphan_sum (own, at, b));
                 xw_block (&ck_w, at, b);
             }
         x->ro_compat &= ~(uint32_t) FR_ORPHANS;
@@ -2455,6 +2701,7 @@ ck_pass_1 (void)
         {
             uint32_t part = n - i < chunk ? n - i : (uint32_t) chunk;
 
+            ck_doing = "getting next inode from scan";
             if (xf_pread (x->fd, table, (size_t) part * x->inode_size, x->base + xf_gd_block (x, g, GD_TABLE) * x->bs + (uint64_t) i * x->inode_size))
             {
                 printf ("Error reading block %llu (%s) while getting next inode from scan.\n",
@@ -2462,6 +2709,7 @@ ck_pass_1 (void)
                 ck_invalid = 1;
                 ck_aborted ();
             }
+            ck_doing = NULL;
             for (uint32_t k = 0; k < part; k++)
                 ck_one_inode (g * x->group_inodes + i + k + 1, table + (size_t) k * x->inode_size);
         }
@@ -2714,8 +2962,10 @@ ck_names (const struct ck_piece *p)
             ck_fill_hole (dir, inode, p->logical);
         goto out;
     }
+    ck_doing = "reading directory block";
     if (xf_read (x, p->at, b))
         goto out;
+    ck_doing = NULL;
     if (xf_g32 (inode + 32) & 0x10000000)
         goto out;
     node = ck_index_node (inode, p->logical, b);
@@ -2740,7 +2990,7 @@ ck_names (const struct ck_piece *p)
     {
         unsigned char *e = b + at;
         uint32_t length = at + 8 <= size ? xf_g16 (e + 4) : 0, number;
-        int gone = 0, want, dot = 0;
+        int gone = 0, want, dot = 0, untyped = 0;
 
         if (length == 65535 || (length == 0 && x->bs == 65536))
             length = 65536;
@@ -2871,14 +3121,26 @@ ck_names (const struct ck_piece *p)
         {
             unsigned char *other = xf_alloc (x->inode_size);
 
+            const char *kind;
+
             xf_inode (x, number, other);
-            if (ck_ask (0, &ck_clear, "Inode %u (%s%s%s) has invalid mode (0%o).\n", number, dir == 2 ? "" : ck_path (dir), "/", ck_name (e), xf_g16 (other)))
+            switch (xf_g16 (other) & 0170000)
+            {
+            case 0020000: kind = "character device"; break;
+            case 0060000: kind = "block device"; break;
+            case 0010000: kind = "FIFO"; break;
+            case 0140000: kind = "socket"; break;
+            default: kind = NULL;
+            }
+            if (kind ? ck_ask (0, &ck_clear, "Inode %u (%s%s%s) is an illegal %s.\n", number, dir == 2 ? "" : ck_path (dir), "/", ck_name (e), kind)
+                : ck_ask (0, &ck_clear, "Inode %u (%s%s%s) has invalid mode (0%o).\n", number, dir == 2 ? "" : ck_path (dir), "/", ck_name (e), xf_g16 (other)))
             {
                 ck_kill (number);
                 xf_p32 (e, 0);
                 changed = 1;
             }
             ck_set (ck_badmode, number, 0);
+            untyped = 1;
             free (other);
             if (xf_g32 (e) == 0)
             {
@@ -2898,10 +3160,11 @@ ck_names (const struct ck_piece *p)
                 e[8 + i] = '.';
                 changed = renamed = 1;
             }
-        want = x->incompat & FI_FILETYPE ? ck_type (number) : 0;
+        want = x->incompat & FI_FILETYPE && !untyped ? ck_type (number) : 0;
         if (e[7] != want && !(xf_g32 (inode + 32) & 0x40000800))
         {
-            int fix = e[7] == 0 ? ck_ask (CK_PREEN, &ck_fix, "Setting filetype for entry '%s' in %s (%u) to %d.\n", ck_name (e), ck_path (dir), dir, want)
+            int fix = !(x->incompat & FI_FILETYPE) ? ck_ask (CK_PREEN, &ck_clear, "Entry '%s' in %s (%u) has filetype set.\n", ck_name (e), ck_path (dir), dir)
+                      : e[7] == 0 ? ck_ask (CK_PREEN, &ck_fix, "Setting filetype for entry '%s' in %s (%u) to %d.\n", ck_name (e), ck_path (dir), dir, want)
                       : ck_ask (0, &ck_fix, "Entry '%s' in %s (%u) has an incorrect filetype (was %d, should be %d).\n", ck_name (e), ck_path (dir), dir, e[7], want);
 
             if (fix)
@@ -4168,13 +4431,20 @@ ck_no_open (const char *wrong)
     fflush (stderr);
     if (strcmp (wrong, strerror (ENOENT)) == 0)
         puts ("Possibly non-existent device?");
+    else if (strcmp (wrong, strerror (ENXIO)) == 0)
+        puts ("Possibly non-existent or swap device?");
+    else if (strcmp (wrong, strerror (EBUSY)) == 0)
+        puts ("Filesystem mounted or opened exclusively by another program?");
+    else if (strcmp (wrong, strerror (EROFS)) == 0)
+        puts ("Disk write-protected; use the -n option to do a read-only\ncheck of the device.");
     else if (strncmp (wrong, "Attempt to read", 15) == 0)
         puts ("Could this be a zero-length partition?");
     else if (strcmp (wrong, strerror (EACCES)) == 0)
         printf ("You must have %s access to the filesystem or be root\n", ck_no ? "r/o" : "r/w");
     else if (strncmp (wrong, "Filesystem revision", 19) == 0)
         puts ("The filesystem revision is apparently too high for this version of e2fsck.\n(Or the filesystem superblock is corrupt)\n");
-    if (strncmp (wrong, "Bad magic", 9) == 0 || strstr (wrong, "corrupt") || strstr (wrong, "checksum") || strstr (wrong, "unsupported") || strncmp (wrong, "Filesystem revision", 19) == 0)
+    if (strncmp (wrong, "Bad magic", 9) == 0 || strstr (wrong, "corrupt") || strstr (wrong, "checksum") || strstr (wrong, "unsupported")
+        || strcmp (wrong, strerror (EIO)) == 0 || strstr (wrong, "currently active") || strncmp (wrong, "Filesystem revision", 19) == 0)
     {
         if (ck_preen)
             printf ("%s: ", ck_device);
@@ -4308,7 +4578,7 @@ static void __attribute__ ((noreturn))
 ck_new_features (void)
 {
     unsigned char sb[1024];
-    int fd = open (ck_path_name, O_RDONLY | O_CLOEXEC);
+    int fd = ck_read_fd;
 
     fflush (stdout);
     if (fd >= 0 && xf_pread (fd, sb, sizeof sb, 1024) == 0)
@@ -4394,12 +4664,14 @@ ck_replay (struct xw *w)
 {
     struct xf *x = w->x;
     unsigned char sb[1024];
+    uint32_t mark = xf_g16 (x->sb + SB_STATE) & 2;
     int r = xj_replay (w);
 
     if (r == 0)
         r = xf_pread (x->fd, sb, sizeof sb, 1024);
     if (r)
         return r;
+    xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) | mark);
     /* The journal may have held the superblock too. */
     xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) & ~(uint32_t) FI_RECOVER);
     if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
@@ -4414,7 +4686,7 @@ static int
 ck_write_out (int replayed)
 {
     unsigned char sb[1024], last[1024];
-    int fd = open (ck_path_name, O_RDWR | O_CLOEXEC), r = fd < 0 ? errno : xf_pread (fd, last, sizeof last, 1024), no_sum;
+    int fd = ck_write_fd, r = xf_pread (fd, last, sizeof last, 1024), no_sum;
 
     if (r == 0)
         r = xf_pread_now (fd, sb, sizeof sb, 1024);
@@ -4426,6 +4698,7 @@ ck_write_out (int replayed)
 
         xh.on = 0;
         memset (&w, 0, sizeof w);
+        xf_opened = fd;
         wrong = xf_open (&y, ck_path_name, XF_WRITE, 0, 0, &no_sum);
         if (wrong)
         {
@@ -4462,9 +4735,214 @@ ck_write_out (int replayed)
         r = xf_pwrite_now (fd, last, sizeof last, 1024);
     if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
         r = errno;
-    if (fd >= 0 && close (fd) < 0 && r == 0)
-        r = errno;
     return r < 0 ? EIO : r;
+}
+
+/* The device is opened once, before anything is asked, and nobody can mount it
+   until the end. The descriptor for reading serves the second look. */
+static void
+ck_open_device (void)
+{
+    struct stat a, b;
+
+    ck_read_fd = open (ck_path_name, O_RDONLY | O_CLOEXEC);
+    if (ck_read_fd < 0)
+        ck_no_open (strerror (errno));
+    if (!ck_write)
+        return;
+    ck_write_fd = open (ck_path_name, O_RDWR | O_EXCL | O_CLOEXEC);
+    if (ck_write_fd < 0)
+        ck_no_open (strerror (errno));
+    if (fstat (ck_read_fd, &a) < 0 || fstat (ck_write_fd, &b) < 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino || a.st_rdev != b.st_rdev)
+        ck_die ("%s was exchanged while it was opened", ck_device);
+}
+
+/* A block that cannot be read may name blocks and files that are in use, so
+   nothing is decided without it. */
+static void
+ck_read_done (int fd, size_t n, uint64_t at, int r)
+{
+    struct xf *x = &ck_fs;
+
+    if (ck_signal)
+        ck_cancel ();
+    if (r == 0 || (r < 0 && ck_no && ck_unclean & 2))
+        return;                         /* it was said that the device is too short */
+    xf_after_read = NULL;
+    if (n > x->bs)
+    {
+        unsigned char *b = xf_alloc (x->bs);
+
+        for (uint64_t k = at / x->bs; k * x->bs < at + n; k++)
+            if (xf_pread_now (fd, b, x->bs, k * x->bs))
+            {
+                at = k * x->bs;
+                break;
+            }
+        free (b);
+    }
+    printf ("Error reading block %llu (%s)", (unsigned long long) ((at - x->base) / x->bs),
+            r < 0 ? "Attempt to read block from filesystem resulted in short read" : strerror (r));
+    if (ck_doing)
+        printf (" while %s", ck_doing);
+    if (ck_preen)
+    {
+        puts (".  ");
+        fflush (stdout);
+        fprintf (stderr, "\n%s: UNEXPECTED INCONSISTENCY; RUN fsck MANUALLY.\n\t(i.e., without -a or -p options)\n", ck_device);
+        ck_exit (4);
+    }
+    puts (".");
+    ck_invalid = 1;
+    ck_aborted ();
+}
+
+/* ---- multiple mount protection ---- */
+
+static void
+ck_mmp_wrong (const struct xf *x, const struct xc_mmp *m, const char *wrong)
+{
+    if (strstr (wrong, "e2fsck being run"))
+    {
+        time_t when = (time_t) xf_g64 (m->data + XC_WHEN);
+
+        fflush (stdout);
+        fprintf (stderr, "%s: %s while checking MMP block\n", ck_program, wrong);
+        printf ("MMP check failed: If you are sure the filesystem is not in use on any node, run:\n'tune2fs -f -E clear_mmp %s'\n", ck_device);
+        printf ("MMP_block:\n    mmp_magic: 0x%x\n    mmp_check_interval: %u\n    mmp_sequence: %08x\n    mmp_update_date: %s    mmp_update_time: %lld\n",
+                xf_g32 (m->data), xf_g16 (m->data + XC_INTERVAL), xf_g32 (m->data + XC_SEQUENCE), ctime (&when) ? ctime (&when) : "?\n", (long long) when);
+        printf ("    mmp_node_name: %.64s\n    mmp_device_name: %.32s\n", (const char *) m->data + XC_NODE, (const char *) m->data + XC_DEVICE);
+    }
+    else if (strstr (wrong, "magic") || strstr (wrong, "checksum") || strstr (wrong, "range"))
+    {
+        const char *text = strstr (wrong, "magic") ? "Superblock has invalid MMP magic.  " : strstr (wrong, "checksum") ? "Superblock MMP block checksum does not match.  "
+                           : "Superblock has invalid MMP block.  ";
+
+        if (ck_no || ck_preen)
+            ck_ask (0, &ck_fix, "%s", text);
+        else
+            printf ("%s\nWhether another computer uses the filesystem cannot be told. If you are sure that none does, run:\n'tune2fs -f -E clear_mmp %s'\n",
+                    text, ck_device);
+    }
+    else
+        ck_no_open (wrong);
+    (void) x;
+    printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n", ck_device);
+    ck_exit (12);
+}
+
+/* In the parent, before the check begins. */
+static void
+ck_mmp_take (void)
+{
+    const char *wrong;
+    int no_sum;
+
+    xf_opened = ck_write_fd;
+    if (xf_open (&ck_mmp_fs, ck_path_name, XF_WRITE | XF_SUPER_ONLY, 0, 0, &no_sum))
+        return;                         /* the check tells why */
+    if (ck_mmp_fs.incompat & FI_MMP)
+    {
+        if ((wrong = xc_mmp_begin (&ck_mmp_fs, &ck_mmp, ck_path_name)))
+            ck_mmp_wrong (&ck_mmp_fs, &ck_mmp, wrong);
+        ck_mmp_taken = 1;
+    }
+    else
+        xf_close (&ck_mmp_fs);
+}
+
+/* In the process that checks. */
+static void
+ck_mmp_look (void)
+{
+    struct xf *x = &ck_fs;
+    struct xc_mmp m = { xf_g64 (x->sb + SB_MMP_BLOCK), NULL };
+    const char *wrong;
+
+    if (!ck_no)
+    {
+        if (ck_mmp_taken)
+            return;
+        printf ("%s: The superblock does not tell whether another computer uses the filesystem, a copy of it says that one could.\n"
+                "If you are sure that none does, run:\n'tune2fs -f -E clear_mmp %s'\n", ck_device, ck_device);
+        ck_exit (8);
+    }
+    m.data = xf_alloc (x->bs);
+    wrong = m.block < x->first || m.block >= x->blocks ? "beyond filesystem range" : xc_mmp_read (x, &m);
+    if (wrong == NULL && xf_g32 (m.data + XC_SEQUENCE) == XC_CHECKED)
+        wrong = "MMP: e2fsck being run";
+    if (wrong)
+        ck_mmp_wrong (x, &m, wrong);
+    free (m.data);
+}
+
+/* The error that the kernel noted in the journal belongs into the superblock. */
+static void
+ck_journal_error (void)
+{
+    struct xf *x = &ck_fs;
+    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE);
+    unsigned char *inode, *b;
+    uint64_t at;
+
+    if (!(x->compat & FC_HAS_JOURNAL) || number == 0 || number > x->inodes)
+        return;
+    inode = xf_alloc (x->inode_size);
+    b = xf_alloc (x->bs);
+    if (xf_inode (x, number, inode) == 0 && (at = xf_file_block (x, inode, 0)) && xf_read (x, at, b) == 0
+        && xf_b32 (b) == 0xC03B3998 && xf_b32 (b + 32))
+    {
+        xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) | 2);
+        if (!ck_no)
+        {
+            xw_pb32 (b + 32, 0);
+            if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
+            {
+                memset (b + 252, 0, 4);
+                xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+            }
+            xw_block (&ck_w, at, b);
+            ck_wrote = ck_noted = 1;
+        }
+    }
+    free (inode);
+    free (b);
+}
+
+/* The end of the parent. After a refusal the superblock says that there are
+   errors, so that the next check does not take the filesystem for clean. */
+static void
+ck_leave (int status, int written)
+{
+    unsigned char sb[1024];
+
+    if (status < 32 && status & 4 && !written && xf_pread_now (ck_write_fd, sb, sizeof sb, 1024) == 0 && xf_g16 (sb + SB_MAGIC) == 0xEF53
+        && !(xf_g16 (sb + SB_STATE) & 2))
+    {
+        int sum = xf_g32 (sb + SB_REV) == 1 && xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM;
+
+        if (!sum || xf_g32 (sb + SB_CSUM) == xf_super_csum (sb))
+        {
+            xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) | 2);
+            if (sum)
+                xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+            if (xf_pwrite_now (ck_write_fd, sb, sizeof sb, 1024) || (fsync (ck_write_fd) < 0 && errno != EINVAL))
+                fprintf (stderr, "%s: the filesystem could not be marked as having errors: %s\n", ck_program, strerror (errno));
+        }
+    }
+    if (ck_mmp_taken)
+    {
+        int r;
+
+        xh.on = 0;
+        r = xc_mmp_end (&ck_mmp_fs, &ck_mmp, ck_path_name);
+        if (r)
+        {
+            fprintf (stderr, "%s: %s while giving back the MMP block\n", ck_program, strerror (r < 0 ? EIO : r));
+            status |= 8;
+        }
+    }
+    ck_exit (status);
 }
 
 /* Divide the work: this returns in a child that repairs, or in one that checks
@@ -4479,12 +4957,14 @@ ck_divide (void)
         pid_t child;
 
         fflush (NULL);
+        ck_signals (ck_forward);
         if (store < 0 || pipe2 (ask, O_CLOEXEC) < 0 || pipe2 (told, O_CLOEXEC) < 0 || (child = fork ()) < 0)
             ck_die ("%s while starting the check", strerror (errno));
         if (child == 0)
         {
             close (ask[0]);
             close (told[1]);
+            ck_child = 0;
             ck_ask_fd = ask[1];
             ck_told_fd = told[0];
             ck_store = store;
@@ -4493,6 +4973,9 @@ ck_divide (void)
                 xh_begin (1024);
             return 0;
         }
+        ck_child = child;
+        if (ck_signal)
+            kill (child, ck_signal);
         close (ask[1]);
         close (told[0]);
         if (read (ask[0], &say, sizeof say) == sizeof say)
@@ -4520,13 +5003,18 @@ ck_divide (void)
                 {
                     int null = open ("/dev/null", O_RDWR);
 
+                    ck_signals (SIG_IGN);
                     dup2 (null, 1);
                     dup2 (null, 2);
                     return 1;
                 }
+                ck_second = second;
+                if (ck_signal && second > 0)
+                    kill (second, SIGKILL);
                 while (second > 0 && waitpid (second, &status, 0) < 0 && errno == EINTR)
                     ;
-                answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : -1;
+                ck_second = 0;
+                answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED : -1;
             }
             if (answer == 0)
             {
@@ -4541,14 +5029,15 @@ ck_divide (void)
         close (store);
         while (waitpid (child, &status, 0) < 0 && errno == EINTR)
             ;
+        ck_child = 0;
         if (WIFEXITED (status) && WEXITSTATUS (status) == CK_AGAIN && !written && round < 2)
             continue;
         if (!WIFEXITED (status))
         {
             printf ("%s: The check ended with signal %d; %s.\n", ck_device, WTERMSIG (status), written ? "the repair was written" : "nothing was changed");
-            ck_exit (8);
+            ck_leave (8, written);
         }
-        ck_exit (WEXITSTATUS (status));
+        ck_leave (WEXITSTATUS (status), written);
     }
 }
 
@@ -4636,12 +5125,12 @@ ck_extra_sizes (void)
 
 /* The last mount and the last write cannot lie ahead. The wrong clock may be that of the
    computer: this is not counted as damage. */
-static void
+static int
 ck_times (void)
 {
     static const struct { int at, high; const char *what; } fields[] = { { SB_MTIME, SB_MTIME_HI, "mount" }, { SB_WTIME, SB_WTIME_HI, "write" } };
     unsigned char *sb = ck_fs.sb;
-    int changed = ck_changed, invalid = ck_invalid;
+    int changed = ck_changed, invalid = ck_invalid, fixed = 0;
 
     for (int i = 0; i < 2; i++)
     {
@@ -4667,9 +5156,11 @@ ck_times (void)
         }
         xf_p32 (sb + fields[i].at, (uint32_t) ck_w.now);
         sb[fields[i].high] = (unsigned char) ((uint64_t) ck_w.now >> 32);
+        fixed = 1;
     }
     ck_changed = changed;
     ck_invalid = invalid;
+    return fixed;
 }
 
 /* Whether the first copy of the superblock has other features than this one;
@@ -4685,7 +5176,11 @@ ck_other_features (void)
         {
             if (xf_pread (x->fd, copy, sizeof copy, x->base + xf_group_first (x, g) * x->bs) || xf_g16 (copy + SB_MAGIC) != 0xEF53)
                 return 0;
+            /* The kernel adds some of them only here; none gets lost here. */
             return ((xf_g32 (copy + SB_COMPAT) ^ x->compat) & ~(uint32_t) (FC_EXT_ATTR | FC_RESIZE_INODE | FC_DIR_INDEX))
+                   || (xf_g32 (copy + SB_COMPAT) & ~x->compat & (FC_EXT_ATTR | FC_RESIZE_INODE | FC_DIR_INDEX))
+                   || (xf_g32 (copy + SB_RO_COMPAT) & ~x->ro_compat & FR_EXTRA_ISIZE)
+                   || (xf_g32 (copy + SB_INCOMPAT) & ~x->incompat & FI_FILETYPE)
                    || ((xf_g32 (copy + SB_INCOMPAT) ^ x->incompat) & ~(uint32_t) (FI_RECOVER | FI_EXTENTS | FI_FILETYPE))
                    || ((xf_g32 (copy + SB_RO_COMPAT) ^ x->ro_compat) & ~(uint32_t) (FR_LARGE_FILE | FR_DIR_NLINK | FR_EXTRA_ISIZE | FR_ORPHANS));
         }
@@ -4722,7 +5217,7 @@ ck_main (int argc, char **argv)
     uint32_t bs = 0;
     char where[256], *end;
     size_t clusters;
-    int r;
+    int r, given;
 
     signal (SIGPIPE, SIG_DFL);
     setvbuf (stderr, NULL, _IOLBF, BUFSIZ);
@@ -4808,12 +5303,18 @@ ck_main (int argc, char **argv)
         printf ("Warning!  %s is %s.\n", ck_device, c & XM_MOUNTED ? "mounted" : "in use");
     }
     ck_write = !ck_no;
+    ck_open_device ();
+    if (ck_write)
+        ck_mmp_take ();
     if (ck_write && ck_divide ())
     {   /* the second look */
-        ck_no = ck_force = 1;
+        ck_no = ck_force = ck_look = 1;
         ck_yes = ck_preen = ck_verbose = ck_write = only_journal = ck_progress = 0;
         super = 0;
     }
+    if (!ck_look)
+        ck_signals (ck_note_signal);
+    xf_opened = ck_write ? ck_write_fd : ck_read_fd;
     wrong = xf_open (x, ck_path_name, ck_write ? XF_WRITE : 0, super, super ? bs ? bs : 1024 : 0, &no_sum);
     if (wrong && super && !bs)
         for (uint32_t size = 2048; wrong && size <= 65536; size *= 2)
@@ -4881,7 +5382,11 @@ ck_main (int argc, char **argv)
         printf ("Corruption found in superblock.  (first_ino = %u).\nNothing was changed.  \"e2fsck -b BLOCK\" uses a copy of the superblock.\n", ck_own);
         ck_exit (8);
     }
+    given = ck_force;
     ck_begin ();
+    xf_after_read = ck_read_done;
+    if (x->incompat & FI_MMP && !ck_look)
+        ck_mmp_look ();
     ck_journal ();
     if (x->incompat & FI_RECOVER)
     {
@@ -4903,6 +5408,7 @@ ck_main (int argc, char **argv)
             ck_begin ();
         }
     }
+    ck_journal_error ();
     if (!only_journal)
         ck_orphans ();
     /* As Debian's: the copies stay, for the case that this goes wrong; except when one of them was used or the features are others. */
@@ -4916,6 +5422,8 @@ ck_main (int argc, char **argv)
     r = ck_changed + ck_invalid;
     ck_super ();
     ck_extra_sizes ();
+    if (given || xf_g32 (x->sb + SB_INTERVAL))
+        ck_force |= ck_times ();
     if (ck_changed + ck_invalid != r)
         ck_force = 1;
     if (!ck_force)
@@ -4947,7 +5455,7 @@ ck_main (int argc, char **argv)
             snprintf (text, sizeof text, " has been mounted %d times without being checked", mounts);
             why = text;
         }
-        else if (ck_other_features ())
+        else if (!ck_no && ck_other_features ())
             why = " primary superblock features different from backup";
         else if (every && now >= last + (time_t) every)
         {
@@ -4958,12 +5466,19 @@ ck_main (int argc, char **argv)
         {
             printf ("%s: clean, %u/%u files, %llu/%llu blocks", ck_device, x->inodes - inodes, x->inodes,
                     (unsigned long long) (x->blocks - sum), (unsigned long long) x->blocks);
+            if (most > 0 && most - mounts <= 5)
+                most - mounts == 1 ? printf (" (check after next mount)") : printf (" (check in %d mounts)", most - mounts);
             putchar ('\n');
             ck_early_end ();
         }
         printf ("%s%s, check forced.\n", ck_device, why);
     }
-    ck_times ();
+    if (!(x->compat & FC_RESIZE_INODE) && xf_g16 (x->sb + SB_RESERVED_GDT)
+        && ck_ask (CK_NO_OK, &ck_fix, "Filesystem does not have resize_inode enabled, but s_reserved_gdt_blocks\nis %u; should be zero.  ", xf_g16 (x->sb + SB_RESERVED_GDT)))
+    {
+        xf_p16 (x->sb + SB_RESERVED_GDT, 0);
+        ck_wrote = 1;
+    }
     clusters = (size_t) (x->blocks / x->ratio + x->group_blocks + 8) / 8 + 1;
     ck_used = xf_alloc (clusters);
     ck_twice = xf_alloc (clusters);
@@ -4984,6 +5499,7 @@ ck_main (int argc, char **argv)
     ck_pass_3 ();
     ck_pass_4 ();
     ck_pass_5 ();
+    ck_orphan_file ();
     ck_pass (NULL);
     ck_quotas ();
     if (!ck_no)
@@ -5022,7 +5538,7 @@ ck_main (int argc, char **argv)
         }
         if (r < 0)
         {
-            printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n%s: They cannot all be repaired here, so nothing was changed.\n", ck_device, ck_device);
+            printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n%s: They cannot all be repaired here, so none was; the filesystem is only marked as having errors.\n", ck_device, ck_device);
             ck_exit (4);
         }
         ck_ask_fd = -1;
@@ -5036,6 +5552,8 @@ ck_main (int argc, char **argv)
             ck_stop_note ();
         status |= 1;
     }
+    else if (ck_noted && !ck_preen)
+        printf ("\n%s: ***** FILE SYSTEM WAS MODIFIED *****\n", ck_device);
     if (!ck_no && errors)
         status |= 1;                    /* the mark is taken off */
     if (ck_invalid)

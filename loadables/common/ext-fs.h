@@ -177,11 +177,17 @@ xf_pwrite_now (int fd, const void *from, size_t n, uint64_t at)
 #include "ext-held.h"
 
 /* The same two, as long as writes are held through what is in memory. */
+/* Told of every read, when it is set: how it went, 0, an errno or -1 for a
+   short one. */
+static void (*xf_after_read) (int fd, size_t n, uint64_t at, int r) XF_UNUSED;
+
 static int
 xf_pread (int fd, void *to, size_t n, uint64_t at)
 {
     int r = xf_pread_now (fd, to, n, at);
 
+    if (xf_after_read)
+        xf_after_read (fd, n, at, r);
     if (r == 0 && xh.on)
         xh_show (to, n, at);
     return r;
@@ -449,6 +455,10 @@ xf_understand (struct xf *x, int how)
     return NULL;
 }
 
+/* When it is not -1, this descriptor is used in place of the path: who has one
+   works on the same device to the end, whatever the path leads to by then. */
+static int xf_opened = -1;
+
 /* Open PATH. SUPER with BLOCKSIZE names another superblock (0: the usual one).
    NULL, or what is wrong; then *CSUM tells of a wrong checksum alone. */
 static const char *
@@ -462,7 +472,7 @@ xf_open (struct xf *x, const char *path, int how, uint64_t super, uint32_t block
     x->unchecked = how & XF_NO_CSUM;
     if (csum)
         *csum = 0;
-    x->fd = open (path, (how & XF_WRITE ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    x->fd = xf_opened >= 0 ? fcntl (xf_opened, F_DUPFD_CLOEXEC, 3) : open (path, (how & XF_WRITE ? O_RDWR : O_RDONLY) | O_CLOEXEC);
     if (x->fd < 0)
         return strerror (errno);
     r = xf_pread (x->fd, x->sb, 1024, x->base + (super ? super * blocksize : 1024));
