@@ -74,6 +74,7 @@
 #include <net/if.h>
 #include <ifaddrs.h>
 #include <sys/time.h>
+#include <termios.h>
 #include <pwd.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -141,8 +142,9 @@ typedef struct {
   int         max_redirs;      /* --max-redirs N: 0 follows none, -1 any number */
   int         max_redirs_set;  /* else BCURL_MAX_REDIRECTS */
   int         method_set;      /* -X/--request given: keep it across redirects */
-  int         offsite;         /* this hop is not on the first URL's origin */
-  int         auth_dropped;    /* a hop left the first origin: -u stays off */
+  int         offsite;         /* this hop is not on the first URL's origin: no login goes there */
+  int         elsewhere;       /* nor does a Host header, whatever --location-trusted says */
+  int         auth_dropped;    /* a hop changed the port or scheme: -u stays off */
   int         head;            /* -I/--head: print the response headers */
   int         verbose;         /* -v/--verbose */
   int         get_query;       /* -G/--get: -d data goes into the URL */
@@ -768,7 +770,7 @@ bc_same_origin (const bc_url *a, const bc_url *b)
 static const char *
 bc_login (const bc_opts *o, const bc_url *u)
 {
-  if (o->userpass && !o->auth_dropped) return o->userpass;
+  if (o->userpass && !o->auth_dropped && !o->offsite) return o->userpass;
   return u->userinfo[0] ? u->userinfo : NULL;
 }
 
@@ -948,6 +950,7 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   if (add_chunked) bc_hdr_append (first_hdrs, sizeof first_hdrs, "Transfer-Encoding: chunked");
   if (o->time_line[0]) bc_hdr_append (hdrs, sizeof hdrs, o->time_line);
 
+  char own_host[BCURL_HDRBUF_MAX] = "";
   for (int i = 0; i < o->nheaders; i++)
     {
       const char *h = o->headers[i];
@@ -972,7 +975,13 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
           h = empty;
         }
       else if (!colon) continue;                /* no header at all */
-      if (bc_header_is (h, "Host") && o->offsite) continue;
+      if (bc_header_is (h, "Host"))
+        {
+          /* The first one takes the place of the usual line. */
+          if (!own_host[0] && !o->elsewhere && snprintf (own_host, sizeof own_host, "%s", h) >= (int) sizeof own_host)
+            { bc_error ("-H aggregate exceeds %d bytes", BCURL_HDRBUF_MAX); return NULL; }
+          continue;
+        }
       if (bc_header_is (h, "Transfer-Encoding") && strcasestr (h, "chunked")) chunked = 1;
       if (bc_hdr_append (hdrs, sizeof hdrs, h) < 0)
         { bc_error ("-H aggregate exceeds %d bytes", BCURL_HDRBUF_MAX); return NULL; }
@@ -980,13 +989,13 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
 
   char auth_hdrs[BCURL_HDRBUF_MAX] = "";
   /* Basic auth: only injected when -u is set and the caller did not
-   * already supply an Authorization header. As in curl, a redirect that
-   * leaves the first origin drops -u for the rest of the transfer. */
+   * already supply an Authorization header. bc_login says where
+   * it goes after a redirect. */
   const char *login = bc_login (o, u);
   const char *target = o->request_target ? o->request_target : u->path;
   int first_try = o->auth && o->auth != BC_AUTH_BASIC && !o->auth_use;    /* no login before a 401 */
   if (bc_user_header (o, "Authorization")) ;
-  else if (o->bearer && !o->auth_dropped)
+  else if (o->bearer && !o->offsite)
     {
       char line[BCURL_HDRBUF_MAX];
       if (snprintf (line, sizeof line, "Authorization: Bearer %s", o->bearer) >= (int) sizeof line
@@ -1025,8 +1034,10 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   builtin_hdrs[0] = '\0';
   const char *ua = o->user_agent ? o->user_agent : "curl/" BCURL_VERSION;
   char line[BCURL_HDRBUF_MAX + 16];
-  if (!bc_user_header (o, "Host") || o->offsite)        /* that one is for the first origin */
+  if (!bc_user_header (o, "Host") || o->elsewhere)        /* that one is for the first origin */
     { snprintf (line, sizeof line, "Host: %s", host); bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, line); }
+  else if (own_host[0] && bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, own_host) < 0)
+    { bc_error ("header buffer exceeded"); return NULL; }
   int plain = bc_plain_proxy (o, u);
   if (plain && o->via->login[0] && !bc_user_header (o, "Proxy-Authorization"))
     {
@@ -1263,12 +1274,93 @@ bc_is_subdomain (const char *host, const char *domain)
   return dl && hl > dl && host[hl - dl - 1] == '.' && !strcasecmp (host + hl - dl, domain);
 }
 
-/* Whether everybody can have names below DOMAIN, so that no cookie may be
-   for all of it. The list of publicsuffix.org decides where the system has
-   it; without it, names without a dot, the usual second levels of countries
-   and some hosting domains count. */
+/* The label of N bytes at S as DNS has it, into OUT of SIZE bytes: as it is,
+   or in the form of RFC 3492 behind "xn--" when it has other letters than
+   ASCII. Returns the length, or -1. */
 static int
-bc_is_public_suffix (const char *domain)
+bc_dns_label (const char *s, size_t n, char *out, size_t size)
+{
+  static const char digit[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+  unsigned code[64];
+  size_t count = 0, plain = 0, used = 0;
+  for (size_t i = 0; i < n; count++)
+    {
+      unsigned char b = (unsigned char) s[i++];
+      int more = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : (b & 0xF8) == 0xF0 ? 3 : -1;
+      if (more < 0 || count == 64 || i + (size_t) more > n) return -1;
+      code[count] = more ? b & (0x3Fu >> more) : b;
+      while (more--) code[count] = code[count] << 6 | ((unsigned char) s[i++] & 0x3F);
+      plain += code[count] < 0x80;
+    }
+  if (size < 80 || n > 250) return -1;
+  if (plain != count) { memcpy (out, "xn--", 4); used = 4; }
+  for (size_t i = 0; i < count; i++)
+    if (code[i] < 0x80 && used < size) out[used++] = (char) code[i];
+  if (plain == count) return (int) used;
+  if (plain) out[used++] = '-';
+  unsigned next = 0x80, delta = 0, bias = 72;
+  for (size_t done = plain; done < count; next++, delta++)
+    {
+      unsigned least = UINT_MAX;
+      for (size_t i = 0; i < count; i++)
+        if (code[i] >= next && code[i] < least) least = code[i];
+      delta += (least - next) * (unsigned) (done + 1);
+      next = least;
+      for (size_t i = 0; i < count; i++)
+        {
+          if (code[i] < next) delta++;
+          if (code[i] != next) continue;
+          unsigned q = delta;
+          for (unsigned k = 36;; k += 36)
+            {
+              unsigned t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+              if (used + 1 >= size) return -1;
+              if (q < t) break;
+              out[used++] = digit[t + (q - t) % (36 - t)];
+              q = (q - t) / (36 - t);
+            }
+          out[used++] = digit[q];
+          /* How large the next step will be, from this one. */
+          delta = done == plain ? delta / 700 : delta / 2;
+          delta += delta / (unsigned) (done + 1);
+          for (bias = 0; delta > 455; bias += 36) delta /= 35;
+          bias += 36 * delta / (delta + 38);
+          delta = 0;
+          done++;
+        }
+    }
+  return (int) used;
+}
+
+/* The name of a line of the list as DNS has it; NULL when that fails. */
+static const char *
+bc_dns_name (const char *name, char *out, size_t size)
+{
+  const char *p = name;
+  while (*p && (unsigned char) *p < 0x80) p++;
+  if (!*p) return name;
+  size_t used = 0;
+  for (;; name++)
+    {
+      size_t n = strcspn (name, ".");
+      int k = bc_dns_label (name, n, out + used, size - used);
+      if (k < 0 || used + (size_t) k + 2 > size) return NULL;
+      used += (size_t) k;
+      name += n;
+      if (!*name) break;
+      out[used++] = '.';
+    }
+  out[used] = '\0';
+  return out;
+}
+
+/* Whether everybody can have names below NAME, so that no cookie may be for
+   all of it. The list of publicsuffix.org decides where the system has it;
+   without it, names without a dot, the usual second levels of countries and
+   some hosting domains count, and 2 is for a name in other letters that may
+   be one. A dot at the end changes nothing. */
+static int
+bc_is_public_suffix (const char *name)
 {
   static const char *const second[] = { "ac", "co", "com", "edu", "go", "gob", "gov", "gouv", "ltd", "mil", "ne", "net",
                                         "nom", "or", "org", "plc", "sch", NULL };
@@ -1276,6 +1368,12 @@ bc_is_public_suffix (const char *domain)
     "appspot.com", "azurewebsites.net", "blogspot.com", "cloudfront.net", "firebaseapp.com", "fly.dev", "github.io",
     "gitlab.io", "herokuapp.com", "netlify.app", "ngrok.io", "onrender.com", "pages.dev", "s3.amazonaws.com",
     "vercel.app", "web.app", "workers.dev", NULL };
+  char domain[256], dns[512];
+  size_t n = strlen (name);
+  if (n && name[n - 1] == '.') n--;
+  if (!n || n >= sizeof domain) return 1;
+  memcpy (domain, name, n);
+  domain[n] = '\0';
   const char *dot = strchr (domain, '.');
   if (!dot) return 1;
   FILE *f = fopen ("/usr/share/publicsuffix/public_suffix_list.dat", "re");
@@ -1286,9 +1384,11 @@ bc_is_public_suffix (const char *domain)
       while (found >= 0 && fgets (line, sizeof line, f))
         {
           line[strcspn (line, " \t\r\n")] = '\0';
-          if (line[0] == '!' && !strcasecmp (line + 1, domain)) found = -1;
-          else if (!strcasecmp (line, domain) || (!strncmp (line, "*.", 2) && !strcasecmp (line + 2, dot + 1)))
-            found = 1;
+          if (!line[0] || line[0] == '/') continue;
+          int except = line[0] == '!', all = !strncmp (line, "*.", 2);
+          const char *rule = bc_dns_name (line + (except ? 1 : all ? 2 : 0), dns, sizeof dns);
+          if (!rule || strcasecmp (rule, all ? dot + 1 : domain)) continue;
+          found = except ? -1 : 1;
         }
       fclose (f);
       return found > 0;
@@ -1299,7 +1399,7 @@ bc_is_public_suffix (const char *domain)
     for (int i = 0; second[i]; i++)
       if (strlen (second[i]) == (size_t) (dot - domain) && !strncasecmp (domain, second[i], strlen (second[i])))
         return 1;
-  return 0;
+  return strcasestr (domain, "xn--") && !strchr (dot + 1, '.') ? 2 : 0;
 }
 
 /* The path that is compared: without quotes and a last slash; "/" for one
@@ -1422,7 +1522,7 @@ bc_cookie_learn (const char *line, size_t n, const char *host, const char *path,
                  int no_session)
 {
   char text[BC_COOKIE_LINE_MAX + 1], *max_age = NULL, *expires = NULL, *own_path = NULL, *domain = NULL;
-  int secure = 0, http_only = 0;
+  int secure = 0, http_only = 0, own_host = 0;
   if (n > BC_COOKIE_LINE_MAX) return;
   for (size_t i = 0; i < n; i++)
     if (((unsigned char) line[i] < ' ' && line[i] != '\t') || line[i] == 127) return;
@@ -1437,9 +1537,11 @@ bc_cookie_learn (const char *line, size_t n, const char *host, const char *path,
       part += strspn (part, " \t");
       bc_trim (part);
       if (eq) { eq += strspn (eq, " \t"); bc_trim (eq); }
+      /* It would not fit into a line of the file. */
+      if (eq && strchr (eq, '\t')) return;
       if (part == text + strspn (text, " \t") && !name)
         {
-          if (!eq || strchr (eq, '\t') || strchr (part, '\t')) return;
+          if (!eq || strchr (part, '\t')) return;
           name = part;
           value = eq;
           if (strlen (name) >= BC_COOKIE_PAIR_MAX - 1 || strlen (value) >= BC_COOKIE_PAIR_MAX - 1
@@ -1459,14 +1561,20 @@ bc_cookie_learn (const char *line, size_t n, const char *host, const char *path,
       else if (!strcasecmp (part, "domain") && *eq)
         {
           domain = eq + (*eq == '.');
-          if (host && strcasecmp (host, domain) && (bc_is_address (host) || !bc_is_subdomain (host, domain)
-                                                    || bc_is_public_suffix (domain)))
-            return;
+          own_host = 0;
+          if (host && strcasecmp (host, domain))
+            {
+              if (bc_is_address (host) || !bc_is_subdomain (host, domain)) return;
+              int suffix = bc_is_public_suffix (domain);
+              if (suffix == 1) return;
+              own_host = suffix;        /* when unsure, only for the host itself */
+            }
         }
       else if (!strcasecmp (part, "max-age")) { if (*eq) max_age = eq; }
       else if (!strcasecmp (part, "expires")) expires = eq;
     }
   if (!name) return;
+  if (own_host) domain = NULL;
   if (!host && !domain && !(first && bc_is_address (first))) return;
   /* Without Path, the folder of the request. */
   size_t pn = own_path ? strlen (own_path) : 1;
@@ -1490,7 +1598,7 @@ bc_cookie_learn (const char *line, size_t n, const char *host, const char *path,
   c->bound = !host && !domain;
   c->no_path = no_path;
   /* A public suffix that sets a cookie for itself keeps it for itself. */
-  c->subdomains = domain && !(host && (bc_is_address (host) || (strchr (domain, '.') && bc_is_public_suffix (domain))));
+  c->subdomains = domain && !(host && bc_is_address (host)) && !(strchr (domain, '.') && bc_is_public_suffix (domain));
   c->expires = bc_cookie_end (max_age, expires);
   if (bc_cookie_prefix_holds (c) && (c->expires || !no_session)) bc_cookie_add (c, safe);
   else bc_cookie_free (c);
@@ -1589,7 +1697,7 @@ static const char *
 bc_cookie_host (const bc_opts *o, const bc_url *u, char *buf, size_t size)
 {
   const char *h = NULL;
-  for (int i = 0; !o->offsite && !h && i < o->nheaders; i++)
+  for (int i = 0; !o->elsewhere && !h && i < o->nheaders; i++)
     if (bc_header_is (o->headers[i], "Host")) h = strchr (o->headers[i], ':');
   if (!h) return u->host;
   h++;
@@ -1621,7 +1729,8 @@ bc_cookie_lines (const bc_opts *o, const bc_url *u)
           size_t len;
           if (c->secure && !safe) continue;
           if (strcasecmp (c->domain, host)
-              && (!c->subdomains || address || !strchr (c->domain, '.') || !bc_is_subdomain (host, c->domain)))
+              && (!c->subdomains || address || !c->domain[strcspn (c->domain, ".")]
+                  || !strcmp (strchr (c->domain, '.'), ".") || !bc_is_subdomain (host, c->domain)))
             continue;
           bc_cookie_path (c->path, &path, &len);
           if (len > 1 && (pn < len || strncmp (u->path, path, len) || (pn > len && u->path[len] != '/'))) continue;
@@ -1682,6 +1791,9 @@ bc_cookies_write (const char *file, int verbose)
   qsort (all, n, sizeof *all, bc_cookie_newer);
   int exists = strcmp (file, "-") && stat (file, &st) == 0;
   if (!strcmp (file, "-")) f = stdout;
+  else if (exists && access (file, W_OK) < 0) f = NULL;
+  /* A link that leads nowhere yet: make the file that it names. */
+  else if (!exists && lstat (file, &st) == 0) f = fopen (file, "we");
   else if (exists && !S_ISREG (st.st_mode)) f = S_ISDIR (st.st_mode) ? NULL : fopen (file, "we");
   else if ((temp = malloc (strlen (file) + 8)))
     {
@@ -5920,7 +6032,7 @@ bc_var_find (const char *name, size_t n)
 
 /* [%]NAME[RANGE][=text|@FILE]; % takes it from the environment first. */
 static int
-bc_variable_opt (const char *opt, const char *arg)
+bc_variable_opt (const bc_opts *o, const char *opt, const char *arg)
 {
   int from_env = *arg == '%';
   const char *name = arg + from_env;
@@ -5940,7 +6052,8 @@ bc_variable_opt (const char *opt, const char *arg)
     }
   if (!n || (*p && *p != '=' && *p != '@') || (!*p && !from_env))
     {
-      fprintf (stderr, "Warning: Bad variable name length (%zu), skipping\n", n);
+      /* The options are read again for each transfer. */
+      if (bc_sel.check && !o->silent) fprintf (stderr, "Warning: Bad variable name length (%zu), skipping\n", n);
       return EXECUTION_SUCCESS;
     }
   char *text = NULL, *key = strndup (name, n);
@@ -6175,7 +6288,7 @@ bc_do_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, co
           if (!bc_keep (open_end)) return EXECUTION_FAILURE;
           sprintf (open_end, "%s-", arg);
           o->range = open_end;
-          if (!o->silent) fputs ("Warning: The range has no dash (-), one is added at its end\n", stderr);
+          if (!o->silent && bc_sel.check) fputs ("Warning: The range has no dash (-), one is added at its end\n", stderr);
         }
       return bc_resume_conflict (o, opt);
     case O_REMOVE: o->remove_on_error = on; return bc_resume_conflict (o, opt);
@@ -6206,7 +6319,7 @@ bc_do_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, co
       o->abstract_unix = t->id == O_ABSTRACT;
       break;
     case O_RESOLVE:
-      if (o->nresolve < BC_MAX_ADDRESSES) o->resolve[o->nresolve++] = arg;
+      if (*arg && o->nresolve < BC_MAX_ADDRESSES) o->resolve[o->nresolve++] = arg;
       break;
     case O_CONNECT_TO:
       if (o->nconnect_to < BC_MAX_ADDRESSES) o->connect_to[o->nconnect_to++] = arg;
@@ -6352,7 +6465,7 @@ bc_do_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, co
       bc_sel.trace = arg;
       bc_sel.trace_hex = t->id == O_TRACE;
       break;
-    case O_VARIABLE: return bc_variable_opt (opt, arg);
+    case O_VARIABLE: return bc_variable_opt (o, opt, arg);
     case O_WRITE_OUT:
       if (*arg == '@')
         {
@@ -6387,7 +6500,7 @@ bc_needs_text (const char *name)
   static const char *const names[] = {
     "abstract-unix-socket", "cacert", "capath", "cert-type", "ciphers", "cookie-jar", "crlfile", "curves",
     "dump-header", "engine", "etag-compare", "etag-save", "ftp-account", "ftp-alternative-to-user", "ftp-port",
-    "haproxy-clientip", "hostpubmd5", "hostpubsha256", "interface", "ipfs-gateway", "key", "key-type", "krb",
+    "haproxy-clientip", "hostpubmd5", "hostpubsha256", "interface", "ipfs-gateway", "key", "key-type", "krb", "libcurl",
     "mail-auth", "mail-from", "netrc-file", "oauth2-bearer", "output", "output-dir", "pass", "pinnedpubkey",
     "preproxy", "proto-default", "proxy-cacert", "proxy-capath", "proxy-cert-type", "proxy-ciphers",
     "proxy-crlfile", "proxy-key-type", "proxy-pinnedpubkey", "proxy-service-name", "proxy-tls13-ciphers",
@@ -6624,6 +6737,71 @@ bc_settle_options (bc_opts *o)
   return EXECUTION_SUCCESS;
 }
 
+/* A login without its password: ask for it, once for all transfers of a part.
+   KIND is 0 for the server and 1 for the proxy. The answer comes from the
+   terminal, else from the standard input, one line of it. */
+static char *bc_asked[2];
+static int bc_asked_part, bc_part;
+
+static void
+bc_asked_free (void)
+{
+  for (int i = 0; i < 2; i++)
+    {
+      if (bc_asked[i]) explicit_bzero (bc_asked[i], strlen (bc_asked[i]));
+      free (bc_asked[i]);
+      bc_asked[i] = NULL;
+    }
+}
+
+static int
+bc_ask_password (int kind, const char **login)
+{
+  const char *user = *login;
+  if (!user || strchr (user, ':') || *user == ';') return EXECUTION_SUCCESS;
+  if (bc_asked_part != bc_part) bc_asked_free ();
+  bc_asked_part = bc_part;
+  if (bc_asked[kind]) { *login = bc_asked[kind]; return EXECUTION_SUCCESS; }
+
+  char word[1024], where[40] = "";
+  size_t n = 0;
+  int tty = open ("/dev/tty", O_RDWR | O_CLOEXEC), fd = tty < 0 ? STDIN_FILENO : tty, stopped = 0;
+  struct termios was, quiet;
+  int terminal = tcgetattr (fd, &was) == 0;
+  if (bc_part || bc_sel.has_next) snprintf (where, sizeof where, " on URL #%d", bc_part + 1);
+  fprintf (stderr, "Enter %s password for user '%.*s'%s:", kind ? "proxy" : "host", (int) strcspn (user, ";"), user, where);
+  fflush (stderr);
+  if (terminal)
+    {
+      quiet = was;
+      quiet.c_lflag &= ~(tcflag_t) ECHO;
+      tcsetattr (fd, TCSAFLUSH, &quiet);
+    }
+  while (!stopped)
+    {
+      struct pollfd p = { fd, POLLIN, 0 };
+      char c;
+      int got = poll (&p, 1, 200);
+      stopped = interrupt_state || terminating_signal;
+      if (stopped || got == 0 || (got < 0 && errno == EINTR)) continue;
+      ssize_t k = got < 0 ? -1 : read (fd, &c, 1);
+      if (k < 0 && errno == EINTR) continue;
+      if (k <= 0 || c == '\n') break;
+      if (n + 1 < sizeof word) word[n++] = c;
+    }
+  if (terminal) tcsetattr (fd, TCSAFLUSH, &was);
+  if (tty >= 0) close (tty);
+  fputc ('\n', stderr);
+  size_t size = strlen (user) + n + 2;
+  if (!stopped && (bc_asked[kind] = malloc (size)))
+    snprintf (bc_asked[kind], size, "%s:%.*s", user, (int) n, word);
+  explicit_bzero (word, sizeof word);
+  if (stopped) { bc_sel.stop = 1; return 130; }
+  if (!bc_asked[kind]) { bc_error ("out of memory"); return EXECUTION_FAILURE; }
+  *login = bc_asked[kind];
+  return EXECUTION_SUCCESS;
+}
+
 /* The login that .netrc has for U. */
 static int
 bc_netrc (bc_opts *o, const bc_url *u)
@@ -6691,6 +6869,9 @@ bc_run (bc_opts *o, WORD_LIST *list)
     }
   bc_sel.parsed = 1;
   if (bc_sel.check) return EXECUTION_SUCCESS;
+  if ((!o->bearer && (rc = bc_ask_password (0, &o->userpass)) != EXECUTION_SUCCESS)
+      || (rc = bc_ask_password (1, &o->proxy_user)) != EXECUTION_SUCCESS)
+    return rc;
   if ((rc = bc_settle_options (o)) != EXECUTION_SUCCESS) return rc;
   if (bc_sel.run == 0 && bc_sel.nout > bc_sel.nurl && !o->silent)
     fputs ("Warning: Got more output options than URLs\n", stderr);
@@ -6815,6 +6996,7 @@ bc_run (bc_opts *o, WORD_LIST *list)
   bc_response r;
   int redirects = 0, headers = 0;
   int retried = 0;
+  bc_url last_hop = start_url;
   long backoff = 1;
   for (;;)
     {
@@ -6823,8 +7005,13 @@ bc_run (bc_opts *o, WORD_LIST *list)
       if (bc_parse_url (cur_url, &hop) < 0)
         { bc_url_error (3, "Malformed input to a URL function"); return 3; }
       o->offsite = !o->trusted && !bc_same_origin (&start_url, &hop);
-      if (o->offsite)
+      o->elsewhere = o->offsite || strcasecmp (start_url.host, hop.host);
+      /* As in curl, -u is used again on the way back to the first origin, but
+         not once a redirect has led to another port or scheme. */
+      if (!o->trusted && (strcasecmp (last_hop.scheme, hop.scheme)
+                          || strtol (last_hop.port, NULL, 10) != strtol (hop.port, NULL, 10)))
         o->auth_dropped = 1;
+      last_hop = hop;
       bc_errcode = 0;
       bc_late.code = 0;
       rc = bc_one_request (o, cur_url, &r);
@@ -7193,6 +7380,8 @@ curl_builtin (WORD_LIST *list)
   /* All of the line is read before the first transfer when --next divides
      it, so that a mistake in a later part stops the call. */
   bc_cookies_free ();
+  bc_asked_free ();
+  bc_part = 0;
   memset (&bc_sel, 0, sizeof bc_sel);
   bc_sel.check = 1;
   for (;;)
@@ -7236,8 +7425,10 @@ curl_builtin (WORD_LIST *list)
       if (!bc_sel.has_next || (rc != EXECUTION_SUCCESS && (bc_sel.fail_early || bc_sel.stop))) break;
       part = bc_sel.next;
       bc_sel.total = 0;
+      bc_part++;
     }
   bc_cookies_free ();
+  bc_asked_free ();
   while (bc_once)
     {
       struct bc_once *e = bc_once;
