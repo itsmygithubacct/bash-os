@@ -7,6 +7,9 @@
 /* In git-rebase.h. */
 static int git_rebase_at_nothing (const struct git_state *state);
 
+/* The tree of HEAD as the rebase has left it. */
+static char git_rebase_seen[41];
+
 /* A state file of the rebase as a whole, or NULL. The caller frees it. */
 static char *
 git_rebase_slurp (git_context *ctx, const char *name)
@@ -177,7 +180,7 @@ git_rebase_say_commit (git_context *ctx, const char *written, const char *messag
 
 /* Make the commit at HEAD again, with MESSAGE and the tree the index holds
    now; who wrote it and its parents stay. With HOOKS those that hear of a
-   commit are told. Returns 0, or -1. */
+   commit are told. Returns 0, 1 when a hook has moved HEAD, or -1. */
 static int
 git_rebase_amend (git_context *ctx, struct git_state *state, const char *message,
                   const char *reflog, int hooks, int quiet)
@@ -205,6 +208,7 @@ git_rebase_amend (git_context *ctx, struct git_state *state, const char *message
     }
     free (body.s);
     if (rc < 0) return -1;
+    if (git_hook_ran && !git_head_stands (ctx, state, "fatal: ")) return 1;
 
     char before[41] = "";
     if (*parent) bgit_commit_tree (&ctx->odb, parent, before);
@@ -213,6 +217,7 @@ git_rebase_amend (git_context *ctx, struct git_state *state, const char *message
     if (strcmp (written, old) && git_rebase_go (ctx, state, written, reflog) < 0) return -1;
     memcpy (state->head, written, 41);
     memcpy (state->head_tree, tree, 41);
+    memcpy (git_rebase_seen, tree, 41);
     if (hooks) {
         const char *kind[] = { "amend", NULL };
         char pair[90];
@@ -222,7 +227,7 @@ git_rebase_amend (git_context *ctx, struct git_state *state, const char *message
     }
     if (!quiet)
         git_rebase_say_commit (ctx, written, message, author, committer, 1, before, tree);
-    return 0;
+    return hooks ? git_state_follow (ctx, state) : 0;
 }
 
 /* Ask for the message of the commit at HEAD, starting from TEXT, and make it

@@ -1366,8 +1366,19 @@ A submodule gives way to a file when nothing is lost with its folder: it is at
 the commit the index has, without changes or files of its own, and its
 repository is in `.git/modules`, where it stays. Otherwise the command stops
 before it writes anything, also `checkout -f` and `reset --hard`; Git removes
-the folder with all that is in it. Ignored files count for nothing, as in
-`git rm`.
+the folder with all that is in it. That holds for the submodules inside it too,
+for files marked with `update-index --assume-unchanged` or `--skip-worktree`,
+for a repository or a worktree of another one anywhere in the folder, and for a
+file that is to go where a folder above the submodule is.
+
+**Ignored files count for nothing, as in `git rm`: they go with the folder.** Take
+what you want to keep out of it first.
+
+Where a submodule becomes a folder with files of the outer repository, those
+files are written into it when the submodule has no changes and no files or
+commits of its own; the rest of what it had checked out stays there as files that
+nobody added. Otherwise the command stops before it writes anything. Git writes
+over a changed file there with `-f` and `--hard`.
 
 A file is not moved into the folder of a submodule; Git does that and drops
 the submodule from the index.
@@ -1980,8 +1991,21 @@ is at, and 1, or 0 where only files were taken. So do `git bisect`,
 `stash branch` and `submodule` for the checkouts they make. The hook cannot
 undo anything, but the command leaves with an error when it does.
 
+A hook may change the index or make commits. What it stages during `commit`,
+`cherry-pick`, `revert` and `rebase` is in the next commit that is made after it;
+`merge` leaves it staged, out of the merge commit, and `am` passes over it. A
+rebase stops when a hook has made a commit with other content, or has moved the
+branch that is rebased, and says so; `git rebase --abort` brings the branch, the
+index and the files back to where they were before, whatever stopped the rebase,
+also when it was killed. A commit that a hook made on the branch meanwhile is
+then in the reflog alone, as with Git. A file that nobody added is not written
+over: then `--abort` names it and stops, and works once it is out of the way.
+
 A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
 the `.git` folder it is started beside.
+
+The hooks `reference-transaction`, `post-index-change`, `fsmonitor-watchman` and
+`push-to-checkout` are not run.
 
 ## Pathspecs
 

@@ -40,6 +40,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - A submodule gives way to a file in `git checkout`, `switch`, `merge`, `rebase`, `cherry-pick`, `reset` and `restore` when it holds nothing of its own. With changes, files or commits that are nowhere else it stays and the command stops before it writes anything, also with `-f` and `--hard`; Git takes them away.
 - `git merge` tells its hooks what is merged in `GIT_REFLOG_ACTION`, and `git merge --squash` runs `post-merge` also after a conflict.
 - `git checkout`, `switch`, `restore`, `worktree add`, `clone`, `bisect` and `submodule` run the hook `post-checkout`. Every hook gets the settings of `-c`, and `GIT_DIR` in a linked worktree or a submodule.
+- A hook that stages a file or makes a commit during `git rebase`, `cherry-pick`, `revert`, `merge` or `am` no longer stops the command half way with "another program changed the index meanwhile". What it stages goes where Git puts it.
+- `git rebase --abort` brings back the branch, the index and the files also when a hook changed something, when the branch was moved meanwhile, and when the rebase was killed. It refused, or left the branch where it was.
+- `git rebase -r` keeps a change that a hook or a command of the list left in a file when it goes back to a label. It was thrown away.
+- `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
+- A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
