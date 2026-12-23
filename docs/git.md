@@ -170,7 +170,7 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | add <name> <url> | remove <name> | set-url <name>
-                 <url> | get-url <name>
+                 <url> | get-url [--push] [--all] <name>
 git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
                  [-o|--origin <name>] <path> | <http url> [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
@@ -1278,15 +1278,23 @@ A short name on the far side of a refspec is the ref the far end has by it,
 branch or tag; when it has none, the new ref is of the kind the near side is.
 A tag that is there is not replaced without force. Without a refspec,
 `remote.<name>.push`, then `push.default` and the upstream say what goes, and
-`branch.<name>.pushRemote` and `remote.pushDefault` say where.
+`branch.<name>.pushRemote` and `remote.pushDefault` say where. A branch or
+tag named without `:<dst>` goes where a matching `remote.<name>.push` sends
+it, or with `push.default=upstream` to its upstream, and else to its own name.
 `--force-with-lease` replaces a ref only if the far end still has it as it
 was last seen here, or as `<expect>` says. The `pre-push` hook is run.
 
 At the far end `receive.denyDeletes`, `receive.denyDeleteCurrent`,
 `receive.denyCurrentBranch` and `receive.denyNonFastForwards` are followed,
 the last but one for linked worktrees too; `updateInstead` is refused. Still
-missing are `--atomic`, `--mirror`, `--prune`, `--porcelain`, `--follow-tags`,
-push options and `url.<base>.insteadOf`.
+missing are `--atomic`, `--mirror`, `--prune`, `--porcelain`, `--follow-tags`
+and push options. `transfer.hideRefs`, `receive.hideRefs` and
+`uploadpack.hideRefs` keep refs from the other side, and a push cannot change
+a hidden one; `receive.maxInputSize` limits a push.
+
+A remote may have several `url` or `pushurl` values: a push goes to each of
+them, a fetch asks the first. `url.<base>.insteadOf` and `pushInsteadOf`
+rewrite an address everywhere, the longest match first.
 
 The pushing end refuses two things before it sends anything, the way git
 does, and tells them apart the way git does: a tip it has never seen

@@ -64,6 +64,12 @@ All notable changes to bash-os are recorded here. Versions follow
   from sight. `git reflog show` finds `origin/main`.
 - `git fetch origin A:B` writes the branch B; before, it wrote a ref called B outside `refs/heads`. It refuses a branch that is
   checked out, replaces a tag only with `-f`, and has `-f`, `-n`, `-a`, `-u` and `tag NAME`.
+- `git push` sends to every `url` or `pushurl` of a remote, before only to the last, and `git fetch` reads the first.
+  `url.<base>.insteadOf` and `pushInsteadOf` are followed; before, a push went to the address they replace. `git remote rm`
+  takes all settings of the remote away.
+- `git push origin main` goes where `remote.origin.push` or `push.default=upstream` sends `main`; before, always to `main`.
+- `transfer.hideRefs`, `receive.hideRefs`, `uploadpack.hideRefs` and `receive.maxInputSize` are followed; before, a push could
+  change a hidden ref.
 - `git clone` of an empty repository takes the name of the branch from it and notes where that branch goes, so that the first
   `git push` needs no `-u`. `clone -b NAME` leaves `origin/HEAD` on the branch the other side has there.
 - `git clone`, `git fetch`, `git push` and `git bundle create` move and write nothing when an object of the history is missing.

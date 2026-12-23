@@ -23208,11 +23208,31 @@ git_peel_fully (bgit_odb *odb, const char *sha, char out[41])
     return -1;
 }
 
+/* Whether transfer.hideRefs, or KEY of this end, keeps NAME from the other
+   one. The last setting that fits decides, and "!" shows a ref again. */
+static int
+git_ref_hidden (const bgit_config *cfg, const char *key, const char *name)
+{
+    for (size_t i = cfg->n; i-- > 0; ) {
+        const char *hide = cfg->entries[i].value;
+        if (!hide || (strcmp (cfg->entries[i].key, "transfer.hiderefs") &&
+                      strcmp (cfg->entries[i].key, key)))
+            continue;
+        int shown = *hide == '!';
+        hide += shown;
+        hide += *hide == '^';
+        size_t len = strlen (hide);
+        while (len && hide[len - 1] == '/') len--;
+        if (!strncmp (name, hide, len) && (!name[len] || name[len] == '/')) return !shown;
+    }
+    return 0;
+}
+
 /* Answer one ls-refs: every ref asked for, in git's order, HEAD first,
    with what HEAD points at and what a tag points at when those were
    asked for. */
 static int
-git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, char **prefixes,
+git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, char **prefixes,
                 size_t n_prefixes, int want_symrefs, int want_peeled,
                 int want_unborn)
 {
@@ -23225,7 +23245,8 @@ git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, char **prefixes,
         free (symref);
         return -1;
     }
-    if (head == 0 && git_v2_wanted ("HEAD", prefixes, n_prefixes)) {
+    if (head == 0 && git_v2_wanted ("HEAD", prefixes, n_prefixes) &&
+        !git_ref_hidden (cfg, "uploadpack.hiderefs", "HEAD")) {
         if (want_symrefs && symref) {
             if (bgit_pkt_writef (1, "%s HEAD symref-target:%s\n", id, symref) < 0)
                 { free (symref); return -1; }
@@ -23241,7 +23262,9 @@ git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, char **prefixes,
     if (bgit_refs_list (repo, "refs/", &refs, &n) < 0) return -1;
     int status = 0;
     for (size_t i = 0; i < n && !status; i++) {
-        if (!git_v2_wanted (refs[i].name, prefixes, n_prefixes)) continue;
+        if (!git_v2_wanted (refs[i].name, prefixes, n_prefixes) ||
+            git_ref_hidden (cfg, "uploadpack.hiderefs", refs[i].name))
+            continue;
         char peeled[41];
         if (want_peeled && git_peel_fully (odb, refs[i].sha, peeled) == 0)
             status = bgit_pkt_writef (1, "%s %s peeled:%s\n", refs[i].sha,
@@ -23481,7 +23504,7 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
             }
             free (line);
             if (!bad && !strcmp (command, "ls-refs"))
-                bad = git_v2_ls_refs (&repo, &odb, request.prefixes,
+                bad = git_v2_ls_refs (&repo, &odb, &cfg, request.prefixes,
                                       request.n_prefixes, request.symrefs,
                                       request.peel, request.unborn) < 0;
             else if (!bad && !strcmp (command, "fetch"))
@@ -24436,7 +24459,7 @@ git_receive_check (git_context *ctx, const struct git_push_command *command, int
 {
     const char *name = command->name;
     int unmaking = !strcmp (command->new_id, GIT_NULL_ID), out = 0;
-    if (strncmp (name, "refs/", 5) || !bgit_ref_name_ok (name)) {
+    if (strncmp (name, "refs/", 5) || !strchr (name + 5, '/') || !bgit_ref_name_ok (name)) {
         git_receive_say (aside, size, len, "error: refusing to update funny ref '%s' remotely\n", name);
         return "funny refname";
     }
@@ -24571,16 +24594,24 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     static const char capabilities[] =
         "report-status delete-refs side-band-64k ofs-delta "
         "object-format=sha1 agent=" GIT_AGENT_STRING;
+    bgit_config far_config;
+    int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
     bgit_ref *refs = NULL;
-    size_t n_refs = 0;
+    size_t n_refs = 0, n_shown = 0;
     int status = 0;
     if (bgit_refs_list (&repo, "refs/", &refs, &n_refs) < 0)
         status = GIT_EXIT_FATAL;
-    for (size_t i = 0; !status && i < n_refs + (n_refs ? 0 : 1); i++) {
+    for (size_t i = 0; i < n_refs; i++) {
+        if (git_ref_hidden (&far_config, "receive.hiderefs", refs[i].name)) continue;
+        bgit_ref shown = refs[n_shown];
+        refs[n_shown++] = refs[i];
+        refs[i] = shown;
+    }
+    for (size_t i = 0; !status && i < n_shown + (n_shown ? 0 : 1); i++) {
         char line[8192];
         size_t len = (size_t) snprintf (line, sizeof line, "%s %s",
-                                        n_refs ? refs[i].sha : GIT_NULL_ID,
-                                        n_refs ? refs[i].name : "capabilities^{}");
+                                        n_shown ? refs[i].sha : GIT_NULL_ID,
+                                        n_shown ? refs[i].name : "capabilities^{}");
         if (!i) {
             line[len++] = '\0';
             memcpy (line + len, capabilities, sizeof capabilities - 1);
@@ -24633,7 +24664,9 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     }
 
     /* Then the pack, which comes only when something is being added. */
-    int unpacked = 1;
+    int unpacked = 1, too_big = 0;
+    char aside[8192];
+    size_t aside_len = 0;
     if (!status && n_commands && sending_objects) {
         unsigned char *pack = NULL;
         size_t pack_len = 0;
@@ -24642,8 +24675,16 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         const unsigned char *pending = NULL;
         size_t pending_len = 0;
         bgit_pkt_pending (&reader, &pending, &pending_len);
-        if (bgit_pack_read_stream (0, pending, pending_len, &pack, &pack_len) < 0 ||
-            git_store_pack_into (&repo, &odb, pack, pack_len) < 0)
+        const char *limit = bgit_config_get (&far_config, "receive.maxInputSize");
+        char *unit = NULL;
+        long long most = limit ? strtoll (limit, &unit, 10) : 0;
+        if (unit && *unit) most <<= tolower (*unit) == 'k' ? 10 : tolower (*unit) == 'm' ? 20 : 30;
+        int whole = bgit_pack_read_stream (0, pending, pending_len, &pack, &pack_len) == 0;
+        too_big = whole && most > 0 && pack_len > (unsigned long long) most;
+        if (too_big)
+            git_receive_say (aside, sizeof aside, &aside_len,
+                             "fatal: pack exceeds maximum allowed size\n", "");
+        if (!whole || too_big || git_store_pack_into (&repo, &odb, pack, pack_len) < 0)
             unpacked = 0;
         free (pack);
         /* No ref may point at a history with holes in it. */
@@ -24652,19 +24693,20 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         for (size_t i = 0; !unpacked && i < n_commands; i++)
             commands[i].refused = "unpacker error";
     }
+    for (size_t i = 0; i < n_commands; i++)
+        if (!commands[i].refused &&
+            git_ref_hidden (&far_config, "receive.hiderefs", commands[i].name))
+            commands[i].refused = strcmp (commands[i].new_id, GIT_NULL_ID)
+                ? "deny updating a hidden ref" : "deny deleting a hidden ref";
 
     /* What each change may do. A branch this repository has checked out
        is refused, and so is one that would lose commits. What the far end
        should be told beyond the refusal itself goes down the second
        side-band channel, which is where git puts its "remote:" lines. */
-    char aside[8192];
-    size_t aside_len = 0;
     char *head = NULL;
     bgit_symref_read (&repo, "HEAD", &head);
     /* A push that would lose commits is the pushing end's to refuse: git
        lets one through here unless it has been told not to. */
-    bgit_config far_config;
-    int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
     /* Do not silently bypass hooks or receive routing that this receiver
        cannot yet honor.  Refuse the push before any ref is updated. */
     char transaction_hook[8192];
@@ -24732,7 +24774,8 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     if (!status && wants_report) {
         unsigned char report[65000];
         size_t len = git_pkt_into (report, 0, sizeof report,
-                                   unpacked ? "unpack ok\n" : "unpack the pack is damaged\n");
+                                   unpacked ? "unpack ok\n" : too_big ? "unpack unpack-objects abnormal exit\n"
+                                   : "unpack the pack is damaged\n");
         for (size_t i = 0; i < n_commands; i++) {
             char line[4300];
             if (commands[i].refused)
