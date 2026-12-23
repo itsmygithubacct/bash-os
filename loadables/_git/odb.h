@@ -135,6 +135,7 @@ typedef struct {
     size_t n_packs;
     size_t last_pack;         /* the one that answered last */
     int packs_scanned;
+    uint64_t packs_stamp;     /* when their folders had last changed */
     bgit_loose_dir *listed;
     size_t n_listed, cap_listed;
     /* What commits say of themselves, kept by revision.c. */

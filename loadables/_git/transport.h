@@ -50,8 +50,8 @@ int bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
    objects as the files they are: by hard link, or as copies where a link
    cannot be made. ROOTS are what the new repository will name. Nothing is
    linked unless every file is whole and everything the roots reach is there.
-   Returns 1 when it is done, 0 when it is not to be done this way and INTO is
-   as it was, or -1 with git's message said. */
+   Returns 1 when it is done and everything is in INTO, 0 when it cannot be done
+   this way (INTO may hold some of it then), or -1 with git's message said. */
 int bgit_link_objects (bgit_odb *from, const char *into,
                        const char *const *roots, size_t n_roots);
 

@@ -69,6 +69,16 @@ bgit_put_read (struct bgit_put_work *work, struct bgit_put *put,
         memcpy (work->packing->failed, hex, 41);
         return -1;
     }
+    /* A pack that is damaged can give another object than the one asked for,
+       whole in itself. What it is called says so. */
+    char real[41];
+    if (bgit_write_object (NULL, bgit_type_name (type), *data, *len, 0,
+                           real) < 0 || strcmp (real, hex)) {
+        free (*data);
+        *data = NULL;
+        memcpy (work->packing->failed, hex, 41);
+        return -1;
+    }
     put->type = bgit_put_type (type);
     put->size = *len;
     return 0;
@@ -210,7 +220,7 @@ bgit_put_search (struct bgit_put_work *work, struct bgit_put_held *window,
            without end. A base far smaller than the object cannot get there,
            and is not tried. */
         size_t max = delta ? delta_len - 1
-                           : (put->size > 20 ? put->size / 2 - 20 : 0);
+                           : (put->size > 40 ? put->size / 2 - 20 : 0);
         max = max * (size_t) (BGIT_PACK_DEPTH - other->depth) / BGIT_PACK_DEPTH;
         if (!max) continue;
         if (other->size < put->size && put->size - other->size >= max) continue;

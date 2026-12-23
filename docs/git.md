@@ -643,7 +643,8 @@ file system allows it and as copies elsewhere. Before that every pack is held
 against its checksum, every loose object against its name, and everything the
 branches and tags reach has to be there; when something is not right the far
 end is asked over the protocol, which finds what can still be read or says
-what cannot. git itself does not look. A `file://` address and `--no-local`
+what cannot. What has arrived is looked at once more, since a `gc` over there
+can move objects meanwhile. git itself does not look. A `file://` address and `--no-local`
 always go over the protocol. A clone goes into a new folder or an empty one
 and nowhere else, and one that fails takes away what it began.
 

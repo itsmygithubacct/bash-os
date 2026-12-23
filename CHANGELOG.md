@@ -321,6 +321,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
 - `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
 - `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
+- `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
+- `git gc`, `repack`, `push` and `bundle create` compare an object read from a pack with its name before they pack it anew, so that a damaged pack cannot give wrong objects to a new one.
+- `git` finds objects that another `git gc` or `repack` moves into a new pack in the meantime.
+- `git fetch` from this git brings all tags when a tag is of another tag.
 - `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
 - `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
 - `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.

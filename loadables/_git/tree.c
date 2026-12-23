@@ -207,8 +207,9 @@ bgit_tree_next (bgit_tree_scan *scan)
     scan->name_len = (size_t) (nul - data) - pos;
     /* A tree entry is one component, never an index-style path. Validate
        before recursion or callbacks can use it on disk. */
-    if (!bgit_index_path_valid (scan->name) ||
-        memchr (scan->name, '/', scan->name_len)) {
+    if (!scan->any_name &&
+        (!bgit_index_path_valid (scan->name) ||
+         memchr (scan->name, '/', scan->name_len))) {
         builtin_error ("invalid tree entry name '%s'", scan->name);
         return -1;
     }

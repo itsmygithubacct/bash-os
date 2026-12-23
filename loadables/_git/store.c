@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -47,6 +48,7 @@ struct bgit_pack_file {
         uint32_t i;          /* the index entry */
     } *places;
     uint32_t n_places;
+    int unsound;             /* the index is not what it was written as */
 };
 
 static void *
@@ -98,11 +100,9 @@ bgit_odb_release (bgit_odb *odb)
    idx is not v2, or whose .pack is missing, is skipped: the object may still
    be loose or in another pack. */
 static void
-bgit_odb_scan_packs (bgit_odb *odb)
+bgit_odb_add_packs (bgit_odb *odb)
 {
-    if (odb->packs_scanned) return;
-    odb->packs_scanned = 1;
-    size_t cap = 0;
+    size_t cap = odb->n_packs, known = odb->n_packs;
     for (size_t d = 0; d < odb->n_object_dirs; d++) {
         char dir[4096];
         if (snprintf (dir, sizeof dir, "%s/pack", odb->object_dirs[d]) >=
@@ -123,6 +123,10 @@ bgit_odb_scan_packs (bgit_odb *odb)
                           (int) (strlen (idx_path) - 4), idx_path) >=
                 (int) sizeof pack_path)
                 continue;
+            size_t same = 0;
+            while (same < known && strcmp (odb->packs[same].pack_path, pack_path))
+                same++;
+            if (same < known) continue;
             struct stat st;
             if (stat (pack_path, &st) != 0 || !S_ISREG (st.st_mode))
                 continue;
@@ -152,6 +156,55 @@ bgit_odb_scan_packs (bgit_odb *odb)
         }
         closedir (handle);
     }
+}
+
+/* A number that changes when a pack comes or goes. 0 when it could miss that:
+   the time of a folder moves in steps of some thousandths of a second, and a
+   change so young can have another after it that looks the same. */
+static uint64_t
+bgit_odb_packs_stamp (const bgit_odb *odb)
+{
+    uint64_t stamp = 1;
+    struct timespec now;
+    if (clock_gettime (CLOCK_REALTIME, &now) < 0) return 0;
+    for (size_t d = 0; d < odb->n_object_dirs; d++) {
+        char dir[4096];
+        struct stat st;
+        if (snprintf (dir, sizeof dir, "%s/pack", odb->object_dirs[d]) >=
+                (int) sizeof dir || stat (dir, &st) < 0)
+            continue;
+        long long age = (long long) (now.tv_sec - st.st_mtim.tv_sec) *
+                        1000000000 + now.tv_nsec - st.st_mtim.tv_nsec;
+        if (age > -1000000000 && age < 20000000) return 0;
+        stamp = stamp * 31 + (uint64_t) st.st_ino;
+        stamp = stamp * 31 + (uint64_t) st.st_mtim.tv_sec;
+        stamp = stamp * 31 + (uint64_t) st.st_mtim.tv_nsec;
+    }
+    return stamp ? stamp : 1;
+}
+
+static void
+bgit_odb_scan_packs (bgit_odb *odb)
+{
+    if (odb->packs_scanned) return;
+    odb->packs_scanned = 1;
+    odb->packs_stamp = bgit_odb_packs_stamp (odb);
+    bgit_odb_add_packs (odb);
+}
+
+/* Something is not here. Another git may just have moved it into a new pack:
+   1 when there are packs that were not known yet. The others stay, and with
+   them every place in their memory. */
+static int
+bgit_odb_packs_again (bgit_odb *odb)
+{
+    size_t before = odb->n_packs;
+    uint64_t stamp = bgit_odb_packs_stamp (odb);
+    if (!odb->packs_scanned || (stamp && stamp == odb->packs_stamp))
+        return 0;
+    odb->packs_stamp = stamp;
+    bgit_odb_add_packs (odb);
+    return odb->n_packs > before;
 }
 
 static unsigned char *
@@ -374,7 +427,7 @@ bgit_odb_has (bgit_odb *odb, const char *sha)
             access (path, R_OK) == 0)
             return 1;
     }
-    return 0;
+    return bgit_odb_packs_again (odb) && bgit_odb_packed (odb, sha);
 }
 
 static int
@@ -385,13 +438,22 @@ bgit_pack_place_cmp (const void *a, const void *b)
 }
 
 /* Which place in a pack an object has, by its offset; -1 when none begins
-   there. The first question puts them all in order. */
+   there. The first question puts them all in order. An index that has changed
+   since it was written is not believed: it could give one object the bytes and
+   the checksum of another. */
 static long
 bgit_pack_place_of (struct bgit_pack_file *p, uint64_t off)
 {
+    if (p->unsound) return -1;
     if (!p->places) {
         uint32_t total = bgit_pack_be32 (p->idx + 8 + 255 * 4);
-        if ((p->idx_len - 1032) / 28 < total || !total) return -1;
+        unsigned char digest[20];
+        if (p->idx_len < 1072 || (p->idx_len - 1072) / 28 < total || !total ||
+            bgit_sha1 (p->idx, p->idx_len - 20, digest) < 0 ||
+            memcmp (digest, p->idx + p->idx_len - 20, 20)) {
+            p->unsound = 1;
+            return -1;
+        }
         p->places = malloc (total * sizeof *p->places);
         if (!p->places) return -1;
         p->n_places = total;
@@ -399,6 +461,9 @@ bgit_pack_place_of (struct bgit_pack_file *p, uint64_t off)
             p->places[i] = (struct bgit_pack_place)
                 { bgit_pack_offset_at (p->idx, p->idx_len, i), i };
         qsort (p->places, total, sizeof *p->places, bgit_pack_place_cmp);
+        for (uint32_t i = 1; i < total; i++)
+            if (p->places[i].off == p->places[i - 1].off) p->unsound = 1;
+        if (p->unsound) return -1;
     }
     size_t low = 0, high = p->n_places;
     while (low < high) {
@@ -580,6 +645,8 @@ bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
     else if (bgit_odb_resolve (odb, name, sha) < 0) return -1;
     int rc = bgit_odb_read_packed (odb, sha, type, data, len, &bad);
     if (rc) rc = bgit_odb_read_loose (odb, sha, type, data, len);
+    if (rc > 0 && bgit_odb_packs_again (odb))
+        rc = bgit_odb_read_packed (odb, sha, type, data, len, &bad);
     if (rc <= 0) return rc;
     if (odb->quiet) return -1;
     if (bad) builtin_error ("cannot read %s from %s", sha, bad);

@@ -18003,7 +18003,8 @@ git_cmd_bundle (git_context *ctx, WORD_LIST *args)
             for (size_t i = 0; i < n && !rc; i++)
                 GIT_BUNDLE_ADD (tips, names, n_tips, refs[i].sha, refs[i].name);
             bgit_refs_free (refs, n);
-        }
+        } else
+            rc = git_fatal ("cannot list the refs");
         char head[41];
         if (!rc && bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) == 0 &&
             bgit_all_hex (head))
@@ -20892,6 +20893,13 @@ git_pack_waiting_at (struct git_pack_waiting *table, size_t mask,
     return &table[slot];
 }
 
+/* The objects in hand at one time while a pack is settled. A pack can have
+   chains of thousands of deltas on an object of any size; past this much, what
+   leans on an object is left, and built anew from the bottom of its chain when
+   the rest is done. */
+#define GIT_PACK_IN_HAND ((size_t) 256 * 1024 * 1024)
+static size_t git_pack_in_hand;
+
 /* Name one object, write it out, and settle everything that leans on it
    while it is still in hand — which is what makes this linear: an object
    is built once, however many deltas stand on it. */
@@ -20909,7 +20917,9 @@ git_pack_settle (const unsigned char *pack, size_t plen,
     bgit_hex_to_sha (hex, entries[at].sha);
     entries[at].real_type = type;
     entries[at].resolved = 1;
-    if (depth >= BGIT_PACK_MAX_DELTA_DEPTH) return 0;
+    if (depth >= BGIT_PACK_MAX_DELTA_DEPTH ||
+        (depth && git_pack_in_hand + len > GIT_PACK_IN_HAND))
+        return 0;
 
     size_t lists[2] = { first[at], 0 };
     if (mask) {
@@ -20934,9 +20944,11 @@ git_pack_settle (const unsigned char *pack, size_t plen,
                                             &applied, &applied_len);
             free (delta);
             if (rc < 0) return -1;
+            git_pack_in_hand += len;
             rc = git_pack_settle (pack, plen, entries, n, child - 1, type,
                                   applied, applied_len, first, sibling, table,
                                   mask, depth + 1);
+            git_pack_in_hand -= len;
             free (applied);
             if (rc < 0) return -1;
         }
@@ -20966,6 +20978,8 @@ git_pack_resolve (const unsigned char *pack, size_t plen,
         free (first); free (sibling); free (table);
         return -1;
     }
+
+    git_pack_in_hand = 0;        /* the last time may have been cut short */
 
     /* Every delta hung under the object it leans on, by position for the
        kind that names an offset and by id for the kind that names one. */
@@ -23167,19 +23181,29 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
                 int is_new = 0;
                 if (git_peel_fully (odb, tags[i].sha, peeled) != 0 ||
                     bgit_hex_to_sha (peeled, sha) < 0 ||
-                    bgit_idset_find (&going, sha) < 0 ||
-                    bgit_hex_to_sha (tags[i].sha, sha) < 0)
+                    bgit_idset_find (&going, sha) < 0)
                     continue;
-                if (bgit_idset_add (&going, sha, &is_new) < 0) break;
-                if (!is_new) continue;         /* asked for by itself */
-                char (*grown)[41] = realloc (send, (n_send + 1) * sizeof *grown);
-                if (!grown) break;
-                send = grown;
-                uint32_t *more = realloc (names, (n_send + 1) * sizeof *more);
-                if (!more) break;
-                names = more;
-                memcpy (send[n_send], tags[i].sha, 41);
-                names[n_send++] = 0;
+                /* A tag may be of another tag, which goes with it. */
+                char at[41], next[41];
+                memcpy (at, tags[i].sha, 41);
+                while (!status && strcmp (at, peeled)) {
+                    char (*grown)[41] = NULL;
+                    uint32_t *more = NULL;
+                    if (bgit_hex_to_sha (at, sha) < 0 ||
+                        bgit_idset_add (&going, sha, &is_new) < 0 ||
+                        bgit_peel_to_type (odb, at, BGIT_UNKNOWN, next) < 0)
+                        status = -1;
+                    if (!status && is_new) {   /* else asked for by itself */
+                        grown = realloc (send, (n_send + 1) * sizeof *grown);
+                        if (grown) send = grown;
+                        more = realloc (names, (n_send + 1) * sizeof *more);
+                        if (more) names = more;
+                        if (!grown || !more) { status = -1; break; }
+                        memcpy (send[n_send], at, 41);
+                        names[n_send++] = 0;
+                    }
+                    memcpy (at, next, 41);
+                }
             }
             bgit_refs_free (tags, n_tags);
         }
@@ -25755,6 +25779,28 @@ git_clone_source (const char *path, char *out, size_t outsz)
     return snprintf (out, outsz, "%s%s%s", here, *path == '/' ? "" : "/", path) >= (int) outsz ? -1 : 0;
 }
 
+/* The files and the index of a new clone, whose HEAD is at COMMIT; REF is the
+   branch, or NULL. */
+static int
+git_clone_checkout (git_context *ctx, const char *ref, const char *commit,
+                    const char *message)
+{
+    struct git_state state;
+    char tree[41];
+    int status = 0;
+    *git_clone_at.path = '\0';
+    if (git_state_load (ctx, &state) < 0) return git_clone_unchecked ();
+    git_convert_goal (ctx, ref, commit);
+    if (bgit_commit_tree (&ctx->odb, commit, tree) < 0 ||
+        bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state.index,
+                            &state.n_index) < 0 ||
+        git_index_store (ctx, state.index, state.n_index) < 0)
+        status = git_clone_unchecked ();
+    bgit_reflog_append (&ctx->repo, "HEAD", NULL, commit, message);
+    git_state_release (&state);
+    return status;
+}
+
 static int
 git_clone_run (git_context *ctx, WORD_LIST *args)
 {
@@ -25982,11 +26028,17 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 
     /* Everything those refs reach, asked for over the connection. A
        clone has nothing yet, so it tells the far end of no haves. */
-    const char **roots = calloc (n_heads + n_tags + 1, sizeof *roots);
+    const char **roots = calloc (n_heads + n_tags + 2, sizeof *roots);
     if (!status && !roots) status = GIT_EXIT_FATAL;
     size_t n_roots = 0;
     for (size_t i = 0; !status && i < n_heads; i++) roots[n_roots++] = heads[i].id;
     for (size_t i = 0; !status && i < n_tags; i++) roots[n_roots++] = tags[i].sha;
+    /* And what its HEAD is at, when that is on no branch. */
+    for (size_t i = 0; !status && i < n_refs; i++) {
+        if (strcmp (refs[i].name, "HEAD") || refs[i].symref) continue;
+        roots[n_roots++] = refs[i].id;
+        break;
+    }
     /* A folder on this machine has them as files already, which are taken as
        they are when they are sound. When something is wrong with them the
        far end is asked, and finds what it can read or says what it cannot. */
@@ -26126,25 +26178,19 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
                 status = GIT_EXIT_FATAL;
             if (!status && bgit_symref_write (&ctx->repo, "HEAD", local, NULL) < 0)
                 status = GIT_EXIT_FATAL;
-            if (!status && !bare && !no_checkout) {
-                /* The working tree and index follow. */
-                struct git_state state;
-                *git_clone_at.path = '\0';
-                if (git_state_load (ctx, &state) < 0) status = git_clone_unchecked ();
-                else {
-                    char tree[41];
-                    git_convert_goal (ctx, local, head_id);
-                    if (bgit_commit_tree (&ctx->odb, head_id, tree) < 0 ||
-                        bgit_checkout_tree (&ctx->repo, &ctx->odb, tree,
-                                            &state.index, &state.n_index) < 0 ||
-                        git_index_store (ctx, state.index, state.n_index) < 0)
-                        status = git_clone_unchecked ();
-                    bgit_reflog_append (&ctx->repo, "HEAD", NULL, head_id,
-                                        message);
-                    git_state_release (&state);
-                }
-            }
+            if (!status && !bare && !no_checkout)
+                status = git_clone_checkout (ctx, local, head_id, message);
         }
+    }
+    int detached = !status && !head_ref && *head_id;
+    if (detached) {
+        struct git_state none;
+        memset (&none, 0, sizeof none);
+        if (git_head_detach (ctx, &none, head_id,
+                             !bare && no_checkout ? message : NULL) < 0)
+            status = GIT_EXIT_FATAL;
+        else if (!bare && !no_checkout)
+            status = git_clone_checkout (ctx, NULL, head_id, message);
     }
     if (!status && *unborn) {
         const char *branch = unborn + 11;
@@ -26164,6 +26210,9 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
     if (!status && !quiet && by_path) fprintf (stderr, "done.\n");
+    if (!status && detached && !quiet && !bare && !no_checkout &&
+        bgit_config_bool (&ctx->cfg, "advice.detachedHead", 1))
+        git_detached_advice (head_id);
     if (!status && *unborn && !bare && !no_checkout && have_refs)
         fprintf (stderr, "warning: remote HEAD refers to nonexistent ref, "
                          "unable to checkout\n");

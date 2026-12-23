@@ -63,13 +63,17 @@ struct bgit_reach {
     size_t n_wanted;             /* of those waiting, still to be sent */
     bgit_idset ends;             /* commits a shallow history ends with */
     char *missing;               /* where to name what is not here, or NULL */
+    int said;                    /* what is wrong has been said */
     size_t *again;               /* commits found late to be left out */
     size_t n_again, cap_again;
     char (*ids)[41];
     uint32_t *names;
     size_t n, cap;
-    char path[4096];
+    char path[4096];             /* as much of it as there is room for */
 };
+
+/* How deep folders may stand in each other. */
+#define BGIT_REACH_DEPTH 4096
 
 /* Something wanted is not here. When the caller asked for its name the walk
    goes on; otherwise KIND of object is said to be bad, and it ends. */
@@ -86,7 +90,32 @@ bgit_reach_missing (struct bgit_reach *walk, const unsigned char id[20],
     fflush (stdout);
     fprintf (stderr, "error: Could not read %s\nfatal: bad %s %s\n", hex,
              kind, hex);
+    walk->said = 1;
     return -1;
+}
+
+/* An object read by a walk on the far end's side. What is wrong there would
+   not be noticed later: it would only leave something out. So its name is
+   compared. */
+static int
+bgit_reach_true (const char *hex, enum bgit_type type,
+                 const unsigned char *data, size_t len)
+{
+    char real[41];
+    return bgit_write_object (NULL, bgit_type_name (type), data, len, 0,
+                              real) == 0 && !strcmp (real, hex);
+}
+
+static int
+bgit_reach_true_commit (bgit_odb *odb, const char *hex)
+{
+    enum bgit_type type;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    if (bgit_odb_read (odb, hex, &type, &data, &len) < 0) return 0;
+    int is = type == BGIT_COMMIT && bgit_reach_true (hex, type, data, len);
+    free (data);
+    return is;
 }
 
 static int
@@ -163,7 +192,12 @@ bgit_reach_commit (struct bgit_reach *walk, const unsigned char id[20],
     unsigned char *marks = &walk->commits.marks[which];
     if (is_new) {
         const bgit_commit_facts *facts = bgit_commit_get (walk->odb, id);
+        char hex[41];
+        bgit_sha_to_hex (id, hex);
         *marks = (unsigned char) mark;
+        if (facts && mark != BGIT_REACH_WANTED &&
+            !bgit_reach_true_commit (walk->odb, hex))
+            facts = NULL;
         if (!facts) {
             *marks = BGIT_REACH_LEFT_OUT | BGIT_REACH_TAKEN;
             return mark == BGIT_REACH_WANTED
@@ -211,15 +245,17 @@ bgit_reach_parents (struct bgit_reach *walk, size_t which)
 }
 
 /* Everything in a tree. With OUT it is named; without, it is remembered as
-   something the far end has. AT is how much of the path is in place. */
+   something the far end has. AT is how much of the path is in place, DEPTH how
+   many trees this one stands in. */
 static int
 bgit_reach_tree (struct bgit_reach *walk, const unsigned char id[20],
-                 size_t at, int out)
+                 size_t at, int depth, int out)
 {
     int is_new;
     long which = bgit_idset_add (&walk->things, id, &is_new);
     if (which < 0) return -1;
     if (!is_new) return 0;
+    if (depth > BGIT_REACH_DEPTH) return -1;
     walk->path[at] = '\0';
     if (out && bgit_reach_out (walk, id, bgit_name_hash (walk->path)) < 0)
         return -1;
@@ -230,22 +266,28 @@ bgit_reach_tree (struct bgit_reach *walk, const unsigned char id[20],
     memset (&scan, 0, sizeof scan);
     bgit_sha_to_hex (id, hex);
     if (bgit_odb_read (walk->odb, hex, &type, &data, &scan.len) < 0 ||
-        type != BGIT_TREE) {
+        type != BGIT_TREE ||
+        (!out && !bgit_reach_true (hex, type, data, scan.len))) {
         free (data);
         return out ? bgit_reach_missing (walk, id, "tree object") : 0;
     }
     scan.data = data;
-    if (at) walk->path[at++] = '/';
+    scan.any_name = 1;           /* nothing is written under these names */
+    if (at && at + 1 < sizeof walk->path) walk->path[at++] = '/';
     int rc = 0, got = 0;
     while (!rc && (got = bgit_tree_next (&scan)) == 1) {
-        if (scan.mode == 0160000) continue;    /* another repository's */
-        if (scan.name_len + 2 > sizeof walk->path - at) { rc = -1; break; }
-        memcpy (walk->path + at, scan.name, scan.name_len);
-        if (scan.is_dir)
-            rc = bgit_reach_tree (walk, scan.sha, at + scan.name_len, out);
+        /* The kind is what counts of a mode; some old trees have odd rights
+           beside it, which git takes. */
+        uint32_t kind = scan.mode & 0170000;
+        if (kind == 0160000) continue;         /* another repository's */
+        size_t room = sizeof walk->path - 1 - at;
+        size_t take = scan.name_len < room ? scan.name_len : room;
+        memcpy (walk->path + at, scan.name, take);
+        if (kind == 0040000)
+            rc = bgit_reach_tree (walk, scan.sha, at + take, depth + 1, out);
         else {
             if (bgit_idset_add (&walk->things, scan.sha, &is_new) < 0) rc = -1;
-            walk->path[at + scan.name_len] = '\0';
+            walk->path[at + take] = '\0';
             /* A caller that asks for what is missing hears of files too; for
                the others whoever reads them does. */
             if (!rc && is_new && out && walk->missing) {
@@ -287,7 +329,7 @@ bgit_reach_start (struct bgit_reach *walk, const char *start, int mark,
         }
         if (type == BGIT_COMMIT) return bgit_reach_commit (walk, id, mark);
         if (type != BGIT_TAG && out && !late) return 0;
-        if (type == BGIT_TREE) return bgit_reach_tree (walk, id, 0, out);
+        if (type == BGIT_TREE) return bgit_reach_tree (walk, id, 0, 0, out);
         if (bgit_idset_add (&walk->things, id, &is_new) < 0 ||
             (is_new && out && bgit_reach_out (walk, id, 0) < 0))
             return -1;
@@ -295,7 +337,9 @@ bgit_reach_start (struct bgit_reach *walk, const char *start, int mark,
         enum bgit_type read_type;
         unsigned char *data = NULL;
         size_t len = 0;
-        if (bgit_odb_read (walk->odb, hex, &read_type, &data, &len) < 0) {
+        if (bgit_odb_read (walk->odb, hex, &read_type, &data, &len) < 0 ||
+            (!out && !bgit_reach_true (hex, read_type, data, len))) {
+            free (data);
             return out ? bgit_reach_missing (walk, id, "object") : 0;
         }
         int on = len >= 47 && !memcmp (data, "object ", 7);
@@ -330,6 +374,10 @@ bgit_reach_ends (struct bgit_reach *walk)
     fclose (file);
     return rc;
 }
+/* How many commits of the far end are looked at after the last one that is
+   wanted. Dates can be wrong: a commit with an old one, whose turn comes late,
+   may turn out to have all of what was taken for wanted. */
+#define BGIT_REACH_MORE 64
 
 int
 bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
@@ -354,9 +402,10 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
     for (size_t i = 0; !rc && i < n_roots; i++)
         rc = bgit_reach_start (walk, roots[i], BGIT_REACH_WANTED, 0);
 
-    /* Newest first, and only as long as one that is wanted waits: from there
-       on both histories are the far end's. */
-    while (!rc && walk->n_heap && walk->n_wanted) {
+    /* Newest first, and only as long as one that is wanted waits, and a few
+       more: from there on both histories are the far end's. */
+    int more = BGIT_REACH_MORE;
+    while (!rc && walk->n_heap && (walk->n_wanted || more-- > 0)) {
         size_t which = bgit_reach_newest (walk);
         unsigned char *marks = &walk->commits.marks[which];
         *marks |= BGIT_REACH_TAKEN;
@@ -393,7 +442,7 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
             if (!facts || !facts->has_tree) continue;
             unsigned char tree[20];
             memcpy (tree, facts->tree, 20);
-            rc = bgit_reach_tree (walk, tree, 0, 0);
+            rc = bgit_reach_tree (walk, tree, 0, 0, 0);
         }
     }
 
@@ -413,7 +462,7 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
             continue;
         }
         memcpy (tree, facts->tree, 20);
-        rc = bgit_reach_tree (walk, tree, 0, 1);
+        rc = bgit_reach_tree (walk, tree, 0, 0, 1);
     }
     for (size_t i = 0; !rc && i < n_roots; i++)
         rc = bgit_reach_start (walk, roots[i], BGIT_REACH_WANTED, 1);
@@ -428,6 +477,10 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
         } else {
             free (walk->ids);
             free (walk->names);
+            if (!walk->said) {
+                fflush (stdout);
+                fprintf (stderr, "fatal: cannot list what is to be sent\n");
+            }
         }
         bgit_idset_release (&walk->commits);
         bgit_idset_release (&walk->things);
@@ -452,11 +505,12 @@ bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
     return !*missing;
 }
 
-/* One file of a store into another. */
+/* One file of a store into another. 1 is a file that is no longer there. */
 static int
 bgit_link_file (const char *from, const char *to)
 {
     if (link (from, to) == 0 || errno == EEXIST) return 0;
+    if (access (from, F_OK) < 0 && errno == ENOENT) return 1;
     /* Another file system, or a file whose owner is somebody else. */
     int in = open (from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), rc = -1;
     int out = in < 0 ? -1 : open (to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
@@ -489,14 +543,16 @@ bgit_link_file (const char *from, const char *to)
     return rc;
 }
 
-/* Whether a name in the pack directory is part of a pack to be taken. */
+/* Whether a name in the pack directory is part of a pack to be taken. Most are
+   called pack-<checksum>, but git reads one of any name. */
 static int
 bgit_link_wants (const char *name)
 {
     static const char *const ends[] = { ".pack", ".idx", ".rev", ".keep",
                                         ".bitmap", ".promisor", ".mtimes" };
     const char *dot = strrchr (name, '.');
-    if (strncmp (name, "pack-", 5) || !dot) return 0;
+    if (!dot || dot == name || *name == '.' || !strncmp (name, "tmp_", 4))
+        return 0;
     for (size_t i = 0; i < sizeof ends / sizeof *ends; i++)
         if (!strcmp (dot, ends[i])) return 1;
     return 0;
@@ -504,7 +560,8 @@ bgit_link_wants (const char *name)
 
 /* Go through one directory of a store, objects/xx or objects/pack. Without
    INTO its files are looked at: 1 when all are what they should be, 0 when one
-   is not. With INTO they are put there. -1 is a failure. */
+   is not. With INTO they are put there; 0 is then for one that has gone in the
+   meantime. -1 is a failure. */
 static int
 bgit_link_directory (const char *objects, const char *name, const char *into)
 {
@@ -528,9 +585,11 @@ bgit_link_directory (const char *objects, const char *name, const char *into)
         if (snprintf (path, sizeof path, "%s/%s/%s", objects, name, file) >=
             (int) sizeof path) { rc = into ? -1 : 0; break; }
         if (into) {
-            if (snprintf (to, sizeof to, "%s/%s/%s", into, name, file) >=
-                (int) sizeof to || bgit_link_file (path, to) < 0)
-                rc = -1;
+            int put = -1;
+            if (snprintf (to, sizeof to, "%s/%s/%s", into, name, file) <
+                (int) sizeof to)
+                put = bgit_link_file (path, to);
+            if (put) rc = put < 0 ? -1 : 0;
             continue;
         }
         if (lstat (path, &st) < 0 || !S_ISREG (st.st_mode)) { rc = 0; break; }
@@ -580,8 +639,23 @@ bgit_link_objects (bgit_odb *from, const char *into, const char *const *roots,
                                 &n, NULL) < 0)
         return -1;
     for (size_t i = 0; rc == 1 && i < n; i++) rc = bgit_odb_has (from, ids[i]);
-    free (ids);
     for (size_t i = 0; rc == 1 && i < from->n_object_dirs; i++)
         rc = bgit_link_store (from->object_dirs[i], into);
+    /* A gc over there can have moved things while they were being linked, out
+       of a folder not read yet into one that was. So what came is looked at. */
+    if (rc == 1) {
+        bgit_odb here;
+        char *dir = strdup (into);
+        memset (&here, 0, sizeof here);
+        here.object_dirs = dir ? &dir : NULL;
+        here.n_object_dirs = dir ? 1 : 0;
+        here.quiet = 1;
+        for (size_t i = 0; rc == 1 && i < n; i++) rc = bgit_odb_has (&here, ids[i]);
+        here.object_dirs = NULL;
+        here.n_object_dirs = 0;
+        bgit_odb_release (&here);
+        free (dir);
+    }
+    free (ids);
     return rc;
 }

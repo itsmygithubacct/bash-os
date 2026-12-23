@@ -40,6 +40,8 @@ typedef int (*bgit_tree_fn) (void *ctx, const char *mode, const char *type,
 typedef struct {
     const unsigned char *data;
     size_t len, pos;
+    int any_name;                /* set by a caller that only wants the ids:
+                                    names no path may have are taken too */
     const char *mode_text;       /* as stored, up to the space after it */
     size_t mode_len;
     uint32_t mode;
@@ -50,7 +52,7 @@ typedef struct {
 } bgit_tree_scan;
 
 /* The next entry: 1 when there is one, 0 at the end, -1 when the tree is
-   damaged or holds a name no path may have. */
+   damaged or holds a name no path may have (but see ANY_NAME). */
 int bgit_tree_next (bgit_tree_scan *scan);
 
 /* The entry PATH names below a tree, one step at a time and reading only the
