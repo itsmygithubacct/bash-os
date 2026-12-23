@@ -77,8 +77,55 @@ git_autostash_begin (git_context *ctx, struct git_state *state, const char *file
     return rc ? -1 : 1;
 }
 
+/* Do the files hold the changes of ENTRY already? After a kill they may. Only yes
+   when each of them is as it was put aside. With LOOSE a file only has to be there
+   when the changes have one, whatever is in it. */
+static int
+git_autostash_there (git_context *ctx, const struct git_stash_entry *entry, int loose)
+{
+    struct git_state now;
+    bgit_index_entry *head = NULL;
+    bgit_diff_entry *changes = NULL;
+    size_t n = 0, n_head = 0;
+    char base[41];
+    if (!entry->commit.n_parents || git_state_load (ctx, &now) < 0) return 0;
+    int there = now.have_head && bgit_commit_tree (&ctx->odb, entry->commit.parents[0], base) == 0 &&
+                bgit_diff_trees (&ctx->odb, base, entry->commit.tree, &changes, &n) == 0 && n &&
+                bgit_read_tree (&ctx->odb, now.head_tree, &head, &n_head) == 0;
+    for (size_t i = 0; there && i < n; i++) {
+        char full[4096], id[41] = "";
+        struct stat st;
+        const bgit_index_entry *held = git_index_lookup (head, n_head, changes[i].path);
+        bgit_index_entry want;
+        memset (&want, 0, sizeof want);
+        if (held) bgit_sha_to_hex (held->sha, id);
+        int fits = snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, changes[i].path) <
+                   (int) sizeof full;
+        if (loose) {
+            there = changes[i].status == 'D' || changes[i].new_mode == 0160000 || !fits ||
+                    lstat (full, &st) == 0;
+            continue;
+        }
+        there = !fits ? 0 : held ? !strcmp (id, changes[i].old_sha)
+                                              : changes[i].status == 'A';
+        if (!there) break;
+        if (changes[i].status == 'D') {
+            there = lstat (full, &st) < 0 && errno == ENOENT;
+            continue;
+        }
+        want.path = changes[i].path;
+        want.mode = changes[i].new_mode;
+        there = bgit_hex_to_sha (changes[i].new_sha, want.sha) == 0 && lstat (full, &st) == 0 &&
+                bgit_worktree_matches (&ctx->odb, full, &want, &st);
+    }
+    if (head) bgit_index_free_entries (head, n_head);
+    bgit_diff_free (changes, n);
+    git_state_release (&now);
+    return there;
+}
+
 /* Put back what FILE names, or with APPLY 0, and when it does not fit, leave it
-   in the list of stashes. */
+   in the list of stashes. With APPLY 2 the state of the rebase stays for now. */
 static void
 git_autostash_end (git_context *ctx, const char *file, int apply)
 {
@@ -87,7 +134,13 @@ git_autostash_end (git_context *ctx, const char *file, int apply)
     FILE *in = fopen (path, "re");
     if (!in) return;
     int known = fscanf (in, "%40[0-9a-f]", id) == 1 && strlen (id) == 40;
+    /* Ended before it was written: nothing was taken away yet. */
+    int none = !known && !ferror (in) && fseek (in, 0, SEEK_END) == 0 && ftell (in) == 0;
     fclose (in);
+    if (none) {
+        unlink (path);
+        return;
+    }
     if (!known) {
         fflush (stdout);
         fprintf (stderr, "error: cannot read which changes were put aside in '%s'\n", path);
@@ -99,7 +152,8 @@ git_autostash_end (git_context *ctx, const char *file, int apply)
     if (apply && git_stash_find (ctx, id, &entry) == 0) {
         struct git_hush hush;
         git_hush_begin (&hush);
-        back = git_stash_apply (ctx, &entry, 0, 1) == 0;
+        back = git_autostash_there (ctx, &entry, 0) ||
+               (git_stash_apply (ctx, &entry, 0, 1) == 0 && git_autostash_there (ctx, &entry, 1));
         git_hush_end (&hush);
         git_commit_release (&entry.commit);
     }
@@ -113,11 +167,12 @@ git_autostash_end (git_context *ctx, const char *file, int apply)
                          "You can run \"git stash pop\" or \"git stash drop\" at any time.\n",
                  apply ? "Applying autostash resulted in conflicts."
                        : "Autostash exists; creating a new stash entry.");
-    unlink (path);
-    if (strchr (file, '/')) {
-        *strrchr (path, '/') = '\0';
-        rmdir (path);
+    if (!strchr (file, '/')) {
+        unlink (path);
+        return;
     }
+    git_autostash_over = 1;
+    if (apply != 2) git_rebase_clear (ctx);
 }
 
 #endif /* BASH_OS_GIT_AUTOSTASH_H */
