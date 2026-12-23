@@ -5,11 +5,14 @@
 #define BASHOS_IP_MORE_H
 
 #include <endian.h>
+#include <linux/bpf.h>
 #include <grp.h>
 #include <linux/fib_rules.h>
 #include <linux/neighbour.h>
 #include <linux/netconf.h>
 #include <pwd.h>
+#include <sys/syscall.h>
+static int iu_save_rules (void), iu_restore_rules (void);     /* ip-dump.h */
 #include <sys/time.h>
 
 static const char *
@@ -794,6 +797,8 @@ static const char im_rule_usage[] =
     "Usage: ip rule { add | del } SELECTOR ACTION\n"
     "       ip rule flush [ protocol PROTO ]\n"
     "       ip rule [ list [ SELECTOR ] ]\n"
+    "       ip rule save > FILE\n"
+    "       ip rule restore < FILE\n"
     "SELECTOR := [ not ] [ from PREFIX ] [ to PREFIX ] [ tos TOS ] [ fwmark FWMARK[/MASK] ]\n"
     "       [ iif DEVICE ] [ oif DEVICE ] [ pref NUMBER ] [ l3mdev ] [ uidrange NUMBER-NUMBER ]\n"
     "       [ ipproto PROTOCOL ] [ sport { NUMBER | NUMBER-NUMBER } ]\n"
@@ -817,8 +822,10 @@ im_rules (void)
         return im_list_rules (1);
     if (ip_is (word, "help"))
         return -2;
-    if (ip_is (word, "save") || ip_is (word, "restore"))
-        ip_fail (1, "ip rule: %s is not supported here.", word);
+    if (ip_is (word, "save"))
+        return iu_save_rules ();
+    if (ip_is (word, "restore"))
+        return iu_restore_rules ();
     ip_fail (255, "Command \"%s\" is unknown, try \"ip rule help\".", word);
 }
 
@@ -1206,20 +1213,42 @@ im_tuntap (void)
 
 /* ---- vrf ---- */
 
+static int
+im_same_netns (const char *name, void *data)
+{
+    struct in_search *s = data;
+    struct stat st;
+    if (stat (in_path (name), &st) < 0 || st.st_dev != s->st.st_dev || st.st_ino != s->st.st_ino)
+        return 0;
+    s->name = name;
+    return 1;
+}
+
+/* What stands before the name of a VRF in the control groups of the network
+   namespace of the process PID: "/vrf/", or "/NAME-ns/vrf/" in one with a name. */
+static const char *
+im_vrf_mark (const char *pid)
+{
+    struct in_search s = { .all = 0 };
+    if (stat (ip_text ("/proc/%s/ns/net", pid), &s.st) == 0)
+        in_each (im_same_netns, &s);
+    return s.name ? ip_text ("/%s-ns/vrf/", s.name) : "/vrf/";
+}
+
 /* The VRF that the process PID is in, by the name of its control group. */
 static const char *
 im_vrf_of (const char *pid)
 {
     char line[4096];
-    const char *name = NULL;
+    const char *name = NULL, *mark = im_vrf_mark (pid);
     FILE *f = fopen (ip_text ("/proc/%s/cgroup", pid), "re");
     if (!f)
         return NULL;
     while (!name && fgets (line, sizeof line, f)) {
-        char *at = strstr (line, "::/") ? strstr (line, "/vrf/") : NULL;
+        char *at = strstr (line, "::/") ? strstr (line, mark) : NULL;
         if (at) {
             at[strcspn (at, "\n")] = '\0';
-            name = ip_copy (at + 5);
+            name = ip_copy (at + strlen (mark));
         }
     }
     fclose (f);
@@ -1260,8 +1289,131 @@ im_list_vrfs (const char *only)
     return 0;
 }
 
+/* Make PATH and what is missing on the way to it. */
+static int
+im_make_path (const char *path)
+{
+    char *copy = ip_copy (path);
+    for (char *s = copy + 1; (s = strchr (s, '/')); *s++ = '/') {
+        *s = '\0';
+        if (mkdir (copy, 0755) < 0 && errno != EEXIST && access (copy, F_OK))
+            return -1;
+    }
+    return mkdir (copy, 0755) < 0 && errno != EEXIST ? -1 : 0;
+}
+
+/* Go into the control group of the VRF NAME, whose sockets belong to the
+   device INDEX; 0 is the group outside of all. 0, or -1 after a message. */
+static int
+im_vrf_enter (const char *name, unsigned index)
+{
+    char line[8192], type[64], at[4097], *mount_at = NULL, *own = NULL;
+    FILE *f = fopen ("/proc/mounts", "re");
+    while (f && !mount_at && fgets (line, sizeof line, f))
+        if (sscanf (line, "%*s %4096s %63s", at, type) == 2 && !strcmp (type, "cgroup2")) {
+            char *to = mount_at = ip_copy (at);
+            /* Spaces and such stand there as octal numbers. */
+            for (const char *s = at; *s; s++)
+                if (*s == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] && s[3])
+                    *to++ = (char) ((s[1] - '0') << 6 | (s[2] - '0') << 3 | (s[3] - '0')), s += 3;
+                else
+                    *to++ = *s;
+            *to = '\0';
+        }
+    if (f)
+        fclose (f);
+    if (!mount_at) {
+        mount_at = ip_copy ("/var/run/cgroup2");
+        if (im_make_path (mount_at) < 0 || mount ("none", mount_at, "cgroup2", 0, NULL) < 0) {
+            fprintf (stderr, "Failed to mount cgroup2: %s\n", strerror (errno));
+            return -1;
+        }
+    }
+    f = fopen ("/proc/self/cgroup", "re");
+    while (f && !own && fgets (line, sizeof line, f))
+        if (!strncmp (line, "0::", 3)) {
+            line[strcspn (line, "\n")] = '\0';
+            own = ip_copy (line + 3);
+        }
+    if (f)
+        fclose (f);
+    if (!own) {
+        fputs ("Failed to find the control group of this process\n", stderr);
+        return -1;
+    }
+    /* Beside the group of a VRF that this process may be in already. */
+    char *mark = ip_copy (im_vrf_mark ("self")), *cut;
+    if ((cut = strstr (own, "/vrf/")))
+        *cut = '\0';
+    size_t n = strlen (own), m = strlen (mark) - 1;
+    mark[m] = '\0';                     /* "/vrf" */
+    if (n >= 4 && !strcmp (own + n - 4, "/vrf"))
+        own[n -= 4] = '\0';
+    if (n >= m - 4 && !strncmp (own + n - (m - 4), mark, m - 4))
+        own[n -= m - 4] = '\0';
+    if (n && own[n - 1] == '/')
+        own[n - 1] = '\0';
+    const char *path = ip_text ("%s%s%s%s", mount_at, own, mark, index ? ip_text ("/%s", name) : "");
+    if (im_make_path (path) < 0) {
+        fprintf (stderr, "Failed to make the control group %s: %s\n", path, strerror (errno));
+        return -1;
+    }
+    if (index) {
+        /* A program for every new socket of the group: it writes the number of
+           the device into the first member of the socket, and allows it. */
+        struct bpf_insn code[] = {
+            { .code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = BPF_REG_2, .imm = (int) index },
+            { .code = BPF_STX | BPF_MEM | BPF_W, .dst_reg = BPF_REG_1, .src_reg = BPF_REG_2, .off = offsetof (struct bpf_sock, bound_dev_if) },
+            { .code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = BPF_REG_0, .imm = 1 },
+            { .code = BPF_JMP | BPF_EXIT } };
+        union bpf_attr a;
+        int group = open (path, O_RDONLY | O_DIRECTORY | O_CLOEXEC), program, rc;
+        if (group < 0) {
+            fprintf (stderr, "Failed to open cgroup path: '%s'\n", strerror (errno));
+            return -1;
+        }
+        memset (&a, 0, sizeof a);
+        a.prog_type = BPF_PROG_TYPE_CGROUP_SOCK;
+        a.insns = (uint64_t) (uintptr_t) code;
+        a.insn_cnt = sizeof code / sizeof *code;
+        a.license = (uint64_t) (uintptr_t) "Dual MIT/GPL";
+        a.expected_attach_type = BPF_CGROUP_INET_SOCK_CREATE;
+        program = (int) syscall (SYS_bpf, BPF_PROG_LOAD, &a, sizeof a);
+        if (program < 0) {
+            fprintf (stderr, "Failed to load BPF prog: '%s'\n", strerror (errno));
+            close (group);
+            return -1;
+        }
+        memset (&a, 0, sizeof a);
+        a.target_fd = (uint32_t) group;
+        a.attach_bpf_fd = (uint32_t) program;
+        a.attach_type = BPF_CGROUP_INET_SOCK_CREATE;
+        rc = (int) syscall (SYS_bpf, BPF_PROG_ATTACH, &a, sizeof a);
+        int why = errno;
+        close (group);
+        close (program);
+        if (rc < 0) {
+            fprintf (stderr, "Failed to attach prog to cgroup: '%s'\n", strerror (why));
+            return -1;
+        }
+    }
+    int fd = open (ip_text ("%s/cgroup.procs", path), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf (stderr, "Failed to open cgroups.procs file: %s.\n", strerror (errno));
+        return -1;
+    }
+    if (write (fd, "0", 1) != 1) {
+        fprintf (stderr, "Failed to join cgroup: %s\n", strerror (errno));
+        close (fd);
+        return -1;
+    }
+    close (fd);
+    return 0;
+}
+
 static const char im_vrf_usage[] =
     "Usage: ip vrf show [ NAME ]\n"
+    "       ip vrf exec NAME COMMAND ...\n"
     "       ip vrf identify [ PID ]\n"
     "       ip vrf pids NAME\n";
 
@@ -1273,14 +1425,14 @@ im_vrf (void)
         return im_list_vrfs (ip.w ? ip_need () : NULL);
     if (ip_same (word, "identify")) {
         unsigned long long v;
-        const char *pid = ip.w ? ip_need () : "self";
+        const char *pid = ip.w ? ip_need () : NULL;
         if (ip.w)
             ip_bad2 (ip_word (), "Extra arguments specified");
-        if (strcmp (pid, "self") && ip_number (pid, INT_MAX, &v) < 0)
+        if (pid && ip_number (pid, INT_MAX, &v) < 0)
             ip_bad2 (pid, "Invalid pid");
-        const char *name = im_vrf_of (pid);
+        const char *name = im_vrf_of (pid ? pid : "self");
         if (!name)
-            return 1;
+            ip_fail (1, "Failed to lookup vrf association: %s", strerror (ENOENT));
         if (*name)
             puts (name);
         return 0;
@@ -1313,8 +1465,17 @@ im_vrf (void)
             closedir (d);
         return 0;
     }
-    if (ip_same (word, "exec"))
-        ip_fail (1, ip.w ? "ip vrf: exec is not supported here." : "No VRF name specified");
+    if (ip_same (word, "exec")) {
+        if (!ip.w)
+            ip_fail (1, "No VRF name specified");
+        const char *name = ip_need ();
+        if (!ip.w)
+            ip_fail (1, "No command specified");
+        unsigned index = ip_same (name, "default") ? 0 : il_find_vrf (name);
+        if (!index && strcmp (name, "default"))
+            ip_fail (255, "Invalid VRF name");
+        return in_run (im_vrf_enter, name, index);
+    }
     if (ip_is (word, "help"))
         return -2;
     ip_fail (255, "Command \"%s\" is unknown, try \"ip vrf help\".", word);
@@ -1328,7 +1489,8 @@ im_report (const struct nlmsghdr *h, unsigned index, int label)
     ip_attrs tb[IFLA_MAX + 1];
     int type = h->nlmsg_type, del = type % 4 == 1;
     static const struct { int type; const char *label; } kinds[] = { { RTM_NEWLINK, "[LINK]" }, { RTM_NEWADDR, "[ADDR]" }, { RTM_NEWROUTE, "[ROUTE]" },
-        { RTM_NEWNEIGH, "[NEIGH]" }, { RTM_NEWRULE, "[RULE]" }, { RTM_NEWNETCONF, "[NETCONF]" }, { RTM_NEWNSID, "[NSID]" } };
+        { RTM_NEWNEIGH, "[NEIGH]" }, { RTM_NEWRULE, "[RULE]" }, { RTM_NEWNETCONF, "[NETCONF]" }, { RTM_NEWNSID, "[NSID]" },
+        { IH_NEW, "[NEXTHOP]" } };
     size_t k = 0;
     while (k < sizeof kinds / sizeof *kinds && kinds[k].type != type - del)
         k++;
@@ -1372,6 +1534,11 @@ im_report (const struct nlmsghdr *h, unsigned index, int label)
         if (!m || (ip.family && ((struct netconfmsg *) m)->ncm_family != ip.family) || (index && ip_value (tb[NETCONFA_IFINDEX]) != index))
             return;
         break;
+    case IH_NEW:
+        m = ip_message_attrs (h, sizeof (struct ih_head), tb, IH_MOST);
+        if (!m)
+            return;
+        break;
     default:
         m = ip_message_attrs (h, sizeof (struct rtgenmsg), tb, NETNSA_MAX);
         if (!m)
@@ -1400,6 +1567,10 @@ im_report (const struct nlmsghdr *h, unsigned index, int label)
     case RTM_NEWNEIGH: im_show_neigh (m, tb, &nf); break;
     case RTM_NEWRULE: im_show_rule (m, tb); break;
     case RTM_NEWNETCONF: im_show_netconf (h, 0); break;
+    case IH_NEW:
+        ih_show (m, tb);
+        puts ("");
+        break;
     default:
         printf ("nsid %llu ", ip_value (tb[NETNSA_NSID]));
         if (head)
@@ -1410,7 +1581,7 @@ im_report (const struct nlmsghdr *h, unsigned index, int label)
 
 static const char im_monitor_usage[] =
     "Usage: ip monitor [ all | OBJECT ... ] [ label ] [ dev DEVICE ]\n"
-    "OBJECT := address | link | neigh | netconf | nsid | route | rule\n";
+    "OBJECT := address | link | neigh | netconf | nexthop | nsid | route | rule\n";
 
 static int
 im_monitor (void)
@@ -1418,7 +1589,8 @@ im_monitor (void)
     static const struct { const char *name; int inet, inet6; } objects[] = {
         { "link", RTNLGRP_LINK, 0 }, { "address", RTNLGRP_IPV4_IFADDR, RTNLGRP_IPV6_IFADDR }, { "route", RTNLGRP_IPV4_ROUTE, RTNLGRP_IPV6_ROUTE },
         { "neigh", RTNLGRP_NEIGH, 0 }, { "rule", RTNLGRP_IPV4_RULE, RTNLGRP_IPV6_RULE }, { "netconf", RTNLGRP_IPV4_NETCONF, RTNLGRP_IPV6_NETCONF },
-        { "nsid", RTNLGRP_NSID, 0 } };
+        { "nsid", RTNLGRP_NSID, 0 }, { "nexthop", IH_GROUP_OF_EVENTS, 0 } };
+    enum { OBJECTS = sizeof objects / sizeof *objects };
     static _Alignas (struct nlmsghdr) char buf[256 * 1024];
     unsigned chosen = 0, index = 0;
     int label = 0, room = 1 << 20;
@@ -1427,21 +1599,21 @@ im_monitor (void)
     while (ip.w) {
         const char *word = ip_need ();
         size_t i = 0;
-        while (i < 7 && !ip_is (word, objects[i].name))
+        while (i < OBJECTS && !ip_is (word, objects[i].name))
             i++;
         if (ip_same (word, "file") || ip_same (word, "all-nsid"))
             ip_fail (1, "ip monitor: %s is not supported here.", word);
         else if (ip_is (word, "label"))
             label = 1;
-        else if (i < 7)
+        else if (i < OBJECTS)
             chosen |= 1u << i;
         else if (ip_same (word, "all"))
-            label = 1, chosen = 0x7f;
+            label = 1, chosen = (1u << OBJECTS) - 1;
         else if (ip_is (word, "help"))
             return -2;
         else if (ip_same (word, "dev"))
             device = ip_need ();
-        else if (ip_is (word, "nexthop") || ip_is (word, "mroute") || ip_is (word, "maddress") || ip_is (word, "acaddress") || ip_is (word, "prefix") || ip_is (word, "stats"))
+        else if (ip_is (word, "mroute") || ip_is (word, "maddress") || ip_is (word, "acaddress") || ip_is (word, "prefix") || ip_is (word, "stats"))
             ip_fail (1, "ip monitor: %s is not supported here.", word);
         else
             ip_fail (255, "Argument \"%s\" is unknown, try \"ip monitor help\".", word);
@@ -1465,7 +1637,7 @@ im_monitor (void)
     if (fd < 0 || bind (fd, (struct sockaddr *) &at, sizeof at) < 0)
         ip_fail (1, "Cannot open netlink socket: %s", strerror (errno));
     setsockopt (fd, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < OBJECTS; i++) {
         if (chosen && !(chosen & 1u << i))
             continue;
         if (!objects[i].inet6 || ip.family != AF_INET6)

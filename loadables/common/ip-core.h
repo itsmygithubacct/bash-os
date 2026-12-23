@@ -832,10 +832,25 @@ ip_bits (int family)
     return family == AF_INET6 ? 128 : family == AF_INET ? 32 : 0;
 }
 
+/* The labels of MPLS at B, up to the one that is the last of its stack. */
+static const char *
+ip_labels (const uint8_t *b, size_t n)
+{
+    char *text = ip_alloc (8 * (n / 4) + 1), *to = text;
+    for (size_t i = 0; i + 4 <= n; i += 4) {
+        to += sprintf (to, "%s%u", i ? "/" : "", (unsigned) b[i] << 12 | (unsigned) b[i + 1] << 4 | b[i + 2] >> 4);
+        if (b[i + 2] & 1)
+            break;
+    }
+    return text;
+}
+
 static const char *
 ip_address (int family, const void *b, size_t n)
 {
     char text[INET6_ADDRSTRLEN];
+    if (family == AF_MPLS)
+        return ip_labels (b, n);
     if ((family == AF_INET && n >= 4) || (family == AF_INET6 && n >= 16))
         if (inet_ntop (family, b, text, sizeof text))
             return ip_copy (text);
@@ -935,7 +950,7 @@ ip_not_prefix (const char *word, int family, const char *what)
 {
     ip.hard = 1;
     ip_fail (1, "Error: %s %s is expected rather than \"%s\".",
-             family == AF_INET || family == AF_INET6 ? ip_family_name (family) : "any valid", what, word);
+             family == AF_INET || family == AF_INET6 || family == AF_MPLS ? ip_family_name (family) : "any valid", what, word);
 }
 
 static struct ip_prefix
@@ -954,6 +969,23 @@ ip_need_address (const char *word, int family)
     if (ip_read_address (&p, word, family) < 0)
         ip_not_prefix (word, family, "address");
     return p;
+}
+
+/* The labels in WORD, with / between them, as an attribute. Returns the first. */
+static uint32_t
+ip_add_labels (struct ip_request *r, int type, const char *word)
+{
+    uint32_t *b = ip_alloc ((strlen (word) + 1) * sizeof *b);
+    char *rest = ip_copy (word), *one;
+    size_t n = 0;
+    while ((one = strsep (&rest, "/"))) {
+        unsigned long long v;
+        if (ip_number (one, 0xfffff, &v) < 0)
+            ip_not_prefix (word, AF_MPLS, "address");
+        b[n++] = htonl ((uint32_t) v << 12 | (rest ? 0 : 0x100));
+    }
+    ip_add (r, type, b, 4 * n);
+    return b[0];
 }
 
 /* Whether the first BITS of A and B are the same. */

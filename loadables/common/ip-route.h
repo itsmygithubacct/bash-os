@@ -162,15 +162,8 @@ ir_show_gateway (int family, ip_attrs *tb, const struct ir_filter *f)
     }
 }
 
-static void
-ir_show_encap (ip_attrs *tb)
-{
-    static const char *const names[] = { "none", "mpls", "ip", "ila", "ip6", "seg6", "bpf", "seg6local", "rpl", "ioam6", "xfrm" };
-    if (tb[RTA_ENCAP_TYPE]) {
-        unsigned long long v = ip_value (tb[RTA_ENCAP_TYPE]);
-        ip_put ("encap", " encap %s ", v < sizeof names / sizeof *names ? names[v] : ip_text ("%llu", v));
-    }
-}
+static void ih_show_info (uint32_t);    /* ip-nexthop.h */
+static int iu_save_routes (void), iu_restore_routes (void), iu_show_routes (void);     /* ip-dump.h */
 
 static void
 ir_show_metrics (const struct rtattr *a)
@@ -271,7 +264,7 @@ ir_show_prefix (const char *key, int family, const struct rtattr *a, int bits, c
     const char *text = a ? ip_host (family, a) : bits ? "0" : "default";
     if (from)
         ip_only ("%s", from);
-    if (a && bits != ip_bits (family))
+    if (a && bits != (family == AF_MPLS ? 20 : ip_bits (family)))
         text = ip_text ("%s/%d", text, bits);
     else if (!a && bits)
         text = ip_text ("0/%d", bits);
@@ -292,12 +285,12 @@ ir_show (const struct rtmsg *m, ip_attrs *tb, const struct ir_filter *f)
     else if (m->rtm_src_len)
         ip_put ("from", "from %s ", ip_text ("0/%u", m->rtm_src_len));
     if (tb[RTA_NEWDST])
-        ip_put ("as", "as to %s ", ip_host (family, tb[RTA_NEWDST]));
-    ir_show_encap (tb);
-    if (m->rtm_tos && !f->have_tos)
-        ip_put ("tos", "tos %s ", ip_text ("0x%02x", m->rtm_tos));
+        ip_put ("to", "as to %s ", ip_host (family, tb[RTA_NEWDST]));
     if (tb[RTA_NH_ID])
         ip_put_u ("nhid", "nhid %llu ", ip_value (tb[RTA_NH_ID]));
+    ix_show (tb[RTA_ENCAP_TYPE], tb[RTA_ENCAP]);
+    if (m->rtm_tos && !f->have_tos)
+        ip_put ("tos", "tos %s ", ip_text ("0x%02x", m->rtm_tos));
     ir_show_gateway (family, tb, f);
     if (tb[RTA_OIF] && !f->oif) {
         ip_only ("dev ");
@@ -346,6 +339,8 @@ ir_show (const struct rtmsg *m, ip_attrs *tb, const struct ir_filter *f)
     }
     if (tb[RTA_TTL_PROPAGATE])
         ip_put_true ("ttl-propogate", ip_value (tb[RTA_TTL_PROPAGATE]) ? "ttl-propogate enabled" : NULL, ip_value (tb[RTA_TTL_PROPAGATE]) != 0);
+    if (tb[RTA_NH_ID] && d)
+        ih_show_info ((uint32_t) ip_value (tb[RTA_NH_ID]));
     if (tb[RTA_MULTIPATH]) {
         int n = (int) ip_size (tb[RTA_MULTIPATH]);
         ip_open ("nexthops", '[');
@@ -357,7 +352,7 @@ ir_show (const struct rtmsg *m, ip_attrs *tb, const struct ir_filter *f)
             ip_open (NULL, '{');
             ip_line ();
             ip_only ("\tnexthop ");
-            ir_show_encap (in);
+            ix_show (in[RTA_ENCAP_TYPE], in[RTA_ENCAP]);
             ir_show_gateway (family, in, f);
             if (in[RTA_FLOW])
                 ir_show_realms ((unsigned) ip_value (in[RTA_FLOW]));
@@ -757,7 +752,7 @@ ir_change (int type, int flags)
     uint32_t metrics[RTAX_MAX + 1];
     int have[RTAX_MAX + 1];
     const char *congestion = NULL, *device_name = NULL;
-    struct { struct rtnexthop h; int family; struct ip_prefix via; int have_via; uint32_t realms; } *hops = NULL;
+    struct { struct rtnexthop h; int family; struct ip_prefix via; int have_via; uint32_t realms; struct ip_request *encap; } *hops = NULL;
     int n_hops = 0;
     struct rtmsg *m = ip_request_of (&r, type, flags, sizeof *m);
 
@@ -858,8 +853,7 @@ ir_change (int type, int flags)
                         hops[n_hops].have_via = 1;
                         if (!m->rtm_family)
                             m->rtm_family = (uint8_t) hops[n_hops].via.family;
-                    } else if (ip_same (word, "dev"))
-{
+                    } else if (ip_same (word, "dev")) {
                         value = ip_need ();
                         if (!(hops[n_hops].h.rtnh_ifindex = (int) ip_index (value))) {
                             fprintf (stderr, "Cannot find device \"%s\"\n", value);
@@ -874,7 +868,11 @@ ir_change (int type, int flags)
                         hops[n_hops].h.rtnh_flags |= RTNH_F_ONLINK;
                     else if (ip_is (word, "realms"))
                         hops[n_hops].realms = ir_read_realms ();
-                    else if (ip_same (word, "encap") || ip_same (word, "as"))
+                    else if (ip_same (word, "encap")) {
+                        if (!hops[n_hops].encap)
+                            ip_request_of (hops[n_hops].encap = ip_alloc (sizeof (struct ip_request)), 0, 0, 0);
+                        ix_read (hops[n_hops].encap, RTA_ENCAP, RTA_ENCAP_TYPE);
+                    } else if (ip_same (word, "as"))
                         ip_need (), ip_fail (1, "ip route: %s is not supported here.", word);
                     else
                         ip_fail (255, "Error: \"nexthop\" or end of line is expected instead of \"%s\"", word);
@@ -920,7 +918,9 @@ ir_change (int type, int flags)
             if (!ip_is (value, "enabled") && !ip_is (value, "disabled"))
                 ip_bad2 (value, "\"ttl-propagate\" value is invalid");
             ip_add_u8 (&r, RTA_TTL_PROPAGATE, *value == 'e');
-        } else if (ip_same (word, "encap") || ip_same (word, "as"))
+        } else if (ip_same (word, "encap"))
+            ix_read (&r, RTA_ENCAP, RTA_ENCAP_TYPE);
+        else if (ip_same (word, "as"))
             ip_fail (1, "ip route: %s is not supported here.", word);
         else {
             if (ip_same (word, "to"))
@@ -962,6 +962,8 @@ ir_change (int type, int flags)
                 ir_add_via (&r, m->rtm_family, &hops[i].via);
             if (hops[i].realms)
                 ip_add_u32 (&r, RTA_FLOW, hops[i].realms);
+            if (hops[i].encap)
+                ix_move (&r, hops[i].encap, 0);
             ((struct rtnexthop *) ((char *) &r + at))->rtnh_len = (uint16_t) (r.h.nlmsg_len - at);
         }
         ip_nest_end (&r, nest);
@@ -1009,6 +1011,8 @@ ir_change (int type, int flags)
 
 static const char ir_usage[] =
     "Usage: ip route { list | flush } SELECTOR\n"
+    "       ip route save SELECTOR > FILE\n"
+    "       ip route { restore | showdump } < FILE\n"
     "       ip route get [ to ] ADDRESS [ from ADDRESS iif DEV ] [ oif DEV ] [ tos TOS ] [ mark NUMBER ]\n"
     "                    [ vrf NAME ] [ uid NUMBER ] [ ipproto PROTOCOL ] [ sport NUMBER ]\n"
     "                    [ dport NUMBER ] [ flowlabel LABEL ] [ fibmatch ] [ notify ]\n"
@@ -1019,7 +1023,21 @@ static const char ir_usage[] =
     "ROUTE := [ TYPE ] PREFIX [ tos TOS ] [ table TABLE_ID ] [ vrf NAME ] [ proto RTPROTO ]\n"
     "       [ scope SCOPE ] [ metric METRIC ] [ ttl-propagate { enabled | disabled } ]\n"
     "       { NH | nhid ID } OPTIONS [ nexthop NH ] ...\n"
-    "NH := [ via [ inet | inet6 ] ADDRESS ] [ dev DEV ] [ weight NUMBER ] [ onlink ]\n"
+    "NH := [ encap ENCAP ] [ via [ inet | inet6 ] ADDRESS ] [ dev DEV ] [ weight NUMBER ] [ onlink ]\n"
+    "ENCAP := mpls LABEL[/LABEL]... [ ttl TTL ]\n"
+    "       | { ip | ip6 } [ id ID ] [ dst ADDRESS ] [ src ADDRESS ] [ { ttl | hoplimit } NUMBER ]\n"
+    "         [ { tos | tc } NUMBER ] [ key ] [ csum ] [ seq ]\n"
+    "         [ { geneve_opts | vxlan_opts | erspan_opts } OPTIONS ]\n"
+    "       | seg6 mode { encap | encap.red | inline | l2encap | l2encap.red } segs ADDRESS,... [ hmac ID ]\n"
+    "       | seg6local action ACTION [ srh segs ADDRESS,... [ hmac ID ] ] [ table TABLE_ID ]\n"
+    "         [ vrftable TABLE_ID ] [ nh4 ADDRESS ] [ nh6 ADDRESS ] [ iif DEV ] [ oif DEV ] [ count ]\n"
+    "         [ flavors NAME,... [ lblen NUMBER ] [ nflen NUMBER ] ]\n"
+    "       | rpl segs ADDRESS,...\n"
+    "       | ioam6 [ freq K/N ] [ mode { inline | encap | auto } ] [ tunsrc ADDRESS ] [ tundst ADDRESS ]\n"
+    "         trace prealloc type NUMBER ns NUMBER size NUMBER\n"
+    "       | ila LOCATOR [ csum-mode MODE ] [ ident-type TYPE ] [ hook-type { output | input } ]\n"
+    "       | xfrm if_id ID [ link_dev DEV ]\n"
+    "       | bpf [ headroom NUMBER ]\n"
     "OPTIONS := [ mtu NUMBER ] [ advmss NUMBER ] [ rtt TIME ] [ rttvar TIME ] [ reordering NUMBER ]\n"
     "       [ window NUMBER ] [ cwnd NUMBER ] [ initcwnd NUMBER ] [ initrwnd NUMBER ]\n"
     "       [ ssthresh NUMBER ] [ realms REALM ] [ src ADDRESS ] [ rto_min TIME ] [ hoplimit NUMBER ]\n"
@@ -1051,8 +1069,12 @@ ir_route (void)
             return ip.w ? ir_change (changes[i].type, changes[i].flags) : -2;
     if (ip_is (word, "flush"))
         return ir_flush ();
-    if (ip_is (word, "save") || ip_is (word, "restore") || ip_is (word, "showdump"))
-        ip_fail (1, "ip route: %s is not supported here.", word);
+    if (ip_is (word, "save"))
+        return iu_save_routes ();
+    if (ip_is (word, "restore"))
+        return iu_restore_routes ();
+    if (ip_is (word, "showdump"))
+        return iu_show_routes ();
     if (ip_is (word, "help"))
         return -2;
     ip_fail (255, "Command \"%s\" is unknown, try \"ip route help\".", word);

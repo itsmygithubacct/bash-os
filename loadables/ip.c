@@ -16,14 +16,17 @@
 #include "ip-netns.h"
 #include "ip-kinds.h"
 #include "ip-link.h"
+#include "ip-encap.h"
 #include "ip-route.h"
+#include "ip-nexthop.h"
 #include "ip-more.h"
+#include "ip-dump.h"
 
 static const char ip_usage[] =
     "Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
     "       ip [ -force ] -batch FILE\n"
-    "OBJECT := address | link | maddress | monitor | neighbour | netconf | netns | route | rule |\n"
-    "       tuntap | vrf\n"
+    "OBJECT := address | link | maddress | monitor | neighbour | netconf | netns | nexthop |\n"
+    "       route | rule | tuntap | vrf\n"
     "OPTIONS := -4 | -6 | -0 | -f[amily] { inet | inet6 | link }  only this family\n"
     "       -s[tatistics]    counters; twice for more of them\n"
     "       -d[etails]       everything that is known\n"
@@ -65,8 +68,8 @@ static const struct ip_object { const char *name; int (*run) (void); const char 
     { "tcpmetrics", ip_unsupported, 0 }, { "tcp_metrics", ip_unsupported, 0 }, { "monitor", im_monitor, im_monitor_usage },
     { "xfrm", ip_unsupported, 0 }, { "mroute", ip_unsupported, 0 }, { "mrule", ip_unsupported, 0 },
     { "netns", in_netns, in_usage }, { "netconf", im_netconf, im_netconf_usage }, { "vrf", im_vrf, im_vrf_usage },
-    { "sr", ip_unsupported, 0 }, { "nexthop", ip_unsupported, 0 }, { "mptcp", ip_unsupported, 0 }, { "ioam", ip_unsupported, 0 },
-    { "help", ip_help_object, ip_usage }, { "stats", ip_unsupported, 0 }, { NULL, 0, NULL, 0 } };
+    { "sr", ip_unsupported, 0 }, { "nexthop", ih_nexthop, ih_usage }, { "mptcp", ip_unsupported, 0 }, { "ioam", ip_unsupported, 0 },
+    { "help", ip_help_object, ip_usage }, { "stats", ip_unsupported, 0 }, { NULL, 0, NULL } };
 
 static WORD_LIST *ip_all_words;
 
@@ -140,6 +143,9 @@ ip_run (WORD_LIST *list, int apart)
     int status;
     ip_reset ();
     ip.w = list;
+    /* On a terminal there is colour from the start, unless NO_COLOR is set. */
+    const char *plain = getenv ("NO_COLOR");
+    ip.color = isatty (1) && !(plain && *plain);
     if ((status = setjmp (ip.stop))) {
         fflush (stdout);
         if (status - 1 == -2)
@@ -240,6 +246,8 @@ ip_run (WORD_LIST *list, int apart)
     int own = netns || batch, n = ip.w ? (int) strlen (ip_word ()) : 0;
     if (n > 2 && ip_is (ip_word (), "netns") && ip.w->next)
         own |= ip_same (ip.w->next->word->word, "add") || ip_same (ip.w->next->word->word, "exec");
+    if (n && ip_is (ip_word (), "vrf") && ip.w->next)
+        own |= ip_is (ip.w->next->word->word, "exec");
     if (n > 1 && ip_is (ip_word (), "monitor"))
         own = 1;
     if (own && !apart) {
@@ -273,7 +281,7 @@ char *ip_doc[] = {
     "",
     "Works over rtnetlink with the words, the output and the statuses of the ip",
     "of Debian. Objects: address, link, maddress, monitor, neighbour, netconf,",
-    "netns, route, rule, tuntap and vrf.",
+    "netns, nexthop, route, rule, tuntap and vrf.",
     "Unique prefixes are accepted for implemented objects, verbs, and selectors.",
     "`ip help' lists the options and `ip OBJECT help' the commands of an object.",
     "",
