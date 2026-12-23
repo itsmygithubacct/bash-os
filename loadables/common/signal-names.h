@@ -106,18 +106,20 @@ bos_signal_coreutils (const char *text)
 static int __attribute__ ((unused))
 bos_signal_procps (const char *text, int whole, int *number)
 {
-    const char *digits = text;
+    const char *name = strncasecmp (text, "SIG", 3) ? text : text + 3;
+    const char *digits = name;
     long v;
     while (isspace ((unsigned char) *digits))
         digits++;
     digits += *digits == '+';
     if (isdigit ((unsigned char) *digits)) {
-        if (whole && (!bos_signal_count (text, &v) || v > 127 - SIGRTMIN))
+        /* Behind SIG nothing may follow it, wherever it stands. */
+        if ((whole || name != text) &&
+            (!bos_signal_count (name, &v) || v > 127 - SIGRTMIN))
             return -1;
-        *number = (int) strtol (text, NULL, 10);
+        *number = (int) strtol (name, NULL, 10);
         return 0;
     }
-    const char *name = strncasecmp (text, "SIG", 3) ? text : text + 3;
     if (!strncasecmp (name, "RTMIN", 5)) {
         v = 0;
         if (name[5] && (name[5] != '+' || !bos_signal_count (name + 6, &v)))
