@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import signal
 import socket
@@ -116,6 +117,16 @@ with tempfile.TemporaryDirectory(prefix='sshd-sessions-',
                 return None
             return command[-1], got.returncode, len(got.stdout), got.stdout[:60], got.stderr[-200:]
 
+        def rests(pid, *what):
+            """The master PID takes next to no time of the processor."""
+            def used():
+                fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+                return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+            time.sleep(.5)
+            before = used()
+            time.sleep(1)
+            check(used() - before < .3, 'a master without work is busy', used() - before, *what)
+
         def together(jobs, at_once):
             with ThreadPoolExecutor(at_once) as pool:
                 for wrong in pool.map(lambda job: run(*job[0], **job[1]), jobs):
@@ -127,6 +138,9 @@ with tempfile.TemporaryDirectory(prefix='sshd-sessions-',
                               '_', port, account.pw_name, str(tmp/'id'), str(tmp/'own')],
                              env=env, capture_output=True, timeout=30)
         check(got.returncode == 0, 'a master', got.stderr)
+        told = subprocess.run([*shell, 'ssh -O check -S "$1"', '_', str(tmp/'own')], env=env,
+                              capture_output=True, text=True, timeout=30)
+        master = int(re.search(r'pid=?\s*(\d+)', told.stdout + told.stderr)[1])
         own = [*shell, 'ssh exec -S "$1" -o ControlMaster=yes "$3" -i "$2" -o /dev/stdout -R rc; exit $rc',
                '_', str(tmp/'own'), str(tmp/'in')]
         together([(([*own, f'cat; exit {n}'],), {'status': n, 'out': DATA}) for n in range(1, 13)], 5)
@@ -139,6 +153,7 @@ with tempfile.TemporaryDirectory(prefix='sshd-sessions-',
                         stdout=subprocess.DEVNULL)
         time.sleep(.3)
         stopped.send_signal(signal.SIGSTOP)
+        rests(master, 'beside a client that takes nothing')
         since = time.monotonic()
         together([(([*own, f'cat; exit {n}'],), {'status': n, 'out': DATA}) for n in range(1, 5)], 2)
         check(time.monotonic() - since < 12, 'at once')
@@ -146,6 +161,15 @@ with tempfile.TemporaryDirectory(prefix='sshd-sessions-',
             check(one.poll() is None, 'is still there', one.args)
             one.kill()
             one.wait()
+        # What was still on its way to them has nobody to read it.
+        rests(master, 'after they have gone')
+        for _ in range(3):
+            leaves = start(*own, 'cat /dev/zero', stdout=subprocess.DEVNULL)
+            time.sleep(.3)
+            leaves.kill()
+            leaves.wait()
+        rests(master, 'after one that left in the middle')
+        together([(([*own, f'cat; exit {n}'],), {'status': n, 'out': DATA}) for n in range(1, 4)], 3)
 
         client = shutil.which('ssh')
         if client and b'OpenSSH' in subprocess.run([client, '-V'], capture_output=True).stderr:
@@ -300,6 +324,13 @@ with tempfile.TemporaryDirectory(prefix='sshd-sessions-',
             subprocess.run([*ssh, '-O', 'exit', there], env=env, capture_output=True, timeout=30)
         else:
             print('sshd-sessions: without OpenSSH, only with the clients of this build')
+        # The master ends with its connection, also when no client is there.
+        for served in Path(f'/proc/{server.pid}/task/{server.pid}/children').read_text().split():
+            os.kill(int(served), signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while (tmp/'own').exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        check(not (tmp/'own').exists(), 'a master stays without its connection')
         subprocess.run([*shell, 'ssh -O exit -S "$1"', '_', str(tmp/'own')], env=env,
                        capture_output=True, timeout=30)
     finally:
