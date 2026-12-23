@@ -21531,12 +21531,17 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     struct bgit_lost lost;
     struct bgit_checkout_change *changes = xmalloc ((n + 1) * sizeof *changes);
     size_t n_changes = 0;
+    int whole = 1;
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
         unsigned char sha[20];
         if (!path->absent && !path->stale && !path->text && path->mode == path->our_mode &&
             !strcmp (path->sha, path->our_sha))
             continue;
+        if (!path->text && path->mode &&
+            (bgit_hex_to_sha (path->sha, sha) < 0 ||
+             !bgit_checkout_there (&ctx->odb, path->path, sha, path->mode)))
+            whole = 0;
         changes[n_changes].path = path->path;
         changes[n_changes++].written = git_merge_stands (path);
         /* A file here and a directory of that name there: git finds another
@@ -21557,6 +21562,10 @@ git_merge_safe (git_context *ctx, struct git_state *state,
             }
             *slash = '/';
         }
+    }
+    if (!whole) {
+        free (changes);
+        return -1;
     }
     int rc = bgit_checkout_lost (&ctx->repo, &ctx->odb, changes, n_changes, state->index,
                                  state->n_index, &lost);

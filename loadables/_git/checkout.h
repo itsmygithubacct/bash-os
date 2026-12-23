@@ -87,6 +87,11 @@ int bgit_checkout_reset (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                          bgit_index_entry **index, size_t *n,
                          struct bgit_lost *lost);
 
+/* Whether the content of a file that is to be written is here; if not, that is
+   said. Asked for all of them before the first is written. */
+int bgit_checkout_there (bgit_odb *odb, const char *path, const unsigned char sha[20],
+                         uint32_t mode);
+
 /* Restore single paths from a tree or from the index, as `git restore` and
    `git checkout -- <path>` do. PATHS are worktree-relative. Returns -2,
    having said so, when a pathspec named nothing: git leaves with 1 there,
