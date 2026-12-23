@@ -125,35 +125,41 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
     if (fseeko (f, 0, SEEK_END) != 0) { clearerr (f); return 0; }
     off_t size = ftello (f);
     if (size < 0) { clearerr (f); return 0; }
-    if (size <= begin) return 1;
+    /* The end may be unknown, as in /proc. */
+    if (size <= begin) { if (fseeko (f, begin, SEEK_SET) != 0) clearerr (f); return 0; }
     char buf[8192];
     off_t pos = size;
     long long seen = 0;               /* delimiters found, from the end */
     off_t start = begin;              /* where the output begins */
     int found = 0;
-    /* a trailing delimiter ends the last line; it must not count as a line
-       boundary before it */
-    int trailing = 0;
-    {
-        if (fseeko (f, size - 1, SEEK_SET) != 0) { clearerr (f); return 0; }
-        int c = fgetc (f);
-        trailing = (c == (unsigned char) delim);
-    }
     while (pos > begin && !found) {
         size_t want = (size_t) (pos - begin > (off_t) sizeof buf ? (off_t) sizeof buf : pos - begin);
         pos -= (off_t) want;
-        if (fseeko (f, pos, SEEK_SET) != 0) { clearerr (f); return 0; }
-        if (fread (buf, 1, want, f) != want) {
-            bt_note_read_error (f);
-            clearerr (f);
-            return bt_read_error ? 1 : 0;
-        }
-        for (size_t i = want; i > 0; i--) {
-            if (buf[i - 1] == delim) {
-                if (trailing && pos + (off_t) i == size) continue;   /* the trailing one */
-                seen++;
-                if (seen == n) { start = pos + (off_t) i; found = 1; break; }
+        for (size_t have = 0; have < want;) {
+            ssize_t r = pread (fileno (f), buf + have, want - have, pos + (off_t) have);
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0) {
+                bt_read_error = errno;
+                return 1;
             }
+            if (r == 0) {               /* shorter now: read it as it comes */
+                if (fseeko (f, begin, SEEK_SET) != 0) clearerr (f);
+                return 0;
+            }
+            have += (size_t) r;
+        }
+        size_t i;
+        for (i = want; i > 0; i--)
+            /* A delimiter at the very end ends the last line; it is no
+               boundary before it. */
+            if (buf[i - 1] == delim && pos + (off_t) i != size && ++seen == n) {
+                found = 1;
+                break;
+            }
+        if (found || pos == begin) {
+            /* Print from the block that is here; what follows is read on. */
+            start = pos + (off_t) want;
+            if (bt_write (buf + i, want - i) < 0) return -1;
         }
     }
     if (fseeko (f, start, SEEK_SET) != 0) { clearerr (f); return 0; }
@@ -451,6 +457,9 @@ static int bt_sleep_ms = 1000;
    reopen a quiet file after N unchanged iterations. Reset per call. */
 static unsigned long long bt_max_unchanged = 5;
 
+/* A file could not be followed to the end. */
+static int bt_follow_errors;
+
 /* PID exists and has not exited: a zombie (a child of the shell running
    this builtin, which cannot reap it meanwhile) has exited. */
 static int
@@ -477,6 +486,9 @@ struct bt_follow_file {
     int missing_errno;
     int renamed;            /* -F: the name moved away, the file is still followed */
     int is_stdin;           /* descriptor follow of a regular file on stdin */
+    int bad;                /* could not be read: not opened again, as long as */
+    dev_t bad_dev;          /* the name stands for this file */
+    ino_t bad_ino;
     unsigned long long unchanged_ms;
 };
 
@@ -491,13 +503,24 @@ bt_follow_close_one (struct bt_follow_file *f)
 static int
 bt_follow_open_fd (struct bt_follow_file *f, int retry)
 {
-    int fd = open (f->path, O_RDONLY | O_CLOEXEC);
     struct stat st;
+    int fd;
 
+    if (f->bad && stat (f->path, &st) == 0 && st.st_dev == f->bad_dev && st.st_ino == f->bad_ino) {
+        errno = EIO;
+        return -1;
+    }
+    fd = open (f->path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
+    f->bad = 0;
+    if (fstat (fd, &st) == 0 && S_ISDIR (st.st_mode)) {
+        close (fd);
+        errno = EISDIR;
+        return -1;
+    }
     f->fd = fd;
-    if (fstat (fd, &st) == 0 && !S_ISREG (st.st_mode)) {
+    if (!S_ISREG (st.st_mode)) {
         int fl = fcntl (fd, F_GETFL);
         if (fl >= 0)
             fcntl (fd, F_SETFL, fl | O_NONBLOCK);
@@ -507,6 +530,27 @@ bt_follow_open_fd (struct bt_follow_file *f, int retry)
     else
         lseek (f->fd, 0, SEEK_END);
     return 0;
+}
+
+/* The name could not be opened. A folder counts as nothing: a file that takes
+   its place has appeared. */
+static void
+bt_follow_note_missing (struct bt_follow_file *f)
+{
+    f->missing_errno = errno == EISDIR ? ENOENT : errno;
+}
+
+/* The name of F stands for another file now, NEU: say so and let the old one go. */
+static void
+bt_follow_replaced (struct bt_follow_file *f, const struct stat *neu)
+{
+    fprintf (stderr, S_ISDIR (neu->st_mode)
+             ? "tail: %s has been replaced with an untailable file\n"
+             : "tail: %s has been replaced;  following new file\n", bos_qaf (f->path));
+    bt_follow_close_one (f);
+    f->read_from_start = 1;
+    f->missing_errno = 0;
+    f->renamed = 0;
 }
 
 static int
@@ -561,9 +605,31 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
         if (bt_write (buf, (size_t) r) < 0) return -1;
         wrote = 1;
     }
+    if (r == 0 && fstat (f->fd, &st) == 0 && S_ISCHR (st.st_mode)) {
+        /* A terminal whose other side has gone reads as empty for ever. */
+        struct pollfd p = { f->fd, POLLIN, 0 };
+        if (poll (&p, 1, 0) > 0 && p.revents & (POLLHUP | POLLERR)) {
+            errno = EIO;
+            r = -1;
+        }
+    }
     if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        bos_name_error (f->path, errno);
-        return -1;
+        /* This one is given up; the others go on. */
+        int err = errno;
+        fflush (stdout);
+        fprintf (stderr, "tail: error reading %s: %s\n", bos_qaf (f->path), strerror (err));
+        if (fstat (f->fd, &st) == 0) {
+            f->bad = 1;
+            f->bad_dev = st.st_dev;
+            f->bad_ino = st.st_ino;
+        }
+        if (f->is_stdin)
+            f->fd = -1;
+        else
+            bt_follow_close_one (f);
+        f->read_from_start = 1;
+        f->missing_errno = err;
+        bt_follow_errors = 1;
     }
     if (wrote)
         f->unchanged_ms = 0;
@@ -624,18 +690,24 @@ bt_recheck_name (struct bt_follow_file *f, int idx, int n_paths,
         return 0;
     }
     close (nfd);
-    fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (f->path));
-    close (f->fd);
-    f->fd = -1;
-    f->read_from_start = 1;
-    f->missing_errno = 0;
-    f->renamed = 0;
+    bt_follow_replaced (f, &neu);
     if (bt_follow_open_fd (f, 1) < 0) {
-        f->missing_errno = errno;
+        bt_follow_note_missing (f);
         return 0;
     }
     return bt_follow_drain_one (f, idx, n_paths, last_emitted,
                                 buf, bufsz, show_headers);
+}
+
+/* Whether all have been given up: without -F none of them comes back. */
+static int
+bt_follow_none_left (const struct bt_follow_file *files, int n, int retry)
+{
+    for (int i = 0; i < n; i++)
+        if (files[i].fd >= 0 || (retry && !files[i].is_stdin))
+            return 0;
+    fprintf (stderr, "tail: no files remaining\n");
+    return 1;
 }
 
 static int
@@ -662,13 +734,9 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
                 if (fstat (f->fd, &old_st) == 0 &&
                     old_st.st_dev == new_st.st_dev && old_st.st_ino == new_st.st_ino)
                     continue;
-                fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (f->path));
-                close (f->fd);
-                f->fd = -1;
-                f->read_from_start = 1;
-                f->missing_errno = 0;
+                bt_follow_replaced (f, &new_st);
                 if (bt_follow_open_fd (f, 1) < 0) {
-                    f->missing_errno = errno;
+                    bt_follow_note_missing (f);
                     continue;
                 }
                 if (bt_follow_drain_one (f, i, n_paths, &last_emitted,
@@ -717,7 +785,7 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
                 }
             }
         }
-        if (follow_rc < 0)
+        if (follow_rc < 0 || (bt_follow_errors && bt_follow_none_left (files, n_paths, retry)))
             break;
         bt_follow_sleep ();
     }
@@ -743,6 +811,13 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
 
     if (n <= 0)
         return 0;
+    bt_follow_errors = 0;
+    /* A terminal gives no event when its other side goes. */
+    for (int i = 0; i < n_paths && !poll_mode; i++) {
+        struct stat st;
+        poll_mode = stat (paths[i], &st) == 0 && !S_ISREG (st.st_mode) && !S_ISFIFO (st.st_mode)
+                    && !S_ISDIR (st.st_mode);
+    }
     if (!poll_mode) {
         infd = inotify_init1 (IN_CLOEXEC);
         if (infd < 0)
@@ -788,7 +863,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
             if (files[i].fd >= 0 && !files[i].is_stdin)
                 close (files[i].fd);
         free (files);
-        return follow_rc;
+        return bt_follow_errors ? -1 : follow_rc;
     }
     /* A previously missing file can appear during follow setup. */
     for (int i = 0; i < n_paths; i++)
@@ -807,13 +882,10 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                     if (fstat (files[i].fd, &old_st) == 0 && old_st.st_dev == new_st.st_dev &&
                         old_st.st_ino == new_st.st_ino)
                         continue;
-                    fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (files[i].path));
                     inotify_rm_watch (infd, files[i].wd);
-                    bt_follow_close_one (&files[i]);
-                    files[i].read_from_start = 1;
-                    files[i].missing_errno = 0;
+                    bt_follow_replaced (&files[i], &new_st);
                     if (bt_follow_open_one (infd, &files[i], retry) < 0) {
-                        files[i].missing_errno = errno;
+                        bt_follow_note_missing (&files[i]);
                         continue;
                     }
                     if (bt_follow_drain_one (&files[i], i, n_paths, &last_emitted,
@@ -887,18 +959,19 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                         files[idx].renamed = 1;
                         continue;
                     }
-                    files[idx].renamed = 0;
-                    if (new_ok)
-                        fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (files[idx].path));
-                    else
-                        fprintf (stderr, "tail: %s has become inaccessible: %s\n", bos_qaf (files[idx].path), strerror (err));
                     inotify_rm_watch (infd, files[idx].wd);
-                    bt_follow_close_one (&files[idx]);
-                    files[idx].read_from_start = 1;
-                    files[idx].missing_errno = new_ok ? 0 : err;
+                    if (new_ok)
+                        bt_follow_replaced (&files[idx], &new_st);
+                    else {
+                        fprintf (stderr, "tail: %s has become inaccessible: %s\n", bos_qaf (files[idx].path), strerror (err));
+                        bt_follow_close_one (&files[idx]);
+                        files[idx].renamed = 0;
+                        files[idx].read_from_start = 1;
+                        files[idx].missing_errno = err;
+                    }
                     if (new_ok) {
                         if (bt_follow_open_one (infd, &files[idx], retry) < 0)
-                            files[idx].missing_errno = errno;
+                            bt_follow_note_missing (&files[idx]);
                         else if (bt_follow_drain_one (&files[idx], idx, n_paths,
                                                       &last_emitted, buf, sizeof buf, show_headers) < 0) {
                             follow_rc = -1;
@@ -916,12 +989,12 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                 break;
             }
         }
-        if (follow_rc < 0) break;
+        if (follow_rc < 0 || (bt_follow_errors && bt_follow_none_left (files, n_paths, retry))) break;
     }
     for (int i = 0; i < n_paths; i++) if (files[i].fd >= 0) close (files[i].fd);
     close (infd);
     free (files);
-    return follow_rc;
+    return bt_follow_errors ? -1 : follow_rc;
 }
 
 static int
@@ -934,6 +1007,28 @@ bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
     }
     if (from_start) return bt_tail_lines_from (f, start_count, delim);
     return bt_tail_lines (f, n_lines, delim);
+}
+
+/* The same for the input NAME, NULL for standard input, with a word when it
+   cannot be read to its end. */
+static int
+bt_process_named (const char *name, FILE *f, long long n_bytes, int from_start,
+                  long long start_count, long long n_lines, char delim)
+{
+    struct stat st;
+    int rc = 0;
+
+    errno = bt_read_error = 0;
+    if (fstat (fileno (f), &st) == 0 && S_ISDIR (st.st_mode))
+        bt_read_error = EISDIR;
+    else
+        rc = bt_process (f, n_bytes, from_start, start_count, n_lines, delim);
+    if (!bt_read_error)
+        return rc;
+    fflush (stdout);
+    fprintf (stderr, "tail: error reading %s: %s\n",
+             name ? bos_qaf (name) : "'standard input'", strerror (bt_read_error));
+    return -1;
 }
 
 static int
@@ -1339,8 +1434,8 @@ operands:;
             return EXECUTION_FAILURE;
         }
         if (!initial_zero &&
-            bt_process (stdin_f, n_bytes, from_start, start_count,
-                        n_lines, delim) < 0)
+            bt_process_named (NULL, stdin_f, n_bytes, from_start, start_count,
+                              n_lines, delim) < 0)
             rc = EXECUTION_FAILURE;
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
@@ -1421,22 +1516,27 @@ operands:;
                     fflush (stdout);
                     fprintf (stderr, "tail: error reading %s: %s\n",
                              bos_qaf (p->word->word), strerror (EISDIR));
+                    if (follow) {
+                        int again = follow_retry && !name_only;
+                        char *q = bos_quotef (p->word->word);
+                        fprintf (stderr, "tail: %s: cannot follow end of this type of file%s\n",
+                                 q ? q : p->word->word, again ? "" : "; giving up on this name");
+                        free (q);
+                        if (paths && again) {
+                            initial_errors[p_idx] = ENOENT;
+                            paths[p_idx++] = p->word->word;
+                            last_followed = 1;
+                        }
+                    }
                     rc = EXECUTION_FAILURE;
                     fclose (f);
                     continue;
                 }
             }
             if (!initial_zero) {
-                errno = bt_read_error = 0;
-                if (bt_process (f, n_bytes, from_start, start_count,
-                                n_lines, delim) < 0)
+                if (bt_process_named (is_stdin ? NULL : p->word->word, f, n_bytes,
+                                      from_start, start_count, n_lines, delim) < 0)
                     rc = EXECUTION_FAILURE;
-                if (bt_read_error) {
-                    fflush (stdout);
-                    fprintf (stderr, "tail: error reading %s: %s\n",
-                             is_stdin ? "'standard input'" : bos_qaf (p->word->word), strerror (bt_read_error));
-                    rc = EXECUTION_FAILURE;
-                }
             }
             /* A pipe or FIFO on "-" is not followed. A regular file is. */
             if (is_stdin && follow && bt_stdin_regular (f)) {

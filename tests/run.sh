@@ -3,6 +3,8 @@
 # Each producer's exit status is checked directly; a printed summary is not a verdict.
 # Separate resource gates may run BASHOS_TEST_PHASE=build and then =bench.
 # Both phases are required for a complete run; the default runs everything.
+# BASHOS_TEST_SHARD=K/N runs part K of N, each in a tree of its own: every check is
+# in one part, but those that build are in all, as later ones use what they make.
 set -euo pipefail
 unset PYTHONOPTIMIZE  # Keep independent Python validation assertions enabled.
 HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
@@ -10,7 +12,25 @@ CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 pass=0; fail=0
 scratch=$(mktemp -d); trap 'rm -rf "$scratch"' EXIT
+shard=${BASHOS_TEST_SHARD:-1/1}
+[[ $shard =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && (( BASH_REMATCH[1] <= BASH_REMATCH[2] )) ||
+  { echo "BASHOS_TEST_SHARD is not K/N: $shard" >&2; exit 2; }
+shards=${shard#*/}; shard=${shard%/*}; numbered=0; declare -A group=()
+# Is this check in the part to be run? Checks that share a file in $scratch, up to
+# the first - or . of its name, stay together: one makes it for the others.
+in_shard(){
+  [[ $1 != build* && $2 != ./build.sh ]] || return 0
+  # Counted in every part alike, whatever the arguments are: some are read from
+  # files that only the part has which made them.
+  local mine=$((numbered++ % shards + 1)) words="$*" key
+  if [[ $words == *"$scratch/"* ]]; then
+    key=${words#*"$scratch/"}; key=${key%%[^a-zA-Z0-9]*}
+    mine=${group[_$key]:=$mine}
+  fi
+  [[ $mine == "$shard" ]]
+}
 check(){
+  in_shard "$@" || return 0
   local label=$1; shift
   if "$@" >"$scratch/check.log" 2>&1; then
     printf 'PASS %s\n' "$label"; pass=$((pass+1))
@@ -38,6 +58,7 @@ case "$phase" in
   *) echo "Unknown BASHOS_TEST_PHASE: $phase" >&2; exit 2 ;;
 esac
 check licence-check bash tests/licence-check.sh
+check 'parts of this suite' bash tests/run-shards.sh
 check 'atomic executable publication' python3 tests/publish-binary.py
 check 'complete build cache entries' python3 tests/build-cache.py
 check 'configured build tree relocation' python3 tests/build-tree.py
@@ -229,6 +250,7 @@ check 'less search start, paging, -z window, ESC keys, tab stops and sideways sc
 check 'less -N file line numbers under an &pattern filter (r90-a2-003)' python3 tests/less-filter-numbers.py out/bash
 check 'less :n, :p, :x and :d to files that cannot be opened, keys at messages, n with no search, wide overstrike, files named twice, & with an empty pattern, status for directories, -u with CR LF and backspaces (r98-a2-003, r98-a2-004, r98-a2-012, r98-a2-013)' python3 tests/less-file-list-errors.py out/bash
 check 'less ^S with flow control off, R reload, --follow-name, --quotes (r94-a2-009, r94-a2-010, r94-a2-011, r94-a2-012)' python3 tests/less-session-reload.py out/bash
+check 'man on a terminal: pagers, their order, the prompt, a page in itself' python3 tests/man-page.py out/bash
 check 'less prompt wider than the terminal stays on one row, -m/-M with several files, saved file positions (r97-a2-004, r97-c-001, r97-c-004)' python3 tests/less-prompt-width.py out/bash
 check 'less display options: --header columns and first line, --proc-X, --modelines, --status-col-width, --mouse, -+X -!X -^PX, --redraw-on-quit, --search-options=R (r93-a2, r94-a2)' python3 tests/less-options-display.py out/bash
 check 'less session commands: quote-quote, ^K and multi-file search, ESC-m, ESC-G, --name, =, J/K/Y, N:n, :e # and lists, t/T tags, match shift, header numbers, log file, -F binary, LESS_LINES, binary lesskey, ^W/^F searches, ESC-n/ESC-N, -j with g and %, brackets, M, +CMD, --show-preproc-errors, % and # in !, #line-edit, OSC 8 links, --lesskey-content, E and ^X^V, start and end marks, ^X^X, ^G (r91-a2, r92-a2, r93-a2, r94-a2)' python3 tests/less-session-commands.py out/bash
@@ -250,6 +272,9 @@ check 'input for a command over ssh that has closed its output' python3 tests/ss
 check 'where sshd listens for ssh -R' python3 tests/sshd-forward-addresses.py out/bash
 check 'whom the restrictions of sshd keep out' python3 tests/sshd-restrictions.py out/bash
 check 'who may log in to sshd, and what a session gets' python3 tests/sshd-login.py out/bash
+check 'ssh with input that is not read' python3 tests/ssh-input.py out/bash
+check 'tail -f of what cannot be read or followed' python3 tests/tail-follow.py out/bash
+check 'several sessions on one ssh connection' python3 tests/sshd-sessions.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
 check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash
 check 'sshd session streams and pty belong to the user (r93-a3-002)' bash tests/r93-a3-002.sh out/bash

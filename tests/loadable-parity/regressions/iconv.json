@@ -188,6 +188,16 @@
       "expected_status": 0,
       "stdout": "iconv: cannot open input file `nope': No such file or directory\nrc=1\nold text\niconv: cannot open input file `nope': No such file or directory\nrc=1\nold text\niconv: cannot open input file `nope': No such file or directory\nrc=1\nempty\nrc=0\nnew\n",
       "stderr": "empty"
+    },
+    {
+      "id": "unread_input_keeps_output",
+      "kind": "contract",
+      "purpose": "iconv -o FILE keeps FILE when nothing could be read, as FILE may be the input; glibc's empties it for a folder. What was converted before the error is written, as with glibc's.",
+      "stdout": "1 hello\n1 hello\n1 hello\n1 hello\n1 new\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nmkdir dir\ntry() { echo hello > data; iconv -f UTF-8 -t UTF-8 -o data \"$@\" 2> msg < dir && r=0 || r=$?; [[ -s msg ]] || echo \"no word\"; echo \"$r $(< data)\"; }\necho new > other\ntry dir\ntry /proc/self/mem\ntry -\ntry data dir\ntry other dir"
     }
   ]
 }

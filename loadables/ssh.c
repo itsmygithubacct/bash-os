@@ -26,8 +26,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
-#include <sys/select.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <netdb.h>
@@ -163,6 +163,19 @@ typedef struct {
   int running;                  /* exec/shell request issued on ch */
   char *env[BSSH_MUX_MAX_ENV];  /* pending SendEnv NAME=VALUE pairs */
   int env_n;
+  int starting;                 /* BSSH_CTL_EXEC or _SHELL, not answered yet */
+  char *what;                   /* the payload of that request */
+  int stage;                    /* how far the start is */
+  int gone;                     /* the client left while its channel was being opened */
+  unsigned char hdr[6];         /* the frame that is arriving from the client */
+  char *pl;
+  size_t got;                   /* so much of it is here, with its head */
+  blob out;                     /* frames the client has not taken yet */
+  size_t out_at;
+  int ended;                    /* its status is among them: the last thing */
+  blob in;                      /* input the far end has no room for yet */
+  size_t in_at;                 /* so much of it is sent */
+  int in_end;                   /* nothing comes behind it; 2: nobody reads */
 } bssh_mux_client;
 #endif
 
@@ -1038,51 +1051,27 @@ static int libssh_agent_pump (libssh_slot *slot)
   return 0;
 }
 
-static int libssh_write_file_to_channel (ssh_channel channel, const char *path)
-{
-  if (!path)
-    {
-      ssh_channel_send_eof (channel);
-      return 0;
-    }
+/* Send of the N bytes at P what the far end has room for, and never wait: it
+   may itself be waiting for us to read. Returns how many went, 0 for none
+   now, SEND_GONE when the command over there has ended and reads no more
+   (no fault: what it said and its status still count), or SEND_FAILED. */
+enum { SEND_GONE = -1, SEND_FAILED = -2 };
 
-  int fd = open (path, O_RDONLY);
-  if (fd < 0)
-    {
-      builtin_error ("%s: %s", path, strerror (errno));
-      return -1;
-    }
-  char buf[8192];
-  for (;;)
-    {
-      ssize_t r = read (fd, buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r < 0)
-        {
-          builtin_error ("read %s: %s", path, strerror (errno));
-          close (fd);
-          return -1;
-        }
-      if (r == 0) break;
-      char *p = buf;
-      size_t n = (size_t) r;
-      while (n)
-        {
-          int w = ssh_channel_write (channel, p, (uint32_t) n);
-          if (w == SSH_ERROR)
-            {
-              builtin_error ("libssh: channel write failed");
-              close (fd);
-              return -1;
-            }
-          if (w == SSH_AGAIN) continue;
-          p += w;
-          n -= (size_t) w;
-        }
-    }
-  close (fd);
-  ssh_channel_send_eof (channel);
-  return 0;
+static int libssh_send_some (ssh_session session, ssh_channel channel,
+                             const char *p, size_t n)
+{
+  uint32_t room = ssh_channel_window_size (channel);
+  if (!room && !ssh_channel_is_closed (channel))
+    return 0;
+  if (!room)
+    return ssh_is_connected (session) ? SEND_GONE : SEND_FAILED;
+  int sent = ssh_channel_write (channel, p, n < room ? (uint32_t) n : room);
+  if (sent == SSH_AGAIN)
+    return 0;
+  if (sent != SSH_ERROR)
+    return sent;
+  return ssh_get_error_code (session) == SSH_REQUEST_DENIED
+         ? SEND_GONE : SEND_FAILED;
 }
 
 /* F06 item 3 slice 1: client SendEnv. exec_cmd collects `--setenv NAME=VALUE`
@@ -1109,6 +1098,154 @@ static void bashssh_send_env (ssh_channel channel)
     }
 }
 
+/* Two calls of our own in _libssh/channels.c: handle what has arrived, also
+   after the last data; and has the far end said that it reads no more? */
+extern int bashos_channel_service (ssh_channel);
+extern int bashos_channel_is_eow (ssh_channel);
+
+/* The conversation with a command that runs on CHANNEL, up to its end: what
+   IN gives (-1: nothing) goes over, what comes back goes to OUT and ERR, or
+   to this process's own output where these are NULL. Both ways are looked at
+   in turn, as each side may have to be read before it reads on. Closes
+   the channel and returns the status of the command, or -1. */
+static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
+                         blob *out, blob *err)
+{
+  char buf[16384], input[16384];
+  size_t held = 0, at = 0;                    /* of INPUT: read, and sent */
+  int sending = in >= 0;                      /* there is input still */
+  int done[2] = { 0, 0 };                     /* stdout, then stderr */
+  int failed = 0;
+  blob *into[2] = { out, err };
+  if (!sending)
+    ssh_channel_send_eof (channel);
+  for (;;)
+    {
+      int moved = 0;
+      libssh_agent_pump (slot);
+
+      /* Our input goes over first, as much of it as there is room for. The
+         rest is held until there is more, and no more is read meanwhile. */
+      if (sending && at == held)
+        {
+          struct pollfd reader = { in, POLLIN, 0 };
+          int ready = poll (&reader, 1, 0);
+          if (ready < 0 && errno != EINTR) { failed = 1; break; }
+          if (ready > 0)
+            {
+              ssize_t n = read (in, input, sizeof input);
+              if (n > 0)
+                {
+                  held = (size_t) n;
+                  at = 0;
+                }
+              else if (n == 0)
+                {
+                  ssh_channel_send_eof (channel);   /* nothing more from here */
+                  sending = 0;
+                }
+              else if (errno != EINTR)
+                {
+                  builtin_error ("read: %s", strerror (errno));
+                  failed = 1;
+                  break;
+                }
+            }
+        }
+      if (sending && at < held)
+        {
+          int n = libssh_send_some (slot->session, channel, input + at, held - at);
+          if (n > 0)
+            {
+              at += (size_t) n;
+              moved = 1;
+            }
+          else if (n == SEND_GONE)
+            sending = 0;
+          else if (n == SEND_FAILED)
+            {
+              builtin_error ("libssh: write failed: %s",
+                             ssh_get_error (slot->session));
+              failed = 1;
+              break;
+            }
+        }
+
+      /* Then whatever the far end has said, on both its streams. The wait
+         belongs here and nowhere else: this is the call that reads the
+         socket, so a poll that does not wait can only ever see what is
+         already in hand — and while there is something to move there is no
+         waiting at all. */
+      for (int is_err = 0; is_err < 2 && !failed; is_err++)
+        {
+          if (done[is_err]) continue;
+          int avail = ssh_channel_poll_timeout (channel, moved ? 0 : 10,
+                                                is_err);
+          if (avail == SSH_EOF) { done[is_err] = 1; continue; }
+          if (avail == SSH_ERROR)
+            {
+              builtin_error ("libssh: poll failed: %s",
+                             ssh_get_error (slot->session));
+              failed = 1;
+              break;
+            }
+          while (avail > 0)
+            {
+              uint32_t chunk = (uint32_t) (avail < (int) sizeof buf
+                                           ? avail : (int) sizeof buf);
+              int r = ssh_channel_read (channel, buf, chunk, is_err);
+              if (r == SSH_ERROR)
+                {
+                  builtin_error ("libssh: read failed: %s",
+                                 ssh_get_error (slot->session));
+                  failed = 1;
+                  break;
+                }
+              if (r <= 0) { done[is_err] = 1; break; }
+              if ((into[is_err] ? blob_append (into[is_err], buf, (size_t) r)
+                   : write_all (is_err ? STDERR_FILENO : STDOUT_FILENO, buf,
+                                (size_t) r)) < 0)
+                { failed = 1; break; }
+              moved = 1;
+              avail -= r;
+            }
+        }
+      if (failed) break;
+      /* The far end has said it all. It may still read, as `exec cat > FILE
+         2>&1' does, up to the end of the channel; what comes until then is
+         no longer looked at by the calls above. */
+      if (done[0] && done[1])
+        {
+          if (!sending || bashos_channel_service (channel) < 0 ||
+              !ssh_channel_is_open (channel))
+            break;
+          if (bashos_channel_is_eow (channel))
+            sending = 0;
+          struct pollfd fds[2] = {
+            { at == held ? in : -1, POLLIN, 0 },
+            { ssh_get_fd (slot->session), POLLIN, 0 }
+          };
+          if (!moved)
+            poll (fds, 2, 100);
+        }
+      if (!moved && !ssh_channel_is_open (channel)) break;
+    }
+
+  /* The status comes in its own message, which may still be on its way. */
+  int rc = ssh_channel_get_exit_status (channel);
+  for (int i = 0; i < 300 && rc < 0; i++)
+    {
+      if (slot->agent_channel) libssh_agent_pump (slot);
+      ssh_channel_poll_timeout (channel, 10, 0);
+      rc = ssh_channel_get_exit_status (channel);
+    }
+  ssh_channel_close (channel);
+  ssh_channel_free (channel);
+  if (failed) return -1;
+  if (rc < 0) rc = 255;
+  return rc;
+}
+
 static int run_libssh_exec (const ssh_handle *h, const char *cmd,
                             const char *infile, blob *out, blob *err)
 {
@@ -1119,11 +1256,19 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
       return -1;
     }
 
+  int in = -1;
+  if (infile && (in = open (infile, O_RDONLY | O_CLOEXEC)) < 0)
+    {
+      builtin_error ("%s: %s", infile, strerror (errno));
+      return -1;
+    }
+
   ssh_channel channel = ssh_channel_new (slot->session);
   if (!channel)
     {
       builtin_error ("libssh: channel allocation failed: %s",
                      ssh_get_error (slot->session));
+      if (in >= 0) close (in);
       return -1;
     }
   if (ssh_channel_open_session (channel) != SSH_OK)
@@ -1131,6 +1276,7 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
       builtin_error ("libssh: channel open failed: %s",
                      ssh_get_error (slot->session));
       ssh_channel_free (channel);
+      if (in >= 0) close (in);
       return -1;
     }
   if (slot->forward_agent && ssh_channel_request_auth_agent (channel) != SSH_OK)
@@ -1139,6 +1285,7 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
                      ssh_get_error (slot->session));
       ssh_channel_close (channel);
       ssh_channel_free (channel);
+      if (in >= 0) close (in);
       return -1;
     }
   bashssh_send_env (channel);                 /* SendEnv (best-effort) before exec */
@@ -1147,80 +1294,13 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
       builtin_error ("libssh: exec failed: %s", ssh_get_error (slot->session));
       ssh_channel_close (channel);
       ssh_channel_free (channel);
+      if (in >= 0) close (in);
       return -1;
     }
-  if (libssh_write_file_to_channel (channel, infile) < 0)
-    {
-      ssh_channel_close (channel);
-      ssh_channel_free (channel);
-      return -1;
-    }
-
-  char buf[8192];
-  for (;;)
-    {
-      int progressed = 0;
-      libssh_agent_pump (slot);
-      int avail = ssh_channel_poll_timeout (channel, 100, 0);
-      if (avail == SSH_ERROR)
-        { builtin_error ("libssh: stdout poll failed"); ssh_channel_free (channel); return -1; }
-      while (avail > 0)
-        {
-          uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
-          int r = ssh_channel_read (channel, buf, chunk, 0);
-          if (r == SSH_ERROR)
-            { builtin_error ("libssh: stdout read failed"); ssh_channel_free (channel); return -1; }
-          if (r <= 0) break;
-          if (blob_append (out, buf, (size_t) r) < 0)
-            { ssh_channel_free (channel); return -1; }
-          progressed = 1;
-          avail -= r;
-        }
-
-      avail = ssh_channel_poll_timeout (channel, 0, 1);
-      if (avail == SSH_ERROR)
-        { builtin_error ("libssh: stderr poll failed"); ssh_channel_free (channel); return -1; }
-      while (avail > 0)
-        {
-          uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
-          int r = ssh_channel_read (channel, buf, chunk, 1);
-          if (r == SSH_ERROR)
-            { builtin_error ("libssh: stderr read failed"); ssh_channel_free (channel); return -1; }
-          if (r <= 0) break;
-          if (blob_append (err, buf, (size_t) r) < 0)
-            { ssh_channel_free (channel); return -1; }
-          progressed = 1;
-          avail -= r;
-        }
-
-      if (ssh_channel_is_eof (channel))
-        break;
-      if (!progressed && !ssh_channel_is_open (channel))
-        break;
-    }
-  /* Wait for the server's exit-status to arrive. A single read races the
-     channel close — notably with agent forwarding, where the command's agent
-     round-trips delay the exit-status message and a one-shot read returns -1
-     (reported as 255). Poll the session (which processes the inbound
-     exit-status packet) and pump the agent until the status lands or we time
-     out (~3s). The common no-agent case resolves on the first iteration. */
-  int rc = ssh_channel_get_exit_status (channel);
-  for (int i = 0; i < 300 && rc < 0; i++)
-    {
-      if (slot->agent_channel) libssh_agent_pump (slot);
-      ssh_channel_poll_timeout (channel, 10, 0);   /* advance the session */
-      rc = ssh_channel_get_exit_status (channel);
-    }
-  ssh_channel_close (channel);
-  ssh_channel_free (channel);
-  if (rc < 0) rc = 255;
+  int rc = libssh_relay (slot, channel, in, out, err);
+  if (in >= 0) close (in);
   return rc;
 }
-
-/* Two calls of our own in _libssh/channels.c: handle what has arrived, also
-   after the last data; and has the far end said that it reads no more? */
-extern int bashos_channel_service (ssh_channel);
-extern int bashos_channel_is_eow (ssh_channel);
 
 /* One command with this process's own input and output on it: what arrives
    on stdin goes over as it arrives, what comes back is written out at once,
@@ -1268,129 +1348,7 @@ static int run_libssh_stream (const ssh_handle *h, const char *cmd)
       return -1;
     }
 
-  char buf[16384];
-  int sending = 1;                            /* stdin is still open here */
-  int done[2] = { 0, 0 };                     /* stdout, then stderr */
-  int failed = 0;
-  for (;;)
-    {
-      int moved = 0;
-      libssh_agent_pump (slot);
-
-      /* Anything waiting on stdin goes over first, and without waiting: a
-         side sending a pack should not be held up a tick at a time. */
-      if (sending)
-        {
-          fd_set readers;
-          struct timeval now = { 0, 0 };
-          FD_ZERO (&readers);
-          FD_SET (STDIN_FILENO, &readers);
-          int ready = select (STDIN_FILENO + 1, &readers, NULL, NULL, &now);
-          if (ready < 0 && errno != EINTR) { failed = 1; break; }
-          if (ready > 0)
-            {
-              ssize_t n = read (STDIN_FILENO, buf, sizeof buf);
-              if (n > 0)
-                {
-                  if (ssh_channel_write (channel, buf, (uint32_t) n)
-                      != SSH_ERROR)
-                    ;
-                  /* A command over there that has ended reads no more. That
-                     is no fault: what it said and its status still count. */
-                  else if (ssh_get_error_code (slot->session)
-                           == SSH_REQUEST_DENIED)
-                    sending = 0;
-                  else
-                    {
-                      builtin_error ("libssh: write failed: %s",
-                                     ssh_get_error (slot->session));
-                      failed = 1;
-                      break;
-                    }
-                  moved = 1;
-                }
-              else if (n == 0)
-                {
-                  ssh_channel_send_eof (channel);   /* nothing more from here */
-                  sending = 0;
-                }
-              else if (errno != EINTR)
-                { failed = 1; break; }
-            }
-        }
-
-      /* Then whatever the far end has said, on both its streams. The wait
-         belongs here and nowhere else: this is the call that reads the
-         socket, so a poll that does not wait can only ever see what is
-         already in hand — and while there is something to move there is no
-         waiting at all. */
-      for (int is_err = 0; is_err < 2 && !failed; is_err++)
-        {
-          if (done[is_err]) continue;
-          int avail = ssh_channel_poll_timeout (channel, moved ? 0 : 10,
-                                                is_err);
-          if (avail == SSH_EOF) { done[is_err] = 1; continue; }
-          if (avail == SSH_ERROR)
-            {
-              builtin_error ("libssh: poll failed: %s",
-                             ssh_get_error (slot->session));
-              failed = 1;
-              break;
-            }
-          while (avail > 0)
-            {
-              uint32_t chunk = (uint32_t) (avail < (int) sizeof buf
-                                           ? avail : (int) sizeof buf);
-              int r = ssh_channel_read (channel, buf, chunk, is_err);
-              if (r == SSH_ERROR)
-                {
-                  builtin_error ("libssh: read failed: %s",
-                                 ssh_get_error (slot->session));
-                  failed = 1;
-                  break;
-                }
-              if (r <= 0) { done[is_err] = 1; break; }
-              if (write_all (is_err ? STDERR_FILENO : STDOUT_FILENO, buf,
-                             (size_t) r) < 0)
-                { failed = 1; break; }
-              moved = 1;
-              avail -= r;
-            }
-        }
-      if (failed) break;
-      /* The far end has said it all. It may still read, as `exec cat > FILE
-         2>&1' does, up to the end of the channel; what comes until then is
-         no longer looked at by the calls above. */
-      if (done[0] && done[1])
-        {
-          if (!sending || bashos_channel_service (channel) < 0 ||
-              !ssh_channel_is_open (channel))
-            break;
-          if (bashos_channel_is_eow (channel))
-            sending = 0;
-          struct pollfd fds[2] = {
-            { STDIN_FILENO, POLLIN, 0 },
-            { ssh_get_fd (slot->session), POLLIN, 0 }
-          };
-          if (!moved)
-            poll (fds, 2, 100);
-        }
-      if (!moved && !ssh_channel_is_open (channel)) break;
-    }
-
-  /* The status comes in its own message, which may still be on its way. */
-  int rc = ssh_channel_get_exit_status (channel);
-  for (int i = 0; i < 300 && rc < 0; i++)
-    {
-      if (slot->agent_channel) libssh_agent_pump (slot);
-      ssh_channel_poll_timeout (channel, 10, 0);
-      rc = ssh_channel_get_exit_status (channel);
-    }
-  ssh_channel_close (channel);
-  ssh_channel_free (channel);
-  if (failed) return -1;
-  if (rc < 0) rc = 255;
-  return rc;
+  return libssh_relay (slot, channel, STDIN_FILENO, NULL, NULL);
 }
 
 /* F06 item 3 slice 3: interactive shell. SIGWINCH just sets a flag; the relay
@@ -2031,6 +1989,21 @@ static int bssh_read_exact (int fd, void *buf, size_t n)
   return 0;
 }
 
+/* All of it to the other end of a ControlPath socket. When that is gone this
+   is an error, and no signal that would end the shell. */
+static int bssh_ctl_send (int fd, const void *p, size_t n)
+{
+  const char *s = p;
+  while (n)
+    {
+      ssize_t w = send (fd, s, n, MSG_NOSIGNAL);
+      if (w < 0 && errno == EINTR) continue;
+      if (w < 0) return -1;
+      s += w; n -= (size_t) w;
+    }
+  return 0;
+}
+
 static int bssh_ctl_write_frame (int fd, unsigned char op, const void *payload,
                                  uint32_t len)
 {
@@ -2038,8 +2011,8 @@ static int bssh_ctl_write_frame (int fd, unsigned char op, const void *payload,
   if (len > BSSH_CTL_MAX_PAYLOAD) return -1;
   hdr[0] = op; hdr[1] = 0;
   memcpy (hdr + 2, &len, 4);
-  if (write_all (fd, hdr, sizeof hdr) < 0) return -1;
-  if (len && write_all (fd, payload, len) < 0) return -1;
+  if (bssh_ctl_send (fd, hdr, sizeof hdr) < 0) return -1;
+  if (len && bssh_ctl_send (fd, payload, len) < 0) return -1;
   return 0;
 }
 
@@ -2226,30 +2199,224 @@ static void bssh_master_term (int sig) { (void) sig; bssh_master_stop = 1; }
 static void bssh_mux_drop (bssh_mux_client *c)
 {
   if (!c->used) return;
-  if (c->ch)
-    {
-      ssh_channel_close (c->ch);
-      ssh_channel_free (c->ch);
-    }
+  if (c->ch) ssh_channel_free (c->ch);  /* closes it, if it is open */
   if (c->fd >= 0) close (c->fd);
   for (int i = 0; i < c->env_n; i++) free (c->env[i]);
+  free (c->what);
+  free (c->pl);
+  free (c->in.p);
+  free (c->out.p);
   memset (c, 0, sizeof *c);
   c->fd = -1;
 }
 
-/* Channel reached EOF/closed: relay the remote exit status, then drop. */
-static void bssh_mux_finish (bssh_mux_client *c)
+/* Send what client C has given for the command, as far as there is room.
+   Returns whether something went, or -1 to drop the client. */
+static int bssh_mux_send_input (libssh_slot *slot, bssh_mux_client *c)
 {
-  int rc = ssh_channel_get_exit_status (c->ch);
-  for (int i = 0; i < 100 && rc < 0; i++)
+  int moved = 0;
+  while (c->in.n)
     {
-      ssh_channel_poll_timeout (c->ch, 10, 0);
-      rc = ssh_channel_get_exit_status (c->ch);
+      struct pollfd client = { c->fd, 0, 0 };
+      int n = libssh_send_some (slot->session, c->ch, c->in.p + c->in_at,
+                                c->in.n - c->in_at);
+      if (n == SEND_FAILED || (n == 0 && poll (&client, 1, 0) > 0))
+        return -1;                      /* or it is gone, and is not read now */
+      if (n == 0)
+        return moved;
+      if (n == SEND_GONE)
+        c->in_end = 2;
+      else
+        {
+          moved = 1;
+          c->in_at += (size_t) n;
+          if (c->in_at < c->in.n)
+            continue;
+        }
+      free (c->in.p);
+      memset (&c->in, 0, sizeof c->in);
+      c->in_at = 0;
     }
-  if (rc < 0) rc = 255;
-  uint32_t st = (uint32_t) rc;
-  bssh_ctl_write_frame (c->fd, BSSH_CTL_EXIT, &st, 4);
-  bssh_mux_drop (c);
+  if (c->in_end == 1)
+    {
+      ssh_channel_send_eof (c->ch);
+      c->in_end = 2;
+    }
+  return moved;
+}
+
+/* The master never waits for one client while others have work: what a client
+   does not take now is kept, and its channel is not read meanwhile. */
+static int bssh_mux_say (bssh_mux_client *c, unsigned char op,
+                         const void *payload, uint32_t len)
+{
+  unsigned char hdr[6] = { op, 0 };
+  memcpy (hdr + 2, &len, 4);
+  return blob_append (&c->out, hdr, sizeof hdr) < 0
+         || (len && blob_append (&c->out, payload, len) < 0) ? -1 : 0;
+}
+
+/* Give client C what it takes of that. 1: something went, -1: it is gone. */
+static int bssh_mux_flush (bssh_mux_client *c)
+{
+  int moved = 0;
+  while (c->out_at < c->out.n)
+    {
+      ssize_t w = send (c->fd, c->out.p + c->out_at, c->out.n - c->out_at,
+                        MSG_NOSIGNAL | MSG_DONTWAIT);
+      if (w < 0 && errno == EINTR) continue;
+      if (w < 0) return errno == EAGAIN ? moved : -1;
+      c->out_at += (size_t) w;
+      moved = 1;
+    }
+  free (c->out.p);
+  memset (&c->out, 0, sizeof c->out);
+  c->out_at = 0;
+  return moved;
+}
+
+/* Read on in the frame that C is sending. 1: it is complete, 0: not yet. */
+static int bssh_mux_take (bssh_mux_client *c)
+{
+  for (;;)
+    {
+      uint32_t len = 0;
+      char *to = (char *) c->hdr + c->got;
+      size_t want = sizeof c->hdr - c->got;
+      if (c->got >= sizeof c->hdr)
+        {
+          memcpy (&len, c->hdr + 2, 4);
+          if (len > BSSH_CTL_MAX_PAYLOAD) return -1;
+          if (!c->pl && !(c->pl = calloc (1, (size_t) len + 1))) return -1;
+          to = c->pl + (c->got - sizeof c->hdr);
+          want = len + sizeof c->hdr - c->got;
+          if (!want) return 1;
+        }
+      ssize_t n = recv (c->fd, to, want, MSG_DONTWAIT);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) return errno == EAGAIN ? 0 : -1;
+      if (n == 0) return -1;
+      c->got += (size_t) n;
+    }
+}
+
+/* Ask the far end, step by step, for the channel, the environment and the
+   command or shell of C. Each step is asked for again until its answer is
+   there. 0: under way or running, -1: refused, and the client is told. */
+static int bssh_mux_start (libssh_slot *slot, bssh_mux_client *c)
+{
+  const char *why = NULL;
+  int rc = SSH_OK, cols = 80, rows = 24;
+  char term[64] = "xterm";
+
+  if (!c->ch && !(c->ch = ssh_channel_new (slot->session)))
+    why = "channel allocation failed";
+  if (c->starting == BSSH_CTL_SHELL)
+    sscanf (c->what, "%d %d %63s", &cols, &rows, term);
+  ssh_set_blocking (slot->session, 0);
+  while (!why && c->starting)
+    {
+      if (c->stage == 0)
+        {
+          if ((rc = ssh_channel_open_session (c->ch)) == SSH_ERROR)
+            why = "channel open failed";
+          else if (rc == SSH_OK && c->gone)
+            {
+              ssh_set_blocking (slot->session, 1);
+              return -1;
+            }
+        }
+      else if (c->starting == BSSH_CTL_EXEC && c->stage <= c->env_n)
+        {
+          char *kv = c->env[c->stage - 1], *eq = strchr (kv, '=');
+          *eq = '\0';
+          rc = ssh_channel_request_env (c->ch, kv, eq + 1); /* best-effort */
+          *eq = '=';
+        }
+      else if (c->starting == BSSH_CTL_EXEC)
+        {
+          if ((rc = ssh_channel_request_exec (c->ch, c->what)) == SSH_ERROR)
+            why = "exec request failed";
+          else if (rc == SSH_OK)
+            c->starting = 0;
+        }
+      else if (c->stage == 1)
+        rc = ssh_channel_request_pty_size (c->ch, term, cols, rows);
+      else if ((rc = ssh_channel_request_shell (c->ch)) == SSH_ERROR)
+        why = "shell request failed";
+      else if (rc == SSH_OK)
+        c->starting = 0;
+      if (rc == SSH_AGAIN)
+        break;
+      c->stage++;
+    }
+  ssh_set_blocking (slot->session, 1);
+  if (why)
+    {
+      char msg[512];
+      snprintf (msg, sizeof msg, "%s: %s", why, ssh_get_error (slot->session));
+      bssh_mux_say (c, BSSH_CTL_ERR, msg, (uint32_t) strlen (msg));
+      bssh_mux_flush (c);
+      c->starting = 0;
+      return -1;
+    }
+  if (c->starting)
+    return 0;
+  c->running = 1;
+  return bssh_mux_say (c, BSSH_CTL_OK, NULL, 0);
+}
+
+/* Move what there is for the running command of C, both ways, without
+   waiting. 1: something went, -1: C is to be dropped, or done with. */
+static int bssh_mux_step (libssh_slot *slot, bssh_mux_client *c)
+{
+  int moved = bssh_mux_flush (c);
+  if (moved < 0) return -1;
+  for (int is_err = 0; is_err <= 1 && !c->ended && !c->out.n; is_err++)
+    {
+      char buf[32768];
+      int n = ssh_channel_poll_timeout (c->ch, 0, is_err);
+      if (n > 0)
+        n = ssh_channel_read (c->ch, buf,
+                              n < (int) sizeof buf ? (uint32_t) n : sizeof buf,
+                              is_err);
+      if (n <= 0) continue;
+      moved = 1;
+      if (bssh_mux_say (c, is_err ? BSSH_CTL_DATA_ERR : BSSH_CTL_DATA_OUT,
+                        buf, (uint32_t) n) < 0
+          || bssh_mux_flush (c) < 0)
+        return -1;
+    }
+  if (!c->ended)
+    {
+      int sent = bssh_mux_send_input (slot, c);
+      if (sent < 0) return -1;
+      moved |= sent;
+    }
+  /* A command that has closed its output may still read, or just stay: it
+     has ended when its status is here, or its channel is closed. */
+  if (!c->ended && !c->out.n
+      && (ssh_channel_is_eof (c->ch) || !ssh_channel_is_open (c->ch)))
+    {
+      ssh_set_blocking (slot->session, 0);
+      int rc = ssh_channel_get_exit_status (c->ch);
+      ssh_set_blocking (slot->session, 1);
+      if (rc >= 0 || !ssh_channel_is_open (c->ch))
+        {
+          uint32_t st = rc < 0 ? 255 : (uint32_t) rc;
+          if (bssh_mux_say (c, BSSH_CTL_EXIT, &st, 4) < 0) return -1;
+          c->ended = moved = 1;
+        }
+      else if (bashos_channel_is_eow (c->ch))
+        {                               /* it reads no more either */
+          free (c->in.p);
+          memset (&c->in, 0, sizeof c->in);
+          c->in_at = 0;
+          c->in_end = 2;
+        }
+      if (c->ended && bssh_mux_flush (c) < 0) return -1;
+    }
+  return c->ended && !c->out.n ? -1 : moved;
 }
 
 static void bssh_mux_send_err (int fd, const char *what, const char *detail)
@@ -2359,12 +2526,15 @@ static void bssh_mux_serve_sftp_get (libssh_slot *slot, bssh_mux_client *c,
    master (CTL_TERMINATE), -1 to drop this client. */
 static int bssh_mux_serve_frame (libssh_slot *slot, bssh_mux_client *c)
 {
-  unsigned char op;
-  char *pl;
+  int rc = bssh_mux_take (c);
+  if (rc <= 0) return rc;
+  unsigned char op = c->hdr[0];
+  char *pl = c->pl;
   uint32_t len;
-  int rc = 0;
-  if (bssh_ctl_read_frame (c->fd, &op, &pl, &len) < 0)
-    return -1;
+  memcpy (&len, c->hdr + 2, 4);
+  c->pl = NULL;
+  c->got = 0;
+  rc = 0;
   switch (op)
     {
     case BSSH_CTL_CHECK:
@@ -2380,7 +2550,7 @@ static int bssh_mux_serve_frame (libssh_slot *slot, bssh_mux_client *c)
       rc = 1;
       break;
     case BSSH_CTL_ENV:
-      if (!c->running && pl && strchr (pl, '=') && c->env_n < BSSH_MUX_MAX_ENV)
+      if (!c->running && !c->starting && strchr (pl, '=') && c->env_n < BSSH_MUX_MAX_ENV)
         {
           c->env[c->env_n++] = pl;
           pl = NULL;                    /* ownership moved to the client */
@@ -2388,54 +2558,12 @@ static int bssh_mux_serve_frame (libssh_slot *slot, bssh_mux_client *c)
       break;
     case BSSH_CTL_EXEC:
     case BSSH_CTL_SHELL:
-      if (c->running || !pl)
+      if (c->running || c->starting || !len)
         { rc = -1; break; }
-      {
-        const char *why = NULL;
-        ssh_channel ch = ssh_channel_new (slot->session);
-        if (!ch) why = "channel allocation failed";
-        else if (ssh_channel_open_session (ch) != SSH_OK)
-          why = "channel open failed";
-        if (!why && op == BSSH_CTL_EXEC)
-          {
-            for (int i = 0; i < c->env_n; i++)
-              {
-                char *eq = strchr (c->env[i], '=');
-                if (!eq) continue;
-                *eq = '\0';
-                ssh_channel_request_env (ch, c->env[i], eq + 1); /* best-effort */
-                *eq = '=';
-              }
-            if (ssh_channel_request_exec (ch, pl) != SSH_OK)
-              why = "exec request failed";
-          }
-        else if (!why)
-          {
-            int cols = 80, rows = 24;
-            char term[64] = "xterm";
-            sscanf (pl, "%d %d %63s", &cols, &rows, term);
-            ssh_channel_request_pty_size (ch, term, cols, rows);
-            if (ssh_channel_request_shell (ch) != SSH_OK)
-              why = "shell request failed";
-          }
-        if (why)
-          {
-            bssh_mux_send_err (c->fd, why, ssh_get_error (slot->session));
-            if (ch)
-              {
-                ssh_channel_close (ch);
-                ssh_channel_free (ch);
-              }
-            rc = -1;
-          }
-        else
-          {
-            c->ch = ch;
-            c->running = 1;
-            if (bssh_ctl_write_frame (c->fd, BSSH_CTL_OK, NULL, 0) < 0)
-              rc = -1;
-          }
-      }
+      c->starting = op;
+      c->what = pl;
+      pl = NULL;
+      rc = bssh_mux_start (slot, c);
       break;
     case BSSH_CTL_WINCH:
       if (c->running && pl)
@@ -2448,20 +2576,12 @@ static int bssh_mux_serve_frame (libssh_slot *slot, bssh_mux_client *c)
     case BSSH_CTL_DATA_IN:
       if (!c->running)
         { rc = -1; break; }
+      if (c->in_end)
+        break;                          /* nobody reads this any more */
       if (len == 0)
-        ssh_channel_send_eof (c->ch);
-      else
-        {
-          char *q = pl;
-          size_t left = len;
-          while (left)
-            {
-              int w = ssh_channel_write (c->ch, q, (uint32_t) left);
-              if (w == SSH_ERROR) { rc = -1; break; }
-              if (w == SSH_AGAIN) continue;
-              q += w; left -= (size_t) w;
-            }
-        }
+        c->in_end = 1;
+      else if (blob_append (&c->in, pl, len) < 0)
+        rc = -1;
       break;
     case BSSH_CTL_SFTP_PUT:
     case BSSH_CTL_SFTP_GET:
@@ -2497,7 +2617,7 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
   signal (SIGINT, bssh_master_term);
   signal (SIGHUP, bssh_master_term);
   bssh_master_stop = 0;
-  int had_client = 0;
+  int had_client = 0, moved = 0;
   time_t idle_since = time (NULL);
   while (!bssh_master_stop)
     {
@@ -2505,8 +2625,9 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
         ;                               /* reap a ProxyJump pump child */
       if (!ssh_is_connected (slot->session))
         break;
-      fd_set rf;
+      fd_set rf, wf;
       FD_ZERO (&rf);
+      FD_ZERO (&wf);
       FD_SET (lfd, &rf);
       int maxfd = lfd;
       int sfd = ssh_get_fd (slot->session);
@@ -2516,13 +2637,17 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
           if (sfd > maxfd) maxfd = sfd;
         }
       for (int i = 0; i < BSSH_MUX_MAX_CLIENTS; i++)
-        if (cl[i].used)
+        if (cl[i].used && !cl[i].gone)
           {
-            FD_SET (cl[i].fd, &rf);
+            if (!cl[i].in.n)            /* one piece of input at a time */
+              FD_SET (cl[i].fd, &rf);
+            if (cl[i].out.n)
+              FD_SET (cl[i].fd, &wf);
             if (cl[i].fd > maxfd) maxfd = cl[i].fd;
           }
-      struct timeval tv = { 0, 200000 };
-      int sel = select (maxfd + 1, &rf, NULL, NULL, &tv);
+      struct timeval tv = { 0, moved ? 0 : 200000 };
+      moved = 0;
+      int sel = select (maxfd + 1, &rf, &wf, NULL, &tv);
       if (sel < 0 && errno == EINTR) continue;
       if (sel < 0) break;
       if (FD_ISSET (lfd, &rf))
@@ -2546,40 +2671,21 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
         }
       int terminate = 0;
       for (int i = 0; i < BSSH_MUX_MAX_CLIENTS; i++)
-        if (cl[i].used && FD_ISSET (cl[i].fd, &rf))
+        if (cl[i].used && !cl[i].gone && FD_ISSET (cl[i].fd, &rf))
           {
             int r = bssh_mux_serve_frame (slot, &cl[i]);
-            if (r < 0) bssh_mux_drop (&cl[i]);
+            /* A channel can be closed only when the far end has given it. */
+            if (r < 0 && cl[i].starting && !cl[i].stage) cl[i].gone = 1;
+            else if (r < 0) bssh_mux_drop (&cl[i]);
             else if (r > 0) terminate = 1;
           }
-      /* pump running channels back to their clients */
       for (int i = 0; i < BSSH_MUX_MAX_CLIENTS; i++)
         {
           bssh_mux_client *c = &cl[i];
-          if (!c->used || !c->running) continue;
-          char buf[8192];
-          int dead = 0;
-          for (int is_err = 0; is_err <= 1 && !dead; is_err++)
-            {
-              int avail = ssh_channel_poll_timeout (c->ch, 0, is_err);
-              while (avail > 0)
-                {
-                  uint32_t chunk = (uint32_t) (avail < (int) sizeof buf
-                                               ? avail : (int) sizeof buf);
-                  int n = ssh_channel_read (c->ch, buf, chunk, is_err);
-                  if (n <= 0) break;
-                  if (bssh_ctl_write_frame (c->fd,
-                                            is_err ? BSSH_CTL_DATA_ERR
-                                                   : BSSH_CTL_DATA_OUT,
-                                            buf, (uint32_t) n) < 0)
-                    { dead = 1; break; }
-                  avail -= n;
-                }
-            }
-          if (dead)
-            { bssh_mux_drop (c); continue; }
-          if (ssh_channel_is_eof (c->ch) || !ssh_channel_is_open (c->ch))
-            bssh_mux_finish (c);
+          int r = !c->used ? 0 : c->starting ? bssh_mux_start (slot, c)
+                  : c->running ? bssh_mux_step (slot, c) : 0;
+          if (r < 0) bssh_mux_drop (c);
+          else moved |= r;
         }
       if (terminate)
         break;
@@ -2713,59 +2819,57 @@ static int bssh_mux_exec (const char *path, const char *cmd,
   if (bssh_ctl_write_frame (fd, BSSH_CTL_EXEC, cmd, (uint32_t) strlen (cmd)) < 0
       || bssh_mux_expect_ok (fd, "exec") < 0)
     { close (fd); return -1; }
-  int in_fd = -1, in_eof = 1;
-  if (infile)
+  int in_fd = -1;
+  if (infile && (in_fd = open (infile, O_RDONLY | O_CLOEXEC)) < 0)
     {
-      in_fd = open (infile, O_RDONLY);
-      if (in_fd < 0)
-        {
-          builtin_error ("%s: %s", infile, strerror (errno));
-          close (fd);
-          return -1;
-        }
-      in_eof = 0;
+      builtin_error ("%s: %s", infile, strerror (errno));
+      close (fd);
+      return -1;
     }
-  if (in_eof)
-    bssh_ctl_write_frame (fd, BSSH_CTL_DATA_IN, NULL, 0);
-  int rc = -1, done = 0, failed = 0;
-  while (!done)
+  /* One frame of input is on its way at a time. While the master cannot take
+     it, what it sends is read: it may be waiting for that. */
+  char frame[6 + 8192];
+  size_t held = 0, at = 0;
+  int sending = 1, rc = -1, failed = 0;
+  for (;;)
     {
-      if (!in_eof)
+      if (sending && at == held)
         {
-          /* drain whatever the master already sent so its writes can't
-             back up while we are still streaming stdin */
-          for (;;)
-            {
-              fd_set rf;
-              FD_ZERO (&rf);
-              FD_SET (fd, &rf);
-              struct timeval tv = { 0, 0 };
-              int sel = select (fd + 1, &rf, NULL, NULL, &tv);
-              if (sel <= 0) break;
-              unsigned char op; char *pl; uint32_t len;
-              if (bssh_ctl_read_frame (fd, &op, &pl, &len) < 0)
-                { failed = 1; done = 1; break; }
-              int hr = bssh_mux_out_frame (op, pl, len, out, err, &rc);
-              free (pl);
-              if (hr) { done = 1; failed = (hr < 0); break; }
-            }
-          if (done) break;
-          char buf[8192];
-          ssize_t n = read (in_fd, buf, sizeof buf);
+          ssize_t n = in_fd < 0 ? 0 : read (in_fd, frame + 6, sizeof frame - 6);
           if (n < 0 && errno == EINTR) continue;
-          if (n > 0)
+          if (n < 0)
             {
-              if (bssh_ctl_write_frame (fd, BSSH_CTL_DATA_IN, buf, (uint32_t) n) < 0)
-                { failed = 1; break; }
+              builtin_error ("read %s: %s", infile, strerror (errno));
+              failed = 1;
+              break;
             }
-          else
-            {
-              in_eof = 1;
-              if (bssh_ctl_write_frame (fd, BSSH_CTL_DATA_IN, NULL, 0) < 0)
-                { failed = 1; break; }
-            }
+          uint32_t len = (uint32_t) n;  /* 0 says that this is all */
+          frame[0] = BSSH_CTL_DATA_IN;
+          frame[1] = 0;
+          memcpy (frame + 2, &len, 4);
+          held = 6 + (size_t) n;
+          at = 0;
         }
-      else
+      struct pollfd master = { fd, (short) (POLLIN | (sending ? POLLOUT : 0)), 0 };
+      if (poll (&master, 1, -1) < 0)
+        {
+          if (errno == EINTR) continue;
+          failed = 1;
+          break;
+        }
+      if (sending && master.revents & (POLLOUT | POLLHUP | POLLERR))
+        {
+          ssize_t w = send (fd, frame + at, held - at, MSG_NOSIGNAL | MSG_DONTWAIT);
+          if (w > 0)
+            {
+              at += (size_t) w;
+              if (at == held && held == 6)
+                sending = 0;
+            }
+          else if (errno != EINTR && errno != EAGAIN)
+            sending = 0;        /* it is done with us; what it said counts */
+        }
+      if (master.revents & (POLLIN | POLLHUP | POLLERR))
         {
           unsigned char op; char *pl; uint32_t len;
           if (bssh_ctl_read_frame (fd, &op, &pl, &len) < 0)
@@ -2776,7 +2880,7 @@ static int bssh_mux_exec (const char *path, const char *cmd,
             }
           int hr = bssh_mux_out_frame (op, pl, len, out, err, &rc);
           free (pl);
-          if (hr) { done = 1; failed = (hr < 0); }
+          if (hr) { failed = hr < 0; break; }
         }
     }
   if (in_fd >= 0) close (in_fd);

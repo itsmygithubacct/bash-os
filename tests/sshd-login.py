@@ -76,7 +76,7 @@ def keys(name, text):
 class Server:
     port = 2200
 
-    def __init__(self, binary, config="", options=(), **env):
+    def __init__(self, binary, config="", options=(), group=False, **env):
         Server.port += 1
         self.port, self.log = str(Server.port), W / f"log{Server.port}"
         conf = W / f"conf{self.port}"
@@ -90,7 +90,7 @@ class Server:
             command = ["/usr/sbin/sshd", "-D", "-e", "-f", conf]
         conf.write_text(config + "\n")
         with open(self.log, "w") as log:
-            self.process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            self.process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=group)
         for _ in range(200):
             try:
                 socket.create_connection(("127.0.0.1", int(self.port)), 1).close()
@@ -268,6 +268,42 @@ def addresses(binary):
         yield "after the time", good(), 0
 
 
+def group(binary):
+    """What stops a service sends TERM to its process group: the listener ends, a login that is open goes on."""
+    for terminal in [], ["-tt"]:
+        with Server(binary, group=True) as server:
+            text = f"kill -TERM -- -{server.process.pid}; sleep 1; echo still here"
+            yield f"a login {terminal}", server.ssh(text, *terminal)[1].endswith("still here"), True
+            yield f"the server {terminal}", server.process.poll() is not None, True
+
+
+def agent(binary):
+    """ssh -A: the keys of the client's agent, with and without a terminal, for several programs at once."""
+    path = W / ("agent-new" if binary else "agent-ref")
+    daemon = subprocess.Popen(["ssh-agent", "-D", "-a", path], stdout=subprocess.DEVNULL)
+    while not path.exists():
+        time.sleep(.02)
+    subprocess.run(["ssh-add", "-q", W / "id"], env={"PATH": "/usr/bin:/bin", "SSH_AUTH_SOCK": path}, check=True)
+    ask = "[ -n \"$SSH_AUTH_SOCK\" ] || echo none; stat -c '%a %U' ${SSH_AUTH_SOCK%/*}; ssh-add -l | wc -l"
+    many = "for i in 1 2 3 4 5 6; do ssh-add -l > a$i & done; wait; cat a? | wc -l; rm a?"
+    # One connection that says nothing must not hold up the others.
+    held = "python3 -c 'import os, socket, subprocess as p; s = socket.socket(socket.AF_UNIX); s.connect(os.environ[\"SSH_AUTH_SOCK\"]); print(len(p.run([\"ssh-add\", \"-l\"], capture_output=True, timeout=5).stdout.splitlines()))'"
+    before = set(os.listdir("/tmp"))
+    try:
+        for config, want in ("AllowAgentForwarding yes", "700 tester\n1"), ("AllowAgentForwarding no", "none"):
+            with Server(binary, config) as server:
+                for terminal in [], ["-tt"]:
+                    go = lambda text, *o: server.ssh(text, *o, *terminal, "-A", "-o", f"IdentityAgent={path}")[1].replace("\r", "")
+                    yield f"{config} {terminal}", go(ask).startswith(want), True
+                    if config.endswith("yes"):
+                        yield f"six at once {terminal}", go(many), "6"
+                        yield f"one held {terminal}", go(held), "1"
+                yield "not asked for", server.ssh("echo [$SSH_AUTH_SOCK]")[1], "[]"
+        yield "nothing left behind", sorted(n for n in set(os.listdir("/tmp")) - before if "ssh" in n), []
+    finally:
+        daemon.kill()
+
+
 def host_keys(binary):
     """A key is made whole or not at all."""
     if not binary:
@@ -304,7 +340,118 @@ def stopping(binary):
     yield "servers that a TERM did not end", lost, 0
 
 
-CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses]
+def low_ports(binary):
+    """The process that listens for -R has more rights than the account."""
+    if not binary:
+        return                      # OpenSSH's asks the kernel, which lets this whole namespace have them
+    with Server(binary, "AllowTcpForwarding yes\nGatewayPorts clientspecified") as server:
+        for port, want in (("80", False), ("127.0.0.1:1023", False), ("1024", True), ("0", True)):
+            have = server.ssh("echo up", "-o", "ExitOnForwardFailure=yes", "-R", f"{port}:127.0.0.1:1")
+            yield f"listen at {port}", have[1] == "up", want
+
+
+def key_options(binary):
+    """What stands before a key in authorized_keys."""
+    key = (W / "id.pub").read_text()
+    day = lambda seconds: time.strftime("%Y%m%d%H%M%SZ", time.gmtime(time.time() + seconds))
+    config = "AllowTcpForwarding yes\nGatewayPorts clientspecified\nPermitUserEnvironment yes\nSubsystem sftp internal-sftp"
+
+    def say(server, options, command="echo in", *more):
+        keys("tester", f"{options} {key}")
+        return server.ssh(command, *more)[1]
+
+    def forward(server, options, *more):
+        return say(server, options, "echo up", "-o", "ExitOnForwardFailure=yes", *more) == "up"
+
+    def through(server, options, target):
+        keys("tester", f"{options} {key}")
+        return "HELLO" in server.ssh("", "-W", target)[1]
+
+    listener = socket.create_server(("127.0.0.1", 2100))
+    def greet():
+        while True:
+            try:
+                client = listener.accept()[0]
+            except OSError:         # shut down below
+                return
+            with client:
+                client.sendall(b"HELLO\n")
+    greeter = threading.Thread(target=greet, daemon=True)
+    greeter.start()
+    try:
+        with Server(binary, config) as server:
+            for options, want in (("restrict", ""), ("restrict,pty", "tty"), ("RESTRICT,no-pty,pty", "tty"), ("pty,no-pty", ""), ("no-user-rc,X11-forwarding", "tty")):
+                yield options, say(server, options, "test -t 0 && echo tty", "-tt"), want
+            for options, want in ((f'expiry-time="{day(600)}"', "in"), (f'expiry-time="{day(-60)}"', ""), ('expiry-time="20300101",expiry-time="20200101"', ""),
+                                  ('expiry-time="2030"', ""), ('expiry-time="20300101Z"', "in"), ("no-such-option", ""), ('command="a",command="b"', ""), ('command="a', "")):
+                yield options, say(server, options), want
+            yield "the command wanted", say(server, 'command="echo \\"$SSH_ORIGINAL_COMMAND|\\""', 'ls "a b"'), 'ls "a b"|'
+            yield "the subsystem wanted", say(server, 'command="echo $SSH_ORIGINAL_COMMAND"', "sftp", "-s"), "internal-sftp"
+            yield "no command wanted", say(server, 'command="echo ${SSH_ORIGINAL_COMMAND-unset}"', None, "-tt"), "unset"
+            yield "an empty command", say(server, 'command=""'), ""
+            yield "environment", say(server, 'environment="A=1",environment="B=2 3",environment="A=4",environment="SSH_CLIENT=x"', 'echo "$A $B ${SSH_CLIENT%% *}"'), "1 2 3 127.0.0.1"
+            for options, target, want in (('permitopen="127.0.0.1:2100"', "127.0.0.1:2100", True), ('permitopen="127.0.0.1:2101"', "127.0.0.1:2100", False),
+                                          ('permitopen="*:2100"', "localhost:2100", True), ('permitopen="127.0.0.1:*"', "localhost:2100", False),
+                                          ('no-port-forwarding,permitopen="*:*"', "127.0.0.1:2100", False), ('permitopen="127.*:2100"', "127.0.0.1:2100", False)):
+                yield f"{options} to {target}", through(server, options, target), want
+            for options, port, want in (('permitlisten="2300"', "2300", True), ('permitlisten="2300"', "2301", False), ('permitlisten="localhost:2300"', "2300", True),
+                                        ('permitlisten="localhost:2300"', "*:2300", False), ('permitlisten="127.*:2300"', "127.0.0.1:2300", True), ('permitopen="127.0.0.1:1"', "2300", True)):
+                yield f"{options} at {port}", forward(server, options, "-R", f"{port}:127.0.0.1:1"), want
+        for setting, want in ("", " "), ("PermitUserEnvironment A*", "1 "), ("PermitUserEnvironment !A,*", " 2"):
+            with Server(binary, setting) as server:
+                yield setting or "no PermitUserEnvironment", say(server, 'environment="A=1",environment="B=2"', 'echo "$A $B"'), want.strip()
+    finally:
+        keys("tester", key)
+        listener.shutdown(socket.SHUT_RDWR)
+        greeter.join(5)
+        listener.close()
+
+
+def startups(binary):
+    """MaxStartups and MaxSessions."""
+    with Server(binary, "MaxStartups 3") as server:
+        time.sleep(.2)              # the connection that has looked for the server goes
+        waiting = [socket.create_connection(("127.0.0.1", int(server.port)), 5) for _ in range(5)]
+        for s in waiting:
+            s.settimeout(5)
+        yield "answers", [s.recv(100).startswith(b"SSH-") for s in waiting], [True] * 3 + [False] * 2
+        yield "no room", server.ssh("echo in")[1], ""
+        for s in waiting:
+            s.close()
+        time.sleep(.5)
+        yield "room again", server.ssh("echo in")[1], "in"
+    for limit, want in ("0", 0), ("2", 2):
+        with Server(binary, f"MaxSessions {limit}") as server:
+            path = W / f"mux{server.port}"
+            master = subprocess.Popen(["ssh", "-F", "none", "-M", "-N", "-S", path, "-p", server.port, "-i", W / "id", "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no",
+                                       "-o", "LogLevel=ERROR", "tester@127.0.0.1"], stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
+            for _ in range(100):
+                if path.exists():
+                    break
+                time.sleep(.05)
+            # -F none and no -p: what the connection has no room for finds no server.
+            runs = [subprocess.Popen(["ssh", "-F", "none", "-S", path, "-p", "1", "tester@127.0.0.1", "echo in; sleep 1"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) for _ in range(4)]
+            yield f"sessions with MaxSessions {limit}", sum(b"in" in r.communicate()[0] for r in runs), want
+            master.kill()
+            master.wait()
+
+
+def wrong_logins(binary):
+    """--auth-fail-max: a login takes back what was counted for its own account only."""
+    if not binary:
+        return
+    good, bad = {}, {"key": "other"}
+    def turn(server, *tries):
+        return [server.ssh("echo in", **how)[1] == "in" for how in tries]
+    with Server(binary, "", ["--auth-fail-max", "3"]) as server:
+        yield "own mistakes", turn(server, bad, bad, good, bad, bad, good), [False, False, True, False, False, True]
+    with Server(binary, "", ["--auth-fail-max", "3"]) as server:
+        other = {"user": "closed", "key": "other"}
+        yield "another account", turn(server, other, other, good, other, good), [False, False, True, False, False]
+
+
+CHECKS = [key_options, startups, wrong_logins, low_ports, stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, agent]
 
 
 def inner(binary):

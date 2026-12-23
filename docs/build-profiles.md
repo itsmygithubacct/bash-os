@@ -186,6 +186,10 @@ compares against the commands Debian 13 ships. Tool versions on other systems
 can make those comparisons fail. The workflow file lists the packages and
 kernel settings the tests need.
 
+The native job runs in eight parts at the same time. `BASHOS_TEST_SHARD=K/N bash
+tests/run.sh` runs part K of N; each part needs a copy of the tree of its own.
+Without the variable everything runs, one check after the other.
+
 The workflow also runs bounded fuzzing with Clang's libFuzzer, AddressSanitizer
 and UndefinedBehaviorSanitizer over the LDAP BER/filter parsers, the image
 decoder, TOML, packfiles and deltas — including the property that a delta this

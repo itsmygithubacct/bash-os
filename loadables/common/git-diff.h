@@ -220,6 +220,7 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
         if (i == sizeof ways / sizeof *ways)
             exit (git_fatal ("invalid value for '--diff-merges': '%s'", w + 14));
         format->merges = ways[i].merges;
+        format->merges_patch = 0;
         format->merges_only = format->merges != GIT_MERGES_OFF;
     }
     else if (!strncmp (w, "--ignore-submodules", 19) && (!w[19] || w[19] == '='))
@@ -1131,18 +1132,26 @@ struct git_diff_sides {
     char (*ids)[41];
     char *against;                     /* one that was named to compare with */
     int n;
+    char *parent;                      /* one that a commit was named for */
+    int ranges;                        /* words with two or three dots */
 };
 
 static void
-git_diff_side (struct git_diff_sides *sides, const char *id, int against)
+git_diff_side (struct git_diff_sides *sides, const char *id, int against, int parent)
 {
     sides->ids = xrealloc (sides->ids, (size_t) (sides->n + 1) * sizeof *sides->ids);
     sides->against = xrealloc (sides->against, (size_t) sides->n + 1);
+    sides->parent = xrealloc (sides->parent, (size_t) sides->n + 1);
     memcpy (sides->ids[sides->n], id, 41);
+    sides->parent[sides->n] = (char) parent;
     sides->against[sides->n++] = (char) against;
 }
 
-/* Where two histories parted, or -1. */
+/* What git_diff_base has to say but a number of bases. */
+enum { GIT_BASE_NO_COMMIT = -2, GIT_BASE_UNREAD = -1 };
+
+/* Where two histories parted: how many such commits there are, the first of
+   them in BASE, or one of the above. */
 static int
 git_diff_base (git_context *ctx, const char *one, const char *two, char base[41])
 {
@@ -1151,12 +1160,13 @@ git_diff_base (git_context *ctx, const char *one, const char *two, char base[41]
     const char *others[1] = { commit[1] };
     size_t n = 0;
     if (bgit_peel_to_type (&ctx->odb, one, BGIT_COMMIT, commit[0]) < 0 ||
-        bgit_peel_to_type (&ctx->odb, two, BGIT_COMMIT, commit[1]) < 0 ||
-        bgit_merge_bases_many (&ctx->odb, commit[0], others, 1, &bases, &n) < 0)
-        return -1;
+        bgit_peel_to_type (&ctx->odb, two, BGIT_COMMIT, commit[1]) < 0)
+        return GIT_BASE_NO_COMMIT;
+    if (bgit_merge_bases_many (&ctx->odb, commit[0], others, 1, &bases, &n) < 0)
+        return GIT_BASE_UNREAD;
     if (n) memcpy (base, bases[0], 41);
     free (bases);
-    return n ? 0 : -1;
+    return n > 9 ? 9 : (int) n;
 }
 
 /* Take one word: 0, or -1 when it names nothing. */
@@ -1167,7 +1177,7 @@ git_diff_side_word (git_context *ctx, const char *word, struct git_diff_sides *s
     int rc = -1;
     if (!copy) return -1;
     if (git_resolve (ctx, *word == '^' ? word + 1 : word, id, NULL) == 0) {
-        git_diff_side (sides, id, *word == '^');
+        git_diff_side (sides, id, *word == '^', 0);
         rc = 0;
     } else if ((mark = strstr (copy, "..")) != NULL) {
         int three = mark[2] == '.';
@@ -1176,11 +1186,21 @@ git_diff_side_word (git_context *ctx, const char *word, struct git_diff_sides *s
         if (git_resolve (ctx, *copy ? copy : "HEAD", id, NULL) == 0 &&
             git_resolve (ctx, *after ? after : "HEAD", other, NULL) == 0) {
             char base[41];
-            if (three && git_diff_base (ctx, id, other, base) < 0)
-                exit (git_fatal ("%s: no merge base", word));
-            git_diff_side (sides, three ? base : id, 1);
-            git_diff_side (sides, other, 0);
-            rc = 0;
+            int found = three ? git_diff_base (ctx, id, other, base) : 1;
+            if (found == GIT_BASE_NO_COMMIT)
+                exit (git_fatal ("Invalid symmetric difference expression %s", word));
+            if (!found) exit (git_fatal ("%s: no merge base", word));
+            if (found > 1) {
+                char shown[41];
+                git_abbrev (ctx, base, 0, shown, sizeof shown);
+                fprintf (stderr, "warning: %s: multiple merge bases, using %s\n", word, shown);
+            }
+            if (found > 0) {
+                git_diff_side (sides, three ? base : id, 1, 0);
+                git_diff_side (sides, other, 0, 0);
+                sides->ranges++;
+                rc = 0;
+            }
         }
     } else if ((mark = strrchr (copy, '^')) != NULL && mark[1] &&
                strchr ("@!-", mark[1]) && (!mark[2] || mark[1] == '-')) {
@@ -1192,10 +1212,10 @@ git_diff_side_word (git_context *ctx, const char *word, struct git_diff_sides *s
             bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) == 0 &&
             git_commit_read (ctx, commit, &whose) == 0) {
             rc = kind == '-' && (which < 1 || which > whose.n_parents) ? -1 : 0;
-            if (kind != '@' && !rc) git_diff_side (sides, commit, 0);
             for (int i = 0; i < whose.n_parents && !rc; i++)
                 if (kind != '-' || i + 1 == which)
-                    git_diff_side (sides, whose.parents[i], kind != '@');
+                    git_diff_side (sides, whose.parents[i], kind != '@', 1);
+            if (kind != '@' && !rc) git_diff_side (sides, commit, 0, 0);
             git_commit_release (&whose);
         }
     }
@@ -1233,8 +1253,8 @@ git_diff_blobs (git_context *ctx, const struct git_diff_sides *sides,
     return 1;
 }
 
-/* `git diff` with more than two of them: the first that is no other's past is
-   shown against all the rest. */
+/* `git diff` with more than two of them: the first that was named for itself,
+   and not as a parent, is shown against all the rest. */
 static int
 git_diff_several (git_context *ctx, const struct git_diff_format *format,
                   const struct git_diff_sides *sides, const char *const *paths,
@@ -1243,8 +1263,8 @@ git_diff_several (git_context *ctx, const struct git_diff_format *format,
     struct git_commit merge;
     int first = 0;
     memset (&merge, 0, sizeof merge);
-    while (first < sides->n && sides->against[first]) first++;
-    if (first == sides->n) first = 0;
+    while (first < sides->n && sides->parent[first]) first++;
+    if (first == sides->n) return git_fatal ("no merge given, only parents.");
     if (sides->n - 1 > BGIT_MAX_PARENTS) return git_fatal ("too many revisions");
     if (bgit_peel_to_type (&ctx->odb, sides->ids[first], BGIT_TREE, merge.tree) < 0)
         return git_fatal ("bad revision");
@@ -1253,9 +1273,11 @@ git_diff_several (git_context *ctx, const struct git_diff_format *format,
             memcpy (merge.parents[merge.n_parents++], sides->ids[i], 41);
     struct git_diff_format how = *format;
     if (!git_diff_wanted (&how) && !how.no_patch) how.patch = 1;
-    return git_combined_commit (ctx, stdout, &merge, &how,
-                                how.merges != GIT_MERGES_COMBINED, paths, n_paths,
-                                NULL, 1) < 0 ? GIT_EXIT_FATAL : 0;
+    if (git_combined_commit (ctx, stdout, &merge, &how, how.merges != GIT_MERGES_COMBINED,
+                             paths, n_paths, NULL, 1) >= 0)
+        return 0;
+    int lost = git_something_lost (ctx);
+    return lost ? lost : git_fatal ("cannot compare");
 }
 
 /* ---- a merge that is not finished ---------------------------------------- */
