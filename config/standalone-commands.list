@@ -258,6 +258,8 @@ uncompress
 zgrep
 zegrep
 zfgrep
+zmore
+zless
 zdiff
 zcmp
 halt
@@ -428,6 +430,10 @@ xzcmp
 lzgrep
 lzegrep
 lzfgrep
+xzmore
+lzmore
+xzless
+lzless
 lzdiff
 lzcmp
 zcat
@@ -437,6 +443,7 @@ unzstd
 zstdmt
 pzstd
 zstdgrep
+zstdless
 lz4
 lz4c
 unlz4
@@ -447,6 +454,8 @@ bzcat
 bzgrep
 bzegrep
 bzfgrep
+bzmore
+bzless
 bzdiff
 bzcmp
 bzip2recover

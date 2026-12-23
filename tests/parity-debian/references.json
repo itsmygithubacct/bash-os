@@ -311,6 +311,8 @@
         "zfgrep",
         "zdiff",
         "zcmp",
+        "zmore",
+        "zless",
         "zcat"
       ],
       "kind": "cli",
@@ -346,6 +348,7 @@
         "zstdmt",
         "zstdgrep",
         "pzstd",
+        "zstdless",
         "zstdcat"
       ],
       "kind": "cli",
@@ -2567,7 +2570,9 @@
         "bzfgrep",
         "bzdiff",
         "bzcmp",
-        "bzip2recover"
+        "bzip2recover",
+        "bzmore",
+        "bzless"
       ],
       "kind": "cli",
       "packages": [
@@ -2592,7 +2597,11 @@
         "lzegrep",
         "lzfgrep",
         "lzdiff",
-        "lzcmp"
+        "lzcmp",
+        "xzmore",
+        "lzmore",
+        "xzless",
+        "lzless"
       ],
       "kind": "cli",
       "packages": [

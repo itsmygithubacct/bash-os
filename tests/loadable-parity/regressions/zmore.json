@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "loadable": "zmore",
+  "reference": "The same script runs with the pagers of gzip, xz-utils, bzip2 and zstd of Debian.",
+  "coverage": [
+    "Text, headings, order, statuses and messages of all nine commands with their output in a pipe. The cases make their files themselves."
+  ],
+  "exclusions": [
+    "Keys and the screen are not covered: nothing here runs on a terminal.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "zmore",
+      "kind": "parity",
+      "purpose": "gzip files and others on one run of the pager, with headings, and PAGER as a command of the shell.",
+      "requires": [
+        "zmore",
+        "zless",
+        "gzip",
+        "xz",
+        "bzip2",
+        "zstd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 60,
+      "script": "export LC_ALL=C HOME=$PWD TERM=vt100\nunset PAGER LESS MORE LESSOPEN\nprintf '%s\\n' one two three > a; printf '%s\\n' four five > b; echo plain > p\ngzip -c a > a.gz; gzip -c b > b.gz; xz -c a > a.xz; bzip2 -c a > a.bz2; bzip2 -c b > b.bz2; zstd -q -c a > a.zst\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e \"s#/usr/bin/##g\" -e 's/^\\([a-z]*\\): [0-9]*: /\\1: /' -e 's/eval: //' -e 's/cannot open //' -e 's/No such file$/& or directory/' -e 's/command not found/not found/'; }\nt () { echo \"## $*\"; { \"$@\" < \"${IN:-/dev/null}\"; echo \"rc=$?\"; } 2>&1 | f; }\nt zmore a.gz; t zmore a.gz p b.gz; t zmore -- p; t zmore p nosuch b.gz; t zmore nosuch; t zmore -x a.gz; t zmore --bogus\nIN=a.gz t zmore; IN=a.gz t zmore -; IN=p t zmore p -\nfor PAGER in cat 'tr a-z A-Z' 'cat; false' 'sh -c \"cat; exit 7\"' 'printf \"<%s>\\n\" \"a b\" c; cat'; do export PAGER; t zmore a.gz b.gz; done\n"
+    },
+    {
+      "id": "zless",
+      "kind": "parity",
+      "purpose": "gzip files with less, whose options and commands stay in force.",
+      "requires": [
+        "zless",
+        "zmore",
+        "gzip",
+        "xz",
+        "bzip2",
+        "zstd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 60,
+      "script": "export LC_ALL=C HOME=$PWD TERM=vt100\nunset PAGER LESS MORE LESSOPEN\nprintf '%s\\n' one two three > a; printf '%s\\n' four five > b; echo plain > p\ngzip -c a > a.gz; gzip -c b > b.gz; xz -c a > a.xz; bzip2 -c a > a.bz2; bzip2 -c b > b.bz2; zstd -q -c a > a.zst\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e \"s#/usr/bin/##g\" -e 's/^\\([a-z]*\\): [0-9]*: /\\1: /' -e 's/eval: //' -e 's/cannot open //' -e 's/No such file$/& or directory/' -e 's/command not found/not found/'; }\nt () { echo \"## $*\"; { \"$@\" < \"${IN:-/dev/null}\"; echo \"rc=$?\"; } 2>&1 | f; }\nt zless a.gz; t zless a.gz p b.gz nosuch; t zless -- p; t zless .; IN=a.gz t zless; IN=a.gz t zless -; IN=p t zless\nLESSOPEN='|echo wrong %s'; export LESSOPEN; t zless a.gz; cp a.gz \"a b'c.gz\"; t zless \"a b'c.gz\"\n"
+    },
+    {
+      "id": "xz",
+      "kind": "parity",
+      "purpose": "xzmore, xzless and their names with lz.",
+      "requires": [
+        "xzmore",
+        "lzmore",
+        "xzless",
+        "lzless",
+        "gzip",
+        "xz",
+        "bzip2",
+        "zstd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 60,
+      "script": "export LC_ALL=C HOME=$PWD TERM=vt100\nunset PAGER LESS MORE LESSOPEN\nprintf '%s\\n' one two three > a; printf '%s\\n' four five > b; echo plain > p\ngzip -c a > a.gz; gzip -c b > b.gz; xz -c a > a.xz; bzip2 -c a > a.bz2; bzip2 -c b > b.bz2; zstd -q -c a > a.zst\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e \"s#/usr/bin/##g\" -e 's/^\\([a-z]*\\): [0-9]*: /\\1: /' -e 's/eval: //' -e 's/cannot open //' -e 's/No such file$/& or directory/' -e 's/command not found/not found/'; }\nt () { echo \"## $*\"; { \"$@\" < \"${IN:-/dev/null}\"; echo \"rc=$?\"; } 2>&1 | f; }\nlzma -c b > b.lzma\nfor c in xzmore lzmore; do t $c a.xz; t $c a.xz p b.lzma; t $c p nosuch a.xz; t $c nosuch; IN=a.xz t $c; IN=p t $c; done\nfor PAGER in cat 'tr a-z A-Z' false; do export PAGER; t xzmore a.xz b.lzma; IN=a.xz t xzmore; done\nfor c in xzless lzless; do t $c a.xz; t $c a.xz p b.lzma nosuch; IN=a.xz t $c; IN=b.lzma t $c -; done\n"
+    },
+    {
+      "id": "bzip2",
+      "kind": "parity",
+      "purpose": "bzmore and bzless, one file after the other.",
+      "requires": [
+        "bzmore",
+        "bzless",
+        "gzip",
+        "xz",
+        "bzip2",
+        "zstd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 60,
+      "script": "export LC_ALL=C HOME=$PWD TERM=vt100\nunset PAGER LESS MORE LESSOPEN\nprintf '%s\\n' one two three > a; printf '%s\\n' four five > b; echo plain > p\ngzip -c a > a.gz; gzip -c b > b.gz; xz -c a > a.xz; bzip2 -c a > a.bz2; bzip2 -c b > b.bz2; zstd -q -c a > a.zst\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e \"s#/usr/bin/##g\" -e 's/^\\([a-z]*\\): [0-9]*: /\\1: /' -e 's/eval: //' -e 's/cannot open //' -e 's/No such file$/& or directory/' -e 's/command not found/not found/'; }\nt () { echo \"## $*\"; { \"$@\" < \"${IN:-/dev/null}\"; echo \"rc=$?\"; } 2>&1 | f; }\nfor c in bzmore bzless; do t $c a.bz2; t $c a.bz2 p b.bz2; t $c p nosuch a.bz2; IN=a.bz2 t $c; IN=p t $c; done\nPAGER=false; export PAGER; t bzmore a.bz2\n"
+    },
+    {
+      "id": "zstd",
+      "kind": "parity",
+      "purpose": "zstdless with files, standard input and options of less.",
+      "requires": [
+        "zstdless",
+        "gzip",
+        "xz",
+        "bzip2",
+        "zstd"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 60,
+      "script": "export LC_ALL=C HOME=$PWD TERM=vt100\nunset PAGER LESS MORE LESSOPEN\nprintf '%s\\n' one two three > a; printf '%s\\n' four five > b; echo plain > p\ngzip -c a > a.gz; gzip -c b > b.gz; xz -c a > a.xz; bzip2 -c a > a.bz2; bzip2 -c b > b.bz2; zstd -q -c a > a.zst\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e \"s#/usr/bin/##g\" -e 's/^\\([a-z]*\\): [0-9]*: /\\1: /' -e 's/eval: //' -e 's/cannot open //' -e 's/No such file$/& or directory/' -e 's/command not found/not found/'; }\nt () { echo \"## $*\"; { \"$@\" < \"${IN:-/dev/null}\"; echo \"rc=$?\"; } 2>&1 | f; }\nt zstdless a.zst; t zstdless a.zst p; IN=a.zst t zstdless; t zstdless p a.gz; t zstdless -N p a.zst\n"
+    }
+  ]
+}

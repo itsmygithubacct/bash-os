@@ -11,6 +11,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
 - Commands `tic`, `captoinfo` and `infotocap`, as in ncurses 6.5: compile descriptions of terminals and translate them between terminfo and termcap, with the options, output and messages of Debian's programs.
 - Command `toe`: lists the terminals whose descriptions are installed, or which entries of a source use which others.
+- Commands `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless` and `zstdless`: page compressed files with `more` and `less`.
 - `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
 
 ### Changed behaviour
@@ -29,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - With `sv`, the last order counts. A `restart` that had run out of time started the service later on, also when `sv down`, `sv exit` or
   `bashsv down` had been said in the meantime. It now looks for a newer order right before the start.
 - `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
+- `less` takes the text of a `LESSOPEN` command that starts with `|` for piped input, as Debian's does: it no longer asks whether to show a binary file, and `s` saves the text.
 - `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
 - `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.

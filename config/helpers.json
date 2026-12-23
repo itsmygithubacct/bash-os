@@ -1211,6 +1211,95 @@
         "grep"
       ]
     },
+    "zless": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "zmore",
+        "less"
+      ]
+    },
+    "zmore": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "gzip",
+        "more"
+      ]
+    },
+    "zstdless": {
+      "libs": [
+        "-lzstd",
+        "-lz",
+        "-llzma"
+      ],
+      "requires": [
+        "zmore",
+        "zstd",
+        "less"
+      ]
+    },
+    "lzless": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "xzless"
+      ]
+    },
+    "xzless": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "zmore",
+        "xz",
+        "less"
+      ]
+    },
+    "lzmore": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "xzmore"
+      ]
+    },
+    "xzmore": {
+      "libs": [
+        "-llzma",
+        "-lz"
+      ],
+      "requires": [
+        "zmore",
+        "xz"
+      ]
+    },
+    "bzless": {
+      "libs": [
+        "-lbz2",
+        "-lz"
+      ],
+      "requires": [
+        "bzmore",
+        "less"
+      ]
+    },
+    "bzmore": {
+      "libs": [
+        "-lbz2",
+        "-lz"
+      ],
+      "requires": [
+        "zmore",
+        "bzip2"
+      ]
+    },
     "sdiff": {
       "requires": [
         "diff"
