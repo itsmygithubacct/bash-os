@@ -1689,7 +1689,7 @@ lb_numbers (const char *list, long *to, size_t *n)
             return -1;
         }
         to[(*n)++] = v;
-        if (!*end)
+        if (!*end || !end[1])           /* a comma may end the list */
             return 0;
         p = end + 1;
     }
@@ -1955,7 +1955,7 @@ lb_main (int argc, char **argv)
         case 'O': all_columns = 1; break;
         case 'o': output = g.optarg; break;
         case 'p': lb.paths = 1; break;
-        case 'Q': filter = g.optarg; break;
+        case 'Q': filter = *g.optarg ? g.optarg : NULL; break;
         case 'S': lb.scsi = lb.nodeps = lb.list = 1; break;
         case 'N': lb.nvme = lb.nodeps = lb.list = 1; break;
         case 'v': lb.virtio = lb.nodeps = lb.list = 1; break;
@@ -1993,8 +1993,8 @@ lb_main (int argc, char **argv)
             break;
         case BOS_OPT_FIRST + 3: {
             struct tf unused;
-            next_filter = g.optarg;
-            if (lb_new_filter (&unused, next_filter) < 0)
+            next_filter = *g.optarg ? g.optarg : NULL;
+            if (next_filter && lb_new_filter (&unused, next_filter) < 0)
                 return EXECUTION_FAILURE;
             break;
         }
@@ -2135,7 +2135,7 @@ lb_main (int argc, char **argv)
         for (size_t i = 0; i < nroots; i++)
             if (!i || roots[i] != roots[i - 1])
                 lb_walk (roots[i], NULL, -1, 0);
-    if (!lb.list && !(lb.flat && named && !lb.sort))
+    if (!lb.list && !(lb.flat && (named || one_by_one) && !lb.sort))
         lb_sort_tops (t);
     if (t->nrows || t->mode == TT_JSON)
         tt_print (t);
