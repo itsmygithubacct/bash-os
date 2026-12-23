@@ -15,6 +15,7 @@ struct git_merge_how {
     int commit, squash;
     int ff;                     /* 0 never, 1 where it can be, 2 nothing else */
     int unrelated, signoff, edit, message, autostash;
+    int unverified;             /* run no hook that may refuse */
 };
 
 /* Run git log with ARGS into FILE. */
@@ -121,6 +122,24 @@ git_merge_leave (git_context *ctx, const char *theirs, const char *text, int no_
     free (message.s);
 }
 
+/* Tell the hook that waits for merges, and whether nothing was committed. */
+static void
+git_merge_done (git_context *ctx, int squash)
+{
+    const char *args[2] = { squash ? "1" : "0", NULL };
+    git_index_drop ();
+    git_run_hook (ctx, "post-merge", args, NULL, 0, NULL);
+}
+
+/* A hook or an empty message stands in the way of the commit. */
+static int
+git_merge_refused (void)
+{
+    fflush (stdout);
+    fprintf (stderr, "Not committing merge; use 'git commit' to complete the merge.\n");
+    return 1;
+}
+
 /* Write the commit with both parents and move the branch there. */
 static int
 git_merge_commit (git_context *ctx, struct git_state *state,
@@ -128,8 +147,20 @@ git_merge_commit (git_context *ctx, struct git_state *state,
                   struct git_text *text)
 {
     char tree[41], commit[41], author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE];
-    if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index, state->n_index,
-                         tree) < 0)
+    if (!how->unverified && git_hook_there (ctx, "pre-merge-commit")) {
+        if (git_commit_hook (ctx, "pre-merge-commit", NULL, NULL, !how->edit)) {
+            git_merge_leave (ctx, theirs, text->s, how->ff == 0 || !strcmp (how->strategy, "ours"), NULL, 0);
+            return git_merge_refused ();
+        }
+        /* The hook may have staged something. */
+        struct git_state now;
+        if (git_state_load (ctx, &now) < 0) return GIT_EXIT_FATAL;
+        int bad = bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], now.index, now.n_index,
+                                   tree) < 0;
+        git_state_release (&now);
+        if (bad) return GIT_EXIT_FATAL;
+    } else if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index,
+                                state->n_index, tree) < 0)
         return GIT_EXIT_FATAL;
     int trouble = git_identities (ctx, author, sizeof author, committer, sizeof committer);
     if (trouble) return trouble;
@@ -141,32 +172,46 @@ git_merge_commit (git_context *ctx, struct git_state *state,
         text->n = strlen (signed_off);
         text->cap = text->n + 1;
     }
-    if (how->edit) {
+    int asked = git_hook_there (ctx, "prepare-commit-msg") ||
+                (!how->unverified && git_hook_there (ctx, "commit-msg"));
+    if (how->edit || asked) {
         /* The editor starts with what the merge would have said by itself. */
         char path[4096];
-        snprintf (path, sizeof path, "%s/MERGE_MSG", ctx->repo.git_dir);
-        FILE *out = fopen (path, "w");
-        if (!out) return git_fatal ("could not write '%s'", path);
-        fputs (text->s, out);
-        git_commit_template (ctx, out, state, author, committer, 0, 0);
-        fclose (out);
         size_t len = 0;
-        char *edited = git_edit_file (ctx, path, 0) < 0 ? NULL
-                                                        : git_message_body (path, &len);
+        git_merge_leave (ctx, theirs, text->s, how->ff == 0 || !strcmp (how->strategy, "ours"), NULL, 0);
+        snprintf (path, sizeof path, "%s/MERGE_MSG", ctx->repo.git_dir);
+        FILE *out = how->edit ? fopen (path, "a") : NULL;
+        if (how->edit && !out) return git_fatal ("could not write '%s'", path);
+        if (out) {
+            fprintf (out, "%s Please enter a commit message to explain why this merge is "
+                          "necessary,\n%s especially if it merges an updated upstream into a "
+                          "topic branch.\n%s\n%s Lines starting with '%s' will be ignored, and "
+                          "an empty message aborts\n%s the commit.\n", git_comment, git_comment,
+                     git_comment, git_comment, git_comment, git_comment);
+            fclose (out);
+        } else if (!how->signoff && text->n && text->s[text->n - 1] == '\n' &&
+                   git_message_put (ctx, "MERGE_MSG", text->s, text->n - 1) < 0)
+            return GIT_EXIT_FATAL;
+        if (git_commit_hook (ctx, "prepare-commit-msg", "MERGE_MSG", "merge", !how->edit))
+            return git_merge_refused ();
+        if (how->edit && git_edit_file (ctx, path, 0) < 0) return GIT_EXIT_FATAL;
+        if (!how->unverified &&
+            git_commit_hook (ctx, "commit-msg", "MERGE_MSG", NULL, !how->edit))
+            return git_merge_refused ();
+        char *edited = how->edit ? git_message_body (path, &len)
+                                 : git_message_get (ctx, "MERGE_MSG", &len);
         if (!edited) return GIT_EXIT_FATAL;
+        if (!how->edit) len = git_message_clean (edited, len, 0);
         if (!len) {
             free (edited);
             fflush (stdout);
-            fprintf (stderr, "error: Empty commit message.\nNot committing merge; use "
-                             "'git commit' to complete the merge.\n");
-            git_merge_leave (ctx, theirs, "", how->ff == 0, NULL, 0);
-            return 1;
+            fprintf (stderr, "error: Empty commit message.\n");
+            return git_merge_refused ();
         }
         free (text->s);
         text->s = edited;
         text->n = len;
         text->cap = len + 1;
-        git_remove_state_file (ctx, "MERGE_MSG");
     }
     char *body = NULL;
     size_t body_len = 0;
@@ -180,16 +225,21 @@ git_merge_commit (git_context *ctx, struct git_state *state,
     free (body);
     if (rc < 0) return GIT_EXIT_FATAL;
     char reflog[1200];
-    snprintf (reflog, sizeof reflog, "merge %s: Merge made by the '%s' strategy.", label,
+    snprintf (reflog, sizeof reflog, "%s: Merge made by the '%s' strategy.", git_merge_action (label),
               how->strategy);
     if (bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", commit,
                          state->head, reflog) < 0)
         return GIT_EXIT_FATAL;
     if (state->branch) bgit_reflog_append (&ctx->repo, "HEAD", state->head, commit, reflog);
+    if (how->edit || asked) {
+        static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG" };
+        for (int i = 0; i < 3; i++) git_remove_state_file (ctx, over[i]);
+    }
     if (!how->quiet) {
         printf ("Merge made by the '%s' strategy.\n", how->strategy);
         if (how->stat) git_merge_summary (ctx, state->head_tree, tree);
     }
+    git_merge_done (ctx, 0);
     return 0;
 }
 
@@ -219,7 +269,7 @@ git_merge_forward (git_context *ctx, struct git_state *state,
         fflush (stdout);
         if (git_merge_squash_message (ctx, state->head, theirs) < 0) return GIT_EXIT_FATAL;
     } else {
-        snprintf (reflog, sizeof reflog, "merge %s: Fast-forward%s", label, ignored);
+        snprintf (reflog, sizeof reflog, "%s: Fast-forward%s", git_merge_action (label), ignored);
         if (bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", theirs,
                              state->head, reflog) < 0)
             return GIT_EXIT_FATAL;
@@ -227,6 +277,7 @@ git_merge_forward (git_context *ctx, struct git_state *state,
             bgit_reflog_append (&ctx->repo, "HEAD", state->head, theirs, reflog);
     }
     if (!how->quiet && how->stat) git_merge_summary (ctx, state->head_tree, tree);
+    git_merge_done (ctx, how->squash);
     return 0;
 }
 
@@ -348,7 +399,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         free (names);
         git_merge_put_back (ctx, state);
         git_forget_operation (ctx);
-        snprintf (reflog, sizeof reflog, "merge %s: updating HEAD", label);
+        snprintf (reflog, sizeof reflog, "%s: updating HEAD", git_merge_action (label));
         bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, reflog);
         return 2;
     }
@@ -387,16 +438,21 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         if (status > 1) git_merge_leave (ctx, theirs, text->s, how->ff == 0, NULL, 0);
     } else {
         git_merge_waits = 1;
-        if (!conflicts) {
+        if (!conflicts && !how->squash) {
             fflush (stdout);
             fprintf (stderr, "Automatic merge went well; stopped before committing as "
                              "requested\n");
         }
         if (how->squash) {
-            printf ("Squash commit -- not updating HEAD\n");
             if (git_merge_squash_message (ctx, state->head, theirs) < 0)
                 status = GIT_EXIT_FATAL;
+            printf ("Squash commit -- not updating HEAD\n");
             if (conflicts) git_merge_leave (ctx, NULL, "", 0, paths, n_paths);
+            else {
+                git_merge_done (ctx, 1);
+                fprintf (stderr, "Automatic merge went well; stopped before committing as "
+                                 "requested\n");
+            }
         } else
             git_merge_leave (ctx, theirs, text->s, how->ff == 0 || ours,
                              conflicts ? paths : NULL, n_paths);
@@ -505,8 +561,9 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
            it is not asked; -e says to write the message after all. */
         else if (!strcmp (w, "--no-edit")) how.edit = 0;
         else if (!strcmp (w, "-e") || !strcmp (w, "--edit")) how.edit = 1;
-        else if (!strcmp (w, "--no-verify") || !strcmp (w, "--verify") ||
-                 !strcmp (w, "--progress") || !strcmp (w, "--no-progress") ||
+        else if (!strcmp (w, "--no-verify")) how.unverified = 1;
+        else if (!strcmp (w, "--verify")) how.unverified = 0;
+        else if (!strcmp (w, "--progress") || !strcmp (w, "--no-progress") ||
                  !strcmp (w, "--no-gpg-sign") ||
                  !strcmp (w, "--rerere-autoupdate") || !strcmp (w, "--overwrite-ignore") ||
                  !strcmp (w, "--no-rerere-autoupdate") ||

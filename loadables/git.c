@@ -194,6 +194,18 @@ git_abbrev_refused (const bgit_config *cfg)
     return 0;
 }
 
+/* Whether git am has stopped: 1 at a letter, 2 at one without a patch, else 0. */
+static int
+git_am_under_way (const git_context *ctx)
+{
+    char path[4096];
+    struct stat st;
+    snprintf (path, sizeof path, "%s/rebase-apply/applying", ctx->repo.git_dir);
+    if (stat (path, &st) != 0) return 0;
+    snprintf (path, sizeof path, "%s/rebase-apply/patch", ctx->repo.git_dir);
+    return stat (path, &st) == 0 && !st.st_size ? 2 : 1;
+}
+
 /* Set where every path is to be named from the top. */
 static int git_names_whole;
 
@@ -219,7 +231,7 @@ git_path_from_here (const git_context *ctx, const char *path, char *buf,
             memcpy (buf + used, "../", 3);
             used += 3;
         }
-    snprintf (buf + used, size - used, "%s", path + shared);
+    snprintf (buf + used, size - used, "%s", used || path[shared] ? path + shared : "./");
     return buf;
 }
 
@@ -344,11 +356,16 @@ static int git_rebase_read (git_context *ctx, const char *name, char *out,
 /* The labels a rebase made are its own, and go when it does — whether it
    finished or was called off. */
 static void git_rebase_labels_clear (git_context *ctx);
+/* What the upstream had once and has no more, as git pull --rebase=merges found
+   it: what is replayed starts behind that. */
+static char git_rebase_taken_out[41];
 /* One todo line, named in full for the state files or short for a reader. */
 static void git_rebase_line_render (git_context *ctx, const char *line,
                                     int full, char *out, size_t size);
+/* The room for one line of a rebase's list, its end included. */
+enum { GIT_TODO_LINE = 4096 };
 static int git_rebase_list (git_context *ctx, const char *name,
-                            char (**lines)[1200]);
+                            char (**lines)[GIT_TODO_LINE]);
 static int git_write_state_file (git_context *ctx, const char *name,
                                  const char *content);
 static void git_remove_state_file (git_context *ctx, const char *name);
@@ -362,6 +379,35 @@ static void git_autostash_end (git_context *ctx, const char *file, int apply);
 static int git_autostash_path (git_context *ctx, const char *file, char *path, size_t size);
 /* Set while what a command clears away is not to take those changes along. */
 static int git_autostash_kept;
+/* What the reflog is to say in place of "reset: moving to ..." when another
+   command resets. */
+static const char *git_reset_for;
+
+/* What the reflog is to say was done, where GIT_REFLOG_ACTION or a pull has
+   settled that; USUAL otherwise. */
+static char git_action_given[1000];
+
+static const char *
+git_action (const char *usual)
+{
+    return *git_action_given ? git_action_given : usual;
+}
+
+static const char *
+git_action_did (const char *usual, const char *what)
+{
+    static char line[1200];
+    snprintf (line, sizeof line, "%s: %s", git_action (usual), what);
+    return line;
+}
+
+static const char *
+git_merge_action (const char *label)
+{
+    static char line[1100];
+    snprintf (line, sizeof line, "merge %.1000s", label);
+    return git_action (line);
+}
 /* The summary of what this build has, which the help command and --help
    both print, and the command that prints it. */
 static void git_help_summary (void);
@@ -477,6 +523,7 @@ git_context_open (git_context *ctx)
     bgit_config_load (&ctx->cfg, &ctx->repo, git_overrides, git_n_overrides);
     /* Whether a byte outside ASCII is written as an escape in a path. */
     bgit_quote_path_fully = bgit_config_bool (&ctx->cfg, "core.quotePath", 1);
+    bgit_sparse_wanted = bgit_config_bool (&ctx->cfg, "core.sparseCheckout", 0);
     /* Reflog entries record the configured identity. */
     char ident[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, ident, sizeof ident) == 0)
@@ -2048,7 +2095,12 @@ git_cmd_symbolic_ref (git_context *ctx, WORD_LIST *args)
     if (target) {
         if (!strcmp (name, "HEAD") && strncmp (target, "refs/", 5))
             return git_fatal ("Refusing to point HEAD outside of refs/");
-        if (bgit_symref_write (&ctx->repo, name, target, message) < 0)
+        /* The log has a line for it, also without a reason, unless there is
+           nothing behind the new name. */
+        char id[41];
+        if (bgit_symref_write (&ctx->repo, name, target,
+                               bgit_ref_resolve (&ctx->repo, target, id, NULL) != 0 ? NULL
+                               : message ? message : "") < 0)
             return 1;
         return 0;
     }
@@ -2378,7 +2430,48 @@ git_index_load (git_context *ctx, bgit_index_entry **entries, size_t *n)
         git_fatal ("%s: index file open failed: %s", path, strerror (errno));
         return -1;
     }
-    return bgit_index_read (path, entries, n);
+    if (bgit_index_read (path, entries, n) < 0) return -1;
+    /* In a sparse checkout a file that is there after all counts as such. */
+    for (size_t i = 0; ctx->repo.work_tree && i < *n; i++) {
+        char full[4096];
+        struct stat st;
+        if (!((*entries)[i].flags2 & BGIT_SKIP_WORKTREE)) continue;
+        if (!bgit_sparse_of (&ctx->repo)->on) break;
+        if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, (*entries)[i].path) <
+            (int) sizeof full && lstat (full, &st) == 0)
+            (*entries)[i].flags2 &= ~BGIT_SKIP_WORKTREE;
+    }
+    return 0;
+}
+
+/* Is this path one that commands which stage files leave alone, unless they
+   are told --sparse? */
+static int
+git_sparse_entry (git_context *ctx, const bgit_index_entry *entry)
+{
+    return (entry->flags2 & BGIT_SKIP_WORKTREE) ||
+           bgit_sparse_out (bgit_sparse_of (&ctx->repo), entry->path);
+}
+
+static int git_advice_wanted (git_context *ctx, const char *name);
+
+/* Name the paths that were left alone. */
+static void
+git_sparse_advise (git_context *ctx, const char *const *names, size_t n)
+{
+    if (!n) return;
+    fflush (stdout);
+    fprintf (stderr, "The following paths and/or pathspecs matched paths that exist\n"
+                     "outside of your sparse-checkout definition, so will not be\n"
+                     "updated in the index:\n");
+    for (size_t i = 0; i < n; i++) fprintf (stderr, "%s\n", names[i]);
+    if (git_advice_wanted (ctx, "updateSparsePath"))
+        fprintf (stderr, "hint: If you intend to update such entries, try one of the "
+                         "following:\n"
+                         "hint: * Use the --sparse option.\n"
+                         "hint: * Disable or modify the sparsity rules.\n"
+                         "hint: Disable this message with \"git config "
+                         "advice.updateSparsePath false\"\n");
 }
 
 static int
@@ -4066,8 +4159,6 @@ git_cmd_var (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
-static int git_advice_wanted (git_context *ctx, const char *name);
-
 /* ---- add, status and commit -------------------------------------------- */
 
 /* The index, the HEAD tree and the status of everything, in one place. */
@@ -4202,6 +4293,7 @@ struct git_stage_how {
     int whole;                      /* write even what has not changed */
     int skip_errors;                /* go on after a file that failed */
     int warn_embedded;
+    int sparse;                     /* what a sparse checkout leaves out, too */
     int changed;                    /* set when the index is another now */
 };
 
@@ -4805,7 +4897,9 @@ git_stage_held (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < state->n_index; i++)
         if ((!i || strcmp (state->index[i].path, state->index[i - 1].path)) &&
             git_path_named (state->index[i].path, how->paths, how->n_paths) &&
-            !(state->index[i].flags2 & 0x4000) && !(state->index[i].flags & 0x8000) &&
+            !(how->sparse ? state->index[i].flags2 & BGIT_SKIP_WORKTREE
+                          : git_sparse_entry (ctx, &state->index[i])) &&
+            !(state->index[i].flags & 0x8000) &&
             (names[n] = strdup (state->index[i].path)))
             n++;
     for (size_t i = 0; i < n && status < 2; i++) {
@@ -4976,24 +5070,6 @@ git_spec_path (const char *spec)
     return *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
 }
 
-/* Say that the file SAID was passed over for its mark --skip-worktree, the first
-   when BEFORE is 0; at the end, with SAID NULL, what to do about it. */
-static void
-git_say_passed (git_context *ctx, const char *said, int before)
-{
-    fflush (stdout);
-    if (said && !before)
-        fprintf (stderr, "The following paths and/or pathspecs matched paths that exist\n"
-                         "outside of your sparse-checkout definition, so will not be\n"
-                         "updated in the index:\n");
-    if (said) fprintf (stderr, "%s\n", said);
-    else if (git_advice_wanted (ctx, "updateSparsePath"))
-        fprintf (stderr, "hint: Take the mark off to have such a file looked at again:\n"
-                         "hint:   git update-index --no-skip-worktree <file>\n"
-                         "hint: Disable this message with \"git config "
-                         "advice.updateSparsePath false\"\n");
-}
-
 /* Does every path given name something? FOUND holds the files that are new.
    SAID is what was typed. A path that names nothing ends the command, unless
    it is there and only has nothing in it to take; one that is ignored is
@@ -5054,15 +5130,6 @@ git_add_named (git_context *ctx, struct git_state *state,
         else if (!there && !missing_too)
             status = git_fatal ("pathspec '%s' did not match any files", said[i]);
     }
-    /* A file marked with --skip-worktree is passed over, which nobody who names
-       it would expect. */
-    int marked = 0;
-    for (int i = 0; i < how->n_paths && !status; i++) {
-        const bgit_index_entry *held = git_index_lookup (state->index, state->n_index,
-                                                         git_spec_path (how->paths[i]));
-        if (held && (held->flags2 & 0x4000)) git_say_passed (ctx, said[i], marked++);
-    }
-    if (marked) git_say_passed (ctx, NULL, marked);
     if (n && !status) {
         qsort (ignored, n, sizeof *ignored, git_names_order);
         fflush (stdout);
@@ -5077,7 +5144,7 @@ git_add_named (git_context *ctx, struct git_state *state,
     }
     for (size_t i = 0; i < n; i++) free (ignored[i]);
     free (ignored);
-    return status ? status : marked ? 1 : 0;
+    return status;
 }
 
 /* git add --refresh: only look again at the files the index holds. */
@@ -5163,8 +5230,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (name, "ignore-errors")) skip_errors = on;
         else if (!strcmp (name, "ignore-missing")) missing = on;
         else if (!strcmp (name, "warn-embedded-repo")) how.warn_embedded = on;
-        /* Every path is inside the cone of a tree that is not sparse. */
-        else if (!strcmp (name, "sparse")) ;
+        else if (!strcmp (name, "sparse")) how.sparse = on;
         else if (!strcmp (name, "chmod") && !on) mode = NULL;
         else if (!strncmp (w, "--chmod=", 8)) mode = w + 8;
         else if (!strcmp (w, "--no-pathspec-from-file")) file = NULL;
@@ -5266,6 +5332,34 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         qsort (found.paths, found.n, sizeof *found.paths, git_names_order);
     int named = status ? status
         : git_add_named (ctx, &state, &found, &how, said, !how.new_files, missing);
+    /* What only names paths outside of a sparse checkout, and the new files
+       that are there. */
+    if (named < 2 && !how.sparse) {
+        const char **out = xmalloc (((size_t) n + found.n + 1) * sizeof *out);
+        size_t n_out = 0, kept = 0;
+        for (int i = 0; i < n; i++) {
+            if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
+            int inside = 0, outside = 0;
+            for (size_t j = 0; j < state.n_index && !inside; j++)
+                if (git_path_in_spec (state.index[j].path, paths[i]))
+                    *(git_sparse_entry (ctx, &state.index[j]) ? &outside : &inside) = 1;
+            for (size_t j = 0; j < found.n && !inside; j++)
+                inside = git_path_in_spec (found.paths[j], paths[i]);
+            if (outside && !inside) out[n_out++] = said[i];
+        }
+        git_sparse_advise (ctx, out, n_out);
+        if (n_out) named = 1;
+        n_out = 0;
+        for (size_t j = 0; j < found.n; j++)
+            if (bgit_sparse_out (bgit_sparse_of (&ctx->repo), found.paths[j]))
+                out[n_out++] = found.paths[j];
+            else found.paths[kept++] = found.paths[j];
+        git_sparse_advise (ctx, out, n_out);
+        if (n_out) named = 1;
+        for (size_t j = 0; j < n_out; j++) free ((char *) out[j]);
+        found.n = kept;
+        free (out);
+    }
     if (named > 1) status = named;
     if (!how.dry_run) bgit_loose_hold ();
     if (status < 2) status = git_stage_held (ctx, &state, &how);
@@ -5279,6 +5373,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     for (size_t i = 0; mode && status < 2 && i < state.n_index; i++) {
         bgit_index_entry *entry = &state.index[i];
         if (!n || !git_path_named (entry->path, paths, n)) continue;
+        if (!how.sparse && git_sparse_entry (ctx, entry)) continue;
         if ((entry->mode & 0170000) != 0100000) {
             fflush (stdout);
             fprintf (stderr, "error: cannot chmod %s '%s'\n", mode, entry->path);
@@ -6078,20 +6173,6 @@ static int git_bisect_running (git_context *ctx);
 static int git_bisect_read_line (git_context *ctx, const char *name, char *out,
                                  size_t outsz);
 
-/* Whether git am is part way through. SIZE of the patch it stopped at goes to
-   HELD as "0" or "1". */
-static int
-git_am_in_progress (git_context *ctx, char *held, size_t size)
-{
-    char path[4200];
-    struct stat st;
-    snprintf (path, sizeof path, "%s/rebase-apply/applying", ctx->repo.git_dir);
-    if (stat (path, &st) < 0) return 0;
-    snprintf (path, sizeof path, "%s/rebase-apply/patch", ctx->repo.git_dir);
-    snprintf (held, size, "%d", stat (path, &st) == 0 && st.st_size > 0);
-    return 1;
-}
-
 static void
 git_status_long (git_context *ctx, struct git_state *state,
                  const bgit_status_entry *entries, size_t n,
@@ -6136,7 +6217,7 @@ git_status_long (git_context *ctx, struct git_state *state,
 
     /* Whatever is under way is said out loud, before anything else. */
     char in_progress[41];
-    int merging = git_read_state_id (ctx, "MERGE_HEAD", in_progress);
+    int merging = git_read_state_id (ctx, "MERGE_HEAD", in_progress), applying;
     int picking = !merging && git_read_state_id (ctx, "CHERRY_PICK_HEAD", in_progress);
     int reverting = !merging && !picking &&
                     git_read_state_id (ctx, "REVERT_HEAD", in_progress);
@@ -6147,16 +6228,16 @@ git_status_long (git_context *ctx, struct git_state *state,
     } else if (merging) {
         printf ("All conflicts fixed but you are still merging.\n");
         git_hint ("  (use \"git commit\" to conclude merge)\n\n");
-    } else if (git_am_in_progress (ctx, in_progress, sizeof in_progress)) {
-        int empty = *in_progress == '0';
+    } else if ((applying = git_am_under_way (ctx))) {
         printf ("You are in the middle of an am session.\n");
-        if (empty) printf ("The current patch is empty.\n");
+        if (applying == 2) printf ("The current patch is empty.\n");
         else git_hint ("  (fix conflicts and then run \"git am --continue\")\n");
         git_hint ("  (use \"git am --skip\" to skip this patch)\n");
-        if (empty)
-            git_hint ("  (use \"git am --allow-empty\" to record this patch as an empty "
-                      "commit)\n");
-        git_hint ("  (use \"git am --abort\" to restore the original branch)\n\n");
+        if (applying == 2)
+            git_hint ("  (use \"git am --allow-empty\" to record this patch as an "
+                      "empty commit)\n");
+        git_hint ("  (use \"git am --abort\" to restore the original branch)\n");
+        printf ("\n");
     } else if (rebasing) {
         char onto[41] = "", head_name[4096] = "", abbreviated[41] = "";
         git_rebase_read (ctx, "onto", onto, sizeof onto);
@@ -6166,14 +6247,14 @@ git_status_long (git_context *ctx, struct git_state *state,
 
         /* The last two commands done and the next two to do, as git lists
            them, from the same two files. */
-        char (*lines)[1200] = NULL;
+        char (*lines)[GIT_TODO_LINE] = NULL;
         int n = git_rebase_list (ctx, "done", &lines);
         if (!n) printf ("No commands done.\n");
         else {
             printf ("Last command%s done (%d command%s done):\n",
                     n == 1 ? "" : "s", n, n == 1 ? "" : "s");
             for (int i = n > 2 ? n - 2 : 0; i < n; i++) {
-                char shown[1200];
+                char shown[GIT_TODO_LINE];
                 git_rebase_line_render (ctx, lines[i], 0, shown, sizeof shown);
                 printf ("   %s\n", shown);
             }
@@ -6187,7 +6268,7 @@ git_status_long (git_context *ctx, struct git_state *state,
             printf ("Next command%s to do (%d remaining command%s):\n",
                     n == 1 ? "" : "s", n, n == 1 ? "" : "s");
             for (int i = 0; i < 2 && i < n; i++) {
-                char shown[1200];
+                char shown[GIT_TODO_LINE];
                 git_rebase_line_render (ctx, lines[i], 0, shown, sizeof shown);
                 printf ("   %s\n", shown);
             }
@@ -6249,6 +6330,13 @@ git_status_long (git_context *ctx, struct git_state *state,
         git_bisect_read_line (ctx, "BISECT_START", from, sizeof from);
         printf ("You are currently bisecting, started from branch '%s'.\n", from);
         git_hint ("  (use \"git bisect reset\" to get back to the original branch)\n\n");
+    }
+    if (bgit_sparse_of (&ctx->repo)->on && state->n_index) {
+        size_t skipped = 0;
+        for (size_t i = 0; i < state->n_index; i++)
+            skipped += (state->index[i].flags2 & BGIT_SKIP_WORKTREE) != 0;
+        printf ("You are in a sparse checkout with %d%% of tracked files present.\n\n",
+                100 - (int) (100 * skipped / state->n_index));
     }
     /* git's hints change when a commit is being made from somewhere other
        than the working tree: during a merge or a cherry-pick there is
@@ -6687,7 +6775,7 @@ git_status_show (git_context *ctx, struct git_state *state,
     /* The first porcelain names a path from the top of the tree, so that a
        script reading it need not know where it was run; every other form
        names it from here, as git does. */
-    int from_here = !(porcelain && version == 1);
+    int from_here = !(porcelain && version == 1) && !zero;
     for (size_t i = 0; i < n; i++) {
         const bgit_status_entry *entry = &entries[i];
         char shown_buf[BGIT_QUOTED_PATH], from_buf[BGIT_QUOTED_PATH], here_buf[8192], here_from[8192];
@@ -7196,6 +7284,9 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     return 0;
 }
 
+static size_t git_message_clean (char *text, size_t len, int comments);
+static char *git_message_room (char *text, size_t len);
+
 /* What a message file says once the comment lines are taken out of it,
    with the blank lines around it trimmed the way git trims them. Returns
    the text, for the caller to free, or NULL. */
@@ -7205,33 +7296,8 @@ git_message_body (const char *path, size_t *out_len)
     unsigned char *text = NULL;
     size_t len = 0;
     if (bgit_slurp_file (path, &text, &len) < 0) return NULL;
-    char *out = malloc (len + 2);
-    if (!out) { free (text); return NULL; }
-    size_t at = 0;
-    for (size_t i = 0; i < len; ) {
-        size_t stop = i;
-        while (stop < len && text[stop] != '\n') stop++;
-        if (text[i] != '#') {
-            memcpy (out + at, text + i, stop - i);
-            at += stop - i;
-            out[at++] = '\n';
-        }
-        i = stop < len ? stop + 1 : len;
-    }
-    free (text);
-    /* Leading and trailing blank lines are not part of a message. */
-    size_t start = 0;
-    while (start < at && (out[start] == '\n' || out[start] == ' ' ||
-                          out[start] == '\t'))
-        start++;
-    while (at > start && (out[at - 1] == '\n' || out[at - 1] == ' ' ||
-                          out[at - 1] == '\t'))
-        at--;
-    if (at > start) out[at++] = '\n';
-    memmove (out, out + start, at - start);
-    at -= start;
-    out[at] = '\0';
-    *out_len = at;
+    char *out = git_message_room ((char *) text, len);
+    if (out) *out_len = git_message_clean (out, len, 1);
     return out;
 }
 
@@ -7307,14 +7373,14 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
         if (*onto) git_abbrev (ctx, onto, GIT_ABBREV, abbreviated, sizeof abbreviated);
         fprintf (out, "# interactive rebase in progress; onto %s\n",
                  abbreviated);
-        char (*lines)[1200] = NULL;
+        char (*lines)[GIT_TODO_LINE] = NULL;
         int n = git_rebase_list (ctx, "done", &lines);
         if (!n) fprintf (out, "# No commands done.\n");
         else {
             fprintf (out, "# Last command%s done (%d command%s done):\n",
                      n == 1 ? "" : "s", n, n == 1 ? "" : "s");
             for (int i = n > 2 ? n - 2 : 0; i < n; i++) {
-                char shown[1200];
+                char shown[GIT_TODO_LINE];
                 git_rebase_line_render (ctx, lines[i], 0, shown, sizeof shown);
                 fprintf (out, "#    %s\n", shown);
             }
@@ -7325,7 +7391,7 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
             fprintf (out, "# Next command%s to do (%d remaining command%s):\n",
                      n == 1 ? "" : "s", n, n == 1 ? "" : "s");
             for (int i = 0; i < 2 && i < n; i++) {
-                char rendered[1200];
+                char rendered[GIT_TODO_LINE];
                 git_rebase_line_render (ctx, lines[i], 0, rendered,
                                         sizeof rendered);
                 fprintf (out, "#    %s\n", rendered);
@@ -7363,6 +7429,10 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
         }
         /* A repository with no commit yet says so, set apart. */
         if (!state->have_head) fprintf (out, "#\n# Initial commit\n#\n");
+        int applying = git_am_under_way (ctx);
+        if (applying)
+            fprintf (out, "# You are in the middle of an am session.\n%s#\n",
+                     applying == 2 ? "# The current patch is empty.\n" : "");
     }
 
     /* What the commit will hold: against HEAD normally, and against what
@@ -7434,7 +7504,8 @@ git_message_clean (char *text, size_t len, int comments)
         size_t stop = i;
         while (stop < len && text[stop] != '\n') stop++;
         size_t end = stop;
-        while (end > i && isspace ((unsigned char) text[end - 1])) end--;
+        /* A form feed is no blank for git. */
+        while (end > i && text[end - 1] && strchr (" \t\r\n", text[end - 1])) end--;
         if (comments && !strncmp (text + i, git_comment, mark)) ;
         else if (end == i) blank = 1;
         else {
@@ -7676,17 +7747,15 @@ git_child_variable (const char *name, const char *value)
     else if (!value) unbind_variable_noref (name);
 }
 
-/* Run the hook NAME with ARGS behind it, from the top of the working tree.
-   INDEX is the index it is to look at, or NULL; with NO_EDITOR it is told
-   that nobody will be asked; INPUT is what it reads. What it prints goes to
-   standard error. Returns 0 when it is content or not there, or 1. */
+/* Where the hook NAME is: PATH as seen from the top of the working tree, where
+   a hook is started, and FULL from anywhere. */
 static int
-git_run_hook (git_context *ctx, const char *name, const char *const *args,
-              const char *index, int no_editor, const char *input)
+git_hook_path (git_context *ctx, const char *name, char *path, size_t path_size,
+               char *full, size_t full_size)
 {
     const char *hooks = bgit_config_get (&ctx->cfg, "core.hooksPath");
     const char *tree = ctx->repo.work_tree;
-    char dir[4096], path[8192];
+    char dir[4096];
     size_t tree_len = tree ? strlen (tree) : 0;
     if (hooks && !strncmp (hooks, "~/", 2))
         snprintf (dir, sizeof dir, "%s/%s", getenv ("HOME") ? getenv ("HOME") : "",
@@ -7699,11 +7768,24 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
             common += tree_len + 1;
         snprintf (dir, sizeof dir, "%s/hooks", common);
     }
-    if (snprintf (path, sizeof path, "%s/%s", dir, name) >= (int) sizeof path)
-        return 1;
-    char full[12400];
-    snprintf (full, sizeof full, "%s%s%s", *path == '/' || !tree ? "" : tree,
+    if (snprintf (path, path_size, "%s/%s", dir, name) >= (int) path_size)
+        return -1;
+    snprintf (full, full_size, "%s%s%s", *path == '/' || !tree ? "" : tree,
               *path == '/' || !tree ? "" : "/", path);
+    return 0;
+}
+
+/* Run the hook NAME with ARGS behind it, from the top of the working tree.
+   INDEX is the index it is to look at, or NULL; with NO_EDITOR it is told
+   that nobody will be asked; INPUT is what it reads. What it prints goes to
+   standard error. Returns 0 when it is content or not there, or 1. */
+static int
+git_run_hook (git_context *ctx, const char *name, const char *const *args,
+              const char *index, int no_editor, const char *input)
+{
+    char path[8192], full[12400];
+    const char *tree = ctx->repo.work_tree;
+    if (git_hook_path (ctx, name, path, sizeof path, full, sizeof full) < 0) return 1;
     if (access (full, F_OK) < 0) return 0;
     fflush (stdout);
     if (access (full, X_OK) < 0) {
@@ -7749,15 +7831,61 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
     return WIFEXITED (status) && !WEXITSTATUS (status) ? 0 : 1;
 }
 
-/* Is there a file of the hook NAME? */
+/* Is there a file of the hook NAME that would be run? */
 static int
 git_hook_there (git_context *ctx, const char *name)
 {
-    char path[8192];
-    const char *hooks = bgit_config_get (&ctx->cfg, "core.hooksPath");
-    if (hooks) return 1;
-    return snprintf (path, sizeof path, "%s/hooks/%s", ctx->repo.common_dir,
-                     name) < (int) sizeof path && access (path, X_OK) == 0;
+    char path[8192], full[12400];
+    return git_hook_path (ctx, name, path, sizeof path, full, sizeof full) == 0 &&
+           access (full, X_OK) == 0;
+}
+
+/* FILE of the repository as a hook is told of it, from the top of the tree. */
+static void
+git_hook_shown (git_context *ctx, const char *file, char *out, size_t size)
+{
+    const char *tree = ctx->repo.work_tree, *dir = ctx->repo.git_dir;
+    size_t len = tree ? strlen (tree) : 0;
+    if (len && !strncmp (dir, tree, len) && dir[len] == '/') dir += len + 1;
+    snprintf (out, size, "%s/%s", dir, file);
+}
+
+/* Write a message into FILE of the repository, and read it back as it is. */
+static int
+git_message_put (git_context *ctx, const char *file, const char *text, size_t len)
+{
+    char path[4096];
+    snprintf (path, sizeof path, "%s/%s", ctx->repo.git_dir, file);
+    FILE *out = fopen (path, "w");
+    int bad = !out || fwrite (text, 1, len, out) != len;
+    if (out && fclose (out)) bad = 1;
+    if (bad) git_fatal ("could not write '%s'", path);
+    return bad ? -1 : 0;
+}
+
+static char *
+git_message_get (git_context *ctx, const char *file, size_t *len)
+{
+    char path[4096];
+    unsigned char *text = NULL;
+    snprintf (path, sizeof path, "%s/%s", ctx->repo.git_dir, file);
+    if (bgit_slurp_file (path, &text, len) < 0) return NULL;
+    return git_message_room ((char *) text, *len);
+}
+
+/* Run a hook of a commit, which gets the index as it is on the disk. */
+static int
+git_commit_hook (git_context *ctx, const char *name, const char *file, const char *kind,
+                 int no_editor)
+{
+    char index[4096], shown[4200];
+    const char *args[3] = { file ? shown : NULL, kind, NULL };
+    if (!git_hook_there (ctx, name)) return git_run_hook (ctx, name, args, NULL, 1, NULL);
+    git_index_drop ();
+    if (getenv ("GIT_INDEX_FILE")) git_index_path (ctx, index, sizeof index);
+    else git_hook_shown (ctx, "index", index, sizeof index);
+    if (file) git_hook_shown (ctx, file, shown, sizeof shown);
+    return git_run_hook (ctx, name, args, index, no_editor, NULL);
 }
 
 /* Put the trailer GIVEN with --trailer at the end of a message. Takes TEXT
@@ -12691,12 +12819,18 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         return git_fatal ("cannot read %s", commit);
 
     git_convert_goal (ctx, target, commit);
+    bgit_checkout_all = force == 2;
     int rc = git_go_to (ctx, state, tree, force);
+    bgit_checkout_all = 0;
     if (rc == 1) return 1;
     if (rc) return GIT_EXIT_FATAL;
     if (git_index_store (ctx, state->index, state->n_index) < 0)
         return GIT_EXIT_FATAL;
     if ((announce & GIT_SAY_MOVE) && !force) git_carried_say (ctx, state, tree);
+    if (announce & GIT_SAY_ADVICE) {
+        fflush (stdout);
+        git_detached_advice (target);
+    }
 
     char from[128], message[1200];
     git_head_label (state, from, sizeof from);
@@ -13083,8 +13217,10 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         /* No move at all, only what has been changed. */
         if (force) {
             git_convert_goal (ctx, NULL, state.head);
-            if (git_go_to (ctx, &state, state.head_tree, force) ||
-                git_index_store (ctx, state.index, state.n_index) < 0) {
+            bgit_checkout_all = 1;
+            int rc = git_go_to (ctx, &state, state.head_tree, force);
+            bgit_checkout_all = 0;
+            if (rc || git_index_store (ctx, state.index, state.n_index) < 0) {
                 status = GIT_EXIT_FATAL;
                 goto done;
             }
@@ -13115,7 +13251,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         }
         if ((say & GIT_SAY_MOVE) && !names_branch && !detach && state.branch &&
             bgit_config_bool (&ctx->cfg, "advice.detachedHead", 1))
-            git_detached_advice (target);
+            say |= GIT_SAY_ADVICE;
         status = git_switch_to_saying (ctx, &state, target, detach, force, say);
     }
 done:
@@ -13217,9 +13353,14 @@ git_reset_report (git_context *ctx, struct git_state *state)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
-        if (gone && ((state->index[i].flags & 0x8000) || (state->index[i].flags2 & 0x4000))) continue;
-        if (!gone &&
-            bgit_worktree_matches (&ctx->odb, full, &state->index[i], &st))
+        /* Without its file on purpose; one that is there is looked at. */
+        if ((state->index[i].flags2 & BGIT_SKIP_WORKTREE) &&
+            (gone || !bgit_sparse_of (&ctx->repo)->on))
+            continue;
+        if (gone && (state->index[i].flags & 0x8000)) continue;
+        bgit_index_entry plain = state->index[i];
+        plain.flags2 &= ~BGIT_SKIP_WORKTREE;
+        if (!gone && bgit_worktree_matches (&ctx->odb, full, &plain, &st))
             continue;
         if (first) { printf ("Unstaged changes after reset:\n"); first = 0; }
         printf ("%c\t%s\n", gone ? 'D' : 'M', state->index[i].path);
@@ -13362,9 +13503,14 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         }
     }
     if (hard) {
+        bgit_checkout_all = 1;
         int rc = bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state.index,
                                      &state.n_index);
-        if (rc < 0) { status = GIT_EXIT_FATAL; goto done; }
+        bgit_checkout_all = 0;
+        if (rc < 0) {
+            status = git_fatal ("Could not reset index file to revision '%s'.", target);
+            goto done;
+        }
         if (git_index_store (ctx, state.index, state.n_index) < 0) {
             status = GIT_EXIT_FATAL;
             goto done;
@@ -13393,14 +13539,13 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
                 entries[i].path = keep;
                 continue;
             }
+            const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entries[i].path);
             struct stat st;
-            /* What git is to do without stays so. */
-            if (before && !(before->flags & 0x3000) && (before->flags2 & 0x4000)) {
-                entries[i].flags2 |= 0x4000;
-                continue;
-            }
+            if (sparse->chosen ? bgit_sparse_out (sparse, entries[i].path)
+                               : before && (before->flags2 & BGIT_SKIP_WORKTREE))
+                entries[i].flags2 |= BGIT_SKIP_WORKTREE;
             if (lstat (full, &st) != 0) continue;
             if (!bgit_worktree_matches (&ctx->odb, full, &entries[i], &st))
                 continue;
@@ -13422,18 +13567,20 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
 
     const char *ref = state.branch ? state.branch : "HEAD";
     char message[1200];
-    snprintf (message, sizeof message, "reset: moving to %s", target);
+    if (git_reset_for) snprintf (message, sizeof message, "%s", git_reset_for);
+    else snprintf (message, sizeof message, "reset: moving to %s", target);
     /* A reset that does not move the branch leaves its log alone; HEAD's
        log records the reset either way, as git does. */
     int moved = !state.have_head || strcmp (state.head, commit) != 0;
-    if (state.have_head) git_orig_head (ctx, state.head);
+    /* Changes put aside for a rebase or a merge are no reset of the user's. */
+    if (state.have_head && !git_autostash_kept) git_orig_head (ctx, state.head);
     if (moved && bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0)
         status = 1;
-    if (!status && state.branch)
+    if (!status && state.branch && !git_autostash_kept)
         bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
                             commit, message);
     /* Whatever was in progress is over: the next commit is no merge. */
-    if (!status) {
+    if (!status && !git_autostash_kept) {
         static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG",
                                             "SQUASH_MSG", "CHERRY_PICK_HEAD",
                                             "REVERT_HEAD", "AUTO_MERGE" };
@@ -14007,20 +14154,20 @@ git_apply_hunks (const struct git_apply_file *file, const char *before, size_t b
         const struct git_apply_hunk *hunk = &file->hunks[h];
         struct git_apply_lines old = { 0 }, new = { 0 };
         size_t leading = 0, trailing = 0, size = 0;
-        for (size_t k = 0; k < hunk->n_lines; k++) size += strlen (hunk->lines[k]) + 1;
+        for (size_t k = 0; k < hunk->n_lines; k++) size += hunk->lines[k].len + 1;
         char *text = xmalloc (size + 1), *at = text;
         for (size_t k = 0; k < hunk->n_lines; k++) {
-            const char *line = hunk->lines[k];
-            if (*line == '\\') continue;
-            size_t len = strlen (line + 1);
-            memcpy (at, line + 1, len);
+            char sign = hunk->lines[k].sign;
+            if (sign == '\\') continue;
+            size_t len = hunk->lines[k].len;
+            memcpy (at, hunk->lines[k].text, len);
             /* "\ No newline at end of file" is about the line before it. */
-            if (k + 1 == hunk->n_lines || *hunk->lines[k + 1] != '\\') at[len++] = '\n';
-            if (*line != '+') git_apply_line_add (&old, at, len, 0);
-            if (*line != '-') git_apply_line_add (&new, at, len, 1);
+            if (k + 1 == hunk->n_lines || hunk->lines[k + 1].sign != '\\') at[len++] = '\n';
+            if (sign != '+') git_apply_line_add (&old, at, len, 0);
+            if (sign != '-') git_apply_line_add (&new, at, len, 1);
             at += len;
-            trailing = *line == ' ' ? trailing + 1 : 0;
-            if (*line == ' ' && leading + 1 == old.n && leading + 1 == new.n) leading++;
+            trailing = sign == ' ' ? trailing + 1 : 0;
+            if (sign == ' ' && leading + 1 == old.n && leading + 1 == new.n) leading++;
         }
         kept = xrealloc (kept, (n_kept + 1) * sizeof *kept);
         kept[n_kept++] = text;
@@ -14077,10 +14224,12 @@ git_apply_hunks (const struct git_apply_file *file, const char *before, size_t b
 /* Is this a path a patch may touch? A patch is read from outside, and
    what it names has to stay inside the repository: nothing that climbs
    above it, and nothing in the administrative directory. */
+static int git_protect_windows = 1;     /* core.protectNTFS */
+
 static int
 git_apply_path_ok (const char *path)
 {
-    return bgit_index_path_valid (path);
+    return bgit_index_path_valid (path) && !(git_protect_windows && bgit_path_windows (path));
 }
 
 static int
@@ -14295,18 +14444,20 @@ static unsigned char *
 git_apply_submodule (const struct git_apply_file *file, const bgit_index_entry *entry, size_t *len)
 {
     char id[41] = "";
-    const char *said = NULL;
+    const struct git_apply_written *said = NULL;
     if (entry) bgit_sha_to_hex (entry->sha, id);
     for (size_t k = 0; !entry && file->n_hunks && k < file->hunks->n_lines && !said; k++)
-        if (*file->hunks->lines[k] == '-') said = file->hunks->lines[k] + 1;
+        if (file->hunks->lines[k].sign == '-') said = &file->hunks->lines[k];
     if (!entry && !said) {
         *len = 0;
         return (unsigned char *) savestring ("");
     }
-    char *line = xmalloc (said ? strlen (said) + 2 : 64);
-    if (said) sprintf (line, "%s\n", said);
-    else sprintf (line, "Subproject commit %s\n", id);
-    *len = strlen (line);
+    char *line = xmalloc (said ? said->len + 2 : 64);
+    if (said) {
+        memcpy (line, said->text, said->len);
+        line[said->len] = '\n';
+        *len = said->len + 1;
+    } else *len = (size_t) sprintf (line, "Subproject commit %s\n", id);
     return (unsigned char *) line;
 }
 
@@ -14334,6 +14485,17 @@ git_apply_renamed (const char *word, const struct git_apply_file *file)
     else printf (" %s %s => %s (%d%%)\n", word, from, to, file->score);
 }
 
+/* NAME as --stat and --numstat have it, for the caller to free. */
+static char *
+git_apply_quoted (const char *name)
+{
+    size_t size = strlen (name) * 4 + 16;
+    char *room = xmalloc (size);
+    const char *shown = bgit_quote_path (name, room, size);
+    if (shown != room) memmove (room, shown, strlen (shown) + 1);
+    return room;
+}
+
 /* What --stat writes, which is not the shape git's diff writes: the name
    in a column of its own, then the count, then the marks. */
 static void
@@ -14341,15 +14503,14 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
 {
     size_t max_name = 0, max_change = 0, added = 0, removed = 0;
     for (size_t i = 0; i < n; i++) {
-        const char *name = files[i].new_path ? files[i].new_path
-                                             : files[i].old_path;
-        char quoted[BGIT_QUOTED_PATH];
-        size_t len = name ? strlen (bgit_quote_path (name, quoted, sizeof quoted)) : 0;
-        if (len > max_name) max_name = len;
-        /* The name it had takes its room too, though it is not shown. */
-        name = files[i].old_path;
-        len = name ? strlen (bgit_quote_path (name, quoted, sizeof quoted)) : 0;
-        if (len > max_name) max_name = len;
+        /* There is room for both names of a renamed file. */
+        const char *names[2] = { files[i].old_path, files[i].new_path };
+        for (int j = 0; j < 2; j++) {
+            char *quoted = names[j] ? git_apply_quoted (names[j]) : NULL;
+            size_t len = quoted ? strlen (quoted) : 0;
+            if (len > max_name) max_name = len;
+            free (quoted);
+        }
         size_t change = files[i].added + files[i].removed;
         if (change > max_change) max_change = change;
         added += files[i].added;
@@ -14357,19 +14518,27 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     }
     if (max_name > 50) max_name = 50;
     for (size_t i = 0; i < n; i++) {
-        char shown[BGIT_QUOTED_PATH], quoted[BGIT_QUOTED_PATH];
+        char shown[BGIT_QUOTED_PATH];
         const char *name = files[i].new_path ? files[i].new_path
                                              : files[i].old_path;
-        snprintf (shown, sizeof shown, "%s",
-                  name ? bgit_quote_path (name, quoted, sizeof quoted) : "");
+        char *quoted = git_apply_quoted (name ? name : "");
+        const char *end = quoted;
+        size_t len = strlen (quoted);
+        if (len > max_name) {
+            /* The end of it, from a slash on if there is one. */
+            end += len + 3 - max_name;
+            const char *slash = strchr (end, '/');
+            if (slash) end = slash;
+        }
+        snprintf (shown, sizeof shown, "%s%s", end == quoted ? "" : "...", end);
+        free (quoted);
         if (files[i].is_binary) {
             printf (" %-*s |  Bin\n", (int) max_name, shown);
             continue;
         }
-        size_t width = max_name + strlen (shown) > 70 ? 70 - max_name
-                                                      : max_change;
+        size_t width = max_name + max_change > 70 ? 70 - max_name : max_change;
         int add = (int) files[i].added, del = (int) files[i].removed;
-        if (max_change && (size_t) (add + del) > width) {
+        if (max_change > width) {
             int total = (int) (((size_t) (add + del) * width +
                                 max_change / 2) / max_change);
             add = (int) (((size_t) add * width + max_change / 2) / max_change);
@@ -14385,19 +14554,18 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     bgit_stat_summary (stdout, n, added, removed);
 }
 
-/* A file of the index that is just not there: apply --index takes what is staged
-   and writes the file again, as nothing else is in it that could be lost. */
+/* A file or submodule of the index that is just not there: apply --index takes what
+   is staged and writes it again, as nothing else is in it that could be lost. */
 static int
 git_apply_restores (const struct git_state *state, const char *path, const char *full)
 {
     struct stat st;
     const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
-    return entry && entry->mode != 0160000 && !(entry->flags & 0x8000) &&
-           !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
+    return entry && !(entry->flags & 0x8000) && !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
 }
 
 static int
-git_cmd_apply (git_context *ctx, WORD_LIST *args)
+git_apply_run (git_context *ctx, WORD_LIST *args, char **held)
 {
     const char *usage = "git apply [--check] [--stat] [--numstat] "
                         "[--summary] [-R] [-p<n>] [--index] [--cached] "
@@ -14435,7 +14603,7 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
         unsigned char *data = NULL;
         if (bgit_slurp_fd (STDIN_FILENO, &data, &len) < 0)
             return git_fatal ("cannot read the patch");
-        text = (char *) data;
+        *held = text = (char *) data;
     } else {
         for (int i = 0; i < n_names; i++) {
             unsigned char *data = NULL;
@@ -14448,13 +14616,10 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 fprintf (stderr, "error: can't open patch '%s': %s\n", names[i], strerror (errno));
             }
             if (fd > STDIN_FILENO) close (fd);
-            if (rc < 0) {
-                free (text);
-                return GIT_EXIT_FATAL;
-            }
+            if (rc < 0) return GIT_EXIT_FATAL;
             char *grown = realloc (text, len + piece + 1);
-            if (!grown) { free (text); free (data); return GIT_EXIT_FATAL; }
-            text = grown;
+            if (!grown) { free (data); return GIT_EXIT_FATAL; }
+            *held = text = grown;
             memcpy (text + len, data, piece);
             len += piece;
             text[len] = '\0';
@@ -14465,20 +14630,17 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
     /* Outside a repository a patch is applied to the files that are there. */
     int outside = !git_context_find (ctx);
     if (outside && with_index) {
-        free (text);
         fflush (stdout);
         fprintf (stderr, "error: '%s' outside a repository\n", cached ? "--cached" : "--index");
         return GIT_EXIT_FATAL;
     }
-    if (!outside && git_context_open (ctx) != 0) { free (text); return GIT_EXIT_FATAL; }
+    if (!outside && git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    git_protect_windows = outside || bgit_config_bool (&ctx->cfg, "core.protectNTFS", 1);
     struct git_apply_file *files = NULL;
     size_t n = 0, left_out = 0;
     if (git_apply_parse (text ? text : "", len, strip, (stat_only || numstat || summary) && !apply && !check, reverse,
-                         outside || git_apply_top ? "" : ctx->prefix, &files, &n, &left_out) < 0) {
-        free (text);
+                         outside || git_apply_top ? "" : ctx->prefix, &files, &n, &left_out) < 0)
         return GIT_EXIT_FATAL;
-    }
-    free (text);
     if (!n && !(left_out && (stat_only || numstat || summary))) {
         git_apply_release (files, n);
         if (allow_empty || left_out) return 0;
@@ -14523,8 +14685,8 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 hunk->new_start = start;
                 hunk->new_count = count;
                 for (size_t k = 0; k < hunk->n_lines; k++)
-                    if (hunk->lines[k][0] == '+') hunk->lines[k][0] = '-';
-                    else if (hunk->lines[k][0] == '-') hunk->lines[k][0] = '+';
+                    if (hunk->lines[k].sign == '+') hunk->lines[k].sign = '-';
+                    else if (hunk->lines[k].sign == '-') hunk->lines[k].sign = '+';
             }
         }
     if (reverse)
@@ -14540,10 +14702,10 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             for (size_t i = 0; i < n; i++) {
                 const char *name = files[i].new_path ? files[i].new_path
                                                      : files[i].old_path;
-                char quoted[BGIT_QUOTED_PATH];
-                if (files[i].is_binary) fputs ("-\t-\t", stdout);
-                else printf ("%zu\t%zu\t", files[i].added, files[i].removed);
-                printf ("%s\n", name ? bgit_quote_path (name, quoted, sizeof quoted) : "");
+                char *quoted = git_apply_quoted (name ? name : "");
+                if (files[i].is_binary) printf ("-\t-\t%s\n", quoted);
+                else printf ("%zu\t%zu\t%s\n", files[i].added, files[i].removed, quoted);
+                free (quoted);
             }
         if (summary)
             for (size_t i = 0; i < n; i++) {
@@ -14554,10 +14716,12 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                     printf (" %s%s %s\n", files[i].is_new ? "create" : "delete", shown,
                             files[i].is_new ? files[i].new_path : files[i].old_path);
                 }
-                else if (files[i].is_rename)
+                else if (files[i].is_rename && !files[i].quiet)
                     git_apply_renamed ("rename", &files[i]);
                 else if (files[i].is_copy)
                     git_apply_renamed ("copy", &files[i]);
+                else if (files[i].rewritten)
+                    printf (" rewrite %s (%d%%)\n", files[i].new_path, files[i].rewritten);
                 if (!files[i].is_new && !files[i].is_delete &&
                     files[i].old_mode && files[i].new_mode &&
                     files[i].old_mode != files[i].new_mode) {
@@ -14681,6 +14845,13 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 /* Whether it is there at all is asked first, so that the
                    complaint is git's one and not the reader's too. */
                 struct stat st;
+                bgit_index_entry *left = with_index
+                    ? git_index_lookup (state.index, state.n_index, from) : NULL;
+                if (left && (left->flags2 & BGIT_SKIP_WORKTREE) && lstat (source, &st) < 0) {
+                    /* A file that a sparse checkout leaves out comes back first. */
+                    left->flags2 &= ~BGIT_SKIP_WORKTREE;
+                    bgit_checkout_entry (&ctx->repo, &ctx->odb, left, NULL);
+                }
                 if (lstat (source, &st) < 0) {
                     fflush (stdout);
                     if (with_index && !git_index_lookup (state.index, state.n_index, from))
@@ -14693,15 +14864,8 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 if (with_index && !cached) {
                     const bgit_index_entry *staged =
                         git_index_lookup (state.index, state.n_index, from);
-                    /* An edit git was told not to look at would go into the index. */
-                    bgit_index_entry seen;
-                    if (staged) {
-                        seen = *staged;
-                        seen.flags &= ~0x8000;
-                        seen.flags2 &= ~0x4000;
-                    }
                     if (!staged || (staged->mode == 0160000 ? !S_ISDIR (st.st_mode)
-                                    : !bgit_worktree_matches (&ctx->odb, source, &seen, &st))) {
+                                    : bgit_checkout_edited (&ctx->repo, &ctx->odb, staged))) {
                         fflush (stdout);
                         fprintf (stderr, "error: %s: does not %s index\n", from,
                                  staged ? "match" : "exist in");
@@ -14887,7 +15051,7 @@ have_it:
                     entry.flags = (uint16_t) (plen > 0xFFF ? 0xFFF : plen);
                     if (!cached) {
                         struct stat st;
-                        if (lstat (full, &st) == 0) {
+                        if (bgit_checkout_written (full, &st) == 0) {
                             uint32_t mode = entry.mode;
                             bgit_index_entry_set_stat (&entry, &st);
                             entry.mode = mode;
@@ -14919,9 +15083,20 @@ have_it:
     return status;
 }
 
+static int
+git_cmd_apply (git_context *ctx, WORD_LIST *args)
+{
+    char *text = NULL;           /* the files and hunks point into it */
+    int status = git_apply_run (ctx, args, &text);
+    free (text);
+    return status;
+}
+
 /* ---- am ---------------------------------------------------------------- */
 
 /* Put a commit on the branch HEAD stands on, as am does for each patch. */
+static const char *git_am_committed;      /* the date to commit with, or NULL */
+
 static int
 git_am_commit (git_context *ctx, const char *author, const char *message,
                const char *subject)
@@ -14939,6 +15114,10 @@ git_am_commit (git_context *ctx, const char *author, const char *message,
         git_state_release (&state);
         return -1;
     }
+    char *stamp = git_am_committed ? strrchr (committer, '>') : NULL;
+    if (stamp)
+        snprintf (stamp + 1, sizeof committer - (size_t) (stamp + 1 - committer), " %s",
+                  git_am_committed);
     char *body = NULL;
     size_t body_len = 0;
     FILE *builder = open_memstream (&body, &body_len);
@@ -14949,7 +15128,7 @@ git_am_commit (git_context *ctx, const char *author, const char *message,
     fprintf (builder, "committer %s\n", committer);
     fprintf (builder, "\n%s", message);
     size_t at = strlen (message);
-    if (!at || message[at - 1] != '\n') fprintf (builder, "\n");
+    if (at && message[at - 1] != '\n') fprintf (builder, "\n");
     fclose (builder);
     char written[41];
     int rc = git_write_commit (ctx, body, body_len, written);
@@ -14997,14 +15176,20 @@ git_am_state_shown (git_context *ctx, char *out, size_t outsz)
 }
 
 static int
-git_am_state_write (git_context *ctx, const char *name, const char *text)
+git_am_state_put (git_context *ctx, const char *name, const char *text, size_t len)
 {
     char path[4096];
     git_am_state_path (ctx, name, path, sizeof path);
     FILE *f = fopen (path, "w");
     if (!f) return -1;
-    fputs (text, f);
-    return fclose (f) == 0 ? 0 : -1;
+    int bad = fwrite (text, 1, len, f) != len;
+    return fclose (f) || bad ? -1 : 0;
+}
+
+static int
+git_am_state_write (git_context *ctx, const char *name, const char *text)
+{
+    return git_am_state_put (ctx, name, text, strlen (text));
 }
 
 static int
@@ -16535,6 +16720,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
     printf ("garbage: %llu\n", garbage);
     if (human) printf ("size-garbage: %s\n", garbage_shown);
     else printf ("size-garbage: %llu\n", garbage_size / 1024);
+    for (size_t i = 1; i < ctx->odb.n_object_dirs; i++) {
+        char shown[4 * 4096 + 3];
+        printf ("alternate: %s\n", bgit_quote_path (ctx->odb.object_dirs[i], shown, sizeof shown));
+    }
     return 0;
 }
 
@@ -20586,9 +20775,9 @@ static int
 git_cmd_rm (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git rm [-f | --force] [-n | --dry-run] [-r] [--cached] "
-                        "[--ignore-unmatch] [-q | --quiet] [--] <path>...";
+                        "[--ignore-unmatch] [--sparse] [-q | --quiet] [--] <path>...";
     int cached = 0, no_more = 0, quiet = 0, force = 0, recursive = 0;
-    int dry_run = 0, ignore_unmatch = 0;
+    int dry_run = 0, ignore_unmatch = 0, sparse = 0;
     const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
 
@@ -20601,6 +20790,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         else if (!no_more && (!strcmp (w, "-f") || !strcmp (w, "--force"))) force = 1;
         else if (!no_more && (!strcmp (w, "-n") || !strcmp (w, "--dry-run"))) dry_run = 1;
         else if (!no_more && !strcmp (w, "--ignore-unmatch")) ignore_unmatch = 1;
+        else if (!no_more && !strcmp (w, "--sparse")) sparse = 1;
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else given[n_paths] = w, paths[n_paths++] = w;
     }
@@ -20620,19 +20810,22 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     size_t n_subs = 0;
     char *marks = calloc (state.n_index + 1, 1);
     if (!marks) { git_state_release (&state); return GIT_EXIT_FATAL; }
-    int passed = 0;
+    const char *out[n_paths];
+    size_t n_out = 0;
     for (int i = 0; i < n_paths && !status; i++) {
-        int seen = 0, by_mark = 0;
+        int seen = 0, outside = 0;
         if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
         for (size_t j = 0; j < state.n_index; j++) {
             int fits = git_path_named (state.index[j].path, paths, n_paths)
                        ? git_rm_match (state.index[j].path, paths[i]) : 0;
-            /* Files git is to do without are not taken away in passing. */
-            if (fits && (state.index[j].flags2 & 0x4000)) { by_mark = 1; continue; }
+            if (fits && !sparse && git_sparse_entry (ctx, &state.index[j])) {
+                outside = 1;
+                continue;
+            }
             if (fits) marks[j] = 'r';
             if (fits > seen) seen = fits;
         }
-        if (!seen && by_mark) git_say_passed (ctx, given[i], passed++);
+        if (!seen && outside && !ignore_unmatch) out[n_out++] = given[i];
         else if (!seen && !ignore_unmatch)
             status = git_fatal ("pathspec '%s' did not match any files", given[i]);
         else if (seen == 1 && !recursive)
@@ -20655,10 +20848,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
                 status = git_submodule_absorb (ctx, subs, n_subs, state.index[j].path);
     }
 
-    if (!status && passed) {
-        git_say_passed (ctx, NULL, passed);
-        status = 1;
-    }
+    if (!status) git_sparse_advise (ctx, out, n_out);
 
     /* Work that is written down nowhere else stays without -f. */
     if (!status && !force) {
@@ -20747,18 +20937,22 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     if (removed && git_index_store (ctx, state.index, state.n_index) < 0)
         status = GIT_EXIT_FATAL;
     git_state_release (&state);
-    return status;
+    return !status && n_out ? 1 : status;
 }
 
 /* ---- merge-base -------------------------------------------------------- */
+
+static int git_fork_point (git_context *ctx, const char *name, const char *commit,
+                           char out[41]);
 
 static int
 git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git merge-base [--all] <commit> <commit>... | "
                         "--is-ancestor <commit> <commit> | "
+                        "--fork-point <ref> [<commit>] | "
                         "(--independent | --octopus) [--all] <commit>...";
-    int all = 0, is_ancestor = 0, independent = 0, octopus = 0;
+    int all = 0, is_ancestor = 0, independent = 0, octopus = 0, fork = 0;
     const char *names[git_words (args)];
     int n_names = 0;
 
@@ -20767,14 +20961,29 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "-a") || !strcmp (w, "--all")) all = 1;
         else if (!strcmp (w, "--is-ancestor")) is_ancestor = 1;
         else if (!strcmp (w, "--independent")) independent = 1;
+        else if (!strcmp (w, "--fork-point")) fork = 1;
         else if (!strcmp (w, "--octopus")) octopus = 1;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (n_names < (int) (sizeof names / sizeof *names)) names[n_names++] = w;
         else return git_fatal ("too many commits");
     }
-    if (!n_names || (!independent && n_names < 2)) return git_usage (usage);
+    if (!n_names || (!independent && !fork && n_names < 2) || (fork && n_names > 2))
+        return git_usage (usage);
     if (is_ancestor && n_names != 2) return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+
+    if (fork) {
+        char id[41], tip[41], found[41];
+        const char *commit = n_names > 1 ? names[1] : "HEAD";
+        if (git_resolve (ctx, commit, id, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, tip) < 0)
+            return git_fatal ("Not a valid object name: '%s'", commit);
+        int known = git_fork_point (ctx, names[0], tip, found);
+        if (known < 0) return git_fatal ("No such ref: '%s'", names[0]);
+        if (!known) return 1;
+        printf ("%s\n", found);
+        return 0;
+    }
 
     char (*ids)[41] = calloc ((size_t) n_names, sizeof *ids);
     const char **commits = calloc ((size_t) n_names, sizeof *commits);
@@ -20969,6 +21178,9 @@ git_merge_label (git_context *ctx, const char *name,
         }
         if (*line) {
             snprintf (label, label_size, "%s", line);
+            /* That something came from here goes without saying. */
+            size_t given = strlen (line);
+            if (given > 5 && !strcmp (line + given - 5, " of .")) line[given - 5] = '\0';
             snprintf (subject, subject_size, "Merge %s", line);
             if (into && !strncmp (into, "refs/heads/", 11)) into += 11;
             if (into && *into && strcmp (into, "master") &&
@@ -21057,14 +21269,15 @@ git_merge_folder (git_context *ctx, const bgit_merge_path *path)
     return lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
-/* Make the folder of a submodule if there is none. */
+/* Make the folder of a submodule if there is none. With KEEP a file in its place
+   is the user's, and stays. */
 static int
-git_submodule_folder_make (const char *full)
+git_submodule_folder_make (const char *full, int keep)
 {
     struct stat st;
     const char *name;
     if (lstat (full, &st) == 0) {
-        if (S_ISDIR (st.st_mode)) return 0;
+        if (S_ISDIR (st.st_mode) || keep) return 0;
         if (bgit_worktree_unlink (full) < 0) return -1;
     }
     int parent = bgit_worktree_parent (full, 1, &name);
@@ -21157,6 +21370,10 @@ git_merge_attributes (git_context *ctx, const struct git_state *state,
     free (all);
 }
 
+/* Set while a stash comes back: what it changed gets its file, also outside of
+   a sparse checkout. */
+static int git_merge_brings;
+
 /* Put the merged tree into the working tree and the index. */
 static int
 git_merge_apply (git_context *ctx, struct git_state *state,
@@ -21178,11 +21395,23 @@ git_merge_apply (git_context *ctx, struct git_state *state,
         struct stat there;
         /* A folder makes room for a file, never for a submodule: what is in it may be
            the user's, and nobody has asked about it. */
-        if (git_merge_stands (path) && path->mode != 0160000 && (!path->our_mode || path->absent) &&
+        if (git_merge_stands (path) && path->mode != 0160000 &&
+            (!path->our_mode || path->absent || path->our_mode == 0160000) &&
             lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
-        int written = 0, was_there = lstat (full, &there) == 0;
-        if (path->text) {
+        const bgit_index_entry *mine = git_index_lookup (state->index, state->n_index,
+                                                         path->path);
+        const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
+        int settled = path->kind == BGIT_MERGE_CLEAN || path->kind == BGIT_MERGE_AUTO;
+        int marked = mine && (mine->flags2 & BGIT_SKIP_WORKTREE);
+        /* Outside of a sparse checkout only a conflict gets its file. */
+        int back = git_merge_brings && (path->mode != path->our_mode ||
+                                        strcmp (path->sha, path->our_sha));
+        int left = settled && !path->text && !back && bgit_sparse_out (sparse, path->path) &&
+                   (marked || lstat (full, &there) < 0);
+        int written = 0;
+        if (left) ;
+        else if (path->text) {
             /* A conflict: the working tree gets the marked-up text. */
             if (git_write_worktree_file (full, path->text, path->len,
                                          path->mode) < 0) {
@@ -21190,7 +21419,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 return -1;
             }
         } else if (path->mode == 0160000) {
-            if (git_submodule_folder_make (full) < 0) {
+            /* One the merge does not change is not looked at. */
+            int ours = path->our_mode == 0160000 && !path->absent;
+            if (!(ours && path->kind == BGIT_MERGE_CLEAN && !strcmp (path->sha, path->our_sha)) &&
+                git_submodule_folder_make (full, ours) < 0) {
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
             }
@@ -21263,13 +21495,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
             const bgit_index_entry *held =
                 sides[s].stage ? NULL
                 : git_index_lookup (state->index, state->n_index, path->path);
-            if (written && !sides[s].stage && lstat (full, &st) == 0) {
+            if (written && !sides[s].stage && bgit_checkout_written (full, &st) == 0) {
                 uint32_t mode = entry->mode;
                 bgit_index_entry_set_stat (entry, &st);
                 entry->mode = mode;
-                /* Still one that git is to do without. */
-                if (held && !(held->flags & 0x3000) && was_there)
-                    entry->flags2 |= held->flags2 & 0x4000;
             } else if (held && !((held->flags >> 12) & 3) &&
                        held->mode == entry->mode &&
                        !memcmp (held->sha, entry->sha, 20)) {
@@ -21277,9 +21506,12 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 *entry = *held;
                 entry->path = keep;
             }
+            if (left || (marked && settled && !sparse->chosen))
+                entry->flags2 |= BGIT_SKIP_WORKTREE;
             n_entries++;
         }
     }
+    bgit_checkout_forget ();
     /* A path only marked for adding is no part of any side, and stays. */
     for (size_t i = 0; i < state->n_index; i++) {
         bgit_index_entry marked = state->index[i];
@@ -24655,12 +24887,12 @@ git_http_moved (git_conn *conn, const char *url)
     strcpy (conn->url, git_url_shown (base));
     free (base);
     now.asked = old->asked;
-    now.wanted = old->wanted;
     old->asked = NULL;
     if (!strcasecmp (now.protocol, old->protocol) && !strcasecmp (now.host, old->host)) {
         now.username = old->username;
         now.password = old->password;
         now.settled = old->settled;
+        now.wanted = old->wanted;
         old->username = old->password = NULL;
     }
     git_credential_clear (old);
@@ -24693,13 +24925,27 @@ git_http_request (git_conn *conn, const char *method, const char *url,
                   size_t body_len)
 {
     struct git_credential *cred = conn->cred;
-    size_t base = strlen (conn->url);
+    const char *tail = url + strlen (conn->url);
     char *again = NULL;
-    int moved = 0, rc = git_http_go (conn, method, url, content_type, body, body_len);
-    if (rc == 401 && !cred->wanted) {
-        if ((moved = git_http_moved (conn, url)) < 0) return -1;
-        if (moved && asprintf (&again, "%s%s", conn->url, url + base) < 0) return -1;
-        if (moved) url = again;
+    int moved = 0, steps = 0, rc = git_http_go (conn, method, url, content_type, body, body_len);
+    while (rc == 401) {
+        /* Another host that it was sent on to has not seen this login, and is
+           asked for in its own right. */
+        int more = steps++ < 20 ? git_http_moved (conn, url) : -1;
+        if (steps > 20) git_fatal ("unable to access '%s': it is sent on again and again",
+                                   git_url_shown (conn->url));
+        if (more < 0) {
+            free (again);
+            return -1;
+        }
+        if (more) {
+            free (again);
+            again = xmalloc (strlen (conn->url) + strlen (tail) + 1);
+            sprintf (again, "%s%s", conn->url, tail);
+            url = again;
+            moved = 1;
+        }
+        if (cred->wanted) break;
         conn->netrc = !conn->netrc && !(cred->username && cred->password) && git_http_netrc ();
         if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401)
             conn->netrc = 0;
@@ -24714,7 +24960,9 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         }
     }
     if (rc == 0) {
-        git_credential_tell (conn->ctx, cred, 1);
+        /* Good is what the far end has seen: a password in the address that it did
+           not ask for may be a wrong one, and is not to take the place of another. */
+        if (cred->wanted) git_credential_tell (conn->ctx, cred, 1);
         int more = git_http_moved (conn, url);
         if (more < 0) rc = -1;
         if (more > 0 || (moved && !rc))
@@ -24722,8 +24970,9 @@ git_http_request (git_conn *conn, const char *method, const char *url,
     }
     free (again);
     if (rc != 401) return rc;
-    /* What was good a moment ago is not taken out for one refusal. */
-    git_credential_tell (conn->ctx, cred, 0);
+    /* What was good a moment ago is not taken out for one refusal, and without a
+       login that was refused there is nothing to take out. */
+    if (cred->username && cred->password) git_credential_tell (conn->ctx, cred, 0);
     git_fatal ("Authentication failed for '%s/'", git_url_shown (conn->url));
     return -1;
 }
@@ -27101,8 +27350,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     /* git records the command as it was given, but for a name and
        password, so a reflog says which fetch it was. */
     char action[4096];
-    size_t action_len = (size_t) snprintf (action, sizeof action, "fetch");
-    for (WORD_LIST *p = args; p && action_len < sizeof action; p = p->next)
+    size_t action_len = (size_t) snprintf (action, sizeof action, "%s", git_action ("fetch"));
+    for (WORD_LIST *p = *git_action_given ? NULL : args; p && action_len < sizeof action; p = p->next)
         action_len += (size_t) snprintf (action + action_len,
                                         sizeof action - action_len, " %s",
                                         git_url_shown (p->word->word));
@@ -28824,18 +29073,49 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     return status ? status : worst;
 }
 
+/* The remote there is, for a hint, if there is only one. */
+static const char *
+git_only_remote (git_context *ctx)
+{
+    static char one[1024];
+    int n = 0;
+    for (size_t i = 0; i < ctx->cfg.n; i++) {
+        const char *at = ctx->cfg.entries[i].key;
+        size_t len = strlen (at);
+        if (strncmp (at, "remote.", 7) || len < 12 || strcmp (at + len - 4, ".url")) continue;
+        snprintf (one, sizeof one, "%.*s", (int) (len - 11), at + 7);
+        n++;
+    }
+    return n == 1 ? one : "<remote>";
+}
+
 static int
 git_cmd_pull (git_context *ctx, WORD_LIST *args)
 {
     /* Fetch, then join what was fetched to this branch — by merging it,
        or by replaying this branch on top of it. */
-    const char *usage = "git pull [-q] [--ff-only] [--no-ff] [--rebase] [--autostash] "
-                        "[--depth <n>] [--deepen <n>] [--unshallow] [--shallow-since=<date>] "
-                        "[--shallow-exclude=<ref>] [--update-shallow] [<remote> [<refspec>...]]";
-    const char *name = NULL;
-    const char *given[32];
-    size_t n_given = 0;
-    int ff_only = 0, no_ff = 0, rebase = -1, quiet = 0, autostash = -1;
+    const char *usage = "git pull [-q] [--ff | --ff-only | --no-ff] [-r | --rebase[=(false | true | merges)] "
+                        "| --no-rebase] [--[no-]autostash] [--no-edit | -e] [--no-commit] [--squash] [-n | --stat] "
+                        "[--log[=<n>]] [--signoff] [-s <strategy>] [-X (ours | theirs)] "
+                        "[--allow-unrelated-histories] [-t | --no-tags] [-p] [-f] "
+                        "[--upload-pack=<command>] [<remote> [<refspec>...]]";
+    static const char *const for_merge[] = {
+        "--no-edit", "--edit", "-e", "--commit", "--no-commit", "--squash", "--no-squash", "-n", "--stat",
+        "--no-stat", "--summary", "--no-summary", "--log", "--no-log", "--signoff", "--no-signoff",
+        "--verify", "--no-verify", "--allow-unrelated-histories", NULL };
+    static const char *const for_fetch[] = {
+        "-t", "--tags", "--no-tags", "-p", "--prune", "-f", "--force", NULL };
+    const char *name = NULL, *value;
+    const char *given[32], *merging[2 * git_words (args) + 1], *fetching[git_words (args) + 1];
+    size_t n_given = 0, n_merging = 0, n_fetching = 0;
+    int ff_only = 0, no_ff = 0, ff = 0, rebase = -1, quiet = 0, merges = 0;
+    /* The reflogs name the pull as it was given, but for a name and password. */
+    size_t at = *git_action_given ? sizeof git_action_given : 4;
+    if (at == 4) strcpy (git_action_given, "pull");
+    for (WORD_LIST *p = args; p && at < sizeof git_action_given; p = p->next)
+        at += (size_t) snprintf (git_action_given + at, sizeof git_action_given - at, " %s",
+                                 git_url_shown (p->word->word));
+    int autostash = -1;
     struct git_depth how;
     memset (&how, 0, sizeof how);
     const char *passed[64];
@@ -28852,14 +29132,47 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
             if (p != first) passed[n_passed++] = p->word->word;
             continue;
         }
+        int known = 0;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) { quiet = 1; continue; }
-        if (!strcmp (w, "--ff-only")) { ff_only = 1; continue; }
-        if (!strcmp (w, "--no-ff")) { no_ff = 1; continue; }
-        if (!strcmp (w, "--ff")) continue;
+        if (!strcmp (w, "--ff-only")) { ff_only = 1; no_ff = ff = 0; continue; }
+        if (!strcmp (w, "--no-ff")) { no_ff = 1; ff_only = ff = 0; continue; }
+        if (!strcmp (w, "--ff")) { ff = 1; ff_only = no_ff = 0; continue; }
         if (!strcmp (w, "-r") || !strcmp (w, "--rebase")) { rebase = 1; continue; }
-        if (!strcmp (w, "--no-rebase")) { rebase = 0; continue; }
+        if (!strcmp (w, "--no-rebase")) { rebase = merges = 0; continue; }
         if (!strcmp (w, "--autostash")) { autostash = 1; continue; }
         if (!strcmp (w, "--no-autostash")) { autostash = 0; continue; }
+        if (!strncmp (w, "--rebase=", 9)) {
+            value = w + 9;
+            merges = !strcmp (value, "merges") || !strcmp (value, "m");
+            rebase = merges || !strcasecmp (value, "true") || !strcasecmp (value, "yes") ||
+                     !strcasecmp (value, "on") || !strcmp (value, "1");
+            if (!strcmp (value, "interactive") || !strcmp (value, "i"))
+                return git_fatal ("this build's git pull has no interactive rebase");
+            if (!rebase && strcasecmp (value, "false") && strcasecmp (value, "no") &&
+                strcasecmp (value, "off") && strcmp (value, "0")) {
+                fflush (stdout);
+                fprintf (stderr, "error: invalid value for '--rebase': '%s'\n", value);
+                return 129;
+            }
+            continue;
+        }
+        if ((value = git_option_value (&p, "-s", "--strategy"))) {
+            merging[n_merging++] = "-s";
+            merging[n_merging++] = value;
+            continue;
+        }
+        if ((value = git_option_value (&p, "-X", "--strategy-option")) ||
+            (!strncmp (w, "-X", 2) && w[2] && (value = w + 2))) {
+            merging[n_merging++] = "-X";
+            merging[n_merging++] = value;
+            continue;
+        }
+        for (int i = 0; for_merge[i] && !known; i++)
+            if (!strcmp (w, for_merge[i])) known = 1;
+        if (known || !strncmp (w, "--log=", 6)) { merging[n_merging++] = w; continue; }
+        for (int i = 0; for_fetch[i] && !known; i++)
+            if (!strcmp (w, for_fetch[i])) known = 1;
+        if (known || !strncmp (w, "--upload-pack=", 14)) { fetching[n_fetching++] = w; continue; }
         if (w[0] == '-' && w[1]) return git_usage (usage);
         if (!name) name = w;
         else if (n_given < sizeof given / sizeof *given) given[n_given++] = w;
@@ -28869,9 +29182,10 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     /* What was not said on the command line the configuration may say —
        and when neither says anything, a pull that cannot simply catch up
        is one git refuses to guess about. */
-    int said = rebase >= 0 || ff_only || no_ff, merges = 0;
+    int said = rebase >= 0 || ff_only || no_ff || ff;
     char branch[4096], key[4200];
     const char *remote = git_branch_remote (ctx, branch, sizeof branch);
+    int asked = rebase >= 0;
     if (rebase < 0) {
         snprintf (key, sizeof key, "branch.%s.rebase", branch);
         const char *configured = *branch ? bgit_config_get (&ctx->cfg, key) : NULL;
@@ -28888,11 +29202,12 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
             rebase = merges || bgit_config_bool (&ctx->cfg, key, 0);
         }
     }
-    if (!ff_only && !no_ff) {
-        const char *ff = bgit_config_get (&ctx->cfg, "pull.ff");
-        if (ff) said = 1;
-        if (ff && !strcmp (ff, "only")) ff_only = 1;
-        else if (ff && !strcmp (ff, "false")) no_ff = 1;
+    if (!ff_only && !no_ff && !ff) {
+        value = bgit_config_get (&ctx->cfg, "pull.ff");
+        if (value) said = 1;
+        /* --rebase and --no-rebase say more than a standing "only". */
+        if (value && !strcmp (value, "only")) *(asked ? &ff : &ff_only) = 1;
+        else if (value && !strcmp (value, "false")) no_ff = 1;
     }
 
     if (rebase && autostash < 0) autostash = bgit_config_bool (&ctx->cfg, "rebase.autoStash", 0);
@@ -28911,11 +29226,32 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     if (!blocked && git_read_state_id (ctx, "MERGE_HEAD", key))
         blocked = git_fatal ("You have not concluded your merge (MERGE_HEAD exists).\n"
                              "Please, commit your changes before you merge.");
+    for (int i = 0; rebase && state.have_head && i < n_merging; i++)
+        if (!strcmp (merging[i], "-X") || !strcmp (merging[i], "-s")) {
+            git_state_release (&state);
+            return git_fatal ("%s together with a rebase is not supported here", merging[i]);
+        }
     if (!blocked && rebase && !autostash && state.have_head &&
         git_want_clean (ctx, &state, "pull with rebase") < 0)
         blocked = GIT_EXIT_FATAL;
     git_state_release (&state);
     if (blocked) return blocked;
+
+    /* A rebase leaves out what the branch it follows had at some time, which
+       the fetch may take out of it. */
+    char fork[41] = "";
+    if (rebase && *head) {
+        char ref[4200], from[4096];
+        int known = 0;
+        if (!n_given && !name) known = git_upstream_ref (ctx, branch, 0, ref, sizeof ref) > 0;
+        else if (name && n_given < 2) {
+            const char *at = n_given ? given[0] + (*given[0] == '+') : "";
+            snprintf (from, sizeof from, "%s%.*s", strncmp (at, "refs/", 5) ? "refs/heads/" : "",
+                      (int) strcspn (at, ":"), at);
+            known = *at && git_tracking_ref (ctx, name, from, ref, sizeof ref) > 0;
+        }
+        if (known) git_fork_point (ctx, ref, head, fork);
+    }
 
     WORD_LIST *fetch_args = NULL;
     for (size_t i = n_given; i-- > 0; )
@@ -28924,6 +29260,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     for (size_t i = n_passed; i-- > 0; )
         fetch_args = make_word_list (make_word ((char *) passed[i]), fetch_args);
     if (quiet) fetch_args = make_word_list (make_word ("-q"), fetch_args);
+    for (size_t i = n_fetching; i-- > 0; )
+        fetch_args = make_word_list (make_word ((char *) fetching[i]), fetch_args);
     int status = git_cmd_fetch (ctx, fetch_args);
     dispose_words (fetch_args);
     if (status) return 1;
@@ -28962,22 +29300,10 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
                      *branch ? "There is no tracking information for the current branch."
                              : "You are not currently on a branch.", doing);
             if (*branch) {
-                const char *only = NULL;
-                int n_remotes = 0;
-                static char one[1024];
-                for (size_t i = 0; i < ctx->cfg.n; i++) {
-                    const char *at = ctx->cfg.entries[i].key;
-                    size_t len = strlen (at);
-                    if (strncmp (at, "remote.", 7) || len < 12 || strcmp (at + len - 4, ".url"))
-                        continue;
-                    snprintf (one, sizeof one, "%.*s", (int) (len - 11), at + 7);
-                    only = one;
-                    n_remotes++;
-                }
                 fprintf (stderr, "If you wish to set tracking information for this branch "
                                  "you can do so with:\n\n"
                                  "    git branch --set-upstream-to=%s/<branch> %s\n\n",
-                         n_remotes == 1 ? only : "<remote>", branch);
+                         git_only_remote (ctx), branch);
             }
         } else
             fprintf (stderr, "Your configuration specifies to %s the ref '%s'\n"
@@ -28986,6 +29312,13 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     }
     if (n_fetched > 1 && rebase) return git_fatal ("Cannot rebase onto multiple branches.");
     if (n_fetched > 1) return git_fatal ("this build's git pull joins one branch at a time");
+    /* Where there is nothing to replay the branch just catches up; and
+       --ff-only allows nothing else. */
+    if (rebase && *head && (ff_only || bgit_is_ancestor (&ctx->odb, head, fetched) > 0)) {
+        rebase = no_ff = ff = 0;
+        ff_only = 1;
+        n_merging = 0;
+    }
     const char *target = rebase ? fetched : "FETCH_HEAD";
 
     /* Two branches that have each gone their own way can be joined by a
@@ -29016,17 +29349,27 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
                           "branches.");
     }
 
-    WORD_LIST *onto = make_word_list (make_word ((char *) target), NULL);
+    WORD_LIST *onto = make_word_list (make_word ((char *) (*fork && rebase && !merges ? fork : target)),
+                                      NULL);
     git_index_locks = 1;
     if (autostash >= 0)
         onto = make_word_list (make_word (autostash ? "--autostash" : "--no-autostash"), onto);
     if (rebase) {
         if (merges) onto = make_word_list (make_word ("--rebase-merges"), onto);
+        else if (*fork) {
+            onto = make_word_list (make_word ((char *) target), onto);
+            onto = make_word_list (make_word ("--onto"), onto);
+        }
         if (quiet) onto = make_word_list (make_word ("-q"), onto);
+        if (merges) memcpy (git_rebase_taken_out, fork, 41);
         status = git_cmd_rebase (ctx, onto);
+        *git_rebase_taken_out = '\0';
     } else {
         if (no_ff) onto = make_word_list (make_word ("--no-ff"), onto);
         if (ff_only) onto = make_word_list (make_word ("--ff-only"), onto);
+        if (ff) onto = make_word_list (make_word ("--ff"), onto);
+        for (size_t i = n_merging; i-- > 0; )
+            onto = make_word_list (make_word ((char *) merging[i]), onto);
         if (quiet) onto = make_word_list (make_word ("-q"), onto);
         status = git_cmd_merge (ctx, onto);
     }
@@ -29239,7 +29582,7 @@ git_rebase_forget (git_context *ctx, const char *name)
 
 /* Make room for one more line behind the first N. */
 static void
-git_rebase_room (char (**lines)[1200], int n)
+git_rebase_room (char (**lines)[GIT_TODO_LINE], int n)
 {
     if (!n && *lines) return;
     if (!n || (n >= 64 && !(n & (n - 1))))
@@ -29248,21 +29591,21 @@ git_rebase_room (char (**lines)[1200], int n)
 
 /* Every line of one of the todo files, comments and blanks left out. */
 static int
-git_rebase_list (git_context *ctx, const char *name, char (**lines)[1200])
+git_rebase_list (git_context *ctx, const char *name, char (**lines)[GIT_TODO_LINE])
 {
     char path[4096];
     if (git_rebase_path (ctx, name, path, sizeof path) < 0) return 0;
     FILE *file = fopen (path, "r");
     if (!file) return 0;
     int n = 0;
-    char line[1200];
+    char line[GIT_TODO_LINE];
     while (fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (!*line || *line == '#') continue;
         git_rebase_room (lines, n);
-        snprintf ((*lines)[n++], 1200, "%s", line);
+        snprintf ((*lines)[n++], GIT_TODO_LINE, "%s", line);
     }
     fclose (file);
     return n;
@@ -29283,7 +29626,8 @@ git_rebase_clear (git_context *ctx)
     static const char *const names[] = {
         "head-name", "onto", "orig-head", "msgnum", "end", "done",
         "git-rebase-todo", "interactive", "message", "stopped-sha", "amend",
-        "update-refs", "quiet", "dropped", NULL
+        "update-refs", "quiet", "dropped", "verbose", "keep_redundant_commits",
+        "drop_redundant_commits", "squash-onto", NULL
     };
     char path[4096];
     for (int i = 0; names[i]; i++)
@@ -29344,13 +29688,31 @@ git_rebase_other_parents (const struct git_commit *commit)
     return lines;
 }
 
+/* Move HEAD to COMMIT in a rebase. It stands on no branch then, but when a
+   command or the user has gone to one meanwhile, that one goes along, as with
+   any commit that is made there. */
+static int
+git_rebase_go (git_context *ctx, struct git_state *state, const char *commit,
+               const char *message)
+{
+    if (!state->branch) return git_head_detach (ctx, state, commit, message);
+    if (bgit_ref_update (&ctx->repo, state->branch, commit,
+                         state->have_head ? state->head : NULL, message) < 0)
+        return -1;
+    if (message)
+        bgit_reflog_append (&ctx->repo, "HEAD", state->have_head ? state->head : NULL,
+                            commit, message);
+    return 0;
+}
+
 /* Put the commit HEAD points at back with a different message, or with a
    different parent, which is what reword and a melded commit both end in.
    The tree is whatever the index holds now. Returns 0, or -1. */
 static int
 git_rebase_replace_head (git_context *ctx, struct git_state *state,
                          const char *parent, const char *others, const char *author,
-                         const char *message, const char *reflog, int quiet)
+                         const char *message, const char *reflog,
+                         const char *was, int quiet)
 {
     char tree[41];
     if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index,
@@ -29381,7 +29743,10 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
     snprintf (subject, sizeof subject, "%.*s", (int) strcspn (message, "\n"), message);
     char before[41] = "";
     if (parent && *parent) bgit_commit_tree (&ctx->odb, parent, before);
-    if (git_head_detach (ctx, state, written, reflog) < 0) return -1;
+    /* The same commit again, WAS or the one at HEAD, is no step to write down. */
+    if (strcmp (written, state->head) &&
+        git_rebase_go (ctx, state, written, strcmp (written, was) ? reflog : NULL) < 0)
+        return -1;
     memcpy (state->head, written, 41);
     memcpy (state->head_tree, tree, 41);
     if (!quiet) {
@@ -29469,15 +29834,15 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         }
         /* Coming back to where HEAD already stands is nothing at all, and
            git leaves no line in the reflog for it. */
-        snprintf (action, action_size, "rebase (reset): '%s'", name);
+        snprintf (action, action_size, "%s (reset): '%s'", git_action ("rebase"), name);
         if (!strcmp (target, state->head)) return 0;
         char tree[41];
         char reflog[1200];
-        snprintf (reflog, sizeof reflog, "rebase (reset): '%s'", name);
+        snprintf (reflog, sizeof reflog, "%s (reset): '%s'", git_action ("rebase"), name);
         if (bgit_commit_tree (&ctx->odb, target, tree) < 0 ||
             git_go_to (ctx, state, tree, 3) != 0 ||
             git_index_store (ctx, state->index, state->n_index) < 0 ||
-            git_head_detach (ctx, state, target, reflog) < 0)
+            git_rebase_go (ctx, state, target, reflog) < 0)
             return -1;
         memcpy (state->head, target, 41);
         memcpy (state->head_tree, tree, 41);
@@ -29540,8 +29905,8 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
             if (bgit_commit_tree (&ctx->odb, original, tree) < 0 ||
                 git_move_to (ctx, state, tree, "merge") != 0 ||
                 git_index_store (ctx, state->index, state->n_index) < 0 ||
-                git_head_detach (ctx, state, original,
-                                 "rebase: fast-forward") < 0)
+                git_rebase_go (ctx, state, original,
+                                 git_action_did ("rebase", "fast-forward")) < 0)
                 return -1;
             memcpy (state->head, original, 41);
             memcpy (state->head_tree, tree, 41);
@@ -29675,7 +30040,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
        command left as the reason — which is what git's reflog shows. */
     char reflog[1400];
     snprintf (reflog, sizeof reflog, "%s: %s", action, subject);
-    if (git_head_detach (ctx, state, written, reflog) < 0) return -1;
+    if (git_rebase_go (ctx, state, written, reflog) < 0) return -1;
     memcpy (state->head, written, 41);
     memcpy (state->head_tree, tree, 41);
     return 0;
@@ -29693,7 +30058,7 @@ static void
 git_rebase_line_render (git_context *ctx, const char *line, int full,
                         char *out, size_t size)
 {
-    char command[32], name[1200];
+    char command[32], name[GIT_TODO_LINE];
     const char *rest = "";
     snprintf (out, size, "%s", line);
     if (!git_rebase_todo_parse (line, command, sizeof command, name,
@@ -29789,7 +30154,7 @@ git_rebase_refs_write (git_context *ctx, char (*names)[4096], char (*was)[41],
 /* Every branch a todo list says to carry along, written down before the
    rebase starts so that a stop and a later continue still know them. */
 static void
-git_rebase_refs_start (git_context *ctx, char todo[][1200], int n_todo)
+git_rebase_refs_start (git_context *ctx, char todo[][GIT_TODO_LINE], int n_todo)
 {
     char (*names)[4096] = calloc (n_todo ? n_todo : 1, sizeof *names);
     char (*was)[41] = calloc (n_todo ? n_todo : 1, sizeof *was);
@@ -29800,7 +30165,7 @@ git_rebase_refs_start (git_context *ctx, char todo[][1200], int n_todo)
     }
     int n = 0;
     for (int i = 0; i < n_todo; i++) {
-        char command[32], name[1200];
+        char command[32], name[GIT_TODO_LINE];
         const char *rest = "";
         if (!git_rebase_todo_parse (todo[i], command, sizeof command, name,
                                     sizeof name, &rest))
@@ -29889,11 +30254,11 @@ git_rebase_refs_apply (git_context *ctx, int quiet)
    so that a rebase which stops can be taken up where it left off. The names
    in a line are made full once, and kept. */
 static void
-git_rebase_record (git_context *ctx, char (**done_lines)[1200], int *done_count,
-                   char todo[][1200], int n_todo, int at_command)
+git_rebase_record (git_context *ctx, char (**done_lines)[GIT_TODO_LINE], int *done_count,
+                   char todo[][GIT_TODO_LINE], int n_todo, int at_command)
 {
     static char **shown;
-    char path[4096], written[1200];
+    char path[4096], written[GIT_TODO_LINE];
     if (!shown) {
         shown = xmalloc ((size_t) (n_todo + 1) * sizeof *shown);
         for (int j = 0; j < n_todo; j++) {
@@ -29902,7 +30267,7 @@ git_rebase_record (git_context *ctx, char (**done_lines)[1200], int *done_count,
         }
     }
     git_rebase_room (done_lines, *done_count);
-    snprintf ((*done_lines)[(*done_count)++], 1200, "%s", shown[at_command]);
+    snprintf ((*done_lines)[(*done_count)++], GIT_TODO_LINE, "%s", shown[at_command]);
     FILE *file = git_rebase_path (ctx, "done", path, sizeof path) == 0
                  ? fopen (path, "w") : NULL;
     if (file) {
@@ -29967,18 +30332,21 @@ git_run_shell (const char *command)
     return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
 }
 
-/* The note git leaves under an interactive rebase's todo list. It is
+/* The note git leaves under an interactive rebase's todo list, or with LAST
+   NULL under one that is edited while the rebase goes on. It is
    written out in full, since somebody is about to read it. */
 static void
 git_rebase_todo_note (FILE *out, git_context *ctx, const char *orig,
                       const char *last, const char *onto, int n_commands)
 {
-    char from[41], to[41], base[41];
-    git_abbrev (ctx, orig, GIT_ABBREV, from, sizeof from);
-    git_abbrev (ctx, last, GIT_ABBREV, to, sizeof to);
-    git_abbrev (ctx, onto, GIT_ABBREV, base, sizeof base);
+    char from[41] = "", to[41] = "", base[41] = "";
+    if (orig) git_abbrev (ctx, orig, GIT_ABBREV, from, sizeof from);
+    if (last) git_abbrev (ctx, last, GIT_ABBREV, to, sizeof to);
+    if (last) git_abbrev (ctx, onto, GIT_ABBREV, base, sizeof base);
+    if (last)
+        fprintf (out, "\n# Rebase %s%s%s onto %s (%d command%s)\n", from, orig ? ".." : "", to,
+                 base, n_commands, n_commands == 1 ? "" : "s");
     fprintf (out,
-      "\n# Rebase %s..%s onto %s (%d command%s)\n"
       "#\n"
       "# Commands:\n"
       "# p, pick <commit> = use commit\n"
@@ -30006,9 +30374,12 @@ git_rebase_todo_note (FILE *out, git_context *ctx, const char *orig,
       "#\n"
       "# If you remove a line here THAT COMMIT WILL BE LOST.\n"
       "#\n"
-      "# However, if you remove everything, the rebase will be aborted.\n"
+      "%s"
       "#\n",
-      from, to, base, n_commands, n_commands == 1 ? "" : "s");
+      last ? "# However, if you remove everything, the rebase will be aborted.\n"
+           : "# You are editing the todo file of an ongoing interactive rebase.\n"
+             "# To continue rebase after editing, run:\n"
+             "#     git rebase --continue\n");
 }
 
 /* What a todo line says: the command, the commit it names, and whatever
@@ -30048,7 +30419,9 @@ git_rebase_command (const char *word)
         /* What a rebase that keeps the merges is written with. */
         { "l", "label" }, { "t", "reset" }, { "m", "merge" },
         /* And what one that carries the other branches along is. */
-        { "u", "update-ref" }, { "noop", "noop" },
+        { "u", "update-ref" },
+        /* What stands in a list that has nothing else in it. */
+        { "noop", "noop" },
         { NULL, NULL }
     };
     for (int i = 0; names[i][0]; i++)
@@ -30061,12 +30434,12 @@ git_rebase_command (const char *word)
    FRESH is a list with nothing done before it. Returns 0, or -1 with every
    reason said. */
 static int
-git_rebase_check (git_context *ctx, char todo[][1200], int n_todo, int fresh)
+git_rebase_check (git_context *ctx, char todo[][GIT_TODO_LINE], int n_todo, int fresh)
 {
     int bad = 0, before = !fresh;
     fflush (stdout);
     for (int i = 0; i < n_todo; i++) {
-        char command[32], name[1200], id[41], parents[BGIT_MAX_PARENTS][41];
+        char command[32], name[GIT_TODO_LINE], id[41], parents[BGIT_MAX_PARENTS][41];
         const char *rest = "";
         if (!git_rebase_todo_parse (todo[i], command, sizeof command, name, sizeof name,
                                     &rest))
@@ -30114,6 +30487,9 @@ git_rebase_check (git_context *ctx, char todo[][1200], int n_todo, int fresh)
     return bad ? -1 : 0;
 }
 
+/* In git-rebase.h. */
+static int git_commit_is_empty (git_context *ctx, const char *commit);
+
 /* The line a rebase's todo list holds for one commit. */
 static void
 git_rebase_line (git_context *ctx, const char *commit, char *out, size_t outsz)
@@ -30125,7 +30501,8 @@ git_rebase_line (git_context *ctx, const char *commit, char *out, size_t outsz)
         git_subject (&parsed, subject, sizeof subject);
         git_commit_release (&parsed);
     }
-    snprintf (out, outsz, "pick %s %s", abbreviated, subject);
+    snprintf (out, outsz, "pick %s %s%s", abbreviated, subject,
+              git_commit_is_empty (ctx, commit) ? " # empty" : "");
 }
 
 /* git collects a history by date and then sets it in topological order, so
@@ -30194,10 +30571,11 @@ typedef struct {
     char (*parents)[41];
     int n_parents;
     char subject[1024];
-    char line[1200];
+    char line[GIT_TODO_LINE];
     int emitted;
     int labelled;
     int at;
+    int over;                   /* the upstream has it: no line for it */
 } git_rebase_step;
 
 typedef struct {
@@ -30206,7 +30584,7 @@ typedef struct {
     size_t n_steps;
     git_rebase_label *labels;
     size_t n_labels, cap_labels;
-    char (*lines)[1200];
+    char (*lines)[GIT_TODO_LINE];
     size_t n_lines, cap_lines;
     char onto[41];
     char (*forks)[41];      /* where the branch and its new base parted */
@@ -30314,7 +30692,7 @@ git_plan_write (git_rebase_plan *plan, int at, const char *text)
 {
     if (plan->n_lines == plan->cap_lines) {
         size_t next = plan->cap_lines ? plan->cap_lines * 2 : 32;
-        char (*grown)[1200] = realloc (plan->lines, next * sizeof *grown);
+        char (*grown)[GIT_TODO_LINE] = realloc (plan->lines, next * sizeof *grown);
         if (!grown) return -1;
         plan->lines = grown;
         plan->cap_lines = next;
@@ -30419,7 +30797,7 @@ git_plan_section (git_rebase_plan *plan, const char *tip, const char *label)
 
     /* Where it starts from: the rebase's own base, a commit another branch
        has already written out, or one this rebase does not touch at all. */
-    char line[1200];
+    char line[GIT_TODO_LINE];
     if (!*base)
         snprintf (line, sizeof line, "reset [new root]");
     else {
@@ -30448,7 +30826,7 @@ git_plan_section (git_rebase_plan *plan, const char *tip, const char *label)
                    (!strncmp (plan->lines[at], "update-ref ", 11) ||
                     !*plan->lines[at]))
                 at++;
-            char label_line[1200];
+            char label_line[GIT_TODO_LINE];
             snprintf (label_line, sizeof label_line, "label %s", name);
             if (git_plan_write (plan, at, label_line) < 0) {
                 free (chain);
@@ -30466,13 +30844,14 @@ git_plan_section (git_rebase_plan *plan, const char *tip, const char *label)
     }
 
     if (label) {
-        char branch[1200];
+        char branch[GIT_TODO_LINE];
         snprintf (branch, sizeof branch, "# Branch %s", label);
         if (git_plan_write (plan, -1, branch) < 0) goto fail;
     }
     if (git_plan_write (plan, -1, line) < 0) goto fail;
     for (size_t i = n; i-- > 0; ) {
-        int at = git_plan_write (plan, -1, chain[i]->line);
+        int at = chain[i]->over ? (int) plan->n_lines - 1
+                                : git_plan_write (plan, -1, chain[i]->line);
         if (at < 0) goto fail;
         chain[i]->emitted = 1;
         chain[i]->at = at;
@@ -30484,7 +30863,7 @@ git_plan_section (git_rebase_plan *plan, const char *tip, const char *label)
                 (plan->head_name && !strcmp (plan->heads[k].name,
                                              plan->head_name)))
                 continue;
-            char line[1200];
+            char line[GIT_TODO_LINE];
             snprintf (line, sizeof line, "update-ref %s", plan->heads[k].name);
             if (git_plan_write (plan, -1, line) < 0) goto fail;
             carried = 1;
@@ -30492,7 +30871,7 @@ git_plan_section (git_rebase_plan *plan, const char *tip, const char *label)
         if (carried && git_plan_write (plan, -1, "") < 0) goto fail;
     }
     if (label) {
-        char end[1200];
+        char end[GIT_TODO_LINE];
         snprintf (end, sizeof end, "label %s", label);
         if (git_plan_write (plan, -1, end) < 0) goto fail;
         chain[0]->labelled = 1;
@@ -30510,8 +30889,9 @@ fail:
    commands in it, or -1. */
 static int
 git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
+                          const char *fork,
                           int cousins, int update_refs, const char *head_name,
-                          FILE *out)
+                          const char (*over)[41], size_t n_over, FILE *out)
 {
     git_rebase_plan plan;
     memset (&plan, 0, sizeof plan);
@@ -30523,10 +30903,10 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
         bgit_refs_list (&ctx->repo, "refs/heads/", &plan.heads, &plan.n_heads);
 
     const char *starts[1] = { head };
-    const char *excludes[1] = { onto };
+    const char *excludes[2] = { onto, fork };
     char (*ordered)[41] = NULL;
     size_t n = 0;
-    if (git_collect_commits (ctx, starts, 1, excludes, 1, 0, -1, &ordered,
+    if (git_collect_commits (ctx, starts, 1, excludes, *fork ? 2 : 1, 0, -1, &ordered,
                              &n) < 0)
         return -1;
     if (git_topo_order (ctx, ordered, n) < 0) {
@@ -30536,6 +30916,10 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
     const char *against[1] = { onto };
     bgit_merge_bases_many (&ctx->odb, head, against, 1, &plan.forks,
                            &plan.n_forks);
+    if (*fork) {
+        plan.forks = xrealloc (plan.forks, (plan.n_forks + 1) * sizeof *plan.forks);
+        memcpy (plan.forks[plan.n_forks++], fork, 41);
+    }
 
     plan.steps = calloc (n ? n : 1, sizeof *plan.steps);
     if (!plan.steps) {
@@ -30547,6 +30931,8 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
     for (size_t i = 0; i < n; i++) {
         git_rebase_step *step = &plan.steps[i];
         memcpy (step->id, ordered[n - 1 - i], 41);
+        for (size_t k = 0; k < n_over && !step->over; k++)
+            step->over = !strcmp (over[k], step->id);
         step->parents = git_parents_kept (ctx, step->id, &step->n_parents);
         struct git_commit parsed;
         if (git_commit_read (ctx, step->id, &parsed) == 0) {
@@ -30649,14 +31035,19 @@ git_merge_report (git_context *ctx, FILE *out, const bgit_merge_path *paths, siz
     return conflicts;
 }
 
+#include "git-rebase.h"
+
 /* Apply one commit onto HEAD, the way cherry-pick does. Returns 0 when it
-   settled, 1 when it did not, -1 on failure. With SILENT the step leaves
-   no line in the reflog: a commit about to be melded into the one before
+   settled, 1 when it did not, -1 on failure. A commit whose changes are all
+   there already is not made, and EMPTY is 1 then, unless it was 1 before.
+   VERB is for the line in the reflog; without it the step leaves
+   none: a commit about to be melded into the one before
    it was never really there, and git's log does not say it was. */
 static int
 git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
-                  int *empty, int silent)
+                  int *empty, const char *verb)
 {
+    int keep = *empty;
     *empty = 0;
     struct git_commit picked;
     if (git_commit_read (ctx, commit, &picked) < 0) return -1;
@@ -30669,7 +31060,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
     char abbreviated[41], subject[1024];
     git_abbrev (ctx, commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
     git_subject (&picked, subject, sizeof subject);
-    char label[1200];
+    char label[GIT_TODO_LINE];
     snprintf (label, sizeof label, "%s (%s)", abbreviated, subject);
     char base_label[1240];
     snprintf (base_label, sizeof base_label, "parent of %s", label);
@@ -30705,7 +31096,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         git_commit_release (&picked);
         return -1;
     }
-    if (conflicts && !silent) {
+    if (conflicts && verb) {
         /* Ready for a commit made by hand. */
         struct git_text text = { NULL, 0, 0 };
         git_text_put (&text, picked.message);
@@ -30729,7 +31120,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         git_commit_release (&picked);
         return -1;
     }
-    if (!strcmp (tree, state->head_tree) &&
+    if (!keep && !strcmp (tree, state->head_tree) &&
         !(picked.n_parents && !strcmp (parent_tree, picked.tree))) {
         /* Everything this commit did is already here: git drops it. One
            that never did anything is kept. */
@@ -30743,7 +31134,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         return -1;
     }
     char reflog[1200];
-    snprintf (reflog, sizeof reflog, "rebase (pick): %s", subject);
+    snprintf (reflog, sizeof reflog, "%s (%s): %s", git_action ("rebase"), verb ? verb : "", subject);
 
     char committer[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0) {
@@ -30755,7 +31146,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
     FILE *builder = open_memstream (&body, &body_len);
     if (!builder) { git_commit_release (&picked); return -1; }
     fprintf (builder, "tree %s\n", tree);
-    fprintf (builder, "parent %s\n", state->head);
+    if (!git_rebase_at_nothing (state)) fprintf (builder, "parent %s\n", state->head);
     fprintf (builder, "author %s\n", author);
     fprintf (builder, "committer %s\n", committer);
     fprintf (builder, "\n%s", picked.message);
@@ -30765,7 +31156,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
     free (body);
     git_commit_release (&picked);
     if (rc < 0) return -1;
-    if (git_head_detach (ctx, state, written, silent ? NULL : reflog) < 0) return -1;
+    if (git_rebase_go (ctx, state, written, verb ? reflog : NULL) < 0) return -1;
     /* HEAD has moved, so the state follows it. */
     memcpy (state->head, written, 41);
     memcpy (state->head_tree, tree, 41);
@@ -30781,9 +31172,9 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
                    const char *head_name, const char *onto, int quiet)
 {
     char message[1200], branch_message[1200];
-    snprintf (message, sizeof message, "rebase (finish): returning to %s",
+    snprintf (message, sizeof message, "%s (finish): returning to %s", git_action ("rebase"),
               head_name);
-    snprintf (branch_message, sizeof branch_message, "rebase (finish): %s onto %s",
+    snprintf (branch_message, sizeof branch_message, "%s (finish): %s onto %s", git_action ("rebase"),
               head_name, onto);
     /* A branch that ends where it started has not moved, and git's log
        does not say it has. */
@@ -30797,6 +31188,10 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
         return git_fatal ("could not update %s", head_name);
     if (attached) bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, message);
     git_rebase_labels_clear (ctx);
+    char mark[64], orig[41];
+    if (git_rebase_read (ctx, "verbose", mark, sizeof mark) == 0 &&
+        git_rebase_read (ctx, "orig-head", orig, sizeof orig) == 0)
+        git_rebase_stat (ctx, orig, state->head, 0);
     git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
     if (!quiet) {
         fflush (stdout);
@@ -30810,12 +31205,16 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
 static int
 git_rebase_run (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git rebase [-i] [-r] [--update-refs] [--autostash] "
-                        "[--reapply-cherry-picks] [-x <command>] <upstream> [<branch>] "
-                        "| --continue | --abort | --skip | --quit";
-    const char *upstream = NULL, *branch = NULL;
+    const char *usage = "git rebase [-i] [-r] [--update-refs] [--[no-]reapply-cherry-picks]\n"
+                        "                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]\n"
+                        "                  [--[no-]autostash] [--empty=(drop | keep)] [--stat | -n | -v]\n"
+                        "                  [-x <command>] [--root | <upstream>] [<branch>]\n"
+                        "   or: git rebase --continue | --abort | --skip | --quit | "
+                        "--edit-todo | --show-current-patch";
+    struct git_rebase_want want = { .fork = -1, .stat = -1, .autostash = -1, .reapply = -1 };
+    struct git_rebase_plan plan;
     int continue_it = 0, abort_it = 0, skip_it = 0, quit_it = 0, quiet = 0, interactive = 0;
-    int rebase_merges = 0, cousins = 0, update_refs = -1, reapply = 0, autostash = -1;
+    int rebase_merges = 0, cousins = 0, update_refs = -1, show = 0;
 
     const char *commands_after[git_words (args) + 1], *value;
     int n_after = 0;
@@ -30831,26 +31230,81 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 fprintf (stderr, "error: empty exec command\n");
                 return 1;
             }
-            if (strlen (value) > 1100)
+            if (strlen (value) > GIT_TODO_LINE - 8)
                 return git_fatal ("the exec command is too long");
             commands_after[n_after++] = value;
             continue;
         }
+        if (!strcmp (w, "--onto") && !p->next) {
+            fflush (stdout);
+            fprintf (stderr, "error: option `onto' requires a value\n");
+            return GIT_EXIT_USAGE;
+        }
+        if ((value = git_option_value (&p, "--onto", "--onto"))) {
+            want.onto = value;
+            continue;
+        }
+        if ((value = git_option_value (&p, "--empty", "--empty"))) {
+            if (strcmp (value, "keep") && strcmp (value, "drop") && strcmp (value, "stop") &&
+                strcmp (value, "ask"))
+                return git_fatal ("unrecognized empty type '%s'; valid values are \"drop\", "
+                                  "\"keep\", and \"stop\".", value);
+            want.empty = *value == 'k' ? 1 : *value == 'd' ? -1 : 2;
+            continue;
+        }
+        if ((value = git_option_value (&p, "-s", "--strategy"))) {
+            if (strcmp (value, "ort") && strcmp (value, "recursive"))
+                return git_fatal ("the merge strategy '%s' is not supported here", value);
+            continue;
+        }
         if (!strcmp (w, "--continue")) continue_it = 1;
+        else if (!strcmp (w, "--root")) want.root = 1;
+        else if (!strcmp (w, "--keep-base")) want.keep_base = 1;
+        else if (!strcmp (w, "--no-keep-base")) want.keep_base = 0;
+        else if (!strcmp (w, "--fork-point")) want.fork = 1;
+        else if (!strcmp (w, "--no-fork-point")) want.fork = 0;
+        else if (!strcmp (w, "--autostash")) want.autostash = 1;
+        else if (!strcmp (w, "--no-autostash")) want.autostash = 0;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force-rebase") || !strcmp (w, "--no-ff"))
+            want.force = 1;
+        else if (!strcmp (w, "--no-force-rebase") || !strcmp (w, "--ff")) want.force = 0;
+        else if (!strcmp (w, "--stat")) want.stat = 1;
+        else if (!strcmp (w, "-n") || !strcmp (w, "--no-stat")) want.stat = 0;
+        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) {
+            want.stat = want.verbose = 1;
+            quiet = 0;
+        }
+        else if (!strcmp (w, "--keep-empty")) want.no_empty = 0;
+        else if (!strcmp (w, "--no-keep-empty")) want.no_empty = 1;
+        else if (!strcmp (w, "--show-current-patch")) show = 1;
+        /* What this build does anyway. */
+        else if (!strcmp (w, "-m") || !strcmp (w, "--merge") || !strcmp (w, "--no-gpg-sign") ||
+                 !strcmp (w, "--verify") || !strcmp (w, "--no-verify") ||
+                 !strcmp (w, "--no-autosquash") || !strcmp (w, "--no-signoff") ||
+                 !strcmp (w, "--no-rerere-autoupdate") || !strcmp (w, "--rerere-autoupdate")) ;
+        else if (!strcmp (w, "--edit-todo")) show = 2;
+        else if (!strcmp (w, "--apply") || !strcmp (w, "--signoff") ||
+                 !strcmp (w, "--autosquash") || !strcmp (w, "--ignore-date") ||
+                 !strcmp (w, "--reset-author-date") || !strcmp (w, "--ignore-whitespace") ||
+                 !strcmp (w, "--committer-date-is-author-date") || !strncmp (w, "-X", 2) ||
+                 !strncmp (w, "--strategy-option", 17) || !strncmp (w, "--whitespace", 12) ||
+                 !strncmp (w, "-C", 2) || !strncmp (w, "-S", 2) || !strncmp (w, "--gpg-sign", 10))
+            return git_fatal ("git rebase %s is not supported here", w);
         else if (!strcmp (w, "--abort")) abort_it = 1;
         else if (!strcmp (w, "--skip")) skip_it = 1;
         else if (!strcmp (w, "--quit")) quit_it = 1;
-        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) {
+            quiet = 1;
+            want.stat = want.verbose = 0;
+        }
         else if (!strcmp (w, "-i") || !strcmp (w, "--interactive"))
             interactive = 1;
         else if (!strcmp (w, "-r") || !strcmp (w, "--rebase-merges"))
             rebase_merges = 1;
         else if (!strcmp (w, "--update-refs")) update_refs = 1;
         else if (!strcmp (w, "--no-update-refs")) update_refs = 0;
-        else if (!strcmp (w, "--autostash")) autostash = 1;
-        else if (!strcmp (w, "--no-autostash")) autostash = 0;
-        else if (!strcmp (w, "--reapply-cherry-picks")) reapply = 1;
-        else if (!strcmp (w, "--no-reapply-cherry-picks")) reapply = 0;
+        else if (!strcmp (w, "--reapply-cherry-picks")) want.reapply = 1;
+        else if (!strcmp (w, "--no-reapply-cherry-picks")) want.reapply = 0;
         else if (!strncmp (w, "--rebase-merges=", 16)) {
             rebase_merges = 1;
             if (!strcmp (w + 16, "rebase-cousins")) cousins = 1;
@@ -30858,20 +31312,52 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return git_fatal ("Unknown mode: %s", w + 16);
         }
         else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!upstream) upstream = w;
-        else if (!branch) branch = w;
+        else if (!want.upstream) want.upstream = w;
+        else if (!want.branch) want.branch = w;
         else return git_usage (usage);
     }
-    if (!upstream && !continue_it && !abort_it && !skip_it && !quit_it)
-        return git_usage (usage);
+    if (want.keep_base && (want.onto || want.root))
+        return git_fatal ("options '--keep-base' and '%s' cannot be used together",
+                          want.onto ? "--onto" : "--root");
+    if (want.root && want.fork > 0)
+        return git_fatal ("options '--root' and '--fork-point' cannot be used together");
+    if (want.root) {
+        if (want.branch) return git_usage (usage);
+        want.branch = want.upstream;
+        want.upstream = NULL;
+    }
     if (n_after && rebase_merges)
         return git_fatal ("-x together with --rebase-merges is not supported here");
+    if (rebase_merges && (want.onto || want.root || want.keep_base))
+        return git_fatal ("--rebase-merges together with %s is not supported here",
+                          want.onto ? "--onto" : want.root ? "--root" : "--keep-base");
+    if (want.reapply < 0) want.reapply = want.keep_base;
+    if (!want.empty) want.empty = n_after ? 1 : interactive ? 2 : -1;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    char other[4096];
+    struct stat there;
+    if (git_am_under_way (ctx))
+        return git_fatal ("It looks like 'git am' is in progress. Cannot rebase.");
+    snprintf (other, sizeof other, "%s/rebase-apply", ctx->repo.git_dir);
+    if (stat (other, &there) == 0)
+        return git_fatal ("It seems that there is already a rebase-apply directory, and\n"
+                          "I wonder if you are in the middle of another rebase. This build's "
+                          "git rebase\ncannot go on with one of that kind.");
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
     if (update_refs < 0)
         update_refs = bgit_config_bool (&ctx->cfg, "rebase.updateRefs", 0);
-    if (autostash < 0) autostash = bgit_config_bool (&ctx->cfg, "rebase.autoStash", 0);
+    if (want.stat < 0) want.stat = !quiet && bgit_config_bool (&ctx->cfg, "rebase.stat", 0);
+    if (want.autostash < 0)
+        want.autostash = bgit_config_bool (&ctx->cfg, "rebase.autoStash", 0);
+    if (show) {
+        if (!git_rebase_in_progress (ctx)) return git_fatal ("no rebase in progress");
+        if (show == 2) return git_rebase_todo_edit (ctx);
+        WORD_LIST *stopped = make_word_list (make_word ("REBASE_HEAD"), NULL);
+        int shown = git_cmd_show (ctx, stopped);
+        dispose_words (stopped);
+        return shown;
+    }
 
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -30909,7 +31395,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                so only HEAD goes back. */
             char message[1200];
             snprintf (message, sizeof message,
-                      "rebase (abort): returning to %s", head_name);
+                      "%s (abort): returning to %s", git_action ("rebase"), head_name);
             if (strncmp (head_name, "refs/", 5)) {
                 if (git_head_detach (ctx, &state, orig, message) < 0)
                     status = GIT_EXIT_FATAL;
@@ -30925,22 +31411,35 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
         git_forget_operation (ctx);
         git_rebase_labels_clear (ctx);
-        git_rebase_clear (ctx);
         git_state_release (&state);
         git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
+        git_rebase_clear (ctx);
         return status;
     }
 
-    static char (*todo)[1200];
+    static char (*todo)[GIT_TODO_LINE];
     int n_todo = 0, done_count = 0, leading = 0;
     char start_at[41] = "";
     char head_name[4096] = "", onto[41] = "", orig[41] = "";
-    static char (*done_lines)[1200];
+    static char (*done_lines)[GIT_TODO_LINE];
 
     if (continue_it || skip_it) {
         if (!running) {
             git_state_release (&state);
             return git_fatal ("no rebase in progress");
+        }
+        char begun[32];
+        if (git_rebase_read (ctx, "msgnum", begun, sizeof begun) < 0) {
+            git_state_release (&state);
+            fflush (stdout);
+            fprintf (stderr, "error: this rebase was ended before it moved anything\n"
+                             "End it with 'git rebase --abort', and start it again.\n");
+            return 1;
+        }
+        if (!git_rebase_todo_sound (ctx, "error: please fix this using "
+                                         "'git rebase --edit-todo'.\n")) {
+            git_state_release (&state);
+            return 1;
         }
         if (git_rebase_read (ctx, "head-name", head_name, sizeof head_name) < 0 ||
             git_rebase_read (ctx, "onto", onto, sizeof onto) < 0 ||
@@ -30950,6 +31449,14 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
         char quietly[8];
         if (git_rebase_read (ctx, "quiet", quietly, sizeof quietly) == 0) quiet = 1;
+        want.verbose = git_rebase_read (ctx, "verbose", quietly, sizeof quietly) == 0;
+        want.empty = git_rebase_read (ctx, "keep_redundant_commits", quietly,
+                                      sizeof quietly) == 0 ? 1
+                     : git_rebase_read (ctx, "drop_redundant_commits", quietly,
+                                        sizeof quietly) == 0 ? -1 : 2;
+        if (git_rebase_read (ctx, "squash-onto", git_rebase_nothing,
+                             sizeof git_rebase_nothing) < 0)
+            *git_rebase_nothing = '\0';
         if (skip_it) {
             /* What the commit left behind goes, whatever has been done to it. */
             if (git_go_to (ctx, &state, state.head_tree, 3) != 0 ||
@@ -31046,11 +31553,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 snprintf (subject, sizeof subject, "%.*s", (int) strcspn (written, "\n"),
                           written);
                 char reflog[1200];
-                snprintf (reflog, sizeof reflog, "rebase (continue): %s",
+                snprintf (reflog, sizeof reflog, "%s (continue): %s", git_action ("rebase"),
                           subject);
                 int replaced = git_rebase_replace_head (ctx, &state, parent, others,
                                                         author, written,
-                                                        reflog, quiet);
+                                                        reflog, "", quiet);
                 free (written);
                 free (others);
                 if (replaced < 0) {
@@ -31079,7 +31586,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             }
             const char *tree = staged;
             char author[GIT_WHO_SIZE], committer[GIT_WHO_SIZE], subject[1024], parent[41];
-            memcpy (parent, state.head, 41);
+            *parent = '\0';
+            if (!git_rebase_at_nothing (&state)) memcpy (parent, state.head, 41);
             git_subject (&picked, subject, sizeof subject);
             if (git_commit_author (&picked, author, sizeof author) < 0) {
                 git_commit_release (&picked);
@@ -31097,9 +31605,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             char *edited = NULL, *others = NULL;
             /* A commit that is melded goes into the one before it, and one
                that is reworded gets its new message now. */
-            char command[32] = "", name[1200], last[1200] = "";
+            char command[32] = "", name[GIT_TODO_LINE], last[GIT_TODO_LINE] = "";
             const char *rest;
-            char (*did)[1200] = NULL;
+            char (*did)[GIT_TODO_LINE] = NULL;
             int n_did = git_rebase_list (ctx, "done", &did);
             if (n_did) snprintf (last, sizeof last, "%s", did[n_did - 1]);
             free (did);
@@ -31177,9 +31685,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     return 1;
                 }
                 const char *first = strchr (edited, '\n');
-                snprintf (subject,
-                          first ? (size_t) (first - edited) + 1
-                                : sizeof subject, "%s", edited);
+                snprintf (subject, first && (size_t) (first - edited) < sizeof subject
+                                   ? (size_t) (first - edited) + 1 : sizeof subject,
+                          "%s", edited);
             }
             char *body = NULL;
             size_t body_len = 0;
@@ -31214,10 +31722,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             git_remove_state_file (ctx, "MERGE_MODE");
             git_remove_state_file (ctx, "MERGE_MSG");
             char reflog[1200];
-            snprintf (reflog, sizeof reflog, "rebase (continue): %s", subject);
+            snprintf (reflog, sizeof reflog, "%s (continue): %s", git_action ("rebase"), subject);
             char old_tree[41];
             memcpy (old_tree, state.head_tree, 41);
-            if (git_head_detach (ctx, &state, written, reflog) < 0) {
+            if (git_rebase_go (ctx, &state, written, reflog) < 0) {
                 git_state_release (&state);
                 return GIT_EXIT_FATAL;
             }
@@ -31258,15 +31766,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0) {
             FILE *file = fopen (path, "r");
             if (file) {
-                char line[1200];
+                char line[GIT_TODO_LINE];
                 while (fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                         line[--len] = '\0';
-                    if (len == sizeof line - 1) {
-                        git_state_release (&state);
-                        return git_fatal ("line %d of the todo list is too long", n_todo + 1);
-                    }
                     if (!*line) continue;
                     git_rebase_room (&todo, n_todo);
                     snprintf (todo[n_todo++], sizeof todo[0], "%s", line);
@@ -31274,16 +31778,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 fclose (file);
             }
         }
-        if (git_rebase_check (ctx, todo, n_todo, 0) < 0) {
-            git_state_release (&state);
-            fprintf (stderr, "error: please fix this in %s/rebase-merge/git-rebase-todo\n",
-                     ctx->repo.git_dir);
-            return 1;
-        }
         if (git_rebase_path (ctx, "done", path, sizeof path) == 0) {
             FILE *file = fopen (path, "r");
             if (file) {
-                char line[1200];
+                char line[GIT_TODO_LINE];
                 while (fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
@@ -31299,55 +31797,62 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     } else {
         if (running) {
             git_state_release (&state);
-            return git_fatal ("It seems that there is already a rebase-merge "
-                              "directory");
+            git_rebase_busy (ctx);
+            return GIT_EXIT_FATAL;
         }
         /* All that can be wrong comes before anything moves. */
-        char id[41];
-        if (git_resolve (ctx, upstream, id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, onto) < 0) {
+        *git_rebase_nothing = '\0';
+        if ((status = git_rebase_settle (ctx, &state, &want, &plan))) {
             git_state_release (&state);
-            return git_fatal ("invalid upstream '%s'", upstream);
+            return status;
         }
-        if (branch) {
-            if (git_branch_held (ctx, branch)) {
-                git_state_release (&state);
-                return GIT_EXIT_FATAL;
-            }
-            if (autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) < 0
-                          : git_want_clean (ctx, &state, "rebase") < 0) {
-                git_state_release (&state);
-                return autostash ? GIT_EXIT_FATAL : 1;
-            }
-            if (git_switch_to (ctx, &state, branch, 0, 0) != 0) {
-                git_state_release (&state);
-                return GIT_EXIT_FATAL;
-            }
-            git_state_release (&state);
-            if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-        }
-        if (!state.have_head) {
-            git_state_release (&state);
-            return git_fatal ("No such ref: HEAD");
-        }
-        snprintf (head_name, sizeof head_name, "%s",
-                  state.branch ? state.branch : "detached HEAD");
-        memcpy (orig, state.head, 41);
+        if (*git_rebase_taken_out) memcpy (plan.fork, git_rebase_taken_out, 41);
+        memcpy (onto, plan.onto, 41);
+        memcpy (orig, plan.tip, 41);
+        snprintf (head_name, sizeof head_name, "%s", plan.head_name);
 
-        if (autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) < 0
-                      : git_want_clean (ctx, &state, "rebase") < 0) {
-            git_state_release (&state);
-            return autostash ? GIT_EXIT_FATAL : 1;
+        int stashed = want.autostash ? git_autostash_begin (ctx, &state, GIT_REBASE_AUTOSTASH) : 0;
+        if (stashed > 0) {
+            git_rebase_waits = 1;
+            if (git_rebase_prepare (ctx, head_name, onto, orig) < 0) stashed = -1;
         }
-        git_orig_head (ctx, state.head);
+        if (stashed < 0 || git_want_clean (ctx, &state, "rebase") < 0) {
+            git_state_release (&state);
+            return want.autostash ? GIT_EXIT_FATAL : 1;
+        }
+
+        /* A branch already sitting on its upstream has nothing to replay —
+           unless the point is to go over what it has, which is what -i is
+           for. */
+        if (!interactive && !n_after && !want.root && git_rebase_there (ctx, &plan)) {
+            int branched = !strncmp (head_name, "refs/", 5);
+            if (!want.force && want.branch && (status = git_rebase_only_go (ctx, &state, &plan))) {
+                fflush (stdout);
+                fprintf (stderr, "error: could not switch to %s\n", plan.shown);
+            }
+            if (!quiet && !status)
+                printf ("%s%s is up to date%s.\n", branched ? "Current branch " : "",
+                        branched ? plan.shown : "HEAD", want.force ? ", rebase forced" : "");
+            if (!want.force || status) {
+                git_state_release (&state);
+                return status;
+            }
+        }
+        if (want.stat) {
+            char base[41] = "";
+            git_parting (ctx, onto, orig, base);
+            if (want.verbose && *base) printf ("Changes from %s to %s:\n", base, onto);
+            else if (want.verbose) printf ("Changes to %s:\n", onto);
+            if (!*git_rebase_nothing) git_rebase_stat (ctx, base, onto, 1);
+        }
 
         /* What this branch has that the upstream does not, oldest first. */
-        const char *starts[1] = { state.head };
-        const char *excludes[1] = { onto };
+        const char *starts[1] = { orig };
+        const char *excludes[2] = { plan.upstream, plan.fork };
         char (*ordered)[41] = NULL;
         size_t n = 0;
-        if (git_collect_commits (ctx, starts, 1, excludes, 1, 0, -1, &ordered,
-                                 &n) < 0 ||
+        if (git_collect_commits (ctx, starts, 1, excludes, *plan.fork ? 2 : 1, 0, -1,
+                                 &ordered, &n) < 0 ||
             git_topo_order (ctx, ordered, n) < 0) {
             free (ordered);
             git_state_release (&state);
@@ -31358,9 +31863,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
            patch id, which is what git compares here too. */
         char (*applied)[41] = NULL;
         size_t n_applied = 0;
-        if (!reapply) {
-            const char *theirs[1] = { onto };
-            const char *mine[1] = { state.head };
+        if (!want.reapply) {
+            const char *theirs[1] = { plan.upstream };
+            const char *mine[1] = { orig };
             char (*over_there)[41] = NULL;
             size_t n_there = 0;
             if (git_collect_commits (ctx, theirs, 1, mine, 1, 0, -1,
@@ -31369,7 +31874,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 for (size_t i = 0; applied && i < n_there; i++) {
                     char parents[BGIT_MAX_PARENTS][41];
                     if (bgit_commit_parents (&ctx->odb, over_there[i], parents,
-                                             BGIT_MAX_PARENTS) > 1)
+                                             BGIT_MAX_PARENTS) > 1 ||
+                        git_commit_is_empty (ctx, over_there[i]))
                         continue;
                     if (git_commit_patch_id (ctx, over_there[i], NULL, 0,
                                              applied[n_applied]) == 0)
@@ -31378,7 +31884,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 free (over_there);
             }
         }
-        int passed_over = 0;
+        int passed_over = 0, unsound = 0;
+        char (*over)[41] = xmalloc ((n + 1) * sizeof *over);
+        size_t n_over = 0;
         for (size_t i = 0; i < n; i++) {
             const char *commit = ordered[n - 1 - i];
             /* A rebase replays what one branch did, and a merge did none
@@ -31390,7 +31898,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                                          BGIT_MAX_PARENTS) > 1)
                     continue;
             }
-            if (n_applied) {
+            if (want.no_empty && git_commit_is_empty (ctx, commit)) continue;
+            char sides[BGIT_MAX_PARENTS][41];
+            if (n_applied && bgit_commit_parents (&ctx->odb, commit, sides, 2) < 2 &&
+                !git_commit_is_empty (ctx, commit)) {
                 char id[41];
                 int seen = 0;
                 if (git_commit_patch_id (ctx, commit, NULL, 0, id) == 0)
@@ -31403,6 +31914,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     if (!quiet) fprintf (stderr, "warning: skipped previously applied "
                                                  "commit %s\n", shown);
                     passed_over = 1;
+                    memcpy (over[n_over++], commit, 41);
                     continue;
                 }
             }
@@ -31440,44 +31952,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
         free (ordered);
 
-        /* A branch already sitting on its upstream has nothing to replay —
-           unless the point is to go over what it has, which is what -i is
-           for, or to put its merges back together, which goes through the
-           list either way. */
-        if (!interactive && !rebase_merges && !n_after &&
-            bgit_is_ancestor (&ctx->odb, onto, state.head) > 0) {
-            const char *shown = head_name;
-            if (!strncmp (shown, "refs/heads/", 11)) shown += 11;
-            if (!quiet) printf ("Current branch %s is up to date.\n", shown);
-            git_state_release (&state);
-            return 0;
-        }
+        /* Only behind: the branch moves up, reported like any rebase. */
         if (!n_todo) {
-            /* Only behind: the branch moves up, reported like any rebase. */
-            char tree[41];
-            int moved = bgit_commit_tree (&ctx->odb, onto, tree) < 0 ? -1
-                        : git_move_to (ctx, &state, tree, "checkout");
-            if (moved > 0) {
-                git_state_release (&state);
-                fflush (stdout);
-                fprintf (stderr, "error: could not detach HEAD\n");
-                return 1;
-            }
-            if (moved < 0 ||
-                git_index_store (ctx, state.index, state.n_index) < 0)
-                status = GIT_EXIT_FATAL;
-            if (!status) {
-                char start_message[1200];
-                snprintf (start_message, sizeof start_message,
-                          "rebase (start): checkout %s", upstream);
-                bgit_reflog_append (&ctx->repo, "HEAD", state.head, onto,
-                                    start_message);
-                memcpy (state.head, onto, 41);
-                memcpy (state.head_tree, tree, 41);
-                status = git_rebase_finish (ctx, &state, head_name, onto, quiet);
-            }
-            git_state_release (&state);
-            return status;
+            git_rebase_room (&todo, n_todo);
+            snprintf (todo[n_todo++], sizeof todo[0], "noop");
         }
 
         /* With -i the list is written down and handed to an editor, and
@@ -31486,8 +31964,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
            whether or not anyone will look at it. */
         if (interactive || rebase_merges) {
             char path[4096];
-            if (git_rebase_path (ctx, "", path, sizeof path) < 0 ||
-                (bgit_mkdir (path) < 0 && errno != EEXIST) ||
+            if (git_rebase_prepare (ctx, head_name, onto, orig) < 0 ||
                 git_rebase_path (ctx, "git-rebase-todo", path,
                                  sizeof path) < 0) {
                 git_state_release (&state);
@@ -31500,9 +31977,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             }
             int commands = n_todo;
             if (rebase_merges) {
-                commands = git_rebase_merges_script (ctx, state.head, onto,
+                commands = git_rebase_merges_script (ctx, orig, onto, plan.fork,
                                                      cousins, update_refs,
-                                                     head_name, out);
+                                                     head_name,
+                                                     (const char (*)[41]) over, n_over, out);
                 if (commands < 0) {
                     fclose (out);
                     git_rebase_clear (ctx);
@@ -31520,8 +31998,12 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                         continue;
                     fprintf (out, "\n");
                 }
-            git_rebase_todo_note (out, ctx, onto, state.head, onto, commands);
+            git_rebase_todo_note (out, ctx, want.root ? NULL : want.keep_base ? onto
+                                                              : plan.upstream, orig, onto,
+                                  commands);
             fclose (out);
+            free (over);
+            over = NULL;
             if (interactive && git_edit_file (ctx, path, 1) < 0) {
                 git_rebase_clear (ctx);
                 git_state_release (&state);
@@ -31537,32 +32019,28 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     return 1;
                 }
             }
+            unsound = !git_rebase_todo_sound (ctx, interactive ? git_rebase_fix_it : "");
+            if (unsound && !interactive) {
+                git_rebase_clear (ctx);
+                git_state_release (&state);
+                fprintf (stderr, "error: the list cannot be done; nothing has been changed\n");
+                return 1;
+            }
             n_todo = 0;
             FILE *file = fopen (path, "r");
             if (file) {
-                char line[1200];
+                char line[GIT_TODO_LINE];
                 while (fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                         line[--len] = '\0';
                     const char *at = line;
                     while (*at == ' ' || *at == '\t') at++;
-                    if (*at != '#' && len == sizeof line - 1) {
-                        git_rebase_clear (ctx);
-                        git_state_release (&state);
-                        return git_fatal ("line %d of the todo list is too long", n_todo + 1);
-                    }
                     if (!*at || *at == '#') continue;
                     git_rebase_room (&todo, n_todo);
                     snprintf (todo[n_todo++], sizeof todo[0], "%s", line);
                 }
                 fclose (file);
-            }
-            if (git_rebase_check (ctx, todo, n_todo, 1) < 0) {
-                git_rebase_clear (ctx);
-                git_state_release (&state);
-                fprintf (stderr, "error: the list cannot be done; nothing has been changed\n");
-                return 1;
             }
             if (!n_todo) {
                 /* Everything struck out means the rebase is called off, and
@@ -31583,14 +32061,19 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         {
             char at[41];
             memcpy (at, onto, 41);
-            while (leading < n_todo) {
-                char command[32], name[1200], id[41];
+            while (leading < n_todo && !unsound) {
+                char command[32], name[GIT_TODO_LINE], id[41];
                 const char *rest = "";
                 if (!git_rebase_todo_parse (todo[leading], command,
                                             sizeof command, name, sizeof name,
                                             &rest))
                     break;
                 const char *verb = git_rebase_command (command);
+                if (want.force) break;
+                if (verb && !strcmp (verb, "noop")) {
+                    leading++;
+                    continue;
+                }
                 if (!verb || strcmp (verb, "pick") || !*name) break;
                 char parents[BGIT_MAX_PARENTS][41];
                 if (git_resolve (ctx, name, id, NULL) < 0) break;
@@ -31619,13 +32102,16 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             return 1;
         }
         char start_message[1200];
-        snprintf (start_message, sizeof start_message, "rebase (start): checkout %s",
-                  upstream);
+        snprintf (start_message, sizeof start_message, "%s (start): checkout %.1000s",
+                  git_action ("rebase"), plan.onto_name);
+        git_orig_head (ctx, orig);
         if (git_index_store (ctx, state.index, state.n_index) < 0 ||
             git_head_detach (ctx, &state, start_at, start_message) < 0) {
             git_state_release (&state);
             return GIT_EXIT_FATAL;
         }
+        free (state.branch);
+        state.branch = NULL;
         memcpy (state.head, start_at, 41);
         memcpy (state.head_tree, tree, 41);
         git_forget_operation (ctx);
@@ -31646,9 +32132,24 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
         git_rebase_write (ctx, "interactive", "");
         if (quiet) git_rebase_write (ctx, "quiet", "t\n");
+        if (want.verbose) git_rebase_write (ctx, "verbose", "\n");
+        if (want.empty != 2)
+            git_rebase_write (ctx, want.empty == 1 ? "keep_redundant_commits"
+                                                   : "drop_redundant_commits", "\n");
+        if (*git_rebase_nothing) {
+            char line[64];
+            snprintf (line, sizeof line, "%s\n", git_rebase_nothing);
+            git_rebase_write (ctx, "squash-onto", line);
+        }
+        git_rebase_waits = 0;
         /* The branches this list says to carry along, so that a stop and
            a later continue still know about them. */
         git_rebase_refs_start (ctx, todo, n_todo);
+        if (unsound) {
+            /* The list waits for somebody to put it right. */
+            git_state_release (&state);
+            return 1;
+        }
         /* What was stepped over is written down as done, so that the
            numbering and a later --continue both count it. */
         for (int i = 0; i < leading; i++)
@@ -31659,8 +32160,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     char content[8192];
     int started_with = done_count - leading;
     int total = started_with + n_todo;
-    char action[1200];
-    snprintf (action, sizeof action, "rebase (%s)",
+    char action[GIT_TODO_LINE];
+    snprintf (action, sizeof action, "%s (%s)", git_action ("rebase"),
               continue_it ? "continue" : "start");
 
     git_remove_state_file (ctx, "MERGE_MSG");
@@ -31669,7 +32170,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                       git_rebase_read (ctx, "dropped", dropped_before,
                                        sizeof dropped_before) == 0;
     for (int i = leading; i < n_todo; i++) {
-        char id[41], command[32], name[1200];
+        char id[41], command[32], name[GIT_TODO_LINE];
         const char *rest = "";
         if (!git_rebase_todo_parse (todo[i], command, sizeof command, name,
                                     sizeof name, &rest))
@@ -31683,14 +32184,16 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
 
         fflush (stdout);
-        if (!quiet) fprintf (stderr, "Rebasing (%d/%d)\r", started_with + i + 1, total);
+        if (!quiet) fprintf (stderr, "Rebasing (%d/%d)%c", started_with + i + 1, total,
+                             want.verbose ? '\n' : '\r');
+        fflush (stderr);
 
         /* Each commit command says what it is doing, and what it says
            stands until the next one: a merge is committed under it. */
         if (!strcmp (verb, "pick") || !strcmp (verb, "reword") ||
             !strcmp (verb, "edit") || !strcmp (verb, "squash") ||
             !strcmp (verb, "fixup"))
-            snprintf (action, sizeof action, "rebase (%s)", verb);
+            snprintf (action, sizeof action, "%s (%s)", git_action ("rebase"), verb);
 
         /* A commit already standing on HEAD is moved to rather than
            replayed, which is what git does. What is about to be melded
@@ -31704,7 +32207,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             melding = 0;
         }
         int moved_to = 0;
-        if (!melding && strcmp (verb, "exec") && strcmp (verb, "break") &&
+        if (!melding && !want.force && strcmp (verb, "noop") && strcmp (verb, "exec") && strcmp (verb, "break") &&
             strcmp (verb, "drop") && strcmp (verb, "label") &&
             strcmp (verb, "reset") && strcmp (verb, "merge") &&
             strcmp (verb, "update-ref") && strcmp (verb, "noop") && *name &&
@@ -31712,14 +32215,15 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             char parents[BGIT_MAX_PARENTS][41], tree[41];
             int n_parents = bgit_commit_parents (&ctx->odb, id, parents,
                                                  BGIT_MAX_PARENTS);
-            if (n_parents == 1 && !strcmp (parents[0], state.head) &&
+            if ((n_parents == 1 ? !strcmp (parents[0], state.head)
+                                : !n_parents && git_rebase_at_nothing (&state)) &&
                 bgit_commit_tree (&ctx->odb, id, tree) == 0) {
                 int moved = git_move_to (ctx, &state, tree, "merge");
                 if (moved > 0) goto in_the_way;
                 if (moved < 0 ||
                     git_index_store (ctx, state.index, state.n_index) < 0 ||
-                    git_head_detach (ctx, &state, id,
-                                     "rebase: fast-forward") < 0) {
+                    git_rebase_go (ctx, &state, id,
+                                     git_action_did ("rebase", "fast-forward")) < 0) {
                     git_state_release (&state);
                     return git_fatal ("the rebase could not go on at command %d of %d",
                           started_with + i + 1, total);
@@ -31736,6 +32240,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             }
         }
 
+        if (!strcmp (verb, "noop")) {
+            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+            continue;
+        }
+
         /* A branch carried along reaches its place here; it is moved
            when the whole rebase is done, as git moves it. */
         if (!strcmp (verb, "update-ref")) {
@@ -31748,7 +32257,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
            where HEAD stands, something to come back to later. */
         if (!strcmp (verb, "label") || !strcmp (verb, "reset") ||
             !strcmp (verb, "merge")) {
-            char stopped_at[41] = "", stopped_arg[1200] = "";
+            char stopped_at[41] = "", stopped_arg[GIT_TODO_LINE] = "";
             int rc = git_rebase_marked (ctx, &state, verb, name, rest, action,
                                         sizeof action, stopped_at, stopped_arg,
                                         sizeof stopped_arg);
@@ -31840,16 +32349,18 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             return git_fatal ("cannot read the rebase todo list");
         }
 
-        int empty = 0;
-        int rc = moved_to ? 0 : git_rebase_apply (ctx, &state, id, &empty,
-                                                  melding);
+        /* What is melded into another commit is made in any case. */
+        int empty = want.empty == 1 || (melding && want.empty == 2);
+        char was[41];
+        memcpy (was, state.head, 41);
+        int rc = moved_to ? 0 : git_rebase_apply (ctx, &state, id, &empty, melding ? NULL : verb);
         if (rc == -2) {
         in_the_way:;
             /* A file is in the way: nothing is done, and the command waits
                for the next try. */
             git_rebase_state_files (ctx, head_name, onto, orig, done_count, total,
                                     content, sizeof content);
-            char path[4096], shown[1200];
+            char path[4096], shown[GIT_TODO_LINE];
             FILE *left = git_rebase_path (ctx, "git-rebase-todo", path,
                                           sizeof path) == 0 ? fopen (path, "w") : NULL;
             for (int j = i; left && j < n_todo; j++) {
@@ -31875,34 +32386,62 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
         /* A commit that turned out to do nothing is dropped, and git says
            which one and why. */
-        if (!rc && empty && !melding) {
+        if (!rc && empty) {
             struct git_commit dropped;
             char subject[1024] = "";
             if (git_commit_read (ctx, id, &dropped) == 0) {
                 git_subject (&dropped, subject, sizeof subject);
                 git_commit_release (&dropped);
             }
+            /* Or the rebase stops there, for somebody to say what to do. */
+            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
             fflush (stdout);
-            fprintf (stderr, "dropping %s %s -- patch contents already "
-                             "upstream\n", id, subject);
+            if (want.empty != 2) {
+                fprintf (stderr, "dropping %s %s -- patch contents already upstream\n", id,
+                         subject);
+                was_dropped = !melding;
+                if (was_dropped) git_rebase_write (ctx, "dropped", "t\n");
+                else git_rebase_forget (ctx, "dropped");
+                if (strcmp (verb, "edit")) continue;
+                goto edited;
+            }
+            char short_id[41];
+            git_abbrev (ctx, id, 7, short_id, sizeof short_id);
+            snprintf (content, sizeof content, "%s\n", id);
+            git_rebase_write (ctx, "stopped-sha", content);
+            git_write_state_file (ctx, "REBASE_HEAD", content);
+            git_rebase_state_files (ctx, head_name, onto, orig, done_count, total, content,
+                                    sizeof content);
+            struct git_commit waiting;
+            if (git_commit_read (ctx, id, &waiting) == 0) {
+                git_write_state_file (ctx, "MERGE_MSG", waiting.message);
+                git_commit_release (&waiting);
+            }
+            git_state_release (&state);
+            fprintf (stderr, "The previous cherry-pick is now empty, possibly due to conflict "
+                             "resolution.\nIf you wish to commit it anyway, use:\n\n"
+                             "    git commit --allow-empty\n\n"
+                             "Otherwise, please use 'git rebase --skip'\n");
+            git_cmd_status (ctx, NULL);
+            fflush (stdout);
+            fprintf (stderr, "Could not apply %s... %s\n", short_id, subject);
+            return 1;
         }
-        int dropped_now = !rc && empty && !melding;
-        if (dropped_now) git_rebase_write (ctx, "dropped", "t\n");
-        else if (was_dropped) git_rebase_forget (ctx, "dropped");
-        was_dropped = dropped_now;
 
+        if (was_dropped) git_rebase_forget (ctx, "dropped");
+        was_dropped = 0;
         /* Whatever happened, this command is done. */
         git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+    edited:
 
         /* A commit that went in cleanly may still have something asked of
            it: a message to write, a stop for amending, or being melded
-           into the one before it. What was dropped has nothing: HEAD is
-           still the commit before it then. */
-        if (!rc && strcmp (verb, "pick") && (melding || !empty)) {
+           into the one before it. */
+        if (!rc && strcmp (verb, "pick")) {
             char short_id[41], subject[1024] = "";
             git_abbrev (ctx, id, GIT_ABBREV, short_id, sizeof short_id);
             struct git_commit applied;
-            if (git_commit_read (ctx, empty ? id : state.head, &applied) < 0) {
+            if (git_commit_read (ctx, state.head, &applied) < 0) {
                 git_state_release (&state);
                 return git_fatal ("the rebase could not go on at command %d of %d",
                           started_with + i + 1, total);
@@ -31915,10 +32454,13 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return GIT_EXIT_FATAL;
             }
             char parent[41] = "";
-            if (empty) memcpy (parent, state.head, 41);
-            else if (applied.n_parents) memcpy (parent, applied.parents[0], 41);
+            if (applied.n_parents) memcpy (parent, applied.parents[0], 41);
             char *message = strdup (applied.message);
             git_commit_release (&applied);
+            if (!strcmp (verb, "edit") && git_commit_read (ctx, id, &applied) == 0) {
+                git_subject (&applied, subject, sizeof subject);
+                git_commit_release (&applied);
+            }
             if (!message) {
                 git_state_release (&state);
                 return git_fatal ("the rebase could not go on at command %d of %d",
@@ -31951,11 +32493,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                           started_with + i + 1, total);
                 }
                 char reflog[1200];
-                snprintf (reflog, sizeof reflog, "rebase (reword): %.*s",
+                snprintf (reflog, sizeof reflog, "%s (reword): %.*s", git_action ("rebase"),
                           (int) strcspn (written, "\n"), written);
                 int replaced = git_rebase_replace_head (ctx, &state, parent, "",
                                                         author, written,
-                                                        reflog, quiet);
+                                                        reflog, was, 0);
                 free (written);
                 if (replaced < 0) {
                     git_state_release (&state);
@@ -32004,7 +32546,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 free (others);
                 /* Without a message nothing is melded yet: the change waits,
                    staged, for --continue, as after a conflict. */
-                if (!empty && git_head_detach (ctx, &state, parent,
+                if (!empty && git_rebase_go (ctx, &state, parent,
                                                "rebase: waiting for a message") == 0) {
                     snprintf (content, sizeof content, "%s\n", parent);
                     git_rebase_write (ctx, "amend", content);
@@ -32020,12 +32562,12 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return 1;
             }
             char reflog[1200];
-            snprintf (reflog, sizeof reflog, "rebase (%s): %.*s", verb,
+            snprintf (reflog, sizeof reflog, "%s (%s): %.*s", git_action ("rebase"), verb,
                       (int) strcspn (written, "\n"), written);
             int replaced = git_rebase_replace_head (ctx, &state, base, others,
                                                     base_author, written,
-                                                    reflog,
-                                                    quiet || !strcmp (verb, "fixup"));
+                                                    reflog, was,
+                                                    !strcmp (verb, "fixup"));
             free (written);
             free (others);
             if (replaced < 0) {
@@ -32089,13 +32631,13 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
 static int
 git_cmd_rebase (git_context *ctx, WORD_LIST *args)
 {
+    git_rebase_waits = 0;
     int status = git_rebase_run (ctx, args);
-    /* One that ended before it began has nothing written down but what was
-       put aside for it. */
-    char path[4096];
-    if (ctx->open && git_rebase_in_progress (ctx) &&
-        git_rebase_path (ctx, "head-name", path, sizeof path) == 0 && access (path, F_OK) < 0)
+    /* One that ended before it began gives back what it put away. */
+    if (git_rebase_waits) {
+        git_rebase_clear (ctx);
         git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
+    }
     return status;
 }
 
@@ -33438,6 +33980,8 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
     size_t n_subs = 0;
     char (*targets)[4096] = xmalloc ((size_t) n * sizeof *targets);
     char *skipped = xmalloc ((size_t) n), *directory = xmalloc ((size_t) n);
+    char **out = NULL;
+    size_t n_out = 0;
     for (int i = 0; i < n && !status; i++) {
         const char *source = paths[i], *target = targets[i], *wrong = NULL;
         size_t source_len = strlen (source);
@@ -33464,7 +34008,29 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             if (strncmp (state.index[j].path, source, source_len)) break;
             below = state.index[j].path[source_len] == '/';
         }
-        if (!*source || lstat (full, &st) < 0) wrong = "bad source";
+        /* What a sparse checkout leaves out stays where it is. */
+        const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
+        size_t before = n_out;
+        for (size_t j = at; j < state.n_index &&
+                            !strncmp (state.index[j].path, source, source_len); j++) {
+            const bgit_index_entry *entry = &state.index[j];
+            char rest[4096];
+            if ((entry->path[source_len] && entry->path[source_len] != '/') ||
+                (!held && lstat (full, &st) < 0) ||
+                snprintf (rest, sizeof rest, "%s/%s", ctx->repo.work_tree, entry->path) >=
+                    (int) sizeof rest)
+                continue;
+            int gone = (entry->flags2 & BGIT_SKIP_WORKTREE) && lstat (rest, &st) < 0;
+            snprintf (rest, sizeof rest, "%s%s", target, entry->path + source_len);
+            out = xrealloc (out, (n_out + 2) * sizeof *out);
+            if (gone || bgit_sparse_out (sparse, entry->path))
+                out[n_out++] = savestring (entry->path);
+            if (bgit_sparse_out (sparse, rest)) out[n_out++] = savestring (rest);
+        }
+        if (n_out > before) { skipped[i] = 1; continue; }
+        if (!*source || lstat (full, &st) < 0)
+            wrong = below && (state.index[at].flags2 & BGIT_SKIP_WORKTREE)
+                    ? "not under version control" : "bad source";
         else if (!strncmp (target, source, source_len) &&
                  (!target[source_len] || target[source_len] == '/'))
             wrong = "can not move directory into itself";
@@ -33522,6 +34088,11 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         if (skip) skipped[i] = 1;
         else status = git_fatal ("%s, source=%s, destination=%s", wrong, source, target);
     }
+
+    if (!status) git_sparse_advise (ctx, (const char *const *) out, n_out);
+    if (!status && n_out && !skip) status = 1;
+    for (size_t i = 0; i < n_out; i++) free (out[i]);
+    free (out);
 
     for (int i = 0; dry_run && i < n && !status; i++) {
         size_t above = strlen (paths[i]);
@@ -34695,7 +35266,7 @@ git_help_summary (void)
    with the option, '?' only in the same word. */
 static const struct { const char *name, *options; } git_short_options[] = {
     { "add",          "nvipefuNA" },
-    { "am",           "in3qsukmcC+p+rS?" },
+    { "am",           "bin3qsukmcC+p+rS?" },
     { "apply",        "p+N3zC+Rvq" },
     { "blame",        "bfnpctlsewS:C?M?L:" },
     { "branch",       "vqt?u:radDmMcClfi" },
@@ -34957,6 +35528,8 @@ git_run (WORD_LIST *list)
         return git_fatal ("bad boolean environment value '%s' for 'GIT_CONFIG_NOSYSTEM'",
                           value ? value : "");
     }
+    if (!bgit_env ("GIT_REFLOG_ACTION", git_action_given, sizeof git_action_given))
+        *git_action_given = '\0';
 again:
     /* Global options come before the command, as in git. */
     while (list) {

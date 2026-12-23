@@ -21,6 +21,8 @@
 #include <netdb.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/xattr.h>
+#include <endian.h>
 #include <signal.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -1352,11 +1354,43 @@ bsshd_user_env_file (const bsshd_target_user *target)
   return text;
 }
 
+/* The language of this computer, from FILE with a NAME=VALUE in each line. Only
+   the names of a language are taken, and no more than ROOM of them. */
+static void
+bsshd_env_language (char **envp, int *n, int room, const char *file)
+{
+  FILE *f = fopen (file, "re");
+  char *line = NULL;
+  size_t size = 0;
+  while (f && *n < room && getline (&line, &size, f) >= 0)
+    {
+      char *name = line + strspn (line, " \t");
+      if (!strncmp (name, "export ", 7)) name += 7 + strspn (name + 7, " \t");
+      size_t len = strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"), end = strcspn (name, "#\r\n");
+      if (name[len] != '=' || !((len == 4 && !strncmp (name, "LANG", 4))
+                                || (len == 8 && !strncmp (name, "LANGUAGE", 8))
+                                || !strncmp (name, "LC_", 3)))
+        continue;
+      while (end > len + 1 && strchr (" \t", name[end - 1])) end--;
+      name[end] = name[len] = '\0';
+      char *value = name + len + 1;
+      size_t held = strlen (value);
+      if (held > 1 && (*value == '"' || *value == '\'') && value[held - 1] == *value)
+        {
+          value[held - 1] = '\0';
+          value++;
+        }
+      bsshd_env_put (envp, n, name, value);
+    }
+  free (line);
+  if (f) fclose (f);
+}
+
 static char **
 bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
                    const char *xtra_v)
 {
-  int n = 0, size = 20 + g_n_sessenv;
+  int n = 0, size = 64 + g_n_sessenv;
   for (char **e = environ; e && *e; e++)
     size++;
   if (g_user_env[0])
@@ -1368,25 +1402,14 @@ bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
   char **envp = calloc ((size_t) size, sizeof *envp);
   if (!envp)
     return NULL;
-  /* What the client sends goes before the language of the daemon and behind
-     all else. */
+  /* What the client sends goes behind all else. The language the daemon
+     itself was started with is not that of its sessions. */
   for (int i = 0; i < g_n_sessenv; i++)
     bsshd_env_put (envp, &n, g_sessenv_name[i], g_sessenv_val[i] ? g_sessenv_val[i] : "");
-  int sent = n;
   bsshd_env_put (envp, &n, "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-  for (char **e = environ; e && *e; e++)
-    if (!strncmp (*e, "PATH=", 5) || !strncmp (*e, "TZ=", 3)
-        || !strncmp (*e, "LANG=", 5) || !strncmp (*e, "LANGUAGE=", 9)
-        || !strncmp (*e, "LC_", 3))
-      {
-        char *name = strndup (*e, strcspn (*e, "="));
-        int known = 0;
-        for (int i = 0; name && name[0] == 'L' && i < sent; i++)
-          known |= !strncmp (envp[i], *e, strlen (name) + 1);
-        if (name && !known && (*e)[strlen (name)] == '=')
-          bsshd_env_put (envp, &n, name, *e + strlen (name) + 1);
-        free (name);
-      }
+  const char *zone = getenv ("TZ");
+  if (zone)
+    bsshd_env_put (envp, &n, "TZ", zone);
   if (g_pty_term[0])
     bsshd_env_put (envp, &n, "TERM", g_pty_term);
   if (target && target->enabled)
@@ -1420,6 +1443,8 @@ bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
       if (*line && *line != '#')
         bsshd_env_put_user (envp, &n, line);
     }
+  bsshd_env_language (envp, &n, size - 8, "/etc/environment");
+  bsshd_env_language (envp, &n, size - 8, "/etc/default/locale");
   /* Where the client comes from is not for the account to say. */
   if (g_ssh_have_conn)
     {
@@ -2008,12 +2033,12 @@ bsshd_from_allowed (const char *patterns, const char *peer)
   return patterns && peer && bsshd_address_list (peer, patterns) == 1;
 }
 
-/* Take the quotes from a value; a backslash goes only before a quote. */
+/* Take the quotes from a value, which has to have them; a backslash goes only
+   before a quote. */
 static int
 bsshd_dequote_option_value (char *s)
 {
-  if (!s) return 0;
-  if (*s != '"') return *s && !strpbrk (s, "\"\\");
+  if (!s || *s != '"') return 0;
   char *r = s + 1, *w = s;
   while (*r)
     {
@@ -2060,7 +2085,7 @@ bsshd_host_port (char *text, char **host, int *port, int alone)
           text[n - 1] = '\0';
           text++;
         }
-      else if (strchr (text, ':'))
+      else if (*text == '[' || strchr (text, ':'))
         return 0;
       *host = text;
     }
@@ -2312,12 +2337,249 @@ bsshd_path_under (const char *path, const char *dir)
   return path[n] == '\0' || path[n] == '/';
 }
 
+/* A file of lines such as /etc/passwd. An error on the way, of the disk or for
+   want of memory, is told apart from its end, which fgetpwent() does not. */
+struct bsshd_lines
+{
+  FILE *file;
+  char *line;
+  size_t size;
+  int whole;                    /* it was read to its end */
+};
+
+/* The next line, without its newline; NULL when there is none. */
+static char *
+bsshd_line_next (struct bsshd_lines *in)
+{
+  errno = 0;
+  ssize_t n = in->file ? getline (&in->line, &in->size, in->file) : -1;
+  if (n < 0)
+    {
+      in->whole = in->file && feof (in->file) && !ferror (in->file) && errno != ENOMEM;
+      return NULL;
+    }
+  if (strlen (in->line) != (size_t) n)
+    return NULL;                /* NUL bytes: none of these files */
+  in->line[strcspn (in->line, "\n")] = '\0';
+  return in->line;
+}
+
+static int
+bsshd_lines_end (struct bsshd_lines *in)
+{
+  free (in->line);
+  if (in->file) fclose (in->file);
+  return in->whole;
+}
+
+/* Cut LINE at its colons into N fields, the last one with the rest. */
+static int
+bsshd_fields (char *line, char **field, int n)
+{
+  int have = 0;
+  while (have < n && line)
+    {
+      field[have++] = line;
+      line = strchr (line, ':');
+      if (line && have < n) *line++ = '\0';
+    }
+  return have;
+}
+
+/* Is TEXT the id NUMBER? The C library takes blanks and a + before it, too.
+   -1: it is no clear number. */
+static int
+bsshd_is_id (const char *text, unsigned long number)
+{
+  char *end;
+  text += strspn (text, " \t\n\v\f\r");
+  text += *text == '+';
+  if (*text < '0' || *text > '9')
+    return -1;
+  errno = 0;
+  unsigned long value = strtoul (text, &end, 10);
+  return *end || errno || value > UINT32_MAX ? -1 : value == number;
+}
+
+/* An empty line, or a comment. */
+static int
+bsshd_line_says_nothing (const char *line)
+{
+  line += strspn (line, " \t\r");
+  return !*line || *line == '#';
+}
+
+/* Does a line of PATH begin with a +, which takes in accounts of NIS? Also 1
+   when that cannot be told. */
+static int
+bsshd_names_nis (const char *path)
+{
+  struct bsshd_lines in = { .file = fopen (path, "re") };
+  int found = 0;
+  for (char *line; !found && (line = bsshd_line_next (&in)); )
+    found = *line == '+';
+  return !bsshd_lines_end (&in) || found;
+}
+
+/* Has the folder PATH an entry whose name ends in one of ENDS or, with OTHERS,
+   is none of them? No folder has none; 1 also when that cannot be told. */
+static int
+bsshd_folder_has (const char *path, const char *const *ends, int others)
+{
+  DIR *folder = opendir (path);
+  struct dirent *entry;
+  int found = 0;
+  if (!folder) return errno != ENOENT;
+  while (!found && (errno = 0, entry = readdir (folder)))
+    {
+      size_t len = strlen (entry->d_name);
+      int one = 0;
+      if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+      for (const char *const *end = ends; *end; end++)
+        one |= others ? !strcmp (entry->d_name, *end)
+                      : len >= strlen (*end) && !strcmp (entry->d_name + len - strlen (*end), *end);
+      found = one != others;
+    }
+  if (!found) found = errno != 0;
+  closedir (folder);
+  return found;
+}
+
+/* Does systemd know accounts that /etc/passwd and /etc/group do not? They come
+   from records in some folders, and from services. Those named here only have
+   users of units and containers, with ids of their own, or pass on what the
+   other places say; systemd-homed counts when it has a home. */
+static int
+bsshd_systemd_has_accounts (void)
+{
+  static const char *const folders[] = { "/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/local/lib/userdb", "/usr/lib/userdb" };
+  static const char *const records[] = { ".user", ".group", ".membership", NULL };
+  static const char *const harmless[] = { "io.systemd.DynamicUser", "io.systemd.Machine", "io.systemd.Multiplexer", "io.systemd.NameServiceSwitch", "io.systemd.DropIn", "io.systemd.Home", NULL };
+  static const char *const identities[] = { ".identity", NULL }, *const homes[] = { ".home", ".homedir", NULL };
+  struct stat st;
+  for (size_t i = 0; i < sizeof folders / sizeof *folders; i++)
+    if (bsshd_folder_has (folders[i], records, 0)) return 1;
+  if (bsshd_folder_has ("/run/systemd/userdb", harmless, 1)) return 1;
+  if (lstat ("/run/systemd/userdb/io.systemd.Home", &st) < 0) return errno != ENOENT;
+  return bsshd_folder_has ("/var/lib/systemd/home", identities, 0) || bsshd_folder_has ("/home", homes, 0);
+}
+
+/* Are all accounts and groups in /etc/passwd and /etc/group? With LDAP, NIS or
+   sssd in /etc/nsswitch.conf somebody may be in a group whom these files do
+   not name. Without that file, or a line in it, only they are read. */
+static int
+bsshd_accounts_in_files (void)
+{
+  static const char *const about[] = { "passwd", "group", "initgroups", "passwd_compat", "group_compat" };
+  struct bsshd_lines in = { .file = fopen ("/etc/nsswitch.conf", "re") };
+  int known = 1, compat = 0, records = 0;
+  if (!in.file) return errno == ENOENT;
+  for (char *line; known && (line = bsshd_line_next (&in)); )
+    {
+      line[strcspn (line, "#")] = '\0';
+      char *name = line + strspn (line, " \t"), *colon = strchr (name, ':'), *save;
+      size_t len = strcspn (name, ": \t");
+      int wanted = 0;
+      for (size_t i = 0; colon && i < sizeof about / sizeof *about; i++)
+        wanted |= strlen (about[i]) == len && !strncmp (name, about[i], len);
+      /* What stands in [] says what to do after a source, and is none. */
+      for (char *p = colon; wanted && (p = strchr (p, '[')); )
+        while (*p && *p != ']') *p++ = ' ';
+      for (char *source = wanted ? strtok_r (colon + 1, " \t\r]", &save) : NULL; source;
+           source = strtok_r (NULL, " \t\r]", &save))
+        {
+          if (!strcmp (source, "compat")) compat = 1;
+          else if (!strcmp (source, "systemd")) records = 1;
+          else if (strcmp (source, "files")) known = 0;
+        }
+    }
+  return bsshd_lines_end (&in) && known && !(compat && (bsshd_names_nis ("/etc/passwd") || bsshd_names_nis ("/etc/group")))
+         && !(records && bsshd_systemd_has_accounts ());
+}
+
+/* Is GID the group of UID alone? Debian gives each account a group of its own,
+   and with it a umask that lets the group write. All that have it, as their
+   own or in its list, are this user, and there has to be one. A name in the
+   list without an account, a line without a clear number, or a group without a
+   line, is not known to be, and nothing is when the files cannot be read to their end or are not all. */
+static int
+bsshd_group_is_own (gid_t gid, uid_t uid)
+{
+  int found = 0, named = 0, others = 0;
+  char *field[5];
+  if (!bsshd_accounts_in_files ()) return 0;
+  struct bsshd_lines accounts = { .file = fopen ("/etc/passwd", "re") };
+  for (char *line; !others && (line = bsshd_line_next (&accounts)); )
+    {
+      if (bsshd_line_says_nothing (line)) continue;
+      int its = bsshd_fields (line, field, 5) >= 4 ? bsshd_is_id (field[3], gid) : -1;
+      if (!its) continue;
+      found = 1;
+      others = its < 0 || bsshd_is_id (field[2], uid) != 1;
+    }
+  others |= !bsshd_lines_end (&accounts);
+  if (others) return 0;
+  struct bsshd_lines groups = { .file = fopen ("/etc/group", "re") };
+  for (char *line; !others && (line = bsshd_line_next (&groups)); )
+    {
+      if (bsshd_line_says_nothing (line)) continue;
+      int have = bsshd_fields (line, field, 4), its = have >= 3 ? bsshd_is_id (field[2], gid) : -1;
+      char *save;
+      if (!its) continue;
+      named = 1;
+      others = its < 0;
+      for (char *name = have == 4 ? strtok_r (field[3], ", \t\r", &save) : NULL; name && !others;
+           name = strtok_r (NULL, ", \t\r", &save))
+        {
+          bc_user_info member;
+          found = 1;
+          others = bc_lookup_user_by_name (name, &member) < 0 || member.uid != uid;
+        }
+    }
+  others |= !bsshd_lines_end (&groups);
+  return named && found && !others;
+}
+
+/* Does the ACL of PATH let a named user or a named group write? 1 also when it
+   cannot be read. What it gives them ends at its mask, which the mode has as
+   the bits of the group: only with S_IWGRP is there something to ask. */
+static int
+bsshd_acl_writes (const char *path)
+{
+  struct { uint16_t tag, perm; uint32_t id; } entry;    /* little endian */
+  enum { VERSION = 2, NAMED_USER = 2, NAMED_GROUP = 8, WRITE = 2 };
+  unsigned char acl[4096];
+  uint32_t version;
+  ssize_t n = getxattr (path, "system.posix_acl_access", acl, sizeof acl);
+  if (n < 0)
+    return errno != ENODATA && errno != ENOTSUP;
+  memcpy (&version, acl, sizeof version);
+  if (n < (ssize_t) sizeof version || (n - sizeof version) % sizeof entry || le32toh (version) != VERSION)
+    return 1;
+  for (size_t at = sizeof version; at < (size_t) n; at += sizeof entry)
+    {
+      memcpy (&entry, acl + at, sizeof entry);
+      if (le16toh (entry.tag) & (NAMED_USER | NAMED_GROUP) && le16toh (entry.perm) & WRITE)
+        return 1;
+    }
+  return 0;
+}
+
+/* May somebody else than UID write to PATH, whose state is ST? */
+static int
+bsshd_others_write (const char *path, const struct stat *st, uid_t uid)
+{
+  return st->st_mode & S_IWOTH
+         || (st->st_mode & S_IWGRP
+             && (bsshd_acl_writes (path) || !bsshd_group_is_own (st->st_gid, uid)));
+}
+
 /* OpenSSH StrictModes. The key file is a regular file, not group or world
-   writable, owned by the user or (only when it lives under that user's home)
-   by root. Each directory from the file up through the home, or through /
+   writable (a group that only the user is in does not count), owned by the
+   user or (only when it lives under that user's home) by root. Each directory from the file up through the home, or through /
    when the file is outside the home, is owned by the user or root and is not
-   group or world writable. A sticky directory such as /tmp may be writable
-   by others. */
+   group or world writable. Outside the home a sticky directory such as /tmp
+   may be writable by others. */
 static int
 bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
 {
@@ -2328,7 +2590,7 @@ bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
 
   if (!path || stat (path, &st) < 0 || !S_ISREG (st.st_mode))
     return 0;
-  if ((st.st_mode & 022) != 0)
+  if (bsshd_others_write (path, &st, uid))
     return 0;
   if (realpath (path, canon) == NULL)
     return 0;
@@ -2352,8 +2614,9 @@ bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
       dir = canon[0] ? canon : "/";
       if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode))
         return 0;
-      writable = (st.st_mode & 022) != 0;
-      sticky = (st.st_mode & S_ISVTX) != 0;
+      writable = bsshd_others_write (dir, &st, uid);
+      sticky = (st.st_mode & S_ISVTX) != 0
+               && !(have_home && bsshd_path_under (dir, home_canon));
       if ((st.st_uid != uid && st.st_uid != 0) || (writable && !sticky))
         return 0;
       if (have_home && strcmp (dir, home_canon) == 0)

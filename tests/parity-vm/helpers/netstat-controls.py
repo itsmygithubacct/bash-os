@@ -49,17 +49,21 @@ def invoke(mode, argv):
     return p,stdout,stderr,events(mode+'-events.jsonl')
 def check_trace(rows, denied, expected_pid=None):
     """The probe is denied socket diagnostics; netstat itself reads only the tables of /proc."""
-    if expected_pid is not None: rows=[r for r in rows if r['pid']==expected_pid]
     sock=[r for r in rows if r['syscall']=='socket' and r['args'][0]==socket.AF_NETLINK and r['args'][2]==4 and r['reply']=='errno:1']
     if expected_pid is None:
         assert len({r['pid'] for r in sock})==1, 'ambiguous diag caller'
         owner=sock[0]['pid']
     else:
-        assert not sock, 'netstat asked for socket diagnostics'
-        owner=expected_pid
+        # A command runs as a process of its own, which opens its own standard error.
+        assert not [r for r in rows if r['syscall']=='socket'], 'netstat asked for socket diagnostics'
+        opened={r['pid'] for r in rows if r['syscall']=='openat' and r.get('string1')==str(HOME/'candidate.err')}
+        assert len(opened)==1 and {r['pid'] for r in rows}<=opened|{expected_pid}, 'ambiguous netstat process'
+        owner=opened.pop()
     table={n:[r for r in rows if r['pid']==owner if r['syscall']=='openat' and r.get('string1')=='/proc/net/'+n and r['reply']==('errno:13' if denied else 'continue')] for n in TABLES}
-    assert all(table.values()), 'missing observed table'
-    return {'diag_events':len(sock),'tables':{k:len(v) for k,v in table.items()},'pid':expected_pid}
+    # Where the first table is refused, netstat ends with the message for it.
+    wanted=TABLES if expected_pid is None or not denied else TABLES[:1]
+    assert all(table[n] for n in wanted), 'missing observed table'
+    return {'diag_events':len(sock),'tables':{k:len(v) for k,v in table.items()},'pid':expected_pid,'owner':owner}
 def control(denied):
     mode='control-denied' if denied else 'control-fallback'
     p,stdout,stderr,rows=invoke(mode,['/usr/bin/python3',__file__,'probe-denied' if denied else 'probe-fallback'])
@@ -100,7 +104,8 @@ def run_candidate(mode,bash):
             for n in ('udp','udp6'): assert len(observations[n]['rows'][0].split())==5
             assert observations['unix']['rows'][0].split()[-4:]==['STREAM','LISTENING',str(info['unix']['inode']),info['unix']['path']]
         else:
-            assert p.returncode!=0 and bool((HOME/'candidate.err').read_bytes().strip()), 'denied transport needs failure and diagnostic'
+            assert p.returncode==1 and (HOME/'candidate.err').read_text()=="netstat: no support for `AF INET (tcp)' on this system.\n", 'denied transport needs status 1 and the diagnostic'
+            assert not any(observations[n]['rows'] for n in TABLES), 'rows of a table that was refused'
         print(mode+'=verified')
     finally:
         for s in holders: s.close()

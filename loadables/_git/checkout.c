@@ -135,17 +135,183 @@ bgit_checkout_parent (struct bgit_checkout_place *place, const char *path,
     return parent;
 }
 
+/* ---- somebody else at the same files --------------------------------------
+
+   All files are looked at before the first one is written, and with many of
+   them that takes a while. What was seen of each is noted here, and held
+   against the file right before it is replaced or removed. One that somebody
+   has changed since then stays. */
+struct bgit_noted {
+    struct bgit_noted *next;
+    size_t name;                        /* where the path in the repository begins */
+    int there;
+    struct stat st;                     /* what it was, if it was there */
+    uint32_t mode;                      /* and what the index says; 0: nothing */
+    unsigned char sha[20];
+    char path[];
+};
+
+static struct bgit_noted *bgit_noted[4096];
+
+/* The file that was written last, as it was when it was closed. */
+static struct {
+    char *path;
+    int known;                          /* not so when the file was kept */
+    struct stat st;
+} bgit_written;
+
+static struct bgit_noted **
+bgit_noted_at (const char *full)
+{
+    unsigned hash = 5381;
+    for (const char *p = full; *p; p++) hash = hash * 33 + (unsigned char) *p;
+    struct bgit_noted **at = &bgit_noted[hash % (sizeof bgit_noted / sizeof *bgit_noted)];
+    while (*at && strcmp ((*at)->path, full)) at = &(*at)->next;
+    return at;
+}
+
+/* From here on every file may be replaced, whatever it is. */
+void
+bgit_checkout_forget (void)
+{
+    for (size_t i = 0; i < sizeof bgit_noted / sizeof *bgit_noted; i++)
+        for (struct bgit_noted *one = bgit_noted[i], *next; one; one = next) {
+            next = one->next;
+            free (one);
+            bgit_noted[i] = next;
+        }
+}
+
+/* Note what is at PATH now, before it is looked at. ENTRY is what the index
+   has for it, or NULL. Without memory there is no note, and no check. */
+static void
+bgit_checkout_note (const bgit_repo *repo, const char *path, const bgit_index_entry *entry)
+{
+    char full[4096];
+    struct stat st;
+    if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >= (int) sizeof full)
+        return;
+    int there = lstat (full, &st) == 0;
+    if ((there && S_ISDIR (st.st_mode)) || (entry && entry->mode == 0160000)) return;
+    struct bgit_noted **at = bgit_noted_at (full), *one = *at;
+    if (!one) {
+        if (!(one = calloc (1, sizeof *one + strlen (full) + 1))) return;
+        strcpy (one->path, full);
+        one->name = strlen (full) - strlen (path);
+        *at = one;
+    }
+    one->there = there;
+    if (there) one->st = st;
+    one->mode = entry ? entry->mode : 0;
+    if (entry) memcpy (one->sha, entry->sha, 20);
+}
+
+static void
+bgit_checkout_kept_say (const char *path)
+{
+    fflush (stdout);
+    fprintf (stderr, "warning: '%s' was changed while files were being updated; "
+                     "it is left as it is\n", path);
+}
+
+static int
+bgit_noted_same (const struct stat *a, const struct stat *b)
+{
+    return a->st_ino == b->st_ino && a->st_dev == b->st_dev && a->st_size == b->st_size &&
+           a->st_mode == b->st_mode && a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+           a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+/* Remove the file at FULL, which is NAME in the folder PARENT, unless somebody
+   has changed it since it was looked at: then it stays, which is said. The last
+   look and the removal follow each other at once. With AGAIN the path stays
+   noted, as one with nothing there. Returns 0; 1 when the file is kept; -1. */
+static int
+bgit_checkout_take (const char *full, int parent, const char *name, int again)
+{
+    struct bgit_noted **at = bgit_noted_at (full), *one = *at;
+    struct stat st;
+    int rc = 0;
+    while (one && fstatat (parent, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+           !S_ISDIR (st.st_mode) && !(one->there && bgit_noted_same (&st, &one->st))) {
+        /* Touched, but with the same content all the same? */
+        bgit_index_entry plain;
+        memset (&plain, 0, sizeof plain);
+        plain.mode = one->mode;
+        memcpy (plain.sha, one->sha, 20);
+        if (!one->mode || !bgit_worktree_matches (NULL, full, &plain, &st)) {
+            bgit_checkout_kept_say (full + one->name);
+            rc = 1;
+            break;
+        }
+        one->there = 1;
+        one->st = st;
+    }
+    if (!rc) rc = unlinkat (parent, name, 0);
+    int saved_errno = errno;
+    if (one && again && (!rc || (rc < 0 && errno == ENOENT))) {
+        one->there = 0;
+        one->mode = 0;
+    } else if (one) {
+        *at = one->next;
+        free (one);
+    }
+    errno = saved_errno;
+    return rc;
+}
+
+/* The same by the path alone. */
+static int
+bgit_checkout_unlink (const char *full, int again)
+{
+    const char *name;
+    int parent = bgit_worktree_parent (full, 0, &name);
+    if (parent < 0) return -1;
+    int rc = bgit_checkout_take (full, parent, name, again);
+    int saved_errno = errno;
+    close (parent);
+    errno = saved_errno;
+    return rc;
+}
+
+static void
+bgit_written_at (const char *full, const struct stat *st)
+{
+    free (bgit_written.path);
+    bgit_written.path = strdup (full);
+    if ((bgit_written.known = st != NULL)) bgit_written.st = *st;
+}
+
+int
+bgit_checkout_written (const char *full, struct stat *st)
+{
+    if (!bgit_written.path || strcmp (bgit_written.path, full)) return lstat (full, st);
+    if (bgit_written.known) *st = bgit_written.st;
+    return bgit_written.known ? 0 : -1;
+}
+
 static int
 bgit_checkout_write_in (struct bgit_checkout_place *place, const char *full_path,
                         const unsigned char *data, size_t len, uint32_t mode)
 {
     const char *name;
+    struct stat st;
+    int known = 0;
+    bgit_written_at (full_path, NULL);
+    struct bgit_noted *noted = *bgit_noted_at (full_path);
+    size_t shown = noted ? noted->name : 0;
     int parent = bgit_checkout_parent (place, full_path, &name);
     if (parent < 0) {
         builtin_error ("cannot write %s: %s", full_path, strerror (errno));
         return -1;
     }
-    if (unlinkat (parent, name, 0) < 0 && errno != ENOENT) {
+    int taken = bgit_checkout_take (full_path, parent, name, 0);
+    if (taken > 0) {
+        close (parent);
+        return 0;
+    }
+    if (taken < 0 && errno != ENOENT) {
         int saved = errno;
         close (parent);
         builtin_error ("cannot write %s: %s", full_path, strerror (saved));
@@ -158,10 +324,13 @@ bgit_checkout_write_in (struct bgit_checkout_place *place, const char *full_path
         memcpy (target, data, len);
         target[len] = '\0';
         rc = symlinkat (target, parent, name) < 0 ? -1 : 0;
+        known = !rc && fstatat (parent, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
+        int saved = errno;
         free (target);
+        errno = saved;
     } else {
-        int fd = openat (parent, name,
-                         O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+        int fd = openat (parent, name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC |
+                                       O_APPEND | (noted ? O_EXCL : O_TRUNC),
                          mode == 0100755 ? 0777 : 0666);
         if (fd < 0) rc = -1;
         else {
@@ -175,14 +344,21 @@ bgit_checkout_write_in (struct bgit_checkout_place *place, const char *full_path
                 }
                 off += (size_t) wrote;
             }
+            /* With another size somebody has added to it already. */
+            known = fstat (fd, &st) == 0 && (size_t) st.st_size == len;
             if (close (fd) < 0) rc = -1;
         }
     }
     int saved_errno = errno;
     close (parent);
+    if (rc < 0 && noted && saved_errno == EEXIST) {     /* made just now */
+        bgit_checkout_kept_say (full_path + shown);
+        return 0;
+    }
     errno = saved_errno;
     if (rc < 0)
         builtin_error ("cannot write %s: %s", full_path, strerror (errno));
+    else if (known) bgit_written_at (full_path, &st);
     return rc;
 }
 
@@ -236,8 +412,13 @@ bgit_checkout_file_in (struct bgit_checkout_place *place, bgit_odb *odb, const c
     if (bgit_odb_read (odb, sha, &type, &data, &len) < 0)
         return bgit_checkout_unread (name, sha);
     if (type == BGIT_BLOB && bgit_convert_out && (mode & 0170000) == 0100000) {
-        /* A filter that fails leaves no file, not the one that was there. */
-        bgit_worktree_unlink (full_path);
+        /* A filter that fails leaves no file, not the one that was there. And it
+           may take its time: whatever is there after it is new. */
+        if (bgit_checkout_unlink (full_path, 1) > 0) {
+            bgit_written_at (full_path, NULL);
+            free (data);
+            return 0;
+        }
         bgit_convert_out (full_path, sha, 0, &data, &len);
     }
     int rc = type == BGIT_BLOB ? bgit_checkout_write_in (place, full_path, data, len,
@@ -298,7 +479,7 @@ bgit_checkout_remove_path (const bgit_repo *repo, const char *path)
     if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
         (int) sizeof full)
         return;
-    if (bgit_worktree_unlink (full) < 0) return;
+    if (bgit_checkout_unlink (full, 0) != 0) return;
     bgit_checkout_remove_above (repo, full);
 }
 
@@ -348,7 +529,8 @@ bgit_checkout_remove_entry (const bgit_repo *repo, const char *path, uint32_t mo
     if (rc == 0) bgit_checkout_remove_above (repo, full);
 }
 
-/* Fill in an index entry from what was just written. */
+/* Fill in an index entry from what was just written. A file that somebody has
+   changed since then is not looked at again: the entry would hide the edit. */
 static int
 bgit_checkout_stat (const bgit_repo *repo, bgit_index_entry *entry)
 {
@@ -357,7 +539,8 @@ bgit_checkout_stat (const bgit_repo *repo, bgit_index_entry *entry)
         (int) sizeof full)
         return -1;
     struct stat st;
-    if (lstat (full, &st) < 0) return -1;
+    int kept = bgit_written.path && !bgit_written.known && !strcmp (bgit_written.path, full);
+    if (bgit_checkout_written (full, &st) < 0) return kept ? 0 : -1;
     uint32_t mode = entry->mode;
     bgit_index_entry_set_stat (entry, &st);
     entry->mode = bgit_worktree_mode_over (&st, mode);
@@ -499,7 +682,10 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
     if (S_ISDIR (st.st_mode))
         return !module && bgit_dir_untracked (repo, ignore, path, index, n)
                ? bgit_lost_add (&lost->directories, path) : 0;
-    if (bgit_path_ignored (ignore, path) || bgit_entry_search (index, n, path)) return 0;
+    /* The same for PATH itself, unless a submodule stays one: then the file stays. */
+    const bgit_index_entry *known = bgit_entry_search (index, n, path);
+    if ((known && (module || known->mode != 0160000)) || bgit_path_ignored (ignore, path))
+        return 0;
     return bgit_lost_add (&lost->untracked, path);
 }
 
@@ -535,32 +721,21 @@ bgit_entry_copy (bgit_index_entry *to, const bgit_index_entry *from)
 }
 
 /* Put a file, or a submodule's directory, where it belongs, and note what is
-   there now in the entry. */
-int
-bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
-                     struct bgit_checkout_place *place)
+   there now in the entry. A file in the place of a submodule is the user's: git
+   has no copy of it, and it goes only with OVER, for a command that is to throw
+   changes away. */
+static int
+bgit_checkout_put (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
+                   struct bgit_checkout_place *place, int over)
 {
     char full[4096], sha[41];
     struct stat st;
     if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, entry->path) >=
         (int) sizeof full)
         return -1;
-    if (entry->mode == 0160000) {
-        /* What is in a submodule is its own business. */
-        const char *name;
-        if (lstat (full, &st) == 0) {
-            if (S_ISDIR (st.st_mode)) return 0;
-            bgit_worktree_unlink (full);
-        }
-        int parent = bgit_worktree_parent (full, 1, &name);
-        if (parent < 0) return -1;
-        int rc = mkdirat (parent, name, 0777);
-        close (parent);
-        return rc;
-    }
     /* Empty directories may be left where the file goes, and a file where
        a directory above it goes. */
-    if (!bgit_checkout_held (place, full)) {
+    if ((over || entry->mode != 0160000) && !bgit_checkout_held (place, full)) {
         char part[4096];
         size_t top = strlen (full) - strlen (entry->path);
         strcpy (part, full);
@@ -570,11 +745,24 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
             /* A link to a directory is in the way too; what it leads to is not
                looked at. */
             if (!S_ISDIR (st.st_mode)) {
-                bgit_worktree_unlink (part);
+                bgit_checkout_unlink (part, 0);
                 break;
             }
             *slash = '/';
         }
+    }
+    if (entry->mode == 0160000) {
+        /* What is in a submodule is its own business. */
+        const char *name;
+        if (lstat (full, &st) == 0) {
+            if (S_ISDIR (st.st_mode) || !over) return 0;
+            if (bgit_checkout_unlink (full, 0) > 0) return 0;
+        }
+        int parent = bgit_worktree_parent (full, 1, &name);
+        if (parent < 0) return -1;
+        int rc = mkdirat (parent, name, 0777);
+        close (parent);
+        return rc;
     }
     if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) bgit_checkout_clear_dir (full);
     bgit_sha_to_hex (entry->sha, sha);
@@ -582,18 +770,14 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     return bgit_checkout_stat (repo, entry);
 }
 
-/* The entry without the marks by which git is told not to look at its file: what
-   is to be written over has to be looked at all the same. */
-static bgit_index_entry
-bgit_checkout_seen (const bgit_index_entry *entry)
+int
+bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
+                     struct bgit_checkout_place *place)
 {
-    bgit_index_entry seen = *entry;
-    seen.flags &= ~0x8000;
-    seen.flags2 &= ~0x4000;
-    return seen;
+    return bgit_checkout_put (repo, odb, entry, place, 0);
 }
 
-static int bgit_same_content (const bgit_index_entry *, const bgit_index_entry *);
+int bgit_checkout_all;
 
 /* FRESH takes the place of STAGED in the index: with the same content it keeps
    the marks. */
@@ -604,18 +788,63 @@ bgit_checkout_keep_marks (bgit_index_entry *fresh, const bgit_index_entry *stage
     fresh->flags |= staged->flags & 0x8000;
 }
 
-/* Does the file of an entry with such a mark hold an edit? */
-static int
-bgit_checkout_hidden (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry)
+int
+bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry)
 {
     char full[4096];
     struct stat st;
-    if ((!(entry->flags & 0x8000) && !(entry->flags2 & 0x4000)) || entry->mode == 0160000 ||
+    bgit_index_entry plain = *entry;
+    plain.flags2 &= ~BGIT_SKIP_WORKTREE;
+    plain.flags &= ~0x8000;
+    if (entry->mode == 0160000 ||
         snprintf (full, sizeof full, "%s/%s", repo->work_tree, entry->path) >=
             (int) sizeof full || lstat (full, &st) < 0)
         return 0;
-    bgit_index_entry seen = bgit_checkout_seen (entry);
-    return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &seen, &st);
+    return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &plain, &st);
+}
+
+/* Settle which of the N entries that are to be the index have a file. OLD is
+   the index as it was, and WRITE says which files are to be written. In a sparse
+   checkout the patterns decide: a file they leave out goes, but with an edit
+   only when FORCE is given, and one they name comes back. Elsewhere an entry
+   that was marked by hand stays so. */
+static void
+bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb,
+                    const bgit_index_entry *old, size_t n_old,
+                    bgit_index_entry *entries, size_t n, char *write, int force)
+{
+    const bgit_sparse *sparse = bgit_sparse_of (repo);
+    char *left = NULL;
+    for (size_t i = 0; i < n; i++) {
+        bgit_index_entry *entry = &entries[i];
+        if ((entry->flags >> 12) & 3) continue;
+        const bgit_index_entry *held = bgit_entry_search (old, n_old, entry->path);
+        int had = held && (held->flags2 & BGIT_SKIP_WORKTREE);
+        if (!sparse->chosen) {
+            if (had) entry->flags2 |= BGIT_SKIP_WORKTREE;
+            continue;
+        }
+        if (!bgit_sparse_out (sparse, entry->path)) {
+            if (had) write[i] = 1;
+            entry->flags2 &= ~BGIT_SKIP_WORKTREE;
+            continue;
+        }
+        if (held && !had && !force && bgit_checkout_edited (repo, odb, held)) {
+            bgit_lost_add (&left, entry->path);
+            continue;
+        }
+        if (held && !had && entry->mode != 0160000)
+            bgit_checkout_remove_path (repo, entry->path);
+        entry->flags2 |= BGIT_SKIP_WORKTREE;
+        write[i] = 0;
+    }
+    if (left) {
+        fflush (stdout);
+        fprintf (stderr, "warning: The following paths are not up to date and were left "
+                         "despite sparse patterns:\n%s\nAfter fixing the above paths, you "
+                         "may want to run `git sparse-checkout reapply`.\n", left);
+        free (left);
+    }
 }
 
 /* The first thing in the way: PATH, or the file one of its directories is. */
@@ -649,6 +878,7 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
                     const bgit_index_entry *index, size_t n, struct bgit_lost *lost)
 {
     memset (lost, 0, sizeof *lost);
+    bgit_checkout_forget ();
     bgit_ignore ignore;
     bgit_config cfg;
     memset (&cfg, 0, sizeof cfg);
@@ -661,18 +891,24 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
     for (size_t i = 0; !rc && i < n_changes; i++) {
         const char *path = changes[i].path;
         const bgit_index_entry *staged = bgit_entry_search (index, n, path);
+        bgit_checkout_note (repo, path, staged);
         if (staged) {
             char full[4096];
             struct stat st;
-            bgit_index_entry seen = bgit_checkout_seen (staged);
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) rc = -1;
-            else if (staged->mode == 0160000) ;
+            else if (staged->mode == 0160000) {
+                if (changes[i].written) {
+                    bgit_ignore_on_the_way (&ignore, repo, path);
+                    rc = bgit_in_the_way (repo, &ignore, path, changes[i].written == 2,
+                                          index, n, lost);
+                }
+            }
             else if (lstat (full, &st) < 0) {
                 /* ENOENT: the file was only taken away. ENOTDIR: a file of the
                    user's stands where a folder on the way was. */
                 if (errno != ENOENT) rc = bgit_lost_add (&lost->stale, path);
-            } else if (S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &seen, &st))
+            } else if (bgit_checkout_edited (repo, odb, staged))
                 rc = bgit_lost_add (&lost->stale, path);
         } else if (changes[i].written) {
             bgit_ignore_on_the_way (&ignore, repo, path);
@@ -697,6 +933,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
                      int reset, struct bgit_lost *lost)
 {
     memset (lost, 0, sizeof *lost);
+    bgit_checkout_forget ();
     if (!repo->work_tree) {
         builtin_error ("this operation must be run in a work tree");
         return -1;
@@ -755,6 +992,9 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         const bgit_index_entry *wanted = m < n_after && !strcmp (after[m].path, path)
                                          ? &after[m++] : NULL;
         int moving = 0, stopped = 0;
+        /* What a merge has left is to go, whatever it is. */
+        if (!merging && (!mine || !wanted || !bgit_same_content (mine, wanted)))
+            bgit_checkout_note (repo, path, mine);
         if (merging) {
             if (!wanted) continue;
             moving = 1;
@@ -798,17 +1038,19 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         else stopped = 1;
 
         /* The file has to be what the index says before it may change. */
-        int stale = 0, was_there = 0;
+        int stale = 0;
         if (!stopped && !merging && mine && mine->mode != 0160000) {
             char full[4096];
             struct stat st;
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) goto out;
-            bgit_index_entry seen = bgit_checkout_seen (mine);
-            if ((was_there = lstat (full, &st) == 0))
-                stale = S_ISDIR (st.st_mode) ||
-                        !bgit_worktree_matches (odb, full, &seen, &st);
+            if (lstat (full, &st) == 0) stale = bgit_checkout_edited (repo, odb, mine);
             else stale = errno != ENOENT;       /* as in bgit_checkout_lost */
+        } else if (moving && !merging && mine) {
+            bgit_ignore_on_the_way (&ignore, repo, path);
+            if (bgit_in_the_way (repo, &ignore, path, wanted->mode == 0160000, now, n_now,
+                                 lost) < 0)
+                goto out;
         }
         if ((stopped && bgit_lost_add (&lost->changed, path) < 0) ||
             (stale && bgit_lost_add (&lost->stale, path) < 0))
@@ -820,29 +1062,41 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         }
         if (moving) {
             if (bgit_entry_copy (&result[n_result], wanted) < 0) goto out;
-            if (was_there) result[n_result].flags2 |= mine->flags2 & 0x4000;
             write[n_result++] = 1;
         }
     }
     if (lost->first) { rc = 1; goto out; }
+    const bgit_sparse *sparse = bgit_sparse_of (repo);
     int whole = 1;
-    for (size_t k = 0; k < n_result; k++)
-        if (write[k] && !bgit_checkout_there (odb, result[k].path, result[k].sha, result[k].mode))
+    for (size_t k = 0; k < n_result; k++) {
+        int needed = write[k];
+        if (sparse->chosen)
+            needed = (needed || (result[k].flags2 & BGIT_SKIP_WORKTREE)) &&
+                     !bgit_sparse_out (sparse, result[k].path);
+        if (needed && !bgit_checkout_there (odb, result[k].path, result[k].sha, result[k].mode))
             whole = 0;
+    }
     if (!whole) goto out;
+    bgit_sparse_settle (repo, odb, now, n_now, result, n_result, write, reset);
 
     for (size_t k = 0; k < n_now; k++)
         if (!bgit_entry_search (result, n_result, now[k].path))
             bgit_checkout_remove_entry (repo, now[k].path, now[k].mode);
     if (bgit_convert_result) bgit_convert_result (repo, result, n_result);
     for (size_t k = 0; k < n_result; k++)
-        if (write[k] && bgit_checkout_entry (repo, odb, &result[k], NULL) < 0) goto out;
+        if (write[k]) {
+            /* What was tracked there has been looked at above, and may go. */
+            const bgit_index_entry *was = bgit_entry_search (now, n_now, result[k].path);
+            if (bgit_checkout_put (repo, odb, &result[k], NULL, was && was->mode != 0160000) < 0)
+                goto out;
+        }
     bgit_index_free_entries (now, n_now);
     *index = result;
     *n = n_result;
     result = NULL;
     rc = 0;
 out:
+    bgit_checkout_forget ();
     if (result) bgit_index_free_entries (result, n_result);
     free (write);
     bgit_index_free_entries (before, n_before);
@@ -875,16 +1129,20 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         builtin_error ("this operation must be run in a work tree");
         return -1;
     }
+    bgit_checkout_forget ();
     bgit_index_entry *target = NULL;
     size_t n_target = 0;
     if (tree && bgit_read_tree (odb, tree, &target, &n_target) < 0) return -1;
     if (n_target > 1) qsort (target, n_target, sizeof *target, bgit_index_path_cmp);
     if (*n > 1) qsort (*index, *n, sizeof **index, bgit_index_path_cmp);
 
-    /* An edit git was told not to look at is not known to anyone: it stops this. */
+    /* A file marked skip-worktree or assume-unchanged by hand may hold an edit
+       nobody has seen. */
     for (size_t i = 0; i < *n; i++) {
         const bgit_index_entry *mine = &(*index)[i], *wanted;
-        if (!bgit_checkout_hidden (repo, odb, mine)) continue;
+        if ((!(mine->flags2 & BGIT_SKIP_WORKTREE) && !(mine->flags & 0x8000)) ||
+            !bgit_checkout_edited (repo, odb, mine))
+            continue;
         wanted = bgit_entry_search (target, n_target, mine->path);
         if (wanted && bgit_same_content (mine, wanted)) continue;
         fflush (stdout);
@@ -895,9 +1153,10 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
 
     /* Where the right content is there already, the file is left alone and
        keeps its stat. All of the others have to be there to be written. */
-    char *right = calloc (n_target + 1, 1);
-    int whole = right != NULL;
-    for (size_t i = 0; right && i < n_target; i++) {
+    const bgit_sparse *sparse = bgit_sparse_of (repo);
+    char *right = calloc (n_target + 1, 1), *write = malloc (n_target + 1);
+    int whole = right && write, missing = 0;
+    for (size_t i = 0; whole && i < n_target; i++) {
         char full[4096];
         struct stat st;
         const bgit_index_entry *staged = bgit_entry_search (*index, *n, target[i].path);
@@ -906,12 +1165,17 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                    snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path) <
                        (int) sizeof full &&
                    lstat (full, &st) == 0 && bgit_worktree_matches (odb, full, staged, &st);
-        if (!right[i] && !bgit_checkout_there (odb, target[i].path, target[i].sha,
-                                               target[i].mode))
-            whole = 0;
+        /* Those that stay without a file need not be there. */
+        if (right[i] || (sparse->chosen ? bgit_sparse_out (sparse, target[i].path)
+                                        : staged && (staged->flags2 & BGIT_SKIP_WORKTREE) &&
+                                          bgit_same_content (staged, &target[i])))
+            continue;
+        if (!bgit_checkout_there (odb, target[i].path, target[i].sha, target[i].mode))
+            missing = 1;
     }
-    if (!whole) {
+    if (!whole || missing) {
         free (right);
+        free (write);
         bgit_index_free_entries (target, n_target);
         return -1;
     }
@@ -921,38 +1185,43 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         if (!bgit_entry_search (target, n_target, (*index)[i].path))
             bgit_checkout_remove_entry (repo, (*index)[i].path, (*index)[i].mode);
     if (bgit_convert_result) bgit_convert_result (repo, target, n_target);
+    memset (write, 1, n_target + 1);
+    bgit_sparse_settle (repo, odb, *index, *n, target, n_target, write, 1);
     struct bgit_checkout_place place;
     place.fd = -1;
     for (size_t i = 0; i < n_target; i++) {
+        if (!write[i]) continue;
         const bgit_index_entry *staged = bgit_entry_search (*index, *n, target[i].path);
         char full[4096];
         struct stat st;
-        int exists = staged && (staged->flags2 & 0x4000) &&
+        int exists = staged &&
                      snprintf (full, sizeof full, "%s/%s", repo->work_tree, target[i].path) <
                          (int) sizeof full && lstat (full, &st) == 0;
-        /* A file git is to do without stays as it is, also when it is not there. */
-        if (staged && (staged->flags2 & 0x4000) && bgit_same_content (staged, &target[i])) {
+        int same = staged && bgit_same_content (staged, &target[i]);
+        /* A file that was marked by hand is not looked at where it is to stay. */
+        if (same && (target[i].flags2 & BGIT_SKIP_WORKTREE)) continue;
+        if (same && (staged->flags & 0x8000)) {
             char *path = target[i].path;
             target[i] = *staged;
             target[i].path = path;
-            continue;
+            if (exists && !(bgit_checkout_all && bgit_checkout_edited (repo, odb, staged)))
+                continue;
+            exists = 0;
         }
         if ((right[i] ? target[i].mode == 0160000 ? 0
                                                   : bgit_checkout_stat (repo, &target[i])
-                      : bgit_checkout_entry (repo, odb, &target[i], &place)) < 0) {
+                      : bgit_checkout_put (repo, odb, &target[i], &place, 1)) < 0) {
             bgit_checkout_leave (&place);
             free (right);
+            free (write);
             bgit_index_free_entries (target, n_target);
             return -1;
         }
-        /* A file stays marked as one not to look at, the one way while its content
-           is the same, the other also with another; but what a sparse checkout had
-           left out is there now. */
         bgit_checkout_keep_marks (&target[i], staged);
-        if (staged && exists) target[i].flags2 |= staged->flags2 & 0x4000;
     }
     bgit_checkout_leave (&place);
     free (right);
+    free (write);
 
     bgit_index_free_entries (*index, *n);
     *index = target;
@@ -987,13 +1256,38 @@ bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
 size_t bgit_checkout_count;
 const char *const *bgit_checkout_given;
 
-/* Is the entry of PATH marked as one git is to do without? */
+/* Is the file of WANTED marked as one git is to do without, and the same there as
+   in the index? With another content it is one like all others. */
 static int
-bgit_checkout_passed (const bgit_index_entry *index, size_t n, const char *path)
+bgit_checkout_passed (const bgit_index_entry *index, size_t n, const bgit_index_entry *wanted)
 {
-    const bgit_index_entry *entry = bgit_entry_search (index, n, path);
-    return entry && !(entry->flags & 0x3000) && (entry->flags2 & 0x4000);
+    const bgit_index_entry *entry = bgit_entry_search (index, n, wanted->path);
+    return entry && !(entry->flags & 0x3000) && (entry->flags2 & BGIT_SKIP_WORKTREE) &&
+           bgit_same_content (entry, wanted);
 }
+
+/* Is PATH below what is a submodule in SOURCE, and named as well? Then the folder
+   stays, and what is in it is for the other repository. */
+static int
+bgit_checkout_in_module (const bgit_index_entry *source, size_t n, const char *path,
+                         const char *const *paths, size_t n_paths)
+{
+    char part[4096];
+    if (strlen (path) >= sizeof part) return 0;
+    strcpy (part, path);
+    for (char *slash = strchr (part, '/'); slash; slash = strchr (slash + 1, '/')) {
+        *slash = '\0';
+        const bgit_index_entry *above = bgit_entry_for (source, n, part);
+        for (size_t p = 0; above && above->mode == 0160000 && p < n_paths; p++)
+            if (bgit_specs_name (part, paths, n_paths, p)) return 1;
+        *slash = '/';
+    }
+    return 0;
+}
+
+/* Set while entries are staged back by git reset, where the files stay as they
+   are: a path outside of a sparse checkout stays without its file. */
+static int bgit_checkout_staging;
 
 /* The work behind bgit_checkout_paths. With PASS, a file git is to do without is
    one the pathspecs do not name. With MATCHED, a pathspec that names
@@ -1018,7 +1312,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     int marks = 0;
     for (size_t j = 0; j < *n && !marks; j++) marks = (*index)[j].flags2 & 0x4000;
     for (size_t i = 0; pass && marks && i < n_from; i++)
-        passed[i] = (char) bgit_checkout_passed (*index, *n, from[i].path);
+        passed[i] = (char) bgit_checkout_passed (*index, *n, &from[i]);
 
     /* Nothing is written unless every path is there to be restored. */
     int held = 0;
@@ -1079,7 +1373,8 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         const char *path = (*index)[j].path;
         if ((j && !strcmp ((*index)[j - 1].path, path)) ||
             bgit_entry_for (source, n_source, path) ||
-            (pass && ((*index)[j].flags2 & 0x4000)))
+            (pass && ((*index)[j].flags2 & 0x4000)) ||
+            bgit_checkout_in_module (source, n_source, path, paths, n_paths))
             continue;
         for (size_t p = 0; p < n_paths; p++)
             if (bgit_specs_name (path, paths, n_paths, p)) {
@@ -1098,13 +1393,16 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
             struct stat st;
-            bgit_index_entry seen = bgit_checkout_seen (&from[i]);
-            /* A file that is as it should be stays untouched. */
+            /* A file that is as it should be stays untouched; whether it is one
+               to look at is no question when it is named. */
+            bgit_index_entry plain = from[i];
+            plain.flags &= (uint16_t) ~0x8000;
+            plain.flags2 &= (uint16_t) ~BGIT_SKIP_WORKTREE;
             if (to_worktree &&
                 !(lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
-                  bgit_worktree_matches (odb, full, &seen, &st))) {
+                  bgit_worktree_matches (odb, full, &plain, &st))) {
                 bgit_index_entry fresh = from[i];
-                if (bgit_checkout_entry (repo, odb, &fresh, NULL) < 0) {
+                if (bgit_checkout_put (repo, odb, &fresh, NULL, 1) < 0) {
                     bgit_index_free_entries (source, n_source);
                     free (passed);
                     return -1;
@@ -1124,6 +1422,13 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 }
                 entry.flags = (uint16_t) (strlen (path) > 0xFFF ? 0xFFF : strlen (path));
                 if (to_worktree) bgit_checkout_stat (repo, &entry);
+                else if (bgit_checkout_staging) {
+                    const bgit_sparse *sparse = bgit_sparse_of (repo);
+                    const bgit_index_entry *held = bgit_entry_for (*index, *n, path);
+                    if (sparse->chosen ? bgit_sparse_out (sparse, path)
+                                       : held && (held->flags2 & BGIT_SKIP_WORKTREE))
+                        entry.flags2 |= BGIT_SKIP_WORKTREE;
+                }
                 /* A file and a directory of one name cannot both be staged. */
                 size_t length = strlen (path);
                 for (size_t j = 0; j < *n;) {
@@ -1146,11 +1451,13 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 for (size_t j = 0; j < *n; j++) {
                     if (strcmp ((*index)[j].path, path)) continue;
                     char *keep = (*index)[j].path;
-                    /* The marks stay with the file they are for. */
+                    /* The marks stay with the content they are for; git reset
+                       leaves a file that is not to be there that way. */
                     if (!((*index)[j].flags & 0x3000)) {
-                        entry.flags2 |= (*index)[j].flags2 & 0x4000;
-                        if (bgit_same_content (&(*index)[j], &entry))
-                            entry.flags |= (*index)[j].flags & 0x8000;
+                        int same = bgit_same_content (&(*index)[j], &entry);
+                        if (same || bgit_checkout_staging)
+                            entry.flags2 |= (*index)[j].flags2 & BGIT_SKIP_WORKTREE;
+                        if (same) entry.flags |= (*index)[j].flags & 0x8000;
                     }
                     (*index)[j] = entry;
                     (*index)[j].path = keep;
@@ -1219,6 +1526,26 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     }
 
     int rc = 0;
+    /* With one name that is nowhere nothing is done for the others either. */
+    for (size_t p = 0; must_match && p < n_paths; p++) {
+        int found = 0;
+        for (size_t j = 0; !found && j < *n; j++)
+            found = !((*index)[j].flags2 & 0x4000) &&
+                    bgit_specs_name ((*index)[j].path, paths, n_paths, p);
+        for (size_t i = 0; !found && i < n_source; i++)
+            found = !bgit_checkout_passed (*index, *n, &source[i]) &&
+                    bgit_specs_name (source[i].path, paths, n_paths, p);
+        if (found) continue;
+        fflush (stdout);
+        fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n",
+                 bgit_checkout_given ? bgit_checkout_given[p] : paths[p]);
+        rc = -2;
+    }
+    if (rc) {
+        bgit_index_free_entries (source, n_source);
+        free (matched);
+        return rc;
+    }
     /* A path the index holds and the tree does not is dropped: that is how
        a file that was only just added is taken back out of the index. */
     for (size_t p = 0; p < n_paths && !rc; p++) {
@@ -1233,7 +1560,9 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             matched[p] = 1;
             char *gone = strdup (path);
             if (!gone) { rc = -1; break; }
-            if (to_worktree) bgit_checkout_remove_entry (repo, gone, (*index)[j].mode);
+            if (to_worktree &&
+                !bgit_checkout_in_module (source, n_source, gone, paths, n_paths))
+                bgit_checkout_remove_entry (repo, gone, (*index)[j].mode);
             bgit_index_remove_path (index, n, gone);
             free (gone);
         }
@@ -1241,15 +1570,11 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     bgit_index_free_entries (source, n_source);
 
     /* What the tree holds comes back. */
+    bgit_checkout_staging = !must_match;
     if (!rc)
         rc = bgit_checkout_core (repo, odb, tree, index, n, paths, n_paths,
                                  1, to_worktree, must_match || to_worktree, matched);
-    for (size_t p = 0; must_match && !rc && p < n_paths; p++)
-        if (!matched[p]) {
-            fprintf (stderr, "error: pathspec '%s' did not match any file(s) "
-                     "known to git\n", paths[p]);
-            rc = -2;
-        }
+    bgit_checkout_staging = 0;
     free (matched);
     return rc;
 }

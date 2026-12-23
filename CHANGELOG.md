@@ -12,16 +12,22 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
+- `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
 - `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
+- `git restore -s COMMIT -S -W` with a path that is nowhere leaves the other paths alone. It said that the path is not there, and overwrote the others all the same.
+  From a commit where a folder is a submodule it leaves the files in the folder.
+- `git am` and `git apply --index` take a change of a submodule also when its folder is not there.
 - `git checkout-index` is there, with `-a`, `-f`, `-n`, `-u`, `--prefix`, `--stage`, `--temp` and `--stdin`; `git update-index` takes `--again`.
 - `git grep` takes `-L` and `--untracked`, searches a file marked `--assume-unchanged` as the index has it, and passes over one marked `--skip-worktree`.
 - `git diff HEAD`, `reset`, `add -A` and `commit -a` no longer take a file marked `--assume-unchanged` or `--skip-worktree` for deleted when it is not there.
   `git commit FILE` and `git checkout -- FILE` look at a file marked the first way when it is named.
 - `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+  A file in the place of a submodule that stays, or of a folder above it, is left there as well, also where the submodule changes, and `git stash` keeps it in the stash.
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
 - `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
@@ -34,6 +40,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git bisect` tests the commit two branches part from when the good one is not behind the bad one. Before, it stopped half way in histories with side branches. A `start` with ends that do not fit begins nothing, `reset` keeps the bisection when it cannot go back, and there is `git bisect next`.
 - `git log --decorate` and `%D` show branches, tags and the stash; the refs git keeps for its own work only with `--clear-decorations` or `log.initialDecorationSet=all`.
 - `git merge` cuts conflicts as git does, with the histogram, and its summary tells of renames.
+- `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
+  attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
+  same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
   repository can be cloned; the copy ends where it does.
@@ -152,6 +161,35 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
 - `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
 - `build.sh` asks `ftp.gnu.org` once when it cannot be reached, and takes the rest from GNU's mirrors. It waited for it again with each of the 20 patches of Bash.
+- `git pull` takes `--no-edit`, `--rebase=VALUE`, `--squash`, `-s`, `-X` and the other options of a merge or a fetch, and the reflogs name the pull as it was given. `GIT_REFLOG_ACTION` is followed by pull, fetch, merge and rebase.
+- `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
+  other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
+- `git rebase` takes `--onto`, `--keep-base`, `--root`, `--fork-point`, `-f`, `--empty`, `--stat`, `-v`, `--edit-todo` and
+  `--show-current-patch`, and without an upstream it uses the one the branch follows. It and `git pull --rebase` no longer replay commits that were
+  taken out of that branch, and `git merge-base --fork-point` names the commit.
+- `git rebase` keeps commits that were empty from the start and makes no empty commit when a conflict is settled with nothing left.
+- `git rebase -i` keeps a list with a mistake for `git rebase --edit-todo`, `--abort` also undoes a rebase that was killed in the editor, a branch that a
+  command of the rebase goes to moves along with it, `-r` leaves out what the upstream has already, and a line of the list may have 4000 bytes.
+- Edits in files marked `--assume-unchanged` are kept by `git checkout BRANCH` and `git reset --hard`, and are not staged by `git apply --index` and `git am`.
+- `git am` reads exports of Mercurial, patches and series of StGit and mail folders, has `-k`, `--keep-non-patch`, `-c`, `-m`, `--keep-cr`, `-p`,
+  `--patch-format`, `--quoted-cr`, `--committer-date-is-author-date`, `--ignore-date`, `--resolvemsg` and `--retry`, and takes names, dates and texts as Git does.
+- `git apply` takes patches with NUL bytes, refuses names like `git~1` that are `.git` on Windows, and writes `--stat` and `--summary` as Git does.
+- `git` reads the dates of commits by the rules of Git: numbers that are no zone are passed over, and nothing after 2099 is taken.
+- `git am` puts the lines of `format=flowed` letters together again, keeps the CR of Mercurial and StGit patches, reads `mailinfo.quotedCr`, keeps
+  `--quoted-cr` for `--continue` and `--skip`, and takes `--no-keep`, `--no-quiet` and the like. A NUL byte in the first lines of a letter no longer makes it read
+  behind its memory. `git rebase` does not start while an am has stopped.
+- `git` finds the objects a repository borrows from one that borrows itself, as after `git clone --shared` of a
+  shared clone; they were missing. A folder that is not there is named, and `git count-objects -v` lists them.
+- `git merge`, `git cherry-pick`, `git revert` and `git am` run the hooks they have: a `pre-merge-commit`, `commit-msg`, `prepare-commit-msg`,
+  `applypatch-msg` or `pre-applypatch` that refuses stops them, where it was passed over before, and `post-merge`, `post-commit` and
+  `post-applypatch` are told. `--no-verify` leaves out those that may refuse.
+- `git am --continue` goes on with what another Git has stopped at, and the other way round. `--abort`, `--skip` and `--quit` work whatever
+  `mailinfo.quotedCr` says.
+- `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
+- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`, the reflogs name `git am --abort`, and the message of a merge by `git pull . BRANCH` leaves out where it came from.
+- `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
+- `git checkout`, `merge`, `cherry-pick`, `rebase` and `stash` look at a file once more right before they replace or remove it. One that was changed
+  in the meantime, by an editor or by a filter, stays as it is, with a warning, where Debian's Git overwrites it without a word.
 - `git diff --cached` ends with an error when the commit of `HEAD` is damaged, in place of showing every file as new; `git rev-list` and `git log`
   do when a commit or a tag they are given, or that `--all`, `--branches` or `--tags` finds, cannot be read, in place of an empty list.
 - `git blame`, `git describe` and `git format-patch -N` no longer stop at a commit that is gone or damaged when the answer does not need it.
@@ -179,6 +217,14 @@ All notable changes to bash-os are recorded here. Versions follow
 - `merge.conflictStyle` (`diff3`, `zdiff3`) was passed over without a word. `git merge-file` has all its options (`--diff3`, `--zdiff3`, `--ours`, `--theirs`, `--union`, `--marker-size`, `--diff-algorithm`, `--object-id`), refuses binary files, and ends with 255 after an error. `-X` takes the options for whitespace; an unknown one is an error only when there is something to merge.
 - `git cherry-pick` keeps a message that does not end with a line end as it is.
 - `git bisect` takes paths, `--first-parent` and `--no-checkout`, ranges for `skip`, `new` and `old` without `--term-...`, and has `visualize`. It passed over paths without a word. Terms name the refs, a word that may not be a term is refused, `bad` with two commits too, and a transcript from `git` replays. The messages and states are those of `git`.
+- `sshd` takes a key when the home, `.ssh` or `authorized_keys` is writable for a group that the user is alone in, as Debian's does; `umask 002` leaves
+  them so. A home that everybody may write to is refused also with the sticky bit.
+  It refuses when it cannot know who is in the group (LDAP, sssd, records of systemd, a line without a number), and, unlike Debian's, when an ACL lets a named user or group write.
+- `sshd` gives a session the language of `/etc/environment` and `/etc/default/locale`, and no longer the one the server was started with.
+- `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
+  in place of cutting the number to a smaller one.
+- `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+
 
 ## 0.1.8 — 2026-12-23
 
@@ -240,6 +286,9 @@ All notable changes to bash-os are recorded here. Versions follow
   - `AllowTcpForwarding local` and `remote` allowed both directions. Each allows only its own now.
 - `sshd` with `--allow-agent-forwarding` cut the input of a command of `ssh -A` after a pause of two seconds, with status 0:
   `... | ssh -A HOST 'cat > FILE'` could leave a short file. The command gets its input as it comes now.
+- `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
+- `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
+- `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
 
 ### New
 

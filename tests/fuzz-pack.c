@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include "../loadables/_git/pack.c"
 #include "../loadables/_git/odb.c"
+#include "../loadables/_git/lock.c"
 
 void builtin_error (const char *format, ...) { (void) format; }
 

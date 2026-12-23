@@ -17,6 +17,8 @@
 #include <stdint.h>
 
 #include "index.h"
+#include <sys/stat.h>
+
 #include "odb.h"
 #include "repo.h"
 
@@ -31,6 +33,13 @@ int bgit_worktree_unlink (const char *full_path);
 /* Write one object into the working tree, with the mode a tree records. */
 int bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
                         uint32_t mode);
+
+/* Set for a command that is asked to throw edits away: also one in a file that
+   is marked assume-unchanged goes, where the entry stays the same. */
+extern int bgit_checkout_all;
+/* Is the file of ENTRY there, with a content that is not what the entry says?
+   That it is marked skip-worktree makes no difference here. */
+int bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry);
 
 /* Make the working tree and the index match TREE (NULL for an empty tree),
    whatever was in them. *index is replaced with the new entries. */
@@ -66,6 +75,15 @@ int bgit_reset_lost (const bgit_repo *repo, const bgit_index_entry *tree, size_t
 /* Write DATA as the file or link MODE says, through no link on the way. */
 int bgit_checkout_write (const char *full_path, const unsigned char *data, size_t len,
                          uint32_t mode);
+/* What bgit_checkout_move, _reset and _lost have seen of the files they may
+   replace is noted: a file that somebody changes after that is not written or
+   removed, with a warning. This ends it; it has to come before anything that is
+   to replace files as they are, and after the files of a merge are written. */
+void bgit_checkout_forget (void);
+/* The stat of FULL as it was when it was written, if it is the file that was
+   written last; else as it is now. -1 when there is none, or somebody else's
+   file was kept. */
+int bgit_checkout_written (const char *full, struct stat *st);
 void bgit_checkout_clear_dir (const char *full);
 /* Write one file as its index entry says, and note its times there. PLACE may be
    NULL. */

@@ -30,14 +30,14 @@
       ],
       "group": "shell",
       "helpers_sha256": {
-        "helpers/netstat-controls.py": "aff7d02a4c0dbb2f0011fab228d9808108ca31ed00facd4889456113a3048003",
+        "helpers/netstat-controls.py": "e59645ee05d6b27ee366b6670bbe4b5367367a704e2e7bc0794e4fefccb17748",
         "helpers/netstat-observer.py": "6b404513c9f9b17415ffbd7a529cc3d351d66c6c112946ba758da44dc5ffbd1b"
       },
       "id": "migration-netstat-transport-fallback-r1",
       "kind": "contract",
       "loadable": "netstat",
-      "oracle": "Nonroot owned sockets, independently recorded inode/proc rows, decoded same-PID notification records, and pre-candidate controlled syscalls.",
-      "purpose": "Deny sock_diag, retain same-shell proc accesses and compare owned rows from all five tables.",
+      "oracle": "Nonroot owned sockets, independently recorded inode/proc rows, decoded notification records of the process that netstat runs as, and pre-candidate controlled syscalls.",
+      "purpose": "Refuse socket diagnostics, observe that netstat does not ask for them and opens all five tables of /proc, and compare the owned rows.",
       "requires": [
         "python3",
         "systemd-detect-virt"
@@ -78,14 +78,14 @@
       ],
       "group": "shell",
       "helpers_sha256": {
-        "helpers/netstat-controls.py": "aff7d02a4c0dbb2f0011fab228d9808108ca31ed00facd4889456113a3048003",
+        "helpers/netstat-controls.py": "e59645ee05d6b27ee366b6670bbe4b5367367a704e2e7bc0794e4fefccb17748",
         "helpers/netstat-observer.py": "6b404513c9f9b17415ffbd7a529cc3d351d66c6c112946ba758da44dc5ffbd1b"
       },
       "id": "migration-netstat-transport-denied-r1",
       "kind": "contract",
       "loadable": "netstat",
-      "oracle": "Nonroot owned sockets, independently recorded inode/proc rows, decoded same-PID notification records, and pre-candidate controlled syscalls.",
-      "purpose": "Deny sock_diag and exact proc table opens, verify status and diagnostic.",
+      "oracle": "Nonroot owned sockets, independently recorded inode/proc rows, decoded notification records of the process that netstat runs as, and pre-candidate controlled syscalls.",
+      "purpose": "Refuse every table of /proc and verify what net-tools does then: status 1, the message for tcp, and no rows.",
       "requires": [
         "python3",
         "systemd-detect-virt"

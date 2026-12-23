@@ -47,6 +47,29 @@ the first 64 bits count, as one client can have all addresses behind them.
 One connection is for one account: a client that changes the name in the
 middle is turned away, as with OpenSSH.
 
+## Who may write to the key file
+
+The home, `.ssh` and `authorized_keys` have to belong to the user or root, and
+nobody else may write to them; otherwise no key in the file counts. As with
+Debian's sshd, the group may write when the user is the only one in it: each
+account that has it in `/etc/passwd` and each name that `/etc/group` lists for
+it has the uid of the user. All lines of `/etc/group` with that number count,
+and a line without a clear number refuses.
+Accounts from elsewhere are not seen: when `/etc/nsswitch.conf` names another
+source than `files`, `compat` or `systemd` for `passwd`, `group` or
+`initgroups`, such as `sss` or `ldap`, a group that may write is refused.
+With `systemd` it is refused when there are user records, in `/etc/userdb`,
+`/run/userdb`, `/run/host/userdb`, `/usr/local/lib/userdb` or
+`/usr/lib/userdb`, when systemd-homed has a home, or when another service in
+`/run/systemd/userdb` has accounts.
+
+An ACL that lets a named user or a named group write refuses too. This is a
+difference on purpose: Debian's sshd looks at the mode only and takes such a
+file. An ACL that cannot be read refuses; a filesystem without ACLs has none.
+
+A password of the group is not looked at, here or there: whoever knows it gets
+into the group with `newgrp`. Give none to a group that may write to a home.
+
 ## Options before a key
 
 In `authorized_keys` a key can have these, as in sshd(8): `command="..."`,
@@ -54,7 +77,8 @@ In `authorized_keys` a key can have these, as in sshd(8): `command="..."`,
 `[no-]agent-forwarding`, `[no-]port-forwarding`, `permitopen="HOST:PORT"`,
 `permitlisten="[HOST:]PORT"` and `environment="NAME=VALUE"`. `restrict`
 takes away all that a later option does not give back, and will also take away
-what may be added here one day. They only restrict: what sshd_config does not
+what may be added here one day. A value stands in quotes; a key whose options have
+one without is refused, as OpenSSH does it. They only restrict: what sshd_config does not
 allow, such as forwarding by default, no key gets.
 
 A program that `command=` names finds in `SSH_ORIGINAL_COMMAND` what the client
@@ -62,6 +86,11 @@ asked for; for a shell it is not set. `environment=` and `~/.ssh/environment`
 count only with `PermitUserEnvironment yes`, or a list of the names that they
 may set. As a name such as `LD_PRELOAD` or `BASH_ENV` leads around `command=`,
 the default is `no`.
+
+A session has the language that `/etc/environment` and `/etc/default/locale`
+name (`LANG`, `LANGUAGE`, `LC_*`), as with Debian's PAM settings, and behind it
+the one the client sends where `AcceptEnv` allows that. The language of the
+server itself does not reach it, and other names in these files are not read.
 
 `x11-forwarding`, `user-rc`, `tunnel=` and their `no-` forms are read and
 change nothing, as this server has none of it. `no-touch-required` is read,

@@ -24,7 +24,7 @@
       "id": "unix-stale-socket-replaced",
       "kind": "contract",
       "purpose": "A stale socket file from an earlier listener is replaced; a regular file at PATH is never removed and the bind fails with status 1.",
-      "script": "rm -f s\n( nc listen s -U > /dev/null < /dev/null ) &\nfor i in 1 2 3 4 5 6 7 8 9 10; do [[ -S s ]] && break; read -rt 0.1 <> <(:) || :; done\nnc connect s -U < /dev/null\nwait\n( printf 'again\\n' | nc listen s -U > /dev/null ) &\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do nc connect s -U < /dev/null > reply 2>/dev/null && break; read -rt 0.1 <> <(:) || :; done\nwait\ncat reply\nrm -f s\nprintf 'data\\n' > plain\nif nc listen plain -U < /dev/null 2>/dev/null; then echo rc=0; else echo rc=$?; fi\ncat plain",
+      "script": "rm -f s\n( nc listen s -U > /dev/null < /dev/null ) &\nfor i in 1 2 3 4 5 6 7 8 9 10; do [[ -S s ]] && break; read -rt 0.1 <> <(:) || :; done\nnc connect s -U < /dev/null\nwait\nprintf 'again\\n' > in\n( nc listen s -U < in > /dev/null ) &\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do nc connect s -U < /dev/null > reply 2>/dev/null && break; read -rt 0.1 <> <(:) || :; done\nwait\ncat reply\nrm -f s\nprintf 'data\\n' > plain\nif nc listen plain -U < /dev/null 2>/dev/null; then echo rc=0; else echo rc=$?; fi\ncat plain",
       "stdout": "again\nrc=1\ndata\n",
       "expected_status": 0,
       "stderr": "empty",

@@ -1475,6 +1475,11 @@ SSH_PACKET_CALLBACK(ssh_packet_channel_open){
       goto error;
     }
 
+    if (destination_port > 65535) {
+      /* The number would lose its upper half and be another port. */
+      ssh_message_reply_default(msg);
+      goto error;
+    }
     msg->channel_request_open.destination_port = (uint16_t) destination_port;
     msg->channel_request_open.originator_port = (uint16_t) originator_port;
     msg->channel_request_open.type = SSH_CHANNEL_DIRECT_TCPIP;
@@ -1801,6 +1806,7 @@ SSH_PACKET_CALLBACK(ssh_packet_global_request)
     ssh_message msg = NULL;
     char *request = NULL;
     uint8_t want_reply;
+    uint32_t bind_port = 0;
     int rc = SSH_PACKET_USED;
     int r;
 
@@ -1831,10 +1837,11 @@ SSH_PACKET_CALLBACK(ssh_packet_global_request)
         r = ssh_buffer_unpack(packet,
                               "sd",
                               &msg->global_request.bind_address,
-                              &msg->global_request.bind_port);
-        if (r != SSH_OK){
+                              &bind_port);
+        if (r != SSH_OK || bind_port > 65535) {
             goto reply_with_failure;
         }
+        msg->global_request.bind_port = (uint16_t) bind_port;
         msg->global_request.type = SSH_GLOBAL_REQUEST_TCPIP_FORWARD;
         msg->global_request.want_reply = want_reply;
 
@@ -1872,10 +1879,11 @@ SSH_PACKET_CALLBACK(ssh_packet_global_request)
         r = ssh_buffer_unpack(packet,
                               "sd",
                               &msg->global_request.bind_address,
-                              &msg->global_request.bind_port);
-        if (r != SSH_OK){
+                              &bind_port);
+        if (r != SSH_OK || bind_port > 65535) {
             goto reply_with_failure;
         }
+        msg->global_request.bind_port = (uint16_t) bind_port;
         msg->global_request.type = SSH_GLOBAL_REQUEST_CANCEL_TCPIP_FORWARD;
         msg->global_request.want_reply = want_reply;
 

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Changes put aside while a rebase or a merge runs, and put back after it.
 
    They are a stash of their own, whose id a file in the git directory names
@@ -94,6 +95,7 @@ git_autostash_end (git_context *ctx, const char *file, int apply)
     }
     struct git_stash_entry entry;
     int back = 0;
+    git_index_drop ();
     if (apply && git_stash_find (ctx, id, &entry) == 0) {
         struct git_hush hush;
         git_hush_begin (&hush);

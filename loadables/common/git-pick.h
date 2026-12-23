@@ -310,6 +310,7 @@ git_pick_reset (git_context *ctx, const char *commit)
     else {
         char reflog[128];
         snprintf (reflog, sizeof reflog, "reset: moving to %s", commit);
+        git_orig_head (ctx, state.head);
         if (strcmp (commit, state.head) &&
             bgit_ref_update (&ctx->repo, state.branch ? state.branch : "HEAD", commit,
                              state.head, reflog) < 0)
@@ -362,7 +363,7 @@ git_pick_summary (git_context *ctx, const struct git_pick *pick,
 /* Let the message be edited: 0, or the status to end with. */
 static int
 git_pick_edit (git_context *ctx, struct git_state *state, const char *author,
-               const char *committer, char **message)
+               const char *committer, char **message, int concluding)
 {
     char path[4096];
     if (git_state_file (ctx, "COMMIT_EDITMSG", path, sizeof path) < 0)
@@ -372,10 +373,12 @@ git_pick_edit (git_context *ctx, struct git_state *state, const char *author,
     fputs (*message, out);
     git_commit_template (ctx, out, state, author, committer, 0, 0);
     fclose (out);
+    if (git_commit_hook (ctx, "prepare-commit-msg", "COMMIT_EDITMSG", "merge", 0)) return 1;
     if (git_edit_file (ctx, path, 0) < 0) {
         fputs ("Please supply the message using either -m or -F option.\n", stderr);
         return 1;
     }
+    if (concluding && git_commit_hook (ctx, "commit-msg", "COMMIT_EDITMSG", NULL, 0)) return 1;
     char *text = git_sequence_read (ctx, "COMMIT_EDITMSG");
     if (!text || !(text = git_message_room (text, strlen (text))))
         return git_fatal ("could not read commit message");
@@ -396,10 +399,36 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
     if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0)
         return git_fatal ("cannot determine the identity to use");
     int edit = pick->edit >= 0 ? pick->edit : pick->reverting && isatty (STDIN_FILENO);
+    /* What a stop left is committed as `git commit` does it. */
+    int concluding = !strncmp (why, "commit", 6);
     if (edit) {
-        int rc = git_pick_edit (ctx, state, author, committer, message);
+        int rc = git_pick_edit (ctx, state, author, committer, message, concluding);
         if (rc) return rc;
         if (!**message && !pick->allow_no_message) {
+            fflush (stdout);
+            fputs ("Aborting commit due to empty commit message.\n", stderr);
+            return 1;
+        }
+    } else if (git_hook_there (ctx, "prepare-commit-msg") ||
+               (concluding && git_hook_there (ctx, "commit-msg"))) {
+        size_t len;
+        if (git_message_put (ctx, "COMMIT_EDITMSG", *message, strlen (*message)) < 0)
+            return GIT_EXIT_FATAL;
+        if (git_commit_hook (ctx, "prepare-commit-msg", "COMMIT_EDITMSG",
+                             concluding ? "merge" : "message", 1)) {
+            if (concluding) return 1;
+            fflush (stdout);
+            fprintf (stderr, "error: 'prepare-commit-msg' hook failed\n");
+            return git_pick_failed (pick);
+        }
+        if (concluding && git_commit_hook (ctx, "commit-msg", "COMMIT_EDITMSG", NULL, 1))
+            return 1;
+        char *text = git_message_get (ctx, "COMMIT_EDITMSG", &len);
+        if (!text) return git_fatal ("could not read commit message");
+        if (concluding) git_message_clean (text, len, 0);
+        free (*message);
+        *message = text;
+        if (!*text && concluding) {
             fflush (stdout);
             fputs ("Aborting commit due to empty commit message.\n", stderr);
             return 1;
@@ -454,6 +483,7 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
         git_remove_state_file (ctx, "MERGE_MSG");
         if (state->have_head) memcpy (before, state->head_tree, 41);
         else git_empty_tree (ctx, before);
+        git_commit_hook (ctx, "post-commit", NULL, NULL, !edit);
         git_pick_summary (ctx, pick, state, commit, title, author, committer,
                           before, tree);
         rc = 0;
@@ -774,6 +804,12 @@ git_pick_conclude (git_context *ctx, struct git_pick *pick)
         int status = git_commit_unmerged (&state);
         git_state_release (&state);
         return status;
+    }
+    if (git_hook_there (ctx, "pre-commit")) {
+        /* It may stage something as well. */
+        git_state_release (&state);
+        if (git_commit_hook (ctx, "pre-commit", NULL, NULL, pick->edit == 0)) return 1;
+        if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     }
     char tree[41], author[GIT_WHO_SIZE];
     char *message = NULL;

@@ -18,10 +18,12 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <locale.h>
+#include <signal.h>
 #include "loadables.h"
 
 /* ---- the bash runtime, stubbed ---------------------------------------------- */
 char *this_command_name = "grep";
+volatile sig_atomic_t terminating_signal;
 void builtin_error (const char *fmt, ...)
 { va_list a; va_start (a, fmt); fprintf (stderr, "%s: ", this_command_name); vfprintf (stderr, fmt, a); fputc ('\n', stderr); va_end (a); }
 void builtin_usage (void) { fputs ("grep: usage: grep [OPTION]... PATTERNS [FILE]...\n", stderr); }

@@ -237,6 +237,13 @@ git_stash_same (const bgit_index_entry *a, const bgit_index_entry *b)
     return a && b ? a->mode == b->mode && !memcmp (a->sha, b->sha, 20) : a == b;
 }
 
+/* Nothing, or a submodule: what becomes of one is no reason to stash. */
+static int
+git_stash_module (const bgit_index_entry *entry)
+{
+    return !entry || entry->mode == 0160000;
+}
+
 /* Put the working tree's side together: what is staged, and over it the files
    named as they stand now, those among them that HEAD has and the index has
    dropped. Returns 1 when any of it differs from HEAD or from what is staged,
@@ -259,7 +266,9 @@ git_stash_gather (git_context *ctx, struct git_state *state,
         int named = git_path_named (known->path, how->paths, how->n_paths);
         bgit_index_entry now = *known;
         int there = held != NULL;
-        if (named && !git_stash_same (was, held)) changed = 1;
+        if (named && !git_stash_same (was, held) &&
+            !(git_stash_module (was) && git_stash_module (held)))
+            changed = 1;
         if (named && !how->staged && known->mode != 0160000) {
             char full[4096];
             struct stat st;
@@ -271,10 +280,7 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                                  "fatal: Unable to process path %s\n", known->path,
                          known->path);
                 there = -1;
-            } else if (gone && held && (held->flags2 & 0x4000)) {
-                /* Left out by a sparse checkout, not deleted. */
-                there = 1;
-            }
+            } else if (gone && held && (held->flags2 & BGIT_SKIP_WORKTREE)) ;   /* as staged */
             else if (!gone && S_ISDIR (st.st_mode)) changed = changed || held;
             else if (gone && held && !was && !(held->flags2 & 0x2000)) {
                 /* What is staged as new and stands nowhere else goes along. */
@@ -290,6 +296,20 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                    put back, but is no reason to stash. */
                 if (held && !(held->flags & 0x8000) &&
                     !(there > 0 && git_stash_same (held, &now))) changed = 1;
+            }
+        }
+        if (named && !how->staged && known->mode == 0160000) {
+            /* A file in the place of a submodule is the user's. It is no reason to
+               stash either, but goes along with what is, for it is taken away. */
+            char full[4096];
+            struct stat st;
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, known->path);
+            if (lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
+                !bgit_worktree_beyond_link (&ctx->repo, known->path)) {
+                now.mode = 0100644;
+                there = git_stash_file (ctx, known->path, &now);
+                if (there < 0)
+                    fprintf (stderr, "fatal: Unable to process path %s\n", known->path);
             }
         }
         rc = there < 0 || (there && git_stash_add (&made->work, &now) < 0) ? -1 : 0;
@@ -754,7 +774,8 @@ git_stash_settle_index (git_context *ctx, struct git_state *state, const char *t
     return rc;
 }
 
-/* Bring a stash back. Returns 0 when all of it is, or a status. */
+/* Bring a stash back. Returns 0 when all of it is, or a status. With QUIET 2
+   nothing is said about conflicts either. */
 static int
 git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int index, int quiet)
 {
@@ -802,7 +823,9 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     bgit_merge_path *paths = NULL;
     size_t n = 0;
     if (status) ;
-    else if (!strcmp (base, entry->commit.tree)) printf ("Already up to date.\n");
+    else if (!strcmp (base, entry->commit.tree)) {
+        if (quiet < 2) printf ("Already up to date.\n");
+    }
     else if (marked) {
         git_stash_complain ("error: Your local changes to the following files would be "
                             "overwritten by merge:");
@@ -820,10 +843,12 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     } else if (git_merge_safe (ctx, &state, paths, n) < 0) status = 1;
     else {
         status = git_merge_report (ctx, stdout, paths, n) != 0;
+        git_merge_brings = 1;
         if (git_merge_apply (ctx, &state, paths, n) < 0) {
             status = GIT_EXIT_FATAL;
             back = 0;
         }
+        git_merge_brings = 0;
     }
     bgit_merge_paths_free (paths, n);
     if (!status && !marked &&

@@ -150,8 +150,9 @@ static volatile sig_atomic_t bssh_forward_stop;
 # define BSSH_CTL_DATA_OUT  10   /* stdout bytes (master -> slave) */
 # define BSSH_CTL_DATA_ERR  11   /* stderr bytes (master -> slave) */
 # define BSSH_CTL_EXIT      12   /* payload: u32 remote exit status */
-# define BSSH_CTL_SFTP_PUT  13   /* payload "MODE_OCTAL REMOTE"; then DATA_IN */
-# define BSSH_CTL_SFTP_GET  14   /* payload REMOTE; master streams DATA_OUT */
+/* 13 and 14 were sftp put and get, served by the master itself */
+# define BSSH_CTL_SUBSYSTEM 15   /* as CTL_EXEC; payload = its name */
+# define BSSH_CTL_OUT_END   16   /* the client takes no more stdout */
 
 # define BSSH_CTL_MAX_PAYLOAD (256u * 1024u)
 # define BSSH_MUX_MAX_CLIENTS 16
@@ -164,7 +165,7 @@ typedef struct {
   int running;                  /* exec/shell request issued on ch */
   char *env[BSSH_MUX_MAX_ENV];  /* pending SendEnv NAME=VALUE pairs */
   int env_n;
-  int starting;                 /* BSSH_CTL_EXEC or _SHELL, not answered yet */
+  int starting;                 /* BSSH_CTL_EXEC, _SUBSYSTEM or _SHELL, not answered yet */
   char *what;                   /* the payload of that request */
   int stage;                    /* how far the start is */
   int gone;                     /* the client left while its channel was being opened */
@@ -283,15 +284,7 @@ static int write_all (int fd, const void *p, size_t n)
   return 0;
 }
 
-static int write_file_blob (const char *path, const blob *b)
-{
-  int fd = open (path, O_WRONLY|O_CREAT|O_TRUNC, 0666);
-  if (fd < 0) { builtin_error ("%s: %s", path, strerror (errno)); return -1; }
-  int rc = write_all (fd, b->p ? b->p : "", b->n);
-  if (close (fd) < 0) rc = -1;
-  if (rc < 0) builtin_error ("write %s: %s", path, strerror (errno));
-  return rc;
-}
+#include "ssh-output.h"
 
 static int connect_tcp (const char *host, const char *port)
 {
@@ -410,22 +403,22 @@ static int read_line_fd (int fd, char *buf, size_t sz)
   return 0;
 }
 
-static int read_exact_blob (int fd, blob *b, size_t want)
+/* The next WANT bytes of FD, to S. */
+static int read_exact_sink (int fd, bssh_sink *s, size_t want)
 {
-  char buf[8192];
+  char buf[16384];
   while (want)
     {
-      size_t chunk = want < sizeof buf ? want : sizeof buf;
-      ssize_t r = read (fd, buf, chunk);
-      if (r < 0 && errno == EINTR) continue;
+      ssize_t r = read (fd, buf, want < sizeof buf ? want : sizeof buf);
+      if (r < 0 && errno == EINTR && !bssh_interrupted ()) continue;
       if (r <= 0) return -1;
-      if (blob_append (b, buf, (size_t) r) < 0) return -1;
+      bssh_sink_give (s, buf, (size_t) r);
       want -= (size_t) r;
     }
   return 0;
 }
 
-static int run_local (const char *cmd, const char *infile, blob *out, blob *err)
+static int run_local (const char *cmd, const char *infile, bssh_sink sinks[2])
 {
   int op[2], ep[2];
   if (pipe (op) < 0 || pipe (ep) < 0) return -1;
@@ -452,22 +445,9 @@ static int run_local (const char *cmd, const char *infile, blob *out, blob *err)
       _exit (127);
     }
   close (op[1]); close (ep[1]);
-  char buf[4096];
-  for (;;)
-    {
-      ssize_t r = read (op[0], buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      if (blob_append (out, buf, (size_t) r) < 0) break;
-    }
-  for (;;)
-    {
-      ssize_t r = read (ep[0], buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      if (blob_append (err, buf, (size_t) r) < 0) break;
-    }
-  close (op[0]); close (ep[0]);
+  bssh_sinks_begin (sinks);
+  if (bssh_sinks_from_pipes (sinks, op[0], ep[0]))
+    kill (pid, SIGTERM);
   int st = 0;
   pid_t w;
   while ((w = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
@@ -477,7 +457,7 @@ static int run_local (const char *cmd, const char *infile, blob *out, blob *err)
   return 127;
 }
 
-static int run_remote (const char *host, const char *port, const char *cmd, const char *infile, blob *out, blob *err)
+static int run_remote (const char *host, const char *port, const char *cmd, const char *infile, bssh_sink sinks[2])
 {
   blob in = {0};
   if (infile && read_file_blob (infile, &in) < 0) return -1;
@@ -504,8 +484,15 @@ static int run_remote (const char *host, const char *port, const char *cmd, cons
       if (sscanf (line, "stdout-len %zu", &outlen) == 1) continue;
       if (sscanf (line, "stderr-len %zu", &errlen) == 1) continue;
     }
-  if (read_exact_blob (fd, out, outlen) < 0 || read_exact_blob (fd, err, errlen) < 0)
-    { builtin_error ("short ssh response"); close (fd); return -1; }
+  struct sigaction before;
+  bssh_sinks_begin (sinks);
+  bssh_no_sigpipe (&before);
+  if (read_exact_sink (fd, &sinks[0], outlen) < 0 || read_exact_sink (fd, &sinks[1], errlen) < 0)
+    {
+      rc = bssh_interrupted () ? BSSH_STOPPED : BSSH_LOST;
+      if (rc == BSSH_LOST) builtin_error ("short ssh response");
+    }
+  sigaction (SIGPIPE, &before, NULL);
   close (fd);
   return rc;
 }
@@ -1099,30 +1086,36 @@ static void bashssh_send_env (ssh_channel channel)
     }
 }
 
-/* Two calls of our own in _libssh/channels.c: handle what has arrived, also
-   after the last data; and has the far end said that it reads no more? */
+/* Calls of our own in _libssh/channels.c: handle what has arrived, also after
+   the last data, or without a channel; and has the far end said that it reads
+   no more? */
 extern int bashos_channel_service (ssh_channel);
+extern void bashos_session_service (ssh_session);
 extern int bashos_channel_is_eow (ssh_channel);
+extern int bashos_channel_send_eow (ssh_channel);
 
 /* The conversation with a command that runs on CHANNEL, up to its end: what
-   IN gives (-1: nothing) goes over, what comes back goes to OUT and ERR, or
-   to this process's own output where these are NULL. Both ways are looked at
-   in turn, as each side may have to be read before it reads on. Closes
-   the channel and returns the status of the command, or -1. */
+   IN gives (-1: nothing) goes over, what comes back goes to SINKS as it
+   comes. Both ways are looked at in turn, as each side may have to be read
+   before it reads on. Closes the channel and returns the status of the
+   command, or one of BSSH_WRONG, _LOST and _STOPPED. */
 static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
-                         blob *out, blob *err)
+                         bssh_sink sinks[2])
 {
   char buf[16384], input[16384];
   size_t held = 0, at = 0;                    /* of INPUT: read, and sent */
   int sending = in >= 0;                      /* there is input still */
   int done[2] = { 0, 0 };                     /* stdout, then stderr */
   int failed = 0;
-  blob *into[2] = { out, err };
+  struct sigaction before;
+  bssh_no_sigpipe (&before);
+  bssh_sinks_begin (sinks);
   if (!sending)
     ssh_channel_send_eof (channel);
   for (;;)
     {
       int moved = 0;
+      if (bssh_interrupted ()) { failed = BSSH_STOPPED; break; }
       libssh_agent_pump (slot);
 
       /* Our input goes over first, as much of it as there is room for. The
@@ -1131,7 +1124,7 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
         {
           struct pollfd reader = { in, POLLIN, 0 };
           int ready = poll (&reader, 1, 0);
-          if (ready < 0 && errno != EINTR) { failed = 1; break; }
+          if (ready < 0 && errno != EINTR) { failed = BSSH_WRONG; break; }
           if (ready > 0)
             {
               ssize_t n = read (in, input, sizeof input);
@@ -1148,7 +1141,7 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
               else if (errno != EINTR)
                 {
                   builtin_error ("read: %s", strerror (errno));
-                  failed = 1;
+                  failed = BSSH_WRONG;
                   break;
                 }
             }
@@ -1167,7 +1160,7 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
             {
               builtin_error ("libssh: write failed: %s",
                              ssh_get_error (slot->session));
-              failed = 1;
+              failed = BSSH_LOST;
               break;
             }
         }
@@ -1187,7 +1180,7 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
             {
               builtin_error ("libssh: poll failed: %s",
                              ssh_get_error (slot->session));
-              failed = 1;
+              failed = BSSH_LOST;
               break;
             }
           while (avail > 0)
@@ -1199,14 +1192,15 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
                 {
                   builtin_error ("libssh: read failed: %s",
                                  ssh_get_error (slot->session));
-                  failed = 1;
+                  failed = BSSH_LOST;
                   break;
                 }
               if (r <= 0) { done[is_err] = 1; break; }
-              if ((into[is_err] ? blob_append (into[is_err], buf, (size_t) r)
-                   : write_all (is_err ? STDERR_FILENO : STDOUT_FILENO, buf,
-                                (size_t) r)) < 0)
-                { failed = 1; break; }
+              /* The far end is told that nobody takes its output; what it
+                 still sends is read and goes nowhere. */
+              if (bssh_sink_give (&sinks[is_err], buf, (size_t) r) < 0 && !is_err)
+                bashos_channel_send_eow (channel);
+              if (bssh_interrupted ()) break;
               moved = 1;
               avail -= r;
             }
@@ -1233,8 +1227,8 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
     }
 
   /* The status comes in its own message, which may still be on its way. */
-  int rc = ssh_channel_get_exit_status (channel);
-  for (int i = 0; i < 300 && rc < 0; i++)
+  int rc = failed ? -1 : ssh_channel_get_exit_status (channel);
+  for (int i = 0; i < 300 && rc < 0 && !failed && !bssh_interrupted (); i++)
     {
       if (slot->agent_channel) libssh_agent_pump (slot);
       ssh_channel_poll_timeout (channel, 10, 0);
@@ -1242,13 +1236,19 @@ static int libssh_relay (libssh_slot *slot, ssh_channel channel, int in,
     }
   ssh_channel_close (channel);
   ssh_channel_free (channel);
-  if (failed) return -1;
+  sigaction (SIGPIPE, &before, NULL);
+  if (failed) return failed;
+  if (rc < 0 && !ssh_is_connected (slot->session))
+    {
+      builtin_error ("libssh: the connection was closed");
+      return BSSH_LOST;
+    }
   if (rc < 0) rc = 255;
   return rc;
 }
 
 static int run_libssh_exec (const ssh_handle *h, const char *cmd,
-                            const char *infile, blob *out, blob *err)
+                            const char *infile, bssh_sink sinks[2])
 {
   libssh_slot *slot = libssh_find_slot (h->id);
   if (!slot)
@@ -1298,17 +1298,14 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
       if (in >= 0) close (in);
       return -1;
     }
-  int rc = libssh_relay (slot, channel, in, out, err);
+  int rc = libssh_relay (slot, channel, in, sinks);
   if (in >= 0) close (in);
   return rc;
 }
 
 /* One command with this process's own input and output on it: what arrives
-   on stdin goes over as it arrives, what comes back is written out at once,
-   and neither side is held in memory. A protocol between two programs needs
-   exactly that — the far end answers what it has been told so far — which is
-   what run_libssh_exec, collecting both sides into blobs before anything is
-   written, cannot do. Returns the remote command's status. */
+   on stdin goes over as it arrives. A protocol between two programs needs
+   exactly that. Returns the status of the command, or less than 0. */
 static int run_libssh_stream (const ssh_handle *h, const char *cmd)
 {
   libssh_slot *slot = libssh_find_slot (h->id);
@@ -1349,7 +1346,11 @@ static int run_libssh_stream (const ssh_handle *h, const char *cmd)
       return -1;
     }
 
-  return libssh_relay (slot, channel, STDIN_FILENO, NULL, NULL);
+  bssh_sink sinks[2] = { { 0 } };
+  if (bssh_sinks_open (sinks, (const char *const[2]) { NULL, NULL }, NULL) < 0)
+    return -1;
+  int rc = libssh_relay (slot, channel, STDIN_FILENO, sinks);
+  return rc >= 0 && (sinks[0].wrong || sinks[1].wrong) ? 1 : rc;
 }
 
 /* F06 item 3 slice 3: interactive shell. SIGWINCH just sets a flag; the relay
@@ -1972,7 +1973,7 @@ static void bssh_forward_cancel_handle (int handle_id)
    Cross-process transport reuse. `ssh master` authenticates one
    ssh_session, forks a detached daemon that owns it and listens on the
    ControlPath AF_UNIX socket, and serves slave requests (exec / PTY shell /
-   sftp put+get) by opening one channel per request on the shared transport
+   sftp) by opening one channel per request on the shared transport
    and fanning client sockets onto channels from a select() loop. Slaves
    speak the BSSH_CTL_* frame protocol defined next to the slot table.
    Everything here is opt-in, libssh/--encrypted only, and fail-closed. */
@@ -1983,7 +1984,7 @@ static int bssh_read_exact (int fd, void *buf, size_t n)
   while (n)
     {
       ssize_t r = read (fd, p, n);
-      if (r < 0 && errno == EINTR) continue;
+      if (r < 0 && errno == EINTR && !bssh_interrupted ()) continue;
       if (r <= 0) return -1;
       p += r; n -= (size_t) r;
     }
@@ -1998,7 +1999,7 @@ static int bssh_ctl_send (int fd, const void *p, size_t n)
   while (n)
     {
       ssize_t w = send (fd, s, n, MSG_NOSIGNAL);
-      if (w < 0 && errno == EINTR) continue;
+      if (w < 0 && errno == EINTR && !bssh_interrupted ()) continue;
       if (w < 0) return -1;
       s += w; n -= (size_t) w;
     }
@@ -2327,7 +2328,7 @@ static int bssh_mux_start (libssh_slot *slot, bssh_mux_client *c)
               return -1;
             }
         }
-      else if (c->starting == BSSH_CTL_EXEC && c->stage <= c->env_n)
+      else if (c->starting != BSSH_CTL_SHELL && c->stage <= c->env_n)
         {
           char *kv = c->env[c->stage - 1], *eq = strchr (kv, '=');
           *eq = '\0';
@@ -2338,6 +2339,13 @@ static int bssh_mux_start (libssh_slot *slot, bssh_mux_client *c)
         {
           if ((rc = ssh_channel_request_exec (c->ch, c->what)) == SSH_ERROR)
             why = "exec request failed";
+          else if (rc == SSH_OK)
+            c->starting = 0;
+        }
+      else if (c->starting == BSSH_CTL_SUBSYSTEM)
+        {
+          if ((rc = ssh_channel_request_subsystem (c->ch, c->what)) == SSH_ERROR)
+            why = "subsystem request failed";
           else if (rc == SSH_OK)
             c->starting = 0;
         }
@@ -2402,7 +2410,9 @@ static int bssh_mux_step (libssh_slot *slot, bssh_mux_client *c)
       ssh_set_blocking (slot->session, 0);
       int rc = ssh_channel_get_exit_status (c->ch);
       ssh_set_blocking (slot->session, 1);
-      if (rc >= 0 || !ssh_channel_is_open (c->ch))
+      if (rc < 0 && !ssh_is_connected (slot->session))
+        c->ended = moved = 1;           /* no status: the client finds that out */
+      else if (rc >= 0 || !ssh_channel_is_open (c->ch))
         {
           uint32_t st = rc < 0 ? 255 : (uint32_t) rc;
           if (bssh_mux_say (c, BSSH_CTL_EXIT, &st, 4) < 0) return -1;
@@ -2418,109 +2428,6 @@ static int bssh_mux_step (libssh_slot *slot, bssh_mux_client *c)
       if (c->ended && bssh_mux_flush (c) < 0) return -1;
     }
   return c->ended && !c->out.n ? -1 : moved;
-}
-
-static void bssh_mux_send_err (int fd, const char *what, const char *detail)
-{
-  char msg[512];
-  snprintf (msg, sizeof msg, "%s%s%s", what,
-            detail && *detail ? ": " : "", detail && *detail ? detail : "");
-  bssh_ctl_write_frame (fd, BSSH_CTL_ERR, msg, (uint32_t) strlen (msg));
-}
-
-/* Master-side SFTP PUT: payload "MODE_OCTAL REMOTE"; the client then streams
-   CTL_DATA_IN frames terminated by a len-0 frame. Serialized (blocking)
-   inside the master — correctness over concurrency for this slice. */
-static void bssh_mux_serve_sftp_put (libssh_slot *slot, bssh_mux_client *c,
-                                     const char *payload)
-{
-#if BASHSSH_HAVE_LIBSSH_SFTP
-  unsigned int mode = 0600;
-  char remote[512];
-  if (sscanf (payload, "%o %511[^\n]", &mode, remote) != 2)
-    { bssh_mux_send_err (c->fd, "sftp put: bad request", NULL); return; }
-  sftp_session sftp = sftp_new (slot->session);
-  if (!sftp || sftp_init (sftp) != SSH_OK)
-    {
-      bssh_mux_send_err (c->fd, "sftp init failed", ssh_get_error (slot->session));
-      if (sftp) sftp_free (sftp);
-      return;
-    }
-  sftp_file rf = sftp_open (sftp, remote, O_WRONLY | O_CREAT | O_TRUNC, mode);
-  if (!rf)
-    {
-      bssh_mux_send_err (c->fd, "sftp put open failed", ssh_get_error (slot->session));
-      sftp_free (sftp);
-      return;
-    }
-  bssh_ctl_write_frame (c->fd, BSSH_CTL_OK, NULL, 0);
-  int rc = 0;
-  for (;;)
-    {
-      unsigned char op; char *pl; uint32_t len;
-      if (bssh_ctl_read_frame (c->fd, &op, &pl, &len) < 0) { rc = 1; break; }
-      if (op != BSSH_CTL_DATA_IN) { free (pl); rc = 1; break; }
-      if (len == 0) { free (pl); break; }
-      char *q = pl;
-      size_t left = len;
-      while (left)
-        {
-          ssize_t w = sftp_write (rf, q, left);
-          if (w < 0) { rc = 1; break; }
-          q += w; left -= (size_t) w;
-        }
-      free (pl);
-      if (rc) break;
-    }
-  if (sftp_close (rf) != SSH_OK && rc == 0) rc = 1;
-  sftp_free (sftp);
-  uint32_t st = (uint32_t) rc;
-  bssh_ctl_write_frame (c->fd, BSSH_CTL_EXIT, &st, 4);
-#else
-  (void) slot; (void) payload;
-  bssh_mux_send_err (c->fd, "sftp: libssh SFTP support is not compiled in", NULL);
-#endif
-}
-
-/* Master-side SFTP GET: payload REMOTE; master streams CTL_DATA_OUT frames
-   and finishes with CTL_EXIT. */
-static void bssh_mux_serve_sftp_get (libssh_slot *slot, bssh_mux_client *c,
-                                     const char *remote)
-{
-#if BASHSSH_HAVE_LIBSSH_SFTP
-  sftp_session sftp = sftp_new (slot->session);
-  if (!sftp || sftp_init (sftp) != SSH_OK)
-    {
-      bssh_mux_send_err (c->fd, "sftp init failed", ssh_get_error (slot->session));
-      if (sftp) sftp_free (sftp);
-      return;
-    }
-  sftp_file rf = sftp_open (sftp, remote, O_RDONLY, 0);
-  if (!rf)
-    {
-      bssh_mux_send_err (c->fd, "sftp get open failed", ssh_get_error (slot->session));
-      sftp_free (sftp);
-      return;
-    }
-  bssh_ctl_write_frame (c->fd, BSSH_CTL_OK, NULL, 0);
-  int rc = 0;
-  char buf[8192];
-  for (;;)
-    {
-      ssize_t r = sftp_read (rf, buf, sizeof buf);
-      if (r < 0) { rc = 1; break; }
-      if (r == 0) break;
-      if (bssh_ctl_write_frame (c->fd, BSSH_CTL_DATA_OUT, buf, (uint32_t) r) < 0)
-        { rc = 1; break; }
-    }
-  sftp_close (rf);
-  sftp_free (sftp);
-  uint32_t st = (uint32_t) rc;
-  bssh_ctl_write_frame (c->fd, BSSH_CTL_EXIT, &st, 4);
-#else
-  (void) slot; (void) remote;
-  bssh_mux_send_err (c->fd, "sftp: libssh SFTP support is not compiled in", NULL);
-#endif
 }
 
 /* Serve one frame from a client. Returns 0 to continue, 1 to terminate the
@@ -2558,6 +2465,7 @@ static int bssh_mux_serve_frame (libssh_slot *slot, bssh_mux_client *c)
         }
       break;
     case BSSH_CTL_EXEC:
+    case BSSH_CTL_SUBSYSTEM:
     case BSSH_CTL_SHELL:
       if (c->running || c->starting || !len)
         { rc = -1; break; }
@@ -2584,15 +2492,9 @@ static int bssh_mux_serve_frame (libssh_slot *slot, bssh_mux_client *c)
       else if (blob_append (&c->in, pl, len) < 0)
         rc = -1;
       break;
-    case BSSH_CTL_SFTP_PUT:
-    case BSSH_CTL_SFTP_GET:
-      if (c->running || !pl)
-        { rc = -1; break; }
-      if (op == BSSH_CTL_SFTP_PUT)
-        bssh_mux_serve_sftp_put (slot, c, pl);
-      else
-        bssh_mux_serve_sftp_get (slot, c, pl);
-      rc = -1;                          /* one-shot exchange; drop the client */
+    case BSSH_CTL_OUT_END:
+      if (c->running && !c->ended)
+        bashos_channel_send_eow (c->ch);
       break;
     default:
       rc = -1;
@@ -2618,14 +2520,17 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
   signal (SIGINT, bssh_master_term);
   signal (SIGHUP, bssh_master_term);
   bssh_master_stop = 0;
-  int had_client = 0, moved = 0;
+  int had_client = 0, moved = 0, broken = 0;
   time_t idle_since = time (NULL);
   while (!bssh_master_stop)
     {
       while (waitpid (-1, NULL, WNOHANG) > 0)
         ;                               /* reap a ProxyJump pump child */
       if (!ssh_is_connected (slot->session))
-        break;
+        {
+          broken = 1;
+          break;
+        }
       fd_set rf, wf;
       FD_ZERO (&rf);
       FD_ZERO (&wf);
@@ -2651,6 +2556,10 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
       int sel = select (maxfd + 1, &rf, &wf, NULL, &tv);
       if (sel < 0 && errno == EINTR) continue;
       if (sel < 0) break;
+      /* Read the connection also when no client does: the rest of the output
+         of one that has gone, a keepalive that wants its answer, or its end. */
+      if (sfd >= 0 && FD_ISSET (sfd, &rf))
+        bashos_session_service (slot->session);
       if (FD_ISSET (lfd, &rf))
         {
           int cfd = accept4 (lfd, NULL, NULL, SOCK_CLOEXEC);
@@ -2703,6 +2612,24 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
     }
   unlink (path);                        /* before teardown: no stale socket */
   close (lfd);
+  /* What had come before the connection broke still goes to its client, who
+     has some time to take it. */
+  for (time_t until = time (NULL) + 10; broken && !bssh_master_stop && time (NULL) < until; )
+    {
+      struct pollfd fds[BSSH_MUX_MAX_CLIENTS];
+      nfds_t n = 0;
+      for (int i = 0; i < BSSH_MUX_MAX_CLIENTS; i++)
+        {
+          bssh_mux_client *c = &cl[i];
+          if (!c->used) continue;
+          int r = c->running ? 1 : -1;
+          while (r > 0) r = bssh_mux_step (slot, c);
+          if (r < 0 || !c->out.n) bssh_mux_drop (c);
+          else fds[n++] = (struct pollfd) { c->fd, POLLOUT, 0 };
+        }
+      if (!n) break;
+      poll (fds, n, 1000);
+    }
   for (int i = 0; i < BSSH_MUX_MAX_CLIENTS; i++)
     bssh_mux_drop (&cl[i]);
   libssh_clear_slot (slot);             /* disconnect + reap jump child */
@@ -2776,12 +2703,18 @@ static int bssh_mux_expect_ok (int fd, const char *what)
 /* Handle one master->slave frame during exec. Returns 0 to continue, 1 when
    CTL_EXIT landed (*rc set), -1 on error. */
 static int bssh_mux_out_frame (unsigned char op, const char *pl, uint32_t len,
-                               blob *out, blob *err, int *rc)
+                               bssh_sink sinks[2], int *rc, int *out_end)
 {
   if (op == BSSH_CTL_DATA_OUT)
-    return (len && blob_append (out, pl, len) < 0) ? -1 : 0;
+    {
+      if (bssh_sink_give (&sinks[0], pl, len) < 0) *out_end = 1;
+      return 0;
+    }
   if (op == BSSH_CTL_DATA_ERR)
-    return (len && blob_append (err, pl, len) < 0) ? -1 : 0;
+    {
+      bssh_sink_give (&sinks[1], pl, len);
+      return 0;
+    }
   if (op == BSSH_CTL_EXIT)
     {
       uint32_t st = 255;
@@ -2798,9 +2731,9 @@ static int bssh_mux_out_frame (unsigned char op, const char *pl, uint32_t len,
 }
 
 /* exec one command through a live master at PATH. Mirrors run_libssh_exec's
-   contract (returns the remote exit status, or -1). */
+   contract. */
 static int bssh_mux_exec (const char *path, const char *cmd,
-                          const char *infile, blob *out, blob *err)
+                          const char *infile, bssh_sink sinks[2])
 {
   int fd = libssh_connect_unix (path);
   if (fd < 0)
@@ -2817,9 +2750,6 @@ static int bssh_mux_exec (const char *path, const char *cmd,
         close (fd);
         return -1;
       }
-  if (bssh_ctl_write_frame (fd, BSSH_CTL_EXEC, cmd, (uint32_t) strlen (cmd)) < 0
-      || bssh_mux_expect_ok (fd, "exec") < 0)
-    { close (fd); return -1; }
   int in_fd = -1;
   if (infile && (in_fd = open (infile, O_RDONLY | O_CLOEXEC)) < 0)
     {
@@ -2827,21 +2757,50 @@ static int bssh_mux_exec (const char *path, const char *cmd,
       close (fd);
       return -1;
     }
-  /* One frame of input is on its way at a time. While the master cannot take
-     it, what it sends is read: it may be waiting for that. */
+  if (bssh_ctl_write_frame (fd, BSSH_CTL_EXEC, cmd, (uint32_t) strlen (cmd)) < 0
+      || bssh_mux_expect_ok (fd, "exec") < 0)
+    {
+      if (in_fd >= 0) close (in_fd);
+      close (fd);
+      return -1;
+    }
+  struct sigaction before;
+  bssh_no_sigpipe (&before);
+  bssh_sinks_begin (sinks);
+  /* One frame is on its way to the master at a time. While it cannot take
+     that, what it sends is read: it may be waiting for that. */
   char frame[6 + 8192];
   size_t held = 0, at = 0;
-  int sending = 1, rc = -1, failed = 0;
+  int input = 1;                        /* there is some still, or its end is to be told */
+  int out_end = 0;                      /* 1: the master is to be told, 2: it is */
+  int rc = -1, failed = 0;
   for (;;)
     {
-      if (sending && at == held)
+      if (at == held && out_end == 1)
+        {
+          memset (frame, 0, 6);
+          frame[0] = BSSH_CTL_OUT_END;
+          held = 6;
+          at = 0;
+          out_end = 2;
+        }
+      int wants = at == held && input;
+      struct pollfd fds[2] = {
+        { fd, (short) (POLLIN | (at < held ? POLLOUT : 0)), 0 },
+        { wants ? in_fd : -1, POLLIN, 0 }
+      };
+      if (bssh_interrupted ()) { failed = BSSH_STOPPED; break; }
+      int ready = poll (fds, 2, wants && in_fd < 0 ? 0 : 1000);
+      if (ready < 0 && errno != EINTR) { failed = BSSH_WRONG; break; }
+      if (ready < 0) continue;
+      if (wants && (in_fd < 0 || fds[1].revents))
         {
           ssize_t n = in_fd < 0 ? 0 : read (in_fd, frame + 6, sizeof frame - 6);
           if (n < 0 && errno == EINTR) continue;
           if (n < 0)
             {
               builtin_error ("read %s: %s", infile, strerror (errno));
-              failed = 1;
+              failed = BSSH_WRONG;
               break;
             }
           uint32_t len = (uint32_t) n;  /* 0 says that this is all */
@@ -2850,43 +2809,39 @@ static int bssh_mux_exec (const char *path, const char *cmd,
           memcpy (frame + 2, &len, 4);
           held = 6 + (size_t) n;
           at = 0;
+          input = n > 0;
         }
-      struct pollfd master = { fd, (short) (POLLIN | (sending ? POLLOUT : 0)), 0 };
-      if (poll (&master, 1, -1) < 0)
-        {
-          if (errno == EINTR) continue;
-          failed = 1;
-          break;
-        }
-      if (sending && master.revents & (POLLOUT | POLLHUP | POLLERR))
+      else if (at < held && fds[0].revents & (POLLOUT | POLLHUP | POLLERR))
         {
           ssize_t w = send (fd, frame + at, held - at, MSG_NOSIGNAL | MSG_DONTWAIT);
           if (w > 0)
-            {
-              at += (size_t) w;
-              if (at == held && held == 6)
-                sending = 0;
-            }
+            at += (size_t) w;
           else if (errno != EINTR && errno != EAGAIN)
-            sending = 0;        /* it is done with us; what it said counts */
+            {                   /* it is done with us; what it said counts */
+              input = 0;
+              held = at = 0;
+              out_end = 2;
+            }
         }
-      if (master.revents & (POLLIN | POLLHUP | POLLERR))
+      if (fds[0].revents & (POLLIN | POLLHUP | POLLERR))
         {
           unsigned char op; char *pl; uint32_t len;
           if (bssh_ctl_read_frame (fd, &op, &pl, &len) < 0)
             {
-              builtin_error ("exec: master connection lost");
-              failed = 1;
+              failed = bssh_interrupted () ? BSSH_STOPPED : BSSH_LOST;
+              if (failed == BSSH_LOST)
+                builtin_error ("exec: master connection lost");
               break;
             }
-          int hr = bssh_mux_out_frame (op, pl, len, out, err, &rc);
+          int hr = bssh_mux_out_frame (op, pl, len, sinks, &rc, &out_end);
           free (pl);
-          if (hr) { failed = hr < 0; break; }
+          if (hr) { failed = hr < 0 ? BSSH_WRONG : 0; break; }
         }
     }
   if (in_fd >= 0) close (in_fd);
   close (fd);
-  return failed ? -1 : rc;
+  sigaction (SIGPIPE, &before, NULL);
+  return failed ? failed : rc;
 }
 
 /* Interactive PTY shell through a live master (run_libssh_shell parity). */
@@ -2989,123 +2944,7 @@ static int bssh_mux_shell (const char *path)
   return rc;
 }
 
-/* SFTP put/get through a live master (libssh_sftp_put/get parity). */
-static int bssh_mux_sftp_put (const char *path, const char *local,
-                              const char *remote, unsigned int mode)
-{
-  int lfd = open (local, O_RDONLY);
-  if (lfd < 0)
-    {
-      builtin_error ("sftp put: %s: %s", local, strerror (errno));
-      return -1;
-    }
-  int fd = libssh_connect_unix (path);
-  if (fd < 0)
-    {
-      builtin_error ("sftp: no ControlMaster at %s: %s", path, strerror (errno));
-      close (lfd);
-      return -1;
-    }
-  char req[600];
-  int n = snprintf (req, sizeof req, "%o %s", mode, remote);
-  if (n < 0 || n >= (int) sizeof req
-      || bssh_ctl_write_frame (fd, BSSH_CTL_SFTP_PUT, req, (uint32_t) n) < 0
-      || bssh_mux_expect_ok (fd, "sftp put") < 0)
-    { close (fd); close (lfd); return -1; }
-  int rc = 0;
-  char buf[8192];
-  for (;;)
-    {
-      ssize_t r = read (lfd, buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r < 0)
-        {
-          builtin_error ("sftp put: read %s: %s", local, strerror (errno));
-          rc = -1;
-          break;
-        }
-      if (r == 0) break;
-      if (bssh_ctl_write_frame (fd, BSSH_CTL_DATA_IN, buf, (uint32_t) r) < 0)
-        { rc = -1; break; }
-    }
-  close (lfd);
-  if (rc == 0 && bssh_ctl_write_frame (fd, BSSH_CTL_DATA_IN, NULL, 0) < 0)
-    rc = -1;
-  if (rc == 0)
-    {
-      unsigned char op; char *pl; uint32_t len;
-      if (bssh_ctl_read_frame (fd, &op, &pl, &len) < 0)
-        rc = -1;
-      else
-        {
-          uint32_t st = 1;
-          if (op == BSSH_CTL_EXIT && len >= 4) memcpy (&st, pl, 4);
-          else if (op == BSSH_CTL_ERR)
-            builtin_error ("master: %s", pl && *pl ? pl : "sftp put failed");
-          rc = (op == BSSH_CTL_EXIT && st == 0) ? 0 : -1;
-          free (pl);
-        }
-    }
-  close (fd);
-  return rc;
-}
-
-static int bssh_mux_sftp_get (const char *path, const char *remote,
-                              const char *local)
-{
-  int fd = libssh_connect_unix (path);
-  if (fd < 0)
-    {
-      builtin_error ("sftp: no ControlMaster at %s: %s", path, strerror (errno));
-      return -1;
-    }
-  if (bssh_ctl_write_frame (fd, BSSH_CTL_SFTP_GET, remote,
-                            (uint32_t) strlen (remote)) < 0
-      || bssh_mux_expect_ok (fd, "sftp get") < 0)
-    { close (fd); return -1; }
-  int lfd = open (local, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-  if (lfd < 0)
-    {
-      builtin_error ("sftp get: %s: %s", local, strerror (errno));
-      close (fd);
-      return -1;
-    }
-  int rc = -1;
-  for (;;)
-    {
-      unsigned char op; char *pl; uint32_t len;
-      if (bssh_ctl_read_frame (fd, &op, &pl, &len) < 0)
-        break;
-      if (op == BSSH_CTL_DATA_OUT)
-        {
-          if (len && write_all (lfd, pl, len) < 0)
-            {
-              builtin_error ("sftp get: write %s: %s", local, strerror (errno));
-              free (pl);
-              break;
-            }
-        }
-      else if (op == BSSH_CTL_EXIT)
-        {
-          uint32_t st = 1;
-          if (len >= 4) memcpy (&st, pl, 4);
-          rc = (st == 0) ? 0 : -1;
-          free (pl);
-          break;
-        }
-      else
-        {
-          if (op == BSSH_CTL_ERR)
-            builtin_error ("master: %s", pl && *pl ? pl : "sftp get failed");
-          free (pl);
-          break;
-        }
-      free (pl);
-    }
-  if (close (lfd) < 0 && rc == 0) rc = -1;
-  close (fd);
-  return rc;
-}
+#include "ssh-master-sftp.h"
 #else
 static int libssh_connect_session (const char *host, const char *port,
                                    const char *user, const char *key,
@@ -3117,9 +2956,9 @@ static int libssh_connect_session (const char *host, const char *port,
 }
 
 static int run_libssh_exec (const ssh_handle *h, const char *cmd,
-                            const char *infile, blob *out, blob *err)
+                            const char *infile, bssh_sink sinks[2])
 {
-  (void) h; (void) cmd; (void) infile; (void) out; (void) err;
+  (void) h; (void) cmd; (void) infile; (void) sinks;
   builtin_error ("libssh transport is not compiled in");
   return -1;
 }
@@ -3190,9 +3029,9 @@ static int bssh_mux_terminate (const char *path)
   return -1;
 }
 static int bssh_mux_exec (const char *path, const char *cmd,
-                          const char *infile, blob *out, blob *err)
+                          const char *infile, bssh_sink sinks[2])
 {
-  (void) path; (void) cmd; (void) infile; (void) out; (void) err;
+  (void) path; (void) cmd; (void) infile; (void) sinks;
   builtin_error ("ControlMaster: libssh transport is not compiled in");
   return -1;
 }
@@ -3218,7 +3057,7 @@ static int bssh_mux_sftp_get (const char *path, const char *remote,
 }
 #endif
 
-static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile, blob *out, blob *err)
+static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile, bssh_sink sinks[2])
 {
   int op[2], ep[2];
   if (pipe (op) < 0 || pipe (ep) < 0)
@@ -3287,22 +3126,9 @@ static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile
       _exit (src);
     }
   close (op[1]); close (ep[1]);
-  char buf[4096];
-  for (;;)
-    {
-      ssize_t r = read (op[0], buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      if (blob_append (out, buf, (size_t) r) < 0) break;
-    }
-  for (;;)
-    {
-      ssize_t r = read (ep[0], buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      if (blob_append (err, buf, (size_t) r) < 0) break;
-    }
-  close (op[0]); close (ep[0]);
+  bssh_sinks_begin (sinks);
+  if (bssh_sinks_from_pipes (sinks, op[0], ep[0]))
+    kill (pid, SIGTERM);
   int st = 0;
   while (bos_waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
   bssh_child_guard_parent_end (&guard);
@@ -4580,63 +4406,69 @@ static int exec_cmd (WORD_LIST *args)
   if (!cmd || (!h && !ctl_path))
     { builtin_error ("exec [-S CTLPATH] HANDLE CMD [-i IN] [-o OUT] [-e ERR] [-V OUT] [-V ERR] [-V RC] [--setenv NAME=VALUE]"); return EX_USAGE; }
 
-  blob out = {0}, err = {0};
+  bssh_sink sinks[2] = { { .gather = ovar != NULL }, { .gather = evar != NULL } };
   int rc;
   int routed = 0;
+  int live = 0;
+  char xp[256];
+  ssh_handle sh;
   if (ctl_path && cm_mode != 0)
     {
       /* F06 ControlMaster: route this exec through a live master. yes (or no
          HANDLE to fall back to) requires the master; auto with a HANDLE
          falls through to the handle when the socket is not live. */
-      char xp[256];
       if (bssh_controlpath_expand (ctl_path, NULL, NULL, NULL, xp, sizeof xp) < 0)
         {
           builtin_error ("exec: bad ControlPath %s (host-dependent %% tokens resolve on connect/master only)", ctl_path);
           return EXECUTION_FAILURE;
         }
-      int live = bssh_mux_live (xp);
+      live = bssh_mux_live (xp);
       if (!live && (cm_mode == 1 || !h))
         {
           builtin_error ("exec: no live ControlMaster at %s", xp);
           return EXECUTION_FAILURE;
         }
-      if (live)
-        {
-          rc = bssh_mux_exec (xp, cmd, ifile, &out, &err);
-          routed = 1;
-        }
+      routed = live;
     }
-  if (!routed)
-    {
-      ssh_handle sh;
-      if (parse_handle (h, &sh) < 0)
-        { builtin_error ("exec: bad handle: %s", h); return EX_USAGE; }
-      if (sh.mux)
-        rc = bssh_mux_exec (sh.host, cmd, ifile, &out, &err);
-      else if (sh.libssh)
-        rc = run_libssh_exec (&sh, cmd, ifile, &out, &err);
-      else if (sh.openssh)
-        rc = run_openssh (&sh, cmd, ifile, &out, &err);
-      else if ((!strcmp (sh.host, "localhost") || !strcmp (sh.host, "127.0.0.1")) && !strcmp (sh.port, "0"))
-        rc = run_local (cmd, ifile, &out, &err);
-      else
-        rc = run_remote (sh.host, sh.port, cmd, ifile, &out, &err);
-    }
-  if (rc < 0) { free (out.p); free (err.p); return EXECUTION_FAILURE; }
+  if (!routed && parse_handle (h, &sh) < 0)
+    { builtin_error ("exec: bad handle: %s", h); return EX_USAGE; }
 
-  if (ofile && write_file_blob (ofile, &out) < 0) rc = 1;
-  if (efile && write_file_blob (efile, &err) < 0) rc = 1;
-  if (ovar) builtin_bind_variable ((char *) ovar, out.p ? out.p : "", 0);
-  if (evar) builtin_bind_variable ((char *) evar, err.p ? err.p : "", 0);
-  if (rvar)
+  int standard[3];
+  bssh_hold_standard (standard);
+  if (bssh_sinks_open (sinks, (const char *const[2]) { ofile, efile }, ifile) < 0)
+    rc = BSSH_WRONG;
+  else if (routed)
+    rc = bssh_mux_exec (xp, cmd, ifile, sinks);
+  else if (sh.mux)
+    rc = bssh_mux_exec (sh.host, cmd, ifile, sinks);
+  else if (sh.libssh)
+    rc = run_libssh_exec (&sh, cmd, ifile, sinks);
+  else if (sh.openssh)
+    rc = run_openssh (&sh, cmd, ifile, sinks);
+  else if ((!strcmp (sh.host, "localhost") || !strcmp (sh.host, "127.0.0.1")) && !strcmp (sh.port, "0"))
+    rc = run_local (cmd, ifile, sinks);
+  else
+    rc = run_remote (sh.host, sh.port, cmd, ifile, sinks);
+
+  /* A connection that breaks gives what had come, and 255. */
+  int lost = rc == BSSH_LOST, stopped = rc == BSSH_STOPPED;
+  if (lost) rc = 255;
+  if (bssh_sinks_end (sinks, rc >= 0) && rc >= 0 && !lost) rc = 1;
+  bssh_free_standard (standard);
+  if (rc >= 0)
+    {
+      if (ovar) builtin_bind_variable ((char *) ovar, sinks[0].all.p ? sinks[0].all.p : "", 0);
+      if (evar) builtin_bind_variable ((char *) evar, sinks[1].all.p ? sinks[1].all.p : "", 0);
+    }
+  if (rc >= 0 && rvar)
     {
       char rbuf[32];
       snprintf (rbuf, sizeof rbuf, "%d", rc);
       builtin_bind_variable ((char *) rvar, rbuf, 0);
     }
-  if (!ofile && !ovar && out.n) fwrite (out.p, 1, out.n, stdout);
-  if (!efile && !evar && err.n) fwrite (err.p, 1, err.n, stderr);
-  free (out.p); free (err.p);
+  free (sinks[0].all.p); free (sinks[1].all.p);
+  if (lost) return 255;
+  if (stopped) return 128 + SIGINT;
   return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
@@ -4702,9 +4534,14 @@ static int run_cmd (WORD_LIST *args)
       host = at + 1;
     }
 
+  int standard[3];
+  bssh_hold_standard (standard);
   int id = libssh_connect_session (host, port, user, key, forward_agent, jump);
   if (id < 0)
-    return 255;                               /* SSH connection failure */
+    {
+      bssh_free_standard (standard);
+      return 255;                             /* SSH connection failure */
+    }
   ssh_handle sh;
   memset (&sh, 0, sizeof sh);
   sh.libssh = 1;
@@ -4721,6 +4558,7 @@ static int run_cmd (WORD_LIST *args)
       }
   }
 #endif
+  bssh_free_standard (standard);
   return rc < 0 ? 255 : rc;                 /* SSH transport failure */
 }
 
