@@ -1204,7 +1204,7 @@ sf_target_there (struct sf_conn *c, const struct sf_buf *handle, const char *pat
     if (id != r.id)
         sf_die ("Unexpected reply %u", id);
     if (answer == SF_DATA || (answer == SF_STATUS && sf_get_number (&b, 4) == SF_EOF)) {
-        side.has_size = 1;
+        side.has_size = CE_AT_LEAST;
         side.size = at + (answer == SF_DATA);
     }
     free (b.p);
@@ -1257,8 +1257,7 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
     uint64_t begin = from;
     enum ce_end last;
     sf_target = had ? local : NULL;
-    for (int round = 0;; round++) {
-        uint64_t before = begin;
+    for (struct ce_run run = { 0 };;) {
         status = sf_stream (c, &handle, begin, size, &s, &end);
         begin = end;
         int whole = !(status || s.error || sf_interrupted);
@@ -1269,7 +1268,7 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
             last = whole ? CE_KEEP : CE_CUT;
         else {
             there = sf_side_there (c, SF_FSTAT, handle.p, handle.n);
-            last = ce_decide (whole, end, round, end > before, &here, &there);
+            last = ce_decide (whole, end, &run, &here, &there);
         }
         if (last != CE_MORE)
             break;
@@ -1278,9 +1277,11 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
         sf_mixed ();
     sf_target = NULL;
     sf_bar_stop ();
-    int bad = 0;
-    if (last == CE_CUT && ftruncate (s.fd, end) < 0)
+    int bad = last == CE_MIXED;
+    if (last == CE_CUT && ftruncate (s.fd, end) < 0) {
         sf_say ("local ftruncate \"%s\": %s", local, strerror (errno));
+        bad = 1;
+    }
     if (status) {
         sf_say ("read remote \"%s\" : %s", remote, sf_error (status));
         bad = 1;
@@ -1388,8 +1389,7 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
     enum ce_end last;
     sf_target = had ? remote : NULL;
     sf_bar_start (local, at, st.st_size);
-    for (int round = 0;; round++) {
-        uint64_t before = at;
+    for (struct ce_run run = { 0 };;) {
         for (; !status && !sf_interrupted; n = pread (fd, data, c->write_size, at)) {
             if (n < 0 && errno == EINTR)
                 continue;
@@ -1415,7 +1415,7 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         last = CE_KEEP;
         if (had > at || (had && (status || error || sf_interrupted))) {
             struct ce_side there = sf_target_there (c, &handle, remote, sure), here = sf_side_here (fd);
-            last = ce_decide (!(status || error || sf_interrupted), sure, round, at > before, &there, &here);
+            last = ce_decide (!(status || error || sf_interrupted), sure, &run, &there, &here);
         }
         if (last != CE_MORE)
             break;
@@ -1423,7 +1423,7 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
     }
     sf_bar_stop ();
     free (data);
-    int bad = sf_interrupted;
+    int bad = sf_interrupted || last == CE_MIXED;
     if (error) {
         sf_say ("read local \"%s\": %s", local, strerror (error));
         bad = 1;

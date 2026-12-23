@@ -272,9 +272,8 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
       open_there = 1;
       had = !had && !(there.has_size && !there.size);
     }
-  for (int round = 0; open_there; round++)
+  for (struct ce_run run = { 0 }; open_there;)
     {
-      uint64_t before = at;
       int end = 0, stopped = 0;
       while (rc == 0 && (!end || waiting))
         {
@@ -282,7 +281,7 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
             end = stopped = 1;          /* the answers under way still come */
           else if (!end && waiting < MS_AT_ONCE)
             {
-              if (round || at) r = read (lfd, buf, sizeof buf);
+              if (run.rounds || at) r = read (lfd, buf, sizeof buf);
               if (r < 0 && errno == EINTR) continue;
               if (r < 0)
                 rc = ms_fail (&t, local, strerror (errno));
@@ -313,12 +312,12 @@ static int bssh_mux_sftp_put (const char *path, const char *local,
       if (!had) break;
       ms_look (&t, MS_FSTAT, remote, &there);
       struct ce_side here = bssh_side_here (lfd);
-      last = ce_decide (rc == 0, sure, round, at > before, &there, &here);
+      last = ce_decide (rc == 0, sure, &run, &there, &here);
       if (last != CE_MORE) break;
     }
   if (last == CE_CUT && ms_cut (&t, remote, sure) < 0)
     rc = -1, last = CE_MIXED;
-  if (last == CE_MIXED) bssh_copy_mixed (t.what, remote);
+  if (last == CE_MIXED) bssh_copy_mixed (t.what, remote), rc = -1;
   if (rc == 0) rc = ms_close (&t, remote);
   ms_end (&t);
   close (lfd);
@@ -350,9 +349,8 @@ static int bssh_mux_sftp_get (const char *path, const char *remote,
   int end = 0, type;
   enum ce_end last = CE_KEEP;
   int rc = ms_begin (&t, path) < 0 || ms_open (&t, remote, MS_FOR_READ, 0) < 0 ? -1 : 0;
-  for (int round = 0; rc == 0; round++)
+  for (struct ce_run run = { 0 }; rc == 0;)
     {
-      uint64_t before = to.n;
       while (rc == 0 && (!end || asked))
         {
           ms_piece *head = &q[first % MS_AT_ONCE], *one = NULL;
@@ -420,13 +418,13 @@ static int bssh_mux_sftp_get (const char *path, const char *remote,
       if (!to.had) break;
       struct ce_side here = bssh_side_here (to.fd), there;
       ms_look (&t, MS_FSTAT, remote, &there);
-      last = ce_decide (rc == 0, to.n, round, to.n > before, &here, &there);
+      last = ce_decide (rc == 0, to.n, &run, &here, &there);
       if (last != CE_MORE) break;
       at = to.n;
       end = 0;
     }
   for (int i = 0; i < MS_AT_ONCE; i++) free (q[i].p);
-  if (last == CE_MIXED) bssh_copy_mixed (t.what, local);
+  if (last == CE_MIXED) bssh_copy_mixed (t.what, local), rc = -1;
   if (rc == 0) rc = ms_close (&t, remote);
   if (bssh_target_end (&to, last) < 0 && rc == 0)
     rc = ms_fail (&t, local, strerror (errno));

@@ -734,8 +734,7 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
     if (size)
         sf_bar_start (source, 0, size);
     sf_target = had ? target : NULL;
-    for (int round = 0;; round++) {
-        uint64_t before = begin;
+    for (struct ce_run run = { 0 };;) {
         status = sf_stream (from, &handle, begin, size, &s, &end);
         begin = end;
         if (!status && !sf_interrupted)
@@ -750,7 +749,7 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         else if (s.status)              /* not known what is written of the last ones */
             last = CE_MIXED;
         else
-            last = ce_decide (whole, end, round, end > before, &there, &here);
+            last = ce_decide (whole, end, &run, &there, &here);
         if (last != CE_MORE)
             break;
     }
@@ -758,7 +757,7 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         sf_mixed ();
     sf_target = NULL;
     sf_bar_stop ();
-    int bad = 0;
+    int bad = last == CE_MIXED;
     if (status) {
         sf_say ("read origin \"%s\": %s", source, sf_error (status));
         bad = 1;

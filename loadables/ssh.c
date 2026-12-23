@@ -1525,13 +1525,12 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
   uint64_t at = 0;
   int rc = 0;
   enum ce_end last = CE_KEEP;
-  for (int round = 0;; round++)
+  for (struct ce_run run = { 0 };;)
     {
-      uint64_t before = at;
       while (rc == 0)
         {
           if (bssh_copy_stopped ()) { rc = -1; break; }
-          if (round || at) r = read (lfd, buf, sizeof buf);
+          if (run.rounds || at) r = read (lfd, buf, sizeof buf);
           if (r < 0 && errno == EINTR) continue;
           if (r < 0)
             {
@@ -1557,7 +1556,7 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
       if (!had) break;
       there = bssh_side_there (sftp_fstat (rf));
       struct ce_side here = bssh_side_here (lfd);
-      last = ce_decide (rc == 0, at, round, at > before, &there, &here);
+      last = ce_decide (rc == 0, at, &run, &there, &here);
       if (last != CE_MORE) break;
     }
   if (last == CE_CUT)
@@ -1570,7 +1569,7 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
           last = CE_MIXED;
         }
     }
-  if (last == CE_MIXED) bssh_copy_mixed ("sftp put", remote);
+  if (last == CE_MIXED) bssh_copy_mixed ("sftp put", remote), rc = -1;
   if (sftp_close (rf) != SSH_OK && rc == 0)
     {
       builtin_error ("sftp put: close %s: %s", remote, ssh_get_error (slot->session));
@@ -1619,9 +1618,8 @@ static int libssh_sftp_get (const ssh_handle *h, const char *remote,
   char buf[8192];
   int rc = 0;
   enum ce_end last = CE_KEEP;
-  for (int round = 0;; round++)
+  for (struct ce_run run = { 0 };;)
     {
-      uint64_t before = to.n;
       while (rc == 0)
         {
           if (bssh_copy_stopped ()) { rc = -1; break; }
@@ -1642,11 +1640,11 @@ static int libssh_sftp_get (const ssh_handle *h, const char *remote,
         }
       if (!to.had) break;
       struct ce_side here = bssh_side_here (to.fd), there = bssh_side_there (sftp_fstat (rf));
-      last = ce_decide (rc == 0, to.n, round, to.n > before, &here, &there);
+      last = ce_decide (rc == 0, to.n, &run, &here, &there);
       if (last != CE_MORE) break;
       sftp_seek64 (rf, to.n);   /* or the end that was seen stays the end */
     }
-  if (last == CE_MIXED) bssh_copy_mixed ("sftp get", local);
+  if (last == CE_MIXED) bssh_copy_mixed ("sftp get", local), rc = -1;
   if (bssh_target_end (&to, last) < 0 && rc == 0)
     {
       builtin_error ("sftp get: close %s: %s", local, strerror (errno));
