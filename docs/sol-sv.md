@@ -40,10 +40,19 @@ GNU tail in the same shell. Timestamp capture cases are self measurements, with
 no external supervisor ratio. `--framing-before OLD --framing-after NEW` selects
 the isolated production framing comparison and copy control instead.
 
-Rotation preserves the existing contract: size is checked when opening a log
-for a service instance, readiness probe or finish hook, rather than continuously
-while an instance writes. Long records can therefore exceed the configured
-threshold. Timestamping adds one UTC prefix per LF-delimited record, preserves
+Size is checked when a service instance starts and all the time while it runs.
+A timestamped log is written by the supervisor, which turns it over at the end of
+a line (or in the middle of one when the file has twice the size). Without
+timestamps the service itself holds the file open: the supervisor copies the
+whole blocks at its beginning to `NAME.1` and takes them out of the file with
+`FALLOC_FL_COLLAPSE_RANGE`, so nothing is lost while the service goes on adding
+to the end; `NAME.1` may end within a line that goes on in the log. Where the
+file system cannot do that (tmpfs), the rest is copied too and the file is
+emptied; a line written in the instant between the two would be missing. A
+readiness check, a notice and the finish hook only add to the log. What a service
+with `# restart: never` leaves in the background has no supervisor, so its log is
+not turned over. Files can exceed the threshold by what is written between two
+looks, ten a second. Timestamping adds one UTC prefix per LF-delimited record, preserves
 NULs and arbitrary payload bytes, and adds no terminating newline. A new service
 instance begins a fresh timestamped record.
 

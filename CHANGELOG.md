@@ -51,6 +51,8 @@ All notable changes to bash-os are recorded here. Versions follow
   a failure they are ended as well. `^C` at the prompt no longer reaches the supervisors that were started there.
 - After one failed write to a log with timestamps (a disk that is full for a moment) `sv` logged nothing more, and did not restart the service
   when it ended. It tries again with the next output, says in the log how much is missing, and restarts the service as always.
+- `sv` turned a log over only when a service started: that of a service that runs for long grew without limit. It is turned over while the service
+  runs as well. A readiness check, a notice or the finish script no longer renames the log under a service that is writing to it.
 
 ## 0.1.8 — 2026-12-23
 

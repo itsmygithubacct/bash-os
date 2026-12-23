@@ -468,6 +468,29 @@ sv log fixture > /dev/null''')
             f.run('down','fulllog')
             f.wait(lambda: not f.text('fulllog','super-pid'), 'fulllog stop')
             print('log: goes on after a failed write, with a note, and the service is restarted',flush=True)
+            # The log of a running service is turned over, and no line gets lost or comes twice.
+            (f.root/'lines.py').write_text("import os,sys,time\nfor k in range(300):\n"
+                " os.write(1,b''.join(b'%06d %s\\n'%(k*20+i,b'x'*90) for i in range(20)))\n time.sleep(.005)\n"
+                "open(os.environ['SV_TEST_ROOT']+'/'+sys.argv[1]+'.done','w').close()\ntime.sleep(60)\n")
+            for name, config in [('turned','s50000\nn16\n'),('turnedt','s50000\nn16\nt\n')]:
+                f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/lines.py" '+name, '# restart: never\n', config)
+                f.up(name)
+            for name in ('turned','turnedt'):
+                f.wait(lambda: (f.root/(name+'.done')).exists(), 'lines of '+name)
+                time.sleep(.3)
+                main=f.root/'logs'/name
+                assert main.stat().st_size < 100000, (name, main.stat().st_size)
+                f.run('down',name)
+                f.wait(lambda: not f.text(name,'super-pid'), 'stop '+name)
+                parts=[Path(str(main)+'.'+str(n)) for n in range(16,0,-1)]+[main]
+                parts=[x for x in parts if x.exists()]
+                data=b''.join(x.read_bytes() for x in parts)
+                if name == 'turnedt':
+                    data=unframe(data)
+                assert len(parts) > 3, (name, parts)
+                assert data == b''.join(b'%06d %s\n'%(k,b'x'*90) for k in range(6000)), (name, len(data))
+                assert not list((f.root/'logs').glob(name+'.turn-*'))
+            print('rotation: while the service runs, every line once and in order',flush=True)
             for value, good in [('1min 30s',True),('infinity',True),('500ms',True),('soon',False),('5 miles',False),('',False)]:
                 f.service('value', 'exit 0', '# restart: never\n# stop-timeout: '+value+'\n')
                 f.run('up','value')
