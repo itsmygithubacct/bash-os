@@ -280,6 +280,14 @@ def carriage_returns(folder):
     assert b'\r' not in sent and b'In-Reply-To: <1@x>\n' in sent and '\x1b' not in r.stdout, (sent, r)
 
 
+def piped_letter(folder):
+    # The last letter that went to a command is the current one afterwards.
+    box = folder / 'box'
+    box.write_text(''.join(letter(i) for i in range(1, 5)))
+    r = run(folder, ['1', '| 2 3 cat', 'd', 'q'], '-f', 'box')
+    assert r.returncode == 0 and ids(box) == ['1', '2', '4'], (r, ids(box))
+
+
 def nothing_lost(folder, seed):
     """Sessions of random commands: every message that was not deleted is in the mailbox or in mbox."""
     rnd = random.Random(seed)
@@ -307,7 +315,7 @@ def nothing_lost(folder, seed):
 def main():
     tests = {f.__name__: f for f in (prompt, pager, new_mail, changed, no_mbox, locked, links, odd, interrupt_before_writing,
                                     foreign_names, private_mbox, rest_of_a_letter, read_only, mbox_first_looks, mbox_kinds,
-                                    carriage_returns)}
+                                    carriage_returns, piped_letter)}
     tests.update({f'nothing_lost {s}': lambda d, s=s: nothing_lost(d, s) for s in range(4)})
     bad = 0
     with tempfile.TemporaryDirectory() as top, ThreadPoolExecutor(4) as pool:

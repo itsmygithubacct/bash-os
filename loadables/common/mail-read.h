@@ -1478,6 +1478,7 @@ mr_pipe (char *args)
     for (size_t i = 0; i < l.n; i++) {
         mr_message *m = &mr.m[l.v[i] - 1];
         m->flags |= M_READ | M_TOUCHED;
+        mr.dot = l.v[i];
         mr_put (f, m, NULL, NULL, NULL, -1, 0);
     }
     fflush (f);
