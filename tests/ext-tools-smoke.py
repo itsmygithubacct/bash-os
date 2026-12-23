@@ -14,6 +14,7 @@ import difflib
 import os
 import random
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -81,7 +82,7 @@ MADE = [
     "20M", "20M -t ext4", "20M -t ext3 -v", "200k -t ext2", "300M -t ext4", "600M -t ext4 -v", "3G -t ext4", "100M -t ext4 -O bigalloc", "100M -t ext4 -O ^flex_bg -E stride=16,stripe_width=64",
     "100M -t ext4 -O meta_bg,^resize_inode", "100M -t ext4 -O sparse_super2 -G 4", "20M -t ext4 -O ^metadata_csum,uninit_bg", "20M -t ext4 -O casefold,encrypt,inline_data", "100M -t ext4 -b 2048 -I 128",
     "8200k -t ext4", "1M -t ext4", "600M -t ext4 -i 1024", "100M -g 256", "20M -t ext4 -o hurd", "20M -t ext4 -O quota,project", "20M -t ext4 -E desc_size=128,resize=30000", "20M -O journal_dev",
-    "20M -t ext4 -d ../images/tree", "20M -t ext2 -d ../images/tree", "60M -t ext4 -b 4096 -O ^64bit -d ../images/tree", "1M -t ext4 -d ../images/tree", "20M -d nosuch", "20M -t ext4 -E lazy_itable_init=0", "3M -cc",
+    "20M -t ext4 -d ../images/tree", "20M -t ext2 -d ../images/tree", "60M -t ext4 -b 4096 -O ^64bit -d ../images/tree", "1M -t ext4 -d ../images/tree", "20M -q -d nosuch", "20M -t ext4 -E lazy_itable_init=0", "3M -cc",
     "20M -t ext4 -l skip", "20M -t ext4 -J size=2,location=9000 -m 0.5 -L name -M /mnt -e panic", "20M -t ext4 -E root_owner=70000:6,root_perms=1770,test_fs", "20M -T news", "600M -T largefile4 -t ext4",
     "20M -n -t ext4", "20M -q", "0", "20", "20M -b 3", "20M -O nosuch", "20M -E nosuch,stride=x", "20M -J nosuch", "20M -t nosuch", "20M -T nosuch", "20M -O bigalloc", "20M -I 100", "20M -N 99999999", "20M -Z", "20M x",
     "20M -O meta_bg,resize_inode -t ext4", "20M -J size=30 -t ext4", "20M -L a_name_that_is_too_long", "20M -U nosuch", "20M -b 8192", "20M -b 8192 -F", "20M -O ^extents -t ext4",
@@ -95,6 +96,39 @@ for program, lines in (("mke2fs", MADE), ("mkfs.ext2", MADE[:1] + ["20M -t ext4"
             options.remove("-E")
         uuid = [] if "-U" in options else ["-U", UUID]
         STEPS[program].append([program, *uuid, "-E", ",".join(filter(None, (extra, "hash_seed=" + UUID))), *options, f"made{number}", size])
+
+
+# On a terminal mke2fs asks before it overwrites something: the answer, and the words.
+NAMED = ["mke2fs", "-U", UUID, "-E", "hash_seed=" + UUID]
+STEPS["terminal"] = [[answer, *NAMED, *line.split()] for answer, line in (
+    ("n", "e4"), ("\x04", "e3"), ("n", "-q e2"), ("n", "-n big"), ("n", "-S narrow"), ("n", "table"), ("n", "quota 8M"), ("n", "-t ext4 -O journal_dev two"),
+    ("n", "journal"), ("n", "-I 77 e4"), ("n", "-U nosuch names"), ("y", "-t ext4 e4"), ("yes", "-q e3"), ("y", "table"), ("n", "-F e2"), ("n", "empty"))]
+
+
+def on_terminal(answer, command, folder):
+    """Run COMMAND on a terminal of its own, with ANSWER to every question."""
+    terminal, theirs = os.openpty()
+    child = subprocess.Popen(command, cwd=folder, env=ENV, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
+    os.close(theirs)
+    out, asked, end = b"", 0, time.monotonic() + 60
+    while time.monotonic() < end:
+        if not select.select([terminal], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(terminal, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        out += data
+        if out.count(b"(y,N)") > asked:
+            asked += 1
+            os.write(terminal, answer.encode() + (b"" if answer == "\x04" else b"\n"))
+    else:
+        child.kill()
+    status = child.wait()
+    os.close(terminal)
+    return status, out.decode("latin-1").replace("\r\n", "\n")
 
 
 def plant(tree):
@@ -152,6 +186,11 @@ def prepare(folder):
     (folder / "short").write_bytes((folder / "e2").read_bytes()[:20 * 1024])
     (folder / "skip").write_text("4096\n4098\n")
     (folder / "small").write_text("text")
+    with open(folder / "table", "wb") as file:      # a partition from sector 63 on
+        file.write(bytes(446) + b"\0\1\1\0\x83\xfe\x3f\0" + (63).to_bytes(4, "little") + (8000).to_bytes(4, "little") + bytes(48) + b"\x55\xaa")
+        file.truncate(4 << 20)
+    with open(folder / "empty", "wb") as file:
+        file.truncate(4 << 20)
     plant(folder / "tree")
     chance = random.Random(3)
     for number in range(24):
@@ -188,7 +227,12 @@ def content(path):
 def run(folder, binary, side, name):
     report = []
     for step in STEPS[name]:
+        answer, step = (step[0], step[1:]) if name == "terminal" else (None, step)
         command = step if side == "ref" else [str(binary), "--norc", "--noprofile", "-c", 'BASHOS_SHIM_COMMAND=$0=$0; "$0" "$@"', *step]
+        if answer:
+            status, text = on_terminal(answer, command, folder)
+            report.append(f"## {answer!r} {' '.join(step)}\nstatus {status}\n" + text)
+            continue
         result = subprocess.run(["timeout", "-k", "2", "60", *command], cwd=folder, env=ENV, stdin=subprocess.DEVNULL, capture_output=True)
         if step[0].startswith("mk") and result.returncode:
             for made in folder.glob("made*"):

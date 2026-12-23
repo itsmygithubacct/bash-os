@@ -236,10 +236,14 @@ static struct
 } mk;
 
 /* What was said so far must not be lost. */
+static int mk_no_orphans;               /* orphan_file was asked for, but there is no journal */
+static int mk_type_orphans;             /* the type has it by itself */
+
 static void __attribute__ ((noreturn))
 mk_exit (int status)
 {
     fflush (stdout);
+    fflush (stderr);
     _exit (status);
 }
 
@@ -1105,6 +1109,113 @@ mk_check_device (const char *name)
     mk_exit (1);
 }
 
+/* Zeros where other programs leave their marks: in the first blocks, and in the
+   last 64 KiB, where a GPT has its copy. Otherwise the old name of a filesystem
+   or a partition table would still be found beside the new filesystem. */
+static void
+mk_wipe (int fd, uint64_t from, uint64_t size)
+{
+    uint64_t start = mk.bs > 4096 ? mk.bs : 4096, end = 65536;
+    unsigned char *none = xf_alloc (end);
+    int r;
+
+    start = start < size ? start : size;
+    end = end < size ? end : size;
+    r = xf_pwrite (fd, none, start, from);
+    if (r == 0)
+        r = xf_pwrite (fd, none, end, from + size - end);
+    free (none);
+    if (r)
+        mk_die ("%s while clearing the old contents", strerror (r));
+}
+
+/* The number of the system that -o names; -1 when it is unknown. */
+static int
+mk_os (void)
+{
+    static const char *const systems[] = { "Linux", "GNU/Hurd", " ", "FreeBSD", "Lites", NULL };
+
+    if (mk.os == NULL)
+        return 0;
+    for (int i = 0; systems[i]; i++)
+        if (strcasecmp (mk.os, systems[i]) == 0)
+            return i;
+    if (isdigit ((unsigned char) *mk.os))
+        return atoi (mk.os);
+    return strcasecmp (mk.os, "hurd") == 0 || strcasecmp (mk.os, "GNU") == 0 ? 1 : -1;
+}
+
+/* Whether -d names a directory. */
+static int
+mk_source (void)
+{
+    struct stat st;
+
+    if (stat (mk.from, &st) < 0)
+    {
+        int error = errno;
+
+        fprintf (stderr, "populate_fs2: %s while calling stat\n%s: %s while populating file system\n", strerror (error), mk_program, strerror (error));
+        return -1;
+    }
+    if (!S_ISDIR (st.st_mode))
+    {
+        fprintf (stderr, "%s: only directories can be copied, no archives\n", mk_program);
+        return -1;
+    }
+    return 0;
+}
+
+/* What cannot be done, or is written wrong, is refused before the old contents
+   are gone. */
+static void
+mk_refuse (void)
+{
+    unsigned char uuid[16];
+    struct stat st;
+
+    if (mk.uuid && strcasecmp (mk.uuid, "random") && strcasecmp (mk.uuid, "time") && strcasecmp (mk.uuid, "null")
+        && strcasecmp (mk.uuid, "clear") && mk_parse_uuid (mk.uuid, uuid) < 0)
+    {
+        fflush (stdout);
+        fprintf (stderr, "%s: could not parse UUID: %s\n\n", mk_device, mk.uuid);
+        mk_exit (1);
+    }
+    if (mk.os && mk_os () < 0)
+        mk_die ("unknown os - %s", mk.os);
+    if (mk_dry || mk_incompat & FI_JOURNAL_DEV)
+        return;
+    if (mk_no_orphans)
+        mk_die ("cannot set orphan_file feature without a journal.");
+    if (mk.list)
+    {
+        FILE *in = fopen (mk.list, "re");
+
+        if (in == NULL)
+        {
+            fflush (stdout);
+            fprintf (stderr, "read_bad_blocks_file: %s while trying to open %s\n", strerror (errno), mk.list);
+            mk_exit (1);
+        }
+        fclose (in);
+    }
+    if (mk.from && mk_source () < 0)
+        mk_exit (1);
+    if (mk.journal_device)
+    {
+        if (stat (mk.journal_device, &st) < 0)
+            mk_exit (1);
+        if (!S_ISBLK (st.st_mode))
+        {
+            printf ("%s is not a block special device.\n", mk.journal_device);
+            if (!mk_force)
+                mk_ask ();
+        }
+        mk_die (S_ISBLK (st.st_mode) ? "external journals cannot be attached here\n\twhile trying to add journal to device %s"
+                : "Supplied journal device not a block device \n\twhile trying to add journal to device %s", mk.journal_device);
+    }
+}
+
 /* Make the whole range read as zeros; 0 when that is certain. */
 static int
 mk_clear (int fd, uint64_t from, uint64_t size)
@@ -1135,22 +1246,6 @@ mk_zero (uint64_t block, uint64_t n)
 }
 
 /* ---- the program ---- */
-
-/* The number of the system that -o names; -1 when it is unknown. */
-static int
-mk_os (void)
-{
-    static const char *const systems[] = { "Linux", "GNU/Hurd", " ", "FreeBSD", "Lites", NULL };
-
-    if (mk.os == NULL)
-        return 0;
-    for (int i = 0; systems[i]; i++)
-        if (strcasecmp (mk.os, systems[i]) == 0)
-            return i;
-    if (isdigit ((unsigned char) *mk.os))
-        return atoi (mk.os);
-    return strcasecmp (mk.os, "hurd") == 0 || strcasecmp (mk.os, "GNU") == 0 ? 1 : -1;
-}
 
 static void
 mk_warn_type (const char *type)
@@ -1211,7 +1306,7 @@ mk_choose_types (void)
         mk_types[mk_ntypes++] = "hurd";
 }
 
-static int mk_no_orphans;
+
 
 /* Whether -O asks for the feature NAME. */
 static int
@@ -1278,7 +1373,7 @@ mk_check_features (void)
         mk_die ("128 byte inodes are too small for project quota");
     if (mk_incompat & FI_CSUM_SEED && !(mk_ro & FR_CSUM))
         mk_incompat &= ~(uint32_t) FI_CSUM_SEED;
-    if (mk_compat & FC_ORPHAN_FILE && !(mk_compat & FC_HAS_JOURNAL) && mk_named ("orphan_file") && !mk_named ("^has_journal"))
+    if (mk_compat & FC_ORPHAN_FILE && !(mk_compat & FC_HAS_JOURNAL) && mk_named ("orphan_file") && !mk_type_orphans)
         mk_no_orphans = 1;
     if (!(mk_compat & FC_HAS_JOURNAL))
         mk_compat &= ~(uint32_t) FC_ORPHAN_FILE;
@@ -1609,27 +1704,6 @@ mk_quota_files (int late)
     }
 }
 
-/* Copy the tree that -d names. */
-static int
-mk_source (void)
-{
-    struct stat st;
-
-    if (stat (mk.from, &st) < 0)
-    {
-        int error = errno;
-
-        fprintf (stderr, "populate_fs2: %s while calling stat\n%s: %s while populating file system\n", strerror (error), mk_program, strerror (error));
-        return -1;
-    }
-    if (!S_ISDIR (st.st_mode))
-    {
-        fprintf (stderr, "%s: only directories can be copied, no archives\n", mk_program);
-        return -1;
-    }
-    return xw_copy_tree (&mk_w, mk.from, mk.no_attributes);
-}
-
 /* The end of all ways: descriptors and superblocks go out. */
 static void
 mk_finish (void)
@@ -1774,23 +1848,6 @@ mk_make (void)
     }
     xw_make_resize (&mk_w);
 
-    if (mk.journal_device)
-    {
-        struct stat st;
-
-        if (stat (mk.journal_device, &st) < 0)
-            mk_exit (1);
-        if (!S_ISBLK (st.st_mode))
-        {
-            printf ("%s is not a block special device.\n", mk.journal_device);
-            if (!mk_force)
-                mk_ask ();
-        }
-        if (!mk_quiet)
-            printf ("Adding journal to device %s: ", mk.journal_device);
-        mk_die (S_ISBLK (st.st_mode) ? "external journals cannot be attached here\n\twhile trying to add journal to device %s"
-                : "Supplied journal device not a block device \n\twhile trying to add journal to device %s", mk.journal_device);
-    }
     if (x->compat & FC_HAS_JOURNAL)
     {
         journal = mk.journal_size > 0 && x->blocks >= 2048 ? (uint32_t) ((uint64_t) mk.journal_size * 1048576 / x->bs) : xw_journal_usual (x->blocks);
@@ -1835,8 +1892,6 @@ mk_make (void)
         mk_project = xw_take_inode (&mk_w);
     if (mk_project)
         xw_mark_inode (&mk_w, mk_project, 1, 0);
-    if (mk_no_orphans)
-        mk_die ("cannot set orphan_file feature without a journal.");
     if (x->compat & FC_ORPHAN_FILE)
     {
         xw_make_orphans (&mk_w, mk.orphan_size ? (uint32_t) mk.orphan_size : xw_orphan_blocks (x), x->first);
@@ -1848,7 +1903,7 @@ mk_make (void)
         if (!mk_quiet)
             printf ("Copying files into the device: ");
         fflush (stdout);
-        if (mk_source ())
+        if (xw_copy_tree (&mk_w, mk.from, mk.no_attributes))
             mk_exit (1);
         if (!mk_quiet)
             puts ("done");
@@ -2138,6 +2193,7 @@ mk_main (int argc, char **argv)
         }
         if (mk.features == NULL)
             mk.features = mk_setting ("default_features");
+        mk_type_orphans = (mk_compat & FC_ORPHAN_FILE) != 0;
         if ((wrong = mk_features (mk.features)) != NULL)
         {
             fprintf (stderr, "Invalid filesystem option set: %s\n", mk.features);
@@ -2273,6 +2329,9 @@ mk_main (int argc, char **argv)
                  mk_program, mk.inode_size, mk.inodes, (unsigned long long) mk.blocks);
         mk_exit (1);
     }
+    /* Somebody who can answer is asked about what is there. */
+    if (!created && !mk.offset && isatty (0) && isatty (1) && xo_contains (name) && !mk_force)
+        mk_ask ();
     if (mk.location_text == NULL)
         mk.location_text = mk_setting ("journal_location");
     if (mk.location_text && mk_size (mk.location_text, mk.bs, &mk.location) < 0)
@@ -2297,11 +2356,13 @@ mk_main (int argc, char **argv)
         fputs ("\nTotal journal size too big for filesystem.\n", stderr);
         mk_exit (1);
     }
+    mk_refuse ();
     x->fd = -1;
     x->base = mk.offset;
     if (!mk_dry)
     {
-        x->fd = open (name, O_RDWR | O_CLOEXEC);
+        /* On a block device O_EXCL alone means: not while somebody uses it. */
+        x->fd = open (name, O_RDWR | O_EXCL | O_CLOEXEC);
         if (x->fd < 0)
         {
             fprintf (stderr, "%s: %s while setting up superblock\n", name, strerror (errno));
@@ -2321,17 +2382,15 @@ mk_main (int argc, char **argv)
                 puts ("Discard succeeded and will return 0s - skipping inode table wipe");
             mk.discard = certain;
         }
+        if (!mk.discard && !mk.state_only)
+            mk_wipe (x->fd, mk.offset, mk.blocks * mk.bs);
     }
     if (mk.state_only && mk.uuid == NULL && mk_old_uuid (x->sb + SB_UUID))
         ;
     else if (mk.uuid == NULL || strcasecmp (mk.uuid, "random") == 0 || strcasecmp (mk.uuid, "time") == 0)
         mk_random (x->sb + SB_UUID);
-    else if (strcasecmp (mk.uuid, "null") && strcasecmp (mk.uuid, "clear") && mk_parse_uuid (mk.uuid, x->sb + SB_UUID) < 0)
-    {
-        fflush (stdout);
-        fprintf (stderr, "%s: could not parse UUID: %s\n\n", name, mk.uuid);
-        mk_exit (1);
-    }
+    else if (strcasecmp (mk.uuid, "null") && strcasecmp (mk.uuid, "clear"))
+        mk_parse_uuid (mk.uuid, x->sb + SB_UUID);
     if (!mk.have_seed)
         mk_random (mk.hash_seed);
     if (mk_incompat & FI_JOURNAL_DEV)
@@ -2346,11 +2405,7 @@ mk_main (int argc, char **argv)
         xf_p32 (x->sb + SB_CSUM_SEED, x->seed);
     if (mk.os)
     {
-        int os = mk_os ();
-
-        if (os < 0)
-            mk_die ("unknown os - %s", mk.os);
-        xf_p32 (x->sb + SB_OS, (uint32_t) os);
+        xf_p32 (x->sb + SB_OS, (uint32_t) mk_os ());
     }
     if (x->incompat & FI_FLEX_BG)
         x->sb[SB_LOG_FLEX] = (unsigned char) mk_log (mk.flex);
@@ -2415,7 +2470,8 @@ char *mke2fs_doc[] = {
     "                    filesystem; run e2fsck afterwards. The rest is left alone",
     "  -V                show the version",
     "",
-    "What DEVICE held is lost, without a question.",
+    "What DEVICE held is lost. On a terminal there is a question first, except with",
+    "-F.",
     (char *) NULL
 };
 

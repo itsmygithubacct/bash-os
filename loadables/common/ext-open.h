@@ -10,26 +10,34 @@
 
 #include "ext-fs.h"
 
-/* Name the filesystem that PATH holds; whether there is one. */
+/* Name the filesystem or the partition table that PATH holds; whether there is one. */
 static int XF_UNUSED
 xo_contains (const char *path)
 {
     blkid_probe p = blkid_new_probe_from_filename (path);
-    const char *type = NULL, *label = NULL;
+    const char *type = NULL, *label = NULL, *table = NULL;
+    int found;
 
     if (p == NULL)
         return 0;
     blkid_probe_enable_superblocks (p, 1);
     blkid_probe_set_superblocks_flags (p, BLKID_SUBLKS_TYPE | BLKID_SUBLKS_LABEL);
+    blkid_probe_enable_partitions (p, 1);
     if (blkid_do_fullprobe (p) == 0)
     {
         blkid_probe_lookup_value (p, "TYPE", &type, NULL);
         blkid_probe_lookup_value (p, "LABEL", &label, NULL);
+        blkid_probe_lookup_value (p, "PTTYPE", &table, NULL);
     }
     if (type && label)
         printf ("%s contains a %s file system labelled '%s'\n", path, type, label);
     else if (type)
         printf ("%s contains a %s file system\n", path, type);
+    else if (table)
+    {
+        fflush (stdout);
+        fprintf (stderr, "Found a %s partition table in %s\n", table, path);
+    }
     if (type && strncmp (type, "ext", 3) == 0)
     {
         unsigned char sb[1024];
@@ -52,8 +60,9 @@ xo_contains (const char *path)
         if (fd >= 0)
             close (fd);
     }
+    found = type != NULL || table != NULL;
     blkid_free_probe (p);
-    return type != NULL;
+    return found;
 }
 
 /* The status for what xf_open said: the low byte of the library's number. */
