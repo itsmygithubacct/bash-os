@@ -6509,6 +6509,15 @@ ck_super (void)
                 ck_w.changed[g] |= 4;
             }
         }
+        if (xf_g16 (xf_gd (x, x->groups - 1) + GD_FLAGS) & GF_BLOCK_UNINIT
+            && ck_ask (CK_PREEN, &ck_fix, "Last group block bitmap uninitialized.  "))
+        {   /* it is not as long as the others, so its map cannot be left to a rule */
+            unsigned char *d = xf_gd (x, x->groups - 1);
+
+            xf_p16 (d + GD_FLAGS, xf_g16 (d + GD_FLAGS) & ~(uint32_t) GF_BLOCK_UNINIT);
+            ck_w.changed[x->groups - 1] |= 4;
+            ck_wrote = 1;
+        }
         for (uint32_t g = 0; g < x->groups; g++)
             if (xf_gd_count (x, g, GD_UNUSED) > xf_gd_count (x, g, GD_FREE_INODES))
             {   /* more that were never used than are free: this alone does not count as an error either */
