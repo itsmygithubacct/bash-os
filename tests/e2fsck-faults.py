@@ -170,6 +170,7 @@ def main():
     write('t/sub/file', b'some text\n')
     write('t/small', os.urandom(2000))
     os.symlink('x' * 90, 't/long')
+    os.symlink('y' * 40, 't/short')
     with open('image', 'wb') as f:
         f.truncate(6 << 20)
     code, said = run('mke2fs -q -F -t ext2 -b 1024 -I 256 -d t', 'image')
@@ -278,7 +279,13 @@ def main():
     check('too little memory', with_memory(high + 1000) == (1, False) and not [n for n, (code, same) in seen.items() if code in (0, 1) or not same], str(seen))
 
     # 9. a long symbolic link whose count of blocks is too small is kept
-    number = next(n for n in range(12, 20) if struct.unpack_from('<H', whole, inode(n, 0))[0] >> 12 == 10)
+    short, number = sorted((n for n in range(12, 20) if struct.unpack_from('<H', whole, inode(n, 0))[0] >> 12 == 10), key=lambda n: word(whole, inode(n, 4)))
+    now = bytearray(whole)
+    struct.pack_into('<I', now, inode(short, 28), 2)
+    write('p', now)
+    code, said = run('e2fsck -fy', 'p')
+    now = read('p')
+    check('a short link with a count of blocks', code == 1 and now[inode(short, 40):inode(short, 81)] == b'y' * 40 + b'\0' and word(now, inode(short, 28)) == 0, f'status {code}\n{said}')
     for options, status in (('-fn', 4), ('-p -f', 1), ('-fy', 1)):
         now = bytearray(whole)
         struct.pack_into('<I', now, inode(number, 28), 0)
