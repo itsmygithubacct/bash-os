@@ -2349,6 +2349,19 @@
       "stderr": "empty",
       "compare_tree": false,
       "timeout": 15
+    },
+    {
+      "id": "git-apply-submodule-without-folder",
+      "kind": "parity",
+      "purpose": "git am and git apply --index change a submodule whose folder is not there.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm 0; one=$(git rev-parse HEAD); echo 2 > g; git add g; git commit -qm 1; two=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$one,s; mkdir s; git commit -qm base\nmake() { git checkout -q -f main; mkdir -p s; git switch -q -c $1; }\nmake change; git update-index --cacheinfo 160000,$two,s; git commit -qm change\nmake drop; git rm -q --cached s; rmdir s; git commit -qm drop\nmake file; git rm -q --cached s; rmdir s; echo text > s; git add s; git commit -qm file; rm s\nmake move; git rm -q --cached s; git update-index --add --cacheinfo 160000,$one,s2; git commit -qm move\ngit checkout -q -f main; mkdir -p s; for what in change drop file move; do git format-patch -1 $what --stdout > ../$what; done; cd ..\nfor what in change drop file move; do\n  for command in 'am -q' 'am -q -3' 'apply --index' 'apply --cached'; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh; rmdir s\n    git $command < ../$what > ../out 2>&1; echo \"== $what, $command: $?\"\n    git status --short; git ls-files -s; git log -1 --format=%s; for name in s s2; do [[ -d $name ]] && echo \"$name is a folder\"; [[ -f $name ]] && cat $name; done; cd ..\n  done\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
     }
   ]
 }

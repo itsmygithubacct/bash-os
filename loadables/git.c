@@ -14545,15 +14545,14 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     bgit_stat_summary (stdout, n, added, removed);
 }
 
-/* A file of the index that is just not there: apply --index takes what is staged
-   and writes the file again, as nothing else is in it that could be lost. */
+/* A file or submodule of the index that is just not there: apply --index takes what
+   is staged and writes it again, as nothing else is in it that could be lost. */
 static int
 git_apply_restores (const struct git_state *state, const char *path, const char *full)
 {
     struct stat st;
     const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
-    return entry && entry->mode != 0160000 && !(entry->flags & 0x8000) &&
-           !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
+    return entry && !(entry->flags & 0x8000) && !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
 }
 
 static int
