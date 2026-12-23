@@ -2323,6 +2323,19 @@
       "stderr": "empty",
       "compare_tree": false,
       "timeout": 15
+    },
+    {
+      "id": "git-credential-store-empty",
+      "kind": "parity",
+      "purpose": "git credential-store with entries that say little: one that names nothing erases nothing, and a password that is given is not looked at by get.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0; file=$HOME/.git-credentials\nfull=$'https://u:p@h\\nhttps://v:q@h/a/b.git\\nhttp://u:p@h\\nssh://s:t@i\\nhttps://w:x@i:8443\\n# note\\n\\nhttps://only@h\\nhttps://u:p@\\n'\nfor given in '' '\\n' 'protocol=https\\n' 'host=h\\n' 'username=u\\n' 'password=p\\n' 'path=a/b.git\\n' 'protocol=https\\nhost=h\\n' 'protocol=\\nhost=\\n' 'host=h\\npath=a/b.git\\n' 'protocol=https\\nhost=h\\npassword=zz\\n' 'protocol=https\\nhost=h\\nusername=u\\npassword=p\\n' 'username=u\\npassword=p\\n' 'wwwauth[]=x\\n' 'junk\\n'; do\n  for action in erase get; do\n    printf '%s' \"$full\" > \"$file\"; echo \"== $action ${given//\\\\n/ }\"\n    printf \"$given\" | git credential-store $action 2> /dev/null; echo \"rc ${PIPESTATUS[1]}\"; cat \"$file\"\n  done\n  printf '%s' \"$full\" > \"$file\"; printf \"$given\" | git -c credential.helper=store credential reject > /dev/null 2>&1; echo \"reject ${PIPESTATUS[1]}\"; cat \"$file\"\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
     }
   ]
 }

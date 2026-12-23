@@ -588,9 +588,14 @@ git_credential_command (WORD_LIST *args, int cache, const char *usage)
         free (said);
         free (text);
     } else {
-        int found = cred.password != NULL;
+        int get = !strcmp (op, "get");
+        if (get) {
+            /* What the caller has already is not what is asked for. */
+            free (cred.password);
+            cred.password = NULL;
+        }
         git_credential_store (&opts, op, &cred);
-        if (!strcmp (op, "get") && !found && cred.username && cred.password)
+        if (get && cred.username && cred.password)
             printf ("username=%s\npassword=%s\n", cred.username, cred.password);
     }
     git_credential_clear (&cred);
