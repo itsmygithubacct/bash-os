@@ -1093,31 +1093,46 @@ cp_same_name (const char *a, const char *b)
     return same;
 }
 
-/* Would replacing DST (lstat DL, stat DS when DS_OK) lose SRC's data? A
-   backup keeps it unless moving DST aside also takes SRC's name away. */
+/* What becomes of a DST that is there (lstat DL, stat DS when DS_OK), when it
+   may be the source itself. Everything that removes, moves aside or replaces
+   DST comes after this answer. */
+enum { CP_GO, CP_REFUSE, CP_DONE };
+
 static int
-cp_conflict (const cp_ctx *c, int as, const char *src, const char *dst, const struct stat *ss,
-             const struct stat *dl, const struct stat *ds, int ds_ok)
+cp_decide (const cp_ctx *c, int as, const char *src, const char *dst, const struct stat *ss,
+           const struct stat *dl, const struct stat *ds, int ds_ok)
 {
     struct stat sl, sf;
     int have_sl = lstat (src, &sl) == 0;
+    int src_link = !have_sl || S_ISLNK (sl.st_mode);
+    int dst_link = S_ISLNK (dl->st_mode);
+    /* DST has the content that SRC leads to, by whatever way */
+    int holds = !dst_link && stat (src, &sf) == 0 && cp_same (dl, &sf);
+    int entry = have_sl && cp_same (dl, &sl) && cp_same_name (src, dst);
 
-    if (as == CP_AS_DATA) {
+    switch (as) {
+    case CP_AS_HARDLINK:
+        /* a backup keeps the content under its new name */
+        return cp_same (dl, ss) || (holds && c->backup == BOS_BACKUP_NONE) ? CP_DONE : CP_GO;
+    case CP_AS_SYMBOLIC:
+        /* a link in the place of what it leads to leads nowhere */
+        if (entry || (holds && src_link))
+            return CP_REFUSE;
+        return holds && c->backup == BOS_BACKUP_NONE && !c->remove_dest ? CP_REFUSE : CP_GO;
+    case CP_AS_DATA:
         if (!ds_ok || !cp_same (ds, ss))
-            return 0;
+            return CP_GO;
         if (c->backup != BOS_BACKUP_NONE)
-            return cp_same_name (src, dst) || !have_sl || S_ISLNK (sl.st_mode);
-        if (c->remove_dest && (S_ISLNK (dl->st_mode) || dl->st_nlink > 1))
-            return 0;
-        return 1;
+            return entry || src_link ? CP_REFUSE : CP_GO;
+        /* another name of the file can go, the one that is read cannot */
+        if (c->remove_dest && !entry && (dst_link || (dl->st_nlink > 1 && !src_link)))
+            return CP_GO;
+        return CP_REFUSE;
     }
     /* The same entry, or one of the two leads to the other. */
-    int same = (have_sl && cp_same (dl, &sl))
-               || (!S_ISLNK (dl->st_mode) && stat (src, &sf) == 0 && cp_same (dl, &sf))
-               || (have_sl && !S_ISLNK (sl.st_mode) && ds_ok && cp_same (ds, &sl));
-    if (!same)
-        return 0;
-    return c->backup == BOS_BACKUP_NONE || cp_same_name (src, dst);
+    if ((have_sl && cp_same (dl, &sl)) || holds || (!src_link && ds_ok && cp_same (ds, &sl)))
+        return c->backup == BOS_BACKUP_NONE || cp_same_name (src, dst) ? CP_REFUSE : CP_GO;
+    return CP_GO;
 }
 
 static int
@@ -1198,7 +1213,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
         }
         if (c->update == CP_UPDATE_OLDER && as != CP_AS_HARDLINK && !earlier
             && !(as == CP_AS_SYMBOLIC && !cp_same_name (src, dst))
-            && cp_conflict (c, as, src, dst, &ss, &dl, &ds, ds_ok)) {
+            && cp_decide (c, as, src, dst, &ss, &dl, &ds, ds_ok) == CP_REFUSE) {
             cp_err (0, "%s and %s are the same file", cp_q (src), cp_q (dst));
             return -1;
         }
@@ -1233,8 +1248,8 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             return rc < 0 ? -1 : 0;
         }
         if (as == CP_AS_HARDLINK) {
-            if (cp_same (&dl, &ss))
-                return 0;       /* already that link */
+            if (cp_decide (c, as, src, dst, &ss, &dl, &ds, ds_ok) == CP_DONE)
+                return 0;       /* already that link, or the file it leads to */
         } else if (earlier) {
             if (cp_same (&dl, &ss) && !S_ISLNK (dl.st_mode)) {
                 cp_err (0, "%s and %s are the same file", cp_q (src), cp_q (dst));
@@ -1244,8 +1259,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             if ((earlier->follow ? stat (dst, &now) : lstat (dst, &now)) == 0
                 && now.st_dev == earlier->ddev && now.st_ino == earlier->dino)
                 return 0;       /* already linked */
-        } else if (!(as == CP_AS_SYMBOLIC && !cp_same_name (src, dst))
-                   && cp_conflict (c, as, src, dst, &ss, &dl, &ds, ds_ok)) {
+        } else if (cp_decide (c, as, src, dst, &ss, &dl, &ds, ds_ok) == CP_REFUSE) {
             cp_err (0, "%s and %s are the same file", cp_q (src), cp_q (dst));
             return -1;
         }
