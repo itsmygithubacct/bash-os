@@ -139,6 +139,8 @@ xq_count (struct xw *w, int kind, struct xq *q)
     uint32_t own = xf_g32 (x->sb + SB_FIRST_INODE);
 
     memset (q, 0, sizeof *q);
+    if (own < 11 || own > x->inodes)
+        own = 11;                       /* damaged */
     for (uint32_t i = 2; i <= x->inodes; i = i == 2 ? own : i + 1)
     {
         uint32_t id;

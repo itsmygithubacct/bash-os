@@ -30,6 +30,7 @@ static const char *mk_program = "mke2fs", *mk_device;
 static int mk_new;                      /* the file is not older than we */
 static uint32_t mk_least;               /* the block size is this at least: -b -N */
 static int mk_quiet, mk_verbose, mk_dry, mk_force;
+static int mk_unsaid;                      /* nobody gave the size of an inode */
 
 /* ---- mke2fs.conf ---- */
 
@@ -68,44 +69,99 @@ mk_read_conf (void)
 {
     const char *path = getenv ("MKE2FS_CONFIG");
     FILE *in = fopen (path ? path : "/etc/mke2fs.conf", "re");
-    char *line = NULL, *section = xf_alloc (1), *part = NULL;
+    char *line = NULL, *section = NULL, *part = NULL, *open = NULL;
     size_t size = 0;
     ssize_t n;
+    int number = 0, wrong = 0, depth = 0;
 
     if (in == NULL)
         in = fmemopen ((void *) (uintptr_t) mk_builtin, sizeof mk_builtin - 1, "r");
-    while (in && (n = getline (&line, &size, in)) >= 0)
+    while (in && !wrong && (n = getline (&line, &size, in)) >= 0)
     {
-        char *s = mk_trim (line), *eq;
+        char *s = mk_trim (line), *name, *value;
 
+        number++;
         if (*s == '\0' || *s == '#' || *s == ';')
             continue;
+        if (open)
+        {   /* NAME = alone: the brace is on the next line */
+            if (*s != '{')
+                wrong = 17;
+            else if (depth++ == 0)
+                part = open;
+            open = NULL;
+            continue;
+        }
         if (*s == '[')
         {
+            if (strchr (s, ']') == NULL)
+                wrong = 14;
             s[strcspn (s, "]")] = '\0';
             section = strdup (s + 1);
             part = NULL;
+            depth = 0;
+            continue;
         }
-        else if (*s == '}')
-            part = NULL;
-        else if ((eq = strchr (s, '=')) != NULL)
+        if (section == NULL)
+            continue;
+        if (*s == '}')
         {
-            char *name, *value;
-
-            *eq = '\0';
-            name = mk_trim (s);
-            value = mk_trim (eq + 1);
-            if (*value == '{')
-                part = strdup (name);
-            mk_conf = realloc (mk_conf, (mk_nconf + 1) * sizeof *mk_conf);
-            if (mk_conf == NULL || section == NULL)
-                _exit (1);
-            mk_conf[mk_nconf++] = (struct mk_line) { section, *value == '{' ? NULL : part, strdup (name), *value == '{' ? NULL : strdup (value) };
+            if (depth == 0)
+                wrong = 16;
+            else if (--depth == 0)
+                part = NULL;
+            continue;
         }
+        value = strchr (s, '=');
+        if (value)
+            *value++ = '\0';
+        name = mk_trim (s);
+        value = value ? mk_trim (value) : NULL;
+        if (value == NULL || *name == '\0' || name[strcspn (name, " \t")] || (*value == '{' && value[1]))
+        {
+            wrong = 15;
+            continue;
+        }
+        if (*value == '\0')
+        {
+            open = strdup (name);
+            continue;
+        }
+        if (*value == '{')
+        {
+            if (depth++ == 0)
+                part = strdup (name);
+            continue;
+        }
+        if (*value == '"')
+        {   /* in quotes, with \n, \t, \b and the like */
+            char *to = value;
+
+            for (const char *from = value + 1; *from && *from != '"'; from++)
+                if (*from == '\\' && from[1])
+                {
+                    from++;
+                    *to++ = *from == 'n' ? '\n' : *from == 't' ? '\t' : *from == 'b' ? '\b' : *from;
+                }
+                else
+                    *to++ = *from;
+            *to = '\0';
+        }
+        if (depth > 1)
+            continue;
+        mk_conf = realloc (mk_conf, (mk_nconf + 1) * sizeof *mk_conf);
+        if (mk_conf == NULL)
+            _exit (1);
+        mk_conf[mk_nconf++] = (struct mk_line) { section, part, strdup (name), strdup (value) };
     }
     free (line);
     if (in)
         fclose (in);
+    if (wrong)
+    {
+        fprintf (stderr, "Syntax error in mke2fs config file (%s, line #%d)\n\tUnknown code prof %d\n", path ? path : "/etc/mke2fs.conf", number, wrong);
+        _exit (1);
+    }
 }
 
 /* The value of NAME in PART of SECTION. */
@@ -123,8 +179,8 @@ static int
 mk_is_type (const char *name)
 {
     for (size_t i = 0; i < mk_nconf; i++)
-        if (strcmp (mk_conf[i].section, "fs_types") == 0 && mk_conf[i].value == NULL && strcmp (mk_conf[i].name, name) == 0)
-            return 1;
+        if (strcmp (mk_conf[i].section, "fs_types") == 0 && mk_conf[i].part && strcmp (mk_conf[i].part, name) == 0)
+            return 1;   /* an empty one does not count */
     return 0;
 }
 
@@ -1216,7 +1272,9 @@ mk_check_features (void)
         fflush (stdout);
         mk_exit (1);
     }
-    if (mk_ro & FR_QUOTA && mk_ro & FR_PROJECT && mk.inode_size == 128)
+    if (mk_incompat & FI_INLINE && mk.inode_size == 128 && !mk_unsaid)
+        mk_die ("128 byte inodes are too small for inline data; specify larger size");
+    if (mk_ro & FR_PROJECT && mk.inode_size == 128 && !mk_unsaid)
         mk_die ("128 byte inodes are too small for project quota");
     if (mk_incompat & FI_CSUM_SEED && !(mk_ro & FR_CSUM))
         mk_incompat &= ~(uint32_t) FI_CSUM_SEED;
@@ -1233,14 +1291,19 @@ mk_finish_super (void)
 {
     struct xf *x = &mk_fs;
     unsigned char *sb = x->sb;
-    const char *options = mk_setting ("default_mntopts");
+    const char *options = mk_setting ("default_mntopts"), *hash = mk_setting ("hash_alg");
     double percent = mk.reserved;
     uint64_t reserved;
+    unsigned spread = 0;
 
     if (!mk.reserved_set)
     {
         const char *v = mk_setting ("reserved_ratio");
-        percent = v ? strtod (v, NULL) : 5.0;
+        char *end = NULL;
+
+        percent = v ? strtod (v, &end) : 5.0;
+        if (v && (end == v || *end))
+            percent = 5.0;
     }
     reserved = (uint64_t) (percent * (double) mk_reserved_from / 100.0);
     xf_p32 (sb + SB_RESERVED, (uint32_t) reserved);
@@ -1250,14 +1313,16 @@ mk_finish_super (void)
         xf_p32 (sb + at, (uint32_t) mk_w.now);
     sb[SB_CREATED_HI] = sb[SB_LASTCHECK_HI] = sb[SB_WTIME_HI] = (unsigned char) ((uint64_t) mk_w.now >> 32);
     xf_p16 (sb + SB_MAX_MOUNTS, 0xFFFF);
-    if (mk_truth ("enable_periodic_fsck", 1))
+    if (mk_truth ("enable_periodic_fsck", 0))
     {
         xf_p32 (sb + SB_INTERVAL, 180 * 86400);
-        xf_p16 (sb + SB_MAX_MOUNTS, 20 + sb[SB_UUID + 15] % 20u);
+        for (int i = 0; i < 16; i++)
+            spread += sb[SB_UUID + i];
+        xf_p16 (sb + SB_MAX_MOUNTS, 20 + spread % 20);
     }
     xf_p16 (sb + SB_STATE, 1);
     xf_p16 (sb + SB_ERRORS, (uint32_t) (mk.errors ? mk.errors : 1));
-    sb[SB_HASH] = 1;
+    sb[SB_HASH] = hash && strcmp (hash, "legacy") == 0 ? 0 : hash && strcmp (hash, "tea") == 0 ? 2 : 1;
     memcpy (sb + SB_HASH_SEED, mk.hash_seed, 16);
     xf_p32 (sb + SB_FLAGS, (((char) -1 < 0) ? 1u : 2u) | (mk.test_fs ? 4u : 0));
     if (x->inode_size > 128)
@@ -1267,7 +1332,8 @@ mk_finish_super (void)
     }
     xf_p16 (sb + SB_STRIDE, mk.stride);
     xf_p32 (sb + SB_STRIPE, mk.stripe);
-    if (options)
+    if (options == NULL)
+        options = "acl,user_xattr";
     {
         static const struct xf_name names[] = { { 1, "debug" }, { 2, "bsdgroups" }, { 4, "user_xattr" }, { 8, "acl" }, { 0x10, "uid16" },
             { 0x20, "journal_data" }, { 0x40, "journal_data_ordered" }, { 0x60, "journal_data_writeback" }, { 0x100, "nobarrier" },
@@ -1579,6 +1645,9 @@ mk_finish (void)
     {
         mk_progress ("Writing superblocks and filesystem accounting information: ", x->groups, 0);
         putchar ('\n');
+        if (mk_truth ("enable_periodic_fsck", 0))
+            printf ("This filesystem will be automatically checked every %u mounts or\n%u days, whichever comes first.  Use tune2fs -c or -i to override.\n",
+                    xf_g16 (x->sb + SB_MAX_MOUNTS), xf_g32 (x->sb + SB_INTERVAL) / 86400);
     }
 }
 
@@ -1809,6 +1878,12 @@ mk_old_uuid (unsigned char *to)
     return 0;
 }
 
+static int
+mk_on_errors (const char *word)
+{
+    return strcmp (word, "continue") == 0 ? 1 : strcmp (word, "remount-ro") == 0 ? 2 : strcmp (word, "panic") == 0 ? 3 : 0;
+}
+
 static void
 mk_main (int argc, char **argv)
 {
@@ -1827,6 +1902,7 @@ mk_main (int argc, char **argv)
     mk.discard = 1;
     mk.backups = 2;
     mk.lazy_tables = -1;
+    mk.lazy_journal = mk.packed = -1;
     mk.revision = 1;
     name = strrchr (argv[0], '/') ? strrchr (argv[0], '/') + 1 : argv[0];
     mk_program = xt_program = name;
@@ -1834,6 +1910,7 @@ mk_main (int argc, char **argv)
         mk.type = name + 5;
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
+    mk_read_conf ();
     bos_getopt_init (&g, mk_program, "b:cd:e:g:i:jl:m:no:qr:s:t:vC:DE:FG:I:J:KL:M:N:O:R:ST:U:Vz:", NULL, words);
     g.no_hint = g.short_only = 1;
     while ((c = bos_getopt_next (&g)) != -1)
@@ -1874,7 +1951,7 @@ mk_main (int argc, char **argv)
             mk_die ("the -s option has been removed.\n\nUse the -O option to set or clear the sparse_super feature.\n");
         case 'd': mk.from = g.optarg; break;
         case 'e':
-            mk.errors = strcmp (g.optarg, "continue") == 0 ? 1 : strcmp (g.optarg, "remount-ro") == 0 ? 2 : strcmp (g.optarg, "panic") == 0 ? 3 : 0;
+            mk.errors = mk_on_errors (g.optarg);
             if (mk.errors == 0)
             {
                 fprintf (stderr, "%s: bad error behavior - %s\n", mk_program, g.optarg);
@@ -1986,7 +2063,8 @@ mk_main (int argc, char **argv)
         mk_exit (0);
     }
     mk_device = name = g.operands[0];
-    mk_read_conf ();
+    if (mk.os == NULL)
+        mk.os = mk_find ("defaults", NULL, "creator_os");
     if (g.noperands >= 2 && (mk_size (g.operands[1], mk.bs ? mk.bs : 1024, &mk.blocks) < 0 || mk.blocks == 0))
         mk_die ("invalid blocks '%s' on device '%s'", g.operands[1], name);
     if (g.noperands > 2)
@@ -2058,6 +2136,8 @@ mk_main (int argc, char **argv)
             mk_incompat &= ~(uint32_t) (FI_FILETYPE | FI_CSUM_SEED);
             mk_ro &= ~(uint32_t) (FR_HUGE_FILE | FR_CSUM);
         }
+        if (mk.features == NULL)
+            mk.features = mk_setting ("default_features");
         if ((wrong = mk_features (mk.features)) != NULL)
         {
             fprintf (stderr, "Invalid filesystem option set: %s\n", mk.features);
@@ -2092,7 +2172,11 @@ mk_main (int argc, char **argv)
         }
     }
     if (mk.cluster == 0)
-        mk.cluster = mk.bs * 16;
+    {
+        long n = mk_ro & FR_BIGALLOC ? mk_number ("cluster_size", 0) : 0;
+
+        mk.cluster = n > (long) mk.bs && n <= 1 << 29 ? 1u << mk_log ((uint64_t) n) : mk.bs * 16;
+    }
     given_ratio = mk.ratio != 0;
     if (mk.journal_device)
     {
@@ -2128,11 +2212,40 @@ mk_main (int argc, char **argv)
     if (!given_ratio && mk.ratio < mk.bs)
         mk.ratio = mk.bs;
     if (mk.inode_size == 0)
-        mk.inode_size = (uint32_t) mk_number ("inode_size", 256);
+    {
+        mk.inode_size = (uint32_t) mk_number ("inode_size", 0);
+        if (mk_ro & FR_PROJECT && mk.inode_size < 256)
+            mk.inode_size = 256;
+    }
+    if (mk.inode_size == 0)
+    {
+        mk.inode_size = 128;
+        mk_unsaid = 1;
+    }
+    if (!mk.reserved_set && (v = mk_setting ("reserved_ratio")) != NULL && !(strtod (v, NULL) >= 0 && strtod (v, NULL) <= 50))
+        mk_die ("invalid reserved blocks percent - %f", strtod (v, NULL));
     if (mk.flex == 0)
         mk.flex = (uint32_t) mk_number ("flex_bg_size", 16);
+    mk.backups = (int) mk_number ("num_backup_sb", 2);
+    if (mk.backups < 0 || mk.backups > 2)
+        mk.backups = 2;
+    if (!mk_truth ("discard", 1))
+        mk.discard = 0;
+    if ((v = mk_setting ("options")) != NULL)
+        mk_extended (v);
     if (mk.extended)
         mk_extended (mk.extended);
+    if (mk.lazy_tables < 0 && mk_setting ("lazy_itable_init"))
+        mk.lazy_tables = mk_truth ("lazy_itable_init", 0);
+    if (mk.lazy_journal < 0)
+        mk.lazy_journal = mk_truth ("lazy_journal_init", 0);
+    if (mk.packed < 0)
+        mk.packed = mk_truth ("packed_meta_blocks", 0);
+    if (mk.errors == 0 && (v = mk_setting ("errors")) != NULL && (mk.errors = mk_on_errors (v)) == 0)
+    {
+        fprintf (stderr, "%s: bad error behavior in profile - %s\n", mk_program, v);
+        mk_usage ();
+    }
     if (mk.encoding_flags_set && !mk.encoding)
     {
         fputs ("error: An encoding must be explicitly specified when passing encoding-flags\n", stderr);
@@ -2148,7 +2261,7 @@ mk_main (int argc, char **argv)
     if (mk.inode_size < 128 || mk.inode_size > mk.bs || mk.inode_size & (mk.inode_size - 1))
         mk_die ("invalid inode size %u (min 128/max %u)", mk.inode_size, mk.bs);
     mk_check_features ();
-    if (mk.inode_size == 128 && !mk_quiet && mk_truth ("warn_y2038_dates", 1))
+    if (mk.inode_size == 128 && !mk_unsaid && mk_truth ("warn_y2038_dates", 1))
         puts ("128-byte inodes cannot handle dates beyond 2038 and are deprecated");
     if (mk.inodes == 0)
         mk.inodes = (uint32_t) (mk.blocks * mk.bs / mk.ratio > UINT32_MAX ? UINT32_MAX : mk.blocks * mk.bs / mk.ratio);
@@ -2160,6 +2273,8 @@ mk_main (int argc, char **argv)
                  mk_program, mk.inode_size, mk.inodes, (unsigned long long) mk.blocks);
         mk_exit (1);
     }
+    if (mk.location_text == NULL)
+        mk.location_text = mk_setting ("journal_location");
     if (mk.location_text && mk_size (mk.location_text, mk.bs, &mk.location) < 0)
         mk.location = 0;
     mk.location_set = mk.location_text != NULL;
