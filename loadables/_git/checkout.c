@@ -594,6 +594,19 @@ bgit_spec_names (const char *path, const char *spec)
            (!strncmp (path, spec, len) && path[len] == '/');
 }
 
+int (*bgit_checkout_named) (const char *path, const char *const *specs, int n);
+
+/* The same for one pathspec of several, with what the others leave out left
+   out, where the caller has said how its pathspecs are read. */
+static int
+bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
+                 size_t p)
+{
+    if (!bgit_checkout_named) return bgit_spec_names (path, paths[p]);
+    return bgit_checkout_named (path, &paths[p], 1) &&
+           bgit_checkout_named (path, paths, (int) n_paths);
+}
+
 /* The work behind bgit_checkout_paths. With MATCHED, a pathspec that names
    nothing is recorded there instead of being an error: the caller is
    looking somewhere else for it as well. */
@@ -613,7 +626,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
             const char *path = from[i].path;
-            if (!bgit_spec_names (path, paths[p])) continue;
+            if (!bgit_specs_name (path, paths, n_paths, p)) continue;
             found = 1;
             char full[4096], sha[41];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
@@ -714,7 +727,7 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     for (size_t p = 0; p < n_paths && !rc; p++) {
         for (size_t j = 0; j < *n;) {
             const char *path = (*index)[j].path;
-            if (!bgit_spec_names (path, paths[p]) ||
+            if (!bgit_specs_name (path, paths, n_paths, p) ||
                 bgit_entry_for (source, n_source, path)) {
                 j++;
                 continue;

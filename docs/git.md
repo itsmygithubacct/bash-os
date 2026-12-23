@@ -20,8 +20,17 @@ git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
                  [--refresh] [--renormalize] [--ignore-errors]
                  [--ignore-missing] [--pathspec-from-file=<file>
                  [--pathspec-file-nul]] [--] [<pathspec>...]
-git commit       [-a] [-m <message>] [-F <file>] [--amend] [--allow-empty]
-                 [-e | --no-edit] [-q] [-S[<key>]] [--no-gpg-sign]
+git commit       [-a | -i | -o] [-m <message> | -F <file> | -t <file> |
+                 (-C | -c) <commit> | --fixup=[(amend|reword):]<commit>]
+                 [--squash=<commit>] [--amend] [--reset-author]
+                 [--author=<author>] [--date=<date>] [-s]
+                 [--trailer=<name>[(=|:)<value>]] [--cleanup=<mode>]
+                 [-e | --no-edit] [-v] [-q] [-n] [--[no-]status] [-u<mode>]
+                 [--dry-run] [--short | --long | --porcelain] [-z]
+                 [--allow-empty] [--allow-empty-message]
+                 [--no-post-rewrite] [-S[<key>]]
+                 [--pathspec-from-file=<file> [--pathspec-file-nul]]
+                 [--] [<path>...]
 git status       [-s | --short | --long | --porcelain[=<version>]] [-b]
                  [--show-stash] [--[no-]ahead-behind] [-v]... [-u[<mode>]]
                  [--ignored[=<mode>]] [--ignore-submodules[=<when>]]
@@ -1387,6 +1396,16 @@ put back what the merge or the patch touched and leave the rest as it was
 edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
+
+## Hooks
+
+`git commit` runs `pre-commit`, `prepare-commit-msg`, `commit-msg`,
+`post-commit` and, for `--amend`, `post-rewrite`, from the hooks directory
+or from `core.hooksPath`, at the top of the working tree and with
+`GIT_INDEX_FILE` naming the index the commit is made of; `-n` leaves out the
+first and the third. A hook that is not executable is passed over with a
+hint. `git receive-pack` runs its hooks too. No other command runs one yet:
+a merge, a rebase, a checkout or a push does not.
 
 ## Pathspecs
 

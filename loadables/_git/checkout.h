@@ -87,4 +87,8 @@ int bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
 /* Remove a file from the working tree, and the directories it leaves empty. */
 void bgit_checkout_remove_path (const bgit_repo *repo, const char *path);
 
+/* Set by a caller whose pathspecs may be patterns: is PATH named by them? */
+extern int (*bgit_checkout_named) (const char *path, const char *const *specs,
+                                   int n);
+
 #endif /* BASH_OS_GIT_CHECKOUT_H */
