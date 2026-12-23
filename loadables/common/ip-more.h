@@ -1262,7 +1262,7 @@ im_list_vrfs (const char *only)
     struct ip_answer links;
     int n = 0;
     if (only && !(f.index = ip_index (only)))
-        ip_fail (255, "Invalid VRF");
+        ip_fail (IP_SOFT, "Invalid VRF");
     if (il_get_links (&links, &f) < 0)
         return 1;
     ip_begin ();
@@ -1283,7 +1283,7 @@ im_list_vrfs (const char *only)
     }
     ip_end ();
     if (!n && only)
-        ip_fail (255, "Invalid VRF");
+        ip_fail (IP_SOFT, "Invalid VRF");
     if (!n)
         ip_only ("No VRF has been configured\n");
     return 0;
@@ -1473,7 +1473,7 @@ im_vrf (void)
             ip_fail (1, "No command specified");
         unsigned index = ip_same (name, "default") ? 0 : il_find_vrf (name);
         if (!index && strcmp (name, "default"))
-            ip_fail (255, "Invalid VRF name");
+            ip_fail (IP_SOFT, "Invalid VRF name");
         return in_run (im_vrf_enter, name, index);
     }
     if (ip_is (word, "help"))

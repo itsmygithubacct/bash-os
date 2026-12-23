@@ -39,6 +39,16 @@ echo 'netns a q2' | ip -b -; ip -br link show up""",
 for what in 'route restore' 'route showdump' 'rule restore'; do ip $what < /dev/zero; echo "$?"; done""",
      "Magic mismatch (1 elems, 0 magic)\n1\nMagic mismatch (1 elems, 0 magic)\n1\n"
      "Magic mismatch (1 elems, 0 magic)\n255\n"),
+    ("a batch with -force goes on after a VRF that is not there",
+     """printf 'vrf exec nope true\\nvrf show nope\\nnetns list\\n' > /run/b; ip netns add q1
+ip -b /run/b; echo "$?"; ip -force -b /run/b; echo "$?"
+printf 'netns set .. 1\\nnetns list\\n' | ip -force -b -; echo "$?" """,
+     "Invalid VRF name\nCommand failed /run/b:1\n1\n"
+     "Invalid VRF name\nCommand failed /run/b:1\nInvalid VRF\nCommand failed /run/b:2\nq1\n1\n"
+     'Invalid netns name ".."\n255\n'),
+    ("a SIGINT for the program alone does not end the script",
+     """unshare --user sh -c 'kill -INT $$'; echo "after $?" """,
+     "after 130\n"),
 ]
 
 # The child that asks the other namespace fails at one of these limits.

@@ -277,6 +277,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git push` with only deletions no longer fails now and then with "Could not read from remote repository" after the branch is gone.
 - `git stash push FILE` is refused; it saved all changes, not those of FILE. `git stash save TEXT` takes TEXT as the message.
 - `git diff` names the paths of a merge that is not concluded.
+- `ip netns a NAME` and `ad` left the shell in the new network namespace, and the lines after `netns add` in a batch ran there. The namespace is now made in a process of its own. `^C` ends `ip route restore`, `route showdump` and `rule restore` while they wait for their input, input that is no dump is refused after its first four bytes, and `link add` with `link-netns` and `netns` cannot run the rest of a script twice when it lacks files or memory. A program started by `ip vrf exec` or `ip netns exec` that handles `^C` keeps its own status, `-force` lets a batch go on after a VRF that is not there, and a `SIGINT` sent only to the program of `unshare`, `setpriv`, `ip netns exec` and the like no longer ends the script.
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.
 - `make` sees the environment: variables set for it alone (`CC=clang make`) and exported ones. With `-s` it no longer reports ignored errors.
 - `bc` adds up tens of thousands of terms and lets functions call themselves as often.

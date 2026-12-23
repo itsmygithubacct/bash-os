@@ -145,6 +145,7 @@ ip_run (WORD_LIST *list, int apart)
     int status;
     ip_reset ();
     ip.w = list;
+    ip.apart = apart;
     /* On a terminal there is colour from the start, unless NO_COLOR is set. */
     const char *plain = getenv ("NO_COLOR");
     ip.color = isatty (1) && !(plain && *plain);
@@ -266,8 +267,10 @@ ip_run (WORD_LIST *list, int apart)
     }
     if (netns && in_enter (netns) < 0)
         return 255;
-    if (batch)
+    if (batch) {
+        ip.apart = 0;
         return ip_batch (batch);
+    }
     if (!ip.w)
         ip_die (-2);
     return ip_command ();

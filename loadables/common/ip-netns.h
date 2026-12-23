@@ -330,12 +330,14 @@ in_run_program (void *data)
     return p->enter (p->name, p->number) < 0 ? 255 : in_exec ();
 }
 
-/* Run it as a program of its own, after ENTER, and wait. */
+/* Run it after ENTER. It takes the place of a process that is only for this
+   command, so that the shell sees what becomes of the program itself: one that
+   handles ^C goes on, and its status counts. */
 static int
 in_run (int (*enter) (const char *, unsigned), const char *name, unsigned number)
 {
     struct in_program p = { enter, name, number };
-    return in_fork (in_run_program, &p);
+    return ip.apart ? in_run_program (&p) : in_fork (in_run_program, &p);
 }
 
 static int
@@ -343,7 +345,7 @@ in_run_one (const char *name, void *data)
 {
     (void) data;
     printf ("\nnetns: %s\n", name);
-    in_run (in_run_enter, name, 0);
+    in_fork (in_run_program, &(struct in_program) { in_run_enter, name, 0 });
     return 0;
 }
 
@@ -468,7 +470,7 @@ in_identify (void)
     }
     path = ip_text ("/proc/%s/ns/net", pid);
     if (stat (path, &s.st) < 0)
-        ip_fail (1, "Stat of netns failed: %s", strerror (errno));
+        ip_fail (1, "Cannot open network namespace: %s", strerror (errno));
     in_each (in_match_file, &s);
     if (!s.all)
         puts ("");
@@ -482,6 +484,8 @@ in_pids (void)
     const char *name = in_name ();
     if (ip.w)
         ip_fail (1, "extra arguments specified");
+    if (in_bad_name (name))
+        ip_fail (255, "Invalid netns name \"%s\"", name);
     if (stat (in_path (name), &want) < 0)
         ip_fail (1, "Cannot open network namespace: %s", strerror (errno));
     DIR *d = opendir ("/proc");
@@ -504,6 +508,8 @@ in_set (void)
     if (!ip.w)
         ip_fail (1, "No nsid specified");
     word = ip_need ();
+    if (in_bad_name (name))
+        ip_fail (255, "Invalid netns name \"%s\"", name);
     if (strcmp (word, "auto") && (ip_number (word, UINT32_MAX, &id) < 0 || id > INT_MAX))
         ip_bad (word, "Invalid \"netnsid\" value");
     int fd = in_open (name, 1);

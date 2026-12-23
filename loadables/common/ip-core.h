@@ -60,17 +60,23 @@ struct ip_state {
     int netns_fd;                       /* for link set netns, or -1 */
     int depth;
     char open[32], filled[32];
-    int apart;                          /* this process is only for the command */
+    int apart;                          /* this process is only for one command */
     int hard;                           /* the command ended with an error that ends a batch too */
 };
 
 static struct ip_state ip;
+
+/* End the command. 255 ends a batch as well; IP_SOFT is also 255 for the
+   caller, but a batch with -force goes on after it. */
+enum { IP_SOFT = 256 + 255 };
 
 static void ip_die (int status) __attribute__ ((noreturn));
 static void
 ip_die (int status)
 {
     ip.hard |= status == 255;
+    if (status == IP_SOFT)
+        status = 255;
     fflush (stdout);
     longjmp (ip.stop, status + 1);
 }
