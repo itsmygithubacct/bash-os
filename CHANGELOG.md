@@ -43,6 +43,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - A hook that stages a file or makes a commit during `git rebase`, `cherry-pick`, `revert`, `merge` or `am` no longer stops the command half way with "another program changed the index meanwhile". What it stages goes where Git puts it.
 - `git rebase --abort` brings back the branch, the index and the files also when a hook changed something, when the branch was moved meanwhile, and when the rebase was killed. It refused, or left the branch where it was.
 - `git rebase -r` keeps a change that a hook or a command of the list left in a file when it goes back to a label. It was thrown away.
+- `git rebase --continue` no longer loses commits. After a rebase that was ended with ^C or killed in its first commit, or whose list could not be written on a full disk, it said "Successfully rebased" and left out the commits that were still to come. The list is written before the first commit and never half, and without it `--continue` and `--skip` stop with a message.
+- `git rebase` follows a list that a line `exec` has changed, as Git does.
+- `git rebase --abort` also works when the rebase was ended before it had written down where it came from, or broke off while it wrote the first files.
 - `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
 - A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.

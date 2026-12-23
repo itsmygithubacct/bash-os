@@ -358,9 +358,101 @@ git_rebase_busy (git_context *ctx)
                "valuable there.\n", path);
 }
 
+static int git_rebase_todo_sound (git_context *ctx, const char *last);
+
 static const char git_rebase_fix_it[] =
     "You can fix this with 'git rebase --edit-todo' and then run 'git rebase --continue'.\n"
     "Or you can abort the rebase with 'git rebase --abort'.\n";
+
+/* Is the list of what is left to do there? One that is missing or empty while
+   commands are open is not taken for a rebase that is done. EDITING is for
+   somebody who is about to put it right. Returns 0 after saying what is wrong. */
+static int
+git_rebase_todo_whole (git_context *ctx, int editing)
+{
+    char path[4096], text[32] = "", (*lines)[GIT_TODO_LINE] = NULL;
+    int end = 0, n_did, n = -1;
+    FILE *file = git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0
+                 ? fopen (path, "r") : NULL;
+    if (file) {
+        while (fgetc (file) != EOF) ;
+        if (!ferror (file)) n = 0;
+        fclose (file);
+    }
+    fflush (stdout);
+    if (n < 0) {
+        fprintf (stderr, "error: could not read '%s'.\nWhat is left to do is not known. 'git "
+                         "rebase --abort' brings back the state before the rebase.\n", path);
+        return 0;
+    }
+    if (editing) return 1;
+    n = git_rebase_list (ctx, "git-rebase-todo", &lines);
+    free (lines);
+    lines = NULL;
+    n_did = git_rebase_list (ctx, "done", &lines);
+    free (lines);
+    if (git_rebase_read (ctx, "end", text, sizeof text) == 0) end = atoi (text);
+    if (*text && n_did + n >= end) return 1;
+    if (*text && n) {
+        fprintf (stderr, "warning: the todo list of this rebase is %d shorter than it was\n",
+                 end - n_did - n);
+        return 1;
+    }
+    if (*text) fprintf (stderr, "error: the todo list is empty, but only %d of %d commands of this "
+                                "rebase are done.\n", n_did, end);
+    else fprintf (stderr, "error: it is not known how many commands this rebase has.\n");
+    fprintf (stderr, "Write what is left to do with 'git rebase --edit-todo', or 'noop' if that is "
+                     "nothing,\nor bring back the state before the rebase with 'git rebase "
+                     "--abort'.\n");
+    return 0;
+}
+
+/* Is HEAD what a pick of NAME made just before the rebase was ended? The list
+   is written after the commit, so the pick is still in it. */
+static int
+git_rebase_made (git_context *ctx, struct git_state *state, const char *name)
+{
+    char id[41], author[2][GIT_WHO_SIZE];
+    struct git_commit two[2];
+    int same = 0;
+    if (!state->have_head || !*name || git_resolve (ctx, name, id, NULL) < 0) return 0;
+    if (!strcmp (id, state->head)) return 1;
+    /* Two of the same that never changed anything are still two. */
+    if (git_commit_is_empty (ctx, id) || git_commit_read (ctx, id, &two[0]) < 0) return 0;
+    if (git_commit_read (ctx, state->head, &two[1]) == 0) {
+        same = git_commit_author (&two[0], author[0], sizeof author[0]) == 0 &&
+               git_commit_author (&two[1], author[1], sizeof author[1]) == 0 &&
+               !strcmp (author[0], author[1]) && !strcmp (two[0].message, two[1].message);
+        git_commit_release (&two[1]);
+    }
+    git_commit_release (&two[0]);
+    return same;
+}
+
+/* A command of the list may have changed the list. What is left from FROM on is
+   read again; returns how long the whole is now, or -1 when it cannot be read. */
+static int
+git_rebase_todo_again (git_context *ctx, char (**todo)[GIT_TODO_LINE], int n_todo, int from)
+{
+    char (*now)[GIT_TODO_LINE] = NULL, **shown = git_rebase_shown_of (ctx, *todo, n_todo);
+    if (!git_rebase_todo_whole (ctx, 1)) return -1;
+    int n = git_rebase_list (ctx, "git-rebase-todo", &now), same = n == n_todo - from;
+    for (int i = 0; same && i < n; i++) same = !strcmp (now[i], shown[from + i]);
+    if (!same) {
+        if (!git_rebase_todo_sound (ctx, git_rebase_fix_it)) {
+            free (now);
+            return -1;
+        }
+        n_todo = from;
+        for (int i = 0; i < n; i++) {
+            git_rebase_room (todo, n_todo);
+            snprintf ((*todo)[n_todo++], GIT_TODO_LINE, "%s", now[i]);
+        }
+        git_rebase_shown = NULL;
+    }
+    free (now);
+    return n_todo;
+}
 
 /* Can all that is left to do be done? What cannot is said, with LAST after it. */
 static int
@@ -399,6 +491,7 @@ git_rebase_todo_edit (git_context *ctx)
     char path[4096], text[GIT_TODO_LINE];
     int n = 0;
     if (git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) < 0) return GIT_EXIT_FATAL;
+    if (!git_rebase_todo_whole (ctx, 1)) return 1;
     git_index_drop ();
     for (int full = 0; full < 2; full++) {
         /* Short names go to the editor, and whole ones come back. */
@@ -425,7 +518,14 @@ git_rebase_todo_edit (git_context *ctx)
             unlink (fresh);
             return git_fatal ("could not write '%s'", fresh);
         }
-        if (full) return rename (fresh, path) < 0 ? git_fatal ("could not write '%s'", path) : 0;
+        if (full) {
+            /* As many as this are to be done now. */
+            char (*did)[GIT_TODO_LINE] = NULL, end[32];
+            snprintf (end, sizeof end, "%d\n", git_rebase_list (ctx, "done", &did) + n);
+            free (did);
+            return rename (fresh, path) < 0 || git_rebase_write (ctx, "end", end) < 0
+                   ? git_fatal ("could not write '%s'", path) : 0;
+        }
         if (git_edit_file (ctx, fresh, 1) < 0) {
             unlink (fresh);
             return 1;
