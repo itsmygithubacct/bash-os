@@ -334,6 +334,16 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git cherry-pick` keeps a message that does not end with a line end as it is.
 - `git rebase` takes `-X`, and `-r` together with `--onto` or `--keep-base`. "There is no tracking information" is on stdout, as with `git`, and a commit that was stopped at gets a line end behind its message.
 - `git bisect` takes paths, `--first-parent` and `--no-checkout`, ranges for `skip`, `new` and `old` without `--term-...`, and has `visualize`. It passed over paths without a word. Terms name the refs, a word that may not be a term is refused, `bad` with two commits too, and a transcript from `git` replays. The messages and states are those of `git`.
+- `git rebase --autostash` that was killed at its very end no longer loses the changes it had put aside when `--abort` or `--skip` follows. When the first checkout fails, the state now stays, so that `--abort` brings the files back.
+- `git rebase --quit` also clears the state of a rebase that another git began.
+- `git` no longer takes a branch, `HEAD`, `packed-refs`, a reflog or a configuration file that it cannot read for one that is not there. With a `packed-refs` or branch file closed to the user, `git commit` made a first commit and moved the branch to it, so that all earlier commits were gone from the branch, and `git reset --hard` emptied the working tree, both with status 0. All commands now stop with 128 before they write anything. The earlier commits can be found with `git reflog`.
+- `git gc --prune=now`, `git prune` and `git repack -a -d` no longer delete objects that are in use when reading a reflog or a folder fails, as with a faulty disk. They took a failed read for the end of the file or folder.
+- `git stash -u` takes away only the files that it has stored. It looked for untracked files a second time, and deleted what it had not seen the first time.
+- `git add` of new files, `git clean` without `-x` and `git stash -u` refuse when a file with ignore rules cannot be read.
+- `git add -A`, `git add -u`, `git commit -a` and `git stash` no longer take tracked files in a folder that cannot be entered for deleted ones. They named no file and ended with 0, and the next commit was without these files. The files are now named and their entries stay, or the command refuses, as with Debian's git. The same holds for a single failed look at a file, as with a faulty disk.
+- `git stash` no longer leaves out a changed file that it cannot read, before it resets the files.
+- `git` works in a folder below one that can be entered but not listed.
+- `git` warns when a file of attributes is closed to the user, and stops when reading one fails.
 
 ## 0.1.8 — 2026-12-23
 

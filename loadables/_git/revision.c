@@ -142,10 +142,10 @@ bgit_ends_read (const char *path, bgit_idset *out)
 {
     char line[256];
     unsigned char id[20];
-    FILE *file = fopen (path, "re");
+    FILE *file = bgit_fopen (path, "re");
     int rc = 0;
     if (!file) return errno == ENOENT ? 0 : -1;
-    while (!rc && fgets (line, sizeof line, file)) {
+    while (!rc && bgit_fgets (line, sizeof line, file)) {
         line[strcspn (line, "\r\n")] = '\0';
         if (bgit_hex_to_sha (line, id) == 0) rc = bgit_idset_add (out, id, NULL) < 0 ? -1 : 0;
     }
@@ -438,10 +438,10 @@ bgit_rev_base (const bgit_repo *repo, bgit_odb *odb, const char *name,
         char path[4096];
         if (snprintf (path, sizeof path, "%s/%s", repo->git_dir, name) <
             (int) sizeof path) {
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             char line[4096];
             if (file) {
-                int got = fgets (line, sizeof line, file) != NULL &&
+                int got = bgit_fgets (line, sizeof line, file) != NULL &&
                           strlen (line) > 40 &&
                           (line[40] == ' ' || line[40] == '\t');
                 for (int i = 0; got && i < 40; i++)

@@ -15,7 +15,7 @@ git_template_copy (const char *from, const char *to)
     struct dirent *entry;
     int status = 0;
     if (!dir) return git_fatal ("cannot opendir '%s': %s", from, strerror (errno));
-    while (!status && (entry = readdir (dir))) {
+    while (!status && (entry = bgit_readdir (dir))) {
         char source[4200], target[4200], link[4096];
         struct stat st, there;
         if (entry->d_name[0] == '.') continue;

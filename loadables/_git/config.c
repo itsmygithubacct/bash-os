@@ -223,9 +223,9 @@ bgit_config_on_branch (const char *pattern)
     if (!bgit_config_repo || !bgit_config_repo->git_dir) return 0;
     if (snprintf (path, sizeof path, "%s/HEAD", bgit_config_repo->git_dir) >= (int) sizeof path)
         return 0;
-    FILE *head = fopen (path, "r");
+    FILE *head = bgit_fopen (path, "r");
     if (!head) return 0;
-    if (!fgets (line, sizeof line, head)) *line = '\0';
+    if (!bgit_fgets (line, sizeof line, head)) *line = '\0';
     fclose (head);
     line[strcspn (line, "\r\n")] = '\0';
     if (strncmp (line, "ref: refs/heads/", 16)) return 0;
@@ -456,6 +456,9 @@ static int
 bgit_config_read_from (bgit_config *cfg, const struct bgit_config_source *from)
 {
     FILE *f = !strcmp (from->path, "-") ? stdin : fopen (from->path, "r");
+    /* One of the user or the system that is closed to this program counts for nothing. */
+    int why = errno, users = !from->depth && (from->level == 0 || from->level == 1);
+    if (!f && (why != EACCES || !users)) bgit_told (from->path, why);
     if (!f) return 1;
     size_t cap = 4096, len = 0, got;
     char *text = malloc (cap);
@@ -467,6 +470,7 @@ bgit_config_read_from (bgit_config *cfg, const struct bgit_config_source *from)
         text = grown;
     }
     int failed = ferror (f);
+    if (failed) bgit_ended (f, errno);
     if (f != stdin) fclose (f);
     else clearerr (f);
     if (!text) return -1;
@@ -988,7 +992,7 @@ bgit_config_pieces_read (struct bgit_config_pieces *file, FILE *f)
     ssize_t len;
     bgit_buf name = {0};
     int rc = 0;
-    while (!rc && (len = getline (&line, &room, f)) >= 0) {
+    while (!rc && (len = bgit_getline (&line, &room, f)) >= 0) {
         if (strlen (line) != (size_t) len) { errno = EILSEQ; rc = -1; break; }
         struct bgit_config_piece *before = file->n ? &file->all[file->n - 1] : NULL;
         if (before && bgit_config_goes_on (before->text)) {
@@ -1676,7 +1680,7 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     bgit_lock lock;
     if (access (path, F_OK) < 0) return 1;
     if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
-    FILE *in = fopen (real, "r");
+    FILE *in = bgit_fopen (real, "r");
     if (!in) {
         char shown[8192];
         int why = errno;
@@ -1692,7 +1696,7 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     FILE *second = open_memstream (&again, &again_len);
     int found = 0, inside = 0, rc = -1;
     if (!out || !second) goto done;
-    while ((len = getline (&line, &cap, in)) > 0) {
+    while ((len = bgit_getline (&line, &cap, in)) > 0) {
         const char *at = line + strspn (line, " \t");
         if (*at == '[') {
             /* A copy stands right behind the section it is of. */

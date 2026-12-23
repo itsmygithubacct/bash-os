@@ -205,7 +205,7 @@ git_convert_source (const char *path, int out)
     if (out && (file = git_convert_blob_file (sources, path))) return file;
     if ((size_t) snprintf (full, sizeof full, "%s/%s", git_convert.tree, path) <
         sizeof full && lstat (full, &st) == 0 && S_ISREG (st.st_mode) &&
-        (file = fopen (full, "re")))
+        (file = bgit_attr_fopen (full)))
         return file;
     return out ? NULL : git_convert_blob_file (sources, path);
 }
@@ -225,7 +225,7 @@ git_convert_load_rules (const char *path, int out)
     struct git_attr_state *rules = &git_convert.rules;
     char source[8192], base[8192];
     git_attr_global (git_convert.cfg, source, sizeof source);
-    git_attr_read (rules, fopen (source, "re"), "");
+    git_attr_read (rules, bgit_attr_fopen (source), "");
     git_attr_read (rules, git_convert_source (".gitattributes", out), "");
     for (size_t at = 0; at < len; at++) {
         while (at < len && path[at] != '/') at++;
@@ -238,7 +238,7 @@ git_convert_load_rules (const char *path, int out)
     snprintf (source, sizeof source, "%s/info/attributes",
               *git_convert.repo->common_dir ? git_convert.repo->common_dir
                                             : git_convert.repo->git_dir);
-    git_attr_read (rules, fopen (source, "re"), "");
+    git_attr_read (rules, bgit_attr_fopen (source), "");
 }
 
 static void

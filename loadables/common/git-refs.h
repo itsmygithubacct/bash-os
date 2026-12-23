@@ -1475,7 +1475,7 @@ git_cmd_for_each_ref (git_context *ctx, WORD_LIST *args)
         DIR *dir = opendir (ctx->repo.git_dir);
         struct dirent *entry;
         char id[41];
-        while (dir && (entry = readdir (dir)))
+        while (dir && (entry = bgit_readdir (dir)))
             if (git_ref_is_root (entry->d_name) &&
                 bgit_ref_resolve (&ctx->repo, entry->d_name, id, NULL) == 0 &&
                 (!n || git_ref_named (entry->d_name, wanted, n, 1, refs.ignore_case)) &&
@@ -2208,9 +2208,9 @@ git_branch_nowhere (git_context *ctx, struct git_state *state, char *out, size_t
     char path[4200], name[4096];
     for (int i = 0; i < 2; i++) {
         snprintf (path, sizeof path, "%s/%s/head-name", ctx->repo.git_dir, places[i]);
-        FILE *file = fopen (path, "r");
+        FILE *file = bgit_fopen (path, "r");
         if (!file) continue;
-        int got = fgets (name, sizeof name, file) != NULL;
+        int got = bgit_fgets (name, sizeof name, file) != NULL;
         fclose (file);
         if (!got) continue;
         name[strcspn (name, "\n")] = '\0';
@@ -2226,9 +2226,9 @@ git_branch_nowhere (git_context *ctx, struct git_state *state, char *out, size_t
         return;
     }
     snprintf (path, sizeof path, "%s/BISECT_START", ctx->repo.git_dir);
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (file) {
-        int got = fgets (name, sizeof name, file) != NULL;
+        int got = bgit_fgets (name, sizeof name, file) != NULL;
         fclose (file);
         name[got ? strcspn (name, "\n") : 0] = '\0';
         if (strlen (name) == 40 && strspn (name, "0123456789abcdef") == 40) {

@@ -24,9 +24,9 @@ git_reflog_find (git_context *ctx, const char *name, char *full, size_t size)
 static void
 git_reflog_names (const char *dir, const char *prefix, char ***names, size_t *n)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         char path[4300], name[4300];
         struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||

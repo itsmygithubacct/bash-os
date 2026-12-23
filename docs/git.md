@@ -2070,6 +2070,22 @@ edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
+### What cannot be read
+
+A file of the repository counts as missing only when the system says that it is
+not there. When a branch, `HEAD`, `packed-refs`, a reflog, the index or the
+configuration is there but cannot be read, the command stops with 128 and
+writes nothing. git goes on in some of these cases: with a branch file it may
+not read, its `reset --hard` empties the working tree.
+
+When a file with ignore rules cannot be read, `add` of new files, `clean`
+without `-x` and `stash -u` refuse, as nobody can say which files are ignored.
+git only warns, and takes ignored files as well. `status` warns and goes on here
+too.
+
+A file of the working tree that cannot be reached is not a deleted one. `add`,
+`commit -a` and `status` name it and leave its entry as it is, `stash` refuses.
+
 ## Hooks
 
 `git commit` runs `pre-commit`, `prepare-commit-msg`, `commit-msg`,
@@ -2119,6 +2135,8 @@ again. When the list of what is left to do is missing, or empty while commands a
 open, `--continue` and `--skip` say so and stop; Git takes an empty one for a
 rebase that is done, and the commits that were left are not in the branch. A list
 that was made shorter by hand is followed, with a warning.
+Changes put aside by `--autostash` are named in the state until all of it goes at
+once; if they are in the files already they are not put back a second time.
 
 A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
 the `.git` folder it is started beside.

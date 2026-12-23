@@ -333,7 +333,7 @@ git_folder_empty (const char *path)
     DIR *dir = opendir (path);
     struct dirent *entry;
     int empty = dir != NULL;
-    while (empty && (entry = readdir (dir)))
+    while (empty && (entry = bgit_readdir (dir)))
         empty = !strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..");
     if (dir) closedir (dir);
     return empty;

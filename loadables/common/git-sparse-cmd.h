@@ -365,7 +365,7 @@ git_sparse_rules (git_context *ctx, FILE *in, int cone, struct git_sparse_folder
     size_t size = 0;
     ssize_t got;
     int status = 0;
-    while (!status && (got = getline (&line, &size, in)) > 0) {
+    while (!status && (got = bgit_getline (&line, &size, in)) > 0) {
         if (line[got - 1] == '\n') line[got - 1] = '\0';
         if (cone && *line == '"') {
             const char *end = git_unquote (line);
