@@ -3819,6 +3819,11 @@ struct git_walk {
     struct { char id[41]; long long date; } *pending;
     size_t n_pending, cap_pending;
     size_t n_excluded;           /* this many of the first seen are left out */
+    size_t n_edge;               /* and this many of them were named as that */
+    /* With want_beyond, the ones left out that the walk came to stand at. */
+    char (*beyond)[41];
+    size_t n_beyond, cap_beyond;
+    int want_beyond;
     int first_parent;
     /* What git log -- PATH asks after, or none. */
     const char *const *paths;
@@ -3831,6 +3836,7 @@ git_walk_release (struct git_walk *walk)
     free (walk->seen);
     free (walk->slots);
     free (walk->pending);
+    free (walk->beyond);
     memset (walk, 0, sizeof *walk);
 }
 
@@ -3929,84 +3935,6 @@ git_walk_push (git_context *ctx, struct git_walk *walk, const char *sha)
     return 0;
 }
 
-/* Ids already named by --objects, so nothing is named twice. A history
-   names an object once per tree that holds it, which is many times over,
-   so the set is kept sorted and asked by halves. */
-struct git_objects {
-    char (*ids)[41];
-    size_t n, cap;
-};
-
-struct git_objects_ctx { struct git_objects *seen; };
-
-/* Whether an id is in such a set, without putting it there. */
-static int
-git_objects_held (const struct git_objects *set, const char *sha)
-{
-    size_t low = 0, high = set->n;
-    while (low < high) {
-        size_t middle = (low + high) / 2;
-        int order = memcmp (set->ids[middle], sha, 40);
-        if (!order) return 1;
-        if (order < 0) low = middle + 1;
-        else high = middle;
-    }
-    return 0;
-}
-
-static int
-git_objects_seen (struct git_objects *seen, const char *sha)
-{
-    size_t low = 0, high = seen->n;
-    while (low < high) {
-        size_t mid = low + (high - low) / 2;
-        int cmp = memcmp (seen->ids[mid], sha, 40);
-        if (cmp < 0) low = mid + 1;
-        else if (cmp > 0) high = mid;
-        else return 1;
-    }
-    if (seen->n == seen->cap) {
-        size_t next = seen->cap ? seen->cap * 2 : 128;
-        char (*grown)[41] = realloc (seen->ids, next * sizeof *grown);
-        if (!grown) return 1;          /* out of room: say it was seen */
-        seen->ids = grown;
-        seen->cap = next;
-    }
-    memmove (seen->ids[low + 1], seen->ids[low],
-             (seen->n - low) * sizeof *seen->ids);
-    memcpy (seen->ids[low], sha, 40);
-    seen->ids[low][40] = '\0';
-    seen->n++;
-    return 0;
-}
-
-/* The same, for the objects a range leaves out: they are remembered so
-   that nothing inside them is named, and nothing is printed. */
-static int
-git_objects_mark (void *context, const char *mode, const char *type,
-                  const char *sha, const char *path)
-{
-    (void) type;
-    (void) path;
-    if (mode && !strcmp (mode, "160000")) return 0;
-    struct git_objects_ctx *ctx = context;
-    git_objects_seen (ctx->seen, sha);
-    return 0;
-}
-
-static int
-git_objects_visit (void *context, const char *mode, const char *type,
-                   const char *sha, const char *path)
-{
-    (void) type;
-    /* A gitlink names a commit of another repository, which this one does
-       not have and does not list. */
-    if (mode && !strcmp (mode, "160000")) return 0;
-    struct git_objects_ctx *ctx = context;
-    if (!git_objects_seen (ctx->seen, sha)) printf ("%s %s\n", sha, path);
-    return 0;
-}
-
 /* Is there a file of this name where the command was run? Deciding whether
    a word is a path is the one thing that needs to know. */
 static int
@@ -4032,253 +3960,6 @@ git_word_is_path (const char *word)
         else if (strchr ("*?[", *c)) return 1;
     }
     return !*word || git_path_exists (word);
-}
-
-static int
-git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git rev-list [--count] [--objects] [--parents] "
-                        "[-n <number> | --max-count=<number>] "
-                        "[--skip=<number>] [--first-parent] "
-                        "[--grep=<pattern>] [--author=<pattern>] "
-                        "[--merges | --no-merges] [--since=<date>] "
-                        "<commit>... [^<commit>]";
-    int count_only = 0, with_objects = 0, with_parents = 0, first_parent = 0;
-    struct git_log_filter filter;
-    git_log_filter_init (&filter);
-    long limit = -1, skip = 0, skipped = 0;
-    const char *revs_named[16], *rev_words_named[16];
-    const char *excludes[16], *exclude_words[16];
-    /* --all can name more revisions than a command line ever would, so the
-       list grows onto the heap when it does. */
-    const char **revs = revs_named, **rev_words = rev_words_named;
-    int n_revs = 0, n_excludes = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        /* A filter option may take the word after it; the helper says so
-           by letting go of it. */
-        const char *taken = p->next ? p->next->word->word : NULL;
-        if (!strcmp (w, "--count")) count_only = 1;
-        else if (!strcmp (w, "--objects")) with_objects = 1;
-        else if (!strcmp (w, "--parents")) with_parents = 1;
-        else if (!strcmp (w, "--first-parent")) first_parent = 1;
-        else if (!strncmp (w, "--skip=", 7)) skip = atol (w + 7);
-        else if (git_log_filter_option (&filter, w, &taken)) {
-            if (!taken && p->next) p = p->next;
-        }
-        else if (!strcmp (w, "--all")) revs[n_revs++] = "--all";
-        else if (!strcmp (w, "-n") && p->next) { limit = atol (p->next->word->word); p = p->next; }
-        else if (!strncmp (w, "--max-count=", 12)) limit = atol (w + 12);
-        else if (w[0] == '-' && git_all_digits (w + 1)) limit = atol (w + 1);
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (w[0] == '^' && w[1]) {
-            if (n_excludes >= (int) (sizeof excludes / sizeof *excludes))
-                return git_fatal ("too many revisions");
-            exclude_words[n_excludes] = w;
-            excludes[n_excludes++] = w + 1;
-        }
-        else if (strstr (w, "...")) return git_fatal ("this build's git rev-list "
-                                                      "has no A...B range yet");
-        /* Two dots make a range — unless there is a file of that name,
-           which is how `git log ../file` reads. */
-        else if (strstr (w, "..") && !git_path_exists (w)) {
-            char *range = strdup (w);
-            if (!range) return GIT_EXIT_FATAL;
-            char *dots = strstr (range, "..");
-            *dots = '\0';
-            if (n_excludes >= (int) (sizeof excludes / sizeof *excludes) ||
-                n_revs >= (int) (sizeof revs_named / sizeof *revs_named)) {
-                free (range);
-                return git_fatal ("too many revisions");
-            }
-            exclude_words[n_excludes] = w;
-            excludes[n_excludes++] = *range ? range : "HEAD";
-            rev_words[n_revs] = w;
-            revs[n_revs++] = dots[2] ? dots + 2 : "HEAD";
-        }
-        else if (n_revs < (int) (sizeof revs_named / sizeof *revs_named)) {
-            rev_words[n_revs] = w;
-            revs[n_revs++] = w;
-        }
-        else return git_fatal ("too many revisions");
-    }
-    if (!n_revs) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    /* --all stands for every ref there is, however many that is. */
-    bgit_ref *all_refs = NULL;
-    size_t n_all = 0;
-    for (int i = 0; i < n_revs; i++) {
-        if (strcmp (revs[i], "--all")) continue;
-        if (bgit_refs_list (&ctx->repo, "refs/", &all_refs, &n_all) < 0)
-            return git_fatal ("cannot read refs");
-        const char **grown = malloc ((n_all + (size_t) n_revs) * sizeof *grown);
-        const char **grown_words =
-            malloc ((n_all + (size_t) n_revs) * sizeof *grown_words);
-        if (!grown || !grown_words) {
-            free (grown);
-            free (grown_words);
-            bgit_refs_free (all_refs, n_all);
-            return GIT_EXIT_FATAL;
-        }
-        int kept = 0;
-        for (int k = 0; k < n_revs; k++)
-            if (strcmp (revs[k], "--all")) {
-                grown_words[kept] = rev_words[k];
-                grown[kept++] = revs[k];
-            }
-        for (size_t j = 0; j < n_all; j++) {
-            grown_words[kept] = all_refs[j].name;
-            grown[kept++] = all_refs[j].name;
-        }
-        revs = grown;
-        rev_words = grown_words;
-        n_revs = kept;
-        break;
-    }
-
-    struct git_walk walk;
-    memset (&walk, 0, sizeof walk);
-    struct git_objects seen = {0};
-    int status = 0;
-    /* Mark everything the excluded tips reach, so the walk steps over it. */
-    for (int i = 0; i < n_excludes; i++) {
-        char id[41], commit[41];
-        if (git_resolve (ctx, excludes[i], id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) {
-            status = exclude_words[i][0] == '^'
-                     ? git_fatal ("bad revision '%s'", exclude_words[i])
-                     : git_fatal_ambiguous (exclude_words[i]);
-            goto done;
-        }
-        if (git_walk_push (ctx, &walk, commit) < 0) { status = GIT_EXIT_FATAL; goto done; }
-        /* What the far side of a range already holds is not named. Its
-           trees are remembered before anything is printed, since an
-           object is named the first time it is seen. */
-        if (with_objects && !count_only) {
-            char older[41];
-            struct git_objects_ctx mark_ctx = { &seen };
-            if (bgit_commit_tree (&ctx->odb, commit, older) == 0 &&
-                !git_objects_seen (&seen, older))
-                bgit_tree_walk (&ctx->odb, older, "", 1, 1, git_objects_mark,
-                                &mark_ctx);
-        }
-    }
-    struct git_objects left_out = {0};
-    while (walk.n_pending) {
-        char current[41];
-        memcpy (current, walk.pending[--walk.n_pending].id, 41);
-        if (with_objects && !count_only) git_objects_seen (&left_out, current);
-        char parents[BGIT_MAX_PARENTS][41];
-        int count = bgit_commit_parents (&ctx->odb, current, parents,
-                                         BGIT_MAX_PARENTS);
-        for (int i = 0; i < count; i++)
-            if (git_walk_push (ctx, &walk, parents[i]) < 0) {
-                status = GIT_EXIT_FATAL;
-                goto done;
-            }
-    }
-    for (int i = 0; i < n_revs; i++) {
-        if (!revs[i]) continue;
-        char id[41], commit[41];
-        if (git_resolve (ctx, revs[i], id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) {
-            status = git_fatal_ambiguous (rev_words[i]);
-            goto done;
-        }
-        if (git_walk_push (ctx, &walk, commit) < 0) { status = GIT_EXIT_FATAL; goto done; }
-    }
-
-    long emitted = 0;
-    while (walk.n_pending) {
-        /* Newest first, as git's default order does. */
-        size_t best = 0;
-        for (size_t i = 1; i < walk.n_pending; i++)
-            if (walk.pending[i].date > walk.pending[best].date) best = i;
-        char current[41];
-        memcpy (current, walk.pending[best].id, 41);
-        memmove (walk.pending + best, walk.pending + best + 1,
-                 (walk.n_pending - best - 1) * sizeof *walk.pending);
-        walk.n_pending--;
-
-        if (limit >= 0 && emitted >= limit) break;
-        char parents[BGIT_MAX_PARENTS][41];
-        int n = bgit_commit_parents (&ctx->odb, current, parents, BGIT_MAX_PARENTS);
-        /* --first-parent keeps to the line of descent it started on. */
-        if (first_parent && n > 1) n = 1;
-        /* A commit the filters leave out is still walked through. */
-        if (!git_log_keeps_id (ctx, &filter, current)) {
-            for (int i = 0; i < n; i++)
-                if (git_walk_push (ctx, &walk, parents[i]) < 0) {
-                    status = GIT_EXIT_FATAL;
-                    goto done;
-                }
-            continue;
-        }
-        /* --skip passes over the first few that would have been named, and
-           their parents are still walked. */
-        if (skipped < skip) {
-            skipped++;
-            for (int i = 0; i < n; i++)
-                if (git_walk_push (ctx, &walk, parents[i]) < 0) {
-                    status = GIT_EXIT_FATAL;
-                    goto done;
-                }
-            continue;
-        }
-        if (!count_only) {
-            /* With --parents each line carries what the commit came from. */
-            printf ("%s", current);
-            if (with_parents)
-                for (int i = 0; i < n; i++) printf (" %s", parents[i]);
-            printf ("\n");
-        }
-        emitted++;
-
-        /* With --objects the tree each commit holds, and everything under
-           it, is named too — each with the path it has there. */
-        if (with_objects && !count_only) {
-            /* What the far side of the range already holds is not named:
-               at the edge, the trees it left out are remembered first, so
-               that nothing under them is listed as new. */
-            for (int i = 0; i < n; i++) {
-                if (!git_objects_held (&left_out, parents[i])) continue;
-                char older[41];
-                if (bgit_commit_tree (&ctx->odb, parents[i], older) != 0)
-                    continue;
-                struct git_objects_ctx mark_ctx = { &seen };
-                if (git_objects_seen (&seen, older)) continue;
-                bgit_tree_walk (&ctx->odb, older, "", 1, 1, git_objects_mark,
-                                &mark_ctx);
-            }
-            char tree[41];
-            if (bgit_commit_tree (&ctx->odb, current, tree) == 0) {
-                struct git_objects_ctx seen_ctx = { &seen };
-                if (!git_objects_seen (&seen, tree)) printf ("%s \n", tree);
-                bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_objects_visit,
-                                &seen_ctx);
-            }
-        }
-
-        for (int i = 0; i < n; i++)
-            if (git_walk_push (ctx, &walk, parents[i]) < 0) {
-                status = GIT_EXIT_FATAL;
-                goto done;
-            }
-    }
-    if (count_only) printf ("%ld\n", emitted);
-    free (seen.ids);
-    free (left_out.ids);
-done:
-    if (revs != revs_named) {
-        free ((void *) revs);
-        free ((void *) rev_words);
-    }
-    bgit_refs_free (all_refs, n_all);
-    free (walk.seen); free (walk.slots);
-    free (walk.pending);
-    return status;
 }
 
 static int
@@ -8836,6 +8517,7 @@ git_commit_read (git_context *ctx, const char *id, struct git_commit *commit)
         if (!nl) { p = end; break; }
         p = nl + 1;
     }
+    if (commit->n_parents && bgit_commit_ends (&ctx->odb, id)) commit->n_parents = 0;
     size_t message_len = (size_t) (end - p);
     commit->message = malloc (message_len + 1);
     if (!commit->message) { free (data); return -1; }
@@ -9513,34 +9195,40 @@ git_walk_start (git_context *ctx, struct git_walk *walk,
                 const char *const *revs, int n_revs,
                 const char *const *excludes, int n_excludes)
 {
-    /* What is excluded first, marking it seen; the main walk then steps over
+    int n = n_revs + n_excludes, rc = 0;
+    char (*ids)[41] = malloc ((size_t) (n + 1) * sizeof *ids);
+    const char **starts = malloc ((size_t) (n + 1) * sizeof *starts);
+    if (!ids || !starts) rc = -1;
+    for (int i = 0; !rc && i < n; i++) {
+        char id[41];
+        const char *name = i < n_revs ? revs[i] : excludes[i - n_revs];
+        starts[i] = ids[i];
+        if (git_resolve (ctx, name, id, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, ids[i]) < 0)
+            rc = -1;
+    }
+    /* What is left out first, marking it seen; the main walk then steps over
        all of it, however the two histories meet. */
-    for (int i = 0; i < n_excludes; i++) {
-        char id[41], commit[41];
-        if (git_resolve (ctx, excludes[i], id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
-            git_walk_push (ctx, walk, commit) < 0)
-            return -1;
+    if (!rc && n_excludes) {
+        bgit_idset out;
+        memset (&out, 0, sizeof out);
+        rc = bgit_commits_left_out (&ctx->odb, starts, (size_t) n_revs, starts + n_revs,
+                                    (size_t) n_excludes, &out);
+        for (int i = n_revs; !rc && i < n; i++)
+            if (git_walk_seen (walk, ids[i]) < 0) rc = -1;
+        walk->n_edge = walk->n_seen;
+        for (size_t i = 0; !rc && i < out.n; i++) {
+            char id[41];
+            bgit_sha_to_hex (out.ids[i], id);
+            if (git_walk_seen (walk, id) < 0) rc = -1;
+        }
+        bgit_idset_release (&out);
+        walk->n_excluded = walk->n_seen;
     }
-    while (walk->n_pending) {
-        char current[41];
-        memcpy (current, walk->pending[--walk->n_pending].id, 41);
-        char parents[BGIT_MAX_PARENTS][41];
-        int count = bgit_commit_parents (&ctx->odb, current, parents,
-                                         BGIT_MAX_PARENTS);
-        for (int i = 0; i < count; i++)
-            if (git_walk_push (ctx, walk, parents[i]) < 0) return -1;
-    }
-    walk->n_excluded = walk->n_seen;
-
-    for (int i = 0; i < n_revs; i++) {
-        char id[41], commit[41];
-        if (git_resolve (ctx, revs[i], id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
-            git_walk_push (ctx, walk, commit) < 0)
-            return -1;
-    }
-    return 0;
+    for (int i = 0; !rc && i < n_revs; i++) rc = git_walk_push (ctx, walk, ids[i]);
+    free (ids);
+    free (starts);
+    return rc;
 }
 
 /* Does the commit say anything about the paths, and which parents lead on?
@@ -9556,9 +9244,11 @@ git_walk_simplify (git_context *ctx, const struct git_walk *walk,
     if (!*n) return git_paths_differ (ctx, NULL, tree, walk->paths, walk->n_paths);
     int kept = 0, kept_differ = 0, left_out_differ = 0;
     for (int i = 0; i < *n; i++) {
-        /* A parent the range leaves out does not stand for the others. */
+        /* A parent the range leaves out does not stand for the others, unless
+           the range begins with that very one. */
         long seen = git_walk_find (walk, parents[i]);
-        int left_out = seen >= 0 && (size_t) seen < walk->n_excluded;
+        int left_out = seen >= 0 && (size_t) seen >= walk->n_edge &&
+                       (size_t) seen < walk->n_excluded;
         int differs = bgit_commit_tree (&ctx->odb, parents[i], older) < 0 ||
                       git_paths_differ (ctx, older, tree, walk->paths,
                                         walk->n_paths);
@@ -9572,6 +9262,21 @@ git_walk_simplify (git_context *ctx, const struct git_walk *walk,
         else if (differs) kept_differ = 1;
     }
     return kept ? kept_differ : left_out_differ;
+}
+
+/* One more id at the end of a list. */
+static int
+git_ids_add (char (**ids)[41], size_t *n, size_t *cap, const char *id)
+{
+    if (*n == *cap) {
+        size_t next = *cap ? *cap * 2 : 32;
+        char (*grown)[41] = realloc (*ids, next * sizeof *grown);
+        if (!grown) return -1;
+        *ids = grown;
+        *cap = next;
+    }
+    memcpy ((*ids)[(*n)++], id, 41);
+    return 0;
 }
 
 /* The next commit, newest first by commit date. Returns 1 with its id, 0 when
@@ -9591,28 +9296,22 @@ git_walk_take (git_context *ctx, struct git_walk *walk, char out[41])
         char parents[BGIT_MAX_PARENTS][41];
         int count = bgit_commit_parents (&ctx->odb, out, parents,
                                          BGIT_MAX_PARENTS);
+        int all = count;
         if (walk->first_parent && count > 1) count = 1;
         int says = !walk->n_paths || count < 0 ||
                    git_walk_simplify (ctx, walk, out, parents, &count);
+        if (!walk->first_parent) all = count;
+        for (int i = 0; walk->want_beyond && i < all; i++) {
+            long at = git_walk_find (walk, parents[i]);
+            if (at >= 0 && (size_t) at < walk->n_excluded &&
+                git_ids_add (&walk->beyond, &walk->n_beyond, &walk->cap_beyond,
+                             parents[i]) < 0)
+                return -1;
+        }
         for (int i = 0; i < count; i++)
             if (git_walk_push (ctx, walk, parents[i]) < 0) return -1;
         if (says) return 1;
     }
-    return 0;
-}
-
-/* One more id at the end of a list. */
-static int
-git_ids_add (char (**ids)[41], size_t *n, size_t *cap, const char *id)
-{
-    if (*n == *cap) {
-        size_t next = *cap ? *cap * 2 : 32;
-        char (*grown)[41] = realloc (*ids, next * sizeof *grown);
-        if (!grown) return -1;
-        *ids = grown;
-        *cap = next;
-    }
-    memcpy ((*ids)[(*n)++], id, 41);
     return 0;
 }
 
@@ -9642,6 +9341,424 @@ git_collect_commits (git_context *ctx, const char *const *revs, int n_revs,
     *out = ordered;
     *n_out = n;
     return 0;
+}
+
+/* ---- rev-list ------------------------------------------------------------ */
+
+/* Something that was asked for by name. */
+struct git_rev_named {
+    const char *word;            /* as it was written, for a complaint */
+    const char *name;
+    int out;                     /* ^NAME, or the left side of a range */
+    const char *against;         /* the B of A...B: what both have is out */
+};
+
+/* A tag, a tree or a file that was asked for beside the commits. */
+struct git_rev_thing {
+    unsigned char id[20];
+    enum bgit_type type;
+    char *path;
+};
+
+struct git_rev_objects {
+    git_context *ctx;
+    bgit_idset seen;
+    struct git_rev_thing *things;
+    size_t n_things, cap_things;
+    struct git_paths_wanted wanted;
+    int count;                   /* only how many */
+    long n;
+    char path[4096];
+};
+
+static int
+git_rev_bad (const char *what, const char *hex)
+{
+    fflush (stdout);
+    fprintf (stderr, "error: Could not read %s\nfatal: bad %s %s\n", hex, what, hex);
+    return -1;
+}
+
+static void
+git_rev_name (struct git_rev_objects *list, const char *hex, const char *path)
+{
+    list->n++;
+    if (!list->count) printf ("%s %s\n", hex, path);
+}
+
+/* A tree and all in it that is new, named when SHOW is set and only noted
+   otherwise. AT is how much of the path is in place. */
+static int
+git_rev_tree (struct git_rev_objects *list, const unsigned char id[20], size_t at, int show)
+{
+    int is_new, rc = 0, got = 0;
+    char hex[41];
+    if (bgit_idset_add (&list->seen, id, &is_new) < 0) return git_fatal ("out of memory"), -1;
+    if (!is_new) return 0;
+    bgit_sha_to_hex (id, hex);
+    enum bgit_type type = BGIT_UNKNOWN;
+    unsigned char *data = NULL;
+    bgit_tree_scan scan;
+    memset (&scan, 0, sizeof scan);
+    list->path[at] = '\0';
+    if (bgit_odb_read (&list->ctx->odb, hex, &type, &data, &scan.len) < 0 || type != BGIT_TREE) {
+        free (data);
+        return show ? git_rev_bad ("tree object", hex) : 0;
+    }
+    if (show) git_rev_name (list, hex, list->path);
+    scan.data = data;
+    scan.any_name = 1;           /* nothing is written under these names */
+    if (at) list->path[at++] = '/';
+    while (!rc && (got = bgit_tree_next (&scan)) == 1) {
+        uint32_t kind = scan.mode & 0170000;
+        if (kind == 0160000) continue;       /* a commit of another repository */
+        if (at + scan.name_len + 2 > sizeof list->path) {
+            rc = -1;
+            git_fatal ("path too long");
+            break;
+        }
+        memcpy (list->path + at, scan.name, scan.name_len);
+        list->path[at + scan.name_len] = '\0';
+        if (show && list->wanted.n && !git_paths_want (&list->wanted, list->path, kind == 0040000))
+            continue;
+        if (kind == 0040000) {
+            rc = git_rev_tree (list, scan.sha, at + scan.name_len, show);
+            continue;
+        }
+        if (bgit_idset_add (&list->seen, scan.sha, &is_new) < 0) {
+            rc = -1;
+            git_fatal ("out of memory");
+        } else if (is_new && show) {
+            bgit_sha_to_hex (scan.sha, hex);
+            if (!bgit_odb_has (&list->ctx->odb, hex)) {
+                fflush (stdout);
+                rc = -1;
+                git_fatal ("missing blob object '%s'", hex);
+            } else git_rev_name (list, hex, list->path);
+        }
+    }
+    if (got < 0 && show && !rc) {
+        bgit_sha_to_hex (id, hex);
+        rc = git_rev_bad ("tree object", hex);
+    }
+    free (data);
+    return rc;
+}
+
+/* The tree of a commit. */
+static int
+git_rev_commit_tree (struct git_rev_objects *list, const char *commit, int show)
+{
+    char tree[41];
+    unsigned char id[20];
+    if (bgit_commit_tree (&list->ctx->odb, commit, tree) < 0 || bgit_hex_to_sha (tree, id) < 0)
+        return show ? git_rev_bad ("commit object", commit) : 0;
+    return git_rev_tree (list, id, 0, show);
+}
+
+/* What NAME stands for: a commit, whose id goes into COMMIT, or something else,
+   which is kept or, with OUT, noted as not wanted. Tags on the way are kept
+   too. Returns 1 for a commit, 0 for none, -1 when there is no such thing and
+   -2 when something went wrong. */
+static int
+git_rev_take (struct git_rev_objects *list, const struct git_rev_named *named, int objects,
+              char commit[41])
+{
+    git_context *ctx = list->ctx;
+    unsigned char id[20];
+    if (git_resolve (ctx, named->name, commit, NULL) < 0) return -1;
+    for (;;) {
+        if (bgit_hex_to_sha (commit, id) < 0) return -1;
+        int type = bgit_odb_type (&ctx->odb, id);
+        if (type == BGIT_COMMIT) return 1;
+        if (type < 0) {
+            git_fatal ("bad object %s", named->name);
+            return -2;
+        }
+        const char *path = strchr (named->name, ':');
+        char *label = NULL, next[41] = "";
+        if (type == BGIT_TAG) {
+            enum bgit_type is;
+            unsigned char *data = NULL;
+            size_t len = 0;
+            if (bgit_odb_read (&ctx->odb, commit, &is, &data, &len) < 0) {
+                git_fatal ("bad object %s", commit);
+                return -2;
+            }
+            const char *line = memmem (data, len, "\ntag ", 5);
+            const char *end = line ? memchr (line + 1, '\n', len - (size_t) (line + 1 - (char *) data))
+                                   : NULL;
+            label = end ? strndup (line + 5, (size_t) (end - line - 5)) : strdup ("");
+            if (len > 47 && !memcmp (data, "object ", 7)) {
+                memcpy (next, data + 7, 40);
+                next[40] = '\0';
+            }
+            free (data);
+        } else label = strdup (path && path[1] != '/' ? path + 1 : "");
+        if (!label) return -2;
+        if (named->out) {
+            free (label);
+            if (type == BGIT_TREE) git_rev_tree (list, id, 0, 0);
+            else if (bgit_idset_add (&list->seen, id, NULL) < 0) return -2;
+        } else if (objects) {
+            if (list->n_things == list->cap_things) {
+                size_t cap = list->cap_things ? list->cap_things * 2 : 16;
+                struct git_rev_thing *grown = realloc (list->things, cap * sizeof *grown);
+                if (!grown) { free (label); return -2; }
+                list->things = grown;
+                list->cap_things = cap;
+            }
+            struct git_rev_thing *thing = &list->things[list->n_things++];
+            memcpy (thing->id, id, 20);
+            thing->type = (enum bgit_type) type;
+            thing->path = label;
+        } else free (label);
+        if (type != BGIT_TAG || !*next) return 0;
+        memcpy (commit, next, 41);
+    }
+}
+
+/* With --objects: what was named beside the commits, then the tree of each
+   commit in IDS and everything in it, each object once and with the path it was
+   found at. */
+static int
+git_rev_list_objects (struct git_rev_objects *list, char (*ids)[41], size_t n)
+{
+    int rc = 0;
+    for (size_t i = 0; !rc && i < list->n_things; i++) {
+        const struct git_rev_thing *thing = &list->things[i];
+        char hex[41];
+        int is_new;
+        size_t len = strlen (thing->path);
+        bgit_sha_to_hex (thing->id, hex);
+        if (thing->type == BGIT_TREE && len < sizeof list->path) {
+            memcpy (list->path, thing->path, len + 1);
+            rc = git_rev_tree (list, thing->id, len, 1);
+        } else if (bgit_idset_add (&list->seen, thing->id, &is_new) < 0) rc = -1;
+        else if (is_new) git_rev_name (list, hex, thing->path);
+    }
+    for (size_t i = 0; !rc && i < n; i++) rc = git_rev_commit_tree (list, ids[i], 1);
+    return rc;
+}
+
+/* A line for a commit; with --parents it carries what the commit came from. */
+static void
+git_rev_print (git_context *ctx, const char *id, int with_parents)
+{
+    unsigned char raw[20];
+    const bgit_commit_facts *facts = with_parents && bgit_hex_to_sha (id, raw) == 0
+                                     ? bgit_commit_get (&ctx->odb, raw) : NULL;
+    fputs (id, stdout);
+    for (int i = 0; facts && i < facts->n_parents; i++) {
+        char parent[41];
+        bgit_sha_to_hex (facts->parents[i], parent);
+        printf (" %s", parent);
+    }
+    putchar ('\n');
+}
+
+static int
+git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
+{
+    const char *usage = "git rev-list [--count] [--objects] [--parents] "
+                        "[-n <number> | --max-count=<number>] "
+                        "[--skip=<number>] [--first-parent] [--reverse] "
+                        "[--grep=<pattern>] [--author=<pattern>] "
+                        "[--merges | --no-merges] [--since=<date>] "
+                        "<commit>... [^<commit>] [-- <path>...]";
+    int count_only = 0, objects = 0, with_parents = 0, reverse = 0, all = 0, no_more = 0;
+    struct git_log_filter filter;
+    git_log_filter_init (&filter);
+    long limit = -1, skip = 0;
+    size_t words = (size_t) git_words (args) + 1, n_named = 0;
+    int n_paths = 0;
+    const char *paths[words];
+    struct git_rev_named *named = calloc (2 * words, sizeof *named);
+    struct git_walk walk;
+    memset (&walk, 0, sizeof walk);
+    if (!named) return git_fatal ("out of memory");
+
+    for (WORD_LIST *p = args; p; p = p->next) {
+        const char *w = p->word->word;
+        /* A filter option may take the word after it; the helper says so
+           by letting go of it. */
+        const char *taken = p->next ? p->next->word->word : NULL;
+        if (no_more) paths[n_paths++] = w;
+        else if (!strcmp (w, "--")) no_more = 1;
+        else if (!strcmp (w, "--count")) count_only = 1;
+        else if (!strcmp (w, "--objects")) objects = 1;
+        else if (!strcmp (w, "--parents")) with_parents = 1;
+        else if (!strcmp (w, "--reverse")) reverse = 1;
+        else if (!strcmp (w, "--first-parent")) walk.first_parent = 1;
+        else if (!strncmp (w, "--skip=", 7)) skip = atol (w + 7);
+        else if (git_log_filter_option (&filter, w, &taken)) {
+            if (!taken && p->next) p = p->next;
+        }
+        else if (!strcmp (w, "--all")) all = 1;
+        else if (!strcmp (w, "-n") && p->next) { limit = atol (p->next->word->word); p = p->next; }
+        else if (!strncmp (w, "--max-count=", 12)) limit = atol (w + 12);
+        else if (w[0] == '-' && git_all_digits (w + 1)) limit = atol (w + 1);
+        else if (w[0] == '-' && w[1]) {
+            free (named);
+            return git_usage (usage);
+        }
+        else if (w[0] == '^' && w[1]) named[n_named++] = (struct git_rev_named) { w, w + 1, 1, NULL };
+        /* Two dots make a range — unless there is a file of that name,
+           which is how `git log ../file` reads. */
+        else if (strstr (w, "..") && !git_path_exists (w)) {
+            /* The halves live as long as the command does. Three dots ask for
+               what only one of the two has. */
+            char *range = strdup (w), *dots = range ? strstr (range, "..") : NULL;
+            if (!range) return git_fatal ("out of memory");
+            int both = dots[2] == '.';
+            const char *left = dots == range ? "HEAD" : range;
+            const char *right = dots[2 + both] ? dots + 2 + both : "HEAD";
+            *dots = '\0';
+            named[n_named++] = (struct git_rev_named) { w, left, both ? 0 : 1, both ? right : NULL };
+            named[n_named++] = (struct git_rev_named) { w, right, 0, NULL };
+        }
+        else named[n_named++] = (struct git_rev_named) { w, w, 0, NULL };
+    }
+    if (!n_named && !all) {
+        free (named);
+        return git_usage (usage);
+    }
+    if (git_context_open (ctx) != 0) { free (named); return GIT_EXIT_FATAL; }
+    if (with_parents && n_paths) {
+        free (named);
+        return git_fatal ("this build's git rev-list has no --parents with paths yet");
+    }
+
+    /* --all stands for every ref there is, and HEAD. */
+    bgit_ref *refs = NULL;
+    size_t n_refs = 0;
+    int status = 0;
+    if (all) {
+        char head[41];
+        if (bgit_refs_list (&ctx->repo, "refs/", &refs, &n_refs) < 0) {
+            free (named);
+            return git_fatal ("cannot read refs");
+        }
+        struct git_rev_named *grown = realloc (named, (n_named + n_refs + 1) * sizeof *grown);
+        if (!grown) status = git_fatal ("out of memory");
+        else {
+            named = grown;
+            for (size_t i = 0; i < n_refs; i++)
+                named[n_named++] = (struct git_rev_named) { refs[i].name, refs[i].name, 0, NULL };
+            if (git_resolve (ctx, "HEAD", head, NULL) == 0)
+                named[n_named++] = (struct git_rev_named) { "HEAD", "HEAD", 0, NULL };
+        }
+    }
+
+    struct git_rev_objects *list = calloc (1, sizeof *list);
+    char (*commits)[41] = malloc ((n_named + 1) * sizeof *commits);
+    const char **starts = malloc ((n_named + 1) * sizeof *starts);
+    const char **stops = malloc ((n_named + 1) * sizeof *stops);
+    char (*shown)[41] = NULL;
+    size_t n_shown = 0, cap_shown = 0;
+    int n_starts = 0, n_stops = 0;
+    if (!status && (!list || !commits || !starts || !stops)) status = git_fatal ("out of memory");
+    if (!status) list->ctx = ctx;
+    for (size_t i = 0; !status && i < n_named; i++) {
+        int got = git_rev_take (list, &named[i], objects, commits[i]);
+        if (got == -1) {
+            /* A file may stand behind the commits without the two dashes. */
+            if (!no_more && !named[i].out && i && git_word_is_path (named[i].name)) {
+                for (; !status && i < n_named; i++)
+                    if (git_word_is_path (named[i].word)) paths[n_paths++] = named[i].word;
+                    else status = git_fatal_ambiguous (named[i].word);
+                break;
+            }
+            status = named[i].word[0] == '^' ? git_fatal ("bad revision '%s'", named[i].word)
+                                             : git_fatal_ambiguous (named[i].word);
+        }
+        else if (got < 0) status = GIT_EXIT_FATAL;
+        else if (got && named[i].out) stops[n_stops++] = commits[i];
+        else if (got) starts[n_starts++] = commits[i];
+        if (got <= 0 || !named[i].against) continue;
+        char other[41];
+        size_t n_bases = 0;
+        const char *against = other;
+        if (git_resolve (ctx, named[i].against, other, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, other, BGIT_COMMIT, other) < 0)
+            continue;                /* the next one says so */
+        char (*found)[41] = NULL;
+        if (bgit_merge_bases_many (&ctx->odb, commits[i], &against, 1, &found, &n_bases) < 0)
+            status = git_fatal ("cannot find what '%s' has in common", named[i].word);
+        /* They live as long as the command does, as the ranges do. */
+        const char **more = realloc (stops, (n_named + n_stops + n_bases + 1) * sizeof *more);
+        if (!more) status = git_fatal ("out of memory");
+        else stops = more;
+        for (size_t k = 0; !status && k < n_bases; k++) stops[n_stops++] = found[k];
+    }
+    if (!status && git_paths_from_here (ctx, paths, n_paths) < 0)
+        status = git_fatal ("too many paths");
+    if (!status) {
+        list->wanted.paths = walk.paths = paths;
+        list->wanted.n = walk.n_paths = n_paths;
+        list->count = count_only;
+        walk.want_beyond = objects;
+        if (git_walk_start (ctx, &walk, starts, n_starts, stops, n_stops) < 0)
+            status = git_fatal ("cannot walk the history");
+    }
+
+    /* The commits, as they are found unless the oldest is to be first. What a
+       limit leaves out still says what the other side has. */
+    int filtering = git_log_filtering (&filter);
+    while (!status) {
+        char id[41];
+        int over = limit >= 0 && (long) n_shown >= limit;
+        if (over && !(objects && n_stops)) break;
+        int got = git_walk_take (ctx, &walk, id);
+        if (!got) break;
+        if (got < 0) { status = git_fatal ("cannot walk the history"); break; }
+        unsigned char raw[20];
+        const bgit_commit_facts *facts =
+            bgit_hex_to_sha (id, raw) < 0 ? NULL : bgit_commit_get (&ctx->odb, raw);
+        if (!facts) {
+            git_rev_bad ("commit object", id);
+            status = GIT_EXIT_FATAL;
+            break;
+        }
+        /* A commit the filters leave out is still walked through. */
+        if (over || (filtering && !git_log_keeps_id (ctx, &filter, id))) continue;
+        if (skip > 0) { skip--; continue; }
+        if (git_ids_add (&shown, &n_shown, &cap_shown, id) < 0) {
+            status = git_fatal ("out of memory");
+            break;
+        }
+        if (!count_only && !reverse) git_rev_print (ctx, id, with_parents);
+    }
+    if (!status && reverse) {
+        for (size_t i = 0, k = n_shown; k && i < --k; i++) {
+            char id[41];
+            memcpy (id, shown[i], 41);
+            memcpy (shown[i], shown[k], 41);
+            memcpy (shown[k], id, 41);
+        }
+        for (size_t i = 0; !count_only && i < n_shown; i++)
+            git_rev_print (ctx, shown[i], with_parents);
+    }
+    for (size_t i = 0; !status && i < walk.n_beyond; i++)
+        git_rev_commit_tree (list, walk.beyond[i], 0);
+    if (!status && objects && git_rev_list_objects (list, shown, n_shown) < 0)
+        status = GIT_EXIT_FATAL;
+    if (!status && count_only) printf ("%ld\n", (long) n_shown + list->n);
+
+    for (size_t i = 0; list && i < list->n_things; i++) free (list->things[i].path);
+    if (list) {
+        free (list->things);
+        bgit_idset_release (&list->seen);
+    }
+    free (list);
+    free (named);
+    free (commits);
+    free (starts);
+    free (stops);
+    free (shown);
+    bgit_refs_free (refs, n_refs);
+    git_walk_release (&walk);
+    return status;
 }
 
 /* Leave out the changes --diff-filter does not ask for. */

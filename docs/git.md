@@ -253,7 +253,7 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--parents] [--all] [--first-parent]
                  [--grep=<pattern>] [--author=<pattern>] [--merges]
                  [--no-merges] [--since=<date>] [--until=<date>]
-                 <commit>...
+                 [--reverse] <commit>... [-- <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
 git check-ignore [-v] [--non-matching] [<pathname>...]
 git pack-objects [-q] <base-name> < <object-list>
@@ -1229,6 +1229,11 @@ commit it stands at — a gitlink — and says what git says about adding an
 embedded repository, unless `--no-warn-embedded-repo` says not to, which
 is what `submodule add` passes. A gitlink is not an object of this
 repository, so `rev-list --objects` leaves it out, as git's does.
+
+`git rev-list --objects` writes the commits first and then the tags, trees and
+files, each once and with the path it was found at; it also takes a tree or a
+file by itself (`HEAD:docs`), and with paths names only what lies under them.
+`--parents` cannot be combined with paths yet.
 
 `git rebase` replays what a branch has that its upstream does not, one
 commit at a time, each replay being the same three-way merge a cherry-pick

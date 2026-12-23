@@ -73,6 +73,7 @@ All notable changes to bash-os are recorded here. Versions follow
   just stored under the same name. `git gc` keeps an old pack that was received anew while it ran, and clears old temporary files
   of packs and objects.
 - `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
+- `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
   already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
   follow the umask.
 - After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.

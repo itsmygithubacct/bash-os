@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "idset.h"
 #include "odb.h"
 
 /* The path an object was found at, as git hashes one for packing: the last
@@ -45,6 +46,13 @@ int bgit_reachable_objects (bgit_odb *odb, const char *const *roots,
    looked for, nor what lies behind the end of a shallow history. */
 int bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
                     const char *const *stop, size_t n_stop, char missing[41]);
+
+/* Of the commits a walk from ROOTS comes to, those that STOP reaches as well go
+   into OUT: all it has to be kept from. The history is only read as far as that
+   takes. A commit that is not here is left out too. Returns 0, or -1. */
+int bgit_commits_left_out (bgit_odb *odb, const char *const *roots,
+                           size_t n_roots, const char *const *stop,
+                           size_t n_stop, bgit_idset *out);
 
 /* Give the objects directory INTO all that FROM holds, packs and loose
    objects as the files they are: by hard link, or as copies where a link

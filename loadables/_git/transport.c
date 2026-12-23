@@ -61,7 +61,6 @@ struct bgit_reach {
     struct bgit_reach_turn *heap;
     size_t n_heap, cap_heap, order;
     size_t n_wanted;             /* of those waiting, still to be sent */
-    bgit_idset ends;             /* commits a shallow history ends with */
     char *missing;               /* where to name what is not here, or NULL */
     int said;                    /* what is wrong has been said */
     size_t *again;               /* commits found late to be left out */
@@ -225,14 +224,13 @@ bgit_reach_commit (struct bgit_reach *walk, const unsigned char id[20],
     return 0;
 }
 
-/* On from a commit to its parents. Those of a commit a shallow history ends
-   with are named in it, but no part of the history. */
+/* On from a commit to its parents. A commit that a shallow history ends with
+   has none here. */
 static int
 bgit_reach_parents (struct bgit_reach *walk, size_t which)
 {
     int mark = walk->commits.marks[which] & BGIT_REACH_LEFT_OUT
                ? BGIT_REACH_LEFT_OUT : BGIT_REACH_WANTED;
-    if (bgit_idset_find (&walk->ends, walk->commits.ids[which]) >= 0) return 0;
     for (int i = 0; ; i++) {
         unsigned char parent[20];
         /* Asked for anew each time: reading a parent moves what is kept. */
@@ -353,50 +351,21 @@ bgit_reach_start (struct bgit_reach *walk, const char *start, int mark,
     }
 }
 
-/* The commits a shallow history ends with, from the file "shallow" beside the
-   objects. */
-static int
-bgit_reach_ends (struct bgit_reach *walk)
-{
-    char path[4200], line[128];
-    unsigned char id[20];
-    int rc = 0;
-    if (!walk->odb->n_object_dirs) return 0;
-    snprintf (path, sizeof path, "%s/../shallow", walk->odb->object_dirs[0]);
-    FILE *file = fopen (path, "r");
-    if (!file) return 0;
-    while (!rc && fgets (line, sizeof line, file)) {
-        line[strcspn (line, "\n")] = '\0';
-        if (bgit_hex_to_sha (line, id) == 0 &&
-            bgit_idset_add (&walk->ends, id, NULL) < 0)
-            rc = -1;
-    }
-    fclose (file);
-    return rc;
-}
 /* How many commits of the far end are looked at after the last one that is
    wanted. Dates can be wrong: a commit with an old one, whose turn comes late,
    may turn out to have all of what was taken for wanted. */
 #define BGIT_REACH_MORE 64
 
-int
-bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
-                        const char *const *stop, size_t n_stop,
-                        char (**ids)[41], uint32_t **names, size_t *n_ids,
-                        char missing[41])
+/* Go through the commits of both sides. TAKEN gets the places of those that
+   were wanted when their turn came, the newest first; some may turn out to be
+   left out later. */
+static int
+bgit_reach_history (struct bgit_reach *walk, const char *const *roots,
+                    size_t n_roots, const char *const *stop, size_t n_stop,
+                    size_t **taken, size_t *n_taken)
 {
-    struct bgit_reach *walk = calloc (1, sizeof *walk);
-    size_t *taken = NULL, n_taken = 0, cap_taken = 0;
-    int rc = walk ? 0 : -1;
-    *ids = NULL;
-    *n_ids = 0;
-    if (names) *names = NULL;
-    if (walk) {
-        walk->odb = odb;
-        walk->missing = missing;
-        if (missing) *missing = '\0';
-        rc = bgit_reach_ends (walk);
-    }
+    size_t cap_taken = 0;
+    int rc = 0;
     for (size_t i = 0; !rc && i < n_stop; i++)
         rc = bgit_reach_start (walk, stop[i], BGIT_REACH_LEFT_OUT, 0);
     for (size_t i = 0; !rc && i < n_roots; i++)
@@ -411,19 +380,41 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
         *marks |= BGIT_REACH_TAKEN;
         if (!(*marks & BGIT_REACH_LEFT_OUT)) {
             walk->n_wanted--;
-            if (n_taken == cap_taken) {
+            if (*n_taken == cap_taken) {
                 size_t next = cap_taken ? cap_taken * 2 : 256;
-                size_t *grown = realloc (taken, next * sizeof *grown);
+                size_t *grown = realloc (*taken, next * sizeof *grown);
                 if (!grown) { rc = -1; break; }
-                taken = grown;
+                *taken = grown;
                 cap_taken = next;
             }
-            taken[n_taken++] = which;
+            (*taken)[(*n_taken)++] = which;
         }
         rc = bgit_reach_parents (walk, which);
         while (!rc && walk->n_again)
             rc = bgit_reach_parents (walk, walk->again[--walk->n_again]);
     }
+    return rc;
+}
+
+int
+bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
+                        const char *const *stop, size_t n_stop,
+                        char (**ids)[41], uint32_t **names, size_t *n_ids,
+                        char missing[41])
+{
+    struct bgit_reach *walk = calloc (1, sizeof *walk);
+    size_t *taken = NULL, n_taken = 0;
+    int rc = walk ? 0 : -1;
+    *ids = NULL;
+    *n_ids = 0;
+    if (names) *names = NULL;
+    if (walk) {
+        walk->odb = odb;
+        walk->missing = missing;
+        if (missing) *missing = '\0';
+    }
+    if (!rc) rc = bgit_reach_history (walk, roots, n_roots, stop, n_stop, &taken,
+                                      &n_taken);
 
     /* What stands at the edge is there already with all it holds, so its
        trees are gone through first. */
@@ -484,11 +475,35 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
         }
         bgit_idset_release (&walk->commits);
         bgit_idset_release (&walk->things);
-        bgit_idset_release (&walk->ends);
         free (walk->heap);
         free (walk->again);
         free (walk);
     }
+    return rc;
+}
+
+int
+bgit_commits_left_out (bgit_odb *odb, const char *const *roots, size_t n_roots,
+                       const char *const *stop, size_t n_stop, bgit_idset *out)
+{
+    struct bgit_reach *walk = calloc (1, sizeof *walk);
+    size_t *taken = NULL, n_taken = 0;
+    char missing[41] = "";
+    if (!walk) return -1;
+    walk->odb = odb;
+    walk->missing = missing;            /* what is not here ends a way */
+    int rc = bgit_reach_history (walk, roots, n_roots, stop, n_stop, &taken,
+                                 &n_taken);
+    for (size_t i = 0; !rc && i < walk->commits.n; i++)
+        if ((walk->commits.marks[i] & BGIT_REACH_LEFT_OUT) &&
+            bgit_idset_add (out, walk->commits.ids[i], NULL) < 0)
+            rc = -1;
+    free (taken);
+    bgit_idset_release (&walk->commits);
+    bgit_idset_release (&walk->things);
+    free (walk->heap);
+    free (walk->again);
+    free (walk);
     return rc;
 }
 

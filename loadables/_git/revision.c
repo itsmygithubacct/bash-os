@@ -17,6 +17,7 @@
 
 #include "loadables.h"
 
+#include "idset.h"
 #include "odb.h"
 #include "refs.h"
 #include "repo.h"
@@ -29,6 +30,8 @@ struct bgit_commit_table {
     size_t n, cap;
     size_t *slots;                   /* which one, plus one; 0 when empty */
     size_t n_slots;
+    bgit_idset ends;                 /* where a shallow history ends */
+    int ends_read;
 };
 
 static size_t
@@ -52,6 +55,7 @@ bgit_commits_forget (bgit_odb *odb)
         free (odb->commits->held[i].parents);
     free (odb->commits->held);
     free (odb->commits->slots);
+    bgit_idset_release (&odb->commits->ends);
     free (odb->commits);
     odb->commits = NULL;
 }
@@ -128,11 +132,45 @@ bgit_commit_read_facts (const char *data, size_t len, bgit_commit_facts *facts)
     return 0;
 }
 
-const bgit_commit_facts *
-bgit_commit_get (bgit_odb *odb, const unsigned char sha[20])
+/* The table of the store, with the commits a shallow history ends with: they
+   stand in the file "shallow" beside the objects. NULL without memory. */
+static struct bgit_commit_table *
+bgit_commits_of (bgit_odb *odb)
 {
     if (!odb->commits) odb->commits = calloc (1, sizeof *odb->commits);
     struct bgit_commit_table *table = odb->commits;
+    if (!table || table->ends_read || !odb->n_object_dirs) return table;
+    char path[4200], line[256];
+    unsigned char id[20];
+    if (snprintf (path, sizeof path, "%s/../shallow", odb->object_dirs[0]) >=
+        (int) sizeof path)
+        return NULL;
+    FILE *file = fopen (path, "re");
+    int bad = 0;
+    while (file && !bad && fgets (line, sizeof line, file)) {
+        line[strcspn (line, "\r\n")] = '\0';
+        if (bgit_hex_to_sha (line, id) == 0)
+            bad = bgit_idset_add (&table->ends, id, NULL) < 0;
+    }
+    if (file) fclose (file);
+    if (bad) return NULL;
+    table->ends_read = 1;
+    return table;
+}
+
+int
+bgit_commit_ends (bgit_odb *odb, const char *sha)
+{
+    unsigned char id[20];
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    return table && bgit_hex_to_sha (sha, id) == 0 &&
+           bgit_idset_find (&table->ends, id) >= 0;
+}
+
+const bgit_commit_facts *
+bgit_commit_get (bgit_odb *odb, const unsigned char sha[20])
+{
+    struct bgit_commit_table *table = bgit_commits_of (odb);
     if (!table) return NULL;
     if (table->n_slots) {
         size_t held = table->slots[bgit_commit_slot (table, sha)];
@@ -155,6 +193,7 @@ bgit_commit_get (bgit_odb *odb, const unsigned char sha[20])
         free (facts.parents);
         return NULL;
     }
+    if (bgit_idset_find (&table->ends, sha) >= 0) facts.n_parents = 0;
     table->held[table->n] = facts;
     table->slots[bgit_commit_slot (table, sha)] = ++table->n;
     return &table->held[table->n - 1];

@@ -52,6 +52,10 @@ typedef struct {
 const bgit_commit_facts *bgit_commit_get (bgit_odb *odb,
                                           const unsigned char sha[20]);
 
+/* Whether a shallow history ends with this commit. It has parents, but they are
+   no part of the history: the facts above name none. */
+int bgit_commit_ends (bgit_odb *odb, const char *sha);
+
 /* Let go of all of them. */
 void bgit_commits_forget (bgit_odb *odb);
 
