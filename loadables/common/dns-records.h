@@ -2027,6 +2027,10 @@ dn_message_read (struct dn_message *m, const uint8_t *msg, size_t n, int lenient
                 if (why == dn_short && lenient) {
                     /* What comes after this is not looked at. */
                     m->n--;
+                    if (m->opt == m->n)
+                        m->opt = -1;
+                    if (m->tsig == m->n)
+                        m->tsig = -1;
                     free (r->name);
                     free (r->data);
                     break;

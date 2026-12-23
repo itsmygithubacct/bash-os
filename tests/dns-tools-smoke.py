@@ -43,7 +43,8 @@ SCENARIOS = {
     "keys": """printf 'key "good.key" {\\n algorithm hmac-sha256; # x\\n secret "MDEyMzQ1Njc4OWFiY2RlZg==";\\n};\\n' > k
         for a in hmac-md5 hmac-sha1 hmac-sha224 hmac-sha256 hmac-sha384 hmac-sha512; do t dig +noall +answer -y $a:good.key:MDEyMzQ1Njc4OWFiY2RlZg== example.test; done
         t dig +noall +answer -k k example.test; t dig +noall +answer -y hmac-sha256:good.key:AAAA example.test; t dig -y good example.test
-        t dig +noall +answer -y other.key:MDEyMzQ1Njc4OWFiY2RlZg== example.test; t dig -k nosuch example.test""",
+        t dig +noall +answer -y other.key:MDEyMzQ1Njc4OWFiY2RlZg== example.test; t dig -k nosuch example.test
+        for o in '' +yaml +nobesteffort '-y hmac-sha256:good.key:MDEyMzQ1Njc4OWFiY2RlZg=='; do t dig +nocookie +qid=7 +tries=1 $o shortsig.test; done""",
     "batch": """printf 'example.test\\n# no\\n+short www.example.test\\n-x 192.0.2.1 +noall +answer\\n' > b; t dig -f b; t dig +short -f b; t dig -f nosuch
         echo +short > /tmp/home/.digrc; t dig example.test; t dig -r example.test""",
     "host": """for o in example.test www.example.test nosuch.example.test 192.0.2.1 192.0.2.9 2001:db8::1 '-v example.test' '-a example.test' '-t ns example.test' \\
@@ -237,6 +238,11 @@ def answer(query, tcp):
         message = bytes(changed)
     if first == "cut":
         message = message[:-3]
+    if first == "shortsig":
+        # A signature whose data ends after the name of its method.
+        data = wire("hmac-sha256") + b"\0\0"
+        more = struct.unpack(">H", message[10:12])[0] + 1
+        message = message[:10] + struct.pack(">H", more) + message[12:] + wire("good.key") + struct.pack(">HHIH", 250, 255, 0, len(data)) + data
     if signed:
         message = sign(message, signed[1], signed[2], signed[3], 0 if signed[0] == "good.key" else 17)
     return [message]
