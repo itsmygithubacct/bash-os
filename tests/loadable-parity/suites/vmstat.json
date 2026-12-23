@@ -76,7 +76,7 @@
       "purpose": "Check per-device diskstats headers, field selection, integer units, row ordering, and skipping of a malformed record.",
       "script": "printf '%s\\n' '8 0 sda 10 2 300 40 5 1 600 70 3 8000 9000' 'malformed record' '8 1 sda1 5 1 100 20 4 1 400 50 2 6000 7000' > diskstats\nBASHOS_PROC_ROOT=. vmstat -d",
       "expected_status": 0,
-      "stdout": "disk- ------------reads------------ ------------writes----------- -----IO------\ndisk          total merged sectors      ms  total merged sectors      ms    cur    sec\nsda              10      2     300      40      5      1     600      70      3      8\nsda1              5      1     100      20      4      1     400      50      2      6\n",
+      "stdout": "disk- ------------reads------------ ------------writes----------- -----IO------\n       total merged sectors      ms  total merged sectors      ms    cur    sec\nsda       10      2     300      40      5      1     600      70      0      8\n",
       "stderr": "empty"
     },
     {
@@ -85,7 +85,7 @@
       "purpose": "Verify aggregate disk counts and sums are independently calculable from two deterministic diskstats rows.",
       "script": "printf '%s\\n' '8 0 sda 10 2 300 40 5 1 600 70 3 8000 9000' '8 1 sda1 5 1 100 20 4 1 400 50 2 6000 7000' > diskstats\nBASHOS_PROC_ROOT=. vmstat -D",
       "expected_status": 0,
-      "stdout": "            2 disks\n           15 total reads\n            3 merged reads\n          400 read sectors\n           60 milliseconds reading\n            9 total writes\n            2 merged writes\n         1000 written sectors\n          120 milliseconds writing\n        14000 milliseconds doing I/O\n        16000 weighted milliseconds doing I/O\n",
+      "stdout": "            1 disks\n            1 partitions\n           10 total reads\n            2 merged reads\n          300 read sectors\n           40 milli reading\n            5 writes\n            1 merged writes\n          600 written sectors\n           70 milli writing\n            0 inprogress IO\n            8 milli spent IO\n            9 milli weighted IO\n",
       "stderr": "empty"
     },
     {

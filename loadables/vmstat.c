@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -404,29 +405,64 @@ bv_parse_diskstat_line (const char *line, bv_diskstat *d)
                    &d->ios_current, &d->io_ms, &d->weighted_io_ms) >= 14;
 }
 
-static void
-bv_print_disk_header (void)
+/* The kernel lists a disk just before its partitions. A partition has the
+   name of its disk and a number, with a p between them when the name of the
+   disk ends in a digit. DISK is the last disk seen. */
+static int
+bv_is_partition (const char *name, const char *disk)
 {
-    puts ("disk- ------------reads------------ ------------writes----------- -----IO------");
-    puts ("disk          total merged sectors      ms  total merged sectors      ms    cur    sec");
+    size_t n = strlen (disk);
+    if (!n || strncmp (name, disk, n)) return 0;
+    const char *rest = name + n;
+    if (isdigit ((unsigned char) disk[n - 1]) && *rest++ != 'p') return 0;
+    return *rest && !rest[strspn (rest, "0123456789")];
 }
 
 static void
-bv_print_disk_row (const bv_diskstat *d)
+bv_print_disk_header (int wide, int t_option)
 {
-    printf ("%-10s %8llu %6llu %7llu %7llu %6llu %6llu %7llu %7llu %6llu %6llu\n",
+    char tz[64] = "";
+    if (t_option) {
+        time_t now = time (NULL);
+        struct tm *tm = localtime (&now);
+        if (tm) strftime (tz, sizeof tz, "%Z", tm);
+    }
+    printf ("%s%s\n", wide
+            ? "disk- -------------------reads------------------- -------------------writes------------------ ------IO-------"
+            : "disk- ------------reads------------ ------------writes----------- -----IO------",
+            t_option ? bv_ts_header : "");
+    fputs (wide
+           ? "          total    merged     sectors          ms     total    merged     sectors          ms     cur     sec"
+           : "       total merged sectors      ms  total merged sectors      ms    cur    sec", stdout);
+    if (t_option) printf (" %*s", (int) (strlen (bv_ts_header) - 1), tz);
+    putchar ('\n');
+}
+
+static void
+bv_print_disk_row (const bv_diskstat *d, int wide, int t_option)
+{
+    int count = wide ? 9 : 6, size = wide ? 11 : 7, io = wide ? 7 : 6;
+    printf ("%-5s %*llu %*llu %*llu %*llu %*llu %*llu %*llu %*llu %*llu %*llu",
             d->name,
-            d->reads, d->read_merged, d->read_sectors, d->read_ms,
-            d->writes, d->write_merged, d->write_sectors, d->write_ms,
-            d->ios_current, d->io_ms / 1000);
+            count, d->reads, count, d->read_merged, size, d->read_sectors, size, d->read_ms,
+            count, d->writes, count, d->write_merged, size, d->write_sectors, size, d->write_ms,
+            io, d->ios_current / 1000, io, d->io_ms / 1000);
+    if (t_option) {
+        char ts[64] = "";
+        time_t now = time (NULL);
+        struct tm *tm = localtime (&now);
+        if (tm) strftime (ts, sizeof ts, "%Y-%m-%d %H:%M:%S", tm);
+        printf (" %s", ts);
+    }
+    putchar ('\n');
 }
 
 static int
-bv_print_diskstats (int summary, const char *partition, int header)
+bv_print_diskstats (int summary, const char *partition, int header, int wide, int t_option)
 {
-    char path[512], line[1024];
+    char path[512], line[1024], disk[64] = "";
     FILE *fp = fopen (bv_proc_path ("diskstats", path, sizeof path), "re");
-    unsigned long long disks = 0, reads = 0, read_merged = 0, read_sectors = 0, read_ms = 0;
+    unsigned long long disks = 0, partitions = 0, current = 0, reads = 0, read_merged = 0, read_sectors = 0, read_ms = 0;
     unsigned long long writes = 0, write_merged = 0, write_sectors = 0, write_ms = 0;
     unsigned long long io_ms = 0, weighted_io_ms = 0;
     int found = 0;
@@ -437,7 +473,7 @@ bv_print_diskstats (int summary, const char *partition, int header)
     }
 
     if (!summary && !partition && header)
-        bv_print_disk_header ();
+        bv_print_disk_header (wide, t_option);
 
     while (fgets (line, sizeof line, fp)) {
         bv_diskstat d;
@@ -447,6 +483,10 @@ bv_print_diskstats (int summary, const char *partition, int header)
             continue;
 
         found = 1;
+        if (!partition) {
+            if (bv_is_partition (d.name, disk)) { partitions++; continue; }
+            strcpy (disk, d.name);
+        }
         disks++;
         reads += d.reads;
         read_merged += d.read_merged;
@@ -456,8 +496,10 @@ bv_print_diskstats (int summary, const char *partition, int header)
         write_merged += d.write_merged;
         write_sectors += d.write_sectors;
         write_ms += d.write_ms;
-        io_ms += d.io_ms;
-        weighted_io_ms += d.weighted_io_ms;
+        /* Thousandths are cut off for each disk, not from the sum. */
+        current += d.ios_current / 1000;
+        io_ms += d.io_ms / 1000;
+        weighted_io_ms += d.weighted_io_ms / 1000;
 
         if (partition) {
             /* procps partition mode: reads, read sectors, writes, requested writes. */
@@ -467,7 +509,7 @@ bv_print_diskstats (int summary, const char *partition, int header)
             printf ("%21llu %17llu %11llu %17llu\n",
                     d.reads, d.read_sectors, d.writes, d.write_sectors);
         } else if (!summary)
-            bv_print_disk_row (&d);
+            bv_print_disk_row (&d, wide, t_option);
     }
     fclose (fp);
 
@@ -478,16 +520,18 @@ bv_print_diskstats (int summary, const char *partition, int header)
 
     if (summary) {
         printf ("%13llu disks\n", disks);
+        printf ("%13llu partitions\n", partitions);
         printf ("%13llu total reads\n", reads);
         printf ("%13llu merged reads\n", read_merged);
         printf ("%13llu read sectors\n", read_sectors);
-        printf ("%13llu milliseconds reading\n", read_ms);
-        printf ("%13llu total writes\n", writes);
+        printf ("%13llu milli reading\n", read_ms);
+        printf ("%13llu writes\n", writes);
         printf ("%13llu merged writes\n", write_merged);
         printf ("%13llu written sectors\n", write_sectors);
-        printf ("%13llu milliseconds writing\n", write_ms);
-        printf ("%13llu milliseconds doing I/O\n", io_ms);
-        printf ("%13llu weighted milliseconds doing I/O\n", weighted_io_ms);
+        printf ("%13llu milli writing\n", write_ms);
+        printf ("%13llu inprogress IO\n", current);
+        printf ("%13llu milli spent IO\n", io_ms);
+        printf ("%13llu milli weighted IO\n", weighted_io_ms);
     }
 
     return EXECUTION_SUCCESS;
@@ -659,13 +703,13 @@ vmstat_builtin (WORD_LIST *list)
     int count_given = operands > 1;
 
     if (mode == 's') return bv_print_summary ();
-    if (mode == 'D') return bv_print_diskstats (1, NULL, 0);
+    if (mode == 'D') return bv_print_diskstats (1, NULL, 0, wide, t_option);
     if (mode) {
         int rc;
         if (delay && !count_given) count = 0x7fffffff;
         for (long i = 0; ; ) {
             rc = mode == 'm' ? bv_print_slabs (i == 0)
-                 : bv_print_diskstats (0, partition, mode == 'd' ? i == 0 || !one_header : i == 0);
+                 : bv_print_diskstats (0, partition, mode == 'd' ? i == 0 || !one_header : i == 0, wide, t_option);
             if (rc != EXECUTION_SUCCESS || ++i >= count) return rc;
             fflush (stdout);
             sleep ((unsigned) delay);

@@ -30,6 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `gzip` starts where standard input stands. After something else had read the first lines of a file, `gzip -d`, `-t` and `-l` said `not in gzip format`.
+- `vmstat -d` lists disks without their partitions, `-D` counts both and names its totals as procps does; `-w` and `-t` work with `-d`.
 - `wc` quotes a file name that has a newline in it, so that each file stays on one line. `shred -v` quotes names as its other messages do.
 - With `sv`, the last order counts. A `restart` that had run out of time started the service later on, also when `sv down`, `sv exit` or
   `bashsv down` had been said in the meantime. It now looks for a newer order right before the start.
