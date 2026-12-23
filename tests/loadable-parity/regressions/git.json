@@ -339,6 +339,16 @@
       "expected_status": 0,
       "stdout": "pre-commit \nnext-index :\nprepare-commit-msg .git/COMMIT_EDITMSG message\nnext-index :\n:one\ncommit-msg .git/COMMIT_EDITMSG\nnext-index :\npost-commit \nindex :\n[main 512295e] one Added: yes\n 1 file changed, 1 insertion(+)\npre-commit \nindex.lock :\nprepare-commit-msg .git/COMMIT_EDITMSG message\nindex.lock :\n:two\ncommit-msg .git/COMMIT_EDITMSG\nindex.lock :\npost-commit \nindex :\n[main 55c12dc] two Added: yes\n 1 file changed, 1 insertion(+)\npre-commit \nindex :\nprepare-commit-msg .git/COMMIT_EDITMSG commit HEAD\nindex :\n:two\n:Added: yes\ncommit-msg .git/COMMIT_EDITMSG\nindex :\npost-commit \nindex :\npost-rewrite amend\n :\n40 40\n[main 663e5eb] two Added: yes Added: yes\n Date: Tue Nov 14 22:13:20 2023 +0000\n 1 file changed, 1 insertion(+)\nprepare-commit-msg .git/COMMIT_EDITMSG message\nindex :\n:three\npost-commit \nindex :\n[main ca07eb2] three\n 1 file changed, 1 insertion(+)\nthree\n\ntwo\nAdded: yes\nAdded: yes\n\npre-commit \nindex.lock :\n1\n M f\npre-commit \nindex.lock :\nprepare-commit-msg .git/COMMIT_EDITMSG message\nindex.lock :\n:six\ncommit-msg .git/COMMIT_EDITMSG\nindex.lock :\n1\npre-commit \nindex.lock :\nprepare-commit-msg .git/COMMIT_EDITMSG message\nindex.lock :\n:seven\nhint: The '.git/hooks/commit-msg' hook was ignored because it's not set as executable.\nhint: You can disable this warning with `git config advice.ignoredHook false`.\npost-commit \nindex :\n[main f2aae24] seven\n 1 file changed, 1 insertion(+)\nother\n[main 93d8d3f] eight\n 1 file changed, 1 insertion(+)\n",
       "stderr": "empty"
+    },
+    {
+      "id": "merge-keeps-untracked",
+      "kind": "contract",
+      "purpose": "A merge, a cherry-pick and a pull leave an untracked file with the name of a file the branch removed.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nset +e; set +o pipefail; exec 2>&1\nfor how in \"merge -q --no-edit x\" \"cherry-pick x\" \"pull -q --no-rebase . x\"; do\ncd \"$HOME\"; r=${how%% *}; git init -q -b main \"$r\"; cd \"$r\"\necho 1 > f; echo 1 > c; echo 1 > d; git add f c d; git commit -q -m one; git branch x\ngit rm -q c; git commit -q -m \"no c\"; git checkout -q x; echo 2 > f; git rm -q d; git commit -q -a -m two; git checkout -q main\necho mine > c; git $how > /dev/null; echo \"$r: $? f=$(cat f) c=$(cat c)\"; [ -e d ] || echo \"d is gone\"; git status --short\ndone\n",
+      "expected_status": 0,
+      "stdout": "merge: 0 f=2 c=mine\nd is gone\n?? c\ncherry-pick: 0 f=2 c=mine\nd is gone\n?? c\npull: 0 f=2 c=mine\nd is gone\n?? c\n",
+      "stderr": "empty"
     }
   ]
 }

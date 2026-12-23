@@ -225,6 +225,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git merge`, `git pull` and `git cherry-pick` leave an untracked file alone
+  that has the name of one the current branch has removed; they deleted it.
 - `git` keeps changes that are not committed. Before, `git checkout BRANCH`, `git switch`, a fast-forward merge, `git pull` and `git rebase` threw away staged changes without a word, and unstaged ones in files that both commits have in the same form; `git merge` and `git am` put staged changes into their commit; `git merge --abort` and `git am --abort` threw away other edits; and `git checkout -b NAME` moved a branch that existed. Now they carry the changes over or refuse, as git does.
 - `git rebase` of more than 128 commits keeps all of them; it dropped the newest without a word.
 - `git reset` ends a merge that is under way, so that the next commit is not a merge, and has `--merge` and `--keep`. Merge, rebase and reset write `ORIG_HEAD`.

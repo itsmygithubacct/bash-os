@@ -20157,7 +20157,9 @@ git_merge_apply (git_context *ctx, struct git_state *state,
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path->path);
 
         if (!path->mode && path->kind == BGIT_MERGE_CLEAN) {
-            unlink (full);
+            /* A file that was gone on this side before is not ours to take
+               away: what has its name now is the user's own. */
+            if (path->our_mode) unlink (full);
             continue;
         }
         if (path->text) {
