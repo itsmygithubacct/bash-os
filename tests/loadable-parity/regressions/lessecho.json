@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "lessecho",
+  "reference": "The same script runs with lessecho of less 668 of Debian.",
+  "coverage": [
+    "Every option, alone and with others, with wrong values and with arguments that look like options."
+  ],
+  "exclusions": [
+    "The text of help lessecho is our own.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "parity",
+      "purpose": "What each option does to words with and without special characters.",
+      "requires": [
+        "lessecho"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\nt () { printf '## '; printf '<%s> ' \"$@\"; echo; lessecho \"$@\" 2> err.txt; echo \"rc=$?\"; while IFS= read -r x; do echo \"$x\"; done < err.txt; }\nt; t a 'b c' ''; t '' ''; t -a 'a b' ''; t -- -a b; t -; t --version; t --help; t --x; t -? a; t -z a\nfor m in '-m ' '-m$' -n32 -n0x20 -n040 -mab -m -n0 -nz -n '-mb'; do\n  t \"$m\" 'a b' 'c$d'; t \"$m\" -e% 'a b' 'c$d'; t \"$m\" -eXY 'a b' 'c$d'; t \"$m\" -e- 'a b' 'c$d'; t -f37 \"$m\" 'a b' 'c$d'; t -e- -o'<' '-c>' \"$m\" 'a b' 'c$d'\n  t -e- -p60 -d0x3e \"$m\" 'a b' 'c$d'; t -a -p \"$m\" x; t \"$m\" '-m$' 'a b' 'c$d'\ndone\nt -o -a x; t -c -a x; t -px x; t -d x; t -f x; t -f0 '-m ' 'a b' c\nrm -f err.txt\n"
+    }
+  ]
+}

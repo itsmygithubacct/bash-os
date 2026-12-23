@@ -502,6 +502,8 @@
       "ul",
       "more",
       "less",
+      "lessecho",
+      "lesskey",
       "zmore",
       "zless",
       "bzmore",

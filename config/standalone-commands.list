@@ -284,6 +284,8 @@ keyctl
 killall
 killall5
 less
+lessecho
+lesskey
 link
 ln
 locale
