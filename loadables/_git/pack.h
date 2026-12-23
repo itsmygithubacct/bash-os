@@ -142,6 +142,15 @@ int bgit_pack_buf_append (unsigned char **out, size_t *out_len, size_t *out_cap,
    that follow. ALREADY is what has been read off FD already and belongs
    to the pack, which is what whatever read the packets before it has in
    hand. Caller frees *out. Returns 0, or -1. */
+/* Inflate one object of a pack that is not trusted yet: SRC holds SRCN bytes
+   from its start, SIZE is what its header claims. Returns 1 and what it took of
+   the input in *USED and, unless OUT is NULL, the content for the caller to
+   free; 0 when the input ends first; -1 when it is damaged, with zlib's status
+   in *STATUS and its words, or NULL, in *SAYS. */
+int bgit_pack_inflate_new (const unsigned char *src, size_t srcn, uint64_t size,
+                           unsigned char **out, size_t *used, int *status,
+                           const char **says);
+
 int bgit_pack_read_stream (int fd, const unsigned char *already,
                            size_t already_len, unsigned char **out,
                            size_t *out_len);

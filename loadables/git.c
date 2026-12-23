@@ -17359,7 +17359,7 @@ static int git_pack_build_deltas (bgit_odb *odb, char (*ids)[41], size_t n,
                                   size_t *out_len,
                                   struct bgit_pack_idx_entry **entries_out,
                                   unsigned char checksum[20], char hex[41]);
-static int git_store_pack (git_context *ctx, unsigned char *pack, size_t len);
+static int git_store_bundle (git_context *ctx, unsigned char *pack, size_t len);
 
 /* A bundle is a header and a pack in one file: a line saying what it is,
    then a line for each commit it takes for granted, then a line for each
@@ -17560,9 +17560,8 @@ git_cmd_bundle (git_context *ctx, WORD_LIST *args)
             /* git answers for a bundle it cannot use with a 1, not a
                fatal. */
             if (git_bundle_prerequisites (ctx, &bundle) < 0) rc = 1;
-            else if (bundle.pack_len &&
-                     git_store_pack (ctx, bundle.pack, bundle.pack_len) < 0)
-                rc = GIT_EXIT_FATAL;
+            else if (git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0)
+                rc = 1;
             if (!rc) git_bundle_heads (&bundle);
         }
         git_bundle_release (&bundle);
@@ -20245,96 +20244,139 @@ git_pack_base_offset (const unsigned char *pack, size_t plen, uint64_t at,
     return -1;
 }
 
-/* Walk the pack once, noting where each object starts and ends. */
+/* A pack from elsewhere is read as index-pack reads it, or as unpack-objects
+   does, which git uses for a small one and which words its complaints in its
+   own way. */
+enum git_pack_reader { GIT_INDEX_PACK, GIT_UNPACK_OBJECTS };
+
+static int
+git_pack_few (const unsigned char *pack, size_t plen)
+{
+    return plen >= 12 && bgit_pack_be32 (pack + 8) < 100;
+}
+
+/* Walk the pack once, noting where each object starts and ends, and hold it
+   against the checksum at its end. Returns 0, or after a message -1, or -2
+   where unpack-objects ends with 1. What follows the pack begins at *END, or
+   is an error if END is NULL. */
 static int
 git_pack_scan (const unsigned char *pack, size_t plen,
-               struct git_pack_entry **out, size_t *n_out)
+               enum git_pack_reader reader, struct git_pack_entry **out,
+               size_t *n_out, size_t *end)
 {
-    if (plen < 32 || memcmp (pack, "PACK", 4)) {
-        git_fatal ("not a packfile");
+    struct git_pack_entry *entries = NULL;
+    int rc = -1;
+    if (plen < 12) {
+        git_fatal ("early EOF");
         return -1;
     }
-    if (bgit_pack_be32 (pack + 4) != 2) {
-        git_fatal ("unsupported pack version %u", bgit_pack_be32 (pack + 4));
+    if (memcmp (pack, "PACK", 4)) {
+        git_fatal (reader == GIT_INDEX_PACK ? "pack signature mismatch" : "bad pack file");
         return -1;
     }
-    size_t n = bgit_pack_be32 (pack + 8);
-    if (n > plen - 32) {
-        git_fatal ("impossible object count in packfile");
+    uint32_t version = bgit_pack_be32 (pack + 4);
+    if (version != 2) {
+        git_fatal (reader == GIT_INDEX_PACK ? "pack version %u unsupported"
+                                            : "unknown pack file version %u", version);
         return -1;
     }
-    struct git_pack_entry *entries = calloc (n ? n : 1, sizeof *entries);
+    /* No object takes less than a byte: a count above that of the bytes is
+       wrong, and the end comes before more entries are needed than there are
+       bytes. */
+    size_t n = bgit_pack_be32 (pack + 8), room = n < plen ? n : plen;
+    entries = calloc (room ? room : 1, sizeof *entries);
     if (!entries) return -1;
 
     uint64_t at = 12;
     for (size_t i = 0; i < n; i++) {
+        if (at >= plen) goto cut;
         struct git_pack_entry *entry = &entries[i];
         entry->offset = at;
         int type;
         uint64_t size, next;
-        if (bgit_pack_read_obj_header (pack, plen - 20, at, &type, &size,
-                                       &next) < 0) {
-            free (entries);
+        if (bgit_pack_read_obj_header (pack, plen, at, &type, &size, &next) < 0) {
+            if (plen - at <= 10) goto cut;
             git_fatal ("malformed object header at %llu",
                        (unsigned long long) at);
-            return -1;
+            goto done;
         }
         entry->type = type;
         entry->size = size;
         if (type < BGIT_PACK_COMMIT || type > BGIT_PACK_REF_DELTA || type == 5) {
-            free (entries);
-            git_fatal ("invalid object type at %llu", (unsigned long long) at);
-            return -1;
+            if (reader == GIT_INDEX_PACK)
+                git_fatal ("pack has bad object at offset %llu: unknown object type %d",
+                           (unsigned long long) at, type);
+            else {
+                fflush (stdout);
+                fprintf (stderr, "error: bad object type %d\n", type);
+                rc = -2;
+            }
+            goto done;
         }
         if (type == BGIT_PACK_OFS_DELTA) {
             uint64_t back = 0, after = 0;
-            if (git_pack_base_offset (pack, plen - 20, next, &back, &after) < 0 ||
-                back == 0 || back > at) {
-                free (entries);
-                git_fatal ("malformed delta offset at %llu",
-                           (unsigned long long) at);
-                return -1;
+            if (git_pack_base_offset (pack, plen, next, &back, &after) < 0) {
+                if (plen - next <= 10) goto cut;
+                back = 0;
+            }
+            if (back == 0 || back > at) {
+                if (reader == GIT_INDEX_PACK)
+                    git_fatal ("pack has bad object at offset %llu: delta base offset is "
+                               "out of bound", (unsigned long long) at);
+                else git_fatal ("offset value out of bound for delta base object");
+                goto done;
             }
             entry->base_offset = at - back;
             next = after;
         } else if (type == BGIT_PACK_REF_DELTA) {
-            if (next + 20 > plen - 20) {
-                free (entries);
-                git_fatal ("truncated delta base at %llu",
-                           (unsigned long long) at);
-                return -1;
-            }
+            if (next + 20 > plen) goto cut;
             memcpy (entry->base_sha, pack + next, 20);
             next += 20;
         }
         entry->data_offset = next;
-        unsigned char *data = NULL;
-        size_t len = 0, used = 0;
-        if (bgit_pack_inflate (pack + next, (size_t) (plen - 20 - next),
-                               (size_t) size, &data, &len, &used) < 0) {
-            free (entries);
-            git_fatal ("cannot read the object at %llu",
-                       (unsigned long long) at);
-            return -1;
-        }
-        free (data);
-        if (len != size) {
-            free (entries);
-            git_fatal ("object size mismatch at %llu", (unsigned long long) at);
-            return -1;
+        size_t used = 0;
+        int status;
+        const char *says;
+        int whole = bgit_pack_inflate_new (pack + next, (size_t) (plen - next), size,
+                                           NULL, &used, &status, &says);
+        if (!whole) goto cut;
+        if (whole < 0) {
+            fflush (stdout);
+            if (says) fprintf (stderr, "error: inflate: data stream error (%s)\n", says);
+            if (reader == GIT_INDEX_PACK)
+                git_fatal ("pack has bad object at offset %llu: inflate returned %d",
+                           (unsigned long long) at, status);
+            else {
+                fprintf (stderr, "error: inflate returned %d\n", status);
+                rc = -2;
+            }
+            goto done;
         }
         entry->end = next + used;
         entry->crc = bgit_pack_crc32 (pack + at, (size_t) (entry->end - at));
         at = entry->end;
     }
-    if (at != plen - 20) {
-        free (entries);
-        git_fatal ("trailing data in packfile");
-        return -1;
+    unsigned char sum[20];
+    if (plen - at < 20) goto cut;
+    if (bgit_sha1 (pack, (size_t) at, sum) < 0 || memcmp (sum, pack + at, 20)) {
+        git_fatal (reader == GIT_INDEX_PACK ? "pack is corrupted (SHA1 mismatch)"
+                                            : "final sha1 did not match");
+        goto done;
+    }
+    if (end) *end = (size_t) at + 20;
+    else if (at + 20 != plen) {
+        git_fatal ("pack has junk at the end");
+        goto done;
     }
     *out = entries;
     *n_out = n;
     return 0;
+
+cut:
+    git_fatal ("early EOF");
+done:
+    free (entries);
+    return rc;
 }
 
 /* The content of one object in the pack, with any delta applied. A pack
@@ -21863,7 +21905,7 @@ git_cmd_index_pack (git_context *ctx, WORD_LIST *args)
                                  strerror (errno));
     struct git_pack_entry *entries = NULL;
     size_t n = 0;
-    if (git_pack_scan (pack, plen, &entries, &n) < 0) {
+    if (git_pack_scan (pack, plen, GIT_INDEX_PACK, &entries, &n, NULL) < 0) {
         free (pack);
         return GIT_EXIT_FATAL;
     }
@@ -21934,12 +21976,12 @@ git_cmd_unpack_objects (git_context *ctx, WORD_LIST *args)
         return git_fatal ("cannot read the pack from the input");
 
     struct git_pack_entry *entries = NULL;
-    size_t n = 0;
-    if (git_pack_scan (pack, plen, &entries, &n) < 0 ||
-        git_pack_resolve (pack, plen, entries, n, &ctx->odb, NULL) < 0) {
+    size_t n = 0, all = plen;
+    int sound = git_pack_scan (pack, plen, GIT_UNPACK_OBJECTS, &entries, &n, &plen);
+    if (sound < 0 || git_pack_resolve (pack, plen, entries, n, &ctx->odb, NULL) < 0) {
         free (entries);
         free (pack);
-        return GIT_EXIT_FATAL;
+        return sound == -2 ? 1 : GIT_EXIT_FATAL;
     }
     int status = 0;
     for (size_t i = 0; i < n && !status; i++) {
@@ -21961,6 +22003,8 @@ git_cmd_unpack_objects (git_context *ctx, WORD_LIST *args)
     /* Progress is for a person watching: git keeps it off a pipe. */
     if (!status && !quiet && isatty (STDERR_FILENO))
         fprintf (stderr, "Unpacking objects: 100%% (%zu/%zu), done.\n", n, n);
+    /* What came behind the pack is for whoever reads on. */
+    if (!status && all > plen) fwrite (pack + plen, 1, all - plen, stdout);
     free (entries);
     free (pack);
     return status;
@@ -22018,7 +22062,7 @@ git_cmd_verify_pack (git_context *ctx, WORD_LIST *args)
         struct git_pack_entry *entries = NULL;
         size_t n = 0;
         size_t *chains = NULL;
-        if (git_pack_scan (pack, plen, &entries, &n) < 0 ||
+        if (git_pack_scan (pack, plen, GIT_INDEX_PACK, &entries, &n, NULL) < 0 ||
             git_pack_resolve (pack, plen, entries, n, NULL, NULL) < 0)
             status = 1;
         if (!status && !(chains = calloc (n + 1, sizeof *chains)))
@@ -23631,18 +23675,57 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
     return 0;
 }
 
+/* Write a pack under a name of its own, let it reach the disk, and only then
+   give it PATH. Nothing stays of one that could not be written. */
+static int
+git_pack_put (const char *dir, const char *path, const unsigned char *pack, size_t len)
+{
+    char tmp[4200];
+    snprintf (tmp, sizeof tmp, "%s/tmp_pack_XXXXXX", dir);
+    int fd = mkstemp (tmp);
+    size_t done = 0;
+    mode_t mask = umask (0);
+    umask (mask);
+    if (fd < 0) {
+        git_fatal ("cannot write %s: %s", path, strerror (errno));
+        return -1;
+    }
+    while (done < len) {
+        ssize_t some = write (fd, pack + done, len - done);
+        if (some < 0 && errno == EINTR) continue;
+        if (some <= 0) {
+            if (!some) errno = ENOSPC;
+            break;
+        }
+        done += (size_t) some;
+    }
+    int bad = done < len || fchmod (fd, 0444 & ~mask) < 0 || fsync (fd) < 0;
+    int why = errno;
+    if (close (fd) < 0 && !bad) {
+        bad = 1;
+        why = errno;
+    }
+    if (!bad && rename (tmp, path) < 0) {
+        bad = 1;
+        why = errno;
+    }
+    if (!bad) return 0;
+    unlink (tmp);
+    git_fatal ("cannot write %s: %s", path, strerror (why));
+    return -1;
+}
+
 /* Keep what a fetch brought back. git explodes a small pack into loose
    objects and keeps a large one as a pack beside a generated index; the
    line between the two is fetch.unpackLimit, a hundred objects. */
 static int
 git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
-                     size_t len)
+                     size_t len, enum git_pack_reader reader)
 {
-    if (len < 32) return 0;                    /* nothing came back */
     struct git_pack_entry *entries = NULL;
     size_t n = 0;
     int thin = 0;
-    if (git_pack_scan (pack, len, &entries, &n) < 0 ||
+    if (git_pack_scan (pack, len, reader, &entries, &n, NULL) < 0 ||
         git_pack_resolve (pack, len, entries, n, odb, &thin) < 0) {
         free (entries);
         return -1;
@@ -23692,12 +23775,13 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     mkdir (dir, 0777);
     snprintf (pack_path, sizeof pack_path, "%s/pack-%s.pack", dir, hex);
     snprintf (idx_path, sizeof idx_path, "%s/pack-%s.idx", dir, hex);
-    FILE *out = fopen (pack_path, "w");
-    if (!out || fwrite (pack, 1, len, out) != len || fclose (out) != 0)
-        status = -1;
+    int had = access (idx_path, F_OK) == 0;
+    status = git_pack_put (dir, pack_path, pack, len);
     if (!status &&
-        bgit_pack_write_idx_v2 (idx_path, idx_entries, n, pack + len - 20) < 0)
+        bgit_pack_write_idx_v2 (idx_path, idx_entries, n, pack + len - 20) < 0) {
+        if (!had) unlink (pack_path);
         status = -1;
+    }
     free (idx_entries);
     free (entries);
     /* The store listed the packs when it opened; this is a new one. */
@@ -23709,10 +23793,27 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     return status;
 }
 
+/* The pack a fetch got, or, with CLONE, a clone, which never takes it apart by
+   itself. */
 static int
-git_store_pack (git_context *ctx, unsigned char *pack, size_t len)
+git_store_fetched (git_context *ctx, unsigned char *pack, size_t len, int clone)
 {
-    return git_store_pack_into (&ctx->repo, &ctx->odb, pack, len);
+    enum git_pack_reader reader = !clone && git_pack_few (pack, len)
+        ? GIT_UNPACK_OBJECTS : GIT_INDEX_PACK;
+    if (git_store_pack_into (&ctx->repo, &ctx->odb, pack, len, reader) == 0) return 0;
+    return git_fatal (reader == GIT_UNPACK_OBJECTS ? "unpack-objects failed"
+                      : "fetch-pack: invalid index-pack output");
+}
+
+/* The pack of a bundle. */
+static int
+git_store_bundle (git_context *ctx, unsigned char *pack, size_t len)
+{
+    if (git_store_pack_into (&ctx->repo, &ctx->odb, pack, len, GIT_INDEX_PACK) == 0)
+        return 0;
+    fflush (stdout);
+    fputs ("error: index-pack died\n", stderr);
+    return -1;
 }
 
 /* The ids of every ref here, which is what the far end is told this end
@@ -24152,7 +24253,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     }
 
     /* Then the pack, which comes only when something is being added. */
-    int unpacked = 1, too_big = 0;
+    int unpacked = 1, too_big = 0, few = 0;
     char aside[8192];
     size_t aside_len = 0;
     if (!status && n_commands && sending_objects) {
@@ -24172,7 +24273,10 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         if (too_big)
             git_receive_say (aside, sizeof aside, &aside_len,
                              "fatal: pack exceeds maximum allowed size\n", "");
-        if (!whole || too_big || git_store_pack_into (&repo, &odb, pack, pack_len) < 0)
+        few = whole && git_pack_few (pack, pack_len);
+        if (!whole || too_big ||
+            git_store_pack_into (&repo, &odb, pack, pack_len,
+                                 few ? GIT_UNPACK_OBJECTS : GIT_INDEX_PACK) < 0)
             unpacked = 0;
         free (pack);
         /* No ref may point at a history with holes in it. */
@@ -24262,8 +24366,8 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     if (!status && wants_report) {
         unsigned char report[65000];
         size_t len = git_pkt_into (report, 0, sizeof report,
-                                   unpacked ? "unpack ok\n" : too_big ? "unpack unpack-objects abnormal exit\n"
-                                   : "unpack the pack is damaged\n");
+                                   unpacked ? "unpack ok\n" : few ? "unpack unpack-objects abnormal exit\n"
+                                   : "unpack index-pack abnormal exit\n");
         for (size_t i = 0; i < n_commands; i++) {
             char line[4300];
             if (commands[i].refused)
@@ -24942,8 +25046,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             if (!status && bgit_proto_fetch (&conn.io, asked, n_asked, haves,
                                              n_haves, &pack, &pack_len) < 0)
                 status = git_far_end_gone ();
-            if (!status && git_store_pack (ctx, pack, pack_len) < 0)
-                status = git_fatal ("cannot store what the far end sent");
+            if (!status) status = git_store_fetched (ctx, pack, pack_len, 0);
             free (pack);
             free (haves);
         }
@@ -25313,9 +25416,8 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
     if (!status && git_context_open (ctx) != 0) status = GIT_EXIT_FATAL;
     if (status) { git_bundle_release (&bundle); return status; }
 
-    if (bundle.pack_len &&
-        git_store_pack (ctx, bundle.pack, bundle.pack_len) < 0)
-        status = GIT_EXIT_FATAL;
+    if (git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0)
+        status = git_fatal ("remote transport reported error");
 
     /* What the bundle says HEAD was, so that the clone stands where the
        bundle was made. */
@@ -25610,8 +25712,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (bgit_proto_fetch (&conn.io, roots, n_roots, NULL, 0, &pack,
                               &pack_len) < 0)
             status = git_far_end_gone ();
-        if (!status && git_store_pack (ctx, pack, pack_len) < 0)
-            status = git_fatal ("cannot store what the far end sent");
+        if (!status) status = git_store_fetched (ctx, pack, pack_len, 1);
         free (pack);
     }
     free (roots);

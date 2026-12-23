@@ -346,6 +346,60 @@ bgit_pack_inflate (const unsigned char *src, size_t srcn, size_t expected,
     return 0;
 }
 
+int
+bgit_pack_inflate_new (const unsigned char *src, size_t srcn, uint64_t size,
+                       unsigned char **out, size_t *used, int *status,
+                       const char **says)
+{
+    unsigned char none[1];
+    z_stream stream;
+    memset (&stream, 0, sizeof stream);
+    if (out) *out = NULL;
+    *used = 0;
+    *says = NULL;
+    *status = Z_MEM_ERROR;
+    /* As in bgit_pack_inflate, the claimed size gets no more room than the
+       input could ever fill. */
+    size_t room = srcn > (SIZE_MAX - 64) / 1032 ? SIZE_MAX - 64 : srcn * 1032 + 64;
+    if (size < room) room = (size_t) size;
+    unsigned char *buf = room ? malloc (room) : none;
+    if (!buf) return -1;
+    if (inflateInit (&stream) != Z_OK) {
+        if (buf != none) free (buf);
+        return -1;
+    }
+    size_t taken = 0, made = 0;
+    int rc = Z_OK;
+    while (rc == Z_OK && taken < srcn) {
+        size_t in = srcn - taken, left = room - made;
+        uInt in_now = in > UINT_MAX ? UINT_MAX : (uInt) in;
+        uInt left_now = left > UINT_MAX ? UINT_MAX : (uInt) left;
+        stream.next_in = (unsigned char *) src + taken;
+        stream.avail_in = in_now;
+        stream.next_out = left ? buf + made : none;
+        stream.avail_out = left_now;
+        rc = inflate (&stream, Z_NO_FLUSH);
+        taken += in_now - stream.avail_in;
+        made += left_now - stream.avail_out;
+    }
+    if (rc == Z_NEED_DICT) {
+        rc = Z_DATA_ERROR;
+        *says = "needs dictionary";
+    } else if (rc == Z_DATA_ERROR) *says = stream.msg ? stream.msg : "no message";
+    inflateEnd (&stream);
+    *used = taken;
+    *status = rc;
+    if (rc == Z_STREAM_END && made == size) {
+        if (out && buf == none) buf = malloc (1);
+        if (out) *out = buf;
+        else if (buf != none) free (buf);
+        return !out || buf ? 1 : -1;
+    }
+    if (buf != none) free (buf);
+    /* Out of input, and not because there is no room for what follows. */
+    return rc == Z_OK || (rc == Z_BUF_ERROR && taken == srcn && made < room) ? 0 : -1;
+}
+
 /* A delta size must terminate and fit in uint64_t; truncating high bits
    could make an invalid source size equal a small real base. */
 static int
@@ -1326,24 +1380,25 @@ bgit_pack_read_stream (int fd, const unsigned char *already, size_t already_len,
     }
     while (len < 12) {
         ssize_t got = bgit_pack_stream_more (fd, &buf, &len, &cap);
-        if (got <= 0) { free (buf); return -1; }
+        if (got < 0) { free (buf); return -1; }
+        if (!got) goto ended;
     }
-    if (memcmp (buf, "PACK", 4) || bgit_pack_be32 (buf + 4) != 2) {
-        free (buf);
-        return -1;
-    }
+    if (memcmp (buf, "PACK", 4) || bgit_pack_be32 (buf + 4) != 2) goto ended;
     uint32_t objects = bgit_pack_be32 (buf + 8);
 
     /* Walk the objects as they arrive. A header or a deflated stream that
        runs off the end means the rest has not come yet, not that the pack
-       is wrong, so read more and try that object again. */
+       is wrong, so read more and try that object again. What is wrong for
+       sure is not waited on: the far end has sent all and waits as well. */
     uint64_t at = 12;
     for (uint32_t done = 0; done < objects; ) {
         int type = 0;
         uint64_t size = 0, next = at;
         int short_of_data = 0;
-        if (bgit_pack_read_obj_header (buf, len, at, &type, &size, &next) < 0)
+        if (bgit_pack_read_obj_header (buf, len, at, &type, &size, &next) < 0) {
+            if (len - at > 10) goto ended;
             short_of_data = 1;
+        }
         if (!short_of_data && type == BGIT_PACK_OFS_DELTA) {
             /* A base offset is bytes with the top bit set, then one
                without; its value does not matter here. */
@@ -1354,16 +1409,19 @@ bgit_pack_read_stream (int fd, const unsigned char *already, size_t already_len,
             if (next + 20 <= len) next += 20;
             else short_of_data = 1;
         }
-        unsigned char *data = NULL;
-        size_t data_len = 0, used = 0;
-        if (!short_of_data &&
-            bgit_pack_inflate (buf + next, len - (size_t) next, (size_t) size,
-                               &data, &data_len, &used) < 0)
-            short_of_data = 1;
-        free (data);
+        size_t used = 0;
+        if (!short_of_data) {
+            int status;
+            const char *says;
+            int whole = bgit_pack_inflate_new (buf + next, len - (size_t) next,
+                                               size, NULL, &used, &status, &says);
+            if (whole < 0) goto ended;
+            short_of_data = !whole;
+        }
         if (short_of_data) {
             ssize_t got = bgit_pack_stream_more (fd, &buf, &len, &cap);
-            if (got <= 0) { free (buf); return -1; }
+            if (got < 0) { free (buf); return -1; }
+            if (!got) goto ended;
             continue;
         }
         at = next + used;
@@ -1371,10 +1429,17 @@ bgit_pack_read_stream (int fd, const unsigned char *already, size_t already_len,
     }
     while (len < at + 20) {
         ssize_t got = bgit_pack_stream_more (fd, &buf, &len, &cap);
-        if (got <= 0) { free (buf); return -1; }
+        if (got < 0) { free (buf); return -1; }
+        if (!got) goto ended;
     }
     *out = buf;
     *out_len = (size_t) at + 20;
+    return 0;
+
+ended:
+    /* The reader of the pack says what is wrong with it. */
+    *out = buf;
+    *out_len = len;
     return 0;
 }
 
