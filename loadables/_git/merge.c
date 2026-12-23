@@ -987,6 +987,14 @@ bgit_merge_content (const char *base, size_t base_len,
     our_side.shift_end = (long) our_file.n - (long) base_file.n;
     their_side.shift_end = (long) their_file.n - (long) base_file.n;
 
+    /* A side whose changes do not count, as they are only of spaces, gives way
+       to the other one as a whole. */
+    if (!our_side.n || !their_side.n) {
+        const bgit_xdiff_file *all = our_side.n ? &our_file : &their_file;
+        rc = bgit_text_lines (&text, all, 0, all->n) < 0 ? -1 : 0;
+        goto done;
+    }
+
     if (bgit_regions_find (&regions, &our_file, &their_file, &our_side, &their_side) < 0)
         goto done;
     if (bgit_merge_way.style == BGIT_STYLE_ZDIFF3)

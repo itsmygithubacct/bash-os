@@ -2443,6 +2443,28 @@
       "stderr": "exact"
     },
     {
+      "id": "autostash-after-a-strategy",
+      "kind": "parity",
+      "purpose": "What -X settles for a merge, rebase or pull settles nothing for the changes that were put aside",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; mkdir w; top=$PWD; cd w\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\" GIT_EDITOR=:\ngit init -q -b main r; cd r; printf 'l%s\\n' 1 2 3 4 5 6 7 8 9 >f; echo g >g; git add .; git commit -qm base; git tag base; git switch -q -c side; sed -i s/l5/side/ f; git commit -qam side; git switch -q main; echo m >g; git commit -qam main; git tag m0\ntry () { echo \"=== $*\"; git reset -q --hard m0; sed -i s/l5/OWN/ f; git \"$@\" >o 2>e; echo \"= $?\"; sort o e | grep -v '^Created autostash'; rm o e; }\nafter () { grep -v l f; git stash list; git stash show -p 2>/dev/null | grep OWN; git status --short; git stash clear; git reset -q --hard; }\nfor x in ours theirs ignore-space-change; do\ntry merge -q -m M --autostash -X $x side; after\ntry merge -q -m M --no-commit --autostash -X $x side; git commit -qm x >/dev/null 2>&1; echo \"= $?\"; after\ntry rebase -q --autostash -X $x side; after\ntry rebase -q -i --autostash -X $x side; after\ntry pull -q --no-rebase --no-edit --autostash -X $x . side; after\ntry pull -q --rebase --autostash -X $x . side; after\ngit reset -q --hard m0; sed -i s/l5/OWN/ f; git stash -q; echo \"=== cherry-pick -X $x, then stash pop\"; git cherry-pick -X $x side >/dev/null 2>&1; echo \"= $?\"; git stash pop >/dev/null 2>&1; echo \"= $?\"; after\ndone\ncd \"$top\"; rm -rf w\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "merge-only-spaces",
+      "kind": "parity",
+      "purpose": "A side that changed only spaces gives way when these do not count",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; mkdir w; top=$PWD; cd w\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\" GIT_EDITOR=:\ngit init -q -b main r; cd r; printf '%s\\n' 'a b' c d e f >f; git add f; git commit -qm base; git tag base; git switch -q -c t; printf '%s\\n' 'a b' c d e F >f; git commit -qam word; git switch -q main; printf '%s\\n' 'a   b' c d e f >f; git commit -qam spaces; git tag start; git switch -q -c none base; printf '%s\\n' 'a b' c d 'e ' f >f; git commit -qam end; git switch -q main\nfor x in ignore-space-change ignore-all-space ignore-space-at-eol ignore-cr-at-eol ours; do for to in t none; do echo \"== $x $to\"; git merge -q -X $x -m m $to; echo \"= $?\"; cat f | sed 's/$/|/'; git reset -q --hard start; git switch -q --detach $to; git merge -q -X $x -m m start; echo \"= $?\"; sed 's/$/|/' f; git reset -q --hard; git switch -q main; done; done\ncd \"$top\"; rm -rf w\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "bisect-words",
       "kind": "parity",
       "purpose": "every command of bisect with and without a bisection, terms, and what is refused",

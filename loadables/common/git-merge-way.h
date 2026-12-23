@@ -62,11 +62,18 @@ git_strategy_option (const char *option)
     return 0;
 }
 
+/* Back to a merge that settles nothing by itself. Several commands may run in
+   one process, and one may bring a stash back at its end: what was asked for
+   the merge itself must not reach that. */
 static void
 git_strategy_usual (void)
 {
     bgit_merge_favor = BGIT_FAVOR_NONE;
     bgit_merge_way.algorithm = -1;
+    bgit_merge_way.marker = 7;
+    bgit_merge_way.single = bgit_merge_way.depth = 0;
+    bgit_merge_way.base_label = NULL;
+    bgit_merge_plain = 0;
 }
 
 #endif

@@ -780,6 +780,7 @@ static int
 git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int index, int quiet)
 {
     git_index_locks = 1;
+    git_strategy_usual ();
     struct git_state state;
     char base[41], ours[41], staged[41];
     int status = 0, given = index, back = 1;
