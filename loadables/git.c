@@ -25812,6 +25812,9 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     snprintf (cookies_name, sizeof cookies_name, "/proc/self/fd/%d", cookies);
     /* The headers go where nobody has to read them meanwhile. */
     int heads = memfd_create ("headers", 0);
+    /* A proxy that wants its login first is no mistake to tell of. */
+    int said = !conn->proxy->wanted && conn->proxy->username
+               ? memfd_create ("said", MFD_CLOEXEC) : -1;
     char heads_name[64];
     snprintf (heads_name, sizeof heads_name, "/proc/self/fd/%d", heads);
     pid_t child = fork ();
@@ -25819,6 +25822,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         close (into[0]); close (into[1]);
         close (back[0]); close (back[1]);
         if (heads >= 0) close (heads);
+        if (said >= 0) close (said);
         if (cookies >= 0) close (cookies);
         return -1;
     }
@@ -25826,6 +25830,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         git_restore_caller_pipe ();
         close (into[1]);
         close (back[0]);
+        if (said >= 0) dup2 (said, 2);
         if (dup2 (into[0], 0) < 0 || dup2 (back[1], 1) < 0) _exit (127);
         close (into[0]);
         close (back[1]);
@@ -25921,6 +25926,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         close (back[0]);
         waitpid (child, NULL, 0);
         if (heads >= 0) close (heads);
+        if (said >= 0) close (said);
         return -1;
     }
     (void) cap;
@@ -25950,7 +25956,17 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     while (from && answer[from - 1] != '\n') from--;
     int status = from ? (answer[len - 3] - '0') * 100 + (answer[len - 2] - '0') * 10 +
                         (answer[len - 1] - '0') : 0;
-    if (from && (status == 407 || !strncmp ((char *) answer + len - 7, "407", 3))) {
+    int refused = from && (status == 407 || !strncmp ((char *) answer + len - 7, "407", 3));
+    if (said >= 0) {
+        char part[4096];
+        ssize_t got;
+        lseek (said, 0, SEEK_SET);
+        fflush (stderr);
+        while (!refused && (got = read (said, part, sizeof part)) > 0)
+            fwrite (part, 1, (size_t) got, stderr);
+        close (said);
+    }
+    if (refused) {
         free (answer);
         /* The proxy gets the login once it asks for it, like a server. */
         if (!conn->proxy->wanted && conn->proxy->username) {
@@ -26062,7 +26078,10 @@ git_http_moved (git_conn *conn, const char *url)
         now.password = old->password;
         now.settled = old->settled;
         now.wanted = old->wanted;
-        old->username = old->password = NULL;
+        /* Where the path counts it is the one that was asked for. */
+        free (now.path);
+        now.path = old->path;
+        old->username = old->password = old->path = NULL;
     }
     git_credential_clear (old);
     *old = now;
@@ -26116,8 +26135,11 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         }
         if (cred->wanted) break;
         conn->netrc = !conn->netrc && !(cred->username && cred->password) && git_http_netrc ();
-        if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401)
+        if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401) {
             conn->netrc = 0;
+            /* It may have been good, and the host it was then sent on to refuses. */
+            if (conn->follow && conn->landed && !git_http_same_server (conn->landed, url)) continue;
+        }
         if (rc == 401) {
             cred->wanted = 1;
             if (!(cred->username && cred->password) &&
