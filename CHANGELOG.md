@@ -245,7 +245,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `patch -z ""` is refused, as on Debian.
 - `make -t` returns 2 when it cannot touch a file.
 - `iconv -o FILE` keeps the old text of FILE when an input cannot be opened.
-- `gzip`, `bzip2`, `xz` and `zstd` remove their unfinished output when INT, TERM or HUP ends them.
+- `gzip`, `bzip2`, `xz`, `zstd` and `patch` remove their unfinished output when INT, TERM or HUP ends them.
 - `nano` no longer replaces a write-protected file, a device or a fifo when it saves; it saves a writable file in a read-only folder, keeps group and access lists, and follows the umask. A file with several names gets its old text back when the save fails.
 - `git cherry-pick` and `git revert` of several commits, and other commands that
   write the index more than once, no longer hide a file that was edited and not

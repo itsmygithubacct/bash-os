@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""gzip, bzip2, xz and zstd ended by a signal while they write.
+"""gzip, bzip2, xz, zstd and patch ended by a signal while they write.
 
 The unfinished output has to be gone and the input as it was. A signal that is
 ignored, or for which the shell has a trap, must not end the work.
@@ -16,16 +16,18 @@ from concurrent.futures import ThreadPoolExecutor
 BASH = os.path.abspath(sys.argv[1])
 SIZE = 6_000_000
 COMMANDS = {"gzip": "gzip -9 data", "bzip2": "bzip2 data", "xz": "xz -T1 data",
-            "zstd": "zstd -q -19 --rm data"}
+            "zstd": "zstd -q -19 --rm data",
+            "patch": "patch -s data < <(printf '%s\\n' '--- data' '+++ data' '@@ -1 +1 @@' -0 +new)"}
 BEFORE = {"end": "", "ignored": "trap '' INT TERM HUP; ", "trap": "trap 'echo TRAPPED' INT TERM HUP; "}
-DATA = os.urandom(SIZE)
+DATA = dict.fromkeys(COMMANDS, os.urandom(SIZE))
+DATA["patch"] = b"".join(b"%d\n" % i for i in range(3_000_000))
 
 
 def once(folder, name, how, number):
     """One run: what is wrong, or None when it ended before the signal."""
     path = os.path.join(folder, "data")
     with open(path, "wb") as f:
-        f.write(DATA)
+        f.write(DATA[name])
     shell = subprocess.Popen([BASH, "--norc", "-c", f"{BEFORE[how]}{COMMANDS[name]}; echo DONE $?"],
                              cwd=folder, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -44,7 +46,7 @@ def once(folder, name, how, number):
             shell.wait()
     files = sorted(os.listdir(folder))
     if how != "end":
-        if len(files) != 1 or files == ["data"] or not out.endswith("DONE 0\n"):
+        if len(files) != 1 or (files == ["data"]) != (name == "patch") or not out.endswith("DONE 0\n"):
             return f"the work did not end well: {files} {out!r}"
         if ("TRAPPED" in out) != (how == "trap"):
             return f"trap: {out!r}"
@@ -53,7 +55,7 @@ def once(folder, name, how, number):
         return None
     if files != ["data"]:
         return f"left behind: {files}"
-    if open(path, "rb").read() != DATA:
+    if open(path, "rb").read() != DATA[name]:
         return "the input changed"
     if shell.returncode != -number:
         return f"status {shell.returncode}, {out!r}"

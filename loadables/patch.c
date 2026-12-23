@@ -72,6 +72,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "temp-output.h"
 #include "gnu-longopt.h"
 #include "date-parse.h"
 
@@ -2207,10 +2208,10 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
     const char *slash = strrchr (name, '/');
     size_t dir = slash ? (size_t) (slash - name + 1) : 0;
     snprintf (tmp, nlen + 16, "%.*s.patchXXXXXX", (int) dir, name);
-    int fd = mkstemp (tmp);
+    int fd = bos_temp_open (tmp);
     if (fd < 0) { free (tmp); return -1; }
     FILE *fp = fdopen (fd, "w");
-    if (!fp) { close (fd); unlink (tmp); free (tmp); return -1; }
+    if (!fp) { close (fd); unlink (tmp); bos_temp_done (); free (tmp); return -1; }
     int bad = bp_write_lines (fp, o) < 0;
     if (fchmod (fileno (fp), mode) < 0) bad = 1;
     if (fclose (fp) == EOF) bad = 1;
@@ -2218,9 +2219,12 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
         if (link (tmp, name) < 0) bad = 1;
         else unlink (tmp);
     } else if (!bad && rename (tmp, name) < 0) bad = 1;
-    if (bad) { int e = errno; unlink (tmp); free (tmp); errno = e; return -1; }
+    int e = errno;
+    if (bad) unlink (tmp);
+    bos_temp_done ();
     free (tmp);
-    return 0;
+    errno = e;
+    return bad ? -1 : 0;
 }
 
 /* Make or replace the symbolic link NAME; its target is the patched text. */
