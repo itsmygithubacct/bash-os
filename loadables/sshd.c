@@ -743,9 +743,14 @@ bsshd_tell (const char *user, int logged_in)
   struct bsshd_news news = { 14695981039346656037ULL, logged_in };
   for (const unsigned char *p = (const unsigned char *) user; p && *p; p++)
     news.account = (news.account ^ *p) * 1099511628211ULL;
+  /* The listener may be gone, for a restart perhaps, or since --max-conn is
+     reached. That is no reason to end this login. */
+  struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
+  sigaction (SIGPIPE, &ignore, &before);
   if (g_news_fd >= 0)
     while (write (g_news_fd, &news, sizeof news) < 0 && errno == EINTR)
       ;
+  sigaction (SIGPIPE, &before, NULL);
   if (logged_in && g_news_fd >= 0)
     {
       close (g_news_fd);

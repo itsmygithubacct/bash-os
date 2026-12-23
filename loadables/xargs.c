@@ -63,6 +63,7 @@
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
+#include "utility-signal.h"
 
 /* This parent-side stdio optimization also stays instrumented in sanitizer
    builds. An older libc or a process that has created threads uses fgetc. */
@@ -1007,7 +1008,7 @@ next_vector:
     result = bos_xargs_clone3_start (&args, sizeof args, &child);
     if (result > 0 && child.error) {
         int status;
-        while (waitpid ((pid_t) result, &status, 0) < 0 && errno == EINTR) { }
+        while (bos_waitpid ((pid_t) result, &status, 0) < 0 && errno == EINTR) { }
     }
     if (result > 0 && !child.error) {
         *pid = (pid_t) result;
@@ -1308,7 +1309,7 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
             ssize_t n;
             do n = read (error_pipe[0], &tag, 1); while (n < 0 && errno == EINTR);
             if (n == 1) {
-                while (waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
+                while (bos_waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
                 pid = -tag;
             }
         }
@@ -1344,7 +1345,7 @@ bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
     if (pid > 0) {
         int status = 0;
         int wr;
-        while ((wr = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { }
+        while ((wr = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR) { }
         if (state->mask_error) return BX_BAD;
         if (wr < 0) {
             /* Either ECHILD (someone else reaped — defensive: shouldn't
@@ -1466,6 +1467,12 @@ bx_wait_one (pid_t *pids, char **cmds, int *n_pids, int *fatal,
             (*n_pids)--;
             if (bx_is_fatal (rc)) *fatal = 1;
             return rc;
+        }
+        if (bos_program_is_dead ()) {
+            /* They go on alone. */
+            while (*n_pids > 0) free (cmds[--*n_pids]);
+            *fatal = 1;
+            return BX_SIGNALED;
         }
         struct timespec timeout = { 1, 0 };
         if (sigtimedwait (&chld, NULL, &timeout) == SIGCHLD)
@@ -2425,7 +2432,7 @@ cleanup:
         while (pool_n > 0) {
             int status;
             pool_n--;
-            while (waitpid (pool_pids[pool_n], &status, 0) < 0 && errno == EINTR) { }
+            while (bos_waitpid (pool_pids[pool_n], &status, 0) < 0 && errno == EINTR) { }
             if (pool_cmds[pool_n]) free (pool_cmds[pool_n]);
         }
     } else while (parallel && pool_n > 0) {

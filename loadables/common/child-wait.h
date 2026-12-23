@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include "utility-signal.h"
 
 typedef struct {
     sigset_t previous_mask;
@@ -69,16 +70,23 @@ static inline pid_t
 bos_wait_program (pid_t pid, int *status)
 {
     extern int signal_is_trapped (int);
-    struct sigaction note = { .sa_handler = bos_note_interrupt }, before;
+    struct sigaction note = { .sa_handler = bos_note_interrupt }, before, quit;
     bos_interrupted = 0;
     sigaction (SIGINT, NULL, &before);
     int watch = before.sa_handler != SIG_IGN;
     if (watch)
         sigaction (SIGINT, &note, NULL);
+    /* ^\ is for the program too, and the status says what it did. */
+    sigaction (SIGQUIT, NULL, &quit);
+    int hold = quit.sa_handler != SIG_IGN && quit.sa_handler != SIG_DFL;
+    if (hold)
+        signal (SIGQUIT, SIG_IGN);
     pid_t got;
-    while ((got = waitpid (pid, status, 0)) < 0 && errno == EINTR)
+    while ((got = bos_waitpid (pid, status, 0)) < 0 && errno == EINTR)
         ;
     int error = errno;
+    if (hold)
+        sigaction (SIGQUIT, &quit, NULL);
     if (watch)
         sigaction (SIGINT, &before, NULL);
     if (bos_interrupted && got > 0

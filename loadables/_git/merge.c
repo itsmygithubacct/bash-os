@@ -209,12 +209,22 @@ bgit_ids_add (struct bgit_ids *list, const char *sha)
     return 0;
 }
 
+static void
+bgit_paint_gap (bgit_odb *odb, const char *sha)
+{
+    memcpy (odb->lost, sha, 41);
+    fflush (stdout);
+    fprintf (stderr, "error: Could not read %s\nerror: could not parse commit %s\n", sha, sha);
+}
+
 /* Paint down to the common ancestors, as git does: the commits carrying
-   both marks, oldest ancestors dropped as stale. With WHOLE a commit that is
-   not there is said and is an error: what comes out may be wrong without it. */
+   both marks, oldest ancestors dropped as stale. What comes out may be wrong
+   when a commit on the way cannot be read. Without GAP that is said and is an
+   error; else the first such commit behind TWOS goes there and the walk passes
+   it by. */
 static int
 bgit_paint_down (bgit_odb *odb, const char *one, const char *const *twos,
-                 int n_twos, struct bgit_ids *result, int whole)
+                 int n_twos, struct bgit_ids *result, char *gap)
 {
     struct bgit_marks marks;
     struct bgit_queue queue;
@@ -254,11 +264,12 @@ bgit_paint_down (bgit_odb *odb, const char *one, const char *const *twos,
             if (!parent) goto done;
             if ((parent->flags & flags) == flags) continue;
             char none[1][41];
-            if (whole && bgit_commit_parents (odb, parents[i], none, 1) < 0) {
-                fflush (stdout);
-                fprintf (stderr, "error: Could not read %s\nerror: could not parse commit %s\n",
-                         parents[i], parents[i]);
-                goto done;
+            if (bgit_commit_parents (odb, parents[i], none, 1) < 0) {
+                if (!gap) {
+                    bgit_paint_gap (odb, parents[i]);
+                    goto done;
+                }
+                if (!*gap && flags & BGIT_PARENT2) memcpy (gap, parents[i], 41);
             }
             parent->flags |= flags;
             if (bgit_queue_put (&queue, parents[i],
@@ -273,14 +284,15 @@ done:
     return rc;
 }
 
-int
-bgit_is_ancestor (bgit_odb *odb, const char *ancestor, const char *commit)
+static int
+bgit_reaches (bgit_odb *odb, const char *ancestor, const char *commit, int whole)
 {
     if (!memcmp (ancestor, commit, 40)) return 1;
     struct bgit_ids bases;
     memset (&bases, 0, sizeof bases);
     const char *twos[1] = { commit };
-    if (bgit_paint_down (odb, ancestor, twos, 1, &bases, 0) < 0) {
+    char gap[41] = "";
+    if (bgit_paint_down (odb, ancestor, twos, 1, &bases, whole ? NULL : gap) < 0) {
         free (bases.ids);
         return -1;
     }
@@ -288,7 +300,24 @@ bgit_is_ancestor (bgit_odb *odb, const char *ancestor, const char *commit)
     for (size_t i = 0; i < bases.n && !found; i++)
         if (!memcmp (bases.ids[i], ancestor, 40)) found = 1;
     free (bases.ids);
+    /* A way that was found is one. That there is none cannot be told. */
+    if (!found && *gap) {
+        bgit_paint_gap (odb, gap);
+        return -1;
+    }
     return found;
+}
+
+int
+bgit_is_ancestor (bgit_odb *odb, const char *ancestor, const char *commit)
+{
+    return bgit_reaches (odb, ancestor, commit, 0);
+}
+
+int
+bgit_is_ancestor_whole (bgit_odb *odb, const char *ancestor, const char *commit)
+{
+    return bgit_reaches (odb, ancestor, commit, 1);
 }
 
 /* Drop any candidate another candidate already reaches. */
@@ -301,7 +330,7 @@ bgit_remove_redundant (bgit_odb *odb, struct bgit_ids *list)
     for (size_t i = 0; i < list->n; i++) {
         for (size_t j = 0; j < list->n; j++) {
             if (i == j || drop[i] || drop[j]) continue;
-            int reaches = bgit_is_ancestor (odb, list->ids[i], list->ids[j]);
+            int reaches = bgit_is_ancestor_whole (odb, list->ids[i], list->ids[j]);
             if (reaches < 0) { free (drop); return -1; }
             if (reaches) { drop[i] = 1; break; }
         }
@@ -333,7 +362,7 @@ bgit_merge_bases_many (bgit_odb *odb, const char *one, const char *const *twos,
 
     struct bgit_ids result;
     memset (&result, 0, sizeof result);
-    if (bgit_paint_down (odb, one, twos, n_twos, &result, 1) < 0 ||
+    if (bgit_paint_down (odb, one, twos, n_twos, &result, NULL) < 0 ||
         bgit_remove_redundant (odb, &result) < 0) {
         free (result.ids);
         return -1;

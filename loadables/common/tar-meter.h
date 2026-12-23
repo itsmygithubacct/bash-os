@@ -197,7 +197,7 @@ static void tar_meter_exec(const struct tar_meter *m, const char *command)
         const char *const values[] = { "1.35", m->archive, point, blocks, mode, m->format };
         tar_shell_with(command, names, values, sizeof names / sizeof *names);
     }
-    if (pid > 0) while (waitpid(pid, &(int){0}, 0) < 0 && errno == EINTR) ;
+    if (pid > 0) while (bos_waitpid(pid, &(int){0}, 0) < 0 && errno == EINTR) ;
     else builtin_error("fork: %s", strerror(errno));
     bos_child_wait_end(&guard);
 }

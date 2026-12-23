@@ -164,7 +164,7 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
         format->renames_set = 1;
         format->no_renames = 0;
         format->copies = format->copies ? 2 : 1;
-        if (score) format->least_alike = score;
+        format->least_alike = score;
     }
     else if (!strcmp (w, "--find-copies-harder")) {
         format->renames_set = 1;

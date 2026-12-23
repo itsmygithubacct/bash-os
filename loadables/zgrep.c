@@ -4,6 +4,7 @@
    decompressor is chosen and in a few option rules. */
 #include <config.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include "unpack-run.h"
@@ -46,7 +47,7 @@ zg_spool (int fd, const char *name)
     char buf[8192];
     ssize_t n = -1;
     if (in >= 0)
-        while ((n = read (in, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR && !interrupt_state))
+        while ((n = read (in, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR && !bos_program_is_dead () && !interrupt_state))
             for (ssize_t at = 0, w; at < n; at += w)
                 if ((w = write (fd, buf + at, (size_t) (n - at))) < 0) {
                     n = -1;

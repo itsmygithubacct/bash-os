@@ -50,6 +50,7 @@
 #include <langinfo.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
 #include "name-error.h"
@@ -108,7 +109,7 @@ tac_read_at (int fd, char *data, size_t length, off_t offset)
 {
     while (length) {
         ssize_t n = pread (fd, data, length, offset);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n <= 0) { if (!n) errno = EIO; return -1; }
         data += n; length -= n; offset += n;
     }
@@ -1435,13 +1436,13 @@ tac_spool (int fd)
     char buffer[TAC_BLOCK];
     for (;;) {
         ssize_t count = read (fd, buffer, sizeof buffer);
-        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (count < 0) break;
         if (!count) return spool;
         ssize_t offset = 0;
         while (offset < count) {
             ssize_t written = write (spool, buffer + offset, (size_t) (count - offset));
-            if (written < 0 && errno == EINTR) continue;
+            if (written < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (written <= 0) { if (!written) errno = EIO; goto fail; }
             offset += written;
         }
@@ -1474,7 +1475,7 @@ tac_file (int fd, tac_job *job, bl_output *out)
     if (end == 0 && S_ISREG (st.st_mode)) {
         char byte;
         ssize_t n;
-        do n = pread (fd, &byte, 1, 0); while (n < 0 && errno == EINTR);
+        do n = pread (fd, &byte, 1, 0); while (n < 0 && errno == EINTR && !bos_program_is_dead ());
         if (n <= 0) return n < 0 ? -1 : 0;
     }
     /* Zero-size special files can still supply bytes (e.g. procfs). Reading

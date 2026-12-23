@@ -145,7 +145,7 @@ bos_unpack_run (struct bos_unpack *u)
         if (pids[i] > 0) {
             if (failed)
                 kill (pids[i], SIGTERM);
-            while (waitpid (pids[i], &status[i], 0) < 0 && errno == EINTR)
+            while (bos_waitpid (pids[i], &status[i], 0) < 0 && errno == EINTR)
                 ;
         }
     bos_child_wait_end (&wait_state);

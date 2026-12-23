@@ -30,6 +30,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "child-wait.h"
 #include "bos-gnu-help.h"
 #include "_mbedtls_bignum.h"
@@ -302,7 +303,7 @@ os_random (void *unused, unsigned char *out, size_t n)
     (void) unused;
     while (n) {
         ssize_t got = getrandom (out, n, 0);
-        if (got < 0 && errno == EINTR)
+        if (got < 0 && errno == EINTR && !bos_program_is_dead ())
             continue;
         if (got <= 0) {
             fputs ("Error reading random data\n", stderr);
@@ -2391,7 +2392,7 @@ openssl_builtin (WORD_LIST *list)
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
     else
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
+        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR)
             ;
     bos_child_wait_end (&guard);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);

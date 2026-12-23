@@ -871,6 +871,11 @@
         "-lblkid"
       ]
     },
+    "resize2fs": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
     "fsck": {
       "libs": [
         "-lblkid"

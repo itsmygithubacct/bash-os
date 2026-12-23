@@ -15,6 +15,7 @@
 
 #include "child-wait.h"
 #include "command-run.h"
+#include "utility-signal.h"
 
 struct dc_text { char *data; size_t len; };
 
@@ -62,7 +63,7 @@ dc_read_all (int fd, struct dc_text *t)
             cap *= 2;
         }
         ssize_t n = read (fd, t->data + t->len, cap - t->len);
-        if (n < 0 && errno == EINTR && !interrupt_state)
+        if (n < 0 && errno == EINTR && !bos_program_is_dead () && !interrupt_state)
             continue;
         if (n < 0)
             goto fail;
@@ -138,16 +139,16 @@ dc_run (char **argv, int in_fd, int out_fd, int *err)
         maybe_make_export_env ();
         bos_exec_program (argv[0], argv, export_env, 1);
         int e = errno;
-        while (write (high, &e, sizeof e) < 0 && errno == EINTR)
+        while (write (high, &e, sizeof e) < 0 && errno == EINTR && !bos_program_is_dead ())
             ;
         _exit (e == ENOENT ? 127 : 126);
     }
     int fork_error = errno;
     close (note[1]);
     if (pid > 0) {
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
+        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR)
             ;
-        while (read (note[0], err, sizeof *err) < 0 && errno == EINTR)
+        while (read (note[0], err, sizeof *err) < 0 && errno == EINTR && !bos_program_is_dead ())
             ;
     }
     close (note[0]);

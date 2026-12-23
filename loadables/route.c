@@ -356,7 +356,7 @@ rt_main (int argc, char **argv)
         if (nt_families[i].routes)
             longs[n++] = (struct bos_longopt) { nt_families[i].name, BOS_NO_ARG, RT_FAMILY + i };
     longs[n].name = NULL;
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     rt_numeric = rt_extended = 0;
 
     /* -net and -host are words, not options. */

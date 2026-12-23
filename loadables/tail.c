@@ -41,6 +41,7 @@
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
+#include "utility-signal.h"
 
 /* Never read through Bash's long-lived stdin FILE: its EOF flag and
    buffer survive a builtin call, so the second `tail -n 1 < file` in
@@ -88,10 +89,25 @@ bt_close_stdin (FILE *f)
     return rc;
 }
 
+/* These find nothing more when a signal would have ended the program. */
+static size_t
+bt_read (void *to, size_t size, size_t n, FILE *f)
+{
+    return bos_program_is_dead () ? 0 : fread (to, size, n, f);
+}
+
+static ssize_t
+bt_getdelim (char **line, size_t *cap, int delim, FILE *f)
+{
+    return bos_program_is_dead () ? -1 : getdelim (line, cap, delim, f);
+}
+
 static int
 bt_write (const void *p, size_t n)
 {
     if (n == 0) return 0;
+    if (bos_program_is_dead ())
+        return -1;
     if (fwrite (p, 1, n, stdout) != n || ferror (stdout)) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         return -1;
@@ -136,7 +152,8 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
         size_t want = (size_t) (pos - begin > (off_t) sizeof buf ? (off_t) sizeof buf : pos - begin);
         pos -= (off_t) want;
         for (size_t have = 0; have < want;) {
-            ssize_t r = pread (fileno (f), buf + have, want - have, pos + (off_t) have);
+            ssize_t r = bos_program_is_dead () ? 0
+                : pread (fileno (f), buf + have, want - have, pos + (off_t) have);
             if (r < 0 && errno == EINTR) continue;
             if (r < 0) {
                 bt_read_error = errno;
@@ -164,7 +181,7 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
     }
     if (fseeko (f, start, SEEK_SET) != 0) { clearerr (f); return 0; }
     size_t r;
-    while ((r = fread (buf, 1, sizeof buf, f)) > 0)
+    while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
     bt_note_read_error (f);
     return 1;
@@ -191,7 +208,7 @@ bt_tail_lines (FILE *f, long long n, char delim)
     int oom = 0;
     char *line = NULL; size_t lcap = 0; ssize_t rd;
     errno = 0;
-    while ((rd = getdelim (&line, &lcap, delim, f)) != -1) {
+    while ((rd = bt_getdelim (&line, &lcap, delim, f)) != -1) {
         if (count == cap && (unsigned long long) cap < (unsigned long long) n) {
             size_t ncap = cap ? cap * 2 : 64;
             if (ncap < cap || (unsigned long long) ncap > (unsigned long long) n)
@@ -250,7 +267,7 @@ bt_tail_lines_from (FILE *f, long long start, char delim)
     size_t cap = 0;
     ssize_t rd;
     long long nr = 1;
-    while ((rd = getdelim (&line, &cap, delim, f)) != -1) {
+    while ((rd = bt_getdelim (&line, &cap, delim, f)) != -1) {
         if (nr >= start && bt_write (line, (size_t) rd) < 0) {
             free (line);
             return -1;
@@ -276,7 +293,7 @@ bt_tail_bytes (FILE *f, long long c)
             if (fseeko (f, off, SEEK_SET) == 0) {
                 char buf[8192];
                 size_t r;
-                while ((r = fread (buf, 1, sizeof buf, f)) > 0)
+                while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
                     if (bt_write (buf, r) < 0) return -1;
                 bt_note_read_error (f);
                 return 0;
@@ -302,7 +319,7 @@ bt_tail_bytes (FILE *f, long long c)
             if (!nb) { free (buf); builtin_error ("memory exhausted"); return -1; }
             buf = nb; bcap = ncap;
         }
-        size_t r = fread (buf + total, 1, bcap - total, f);
+        size_t r = bt_read (buf + total, 1, bcap - total, f);
         if (r == 0) break;
         total += r;
         if (total - keep >= keep && total > keep) {
@@ -338,7 +355,7 @@ bt_tail_bytes_from (FILE *f, long long start)
         unsigned long long left = (unsigned long long) (start - 1);
         while (left > 0) {
             size_t want = left > sizeof buf ? sizeof buf : (size_t) left;
-            r = fread (buf, 1, want, f);
+            r = bt_read (buf, 1, want, f);
             if (r == 0) {
                 bt_note_read_error (f);
                 return 0;
@@ -346,7 +363,7 @@ bt_tail_bytes_from (FILE *f, long long start)
             left -= r;
         }
     }
-    while ((r = fread (buf, 1, sizeof buf, f)) > 0)
+    while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
     bt_note_read_error (f);
     return 0;
@@ -649,7 +666,7 @@ bt_follow_sleep (void)
         return;
     ts.tv_sec = bt_sleep_ms / 1000;
     ts.tv_nsec = (long) (bt_sleep_ms % 1000) * 1000000L;
-    while (nanosleep (&ts, &rem) < 0 && errno == EINTR)
+    while (nanosleep (&ts, &rem) < 0 && errno == EINTR && !bos_program_is_dead ())
         ts = rem;
 }
 
@@ -788,6 +805,8 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
         if (follow_rc < 0 || (bt_follow_errors && bt_follow_none_left (files, n_paths, retry)))
             break;
         bt_follow_sleep ();
+        if (bos_program_is_dead ())
+            break;
     }
     return follow_rc;
 }
@@ -919,6 +938,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
             break;
         int prc = poll (&pfd, 1, retry ? 250 : bt_watch_pid ? 1000 : -1);
         if (prc < 0) {
+            if (bos_program_is_dead ()) break;
             if (errno == EINTR) continue;
             builtin_error ("inotify poll: %s", strerror (errno));
             break;
@@ -927,6 +947,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
 
         ssize_t nread = read (infd, evbuf, sizeof evbuf);
         if (nread < 0) {
+            if (bos_program_is_dead ()) break;
             if (errno == EINTR) continue;
             builtin_error ("inotify read: %s", strerror (errno));
             break;
@@ -1471,7 +1492,7 @@ operands:;
            header when that operand is followed (GNU starts from the last
            file): 1 = a named file (last in PATHS), 2 = standard input. */
         int last_followed = 0;
-        for (WORD_LIST *p = list; p; p = p->next) {
+        for (WORD_LIST *p = list; p && !bos_program_is_dead (); p = p->next) {
             /* GNU treats "-" as standard input (header "standard input"). */
             int is_stdin = (strcmp (p->word->word, "-") == 0);
             FILE *f;
@@ -1552,7 +1573,10 @@ operands:;
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
             rc = EXECUTION_FAILURE;
+            follow = 0;             /* nobody would see it */
         }
+        if (bos_program_is_dead ())
+            follow = 0;
         /* -f with nothing left that can be followed ends, as GNU tail
            does; -F keeps trying the names. */
         if (follow && (!follow_retry || name_only) && p_idx == 0 &&

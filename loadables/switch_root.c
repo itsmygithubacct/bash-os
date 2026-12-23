@@ -183,7 +183,7 @@ sw_start (WORD_LIST *words)
         for (WORD_LIST *w = words; w; w = w->next)
             argv[n++] = w->word->word;
         argv[n] = NULL;
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         execv (init, argv);
         error = errno;
     }

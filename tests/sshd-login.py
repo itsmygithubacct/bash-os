@@ -34,6 +34,7 @@ ACCOUNTS = {        # name: password field, expiry day, shell
 
 def isolate():
     """Runs as uid 1000 of the namespace, with rights over its mounts only."""
+    os.umask(0o022)     # sudo sets 002 for some; no key counts in a folder that others may write to
     run = lambda *a: subprocess.run(a, check=True)
     run("mount", "--make-rprivate", "/")
     home = os.environ["OUTER_HOME"]
@@ -277,6 +278,38 @@ def group(binary):
             yield f"the server {terminal}", server.process.poll() is not None, True
 
 
+def while_logging_in(binary):
+    """The listener ends between the offer of a key and its signature: the login goes on."""
+    if not (W / "slow").exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "a phrase", "-f", W / "slow"], check=True)
+    ask, was = W / "ask", (W / "tester/.ssh/authorized_keys").read_text()
+    keys("tester", was + (W / "slow.pub").read_text())
+    try:
+        for terminal in [], ["-tt"]:
+            with Server(binary) as server:
+                pid = server.process.pid
+                # ssh asks for the phrase once the server has taken the key. A zombie has ended, too.
+                ask.write_text(f"""#!/bin/bash
+kill -TERM {pid}
+for ((i = 0; i < 100; i++)); do
+  state=; [[ -r /proc/{pid}/stat ]] && read -r _ _ state _ < /proc/{pid}/stat
+  [[ $state == [ZX] || -z $state ]] && {{ echo "$i" > {W}/ended; break; }}
+  sleep .05
+done
+echo 'a phrase'
+""")
+                ask.chmod(0o755)
+                (W / "ended").unlink(missing_ok=True)
+                args = ["ssh", "-F", "none", *terminal, "-p", server.port, "-i", W / "slow", "-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=/dev/null",
+                        "-o", "StrictHostKeyChecking=no", "-o", "LogLevel=ERROR", "-o", "PreferredAuthentications=publickey", "tester@127.0.0.1", "echo in"]
+                r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                                   env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TERM": "dumb", "SSH_ASKPASS": str(ask), "SSH_ASKPASS_REQUIRE": "force"})
+                yield f"the listener has ended {terminal}", (W / "ended").exists(), True
+                yield f"the login {terminal}", (r.returncode, r.stdout.strip()), (0, "in")
+    finally:
+        keys("tester", was)
+
+
 def agent(binary):
     """ssh -A: the keys of the client's agent, with and without a terminal, for several programs at once."""
     path = W / ("agent-new" if binary else "agent-ref")
@@ -451,7 +484,7 @@ def wrong_logins(binary):
         yield "another account", turn(server, other, other, good, other, good), [False, False, True, False, False]
 
 
-CHECKS = [key_options, startups, wrong_logins, low_ports, stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, agent]
+CHECKS = [key_options, startups, wrong_logins, low_ports, stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, while_logging_in, agent]
 
 
 def inner(binary):

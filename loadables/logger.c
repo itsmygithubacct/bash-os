@@ -24,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -247,7 +248,7 @@ lg_send (const char *text, size_t n)
         const char *p = whole;
         while (left) {
             ssize_t sent = send (lg.fd, p, left, MSG_NOSIGNAL);
-            if (sent < 0 && errno == EINTR)
+            if (sent < 0 && errno == EINTR && !bos_program_is_dead ())
                 continue;
             if (sent < 0) {
                 lg_say ("send message failed: %s", strerror (errno));
@@ -295,7 +296,7 @@ lg_fill (int fd, char *buffer, size_t size, size_t *at, size_t *n)
     ssize_t got;
     do
         got = read (fd, buffer, size);
-    while (got < 0 && errno == EINTR);
+    while (got < 0 && errno == EINTR && !bos_program_is_dead ());
     if (got <= 0)
         return EOF;
     *n = got;

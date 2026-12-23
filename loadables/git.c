@@ -370,6 +370,7 @@ static int git_write_state_file (git_context *ctx, const char *name,
                                  const char *content);
 static void git_remove_state_file (git_context *ctx, const char *name);
 /* pull ends in one of these, depending on what it was asked for. */
+static int git_cmd_log (git_context *ctx, WORD_LIST *args);
 static int git_cmd_rebase (git_context *ctx, WORD_LIST *args);
 /* Changes put aside while a rebase or a merge runs. */
 struct git_state;
@@ -2307,94 +2308,22 @@ git_version_cmp (const char *s1, const char *s2)
 
 struct git_pretty;
 
-/* One reflog entry written the way --format= asks, and that format. */
-static void git_reflog_formatted (git_context *ctx,
-                                  const struct git_pretty *pretty,
-                                  const char *ref, size_t number,
-                                  const char *id, const char *message,
-                                  int first);
-static struct git_pretty *git_reflog_pretty (git_context *ctx,
-                                             const char *format, int *status);
-
+/* The log of a ref is `log -g`, a line for each entry. */
 static int
 git_cmd_reflog (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git reflog [show] [--format=<format>] [-<n>] "
-                        "[<ref>]";
-    const char *ref = NULL, *format = NULL;
-    long limit = -1;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "show")) continue;
-        if (!strncmp (w, "--format=", 9)) { format = w + 9; continue; }
-        if (!strncmp (w, "--pretty=", 9)) { format = w + 9; continue; }
-        if (!strcmp (w, "-n") && p->next) {
-            limit = atol ((p = p->next)->word->word);
-            continue;
-        }
-        if (!strncmp (w, "--max-count=", 12)) { limit = atol (w + 12); continue; }
-        if (w[0] == '-' && git_all_digits (w + 1)) { limit = atol (w + 1); continue; }
-        if (w[0] == '-' && w[1]) return git_usage (usage);
-        if (!ref) ref = w;
-        else return git_usage (usage);
-    }
-    if (!ref) ref = "HEAD";
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    int bad = 0;
-    struct git_pretty *pretty = format ? git_reflog_pretty (ctx, format, &bad)
-                                       : NULL;
-    if (bad) return bad;
-
-    /* A short name is a tag, a branch or a branch of a remote. */
-    char resolved[4096];
-    snprintf (resolved, sizeof resolved, "%s", ref);
-    char probe[4096];
-    static const char *const places[] = { "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s" };
-    for (int i = 0; strcmp (ref, "HEAD") && strncmp (ref, "refs/", 5) && i < 4; i++) {
-        char id[41];
-        if (snprintf (probe, sizeof probe, places[i], ref) < (int) sizeof probe &&
-            bgit_ref_read (&ctx->repo, probe, id) == 0) {
-            snprintf (resolved, sizeof resolved, "%s", probe);
-            break;
-        }
-    }
-
-    char **lines = NULL;
-    size_t n = 0;
-    int rc = bgit_reflog_lines (&ctx->repo, resolved, &lines, &n);
-    if (rc < 0) return git_fatal ("cannot read the reflog for %s", ref);
-    if (rc > 0) return 0;   /* no reflog: git prints nothing */
-
-    const char *display = ref;
-
-    /* Newest first, numbered from 0, as git shows them. */
-    long shown = 0;
-    for (size_t i = n; i > 0; i--) {
-        if (limit >= 0 && shown >= limit) break;
-        const char *line = lines[i - 1];
-        /* A step to nothing is one half of a rename. */
-        if (strlen (line) >= 82 && strspn (line + 41, "0") >= 40) continue;
-        shown++;
-        char new_id[41] = "";
-        const char *message = strchr (line, '\t');
-        if (strlen (line) >= 82) memcpy (new_id, line + 41, 40);
-        new_id[40] = '\0';
-        char abbreviated[41];
-        git_abbrev (ctx, new_id, GIT_ABBREV, abbreviated, sizeof abbreviated);
-        if (!pretty) {
-            printf ("%s %s@{%zu}: %s\n", abbreviated, display, n - i,
-                    message ? message + 1 : "");
-            continue;
-        }
-        git_reflog_formatted (ctx, pretty, display, n - i, new_id,
-                              message ? message + 1 : "", shown == 1);
-    }
-    free (pretty);
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    return 0;
+    static const char *const others[] = { "expire", "delete", "drop", "exists", "list", "write" };
+    if (args && !strcmp (args->word->word, "show")) args = args->next;
+    else for (size_t i = 0; args && i < sizeof others / sizeof *others; i++)
+        if (!strcmp (args->word->word, others[i]))
+            return git_usage ("git reflog [show] [<log-options>] [<ref>]");
+    WORD_LIST *oneline = make_word_list (make_word ("--pretty=oneline"), args);
+    WORD_LIST *all = make_word_list (make_word ("-g"),
+                                     make_word_list (make_word ("--abbrev-commit"), oneline));
+    int status = git_cmd_log (ctx, all);
+    oneline->next = NULL;
+    dispose_words (all);
+    return status;
 }
 
 /* ---- the index, trees, and commits ------------------------------------- */
@@ -3987,11 +3916,16 @@ git_pickaxe_count (const struct git_log_filter *filter, const char *text,
         int flags = REG_NEWLINE | REG_EXTENDED |
                     (filter->ignore_case ? REG_ICASE : 0);
         if (regcomp (&compiled, needle, flags) != 0) { free (held); return 0; }
-        const char *at = held;
+        const char *at = held, *end = held + len;
         regmatch_t where;
-        while (*at && regexec (&compiled, at, 1, &where, 0) == 0) {
-            count++;
-            at += where.rm_eo > where.rm_so ? where.rm_eo : where.rm_so + 1;
+        /* A NUL byte ends no more than the piece in front of it. */
+        while (at < end) {
+            size_t piece = strlen (at);
+            if (regexec (&compiled, at, 1, &where, (at > held ? REG_NOTBOL : 0) |
+                         (at + piece < end ? REG_NOTEOL : 0)) == 0) {
+                count++;
+                at += where.rm_eo > where.rm_so ? where.rm_eo : where.rm_so + 1;
+            } else at += piece + 1;
         }
         regfree (&compiled);
         free (held);
@@ -4040,6 +3974,10 @@ struct git_walk {
     size_t n_beyond, cap_beyond;
     int want_beyond;
     int first_parent;
+    /* A caller that may stop before the end of the history: a parent that is
+       gone ends it there, a damaged one is an error only once it is come to. */
+    int as_needed;
+    size_t n_others;             /* pending beside the one taken last */
     /* What git log -- PATH asks after, or none. */
     const char *const *paths;
     int n_paths;
@@ -4239,8 +4177,8 @@ git_state_release (struct git_state *state)
 /* Whether this command has compared the index with the files already. */
 static int git_index_looked;
 
-/* Whether this command can do without the commit that HEAD names. If that is
-   gone, it goes on as if there were none. */
+/* Whether this command can do without the commit that HEAD names: 1 when that is
+   gone, as if there were none, and 2 also when it is damaged. */
 static int git_state_no_head;
 
 static int
@@ -4260,7 +4198,8 @@ git_state_load (git_context *ctx, struct git_state *state)
         state->have_head = 1;
         if (bgit_peel_to_type (&ctx->odb, state->head, BGIT_TREE,
                                state->head_tree) < 0) {
-            if (!git_state_no_head) {
+            if (!git_state_no_head ||
+                (git_state_no_head == 1 && bgit_odb_has (&ctx->odb, state->head))) {
                 free (symref);
                 git_state_release (state);
                 git_something_lost (ctx);
@@ -7238,7 +7177,7 @@ git_sign_object (git_context *ctx, const char *named, const char *ident,
     }
     int status;
     pid_t waited;
-    do { waited = waitpid (child, &status, 0); } while (waited < 0 && errno == EINTR);
+    do { waited = bos_waitpid (child, &status, 0); } while (waited < 0 && errno == EINTR);
     rewind (status_file);
     char line[4096];
     int created = 0;
@@ -7331,7 +7270,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
     if (!WIFEXITED (status) || WEXITSTATUS (status)) {
         fprintf (stderr, "error: there was a problem with the editor '%s'\n", editor);
@@ -7882,7 +7821,7 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     fclose (in);
     return WIFEXITED (status) && !WEXITSTATUS (status) ? 0 : 1;
 }
@@ -9479,12 +9418,32 @@ static int git_diff_paths (git_context *ctx, const char *before,
                            int n_paths, int enough, bgit_diff_entry **out,
                            size_t *n_out);
 
-/* Does the change of one file answer to -S or -G? FILES says which side is
+/* Does a line answer to the pattern of -G? One with NUL bytes, which only --text
+   lets through, is looked at piece by piece. */
+static int
+git_pickaxe_line (const regex_t *pattern, const char *line, size_t len)
+{
+    char small[4096], *held = len < sizeof small ? small : xmalloc (len + 1);
+    memcpy (held, line, len);
+    held[len] = '\0';
+    int hit = 0;
+    for (size_t at = 0; !hit && at <= len;) {
+        size_t piece = strlen (held + at);
+        hit = regexec (pattern, held + at, 0, NULL, (at ? REG_NOTBOL : 0) |
+                       (at + piece < len ? REG_NOTEOL : 0)) == 0;
+        at += piece + 1;
+    }
+    if (held != small) free (held);
+    return hit;
+}
+
+/* Does the change of one file answer to -S or -G? With TEXT -G searches binary
+   files as well. FILES says which side is
    read from the working tree: 1 the new one, 2 the old one, 0 neither. A
    change that cannot be read ends the command, as nobody would miss it. */
 static int
 git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
-                   const bgit_diff_entry *entry, int files)
+                   const bgit_diff_entry *entry, int text, int files)
 {
     regex_t compiled;
     int have_regex = 0, hit = 0;
@@ -9501,6 +9460,20 @@ git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
     bgit_patch_options_init (&options);
     options.new_from_worktree = files == 1;
     options.old_from_worktree = files == 2;
+    options.text = text;
+    if (files && entry->status == 'U') {
+        /* A path that is not merged has the file alone, on whichever side the
+           files are, or nothing when that is gone. */
+        char full[4096];
+        struct stat st;
+        options.old_from_worktree = 0;
+        options.new_from_worktree = 1;
+        if ((size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
+                               entry->path) >= sizeof full || lstat (full, &st) < 0) {
+            if (have_regex) regfree (&compiled);
+            return 0;
+        }
+    }
     int unread = bgit_patch_content (&ctx->odb, &ctx->repo, entry, 0, &options,
                                      (char **) &old_data, &old_len) < 0 ? 2
                : bgit_patch_content (&ctx->odb, &ctx->repo, entry, 1, &options,
@@ -9518,31 +9491,20 @@ git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
            pattern. */
         bgit_xdiff_file old_file, new_file;
         /* A file that was added or taken away is the empty side. */
-        bgit_xdiff_load (&old_file, old_data ? (const char *) old_data : "",
-                         old_len);
-        bgit_xdiff_load (&new_file, new_data ? (const char *) new_data : "",
-                         new_len);
+        bgit_patch_load (&old_file, old_data ? (const char *) old_data : "", old_len,
+                         &options);
+        bgit_patch_load (&new_file, new_data ? (const char *) new_data : "", new_len,
+                         &options);
         bgit_xdiff_result result;
-        if (bgit_xdiff_opts (&old_file, &new_file, 0,
-                             BGIT_XDIFF_TRIM_TAIL, &result) == 0) {
-            for (size_t line = 0; line < old_file.n && !hit; line++) {
-                if (!result.old_changed[line]) continue;
-                char held[65536];
-                size_t len = old_file.lengths[line];
-                if (len >= sizeof held) len = sizeof held - 1;
-                memcpy (held, old_file.lines[line], len);
-                held[len] = '\0';
-                hit = regexec (&compiled, held, 0, NULL, 0) == 0;
-            }
-            for (size_t line = 0; line < new_file.n && !hit; line++) {
-                if (!result.new_changed[line]) continue;
-                char held[65536];
-                size_t len = new_file.lengths[line];
-                if (len >= sizeof held) len = sizeof held - 1;
-                memcpy (held, new_file.lines[line], len);
-                held[len] = '\0';
-                hit = regexec (&compiled, held, 0, NULL, 0) == 0;
-            }
+        /* What is binary on one side has no lines to compare. */
+        if (!old_file.binary && !new_file.binary &&
+            bgit_xdiff_opts (&old_file, &new_file, 0, BGIT_XDIFF_TRIM_TAIL, &result) == 0) {
+            for (size_t line = 0; line < old_file.n && !hit; line++)
+                hit = result.old_changed[line] &&
+                      git_pickaxe_line (&compiled, old_file.lines[line], old_file.lengths[line]);
+            for (size_t line = 0; line < new_file.n && !hit; line++)
+                hit = result.new_changed[line] &&
+                      git_pickaxe_line (&compiled, new_file.lines[line], new_file.lengths[line]);
             bgit_xdiff_result_release (&result);
         }
         bgit_xdiff_release (&old_file);
@@ -9865,6 +9827,7 @@ git_ids_add (char (**ids)[41], size_t *n, size_t *cap, const char *id)
 static int
 git_walk_take (git_context *ctx, struct git_walk *walk, char out[41])
 {
+    if (walk->as_needed && git_something_lost (ctx)) return -1;
     while (walk->n_pending) {
         size_t best = 0;
         for (size_t i = 1; i < walk->n_pending; i++)
@@ -9872,7 +9835,7 @@ git_walk_take (git_context *ctx, struct git_walk *walk, char out[41])
         memcpy (out, walk->pending[best].id, 41);
         memmove (walk->pending + best, walk->pending + best + 1,
                  (walk->n_pending - best - 1) * sizeof *walk->pending);
-        walk->n_pending--;
+        walk->n_others = --walk->n_pending;
 
         char parents[BGIT_MAX_PARENTS][41];
         int count = bgit_commit_parents (&ctx->odb, out, parents,
@@ -9889,11 +9852,16 @@ git_walk_take (git_context *ctx, struct git_walk *walk, char out[41])
                              parents[i]) < 0)
                 return -1;
         }
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < count; i++) {
             if (git_walk_push (ctx, walk, parents[i]) < 0) return -1;
+            if (!walk->as_needed || strcmp (ctx->odb.lost, parents[i])) continue;
+            walk->n_pending--;
+            if (!bgit_odb_has (&ctx->odb, parents[i])) *ctx->odb.lost = '\0';
+            else break;
+        }
         /* What lies behind a commit that is not here would be missing without
            a word. */
-        if (git_something_lost (ctx)) return -1;
+        if (!walk->as_needed && git_something_lost (ctx)) return -1;
         if (says) return 1;
     }
     return 0;
@@ -10435,7 +10403,7 @@ git_pickaxe_changes (git_context *ctx, const struct git_diff_format *format,
     size_t kept = 0;
     if (!format->pickaxe) return;
     for (size_t i = 0; i < *n; i++) {
-        int wanted = git_pickaxe_wants (ctx, format->pickaxe, &entries[i],
+        int wanted = git_pickaxe_wants (ctx, format->pickaxe, &entries[i], format->text,
                                         !from_worktree ? 0 : format->reverse ? 2 : 1);
         if (wanted && format->pickaxe_all) return;
         if (wanted) entries[kept++] = entries[i];
@@ -10854,44 +10822,6 @@ git_color_text (const char *value)
     char *escape = savestring (text.s ? text.s : "");
     free (text.s);
     return escape;
-}
-
-/* One reflog entry written the way --format= asks: the entry's own two
-   placeholders, and the commit's for everything else. */
-static void
-git_reflog_formatted (git_context *ctx, const struct git_pretty *pretty,
-                      const char *ref, size_t number, const char *id,
-                      const char *message, int first)
-{
-    char selector[4096];
-    snprintf (selector, sizeof selector, "%s@{%zu}", ref, number);
-    struct git_commit commit;
-    if (!pretty->ends && !first) fputc ('\n', stdout);
-    if (git_commit_read (ctx, id, &commit) < 0) return;
-    git_expand_selector = selector;
-    git_expand_message = message;
-    struct git_date_format date;
-    git_date_format_init (&date);
-    if (pretty->short_date) date.mode = GIT_DATE_SHORT;
-    git_print_commit (ctx, stdout, &commit, pretty, &date, GIT_DECORATE_NO, 0,
-                      NULL, NULL, 0);
-    git_expand_selector = git_expand_message = NULL;
-    git_commit_release (&commit);
-}
-
-/* The format a reflog is to be written in, or NULL for its usual lines,
-   which is also what "oneline" means there. */
-static struct git_pretty *
-git_reflog_pretty (git_context *ctx, const char *format, int *status)
-{
-    struct git_pretty *pretty = xmalloc (sizeof *pretty);
-    git_pretty_init (pretty);
-    *status = git_pretty_read (ctx, format, pretty);
-    if (*status || pretty->kind == GIT_PRETTY_ONELINE) {
-        free (pretty);
-        return NULL;
-    }
-    return pretty;
 }
 
 /* What log and show have in common: the format, and the settings that
@@ -11762,7 +11692,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         return git_diff_several (ctx, &format, &sides, paths, n_paths);
 
     struct git_state state;
-    git_state_no_head = 1;
+    /* The index alone is held against it. */
+    git_state_no_head = cached && !n_revs ? 1 : 2;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
     git_submodules_paths = paths;
@@ -13884,25 +13815,32 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
         /* The commits behind the target, newest first: a tag on one of
            them is a candidate, and the ones nearest the target come
            first, which is the order git considers them in. */
-        char (*walk)[41] = NULL;
-        size_t n_walk = 0;
+        struct git_walk walk = { .as_needed = 1 };
         const char *starts[1] = { target };
-        if (git_collect_commits (ctx, starts, 1, NULL, 0, 0, -1, &walk,
-                                 &n_walk) < 0) {
-            status = git_fatal ("cannot read %s", named[i]);
-            break;
-        }
         struct git_describe_tag *best = NULL;
-        int found = 0;
-        for (size_t j = 0; j < n_walk && found < candidates + 1; j++) {
+        int found = 0, annotated = 0;
+        char at[41];
+        if (n_tags && git_walk_start (ctx, &walk, starts, 1, NULL, 0) < 0)
+            status = git_fatal ("cannot read %s", named[i]);
+        for (size_t j = 0; !status && walk.n_pending + !!*ctx->odb.lost &&
+                           found < candidates + 1; j++) {
+            int got = git_walk_take (ctx, &walk, at);
+            if (got <= 0) {
+                if (got < 0) status = GIT_EXIT_FATAL;
+                break;
+            }
             /* Several names can sit on one commit: an annotated tag is
                taken over a lightweight one, and either over a branch. */
             struct git_describe_tag *tag = NULL;
             for (size_t k = 0; k < n_tags; k++)
                 if ((use_all_tags || tags[k].annotated) &&
-                    !strcmp (tags[k].commit, walk[j]) &&
+                    !strcmp (tags[k].commit, at) &&
                     (!tag || tags[k].priority > tag->priority))
                     tag = &tags[k];
+            /* Behind an annotated tag with nothing beside it none is nearer. */
+            int last = !walk.n_others && (annotated || (tag && tag->annotated));
+            annotated |= tag && tag->annotated;
+            if (!tag && last) break;
             if (!tag) continue;
             if (j == 0) { tag->depth = 0; best = tag; break; }
             if (found >= candidates) break;
@@ -13911,14 +13849,21 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
             char (*between)[41] = NULL;
             size_t n_between = 0;
             const char *excludes[1] = { tag->commit };
-            if (git_collect_commits (ctx, starts, 1, excludes, 1, 0, -1,
-                                     &between, &n_between) < 0)
-                continue;
+            /* That walk is not to forget what this one could not read. */
+            char lost[sizeof ctx->odb.lost];
+            memcpy (lost, ctx->odb.lost, sizeof lost);
+            int counted = git_collect_commits (ctx, starts, 1, excludes, 1, 0, -1,
+                                               &between, &n_between);
+            memcpy (ctx->odb.lost, lost, sizeof lost);
+            if (counted < 0) continue;
             free (between);
             tag->depth = (int) n_between;
             if (!best || tag->depth < best->depth) best = tag;
+            if (last) break;
         }
-        free (walk);
+        git_walk_release (&walk);
+        *ctx->odb.lost = '\0';
+        if (status) break;
         if (!best) {
             if (always) {
                 char abbreviated[41];
@@ -16197,6 +16142,12 @@ git_blame_look (struct git_blame *blame, size_t suspect, const char *head)
     char *from[BGIT_MAX_PARENTS];
     int has[BGIT_MAX_PARENTS], n_parents, whole = -1, rc = 0;
     struct git_blame_suspect *one = &blame->suspects[suspect];
+    if (!one->n_runs) {
+        /* Nothing is left for it to answer for, nor for what is behind it. */
+        one->done = 1;
+        git_blame_unload (one);
+        return 0;
+    }
     if (!*one->blob) {
         memcpy (parents[0], head, 41);
         n_parents = 1;
@@ -16806,6 +16757,7 @@ struct git_fsck {
        for logs and notes that may outlive what they name. LOOK only asks
        whether all can be read. */
     int guard, lax, look;
+    int empty_tree;            /* it is reached and in no file: every git knows it */
     char absent_now[41];       /* the first one missing: it may be newer than the list */
     char unsure[4400];
 };
@@ -17223,6 +17175,10 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
     if (f->look) return;
     long at = git_fsck_find (f, sha);
     if (at < 0 && f->guard) {
+        if (bgit_odb_built_in (sha)) {
+            f->empty_tree = 1;
+            return;
+        }
         /* It may have come after the objects were listed. */
         if (!f->lax || bgit_odb_has (&f->ctx->odb, sha)) {
             if (!*f->unsure) memcpy (f->absent_now, sha, 41);
@@ -17234,7 +17190,8 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
        first hears of it, and it is missing rather than linked to badly. */
     if (at < 0) {
         int first;
-        git_fsck_absent_note (f, sha, BGIT_UNKNOWN, &first);
+        git_fsck_absent_note (f, sha, bgit_odb_built_in (sha) ? BGIT_TREE : BGIT_UNKNOWN,
+                              &first);
         return;
     }
     if (!f->objects[at].present || f->objects[at].reachable) return;
@@ -17270,7 +17227,8 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
         return;
     }
     if (f->guard) {
-        if (!f->lax && !bgit_commit_ends (&f->ctx->odb, from->sha)) {
+        if (at < 0 && bgit_odb_built_in (child)) f->empty_tree = 1;
+        else if (!f->lax && !bgit_commit_ends (&f->ctx->odb, from->sha)) {
             if (!*f->unsure) memcpy (f->absent_now, child, 41);
             git_fsck_unsure (f, "object %s is missing", child);
         }
@@ -17283,7 +17241,7 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
        and so is one a head named before anything pointed at it. */
     int first = 0;
     if (!git_fsck_absent_note (f, child, expected, &first)) return;
-    if (first && at < 0) {
+    if (first && at < 0 && !bgit_odb_built_in (child)) {
         printf ("broken link from %7s %s\n", bgit_type_name (from->type),
                 from->sha);
         printf ("              to %7s %s\n", bgit_type_name (expected), child);
@@ -18770,7 +18728,7 @@ git_bisect_run_words (WORD_LIST *words)
     }
     free (script);
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     if (!WIFEXITED (status)) return 128 + (WIFSIGNALED (status) ? WTERMSIG (status) : 0);
     return WEXITSTATUS (status);
 }
@@ -21149,22 +21107,25 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (!n_revs) revs[n_revs++] = "HEAD";
 
-    char (*walk)[41] = NULL;
-    size_t n_walk = 0;
-    if (git_collect_commits (ctx, revs, n_revs, excludes, n_excludes, 0, -1,
-                             &walk, &n_walk) < 0)
-        return *ctx->odb.lost ? GIT_EXIT_FATAL : git_fatal ("cannot read the history");
-    /* A merge is no patch; it is neither written nor counted. */
-    size_t n_kept = 0;
-    for (size_t i = 0; i < n_walk && (limit < 0 || (long) n_kept < limit); i++) {
+    char (*walk)[41] = NULL, id[41];
+    size_t n_walk = 0, cap_walk = 0;
+    struct git_walk from = { 0 };
+    int got = git_walk_start (ctx, &from, revs, n_revs, excludes, n_excludes) < 0 ? -1 : 1;
+    while (got > 0 && (limit < 0 || (long) n_walk < limit)) {
+        got = git_walk_take (ctx, &from, id);
+        if (got <= 0) break;
+        /* A merge is no patch; it is neither written nor counted. */
         unsigned char raw[20];
         const bgit_commit_facts *facts =
-            bgit_hex_to_sha (walk[i], raw) == 0 ? bgit_commit_get (&ctx->odb, raw) : NULL;
+            bgit_hex_to_sha (id, raw) == 0 ? bgit_commit_get (&ctx->odb, raw) : NULL;
         if (facts && facts->n_parents > 1) continue;
-        if (n_kept != i) memcpy (walk[n_kept], walk[i], 41);
-        n_kept++;
+        if (git_ids_add (&walk, &n_walk, &cap_walk, id) < 0) got = -1;
     }
-    n_walk = n_kept;
+    git_walk_release (&from);
+    if (got < 0) {
+        free (walk);
+        return *ctx->odb.lost ? GIT_EXIT_FATAL : git_fatal ("cannot read the history");
+    }
     if (numbered < 0) numbered = n_walk > 1;
     if (directory && !to_stdout &&
         (bgit_mkdir_parents (directory) < 0 ||
@@ -22100,7 +22061,8 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
     free (commits);
     if (rc < 0) {
         free (bases);
-        return independent || octopus ? GIT_EXIT_FATAL : 255;
+        if (!independent) return octopus ? GIT_EXIT_FATAL : 255;
+        return bgit_odb_stored (&ctx->odb, ctx->odb.lost) ? GIT_EXIT_FATAL : 1;
     }
     /* Only --all asks for more than the first, and --independent is a list
        by its nature. */
@@ -23565,9 +23527,12 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
     } else for (size_t i = 0; i < state.n; i++) state.objects[i].used = 0;
     free (walk.pending);
 
-    char (*ids)[41] = malloc ((state.n ? state.n : 1) * sizeof *ids);
+    char (*ids)[41] = malloc ((state.n + 1) * sizeof *ids);
     size_t n = 0;
     if (!status && !ids) status = git_fatal ("out of memory");
+    /* A pack is whole, also with what git knows without a file. */
+    if (!status && state.empty_tree)
+        strcpy (ids[n++], "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     for (size_t i = 0; !status && i < state.n; i++)
         if (state.objects[i].reachable &&
             (all || !bgit_odb_packed (&ctx->odb, state.objects[i].sha)))
@@ -31368,7 +31333,7 @@ git_run_shell (const char *command)
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
 }
 
@@ -34128,7 +34093,7 @@ git_run_in (const char *directory, const char *const *args, int n_args, int subm
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
 }
 
@@ -36598,7 +36563,7 @@ git_builtin (WORD_LIST *list)
         _exit (status);
     }
     int status = 0;
-    while (waitpid (pid, &status, 0) < 0) {
+    while (bos_waitpid (pid, &status, 0) < 0) {
         if (errno != EINTR) {
             bos_child_wait_end (&guard);
             builtin_error ("waitpid: %s", strerror (errno));

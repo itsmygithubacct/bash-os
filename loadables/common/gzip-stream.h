@@ -6,18 +6,27 @@
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+#include "utility-signal.h"
 
 /* The output for messages, if gzip itself writes it. */
 static const char *bgz_out_name;
+
+/* tar -z: the compressor is a program of its own, which a closed pipe ends. */
+static int bgz_as_child;
 
 static int bgz_write(int fd, const unsigned char *p, size_t len)
 {
     if (fd < 0) return 0; /* gzip -t */
     while (len) {
         ssize_t n = write(fd, p, len);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n <= 0) {
             int failed = n ? errno : EIO;
+            if (bgz_as_child && failed == EPIPE) {
+                builtin_error("Child returned status 141");
+                builtin_error("Error is not recoverable: exiting now");
+                return 1;
+            }
             if (bgz_out_name) fputc('\n', stderr);
             builtin_error("%s: %s", bgz_out_name ? bgz_out_name : "write", strerror(failed));
             return 1;
@@ -50,7 +59,7 @@ static int bgz_encode_flags(int in, int out, int level, const char *name, unsign
     int rc = 0, done = 0;
     while (!done) {
         ssize_t n = read(in, src, sizeof src);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
         size_t pos = 0;
         do {
@@ -106,7 +115,7 @@ static long bgz_fill2(int in, z_stream *z, unsigned char *src, size_t size)
         if (z->avail_in) memmove(src, z->next_in, z->avail_in);
         z->next_in = src;
         ssize_t n = read(in, src + z->avail_in, size - z->avail_in);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); return -1; }
         if (!n) break;
         z->avail_in += (uInt)n;
@@ -143,7 +152,7 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
                     while (z.avail_in && !z.next_in[0]) { z.next_in++; z.avail_in--; }
                     if (z.avail_in) break;
                     ssize_t n = read(in, src, sizeof src);
-                    if (n < 0 && errno == EINTR) continue;
+                    if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
                     if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
                     if (!n) break;
                     z.next_in = src; z.avail_in = (uInt)n;
@@ -164,7 +173,7 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
         }
         if (!z.avail_in) {
             ssize_t n = read(in, src, sizeof src);
-            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
             if (!n) {
                 if (*name) fputc('\n', stderr);
@@ -211,7 +220,7 @@ static inline int bgz_unlzw(int in, int out, const char *name, const unsigned ch
             data = nd;
         }
         ssize_t n = read(in, data + len, cap - len);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); goto done; }
         if (!n) break;
         len += (size_t)n;

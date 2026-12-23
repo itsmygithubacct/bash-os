@@ -590,7 +590,7 @@ sk_command (WORD_LIST *list, int (*work) (WORD_LIST *, int))
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
     else
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
+        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR)
             ;
     bos_child_wait_end (&guard);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);

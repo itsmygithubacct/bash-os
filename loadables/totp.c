@@ -37,6 +37,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 
 /* Genuine RFC 6238 secrets are small (keygen emits 20 bytes). Keep a
  * generous decoded-key ceiling so pathological argv input is rejected before
@@ -351,7 +352,7 @@ bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
   close (p[0]);
   int status = 0;
   pid_t w;
-  while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+  while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
     ;
   bt_child_guard_parent_end (&guard);
   unlink (path);

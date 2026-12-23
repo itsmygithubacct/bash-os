@@ -1551,7 +1551,7 @@ dm_main (int argc, char **argv)
     int c, all = 0, quick = 0, first = 0, wrong;
     unsigned a, b;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
     bos_getopt_init (&g, "depmod", "aAb:m:o:C:E:F:enP:wvVh", longs, words);

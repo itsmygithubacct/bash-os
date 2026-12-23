@@ -307,7 +307,7 @@ in_exec (void)
     for (WORD_LIST *w = ip.w; w; w = w->next)
         argv[n++] = w->word->word;
     fflush (stdout);
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     bos_exec_program (argv[0], argv, environ, 1);
     fprintf (stderr, "exec of \"%s\" failed: %s\n", argv[0], strerror (errno));
     return 1;

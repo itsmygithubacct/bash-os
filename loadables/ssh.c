@@ -47,6 +47,7 @@
 #include <strings.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #if defined (__has_include)
 # if __has_include ("_libssh_libssh.h")
 #  include "_libssh_libssh.h"
@@ -469,7 +470,7 @@ static int run_local (const char *cmd, const char *infile, blob *out, blob *err)
   close (op[0]); close (ep[0]);
   int st = 0;
   pid_t w;
-  while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
+  while ((w = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
   bssh_child_guard_parent_end (&guard);
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
   if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
@@ -3303,7 +3304,7 @@ static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile
     }
   close (op[0]); close (ep[0]);
   int st = 0;
-  while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
+  while (bos_waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
   bssh_child_guard_parent_end (&guard);
   int file_rc = -1;
   FILE *sf = fopen (stpath, "r");

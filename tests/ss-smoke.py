@@ -310,6 +310,11 @@ def inner(ours, reference):
     def squeeze(text):
         return re.sub(r" +", " ", re.sub(r" +$", "", text, flags=re.M))
 
+    try:
+        S.socket(S.AF_INET, 6, 33).close()
+        dccp = True
+    except OSError:
+        dccp = False
     failed = count = 0
 
     def compare(words, columns=None, exact=False):
@@ -317,6 +322,8 @@ def inner(ours, reference):
         count += 1
         for _ in range(4):      # a timer or a counter may move between the two
             a, b = (run(program + words, columns) for program in ([reference], shell))
+            if not dccp:        # gone from Linux 6.16: Debian's ss names the error, and goes on
+                a = a.replace("RTNETLINK answers: Invalid argument\n", "")
             if not exact:
                 a, b = squeeze(a), squeeze(b)
             if a == b:

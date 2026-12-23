@@ -41,7 +41,7 @@ el_main (int argc, char **argv)
     struct xc_mmp mmp;
     const char *wrong;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     if (argc < 2 || argc > 3)
     {
         fputs ("Usage: e2label device [newlabel]\n", stderr);

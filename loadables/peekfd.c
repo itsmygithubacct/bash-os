@@ -237,7 +237,7 @@ pk_main (int argc, char **argv)
     pid_t pid;
 
     prctl (PR_SET_NAME, "peekfd");
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     pk_tasks = NULL;
     pk_ntasks = 0;
     pk_raw = pk_plain = pk_follow = pk_threads = pk_once = pk_last_write = 0;

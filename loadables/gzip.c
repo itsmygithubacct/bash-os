@@ -13,6 +13,7 @@
 #include <time.h>
 #include <stdarg.h>
 #include "loadables.h"
+#include "utility-signal.h"
 
 /* Diagnostics of the shared stream code, with a member trailer's CRC or
    length mismatch in gzip's own words instead of zlib's. */
@@ -114,7 +115,7 @@ static FILE *gzip_spool(int fd)
     unsigned char b[32768];
     for (;;) {
         ssize_t n = read(fd, b, sizeof b);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); fclose(t); return NULL; }
         if (!n) break;
         if (fwrite(b, 1, (size_t)n, t) != (size_t)n) { builtin_error("temporary file: write error"); fclose(t); return NULL; }
@@ -129,7 +130,7 @@ static int gzip_copy_out(int from, int to)
     if (lseek(from, 0, SEEK_SET) < 0) return 1;
     for (;;) {
         ssize_t n = read(from, b, sizeof b);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) return 1;
         if (!n) return 0;
         if (bgz_write(to, b, (size_t)n)) return 1;
@@ -148,7 +149,7 @@ static int zip_take(int fd, z_stream *z, unsigned char *dst, size_t len)
     if (n) { memcpy(dst, z->next_in, n); z->next_in += n; z->avail_in -= n; }
     while (n < len) {
         ssize_t r = read(fd, dst + n, len - n);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r <= 0) return -1;
         n += (size_t)r;
     }
@@ -194,7 +195,7 @@ static int gzip_unzip(int in, int out, const char *name)
     do {
         if (!z.avail_in) {
             ssize_t n;
-            do { n = read(in, buf, sizeof buf); } while (n < 0 && errno == EINTR);
+            do { n = read(in, buf, sizeof buf); } while (n < 0 && errno == EINTR && !bos_program_is_dead ());
             if (n <= 0) { inflateEnd(&z); goto truncated; }
             z.next_in = buf; z.avail_in = (uInt)n;
         }
@@ -229,7 +230,7 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
     size_t used = 0;
     while (used < sizeof head) {
         ssize_t n = read(in, head + used, sizeof head - used);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
         if (!n) break;
         used += (size_t)n;
@@ -240,7 +241,7 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
         if (bgz_write(out, head, used)) return 1;
         for (;;) {
             ssize_t n = read(in, buf, sizeof buf);
-            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
             if (!n) return 0;
             if (bgz_write(out, buf, (size_t)n)) return 1;
@@ -316,7 +317,7 @@ static void gzip_last_mtime(int fd, unsigned long *mtime)
     for (;;) {
         if (!z.avail_in) {
             ssize_t n = pread(fd, in, sizeof in, pos);
-            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (n <= 0) break;
             z.next_in = in; z.avail_in = (uInt)n;
             pos += n;

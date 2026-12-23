@@ -69,6 +69,7 @@
 static int bf_reported;
 #define builtin_error(...) (bf_reported = 1, builtin_error (__VA_ARGS__))
 #include "command-run.h"
+#include "utility-signal.h"
 
 /* Predicate kinds. */
 typedef enum {
@@ -1374,7 +1375,7 @@ bf_exec_once (bf_expr *e, const char *path)
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
-        while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
+        while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
         if (w == pid && WIFSIGNALED (status))
             fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
         rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
@@ -1464,7 +1465,7 @@ bf_exec_once_in_dir (bf_expr *e, int fd, const char *dir, const char *arg_path)
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
-        while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
+        while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
         if (w == pid && WIFSIGNALED (status))
             fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
         rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
@@ -1529,7 +1530,7 @@ bf_exec_flush (bf_expr *e, int dir_fd)
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
-        while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
+        while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
         if (w == pid && WIFSIGNALED (status))
             fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
         rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
@@ -1551,7 +1552,7 @@ reset:
 static void
 bf_flush_all (bf_expr *e, bf_ctx *ctx, int dir_only)
 {
-    if (!e) return;
+    if (!e || bos_program_is_dead ()) return;
     bf_flush_all (e->a, ctx, dir_only);
     bf_flush_all (e->b, ctx, dir_only);
     if ((e->kind == BF_EXECDIR || (!dir_only && e->kind == BF_EXEC))
@@ -2188,6 +2189,8 @@ bf_needs_stat (const bf_expr *e, mode_t mode)
 static int
 bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
 {
+    /* What a command said that was not waited for decides nothing: neither a print nor -delete. */
+    if (bos_program_is_dead ()) ctx->quit = 1;
     if (ctx->quit) return 0;
     if (!e) return 1;
     if (p->stat_err && bf_needs_stat (e, p->st.st_mode))

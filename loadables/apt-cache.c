@@ -1246,7 +1246,7 @@ ap_main (int argc, char **argv)
             ac_say (ac_messages[i].kind, "%s", ac_messages[i].text);
         ac_end (0);
     }
-    signal (SIGPIPE, SIG_DFL);          /* a reader that has enough ends it */
+    bos_pipe_as_given ();          /* a reader that has enough ends it */
     ac_records = AP_IS ("show") || AP_IS ("dumpavail") || AP_IS ("showsrc");
     if (AP_IS ("showsrc"))
         ac_message_count = al_listed;   /* it does not read the packages */

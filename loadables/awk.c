@@ -101,6 +101,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
 
@@ -111,6 +112,7 @@
 #include "shim-prog-name.h"
 #include "stdbuf-mode.h"
 #include "error.h"
+#include "utility-signal.h"
 
 /* Use the shell's checked allocation convention throughout the interpreter.
    Returning a null or partially reallocated variable table is not recoverable. */
@@ -5597,13 +5599,46 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
         close (parent_fd);
         close (status_pipe[0]);
         int wstat;
-        while (waitpid (pid, &wstat, 0) < 0 && errno == EINTR) { /* retry */ }
+        while (bos_waitpid (pid, &wstat, 0) < 0 && errno == EINTR) { /* retry */ }
         errno = save;
         return NULL;
     }
     *status_out = status_pipe[0];
     *pid_out = pid;
     return fp;
+}
+
+/* system(3), which does not end its wait when the shell is to end. */
+static int
+bawk_system (const char *cmd)
+{
+    char *argv[] = { "sh", "-c", "--", (char *) cmd, NULL };
+    struct sigaction ignore = { .sa_handler = SIG_IGN }, before[2];
+    static const int keys[] = { SIGINT, SIGQUIT };
+    posix_spawnattr_t attr;
+    sigset_t block, mask, defaults;
+    pid_t pid;
+    int status = 127 << 8;
+
+    if (bos_program_is_dead ()) return SIGTERM;
+    sigemptyset (&defaults);
+    for (int i = 0; i < 2; i++) {
+        sigaction (keys[i], &ignore, &before[i]);
+        if (before[i].sa_handler != SIG_IGN) sigaddset (&defaults, keys[i]);
+    }
+    sigemptyset (&block);
+    sigaddset (&block, SIGCHLD);
+    sigprocmask (SIG_BLOCK, &block, &mask);
+    posix_spawnattr_init (&attr);
+    posix_spawnattr_setsigdefault (&attr, &defaults);
+    posix_spawnattr_setsigmask (&attr, &mask);
+    posix_spawnattr_setflags (&attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    if (posix_spawn (&pid, "/bin/sh", NULL, &attr, argv, environ) == 0 && bos_waitpid (pid, &status, 0) < 0)
+        status = -1;
+    posix_spawnattr_destroy (&attr);
+    for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
+    sigprocmask (SIG_SETMASK, &mask, NULL);
+    return status;
 }
 
 /* EINTR-safe paired close for bawk_popen_guarded streams. fclose(fp)
@@ -5614,9 +5649,9 @@ bawk_pclose_guarded (FILE *fp, pid_t pid, int status_fd)
 {
     int bad = fclose (fp) != 0, result = -1;
     ssize_t n;
-    do n = read (status_fd, &result, sizeof result); while (n < 0 && errno == EINTR);
+    do n = read (status_fd, &result, sizeof result); while (n < 0 && errno == EINTR && !bos_program_is_dead ());
     close (status_fd);
-    while (waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
+    while (bos_waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
     return !bad && n == sizeof result ? result : -1;
 }
 
@@ -5790,6 +5825,9 @@ bawk_eval (bawk_ctx *c, bawk_node *n)
     }
     bawk_val r = bawk_eval_inner (c, n);
     c->eval_depth--;
+    /* The shell is to end: nothing more is done, and nothing is decided by
+       what a command said that was not waited for. */
+    if (bos_program_is_dead ()) c->exit_flag = c->fatal_flag = 1;
     return r;
 }
 
@@ -7282,7 +7320,7 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
                 char **saved_env = environ;
                 maybe_make_export_env ();
                 environ = export_env;
-                int st = system (cmd);
+                int st = bawk_system (cmd);
                 environ = saved_env;
                 if (st >= 0)
                     st = WIFEXITED (st) ? WEXITSTATUS (st) : 256 + WTERMSIG (st);

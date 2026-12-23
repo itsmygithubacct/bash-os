@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
@@ -125,7 +126,7 @@ bn_fill (int fd, unsigned char *buf, size_t size)
   while (got < size)
     {
       ssize_t n = read (fd, buf + got, size - got);
-      if (n < 0 && errno == EINTR)
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ())
         continue;
       if (n < 0)
         {

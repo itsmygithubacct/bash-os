@@ -814,7 +814,7 @@ ag_main (int argc, char **argv)
     array_needs_making = 1;
     maybe_make_export_env ();
     environ = export_env;
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     if (bos_path_builtin (argv[0]))
         bos_run_builtin (argv[0], argv, environ);
     execvp (argv[0], argv);
