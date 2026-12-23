@@ -1314,17 +1314,20 @@ tic_merge (struct ti_entry *to, const struct ti_entry *from)
       const struct ti_ext *x = &from->ext[i];
       struct ti_ext *mine = NULL;
       if (x->v.state == TI_ABSENT)
-        continue;
-      for (size_t k = 0; k < to->next && !mine; k++)
-        if (!strcmp (to->ext[k].name, x->name))
-          mine = &to->ext[k];
-      if (mine && mine->v.state != TI_ABSENT)
         {
-          /* Only now is it known what was cancelled. */
-          if (mine->v.state == TI_CANCELLED)
-            mine->type = x->type;
+          /* A name without a value is handed on as well. */
+          if (!bashos_ti_ext (to, x->name, -1, 0))
+            bashos_ti_ext (to, x->name, x->type, 1);
           continue;
         }
+      for (size_t k = 0; k < to->next && !mine; k++)
+        if (!strcmp (to->ext[k].name, x->name) && (to->ext[k].type == x->type || to->ext[k].v.state == TI_CANCELLED))
+          mine = &to->ext[k];
+      /* Only now is it known what was cancelled. A flag of this kind comes back all the same. */
+      if (mine && mine->v.state == TI_CANCELLED)
+        mine->type = x->type;
+      if (mine && mine->v.state != TI_ABSENT && (mine->v.state != TI_CANCELLED || x->type != TI_BOOL))
+        continue;
       mine = bashos_ti_ext (to, x->name, x->type, 1);
       if (mine)
         tic_set (&mine->v, x->v.state, x->v.num, x->v.str ? savestring (x->v.str) : NULL);
@@ -1405,14 +1408,15 @@ tic_resolve (struct tic *t, struct tic_entry *x, int depth)
       tic_merge (&x->e, &other);
       bashos_ti_free (&other);
     }
-  /* What only others cancelled is simply not there. */
-  (void) own_ext;
+  /* What only others cancelled is not there; names of its own kind stay, without a value. */
   for (int i = 0; i < TI_ALL; i++)
     if (x->e.v[i].state == TI_CANCELLED && own[i] == TI_ABSENT)
       x->e.v[i].state = TI_ABSENT;
   for (size_t i = own_ext; i < x->e.next; i++)
     if (x->e.ext[i].v.state == TI_CANCELLED)
       x->e.ext[i].v.state = TI_ABSENT;
+  if (x->e.next > 1)
+    qsort (x->e.ext, x->e.next, sizeof *x->e.ext, tic_by_ext_name);
   if (!t->literal)
     tic_complete (&x->e);
   x->state = 2;

@@ -19,7 +19,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
+      "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, bce, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tcivis=\\E[?25l, clear=\\E[H\\E[J$<50>, cnorm=\\E[?25h,\n\tcr=\\r, cub=\\E[%p1%dD, cub1=^H, cud1=\\n, cuf1=\\E[C$<2>,\n\tcup=\\E[%i%p1%d;%p2%dH$<5>, cuu1=\\E[A$<2/>, ed=\\E[J$<50>,\n\tel=\\E[K$<3>, ht=^I, ind=\\n, op=\\E[39;49m, rev=\\E[7m,\n\trmacs=^O, smacs=^N, setaf=\\E[3%p1%dm, setab=\\E[4%p1%dm,\n\tsgr=\\E[0%?%p1%p6%|%t;1%;%?%p2%t;4%;%?%p1%p3%|%t;7%;m%?%p9%t^N%e^O%;,\n\tsgr0=\\E[m^O, acsc=``aaffggjjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,\n\tE3=\\E[3J, Smulx=\\E[4:%p1%dm, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, use=pa,\nE\nmkdir ti\nt tic -o plain a.ti; t tic -x -o plus a.ti; t tic -x a.ti; touch -d \"1 minute ago\" ti/p/*; t tic -x a.ti; touch -d \"1 minute ago\" ti/p/*\nfor d in plain plus ti; do for f in p/pa p/pa-80 p/pb+keys p/pc; do echo $d $f; od -An -v -tx1 $d/$f; done; done\nt tic -s -x a.ti | sed 's/ to .*//'\nt tic -e pc -o one a.ti; for f in one/p/*; do echo $f; done\necho pa > names; t tic -e ./names -I a.ti\nt tic -c a.ti; tic -x -I - < a.ti\n"
     },
     {
@@ -31,7 +31,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
+      "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, bce, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tcivis=\\E[?25l, clear=\\E[H\\E[J$<50>, cnorm=\\E[?25h,\n\tcr=\\r, cub=\\E[%p1%dD, cub1=^H, cud1=\\n, cuf1=\\E[C$<2>,\n\tcup=\\E[%i%p1%d;%p2%dH$<5>, cuu1=\\E[A$<2/>, ed=\\E[J$<50>,\n\tel=\\E[K$<3>, ht=^I, ind=\\n, op=\\E[39;49m, rev=\\E[7m,\n\trmacs=^O, smacs=^N, setaf=\\E[3%p1%dm, setab=\\E[4%p1%dm,\n\tsgr=\\E[0%?%p1%p6%|%t;1%;%?%p2%t;4%;%?%p1%p3%|%t;7%;m%?%p9%t^N%e^O%;,\n\tsgr0=\\E[m^O, acsc=``aaffggjjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,\n\tE3=\\E[3J, Smulx=\\E[4:%p1%dm, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, use=pa,\nE\nmkdir ti; tic -x a.ti\nwhile read -r o; do t tic $o a.ti; done <<'X'\n-I\n-I -x -1\n-I -r -x\n-I -0\n-I -w 40 -x\n-I -N\n-I -U\n-I -q\n-I -g\n-I -G -x\n-I -f\n-L\n-L -x -1\n-C\n-C -x -r\n-C -K -r\n-I -R SVr1\n-C -R BSD\nX\n"
     },
     {
@@ -43,7 +43,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
+      "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nwhile IFS= read -r m; do echo \"== $m\"; printf \"$m\" > m; t tic -I -x -1 m; done <<'X'\nc2|z z, el=a:\\n\\tb, am,\\n\nc2|z z:ce=a, am, bw\\n\nc2|z z:ce=a, am, bw, \\n\nc2|z z:ce=a, am, bw: \\n\nc2|z z:ce=a, am, bw, # x:\\n\nc2|foo, am:bs:\\n\nc2|foo, am:bs,\\n\nc2|foo, am:bs:x,\\n\nc2|foo, am:,\\n\nc2, am:bs:\\n\nc2, am:bs,\\n\nc2|foo:am, bw:\\n\nc2|foo:am, bw:am,\\n\nc2|foo:am, bw,\\n\nc2|foo:am, xx,\\n\nc2|foo:am,bw,\\n\nc2|foo:ce=a, bw,\\n\nc2|foo:ce=a, bw:\\n\nc2|foo:ce=a, el=x:\\n\nc2|foo, el=x:\\n\nc2|foo:am:ce=a, el=b,x:\\n\nc2|foo:am:ce=a, am, el=b:\\n\nc2|foo:am:ce=a, am, el=b,\\n\nc2, foo, am,\\n\nc2 x, foo, am,\\n\nc2, foo:am:\\n\nc2, zork,\\n\\tam,\\n\nc2:am, bw,\\n\nc2:am, bw:\\n\nc2:foo, bw,\\n\ni1|z z, zork=1,\\n\ni1|z z, zork=1, am,\\n\ni1|z z, Foo,\\n\\tam,\\n\ni1|z z, Foo#1,\\n\\tam,\\n\ni1|z z, Foo@, am,\\n\ni1|z z, a b, am,\\n\ni1|z z, el, am,\\n\ni1|z z, am=x, bw,\\n\ni1|z z, use=q, bw,\\n\ni1|z z, .zz, bw,\\n\ni1|z z, .el=x, bw,\\n\ni1|z z, 9x, bw,\\n\ni1|z z, foo, bar,\\n\ni1|z z, foo\\n\ni1|z z, OTbs, foo,\\n\ni1|z z, zork=am, bw,\\n\ni1|z z, zork=a\\\\, am, bw,\\n\ni1|z z, font0=a, am,\\n\ni1|z z, am#1, bw,\\n\ni1|z z, am\\n\\tbw,\\n\ni1|z z, zork\\n\\tbw,\\n\ni1|z z, zork=1\\n\\tbw,\\n\ni1|z z,\\n\\tel=ab\\n\\tam,\\n\ni1|z z,\\n\\tel=ab \\n\\tam,\\n\ni1|z z,\\n\\tel=ab\\n\nc1|z z:ce=ab\\n\nc1|z z:ce=ab\\n\\t:am:\\n\nc1|z z:pt:ta=^I$<3>:\\n\nc1|z z:pt:ta=3^I:\\n\nc1|z z:pt:ta=^Ix:\\n\nc1|z z:pt:ta=3*^I:\\n\nc1|z z:pt:ta=3x:\\n\nx|, am,\\n\nx||a b, am,\\n\n|a b, am,\\n\nx|y|, am,\\n\ni1|z z, am,,bw,\\n\ni1|z z,\\n\\tam,,\\n\ni1|z z,\\n\\tam, ,bw,\\n\nX\n"
     },
     {
@@ -55,7 +55,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
+      "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nwhile IFS= read -r m; do echo \"== $m\"; printf \"$m\" > m; t tic -I -x -1 m; t tic -C m; done <<'X'\ni1|z z,\\n\\t,am,\\n\ni1|z z,,\\n\\tam,\\n\ni1|z z,\\n,am,\\n\nc1|z z:am::bs:\\n\ni1|z z, el=a,,bw,\\n\ni1 z|z z, am,\\n\ni1/z, am,\\n\ni1!z, am,\\n\ni0|z z, am,\\ni1!z, am:x,\\n\ni1|z z,\\n\\tam,\\n;bw,\\n\\txenl,\\n\ni1|z z,\\n\\tam,\\n.bw,\\n\\txenl,\\n\ni1|z z,\\n\\tam,\\n@bw,\\n\\txenl,\\n\ni1|z z,\\n\\tam,\\n*bw,\\n\nc1|z z:am:\\n\\t:bs:\\n\nc1|z z:am:\\n\\tbs:\\n\nc1|z z:am:\\n  \\n\\t:bs:\\n\nc1|z z:ce=a,b:\\n\\t:bs,:\\n\nc1|z z:co#80,:bs:\\n\nc1|z z:bw@,:bs:\\n\nc1|z z:am:\\n:bs:\\nc2|z z:bw:\\n\n\\tam,\\n\ni1|z z,\\n\\tam,\\n(x,\\ni2|z z, bw,\\n\ni1|z z,\\n\\tam:,\\n\ni1|z z,\\n\\tam:bw,\\n\ni1|z z,\\n\\tcols#7:,\\n\ni1|z z,\\n\\tam@:,\\n\ni1|z z,\\n\\tam;bw,\\n\ni1|z z,\\n\\tcols#7;bw,\\n\ni1|z z,\\n\\tam@;bw,\\n\ni1|z z,\\n\\tel=a:bw:,\\n\nc1|z z:co#7;bw:\\n\nc1|z z:am@;bw:\\n\nc1|z z:am\\nc2|z z:bw:\\n\ni1|z z,\\n\\tam\\n\\tbw,\\n\ni1|z z,\\n\\tcols#7\\n\\tbw,\\n\ni1|z z,\\n\\tam@\\n\\tbw,\\n\ni1|z z,\\n\\tam,\nc1|z z:am:bs\na!b|z z, am,\\nb|z z, bw,\\n\na#b|z z, am,\\nb|z z, bw,\\n\na|b$c|z z, am,\\nb|z z, bw,\\n\na|b=c|z z, am,\\nb|z z, bw,\\n\ni1|z z, am, zork, bw,\\n\ni1|z z, am, zork;bw,\\n\ni1|z z,\\n\\tbw,\\ni2|foo: bar,\\n\\tam,\\n\ni2|foo: bar,\\n\\tam,\\n\ni1|z z,\\n\\tbw,\\ni2|foo:am:\\n\nc1|z:am:\\nc2|foo, bar:am:\\n\nc1|z:am:\\nc2|foo, am:bs:\\n\nc1|z:am:\\nc2|foo\\n\ni1|z z,\\n\\tam,\\nc2|foo\\n\\tbw,\\n\ni2|foo: bar, am,\\n\ni2|foo:bs: bar, am,\\n\ni1|z,\\n\\tbw,\\ni2|foo:\\n\\tam,\\n\nc1|z:am:\\n\\tbw,\\n\nc1|z:am:\\n:bs:\\n\ni1|z, am,\\n:bs:\\n\ni1|z, am,\\n\\t:bs:\\n\nc1|foo:am:,bw:\\n\nc2|foo:am, bw:\\n\ni1|a:b|c:d,\\n\\tam,\\n\ni1|a:b|c:d,\\nam,\\n\nc1|z z:am:\\ni1|z z,\\n\\tbw,\\n\ni1|z z,\\n\\tbw,\\nc1|z z:am:\\n\nc1|z z:am:\\ni1|z z,\\n\\tbw,\\nc2|z z:bs:co#80:\\ni2|z z, xenl, cols#7,\\n\nfoo\\n\nfoo\\n\\tam,\\n\nc1|z z:G1=a:G2=b:\\n\nc1|z z:bx=abc:\\n\ni1|z z, box1=abc,\\nc1|z z:am:\\n\nX\n"
     },
     {
@@ -67,7 +67,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
+      "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nwhile IFS= read -r m; do echo \"== $m\"; printf \"$m\" > m; t tic -I -1 m; t tic -I -x -1 m; done <<'X'\nc|z z:kq=x:\\n\nc|z z:sb=x:\\n\nc|z z:CF=x:\\n\nc|z z:CO=x:\\n\nc|z z:CO#5:\\n\nc|z z:EE=x:\\n\nc|z z:HS=x:\\n\nc|z z:BO=x:\\n\nc|z z:KA=x:\\n\nc|z z:GG=x:\\n\nc|z z:Gl=x:\\n\nc|z z:tc:\\n\nc|z z:ML=x:\\n\nc|z z:ML:\\n\nc|z z:ML@:\\n\nc|z z:ma=x:\\n\nc|z z:ma#3:\\n\nc|z z:ma:\\n\nc|z z:hc:\\n\nc|z z:hc@:\\n\nc|z z:AX=x:\\n\nc|z z:fd#5:\\n\nc|z z:XT=x:\\n\nc|z z:OL=x:\\n\nc|z z:ce:\\n\nc|z z:co=x:\\n\nc|z z:am=x:\\n\ni|z z,\\n\\ttc=x,\\n\ni|z z,\\n\\tuse,\\n\ni|z z,\\n\\tuse=,\\n\ni|z z,\\n\\tuse#3,\\n\ni|z z,\\n\\tfont0=x,\\n\ni|z z,\\n\\tkbtab=x,\\n\ni|z z,\\n\\tksel=x,\\n\ni|z z,\\n\\tkUP5#3,\\n\ni|z z,\\n\\tkUP#3,\\n\ni|z z,\\n\\tkDC3,\\n\ni|z z,\\n\\tkF5#3,\\n\ni|z z,\\n\\tSmulx#2,\\n\ni|z z,\\n\\tRV,\\n\ni|z z,\\n\\tU8=x,\\n\ni|z z,\\n\\tCO=x,\\n\ni|z z,\\n\\tAX#2,\\n\ni|z z,\\n\\tzork,\\n\ni|z z,\\n\\tzork#3,\\n\ni|z z,\\n\\tzork=x,\\n\ni|z z,\\n\\tcols=x,\\n\ni|z z,\\n\\tel#4,\\n\ni|z z,\\n\\tam#3,\\n\ni|z z,\\n\\tam@,\\n\ni|z z,\\n\\tcols@,\\n\ni|z z,\\n\\tbox1=abcdefghijk,\\n\ni|z z,\\n\\tacsc=babc,\\n\ni|z z,\\n\\tacsc=babab,\\n\nX\n"
     },
     {
@@ -79,7 +79,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
+      "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nwhile IFS= read -r m; do echo \"== $m\"; printf \"$m\" > m; t tic -I -1 -x m; t tic -C -x m; done <<'X'\nc|z z:am:\\n\nc|z z:bs:\\n\nc|z z:bs@:\\n\nc|z z:nc:\\n\nc|z z:xr:\\n\nc|z z:ns:\\n\nc|z z:pt:\\n\nc|z z:hc:\\n\nc|z z:NL:\\n\nc|z z:nl=\\\\E[B:\\n\nc|z z:nl=^J:\\n\nc|z z:do=\\\\E[B:\\n\nc|z z:sf=\\\\ED:\\n\nc|z z:dN#5:\\n\nc|z z:dC#3:dB#2:dT#4:\\n\nc|z z:bc=^Y:\\n\nc|z z:le=^H:\\n\nc|z z:kb=^?:\\n\nc|z z:nw=^M^J:\\n\nc|z z:rs=x:\\n\nc|z z:i2=x:is=y:\\n\nc|z z:rs=\\\\E[m:r2=\\\\E[m:\\n\nc|z z:ug#1:sg#1:\\n\nc|z z:ks=x:ke=y:\\n\nc|z z:G1=a:G2=b:\\n\nc|z z:cr=^M:do=^J:\\n\nX\n"
     },
     {
@@ -91,8 +91,22 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "timeout": 30,
-      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, bce, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tcivis=\\E[?25l, clear=\\E[H\\E[J$<50>, cnorm=\\E[?25h,\n\tcr=\\r, cub=\\E[%p1%dD, cub1=^H, cud1=\\n, cuf1=\\E[C$<2>,\n\tcup=\\E[%i%p1%d;%p2%dH$<5>, cuu1=\\E[A$<2/>, ed=\\E[J$<50>,\n\tel=\\E[K$<3>, ht=^I, ind=\\n, op=\\E[39;49m, rev=\\E[7m,\n\trmacs=^O, smacs=^N, setaf=\\E[3%p1%dm, setab=\\E[4%p1%dm,\n\tsgr=\\E[0%?%p1%p6%|%t;1%;%?%p2%t;4%;%?%p1%p3%|%t;7%;m%?%p9%t^N%e^O%;,\n\tsgr0=\\E[m^O, acsc=``aaffggjjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,\n\tE3=\\E[3J, Smulx=\\E[4:%p1%dm, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, use=pa,\nE\nt tic nosuch; t tic .; mkdir d\nwhile IFS= read -r x; do echo \"== $x\"; printf \"$x\" > m; t tic -I m; done <<'X'\n\n\\n\n# only this\\n\nx|\\n\na,b,c\\n\n:::\\n\nX\nprintf 'pa|a a,\\n\\tuse=pb,\\npb|b b,\\n\\tuse=pa,\\n' > m; t tic -o d m\nprintf 'pa|a a,\\n\\tuse=nosuch-entry,\\n' > m; t tic -o d m\nprintf 'pa|pb|a a, am,\\npb|b b, bw,\\n' > m; t tic -o d m\necho x > file; t tic -o file a.ti\nTERMINFO=$PWD/new; t tic a.ti; for f in new/p/*; do echo $f; done\n"
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, bce, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tcivis=\\E[?25l, clear=\\E[H\\E[J$<50>, cnorm=\\E[?25h,\n\tcr=\\r, cub=\\E[%p1%dD, cub1=^H, cud1=\\n, cuf1=\\E[C$<2>,\n\tcup=\\E[%i%p1%d;%p2%dH$<5>, cuu1=\\E[A$<2/>, ed=\\E[J$<50>,\n\tel=\\E[K$<3>, ht=^I, ind=\\n, op=\\E[39;49m, rev=\\E[7m,\n\trmacs=^O, smacs=^N, setaf=\\E[3%p1%dm, setab=\\E[4%p1%dm,\n\tsgr=\\E[0%?%p1%p6%|%t;1%;%?%p2%t;4%;%?%p1%p3%|%t;7%;m%?%p9%t^N%e^O%;,\n\tsgr0=\\E[m^O, acsc=``aaffggjjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,\n\tE3=\\E[3J, Smulx=\\E[4:%p1%dm, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, use=pa,\nE\nt tic nosuch; t tic .; mkdir d\nwhile IFS= read -r x; do echo \"== $x\"; printf \"$x\" > m; t tic -I m; done <<'X'\n\n\\n\n# only this\\n\nx|\\n\na,b,c\\n\n:::\\n\nX\nprintf 'pa|a a,\\n\\tuse=pb,\\npb|b b,\\n\\tuse=pa,\\n' > m; t tic -o d m\nprintf 'pa|a a,\\n\\tuse=nosuch-entry,\\n' > m; t tic -o d m\nprintf 'pa|pb|a a, am,\\npb|b b, bw,\\n' > m; t tic -c m\necho x > file; t tic -o file a.ti\nTERMINFO=$PWD/new; t tic a.ti; for f in new/p/*; do echo $f; done\n"
+    },
+    {
+      "id": "own-names-cancelled",
+      "kind": "parity",
+      "purpose": "Names that are not standard, cancelled or given another kind before or after \"use=\": what stays, byte for byte, and in which order infocmp compares them.",
+      "requires": [
+        "tic",
+        "infocmp",
+        "cksum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > f.ti <<'E'\np1|parent one,\n\tam, aflag, manum#17, astr=first, dropstr=old, zstr=last,\np2|parent two,\n\tam, bflag, bnum#3, bstr=B, xstr=X,\nn1|no cancel,\n\tam, mstr=m, use=p1,\nn2|two uses,\n\tam, mstr=m, use=p1, use=p2,\nn4|only uses,\n\tuse=p2, use=p1,\nn5|cancel of a name elsewhere,\n\tam, qqq@, mstr=m, use=p1,\nn6|cancel flag only,\n\tam, aflag@, mstr=m, use=p1, use=p2,\nn8|cancel first,\n\tam, astr@, use=p1,\nn9|cancel all,\n\tam, astr@, zstr@, dropstr@, aflag@, manum@, use=p1,\nna|cancel through two,\n\tam, mstr=m, use=n8,\nnb|cancel then two,\n\tam, zstr@, use=p1, use=p2,\nnf|other kind,\n\tam, astr, use=p1,\nng|other kind number,\n\tam, astr#4, use=p1,\nnh|other kind flag as string,\n\tam, aflag=x, use=p1,\nnj|cancel of nothing,\n\tam, zzz@, bbb=1, aaa=2,\no1|chain after absent,\n\tam, nstr=n, use=na,\no2|number cancelled,\n\tam, manum@, use=p1,\no3|number cancelled inherited,\n\tam, use=o2,\no8|cancel inherited then real,\n\tam, use=n8, use=p1,\no9|cancel of nothing inherited,\n\tam, use=nj,\nE\nmkdir d; tic -x -o d f.ti 2>&1 || exit 3; for f in d/*/*; do cksum \"$f\"; infocmp -x1 -A d \"${f##*/}\" | tail -n +2; done\nfor x in 'n4 n1' 'p2 n1' 'n1 p2' 'n8 na' 'nj n5'; do infocmp -x1 -A d -B d $x; done\n"
     }
   ]
 }

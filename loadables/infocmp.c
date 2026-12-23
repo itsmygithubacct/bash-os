@@ -318,6 +318,12 @@ ic_flag_byte (const struct ti_value *v)
   return v->state == TI_SET;
 }
 
+static int
+ic_by_ext_name (const void *a, const void *b)
+{
+  return strcmp (((const struct ti_ext *) a)->name, ((const struct ti_ext *) b)->name);
+}
+
 int
 bashos_ti_encode (const struct ti_entry *e, int extended, unsigned char **data, size_t *len)
 {
@@ -335,7 +341,7 @@ bashos_ti_encode (const struct ti_entry *e, int extended, unsigned char **data, 
         }
   if (extended)
     for (size_t i = 0; i < e->next; i++)
-      if (e->ext[i].v.state != TI_ABSENT)
+      if (e->ext[i].v.state != TI_ABSENT || e->ext[i].type != TI_BOOL)
         {
           ext[e->ext[i].type]++;
           if (e->ext[i].type == TI_NUM && e->ext[i].v.state == TI_SET && e->ext[i].v.num > 0x7fff)
@@ -382,7 +388,7 @@ bashos_ti_encode (const struct ti_entry *e, int extended, unsigned char **data, 
           for (size_t i = 0; i < e->next; i++)
             {
               const struct ti_ext *x = &e->ext[i];
-              if (x->type != k || x->v.state == TI_ABSENT)
+              if (x->type != k || (k == TI_BOOL && x->v.state == TI_ABSENT))
                 continue;
               if (k == TI_BOOL)
                 {
@@ -1825,6 +1831,8 @@ ic_compare (struct ti_entry *e, size_t n, int how, const struct ic_options *o)
   for (size_t i = 0; i < n; i++)
     for (size_t j = 0; j < e[i].next; j++)
       bashos_ti_ext (&all, e[i].ext[j].name, e[i].ext[j].type, 1)->v.state = TI_SET;
+  if (all.next > 1)
+    qsort (all.ext, all.next, sizeof *all.ext, ic_by_ext_name);
   for (int type = 0; type < 3; type++)
     {
       size_t count;
