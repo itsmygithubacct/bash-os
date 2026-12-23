@@ -297,7 +297,9 @@ git_diff_apart (git_context *ctx, const struct git_diff_format *format, const ch
         come |= apart.entries[i].status == 'A';
     }
     if (!rc && gone && come && old.mode == 040000) {
-        git_find_renames (ctx, format, &apart.entries, &apart.n, 0);
+        struct git_diff_format ahead = *format;
+        ahead.reverse = 0;
+        git_find_renames (ctx, &ahead, &apart.entries, &apart.n, 0);
         qsort (apart.entries, apart.n, sizeof *apart.entries, git_apart_order);
     } else if (!rc) git_filter_changes (format, apart.entries, &apart.n);
 

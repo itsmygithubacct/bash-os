@@ -10701,6 +10701,8 @@ git_log_look_done (git_context *ctx, struct git_log_look *look,
     if (!look->given) format = bgit_config_get (&ctx->cfg, "format.pretty");
     int bad = format ? git_pretty_read (ctx, format, &look->pretty) : 0;
     if (bad) return bad;
+    const char *set = bgit_config_get (&ctx->cfg, "log.initialDecorationSet");
+    if (set && !strcmp (set, "all")) git_decorate_any = 1;
     if (look->abbrev) look->pretty.abbrev = look->abbrev;
     look->pretty.abbrev_commit = look->abbrev_commit >= 0 ? look->abbrev_commit
                                : git_log_setting (ctx, "log.abbrevCommit", 0);
@@ -12414,7 +12416,7 @@ git_go_to (git_context *ctx, struct git_state *state, const char *tree, int forc
         for (size_t i = 0; i < n; i++)
             if (!git_index_lookup (state->index, state->n_index, target[i].path)) {
                 changes[n_changes].path = target[i].path;
-                changes[n_changes++].written = 1;
+                changes[n_changes++].written = target[i].mode == 0160000 ? 2 : 1;
             }
         int rc = bgit_checkout_lost (&ctx->repo, &ctx->odb, changes, n_changes,
                                      state->index, state->n_index, &lost);
@@ -21469,6 +21471,10 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
                of a submodule does. */
             if (!marks[i] || (stage && !(link && stage == 2))) continue;
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
+            if (link && !cached && lstat (full, &st) == 0 && !S_ISDIR (st.st_mode)) {
+                marks[i] = 'l';         /* a file of the user's */
+                continue;
+            }
             if (lstat (full, &st) < 0 || (S_ISDIR (st.st_mode) && !link)) continue;
             /* Also a file git is told to do without is looked at before it goes. */
             bgit_index_entry seen = *entry;
@@ -21828,22 +21834,6 @@ git_merge_goes (const bgit_merge_path *path)
     return path->our_mode && !path->mode && !path->absent && path->kind == BGIT_MERGE_CLEAN;
 }
 
-/* Whether the file PATH has an edit that git was told not to look at: a conflict
-   would take the mark off and show it as one of the merge. */
-static int
-git_merge_hides (git_context *ctx, struct git_state *state, const char *path)
-{
-    const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
-    if (!entry || (!(entry->flags & 0x8000) && !(entry->flags2 & 0x4000))) return 0;
-    char full[4096];
-    struct stat st;
-    bgit_index_entry seen = *entry;
-    seen.flags &= ~0x8000;
-    seen.flags2 &= ~0x4000;
-    return snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) < (int) sizeof full &&
-           lstat (full, &st) == 0 && !bgit_worktree_matches (&ctx->odb, full, &seen, &st);
-}
-
 /* Is PATH a submodule that stays, comes or goes, and a folder now? */
 static int
 git_merge_folder (git_context *ctx, const bgit_merge_path *path)
@@ -21895,7 +21885,7 @@ git_merge_safe (git_context *ctx, struct git_state *state,
              !bgit_checkout_there (&ctx->odb, path->path, sha, path->mode)))
             whole = 0;
         changes[n_changes].path = path->path;
-        changes[n_changes++].written = git_merge_stands (path);
+        changes[n_changes++].written = !git_merge_stands (path) ? 0 : path->mode == 0160000 ? 2 : 1;
         /* A file here and a directory of that name there: git finds another
            name for one of them. */
         char part[4096];
@@ -21964,10 +21954,8 @@ git_merge_apply (git_context *ctx, struct git_state *state,
     size_t n_entries = 0, capacity = 0;
     /* What goes, goes first: a directory may be about to take its place. */
     for (size_t i = 0; i < n; i++)
-        if (git_merge_goes (&paths[i])) {
-            if (paths[i].our_mode == 0160000) bgit_checkout_remove_submodule (&ctx->repo, paths[i].path);
-            else git_stash_sweep (ctx, paths[i].path);
-        }
+        if (git_merge_goes (&paths[i]))
+            bgit_checkout_remove_entry (&ctx->repo, paths[i].path, paths[i].our_mode);
     git_merge_attributes (ctx, state, paths, n);
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
@@ -21976,8 +21964,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
 
         if (!git_merge_stands (path) && path->kind == BGIT_MERGE_CLEAN) continue;
         struct stat there;
-        int folder = path->mode == 0160000;
-        if (!folder && git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
+        /* A folder makes room for a file, never for a submodule: what is in it may be
+           the user's, and nobody has asked about it. */
+        if (git_merge_stands (path) && path->mode != 0160000 && (!path->our_mode || path->absent) &&
+            lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
         int written = 0, was_there = lstat (full, &there) == 0;
         if (path->text) {
@@ -21987,7 +21977,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
             }
-        } else if (folder) {
+        } else if (path->mode == 0160000) {
             if (git_submodule_folder_make (full) < 0) {
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
