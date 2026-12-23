@@ -458,7 +458,19 @@ bgit_odb_pack_turn (size_t k, size_t last)
 }
 
 int
+bgit_odb_built_in (const char *sha)
+{
+    return !strcmp (sha, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+}
+
+int
 bgit_odb_has (bgit_odb *odb, const char *sha)
+{
+    return bgit_odb_stored (odb, sha) || (sha && bgit_odb_built_in (sha));
+}
+
+int
+bgit_odb_stored (bgit_odb *odb, const char *sha)
 {
     if (!sha || strlen (sha) != 40) return 0;
     /* The packs first: they are in memory, and hold nearly everything. */
@@ -786,6 +798,12 @@ bgit_odb_fetch (bgit_odb *odb, const char *name, enum bgit_type *type,
     if (rc > 0 && bgit_odb_packs_again (odb))
         rc = bgit_odb_read_packed (odb, sha, type, data, len, &bad);
     if (rc <= 0) return rc;
+    if (!bad && bgit_odb_built_in (sha)) {
+        if (!(*data = calloc (1, 1))) return -1;
+        *type = BGIT_TREE;
+        *len = 0;
+        return 0;
+    }
     if (odb->quiet) return -1;
     if (bad) builtin_error ("cannot read %s from %s", sha, bad);
     else builtin_error ("Not a valid object name %s", name);
