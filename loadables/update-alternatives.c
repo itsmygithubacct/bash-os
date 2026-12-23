@@ -1103,15 +1103,14 @@ ua_change (struct ua_group *g, enum ua_action action, const char *path, const st
 static void
 ua_query (const struct ua_group *g)
 {
-    const char *now = ua_target (ua_alt (g->name));
-    const struct ua_choice *best = ua_best (g, now);
-
     printf ("Name: %s\nLink: %s\n", g->name, g->link);
     if (g->slaves)
         puts ("Slaves:");
     for (const struct ua_slave *s = g->slaves; s; s = s->next)
         printf (" %s %s\n", s->name, s->link);
     printf ("Status: %s\n", ua_mode (g));
+    const char *now = ua_target (ua_alt (g->name));
+    const struct ua_choice *best = ua_best (g, now);
     if (best)
         printf ("Best: %s\n", best->path);
     printf ("Value: %s\n", now ? now : "none");
