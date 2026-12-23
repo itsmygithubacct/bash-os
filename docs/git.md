@@ -173,7 +173,7 @@ git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | add <name> <url> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
 git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
-                 [-o|--origin <name>] <path> | <http url> [<directory>]
+                 [-o|--origin <name>] (<path> | <url>) [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]
                  [--upload-pack=<command>]
@@ -1640,6 +1640,18 @@ files, configurations and reflogs have any length, and so have quoted paths
 in a patch. A commit may have 1024 parents and an author's name or address
 4095 bytes; with more, a command that would make another commit out of it
 ends with 128. A line of a rebase's todo list holds 1199 bytes.
+
+## Which addresses may be used
+
+A repository is named by a path, `file://`, `ssh://`, `[user@]host:path`,
+`http://` or `https://`. In a `file://` address `%XX` stands for a byte, and
+what is between the slashes in front of the path is not looked at. Each kind
+may be allowed or not, as in Git: `GIT_ALLOW_PROTOCOL` lists the kinds, and
+without it `protocol.<kind>.allow` and then `protocol.allow` say `always`,
+`never` or `user`. `user` is for addresses the user gives and not for those
+of a submodule, and it is what a path and `file://` are when nothing is set:
+a repository from elsewhere could otherwise have another one on this disk
+copied. `git -c protocol.file.allow=always submodule update` allows it once.
 
 ## Each call runs in a child
 

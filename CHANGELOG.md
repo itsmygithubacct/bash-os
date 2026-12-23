@@ -8,6 +8,15 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Changed behaviour
 
 - `git cherry-pick`, `revert`, `merge`, `rebase` and `stash pop` take a submodule along: of two commits the one that contains the other is used, and otherwise they stop with a conflict and say what to do, as in Git. Before, `cherry-pick` of a commit that moves a submodule ended with 128 and no message, with other files changed already. The folder of a submodule stays when it is not empty, and changing to a branch that has the submodule is no longer refused because of it.
+- `git` asks whether a kind of address may be used, as Git does: `protocol.allow`, `protocol.KIND.allow`, `GIT_ALLOW_PROTOCOL` and
+  `GIT_PROTOCOL_FROM_USER`. **`git submodule add` and `update` no longer clone from a path or a `file://` address** unless
+  `protocol.file.allow` is `always`, since a repository could have another one of the user copied that way.
+- `git submodule` gives the settings of `git -c` to the commands it runs, and tries a clone a second time.
+
+### Fixes
+
+- `git clone`, `fetch`, `pull`, `push` and `ls-remote` take `file://` addresses.
+- `git clone --bare NAME` makes `NAME.git`.
 
 ## 0.1.8 — 2026-12-23
 

@@ -7045,6 +7045,7 @@ done:
    SEQUENCE, the todo list's own editor is asked for first. Returns 0 when
    the editor came back happy, and -1 otherwise. */
 static void git_child_variable (const char *name, const char *value);
+static void git_settings_environment (void);
 static const char *git_edit_index;      /* the index git has in there, or NULL */
 
 static int
@@ -22729,12 +22730,13 @@ static const char *
 git_remote_url (git_context *ctx, const char *remote)
 {
     struct git_urls all;
-    static char held[4][4096];
+    static char *held[4];
     static int turn;
     const char *found = NULL;
     if (git_remote_urls (ctx, remote, 0, &all)) {
-        found = held[turn = (turn + 1) % 4];
-        snprintf (held[turn], sizeof held[turn], "%s", all.at[0]);
+        turn = (turn + 1) % 4;
+        free (held[turn]);
+        found = held[turn] = savestring (all.at[0]);
     }
     git_urls_release (&all);
     return found;
@@ -22745,6 +22747,35 @@ static int
 git_url_is_http (const char *url)
 {
     return !strncmp (url, "http://", 7) || !strncmp (url, "https://", 8);
+}
+
+/* file:///path: the way there of a path, but the address of a far end. */
+static int
+git_url_is_file (const char *url)
+{
+    return !strncmp (url, "file://", 7);
+}
+
+/* The path in URL, a file:// address: from the first slash on, a host in front
+   of it not being looked at, and with %XX for a byte. Allocated; NULL when
+   there is no path. */
+static char *
+git_file_path (const char *url)
+{
+    const char *from = strchr (url + 7, '/');
+    if (!from) return NULL;
+    char *made = xmalloc (strlen (from) + 1), *to = made;
+    while (*from) {
+        int byte = 0;
+        if (*from == '%' && isxdigit ((unsigned char) from[1]) &&
+            isxdigit ((unsigned char) from[2]) && sscanf (from + 1, "%2x", (unsigned *) &byte) == 1 &&
+            byte) {
+            *to++ = (char) byte;
+            from += 3;
+        } else *to++ = *from++;
+    }
+    *to = '\0';
+    return made;
 }
 
 /* ssh://[user@]host[:port]/path, and the scp-style [user@]host:path that
@@ -22776,7 +22807,7 @@ git_local_only (const char *url)
 static int
 git_can_reach (const char *url)
 {
-    return git_local_only (url) || git_url_is_http (url) ||
+    return git_local_only (url) || git_url_is_http (url) || git_url_is_file (url) ||
            git_url_is_ssh (url);
 }
 
@@ -23912,13 +23943,13 @@ git_far_environ (int submodule)
     static const char *const leave_behind[] = {
         "GIT_PROTOCOL=", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=",
         "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
-        "GIT_COMMON_DIR=", "GIT_PREFIX=", "GIT_CONFIG=",
+        "GIT_COMMON_DIR=", "GIT_PREFIX=", "GIT_CONFIG=", "GIT_PROTOCOL_FROM_USER=",
         /* From here on only for a far end: a submodule keeps these. */
         "GIT_CONFIG_PARAMETERS=", "GIT_CONFIG_COUNT=", NULL
     };
     size_t n = 0;
     while (environ[n]) n++;
-    char **env = malloc ((n + 3) * sizeof *env);
+    char **env = malloc ((n + 4) * sizeof *env);
     if (!env) return environ;
     size_t at = 0;
     for (size_t i = 0; i < n; i++) {
@@ -23930,6 +23961,8 @@ git_far_environ (int submodule)
     }
     env[at++] = (char *) "GIT_PROTOCOL=version=2";
     if (submodule == 2) env[at++] = (char *) "GIT_DIR=.git";
+    /* The address of a submodule was written by whoever made the repository. */
+    if (submodule) env[at++] = (char *) "GIT_PROTOCOL_FROM_USER=0";
     env[at] = NULL;
     return env;
 }
@@ -24107,6 +24140,46 @@ git_ssh_is_openssh (const char *command)
     return name == 3 && !strncmp (word, "ssh", 3);
 }
 
+/* May this kind of address be used? GIT_ALLOW_PROTOCOL names those that may; without
+   it protocol.<kind>.allow says so, then protocol.allow. "user" is for an address
+   the user gave, not one out of .gitmodules, and is what a path is by itself.
+   Returns 0, or -1 with git's message said. */
+static int
+git_transport_check (git_context *ctx, const char *url)
+{
+    const char *kind = !strncmp (url, "https://", 8) ? "https" : git_url_is_http (url) ? "http"
+                       : git_url_is_ssh (url) ? "ssh" : "file";
+    char key[64], held[4096];
+    const char *only = getenv ("GIT_ALLOW_PROTOCOL");
+    int allowed = 0;
+    if (only) {
+        size_t len = strlen (kind);
+        while (!allowed) {
+            size_t part = strcspn (only, ":");
+            allowed = part == len && !strncmp (only, kind, len);
+            if (!only[part]) break;
+            only += part + 1;
+        }
+    } else {
+        snprintf (key, sizeof key, "protocol.%s.allow", kind);
+        const char *said = bgit_config_get (&ctx->cfg, key);
+        if (!said) said = bgit_config_get (&ctx->cfg, strcpy (key, "protocol.allow"));
+        if (!said) said = strcmp (kind, "file") ? "always" : "user";
+        if (!strcasecmp (said, "always")) allowed = 1;
+        else if (!strcasecmp (said, "user")) {
+            const char *user = bgit_env ("GIT_PROTOCOL_FROM_USER", held, sizeof held);
+            allowed = !user || (strcmp (user, "0") && strcasecmp (user, "false") &&
+                                strcasecmp (user, "no") && strcasecmp (user, "off"));
+        } else if (strcasecmp (said, "never")) {
+            git_fatal ("unknown value for config '%s': %s", key, said);
+            return -1;
+        }
+    }
+    if (allowed) return 0;
+    git_fatal ("transport '%s' not allowed", kind);
+    return -1;
+}
+
 /* Open a conversation with the far end named by URL, and leave it where
    its advertisement starts. SERVICE is the half being asked for, which
    over HTTP is part of the address and over a pipe is the command to
@@ -24123,6 +24196,7 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
        finds out must not take the shell's child with it. The programs
        this process execs restore the disposition from before this ignore. */
     git_ignore_pipe ();
+    if (git_transport_check (ctx, url) < 0) return -1;
 
     if (git_url_is_http (url)) {
         conn->over_http = 1;
@@ -24199,8 +24273,14 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
 
     char command[64];
     snprintf (command, sizeof command, "builtin git %s", service + 4);
-    conn->child = git_start_far_end (program, command, url, &conn->to_far,
+    char *path = git_url_is_file (url) ? git_file_path (url) : NULL;
+    if (!path && git_url_is_file (url)) {
+        git_fatal ("no path specified; see 'git help pull' for valid url syntax");
+        return -1;
+    }
+    conn->child = git_start_far_end (program, command, path ? path : url, &conn->to_far,
                                      &conn->from_far);
+    free (path);
     if (conn->child < 0) {
         git_fatal ("cannot start the far end: %s", strerror (errno));
         return -1;
@@ -26114,7 +26194,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git clone [-q] [--bare] [-n|--no-checkout] "
                         "[-b|--branch <name>] [-o|--origin <name>] "
-                        "<path> | <http url> [<directory>]";
+                        "(<path> | <url>) [<directory>]";
     const char *source = NULL, *where = NULL;
     const char *wanted = NULL, *remote_name = "origin";
     int quiet = 0, bare = 0, no_checkout = 0;
@@ -26173,10 +26253,13 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         while (len && copy[len - 1] == '/') copy[--len] = '\0';
         const char *base = strrchr (copy, '/');
         if (!base && git_url_is_ssh (copy)) base = strrchr (copy, ':');
-        snprintf (target, sizeof target, "%s", base ? base + 1 : copy);
+        snprintf (target, sizeof target, "%s%s", base ? base + 1 : copy,
+                  bare && *(base ? base + 1 : copy) ? ".git" : "");
     }
     for (size_t len = strlen (target); len > 1 && target[len - 1] == '/'; ) target[--len] = '\0';
-    if (!*target) return git_fatal ("cannot work out a directory name");
+    if (!*target)
+        return git_fatal ("No directory name could be guessed.\n"
+                          "Please specify a directory on the command line");
 
     char absolute[4096], *instead = NULL;
     {
@@ -26199,7 +26282,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         return git_clone_bundle (ctx, absolute, source, target, remote_name,
                                  wanted, quiet, bare, no_checkout);
     }
-    if (instead || git_url_is_http (source) || git_url_is_ssh (source))
+    if (instead || git_url_is_http (source) || git_url_is_file (source) ||
+        git_url_is_ssh (source))
         snprintf (absolute, sizeof absolute, "%s", source);
     else {
         if (git_clone_source (source, absolute, sizeof absolute) < 0)
@@ -26469,7 +26553,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     bgit_refs_free (tags, n_tags);
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
-    if (!status && !quiet) fprintf (stderr, "done.\n");
+    if (!status && !quiet && git_local_only (source)) fprintf (stderr, "done.\n");
     if (!status && *unborn && !bare && !no_checkout && have_refs)
         fprintf (stderr, "warning: remote HEAD refers to nonexistent ref, "
                          "unable to checkout\n");
@@ -30999,6 +31083,7 @@ git_run_in (const char *directory, const char *const *args, int n_args, int subm
     if (child < 0) return -1;
     if (!child) {
         git_restore_caller_pipe ();
+        git_settings_environment ();
         /* A submodule is this repository's, whoever its folder belongs to. */
         char **env = git_far_environ (submodule ? 2 : 1);
         const char *argv[24];
@@ -31147,7 +31232,7 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
     snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
     if (!quiet) {
         fflush (stdout);
-        fprintf (stderr, "Cloning into '%s'...\ndone.\n", full);
+        fprintf (stderr, "Cloning into '%s'...\n", full);
     }
     const char *clone_args[4] = { "clone", "-q", url, path };
     struct git_submodule sub;
@@ -31159,6 +31244,7 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
         git_submodule_relocate (ctx, &sub) < 0)
         return git_fatal ("clone of '%s' into submodule path '%s' failed",
                           url, full);
+    if (!quiet && git_local_only (url)) fprintf (stderr, "done.\n");
     char head[41];
     if (bgit_submodule_head (full, head) < 0) {
         /* An empty one: there is no commit to record, so nothing is. */
@@ -31474,16 +31560,26 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
             } else {
                 if (!quiet) {
                     fflush (stdout);
-                    fprintf (stderr, "Cloning into '%s'...\ndone.\n", full);
+                    fprintf (stderr, "Cloning into '%s'...\n", full);
                 }
                 const char *clone_args[4] = { "clone", "-q", url,
                                               subs[i].path };
-                if (git_run_in (ctx->repo.work_tree, clone_args, 4, 0) != 0 ||
-                    git_submodule_relocate (ctx, &subs[i]) < 0) {
-                    status = git_fatal ("clone of '%s' into submodule path "
-                                        "'%s' failed", url, subs[i].path);
+                /* git tries each a second time before it gives up. */
+                for (int again = 0; ; again = 1) {
+                    if (git_run_in (ctx->repo.work_tree, clone_args, 4, 0) == 0) break;
+                    git_fatal ("clone of '%s' into submodule path '%s' failed", url, full);
+                    fprintf (stderr, again ? "Failed to clone '%s' a second time, aborting\n"
+                                           : "Failed to clone '%s'. Retry scheduled\n",
+                             subs[i].path);
+                    if (again) { status = 1; break; }
+                    if (!quiet) fprintf (stderr, "Cloning into '%s'...\n", full);
+                }
+                if (status) break;
+                if (git_submodule_relocate (ctx, &subs[i]) < 0) {
+                    status = git_fatal ("could not set up submodule path '%s'", full);
                     break;
                 }
+                if (!quiet && git_local_only (url)) fprintf (stderr, "done.\n");
                 moved = 1;
             }
         }
