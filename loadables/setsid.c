@@ -165,7 +165,9 @@ setsid_builtin (WORD_LIST *list)
     int status = EXECUTION_SUCCESS;
     if (do_wait) {
         int wst = 0; pid_t w;
-        while ((w = waitpid (pid, &wst, 0)) < 0 && errno == EINTR) ;
+        /* At a prompt setsid leads a job of its own, which ^C ends. */
+        while ((w = interactive_shell ? waitpid (pid, &wst, 0) : bos_wait_program (pid, &wst)) < 0
+               && errno == EINTR) ;
         if (w < 0) { builtin_error ("waitpid: %s", strerror (errno)); status = EXECUTION_FAILURE; }
         else if (WIFEXITED (wst))   status = WEXITSTATUS (wst);
         else if (WIFSIGNALED (wst)) status = 128 + WTERMSIG (wst);

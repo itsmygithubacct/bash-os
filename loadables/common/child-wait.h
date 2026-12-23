@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /* Preserve the shell's SIGCHLD handler and pending background-job signals
-   while a raw-fork wrapper waits for its own child. */
+   while a raw-fork wrapper waits for its own child, and let that child decide
+   what ^C means. */
 #ifndef BASHOS_CHILD_WAIT_H
 #define BASHOS_CHILD_WAIT_H
 
 #include <errno.h>
 #include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
 typedef struct {
     sigset_t previous_mask;
@@ -47,6 +50,42 @@ bos_child_wait_end (const bos_child_wait *state)
     sigaction (SIGCHLD, &state->previous_action, NULL);
     sigprocmask (SIG_SETMASK, &state->previous_mask, NULL);
     errno = saved;
+}
+
+static volatile sig_atomic_t bos_interrupted;
+
+static inline void
+bos_note_interrupt (int signal)
+{
+    (void) signal;
+    bos_interrupted = 1;
+}
+
+/* Wait for the program of a wrapper, as the shell waits for one. ^C is for
+   the program, which may go on after it. Only when it ended the program, or
+   when a trap waits for it, does the shell get the signal that it got itself;
+   a SIGINT for the program alone does not count. Returns PID, or -1. */
+static inline pid_t
+bos_wait_program (pid_t pid, int *status)
+{
+    extern int signal_is_trapped (int);
+    struct sigaction note = { .sa_handler = bos_note_interrupt }, before;
+    bos_interrupted = 0;
+    sigaction (SIGINT, NULL, &before);
+    int watch = before.sa_handler != SIG_IGN;
+    if (watch)
+        sigaction (SIGINT, &note, NULL);
+    pid_t got;
+    while ((got = waitpid (pid, status, 0)) < 0 && errno == EINTR)
+        ;
+    int error = errno;
+    if (watch)
+        sigaction (SIGINT, &before, NULL);
+    if (bos_interrupted && got > 0
+        && ((WIFSIGNALED (*status) && WTERMSIG (*status) == SIGINT) || signal_is_trapped (SIGINT)))
+        raise (SIGINT);
+    errno = error;
+    return got;
 }
 
 #endif

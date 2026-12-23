@@ -509,7 +509,7 @@ bpl_spawn (const bpl_request *selected, int nselected, char **argv, int verbose)
       _exit (saved == ENOENT ? 127 : 126);
     }
 
-  while (waitpid (child, &status, 0) < 0)
+  while (bos_wait_program (child, &status) < 0)
     {
       if (errno == EINTR)
         continue;

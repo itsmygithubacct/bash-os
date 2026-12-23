@@ -256,6 +256,103 @@ def other_places(shell):
     return None if prompt_back(shell) else '"builtin nice" keeps the terminal'
 
 
+@with_shell
+def variables(shell):
+    """What stores its result in a variable stays in the shell."""
+    folder = Path(shell.dir.name)
+    (folder / 'v').write_text('a:b\n')
+    for command in ('mktemp -v n', 'mktemp -uvn', 'mktemp -quvn', 'builtin mktemp -uv n', 'stat -LA n v',
+                    'builtin stat -A n v', 'realpath -qa n v', 'realpath v -a n', 'realpath -m /x -a n',
+                    'jq -n 1 -V n', 'tput query cols -V n', 'cut -d: -f1 -a n v', 'ssh known-hosts verify nohost -V n'):
+        out = shell.answer(f'unset n; HOME=$PWD {command} > /dev/null; echo "got=${{#n[@]}}"')
+        if out is None or not re.search(r'got=[1-9]', out):
+            return f'{command!r}: {out!r}'
+    return None
+
+
+@with_shell
+def subshell(shell):
+    """^C ends a command in a subshell, and the subshell, without a message."""
+    for command in ('(cat fifo; echo on)', '(cp fifo c; echo on)', 'x=$(sort fifo)'):
+        shell.answer()
+        shell.keys(command + '\n')
+        time.sleep(0.5)
+        shell.keys('\x03')
+        out = shell.answer('echo "st=$?"')
+        if out is None:
+            out = shell.answer('echo "st=$?"')
+        if out is None or 'Interrupted' in out or re.search(r'^on', out, re.M):
+            return f'{command!r}: {out!r}'
+    return None
+
+
+@with_shell
+def unfinished(shell):
+    """A temporary file goes when ^C ends the command that writes it."""
+    folder = Path(shell.dir.name)
+    (folder / 'big').write_bytes(os.urandom(1 << 20) * 48)
+    (folder / 'editor').write_text('#!/bin/sh\nexec sleep 60\n')
+    (folder / 'editor').chmod(0o755)
+    (folder / 'tmp').mkdir()
+    def names():
+        return {str(p.relative_to(folder)) for p in folder.rglob('*')}
+    before = names()
+    for command in ('gzip -9 -k big', 'bzip2 -k big', 'xz -k big', 'zstd -19 -q -k big',
+                    "sed -i 's/\\(.*\\)x\\(.*\\)y/a/' big",
+                    'TMPDIR=$PWD/tmp VISUAL=$PWD/editor crontab -e'):
+        shell.answer()
+        shell.keys(command + '\n')
+        end = time.monotonic() + 8
+        while names() == before and time.monotonic() < end:
+            time.sleep(0.01)
+        shell.keys('\x03')
+        if not idle(shell):
+            return f'{command!r} keeps the terminal'
+        if names() != before:
+            return f'{command!r} leaves {sorted(names() - before)}'
+    return None
+
+
+def cooperation():
+    """^C in a script: a program that handles it goes on, and so does the script."""
+    program = 'bash -c "trap \'echo caught; exit 7\' INT; echo ready; read -t 20 < fifo; exit 3"'
+    for wrapper in ('env', 'nice', 'nohup', 'stdbuf -oL', 'taskset -c 0', 'ionice -c 3', 'chrt -b 0',
+                    'prlimit --nofile=64', 'setpriv --nnp'):
+        for trap, line, want in (('', program, r'caught\s+after 7'),
+                                 ("trap 'echo mine' INT; ", program, r'caught\s+mine\s+after 7'),
+                                 ('', 'sh -c "echo ready; exec sleep 20"', None)):
+            with tempfile.TemporaryDirectory(prefix='stop-key-') as d:
+                os.mkfifo(d + '/fifo')
+                keep = os.open(d + '/fifo', os.O_RDWR)
+                pid, fd = pty.fork()
+                if not pid:
+                    os.chdir(d)
+                    os.execve(BASH, ['bash', '-c', f'{trap}{wrapper} {line} | (trap "" INT; exec cat); echo "after ${{PIPESTATUS[0]}}"'
+                                     if wrapper == 'nohup' else f'{trap}{wrapper} {line}; echo "after $?"'], ENV)
+                out, end, sent = '', time.monotonic() + 15, False
+                while time.monotonic() < end:
+                    if select.select([fd], [], [], 0.05)[0]:
+                        try:
+                            out += os.read(fd, 4096).decode('latin1')
+                        except OSError:
+                            break
+                    if not sent and 'ready' in out:
+                        time.sleep(0.05)
+                        os.write(fd, b'\x03')
+                        sent = True
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                status = os.waitpid(pid, 0)[1]
+                os.close(fd)
+                os.close(keep)
+                if wrapper == 'nohup' and (trap or not want):
+                    continue
+                if want and not re.search(want, out) or not want and (
+                        'after' in out or not os.WIFSIGNALED(status) or os.WTERMSIG(status) != signal.SIGINT):
+                    return f'{trap}{wrapper} {line}: {out!r} {status}'
+    return None
+
+
 def script():
     """No job control in a script: one process group for all."""
     with tempfile.TemporaryDirectory(prefix='stop-key-') as d:
@@ -273,7 +370,9 @@ def main():
     tests = [('^Z: ' + c, stop, (c,)) for c in BLOCK]
     tests += [('bg', background, ()), ('terminal modes', modes, ()), ('^C', interrupt, ()), ('pipeline', pipeline, ()),
               ('set +m', no_job_control, ()),
-              ('other places', other_places, ()), ('script', script, ())]
+              ('other places', other_places, ()), ('script', script, ()),
+              ('variables', variables, ()), ('^C in a subshell', subshell, ()),
+              ('unfinished files', unfinished, ()), ('^C in a script', cooperation, ())]
     failed = 0
     with ThreadPoolExecutor(8) as pool:
         for (name, _, _), result in zip(tests, pool.map(lambda t: t[1](*t[2]), tests)):

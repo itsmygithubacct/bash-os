@@ -528,7 +528,7 @@ cr_launch (const char *root, int skip, const char *spec, const char *groups,
                  quoted ? quoted : argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
     }
-    while (waitpid (pid, &status, 0) < 0)
+    while (bos_wait_program (pid, &status) < 0)
     {
         if (errno == EINTR)
             continue;

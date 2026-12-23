@@ -1375,6 +1375,8 @@ bf_exec_once (bf_expr *e, const char *path)
         int status = 0;
         pid_t w;
         while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
+        if (w == pid && WIFSIGNALED (status))
+            fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
         rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
     } else {
         builtin_error ("fork: %s", strerror (errno));
@@ -1463,6 +1465,8 @@ bf_exec_once_in_dir (bf_expr *e, int fd, const char *dir, const char *arg_path)
         int status = 0;
         pid_t w;
         while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
+        if (w == pid && WIFSIGNALED (status))
+            fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
         rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
     } else {
         builtin_error ("fork: %s", strerror (errno));
@@ -1526,6 +1530,8 @@ bf_exec_flush (bf_expr *e, int dir_fd)
         int status = 0;
         pid_t w;
         while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
+        if (w == pid && WIFSIGNALED (status))
+            fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
         rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
     } else {
         builtin_error ("fork: %s", strerror (errno));

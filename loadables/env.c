@@ -36,6 +36,7 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "child-wait.h"
 #include "shim-prog-name.h"
 #include "gnu-quote.h"
 #include "trap.h"   /* signal_is_trapped / signal_is_hard_ignored */
@@ -1157,7 +1158,7 @@ env_builtin (WORD_LIST *list)
     bashenv_free_split (split_argv, split_argc);
     int status = 0;
     pid_t w;
-    while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) ;
+    while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR) ;
     if (w < 0) {
         int e = errno;
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);

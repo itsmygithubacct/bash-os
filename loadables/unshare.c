@@ -391,16 +391,15 @@ us_main (int argc, char **unused)
     }
     if (forked) {
         pid_t parent = getpid ();
-        signal (SIGINT, SIG_IGN);
-        signal (SIGTERM, SIG_IGN);
+        void (*interrupt) (int) = signal (SIGINT, SIG_IGN), (*end) (int) = signal (SIGTERM, SIG_IGN);
         fflush (stdout);
         pid_t pid = fork ();
         if (pid < 0)
             nr_fail ("fork failed");
         if (pid)
             nr_follow (pid);
-        signal (SIGINT, SIG_DFL);
-        signal (SIGTERM, SIG_DFL);
+        signal (SIGINT, interrupt);
+        signal (SIGTERM, end);
         /* In a new PID namespace the parent has no number. */
         prctl (PR_SET_PDEATHSIG, dying);
         if (dying && !(flags & CLONE_NEWPID) && getppid () != parent)

@@ -427,7 +427,7 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
 
   int status = 0;
   pid_t w;
-  while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR) ;
+  while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR) ;
   bos_child_wait_end (&child_wait);
   if (w < 0)
     {

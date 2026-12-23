@@ -1,0 +1,22 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -5293,9 +5293,19 @@
+ 	}
+       else
+ 	{
++	  /* A utility in a subshell at a prompt, "(cat FIFO)": ^C ends both, as
++	     it ends the program and the subshell that waits for it. The
++	     handler of the shell would only interrupt a system call. */
++	  int bashos_ends = builtin && interactive_shell && subshell_environment &&
++	    bashos_standalone_command (this_command_name) &&
++	    STREQ (this_command_name, "less") == 0 && signal_is_trapped (SIGINT) == 0 &&
++	    signal_is_ignored (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0;
++	  SigHandler *bashos_int = bashos_ends ? set_signal_handler (SIGINT, SIG_DFL) : SIG_DFL;
+ 	  result = execute_builtin_or_function
+ 	    (words, builtin, func, simple_command->redirects, fds_to_close,
+ 	     cmdflags);
++	  if (bashos_ends)
++	    set_signal_handler (SIGINT, bashos_int);
+ 	  if (builtin)
+ 	    {
+ 	      if (result > EX_SHERRBASE)

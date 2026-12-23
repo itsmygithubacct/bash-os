@@ -436,7 +436,7 @@ patch -p0 -s < "$HERE/patches/sh-script-lines.patch" >>"$LOG" 2>&1 \
   || die "sh-script-lines.patch did not apply (see $LOG)"
 # Shell compatibility fixes apply after the startup and dash-mode patches.
 for fix in hash-utilities sh-input-and-errors sh-background-input sh-assignment-trace \
-           utility-signal-context utility-exported-locale; do
+           utility-signal-context utility-exported-locale subshell-utility-interrupt; do
   patch -p0 -s < "$HERE/patches/$fix.patch" >>"$LOG" 2>&1 \
     || die "$fix.patch did not apply (see $LOG)"
 done

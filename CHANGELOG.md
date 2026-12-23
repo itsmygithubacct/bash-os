@@ -212,7 +212,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `fold -c` and file operands of `col` are refused.
 - `find` refuses `-exec ... {} +` with more than one `{}` or with other text beside it. `dd` refuses conflicting conversions, and `diff` two different `-S` names.
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
-- `ip netns a NAME` and `ad` left the shell in the new network namespace, and the lines after `netns add` in a batch ran there. The namespace is now made in a process of its own. `^C` ends `ip route restore`, `route showdump` and `rule restore` while they wait for their input, input that is no dump is refused after its first four bytes, and `link add` with `link-netns` and `netns` cannot run the rest of a script twice when it lacks files or memory.
 - `rsync -K` and `--no-implied-dirs` follow links in the destination only when they stay inside it, as in rsync 3.5.0. Before, files outside could be overwritten and, with `--delete`, removed; with `-p` the folder behind the link got other rights.
 - `rsync -m --delete` keeps the empty folders that Debian's rsync keeps when a source is named twice. `--existing`, `--ignore-existing` and `--max-delete` agree with Debian where a file is in the place of a folder and when a source is missing.
 - `tar` keeps a long link target that is stored before a long name, so such hard and symbolic links extract.
@@ -248,6 +247,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `iconv -o FILE` keeps the old text of FILE when an input cannot be opened.
 - `nano` no longer replaces a write-protected file, a device or a fifo when it saves; it saves a writable file in a read-only folder, keeps group and access lists, and follows the umask. A file with several names gets its old text back when the save fails.
 - `gzip`, `bzip2`, `xz`, `zstd`, `patch`, `sed -i` and `crontab -e` remove their unfinished file when INT (`^C`), TERM or HUP ends them. `^C` pressed in the editor of `crontab -e` and `git commit` is for the editor alone.
+- `^C` in a script is for the program that `env`, `nice`, `nohup`, `stdbuf`, `taskset`, `chrt`, `ionice`, `prlimit`, `chroot`, `setsid -w` and the like run: when it handles the signal and goes on, so does the script. `unshare -f` leaves an ignored `INT` or `TERM` ignored. `find -exec` tells when a signal ended the program.
+- `mktemp -uv NAME`, `stat -LA NAME`, `realpath FILE -a NAME` and the older words of `ssh` keep storing their result in a variable of the shell at a prompt, and `^C` in a subshell, `(cat FIFO)`, writes no "Interrupted system call".
+- `xz`, `gzip`, `bzip2`, `zstd`, `sed -i` and `crontab -e` take their unfinished file away when `^C` or a signal ends them. `^C` pressed in the editor of `crontab -e` and `git commit` is for the editor alone.
 - `git cherry-pick` and `git revert` of several commits, and other commands that
   write the index more than once, no longer hide a file that was edited and not
   staged: `git status` called it unchanged and `git commit -a` left it out.

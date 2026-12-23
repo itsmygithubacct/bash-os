@@ -8,7 +8,7 @@
  #include "bashansi.h"
  #include "bashintl.h"
  
-@@ -4590,6 +4591,50 @@
+@@ -4590,6 +4591,66 @@
  /* The meaty part of all the executions.  We have to start hacking the
     real execution of commands here.  Fork a process, set things up,
     execute the command. */
@@ -26,40 +26,56 @@
 +}
 +
 +/* The few utilities that can also store their result in a shell variable
-+   (mktemp -v, cut -a, jq -V, ...) must then run in the shell. */
++   (mktemp -v, cut -a, jq -V, ...) must then run in the shell. The letter may
++   stand anywhere in a word of options, and behind the operands. Being wrong
++   here costs no more than a process of its own. */
 +static int
 +bashos_sets_variable (WORD_LIST *words)
 +{
-+  static const char *const names[] = { "mktemp", "cut", "jq", "tput", "stat", NULL };
++  static const struct { const char *name, *letters; } named[] = {
++    { "mktemp", "v" }, { "cut", "a" }, { "jq", "V" }, { "tput", "V" },
++    { "stat", "A" }, { "realpath", "a" }, { NULL, NULL }
++  };
++  /* The older form of ssh keeps its connections in the shell, too. */
++  static const char *const verbs[] = {
++    "connect", "exec", "shell", "sftp", "forward", "close", "master",
++    "known-hosts", "keyscan", NULL
++  };
 +  const char *n = words->word->word;
 +  int i;
 +
++  if (STREQ (n, "builtin") && words->next)
++    {
++      words = words->next;
++      n = words->word->word;
++    }
 +  if (STREQN (n, "bash", 4) && n[4])
 +    n += 4;
 +  if (STREQ (n, "sv") || STREQ (n, "locale"))
 +    return 1;
-+  if (STREQ (n, "ssh"))		/* ssh connect -h VAR */
-+    return words->next && STREQ (words->next->word->word, "connect");
-+  if (STREQ (n, "realpath"))	/* -a VAR, also as in -qa */
++  if (STREQ (n, "ssh"))
 +    {
-+      while ((words = words->next) && words->word->word[0] == '-')
-+	if (words->word->word[1] != '-' && strchr (words->word->word, 'a'))
++      for (i = 0; words->next && verbs[i]; i++)
++	if (STREQ (words->next->word->word, verbs[i]))
 +	  return 1;
 +      return 0;
 +    }
-+  for (i = 0; names[i] && STREQ (n, names[i]) == 0; i++)
++  for (i = 0; named[i].name && STREQ (n, named[i].name) == 0; i++)
 +    ;
-+  if (names[i])
++  if (named[i].name)
 +    for (words = words->next; words; words = words->next)
-+      if (words->word->word[0] == '-' && words->word->word[1] && strchr ("vVaA", words->word->word[1]))
-+	return 1;
++      {
++	n = words->word->word;
++	if (n[0] == '-' && n[1] != '-' && strpbrk (n, named[i].letters))
++	  return 1;
++      }
 +  return 0;
 +}
 +
  static int
  execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, int async, struct fd_bitmap *fds_to_close)
  {
-@@ -5013,6 +5058,7 @@
+@@ -5013,6 +5074,7 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -67,7 +83,7 @@
  #if defined (JOB_CONTROL)
        /* Let a terminal stop the blocking utilities independently of its
           interactive shell. Resolve functions and expand arguments first. */
-@@ -5025,7 +5071,6 @@
+@@ -5025,7 +5087,6 @@
          "strings", "comm", "join", "shuf", "column", "iconv", "jq", "xargs",
          "split", "csplit", "seq", "timeout", NULL };
        const char *bashos_util = NULL;
@@ -75,7 +91,7 @@
        int bashos_ps = 0;
        if (builtin && this_command_name)
          {
-@@ -5070,6 +5115,23 @@
+@@ -5070,6 +5131,23 @@
            set_signal_handler (SIGTTOU, SIG_DFL);
          }
  #endif

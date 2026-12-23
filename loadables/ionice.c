@@ -315,7 +315,7 @@ ionice_builtin (WORD_LIST *list)
     }
     bos_getopt_free (&g);
     int wst = 0, status = EXECUTION_SUCCESS; pid_t w;
-    while ((w = waitpid (pid, &wst, 0)) < 0 && errno == EINTR) ;
+    while ((w = bos_wait_program (pid, &wst)) < 0 && errno == EINTR) ;
     bos_child_wait_end (&child_wait);
     if (w < 0) { builtin_error ("waitpid: %s", strerror (errno)); return EXECUTION_FAILURE; }
     if (WIFEXITED (wst)) status = WEXITSTATUS (wst);

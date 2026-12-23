@@ -294,7 +294,7 @@ rc_launch (const struct rc *o, const char *context, char **argv)
     free (built);
     {
         pid_t got;
-        while ((got = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+        while ((got = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
             ;
         if (got < 0)
         {

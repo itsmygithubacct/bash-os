@@ -668,7 +668,7 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
   free (argv);
   int status = 0;
   pid_t w;
-  while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+  while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
     ;
   if (w < 0)
     {

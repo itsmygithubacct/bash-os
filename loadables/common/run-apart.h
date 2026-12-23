@@ -12,15 +12,6 @@
 #include "child-wait.h"
 #include "command-run.h"
 
-static volatile sig_atomic_t bos_interrupted;
-
-static void
-bos_note_interrupt (int signal)
-{
-    (void) signal;
-    bos_interrupted = 1;
-}
-
 /* Run MAIN in a process of its own, which ends with the shell. When the
    builtin already has a process for itself, that one is used. */
 static int
@@ -63,22 +54,12 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
         _exit (0);
     }
     int status = 1 << 8;
-    /* ^C is for the child, which may go on after it. When it ends the child,
-       this shell gets the signal too, as after any other command. A SIGINT
-       that only the child got does not count as that. */
-    struct sigaction note = { .sa_handler = bos_note_interrupt }, before;
-    bos_interrupted = 0;
-    sigaction (SIGINT, &note, &before);
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
     else
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
-            ;
-    sigaction (SIGINT, &before, NULL);
+        bos_wait_program (pid, &status);
     bos_child_wait_end (&guard);
     free (argv);
-    if (bos_interrupted && pid > 0 && WIFSIGNALED (status) && WTERMSIG (status) == SIGINT)
-        raise (SIGINT);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
 }
 #endif

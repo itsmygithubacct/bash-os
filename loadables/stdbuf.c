@@ -410,7 +410,7 @@ stdbuf_builtin (WORD_LIST *list)
     status = 0;
     {
         int wrc;
-        while ((wrc = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+        while ((wrc = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
             ;
         bos_child_wait_end (&child_wait);
         if (wrc < 0) {
