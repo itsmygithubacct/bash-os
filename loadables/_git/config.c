@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
+#include <limits.h>
 #include <ctype.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -277,6 +279,32 @@ bgit_config_read_at (bgit_config *cfg, const char *path, int level, int depth)
     return rc;
 }
 
+int
+bgit_config_system_file (char *out, size_t outsz)
+{
+    const char *env = getenv ("GIT_CONFIG_SYSTEM");
+    return snprintf (out, outsz, "%s", env ? env : "/etc/gitconfig") < (int) outsz ? 0 : -1;
+}
+
+int
+bgit_config_no_system (void)
+{
+    const char *value = getenv ("GIT_CONFIG_NOSYSTEM");
+    if (!value || !*value || !strcasecmp (value, "false") || !strcasecmp (value, "no") ||
+        !strcasecmp (value, "off"))
+        return 0;
+    if (!strcasecmp (value, "true") || !strcasecmp (value, "yes") || !strcasecmp (value, "on"))
+        return 1;
+    char *end = NULL;
+    errno = 0;
+    long number = strtol (value, &end, 0);
+    if (end == value || errno) return -1;
+    if (*end && (end[1] || !strchr ("kKmMgG", *end))) return -1;
+    long most = INT_MAX;                        /* with the letter counted in */
+    if (*end) most >>= strchr ("kK", *end) ? 10 : strchr ("mM", *end) ? 20 : 30;
+    return number < -most || number > most ? -1 : number != 0;
+}
+
 /* The user's other file, which ~/.gitconfig goes before. */
 static int
 bgit_config_xdg_file (char *out, size_t outsz)
@@ -432,9 +460,9 @@ bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                   const char *const *overrides, size_t n_overrides)
 {
     memset (cfg, 0, sizeof *cfg);
-    if (!getenv ("GIT_CONFIG_NOSYSTEM"))
-        bgit_config_read_file (cfg, "/etc/gitconfig", 0);
     char path[4096];
+    if (bgit_config_no_system () != 1 && bgit_config_system_file (path, sizeof path) == 0)
+        bgit_config_read_file (cfg, path, 0);
     char other[4096] = "";
     if (!getenv ("GIT_CONFIG_GLOBAL") && bgit_config_xdg_file (other, sizeof other) == 0)
         bgit_config_read_file (cfg, other, 1);

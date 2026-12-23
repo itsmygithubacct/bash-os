@@ -14,6 +14,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git submodule` gives the settings of `git -c` to the commands it runs, and tries a clone a second time.
 - **Where the user has both `~/.gitconfig` and `~/.config/git/config`, the first decides, as in Git.** It was the other way round, so
   that commits could get the name and address of the second. `git config --global` reads the file it writes, and no longer both.
+- **`git config --system NAME VALUE` writes into the system's file**, and no longer into that of the repository. `GIT_CONFIG_SYSTEM`
+  names another one, and `GIT_CONFIG_NOSYSTEM` is a yes or no: with `0` or `false` the file is read.
 
 ### Fixes
 

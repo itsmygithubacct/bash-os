@@ -1455,6 +1455,16 @@
       "expected_status": 0,
       "stdout": "home\n= 0\nother\nhome\n= 0\na.v=home\n= 0\n= 1\nxdg\nhome\n= 0\n= 1\nerror: could not write config file : Not a directory\n= 4\n= 0\n= 0\n[a]\n\tv = other\n\tn = 2\n.config\n= 0\n[a]\n\tn = 1\nfatal: unable to read config file 'H/.gitconfig': No such file or directory\n= 128\n= 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-config-system",
+      "kind": "contract",
+      "purpose": "GIT_CONFIG_SYSTEM names the system settings, GIT_CONFIG_NOSYSTEM is a yes or no, and git config --system reads and writes that file, not that of the repository",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_SYSTEM=$PWD/sys; set +e; set +o pipefail\nr () { \"$@\" 2>&1 | sed \"s,$HOME,H,g\"; echo \"= ${PIPESTATUS[0]}\"; }\nprintf '[a]\\n\\tb = sys\\n' > sys; printf '[a]\\n\\tb = own\\n' > .gitconfig; git init -q r; cd r\nfor v in 1 0 no '' maybe; do echo \"[$v]\"; GIT_CONFIG_NOSYSTEM=$v r git config --get-all a.b; done\nGIT_CONFIG_NOSYSTEM=1 r git config --system a.b\nr git config --system x.y 1; cat ../sys; r git config --local x.y; r git config --system --unset x.y; r git config --system -l\nGIT_CONFIG_SYSTEM= r git config --get-all a.b; GIT_CONFIG_SYSTEM=$HOME/none r git config --system -l\ngit config --global --system a.b 2>&1 | head -n 1\n",
+      "expected_status": 0,
+      "stdout": "[1]\nown\n= 0\n[0]\nsys\nown\n= 0\n[no]\nsys\nown\n= 0\n[]\nsys\nown\n= 0\n[maybe]\nfatal: bad boolean environment value 'maybe' for 'GIT_CONFIG_NOSYSTEM'\n= 128\nsys\n= 0\n= 0\n[a]\n\tb = sys\n[x]\n\ty = 1\n= 1\n= 0\na.b=sys\n= 0\nown\n= 0\nfatal: unable to read config file 'H/none': No such file or directory\n= 128\nerror: only one config file at a time\n",
+      "stderr": "empty"
     }
   ]
 }

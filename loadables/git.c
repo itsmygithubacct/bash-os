@@ -32698,6 +32698,11 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     }
     if (list + get + get_all + unset + add + get_regexp + remove_section > 1)
         return git_usage (usage);
+    if (global + local + system_scope + !!file > 1) {
+        fflush (stdout);
+        fprintf (stderr, "error: only one config file at a time\n");
+        return git_usage (usage);
+    }
     if (!list && !positional[0]) return git_usage (usage);
 
     bgit_repo repo;
@@ -32718,14 +32723,15 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         file = bgit_env ("GIT_CONFIG", held_file, sizeof held_file);
     int loaded;
     char own_file[4096];
-    if (!file && global) {
+    if (!file && (global || system_scope)) {
         /* The one file that would be written, not all that apply. */
-        if (bgit_config_global_file (own_file, sizeof own_file) < 0) {
+        if ((global ? bgit_config_global_file (own_file, sizeof own_file)
+                    : bgit_config_system_file (own_file, sizeof own_file)) < 0) {
             if (have_repo) bgit_repo_release (&repo);
             return git_fatal ("$HOME not set");
         }
         memset (&cfg, 0, sizeof cfg);
-        loaded = bgit_config_read_file (&cfg, own_file, 1);
+        loaded = bgit_config_read_file (&cfg, own_file, global);
         if (loaded > 0 && list) {
             if (have_repo) bgit_repo_release (&repo);
             return git_fatal ("unable to read config file '%s': %s", own_file, strerror (ENOENT));
@@ -32745,9 +32751,9 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         if (have_repo) bgit_repo_release (&repo);
         return git_fatal ("cannot read configuration");
     }
-    /* --system and --local each keep to the file they name. */
-    if (!file && (system_scope || local)) {
-        int only = system_scope ? 0 : 2;
+    /* --local keeps to the repository's. */
+    if (!file && local) {
+        int only = 2;
         size_t kept = 0;
         for (size_t i = 0; i < cfg.n; i++)
             if (cfg.entries[i].level == only) {
@@ -32780,7 +32786,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         char path[4096];
         if (file) {
             snprintf (path, sizeof path, "%s", file);
-        } else if (global) {
+        } else if (global || system_scope) {
             snprintf (path, sizeof path, "%s", own_file);
             if (!*path) {
                 fflush (stdout);
@@ -33301,6 +33307,11 @@ git_run (WORD_LIST *list)
 {
     struct git_alias alias = { 0 };
     git_given_settings ();
+    if (bgit_config_no_system () < 0) {
+        const char *value = getenv ("GIT_CONFIG_NOSYSTEM");
+        return git_fatal ("bad boolean environment value '%s' for 'GIT_CONFIG_NOSYSTEM'",
+                          value ? value : "");
+    }
 again:
     /* Global options come before the command, as in git. */
     while (list) {

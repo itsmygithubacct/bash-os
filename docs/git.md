@@ -464,8 +464,8 @@ the top of the working tree with `GIT_PREFIX` saying where it was called. An
 alias cannot replace a command of git. Similar names are not suggested when
 nothing is found.
 
-Configuration is read in git's order — the system file unless
-`GIT_CONFIG_NOSYSTEM`, then `GIT_CONFIG_GLOBAL` or `~/.config/git/config` and
+Configuration is read in git's order — `GIT_CONFIG_SYSTEM` or
+`/etc/gitconfig` unless `GIT_CONFIG_NOSYSTEM` says yes, then `GIT_CONFIG_GLOBAL` or `~/.config/git/config` and
 `~/.gitconfig`, then the repository's, then `GIT_CONFIG_COUNT` and
 `GIT_CONFIG_PARAMETERS`, then `-c` — with git's
 syntax: subsections, a valueless key meaning true, comments, continued
