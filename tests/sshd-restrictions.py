@@ -93,7 +93,8 @@ ORDER = [
     (f'{YES}Match User "{me}\n{NO}', 'x'), ('Include LOOP\n', 'x'), (f'Include NONE*\n{NO}', '--'), (f'Include MATCH\n{YES}', '--'),
 ]
 # These OpenSSH takes, and bash-os does not: aloud, not in silence
-LOUD = [f'{YES}Match Address localhost\n{NO}', f'{YES}Match Group *\n{NO}', f'{YES}#{"x" * 1500}\n']
+LOUD = [f'{YES}Match Address localhost\n{NO}', f'{YES}Match Group *\n{NO}', f'{YES}#{"x" * 1500}\n',
+        f'{YES}AcceptEnv {"X" * 64}\n', f'{YES}Banner /{"x" * 600}\n']
 
 checks = 0
 
@@ -226,6 +227,16 @@ with tempfile.TemporaryDirectory(prefix='sshd-restrict-',
         stop(server)
         check(f'denied ({want}).' in said, config, said, want)
 
+    # The end of a long list counts as its beginning does
+    for number, (word, option, last, names) in enumerate((
+            ('MACs', '-m', 'hmac-sha2-256', 'hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com'),
+            ('Ciphers', '-c', 'aes128-ctr', 'aes128-gcm@openssh.com,chacha20-poly1305@openssh.com'))):
+        for config, want in ((f'{word} -{",".join([names] * 6)},{last}\n', 255), ('', 0)):
+            server = serve(2405+number, config, keys_file(2405+number, public))
+            got = ssh(2405+number, V4, 'true', options=('-c', 'aes128-ctr', option, last))
+            stop(server)
+            check(got.returncode == want, config, got)
+
     # One Subsystem of a name, the first
     server = serve(2410, 'Subsystem who /bin/echo first\nSubsystem who /bin/echo second\n', keys_file(2410, public))
     check(ssh(2410, V4, 'who', options=('-s',)).stdout == 'first\n', 'Subsystem')
@@ -293,6 +304,11 @@ with tempfile.TemporaryDirectory(prefix='sshd-restrict-',
         reload(2412, server, 'AuthorizedKeysFile none\n', 'reloaded')
         shutil.copy(tmp/'id.pub', tmp/'none')
         check(ssh(2412, V4, 'true').returncode == 255, 'AuthorizedKeysFile none')
+        stop(server)
+
+        # Of nine host keys the last is left out, with a word
+        server = serve(2415, f'HostKey {tmp}/host\n'*8 + f'HostKey {tmp}/ninth\n', keys_file(2415, public))
+        check(server and 'ninth is not used' in (tmp/'log2415').read_text(), 'nine host keys')
         stop(server)
 
         # The command line goes before the file, now and after a reload

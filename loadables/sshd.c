@@ -818,15 +818,16 @@ static int  g_n_sessenv = 0;
    = unset (use libssh defaults). Applied at bind setup (ciphers/macs/kex) and
    per accepted session (rekey). Unknown/disallowed names → fail-closed (the run
    refuses to start). */
-static char g_ssh_ciphers[256];
-static char g_ssh_macs[256];
-static char g_ssh_kex[256];
+static char g_ssh_ciphers[1024];
+static char g_ssh_macs[1024];
+static char g_ssh_kex[1024];
 static uint64_t g_ssh_rekey_data = 0;   /* bytes; 0 = unset */
 
 /* F06 item 2: multiple HostKey directives (rotation / algorithm choice).
    libssh keeps one host key per algorithm; each is applied at bind. */
 #define BSSHD_MAX_HOSTKEYS 8
-static char g_hostkeys[BSSHD_MAX_HOSTKEYS][256];
+/* As many again for the command line. */
+static char g_hostkeys[2 * BSSHD_MAX_HOSTKEYS][1024];
 static int  g_n_hostkeys = 0;
 
 /* sshd_config security directives and their defaults. */
@@ -4338,6 +4339,12 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       while (which < singles && strcasecmp (keyw, bsshd_single[which])) which++;
       if (p[strspn (p, " \t")] && strcasecmp (keyw, "Include"))
         builtin_warning ("run: config %s:%d: only the first value of %s is used", path, lineno, keyw);
+      /* Cut short, a value would say something else. The lists of algorithms
+         have room for all that fits into a line. */
+      if (strlen (value) >= (!strcasecmp (keyw, "AcceptEnv") ? sizeof g_acceptenv[0]
+                             : !strcasecmp (keyw, "Banner") ? sizeof g_banner_path
+                             : sizeof g_hostkeys[0]))
+        { builtin_error ("run: config %s:%d: the value of %s is too long", path, lineno, keyw); fclose (f); return -1; }
       if (which < singles)
         {
           if (*seen & 1u << which) continue;
@@ -4352,8 +4359,13 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
         {
           /* Accumulate for rotation/multi-algorithm; *key tracks the last for
              the -k-less resolve + lazy-gen path. */
-          if (g_n_hostkeys < BSSHD_MAX_HOSTKEYS)
-            snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", value);
+          if (g_n_hostkeys == BSSHD_MAX_HOSTKEYS)
+            {
+              builtin_warning ("run: config %s:%d: %s is not used, only the first %d host keys are",
+                               path, lineno, value, BSSHD_MAX_HOSTKEYS);
+              continue;
+            }
+          snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", value);
           *key = strdup (value); if (key_explicit) *key_explicit = 1;
         }
       else if (!strcasecmp (keyw, "AuthorizedKeysFile"))
@@ -4495,7 +4507,10 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
              several files. */
           if (depth >= BSSHD_INCLUDE_MAX_DEPTH)
             { builtin_error ("run: config %s:%d: Include goes too deep", path, lineno); fclose (f); return -1; }
-          char dbuf[768]; snprintf (dbuf, sizeof dbuf, "%s", path);
+          char dbuf[768];
+          if (strlen (path) >= sizeof dbuf)
+            { builtin_error ("run: config %s:%d: the path of this file is too long", path, lineno); fclose (f); return -1; }
+          snprintf (dbuf, sizeof dbuf, "%s", path);
           char *d = strrchr (dbuf, '/'); if (d) *d = '\0'; else snprintf (dbuf, sizeof dbuf, ".");
           int got;
           do
@@ -4604,14 +4619,12 @@ bsshd_read_settings (const char *config_path, const char *default_key,
       builtin_error ("run: config %s: at least one auth method must remain enabled", config_path);
       bad = 1;
     }
-  /* Of two host keys of one kind the last is used. */
-  if (!bad && g_n_hostkeys + g_cli.n_keys > BSSHD_MAX_HOSTKEYS)
-    { builtin_error ("run: more than %d host keys", BSSHD_MAX_HOSTKEYS); bad = 1; }
   if (bad)
     {
       bsshd_config_keep (BSSHD_IN_FORCE, 1);
       return -1;
     }
+  /* Of two host keys of one kind the last is used. */
   for (int i = 0; i < g_cli.n_keys; i++)
     {
       new_key = g_cli.keys[i];
@@ -4689,7 +4702,9 @@ static int run (WORD_LIST *args)
              lines do, so one server can offer Ed25519, ECDSA and RSA. */
           if (g_cli.n_keys == BSSHD_MAX_HOSTKEYS)
             { builtin_error ("run: more than %d host keys", BSSHD_MAX_HOSTKEYS); return EX_USAGE; }
-          g_cli.keys[g_cli.n_keys++] = nw (&args);
+          g_cli.keys[g_cli.n_keys] = nw (&args);
+          if (strlen (g_cli.keys[g_cli.n_keys++]) >= sizeof g_hostkeys[0])
+            { builtin_error ("run: -k: the path is too long"); return EX_USAGE; }
         }
       else if ((!strcmp (w, "-F") || !strcmp (w, "--config")) && args)
         {

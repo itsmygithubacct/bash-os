@@ -55,6 +55,8 @@ All notable changes to bash-os are recorded here. Versions follow
     reload that worked undid `--auth-method publickey`, and kept what was no longer in the file, such as
     `AllowTcpForwarding yes`. A reload now takes all of the new file or nothing, and the command line goes before the file.
     That is so at the start too: `--allow-forwarding` and `--auth-method` count whatever the file says, before or after `-F`.
+  - `Ciphers`, `MACs` and `KexAlgorithms` were cut after 255 characters, so what stood at the end of a long list with `-` in
+    front stayed allowed. They count whole now, and a value that is too long for another setting is refused.
   - `AuthorizedKeysFile none` read a file `none` in the home of the account. It means no file now.
   - Where forwarding was allowed, `ssh -R 0.0.0.0:PORT:...` opened the port to the network. It stays on loopback, on
     127.0.0.1 and ::1, unless the new `GatewayPorts yes` or `clientspecified` allows more, as with OpenSSH.
