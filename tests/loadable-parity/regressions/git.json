@@ -547,7 +547,7 @@
       "requires": [],
       "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\ngit init -q r; cd r; git config user.name n; git config user.email n@n; git commit -q --allow-empty -m 0\nfor w in 1 2 3 4; do (for i in 1 2 3 4 5; do echo $w$i > f$w$i; until git add f$w$i 2> /dev/null; do :; done; until git commit -q -m c$w$i --allow-empty 2> /dev/null; do :; done; git branch b$w$i; done) & done; wait\ngit ls-files; git log --format=%s | sort; git branch | wc -l; git status -s; ls .git | grep lock || echo no lock",
       "expected_status": 0,
-      "stdout": "f11\nf12\nf13\nf14\nf15\nf21\nf22\nf23\nf24\nf25\nf31\nf32\nf33\nf34\nf35\nf42\nf43\nf44\nf45\n0\nc11\nc12\nc13\nc14\nc15\nc21\nc22\nc23\nc24\nc25\nc31\nc32\nc33\nc34\nc35\nc41\nc42\nc43\nc44\nc45\n21\n?? f41\nno lock\n",
+      "stdout": "f11\nf12\nf13\nf14\nf15\nf21\nf22\nf23\nf24\nf25\nf31\nf32\nf33\nf34\nf35\nf41\nf42\nf43\nf44\nf45\n0\nc11\nc12\nc13\nc14\nc15\nc21\nc22\nc23\nc24\nc25\nc31\nc32\nc33\nc34\nc35\nc41\nc42\nc43\nc44\nc45\n21\nno lock\n",
       "stderr": "empty"
     },
     {
