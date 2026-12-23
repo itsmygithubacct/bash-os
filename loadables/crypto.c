@@ -2575,12 +2575,66 @@ bc_mbedtls_send (void *ctx, const unsigned char *buf, size_t len)
 {
     int fd = (int) (intptr_t) ctx;
     ssize_t n;
-    do { n = write (fd, buf, len); } while (n < 0 && errno == EINTR);
+    /* A peer that is gone is an error here, not a SIGPIPE for the shell. */
+    do { n = send (fd, buf, len, MSG_NOSIGNAL); } while (n < 0 && errno == EINTR);
+    if (n < 0 && errno == ENOTSOCK)
+        do { n = write (fd, buf, len); } while (n < 0 && errno == EINTR);
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_WRITE;
         return MBEDTLS_ERR_NET_SEND_FAILED;
     }
     return (int) n;
+}
+
+/* What "tls connect" may ask for beyond the arguments of the handshake: a
+   folder of trust anchors, a client certificate with its key, and the
+   lowest and highest version (0: the library's). */
+static struct
+{
+  const char *ca_dir, *cert, *key;
+  int min_version, max_version;
+  mbedtls_x509_crt own;
+  mbedtls_pk_context own_key;
+} bc_tls_more;
+
+/* Whether KEY belongs to CERT: a signature by the one has to hold for the
+   other (the library's own comparison knows no RSA keys). */
+static int
+bc_tls_same_pair (mbedtls_pk_context *cert, mbedtls_pk_context *key)
+{
+  unsigned char hash[32] = { 1 }, sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
+  size_t len = 0;
+  return !mbedtls_pk_sign (key, MBEDTLS_MD_SHA256, hash, sizeof hash, sig, sizeof sig, &len)
+         && !mbedtls_pk_verify (cert, MBEDTLS_MD_SHA256, hash, sizeof hash, sig, len);
+}
+
+static int
+bc_tls_key_is_encrypted (const char *path)
+{
+  char line[256];
+  int found = 0;
+  FILE *f = fopen (path, "re");
+  while (f && !found && fgets (line, sizeof line, f)) found = strstr (line, "ENCRYPTED") != NULL;
+  if (f) fclose (f);
+  return found;
+}
+
+/* Load the client certificate; -3 when that fails. */
+static int
+bc_tls_client_cert (mbedtls_ssl_config *conf)
+{
+  const char *key = bc_tls_more.key ? bc_tls_more.key : bc_tls_more.cert, *why = "";
+  if (mbedtls_x509_crt_parse_file (&bc_tls_more.own, bc_tls_more.cert) < 0)
+    {
+      builtin_error ("tls-mbedtls: could not load PEM client certificate from %s", bc_tls_more.cert);
+      return -3;
+    }
+  int rc = mbedtls_pk_parse_keyfile (&bc_tls_more.own_key, key, NULL);
+  if (rc && bc_tls_key_is_encrypted (key)) why = " (a key with a password is not supported)";
+  else if (!rc && !bc_tls_same_pair (&bc_tls_more.own.pk, &bc_tls_more.own_key)) why = " (it is not the key of the certificate)";
+  if (!rc && !*why && !mbedtls_ssl_conf_own_cert (conf, &bc_tls_more.own, &bc_tls_more.own_key)) return 0;
+  builtin_error ("tls-mbedtls: unable to set private key file: '%s' type PEM%s", key, why);
+  return -3;
 }
 
 int
@@ -2607,9 +2661,14 @@ bc_tls_handshake (int sock, const char *sni, const char *ca_path, int insecure,
       int ca_rc = mbedtls_x509_crt_parse_file (ca, ca_real);
       if (ca_rc < 0) {
           builtin_error ("tls-mbedtls: failed to parse CA bundle %s (rc=%d)", ca_real, ca_rc);
-          return -1;
+          return -4;
       }
-  } else if (!insecure) {
+  }
+  if (bc_tls_more.ca_dir && !insecure && mbedtls_x509_crt_parse_path (ca, bc_tls_more.ca_dir) < 0 && !ca_real) {
+      builtin_error ("tls-mbedtls: no certificates can be read in %s", bc_tls_more.ca_dir);
+      return -4;
+  }
+  if (!ca_real && !bc_tls_more.ca_dir && !insecure) {
       builtin_error ("tls-mbedtls: no trust anchors. Pass -c CA_PEM or rely on /etc/ssl/cert.pem.");
       return -1;
   }
@@ -2623,6 +2682,11 @@ bc_tls_handshake (int sock, const char *sni, const char *ca_path, int insecure,
   mbedtls_ssl_conf_authmode (conf,
       insecure ? MBEDTLS_SSL_VERIFY_NONE : MBEDTLS_SSL_VERIFY_REQUIRED);
   mbedtls_ssl_conf_ca_chain (conf, ca, NULL);
+  if (bc_tls_more.min_version)
+      mbedtls_ssl_conf_min_tls_version (conf, (mbedtls_ssl_protocol_version) bc_tls_more.min_version);
+  if (bc_tls_more.max_version)
+      mbedtls_ssl_conf_max_tls_version (conf, (mbedtls_ssl_protocol_version) bc_tls_more.max_version);
+  if (bc_tls_more.cert && bc_tls_client_cert (conf) < 0) return -3;
 
   int setup_rc = mbedtls_ssl_setup (ssl, conf);
   if (setup_rc != 0) {
@@ -2682,9 +2746,25 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
   int use_fd = -1;
   size_t max_request = 1024 * 1024;
 
+  const char *ca_dir = NULL, *cert = NULL, *key = NULL;
+  int min_version = 0, max_version = 0;
+
   for (WORD_LIST *p = args; p; p = p->next) {
       const char *w = p->word->word;
-      if      (strcmp (w, "-c") == 0) { if (!p->next) { builtin_error("-c needs CA_PEM"); return EX_USAGE; } p = p->next; ca_path = p->word->word; }
+      const char **file = !strcmp (w, "--ca-path") ? &ca_dir : !strcmp (w, "--cert") ? &cert
+                          : !strcmp (w, "--key") ? &key : NULL;
+      int *limit = !strcmp (w, "--min-tls") ? &min_version : !strcmp (w, "--max-tls") ? &max_version : NULL;
+      if ((file || limit) && !p->next)
+        { builtin_error ("%s needs %s", w, limit ? "1.2 or 1.3" : "a name"); return EX_USAGE; }
+      if (file) { p = p->next; *file = p->word->word; }
+      else if (limit)
+        {
+          p = p->next;
+          *limit = !strcmp (p->word->word, "1.2") ? MBEDTLS_SSL_VERSION_TLS1_2
+                   : !strcmp (p->word->word, "1.3") ? MBEDTLS_SSL_VERSION_TLS1_3 : 0;
+          if (!*limit) { builtin_error ("%s must be 1.2 or 1.3", w); return EX_USAGE; }
+        }
+      else if (strcmp (w, "-c") == 0) { if (!p->next) { builtin_error("-c needs CA_PEM"); return EX_USAGE; } p = p->next; ca_path = p->word->word; }
       else if (strcmp (w, "-s") == 0) { if (!p->next) { builtin_error("-s needs SNI"); return EX_USAGE; } p = p->next; sni = p->word->word; }
       else if (strcmp (w, "-k") == 0) insecure = 1;
       else if (strcmp (w, "--print-cipher") == 0) print_cipher = 1;
@@ -2764,11 +2844,23 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
   mbedtls_ssl_init (&ssl);
   mbedtls_ssl_config_init (&conf);
   mbedtls_x509_crt_init (&ca);
+  bc_tls_more.ca_dir = ca_dir;
+  bc_tls_more.cert = cert;
+  bc_tls_more.key = key;
+  bc_tls_more.min_version = min_version;
+  bc_tls_more.max_version = max_version;
+  mbedtls_x509_crt_init (&bc_tls_more.own);
+  mbedtls_pk_init (&bc_tls_more.own_key);
 
   int rc = EXECUTION_SUCCESS;
   int handshake_rc = bc_tls_handshake (sock, sni, ca_path, insecure, &ssl, &conf, &ca);
   if (handshake_rc < 0)
-    { rc = curl_status && handshake_rc == -2 ? 60 : EXECUTION_FAILURE; goto cleanup; }
+    {
+      /* curl's numbers for a peer, a client and a trust store in fault. */
+      rc = !curl_status ? EXECUTION_FAILURE : handshake_rc == -2 ? 60 : handshake_rc == -3 ? 58
+           : handshake_rc == -4 ? 77 : EXECUTION_FAILURE;
+      goto cleanup;
+    }
 
   if (print_cipher) {
       const char *cs = mbedtls_ssl_get_ciphersuite (&ssl);
@@ -2784,7 +2876,7 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
       if (w == MBEDTLS_ERR_SSL_WANT_READ || w == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
       if (w < 0) {
           builtin_error ("tls-mbedtls: write failed (-0x%04x)", -w);
-          rc = EXECUTION_FAILURE; goto cleanup;
+          rc = curl_status ? 56 : EXECUTION_FAILURE; goto cleanup;
       }
       off += (size_t) w;
   }
@@ -2821,6 +2913,7 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
           unsigned char buf[8192];
           int n = mbedtls_ssl_read (&ssl, buf, sizeof buf);
           if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+          if (n == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE && curl_status) { rc = 56; break; }
           if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || n <= 0) break;
           if (bc_write_all (buf, (size_t) n) < 0) { rc = EXECUTION_FAILURE; goto cleanup; }
       }
@@ -2832,6 +2925,9 @@ cleanup:
   mbedtls_ssl_free (&ssl);
   mbedtls_ssl_config_free (&conf);
   mbedtls_x509_crt_free (&ca);
+  mbedtls_x509_crt_free (&bc_tls_more.own);
+  mbedtls_pk_free (&bc_tls_more.own_key);
+  memset (&bc_tls_more, 0, sizeof bc_tls_more);
   if (sock >= 0) close (sock);
   return rc;
 }
@@ -5951,6 +6047,7 @@ char *crypto_doc[] = {
   "    x509-csr   -k SK_HEX -d DOMAIN [-d ...] [--cn CN] [--der]",
   "                 PKCS#10 CSR (ECDSA-P256 + SAN); PEM by default",
   "    tls connect HOST:PORT [-c CA_PEM] [-s SNI] [-k] [--fd FD] [--print-cipher]",
+  "        [--ca-path DIR] [--cert PEM] [--key PEM] [--min-tls 1.2|1.3] [--max-tls 1.2|1.3]",
   "        [--connect-timeout MS] [--read-timeout MS] [--max-request BYTES]",
   "        [--read-dns-frame]  read one two-byte-length-prefixed DNS response",
   "    tls connect-mbedtls HOST:PORT [...]  # explicit alias for connect",
