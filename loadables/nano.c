@@ -59,6 +59,7 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <sys/wait.h>
 #include <poll.h>
 #include <time.h>
@@ -1090,6 +1091,64 @@ bn_pt_write_fd (int fd)
     return 0;
 }
 
+static mode_t
+bn_umask (void)
+{
+    mode_t mask = umask (077);
+    umask (mask);
+    return mask;
+}
+
+/* The atomic save gives the name a new inode. It must not take the place of
+   a device or a fifo, split a file with several names, or change the owner,
+   group or access lists; and the folder has to allow it. Such files are
+   written in place, as GNU nano does. */
+static int
+bn_may_replace (const char *path, const struct stat *st)
+{
+    if (!S_ISREG (st->st_mode) || st->st_nlink > 1 || listxattr (path, NULL, 0) > 0)
+        return 0;
+    if (geteuid () != 0 && (st->st_uid != geteuid () || st->st_gid != getegid ()))
+        return 0;
+    const char *slash = strrchr (path, '/');
+    char *dir = slash ? strndup (path, slash == path ? 1 : (size_t) (slash - path)) : strdup (".");
+    int may = dir && faccessat (AT_FDCWD, dir, W_OK | X_OK, AT_EACCESS) == 0;
+    free (dir);
+    return may;
+}
+
+/* Write into the file PATH itself. When that fails, a regular file gets its
+   old text back. ST is NULL for a file that is not there yet. */
+static int
+bn_save_in_place (const char *path, const struct stat *st)
+{
+    int regular = st && S_ISREG (st->st_mode), saved = 0;
+    size_t size = regular ? (size_t) st->st_size : 0, have = 0;
+    char *old = size ? malloc (size) : NULL;
+    if (old) {
+        int in = open (path, O_RDONLY | O_CLOEXEC);
+        ssize_t r;
+        while (in >= 0 && have < size && ((r = read (in, old + have, size - have)) > 0 || (r < 0 && errno == EINTR)))
+            if (r > 0) have += (size_t) r;
+        if (in >= 0) close (in);
+    }
+    int fd = open (path, O_WRONLY | O_TRUNC | O_CLOEXEC | (st ? 0 : O_CREAT), 0666);
+    if (fd < 0) { saved = errno; free (old); errno = saved; return -1; }
+    if (bn_pt_write_fd (fd) < 0 || (fdatasync (fd) < 0 && errno != EINVAL && errno != EROFS)) {
+        saved = errno;
+        if (old && have == size && ftruncate (fd, 0) == 0) {
+            size_t off = 0;
+            ssize_t w;
+            while (off < have && ((w = pwrite (fd, old + off, have - off, (off_t) off)) > 0 || (w < 0 && errno == EINTR)))
+                if (w > 0) off += (size_t) w;
+        }
+    }
+    if (close (fd) < 0 && !saved) saved = errno;
+    free (old);
+    errno = saved;
+    return saved ? -1 : 0;
+}
+
 static int
 bn_pt_save_file (const char *path)
 {
@@ -1104,27 +1163,25 @@ bn_pt_save_file (const char *path)
     }
     struct stat st;
     int have_st = (stat (path, &st) == 0);
-    /* The atomic replace gives the name a new inode. When that would split
-       a hardlinked file, or a non-root editor could not keep the owner, or
-       the link dangles, write the existing file in place instead, keeping
-       its identity, mode and ownership as GNU nano does. */
-    if ((have_st && S_ISREG (st.st_mode)
-         && (st.st_nlink > 1 || (geteuid () != 0 && st.st_uid != geteuid ())))
-        || (!have_st && is_link)) {
-        int fd = open (path, O_WRONLY | O_TRUNC | (have_st ? 0 : O_CREAT), 0644);
-        int saved;
+    /* A file that must not be written stays, although its folder would let
+       the name go to a new file. */
+    if (have_st && faccessat (AT_FDCWD, path, W_OK, AT_EACCESS) < 0) {
+        int saved = errno;
         free (resolved);
-        if (fd < 0) return -1;
-        if (bn_pt_write_fd (fd) < 0 || fdatasync (fd) < 0) {
-            saved = errno; close (fd); errno = saved; return -1;
-        }
-        return close (fd) < 0 ? -1 : 0;
+        errno = saved;
+        return -1;
+    }
+    if ((!have_st && is_link) || (have_st && !bn_may_replace (path, &st))) {
+        int bad = bn_save_in_place (path, have_st ? &st : NULL), saved = errno;
+        free (resolved);
+        errno = saved;
+        return bad;
     }
     char tmp[4096];
     snprintf (tmp, sizeof tmp, "%s.tmpXXXXXX", path);
     int fd = mkstemp (tmp);
     if (fd < 0) { int saved = errno; free (resolved); errno = saved; return -1; }
-    fchmod (fd, have_st ? (st.st_mode & 07777) : 0644);
+    fchmod (fd, have_st ? (st.st_mode & 07777) : 0666 & ~bn_umask ());
     if (have_st && geteuid () == 0)
         (void) fchown (fd, st.st_uid, st.st_gid);
     if (bn_pt_write_fd (fd) < 0) {

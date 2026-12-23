@@ -240,6 +240,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `nano` no longer replaces a write-protected file, a device or a fifo when it saves; it saves a writable file in a read-only folder, keeps group and access lists, and follows the umask. A file with several names gets its old text back when the save fails.
 - `git cherry-pick` and `git revert` of several commits, and other commands that
   write the index more than once, no longer hide a file that was edited and not
   staged: `git status` called it unchanged and `git commit -a` left it out.
