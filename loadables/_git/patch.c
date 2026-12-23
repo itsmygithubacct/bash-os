@@ -434,7 +434,8 @@ bgit_patch_content (bgit_odb *odb, const bgit_repo *repo,
     *data = NULL;
     *len = 0;
     const char *sha = side ? entry->new_sha : entry->old_sha;
-    if (side ? entry->status == 'D'
+    /* A path that is not merged may have no file of one side. */
+    if (side ? entry->status == 'D' || (!*entry->new_sha && !options->new_from_worktree)
              : (entry->status == 'A' || !*entry->old_sha)) {
         *data = malloc (1);
         if (!*data) return -1;
