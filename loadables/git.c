@@ -2349,7 +2349,8 @@ git_index_write_lock (void *arg, const void *data, size_t len)
    file that changed in the last seconds is left out: it could change again
    within the second its stat data would then vouch for. */
 static void
-git_index_freshen (git_context *ctx, bgit_index_entry *entries, size_t n)
+git_index_freshen (git_context *ctx, bgit_index_entry *entries, size_t n,
+                   unsigned char *same)
 {
     time_t settled = time (NULL) - 2;
     unsigned char *fresh = NULL;
@@ -2369,7 +2370,12 @@ git_index_freshen (git_context *ctx, bgit_index_entry *entries, size_t n)
                     e->mtime_sec == (uint32_t) st.st_mtim.tv_sec &&
                     e->ctime_sec == (uint32_t) st.st_ctim.tv_sec &&
                     e->ino == (uint32_t) st.st_ino;
-        if (known && !bgit_index_racy (e)) continue;
+        if (known && !bgit_index_racy (e)) {
+            if (same)
+                same[i] = !bgit_worktree_beyond_link (&ctx->repo, e->path) &&
+                          bgit_worktree_matches (&ctx->odb, full, e, &st);
+            continue;
+        }
         if (st.st_mtim.tv_sec >= settled || st.st_ctim.tv_sec >= settled ||
             bgit_worktree_beyond_link (&ctx->repo, e->path) ||
             !bgit_worktree_matches (&ctx->odb, full, e, &st))
@@ -2379,6 +2385,7 @@ git_index_freshen (git_context *ctx, bgit_index_entry *entries, size_t n)
         bgit_index_entry_set_stat (e, &st);
         e->mode = mode;
         fresh[i] = 1;
+        if (same) same[i] = 1;
         n_fresh++;
     }
     const char *optional = getenv ("GIT_OPTIONAL_LOCKS");
@@ -4021,7 +4028,7 @@ git_state_load (git_context *ctx, struct git_state *state)
     if (git_index_load (ctx, &state->index, &state->n_index) < 0) return -1;
     state->cap_index = state->n_index;
     /* For a command that writes the index in any case. */
-    if (git_index_held.lock_path) git_index_freshen (ctx, state->index, state->n_index);
+    if (git_index_held.lock_path) git_index_freshen (ctx, state->index, state->n_index, NULL);
     char *symref = NULL;
     if (bgit_ref_resolve (&ctx->repo, "HEAD", state->head, &symref) == 0) {
         state->have_head = 1;
@@ -4534,7 +4541,7 @@ struct git_new_files {
 };
 
 static int
-git_new_file (void *vctx, const char *path, int is_dir, const struct stat *st)
+git_new_file (void *vctx, const char *path, int is_dir, int plain)
 {
     struct git_new_files *found = vctx;
     const struct git_stage_how *how = found->how;
@@ -4559,7 +4566,7 @@ git_new_file (void *vctx, const char *path, int is_dir, const struct stat *st)
             return 0;
         repository = 1;
     }
-    else if (held || (!S_ISREG (st->st_mode) && !S_ISLNK (st->st_mode)) ||
+    else if (held || !plain ||
              (!how->force && bgit_ignore_match (found->ignore, path, 0, &rule)))
         return 0;
     if (!git_path_named (path, how->paths, how->n_paths)) return repository;
@@ -6578,8 +6585,13 @@ git_cmd_status (git_context *ctx, WORD_LIST *args)
 
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    git_index_freshen (ctx, state.index, state.n_index);
+    unsigned char *same = calloc (state.n_index + 1, 1);
+    git_index_freshen (ctx, state.index, state.n_index, same);
+    if (same)
+        bgit_status_known = (struct bgit_status_known) { state.index, state.n_index, same };
     status = git_status_show (ctx, &state, &how, NULL);
+    memset (&bgit_status_known, 0, sizeof bgit_status_known);
+    free (same);
     git_state_release (&state);
     return status;
 }
@@ -11334,7 +11346,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         }
         bgit_index_entry *files = NULL, *working = NULL;
         size_t n_files = 0, n_working = 0;
-        git_index_freshen (ctx, state.index, state.n_index);
+        git_index_freshen (ctx, state.index, state.n_index, NULL);
         if (bgit_read_tree (&ctx->odb, tree, &files, &n_files) < 0 ||
             bgit_worktree_entries (&ctx->repo, &ctx->odb, NULL, state.index,
                                    state.n_index, &working, &n_working) < 0) {
@@ -11346,7 +11358,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         bgit_index_free_entries (files, n_files);
         bgit_index_free_entries (working, n_working);
     } else {
-        git_index_freshen (ctx, state.index, state.n_index);
+        git_index_freshen (ctx, state.index, state.n_index, NULL);
         rc = bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state.index,
                                        state.n_index, &entries, &n);
     }
