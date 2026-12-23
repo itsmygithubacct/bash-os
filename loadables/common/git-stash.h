@@ -743,7 +743,8 @@ git_stash_settle_index (git_context *ctx, struct git_state *state, const char *t
     return rc;
 }
 
-/* Bring a stash back. Returns 0 when all of it is, or a status. */
+/* Bring a stash back. Returns 0 when all of it is, or a status. With QUIET 2
+   nothing is said about conflicts either. */
 static int
 git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int index, int quiet)
 {
@@ -780,7 +781,9 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     bgit_merge_path *paths = NULL;
     size_t n = 0;
     if (status) ;
-    else if (!strcmp (base, entry->commit.tree)) printf ("Already up to date.\n");
+    else if (!strcmp (base, entry->commit.tree)) {
+        if (quiet < 2) printf ("Already up to date.\n");
+    }
     else if (marked) {
         git_stash_complain ("error: Your local changes to the following files would be "
                             "overwritten by merge:");
@@ -796,7 +799,12 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
         back = 0;
     } else if (git_merge_safe (ctx, &state, paths, n) < 0) status = 1;
     else {
-        status = git_merge_report (stdout, paths, n) != 0;
+        char *said = NULL;
+        size_t said_len = 0;
+        FILE *saying = quiet > 1 ? open_memstream (&said, &said_len) : NULL;
+        status = git_merge_report (saying ? saying : stdout, paths, n) != 0;
+        if (saying) fclose (saying);
+        free (said);
         if (git_merge_apply (ctx, &state, paths, n) < 0) {
             status = GIT_EXIT_FATAL;
             back = 0;
@@ -991,6 +999,56 @@ git_stash_store (git_context *ctx, WORD_LIST *args)
         status = 1;
     git_commit_release (&entry.commit);
     return status;
+}
+
+/* Put what has been changed away while something else runs. Returns 0, with the
+   commit it is in where there was anything, or a status. */
+static int
+git_autostash_make (git_context *ctx, struct git_state *state, char id[41])
+{
+    if (git_changed_since (ctx, state) <= 0) return 0;
+    git_index_locks = 2;
+    struct git_stash_how how = { .message = "autostash" };
+    struct git_stash_made made;
+    char shorter[41];
+    int rc = git_stash_make (ctx, state, &how, &made);
+    if (!rc) memcpy (id, made.commit, 41);
+    git_stash_made_release (&made);
+    if (rc) return rc == -2 ? 0 : git_fatal ("Cannot autostash");
+    git_abbrev (ctx, id, 7, shorter, sizeof shorter);
+    printf ("Created autostash: %s\n", shorter);
+    fflush (stdout);
+    if (git_go_to (ctx, state, state->head_tree, 2) ||
+        git_index_store (ctx, state->index, state->n_index) < 0)
+        return git_fatal ("could not reset --hard");
+    return 0;
+}
+
+/* Bring it back. What cannot be, or with APPLY 0 all of it, goes to the list of
+   stashes. */
+static void
+git_autostash_back (git_context *ctx, const char *id, int apply)
+{
+    struct git_stash_entry entry;
+    int back = 0;
+    git_index_drop ();
+    if (apply && git_stash_find (ctx, id, &entry) == 0) {
+        back = git_stash_apply (ctx, &entry, 0, 2) == 0;
+        git_commit_release (&entry.commit);
+    }
+    fflush (stdout);
+    if (back) {
+        fprintf (stderr, "Applied autostash.\n");
+        return;
+    }
+    if (bgit_ref_update (&ctx->repo, "refs/stash", id, NULL, "autostash") < 0) {
+        fprintf (stderr, "error: cannot store %s\n", id);
+        return;
+    }
+    fprintf (stderr, "%s\nYour changes are safe in the stash.\n"
+                     "You can run \"git stash pop\" or \"git stash drop\" at any time.\n",
+             apply ? "Applying autostash resulted in conflicts."
+                   : "Autostash exists; creating a new stash entry.");
 }
 
 /* The commands that work on one stash: pop, apply, drop and branch. */

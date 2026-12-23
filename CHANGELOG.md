@@ -413,6 +413,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
   other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
   `git update-index` has `--skip-worktree`, `--assume-unchanged` and their opposites.
+- `git rebase` takes `--onto`, `--keep-base`, `--root`, `--fork-point`, `--autostash`, `-f`, `--empty`, `--stat`, `-v`, `--edit-todo` and
+  `--show-current-patch`, and without an upstream it uses the one the branch follows. It and `git pull --rebase` no longer replay commits that were
+  taken out of that branch, and `git merge-base --fork-point` names the commit.
+- `git rebase` keeps commits that were empty from the start, makes no empty commit when a conflict is settled with nothing left, and `reword` and `squash`
+  no longer write broken lines into the reflog, which hid older entries from `git reflog -N`.
+- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 - `git apply` finds everything that is wrong with a patch before it changes the first file, also a file and a folder of one name. It refuses to turn a file
   into a link, takes only the modes Git has, applies the commits of submodules, renames links, puts a folder where a link was, works in a subfolder with names

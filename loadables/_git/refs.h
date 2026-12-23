@@ -94,6 +94,9 @@ int bgit_mkdir_parents (const char *path);
 int bgit_reflog_lines (const bgit_repo *repo, const char *refname,
                        char ***lines, size_t *n);
 
+/* The two ids such a line starts with, or two empty ones. */
+void bgit_reflog_ids (const char *line, char old_id[41], char new_id[41]);
+
 /* Remove entry INDEX, counting back from the newest, and join the entries
    either side so the chain of ids still reads straight — which is what
    `git stash drop` does to the stash's reflog. With the last entry gone the

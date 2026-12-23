@@ -310,6 +310,7 @@ git_pick_reset (git_context *ctx, const char *commit)
     else {
         char reflog[128];
         snprintf (reflog, sizeof reflog, "reset: moving to %s", commit);
+        git_orig_head (ctx, state.head);
         if (strcmp (commit, state.head) &&
             bgit_ref_update (&ctx->repo, state.branch ? state.branch : "HEAD", commit,
                              state.head, reflog) < 0)

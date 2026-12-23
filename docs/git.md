@@ -125,6 +125,7 @@ git mv           [-v] [-f] [-k] [-n] <source>... <destination>
 git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
+                 | --fork-point <ref> [<commit>]
                  | (--independent | --octopus) <commit>...
 git merge-file   [-p] [-L <label>]... <current> <base> <other>
 git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
@@ -159,9 +160,12 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--reapply-cherry-picks] [-x <command>]
-                 <upstream> [<branch>] | --continue | --abort | --skip
-                 | --quit
+                 [--update-refs] [--[no-]reapply-cherry-picks]
+                 [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]
+                 [--[no-]autostash] [--empty=(drop | keep | stop)]
+                 [--[no-]keep-empty] [--stat | -n | -v] [-x <command>]
+                 [--root | <upstream>] [<branch>] | --continue | --abort
+                 | --skip | --quit | --edit-todo | --show-current-patch
 git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  [--lock [--reason <text>]] [--orphan] [(-b | -B) <branch>]
                  [--[no-]track] [--[no-]guess-remote] <path> [<commit>] |
@@ -1240,6 +1244,18 @@ end, which is why aborting leaves the branch exactly where it was. A
 replay that stops writes the state into `.git/rebase-merge` under git's own
 names, so `git status` reports the commands done and remaining the way git
 reports them, and `--continue`, `--skip` and `--abort` pick it up.
+
+Without an upstream the branch goes onto the one it follows. What that one
+had at some time, going by its reflog, is then not replayed, although it may
+have been taken out since; `--fork-point` asks for this with a named branch,
+`git merge-base --fork-point` shows the commit, and `git pull --rebase` does
+the same. `--onto` names another place to go to, also as `A...B` for where two
+branches parted, `--keep-base` stays where the branch began, and `--root`
+replays all of it. `--autostash` puts changes away first and brings them back
+at the end; if they do not fit any more they stay in the list of stashes.
+`-X`, `--apply`, `--signoff`, `--autosquash` and the options for dates end with
+a message, and so does `--rebase-merges` together with `--onto`, `--keep-base`
+or `--root`.
 
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
