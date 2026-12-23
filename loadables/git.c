@@ -20162,6 +20162,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
             if (path->our_mode) unlink (full);
             continue;
         }
+        int written = 0;
         if (path->text) {
             /* A conflict: the working tree gets the marked-up text. */
             if (git_write_worktree_file (full, path->text, path->len,
@@ -20176,6 +20177,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
             }
+            written = 1;
         }
 
         /* The index gets one entry, or three when the path is in dispute. */
@@ -20230,13 +20232,23 @@ git_merge_apply (git_context *ctx, struct git_state *state,
             size_t length = strlen (path->path);
             entry->flags = (uint16_t) ((sides[s].stage << 12) |
                                        (length > 0xFFF ? 0xFFF : length));
-            if (!sides[s].stage) {
-                struct stat st;
-                if (lstat (full, &st) == 0) {
-                    uint32_t mode = entry->mode;
-                    bgit_index_entry_set_stat (entry, &st);
-                    entry->mode = mode;
-                }
+            /* Only a file written here is known to be what the entry says.
+               Any other keeps what the index had: with the stat of a file
+               that was edited, the edit would never be seen again. */
+            struct stat st;
+            const bgit_index_entry *held =
+                sides[s].stage ? NULL
+                : git_index_lookup (state->index, state->n_index, path->path);
+            if (written && !sides[s].stage && lstat (full, &st) == 0) {
+                uint32_t mode = entry->mode;
+                bgit_index_entry_set_stat (entry, &st);
+                entry->mode = mode;
+            } else if (held && !((held->flags >> 12) & 3) &&
+                       held->mode == entry->mode &&
+                       !memcmp (held->sha, entry->sha, 20)) {
+                char *keep = entry->path;
+                *entry = *held;
+                entry->path = keep;
             }
             n_entries++;
         }

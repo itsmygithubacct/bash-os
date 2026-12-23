@@ -1120,8 +1120,11 @@ bgit_index_write_ext (const char *path, bgit_index_entry *entries, size_t n,
         bgit_put_be32 (buf + len, e->gid);         len += 4;
         /* An entry racy against the index we read is written with size
            zero, as git writes it: the next process then sees the size
-           disagree and reads the file rather than trusting the stat. */
-        bgit_put_be32 (buf + len, bgit_index_racy (e) ? 0 : e->size);
+           disagree and reads the file rather than trusting the stat. The
+           entry keeps the zero, for a command that writes the index again
+           measures against a later index then. */
+        if (bgit_index_racy (e)) e->size = 0;
+        bgit_put_be32 (buf + len, e->size);
         len += 4;
         memcpy (buf + len, e->sha, 20);            len += 20;
         /* Emit CE_EXTENDED only when its following flags word is present. */
