@@ -27,6 +27,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git submodule update` passes over submodules that are not initialized; it ended with 128 at the first of them. Submodules of a
   submodule find their git directory.
 - `git clone --bare NAME` makes `NAME.git`.
+- `git clone` takes `--no-hardlinks`, `--local` and `--no-local`. It never links: a clone has its own copy of every object.
 - `git` no longer lists the lock files of another git at work as refs (`refs/heads/x.lock`).
 - `git pack-refs`, with `--all`, `--no-prune`, `--auto`, `--include` and `--exclude`.
 - `git remote rename OLD NEW`, with the branches kept of it and their logs, and the settings that name it.

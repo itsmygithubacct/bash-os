@@ -174,7 +174,8 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | add <name> <url> | rename <old> <new> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
-git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
+git clone        [-q] [--bare] [-n|--no-checkout] [-l|--[no-]local]
+                 [--no-hardlinks] [-b|--branch <name>]
                  [-o|--origin <name>] (<path> | <url>) [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]

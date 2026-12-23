@@ -26208,7 +26208,8 @@ git_clone_source (const char *path, char *out, size_t outsz)
 static int
 git_clone_run (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git clone [-q] [--bare] [-n|--no-checkout] "
+    const char *usage = "git clone [-q] [--bare] [-n|--no-checkout] [-l|--[no-]local] "
+                        "[--no-hardlinks] "
                         "[-b|--branch <name>] [-o|--origin <name>] "
                         "(<path> | <url>) [<directory>]";
     const char *source = NULL, *where = NULL;
@@ -26220,6 +26221,9 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "--bare")) bare = 1;
         else if (!strcmp (w, "-n") || !strcmp (w, "--no-checkout")) no_checkout = 1;
+        /* Nothing is ever linked here: a clone has its own copy of all. */
+        else if (!strcmp (w, "-l") || !strcmp (w, "--local") || !strcmp (w, "--no-local") ||
+                 !strcmp (w, "--hardlinks") || !strcmp (w, "--no-hardlinks")) ;
         else if (!strncmp (w, "--branch=", 9)) wanted = w + 9;
         else if ((!strcmp (w, "-b") || !strcmp (w, "--branch")) && p->next) {
             wanted = p->next->word->word;
