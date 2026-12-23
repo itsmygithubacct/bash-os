@@ -1409,6 +1409,13 @@ changed in the submodule; `git submodule update` brings it to the new commit.
 together: the index, its section in `.gitmodules`, and the paths by which the
 folder and its git directory find each other. Both stop when `.gitmodules`
 has changes that are not staged. The git directory stays in `.git/modules`.
+A file of yours in the place of a submodule is in no commit. Only a command that
+throws changes away takes it: `reset --hard`, `checkout -f`, `switch
+--discard-changes`, and `restore` or `checkout` of that path. Any other keeps it
+where the submodule stays, or stops before it changes anything where something
+else is to go there; Git overwrites the file when the submodule changes. `stash`
+takes such a file along when there is something else to stash.
+
 A file is not moved into the folder of a submodule; Git does that and drops
 the submodule from the index.
 

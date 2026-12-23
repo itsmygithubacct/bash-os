@@ -452,7 +452,7 @@
         "od",
         "cat"
       ],
-      "script": "echo hi > f; touch -d @1000000000 f\ngzip < f | od -An -tx1 -N10; gzip -n < f | od -An -tx1 -N10; cat f | gzip | od -An -tx1 -N10; gzip - < f | gzip -lvN\n",
+      "script": "echo hi > f; touch -d @1000000000 f\ngzip < f > a; gzip -n < f > b; cat f | gzip > c; for i in a b c; do od -An -tx1 -N10 $i; done; gzip - < f | gzip -lvN\n",
       "expected_status": 0,
       "stderr": "exact"
     },
@@ -493,6 +493,17 @@
       "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\nseq 40000 > a; seq 20000 | gzip -c > b.gz; cp b.gz c.gz\n(trap '' XFSZ; ulimit -f 4; q gzip a; q gunzip b.gz) \n(gzip -c a > /dev/full) 2>&1; echo \"rc=$?\"\nls; [[ $(tail -n 1 a) == 40000 ]] && cmp b.gz c.gz && echo inputs whole\nexit 0",
       "expected_status": 0,
       "stdout": "\ngzip: a.gz: File too large\nrc=1\n\ngzip: b: File too large\nrc=1\n\ngzip: stdout: No space left on device\nrc=1\na\nb.gz\nc.gz\ninputs whole\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "header-with-data",
+      "kind": "parity",
+      "purpose": "The header is not written alone: who reads ten bytes ends without a 141 of gzip, however often.",
+      "requires": [
+        "gzip"
+      ],
+      "script": "set -o pipefail; echo some text > f; n=0; for i in {1..60}; do gzip -n < f | head -c 10 > g || n=$((n + 1)); done; echo \"$n\"; od -An -tx1 g\nfor n in 0 1 32768 300000; do head -c $n /dev/zero > z; gzip -n < z | gzip -dc | cmp - z && echo same; done; rm -f f g z\n",
+      "expected_status": 0,
       "stderr": "empty"
     }
   ]

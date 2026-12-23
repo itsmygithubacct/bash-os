@@ -19,7 +19,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
-- `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
 - `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
@@ -210,6 +209,27 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git config` has the verbs `list`, `get`, `set`, `unset`, `rename-section`, `remove-section` and `edit`, and the options `--replace-all`, `--rename-section`, `--edit`, `--show-origin`, `--show-scope`, `--show-names`, `--fixed-value`, `--comment`, `--includes`, `--no-includes`, `--system`, `--worktree`, `--blob`, `--get-color`, `--get-colorbool`, `--bool-or-int`, `--bool-or-str`, the types `expiry-date` and `color`, value patterns, and `--file -`. Its messages and statuses are those of Git.
 - git reads `includeIf` with `gitdir`, `gitdir/i`, `onbranch` and `hasconfig:remote.*.url`, `~user/` in paths, files with CRLF line ends, headings such as `[section.name]`, and settings on the line of their heading.
 - A damaged configuration file stops git with 128 and "bad config line N in file F". It was read as far as it could be understood, so that settings behind the damage were left out without a word.
+- `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
+- `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
+- `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
+- `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.
+- `git restore -s COMMIT -S -W` with a path that is nowhere leaves the other paths alone. It said that the path is not there, and overwrote the others all the same.
+  From a commit where a folder is a submodule it leaves the files in the folder.
+- `git am` and `git apply --index` take a change of a submodule also when its folder is not there.
+- `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+  A file in the place of a submodule that stays, or of a folder above it, is left there as well, also where the submodule changes, and `git stash` keeps it in the stash.
+- `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
+  attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
+  same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
+- `git branch -d` no longer deletes a branch with commits of its own when `HEAD` has no commit yet, as after `git switch --orphan`.
+- `sshd` takes a key when the home, `.ssh` or `authorized_keys` is writable for a group that the user is alone in, as Debian's does; `umask 002` leaves
+  them so. A home that everybody may write to is refused also with the sticky bit.
+  It refuses when it cannot know who is in the group (LDAP, sssd, records of systemd, a line without a number), and, unlike Debian's, when an ACL lets a named user or group write.
+- `sshd` gives a session the language of `/etc/environment` and `/etc/default/locale`, and no longer the one the server was started with.
+- `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
+  in place of cutting the number to a smaller one.
+- `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
 
 ## 0.1.8 — 2026-12-23
 

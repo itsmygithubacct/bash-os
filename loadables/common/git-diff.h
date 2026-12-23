@@ -154,7 +154,8 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
     else if (!strncmp (w, "-M", 2) || !strncmp (w, "--find-renames=", 15)) {
         if ((score = git_diff_score (w + (w[1] == 'M' ? 2 : 15))) < 0) return 0;
         format->renames_set = 1;
-        format->no_renames = format->copies = 0;
+        format->no_renames = 0;
+        if (format->copies == 1) format->copies = 0;
         format->least_alike = score;
     }
     else if (!strncmp (w, "-C", 2) || !strcmp (w, "--find-copies") ||

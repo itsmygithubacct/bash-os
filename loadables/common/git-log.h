@@ -1324,12 +1324,16 @@ git_history_reflog_add (struct git_history *history, const char *word)
     }
     if (!walk.full || bgit_reflog_lines (&ctx->repo, walk.full, &walk.lines, &walk.n) != 0)
         walk.n = 0;
-    /* A ref without a log of its own that leads to another: that one's log. */
-    char *leads = NULL;
-    if (walk.full && !walk.n && bgit_symref_read (&ctx->repo, walk.full, &leads) == 0 && leads &&
-        bgit_reflog_lines (&ctx->repo, leads, &walk.lines, &walk.n) != 0)
-        walk.n = 0;
-    free (leads);
+    if (!walk.n && walk.full) {
+        /* HEAD without a log of its own: that of the branch it stands for */
+        char *on = NULL;
+        if (bgit_symref_read (&ctx->repo, walk.full, &on) == 0 && on) {
+            free (walk.lines);
+            walk.lines = NULL;
+            if (bgit_reflog_lines (&ctx->repo, on, &walk.lines, &walk.n) != 0) walk.n = 0;
+        }
+        free (on);
+    }
     walk.left = walk.n;
     walk.by_date = history->log_dated;
     if (mark && isdigit ((unsigned char) mark[2]) && mark[2 + strspn (mark + 2, "0123456789")] == '}') {

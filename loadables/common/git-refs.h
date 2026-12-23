@@ -130,6 +130,7 @@ struct git_refs {
     struct git_ref_item *items;
     size_t n;
     int unsure;                         /* whether a ref belongs in the listing */
+    struct bgit_reach *reaches;         /* what the walks for the options above found */
 };
 
 /* The "short", "lstrip=" and "rstrip=" a name may be asked for with:
@@ -1098,6 +1099,7 @@ git_refs_release (struct git_refs *refs)
     free (refs->not_merged.ids);
     free (refs->contains.ids);
     free (refs->not_contains.ids);
+    bgit_reach_free (&refs->reaches);
     free (refs->head);
     free (refs->trees);
     bgit_refs_broken = NULL;
@@ -1107,7 +1109,7 @@ git_refs_release (struct git_refs *refs)
 static int
 git_ref_contains (struct git_refs *refs, const char *new, const char *old)
 {
-    int found = bgit_is_ancestor_whole (&refs->ctx->odb, old, new);
+    int found = bgit_reach_ask (&refs->reaches, &refs->ctx->odb, old, new, 0, 1);
     if (found < 0) refs->unsure = 1;
     return found > 0;
 }
@@ -1117,7 +1119,7 @@ git_ref_contains (struct git_refs *refs, const char *new, const char *old)
 static int
 git_ref_merged (struct git_refs *refs, const char *commit, const char *tip)
 {
-    int found = bgit_is_ancestor (&refs->ctx->odb, commit, tip);
+    int found = bgit_reach_ask (&refs->reaches, &refs->ctx->odb, commit, tip, 1, 0);
     if (found < 0 && bgit_odb_stored (&refs->ctx->odb, refs->ctx->odb.lost)) refs->unsure = 1;
     return found > 0;
 }
@@ -1917,6 +1919,12 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
         fprintf (stderr, "error: %s '%s' not found\n", kind, name);
         return -1;
     }
+    unsigned char raw[20];
+    if (!remote && !force && (bgit_hex_to_sha (id, raw) < 0 || !bgit_commit_get (&ctx->odb, raw))) {
+        /* What it holds cannot be known, so neither who else has it. */
+        fprintf (stderr, "error: couldn't look up commit object for '%s'\n", ref);
+        return bgit_odb_stored (&ctx->odb, id) ? -2 : -1;
+    }
     if (!remote && !force) {
         char upstream[4200] = "", want[41];
         long ahead, behind;
@@ -1925,9 +1933,10 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
         char full[4200] = "";
         if (!follows || git_upstream_ref (ctx, name, 0, full, sizeof full) <= 0 ||
             bgit_ref_resolve (&ctx->repo, full, want, NULL) != 0)
-            memcpy (want, state->have_head ? state->head : id, 41);
-        int merged = bgit_is_ancestor_whole (&ctx->odb, id, want);
-        int in_head = merged < 0 ? -1 : !state->have_head ? 1 :
+            memcpy (want, state->have_head ? state->head : "", state->have_head ? 41 : 1);
+        /* Without a commit in HEAD nothing is merged into it. */
+        int merged = !*want ? 0 : bgit_is_ancestor_whole (&ctx->odb, id, want);
+        int in_head = merged < 0 ? -1 : !state->have_head ? 0 :
                       bgit_is_ancestor_whole (&ctx->odb, id, state->head);
         if (merged < 0 || in_head < 0) return -2;
         if (merged && !in_head)

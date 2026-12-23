@@ -428,12 +428,16 @@ git_credential_store (const struct git_credential_options *opts, const char *op,
     char **files = git_credential_files (opts);
     const char *into = NULL;
     int found = 0;
+    /* An entry that names nothing is for every line there is. It comes from a
+       caller that had nothing to say, and takes nothing away. */
+    int named = cred->protocol || cred->host || cred->path || cred->username;
     for (size_t i = 0; files[i]; i++) {
         if (!strcmp (op, "get")) {
             if (!found) found = git_credential_look (files[i], cred);
         } else if (access (files[i], F_OK) == 0) {
-            if (!strcmp (op, "erase")) git_credential_write (files[i], cred, 0);
-            else if (!into) into = files[i];
+            if (!strcmp (op, "erase")) {
+                if (named) git_credential_write (files[i], cred, 0);
+            } else if (!into) into = files[i];
         }
     }
     /* What is new goes into the first file that exists. */

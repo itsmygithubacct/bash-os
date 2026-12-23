@@ -2123,7 +2123,12 @@ git_cmd_symbolic_ref (git_context *ctx, WORD_LIST *args)
     if (target) {
         if (!strcmp (name, "HEAD") && strncmp (target, "refs/", 5))
             return git_fatal ("Refusing to point HEAD outside of refs/");
-        if (bgit_symref_write (&ctx->repo, name, target, message) < 0)
+        /* The log has a line for it, also without a reason, unless there is
+           nothing behind the new name. */
+        char id[41];
+        if (bgit_symref_write (&ctx->repo, name, target,
+                               bgit_ref_resolve (&ctx->repo, target, id, NULL) != 0 ? NULL
+                               : message ? message : "") < 0)
             return 1;
         return 0;
     }
@@ -11159,12 +11164,16 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
         format->prefix_old = format->prefix_new = NULL;
     }
     else if (!strcmp (w, "--no-renames")) {
-        format->no_renames = format->renames_set = 1;
-        format->copies = 0;
+        /* copies that are looked for everywhere stay, whatever stands behind it */
+        format->no_renames = format->copies != 2;
+        format->renames_set = 1;
+        if (format->copies == 1) format->copies = 0;
     }
     else if (!strcmp (w, "-M") || !strcmp (w, "--find-renames")) {
-        format->no_renames = format->copies = 0;
+        format->no_renames = 0;
+        if (format->copies == 1) format->copies = 0;
         format->renames_set = 1;
+        format->least_alike = 0;        /* also what stood before it */
     }
     else if (!strcmp (w, "--no-ext-diff") || !strcmp (w, "--no-textconv")) {
         /* Already how this build behaves. */
@@ -14575,15 +14584,14 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     bgit_stat_summary (stdout, n, added, removed);
 }
 
-/* A file of the index that is just not there: apply --index takes what is staged
-   and writes the file again, as nothing else is in it that could be lost. */
+/* A file or submodule of the index that is just not there: apply --index takes what
+   is staged and writes it again, as nothing else is in it that could be lost. */
 static int
 git_apply_restores (const struct git_state *state, const char *path, const char *full)
 {
     struct stat st;
     const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
-    return entry && entry->mode != 0160000 && !(entry->flags & 0x8000) &&
-           !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
+    return entry && !(entry->flags & 0x8000) && !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
 }
 
 static int
@@ -22332,14 +22340,15 @@ git_merge_folder (git_context *ctx, const bgit_merge_path *path)
     return lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
-/* Make the folder of a submodule if there is none. */
+/* Make the folder of a submodule if there is none. With KEEP a file in its place
+   is the user's, and stays. */
 static int
-git_submodule_folder_make (const char *full)
+git_submodule_folder_make (const char *full, int keep)
 {
     struct stat st;
     const char *name;
     if (lstat (full, &st) == 0) {
-        if (S_ISDIR (st.st_mode)) return 0;
+        if (S_ISDIR (st.st_mode) || keep) return 0;
         if (bgit_worktree_unlink (full) < 0) return -1;
     }
     int parent = bgit_worktree_parent (full, 1, &name);
@@ -22457,7 +22466,8 @@ git_merge_apply (git_context *ctx, struct git_state *state,
         struct stat there;
         /* A folder makes room for a file, never for a submodule: what is in it may be
            the user's, and nobody has asked about it. */
-        if (git_merge_stands (path) && path->mode != 0160000 && (!path->our_mode || path->absent) &&
+        if (git_merge_stands (path) && path->mode != 0160000 &&
+            (!path->our_mode || path->absent || path->our_mode == 0160000) &&
             lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
         const bgit_index_entry *mine = git_index_lookup (state->index, state->n_index,
@@ -22480,7 +22490,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 return -1;
             }
         } else if (path->mode == 0160000) {
-            if (git_submodule_folder_make (full) < 0) {
+            /* One the merge does not change is not looked at. */
+            int ours = path->our_mode == 0160000 && !path->absent;
+            if (!(ours && path->kind == BGIT_MERGE_CLEAN && !strcmp (path->sha, path->our_sha)) &&
+                git_submodule_folder_make (full, ours) < 0) {
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
             }
@@ -26057,7 +26070,9 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         }
     }
     if (rc == 0) {
-        git_credential_tell (conn->ctx, cred, 1);
+        /* Good is what the far end has seen: a password in the address that it did
+           not ask for may be a wrong one, and is not to take the place of another. */
+        if (cred->wanted) git_credential_tell (conn->ctx, cred, 1);
         int more = git_http_moved (conn, url);
         if (more < 0) rc = -1;
         if (more > 0 || (moved && !rc))

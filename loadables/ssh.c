@@ -1099,9 +1099,11 @@ static void bashssh_send_env (ssh_channel channel)
     }
 }
 
-/* Two calls of our own in _libssh/channels.c: handle what has arrived, also
-   after the last data; and has the far end said that it reads no more? */
+/* Calls of our own in _libssh/channels.c: handle what has arrived, also after
+   the last data, or without a channel; and has the far end said that it reads
+   no more? */
 extern int bashos_channel_service (ssh_channel);
+extern void bashos_session_service (ssh_session);
 extern int bashos_channel_is_eow (ssh_channel);
 
 /* The conversation with a command that runs on CHANNEL, up to its end: what
@@ -2651,6 +2653,10 @@ static void bssh_master_loop (libssh_slot *slot, int lfd, long persist,
       int sel = select (maxfd + 1, &rf, &wf, NULL, &tv);
       if (sel < 0 && errno == EINTR) continue;
       if (sel < 0) break;
+      /* Read the connection also when no client does: the rest of the output
+         of one that has gone, a keepalive that wants its answer, or its end. */
+      if (sfd >= 0 && FD_ISSET (sfd, &rf))
+        bashos_session_service (slot->session);
       if (FD_ISSET (lfd, &rf))
         {
           int cfd = accept4 (lfd, NULL, NULL, SOCK_CLOEXEC);

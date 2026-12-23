@@ -2392,6 +2392,171 @@
       "expected_status": 0,
       "stdout": "== ~ \n0\n== ~/work/a.x \ngot.w1 1 got.w2 1 got.w3 1 got.w4 1 got.w6 1 got.w8 1 got.w9 1 got.b1 1 got.b3 1 got.h1 1 got.i1 1 11\n== ~/work/a.x/sub \ngot.w1 1 got.w2 1 got.w3 1 got.w4 1 got.w6 1 got.w8 1 got.w9 1 got.b1 1 got.b3 1 got.h1 1 got.i1 1 11\n== ~/home2 \ngot.b1 1 got.b3 1 2\n== ~/home2/sub \ngot.b1 1 got.b3 1 2\n== ~/Work2/r \ngot.b1 1 got.b3 1 2\n== ~/Work2/r/sub \ngot.b1 1 got.b3 1 2\n== ~/work/a.x \ngot.w1 1 got.w2 1 got.w3 1 got.w4 1 got.w6 1 got.w8 1 got.w9 1 got.b2 1 got.h1 1 got.i1 1 10\n== ~/work/a.x \ngot.w1 1 got.w2 1 got.w3 1 got.w4 1 got.w6 1 got.w8 1 got.w9 1 got.h1 1 got.i1 1 9\n== ~/home2/wt \ngot.w1 1 got.w2 1 got.w3 1 got.w6 1 got.w8 1 got.w9 1 got.b1 1 got.b3 1 got.h1 1 got.i1 1 10\n== ~ --git-dir=work/a.x/.git\ngot.w1 1 got.w2 1 got.w3 1 got.w4 1 got.w6 1 got.w8 1 got.w9 1 got.h1 1 got.i1 1 9\n== ~/wl/a.x \ngot.w1 1 got.w2 1 got.w3 1 got.w4 1 got.w6 1 got.w8 1 got.w9 1 got.h1 1 got.i1 1 9\n== ~/work/b.git \ngot.w1 1 got.w2 1 got.w3 1 got.w6 1 got.w8 1 got.w9 1 got.b2 1 got.i1 1 8\nincludeif.nix:x.path=bad.inc\nincludeif.gitdir:~/work/.path=i1.inc\nerror: missing value for 'include.path'\nfatal: bad config line 15 in file .git/config\nerror: missing value for 'include.path'\nfatal: bad config line 15 in file .git/config\nrc 128\nwarning: includeif.gitdir:~/work/.path has multiple values\nerror: missing value for 'include.path'\nfatal: bad config line 15 in file .git/config\nerror: missing value for 'include.path'\nfatal: bad config line 15 in file .git/config\nrc 128\n",
       "stderr": "empty"
+    },
+    {
+      "id": "contains-many-refs",
+      "kind": "parity",
+      "purpose": "--contains, --merged and their opposites for more refs than are walked one by one",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' HOME=$PWD LC_ALL=C GIT_CONFIG_NOSYSTEM=1\ngit init -q -b main r; cd r\n# so many refs that the history is walked once for all of them: a line of 150 commits, a side line from 40 that is merged at 90\nt=$(git write-tree); p=; s=\nfor i in {1..150}; do\n  p=$(git commit-tree ${p:+-p $p} $([ $i = 90 ] && echo \"-p $s\") -m $i $t); git update-ref refs/heads/a$i $p; git update-ref refs/tags/t$i $p\n  if [ $i -ge 40 ] && [ $i -lt 90 ]; then s=$(git commit-tree -p ${s:-$p} -m s$i $t); git update-ref refs/heads/s$i $s; fi\ndone\ngit update-ref refs/heads/main $p\nfor r in a1 a40 s60 a89 a90 a149; do for o in contains no-contains merged no-merged; do echo \"$r $o\"; git for-each-ref --format='%(refname)' --$o $r | cksum; done; done\ngit branch --contains a120 --no-merged a140; git branch --contains s88 --contains a148 --no-contains a92; git tag --contains s60 --no-contains a91\ncd ..; rm -rf r .gitconfig\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "log-of-head-self-follow-copies",
+      "kind": "parity",
+      "purpose": "the log of HEAD when only its branch has one; branch -d without the commit; -M and -C after each other",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' HOME=$PWD LC_ALL=C GIT_CONFIG_NOSYSTEM=1\ngit init -q -b main r; cd r\n# a log that HEAD has not itself\nseq 40 > f; git add f; git commit -qm 1; echo 2 >> f; git commit -qam 2; rm .git/logs/HEAD; git reflog; git log -g --format='%gd %gs' HEAD@{0}; git rev-parse HEAD@{1}; : > .git/logs/HEAD; git reflog\n# a branch that follows itself, and its commit is gone\ngit branch self; git config branch.self.remote .; git config branch.self.merge refs/heads/self; git switch -q self; echo 3 >> f; git commit -qam 3; i=$(git rev-parse self); git switch -q main\nrm -f .git/objects/${i:0:2}/${i:2}; git branch -d self 2>&1 && r=0 || r=$?; echo \"$r\"; git branch -D self | sed 's/(.*//'\n# what counts when -M and -C come after each other\n{ seq 22; echo x; echo y; echo z; seq 26 40; } > g; echo 4 >> f; git add g f\nfor o in \"-C90% -M\" \"-C -C90% -M\" \"-C -C -M\" \"-C -M\" \"-C -C --no-renames\" \"--find-copies-harder -M90%\" \"-C --no-renames\"; do echo \"$o\"; git diff --cached --name-status $o; done\ncd ..; rm -rf r .gitconfig\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "a-file-for-a-submodule-merges",
+      "kind": "parity",
+      "purpose": "A file or link of the user in the place of a submodule stays when what is merged does not touch the submodule.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\nfor command in 'merge -q --no-edit side' 'merge --squash side' 'merge -q --ff-only side~1' 'cherry-pick side' 'cherry-pick -n side' 'revert --no-edit HEAD' 'revert -n HEAD' 'rebase side' 'rebase --autostash side'; do try \"$command\"; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "a-file-for-a-submodule-moves",
+      "kind": "parity",
+      "purpose": "The same for commands that move, put away or bring back; the ones that throw changes away take it.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\nfor command in 'checkout side' 'checkout --detach side' 'switch side' 'reset side' 'stash' 'stash pop' 'am -q' 'apply --index' 'commit -qam z' 'clean -fdq' 'restore f' 'checkout side -- f' 'rm -q f' 'mv f g' 'gc -q' 'reset --hard' 'reset --hard side' 'checkout -f side' 'switch --discard-changes side' 'restore .' 'checkout -- sub'; do try \"$command\"; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "a-file-for-a-submodule-is-stashed",
+      "kind": "parity",
+      "purpose": "A submodule is no reason to stash, also one taken out of the index. A file in its place goes into the stash when there is another reason, and comes back.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\nlook() { if [[ -L sub ]]; then echo \"link $(readlink sub)\"; elif [[ -f sub ]]; then cat sub; elif [[ -d sub ]]; then echo folder; else echo nothing; fi; }\nfor index in held dropped staged; do\n  for other in '' edited; do\n    for kind in file link; do\n      for command in 'stash' 'stash -u' 'stash -k' 'stash push -- f' 'merge --autostash -q --no-edit side' 'rebase -q --autostash side'; do\n        [[ $index$command != 'dropped'*-[uk] ]] || continue\n        [[ $index == held || $command != *--autostash* ]] || continue\n        rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n        [[ $index != dropped ]] || git rm -q --cached sub\n        rmdir sub; if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n        [[ $index != staged ]] || git add sub\n        [[ ! $other ]] || { git switch -q side~1 2>/dev/null; echo 3 >> .git/info/exclude; echo more >> f; }\n        git $command > ../out 2>&1; echo \"$index, ${other:-as it was}, $kind, $command: $?, $(look), $(git stash list | wc -l)\"\n        git stash list | grep -q . && { git stash pop > ../out 2>&1; echo \"  back: $?, $(look)\"; }\n        cd ..\n      done\n    done\n  done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "a-file-for-a-submodule-marked",
+      "kind": "parity",
+      "purpose": "The same where the entry is marked assume-unchanged or skip-worktree.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\nlook() { if [[ -L sub ]]; then echo \"link $(readlink sub)\"; elif [[ -f sub ]]; then cat sub; elif [[ -d sub ]]; then echo folder; else echo nothing; fi; }\nfor mark in --assume-unchanged --skip-worktree; do\n  for command in 'merge -q --no-edit side' 'merge -q --no-commit side' 'merge --squash side' 'cherry-pick side' 'cherry-pick -n side' 'revert --no-edit HEAD' 'rebase side' 'switch side' 'stash'; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh; git update-index $mark sub; rmdir sub; echo mine > sub\n    git $command > ../out 2>&1; echo \"$mark, $command: $?, $(look), $(git ls-files -v sub)\"\n    [[ $command != *no-commit* ]] || { git merge --abort > ../out 2>&1; echo \"  abort: $?, $(look)\"; }\n    cd ..\n  done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "a-file-for-a-submodule-that-goes",
+      "kind": "parity",
+      "purpose": "The submodule goes in what is merged: the file stays. Without a file the change is made whole.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\nchange() {   # change WHAT: a branch \"other\" where the submodule is something else\n  rm -rf y; cp -R r y; cd y; git switch -q -c other side~1; mkdir -p sub\n  case $1 in\n    commit) git update-index --cacheinfo 160000,$(git rev-parse main),sub;;\n    file) git rm -q --cached sub; rmdir sub; echo tracked > sub; git add sub;;\n    gone) git rm -q --cached sub; rmdir sub;;\n  esac\n  git commit -qm \"$1\"; git switch -q -f main; mkdir -p sub; cd ..\n}\nfor what in gone file; do\n  for command in 'merge -q --no-edit other' 'cherry-pick other' 'rebase other' 'checkout other' 'reset --hard other'; do\n    for there in folder file; do\n      [[ $what$there != filefile ]] || continue\n      change $what; cd y; git update-index -q --refresh\n      [[ $there == folder ]] || { rmdir sub; echo mine > sub; }\n      git $command > ../out 2>&1; echo \"$what, $command, $there: $?\"\n      if [[ -d sub ]]; then echo folder; elif [[ -e sub ]]; then cat sub; else echo nothing; fi\n      git status --porcelain; git ls-files -s sub; git log -1 --format=%s; cd ..\n    done\n  done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "a-file-for-a-submodule-that-changes",
+      "kind": "contract",
+      "purpose": "Where the submodule itself changes, Debian's takes the file of the user away, and so does its --autostash where the entry was taken out. Ours keeps it, or stops before anything is changed.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\nchange() {   # change WHAT: a branch \"other\" where the submodule is something else\n  rm -rf y; cp -R r y; cd y; git switch -q -c other side~1; mkdir -p sub\n  case $1 in\n    commit) git update-index --cacheinfo 160000,$(git rev-parse main),sub;;\n    file) git rm -q --cached sub; rmdir sub; echo tracked > sub; git add sub;;\n    gone) git rm -q --cached sub; rmdir sub;;\n  esac\n  git commit -qm \"$1\"; git switch -q -f main; mkdir -p sub; cd ..\n}\nfor what in commit file; do\n  for command in 'merge -q --no-edit other' 'cherry-pick other' 'rebase other' 'checkout -q other' 'reset -q --keep other'; do\n    change $what; cd y; rmdir sub; echo mine > sub; git update-index -q --refresh; before=$(git ls-files -s; git rev-parse HEAD)\n    git $command > ../out 2>&1; rc=$?\n    [[ $(git ls-files -s; git rev-parse HEAD) == \"$before\" ]] && now='nothing changed' || now='done'\n    echo \"$what, ${command%% -*}: $(( rc != 0 )), $now, $(cat sub), new $(ls new 2>/dev/null)\"; cd ..\n  done\ndone\nfor command in 'merge --autostash -q --no-edit side' 'rebase -q --autostash side'; do\n  for other in '' edited; do\n    rm -rf x; cp -R r x; cd x; git rm -q --cached sub; rmdir sub; echo mine > sub; [[ ! $other ]] || echo more >> f\n    git $command > ../out 2>&1; echo \"taken out, ${other:-as it was}, ${command%% *}: $(cat sub)\"; cd ..\n  done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "commit, merge: 0, done, mine, new \ncommit, cherry-pick other: 0, done, mine, new \ncommit, rebase other: 0, done, mine, new \ncommit, checkout: 0, done, mine, new \ncommit, reset: 0, done, mine, new \nfile, merge: 1, nothing changed, mine, new \nfile, cherry-pick other: 1, nothing changed, mine, new \nfile, rebase other: 1, nothing changed, mine, new \nfile, checkout: 1, nothing changed, mine, new \nfile, reset: 1, nothing changed, mine, new \ntaken out, as it was, merge: mine\ntaken out, edited, merge: mine\ntaken out, as it was, rebase: mine\ntaken out, edited, rebase: mine\n",
+      "timeout": 15
+    },
+    {
+      "id": "a-file-above-a-submodule",
+      "kind": "parity",
+      "purpose": "A file of the user in the place of the folder a submodule is in stops the change, and stays.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_EDITOR=true\nexport GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\necho 1 > f; git add f; git commit -qm one; id=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$id,sub; mkdir sub; git commit -qm two; git branch side\necho 2 > f; git commit -qam three; git checkout -q side; echo n > new; git add new; git commit -qm four; git checkout -q main\ngit format-patch -1 side --stdout > ../letter; cd ..\ntry() {\n  local kind\n  for kind in file link; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $1 != 'stash pop' ]] || { echo 3 > f; git stash -q; }\n    rmdir sub\n    if [[ $kind == file ]]; then echo mine > sub; else ln -s mine sub; fi\n    git $1 > ../out 2>&1 < ../letter; echo \"$1, $kind: $?\"\n    if [[ -L sub ]]; then readlink sub; elif [[ -f sub ]]; then cat sub; else echo \"the $kind is gone\"; fi\n    [[ $kind == link ]] || git status --porcelain; git ls-files -s sub; git log -1 --format=%s\n    cd ..\n  done\n}\ngit init -q -b main s; cd s; echo 1 > f; git add f; git commit -qm one\ngit update-index --add --cacheinfo 160000,$(git rev-parse HEAD),d/sub; mkdir -p d/sub; git commit -qm two; git branch side; git switch -q side\ngit rm -q --cached d/sub; rmdir d/sub; mkdir -p d; echo tracked > d/sub; git add d/sub; git commit -qm three; git switch -q -f main; cd ..\nfor command in 'merge -q side' 'checkout -q side' 'switch -q side' 'reset -q --keep side' 'reset -q --merge side' 'cherry-pick side'; do\n  rm -rf x; cp -R s x; cd x; rm -rf d; echo mine > d; git $command > ../out 2>&1; echo \"$command: $?\"\n  cat d; git ls-files -s; git log -1 --format=%s; cd ..\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "git-credential-store-empty",
+      "kind": "parity",
+      "purpose": "git credential-store with entries that say little: one that names nothing erases nothing, and a password that is given is not looked at by get.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0; file=$HOME/.git-credentials\nfull=$'https://u:p@h\\nhttps://v:q@h/a/b.git\\nhttp://u:p@h\\nssh://s:t@i\\nhttps://w:x@i:8443\\n# note\\n\\nhttps://only@h\\nhttps://u:p@\\n'\nfor given in '' '\\n' 'protocol=https\\n' 'host=h\\n' 'username=u\\n' 'password=p\\n' 'path=a/b.git\\n' 'protocol=https\\nhost=h\\n' 'protocol=\\nhost=\\n' 'host=h\\npath=a/b.git\\n' 'protocol=https\\nhost=h\\npassword=zz\\n' 'protocol=https\\nhost=h\\nusername=u\\npassword=p\\n' 'username=u\\npassword=p\\n' 'wwwauth[]=x\\n' 'junk\\n'; do\n  for action in erase get; do\n    printf '%s' \"$full\" > \"$file\"; echo \"== $action ${given//\\\\n/ }\"\n    printf \"$given\" | git credential-store $action 2> /dev/null; echo \"rc ${PIPESTATUS[1]}\"; cat \"$file\"\n  done\n  printf '%s' \"$full\" > \"$file\"; printf \"$given\" | git -c credential.helper=store credential reject > /dev/null 2>&1; echo \"reject ${PIPESTATUS[1]}\"; cat \"$file\"\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "git-restore-a-path-that-is-nowhere",
+      "kind": "parity",
+      "purpose": "git restore does nothing at all when one of the paths is neither in the index nor in the tree.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir d; echo 1 > m; echo 1 > k; echo 1 > d/x; git add .; git commit -qm 0\necho 2 > m; git rm -q k; echo 2 > n; echo 2 > d/y; git add .; git commit -qm 1; cd ..\nfor option in '-s HEAD~1 -SW' '-s HEAD~1 -S' '-s HEAD~1' '-SW' '-S' '-W'; do\n  for path in 'nothere m' 'm nothere' 'nothere other' 'nothere n' 'k m' 'n' 'd nothere' 'd/y' 'new m' 'skip'; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh; echo mine > m; echo mine > n; echo mine > d/y; echo new > new\n    [[ $path != skip ]] || { cp m skip; git add skip; git update-index --skip-worktree skip; }\n    echo \"== $option $path\"; git restore $option $path 2>&1; echo \"rc $?\"\n    git status --short; for file in m k n d/x d/y new skip; do [[ ! -e $file ]] || echo \"$file $(cat $file)\"; done; cd ..\n  done\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "git-apply-submodule-without-folder",
+      "kind": "parity",
+      "purpose": "git am and git apply --index change a submodule whose folder is not there.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm 0; one=$(git rev-parse HEAD); echo 2 > g; git add g; git commit -qm 1; two=$(git rev-parse HEAD)\ngit update-index --add --cacheinfo 160000,$one,s; mkdir s; git commit -qm base\nmake() { git checkout -q -f main; mkdir -p s; git switch -q -c $1; }\nmake change; git update-index --cacheinfo 160000,$two,s; git commit -qm change\nmake drop; git rm -q --cached s; rmdir s; git commit -qm drop\nmake file; git rm -q --cached s; rmdir s; echo text > s; git add s; git commit -qm file; rm s\nmake move; git rm -q --cached s; git update-index --add --cacheinfo 160000,$one,s2; git commit -qm move\ngit checkout -q -f main; mkdir -p s; for what in change drop file move; do git format-patch -1 $what --stdout > ../$what; done; cd ..\nfor what in change drop file move; do\n  for command in 'am -q' 'am -q -3' 'apply --index' 'apply --cached'; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh; rmdir s\n    git $command < ../$what > ../out 2>&1; echo \"== $what, $command: $?\"\n    git status --short; git ls-files -s; git log -1 --format=%s; for name in s s2; do [[ -d $name ]] && echo \"$name is a folder\"; [[ -f $name ]] && cat $name; done; cd ..\n  done\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
+    },
+    {
+      "id": "git-restore-a-folder-that-was-a-submodule",
+      "kind": "parity",
+      "purpose": "git restore from a commit where the folder is a submodule leaves the files in it.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p s/d; echo 2 > s/in; echo 3 > s/d/x; echo f > f; git add .; git commit -qm folder; one=$(git rev-parse HEAD)\ngit rm -rq --cached s; git update-index --add --cacheinfo 160000,$one,s; git commit -qm module; git branch other; git reset -q --hard HEAD~1 2> /dev/null; cd ..\nfor command in 'restore -s other -SW s' 'restore -s other s' 'restore -s other -S s' 'restore -s other -SW .' 'restore -s other s/in' 'restore -s other -SW s/in' 'checkout other -- s'; do\n  for what in clean edited extra; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $what != edited ]] || echo mine > s/in; [[ $what != extra ]] || echo mine > s/own\n    git $command 2>&1; echo \"== $command, $what: $?\"; for file in s/in s/d/x s/own; do [[ ! -e $file ]] || echo \"$file $(cat $file)\"; done\n    git status --short; git ls-files -s; cd ..\n  done\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
     }
   ]
 }

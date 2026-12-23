@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Changes put aside while a rebase or a merge runs, and put back after it.
 
    They are a stash of their own, whose id a file in the git directory names

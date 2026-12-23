@@ -1,15 +1,15 @@
 {
   "version": 1,
   "loadable": "scp",
-  "reference": "Independent system OpenSSH scp performs only relative local fixture copies; contract cases describe the deliberately bounded local subset.",
+  "reference": "The installed OpenSSH scp, for copies between files of this host only.",
   "coverage": [
     "Local contents, overwrite/truncation, empty source, destination directory, umask/modes",
+    "Local -r and -p, several sources into a folder",
     "Same-file path, hardlink and symlink preservation",
     "Local colon/dash paths, missing paths, nonrecursive directories, usage statuses"
   ],
   "exclusions": [
-    "Exactly one local regular-file source and destination; local -r/-p and multiple sources are unsupported.",
-    "Remote transport, protocol, option grammar and authentication remain deferred.",
+    "Transfers between hosts, the protocols and logging in are in the VM cases that the migrated entries name.",
     "No remote peer, network operation, nonregular device or host path is used.",
     "Bash type/help and command help/version cases are metadata only and do not count as operation coverage."
   ],
@@ -125,13 +125,19 @@
       ]
     },
     {
-      "id": "bounded-local-mode",
-      "kind": "contract",
-      "purpose": "Local recursion and transport/preservation options are explicitly outside the bounded regular-file contract.",
-      "script": "printf 'payload\\n' > src\nfor flag in -r '-p 22' '-P 22'; do\n  rc=0; scp $flag src dst || rc=$?\n  [[ $rc == 1 && ! -e dst ]] || exit 90\ndone\nprintf 'bounded local mode\\n'",
-      "stdout": "bounded local mode\n",
+      "id": "local-options",
+      "kind": "parity",
+      "purpose": "Local copies with -r and -p, several sources into a folder, and -P with a port that is not needed.",
+      "requires": [
+        "scp",
+        "stat",
+        "touch",
+        "find",
+        "sort"
+      ],
+      "script": "mkdir -p d/sub into; echo payload > src; echo x > d/sub/f; chmod 640 src; touch -d @1000000000 src\nscp -p src kept; stat -c '%a %Y' kept\nscp -r d copy; cat copy/sub/f\nscp src d/sub/f into; cat into/src into/f\nscp -P 22 src port; cat port\nscp -r src d into; find into copy -type f | sort\n",
       "expected_status": 0,
-      "stderr": "nonempty"
+      "stderr": "empty"
     },
     {
       "id": "remote-protocols",
@@ -172,11 +178,11 @@
     {
       "id": "metadata-help",
       "kind": "contract",
-      "purpose": "Bash help describes the bounded local regular-file interface and remote transport; metadata only.",
-      "script": "h=$(help scp)\n[[ $h == *'Local mode copies exactly one regular file'* && $h == *'Same-file copies fail without'* && $h == *'Remote SRC or DST'* ]]\nprintf 'documented scp help\n'",
+      "purpose": "Bash's help says what a source and a target may be and which statuses there are; metadata only.",
+      "script": "text=$(help scp)\nfor part in 'Copy files between hosts.' 'ssh makes the connection' 'With more than one SOURCE, TARGET has to be a folder.' '-r  copy folders with everything in them' 'or 255 when there is no'; do\n  [[ $text == *\"$part\"* ]] || echo \"missing: $part\"\ndone\necho checked\n",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "documented scp help\n"
+      "stdout": "checked\n"
     },
     {
       "id": "missing-operands",
