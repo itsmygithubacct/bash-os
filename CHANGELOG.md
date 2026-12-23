@@ -20,6 +20,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git diff HEAD`, `reset`, `add -A` and `commit -a` no longer take a file marked `--assume-unchanged` or `--skip-worktree` for deleted when it is not there.
   `git commit FILE` and `git checkout -- FILE` look at a file marked the first way when it is named.
 - `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+  A file in the place of a submodule that stays, or of a folder above it, is left there as well, also where the submodule changes, and `git stash` keeps it in the stash.
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
 - `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.

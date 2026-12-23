@@ -682,7 +682,10 @@ bgit_in_the_way (const bgit_repo *repo, const bgit_ignore *ignore,
     if (S_ISDIR (st.st_mode))
         return !module && bgit_dir_untracked (repo, ignore, path, index, n)
                ? bgit_lost_add (&lost->directories, path) : 0;
-    if (bgit_path_ignored (ignore, path) || bgit_entry_search (index, n, path)) return 0;
+    /* The same for PATH itself, unless a submodule stays one: then the file stays. */
+    const bgit_index_entry *known = bgit_entry_search (index, n, path);
+    if ((known && (module || known->mode != 0160000)) || bgit_path_ignored (ignore, path))
+        return 0;
     return bgit_lost_add (&lost->untracked, path);
 }
 
@@ -718,32 +721,21 @@ bgit_entry_copy (bgit_index_entry *to, const bgit_index_entry *from)
 }
 
 /* Put a file, or a submodule's directory, where it belongs, and note what is
-   there now in the entry. */
-int
-bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
-                     struct bgit_checkout_place *place)
+   there now in the entry. A file in the place of a submodule is the user's: git
+   has no copy of it, and it goes only with OVER, for a command that is to throw
+   changes away. */
+static int
+bgit_checkout_put (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
+                   struct bgit_checkout_place *place, int over)
 {
     char full[4096], sha[41];
     struct stat st;
     if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, entry->path) >=
         (int) sizeof full)
         return -1;
-    if (entry->mode == 0160000) {
-        /* What is in a submodule is its own business. */
-        const char *name;
-        if (lstat (full, &st) == 0) {
-            if (S_ISDIR (st.st_mode)) return 0;
-            if (bgit_checkout_unlink (full, 0) > 0) return 0;
-        }
-        int parent = bgit_worktree_parent (full, 1, &name);
-        if (parent < 0) return -1;
-        int rc = mkdirat (parent, name, 0777);
-        close (parent);
-        return rc;
-    }
     /* Empty directories may be left where the file goes, and a file where
        a directory above it goes. */
-    if (!bgit_checkout_held (place, full)) {
+    if ((over || entry->mode != 0160000) && !bgit_checkout_held (place, full)) {
         char part[4096];
         size_t top = strlen (full) - strlen (entry->path);
         strcpy (part, full);
@@ -759,10 +751,30 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
             *slash = '/';
         }
     }
+    if (entry->mode == 0160000) {
+        /* What is in a submodule is its own business. */
+        const char *name;
+        if (lstat (full, &st) == 0) {
+            if (S_ISDIR (st.st_mode) || !over) return 0;
+            if (bgit_checkout_unlink (full, 0) > 0) return 0;
+        }
+        int parent = bgit_worktree_parent (full, 1, &name);
+        if (parent < 0) return -1;
+        int rc = mkdirat (parent, name, 0777);
+        close (parent);
+        return rc;
+    }
     if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) bgit_checkout_clear_dir (full);
     bgit_sha_to_hex (entry->sha, sha);
     if (bgit_checkout_file_in (place, odb, entry->path, full, sha, entry->mode) < 0) return -1;
     return bgit_checkout_stat (repo, entry);
+}
+
+int
+bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry,
+                     struct bgit_checkout_place *place)
+{
+    return bgit_checkout_put (repo, odb, entry, place, 0);
 }
 
 int bgit_checkout_all;
@@ -885,7 +897,13 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
             struct stat st;
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) rc = -1;
-            else if (staged->mode == 0160000) ;
+            else if (staged->mode == 0160000) {
+                if (changes[i].written) {
+                    bgit_ignore_on_the_way (&ignore, repo, path);
+                    rc = bgit_in_the_way (repo, &ignore, path, changes[i].written == 2,
+                                          index, n, lost);
+                }
+            }
             else if (lstat (full, &st) < 0) {
                 /* ENOENT: the file was only taken away. ENOTDIR: a file of the
                    user's stands where a folder on the way was. */
@@ -1028,6 +1046,11 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
                 (int) sizeof full) goto out;
             if (lstat (full, &st) == 0) stale = bgit_checkout_edited (repo, odb, mine);
             else stale = errno != ENOENT;       /* as in bgit_checkout_lost */
+        } else if (moving && !merging && mine) {
+            bgit_ignore_on_the_way (&ignore, repo, path);
+            if (bgit_in_the_way (repo, &ignore, path, wanted->mode == 0160000, now, n_now,
+                                 lost) < 0)
+                goto out;
         }
         if ((stopped && bgit_lost_add (&lost->changed, path) < 0) ||
             (stale && bgit_lost_add (&lost->stale, path) < 0))
@@ -1061,7 +1084,12 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             bgit_checkout_remove_entry (repo, now[k].path, now[k].mode);
     if (bgit_convert_result) bgit_convert_result (repo, result, n_result);
     for (size_t k = 0; k < n_result; k++)
-        if (write[k] && bgit_checkout_entry (repo, odb, &result[k], NULL) < 0) goto out;
+        if (write[k]) {
+            /* What was tracked there has been looked at above, and may go. */
+            const bgit_index_entry *was = bgit_entry_search (now, n_now, result[k].path);
+            if (bgit_checkout_put (repo, odb, &result[k], NULL, was && was->mode != 0160000) < 0)
+                goto out;
+        }
     bgit_index_free_entries (now, n_now);
     *index = result;
     *n = n_result;
@@ -1182,7 +1210,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         }
         if ((right[i] ? target[i].mode == 0160000 ? 0
                                                   : bgit_checkout_stat (repo, &target[i])
-                      : bgit_checkout_entry (repo, odb, &target[i], &place)) < 0) {
+                      : bgit_checkout_put (repo, odb, &target[i], &place, 1)) < 0) {
             bgit_checkout_leave (&place);
             free (right);
             free (write);
@@ -1354,7 +1382,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 !(lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
                   bgit_worktree_matches (odb, full, &plain, &st))) {
                 bgit_index_entry fresh = from[i];
-                if (bgit_checkout_entry (repo, odb, &fresh, NULL) < 0) {
+                if (bgit_checkout_put (repo, odb, &fresh, NULL, 1) < 0) {
                     bgit_index_free_entries (source, n_source);
                     free (passed);
                     return -1;

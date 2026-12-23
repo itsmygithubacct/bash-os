@@ -22299,14 +22299,15 @@ git_merge_folder (git_context *ctx, const bgit_merge_path *path)
     return lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
-/* Make the folder of a submodule if there is none. */
+/* Make the folder of a submodule if there is none. With KEEP a file in its place
+   is the user's, and stays. */
 static int
-git_submodule_folder_make (const char *full)
+git_submodule_folder_make (const char *full, int keep)
 {
     struct stat st;
     const char *name;
     if (lstat (full, &st) == 0) {
-        if (S_ISDIR (st.st_mode)) return 0;
+        if (S_ISDIR (st.st_mode) || keep) return 0;
         if (bgit_worktree_unlink (full) < 0) return -1;
     }
     int parent = bgit_worktree_parent (full, 1, &name);
@@ -22424,7 +22425,8 @@ git_merge_apply (git_context *ctx, struct git_state *state,
         struct stat there;
         /* A folder makes room for a file, never for a submodule: what is in it may be
            the user's, and nobody has asked about it. */
-        if (git_merge_stands (path) && path->mode != 0160000 && (!path->our_mode || path->absent) &&
+        if (git_merge_stands (path) && path->mode != 0160000 &&
+            (!path->our_mode || path->absent || path->our_mode == 0160000) &&
             lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
         const bgit_index_entry *mine = git_index_lookup (state->index, state->n_index,
@@ -22447,7 +22449,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 return -1;
             }
         } else if (path->mode == 0160000) {
-            if (git_submodule_folder_make (full) < 0) {
+            /* One the merge does not change is not looked at. */
+            int ours = path->our_mode == 0160000 && !path->absent;
+            if (!(ours && path->kind == BGIT_MERGE_CLEAN && !strcmp (path->sha, path->our_sha)) &&
+                git_submodule_folder_make (full, ours) < 0) {
                 bgit_index_free_entries (entries, n_entries);
                 return -1;
             }
