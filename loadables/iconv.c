@@ -1419,14 +1419,14 @@ iconv_builtin (WORD_LIST *list)
     size_t converted_len = 0;
     st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
     if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
-    int write_failed = 0;
+    int write_failed = 0, missing = 0;
     /* glibc writes the ISO-2022-KR header first, even for empty input. */
     if (st.to == CS_ISO2022KR && bic_put (&st, "\033$)C", 4) < 0) write_failed = 1;
 
     for (int i = 0; i < nfiles; i++) {
         if (verbose) fprintf (stderr, "%s:\n", files[i]);
         int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
-        if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; continue; }
+        if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; missing = 1; continue; }
         unsigned char *data;
         size_t len;
         int read_rc = bic_slurp (fd, &data, &len);
@@ -1475,7 +1475,11 @@ iconv_builtin (WORD_LIST *list)
             bic_close_cds (&st);
             return 1;
         }
-        FILE *dest = fopen (output, "wb");
+        /* When an input could not be opened, a file that is there keeps its
+           text: nothing is written, whatever the other inputs gave. */
+        int out = open (output, O_WRONLY | O_CREAT | O_CLOEXEC | (missing ? 0 : O_TRUNC), 0666);
+        FILE *dest = out < 0 ? NULL : fdopen (out, "wb");
+        if (missing) converted_len = 0;
         if (!dest) { builtin_error ("cannot open output file: %s", strerror (errno)); rc = 1; }
         else {
             int failed = fwrite (converted, 1, converted_len, dest) != converted_len;

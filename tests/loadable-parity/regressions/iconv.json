@@ -178,6 +178,16 @@
       "script": "printf 'a\\n' > f\niconv -f UTF-8 f >/dev/full || echo \"$?\" ",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "output-kept-without-input",
+      "kind": "contract",
+      "purpose": "When an input cannot be opened, the old output keeps its text.",
+      "requires": [],
+      "script": "set +e; umask 022\nprintf 'old text\\n' > out; printf 'new\\n' > in\niconv -f utf-8 -t utf-16 -o out nope 2>&1; echo \"rc=$?\"; cat out\niconv -o out in nope 2>&1; echo \"rc=$?\"; cat out\niconv -o fresh nope 2>&1; echo \"rc=$?\"; [[ -e fresh && ! -s fresh ]] && echo empty\niconv -o out in; echo \"rc=$?\"; cat out\nexit 0",
+      "expected_status": 0,
+      "stdout": "iconv: cannot open input file `nope': No such file or directory\nrc=1\nold text\niconv: cannot open input file `nope': No such file or directory\nrc=1\nold text\niconv: cannot open input file `nope': No such file or directory\nrc=1\nempty\nrc=0\nnew\n",
+      "stderr": "empty"
     }
   ]
 }
