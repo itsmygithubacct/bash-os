@@ -252,8 +252,8 @@ bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
     return 0;
 }
 
-int
-bgit_config_read_file (bgit_config *cfg, const char *path, int level)
+static int
+bgit_config_read_at (bgit_config *cfg, const char *path, int level, int depth)
 {
     FILE *f = fopen (path, "r");
     if (!f) return 1;
@@ -272,9 +272,22 @@ bgit_config_read_file (bgit_config *cfg, const char *path, int level)
     }
     text[len] = '\0';
     fclose (f);
-    int rc = bgit_config_parse (cfg, path, text, level, 0);
+    int rc = bgit_config_parse (cfg, path, text, level, depth);
     free (text);
     return rc;
+}
+
+int
+bgit_config_read_file (bgit_config *cfg, const char *path, int level)
+{
+    return bgit_config_read_at (cfg, path, level, 0);
+}
+
+/* The file at PATH without those it includes. */
+int
+bgit_config_read_alone (bgit_config *cfg, const char *path, int level)
+{
+    return bgit_config_read_at (cfg, path, level, BGIT_CONFIG_INCLUDE_DEPTH);
 }
 
 int
@@ -538,7 +551,7 @@ bgit_config_split (const char *key, char *section, size_t section_sz,
 {
     const char *first = strchr (key, '.');
     const char *last = strrchr (key, '.');
-    if (!first || first == key || !last[1]) return -1;
+    if (!first || first == key || !last[1] || strchr (key, '\n')) return -1;
     size_t sn = (size_t) (first - key);
     if (sn >= section_sz) return -1;
     memcpy (section, key, sn);
@@ -578,30 +591,40 @@ bgit_config_quote (const char *value, char *out, size_t outsz)
     out[w] = '\0';
 }
 
-/* Is LINE the header of the section we want? */
-static int
-bgit_config_is_section (const char *line, const char *section,
-                        const char *subsection)
+/* If LINE is the header of the section we want, what follows it on the line,
+   else NULL. A quote and a backslash in the name stand behind a backslash
+   there; a bracket stands as it is. */
+static const char *
+bgit_config_section_rest (const char *line, const char *section,
+                          const char *subsection)
 {
     const char *p = line;
     while (*p == ' ' || *p == '\t') p++;
-    if (*p != '[') return 0;
+    if (*p != '[') return NULL;
     p++;
     size_t n = strlen (section);
-    if (strncasecmp (p, section, n) != 0) return 0;
+    if (strncasecmp (p, section, n) != 0) return NULL;
     p += n;
     while (*p == ' ' || *p == '\t') p++;
     if (*subsection) {
-        if (*p != '"') return 0;
+        if (*p != '"') return NULL;
         p++;
-        size_t sn = strlen (subsection);
-        if (strncmp (p, subsection, sn) != 0) return 0;
-        p += sn;
-        if (*p != '"') return 0;
+        for (; *subsection; subsection++, p++) {
+            if (*p == '"') return NULL;
+            if (*p == '\\' && p[1]) p++;
+            if (*p != *subsection) return NULL;
+        }
+        if (*p != '"') return NULL;
         p++;
         while (*p == ' ' || *p == '\t') p++;
     }
-    return *p == ']';
+    return *p == ']' ? p + 1 : NULL;
+}
+
+static int
+bgit_config_is_section (const char *line, const char *section, const char *subsection)
+{
+    return bgit_config_section_rest (line, section, subsection) != NULL;
 }
 
 /* Is LINE "name = ..." for the key we want? */
@@ -658,6 +681,8 @@ bgit_config_goes_on (const char *line)
     }
     return 0;
 }
+
+static void bgit_config_heading (const char *name, char *out, size_t size);
 
 /* Rewrite PATH with the key set, added or removed. */
 static int
@@ -736,8 +761,8 @@ bgit_config_edit (const char *path, const char *key, const char *value,
             /* The heading goes with the last setting under it. */
             const char *next = i + 1 < n ? lines[i + 1] : "[";
             while (*next == ' ' || *next == '\t') next++;
-            if (*next == '[' && bgit_config_is_section (lines[i], section, subsection) &&
-                strchr (lines[i], ']')[1 + strspn (strchr (lines[i], ']') + 1, " \t\r\n")] == '\0') {
+            const char *rest = bgit_config_section_rest (lines[i], section, subsection);
+            if (*next == '[' && rest && rest[strspn (rest, " \t\r\n")] == '\0') {
                 free (lines[i]);
                 memmove (lines + i, lines + i + 1, (n - i - 1) * sizeof *lines);
                 n--; i--;
@@ -765,11 +790,10 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         if (section_seen) {
             at = section_end;
         } else {
-            char header[1024];
-            if (*subsection)
-                snprintf (header, sizeof header, "[%s \"%s\"]\n", section, subsection);
-            else
-                snprintf (header, sizeof header, "[%s]\n", section);
+            char where[sizeof section + sizeof subsection], header[2 * sizeof where];
+            snprintf (where, sizeof where, *subsection ? "%s.%s" : "%s%s", section, subsection);
+            bgit_config_heading (where, header, sizeof header - 1);
+            strcat (header, "\n");
             if (n == cap) {
                 size_t next = cap ? cap * 2 : 8;
                 char **grown = realloc (lines, next * sizeof *grown);
@@ -1289,9 +1313,9 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
                 fwrite (again, 1, again_len, out);
                 rewind (second);
             }
-            inside = bgit_config_is_section (line, section, subsection);
+            const char *rest = bgit_config_section_rest (line, section, subsection);
+            inside = rest != NULL;
             if (inside) {
-                const char *rest = strchr (line + strlen (section), ']') + 1;
                 found = 1;
                 fprintf (copy ? second : out, "%s%s", heading, rest);
                 if (copy) fwrite (line, 1, (size_t) len, out);

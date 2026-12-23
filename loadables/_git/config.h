@@ -37,6 +37,7 @@ typedef struct {
 /* Read one file into CFG at LEVEL. Returns 0, 1 when there is no such file,
    or -1 with a message for a malformed one. */
 int bgit_config_read_file (bgit_config *cfg, const char *path, int level);
+int bgit_config_read_alone (bgit_config *cfg, const char *path, int level);
 
 /* Read every file that applies to REPO (which may be NULL, for outside a
    repository), then apply OVERRIDES, the settings from `git -c`: each a key and, after

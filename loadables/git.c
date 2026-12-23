@@ -32424,20 +32424,28 @@ git_config_shown (git_context *ctx, const char *type, const char *key,
     return -1;
 }
 
-/* Has KEY several values in the file at PATH? One value does not take the place
-   of them, and one is not removed for all. Says so. */
-static int
-git_config_several (const char *path, const char *key, int unset)
+/* How many values KEY has in the file at PATH itself, not in those it
+   includes: only these can be changed there. */
+static size_t
+git_config_count (const char *path, const char *key)
 {
     bgit_config one;
     memset (&one, 0, sizeof one);
     const char **values = NULL;
     size_t count = 0;
-    if (bgit_config_read_file (&one, path, 2) >= 0)
+    if (bgit_config_read_alone (&one, path, 2) >= 0)
         count = bgit_config_get_all (&one, key, &values);
     free (values);
     bgit_config_release (&one);
-    if (count < 2) return 0;
+    return count;
+}
+
+/* One value does not take the place of several, and one is not removed for
+   all. Says so. */
+static int
+git_config_several (const char *path, const char *key, int unset)
+{
+    if (git_config_count (path, key) < 2) return 0;
     fflush (stdout);
     fprintf (stderr, "warning: %s has multiple values\n", key);
     if (!unset)
@@ -32581,7 +32589,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
                  git_config_several (path, positional[0], unset))
             status = 5;
         else if (unset)
-            status = bgit_config_get (&cfg, positional[0]) == NULL ? 5
+            status = git_config_count (path, positional[0]) == 0 ? 5
                    : (bgit_config_unset_file (path, positional[0]) < 0
                       ? 255 : 0);
         else if (!positional[1])
