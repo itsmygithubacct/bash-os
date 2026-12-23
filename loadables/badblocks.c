@@ -732,9 +732,10 @@ bb_main (int argc, char **argv)
     }
     if (mode != BB_READ)
         bb_check_use (name, force);
-    if (host)
-        name = host;                    /* the name it has for the system, not for the user */
     bb_fd = open (name, (mode == BB_READ ? O_RDONLY : O_RDWR) | O_CLOEXEC | (exclusive ? O_EXCL : 0));
+    /* The device below it has to be there as well, but is not tested. */
+    if (bb_fd >= 0 && host && open (name = host, (mode == BB_READ ? O_RDONLY : O_RDWR) | O_CLOEXEC | (exclusive ? O_EXCL : 0)) < 0)
+        bb_fd = -1;
     if (bb_fd < 0)
     {
         fprintf (stderr, "badblocks: %s while trying to open %s\n", strerror (errno), name);
