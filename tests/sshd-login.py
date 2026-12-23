@@ -517,7 +517,12 @@ def stopping(binary):
     """A TERM ends the server also when it comes while the server is busy, here with reading its settings again."""
     def once(server, wait):
         server.process.send_signal(signal.SIGHUP)
-        time.sleep(wait)
+        # Debian's begins anew and can lose a TERM that comes on the way.
+        listening = lambda: server.log.read_text().count("Server listening") > 1
+        while not binary and not listening() and wait < 10:
+            time.sleep(.05)
+            wait += .05
+        time.sleep(wait if binary else 0)
         server.process.terminate()
         try:
             server.process.wait(5)

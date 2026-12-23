@@ -566,7 +566,8 @@ static int
 bm_get_key (bm_session *s, const char *next_file)
 {
     int colon = 0;
-    if (fflush (stdout) == EOF || bm_key_mode (s, 1) < 0) return -1;
+    /* Once the prompt can be seen, ^C is a key. */
+    if (bm_key_mode (s, 1) < 0 || fflush (stdout) == EOF) return -1;
     s->count = 0;
     for (;;) {
         int c = bl_read_key_checked (s->tty, bm_check_interrupt);

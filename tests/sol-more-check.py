@@ -671,6 +671,18 @@ def main():
             t.done(0)
         check('PTY ^C at the prompt ends more (r134-a5-017)', lambda: terminal_test(interrupt_key))
 
+        # Who sees the prompt can press ^C: it is a key by then, not a signal,
+        # which would end the rest of the command line, too.
+        def interrupt_at_once(t):
+            for _ in range(60):
+                t.start('more -n 3 '+source)
+                t.until(file_prompt(3))
+                require(not termios.tcgetattr(t.master)[3] & termios.ISIG)
+                t.send(b'\x03')
+                t.done(0)
+                t.send('\n')            # for the read behind it
+        check('PTY ^C is a key as soon as the prompt is there', lambda: terminal_test(interrupt_at_once))
+
         def live_pipe():
             p = subprocess.Popen([binary, '--noprofile', '--norc', '-c', 'PATH=; more'],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,

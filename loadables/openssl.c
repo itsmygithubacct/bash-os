@@ -355,13 +355,14 @@ os_ask_once (const char *prompt)
     struct termios was, quiet;
     int terminal = tcgetattr (fd, &was) == 0;
     fflush (stdout);
-    fputs (prompt, stderr);
-    fflush (stderr);
     if (terminal) {
         quiet = was;
         quiet.c_lflag &= ~(ECHO | ECHONL);
         tcsetattr (fd, TCSAFLUSH, &quiet);
     }
+    /* Asked once nothing typed is shown or thrown away any more. */
+    fputs (prompt, stderr);
+    fflush (stderr);
     char *line = NULL;
     size_t room = 0;
     ssize_t n = getline (&line, &room, from ? from : stdin);

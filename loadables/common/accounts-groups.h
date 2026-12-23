@@ -254,10 +254,10 @@ gp_ask (const char *prompt)
 {
     struct termios quiet;
     char line[4096];
-    fputs (prompt, stderr);
-    fflush (stderr);
-    if (tcgetattr (0, &gp_before) < 0)
+    if (tcgetattr (0, &gp_before) < 0) {
+        fputs (prompt, stderr);
         return NULL;
+    }
     signal (SIGINT, gp_restore);
     signal (SIGTERM, gp_restore);
     signal (SIGHUP, gp_restore);
@@ -266,6 +266,9 @@ gp_ask (const char *prompt)
     quiet.c_lflag &= ~(tcflag_t) (ECHO | ECHOE | ECHOK);
     quiet.c_lflag |= ECHONL;
     tcsetattr (0, TCSAFLUSH, &quiet);
+    /* Asked once nothing typed is shown or thrown away any more. */
+    fputs (prompt, stderr);
+    fflush (stderr);
     char *got = NULL;
     size_t n = 0;
     ssize_t k = 0;

@@ -7424,14 +7424,15 @@ bc_ask_password (int kind, const char **login)
   struct termios was, quiet;
   int terminal = tcgetattr (fd, &was) == 0;
   if (bc_part || bc_sel.has_next) snprintf (where, sizeof where, " on URL #%d", bc_part + 1);
-  fprintf (stderr, "Enter %s password for user '%.*s'%s:", kind ? "proxy" : "host", (int) strcspn (user, ";"), user, where);
-  fflush (stderr);
   if (terminal)
     {
       quiet = was;
       quiet.c_lflag &= ~(tcflag_t) ECHO;
       tcsetattr (fd, TCSAFLUSH, &quiet);
     }
+  /* Asked once nothing typed is shown or thrown away any more. */
+  fprintf (stderr, "Enter %s password for user '%.*s'%s:", kind ? "proxy" : "host", (int) strcspn (user, ";"), user, where);
+  fflush (stderr);
   while (!stopped)
     {
       struct pollfd p = { fd, POLLIN, 0 };

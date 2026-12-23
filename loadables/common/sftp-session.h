@@ -478,6 +478,16 @@ sx_copy (const char *from, const char *to)
     sf_put_number (&b, 0, 8);
     if ((status = sf_ask_status (sx.c, &b)))
         sf_say ("Couldn't copy file \"%s\" to \"%s\": %s", from, to, sf_error (status));
+    else if (had && over) {
+        /* The source got smaller meanwhile. How much of it was copied is not
+           known, and it can be the only copy by now: nothing is cut. */
+        struct ce_side there = sf_side_there (sx.c, SF_FSTAT, out.p, out.n);
+        source = sf_side_there (sx.c, SF_FSTAT, in.p, in.n);
+        if (there.has_size && source.has_size && source.size < there.size) {
+            sf_say (CE_MIXED_TEXT, to);
+            status = SF_FAILURE;
+        }
+    }
     sf_close (sx.c, &in);
     sf_close (sx.c, &out);
     return status ? -1 : 0;

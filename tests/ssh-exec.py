@@ -232,6 +232,10 @@ def up():
 threading.Thread(target=up, daemon=True).start()
 while head := p.stdout.read(4):
     data = p.stdout.read(struct.unpack('>I', head)[0])
+    # A source that has more each time that its end or a size is asked for.
+    if os.environ.get('GROWS') and (data[0] == 105 or data[0] == 101 and data[5:9] == b'\\0\\0\\0\\1'):
+        with open(os.environ['D'] + '/S', 'ab') as f:
+            f.write(b''.join(b'%07d\\n' % (f.tell() // 8 + i) for i in range(63)))
     if data[0] == 105:
         flags, at, kept = struct.unpack('>I', data[5:9])[0], 9, b''
         for flag, size in ((1, 8), (2, 8), (4, 4), (8, 8)):
@@ -244,7 +248,7 @@ while head := p.stdout.read(4):
 ''')
         inner = f"'{binary}' --noprofile --norc -c sftp-server"
         SERVERS = {'plain': f'exec {inner}', 'other owners': f'exec unshare -U --map-root-user {inner}'}
-        for drop in (1, 2, 4, 8, 15):
+        for drop in (0, 1, 2, 4, 8, 15):
             SERVERS[f'without {drop}'] = f"exec '{sys.executable}' '{filter_}' {drop} {inner}"
         if subprocess.run(['unshare', '-U', '--map-root-user', 'true'], capture_output=True).returncode:
             del SERVERS['other owners']
@@ -255,6 +259,7 @@ while head := p.stdout.read(4):
             (tmp/f'serve{number}').write_text(f'#!/bin/sh\n{line}\n')
             (tmp/f'serve{number}').chmod(0o755)
 
+        # A file that grows can also be renamed on the way, as a log is.
         def upon_itself(case):
             number, (server_, way, source, grows) = case
             d = tmp/f'self{number}'/'w'
@@ -276,6 +281,8 @@ while head := p.stdout.read(4):
                     while process.poll() is None and added < 4000:
                         f.write(b'%07d\n' % (400_000 + added))
                         added += 1
+                        if grows == 'renamed' and added == 40:
+                            os.rename(d/source, d/'rotated')
                         time.sleep(.0005)
             said = process.communicate(timeout=60)[1]
             want = LONG + b''.join(b'%07d\n' % (400_000 + i) for i in range(added))
@@ -283,13 +290,65 @@ while head := p.stdout.read(4):
                 (d/'T').stat().st_size, len(want), said)
 
         cases = [(s, way, source, False) for s in SERVERS for way in DIRECT for source in ('T', 'hard', 'less')]
-        cases += [('plain', way, 'hard', True) for way in COPIES if not way.startswith('curl') for _ in range(3)]
+        cases += [('plain', way, 'hard', True) for way in COPIES if not way.startswith('curl') for _ in range(4)]
+        cases += [(s, way, 'hard', how) for s, how in (('without 1', True), ('plain', 'renamed'))
+                  for way in ('scp get', 'sftp get', 'scp -3', 'scp put', 'sftp put') for _ in range(4)]
         with ThreadPoolExecutor(4) as pool:
             for case, (status, right, more) in zip(cases, pool.map(upon_itself, enumerate(cases))):
                 if case[1] == 'sftp copy' and case[0] in ('without 1', 'without 15') and status:
                     right = more[0] == len(LONG)        # refused, and nothing is touched
                     status = 0
-                check(right and (not status or case[1:3] == ('sftp copy', 'T')), case, status, more)
+                # Renamed before it was opened, it is not found, and that is right.
+                check(right and (not status or case[1:3] == ('sftp copy', 'T') or case[3] == 'renamed'),
+                      case, status, more)
+
+        # The source changes while it is copied over another file. All that it
+        # ever holds is the beginning of LONG, so with status 0 the target has
+        # to be that too: no old byte is left behind the new ones.
+        RESUME = {'sftp reput': 'echo "reput $S $D/T"' + BATCH, 'sftp reget': 'echo "reget $D/$S T"' + BATCH}
+        OVER = {**{way: line for way, line in COPIES.items() if not way.startswith('curl')}, **RESUME,
+                'scp -O put': 'scp -O -F "$3/client" "$S" "h:$D/T"', 'scp -O get': 'scp -O -F "$3/client" "h:$D/$S" T'}
+        SOURCE = 200_000
+
+        def over_another(case):
+            number, (server_, way, size, change) = case
+            d = tmp/f'over{number}'/'w'
+            d.mkdir(parents=True)
+            (d/'S').write_bytes(LONG[:SOURCE])
+            (d/'T').write_bytes(LONG[:size] if way in RESUME else (b'old old\n' * (size // 8 + 1))[:size])
+            command, at = OVER[way], SOURCE
+            if server_ != 'plain':
+                program = tmp/f'serve{list(SERVERS).index(server_)}'
+                command = command.replace('sftp -F', f"sftp -D '{program}' -F").replace('scp ', f"scp -D '{program}' ")
+            process = start(str(binary), '--noprofile', '--norc', '-c', command, '_', port, account.pw_name, str(tmp),
+                            cwd=d, env={'S': 'S', 'D': str(d), 'GROWS': '1' * (change == 'grows always')}, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            with open(d/'S', 'ab', buffering=0) as f, open(d/'T', 'rb') as target:
+                if change == 'grows':
+                    while process.poll() is None and at < len(LONG) - 40:
+                        at += f.write(LONG[at:at+40])
+                elif change not in ('stays', 'grows always'):
+                    while process.poll() is None and size and way not in RESUME and os.pread(target.fileno(), 3, 0) == b'old':
+                        pass
+                    f.truncate(0 if change == 'is emptied' else SOURCE // 3)
+            said = process.communicate(timeout=60)[1]
+            got = (d/'T').read_bytes()
+            if way in RESUME:       # refused, or what was missing is there
+                right = LONG.startswith(got) and len(got) >= (size if process.returncode or change != 'stays' else SOURCE)
+            elif process.returncode:
+                right = change in ('shrinks', 'is emptied') or b'old data can follow' in said
+            else:
+                right = LONG.startswith(got) and (change in ('shrinks', 'is emptied') or len(got) >= SOURCE)
+            return right, process.returncode, len(got), got.find(b'old'), said[-200:]
+
+        cases = [('plain', way, size, change) for way in OVER for size in (0, 60_000, SOURCE, SOURCE + 4000, 900_000)
+                 for change in ('stays', 'grows', 'shrinks', 'is emptied')]
+        cases += [(s, way, size, 'grows always') for s in ('without 0', 'without 1', 'without 15')
+                  for size in (60_000, SOURCE, SOURCE + 4000, 900_000)
+                  for way in ('scp get', 'scp put', 'scp -3', 'sftp get', 'sftp put')]
+        with ThreadPoolExecutor(4) as pool:
+            for case, (right, *more) in zip(cases, pool.map(over_another, enumerate(cases))):
+                check(right, case, *more)
 
         def shell(script, *args, to=40, **more):
             script = re.sub(r'\bEXEC\b', way, script)
