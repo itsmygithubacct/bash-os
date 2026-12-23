@@ -725,19 +725,40 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         sf_say ("origin open \"%s\": %s", source, sf_error (status));
         return -1;
     }
-    /* The target is opened, and what it had is gone, once the source can be read. */
-    int over = sf_same_there (to, target, &a);
+    /* The target is opened once the source can be read. */
+    uint64_t had = sf_old_size (to, target), begin = 0;
+    enum ce_end last = CE_KEEP;
     s.path = target;
     s.new = &new;
-    s.how = over ? 0 : SF_TRUNCATE;
     uint64_t size = a.flags & SF_HAS_SIZE ? a.size : 0;
     if (size)
         sf_bar_start (source, 0, size);
-    status = sf_stream (from, &handle, 0, size, &s, &end);
+    sf_target = had ? target : NULL;
+    for (int round = 0;; round++) {
+        uint64_t before = begin;
+        status = sf_stream (from, &handle, begin, size, &s, &end);
+        begin = end;
+        if (!status && !sf_interrupted)
+            sf_sink_begin (&s);         /* an empty file */
+        int whole = !(status || s.status || sf_interrupted);
+        if (s.path || (had <= end && whole))
+            break;
+        struct ce_side there = sf_side_there (to, SF_FSTAT, s.handle.p, s.handle.n),
+                       here = sf_side_there (from, SF_STAT, source, strlen (source));
+        if (!had)                       /* pieces that came before one that did not */
+            last = whole || (there.has_size && there.size <= end) ? CE_KEEP : CE_CUT;
+        else if (s.status)              /* not known what is written of the last ones */
+            last = CE_MIXED;
+        else
+            last = ce_decide (whole, end, round, end > before, &there, &here);
+        if (last != CE_MORE)
+            break;
+    }
+    if (last == CE_MIXED)
+        sf_mixed ();
+    sf_target = NULL;
     sf_bar_stop ();
     int bad = 0;
-    if (!status && !sf_interrupted)
-        sf_sink_begin (&s);             /* an empty file */
     if (status) {
         sf_say ("read origin \"%s\": %s", source, sf_error (status));
         bad = 1;
@@ -745,7 +766,8 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         if (!s.path)
             sf_say ("write dest \"%s\": %s", target, sf_error (s.status));
         bad = 1;
-    } else if (over && !sf_interrupted) {
+    }
+    if (last == CE_CUT) {
         struct sf_attr cut = { .flags = SF_HAS_SIZE, .size = end };
         if (sf_set_handle (to, &s.handle, &cut))
             bad = 1;
