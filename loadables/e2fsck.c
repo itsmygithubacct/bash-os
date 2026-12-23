@@ -1503,7 +1503,7 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
             wrong = "an invalid extent";
         else if (depth == 0 && logical < next)
             wrong = logical >= m->begin ? "a duplicate extent" : "an out of order extent";
-        else if (depth == 0 && (uint64_t) logical + count > limit)
+        else if (depth == 0 && ((uint64_t) logical + count > limit || (uint64_t) logical + count > UINT32_MAX))
             wrong = "an extent beyond the end";
         else if (depth == 0 && behind && xf_g32 (e + 12) > logical && xf_g32 (e + 12) < (uint64_t) logical + count
                  && ((uint64_t) logical + count > end
@@ -2390,6 +2390,30 @@ ck_without_key (const unsigned char *inode)
     return none;
 }
 
+/* Whether the first block of an inode of no sensible type begins with the
+   names "." for itself and "..": it is a folder that lost its type. */
+static int
+ck_folder_inside (uint32_t number, const unsigned char *inode)
+{
+    unsigned char *b;
+    uint64_t at = 0;
+    int r;
+
+    if (xf_g32 (inode + 32) & 0x10000000)
+        return 0;
+    if (!(xf_g32 (inode + 32) & 0x80000))
+        at = xf_g32 (inode + 40);
+    else if (xf_g16 (inode + 40) == 0xF30A && xf_g16 (inode + 42) && xf_g16 (inode + 42) <= 4 && xf_g16 (inode + 46) <= 5)
+        at = xf_file_block (&ck_fs, inode, 0);
+    if (at == 0 || !ck_place (at))
+        return 0;
+    b = xf_alloc (ck_fs.bs);
+    r = xf_read (&ck_fs, at, b) == 0 && xf_g32 (b) == number && xf_g16 (b + 4) == 12 && b[6] == 1 && b[8] == '.' && xf_g32 (b + 12) >= 1
+        && xf_g32 (b + 12) <= ck_fs.inodes && b[18] == 2 && b[20] == '.' && b[21] == '.' && xf_g16 (b + 16) >= 12 && xf_g16 (b + 16) % 4 == 0;
+    free (b);
+    return r;
+}
+
 static void
 ck_one_inode (uint32_t number, unsigned char *inode)
 {
@@ -2443,6 +2467,20 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         mode = 0100000;
         xf_p16 (inode, mode);
         m.changed = 1;
+    }
+    if (number >= own && mode != 0040000 && mode != 0100000 && mode != 0120000 && ck_folder_inside (number, inode))
+    {
+        char kind[60];
+
+        snprintf (kind, sizeof kind, "%s", mode == 0010000 ? "named pipe" : mode == 0020000 ? "character device" : mode == 0060000 ? "block device" : "socket");
+        if (mode != 0010000 && mode != 0020000 && mode != 0060000 && mode != 0140000)
+            snprintf (kind, sizeof kind, "unknown file type with mode 0%o", xf_g16 (inode));
+        if (ck_ask (0, &ck_fix, "Inode %u is a %s but it looks like it is really a directory.\n", number, kind))
+        {
+            mode = 0040000;
+            xf_p16 (inode, mode | (xf_g16 (inode) & 07777));
+            m.changed = 1;
+        }
     }
     if (number == 2 && mode != 0040000)
     {   /* everything hangs on it: a new one would only be a guess */
@@ -2788,8 +2826,6 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         ck_set (ck_inodes, number, 0);
         return;
     }
-    if (mode == 0120000 && !ck_link_good (inode))
-        ck_set (ck_badlink, number, 1);         /* pass 2 tells it with the name */
     if (flags & 0x1000 && m.dir && !(xf_g32 (inode + 32) & 0x10000000) && ck_htree (number, inode))
         m.changed = 1;
     if (flags & 0x1000 && !m.dir && ck_ask (CK_PREEN, &ck_index, "Inode %u has INDEX_FL flag set but is not a directory.\n", number))
@@ -2797,6 +2833,8 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
         m.changed = 1;
     }
+    if (mode == 0120000 && !ck_link_good (inode))
+        ck_set (ck_badlink, number, 1);         /* pass 2 tells it with the name */
     if (m.regular && xg_length (inode) >> 31)
         ck_count.large++;
     if (hidden)

@@ -1685,8 +1685,8 @@ rs_resize (uint64_t length)
         xf_p32 (y->sb + SB_PROJECT_QUOTA, xf_g32 (y->sb + SB_PROJECT_QUOTA) ? rs_new_name (xf_g32 (y->sb + SB_PROJECT_QUOTA)) : 0);
     if (xw_lazy (y))
         for (uint32_t g = 0; g < y->groups; g++)
-        {   /* a whole group without anything needs no bitmap */
-            int none = xf_gd_count (y, g, GD_FREE_BLOCKS) == y->group_clusters
+        {   /* a whole group without anything needs no bitmap, except for the last one */
+            int none = g + 1 < y->groups && xf_gd_count (y, g, GD_FREE_BLOCKS) == y->group_clusters
                 && xf_gd_count (y, g, GD_FREE_INODES) == y->group_inodes;
 
             xw_flags (y, g, none ? GF_BLOCK_UNINIT : 0, none ? 0 : GF_BLOCK_UNINIT);

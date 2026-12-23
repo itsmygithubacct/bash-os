@@ -73,6 +73,9 @@ All notable changes to bash-os are recorded here. Versions follow
   files with them. The group is now corrected and the check begins again, as with Debian's; `-p` repairs it, too.
 - `e2fsck -y` gave up all blocks of a file or folder below an extent block in which the number of its level was wrong. It corrects the number
   when the rest makes sense. Names that lead to the orphan file or the quota file of the projects are invalid, as with Debian's.
+- `e2fsck` knows a folder by its contents when its type is destroyed, as Debian's does, and makes it a folder again; it removed the folder,
+  and its files came into `lost+found` without their names. A long symbolic link with the flag of an indexed folder is kept.
+- `resize2fs` gives the last group a block map of its own also when it ends where a whole group does.
 - `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
   word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
   a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
