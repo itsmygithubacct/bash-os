@@ -121,11 +121,12 @@ typedef struct {
   const char *write_out;
   const char *user_agent;
   const char *userpass;        /* "user:pass" */
-  const char *cookie;          /* literal Cookie: header value or jar path */
-  const char *cookie_input;    /* original -b/--cookie value */
+  const char *cookie;          /* -b NAME=VALUE...: text for every request */
+  const char **cookie_files;   /* -b FILE, in their order */
+  int         ncookie_files;
+  int         cookies_used;    /* a request was made: -c is written */
   const char *cookie_jar;      /* -c/--cookie-jar output path */
   const char *cacert;          /* --cacert PEM for HTTPS */
-  char       *cookie_alloc;    /* loaded jar -> Cookie: value */
   char       *headers[BCURL_HEADER_SLOTS];
   int         nheaders;
   int         use_basename;    /* -O */
@@ -930,6 +931,7 @@ bc_choose_auth (bc_opts *o, const bc_url *u, const bc_response *r)
 }
 
 static int bc_plain_proxy (const bc_opts *o, const bc_url *u);
+static char *bc_cookie_lines (const bc_opts *o, const bc_url *u);
 
 static char *
 bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
@@ -938,20 +940,12 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   int chunked = o->chunked && !bc_user_header (o, "Transfer-Encoding") && !bc_user_header (o, "Content-Length");
   int add_chunked = chunked;
   hdrs[0] = '\0';
+  char first_hdrs[BCURL_HDRBUF_MAX] = "";       /* those before the cookies */
 
   if (o->referer_line[0] && !bc_user_header (o, "Referer")
-      && bc_hdr_append (hdrs, sizeof hdrs, o->referer_line) < 0)
+      && bc_hdr_append (first_hdrs, sizeof first_hdrs, o->referer_line) < 0)
     { bc_error ("header buffer exceeded"); return NULL; }
-  if (add_chunked) bc_hdr_append (hdrs, sizeof hdrs, "Transfer-Encoding: chunked");
-  /* curl -b/--cookie accepts either a literal cookie string or a cookie
-   * jar path; a caller-supplied Cookie: via -H wins. */
-  if (o->cookie && !bc_user_header (o, "Cookie"))
-    {
-      char line[BCURL_HDRBUF_MAX];
-      snprintf (line, sizeof line, "Cookie: %s", o->cookie);
-      if (bc_hdr_append (hdrs, sizeof hdrs, line) < 0)
-        { bc_error ("header buffer exceeded"); return NULL; }
-    }
+  if (add_chunked) bc_hdr_append (first_hdrs, sizeof first_hdrs, "Transfer-Encoding: chunked");
   if (o->time_line[0]) bc_hdr_append (hdrs, sizeof hdrs, o->time_line);
 
   for (int i = 0; i < o->nheaders; i++)
@@ -1031,7 +1025,7 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   builtin_hdrs[0] = '\0';
   const char *ua = o->user_agent ? o->user_agent : "curl/" BCURL_VERSION;
   char line[BCURL_HDRBUF_MAX + 16];
-  if (!bc_user_header (o, "Host"))
+  if (!bc_user_header (o, "Host") || o->offsite)        /* that one is for the first origin */
     { snprintf (line, sizeof line, "Host: %s", host); bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, line); }
   int plain = bc_plain_proxy (o, u);
   if (plain && o->via->login[0] && !bc_user_header (o, "Proxy-Authorization"))
@@ -1089,17 +1083,18 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   size_t body_len = o->body_set ? o->body_len : 0;
   /* With Digest alone the first answer is a 401 for sure: no data yet. */
   if (login && first_try && o->auth == BC_AUTH_DIGEST) body_len = 0;
+  char *cookies = bc_cookie_lines (o, u);
   size_t parts[] = { strlen (o->method), strlen (target), strlen (builtin_hdrs),
-                     strlen (hdrs), body_len, 160 + 512 };
+                     strlen (first_hdrs), cookies ? strlen (cookies) : 0, strlen (hdrs), body_len, 160 + 512 };
   size_t need = 1;
   for (size_t i = 0; i < sizeof parts / sizeof parts[0]; i++)
     {
       if (parts[i] > SIZE_MAX - need)
-        { bc_error ("request too large"); return NULL; }
+        { free (cookies); bc_error ("request too large"); return NULL; }
       need += parts[i];
     }
   char *req = malloc (need);
-  if (!req) { bc_error ("out of memory"); return NULL; }
+  if (!req) { free (cookies); bc_error ("out of memory"); return NULL; }
 
   char framing[512] = "";
   if (o->body_set && !chunked && !bc_user_header (o, "Content-Length"))
@@ -1116,13 +1111,15 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   if (plain && !o->request_target)
     snprintf (target_prefix, sizeof target_prefix, "http://%s", host);
   if (strlen (target_prefix) > SIZE_MAX - need)
-    { free (req); bc_error ("request too large"); return NULL; }
+    { free (req); free (cookies); bc_error ("request too large"); return NULL; }
   need += strlen (target_prefix);
   char *grown = realloc (req, need);
-  if (!grown) { free (req); bc_error ("out of memory"); return NULL; }
+  if (!grown) { free (req); free (cookies); bc_error ("out of memory"); return NULL; }
   req = grown;
-  int n = snprintf (req, need, "%s %s%s HTTP/1.%d\r\n%s%s%s\r\n",
-                    o->method, target_prefix, target, !o->http10, builtin_hdrs, hdrs, framing);
+  int n = snprintf (req, need, "%s %s%s HTTP/1.%d\r\n%s%s%s%s%s\r\n",
+                    o->method, target_prefix, target, !o->http10, builtin_hdrs, first_hdrs, cookies ? cookies : "",
+                    hdrs, framing);
+  free (cookies);
   if (n < 0 || (size_t) n >= need || body_len > need - 1 - (size_t) n)
     { free (req); bc_error ("request framing overflow"); return NULL; }
   /* The data goes in one chunk; its frame fits in what was set aside. */
@@ -1167,418 +1164,551 @@ bc_slurp_fd_string (int fd, char **out, size_t *out_len)
   return 0;
 }
 
-/* ---- minimal cookie jar support ---- */
+/* ---- cookies ---- */
+
+/* The cookies of all transfers of a call, in the order in which they came.
+   One that a server set is "live": reading a file again does not bring its
+   older value back. */
+struct bc_cookie
+{
+  struct bc_cookie *next;
+  char *name, *value, *path, *domain;   /* domain without its leading dot */
+  long long expires;                    /* 0: at the end of the session */
+  unsigned long born;                   /* a new value keeps it */
+  int subdomains, secure, http_only, live;
+  int bound;                            /* its file names no host: never written */
+  int no_path;                          /* nor a path: sent last */
+};
+static struct bc_cookie *bc_cookies;
+static unsigned long bc_cookies_born;
+
+#define BC_COOKIE_LINE_MAX  5000        /* longer Set-Cookie lines are passed over */
+#define BC_COOKIE_PAIR_MAX  4096        /* name and value */
+#define BC_COOKIE_SEND_MAX  8191        /* the whole Cookie: line */
+#define BC_COOKIES_SEND     150         /* in one request */
+#define BC_COOKIES_LEARN    50          /* from one response */
+#define BC_COOKIE_AGE_MAX   (400 * 86400L)
+
+static int bc_parse_date (const char *arg, time_t *out);
+
+/* Whether the options ask for the store: -c, or -b with anything but text. */
 static int
-bc_cookie_domain_match (const char *host, const char *domain, int tailmatch)
+bc_cookies_wanted (const bc_opts *o)
 {
-  if (!host || !domain || !*host || !*domain) return 0;
-  const char *d = strncmp (domain, "#HttpOnly_", 10) == 0 ? domain + 10 : domain;
-  d = d[0] == '.' ? d + 1 : d;
-  if (strcasecmp (host, d) == 0) return 1;
-  if (!tailmatch) return 0;
-  size_t hl = strlen (host), dl = strlen (d);
-  return hl > dl && host[hl - dl - 1] == '.' && strcasecmp (host + hl - dl, d) == 0;
-}
-
-static int
-bc_cookie_path_match (const char *req_path, const char *cookie_path)
-{
-  if (!cookie_path || !*cookie_path) return 1;
-  if (!req_path || !*req_path) req_path = "/";
-  size_t n = strlen (cookie_path);
-  if (strncmp (req_path, cookie_path, n) != 0) return 0;
-  return cookie_path[n - 1] == '/' || req_path[n] == '\0' || req_path[n] == '/';
-}
-
-static int
-bc_cookie_samesite_value (const char *s, char *out, size_t outsz);
-
-static void
-bc_cookie_canon_domain (const char *in, char *out, size_t outsz)
-{
-  if (!in || !out || outsz == 0) return;
-  if (strncmp (in, "#HttpOnly_", 10) == 0) in += 10;
-  while (*in == '.') in++;
-  size_t n = strlen (in);
-  while (n > 0 && in[n - 1] == '.') n--;
-  if (n >= outsz) n = outsz - 1;
-  for (size_t i = 0; i < n; i++)
-    out[i] = (char) tolower ((unsigned char) in[i]);
-  out[n] = '\0';
-}
-
-static int
-bc_cookie_is_ip_literal (const char *host)
-{
-  if (!host || !*host) return 0;
-  for (const char *p = host; *p; p++)
-    if (!isdigit ((unsigned char) *p) && *p != '.' && *p != ':')
-      return 0;
-  return 1;
-}
-
-static int
-bc_cookie_is_public_suffix (const char *domain)
-{
-  static const char *exact[] = {
-    "com", "org", "net", "edu", "gov", "mil", "int",
-    "co.uk", "org.uk", "ac.uk", "gov.uk",
-    "co.jp", "ne.jp", "or.jp",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "github.io", "appspot.com", "cloudfront.net", "s3.amazonaws.com",
-    NULL
-  };
-  char d[256];
-  bc_cookie_canon_domain (domain, d, sizeof d);
-  if (!d[0] || bc_cookie_is_ip_literal (d)) return 0;
-  for (int i = 0; exact[i]; i++)
-    if (strcmp (d, exact[i]) == 0)
-      return 1;
-  return 0;
-}
-
-static int
-bc_cookie_accept_domain (const char *host, const char *attr,
-                         char *out, size_t outsz, int *tailmatch)
-{
-  char h[256], d[256];
-  bc_cookie_canon_domain (host, h, sizeof h);
-  bc_cookie_canon_domain (attr, d, sizeof d);
-  if (!h[0] || !d[0]) return 0;
-  if (bc_cookie_is_public_suffix (d) && strcmp (h, d) != 0)
-    return 0;
-  if (!bc_cookie_domain_match (h, d, 1))
-    return 0;
-  snprintf (out, outsz, "%s", d);
-  if (tailmatch) *tailmatch = strcmp (h, d) != 0 || (attr && attr[0] == '.');
-  return 1;
-}
-
-typedef struct {
-  char domain[256];
-  char path[256];
-  char name[128];
-  char value[8];
-} bc_samesite_meta;
-
-static int
-bc_cookie_same_site (const bc_url *a, const bc_url *b)
-{
-  char ah[256], bh[256];
-  if (!a || !b) return 1;
-  bc_cookie_canon_domain (a->host, ah, sizeof ah);
-  bc_cookie_canon_domain (b->host, bh, sizeof bh);
-  if (!ah[0] || !bh[0]) return 1;
-  if (strcmp (ah, bh) == 0) return 1;
-  if (bc_cookie_is_ip_literal (ah) || bc_cookie_is_ip_literal (bh))
-    return 0;
-  const char *adot = strchr (ah, '.');
-  const char *bdot = strchr (bh, '.');
-  if (!adot || !bdot) return 0;
-  return strcmp (adot + 1, bdot + 1) == 0;
-}
-
-static const char *
-bc_cookie_find_samesite (bc_samesite_meta *meta, int nmeta,
-                         const char *domain, const char *path, const char *name)
-{
-  char d[256];
-  bc_cookie_canon_domain (domain, d, sizeof d);
-  for (int i = 0; i < nmeta; i++)
-    if (strcmp (meta[i].domain, d) == 0
-        && strcmp (meta[i].path, path ? path : "") == 0
-        && strcmp (meta[i].name, name ? name : "") == 0)
-      return meta[i].value;
-  return "Lax";
-}
-
-static int
-bc_cookie_samesite_allows (const char *same, int secure,
-                           const char *method, const bc_url *request_url,
-                           const bc_url *site_url)
-{
-  int same_site = bc_cookie_same_site (request_url, site_url);
-  if (!same || !*same) same = "Lax";
-  if (strcasecmp (same, "None") == 0)
-    return secure;
-  if (strcasecmp (same, "Strict") == 0)
-    return same_site;
-  if (same_site) return 1;
-  return !method || strcasecmp (method, "GET") == 0
-         || strcasecmp (method, "HEAD") == 0
-         || strcasecmp (method, "OPTIONS") == 0
-         || strcasecmp (method, "TRACE") == 0;
-}
-
-static char *
-bc_cookie_from_jar (const char *path, const bc_url *u,
-                    const bc_url *site_url, const char *method, int no_session)
-{
-  int fd = open (path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return NULL;
-  char *buf = NULL;
-  size_t len = 0;
-  if (bc_slurp_fd_string (fd, &buf, &len) < 0)
-    { close (fd); return NULL; }
-  close (fd);
-
-  char *scan = malloc (len + 1);
-  if (!scan) { free (buf); bc_error ("out of memory"); return NULL; }
-  memcpy (scan, buf, len + 1);
-
-  bc_samesite_meta meta[64];
-  int nmeta = 0;
-  char *msave = NULL;
-  for (char *line = strtok_r (scan, "\n", &msave); line; line = strtok_r (NULL, "\n", &msave))
-    {
-      while (*line == ' ' || *line == '\t' || *line == '\r') line++;
-      if (strncmp (line, "# Bashcurl-SameSite\t", 20) != 0) continue;
-      char *cols[5] = {0};
-      int n = 0;
-      for (char *tok = strtok (line + 20, "\t"); tok && n < 5; tok = strtok (NULL, "\t"))
-        cols[n++] = tok;
-      if (n < 4 || nmeta >= 64) continue;
-      bc_cookie_canon_domain (cols[0], meta[nmeta].domain, sizeof meta[nmeta].domain);
-      snprintf (meta[nmeta].path, sizeof meta[nmeta].path, "%s", cols[1]);
-      snprintf (meta[nmeta].name, sizeof meta[nmeta].name, "%s", cols[2]);
-      if (bc_cookie_samesite_value (cols[3], meta[nmeta].value, sizeof meta[nmeta].value))
-        nmeta++;
-    }
-  free (scan);
-
-  char *out = malloc (len + 1);
-  if (!out) { free (buf); bc_error ("out of memory"); return NULL; }
-  out[0] = '\0';
-  size_t out_len = 0;
-  char *save = NULL;
-  for (char *line = strtok_r (buf, "\n", &save); line; line = strtok_r (NULL, "\n", &save))
-    {
-      while (*line == ' ' || *line == '\t' || *line == '\r') line++;
-      if (*line == '\0') continue;
-      if (*line == '#' && strncmp (line, "#HttpOnly_", 10) != 0) continue;
-      char *cols[7] = {0};
-      int n = 0;
-      for (char *tok = strtok (line, "\t"); tok && n < 7; tok = strtok (NULL, "\t"))
-        cols[n++] = tok;
-      if (n < 7 || !cols[5] || !cols[6]) continue;
-      int tailmatch = strcasecmp (cols[1], "TRUE") == 0 || cols[0][0] == '.';
-      int secure = strcasecmp (cols[3], "TRUE") == 0;
-      long expires = strtol (cols[4], NULL, 10);
-      const char *same = bc_cookie_find_samesite (meta, nmeta, cols[0], cols[2], cols[5]);
-      if (!bc_cookie_domain_match (u->host, cols[0], tailmatch)) continue;
-      if (!bc_cookie_path_match (u->path, cols[2])) continue;
-      if (secure && strcasecmp (u->scheme, "https") != 0) continue;
-      if (expires > 0 && expires < (long) time (NULL)) continue;
-      if (expires == 0 && no_session) continue;
-      if (!bc_cookie_samesite_allows (same, secure, method, u, site_url)) continue;
-      size_t need = strlen (cols[5]) + strlen (cols[6]) + 3 + (out_len ? 2 : 0);
-      if (out_len + need + 1 > len + 1) continue;
-      if (out_len)
-        { out[out_len++] = ';'; out[out_len++] = ' '; }
-      size_t nl = strlen (cols[5]), vl = strlen (cols[6]);
-      memcpy (out + out_len, cols[5], nl); out_len += nl;
-      out[out_len++] = '=';
-      memcpy (out + out_len, cols[6], vl); out_len += vl;
-      out[out_len] = '\0';
-    }
-  free (buf);
-  if (out_len == 0) { free (out); return NULL; }
-  return out;
-}
-
-static long
-bc_cookie_max_age (const char *s)
-{
-  if (!s || !*s) return 0;
-  char *end = NULL;
-  long n = strtol (s, &end, 10);
-  if (end == s) return 0;
-  return n;
-}
-
-static long
-bc_days_from_civil (int y, unsigned m, unsigned d)
-{
-  y -= m <= 2;
-  const int era = (y >= 0 ? y : y - 399) / 400;
-  const unsigned yoe = (unsigned) (y - era * 400);
-  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return (long) era * 146097L + (long) doe - 719468L;
-}
-
-static int
-bc_cookie_month (const char *m)
-{
-  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  for (int i = 0; i < 12; i++)
-    if (strncasecmp (m, months + i * 3, 3) == 0)
-      return i + 1;
-  return 0;
-}
-
-static int
-bc_cookie_parse_http_date (const char *s, long *out)
-{
-  if (!s || !*s || !out) return -1;
-  while (*s == ' ' || *s == '\t') s++;
-
-  int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
-  char mon[4] = {0};
-  if (sscanf (s, "%*3[A-Za-z], %d %3[A-Za-z] %d %d:%d:%d GMT",
-              &day, mon, &year, &hh, &mm, &ss) != 6
-      && sscanf (s, "%d %3[A-Za-z] %d %d:%d:%d GMT",
-                 &day, mon, &year, &hh, &mm, &ss) != 6
-      && sscanf (s, "%*[^,], %d-%3[A-Za-z]-%d %d:%d:%d GMT",
-                 &day, mon, &year, &hh, &mm, &ss) != 6
-      && sscanf (s, "%*3[A-Za-z] %3[A-Za-z] %d %d:%d:%d %d",
-                 mon, &day, &hh, &mm, &ss, &year) != 6)
-    return -1;
-  if (year >= 0 && year < 100)
-    year += year >= 70 ? 1900 : 2000;
-
-  int month = bc_cookie_month (mon);
-  if (year < 1970 || month < 1 || day < 1 || day > 31
-      || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60)
-    return -1;
-  long days = bc_days_from_civil (year, (unsigned) month, (unsigned) day);
-  if (days < 0) return -1;
-  *out = days * 86400L + hh * 3600L + mm * 60L + ss;
-  return 0;
+  return o->ncookie_files || o->cookie_jar;
 }
 
 static void
-bc_trim_cookie_token (char *s)
+bc_trim (char *s)
 {
-  char *e = s + strlen (s);
-  while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
-    *--e = '\0';
+  size_t n = strlen (s);
+  while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = '\0';
 }
 
 static int
-bc_cookie_samesite_value (const char *s, char *out, size_t outsz)
+bc_is_directory (const char *name)
 {
-  if (!s || !*s || !out || outsz == 0) return 0;
-  if (strcasecmp (s, "Strict") == 0)
-    snprintf (out, outsz, "Strict");
-  else if (strcasecmp (s, "Lax") == 0)
-    snprintf (out, outsz, "Lax");
-  else if (strcasecmp (s, "None") == 0)
-    snprintf (out, outsz, "None");
-  else
-    return 0;
-  return 1;
+  struct stat st;
+  return stat (name, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
-static int
-bc_save_cookie_jar (const char *path, const bc_url *u, const char *hdrs)
+static void
+bc_cookie_free (struct bc_cookie *c)
 {
-  if (!path) return 0;
-  /* libcurl creates the jar as 0666 and lets the process umask apply,
-   * so umask 022 yields 0644 and umask 000 yields 0666. */
-  int fd = open (path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-  FILE *fp = fd < 0 ? NULL : fdopen (fd, "wb");
-  if (!fp)
-    { int saved = errno; if (fd >= 0) close (fd);
-      bc_error ("%s: %s", path, strerror (saved)); return -1; }
-  fprintf (fp, "# Netscape HTTP Cookie File\n");
-  fprintf (fp, "# https://curl.se/docs/http-cookies.html\n");
-  fprintf (fp, "# This file was generated by libcurl! Edit at your own risk.\n\n");
+  free (c->name);
+  free (c->value);
+  free (c->path);
+  free (c->domain);
+  free (c);
+}
 
-  int wrote = 0;
-  const char *p = hdrs;
-  while (p && *p)
+static void
+bc_cookies_free (void)
+{
+  while (bc_cookies)
     {
-      if (strncasecmp (p, "Set-Cookie:", 11) == 0)
+      struct bc_cookie *c = bc_cookies;
+      bc_cookies = c->next;
+      bc_cookie_free (c);
+    }
+  bc_cookies_born = 0;
+}
+
+static void
+bc_cookies_expire (void)
+{
+  long long now = time (NULL);
+  for (struct bc_cookie **p = &bc_cookies; *p; )
+    if ((*p)->expires && (*p)->expires < now)
+      {
+        struct bc_cookie *c = *p;
+        *p = c->next;
+        bc_cookie_free (c);
+      }
+    else p = &(*p)->next;
+}
+
+static int
+bc_is_address (const char *host)
+{
+  unsigned char ip[16];
+  return inet_pton (AF_INET, host, ip) == 1 || inet_pton (AF_INET6, host, ip) == 1;
+}
+
+/* Whether HOST is a name below DOMAIN. */
+static int
+bc_is_subdomain (const char *host, const char *domain)
+{
+  size_t hl = strlen (host), dl = strlen (domain);
+  return dl && hl > dl && host[hl - dl - 1] == '.' && !strcasecmp (host + hl - dl, domain);
+}
+
+/* Whether everybody can have names below DOMAIN, so that no cookie may be
+   for all of it. The list of publicsuffix.org decides where the system has
+   it; without it, names without a dot, the usual second levels of countries
+   and some hosting domains count. */
+static int
+bc_is_public_suffix (const char *domain)
+{
+  static const char *const second[] = { "ac", "co", "com", "edu", "go", "gob", "gov", "gouv", "ltd", "mil", "ne", "net",
+                                        "nom", "or", "org", "plc", "sch", NULL };
+  static const char *const hosting[] = {
+    "appspot.com", "azurewebsites.net", "blogspot.com", "cloudfront.net", "firebaseapp.com", "fly.dev", "github.io",
+    "gitlab.io", "herokuapp.com", "netlify.app", "ngrok.io", "onrender.com", "pages.dev", "s3.amazonaws.com",
+    "vercel.app", "web.app", "workers.dev", NULL };
+  const char *dot = strchr (domain, '.');
+  if (!dot) return 1;
+  FILE *f = fopen ("/usr/share/publicsuffix/public_suffix_list.dat", "re");
+  if (f)
+    {
+      char line[512];
+      int found = 0;
+      while (found >= 0 && fgets (line, sizeof line, f))
         {
-          const char *v = p + 11;
-          while (*v == ' ' || *v == '\t') v++;
-          const char *eol = strstr (v, "\r\n");
-          size_t n = eol ? (size_t) (eol - v) : strlen (v);
-          char line[1024];
-          if (n >= sizeof line) n = sizeof line - 1;
-          memcpy (line, v, n); line[n] = '\0';
-
-          char *attrs = strchr (line, ';');
-          if (attrs) *attrs++ = '\0';
-          char *eq = strchr (line, '=');
-          if (!eq || eq == line) goto next_line;
-          *eq++ = '\0';
-          bc_trim_cookie_token (line);
-          bc_trim_cookie_token (eq);
-
-          char pathbuf[256] = "/";
-          char domainbuf[256];
-          snprintf (domainbuf, sizeof domainbuf, "%s", u->host);
-          int tailmatch = 0;
-          int secure = 0;
-          int httponly = 0;
-          char samesite[8] = "";
-          long expires = 0;
-          int drop_cookie = 0;
-          for (char *tok = attrs; tok; )
-            {
-              while (*tok == ' ' || *tok == '\t' || *tok == ';') tok++;
-              char *next = strchr (tok, ';');
-              if (next) *next++ = '\0';
-              bc_trim_cookie_token (tok);
-              if (strncasecmp (tok, "Path=", 5) == 0 && tok[5])
-                snprintf (pathbuf, sizeof pathbuf, "%s", tok + 5);
-              else if (strncasecmp (tok, "Domain=", 7) == 0 && tok[7])
-                {
-                  const char *d = tok + 7;
-                  if (!bc_cookie_accept_domain (u->host, d, domainbuf,
-                                                sizeof domainbuf, &tailmatch))
-                    drop_cookie = 1;
-                }
-              else if (strncasecmp (tok, "Max-Age=", 8) == 0)
-                {
-                  long age = bc_cookie_max_age (tok + 8);
-                  if (age <= 0)
-                    drop_cookie = 1;
-                  else
-                    expires = (long) time (NULL) + age;
-                }
-              else if (strncasecmp (tok, "Expires=", 8) == 0)
-                {
-                  long when = 0;
-                  if (bc_cookie_parse_http_date (tok + 8, &when) == 0)
-                    {
-                      if (when <= (long) time (NULL))
-                        drop_cookie = 1;
-                      else if (expires == 0)
-                        expires = when;
-                    }
-                }
-              else if (strcasecmp (tok, "Secure") == 0)
-                secure = 1;
-              else if (strcasecmp (tok, "HttpOnly") == 0)
-                httponly = 1;
-              else if (strncasecmp (tok, "SameSite=", 9) == 0)
-                bc_cookie_samesite_value (tok + 9, samesite, sizeof samesite);
-              tok = next;
-            }
-          if (strcasecmp (samesite, "None") == 0 && !secure)
-            drop_cookie = 1;
-          if (drop_cookie) goto next_line;
-          fprintf (fp, "%s%s\t%s\t%s\t%s\t%ld\t%s\t%s\n",
-                   httponly ? "#HttpOnly_" : "", domainbuf,
-                   tailmatch ? "TRUE" : "FALSE", pathbuf,
-                   secure ? "TRUE" : "FALSE", expires, line, eq);
-          if (samesite[0])
-            fprintf (fp, "# Bashcurl-SameSite\t%s\t%s\t%s\t%s\n",
-                     domainbuf, pathbuf, line, samesite);
-          wrote++;
+          line[strcspn (line, " \t\r\n")] = '\0';
+          if (line[0] == '!' && !strcasecmp (line + 1, domain)) found = -1;
+          else if (!strcasecmp (line, domain) || (!strncmp (line, "*.", 2) && !strcasecmp (line + 2, dot + 1)))
+            found = 1;
         }
-next_line:
-      p = strstr (p, "\r\n");
-      if (!p) break;
-      p += 2;
+      fclose (f);
+      return found > 0;
     }
+  for (int i = 0; hosting[i]; i++)
+    if (!strcasecmp (domain, hosting[i])) return 1;
+  if (strlen (dot + 1) == 2)
+    for (int i = 0; second[i]; i++)
+      if (strlen (second[i]) == (size_t) (dot - domain) && !strncasecmp (domain, second[i], strlen (second[i])))
+        return 1;
+  return 0;
+}
 
-  if (fclose (fp) != 0)
-    { bc_error ("%s: %s", path, strerror (errno)); return -1; }
-  return wrote >= 0 ? 0 : -1;
+/* The path that is compared: without quotes and a last slash; "/" for one
+   that does not begin at the root. */
+static void
+bc_cookie_path (const char *path, const char **start, size_t *len)
+{
+  size_t n = strlen (path);
+  if (*path == '"') { path++; n--; }
+  if (n && path[n - 1] == '"') n--;
+  if (!n || *path != '/') { path = "/"; n = 1; }
+  if (n > 1 && path[n - 1] == '/') n--;
+  *start = path;
+  *len = n;
+}
+
+/* Put C into the store, or give it up. SAFE says whether it came over a
+   channel that may set and replace secure cookies. */
+static void
+bc_cookie_add (struct bc_cookie *c, int safe)
+{
+  const char *path, *other;
+  size_t n, m;
+  bc_cookies_expire ();
+  bc_cookie_path (c->path, &path, &n);
+  for (struct bc_cookie *k = bc_cookies; k && !safe && !c->secure; k = k->next)
+    {
+      if (!k->secure || strcmp (k->name, c->name)
+          || (strcasecmp (k->domain, c->domain) && !bc_is_subdomain (k->domain, c->domain)
+              && !bc_is_subdomain (c->domain, k->domain)))
+        continue;
+      /* The first part of the path tells which cookies it would hide. */
+      bc_cookie_path (k->path, &other, &m);
+      const char *slash = memchr (other + 1, '/', m - 1);
+      if (slash) m = (size_t) (slash - other);
+      if (n >= m && !strncasecmp (path, other, m)) { bc_cookie_free (c); return; }
+    }
+  struct bc_cookie **p = &bc_cookies;
+  for (; *p; p = &(*p)->next)
+    {
+      struct bc_cookie *k = *p;
+      bc_cookie_path (k->path, &other, &m);
+      if (strcmp (k->name, c->name) || k->subdomains != c->subdomains || strcasecmp (k->domain, c->domain)
+          || n != m || strncasecmp (path, other, n))
+        continue;
+      if (k->live && !c->live) { bc_cookie_free (c); return; }
+      c->born = k->born;
+      c->next = k->next;
+      *p = c;
+      bc_cookie_free (k);
+      return;
+    }
+  c->born = ++bc_cookies_born;
+  c->next = NULL;
+  *p = c;
+}
+
+/* The names that promise something about their cookie. */
+static int
+bc_cookie_prefix_holds (const struct bc_cookie *c)
+{
+  if (!strncmp (c->name, "__Secure-", 9)) return c->secure;
+  if (!strncmp (c->name, "__Host-", 7)) return c->secure && !c->subdomains && !strcmp (c->path, "/");
+  return 1;
+}
+
+static struct bc_cookie *
+bc_cookie_new (const char *name, size_t nn, const char *value, size_t vn, const char *path, size_t pn,
+               const char *domain, size_t dn)
+{
+  struct bc_cookie *c = calloc (1, sizeof *c);
+  if (!c) { bc_error ("out of memory"); return NULL; }
+  c->name = strndup (name, nn);
+  c->value = strndup (value, vn);
+  c->path = strndup (path, pn);
+  c->domain = strndup (domain, dn);
+  if (c->name && c->value && c->path && c->domain) return c;
+  bc_error ("out of memory");
+  bc_cookie_free (c);
+  return NULL;
+}
+
+/* When a cookie of MAX_AGE and EXPIRES (NULL when not given) ends. */
+static long long
+bc_cookie_end (const char *max_age, const char *expires)
+{
+  long long now = time (NULL), end = 0;
+  if (max_age)
+    {
+      if (*max_age == '"') max_age++;
+      if (!isdigit ((unsigned char) *max_age)) return 1;
+      errno = 0;
+      long long age = strtoll (max_age, NULL, 10);
+      if (age <= 0) return 1;
+      end = errno || age > BC_COOKIE_AGE_MAX ? now + BC_COOKIE_AGE_MAX + 1 : now + age;
+    }
+  else if (expires)
+    {
+      char date[80];
+      time_t when;
+      snprintf (date, sizeof date, "%s", expires + (*expires == '"'));
+      date[strcspn (date, "\"")] = '\0';
+      if (bc_parse_date (date, &when) < 0 || when < 0) return 0;
+      end = when ? (long long) when : 1;
+    }
+  if (end > now + BC_COOKIE_AGE_MAX)
+    {
+      end = now + BC_COOKIE_AGE_MAX + 30;
+      end -= end % 60;
+    }
+  return end;
+}
+
+/* Take the cookie of LINE, the N bytes behind "Set-Cookie:". HOST and PATH
+   are those of the request. Without HOST the line is of a file; one that
+   names no domain then is for FIRST, the host of the first request, and one
+   that ends with the session is passed over for NO_SESSION. */
+static void
+bc_cookie_learn (const char *line, size_t n, const char *host, const char *path, int safe, const char *first,
+                 int no_session)
+{
+  char text[BC_COOKIE_LINE_MAX + 1], *max_age = NULL, *expires = NULL, *own_path = NULL, *domain = NULL;
+  int secure = 0, http_only = 0;
+  if (n > BC_COOKIE_LINE_MAX) return;
+  for (size_t i = 0; i < n; i++)
+    if (((unsigned char) line[i] < ' ' && line[i] != '\t') || line[i] == 127) return;
+  memcpy (text, line, n);
+  text[n] = '\0';
+  char *name = NULL, *value = NULL, *next;
+  for (char *part = text; part; part = next)
+    {
+      if ((next = strchr (part, ';'))) *next++ = '\0';
+      char *eq = strchr (part, '=');
+      if (eq) *eq++ = '\0';
+      part += strspn (part, " \t");
+      bc_trim (part);
+      if (eq) { eq += strspn (eq, " \t"); bc_trim (eq); }
+      if (part == text + strspn (text, " \t") && !name)
+        {
+          if (!eq || strchr (eq, '\t') || strchr (part, '\t')) return;
+          name = part;
+          value = eq;
+          if (strlen (name) >= BC_COOKIE_PAIR_MAX - 1 || strlen (value) >= BC_COOKIE_PAIR_MAX - 1
+              || strlen (name) + strlen (value) > BC_COOKIE_PAIR_MAX)
+            return;
+        }
+      else if (!eq)
+        {
+          if (!strcasecmp (part, "secure"))
+            {
+              if (!safe) return;
+              secure = 1;
+            }
+          else if (!strcasecmp (part, "httponly")) http_only = 1;
+        }
+      else if (!strcasecmp (part, "path")) own_path = eq;
+      else if (!strcasecmp (part, "domain") && *eq)
+        {
+          domain = eq + (*eq == '.');
+          if (host && strcasecmp (host, domain) && (bc_is_address (host) || !bc_is_subdomain (host, domain)
+                                                    || bc_is_public_suffix (domain)))
+            return;
+        }
+      else if (!strcasecmp (part, "max-age")) { if (*eq) max_age = eq; }
+      else if (!strcasecmp (part, "expires")) expires = eq;
+    }
+  if (!name) return;
+  if (!host && !domain && !(first && bc_is_address (first))) return;
+  /* Without Path, the folder of the request. */
+  size_t pn = own_path ? strlen (own_path) : 1;
+  int no_path = !own_path && !host;
+  if (!own_path)
+    {
+      own_path = (char *) "/";
+      if (host)
+        {
+          size_t len = strcspn (path, "?#");
+          while (len > 1 && path[len - 1] != '/') len--;
+          if (len > 1 && *path == '/') { own_path = (char *) path; pn = len; }
+        }
+    }
+  const char *owner = domain ? domain : host ? host : first;
+  struct bc_cookie *c = bc_cookie_new (name, strlen (name), value, strlen (value), own_path, pn, owner, strlen (owner));
+  if (!c) return;
+  c->secure = secure;
+  c->http_only = http_only;
+  c->live = host != NULL;
+  c->bound = !host && !domain;
+  c->no_path = no_path;
+  /* A public suffix that sets a cookie for itself keeps it for itself. */
+  c->subdomains = domain && !(host && (bc_is_address (host) || (strchr (domain, '.') && bc_is_public_suffix (domain))));
+  c->expires = bc_cookie_end (max_age, expires);
+  if (bc_cookie_prefix_holds (c) && (c->expires || !no_session)) bc_cookie_add (c, safe);
+  else bc_cookie_free (c);
+}
+
+/* The cookies of a file in the format of -c, or of saved response headers.
+   FIRST is the host of the first request. */
+static void
+bc_cookies_load (const bc_opts *o, const char *file, const char *first)
+{
+  char *data, *next;
+  size_t len;
+  if (!*file || bc_is_directory (file)) return;
+  char *arg = malloc (strlen (file) + 2);
+  if (!arg) { bc_error ("out of memory"); return; }
+  sprintf (arg, "@%s", file);
+  int bad = bc_read_data_file (arg, &data, &len) != EXECUTION_SUCCESS;
+  free (arg);
+  if (bad)
+    {
+      if (o->verbose) bc_verbose_line ('*', "WARNING: failed to open cookie file \"%s\"", file);
+      return;
+    }
+  for (char *line = data; line && *line; line = next)
+    {
+      if ((next = strchr (line, '\n'))) *next++ = '\0';
+      line[strcspn (line, "\r")] = '\0';
+      if (!strncasecmp (line, "Set-Cookie:", 11))
+        {
+          bc_cookie_learn (line + 11, strlen (line + 11), NULL, NULL, 1, first, o->junk_session);
+          continue;
+        }
+      int http_only = !strncmp (line, "#HttpOnly_", 10);
+      if (http_only) line += 10;
+      if (*line == '#') continue;
+      char *f[8];
+      int n = 0;
+      for (char *p = line; p && n < 8; n++)
+        {
+          f[n] = p;
+          if ((p = strchr (p, '\t'))) *p++ = '\0';
+        }
+      /* Old files leave out the path. */
+      if (n > 2 && n < 8 && (!strcmp (f[2], "TRUE") || !strcmp (f[2], "FALSE")))
+        {
+          memmove (f + 3, f + 2, (size_t) (n++ - 2) * sizeof *f);
+          f[2] = (char *) "/";
+        }
+      if (n == 6) f[n++] = (char *) "";
+      if (n != 7 || !*f[0] || !*f[2] || !isdigit ((unsigned char) *f[4])) continue;
+      const char *domain = f[0] + (*f[0] == '.');
+      struct bc_cookie *c = bc_cookie_new (f[5], strlen (f[5]), f[6], strlen (f[6]), f[2], strlen (f[2]),
+                                           domain, strlen (domain));
+      if (!c) break;
+      c->subdomains = !strcasecmp (f[1], "TRUE");
+      c->secure = !strcasecmp (f[3], "TRUE");
+      c->http_only = http_only;
+      c->expires = strtoll (f[4], NULL, 10);
+      if ((!c->expires && o->junk_session) || !bc_cookie_prefix_holds (c)) bc_cookie_free (c);
+      else bc_cookie_add (c, 1);
+    }
+  free (data);
+}
+
+/* Most specific first: the longer path, domain and name, then the newer. */
+static int
+bc_cookie_order (const void *a, const void *b)
+{
+  const struct bc_cookie *x = *(struct bc_cookie *const *) a, *y = *(struct bc_cookie *const *) b;
+  size_t n = x->no_path ? 0 : strlen (x->path), m = y->no_path ? 0 : strlen (y->path);
+  if (n == m) { n = x->bound ? 0 : strlen (x->domain); m = y->bound ? 0 : strlen (y->domain); }
+  if (n == m) { n = strlen (x->name); m = strlen (y->name); }
+  if (n == m) return x->born < y->born ? 1 : -1;
+  return n < m ? 1 : -1;
+}
+
+static int
+bc_cookie_newer (const void *a, const void *b)
+{
+  const struct bc_cookie *x = *(struct bc_cookie *const *) a, *y = *(struct bc_cookie *const *) b;
+  return x->born < y->born ? 1 : -1;
+}
+
+/* Whether a secure cookie may go to HOST, or come from it: over TLS, and to
+   this machine. */
+static int
+bc_cookie_safe (const char *scheme, const char *host)
+{
+  return !strcasecmp (scheme, "https") || !strcasecmp (host, "localhost") || !strcmp (host, "127.0.0.1")
+         || !strcmp (host, "::1");
+}
+
+/* The host whose cookies count: that of the URL, or of a Host header, which
+   is for the first origin only. */
+static const char *
+bc_cookie_host (const bc_opts *o, const bc_url *u, char *buf, size_t size)
+{
+  const char *h = NULL;
+  for (int i = 0; !o->offsite && !h && i < o->nheaders; i++)
+    if (bc_header_is (o->headers[i], "Host")) h = strchr (o->headers[i], ':');
+  if (!h) return u->host;
+  h++;
+  h += strspn (h, " \t");
+  if (!*h) return u->host;
+  if (*h == '[') { h++; snprintf (buf, size, "%.*s", (int) strcspn (h, "]"), h); }
+  else snprintf (buf, size, "%.*s", (int) strcspn (h, ": \t"), h);
+  return buf;
+}
+
+/* The lines "Cookie: ..." for the request to U, or NULL; to be freed. The
+   text of -b goes to every host, as in curl; what the store has goes only
+   where it belongs. A Cookie header of -H takes the place of the text. */
+static char *
+bc_cookie_lines (const bc_opts *o, const bc_url *u)
+{
+  struct bc_cookie *send[BC_COOKIES_SEND];
+  char hbuf[512];
+  const char *host = bc_cookie_host (o, u, hbuf, sizeof hbuf);
+  const char *text = o->cookie && !bc_user_header (o, "Cookie") ? o->cookie : NULL;
+  size_t n = 0, pn = strcspn (u->path, "?#"), room = (text ? strlen (text) : 0) + BC_COOKIE_SEND_MAX + 32;
+  int address = bc_is_address (host), safe = bc_cookie_safe (u->scheme, host), full = 0;
+  if (bc_cookies_wanted (o))
+    {
+      bc_cookies_expire ();
+      for (struct bc_cookie *c = bc_cookies; c && n < BC_COOKIES_SEND; c = c->next)
+        {
+          const char *path;
+          size_t len;
+          if (c->secure && !safe) continue;
+          if (strcasecmp (c->domain, host)
+              && (!c->subdomains || address || !strchr (c->domain, '.') || !bc_is_subdomain (host, c->domain)))
+            continue;
+          bc_cookie_path (c->path, &path, &len);
+          if (len > 1 && (pn < len || strncmp (u->path, path, len) || (pn > len && u->path[len] != '/'))) continue;
+          send[n++] = c;
+        }
+    }
+  if (!n && !text) return NULL;
+  qsort (send, n, sizeof *send, bc_cookie_order);
+  char *line = malloc (room);
+  if (!line) { bc_error ("out of memory"); return NULL; }
+  size_t used = (size_t) sprintf (line, "Cookie: "), count = 0;
+  for (size_t i = 0; i < n && !full; i++)
+    {
+      size_t need = strlen (send[i]->name) + strlen (send[i]->value) + 1 + (count ? 2 : 0);
+      if (used + need > BC_COOKIE_SEND_MAX) { full = 1; break; }
+      used += (size_t) sprintf (line + used, "%s%s=%s", count++ ? "; " : "", send[i]->name, send[i]->value);
+    }
+  if (text && !full) { used += (size_t) sprintf (line + used, "%s%s", count ? "; " : "", text); count++; }
+  if (!count) { free (line); return NULL; }
+  strcpy (line + used, "\r\n");
+  return line;
+}
+
+/* Keep the cookies of a response to a request for U. */
+static void
+bc_cookies_learn (const bc_opts *o, const bc_url *u, const char *headers)
+{
+  char hbuf[512];
+  int count = 0;
+  if (!bc_cookies_wanted (o)) return;
+  const char *host = bc_cookie_host (o, u, hbuf, sizeof hbuf);
+  int safe = bc_cookie_safe (u->scheme, host);
+  for (const char *h = headers; h && *h && count < BC_COOKIES_LEARN; h = strstr (h, "\r\n"), h = h ? h + 2 : NULL)
+    if (!strncasecmp (h, "Set-Cookie:", 11))
+      {
+        bc_cookie_learn (h + 11, strcspn (h + 11, "\r\n"), host, u->path, safe, NULL, 0);
+        count++;
+      }
+}
+
+/* -c: write the store to FILE, the newest cookie first. A regular file is
+   replaced as a whole, so that no reader finds half of it, and keeps its
+   mode as far as the umask lets it. */
+static int
+bc_cookies_write (const char *file, int verbose)
+{
+  struct bc_cookie **all;
+  struct stat st;
+  size_t n = 0, i = 0;
+  char *temp = NULL;
+  FILE *f = NULL;
+  bc_cookies_expire ();
+  for (struct bc_cookie *c = bc_cookies; c; c = c->next) n++;
+  if (!(all = malloc ((n + 1) * sizeof *all))) { bc_error ("out of memory"); return -1; }
+  for (struct bc_cookie *c = bc_cookies; c; c = c->next)
+    if (!c->bound) all[i++] = c;
+  n = i;
+  qsort (all, n, sizeof *all, bc_cookie_newer);
+  int exists = strcmp (file, "-") && stat (file, &st) == 0;
+  if (!strcmp (file, "-")) f = stdout;
+  else if (exists && !S_ISREG (st.st_mode)) f = S_ISDIR (st.st_mode) ? NULL : fopen (file, "we");
+  else if ((temp = malloc (strlen (file) + 8)))
+    {
+      sprintf (temp, "%s.XXXXXX", file);
+      int fd = mkostemp (temp, O_CLOEXEC);
+      mode_t mask = umask (077);
+      umask (mask);
+      if (fd >= 0) fchmod (fd, (0600 | (exists ? st.st_mode & 0777 : 0666)) & ~mask);
+      if (fd >= 0 && !(f = fdopen (fd, "w"))) { close (fd); unlink (temp); }
+    }
+  int bad = !f;
+  if (f)
+    {
+      fputs ("# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n"
+             "# This file was generated by libcurl! Edit at your own risk.\n\n", f);
+      for (i = 0; i < n; i++)
+        fprintf (f, "%s%s%s\t%s\t%s\t%s\t%lld\t%s\t%s\n", all[i]->http_only ? "#HttpOnly_" : "",
+                 all[i]->subdomains ? "." : "", all[i]->domain, all[i]->subdomains ? "TRUE" : "FALSE", all[i]->path,
+                 all[i]->secure ? "TRUE" : "FALSE", all[i]->expires, all[i]->name, all[i]->value);
+      bad = f == stdout ? fflush (f) || ferror (f) : ferror (f) | fclose (f);
+      if (temp && (bad || rename (temp, file) < 0)) { bad = 1; unlink (temp); }
+    }
+  free (temp);
+  free (all);
+  if (bad && verbose)
+    bc_verbose_line ('*', "WARNING: failed to save cookies in %s: Failed writing received data to disk/application", file);
+  return bad ? -1 : 0;
 }
 
 /* ---- network: HTTP (plain TCP) ---- */
@@ -1787,7 +1917,7 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
   int timed_out = 0;
   long limit = o->connect_time > 0 ? o->connect_time : BCURL_CONNECT_TIMEOUT;
   if (o->max_time > 0 && o->max_time < limit) limit = o->max_time;
-  int n = 0, tried = 0, no_address = 0, bind_errno = 0;
+  int n = 0, tried = 0, bind_errno = 0;
   for (p = ngiven ? given[0] : ai; p; p = p->ai_next ? p->ai_next : ++n < ngiven ? given[n] : NULL)
     {
       fd = socket (p->ai_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -1810,7 +1940,6 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
           close (fd);
           fd = -1;
           if (bound == -1) { tried = -1; break; }
-          no_address |= bound == BC_BIND_NO_ADDRESS;
           continue;
         }
       tried = 1;
@@ -1849,13 +1978,11 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
     {
       if (!tried && bind_errno)
         bc_curl_error (45, "bind failed with errno %d: %s", bind_errno, strerror (bind_errno));
-      else if (!tried && no_address)
-        bc_curl_error (45, "Couldn't bind to '%s': it has no address for a connection to %s", o->interface, host);
       else if (timed_out) bc_curl_error (28, "Connection timed out after %ld milliseconds", bc_elapsed ());
       else
         bc_curl_error (7, "Failed to connect to %s port %s after %ld ms: Could not connect to server",
                        host, port, bc_elapsed ());
-      bc_errcode = !tried && (bind_errno || no_address) ? 45 : timed_out ? 28 : 7;
+      bc_errcode = !tried && bind_errno ? 45 : timed_out ? 28 : 7;
     }
   return fd;
 }
@@ -3908,7 +4035,8 @@ bc_one_request (bc_opts *o, const char *url, bc_response *out_resp)
           h += n;
         }
       if (out_resp->hlen) bc_trace_block ("<= Recv header", "\r\n", 2, 1);
-      if (out_resp->blen)
+      /* The body of an answer that is only followed is passed over. */
+      if (out_resp->blen && !(o->follow && out_resp->status / 100 == 3 && out_resp->location[0]))
         bc_trace_block ("<= Recv data", (const char *) out_resp->body, out_resp->blen, 0);
       fflush (bc_trace);
     }
@@ -4030,15 +4158,24 @@ bc_resolve_redirect (const char *cur, const char *loc, char *out, size_t cap)
 }
 
 /* -z/--time-cond: a file's modification time, or a date curl_getdate(3)
-   reads (the common RFC 1123, RFC 850, asctime and ISO forms, UTC). */
+   reads. */
 static int
 bc_parse_time_cond (const char *arg, time_t *out)
 {
   struct stat st;
   if (stat (arg, &st) == 0) { *out = st.st_mtime; return 0; }
+  return bc_parse_date (arg, out);
+}
+
+/* A date in the common RFC 1123, RFC 850, asctime and similar forms, UTC
+   when it names no zone. */
+static int
+bc_parse_date (const char *arg, time_t *out)
+{
   static const char *const fmts[] = {
     "%a, %d %b %Y %H:%M:%S", "%A, %d-%b-%y %H:%M:%S", "%a %b %d %H:%M:%S %Y",
     "%d %b %Y %H:%M:%S", "%d %b %Y %H:%M", "%d %b %Y", "%d-%b-%Y %H:%M:%S", "%d-%b-%Y",
+    "%a, %d-%b-%Y %H:%M:%S", "%a, %d %b %Y %H:%M", "%Y %b %d", "%b-%d-%Y",
     "%b %d %Y %H:%M:%S", "%b %d %Y", "%Y%m%d %H:%M:%S", "%Y%m%d %H:%M", "%Y%m%d", NULL
   };
   for (int i = 0; fmts[i]; i++)
@@ -4201,7 +4338,7 @@ static void
 bc_print_caps (void)
 {
   puts ("Protocols: file http https");
-  puts ("Features: basic-auth bearer-auth cacert client-cert compressed connect-timeout continue-at cookie cookie-jar cookie-policy data-binary data-urlencode digest-auth fail form get head json location max-redirs output-file output-remote-name proxy range retry show-error silent socks4 socks5 timeout unix-socket upload-file verbose write-out");
+  puts ("Features: basic-auth bearer-auth cacert client-cert compressed connect-timeout continue-at cookie cookie-jar data-binary data-urlencode digest-auth fail form get head json location max-redirs output-file output-remote-name proxy range retry show-error silent socks4 socks5 timeout unix-socket upload-file verbose write-out");
 }
 
 static void
@@ -4209,7 +4346,7 @@ bc_features (void)
 {
   bc_print_caps ();
   puts ("TLS: crypto");
-  puts ("Unsupported: ftp smtp scp http2-framing https-proxy ntlm negotiate non-http-cookie-schemes");
+  puts ("Unsupported: ftp smtp scp http2-framing https-proxy ntlm negotiate");
 }
 
 static void
@@ -6009,7 +6146,24 @@ bc_do_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, co
     case O_HEADER: return bc_header_opt (o, opt, arg, 0);
     case O_PROXY_HEADER: return bc_header_opt (o, opt, arg, 1);
     case O_REQUEST: o->method = arg; o->method_set = 1; break;
-    case O_COOKIE: o->cookie = o->cookie_input = arg; break;
+    case O_COOKIE:
+      if (strchr (arg, '='))
+        {
+          /* Several texts go into one header. */
+          char *both = o->cookie ? malloc (strlen (o->cookie) + strlen (arg) + 2) : NULL;
+          if (!o->cookie) { o->cookie = arg; break; }
+          if (!bc_keep (both)) return EXECUTION_FAILURE;
+          sprintf (both, "%s;%s", o->cookie, arg);
+          o->cookie = both;
+        }
+      else
+        {
+          const char **more = realloc (o->cookie_files, (size_t) (o->ncookie_files + 1) * sizeof *more);
+          if (!more) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+          o->cookie_files = more;
+          more[o->ncookie_files++] = arg;
+        }
+      break;
     case O_CONTINUE:
       if (bc_set_resume (o, arg) != EXECUTION_SUCCESS) return bc_option_fail (opt, bc_proper, 2);
       return bc_resume_conflict (o, opt);
@@ -6236,7 +6390,8 @@ bc_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, const
     {
     case OT_FLAG: case OT_SET: *(int *) at = on; break;
     case OT_STR:
-      if (t->at == offsetof (bc_opts, range) && o->resume_set) return bc_option_fail (opt, bc_misused, 2);
+      if (t->at == offsetof (bc_opts, cookie_jar) && !*arg)
+        return bc_option_fail (opt, "blank argument where content is expected", 2);
       *(const char **) at = arg;
       break;
     case OT_NUM:
@@ -6392,9 +6547,6 @@ bc_finish (bc_opts *o, const bc_url *start, const char *cur_url, bc_response *r)
             r->blen = 0;
         }
     }
-  bc_url eu;
-  bc_parse_url (cur_url, &eu);
-  if (bc_save_cookie_jar (o->cookie_jar, &eu, r->headers) < 0) return EXECUTION_FAILURE;
   if (bc_emit_headers (o, r) < 0) return 23;      /* CURLE_WRITE_ERROR */
   if (bc_save_etag (o, r) < 0) return 23;
   if (bc_emit (o, start, r) < 0)
@@ -6634,8 +6786,12 @@ bc_run (bc_opts *o, WORD_LIST *list)
       if (o->header_name && o->use_basename) { free (o->out_name); o->out_name = NULL; }
     }
   if (is_file) return bc_file_url (o, cur_url);
-  int cookie_from_file = o->cookie_input && strchr (o->cookie_input, '=') == NULL
-                         && access (o->cookie_input, R_OK) == 0;
+  for (int i = 0; i < o->ncookie_files; i++)
+    {
+      char hbuf[512];
+      bc_cookies_load (o, o->cookie_files[i], bc_cookie_host (o, &start_url, hbuf, sizeof hbuf));
+    }
+  o->cookies_used = !strncasecmp (cur_url, "http", 4);
 
   bc_response r;
   int redirects = 0, headers = 0;
@@ -6647,18 +6803,13 @@ bc_run (bc_opts *o, WORD_LIST *list)
       bc_url hop;
       if (bc_parse_url (cur_url, &hop) < 0)
         { bc_url_error (3, "Malformed input to a URL function"); return 3; }
-      if (cookie_from_file)
-        {
-          free (o->cookie_alloc);
-          o->cookie = o->cookie_alloc = bc_cookie_from_jar (o->cookie_input, &hop, &start_url, o->method,
-                                                            o->junk_session);
-        }
       o->offsite = !o->trusted && !bc_same_origin (&start_url, &hop);
       if (o->offsite)
         o->auth_dropped = 1;
       bc_errcode = 0;
       bc_late.code = 0;
       rc = bc_one_request (o, cur_url, &r);
+      if (rc >= 0) bc_cookies_learn (o, &hop, r.headers);
       /* --retry: timeouts and HTTP 408, 429, 500, 502, 503 and 504 are
          transient; refused connections with --retry-connrefused, and any
          error with --retry-all-errors. */
@@ -6812,12 +6963,13 @@ bc_main (WORD_LIST *list)
   memset (&bc_wo, 0, sizeof bc_wo);
   clock_gettime (CLOCK_MONOTONIC, &bc_wo.start);
   int rc = bc_run (&o, list);
+  if (o.cookies_used && o.cookie_jar) bc_cookies_write (o.cookie_jar, o.verbose);
   if (rc != EXECUTION_SUCCESS && o.remove_on_error && o.out_made && o.out_name)
     {
       struct stat st;
       if (stat (o.out_name, &st) == 0 && S_ISREG (st.st_mode)) unlink (o.out_name);
     }
-  free (o.cookie_alloc);
+  free (o.cookie_files);
   free (o.body_alloc);
   free (o.content_type_alloc);
   free (o.netrc_alloc);
@@ -7021,6 +7173,7 @@ curl_builtin (WORD_LIST *list)
   WORD_LIST *part = words;
   /* All of the line is read before the first transfer when --next divides
      it, so that a mistake in a later part stops the call. */
+  bc_cookies_free ();
   memset (&bc_sel, 0, sizeof bc_sel);
   bc_sel.check = 1;
   for (;;)
@@ -7065,6 +7218,7 @@ curl_builtin (WORD_LIST *list)
       part = bc_sel.next;
       bc_sel.total = 0;
     }
+  bc_cookies_free ();
   while (bc_once)
     {
       struct bc_once *e = bc_once;

@@ -67,10 +67,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, body=b'', location=None):
+    def reply(self, status, body=b'', location=None, cookies=()):
         self.send_response(status)
         if location:
             self.send_header('Location', location)
+        for cookie in cookies:
+            self.send_header('Set-Cookie', cookie)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -83,6 +85,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(302, location=f'asset?sig={LONG}')
         elif self.path == '/too-long':
             self.reply(302, location=f'/asset?sig={TOO_LONG}')
+        elif self.path == '/cookies':
+            self.reply(302, location=f'http://name.invalid:{plain.server_address[1]}/echo',
+                       cookies=('s=1; Secure', '__Host-h=1; Secure; Path=/', 't=1'))
+        elif self.path == '/echo':
+            self.reply(200, f'{self.headers.get("Cookie")}\n'.encode())
         elif self.path.startswith('/asset?sig='):
             self.reply(200, f'payload {len(self.path) - len("/asset?sig=")}\n'.encode())
         else:
@@ -127,6 +134,8 @@ with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
     strict.handle_error = lambda *args: None
     threading.Thread(target=strict.serve_forever, daemon=True).start()
     mutual = f'https://127.0.0.1:{strict.server_address[1]}'
+    plain = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
     folder = Path(directory) / 'folder'
     folder.mkdir()
     pem(folder / 'one.pem', ca.read_bytes())
@@ -167,6 +176,14 @@ with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
              '-w', '%{remote_ip}\n', 'https://name.invalid/asset?sig=abc', stdout='payload 3\n127.0.0.1\n')
         curl('-fsS', '--cacert', ca, '--resolve', f'name.invalid:{base.rsplit(":", 1)[1]}:127.0.0.1',
              base.replace('127.0.0.1', 'name.invalid') + '/asset?sig=abc', status=60, stderr='name.invalid')
+        # Secure cookies are taken over TLS and go back over TLS only.
+        named = base.replace('127.0.0.1', 'name.invalid')
+        jar = Path(directory) / 'jar'
+        there = [arg for port in (base.rsplit(':', 1)[1], plain.server_address[1])
+                 for arg in ('--resolve', f'name.invalid:{port}:127.0.0.1')]
+        curl('-fsSkL', *there, '-c', jar, f'{named}/cookies', stdout='t=1\n')
+        curl('-fsSk', *there, '-b', jar, f'{named}/echo', stdout='__Host-h=1; s=1; t=1\n')
+        curl('-fsSk', *there, '-b', jar, f'http://name.invalid:{plain.server_address[1]}/echo', stdout='t=1\n')
         # A CA file load failure is not a peer certificate rejection.
         curl('-fs', '--cacert', Path(directory) / 'missing.pem',
              f'{base}/asset?sig=missing-ca', status=77, stdout='', stderr='')
