@@ -27,6 +27,7 @@ struct git_apply_file {
     unsigned old_mode, new_mode;
     char *name;                         /* from the "diff --git" line */
     char old_id[41], new_id[41];        /* where the index line has them whole */
+    char base_id[41];                   /* the old one as it stands there */
     struct git_apply_hunk *hunks;
     size_t n_hunks;
     size_t added, removed;
@@ -365,6 +366,8 @@ git_apply_git_header (struct git_apply_reader *in)
             }
             if (both && !file->old_mode && !file->new_mode)
                 file->old_mode = file->new_mode = both;
+            if (new && new - rest <= 40)
+                snprintf (file->base_id, sizeof file->base_id, "%.*s", (int) (new - rest), rest);
             if (new && new - rest == 40 && strspn (new + 2, "0123456789abcdef") == 40) {
                 snprintf (file->old_id, sizeof file->old_id, "%.40s", rest);
                 snprintf (file->new_id, sizeof file->new_id, "%.40s", new + 2);

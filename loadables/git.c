@@ -5996,6 +5996,20 @@ static int git_bisect_running (git_context *ctx);
 static int git_bisect_read_line (git_context *ctx, const char *name, char *out,
                                  size_t outsz);
 
+/* Whether git am is part way through. SIZE of the patch it stopped at goes to
+   HELD as "0" or "1". */
+static int
+git_am_in_progress (git_context *ctx, char *held, size_t size)
+{
+    char path[4200];
+    struct stat st;
+    snprintf (path, sizeof path, "%s/rebase-apply/applying", ctx->repo.git_dir);
+    if (stat (path, &st) < 0) return 0;
+    snprintf (path, sizeof path, "%s/rebase-apply/patch", ctx->repo.git_dir);
+    snprintf (held, size, "%d", stat (path, &st) == 0 && st.st_size > 0);
+    return 1;
+}
+
 static void
 git_status_long (git_context *ctx, struct git_state *state,
                  const bgit_status_entry *entries, size_t n,
@@ -6048,6 +6062,16 @@ git_status_long (git_context *ctx, struct git_state *state,
     } else if (merging) {
         printf ("All conflicts fixed but you are still merging.\n");
         git_hint ("  (use \"git commit\" to conclude merge)\n\n");
+    } else if (git_am_in_progress (ctx, in_progress, sizeof in_progress)) {
+        int empty = *in_progress == '0';
+        printf ("You are in the middle of an am session.\n");
+        if (empty) printf ("The current patch is empty.\n");
+        else git_hint ("  (fix conflicts and then run \"git am --continue\")\n");
+        git_hint ("  (use \"git am --skip\" to skip this patch)\n");
+        if (empty)
+            git_hint ("  (use \"git am --allow-empty\" to record this patch as an empty "
+                      "commit)\n");
+        git_hint ("  (use \"git am --abort\" to restore the original branch)\n\n");
     } else if (rebasing) {
         char onto[41] = "", head_name[4096] = "", abbreviated[41] = "";
         git_rebase_read (ctx, "onto", onto, sizeof onto);
@@ -13830,6 +13854,10 @@ git_tag_note (git_context *ctx, const char *sha)
    started. */
 static int git_apply_top;
 
+/* Files to patch in place of those of the repository: only what is staged
+   here changes. */
+static struct git_state *git_apply_onto;
+
 /* What a patch takes away and what it makes, by name. */
 struct git_apply_plan {
     const char **gone;                  /* each once */
@@ -14435,13 +14463,7 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
     }
 
     /* Outside a repository a patch is applied to the files that are there. */
-    char given_dir[8];
-    int outside = 0;
-    if (!ctx->open && !bgit_env ("GIT_DIR", given_dir, sizeof given_dir)) {
-        bgit_repo here;
-        if (bgit_repo_discover (".", &here) == 0) bgit_repo_release (&here);
-        else outside = !*bgit_repo_refused;
-    }
+    int outside = !git_context_find (ctx);
     if (outside && with_index) {
         free (text);
         fflush (stdout);
@@ -14540,10 +14562,14 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             return 0;
         }
     }
-    if (with_index) git_index_locks = 1;
+    if (git_apply_onto) with_index = cached = 1;
+    else if (with_index) git_index_locks = 1;
     struct git_state state;
     memset (&state, 0, sizeof state);
-    if (!outside && git_state_load (ctx, &state) < 0) {
+    if (git_apply_onto) {
+        state = *git_apply_onto;
+        memset (git_apply_onto, 0, sizeof state);
+    } else if (!outside && git_state_load (ctx, &state) < 0) {
         git_apply_release (files, n);
         return GIT_EXIT_FATAL;
     }
@@ -14863,7 +14889,7 @@ have_it:
                 }
             }
         }
-        if (!status && with_index &&
+        if (!status && with_index && !git_apply_onto &&
             git_index_store (ctx, state.index, state.n_index) < 0)
             status = GIT_EXIT_FATAL;
     }
@@ -14875,7 +14901,8 @@ have_it:
     free (plan.gone);
     free (plan.done);
     free (plan.made);
-    git_state_release (&state);
+    if (git_apply_onto) *git_apply_onto = state;
+    else git_state_release (&state);
     git_apply_release (files, n);
     return status;
 }
@@ -15001,6 +15028,14 @@ git_am_state_clear (git_context *ctx)
     }
     rmdir (path);
 }
+
+/* What a merge does with the files, which am does as well. */
+static int git_merge_safe (git_context *ctx, struct git_state *state,
+                           const bgit_merge_path *paths, size_t n);
+static int git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths);
+static int git_merge_apply (git_context *ctx, struct git_state *state,
+                            const bgit_merge_path *paths, size_t n);
+static int git_empty_tree (git_context *ctx, char id[41]);
 
 /* Let nobody hear what a step says, until the end of it. */
 struct git_hush { int out, err; };
