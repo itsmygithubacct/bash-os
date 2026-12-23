@@ -251,7 +251,7 @@ trap 'rc=$?; IFS= read -r parent_after < /proc/$$/stat; parent_after=${parent_af
         result = self.shell(args=('19', '0', '-n', '10', '0'))
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stderr, b'renice: bad process ID value: -n\n')
-        self.assertEqual(result.stdout, success(0, PID, 19) + success(10, PID, 19) + success(0, PID, 19))
+        self.assertEqual(result.stdout, success(0, PID, 19) + success(10, PID, 19) + success(0, PID, 19, old=19))
         result = self.shell(args=('-n', '19', '-n', '10', '0'))
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stderr, b'renice: bad process ID value: -n\n')
