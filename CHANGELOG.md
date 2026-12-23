@@ -12,6 +12,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
