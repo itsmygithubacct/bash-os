@@ -2,6 +2,7 @@
 # Versions come from the signed snapshot selected by Dockerfile.parity.
 acl
 adduser
+apt
 argon2
 at
 attr
@@ -50,6 +51,7 @@ grep
 gzip
 highlight
 hostname
+init-system-helpers
 inotify-tools
 iproute2
 ipset
