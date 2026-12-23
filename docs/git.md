@@ -1984,6 +1984,9 @@ without `-x` and `stash -u` refuse, as nobody can say which files are ignored.
 git only warns, and takes ignored files as well. `status` warns and goes on here
 too.
 
+A file of the working tree that cannot be reached is not a deleted one. `add`,
+`commit -a` and `status` name it and leave its entry as it is, `stash` refuses.
+
 ## Hooks
 
 `git commit` runs `pre-commit`, `prepare-commit-msg`, `commit-msg`,

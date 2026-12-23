@@ -74,11 +74,15 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
         (int) sizeof full)
         return -1;
     int parent = bgit_worktree_parent (full, 0, &name);
-    if (parent < 0) return 0;
-    if (fstatat (parent, name, &st, AT_SYMLINK_NOFOLLOW) < 0 ||
-        (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode))) {
-        close (parent);
-        return 0;
+    int seen = parent >= 0 && fstatat (parent, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    int cause = errno;
+    if (!seen || (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode))) {
+        if (parent >= 0) close (parent);
+        if (seen || cause == ENOENT || cause == ENOTDIR || cause == ELOOP) return 0;
+        /* It cannot be reached. That is not to be taken for deleted. */
+        fflush (stdout);
+        fprintf (stderr, "error: lstat(\"%s\"): %s\n", path, strerror (cause));
+        return -1;
     }
     unsigned char *content = NULL;
     size_t len = 0;
@@ -150,7 +154,7 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
         (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, name) >=
             sizeof full)
         return -1;
-    if (lstat (full, &st) < 0) return 0;
+    if (lstat (full, &st) < 0) return bgit_worktree_unseen (name) ? -1 : 0;
     if (!S_ISDIR (st.st_mode)) {
         bgit_index_entry entry = { .path = name };
         if (!git_path_named (name, how->paths, how->n_paths)) return 0;

@@ -89,6 +89,24 @@ bgit_fopen (const char *path, const char *how)
     return file;
 }
 
+FILE *
+bgit_attr_fopen (const char *path)
+{
+    static char said[4096];
+    FILE *file = fopen (path, "re");
+    int why = errno;
+    if (!file && why != EACCES) bgit_told (path, why);
+    else if (!file && strcmp (said, path)) {
+        snprintf (said, sizeof said, "%s", path);
+        char here[4096];
+        size_t len = getcwd (here, sizeof here) ? strlen (here) : 0;
+        if (len > 1 && !strncmp (path, here, len) && path[len] == '/') path += len + 1;
+        fflush (stdout);
+        fprintf (stderr, "warning: unable to access '%s': %s\n", path, strerror (why));
+    }
+    return file;
+}
+
 DIR *
 bgit_opendir (const char *path)
 {

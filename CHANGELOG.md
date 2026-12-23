@@ -77,6 +77,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git gc --prune=now`, `git prune` and `git repack -a -d` no longer delete objects that are in use when reading a reflog or a folder fails, as with a faulty disk. They took a failed read for the end of the file or folder.
 - `git stash -u` takes away only the files that it has stored. It looked for untracked files a second time, and deleted what it had not seen the first time.
 - `git add` of new files, `git clean` without `-x` and `git stash -u` refuse when a file with ignore rules cannot be read.
+- `git add -A`, `git add -u`, `git commit -a` and `git stash` no longer take tracked files in a folder that cannot be entered for deleted ones. They named no file and ended with 0, and the next commit was without these files. The files are now named and their entries stay, or the command refuses, as with Debian's git. The same holds for a single failed look at a file, as with a faulty disk.
+- `git stash` no longer leaves out a changed file that it cannot read, before it resets the files.
+- `git` works in a folder below one that can be entered but not listed.
+- `git` warns when a file of attributes is closed to the user, and stops when reading one fails.
 - `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
 - A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.

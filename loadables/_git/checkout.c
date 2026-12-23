@@ -32,12 +32,13 @@
 #include "worktree.h"
 
 /* Walk through held directory descriptors: checking with lstat and then
-   opening the full pathname would leave a symlink-swap window. */
+   opening the full pathname would leave a symlink-swap window. O_PATH, because a
+   folder on the way need not be one that the user may read. */
 int
 bgit_worktree_parent (const char *path, int create, const char **name)
 {
     if (!path || !*path) { errno = EINVAL; return -1; }
-    int fd = open (*path == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int fd = open (*path == '/' ? "/" : ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return -1;
     const char *part = path + (*path == '/');
     const char *slash;
@@ -53,11 +54,11 @@ bgit_worktree_parent (const char *path, int create, const char **name)
         char *component = strndup (part, len);
         if (!component) { close (fd); return -1; }
         int next = openat (fd, component,
-                           O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                           O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (next < 0 && errno == ENOENT && create &&
             (mkdirat (fd, component, 0777) == 0 || errno == EEXIST))
             next = openat (fd, component,
-                           O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                           O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         int saved_errno = errno;
         free (component);
         close (fd);
@@ -648,7 +649,13 @@ bgit_checkout_remove_path (const bgit_repo *repo, const char *path)
     if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
         (int) sizeof full)
         return;
-    if (bgit_checkout_unlink (full, 0) != 0) return;
+    int rc = bgit_checkout_unlink (full, 0);
+    if (rc < 0 && errno != ENOENT && errno != ENOTDIR && errno != ELOOP) {
+        int why = errno;
+        fflush (stdout);
+        fprintf (stderr, "warning: unable to unlink '%s': %s\n", path, strerror (why));
+    }
+    if (rc) return;
     bgit_checkout_remove_above (repo, full);
 }
 

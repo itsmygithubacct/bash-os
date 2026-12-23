@@ -43,6 +43,9 @@ int bgit_repo_discover (const char *start, bgit_repo *out);
    they answer as fopen, opendir, readdir, getline and fgets do. */
 extern void (*bgit_unread) (const char *path, int why);
 FILE *bgit_fopen (const char *path, const char *how);
+/* Open a file of attributes, or NULL. One closed to the user is said, once, and
+   counts for nothing; any other failure is bgit_unread's. */
+FILE *bgit_attr_fopen (const char *path);
 DIR *bgit_opendir (const char *path);
 struct dirent *bgit_readdir (DIR *dir);
 ssize_t bgit_getline (char **line, size_t *room, FILE *file);

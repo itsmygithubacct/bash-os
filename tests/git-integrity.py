@@ -9,6 +9,7 @@ outside-file sentinels also live inside the fixture's temporary directory.
 """
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import shlex
@@ -325,5 +326,46 @@ with tempfile.TemporaryDirectory(prefix='git-integrity-') as directory:
     check(result.returncode == 0, 'local helper inherited repository environment', result.stderr)
     check(commit.encode() + b'\trefs/heads/main\n' in result.stdout,
           'local helper returned wrong refs', result.stdout)
+
+    # What cannot be reached is not gone: the same files stay in the index, in the
+    # commit, in the folder and in the stash as with git. Nothing is closed to root.
+    def closed(ours, name, mode, command):
+        place = tmp/'closed'/('ours' if ours else 'git')/str(checks)
+        place.mkdir(parents=True)
+        who = {**env, **{f'GIT_{role}_{what}': text for role in ('AUTHOR', 'COMMITTER')
+                         for what, text in (('NAME', 'a'), ('EMAIL', 'a@b.c'),
+                                            ('DATE', '1600000000 +0000'))}}
+
+        def git(*args):
+            return subprocess.run([GIT, *args], cwd=place, env=who, capture_output=True)
+        git('init', '-q', '-b', 'main')
+        for path in ('a', 'd/x', 'd/e/y'):
+            (place/path).parent.mkdir(parents=True, exist_ok=True)
+            (place/path).write_text(path + '\n')
+        git('add', '.')
+        git('commit', '-qm', 'one')
+        (place/'a').write_text('changed\n')
+        (place/'d/x').write_text('changed\n')
+        (place/name).chmod(mode)
+        front = ([str(BINARY), '--noprofile', '--norc', '-c', 'PATH=; "$@"', 'git', 'git']
+                 if ours else [GIT])
+        done = subprocess.run([*front, *command], cwd=place, env=who, capture_output=True,
+                              timeout=20)
+        (place/name).chmod(0o755)
+        files = sorted((str(path.relative_to(place)), path.read_text())
+                       for path in place.rglob('*')
+                       if path.is_file() and '.git' not in path.parts)
+        return (done.returncode, files, *(git(*args).stdout for args in (
+            ('ls-files', '-s'), ('ls-tree', '-r', 'HEAD'), ('stash', 'list', '-p'))))
+
+    if os.geteuid():
+        for name in ('d', 'd/e'):
+            for mode in (0, 0o444):
+                for command in (('add', '-A'), ('add', '-u'), ('commit', '-qam', 'two'),
+                                ('stash', '-q'), ('reset', '-q')):
+                    wanted = closed(False, name, mode, command)
+                    found = closed(True, name, mode, command)
+                    check(found == wanted, 'closed folder', name, oct(mode), command,
+                          found, wanted)
 
 print(f'git-integrity: {checks} checks passed')

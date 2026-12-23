@@ -149,7 +149,11 @@ git_clean_walk (struct git_clean *clean, const char *dir, int tracked, int ignor
             break;
         }
         if (git_index_lookup (clean->state.index, clean->state.n_index, path)) continue;
-        if (lstat (full, &st) < 0) continue;
+        if (lstat (full, &st) < 0) {
+            /* Not known, so the directory it is in stays. */
+            if (bgit_worktree_unseen (path)) met |= CLEAN_UNTRACKED | CLEAN_IGNORED;
+            continue;
+        }
         /* A pipe or a socket is nothing git knows of. */
         if (!S_ISDIR (st.st_mode) && !S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) continue;
         if (!S_ISDIR (st.st_mode)) {

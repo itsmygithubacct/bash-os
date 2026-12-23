@@ -3339,6 +3339,12 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
+        if (gone && errno != ENOENT && errno != ENOTDIR) {
+            int why = errno;
+            fflush (stdout);
+            fprintf (stderr, "error: cannot lstat '%s': %s\n", entries[i].path, strerror (why));
+            continue;
+        }
         if (deleted && gone)
             status = git_ls_show (&ls, entries[i].path, &entries[i], 'R');
         if (modified && !status &&
@@ -4334,7 +4340,8 @@ git_path_beyond (const git_context *ctx, const char *path)
         *at = '\0';
         int rc = lstat (full, &st);
         *at = '/';
-        if (rc < 0) return 2;
+        /* Where it cannot be told, the look at the file itself says so. */
+        if (rc < 0) return errno == ENOENT || errno == ENOTDIR ? 2 : 0;
         if (S_ISLNK (st.st_mode)) return 1;
         if (!S_ISDIR (st.st_mode)) return 2;
     }
@@ -4422,7 +4429,13 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
         if (verbose) printf ("remove '%s'\n", path);
         return 0;
     }
-    int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, path);
+    int seen = lstat (full, &st) == 0, cause = errno, beyond = git_path_beyond (ctx, path);
+    int there = seen && !beyond;
+    if (!seen && !beyond && cause != ENOENT && cause != ENOTDIR) {
+        fflush (stdout);
+        fprintf (stderr, "error: lstat(\"%s\"): %s\n", path, strerror (cause));
+        return git_fatal ("Unable to process path %s", path);
+    }
     /* One that git is not to look at is taken as it stands. */
     int marked = held && !(held->flags & 0x3000) && !(remove && !there) &&
                  ((held->flags & 0x8000) || (held->flags2 & 0x4000));
@@ -5028,7 +5041,16 @@ git_stage_held (git_context *ctx, struct git_state *state,
         const char *slash = strrchr (names[i], '/');
         size_t above = slash ? (size_t) (slash - names[i]) : 0;
         int same = above && !strncmp (folder, names[i], above) && !folder[above];
-        int gone = lstat (full, &st) < 0 || (!same && git_path_beyond (ctx, names[i]));
+        int gone = lstat (full, &st) < 0, why = errno;
+        int beyond = !same && git_path_beyond (ctx, names[i]);
+        errno = why;
+        if (gone && !beyond && why != ENOENT && why != ENOTDIR && how->whole) {
+            status = git_fatal ("unable to stat '%s': %s", names[i], strerror (why));
+            continue;
+        }
+        /* What cannot be reached stays as it is, and is not taken for deleted. */
+        if (gone && !beyond && bgit_worktree_unseen (names[i])) continue;
+        gone = gone || beyond;
         if (!gone && !same) {
             memcpy (folder, names[i], above);
             folder[above] = '\0';
@@ -5105,8 +5127,12 @@ git_stage_new (git_context *ctx, struct git_state *state,
             rc = git_stage_repository (ctx, state, path, how);
         }
         else if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                           path) >= (int) sizeof full || lstat (full, &st) < 0)
+                           path) >= (int) sizeof full)
             continue;
+        else if (lstat (full, &st) < 0) {
+            if (bgit_worktree_unseen (path)) status = git_fatal ("adding files failed");
+            continue;
+        }
         else rc = git_stage_one (ctx, state, path, &st, how, 1);
         if (rc < 0) status = GIT_EXIT_FATAL;
         else if (rc && how->skip_errors) status = 1;
@@ -5302,8 +5328,10 @@ git_add_refresh (git_context *ctx, struct git_state *state,
         struct stat st;
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
         if ((entry->flags >> 12) & 3) kind = 'U';
-        else if (lstat (full, &st) < 0 || git_path_beyond (ctx, entry->path))
-            kind = 'D';
+        else if (lstat (full, &st) < 0) {
+            if (!bgit_worktree_unseen (entry->path)) kind = 'D';
+        }
+        else if (git_path_beyond (ctx, entry->path)) kind = 'D';
         else if (entry->flags2 & 0x2000) kind = 'A';
         else if (!bgit_worktree_matches (&ctx->odb, full, entry, &st))
             kind = (entry->mode & 0170000) ==
@@ -13717,6 +13745,7 @@ git_reset_report (git_context *ctx, struct git_state *state)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
+        if (gone && bgit_worktree_unseen (state->index[i].path)) continue;
         /* Without its file on purpose; one that is there is looked at. */
         if ((state->index[i].flags2 & BGIT_SKIP_WORKTREE) &&
             (gone || !bgit_sparse_of (&ctx->repo)->on))
@@ -14676,7 +14705,13 @@ git_apply_place (git_context *ctx, const struct git_apply_plan *plan,
                 status = git_fatal ("path too long: '%s'", name);
                 goto out;
             }
-            if (lstat (full, &st) < 0) on_disk = 0;
+            if (lstat (full, &st) < 0) {
+                on_disk = 0;
+                if (errno != ENOENT && errno != ENOTDIR) {
+                    status = git_fatal ("cannot look at '%s': %s", part, strerror (errno));
+                    goto out;
+                }
+            }
             else if (!S_ISDIR (st.st_mode)) {
                 on_disk = 0;
                 if (!gone) mode = S_ISLNK (st.st_mode) ? 0120000 : 0100644;
@@ -20797,8 +20832,9 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
                                    entries[i].path) >= sizeof full)
                 continue;
             struct stat st;
-            if (lstat (full, &st) < 0 || !S_ISREG (st.st_mode)) continue;
-            if (access (full, R_OK) < 0) {
+            int there = lstat (full, &st) == 0;
+            if (there ? !S_ISREG (st.st_mode) : errno == ENOENT || errno == ENOTDIR) continue;
+            if (!there || access (full, R_OK) < 0) {
                 fflush (stdout);
                 fprintf (stderr, "error: failed to stat '%s': %s\n", shown, strerror (errno));
                 continue;
@@ -21281,7 +21317,16 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
                 marks[i] = 'l';         /* a file of the user's */
                 continue;
             }
-            if (lstat (full, &st) < 0 || (S_ISDIR (st.st_mode) && !link)) continue;
+            if (lstat (full, &st) < 0) {
+                int why = errno;
+                if (why == ENOENT || why == ENOTDIR) continue;
+                fflush (stdout);
+                fprintf (stderr, "warning: failed to stat '%s': %s\n", entry->path,
+                         strerror (why));
+                if (!cached) status = git_fatal ("git rm: '%s': %s", entry->path, strerror (why));
+                continue;
+            }
+            if (S_ISDIR (st.st_mode) && !link) continue;
             /* Also a file git is told to do without is looked at before it goes. */
             bgit_index_entry seen = *entry;
             seen.flags2 &= ~0x4000;
@@ -35108,7 +35153,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
 {
     char source[8192];
     git_attr_global (&ctx->cfg, source, sizeof source);
-    if (git_attr_read (s, fopen (source, "r"), "") < 0) return -1;
+    if (git_attr_read (s, bgit_attr_fopen (source), "") < 0) return -1;
     if (git_attr_read (s,
                        git_attr_open (ctx, ".gitattributes", cached,
                                       entries, count), "") < 0) return -1;
@@ -35126,7 +35171,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
             return -1;
     }
     snprintf (source, sizeof source, "%s/info/attributes", ctx->repo.git_dir);
-    if (git_attr_read (s, fopen (source, "r"), "") < 0) return -1;
+    if (git_attr_read (s, bgit_attr_fopen (source), "") < 0) return -1;
     for (size_t i = 0; i < s->n_rules; i++)
         if (git_attr_match (&s->rules[i], path) &&
             git_attr_words (s, s->rules[i].words, 0) < 0) return -1;
