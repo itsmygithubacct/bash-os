@@ -38,6 +38,9 @@ int bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry 
 
 /* Is the file of ENTRY there, with a content that is not what the entry says?
    That it is marked skip-worktree makes no difference here. */
+/* Set for a command that is asked to throw edits away: also one in a file that
+   is marked assume-unchanged goes, where the entry stays the same. */
+extern int bgit_checkout_all;
 int bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry);
 
 /* Make the working tree and the index match TREE (NULL for an empty tree),

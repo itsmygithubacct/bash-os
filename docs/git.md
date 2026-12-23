@@ -1651,7 +1651,7 @@ Text from a repository is read whole or refused, never cut: lines of ignore
 files, configurations and reflogs have any length, and so have quoted paths
 in a patch. A commit may have 1024 parents and an author's name or address
 4095 bytes; with more, a command that would make another commit out of it
-ends with 128. A line of a rebase's todo list holds 1199 bytes.
+ends with 128. A line of a rebase's todo list holds 4095 bytes.
 
 ## Each call runs in a child
 

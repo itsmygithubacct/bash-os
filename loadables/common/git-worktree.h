@@ -264,6 +264,14 @@ struct git_worktree_new {
     int force, quiet, checkout, orphan, lock;
 };
 
+/* Read the config file PATH into CFG, which is empty. Has it a value for KEY? */
+static int
+git_config_file_has (bgit_config *cfg, const char *path, const char *key)
+{
+    memset (cfg, 0, sizeof *cfg);
+    return bgit_config_read_file (cfg, path, 2) >= 0 && bgit_config_get (cfg, key) != NULL;
+}
+
 /* A new worktree of a sparse checkout is one too: it gets the patterns, and the
    settings that are for one worktree only, unless they say where that is. */
 static void
@@ -280,11 +288,21 @@ git_worktree_sparse (git_context *ctx, const char *admin)
             access (from, R_OK) < 0 || bgit_slurp_file (from, &text, &len) < 0)
             continue;
         FILE *out = NULL;
-        if ((!i || (!memmem (text, len, "worktree =", 10) && !memmem (text, len, "bare =", 6))) &&
-            bgit_mkdir_parents (to) == 0 && (out = fopen (to, "wxe")))
+        if (bgit_mkdir_parents (to) == 0 && (out = fopen (to, "wxe")))
             fwrite (text, 1, len, out);
         if (out) fclose (out);
         free (text);
+        if (!out || !i) continue;
+        /* Which files are looked at there is no matter of this one. */
+        bgit_config own;
+        memset (&own, 0, sizeof own);
+        if (git_config_file_has (&own, to, "core.worktree")) bgit_config_unset_file (to, "core.worktree");
+        bgit_config_release (&own);
+        if (git_config_file_has (&own, to, "core.bare") && bgit_config_bool (&own, "core.bare", 0))
+            bgit_config_unset_file (to, "core.bare");
+        bgit_config_release (&own);
+        if (git_config_file_has (&own, to, "core.worktree")) unlink (to);
+        bgit_config_release (&own);
     }
 }
 

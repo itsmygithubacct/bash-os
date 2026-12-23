@@ -424,6 +424,8 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     return bgit_checkout_stat (repo, entry);
 }
 
+int bgit_checkout_all;
+
 int
 bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry)
 {
@@ -431,6 +433,7 @@ bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_ent
     struct stat st;
     bgit_index_entry plain = *entry;
     plain.flags2 &= ~BGIT_SKIP_WORKTREE;
+    plain.flags &= ~0x8000;
     if (entry->mode == 0160000 ||
         snprintf (full, sizeof full, "%s/%s", repo->work_tree, entry->path) >=
             (int) sizeof full || lstat (full, &st) < 0)
@@ -730,10 +733,12 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     if (n_target > 1) qsort (target, n_target, sizeof *target, bgit_index_path_cmp);
     if (*n > 1) qsort (*index, *n, sizeof **index, bgit_index_path_cmp);
 
-    /* A file marked skip-worktree by hand may hold an edit nobody has seen. */
+    /* A file marked skip-worktree or assume-unchanged by hand may hold an edit
+       nobody has seen. */
     for (size_t i = 0; i < *n; i++) {
         const bgit_index_entry *mine = &(*index)[i], *wanted;
-        if (!(mine->flags2 & BGIT_SKIP_WORKTREE) || !bgit_checkout_edited (repo, odb, mine))
+        if ((!(mine->flags2 & BGIT_SKIP_WORKTREE) && !(mine->flags & 0x8000)) ||
+            !bgit_checkout_edited (repo, odb, mine))
             continue;
         wanted = bgit_entry_search (target, n_target, mine->path);
         if (wanted && bgit_same_content (mine, wanted)) continue;
@@ -764,8 +769,16 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         int same = staged && bgit_same_content (staged, &target[i]);
         /* A file that was marked by hand is not looked at where it is to stay. */
         if (same && (target[i].flags2 & BGIT_SKIP_WORKTREE)) continue;
+        if (same && (staged->flags & 0x8000)) {
+            char *path = target[i].path;
+            target[i] = *staged;
+            target[i].path = path;
+            if (exists && !(bgit_checkout_all && bgit_checkout_edited (repo, odb, staged)))
+                continue;
+            exists = 0;
+        }
         int right = exists && same &&
-                    !(staged->flags & 0x8000) && !(staged->flags2 & BGIT_SKIP_WORKTREE) &&
+                    !(staged->flags2 & BGIT_SKIP_WORKTREE) &&
                     bgit_worktree_matches (odb, full, staged, &st);
         if ((right ? target[i].mode == 0160000 ? 0
                                                : bgit_checkout_stat (repo, &target[i])
@@ -896,10 +909,13 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
             struct stat st;
-            /* A file that is as it should be stays untouched. */
+            /* A file that is as it should be stays untouched; whether it is one
+               to look at is no question when it is named. */
+            bgit_index_entry plain = from[i];
+            plain.flags &= ~0x8000;
             if (to_worktree &&
                 !(lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
-                  bgit_worktree_matches (odb, full, &from[i], &st))) {
+                  bgit_worktree_matches (odb, full, &plain, &st))) {
                 bgit_index_entry fresh = from[i];
                 if (bgit_checkout_entry (repo, odb, &fresh) < 0) {
                     bgit_index_free_entries (source, n_source);

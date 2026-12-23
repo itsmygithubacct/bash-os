@@ -30,6 +30,27 @@ static char git_rebase_nothing[41];
 static int git_autostash_make (git_context *ctx, struct git_state *state, char id[41]);
 static void git_autostash_back (git_context *ctx, const char *id, int apply);
 
+/* Write down where a rebase comes from before the list goes to the editor or
+   anything else happens, so that --abort can undo one that was ended there.
+   What is missing yet, msgnum, says that nothing has been moved. */
+static int
+git_rebase_prepare (git_context *ctx, const char *head_name, const char *onto,
+                    const char *orig)
+{
+    char path[4096], line[4200];
+    if (git_rebase_path (ctx, "", path, sizeof path) < 0 ||
+        (mkdir (path, 0777) < 0 && errno != EEXIST))
+        return -1;
+    snprintf (line, sizeof line, "%s\n", git_rebase_stashed);
+    if (*git_rebase_stashed && git_rebase_write (ctx, "autostash", line) < 0) return -1;
+    snprintf (line, sizeof line, "%s\n", head_name);
+    if (git_rebase_write (ctx, "head-name", line) < 0) return -1;
+    snprintf (line, sizeof line, "%s\n", onto);
+    if (git_rebase_write (ctx, "onto", line) < 0) return -1;
+    snprintf (line, sizeof line, "%s\n", orig);
+    return git_rebase_write (ctx, "orig-head", line);
+}
+
 /* Bring the changes that were stashed back, or with APPLY 0 only keep them in
    the list of stashes. */
 static void
@@ -354,27 +375,36 @@ git_rebase_busy (git_context *ctx)
                "valuable there.\n", path);
 }
 
-/* Is every line of what is left to do one that can be done? The first that is
-   not is said, with LAST after it. */
+static const char git_rebase_fix_it[] =
+    "You can fix this with 'git rebase --edit-todo' and then run 'git rebase --continue'.\n"
+    "Or you can abort the rebase with 'git rebase --abort'.\n";
+
+/* Can all that is left to do be done? What cannot is said, with LAST after it. */
 static int
 git_rebase_todo_sound (git_context *ctx, const char *last)
 {
-    char path[4096], text[1200], command[32], name[64];
-    const char *rest;
-    int sound = 1;
+    static char (*lines)[GIT_TODO_LINE];
+    char path[4096], *text = NULL, (*did)[GIT_TODO_LINE] = NULL;
+    size_t size = 0;
+    int n = 0, sound = 1, n_did = git_rebase_list (ctx, "done", &did);
+    free (did);
     FILE *file = git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0
                  ? fopen (path, "r") : NULL;
-    for (int i = 1; file && sound && fgets (text, sizeof text, file); i++) {
+    fflush (stdout);
+    while (file && getline (&text, &size, file) >= 0) {
         text[strcspn (text, "\r\n")] = '\0';
-        if (!git_rebase_todo_parse (text, command, sizeof command, name, sizeof name, &rest) ||
-            git_rebase_command (command))
-            continue;
+        git_rebase_room (&lines, n);
+        int kept = snprintf (lines[n++], sizeof lines[0], "%s", text) < (int) sizeof lines[0] - 1;
+        if (kept || text[strspn (text, " \t")] == '#') continue;
+        fprintf (stderr, "error: line %d is longer than the %d bytes there is room for\n", n,
+                 (int) sizeof lines[0] - 2);
+        *lines[n - 1] = '\0';
         sound = 0;
-        fflush (stdout);
-        fprintf (stderr, "error: invalid command '%s'\nerror: invalid line %d: %s\n%s", command,
-                 i, text, last);
     }
     if (file) fclose (file);
+    free (text);
+    if (git_rebase_check (ctx, lines, n, !n_did) < 0) sound = 0;
+    if (!sound) fputs (last, stderr);
     return sound;
 }
 
@@ -382,8 +412,8 @@ git_rebase_todo_sound (git_context *ctx, const char *last)
 static int
 git_rebase_todo_edit (git_context *ctx)
 {
-    static char (*lines)[1200];
-    char path[4096], text[1200];
+    static char (*lines)[GIT_TODO_LINE];
+    char path[4096], text[GIT_TODO_LINE];
     int n = 0;
     if (git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) < 0) return GIT_EXIT_FATAL;
     git_index_drop ();
@@ -398,9 +428,7 @@ git_rebase_todo_edit (git_context *ctx)
         }
         if (file) fclose (file);
         if (!git_rebase_todo_sound (ctx, !full ? "" :
-                                    "You can fix this with 'git rebase --edit-todo' and then run "
-                                    "'git rebase --continue'.\n"
-                                    "Or you can abort the rebase with 'git rebase --abort'.\n") &&
+                                    git_rebase_fix_it) &&
             full)
             return 1;
         /* The list is written next to the old one, and then takes its place. */

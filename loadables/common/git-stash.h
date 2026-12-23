@@ -805,10 +805,12 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
         status = git_merge_report (saying ? saying : stdout, paths, n) != 0;
         if (saying) fclose (saying);
         free (said);
+        git_merge_brings = 1;
         if (git_merge_apply (ctx, &state, paths, n) < 0) {
             status = GIT_EXIT_FATAL;
             back = 0;
         }
+        git_merge_brings = 0;
     }
     bgit_merge_paths_free (paths, n);
     if (!status && !marked &&
