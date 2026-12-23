@@ -1,24 +1,17 @@
 --- head.c.orig
-+++ head.c.orig
-@@ -34,133 +34,481 @@
-
- #include <stdio.h>
++++ head.c
+@@ -36,2 +36,3 @@
  #include <errno.h>
 +#include <stdint.h>
  #include "chartypes.h"
-
- #include "../builtins.h"
- #include "../shell.h"
- #include "bashgetopt.h"
+@@ -42,2 +43,5 @@
  #include "common.h"
 +#include "gnu-longopt.h"
 +#include "name-error.h"
 +#include "shim-prog-name.h"
-
- #if !defined (errno)
- extern int errno;
- #endif
-
+ 
+@@ -47,22 +51,84 @@
+ 
 +#define HEAD_BUFSIZE 65536
 +
 +#include <signal.h>
@@ -55,7 +48,7 @@
 -  char *arg;
 +  return n > UINTMAX_MAX / factor ? UINTMAX_MAX : n * factor;
 +}
-
+ 
 -  for (l = list; l; l = l->next)
 +static int
 +head_count (const char *s, struct head_options *o)
@@ -117,7 +110,7 @@
 +  }
 +  return -1;
  }
-
+@@ -70,79 +136,363 @@
  static int
 -file_head (FILE *fp, int cnt)
 +head_write (const void *data, size_t length)
@@ -129,7 +122,7 @@
 +  head_write_errno = errno;
 +  return -1;
 +}
-
+ 
 -  while (cnt--)
 +static int
 +head_bytes (FILE *fp, uintmax_t count)
@@ -161,7 +154,7 @@
 -  return (EXECUTION_SUCCESS);
 +  return ferror (fp) ? -1 : 0;
  }
-
+ 
 -int
 -head_builtin (WORD_LIST *list)
 +static int
@@ -175,7 +168,7 @@
 +  int fd = fileno (fp);
 +  ssize_t n;
 +  size_t used;
-
+ 
 -  char *t;
 +  while (count)
 +    {
@@ -207,7 +200,7 @@
 +    }
 +  return 0;
 +}
-
+ 
 -  munge_list (list);	/* change -num into -n num */
 +/* Find the excluded suffix without reading the whole regular file. pread
 +   leaves the private stream and its shared open-file offset undisturbed. */
@@ -220,7 +213,7 @@
 +  size_t want;
 +  ssize_t n, i;
 +  int last;
-
+ 
 -  reset_internal_getopt ();
 -  nline = 10;
 -  while ((opt = internal_getopt (list, "n:")) != -1)
@@ -546,7 +539,7 @@
 +  clearerr (stdout);
 +  return result;
  }
-
+@@ -150,8 +500,10 @@
  char *head_doc[] = {
 -	"Display lines from beginning of file.",
 -	"",
@@ -563,7 +556,7 @@
 +  "-- ends options; legacy -NUM[bkm][clqvz] is accepted as the first option.",
 +  (char *)NULL
  };
-
+@@ -159,8 +511,4 @@
  struct builtin head_struct = {
 -	"head",			/* builtin name */
 -	head_builtin,		/* function implementing the builtin */
