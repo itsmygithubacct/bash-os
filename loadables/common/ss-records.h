@@ -508,7 +508,9 @@ ss_proc_other (struct ss_dump *d, int family)
     if (ss_proc_open (path, &fp, &line, &cap) < 0)
         return -1;
     ssize_t n;
+    struct ss_records kinds[3] = { 0 };
     while (fp && (n = getline (&line, &cap, fp)) > 0) {
+        struct ss_records *to = &d->found;
         struct ss_record new = { .family = family, .state = SSS_CLOSE };
         if (line[n - 1] == '\n')
             line[n - 1] = 0;
@@ -521,6 +523,7 @@ ss_proc_other (struct ss_dump *d, int family)
             new.state = flags & 0x10000 ? SSS_LISTEN : st == 3 ? SSS_ESTABLISHED
                 : st == 2 ? SSS_SYN_SENT : st == 4 ? SSS_CLOSING : SSS_CLOSE;
             new.lport = new.ino;
+            to = &kinds[new.table == SST_UNIX_STREAM ? 0 : new.table == SST_UNIX_DGRAM ? 1 : 2];
             if (line[at] == ' ' && line[at + 1])
                 new.name = savestring (line + at + 1);
         } else if (family == AF_NETLINK) {
@@ -541,9 +544,15 @@ ss_proc_other (struct ss_dump *d, int family)
             new.lport = new.ifindex;
         }
         if (d->states >> new.state & 1)
-            *ss_add (&d->found) = new;
+            *ss_add (to) = new;
     }
     int bad = fp && ferror (fp) ? -1 : 0, e = errno;
+    /* Unix sockets come by kind, as in Debian. */
+    for (int k = 0; k < 3; k++) {
+        for (size_t i = 0; i < kinds[k].n; i++)
+            *ss_add (&d->found) = kinds[k].v[i];
+        free (kinds[k].v);
+    }
     if (fp)
         fclose (fp);
     free (line);

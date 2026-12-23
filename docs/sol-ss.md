@@ -25,6 +25,8 @@ What differs from Debian on purpose:
   Debian the CID is ignored and no port is ever equal.
 - `--bpf-maps` and `--bpf-map-id` say that the storage of BPF maps is not shown.
 - `TCPDIAG_FILE`, a debugging variable that replays a file of `-D`, is not read.
+- From `/proc/net/unix`, a bound datagram socket without a peer is `UNCONN`;
+  Debian takes it for `ESTAB` when the table tells its address.
 - An interrupted dump is asked for once more and is an error after that, and
   output that cannot be written gives status 1.
 

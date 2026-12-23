@@ -103,20 +103,31 @@ class World:
                 pass
 
 
-def parse_ss(text):
+def parse_ss(text, only="tcp"):
+    """Rows of ss. Without a Netid column all are of the kind ONLY. An IPv6 socket is
+    called tcp6 or udp6 here, and its open peer [::]:* also when it takes IPv4."""
     rows = []
-    for ln in text.splitlines()[1:]:
+    lines = text.splitlines()
+    named = bool(lines) and lines[0].startswith("Netid")
+    for ln in lines[1:]:
         t = ln.split()
+        if not named:
+            t.insert(0, only)
+        if len(t) >= 8 and t[0].startswith("u_"):   # name inode, peer inode
+            t[5:8] = [t[6]]
         if len(t) >= 6:
+            if t[0] in ("tcp", "udp") and t[4].startswith(("[", "*:")):
+                t[0] += "6"
+                t[5] = "[::]:*" if t[5] == "*:*" else t[5]
             rows.append({"netid": t[0], "state": t[1], "rq": int(t[2]), "sq": int(t[3]), "local": t[4], "peer": t[5], "rest": " ".join(t[6:])})
     return rows
 
 
 def parse_netstat(text):
     rows = []
-    for ln in text.splitlines()[1:]:
+    for ln in text.splitlines():
         t = ln.split()
-        if len(t) >= 6:
+        if len(t) >= 6 and t[1].isdigit():      # not the title and the column names
             rows.append({"proto": t[0], "rq": int(t[1]), "sq": int(t[2]), "local": t[3], "peer": t[4], "state": t[5], "rest": " ".join(t[6:])})
     return rows
 
@@ -128,6 +139,8 @@ def runp(argv, preexec=None, timeout=30):
 
 
 def cand_ss(*args, preexec=None, tool="ss"):
+    if tool == "ss":
+        args = ("-n",) + args       # no service names
     return runp([L.CAND, "--noprofile", "--norc", "-c", tool + ' "$@"', "cand"] + list(args), preexec=preexec)
 
 
@@ -157,8 +170,9 @@ def sc_ss_default():
     rc, out, err = cand_ss()
     L.check("ss default rc0", rc == 0, err)
     rows = parse_ss(out)
-    L.check("ss default shows only TCP rows", netids(rows) <= {"tcp", "tcp6"} and rows, "netids=%s" % sorted(netids(rows)))
-    eqset("ss default TCP rows equal the fixture's TCP sockets", inet_set_ss(rows), {r for r in w.ss_inet_rows() if r[0].startswith("tcp")})
+    L.check("ss default shows sockets of every kind", {"tcp", "udp", "u_str"} <= netids(rows), "netids=%s" % sorted(netids(rows)))
+    L.check("ss default shows only sockets with a peer", {r["state"] for r in rows} == {"ESTAB"}, str(rows))
+    eqset("ss default inet rows equal the fixture's connected sockets", inet_set_ss(rows), {r for r in w.ss_inet_rows() if r[1] == "ESTAB"})
     w.close()
 
 
@@ -168,8 +182,8 @@ def sc_ss_families():
     tcp = {r for r in want if r[0].startswith("tcp")}
     udp = {r for r in want if r[0].startswith("udp")}
     for flags, fams in (("-t", {"tcp"}), ("-u", {"udp"}), ("-x", {"unix"}), ("-tu", {"tcp", "udp"}), ("-tx", {"tcp", "unix"}), ("-ux", {"udp", "unix"}), ("-tux", {"tcp", "udp", "unix"})):
-        rc, out, err = cand_ss(flags)
-        rows = parse_ss(out)
+        rc, out, err = cand_ss(flags, "-a")
+        rows = parse_ss(out, "udp" if flags == "-u" else "tcp")
         L.check("ss %s rc0" % flags, rc == 0, err)
         exp = set()
         if "tcp" in fams:
@@ -191,10 +205,10 @@ def sc_ss_listen_all():
     for flags, pred in (("-tl", lambda r: r[0].startswith("tcp") and r[1] == "LISTEN"), ("-ta", lambda r: r[0].startswith("tcp")),
                         ("-ul", lambda r: r[0].startswith("udp") and r[1] == "UNCONN"), ("-ua", lambda r: r[0].startswith("udp"))):
         rc, out, err = cand_ss(flags)
-        eqset("ss %s rows" % flags, inet_set_ss(parse_ss(out)), {r for r in want if pred(r)})
+        eqset("ss %s rows" % flags, inet_set_ss(parse_ss(out, "udp" if "u" in flags else "tcp")), {r for r in want if pred(r)})
     rc, out, err = cand_ss("-xl")
     ux = unix_rows_ss(parse_ss(out))
-    L.check("ss -xl shows only the unix listener", len(ux) == 1 and ux[0]["state"] == "LISTEN" and ux[0]["local"] == w.xpath, str(ux))
+    L.check("ss -xl shows the unix listener and the unconnected dgram socket", {(r["state"], r["local"]) for r in ux} == {("LISTEN", w.xpath), ("UNCONN", w.dgpath)}, str(ux))
     rc, out, err = cand_ss("-xa")
     ux = unix_rows_ss(parse_ss(out))
     L.check("ss -xa shows listener, both ends of the pair and the dgram socket", len(ux) == 4 and {r["state"] for r in ux} == {"LISTEN", "ESTAB", "UNCONN"}, str(ux))
@@ -436,7 +450,7 @@ def sc_annot_ss():
     other = spawn_owner("plain")
     w = World()
     try:
-        rc, out, err = cand_ss("-tp")
+        rc, out, err = cand_ss("-tap")
         rows = parse_ss(out)
         me = os.getpid()
         comm = open("/proc/self/comm").read().strip()
@@ -452,13 +466,13 @@ def sc_annot_ss():
         L.check("ss -p annotates the client end with its own descriptor", cli and (comm, str(me), str(w.t4c.fileno())) in users(cli[0]), str(cli))
         oth = row(other["port"])
         L.check("ss -p attributes the child's listener to the child pid and fd, not the parent", oth is not None and users(oth) == [(comm, str(other["pid"]), str(other["fd"]))], str(oth))
-        rc, out, err = cand_ss("-xp")
+        rc, out, err = cand_ss("-xap")
         ux = [r for r in parse_ss(out) if r["local"] == w.xpath and r["state"] == "LISTEN"]
         L.check("ss -xp annotates the unix listener with pid and fd", ux and (comm, str(me), str(w.xl.fileno())) in users(ux[0]), str(ux))
         ref = L.run([SS, "-tpln"])[1]
         m = re.search(r'127\.0\.0\.1:%d\s.*users:\(\("([^"]*)",pid=(\d+),fd=(\d+)\)\)' % w.t4l.getsockname()[1], ref)
         L.check("ss -p annotation equals iproute2's for the same listener", m is not None and (m.group(1), m.group(2), m.group(3)) == (comm, str(me), str(w.t4l.fileno())), ref)
-        rc, out, err = cand_ss("-t")
+        rc, out, err = cand_ss("-ta")
         L.check("ss without -p has no users annotation", "users:" not in out, out)
     finally:
         stop(other["pid"])
@@ -471,7 +485,7 @@ def sc_annot_denied():
     w = World()
     try:
         # Control: with capabilities intact every owner directory is readable and annotated.
-        rc2, out2, err2 = cand_ss("-tp")
+        rc2, out2, err2 = cand_ss("-tap")
         rows2 = parse_ss(out2)
         def row(rows, port):
             return next((r for r in rows if r["local"].endswith(":%d" % port) and r["state"] == "LISTEN"), None)
@@ -479,17 +493,17 @@ def sc_annot_denied():
             r2 = row(rows2, o["port"])
             L.check("control: with CAP_SYS_PTRACE the %s owner is annotated with its pid" % label, r2 is not None and "pid=%d" % o["pid"] in r2["rest"], str(r2))
         # Denied: the scanner has no CAP_SYS_PTRACE, so /proc/PID/fd of non-dumpable owners cannot be read.
-        rc, out, err = cand_ss("-tp", preexec=drop_caps)
+        rc, out, err = cand_ss("-tap", preexec=drop_caps)
         rows = parse_ss(out)
         L.check("ss -tp with unreadable process directories exits 0", rc == 0, "rc=%s err=%s" % (rc, err))
         h = row(rows, hidden["port"])
         L.check("the unreadable owner's listener row is still listed", h is not None, out)
         L.check("the unreadable owner's row carries no annotation", h is not None and "users:" not in h["rest"], str(h))
         eqset("every fixture TCP row is still listed under denial", inet_set_ss(rows) & {r for r in w.ss_inet_rows() if r[0].startswith("tcp")}, {r for r in w.ss_inet_rows() if r[0].startswith("tcp")})
-        rc, out, err = cand_ns("-tp", preexec=drop_caps)
+        rc, out, err = cand_ns("-tap", preexec=drop_caps)
         nrows = parse_netstat(out)
         hn = next((r for r in nrows if r["local"].endswith(":%d" % hidden["port"])), None)
-        L.check("netstat -tp keeps the unreadable owner's row without an annotation and exits 0", rc == 0 and hn is not None and not hn["rest"], "rc=%s row=%s err=%s" % (rc, hn, err))
+        L.check("netstat -tp keeps the unreadable owner's row without an annotation and exits 0", rc == 0 and hn is not None and hn["rest"] == "-", "rc=%s row=%s err=%s" % (rc, hn, err))
     finally:
         stop(hidden["pid"])
         stop(plain["pid"])
@@ -530,7 +544,7 @@ def sc_annot_vanish():
         bad = 0
         anomalies = []
         for i in range(25):
-            rc, out, err = cand_ss("-tp")
+            rc, out, err = cand_ss("-tap")
             rows = parse_ss(out)
             mine = next((r for r in rows if r["local"] == w.ep(w.t4l) and r["state"] == "LISTEN"), None)
             if rc != 0 or mine is None or "pid=%d" % os.getpid() not in mine["rest"]:

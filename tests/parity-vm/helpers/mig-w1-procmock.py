@@ -203,7 +203,7 @@ def run_mocked(argv, tables, block_diag=True, timeout=30):
 
 
 def cand_ss(args, tables, block_diag=True):
-    return run_mocked([L.CAND, "--noprofile", "--norc", "-c", 'ss "$@"', "cand"] + list(args), tables, block_diag)
+    return run_mocked([L.CAND, "--noprofile", "--norc", "-c", 'ss -n "$@"', "cand"] + list(args), tables, block_diag)
 
 
 # --------------------------------------------------------------------------- table encoders (kernel formats)
@@ -311,18 +311,14 @@ def expect_unix(rows):
     for _, fl, ty, st, ino, p in rows:
         state = "LISTEN" if fl & 0x10000 else {1: "UNCONN", 3: "ESTAB"}[st]
         out.append((UTYPE[ty], state, 0, 0, p or "*", "*"))
-    return out
+    # iproute2 lists them by kind, each in the order of the table
+    return sorted(out, key=lambda r: ("u_str", "u_dgr", "u_seq").index(r[0]))
 
 
 def parse(text):
     """-> (header_line, [(netid, state, rq, sq, local, peer)]) from candidate/ss text."""
     lines = text.splitlines()
-    rows = []
-    for ln in lines[1:]:
-        t = ln.split()
-        if len(t) >= 6:
-            rows.append((t[0], t[1], int(t[2]), int(t[3]), t[4], t[5]))
-    return (lines[0] if lines else ""), rows
+    return (lines[0] if lines else ""), ref_rows(text)
 
 
 def by_netid(rows):
@@ -360,8 +356,8 @@ def ref_rows(text):
             # netid state rq sq PATH INODE PEER PEERINODE
             rows.append((t[0], t[1], int(t[2]), int(t[3]), t[4], t[6] if len(t) > 6 else "*"))
         else:
-            # iproute2 prints IPv6 TCP/UDP sockets under netid tcp/udp; the candidate uses tcp6/udp6
-            # (and prints the IPv6 wildcard as *:PORT / *:*)
+            # ss prints IPv6 sockets under netid tcp/udp and the IPv6 wildcard as *:PORT / *:*;
+            # the model names them tcp6/udp6 and [::]
             loc, peer = t[4], t[5]
             v6 = loc.startswith("[") or loc.startswith("*:")
             if loc.startswith("*:"):
@@ -463,9 +459,9 @@ def sc_listening():
     L.check("listening: ss -tuxl exits 0", rc == 0, "rc=%s err=%r" % (rc, err))
     want = ([r for r in expect_inet(TCP4) if r[1] == "LISTEN"] + [r for r in expect_inet(TCP6) if r[1] == "LISTEN"]
             + [r for r in expect_inet(UDP4) if r[1] == "UNCONN"] + [r for r in expect_inet(UDP6) if r[1] == "UNCONN"]
-            + [r for r in expect_unix(UNIX) if r[1] == "LISTEN"])
+            + [r for r in expect_unix(UNIX) if r[1] in ("LISTEN", "UNCONN")])
     key = lambda r: (r[0], r[4])
-    L.check("listening: only LISTEN TCP rows, bound-only UDP rows and listening unix rows remain (identity, state, queues)",
+    L.check("listening: only LISTEN TCP rows, bound-only UDP rows and listening or unconnected unix rows remain (identity, state, queues)",
             sorted((r[0], r[1], r[2], r[3]) for r in rows) == sorted((r[0], r[1], r[2], r[3]) for r in want),
             "got=%s\nwant=%s" % (rows, want))
     L.check("listening: the surviving rows are the ones whose Local Address is in the filtered synthetic set (v4 and unix text)",
@@ -473,8 +469,8 @@ def sc_listening():
             sorted((r[0], r[4]) for r in want if r[0] in ("tcp", "udp") or r[0].startswith("u_")), "got=%s\nwant=%s" % (rows, want))
     rrc, rout, rerr = ref_ss(["-tuxl"], t)
     ref = ref_rows(rout)
-    L.check("listening: candidate rows (identity, state, queues of IPv4 and unix rows) equal iproute2 ss -tuxl on the same text",
-            sorted((r[0], r[1], r[4]) for r in rows if r[0] in ("tcp", "udp") or r[0].startswith("u_")) ==
+    L.check("listening: candidate rows (identity, state, queues of IPv4 and unix rows) equal iproute2 ss -tuxl on the same text, but for the bound datagram socket, which iproute2 takes for connected",
+            sorted((r[0], r[1], r[4]) for r in rows if r[0] in ("tcp", "udp", "u_str", "u_seq")) ==
             sorted((r[0], r[1], r[4]) for r in ref if r[0] in ("tcp", "udp") or r[0].startswith("u_")),
             "cand=%s\nref=%s\nrefout=%r" % (rows, ref, rout))
     for k in keep:

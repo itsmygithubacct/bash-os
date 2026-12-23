@@ -180,8 +180,7 @@ ss_address_text (char *out, size_t size, const struct ss_view *v, const struct s
     static const unsigned char zero[16];
     char text[NI_MAXHOST + 1], device[IF_NAMESIZE + 24] = "";
     int six = s->family == AF_INET6, any = memcmp (a, zero, six ? 16 : 4) == 0;
-    int only = s->attr[INET_DIAG_SKV6ONLY].len > 0 ? s->attr[INET_DIAG_SKV6ONLY].data[0]
-        : !s->message;
+    int only = s->attr[INET_DIAG_SKV6ONLY].len > 0 && s->attr[INET_DIAG_SKV6ONLY].data[0];
     if (with_interface && s->ifindex)
         snprintf (device, sizeof device, "%%%s", ss_interface (s->ifindex));
     if (six && any && !only) {
@@ -913,7 +912,9 @@ ss_cells (char **cell, const struct ss_view *v, const struct ss_record *s, int i
         "FIN-WAIT-2", "TIME-WAIT", "UNCONN", "CLOSE-WAIT", "LAST-ACK", "LISTEN", "CLOSING" };
     memset (cell, 0, SSC_COUNT * sizeof *cell);
     const char *netid = ss_netids[s->table];
-    if (s->table == SST_RAW)
+    if (s->table == SST_RAW && !s->message)
+        netid = "raw";                  /* from /proc */
+    else if (s->table == SST_RAW)
         netid = s->number == IPPROTO_ICMPV6 ? "icmp6" : s->number == IPPROTO_UDP ? "udp"
             : s->number == IPPROTO_TCP ? "tcp" : s->number == IPPROTO_SCTP ? "sctp"
             : s->number == 33 ? "dccp" : netid;
