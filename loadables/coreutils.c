@@ -4503,7 +4503,7 @@ enum { BCU_RM_NONE, BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
 static int
 bcu_shred_remove (const char *path, int how, int verbose)
 {
-  if (verbose) fprintf (stderr, "shred: %s: removing\n", path);
+  if (verbose) fprintf (stderr, "shred: %s: removing\n", bos_qf (path));
   char *old = savestring (path);
   if (how != BCU_RM_UNLINK)
     {
@@ -4543,7 +4543,7 @@ bcu_shred_remove (const char *path, int how, int verbose)
           if (ok)
             {
               if (dfd >= 0) fsync (dfd);
-              if (verbose) fprintf (stderr, "shred: %s: renamed to %s\n", old, nw);
+              if (verbose) fprintf (stderr, "shred: %s: renamed to %s\n", strcmp (old, path) ? old : bos_qf (old), nw);
               strcpy (old + dirlen, base);
             }
         }
@@ -4554,11 +4554,11 @@ bcu_shred_remove (const char *path, int how, int verbose)
   int rc = EXECUTION_SUCCESS;
   if (unlink (old) < 0)
     {
-      builtin_error ("%s: failed to remove: %s", path, strerror (errno));
+      builtin_error ("%s: failed to remove: %s", bos_qf (path), strerror (errno));
       rc = EXECUTION_FAILURE;
     }
   else if (verbose)
-    fprintf (stderr, "shred: %s: removed\n", path);
+    fprintf (stderr, "shred: %s: removed\n", bos_qf (path));
   free (old);
   return rc;
 }
@@ -4640,7 +4640,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
       if (lseek (fd, 0, SEEK_SET) < 0) { error = errno; break; }
       int is_zero_pass = (pass == passes);
       if (verbose && round)
-        fprintf (stderr, "shred: %s: pass %d/%d (%s)...\n", path, pass + 1, total,
+        fprintf (stderr, "shred: %s: pass %d/%d (%s)...\n", bos_qf (path), pass + 1, total,
                  is_zero_pass ? "000000" : "random");
       off_t remaining = sz;
       while (remaining > 0 && !error)
@@ -4686,7 +4686,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
   if (close (fd) < 0 && !error) error = errno;
   /* Never unlink a file after an unsuccessful overwrite. */
   if (error)
-    { builtin_error ("%s: %s", path, strerror (error)); return EXECUTION_FAILURE; }
+    { builtin_error ("%s: %s", bos_qf (path), strerror (error)); return EXECUTION_FAILURE; }
   if (remove_how != BCU_RM_NONE)
     return bcu_shred_remove (path, remove_how, verbose);
   return EXECUTION_SUCCESS;

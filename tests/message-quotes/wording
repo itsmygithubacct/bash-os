@@ -167,6 +167,7 @@ tar cf a.tar --tape-length=x f
 tar cf a.tar --verify -z f
 tar cf a.tar ../nosuch
 tar rf a.tar.gz -z f
+tic --bogus
 timeout -v -k 0.1 0.1 sh -c 'trap "" TERM; sleep 1; sleep 1'
 tput
 tput --bogus

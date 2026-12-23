@@ -13,28 +13,233 @@ enum { XJ_64BIT = 2, XJ_ASYNC = 4, XJ_SUM2 = 8, XJ_SUM3 = 16, XJ_FAST = 32 };
 
 struct xj_revoked { uint64_t block; uint32_t sequence; };
 
+/* What was wrong with a journal, for somebody who repairs: what is left of it
+   is used all the same. */
+enum { XJ_BLOCK = 2, XJ_LIST = 4, XJ_COMMIT = 8 };
+struct xj_end
+{
+    int hurt, drop;                     /* DROP: go on without the fast commits that wait */
+    uint32_t transaction;               /* the one that XJ_COMMIT is about */
+    void (*lost) (uint64_t block);      /* called for each block that was left out */
+};
+
 struct xj
 {
     struct xw *w;
-    uint64_t *at;                       /* where each block of the journal is */
-    uint64_t have;
+    uint64_t *at, *sorted;              /* where each block of the journal is */
+    uint64_t have, limit;               /* no block of the device is at LIMIT or after it */
     unsigned char sb[1024];
     uint32_t length, first, start, sequence, compat, incompat, seed, fast;
     struct xj_revoked *revoked;
     size_t count, room;
     unsigned long written;
+    struct xj_end *end;                 /* NULL: any damage is an error */
+    int aborted;                        /* the block that ends a transaction is damaged */
 };
+
+/* ---- is it a journal at all ---- */
+
+struct xj_map { const struct xf *x; const unsigned char *inode; uint32_t number; uint64_t have, sum, *at; };
 
 static int
 xj_note (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
 {
-    struct xj *j = data;
+    struct xj_map *m = data;
 
-    (void) block;
-    if (kind == XG_DATA)
-        for (uint32_t i = 0; i < count; i++)
-            if (logical + i < j->have)
-                j->at[logical + i] = at + i;
+    if (kind == XG_MAP)
+    {   /* a block of the tree has a checksum of its own */
+        size_t tail = 12 + (size_t) xf_g16 (block + 4) * 12;
+        uint32_t have;
+        int good;
+
+        if (!(xf_g32 (m->inode + 32) & 0x80000) || !(m->x->ro_compat & FR_CSUM) || m->x->unchecked)
+            return 0;
+        if (tail + 4 > m->x->bs)
+            return EUCLEAN;
+        have = xf_g32 (block + tail);
+        xw_extent_csum (m->x, m->number, m->inode, block);
+        good = xf_g32 (block + tail) == have;
+        return good ? 0 : EUCLEAN;
+    }
+    if ((m->sum += count) > m->x->blocks)
+        return EUCLEAN;
+    for (uint32_t i = 0; m->at && i < count && logical + i < m->have; i++)
+    {
+        if (m->at[logical + i])
+            return EUCLEAN;
+        m->at[logical + i] = at + i;
+    }
+    return 0;
+}
+
+static int
+xj_by_place (const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
+
+    return x < y ? -1 : x > y;
+}
+
+/* Whether one of the N places in SORTED is from FROM to before END. */
+static int
+xj_among (const uint64_t *sorted, uint64_t n, uint64_t from, uint64_t end)
+{
+    uint64_t low = 0, high = n;
+
+    while (low < high)
+    {
+        uint64_t half = low + (high - low) / 2;
+
+        if (sorted[half] < from)
+            low = half + 1;
+        else
+            high = half;
+    }
+    return low < n && sorted[low] < end;
+}
+
+/* Whether INODE, which has the NUMBER, is one that a journal can be read from:
+   a plain file with a name that is whole itself, of 1024 blocks or more, all
+   of them there, none twice, none in a place that the filesystem has for
+   itself, and the first begins like a journal. What a damaged inode points to
+   may still look like a journal, an old one or one of another filesystem, and
+   it would be written over good blocks. 0 with the places in *AT (the caller
+   frees them) and how many they are, EUCLEAN, or another error. */
+static int
+xj_believe (const struct xf *x, uint32_t number, const unsigned char *inode, uint64_t **at, uint64_t *have)
+{
+    struct xj_map m = { .x = x, .inode = inode, .number = number, .have = xg_length (inode) / x->bs + (xg_length (inode) % x->bs != 0) };
+    uint32_t flags = xf_g32 (inode + 32), most = xf_g16 (inode + 44);
+    uint64_t size, *sorted = NULL, table = ((uint64_t) x->group_inodes * x->inode_size + x->bs - 1) / x->bs;
+    unsigned char *head = NULL;
+    int r;
+
+    if ((xf_g16 (inode) & 0170000) != 0100000 || xf_g16 (inode + 26) == 0 || flags & 0x10000000 || (x->incompat & FI_RECOVER && (xg_length (inode) / x->bs < 1024 || m.have > x->blocks || !xf_inode_whole (x, number, inode)))
+        || (flags & 0x80000 && most != 3 && most != 4))
+        return EUCLEAN;
+    r = xg_walk (x, inode, xj_note, &m);
+    size = xg_length (inode) / x->bs;
+    if (r == 0 && !(x->incompat & FI_RECOVER))
+        size = m.have = m.sum;          /* with no work in it only the size is wrong, and that is put right */
+    if (r == 0 && (m.sum < m.have || size < 1024))
+        r = EUCLEAN;
+    if (r)
+        return r < 0 ? EIO : r;
+    m.at = xf_alloc (m.have * sizeof *m.at);
+    m.sum = 0;
+    r = xg_walk (x, inode, xj_note, &m);
+    for (uint64_t i = 0; i < m.have && r == 0; i++)
+        r = m.at[i] ? 0 : EUCLEAN;
+    if (r == 0)
+    {
+        sorted = xf_alloc (m.have * sizeof *sorted);
+        memcpy (sorted, m.at, m.have * sizeof *sorted);
+        qsort (sorted, m.have, sizeof *sorted, xj_by_place);
+    }
+    for (uint64_t i = 1; i < m.have && r == 0; i++)
+        r = sorted[i] == sorted[i - 1] ? EUCLEAN : 0;
+    for (uint32_t g = 0; g < x->groups && r == 0; g++)
+    {
+        uint64_t start = xf_group_first (x, g), inodes = xf_gd_block (x, g, GD_TABLE);
+
+        if (xj_among (sorted, m.have, inodes, inodes + table)
+            || (xf_has_super (x, g) && xj_among (sorted, m.have, start, start + 1 + (x->incompat & FI_META_BG ? 0 : x->desc_blocks))))
+            r = EUCLEAN;
+    }
+    if (r == 0)
+    {
+        head = xf_alloc (x->bs);
+        r = xf_read (x, m.at[0], head);
+        r = r < 0 ? EIO : r ? r : xf_b32 (head) == 0xC03B3998 ? 0 : EUCLEAN;
+    }
+    free (head);
+    free (sorted);
+    if (r || at == NULL)
+        free (m.at);
+    else
+        *at = m.at;
+    *have = size;
+    return r;
+}
+
+enum { XJ_NAMED, XJ_EIGHT, XJ_COPY };
+
+/* Find the journal: the inode that the superblock names, else number 8, which
+   is there for nothing else, else what the superblock keeps of the inode. That
+   copy has no flags, so it is good for a map without extents only, as with
+   Debian's. INODE is filled in. *HOW says which it is; with ONLY the first way
+   only. */
+static int
+xj_find (const struct xf *x, int only, int *how, uint32_t *number, unsigned char *inode, uint64_t **at, uint64_t *have)
+{
+    int r;
+
+    *number = xf_g32 (x->sb + SB_JOURNAL_INODE);
+    *how = XJ_NAMED;
+    if (!xf_is_zero (x->sb + SB_JOURNAL_UUID, 16))
+        return ENOTSUP;                 /* on another device */
+    r = *number && *number <= x->inodes ? xf_inode (x, *number, inode) : EUCLEAN;
+    if (r == 0)
+        r = xj_believe (x, *number, inode, at, have);
+    if (r == 0 || only)
+        return r < 0 ? EIO : r;
+    if (*number != 8)
+    {
+        *how = XJ_EIGHT;
+        r = xf_inode (x, 8, inode);
+        if (r == 0 && xj_believe (x, 8, inode, at, have) == 0)
+        {
+            *number = 8;
+            return 0;
+        }
+    }
+    if (*number == 0 || x->sb[SB_JOURNAL_BACKUP] != 1)
+        return EUCLEAN;
+    *how = XJ_COPY;
+    *number = 8;
+    memset (inode, 0, x->inode_size);
+    xf_p16 (inode, 0100600);
+    xf_p16 (inode + 26, 1);
+    memcpy (inode + 40, x->sb + SB_JOURNAL_BLOCKS, 60);
+    memcpy (inode + 108, x->sb + SB_JOURNAL_BLOCKS + 60, 4);
+    memcpy (inode + 4, x->sb + SB_JOURNAL_BLOCKS + 64, 4);
+    if (x->inode_size > 128)
+        xf_p16 (inode + 128, 32);
+    if (x->ro_compat & FR_CSUM)
+    {
+        int wide;
+        uint32_t crc = xf_inode_csum (x, 8, inode, &wide);
+
+        xf_p16 (inode + 124, crc);
+        if (wide)
+            xf_p16 (inode + 130, crc >> 16);
+    }
+    return xj_believe (x, 8, inode, at, have);
+}
+
+/* The first block B of a journal of HAVE blocks: 0, EUCLEAN when it makes no
+   sense, ENOTSUP for what nobody here knows. */
+static int
+xj_head_look (const struct xf *x, const unsigned char *b, uint64_t have)
+{
+    uint32_t type = xf_b32 (b + 4), features = type == 4 ? xf_b32 (b + 40) : 0, fast;
+
+    if (xf_b32 (b) != 0xC03B3998 || (type != 3 && type != 4) || xf_b32 (b + 12) != x->bs || xf_b32 (b + 16) > have)
+        return EUCLEAN;
+    if (features & ~(uint32_t) 63 || (type == 4 && xf_b32 (b + 44)))
+        return ENOTSUP;
+    fast = features & XJ_FAST ? xf_b32 (b + 84) ? xf_b32 (b + 84) : 256 : 0;
+    if (fast >= xf_b32 (b + 16) || xf_b32 (b + 28) >= xf_b32 (b + 16) - fast)
+        return EUCLEAN;                 /* it is not known where anything begins */
+    if (features & (XJ_SUM2 | XJ_SUM3))
+    {
+        unsigned char copy[1024];
+
+        memcpy (copy, b, 1024);
+        memset (copy + 252, 0, 4);
+        if ((features & (XJ_SUM2 | XJ_SUM3)) == (XJ_SUM2 | XJ_SUM3) || xf_b32 (b + 36) & 1 || b[80] != 4 || xf_crc (~0u, copy, 1024) != xf_b32 (b + 252))
+            return EUCLEAN;
+    }
     return 0;
 }
 
@@ -122,6 +327,83 @@ xj_tail_good (const struct xj *j, unsigned char *b)
     return good;
 }
 
+/* Something is wrong. An error for all but somebody who repairs. */
+static int
+xj_hurt (struct xj *j, int what)
+{
+    j->aborted |= what == XJ_COMMIT;
+    if (j->end == NULL)
+        return what == XJ_COMMIT ? 0 : EUCLEAN;         /* the last one is often not whole */
+    j->end->hurt |= what;
+    return 0;
+}
+
+/* Whether every place in the list B can be one that a journal writes to: on
+   the device, not in the journal itself, and a superblock looks like one.
+   Without checksums nothing else tells that a list is damaged. The blocks begin
+   at N. The end of the filesystem is no limit: when it was made larger while it
+   was in use, the log has blocks after the old end, and the superblock that
+   knows of them comes later, or is in the log itself. */
+static int
+xj_list_good (const struct xj *j, const unsigned char *b, size_t tag, size_t usable, uint32_t n)
+{
+    const struct xf *x = j->w->x;
+
+    for (size_t at = 12; at + tag <= usable; n = xj_next (j, n))
+    {
+        uint32_t flags = j->incompat & XJ_SUM3 ? xf_b32 (b + at + 4) : (uint32_t) (b[at + 6] << 8 | b[at + 7]);
+        uint64_t to = xf_b32 (b + at) | (j->incompat & XJ_64BIT ? (uint64_t) xf_b32 (b + at + 8) << 32 : 0);
+
+        if (to >= j->limit || xj_among (j->sorted, j->have, to, to + 1))
+            return 0;
+        if (to == 1024 / x->bs)
+        {
+            unsigned char *block = xf_alloc (x->bs);
+            int good = xj_read (j, n, block) == 0 && xf_g16 (block + 1024 % x->bs + SB_MAGIC) == 0xEF53;
+
+            free (block);
+            if (!good)
+                return 0;
+        }
+        if (flags & 8)
+            break;
+        at += tag + (flags & 2 ? 0 : 16);
+    }
+    return 1;
+}
+
+/* The seconds of a commit block. */
+static uint64_t
+xj_commit_time (const unsigned char *b)
+{
+    return (uint64_t) xf_b32 (b + 48) << 32 | xf_b32 (b + 52);
+}
+
+/* A list of transaction SEQUENCE is not whole. When the power went while it was
+   written, that is only the end of the log: the block that ends a transaction
+   is written after all others. So look whether there is one, of this or a later
+   transaction, that is not left over from an older use of the place (LAST is
+   the time of the one before). */
+static int
+xj_was_finished (struct xj *j, uint32_t sequence, uint64_t last)
+{
+    unsigned char *b = xf_alloc (j->w->x->bs);
+    int found = 0;
+
+    for (uint32_t n = j->first; n < j->length && !found; n++)
+        if (xj_read (j, n, b) == 0 && xf_b32 (b) == 0xC03B3998 && xf_b32 (b + 4) == 2 && xf_b32 (b + 8) - sequence < j->length
+            && xj_commit_time (b) >= last)
+        {
+            uint32_t have = xf_b32 (b + 16);
+
+            if (j->incompat & (XJ_SUM2 | XJ_SUM3))
+                memset (b + 16, 0, 4);
+            found = !(j->incompat & (XJ_SUM2 | XJ_SUM3)) || xf_crc (j->seed, b, j->w->x->bs) == have;
+        }
+    free (b);
+    return found;
+}
+
 /* One turn over the journal up to the transaction END. TURN 0 finds the last
    whole transaction (its successor goes to *END), 1 what is revoked, 2 writes. */
 static int
@@ -132,7 +414,8 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
     uint32_t n = j->start, sequence = j->sequence, steps = 0, crc = ~0u;
     size_t tag = j->incompat & XJ_SUM3 ? 16 : 8 + (j->incompat & XJ_SUM2 ? 2 : 0) + (j->incompat & XJ_64BIT ? 4 : 0);
     size_t usable = x->bs - (j->incompat & (XJ_SUM2 | XJ_SUM3) ? 4 : 0);
-    int r = 0;
+    uint64_t last = 0;
+    int r = 0, doubt = 0, torn = 0;
 
     while (r == 0 && steps < j->length && (turn == 0 || sequence != *end))
     {
@@ -147,9 +430,9 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
         steps++;
         if (type == 1)                  /* a list of blocks, which follow */
         {
-            if (!xj_tail_good (j, b))
+            if (!xj_tail_good (j, b) || (turn == 0 && !xj_list_good (j, b, tag, usable, n)))
             {
-                r = turn ? EUCLEAN : 0;
+                doubt = 1;
                 break;
             }
             if (turn == 0 && j->compat & 1)
@@ -159,6 +442,7 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
                 uint32_t flags = j->incompat & XJ_SUM3 ? xf_b32 (b + at + 4) : (uint32_t) (b[at + 6] << 8 | b[at + 7]);
                 uint32_t sum = j->incompat & XJ_SUM3 ? xf_b32 (b + at + 12) : (uint32_t) (b[at + 4] << 8 | b[at + 5]);
                 uint64_t to = xf_b32 (b + at) | (j->incompat & XJ_64BIT ? (uint64_t) xf_b32 (b + at + 8) << 32 : 0);
+                int bad = 0;
 
                 if (turn == 0 && j->compat & 1 && (r = xj_read (j, n, block)) == 0)
                     crc = xj_crc (crc, block, x->bs);
@@ -172,13 +456,18 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
                         xw_pb32 (id, sequence);
                         have = xf_crc (xf_crc (j->seed, id, 4), block, x->bs);
                         if ((j->incompat & XJ_SUM3 ? have : have & 0xFFFF) != sum)
-                            r = EUCLEAN;
+                        {
+                            bad = 1;
+                            r = xj_hurt (j, XJ_BLOCK);
+                            if (r == 0 && j->end->lost)
+                                j->end->lost (to);
+                        }
                     }
-                    if (to >= x->blocks)
+                    if (to >= j->limit)
                         r = EUCLEAN;
                     if (flags & 1)      /* these four bytes looked like a head */
                         xw_pb32 (block, 0xC03B3998);
-                    if (r == 0)
+                    if (r == 0 && !bad)
                     {
                         xw_block (j->w, to, block);
                         r = j->w->error;
@@ -200,11 +489,18 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
 
                 memset (b + 16, 0, 4);
                 if (xf_crc (j->seed, b, x->bs) != have)
+                {
+                    torn = xj_commit_time (b) >= last;
                     break;
+                }
             }
             else if (turn == 0 && j->compat & 1 && b[12] == 1 && b[13] == 4 && xf_b32 (b + 16) != crc)
+            {
+                torn = xj_commit_time (b) >= last;
                 break;
+            }
             crc = ~0u;
+            last = xj_commit_time (b);
             sequence++;
         }
         else if (type == 5)             /* blocks that are not to be written */
@@ -213,7 +509,7 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
 
             if (!xj_tail_good (j, b) || used > usable)
             {
-                r = turn ? EUCLEAN : 0;
+                doubt = 1;
                 break;
             }
             for (uint32_t at = 16; turn == 1 && at + size <= used; at += size)
@@ -222,8 +518,17 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
         else
             break;
     }
+    if (r == 0 && doubt)
+        r = turn ? EUCLEAN : xj_was_finished (j, sequence, last) ? xj_hurt (j, XJ_LIST) : 0;
+    /* With "async commit" the last one may well come before its blocks. */
+    if (r == 0 && torn && !(j->incompat & XJ_ASYNC))
+        r = xj_hurt (j, XJ_COMMIT);
     if (turn == 0)
+    {
         *end = sequence;
+        if (j->end && j->end->hurt & XJ_COMMIT)
+            j->end->transaction = sequence;
+    }
     else if (r == 0 && sequence != *end)
         r = EUCLEAN;
     free (b);
@@ -231,51 +536,71 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
     return r;
 }
 
-/* Is there anything in the part for fast commits? */
-static int
-xj_fast_used (struct xj *j)
-{
-    unsigned char *b = xf_alloc (j->w->x->bs);
-    int used = 0;
+#define XJ_FAST_WAITS EINPROGRESS
+#define XJ_FAST_TEXT "The journal of %s has fast commits, which only the kernel can replay: mount it once"
 
-    /* It begins with a head: tag 9, length 8, features, transaction. */
-    if (j->incompat & XJ_FAST && j->length < j->have && j->at[j->length] && xf_read (j->w->x, j->at[j->length], b) == 0)
-        used = xf_g16 (b) == 9 && xf_g32 (b + 8) == j->sequence;
+/* Does a whole fast commit wait behind the log? They are small records of what
+   was synced after the last transaction, whose successor END they carry. They
+   begin in the second block behind the log, each with a head and with an end
+   that has a checksum; one without its end was never confirmed to anybody. */
+static int
+xj_fast_waits (struct xj *j, uint32_t end)
+{
+    size_t bs = j->w->x->bs;
+    unsigned char *b = xf_alloc (bs);
+    uint32_t crc = 0;
+    int waits = 0, over = !j->fast;
+
+    for (uint64_t n = (uint64_t) j->length + 1; n < j->have && !over && xf_read (j->w->x, j->at[n], b) == 0; n++)
+        for (size_t at = 0; at + 4 <= bs && !over;)
+        {
+            uint32_t tag = xf_g16 (b + at), length = xf_g16 (b + at + 2);
+
+            if (at + 4 + length > bs || tag == 0 || tag > 9 || (n == (uint64_t) j->length + 1 && at == 0 && tag != 9))
+                over = 1;
+            else if (tag == 9 && (length < 8 || xf_g32 (b + at + 8) != end))
+                over = 1;
+            else if (tag == 8)
+            {
+                over = 1;
+                waits = length >= 8 && xf_g32 (b + at + 4) == end && xf_crc (crc, b + at, 8) == xf_g32 (b + at + 8);
+            }
+            else
+                crc = xf_crc (crc, b + at, 4 + length);
+            at += 4 + length;
+        }
     free (b);
-    return used;
+    return waits;
 }
 
 /* Bring the filesystem of W up to date. 0 and the journal is empty, or an
-   error: EUCLEAN for a damaged journal, ENOTSUP for one we cannot use. The
-   superblock and the descriptors in memory are old afterwards. */
+   error: EUCLEAN for a damaged journal, ENOTSUP for one we cannot use,
+   XJ_FAST_WAITS when it has fast commits, and then nothing is written. The
+   superblock and the descriptors in memory are old afterwards. With SAY what is
+   whole of a damaged journal is used, wherever xj_find () finds it, and SAY has
+   what was wrong. */
 static int XF_UNUSED
-xj_replay (struct xw *w)
+xj_replay (struct xw *w, struct xj_end *say)
 {
     struct xf *x = w->x;
-    struct xj j = { .w = w };
+    struct xj j = { .w = w, .end = say };
     unsigned char *inode = xf_alloc (x->inode_size), *head = xf_alloc (x->bs);
-    uint32_t end = 0, number = xf_g32 (x->sb + SB_JOURNAL_INODE);
-    int r;
+    uint32_t end = 0, number = 0;
+    int how, r = xj_find (x, say == NULL, &how, &number, inode, &j.at, &j.have);
 
-    if (number == 0)
-        r = ENOTSUP;                    /* on another device */
-    else
-        r = xf_inode (x, number, inode);
-    r = r < 0 ? EIO : r;
     if (r == 0)
     {
-        j.have = (xf_g32 (inode + 4) | (uint64_t) xf_g32 (inode + 108) << 32) / x->bs;
-        if (j.have < 1024 || j.have > x->blocks)
-            r = EUCLEAN;
+        off_t bytes = lseek (x->fd, 0, SEEK_END);
+
+        j.limit = bytes < 0 ? x->blocks : (uint64_t) bytes / x->bs;
+        j.sorted = xf_alloc (j.have * sizeof *j.sorted);
+        memcpy (j.sorted, j.at, j.have * sizeof *j.sorted);
+        qsort (j.sorted, j.have, sizeof *j.sorted, xj_by_place);
+        r = xf_read (x, j.at[0], head);
     }
-    if (r == 0)
-    {
-        j.at = xf_alloc (j.have * sizeof *j.at);
-        r = xg_walk (x, inode, xj_note, &j);
-    }
-    if (r == 0)
-        r = j.at[0] ? xf_read (x, j.at[0], head) : EUCLEAN;
     r = r < 0 ? EIO : r;
+    if (r == 0)
+        r = xj_head_look (x, head, j.have);
     if (r == 0)
     {
         memcpy (j.sb, head, 1024);
@@ -289,28 +614,17 @@ xj_replay (struct xw *w)
             j.incompat = xf_b32 (j.sb + 40);
         }
         j.fast = j.incompat & XJ_FAST ? xf_b32 (j.sb + 84) ? xf_b32 (j.sb + 84) : 256 : 0;
-        if (xf_b32 (j.sb) != 0xC03B3998 || (xf_b32 (j.sb + 4) != 3 && xf_b32 (j.sb + 4) != 4) || xf_b32 (j.sb + 12) != x->bs
-            || j.length > j.have || j.first == 0 || j.fast >= j.length || j.first >= j.length - j.fast || j.start >= j.length - j.fast)
-            r = EUCLEAN;
-        else if (j.incompat & ~(uint32_t) 63 || xf_b32 (j.sb + 44))
-            r = ENOTSUP;
-        j.length -= r ? 0 : j.fast;
+        if (j.first == 0 || j.first >= j.length - j.fast)
+            xw_pb32 (head + 20, j.first = 1);           /* only for a log that has come round, and there it is always this */
+        j.length -= j.fast;
         j.seed = xf_crc (~0u, j.sb + 48, 16);
-        if (r == 0 && j.incompat & (XJ_SUM2 | XJ_SUM3))
-        {
-            uint32_t have = xf_b32 (j.sb + 252);
-
-            memset (j.sb + 252, 0, 4);
-            if (xf_crc (~0u, j.sb, 1024) != have)
-                r = EUCLEAN;
-        }
     }
-    if (r == 0 && xj_fast_used (&j))
-        r = ENOTSUP;
     end = j.sequence;
     if (r == 0 && j.start)
     {
         r = xj_turn (&j, 0, &end);
+        if (r == 0 && !(say && say->drop) && xj_fast_waits (&j, end))
+            r = XJ_FAST_WAITS;          /* and nothing is written: the kernel can do it */
         if (r == 0)
             r = xj_turn (&j, 1, &end);
         if (r == 0 && j.count)
@@ -324,6 +638,8 @@ xj_replay (struct xw *w)
     {   /* empty now, and what is still there is older */
         xw_pb32 (head + 24, end + 1);
         xw_pb32 (head + 28, 0);
+        if (j.aborted && say == NULL)
+            xw_pb32 (head + 32, -22);   /* for e2fsck: a full check is wanted */
         if (j.incompat & (XJ_SUM2 | XJ_SUM3))
         {
             memset (head + 252, 0, 4);
@@ -333,6 +649,7 @@ xj_replay (struct xw *w)
         r = w->error;
     }
     free (j.at);
+    free (j.sorted);
     free (j.revoked);
     free (inode);
     free (head);

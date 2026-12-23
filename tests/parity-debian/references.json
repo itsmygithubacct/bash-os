@@ -311,6 +311,11 @@
         "zfgrep",
         "zdiff",
         "zcmp",
+        "zmore",
+        "zless",
+        "znew",
+        "zforce",
+        "gzexe",
         "zcat"
       ],
       "kind": "cli",
@@ -346,6 +351,7 @@
         "zstdmt",
         "zstdgrep",
         "pzstd",
+        "zstdless",
         "zstdcat"
       ],
       "kind": "cli",
@@ -2567,7 +2573,10 @@
         "bzfgrep",
         "bzdiff",
         "bzcmp",
-        "bzip2recover"
+        "bzip2recover",
+        "bzexe",
+        "bzmore",
+        "bzless"
       ],
       "kind": "cli",
       "packages": [
@@ -2592,7 +2601,12 @@
         "lzegrep",
         "lzfgrep",
         "lzdiff",
-        "lzcmp"
+        "lzcmp",
+        "xzmore",
+        "lzmore",
+        "xzless",
+        "lzless",
+        "lzmainfo"
       ],
       "kind": "cli",
       "packages": [
@@ -3808,6 +3822,19 @@
         "ncurses-bin"
       ],
       "notes": "Compiled entries that the cases bring along; -F and -i are not supported."
+    },
+    {
+      "loadables": [
+        "tic",
+        "captoinfo",
+        "infotocap",
+        "toe"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ncurses-bin"
+      ],
+      "notes": "Sources that the cases bring along, compiled, printed and listed; -v tells less."
     },
     {
       "loadables": [

@@ -884,6 +884,48 @@ bgit_same_content (const bgit_index_entry *a, const bgit_index_entry *b)
     return !memcmp (a->sha, b->sha, 20) && a->mode == b->mode;
 }
 
+/* Is WANTED one that stays out: taken out of the index, and the same in the tree
+   that is left? */
+static int
+bgit_stays_out (const bgit_index_entry *wanted, const bgit_index_entry *before,
+                size_t n_before, const bgit_index_entry *index, size_t n)
+{
+    const bgit_index_entry *old = bgit_entry_search (before, n_before, wanted->path);
+    return old && bgit_same_content (old, wanted) &&
+           !bgit_entry_search (index, n, wanted->path);
+}
+
+/* Is a file of the tree AFTER to stand where PATH, new in the index, has a
+   folder: 1, or below PATH: 2? A submodule leaves its folder and all in it. */
+static int
+bgit_place_taken (const bgit_index_entry *after, size_t n_after,
+                  const bgit_index_entry *before, size_t n_before,
+                  const bgit_index_entry *index, size_t n, const char *path)
+{
+    char part[4096];
+    size_t len = strlen (path), low = 0, high = n_after;
+    if (len + 2 > sizeof part) return 1;
+    memcpy (part, path, len + 1);
+    for (char *slash = strchr (part, '/'); slash; slash = strchr (slash + 1, '/')) {
+        *slash = '\0';
+        const bgit_index_entry *file = bgit_entry_search (after, n_after, part);
+        if (file && file->mode != 0160000 &&
+            !bgit_stays_out (file, before, n_before, index, n))
+            return 1;
+        *slash = '/';
+    }
+    part[len] = '/';
+    part[len + 1] = '\0';
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (strcmp (after[middle].path, part) < 0) low = middle + 1;
+        else high = middle;
+    }
+    for (; low < n_after && !strncmp (after[low].path, part, len + 1); low++)
+        if (!bgit_stays_out (&after[low], before, n_before, index, n)) return 2;
+    return 0;
+}
+
 /* Copy an entry, path and all. */
 static int
 bgit_entry_copy (bgit_index_entry *to, const bgit_index_entry *from)
@@ -1164,7 +1206,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
         if (reset) old = mine;
         const bgit_index_entry *wanted = m < n_after && !strcmp (after[m].path, path)
                                          ? &after[m++] : NULL;
-        int moving = 0, stopped = 0;
+        int moving = 0, stopped = 0, in_place = 0;
         /* What a merge has left is to go, whatever it is. */
         if (!merging && (!mine || !wanted || !bgit_same_content (mine, wanted)))
             bgit_checkout_note (repo, path, mine);
@@ -1196,12 +1238,17 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             } else if (bgit_same_content (old, wanted)) continue;  /* taken out */
             else stopped = 1;
         } else if (!wanted) {
-            if (!old) {
+            int taken = old ? 0 : bgit_place_taken (after, n_after, before, n_before,
+                                                  now, n_now, path);
+            if (!old && !taken) {
                 if (bgit_entry_copy (&result[n_result], mine) < 0) goto out;
                 n_result++;
                 continue;
             }
-            stopped = !bgit_same_content (old, mine);
+            /* A new file whose place is taken goes, when nothing is lost with it. One
+               that is to become a folder stays, edited or not. */
+            in_place = taken > 1;
+            stopped = old && !bgit_same_content (old, mine);
         } else if (bgit_same_content (mine, wanted) ||
                    (old && !reset && bgit_same_content (old, wanted))) {
             if (bgit_entry_copy (&result[n_result], mine) < 0) goto out;
@@ -1217,7 +1264,9 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             struct stat st;
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) goto out;
-            if (lstat (full, &st) == 0) stale = bgit_checkout_edited (repo, odb, mine);
+            if (lstat (full, &st) == 0)
+                stale = in_place ? !S_ISDIR (st.st_mode)
+                                 : bgit_checkout_edited (repo, odb, mine);
             else stale = errno != ENOENT;       /* as in bgit_checkout_lost */
         } else if (moving && !merging && mine) {
             bgit_ignore_on_the_way (&ignore, repo, path);
@@ -1226,10 +1275,10 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
                 goto out;
         }
         if ((stopped && bgit_lost_add (&lost->changed, path) < 0) ||
-            (stale && bgit_lost_add (&lost->stale, path) < 0))
+            (stale && bgit_lost_add (in_place ? &lost->untracked : &lost->stale, path) < 0))
             goto out;
         if (!lost->first) {
-            lost->kind = stopped ? 'c' : stale ? 's' : lost->directories ? 'd'
+            lost->kind = stopped ? 'c' : stale && !in_place ? 's' : lost->directories ? 'd'
                        : lost->untracked ? 'u' : 0;
             if (lost->kind && !(lost->first = bgit_lost_name (lost, path))) goto out;
         }

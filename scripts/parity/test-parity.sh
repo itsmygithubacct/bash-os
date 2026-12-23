@@ -45,6 +45,7 @@ elif ! tmux has-session -t "=$session" 2>/dev/null || [[ -z $(input_pane) ]]; th
 fi
 
 deadline=$((SECONDS + ${TWIN_READY_TIMEOUT:-3600}))
+stray_reply='(^|'$'\n'')twin [0-9]+> :>\|[[:alnum:]_.-]+\([0-9.]+\)[^'$'\n'']*'$'\n''*$'
 while :; do
     target=$(input_pane)
     [[ -n $target ]] || fail "Cannot find the twin input pane in $session"
@@ -69,6 +70,14 @@ while :; do
            grep -Fxq "twin-$id-bash-os" <<<"$running"; then
             break
         fi
+    elif [[ $screen =~ $stray_reply ]]; then
+        # A terminal that attached answered a question about its name, and the
+        # answer opened readline's search. ^G ends the search and leaves what
+        # somebody typed.
+        (( SECONDS < deadline )) || fail "Timed out waiting for twin $id. Check $session"
+        tmux send-keys -t "$target" C-g
+        sleep 1
+        continue
     elif [[ $screen != *'press Enter to close'* ]]; then
         (( SECONDS < deadline )) || fail "Timed out waiting for twin $id. Check $session"
         sleep 1

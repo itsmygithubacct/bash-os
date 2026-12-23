@@ -110,6 +110,13 @@ def equal(what, got, wanted):
         sys.exit(f'sv-runit: {what}\n  got    {got!r}\n  wanted {wanted!r}')
 
 
+def until(done):
+    """An order without -v does not wait for runsv, so the test has to."""
+    end = time.time() + 20
+    while not done() and time.time() < end:
+        time.sleep(.01)
+
+
 with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
     top = Path(made)
     for name in ('own', 'run', 'log', 'service'):
@@ -177,6 +184,7 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         (top / 'service/c/good').write_text('')
         sv('check c', f'ok: {run % "c"}, normally down\n', 0, runit)
         sv('pause a', '', 0, runit)
+        until(lambda: (top / 'service/a/supervise/status').read_bytes()[16] == 1)
         sv('status a', f'{run % "a"}, paused\n', 0, runit)
         sv('cont a', '', 0, runit)
         first = a.child.pid
@@ -189,13 +197,13 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         a.got = ''
         for word in ('hup', 'alarm', 'interrupt', 'quit', '1', '2', 'h', 'a', 'int', 'q', 'reload'):
             sv(f'{word} a', f'ok: {run % "a"}, want down\n' if word == 'reload' else '', 0, runit)
-        time.sleep(.1)
+        until(lambda: len(a.got) >= 11)
         equal('letters', a.got, 'haiq12haiqh')
         sv('-w1 restart deaf nosuch', f'fail: nosuch: {gone}timeout: down: deaf: Ts, normally up, want up\n', 2, runit)
         equal('letters of restart', deaf.got, 'tcu')
         deaf.launch()
         sv('-w 1 force-stop deaf', f'kill: {run % "deaf"}, want down\n', 1, runit)
-        time.sleep(.2)
+        until(lambda: (top / 'service/deaf/supervise/status').read_bytes()[19] == 0)
         sv('status deaf', 'down: deaf: Ts, normally up\n', 0, runit)
         sv('status left', 'fail: left: runsv not running\n', 1, runit)
         sv('up left', 'fail: left: runsv not running\n', 1, runit)

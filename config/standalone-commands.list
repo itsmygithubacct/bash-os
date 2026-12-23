@@ -165,6 +165,10 @@ fallocate
 tabs
 reset
 infocmp
+tic
+captoinfo
+infotocap
+toe
 tset
 tload
 snice
@@ -254,6 +258,8 @@ uncompress
 zgrep
 zegrep
 zfgrep
+zmore
+zless
 zdiff
 zcmp
 halt
@@ -424,6 +430,11 @@ xzcmp
 lzgrep
 lzegrep
 lzfgrep
+xzmore
+lzmore
+xzless
+lzless
+lzmainfo
 lzdiff
 lzcmp
 zcat
@@ -433,6 +444,11 @@ unzstd
 zstdmt
 pzstd
 zstdgrep
+zstdless
+znew
+zforce
+gzexe
+bzexe
 lz4
 lz4c
 unlz4
@@ -443,6 +459,8 @@ bzcat
 bzgrep
 bzegrep
 bzfgrep
+bzmore
+bzless
 bzdiff
 bzcmp
 bzip2recover

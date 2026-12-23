@@ -305,7 +305,12 @@ bwc_print (bwc_counts *c, int lflag, int wflag, int cflag, int mflag, int Lflag,
     if (mflag) { printf ("%s%*lld", first ? "" : " ", w, c->chars); first = 0; }   /* GNU order: lines words chars bytes maxline */
     if (cflag) { printf ("%s%*lld", first ? "" : " ", w, c->bytes); first = 0; }
     if (Lflag) { printf ("%s%*lld", first ? "" : " ", w, c->max_line); first = 0; }
-    if (name) printf (" %s", name);
+    if (name) {
+        /* A name with a newline is quoted, so that each file has one line. */
+        char *q = strchr (name, '\n') ? bos_quotef (name) : NULL;
+        printf (" %s", q ? q : name);
+        free (q);
+    }
     putchar ('\n');
 }
 

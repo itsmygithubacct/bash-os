@@ -68,6 +68,17 @@
       "expected_status": 0,
       "stdout": "rc=0\n8192\n0\nshred: -: cannot shred append-only file descriptor\nrc=1\nkeep\nrc=0\na: 0\n",
       "stderr": "empty"
+    },
+    {
+      "id": "names-in-messages",
+      "kind": "parity",
+      "purpose": "shred -v quotes a name that needs it, in every message.",
+      "requires": [
+        "shred"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nmkdir 'd q'\nfor n in 'a b' \"it's\" $'nl\\nx' $'tab\\tx' plain 'd q/a b'; do echo x > \"$n\"; shred -v -u -n 2 -z \"$n\"; done",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

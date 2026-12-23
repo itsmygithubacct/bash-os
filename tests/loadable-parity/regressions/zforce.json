@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "loadable": "zforce",
+  "reference": "The same script runs with gzip's zforce of Debian.",
+  "coverage": [
+    "Which files are renamed, by their contents and by the ends of their names, with messages and statuses."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "names",
+      "kind": "parity",
+      "purpose": "Gzip files without one of the usual endings are renamed, all others stay.",
+      "requires": [
+        "zforce",
+        "gzip",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nset +e +o pipefail\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\ns () { ls; }\nfor x in g1 g2.z g3-gz g4-z g5.gz g6.tgz g7.taz g8.GZ g9.Z a_z a_gz b-tgz 'c d'; do echo hello | gzip > \"$x\"; done\n: > empty; echo text > text; printf '\\037\\213' > short; mkdir dir\nt zforce g1 g2.z g3-gz g4-z g5.gz g6.tgz g7.taz g8.GZ g9.Z a_z a_gz b-tgz 'c d' empty text short nosuch dir\nt zforce\nrmdir dir\nrm -f *; :\n"
+    },
+    {
+      "id": "never-replaces",
+      "kind": "contract",
+      "purpose": "A file that has the new name already stays as it is.",
+      "requires": [
+        "zforce",
+        "gzip",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e +o pipefail\necho one | gzip > a; echo two > a.gz; zforce a 2> /dev/null; echo \"rc=$?\"; gzip -cd < a; cat a.gz\nrm -f *; :\n",
+      "stdout": "rc=1\none\ntwo\n"
+    }
+  ]
+}

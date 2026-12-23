@@ -281,6 +281,33 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
 - A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
 - Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read, and is written over in its place, as `scp` does; what it had after the new data is cut away at the end. When a copy breaks off and old data can be left behind the new, a message says so. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
+- Commands `tic`, `captoinfo` and `infotocap`, as in ncurses 6.5: compile descriptions of terminals and translate them between terminfo and termcap, with the options, output and messages of Debian's programs.
+- Command `toe`: lists the terminals whose descriptions are installed, or which entries of a source use which others.
+- Commands `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless` and `zstdless`: page compressed files with `more` and `less`.
+- Commands `znew`, `zforce` and `lzmainfo`: turn files of `compress` into gzip files, give gzip files their usual name, and show the header of `.lzma` files.
+- Commands `gzexe` and `bzexe`: compress programs so that they still run.
+- `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
+- **git switched away over a new file with own work in it.** When a file had been added, edited again and not committed, and its folder is a file on the other branch, or its own name a folder there, then `switch`, `checkout`, `reset --keep`, a fast-forward `merge` and `pull` removed it without a word and with status 0; what was written after `git add` was lost. They stop now, name the file and change nothing. Without such an edit the file goes as before, but no longer stays behind in the index. All versions up to 0.1.8 have the fault.
+- `gzip` starts where standard input stands. After something else had read the first lines of a file, `gzip -d`, `-t` and `-l` said `not in gzip format`.
+- `vmstat -d` lists disks without their partitions, `-D` counts both and names its totals as procps does; `-w` and `-t` work with `-d`.
+- `wc` quotes a file name that has a newline in it, so that each file stays on one line. `shred -v` quotes names as its other messages do.
+- `less` takes the text of a `LESSOPEN` command that starts with `|` for piped input, as Debian's does: it no longer asks whether to show a binary file, and `s` saves the text.
+- `e2fsck` and `tune2fs` no longer replay a journal whose inode is damaged: a map that is not whole can lead to blocks that only
+  look like a journal, and these were written over good ones. `e2fsck` asks before it gives such a journal up, `tune2fs` refuses.
+  `e2fsck` replays what is whole when one block of the log is damaged, where it ended with 8, finds the journal when the
+  superblock names a wrong inode, and uses the superblock's copy of the map when inode 8 is damaged. A filesystem with its
+  journal on another device is refused. A damaged superblock and a journal with changes in it can be repaired together; that
+  ended with 8 every time.
+- `e2fsck -y` deleted the names of files whose inodes the group calls unused, as can be after a damaged journal was given up, and the
+  files with them. The group is now corrected and the check begins again, as with Debian's; `-p` repairs it, too.
+- `e2fsck -y` gave up all blocks of a file or folder below an extent block in which the number of its level was wrong. It corrects the number
+  when the rest makes sense. Names that lead to the orphan file or the quota file of the projects are invalid, as with Debian's.
+- `e2fsck` knows a folder by its contents when its type is destroyed, as Debian's does, and makes it a folder again; it removed the folder,
+  and its files came into `lost+found` without their names. A long symbolic link with the flag of an indexed folder is kept.
+- `resize2fs` gives the last group a block map of its own also when it ends where a whole group does.
+- `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
+  word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
+  a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
 
 ## 0.1.8 — 2026-12-23
 

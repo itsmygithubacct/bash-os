@@ -1185,7 +1185,7 @@ tn_replay (struct xw *w)
 {
     struct xf *x = w->x;
     unsigned char sb[1024];
-    int r = xj_replay (w);
+    int r = xj_replay (w, NULL);
 
     if (r == 0)
         r = xf_pread (x->fd, sb, sizeof sb, 1024);
@@ -1291,12 +1291,19 @@ tn_recover (void)
     int r;
 
     puts ("Recovering journal.");
-    r = tn_replay (&tn_w);
-    if (r)
+    r = x->compat & FC_HAS_JOURNAL ? tn_replay (&tn_w) : EBADF;
+    if (r == XJ_FAST_WAITS)
     {
         fflush (stdout);
-        fprintf (stderr, "%s: %s while recovering journal.\nPlease run e2fsck -fy %s.\n", tn_program, r == ENOTSUP ? "The journal is of a kind that is not supported here"
-                 : r == EUCLEAN ? "The journal superblock is corrupt" : strerror (r < 0 ? EIO : r), tn_device);
+        fprintf (stderr, "%s: " XJ_FAST_TEXT ".\n", tn_program, tn_device);
+        tn_exit (1);
+    }
+    if (r)
+    {
+        printf ("Please run e2fsck -fy %s.\n", tn_device);
+        fflush (stdout);
+        fprintf (stderr, "%s: %s while recovering journal.\n\n", tn_program, r == ENOTSUP ? "The journal is of a kind that is not supported here"
+                 : r == EUCLEAN ? "The journal superblock is corrupt" : r == EBADF ? "Journal flags inconsistent" : strerror (r < 0 ? EIO : r));
         tn_exit (1);
     }
     tn_replayed = 1;

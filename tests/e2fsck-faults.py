@@ -260,7 +260,7 @@ def main():
     if code is not None:
         check('the writing ends after each of the writes', code == 1 and not lost, f'lost after {lost} writes')
 
-    # 14. the same when the check has to begin again, here for the journal: the order still goes by what
+    # 14. the same when the check has to begin again, here for the .. of a folder: the order still goes by what
     # is on the device
     with open('p', 'wb') as f:
         f.truncate(8 << 20)
@@ -270,7 +270,7 @@ def main():
     names = {word(broken, start + (n - 1) * 256 + 4): start + (n - 1) * 256 for n in range(12, 20)}
     first = {size: word(broken, names[size] + 60) for size in (2000, 300000)}
     struct.pack_into('<I', broken, names[2000] + 60, first[300000] + 1)
-    struct.pack_into('<I', broken, start + 7 * 256 + 44, 1774)
+    struct.pack_into('<I', broken, word(broken, start + 10 * 256 + 60) * 1024 + 12, (names[2000] - start) // 256 + 1)
     wanted = [bytes(broken[at * 1024:at * 1024 + n]) for at, n in ((first[300000], 12288), (first[300000] + 1, 2000))]
 
     def begins(size):
