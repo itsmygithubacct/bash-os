@@ -38,6 +38,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - **`cp -s` and `cp -l` deleted a file through a link to it**, with status 0 and no message: after `cp -sf LINK FILE`, `cp -alf LINK FILE`, or a folder of
   links laid over the folder with the files (`cp -alf d/. .`), `FILE` was a link that led to itself. The file now stays, as with Debian's. `cp --remove-destination`
   no longer removes the name that it is about to read, when the file has other hard links.
+- **`cp -a NEW LINK` wrote through the link into all names of a file.** When LINK leads to a file with several hard links, `cp -a`, `-d` and `--preserve=links` replace the link now and leave that file alone, as Debian's does; the same in trees. `cp --attributes-only -a` no longer puts a link or a FIFO in the place of a file that is there.
 - `rsync --delay-updates` puts a file in its place before it removes the source and before it makes hard links to it. With `-H`, a file could be missing in the destination, with an error.
 - **`iconv -o FILE` shortened a file that was also its input** when the conversion broke off, at a wrong byte for example. The file stays as it was, as with Debian's.
 - `gzip` starts where standard input stands. After something else had read the first lines of a file, `gzip -d`, `-t` and `-l` said `not in gzip format`.

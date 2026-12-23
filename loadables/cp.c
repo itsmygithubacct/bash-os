@@ -834,11 +834,14 @@ static int
 cp_regular (cp_ctx *c, const char *src, const char *dst, const struct stat *ss,
             int exists, const struct stat *dl)
 {
-    struct stat sfst, dfst;
+    struct stat sfst, dfst, old;
     int rc = 0, created = 0;
 
-    if (exists && c->p_links && S_ISREG (dl->st_mode) && dl->st_nlink > 1 && !c->attr_only) {
-        /* Keep the other names of the old destination as they are. */
+    if (exists && c->p_links && !c->attr_only
+        && (S_ISREG (dl->st_mode) ? dl->st_nlink > 1
+            : S_ISLNK (dl->st_mode) && stat (dst, &old) == 0 && S_ISREG (old.st_mode) && old.st_nlink > 1)) {
+        /* Keep the other names of the old destination as they are, also when
+           DST is a link that leads to one of them. */
         if (unlink (dst) < 0 && errno != ENOENT) {
             cp_err (errno, "cannot remove %s", cp_q (dst));
             return -1;
@@ -1284,6 +1287,13 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
                 return -1;
             exists = 0;
         }
+    }
+    if (exists && c->attr_only && !c->force && !earlier && (as == CP_AS_SYMLINK || as == CP_AS_SPECIAL)) {
+        /* only attributes were asked for: what is there stays */
+        cp_verbose (c, src, dst);
+        cp_err (EEXIST, as == CP_AS_SYMLINK ? "cannot create symbolic link %s"
+                : S_ISFIFO (ss.st_mode) ? "cannot create fifo %s" : "cannot create special file %s", cp_q (dst));
+        return -1;
     }
     if (!top)
         cp_seen_forget (c, dst, &ss);
