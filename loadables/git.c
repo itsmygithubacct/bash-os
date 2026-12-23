@@ -2290,6 +2290,15 @@ git_index_take (git_context *ctx)
     _exit (git_index_locks == 2 ? 1 : GIT_EXIT_FATAL);
 }
 
+/* Whether two looks at the index file saw the same one. */
+static int
+git_index_same (const struct stat *a, const struct stat *b)
+{
+    return a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+           a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
+}
+
 /* Whether the index is another one than when it was read or written last: it
    was free for a while. */
 static int
@@ -2301,10 +2310,7 @@ git_index_moved (git_context *ctx)
     if (git_index_path (ctx, path, sizeof path) < 0 || strcmp (path, git_index_seen_path))
         return 0;
     if (stat (path, &now) < 0) memset (&now, 0, sizeof now);
-    if (now.st_ino == git_index_seen.st_ino && now.st_size == git_index_seen.st_size &&
-        now.st_mtim.tv_sec == git_index_seen.st_mtim.tv_sec &&
-        now.st_mtim.tv_nsec == git_index_seen.st_mtim.tv_nsec)
-        return 0;
+    if (git_index_same (&now, &git_index_seen)) return 0;
     git_index_drop ();
     fflush (stdout);
     fprintf (stderr, "error: another program changed the index meanwhile\n");
@@ -2326,6 +2332,73 @@ git_index_load (git_context *ctx, bgit_index_entry **entries, size_t *n)
         return -1;
     }
     return bgit_index_read (path, entries, n);
+}
+
+static int
+git_index_write_lock (void *arg, const void *data, size_t len)
+{
+    return bgit_lock_write (arg, data, len);
+}
+
+/* After a copy or a touch the stat data of a file says it may have changed,
+   and every look at the working tree reads it again. What is found unchanged
+   is noted here, in ENTRIES and in the index itself, so that it is read once.
+
+   The index is only written when its lock is free and it still is the file
+   that was read; otherwise all is left to the next time, without a word. A
+   file that changed in the last seconds is left out: it could change again
+   within the second its stat data would then vouch for. */
+static void
+git_index_freshen (git_context *ctx, bgit_index_entry *entries, size_t n)
+{
+    time_t settled = time (NULL) - 2;
+    unsigned char *fresh = NULL;
+    size_t n_fresh = 0;
+    if (!ctx->repo.work_tree || !n) return;
+    for (size_t i = 0; i < n; i++) {
+        bgit_index_entry *e = &entries[i];
+        char full[4096];
+        struct stat st;
+        if (((e->flags >> 12) & 3) || (e->flags & 0x8000) || (e->flags2 & 0x6000) ||
+            ((e->mode & 0170000) != 0100000 && (e->mode & 0170000) != 0120000) ||
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, e->path) >=
+                (int) sizeof full ||
+            lstat (full, &st) < 0 || !(S_ISREG (st.st_mode) || S_ISLNK (st.st_mode)))
+            continue;
+        int known = e->size == (uint32_t) st.st_size &&
+                    e->mtime_sec == (uint32_t) st.st_mtim.tv_sec &&
+                    e->ctime_sec == (uint32_t) st.st_ctim.tv_sec &&
+                    e->ino == (uint32_t) st.st_ino;
+        if (known && !bgit_index_racy (e)) continue;
+        if (st.st_mtim.tv_sec >= settled || st.st_ctim.tv_sec >= settled ||
+            bgit_worktree_beyond_link (&ctx->repo, e->path) ||
+            !bgit_worktree_matches (&ctx->odb, full, e, &st))
+            continue;
+        if (!fresh && !(fresh = calloc (n, 1))) return;
+        uint32_t mode = e->mode;
+        bgit_index_entry_set_stat (e, &st);
+        e->mode = mode;
+        fresh[i] = 1;
+        n_fresh++;
+    }
+    const char *optional = getenv ("GIT_OPTIONAL_LOCKS");
+    char path[4096], whole[4096];
+    if (n_fresh && !git_index_held.lock_path && !(optional && !strcmp (optional, "0")) &&
+        git_index_path (ctx, path, sizeof path) == 0 &&
+        git_absolute (path, whole, sizeof whole) == 0) {
+        bgit_lock lock;
+        if (bgit_lock_try (&lock, whole, 0) == 0) {
+            struct stat now;
+            if (!strcmp (path, git_index_seen_path) && stat (path, &now) == 0 &&
+                git_index_same (&now, &git_index_seen) &&
+                bgit_index_restat (path, entries, n, fresh, git_index_write_lock,
+                                   &lock) == 0 &&
+                bgit_lock_commit (&lock) == 0)
+                git_index_note (path);
+            else bgit_lock_rollback (&lock);
+        }
+    }
+    free (fresh);
 }
 
 static int
@@ -4265,6 +4338,8 @@ git_state_load (git_context *ctx, struct git_state *state)
     memset (state, 0, sizeof *state);
     if (git_index_load (ctx, &state->index, &state->n_index) < 0) return -1;
     state->cap_index = state->n_index;
+    /* For a command that writes the index in any case. */
+    if (git_index_held.lock_path) git_index_freshen (ctx, state->index, state->n_index);
     char *symref = NULL;
     if (bgit_ref_resolve (&ctx->repo, "HEAD", state->head, &symref) == 0) {
         state->have_head = 1;
@@ -6816,6 +6891,7 @@ git_cmd_status (git_context *ctx, WORD_LIST *args)
 
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    git_index_freshen (ctx, state.index, state.n_index);
     status = git_status_show (ctx, &state, &how, NULL);
     git_state_release (&state);
     return status;
@@ -11135,6 +11211,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         }
         bgit_index_entry *files = NULL, *working = NULL;
         size_t n_files = 0, n_working = 0;
+        git_index_freshen (ctx, state.index, state.n_index);
         if (bgit_read_tree (&ctx->odb, tree, &files, &n_files) < 0 ||
             bgit_worktree_entries (&ctx->repo, &ctx->odb, NULL, state.index,
                                    state.n_index, &working, &n_working) < 0) {
@@ -11146,6 +11223,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         bgit_index_free_entries (files, n_files);
         bgit_index_free_entries (working, n_working);
     } else {
+        git_index_freshen (ctx, state.index, state.n_index);
         rc = bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state.index,
                                        state.n_index, &entries, &n);
     }

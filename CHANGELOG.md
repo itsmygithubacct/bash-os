@@ -321,6 +321,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
 - `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
 - `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
+- `git status` and `git diff` write into the index which files they found unchanged, so that the next command need not read them again. They leave the index alone while another command holds its lock, and with `GIT_OPTIONAL_LOCKS=0`.
 - `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
 - `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
 - `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
