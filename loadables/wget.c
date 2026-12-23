@@ -1735,7 +1735,6 @@ wg_authorize (const char *challenge, const char *user, const char *password, con
 /* ---- one URL ---- */
 
 static FILE *wg_out;            /* the file of -O, for all documents */
-static long long wg_out_had;    /* what it held before, with -c */
 static time_t wg_out_time;
 static wg_url *wg_last_url;
 static int wg_files;
@@ -1821,7 +1820,10 @@ wg_fetch (const char *text, const char *from)
         resuming = 1, have = wg.start_pos;
     else if (wg.resume && !wg.spider) {
         if (wg.output)
-            have = wg_out_had, wg_out_had = 0;
+            /* Each document goes on where the file ends by now, so the second
+               of two mirrors does not come again behind the first. */
+            have = wg_out && wg_out != stdout && fflush (wg_out) == 0 && fstat (fileno (wg_out), &st) == 0 && S_ISREG (st.st_mode)
+                   ? (long long) st.st_size : 0;
         else if (stat (name, &st) == 0 && S_ISREG (st.st_mode))
             have = (long long) st.st_size;
         resuming = have > 0;
@@ -2267,7 +2269,7 @@ wg_fetch (const char *text, const char *from)
         }
         if (!keep || state < 0 || body.form == WG_TO_END)
             wg_close ();
-        wg_bytes += (double) written;
+        wg_bytes += (double) (unzip ? written : came);
         wg_spent += spent;
         char *speed = wg_speed ((double) wg_p.got, spent);
         if (state < 0) {
@@ -2681,8 +2683,6 @@ wg_run (char **urls, int n)
                 wg_say ("%s: %s\n", wg.output, strerror (errno));
                 return WG_GENERIC;
             }
-            if (wg.resume && fstat (fileno (wg_out), &st) == 0 && S_ISREG (st.st_mode))
-                wg_out_had = (long long) st.st_size;
         }
     }
 
