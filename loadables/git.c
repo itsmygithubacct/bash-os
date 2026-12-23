@@ -351,6 +351,7 @@ static void git_help_summary (void);
    them are written out above the code that does it. */
 static int git_paths_from_here (const git_context *ctx, const char **paths,
                                 int n);
+static int git_paths_from_file (const char *file, int nul, const char ***paths, int *n);
 static int git_cmd_help (git_context *ctx, WORD_LIST *args);
 /* An identity for a new object, or git's complaint about the date in the
    environment: the commands that write objects want both before the code
@@ -4221,6 +4222,24 @@ git_index_room (struct git_state *state, const char *path, int replace)
     return 1;
 }
 
+static int git_path_inside (const git_context *ctx, const char *name, char *path, size_t size);
+
+/* Mark the file NAME in the index as MARK says, without looking at the file. */
+static int
+git_update_mark (git_context *ctx, struct git_state *state, const char *name, char mark)
+{
+    char path[4096];
+    bgit_index_entry *entry = NULL;
+    if (git_path_inside (ctx, name, path, sizeof path) == 0 && *path)
+        entry = git_index_lookup (state->index, state->n_index, path);
+    if (!entry) return git_fatal ("Unable to mark file %s", name);
+    if (mark == 'v') entry->flags |= 0x8000;
+    else if (mark == 'V') entry->flags &= (uint16_t) ~0x8000;
+    else if (mark == 's') entry->flags2 |= 0x4000;
+    else entry->flags2 &= (uint16_t) ~0x4000;
+    return 0;
+}
+
 /* Take NAME, as it was given, into the index as it is in the working tree now,
    with CHMOD '+' or '-' for its executable bit. Returns 0 or a status. */
 static int
@@ -4247,6 +4266,13 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
     if (gone) {
         bgit_index_remove_path (&state->index, &state->n_index, path);
         if (verbose) printf ("remove '%s'\n", path);
+        return 0;
+    }
+    /* One marked so that nobody looks at it stays as it is. */
+    if (held && ((held->flags2 & 0x4000) || (held->flags & 0x8000)) && !chmod) {
+        if (remove && (held->flags2 & 0x4000))
+            bgit_index_remove_path (&state->index, &state->n_index, path);
+        else if (verbose) printf ("add '%s'\n", path);
         return 0;
     }
     int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, path);
@@ -4310,10 +4336,15 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git update-index [--add] [--remove] "
                         "[--cacheinfo <mode>,<object>,<path>] [--index-info] "
-                        "[--] [<file>...]";
+                        "[--[no-]assume-unchanged] [--[no-]skip-worktree] "
+                        "[-z] [--stdin] [--] [<file>...]";
     int add = 0, remove = 0, index_info = 0;
     int gone = 0, replace = 0, verbose = 0, quiet = 0, missing = 0, unmerged = 0, refresh = 0;
-    char modes[git_words (args)], chmod_now = 0;
+    char modes[git_words (args) + 1], chmod_now = 0;
+    /* What to mark a file with in place of taking it in: 'v' for one taken to
+       be unchanged, 's' for one that need not be there, capital to undo it. */
+    char marks[git_words (args) + 1], valid = 0, skip = 0;
+    int from_stdin = 0, nul = 0, really = 0;
     const char *cacheinfo[3] = { NULL, NULL, NULL };
     int n_cacheinfo = 0;
     const char *files[git_words (args)];
@@ -4331,8 +4362,23 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         else if (!no_more_options && !strcmp (w, "--ignore-missing")) missing = 1;
         else if (!no_more_options && !strcmp (w, "--unmerged")) unmerged = 1;
         else if (!no_more_options &&
-                 (!strcmp (w, "--refresh") || !strcmp (w, "--really-refresh")))
+                 (!strcmp (w, "--refresh") || !strcmp (w, "--really-refresh"))) {
             refresh = 1;
+            really = w[2] == 'r' && w[4] == 'a';
+        }
+        else if (!no_more_options && !strcmp (w, "--assume-unchanged")) valid = 'v';
+        else if (!no_more_options && !strcmp (w, "--no-assume-unchanged")) valid = 'V';
+        else if (!no_more_options && !strcmp (w, "--skip-worktree")) skip = 's';
+        else if (!no_more_options && !strcmp (w, "--no-skip-worktree")) skip = 'S';
+        else if (!no_more_options && !strcmp (w, "-z")) nul = 1;
+        else if (!no_more_options && !strcmp (w, "--stdin")) {
+            if (p->next) {
+                fflush (stdout);
+                fprintf (stderr, "error: option 'stdin' must be at the end\n");
+                return GIT_EXIT_USAGE;
+            }
+            from_stdin = 1;
+        }
         else if (!no_more_options && !strncmp (w, "--chmod=", 8)) {
             /* It holds for the files after it. */
             if (strcmp (w + 8, "+x") && strcmp (w + 8, "-x")) {
@@ -4366,6 +4412,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         else if (!no_more_options && w[0] == '-' && w[1]) return git_usage (usage);
         else {
             modes[n_files] = chmod_now;
+            marks[n_files] = valid ? valid : skip;
             files[n_files++] = w;
         }
     }
@@ -4453,24 +4500,42 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
                 refresh = 2;
                 continue;
             }
+            /* Files nobody is to look at are not looked at, but --really-refresh
+               asks about those taken to be unchanged. */
+            if ((entry->flags2 & 0x4000) || ((entry->flags & 0x8000) && !really)) continue;
             int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, entry->path);
             if (!there && missing) continue;
+            bgit_index_entry seen = *entry;
+            seen.flags &= (uint16_t) ~0x8000;
             if (there && !(entry->flags2 & 0x2000) &&
-                bgit_worktree_matches (&ctx->odb, full, entry, &st)) {
+                bgit_worktree_matches (&ctx->odb, full, &seen, &st)) {
                 uint32_t mode = entry->mode;
-                if (mode != 0160000 && !(entry->flags2 & 0x4000))
-                    bgit_index_entry_set_stat (entry, &st);
+                if (mode != 0160000) bgit_index_entry_set_stat (entry, &st);
                 entry->mode = mode;
                 continue;
             }
+            entry->flags &= (uint16_t) ~0x8000;
             if (quiet) continue;
             printf ("%s: needs update\n", entry->path);
             refresh = 2;
         }
     }
     for (int i = 0; i < n_files && !status; i++)
-        status = git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
-                                 replace, verbose);
+        status = marks[i] ? git_update_mark (ctx, &state, files[i], marks[i])
+                 : git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
+                                   replace, verbose);
+    if (!status && from_stdin) {
+        const char **named = NULL;
+        int n_named = 0;
+        status = git_paths_from_file ("-", nul, &named, &n_named);
+        for (int i = 0; i < n_named && !status; i++)
+            status = valid || skip
+                     ? git_update_mark (ctx, &state, named[i], valid ? valid : skip)
+                     : git_update_one (ctx, &state, named[i], chmod_now, add, remove, gone,
+                                       replace, verbose);
+        for (int i = 0; i < n_named; i++) free ((char *) named[i]);
+        free ((void *) named);
+    }
     entries = state.index;
     n = state.n_index;
     if (status) goto done;
@@ -4897,6 +4962,25 @@ git_add_named (git_context *ctx, struct git_state *state,
         else if (!there && !missing_too)
             status = git_fatal ("pathspec '%s' did not match any files", said[i]);
     }
+    /* A file marked with --skip-worktree is passed over, which nobody who names
+       it would expect. */
+    int marked = 0;
+    for (int i = 0; i < how->n_paths && !status; i++) {
+        const bgit_index_entry *held = git_index_lookup (state->index, state->n_index,
+                                                         git_spec_path (how->paths[i]));
+        if (!held || !(held->flags2 & 0x4000)) continue;
+        fflush (stdout);
+        if (!marked++)
+            fprintf (stderr, "The following paths and/or pathspecs matched paths that exist\n"
+                             "outside of your sparse-checkout definition, so will not be\n"
+                             "updated in the index:\n");
+        fprintf (stderr, "%s\n", said[i]);
+    }
+    if (marked && git_advice_wanted (ctx, "updateSparsePath"))
+        fprintf (stderr, "hint: Take the mark off to have such a file looked at again:\n"
+                         "hint:   git update-index --no-skip-worktree <file>\n"
+                         "hint: Disable this message with \"git config "
+                         "advice.updateSparsePath false\"\n");
     if (n && !status) {
         qsort (ignored, n, sizeof *ignored, git_names_order);
         fflush (stdout);
@@ -4911,7 +4995,7 @@ git_add_named (git_context *ctx, struct git_state *state,
     }
     for (size_t i = 0; i < n; i++) free (ignored[i]);
     free (ignored);
-    return status;
+    return status ? status : marked ? 1 : 0;
 }
 
 /* git add --refresh: only look again at the files the index holds. */
@@ -35062,7 +35146,8 @@ char *git_doc[] = {
     "               --get-all KEY | --unset KEY | --add KEY VALUE |",
     "               KEY [VALUE])",
     "    git update-index [--add] [--remove] [--cacheinfo M,OBJ,PATH]",
-    "                     [--index-info] [--] [FILE...]",
+    "                     [--[no-]assume-unchanged] [--[no-]skip-worktree]",
+    "                     [--index-info] [--stdin [-z]] [--] [FILE...]",
     "    git ls-files [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-s] [-z]",
     "                 [--eol] [--error-unmatch] [--exclude-standard]",
     "                 [--format=<format>] [--] [FILE...]",
