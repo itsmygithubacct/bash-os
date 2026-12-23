@@ -184,9 +184,22 @@ git diff-index   [-m] [--cached] [<diff-option>...] <tree-ish> [<path>...]
 git diff-files   [-q] [<diff-option>...] [<path>...]
 git patch-id     [--stable | --unstable | --verbatim]
 git help         [-a] [<command>]
-git submodule    [status [--cached]] | init | update [--init] [-q]
-                 | add <url> [<path>] | deinit [-f] [--all]
-                 | foreach [-q] <command> [<argument>...]
+git submodule    [-q] [status [--cached] [--recursive] [<path>...]]
+                 | init [<path>...]
+                 | update [--init [--filter=<spec>]] [--recursive] [--remote]
+                   [-N | --no-fetch] [-f] [--checkout | --merge | --rebase]
+                   [--[no-]recommend-shallow] [--depth <n>] [-j <n>]
+                   [--reference <repository>] [--dissociate]
+                   [--[no-]single-branch] [<path>...]
+                 | add [-b <branch>] [-f] [--name <name>] [--depth <n>]
+                   [--reference <repository>] <url> [<path>]
+                 | deinit [-f] (--all | <path>...)
+                 | foreach [--recursive] <command> [<argument>...]
+                 | sync [--recursive] [<path>...]
+                 | summary [--cached | --files] [-n <n>] [<commit>] [<path>...]
+                 | set-url <path> <url>
+                 | set-branch (-b <branch> | -d) <path>
+                 | absorbgitdirs [<path>...]
 git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  [--pathspec-from-file=<file> [--pathspec-file-nul]]
                  [--] [<path>...]
@@ -220,8 +233,13 @@ git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | set-branches [--add] <name> <branch>...
                  | update [-p] [<name> | <group>]...
 git clone        [-q] [-v] [-l|--[no-]local] [--no-hardlinks]
-                 [-s|--shared] [--separate-git-dir=<path>] [--bare] [--mirror]
-                 [-c <key>=<value>] [--recurse-submodules]
+                 [-s|--shared] [--reference[-if-able]=<repository>]
+                 [--dissociate] [--separate-git-dir=<path>]
+                 [--template=<directory>] [--bare] [--mirror]
+                 [-c <key>=<value>] [--recurse-submodules[=<path>]]
+                 [--[no-]shallow-submodules] [--[no-]remote-submodules]
+                 [-j <n>] [-u|--upload-pack <command>] [--filter=<spec>]
+                 [--sparse] [--[no-]reject-shallow]
                  [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
                  [--[no-]single-branch] [--no-tags] [--depth <n>]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
@@ -343,7 +361,7 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--abbrev-commit] [--quiet] [--branches] [--tags]
                  [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
-git check-ignore [-v] [--non-matching] [<pathname>...]
+git check-ignore [-q | -v [-n]] [--no-index] ([-z] --stdin | <pathname>...)
 git credential   (fill | approve | reject)
 git credential-cache [--timeout <seconds>] [--socket <path>]
                  (get | store | erase | exit)
@@ -1523,13 +1541,33 @@ where that really points, and stages both the file and the gitlink.
 `deinit` is the other way round: the working tree of the submodule is
 emptied and this repository forgets where it came from, while what is
 under `.git/modules` stays, so a later `update` puts it back without
-fetching anything. A submodule with changes of its own is not let go of
+fetching anything. Where the repository lies in the folder of the submodule
+itself it is moved under `.git/modules` first. A submodule with changes of
+its own, and a folder with files that is no repository, is not let go of
 without `-f`, in git's words. `foreach` runs a command in each submodule
 that is there, with `$name`, `$sm_path`, `$displaypath`, `$sha1` and
 `$toplevel` set as git sets them, saying `Entering '<path>'` first unless
 told to be quiet, and stopping at the first command that fails. A command in
 one word is shell text; one in several words is run with the others as its
 arguments, as they are, and without those variables.
+
+Where the commit the index records is not in the submodule yet, `update`
+fetches it. `--remote` goes to what the branch at the far end has now,
+`--merge` and `--rebase` bring your own commits along, and
+`submodule.<name>.update` may say so for good. A command there (`!command`) is
+run only from your own configuration; a `.gitmodules` with one is refused.
+`--recursive` goes on into the submodules of submodules. With
+`submodule.active`, or `submodule.<name>.active`, only some of them are
+looked after. `-j` is accepted, and they are fetched one after the other.
+
+`git clone --reference` and `--shared` read objects from another repository
+on this machine, whose folder is written to `objects/info/alternates`. Such a
+clone needs that repository: what is deleted and pruned there is gone here,
+as with git. `--dissociate` copies everything and then lets go of it, but
+only after each object has been found here. `--filter` is understood, but this
+build has no partial clones: it says so and fetches everything. `--sparse`
+takes only the files at the top. `--server-option` is not sent, and a warning
+says so.
 
 `git add` stages a directory that holds a repository of its own as the
 commit it stands at — a gitlink — and says what git says about adding an
@@ -1862,7 +1900,7 @@ A shallow repository can be cloned: the copy ends where it does. A fetch from
 one leaves out, with a warning, what would cut the history short here;
 `--update-shallow` accepts it. A bundle whose history is cut short cannot be
 cloned or fetched from, a push into a shallow repository is refused when the
-receiving end misses something, and `git submodule` has no `--depth`.
+receiving end misses something.
 
 A commit or a tag can be signed with an ssh key, which is what
 `gpg.format = ssh` asks for: `user.signingKey` names the private key,

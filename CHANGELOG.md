@@ -12,6 +12,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git submodule deinit` no longer deletes the history of a submodule whose repository lies in its own folder: it is moved to `.git/modules` first. It refuses a folder that holds other files, unless `-f` is given.
+- `git submodule update` fetches a commit that is missing in the submodule, as after a pull that moved it, and takes `--recursive`, `--remote`, `--merge`, `--rebase`, `--force`, `--no-fetch`, `--depth`, `--reference` and `submodule.<name>.update`; `submodule.active` is followed. New are `submodule sync`, `summary`, `set-url`, `set-branch` and `absorbgitdirs`; `status`, `foreach` and `sync` take `--recursive`, `add` takes `-b`, `-f`, `--name` and an existing repository. Paths are read and shown from the current folder, and one outside the repository is refused.
+- `git clone` takes `--reference`, `--reference-if-able`, `--dissociate`, `--sparse`, `--template`, `--filter` (everything is fetched, and it says so), `--reject-shallow`, `--shallow-submodules`, `--remote-submodules`, `--recurse-submodules=PATH`, `--upload-pack`, and short options in one word; `git init` takes `--template`.
+- `git check-ignore` takes `-q`, `--stdin` and `-z`, does not name files that are in the index unless `--no-index` is given, and shows paths as they were typed.
+- `git` over http goes on to a second host that asks as well when the login for the first came from `~/.netrc`, stores a login with `credential.useHttpPath` under the path that was asked for, and no longer prints curl's `CONNECT tunnel failed` when the proxy then takes the login.
 - `git diff`, `show` and `log -p` take `--submodule=log`, `--submodule=diff` and `diff.submodule`, and `--output=FILE`; `git diff` takes `--ita-visible-in-index`. A submodule with changes that are not committed has `-dirty` behind its id, and `git diff HEAD` names it.
 - `git stash list` takes the options of `git log`, such as `--format`, `--stat` and `-p`.
 - `git checkout-index` is there, with `-a`, `-f`, `-n`, `-u`, `--prefix`, `--stage`, `--temp` and `--stdin`; `git update-index` takes `--again`.
