@@ -26871,6 +26871,49 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
     return status ? status : refused;
 }
 
+/* Where a branch or tag named without a target goes: where the remote's own
+   push settings send it, or with push.default=upstream to its upstream.
+   Returns 1 with the whole refspec, or 0 when it goes by its own name. */
+static int
+git_push_mapped (git_context *ctx, const char *remote, const char *spec, char out[8400])
+{
+    char full[4300], id[41], key[4300], rest[4096];
+    if (strpbrk (spec, "+:*") || git_push_source (ctx, spec, full, sizeof full, id) != 1 ||
+        strncmp (full, "refs/", 5))
+        return 0;
+    snprintf (key, sizeof key, "remote.%s.push", remote);
+    for (size_t i = 0; i < ctx->cfg.n; i++) {
+        struct git_refspec set;
+        const char *value = ctx->cfg.entries[i].value;
+        if (!value || strcmp (ctx->cfg.entries[i].key, key)) continue;
+        git_refspec_read (value, &set);
+        /* A short name on the other side is for its refs to tell. */
+        const char *colon = strchr (value, ':');
+        if (!colon || !colon[1] || !git_refspec_matches (set.src, full, rest, sizeof rest)) continue;
+        snprintf (set.dst, sizeof set.dst, "%s", colon + 1);
+        char to[4096];
+        git_refspec_target (&set, rest, to, sizeof to);
+        snprintf (out, 8400, "%s%s:%s", set.forced ? "+" : "", full, to);
+        return 1;
+    }
+    const char *how = bgit_config_get (&ctx->cfg, "push.default"), *merge = NULL;
+    if (!how || (strcmp (how, "upstream") && strcmp (how, "tracking")) ||
+        strncmp (full, "refs/heads/", 11))
+        return 0;
+    snprintf (key, sizeof key, "branch.%s.remote", full + 11);
+    if (!bgit_config_get (&ctx->cfg, key)) return 0;
+    snprintf (key, sizeof key, "branch.%s.merge", full + 11);
+    int n = 0;
+    for (size_t i = 0; i < ctx->cfg.n; i++)
+        if (!strcmp (ctx->cfg.entries[i].key, key) && ctx->cfg.entries[i].value) {
+            merge = ctx->cfg.entries[i].value;
+            n++;
+        }
+    if (n != 1) return 0;
+    snprintf (out, 8400, "%s:%s", spec, merge);
+    return 1;
+}
+
 static int
 git_cmd_push (git_context *ctx, WORD_LIST *args)
 {
@@ -26882,6 +26925,7 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     const char *specs[64], *lease_words[32];
     struct git_push_lease leases[32];
     enum { MOST = sizeof specs / sizeof *specs };
+    char own_name[MOST] = "";
     size_t n_specs = 0, n_leases = 0;
     int quiet = 0, force = 0, deleting = 0, with_tags = 0, dry_run = 0, all = 0, verbose = 0;
     int set_upstream = 0, hooks = 1, lease_all = 0, must_include = -1, ended = 0;
@@ -26897,6 +26941,7 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
                 if (!p->next) return git_fatal ("tag shorthand without <tag>");
                 p = p->next;
                 snprintf (tag, sizeof tag, "refs/tags/%s", p->word->word);
+                own_name[n_specs] = 1;
                 specs[n_specs++] = savestring (tag);
             }
             else specs[n_specs++] = w;
@@ -26995,7 +27040,10 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
 
     /* What to send, when no refspec was given: the tags or branches asked for,
        what the remote is configured with, or what push.default says. */
-    char standing[8300];
+    char standing[8300], mapped[8400];
+    for (size_t i = 0; !status && !deleting && i < n_specs; i++)
+        if (!own_name[i] && git_push_mapped (ctx, name, specs[i], mapped))
+            specs[i] = savestring (mapped);
     if (with_tags) specs[n_specs++] = "refs/tags/*";
     if (all) specs[n_specs++] = "refs/heads/*";
     snprintf (key, sizeof key, "remote.%s.push", name);

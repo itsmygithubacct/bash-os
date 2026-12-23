@@ -791,6 +791,16 @@
       "stderr": "empty"
     },
     {
+      "id": "push-by-own-name",
+      "kind": "contract",
+      "purpose": "a branch named without a target goes where remote.NAME.push or push.default=upstream sends it",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global init.defaultBranch main\nfor r in a b c; do git init -q --bare $r; done\ngit init -q w; cd w; echo 1 > f; git add f; git commit -qm 1; git branch dev; git branch rel\ngit remote add origin ../a; git push -q origin main dev rel; echo 2 > f; git commit -qam 2\nrefs () { for r in a b c; do git -C ../$r for-each-ref --format=\"$r %(refname) %(objectname:short)\"; done; }\ngit branch loc; git branch -q --set-upstream-to=origin/dev loc\ngit config push.default upstream; t push origin loc; refs; t push -f origin main~0:dev\ngit config remote.origin.push refs/heads/main:refs/heads/rel; t push origin main; refs\ngit config remote.origin.push '+refs/heads/*:refs/heads/x/*'; t push origin main loc; t push origin +loc; t push origin main:y\ngit tag loc2; git config remote.origin.push 'refs/tags/*:refs/tags/z/*'; t push origin loc2; t push origin tag loc2; t push -d origin rel; refs",
+      "expected_status": 0,
+      "stdout": "$ git push origin loc\nTo ../a\n   9f8a5a3..c2cd217  loc -> dev\na refs/heads/dev c2cd217\na refs/heads/main 9f8a5a3\na refs/heads/rel 9f8a5a3\n$ git push -f origin main~0:dev\nEverything up-to-date\n$ git push origin main\nTo ../a\n   9f8a5a3..c2cd217  main -> rel\na refs/heads/dev c2cd217\na refs/heads/main 9f8a5a3\na refs/heads/rel c2cd217\n$ git push origin main loc\nTo ../a\n * [new branch]      main -> x/main\n * [new branch]      loc -> x/loc\n$ git push origin +loc\nTo ../a\n * [new branch]      loc -> loc\n$ git push origin main:y\nTo ../a\n * [new branch]      main -> y\n$ git push origin loc2\nTo ../a\n * [new tag]         loc2 -> z/loc2\n$ git push origin tag loc2\nTo ../a\n * [new tag]         loc2 -> loc2\n$ git push -d origin rel\nTo ../a\n - [deleted]         rel\na refs/heads/dev c2cd217\na refs/heads/loc c2cd217\na refs/heads/main 9f8a5a3\na refs/heads/x/loc c2cd217\na refs/heads/x/main c2cd217\na refs/heads/y c2cd217\na refs/tags/loc2 c2cd217\na refs/tags/z/loc2 c2cd217\n",
+      "stderr": "empty"
+    },
+    {
       "id": "url-instead-of",
       "kind": "contract",
       "purpose": "url.BASE.insteadOf and pushInsteadOf rewrite an address in push, fetch, ls-remote and clone; the longest one counts",
