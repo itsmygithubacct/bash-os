@@ -49,7 +49,8 @@ class Registers(ctypes.Structure):
                                                   'rsp ss fs_base gs_base ds es fs gs').split()]
 
 
-def unreadable(command, image, block, size=1024):
+def unreadable(command, image, block, size=1024, writes=None):
+    """With WRITES that many writes to the image are done, and all behind them fail; BLOCK is not looked at."""
     libc = ctypes.CDLL(None, use_errno=True)
     libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
     libc.ptrace.restype = ctypes.c_long
@@ -91,12 +92,15 @@ def unreadable(command, image, block, size=1024):
             regs = Registers()
             libc.ptrace(GETREGS, pid, None, ctypes.byref(regs))
             inside[pid] = not inside.get(pid)
-            if inside[pid] and regs.orig_rax == 17 and regs.r10 < (block + 1) * size and regs.r10 + regs.rdx > block * size:  # pread64
+            if inside[pid] and (regs.orig_rax == 18 if writes is not None        # pwrite64, pread64
+                                else regs.orig_rax == 17 and regs.r10 < (block + 1) * size and regs.r10 + regs.rdx > block * size):
                 try:
                     same = os.stat(f'/proc/{pid}/fd/{ctypes.c_int(regs.rdi & 0xffffffff).value}').st_ino == inode
                 except OSError:
                     same = False
-                if same:
+                if same and writes:
+                    writes -= 1
+                elif same:
                     regs.orig_rax = 2 ** 64 - 1
                     libc.ptrace(SETREGS, pid, None, ctypes.byref(regs))
                     failing.add(pid)
@@ -164,6 +168,7 @@ def main():
     os.makedirs('t/sub')
     write('t/large', os.urandom(300000))
     write('t/sub/file', b'some text\n')
+    write('t/small', os.urandom(2000))
     with open('image', 'wb') as f:
         f.truncate(6 << 20)
     code, said = run('mke2fs -q -F -t ext2 -b 1024 -I 256 -d t', 'image')
@@ -227,6 +232,31 @@ def main():
         parts = [word(now, inode(large, 40 + 4 * i)) for i in range(12)]
         good = b''.join(now[n * 1024:n * 1024 + 1024] for n in parts) == read('t/large')[:12288]
         check(f'the resize inode: {name}', code == 1 and good and run('e2fsck -fn', 'p')[0] == 0, f'status {code}\n{said}')
+
+    # 7. the writing ends in the middle: the next check finds every file as it was
+    names = {word(whole, inode(n, 4)): n for n in range(12, 20)}
+    small = names[2000]
+    broken = bytearray(whole)
+    for i in range(2):
+        struct.pack_into('<I', broken, inode(small, 40 + 4 * i), held + i)
+    wanted = [bytes(broken[held * 1024:held * 1024 + n]) for n in (12288, 2000)]
+    lost = []
+    for number in range(40 if platform.machine() == 'x86_64' else 0):
+        write('p', broken)
+        code, said, refused = unreadable('e2fsck -fy', 'p', 0, writes=number)
+        if code is None:
+            break
+        end = run('e2fsck -fy', 'p')
+        now = read('p')
+        if end[0] > 1 or [b''.join(now[n * 1024:n * 1024 + 1024] for n in (word(now, inode(who, 40 + 4 * i)) for i in range(12)) if n)[:size]
+                          for who, size in ((large, 12288), (small, 2000))] != wanted:
+            lost.append(number)
+        if code == 1:
+            break
+    else:
+        code = platform.machine() != 'x86_64'
+    if code is not None:
+        check('the writing ends after each of the writes', code == 1 and not lost, f'lost after {lost} writes')
 
     # 2. and 3. the path leads to another image while a question waits
     broken = bytearray(whole)

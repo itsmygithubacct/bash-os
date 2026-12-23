@@ -56,6 +56,9 @@ All notable changes to bash-os are recorded here. Versions follow
   same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
 - `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
   free, or that the damaged inode pointed to, before it knew which blocks the files have.
+- A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power
+  failure) no longer costs a file its contents: the copies are written first, and what they replace after them. An image gets
+  the room it needs before anything is written; when there is none, nothing is changed.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
   repository can be cloned; the copy ends where it does.

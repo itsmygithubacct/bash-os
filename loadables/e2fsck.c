@@ -82,20 +82,55 @@ ck_exit (int status)
     _exit (status);
 }
 
+static unsigned char *ck_claimed;       /* by cluster: what somebody had at the end of pass 1 */
+static struct xw_bits ck_first, ck_last;        /* in the parent, by pieces of 1024 bytes */
+#define CK_FIRST ((uint64_t) 1 << 63)
+#define CK_LAST ((uint64_t) 1 << 62)
+
+static int ck_kept_block (uint64_t block);
+static int ck_resize_anew;
+
+/* When a piece of 1024 bytes is written. First the places that nobody had: the copies are there
+   before anything points to them, and before what they were made of is changed. Last what a new
+   inode 7 takes from a file, which has to point to its copy by then. */
+static uint64_t
+ck_when (uint64_t piece)
+{
+    uint64_t block = piece * 1024, c;
+
+    if (ck_claimed == NULL || block < ck_fs.base)
+        return 0;
+    block = (block - ck_fs.base) / ck_fs.bs;
+    if (block < ck_fs.first || block >= ck_fs.blocks)
+        return 0;
+    c = (block - ck_fs.first) / ck_fs.ratio;
+    if (!(ck_claimed[c >> 3] >> (c & 7) & 1))
+        return CK_FIRST;
+    return ck_resize_anew && ck_kept_block (block) ? CK_LAST : 0;
+}
+
+static int
+ck_stage (uint64_t piece)
+{
+    return xw_bits_get (&ck_first, piece) ? 0 : xw_bits_get (&ck_last, piece) ? 2 : 1;
+}
+
 /* Hand what is held to the parent; what it says: 0 written, -1 still wrong, or an error. */
 static int
 ck_hand_over (int what)
 {
-    struct { int what, replayed; uint64_t n; } say = { what, ck_replayed, 0 };
+    struct { int what, replayed; uint64_t n, last; } say = { what, ck_replayed, 0, 0 };
     int answer = EIO;
 
     for (size_t i = 0; i < xh.room; i++)
         if (xh.piece[i].name)
         {
             static const unsigned char none[1024];
-            uint64_t at = say.n++ * (8 + sizeof none);
+            uint64_t at = say.n++ * (8 + sizeof none), name = xh.piece[i].name;
 
-            if (xf_pwrite_now (ck_store, &xh.piece[i].name, 8, at) || xf_pwrite_now (ck_store, xh.piece[i].data ? xh.piece[i].data : none, sizeof none, at + 8))
+            say.last = name > say.last ? name : say.last;
+            name |= ck_when (name - 1);
+            if (xf_pwrite_now (ck_store, &name, 8, at) || xf_pwrite_now (ck_store, xh.piece[i].data ? xh.piece[i].data : none, sizeof none, at + 8))
                 return ENOMEM;
         }
     fflush (stdout);
@@ -4316,6 +4351,13 @@ ck_pass_1 (void)
     ck_write_bad ();
     ck_orphans_left ();
     ck_attribute_counts ();
+    if (!ck_no)
+    {
+        size_t n = (size_t) ((x->blocks - x->first) / x->ratio) / 8 + 1;
+
+        ck_claimed = xf_alloc (n);
+        memcpy (ck_claimed, ck_used, n);
+    }
     ck_shared ();
     ck_resize_make ();
     if (!ck_get (ck_dirs, 2))
@@ -6565,13 +6607,16 @@ ck_replay (struct xw *w)
 }
 
 /* Write what is held. A superblock without the clean mark goes first and the
-   right one last, so that a power failure between them is noticed. */
+   right one last, so that a power failure between them is noticed. An image with
+   holes gets the room for all of it before the first write. */
 static int
 ck_write_out (int replayed)
 {
     unsigned char sb[1024], last[1024];
     int fd = ck_write_fd, r = xf_pread (fd, last, sizeof last, 1024), no_sum;
 
+    if (r == 0 && (r = xh_reserve (fd)) != 0)
+        fprintf (stderr, "%s: There is no room for the image %s to hold the repair; nothing was changed.\n", ck_program, ck_path_name);
     if (r == 0)
         r = xf_pread_now (fd, sb, sizeof sb, 1024);
     if (r == 0 && replayed)
@@ -6611,6 +6656,7 @@ ck_write_out (int replayed)
         if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
             r = errno;
     }
+    xh_stage = ck_stage;
     if (r == 0)
         r = xh_release (fd);
     if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
@@ -6846,7 +6892,7 @@ ck_divide (void)
     for (int round = 0;; round++)
     {
         int ask[2], told[2], status = 0, store = memfd_create ("e2fsck", MFD_CLOEXEC), written = 0;
-        struct { int what, replayed; uint64_t n; } say;
+        struct { int what, replayed; uint64_t n, last; } say;
         pid_t child;
 
         fflush (NULL);
@@ -6877,6 +6923,8 @@ ck_divide (void)
 
             if (!xh.on)
                 xh_begin (1024);
+            xw_bits_begin (&ck_first, say.last + 1);
+            xw_bits_begin (&ck_last, say.last + 1);
             for (uint64_t i = 0; i < say.n && answer == 0; i++)
             {
                 unsigned char piece[8 + 1024];
@@ -6884,6 +6932,13 @@ ck_divide (void)
 
                 answer = xf_pread_now (store, piece, sizeof piece, i * sizeof piece);
                 memcpy (&number, piece, 8);
+                if (answer == 0 && number & (CK_FIRST | CK_LAST))
+                {
+                    struct xw_bits *when = number & CK_FIRST ? &ck_first : &ck_last;
+
+                    number &= ~(CK_FIRST | CK_LAST);
+                    xw_bits_set (when, number - 1);
+                }
                 if (answer == 0)
                     answer = xh_write (-1, piece + 8, 1024, (number - 1) * 1024);
             }
