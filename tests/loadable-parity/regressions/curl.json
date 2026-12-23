@@ -5,7 +5,8 @@
   "coverage": [
     "file:// reads, -o, localhost host form, percent decoding, errors 37 and 3.",
     "G36: -w/--write-out variables (%{size_download}, %{content_type}, %{url_effective}, %{redirect_url}, %{num_redirects}, %{size_header}, ...), %header{}, @FILE, %{onerror}, -w output on -f failures, and --fail-with-body, against GNU curl on a loopback peer.",
-    "Pass 9 G136: -i, -e, --url, --create-dirs, -K, --resolve, -R, -z, -n/--netrc, --noproxy, --proto, --stderr, accepted -g/-N/-4/-q, curl: (N) transfer errors and curl's option diagnostics, against curl on a loopback peer."
+    "Pass 9 G136: -i, -e, --url, --create-dirs, -K, --resolve, -R, -z, -n/--netrc, --noproxy, --proto, --stderr, accepted -g/-N/-4/-q, curl: (N) transfer errors and curl's option diagnostics, against curl on a loopback peer.",
+    "Pane 221: the User-Agent, for servers that look at the client's version."
   ],
   "exclusions": [
     "-I and -C on file:// URLs, directory listings."
@@ -124,6 +125,19 @@
       "script": "curl -sS http://127.0.0.1:1/ || echo \"rc=$?\"\ndiagnostic=$(curl -sS --stderr - http://127.0.0.1:1/ 2>/dev/null) || echo \"rc=$?\"\nprintf '%s\\n' \"$diagnostic\" | /usr/bin/sed -E 's/after [0-9]+ ms:/after <elapsed> ms:/'\ncurl -sS --proto =https http://127.0.0.1:1/ || echo \"rc=$?\"\ncurl -sS --proto -all,+https http://127.0.0.1:1/ || echo \"rc=$?\"\ncurl -sS --resolve bad http://127.0.0.1:1/ || echo \"rc=$?\"\ncurl -sS -K no-such-config http://127.0.0.1:1/ || echo \"rc=$?\"\ncurl -sS --limit-rate x http://127.0.0.1:1/ || echo \"rc=$?\"\ncurl --bogus-option || echo \"rc=$?\"\ncurl -o || echo \"rc=$?\"\ncurl -sS -e || echo \"rc=$?\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "user-agent",
+      "kind": "parity",
+      "requires": [
+        "curl",
+        "python3"
+      ],
+      "timeout": 15,
+      "purpose": "The User-Agent names the curl whose options and messages the builtin follows, also in the CONNECT request to a proxy; -A replaces it, and an empty -A or -H 'User-Agent:' leaves it out.",
+      "script": "cat > srv.py <<'PY2'\nimport socket\n# Loopback peer: the answer's body is the request it got. /r/CODE redirects\n# to /after, /big sends 5000 bytes, /named names a file, /tag has an ETag.\ns = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(('127.0.0.1', 18192)); s.listen(8)\nprint('ready', flush=True)\nwhile True:\n    c, _ = s.accept(); c.settimeout(4)\n    data = b''\n    try:\n        while b'\\r\\n\\r\\n' not in data:\n            part = c.recv(4096)\n            if not part: break\n            data += part\n        head, _, body = data.partition(b'\\r\\n\\r\\n')\n        want = 0\n        for line in head.split(b'\\r\\n')[1:]:\n            if line.lower().startswith(b'content-length:'): want = int(line.split(b':')[1])\n        while len(body) < want:\n            part = c.recv(4096)\n            if not part: break\n            body += part\n    except OSError:\n        c.close(); continue\n    path = (head.split(b' ') + [b'', b''])[1]\n    extra, code, text = b'', b'200 OK', head.replace(b'\\r', b'') + b'\\n\\n' + body + b'\\n'\n    if path.startswith(b'/r/'):\n        code, extra = path[3:6] + b' Moved', b'Location: /after\\r\\n'\n    elif path == b'/big': text = b'0123456789' * 500\n    elif path == b'/named': extra = b'Content-Disposition: attachment; filename=\"sub/given.txt\"\\r\\n'\n    elif path == b'/tag': extra = b'ETag: \"v1\"\\r\\n'\n    c.sendall(b'HTTP/1.1 ' + code + b'\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n' % len(text) + extra + b'\\r\\n' + text)\n    c.close()\n    if path == b'/quit': break\ns.close()\nPY2\ncoproc SRV { /usr/bin/python3 srv.py; }\nserver_pid=$SRV_PID\nread -r -t 5 ready <&\"${SRV[0]}\"\nU=http://127.0.0.1:18192\ncurl -s $U/plain\ncurl -s -A mine/1 $U/named-agent\ncurl -s -A '' $U/none\ncurl -s -H 'User-Agent:' $U/header\ncurl -s -x $U http://name.invalid/through\ncurl -s $U/quit || :\nwait $server_pid\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

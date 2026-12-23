@@ -156,7 +156,9 @@
 #define BCURL_DEFAULT_TIMEOUT 300                /* seconds */
 #define BCURL_HEADER_SLOTS       32
 #define BCURL_URL_MAX          8192   /* signed storage redirects run past 1 KB */
-#define BCURL_VERSION          "0.1"
+/* The curl whose options and messages this follows. Servers and scripts look
+   at the number, in the User-Agent and in the first line of --version. */
+#define BCURL_VERSION          "8.14.1"
 
 typedef struct {
   char  scheme[8];
@@ -542,10 +544,15 @@ bc_build_request (const bc_opts *o, const bc_url *u, size_t *out_len)
   char line[BCURL_HDRBUF_MAX + 16];
   if (!bc_user_header (o, "Host"))
     { snprintf (line, sizeof line, "Host: %s", host); bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, line); }
+  if (o->proxy && !is_https && o->proxy_auth[0] && !bc_user_header (o, "Proxy-Authorization"))
+    {
+      snprintf (line, sizeof line, "Proxy-Authorization: Basic %s", o->proxy_auth);
+      bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, line);
+    }
   if (strlen (builtin_hdrs) + strlen (auth_hdrs) >= sizeof builtin_hdrs)
     { bc_error ("header buffer exceeded"); return NULL; }
   strcat (builtin_hdrs, auth_hdrs);
-  if (!bc_user_header (o, "User-Agent"))
+  if (*ua && !bc_user_header (o, "User-Agent"))       /* -A "" sends none */
     {
       snprintf (line, sizeof line, "User-Agent: %s", ua);
       if (bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, line) < 0)
@@ -569,12 +576,8 @@ bc_build_request (const bc_opts *o, const bc_url *u, size_t *out_len)
     }
   if (o->compressed && !bc_user_header (o, "Accept-Encoding"))
     bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, "Accept-Encoding: deflate, gzip");
-  if (o->proxy && strcasecmp (u->scheme, "http") == 0 && o->proxy_auth[0]
-      && !bc_user_header (o, "Proxy-Authorization"))
-    {
-      snprintf (line, sizeof line, "Proxy-Authorization: Basic %s", o->proxy_auth);
-      bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, line);
-    }
+  if (o->proxy && !is_https && !bc_user_header (o, "Proxy-Connection"))
+    bc_hdr_append (builtin_hdrs, sizeof builtin_hdrs, "Proxy-Connection: Keep-Alive");
 
   /* The buffer holds the request line, both header blocks, the framing
      lines (" HTTP/1.1", Content-Length, Content-Type and CRLFs: under
@@ -2159,10 +2162,11 @@ bc_proxy_tunnel (const bc_opts *o, const bc_url *u, int connect_timeout, int tim
   int fd = bc_connect_tcp (phost, pport, connect_timeout);
   if (fd < 0) return -1;
   char req[1024];
-  int n = snprintf (req, sizeof req, "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n%s%s%sUser-Agent: %s\r\n\r\n",
+  const char *ua = o->user_agent ? o->user_agent : "curl/" BCURL_VERSION;
+  int n = snprintf (req, sizeof req, "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n%s%s%s%s%s%sProxy-Connection: Keep-Alive\r\n\r\n",
                     u->host, u->port, u->host, u->port,
                     auth[0] ? "Proxy-Authorization: Basic " : "", auth, auth[0] ? "\r\n" : "",
-                    o->user_agent ? o->user_agent : "curl/" BCURL_VERSION);
+                    *ua ? "User-Agent: " : "", ua, *ua ? "\r\n" : "");
   if (n < 0 || (size_t) n >= sizeof req || bc_write_all (fd, req, (size_t) n) < 0)
     { bc_error ("proxy CONNECT failed"); close (fd); return -1; }
   if (o->verbose)
@@ -2762,7 +2766,7 @@ bc_usage (void)
 static void
 bc_print_caps (void)
 {
-  puts ("Protocols: http https");
+  puts ("Protocols: file http https");
   puts ("Features: basic-auth cacert compressed connect-timeout continue-at cookie cookie-jar cookie-policy data-binary data-urlencode fail form get head json location max-redirs output-file output-remote-name proxy range retry show-error silent timeout unix-socket upload-file verbose write-out");
 }
 
@@ -2777,7 +2781,7 @@ bc_features (void)
 static void
 bc_version (void)
 {
-  puts ("curl " BCURL_VERSION " (bash-os) curl/" BCURL_VERSION " TLS:crypto");
+  puts ("curl " BCURL_VERSION " (bash-os) TLS:crypto");
   bc_print_caps ();
 }
 

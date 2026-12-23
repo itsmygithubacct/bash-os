@@ -169,6 +169,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `curl` names itself `curl/8.14.1` in the User-Agent and in `--version`, the curl whose options and messages it follows. `-A ''` sends no User-Agent, and requests to a proxy have `Proxy-Connection`.
 - `sftp -p` and `scp -p` keep times and modes, `-P` is the port and `-l` the limit in Kbit/s, as on Debian. The older transport of this shell needs `--native` or `--openssh` now, or `BASHSSH_TRANSPORT`. `scp` of files on this host runs `cp`.
 - `ssh keygen` no longer writes a made-up key: the word is a host name now, and `ssh-keygen` makes real keys.
 - Commands that stand in for programs write whole blocks when standard output is not a terminal, as on Debian, instead of a line at a time: `cmd | head -n1` with `pipefail` no longer fails for short output, error messages and output come in Debian's order in `cmd > file 2>&1`, and what a command had buffered is lost when a signal ends it. Commands that send each line at once on Debian still do. Bash's own builtins are unchanged.
