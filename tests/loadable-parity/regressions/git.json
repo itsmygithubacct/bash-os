@@ -709,6 +709,26 @@
       "expected_status": 0,
       "stdout": "refs/heads/d/s\nrefs/heads/l\nrefs/heads/main\nrefs/heads/x\nrefs/heads/d/s\nrefs/heads/l\nrefs/heads/main\nrefs/heads/x\n$ git update-ref refs/heads/d HEAD\n$ git update-ref refs/heads/l/k HEAD\nrefs/heads/d\nrefs/heads/l/k\nrefs/heads/main\nrefs/heads/x\n",
       "stderr": "empty"
+    },
+    {
+      "id": "fetch-refspecs",
+      "kind": "contract",
+      "purpose": "git fetch A:B writes the branch B and the branch of the remote, not where files are checked out, and no tag that is here already.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit init -q -b main r; cd r; for i in 1 2 3; do echo $i > f; git add f; git commit -qm $i; done; git branch x HEAD~1; git tag t HEAD~1; cd ..; git clone -q r c; cd r; echo 4 > f; git commit -qam 4; git tag new; git tag -f t HEAD > o; cd ../c; git tag t2 HEAD~2\ns () { git for-each-ref --format='%(refname) %(contents:subject)'; echo; }\nt fetch -q origin main:b; s; cat .git/FETCH_HEAD | cut -c42- | sed 's/of .*/of R/'\ngit fetch -q origin main:main 2> e || echo \"refused $?\"; git fetch -q origin x:b 2> e || echo \"refused $?\"; s\nt fetch -q origin +x:b; git fetch -q origin 'refs/tags/*:refs/tags/*' 2> e || echo \"refused $?\"; s\nt fetch -q -f origin tag t; t fetch -q origin main:refs/remotes/q/m x:tags/u; s\ngit fetch -q origin main:a..b 2> e || echo \"refused $?\"; git fetch -q origin main:z x:z 2> e || echo \"refused $?\"; t fetch -q -n ../r main; s",
+      "expected_status": 0,
+      "stdout": "$ git fetch -q origin main:b\nrefs/heads/b 4\nrefs/heads/main 3\nrefs/remotes/origin/HEAD 4\nrefs/remotes/origin/main 4\nrefs/remotes/origin/x 2\nrefs/tags/new 4\nrefs/tags/t 2\nrefs/tags/t2 1\n\n\tbranch 'main' of R\nnot-for-merge\ttag 'new' of R\nrefused 128\nrefused 1\nrefs/heads/b 4\nrefs/heads/main 3\nrefs/remotes/origin/HEAD 4\nrefs/remotes/origin/main 4\nrefs/remotes/origin/x 2\nrefs/tags/new 4\nrefs/tags/t 2\nrefs/tags/t2 1\n\n$ git fetch -q origin +x:b\nrefused 1\nrefs/heads/b 2\nrefs/heads/main 3\nrefs/remotes/origin/HEAD 4\nrefs/remotes/origin/main 4\nrefs/remotes/origin/x 2\nrefs/tags/new 4\nrefs/tags/t 2\nrefs/tags/t2 1\n\n$ git fetch -q -f origin tag t\n$ git fetch -q origin main:refs/remotes/q/m x:tags/u\nrefs/heads/b 2\nrefs/heads/main 3\nrefs/remotes/origin/HEAD 4\nrefs/remotes/origin/main 4\nrefs/remotes/origin/x 2\nrefs/remotes/q/m 4\nrefs/tags/new 4\nrefs/tags/t 4\nrefs/tags/t2 1\nrefs/tags/u 2\n\nrefused 128\nrefused 128\n$ git fetch -q -n ../r main\nrefs/heads/b 2\nrefs/heads/main 3\nrefs/remotes/origin/HEAD 4\nrefs/remotes/origin/main 4\nrefs/remotes/origin/x 2\nrefs/remotes/q/m 4\nrefs/tags/new 4\nrefs/tags/t 4\nrefs/tags/t2 1\nrefs/tags/u 2\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "transfer-needs-every-object",
+      "kind": "contract",
+      "purpose": "No ref moves by a fetch, a push or a bundle when an object of the history is missing.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit init -q -b main r; cd r; for i in 1 2 3; do echo $i > f; git add f; git commit -qm $i; done; git branch x HEAD~1; git tag t HEAD~1; cd ..; git init -q -b main c; git -C c fetch -q ../r x:x; git -C c rev-parse x\no=$(git -C r rev-parse HEAD^{tree}); rm -f r/.git/objects/${o:0:2}/${o:2}\ncd c; git fetch -q ../r main:b 2> e || echo \"refused $?\"; git for-each-ref; cd ..\ngit init -q --bare b.git; cd r; git push -q ../b.git main 2> e || echo \"refused $?\"; git -C ../b.git for-each-ref; git push -q ../b.git x; git -C ../b.git for-each-ref\ngit bundle create ../b.bundle main 2> e || echo \"refused $?\"",
+      "expected_status": 0,
+      "stdout": "c2cd2173371caacbe6eefc6eabf86f3516963ad7\nrefused 128\nc2cd2173371caacbe6eefc6eabf86f3516963ad7 commit\trefs/heads/x\nc2cd2173371caacbe6eefc6eabf86f3516963ad7 commit\trefs/tags/t\nrefused 1\nc2cd2173371caacbe6eefc6eabf86f3516963ad7 commit\trefs/heads/x\nrefused 1\n",
+      "stderr": "empty"
     }
   ]
 }

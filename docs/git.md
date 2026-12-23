@@ -173,8 +173,10 @@ git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  <url> | get-url <name>
 git clone        [-q] [--bare] [-n|--no-checkout] [-b|--branch <name>]
                  [-o|--origin <name>] <path> | <http url> [<directory>]
-git fetch        [-q] [-p|--prune] [-t|--tags] [--upload-pack=<command>]
-                 [<remote> | <path> [<refspec>...]]
+git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
+                 [-a|--append] [-u|--update-head-ok]
+                 [--upload-pack=<command>]
+                 [<remote> | <path> [<refspec>... | tag <tag>]]
 git pull         [-q] [--ff-only] [--no-ff] [--rebase]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-f|--force] [--delete] [--tags] [-n|--dry-run]
@@ -1218,6 +1220,12 @@ what the far end no longer has, and `--tags` for every tag; the tags that
 point at what it fetched come with it either way, which is what
 `include-tag` asks for. What came over is written into `FETCH_HEAD`,
 with the one the branch follows marked for merging and the rest not.
+
+`git fetch origin A:B` writes the branch B here, and what this repository
+keeps of the remote's A as well. A branch that is checked out somewhere is
+not written, one that would lose commits needs `+` or `-f`, and so does a
+tag that is here already. Nothing moves before all that came is known to be
+complete: a missing object ends the fetch, the push or the bundle.
 
 The remote can be a path or a URL rather than a name, and then there is
 nowhere for what it brings to land: there are no remote-tracking refs for

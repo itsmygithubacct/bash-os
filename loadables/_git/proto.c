@@ -414,6 +414,19 @@ bgit_proto_aside_flush (bgit_proto_aside *aside)
     aside->len = 0;
 }
 
+/* Whether a packet is the far end's word that it will not go on; it is told. */
+static int
+bgit_proto_refused (const unsigned char *data, int got)
+{
+    if (got < 4 || memcmp (data, "ERR ", 4)) return 0;
+    fflush (stdout);
+    fprintf (stderr, "fatal: remote error: ");
+    for (int i = 4; i < got && data[i] != '\n'; i++)
+        fputc (data[i] < 32 || data[i] == 127 ? '?' : data[i], stderr);
+    fputc ('\n', stderr);
+    return 1;
+}
+
 int
 bgit_proto_read_refs_v0 (bgit_pkt_reader *reader, bgit_proto_ref **out,
                          size_t *n_out, char **caps)
@@ -439,6 +452,10 @@ bgit_proto_read_refs_v0 (bgit_pkt_reader *reader, bgit_proto_ref **out,
         if (got > 10 && !memcmp (data, "# service=", 10)) {
             named_service = 1;
             continue;
+        }
+        if (bgit_proto_refused (data, got)) {
+            bgit_proto_refs_release (refs, n);
+            return -1;
         }
         /* The first line carries the capabilities after a NUL. */
         size_t len = (size_t) got;
@@ -532,6 +549,7 @@ bgit_proto_fetch (bgit_proto_io *io,
         if (!in_pack) {
             /* Section headers, and the acknowledgments of a far end that
                answers one even though this one said it was done. */
+            if (bgit_proto_refused (data, got)) { free (body); return -1; }
             if (got >= 8 && !memcmp (data, "packfile", 8)) in_pack = 1;
             continue;
         }

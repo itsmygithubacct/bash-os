@@ -1763,7 +1763,8 @@ git_branch_user (git_context *ctx, const char *ref, int others)
     const char *found = NULL;
     static char path[4096];
     if (git_worktrees (ctx, &trees, &n) < 0) return NULL;
-    for (size_t i = 0; i < n && !found; i++)
+    /* A bare repository has a HEAD, but no files that belong to it. */
+    for (size_t i = bgit_config_bool (&ctx->cfg, "core.bare", 0) != 0; i < n && !found; i++)
         if (others && !strcmp (*trees[i].admin ? trees[i].admin : ctx->repo.common_dir,
                                ctx->repo.git_dir))
             continue;
