@@ -11006,12 +11006,16 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
         format->prefix_old = format->prefix_new = NULL;
     }
     else if (!strcmp (w, "--no-renames")) {
-        format->no_renames = format->renames_set = 1;
-        format->copies = 0;
+        /* copies that are looked for everywhere stay, whatever stands behind it */
+        format->no_renames = format->copies != 2;
+        format->renames_set = 1;
+        if (format->copies == 1) format->copies = 0;
     }
     else if (!strcmp (w, "-M") || !strcmp (w, "--find-renames")) {
-        format->no_renames = format->copies = 0;
+        format->no_renames = 0;
+        if (format->copies == 1) format->copies = 0;
         format->renames_set = 1;
+        format->least_alike = 0;        /* also what stood before it */
     }
     else if (!strcmp (w, "--no-ext-diff") || !strcmp (w, "--no-textconv")) {
         /* Already how this build behaves. */

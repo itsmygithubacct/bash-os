@@ -489,8 +489,15 @@ bgit_rev_reflog (const bgit_repo *repo, const char *refname, long n,
 {
     char **lines = NULL;
     size_t count = 0;
-    if (bgit_reflog_lines (repo, refname, &lines, &count) != 0 || !count)
-        return -1;
+    int none = bgit_reflog_lines (repo, refname, &lines, &count);
+    if (none > 0) {
+        /* no log of its own: that of the ref it stands for */
+        char *on = NULL;
+        if (bgit_symref_read (repo, refname, &on) == 0 && on)
+            none = bgit_reflog_lines (repo, on, &lines, &count);
+        free (on);
+    }
+    if (none || !count) return -1;
     int rc = -1;
     /* Entries are oldest first: "<old> <new> <ident>\t<message>". @{0} is
        what the ref holds now, @{n} what it held n changes ago. */

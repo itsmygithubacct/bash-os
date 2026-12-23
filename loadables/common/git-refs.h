@@ -1919,6 +1919,12 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
         fprintf (stderr, "error: %s '%s' not found\n", kind, name);
         return -1;
     }
+    unsigned char raw[20];
+    if (!remote && !force && (bgit_hex_to_sha (id, raw) < 0 || !bgit_commit_get (&ctx->odb, raw))) {
+        /* What it holds cannot be known, so neither who else has it. */
+        fprintf (stderr, "error: couldn't look up commit object for '%s'\n", ref);
+        return bgit_odb_stored (&ctx->odb, id) ? -2 : -1;
+    }
     if (!remote && !force) {
         char upstream[4200] = "", want[41];
         long ahead, behind;
