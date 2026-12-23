@@ -1105,10 +1105,7 @@ git_print_commit_all (git_context *ctx, FILE *out, const struct git_commit *comm
             git_find_renames (ctx, diff, &entries, &n, 0);
             bgit_diff_free (entries, n);
             if (!n) continue;
-            if (shown++ && !pretty->ends) {
-                if (git_graph_margin && !diff->zero) fputs (git_graph_margin, out);
-                fputc (diff->zero ? '\0' : '\n', out);
-            }
+            if (shown++ && !pretty->ends) fputc (diff->zero ? '\0' : '\n', out);
             git_diff_parent = i;
             git_from_parent = commit->parents[i];
             git_print_commit (ctx, out, commit, pretty, date, decorate,

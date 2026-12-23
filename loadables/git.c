@@ -145,6 +145,9 @@ git_fatal_ambiguous (const char *name)
    it, which is the one way it differs from `git log --raw`. */
 static int git_headers_need_a_diff;
 
+/* log, show and diff make --stat as wide as the screen; others keep to 80. */
+static int git_stat_on_screen;
+
 /* The notes a walk is showing, which `log` and `show` set for as long as
    they run: git puts them under the message of every commit that has one,
    and answers %N with the text. Empty means none are being shown. */
@@ -3520,7 +3523,7 @@ static int
 git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git ls-tree [-d] [-r] [-t] [-l] [-z] [--name-only] "
-                        "[--full-name] [--abbrev=<n>] <tree-ish> [<path>...]";
+                        "[--full-name] [--abbrev[=<n>]] <tree-ish> [<path>...]";
     struct git_ls_tree ls;
     memset (&ls, 0, sizeof ls);
     ls.ctx = ctx;
@@ -5137,7 +5140,7 @@ enum git_paint {
     PAINT_CONTEXT, PAINT_SPACE,
     PAINT_CURRENT, PAINT_LOCAL, PAINT_REMOTE, PAINT_UPSTREAM, PAINT_PLAIN,
     PAINT_WORKTREE,
-    PAINT_REF_BRANCH, PAINT_REF_REMOTE, PAINT_REF_TAG, PAINT_REF_STASH,
+    PAINT_REF_BRANCH, PAINT_REF_REMOTE, PAINT_REF_TAG, PAINT_REF_STASH, PAINT_REF_GRAFTED,
     PAINT_REF_HEAD
 };
 
@@ -5170,6 +5173,7 @@ static struct {
     [PAINT_REF_REMOTE] = { "color.decorate.remotebranch", "\033[1;31m" },
     [PAINT_REF_TAG] = { "color.decorate.tag", "\033[1;33m" },
     [PAINT_REF_STASH] = { "color.decorate.stash", "\033[1;35m" },
+    [PAINT_REF_GRAFTED] = { "color.decorate.grafted", "\033[1;34m" },
     [PAINT_REF_HEAD] = { "color.decorate.head", "\033[1;36m" },
 };
 
@@ -9258,11 +9262,15 @@ git_decorations (git_context *ctx, const char *id, int full,
     FILE *out = open_memstream (&text, &len);
     if (!out) return savestring ("");
     const char *shown = NULL;
+    if (bgit_commit_ends (&ctx->odb, id)) {
+        any = 1;
+        git_decoration_put (out, words, PAINT_COMMIT, words->before);
+        git_decoration_put (out, words, PAINT_REF_GRAFTED, "grafted");
+    }
     if (bgit_ref_resolve (&ctx->repo, "HEAD", head, &symref) == 0 &&
         !strcmp (head, id)) {
         if (symref && !strncmp (symref, "refs/heads/", 11)) shown = symref;
-        any = 1;
-        git_decoration_put (out, words, PAINT_COMMIT, words->before);
+        git_decoration_put (out, words, PAINT_COMMIT, any++ ? words->between : words->before);
         git_decoration_put (out, words, PAINT_REF_HEAD, "HEAD");
         if (shown) {
             git_decoration_put (out, words, PAINT_COMMIT, words->pointer);
@@ -9723,15 +9731,24 @@ git_rev_print (git_context *ctx, const char *id, int with_parents)
     putchar ('\n');
 }
 
+static int git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage);
+
+/* With --objects the walk here names them too; without, git-log.h has it. */
 static int
 git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git rev-list [--count] [--objects] [--parents] "
                         "[-n <number> | --max-count=<number>] "
-                        "[--skip=<number>] [--first-parent] [--reverse] "
+                        "[--skip=<number>] [--first-parent] "
                         "[--grep=<pattern>] [--author=<pattern>] "
                         "[--merges | --no-merges] [--since=<date>] "
-                        "<commit>... [^<commit>] [-- <path>...]";
+                        "[--topo-order | --date-order] [--reverse] [--boundary] "
+                        "[--left-right] [--all] <commit>... [^<commit>] "
+                        "[-- <path>...]";
+    int with_objects = 0;
+    for (WORD_LIST *p = args; p && strcmp (p->word->word, "--"); p = p->next)
+        if (!strcmp (p->word->word, "--objects")) with_objects = 1;
+    if (!with_objects) return git_history_ids (ctx, args, usage);
     int count_only = 0, objects = 0, with_parents = 0, reverse = 0, all = 0, no_more = 0;
     struct git_log_filter filter;
     git_log_filter_init (&filter);
@@ -10508,72 +10525,25 @@ git_log_look_done (git_context *ctx, struct git_log_look *look,
     return 0;
 }
 
-/* One commit's block, with git's graph column down its left: the first line
-   carries the commit itself, every other line the strand it sits on. This
-   build draws a straight history, which is all it can make. */
-static void
-git_print_graph (const char *block, const char *margin)
-{
-    int first = 1;
-    if (!*block) fputs ("* ", stdout);
-    for (const char *line = block; *line;) {
-        const char *nl = strchr (line, '\n');
-        size_t len = nl ? (size_t) (nl - line) : strlen (line);
-        printf ("%s%.*s%s", first ? "* " : margin, (int) len, line, nl ? "\n" : "");
-        first = 0;
-        if (!nl) break;
-        line = nl + 1;
-    }
-}
-
-/* Nothing could be walked: say which of the revisions named is to blame,
-   in the words it was written in — a range is reported whole, as git
-   reports it. */
-static int
-git_log_start_trouble (git_context *ctx, const char *const *starts,
-                       const char *const *start_words, int n_starts,
-                       const char *const *excludes,
-                       const char *const *exclude_words, int n_excludes)
-{
-    char id[41];
-    for (int i = 0; i < n_excludes; i++)
-        if (git_resolve (ctx, excludes[i], id, NULL) < 0)
-            return exclude_words[i][0] == '^'
-                   ? git_fatal ("bad revision '%s'", exclude_words[i])
-                   : git_fatal_ambiguous (exclude_words[i]);
-    for (int i = 0; i < n_starts; i++)
-        if (strcmp (starts[i], "HEAD") &&
-            git_resolve (ctx, starts[i], id, NULL) < 0)
-            return git_fatal_ambiguous (start_words[i]);
-    char *branch = NULL;
-    if (bgit_symref_read (&ctx->repo, "HEAD", &branch) == 0 && branch) {
-        const char *name = !strncmp (branch, "refs/heads/", 11) ? branch + 11
-                                                                : branch;
-        int fatal = git_fatal ("your current branch '%s' does not have any "
-                               "commits yet", name);
-        free (branch);
-        return fatal;
-    }
-    return git_fatal_ambiguous ("HEAD");
-}
+#include "git-log.h"
 
 static int
 git_cmd_log (git_context *ctx, WORD_LIST *args)
 {
+    git_stat_on_screen = 1;
     struct git_log_look look;
     git_log_look_init (&look);
-    int reverse = 0, first_parent = 0, graph = 0;
     int show_signature = -1, decorate = GIT_DECORATE_UNSAID, follow = 0;
     const char *notes_ref = NULL;
     struct git_date_format date;
     git_date_format_init (&date);
     struct git_log_filter filter;
     git_log_filter_init (&filter);
-    long limit = -1, skip = 0;
-    const char *revs[16], *rev_words[16], *excludes[16], *exclude_words[16];
+    struct git_history history;
+    git_history_init (&history, ctx, &filter);
     const char *paths[git_words (args)];
-    int n_revs = 0, n_excludes = 0, n_paths = 0, no_more = 0;
-    int option_words = 0;
+    int n_paths = 0, no_more = 0;
+    int option_words = 0, bad = 0;
     git_check_complained = 0;
     struct git_diff_format diff;
     git_diff_format_init (&diff);
@@ -10598,8 +10568,10 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         else if (git_log_filter_option (&filter, w, &taken)) {
             if (!taken && p->next) p = p->next;
         }
-        else if (!strcmp (w, "--reverse")) reverse = 1;
-        else if (!strcmp (w, "--first-parent")) first_parent = 1;
+        else if ((option_words = git_history_option (&history, w, taken, &bad))) {
+            if (bad) return bad;
+            if (option_words == 2) p = p->next;
+        }
         else if (!strcmp (w, "-m")) diff.merges = GIT_MERGES_EACH;
         else if (!strcmp (w, "-q")) ;           /* there is nothing to hush */
         else if (!strncmp (w, "--date=", 7) ||
@@ -10631,63 +10603,16 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--notes")) { look.notes = 1; notes_ref = NULL; }
         else if (!strncmp (w, "--notes=", 8)) { look.notes = 1; notes_ref = w + 8; }
         else if (!strcmp (w, "--follow")) follow = 1;
-        else if (!strcmp (w, "-n") && p->next) { limit = atol (p->next->word->word); p = p->next; }
-        else if (!strncmp (w, "--max-count=", 12)) limit = atol (w + 12);
-        else if (!strncmp (w, "--skip=", 7)) skip = atol (w + 7);
-        else if (w[0] == '-' && git_all_digits (w + 1)) limit = atol (w + 1);
-        else if (!strcmp (w, "--all")) {
-            rev_words[n_revs] = w;
-            revs[n_revs++] = "--all";
-        }
-        else if (!strcmp (w, "--graph")) graph = 1;
-        else if (w[0] == '^' && w[1]) {
-            if (n_excludes >= (int) (sizeof excludes / sizeof *excludes))
-                return git_fatal ("too many revisions");
-            exclude_words[n_excludes] = w;
-            excludes[n_excludes++] = w + 1;
-        }
         else if (w[0] == '-' && w[1])
             return git_fatal ("unrecognized argument: %s", w);
-        else if (strstr (w, "...")) {
-            return git_fatal ("this build's git log has no A...B range yet");
-        }
-        /* Two dots make a range — unless there is a file of that name,
-           which is how `git log ../file` reads. */
-        else if (strstr (w, "..") && !git_path_exists (w)) {
-            /* A..B: what B has and A does not. Either side may be left out,
-               and then means HEAD. */
-            char *range = strdup (w);
-            if (!range) return GIT_EXIT_FATAL;
-            char *dots = strstr (range, "..");
-            *dots = '\0';
-            const char *left = *range ? range : "HEAD";
-            const char *right = dots[2] ? dots + 2 : "HEAD";
-            if (n_excludes >= (int) (sizeof excludes / sizeof *excludes) ||
-                n_revs >= (int) (sizeof revs / sizeof *revs)) {
-                free (range);
-                return git_fatal ("too many revisions");
-            }
-            /* Both halves point into `range`, which lives as long as the
-               command does: the child exits when it is done. A complaint
-               about either half names the range as it was written. */
-            exclude_words[n_excludes] = w;
-            excludes[n_excludes++] = left;
-            rev_words[n_revs] = w;
-            revs[n_revs++] = right;
-        }
-        else if (n_revs < (int) (sizeof revs / sizeof *revs)) {
-            rev_words[n_revs] = w;
-            revs[n_revs++] = w;
-        }
-        else return git_fatal ("too many revisions");
+        else git_history_revision (&history, w);
     }
     if (diff.merges_patch && !git_diff_wanted (&diff) && !diff.no_patch)
         diff.patch = 1;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    int bad_look = git_diff_format_settle (ctx, &diff);
-    if (!bad_look) bad_look = git_log_look_done (ctx, &look, &date, &decorate,
-                                                 &show_signature);
-    if (bad_look) return bad_look;
+    bad = git_diff_format_settle (ctx, &diff);
+    if (!bad) bad = git_log_look_done (ctx, &look, &date, &decorate, &show_signature);
+    if (bad) return bad;
     git_notes_showing[0] = '\0';
     if (look.notes)
         git_notes_ref (ctx, notes_ref, git_notes_showing,
@@ -10696,18 +10621,17 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
     /* A word that is not a revision but names a file is a path, which is
        how git reads `git log <file>`. The file is looked for from where the
        command was run, as git looks for it. */
-    for (int i = 0; i < n_revs;) {
+    for (int i = 0; i < history.n_words;) {
+        const char *word = history.words[i].word;
         char probe[41];
-        if (!strcmp (revs[i], "--all") ||
-            git_resolve (ctx, revs[i], probe, NULL) == 0) { i++; continue; }
-        if (!git_word_is_path (revs[i]) ||
-            n_paths >= (int) (sizeof paths / sizeof *paths)) { i++; continue; }
-        paths[n_paths++] = revs[i];
-        for (int j = i; j + 1 < n_revs; j++) {
-            revs[j] = revs[j + 1];
-            rev_words[j] = rev_words[j + 1];
+        if (history.words[i].kind != GIT_WORD_REVISION || *word == '^' ||
+            git_resolve (ctx, word, probe, NULL) == 0 || !git_word_is_path (word)) {
+            i++;
+            continue;
         }
-        n_revs--;
+        paths[n_paths++] = word;
+        memmove (history.words + i, history.words + i + 1,
+                 (size_t) (--history.n_words - i) * sizeof *history.words);
     }
     /* Every path, however it was given, is read from where it was written. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
@@ -10715,83 +10639,24 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
     if (follow && n_paths != 1)
         return git_fatal ("--follow requires exactly one pathspec");
 
-    /* --all means every ref there is, however many that is; otherwise HEAD,
-       unless revisions were named. */
-    int want_all = 0;
-    for (int i = 0; i < n_revs; i++)
-        if (!strcmp (revs[i], "--all")) want_all = 1;
-    bgit_ref *refs = NULL;
-    size_t n_refs = 0;
-    if (want_all && bgit_refs_list (&ctx->repo, "refs/", &refs, &n_refs) < 0)
-        return git_fatal ("cannot read refs");
-    const char **starts = malloc ((n_refs + (size_t) n_revs + 1) * sizeof *starts);
-    const char **start_words =
-        malloc ((n_refs + (size_t) n_revs + 1) * sizeof *start_words);
-    if (!starts || !start_words) {
-        free (starts);
-        free (start_words);
-        bgit_refs_free (refs, n_refs);
-        return GIT_EXIT_FATAL;
-    }
-    int n_starts = 0;
-    for (size_t i = 0; i < n_refs; i++) {
-        start_words[n_starts] = refs[i].name;
-        starts[n_starts++] = refs[i].name;
-    }
-    for (int i = 0; i < n_revs; i++)
-        if (strcmp (revs[i], "--all")) {
-            start_words[n_starts] = rev_words[i];
-            starts[n_starts++] = revs[i];
-        }
-    if (!n_starts) {
-        start_words[n_starts] = "HEAD";
-        starts[n_starts++] = "HEAD";
-    }
-
-    char (*ordered)[41] = NULL;
-    size_t n = 0, cap_ordered = 0;
-    /* With a pathspec the limit counts what is shown, not what is walked. */
     /* git's log looks at no changes when all it has is a filter that only
        leaves kinds out and nothing to print them in, and so shows nothing. */
     if (diff.filter && !diff.filter_named && !diff.filter_all &&
         !git_diff_wanted (&diff) && !git_log_pickaxing (&filter) && !follow)
-        limit = 0;
-    /* With anything to sift through, the limit counts what is shown. */
-    int sifting = n_paths || git_log_filtering (&filter) ||
-                  git_log_pickaxing (&filter) || diff.filter || diff.filter_all;
-    /* What is skipped still has to be walked, so the walk's own limit makes
-       room for it. */
-    long walk_limit = sifting || limit < 0 ? -1 : limit + skip;
-    /* The commits are found as they are wanted, so that the first ones are
-       shown before the whole history has been read. */
-    struct git_walk walk;
-    memset (&walk, 0, sizeof walk);
-    walk.first_parent = first_parent;
+        history.limit = 0;
     if (!follow) {
-        walk.paths = paths;
-        walk.n_paths = n_paths;
+        history.paths = paths;
+        history.n_paths = n_paths;
     }
-    int walking = 1;
-    if (git_walk_start (ctx, &walk, starts, n_starts, excludes,
-                        n_excludes) < 0) {
-        git_walk_release (&walk);
-        int fatal = git_log_start_trouble (ctx, starts, start_words, n_starts,
-                                           excludes, exclude_words, n_excludes);
-        free (starts);
-        free (start_words);
-        bgit_refs_free (refs, n_refs);
-        return fatal;
+    history.log_dated = look.dated;
+    history.log_date = &date;
+    bad = git_history_begin (&history);
+    if (bad) {
+        git_history_release (&history);
+        return bad;
     }
-    /* %S names where the walk began, which is one word unless several were
-       given. */
-    if (n_starts == 1 && n_revs) git_expand_source = rev_words[0];
-    else git_expand_source = n_starts == 1 ? "HEAD" : NULL;
-    free (starts);
-    free (start_words);
-    bgit_refs_free (refs, n_refs);
 
-    long shown = 0, skipped = 0;
-    int first = 1, unended = 0;
+    int first = 1;
     struct stat to;
     int into_file = fstat (STDOUT_FILENO, &to) == 0 && S_ISREG (to.st_mode);
     /* With --follow the path is what the file was called at that point,
@@ -10802,54 +10667,22 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         snprintf (followed, sizeof followed, "%s", paths[0]);
         follow_paths[0] = followed;
     }
-    /* What --skip passes over, it passes over in the order the walk found
-       it, before anything is turned round. Where there is something to sift
-       through, only the commits that get through can be counted, so the
-       skipping waits for the loop. */
-    size_t from = 0;
-    if (!sifting) {
-        from = skip > 0 ? (size_t) skip : 0;
-        skip = 0;
-    }
-    /* Oldest first, --skip and a limit still count from the newest: so the
-       first time round only finds which commits are to be shown. */
-    int selecting = reverse && sifting && !follow && (skip > 0 || limit >= 0);
-    size_t n_selected = 0;
-    for (size_t k = 0; ; k++) {
-        /* From the oldest on, all of them have to be known first. */
-        while (walking && (reverse || k + from >= n)) {
-            char found[41];
-            int got = walk_limit >= 0 && (long) n >= walk_limit
-                      ? 0 : git_walk_take (ctx, &walk, found);
-            if (got > 0) got = git_ids_add (&ordered, &n, &cap_ordered, found);
-            else walking = 0;
-            if (got < 0) {
-                git_walk_release (&walk);
-                free (ordered);
-                return GIT_EXIT_FATAL;
-            }
-        }
-        if (selecting && (k >= n || (limit >= 0 && (long) n_selected >= limit))) {
-            n = n_selected;
-            selecting = 0;
-            skip = 0;
-            limit = -1;
-            k = 0;
-        }
-        if (k + from >= n) break;
-        size_t i = reverse && !selecting ? n - 1 - k : from + k;
+    /* The commits are found as they are wanted, so that the first ones are
+       shown before the whole history has been read. */
+    struct git_graph graph;
+    git_graph_init (&graph, &history);
+    struct git_node *node;
+    while ((node = git_history_next (&history))) {
+        if (history.graph) git_graph_next (&graph, node);
         struct git_commit commit;
-        if (git_something_lost (ctx) || git_commit_read (ctx, ordered[i], &commit) < 0) {
-            git_walk_release (&walk);
-            free (ordered);
-            return GIT_EXIT_FATAL;
-        }
+        if (git_commit_read (ctx, node->id, &commit) < 0) break;
         const char *const *against = follow ? follow_paths : paths;
         int n_against = n_paths;
         /* A rename cannot be followed through two parents at once, so
            --follow passes a merge by, as git passes it by. */
         if (follow && commit.n_parents > 1) {
             git_commit_release (&commit);
+            git_history_unshown (&history);
             continue;
         }
         char *renamed = NULL;
@@ -10866,82 +10699,33 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
                 n_against = 2;
             }
         }
-        if (follow && !git_commit_touches (ctx, &commit, against, n_against)) {
-            git_commit_release (&commit);
-            free (renamed);
-            continue;
-        }
-        if (!git_log_keeps (&filter, &commit)) {
-            git_commit_release (&commit);
-            continue;
-        }
-        /* --skip passes over the first few of what would have been shown,
-           not knowing yet what a look at the changes will leave out. */
-        if (skipped < skip) {
-            skipped++;
-            git_commit_release (&commit);
-            free (renamed);
-            continue;
-        }
-        if (selecting) {
-            if (n_selected != i) memcpy (ordered[n_selected], ordered[i], 41);
-            n_selected++;
-            git_commit_release (&commit);
-            free (renamed);
-            continue;
-        }
-        if (git_log_pickaxing (&filter) &&
-            !git_pickaxe_keeps (ctx, &filter, &commit, paths, n_paths)) {
-            git_commit_release (&commit);
-            free (renamed);
-            continue;
-        }
         /* whatchanged shows a commit only where there is something to show
            under it. */
-        if (git_headers_need_a_diff &&
-            !git_commit_touches (ctx, &commit, paths, n_paths)) {
+        if ((follow && !git_commit_touches (ctx, &commit, against, n_against)) ||
+            (git_log_pickaxing (&filter) &&
+             !git_pickaxe_keeps (ctx, &filter, &commit, paths, n_paths)) ||
+            (git_headers_need_a_diff &&
+             !git_commit_touches (ctx, &commit, paths, n_paths)) ||
+            !git_filter_keeps (ctx, &diff, &commit, against, n_against)) {
             git_commit_release (&commit);
-            continue;
-        }
-        if (!git_filter_keeps (ctx, &diff, &commit, against, n_against)) {
-            git_commit_release (&commit);
+            git_history_unshown (&history);
             free (renamed);
             continue;
         }
-        if (limit >= 0 && shown >= limit) { git_commit_release (&commit); break; }
         if (*ctx->odb.lost) { git_commit_release (&commit); free (renamed); break; }
-        if (graph && commit.n_parents > 1) {
-            git_commit_release (&commit);
-            free (ordered);
-            return git_fatal ("this build's git log --graph draws a straight "
-                              "history only; this one has a merge");
-        }
         /* A format that ends its own entries needs nothing between them. */
         if (!look.pretty.ends && !first) {
-            if (graph && !unended && !diff.zero) fputs ("| ", stdout);
+            if (history.graph && !git_message_unended && !diff.zero) git_graph_gap (&graph);
             putchar (diff.zero ? '\0' : '\n');
         }
-        if (graph) {
-            /* Capture the block, then set it beside the graph column. */
-            char *block = NULL;
-            size_t size = 0;
-            FILE *capture = open_memstream (&block, &size);
-            /* Nothing goes on below the commit that began it all. */
-            git_graph_margin = commit.n_parents ? "| " : "  ";
-            if (!capture) { git_commit_release (&commit); free (ordered); return GIT_EXIT_FATAL; }
-            git_print_commit_all (ctx, capture, &commit, &look.pretty, &date,
-                                  decorate, show_signature, &diff, against,
-                                  n_against);
-            fclose (capture);
-            git_print_graph (block, git_graph_margin);
-            unended = git_message_unended;
-            free (block);
-        } else
-            git_print_commit_all (ctx, stdout, &commit, &look.pretty, &date,
-                                  decorate, show_signature, &diff, against,
-                                  n_against);
+        FILE *out = history.graph ? git_graph_capture (&graph) : stdout;
+        if (!out) return GIT_EXIT_FATAL;
+        git_history_describe (&history, node);
+        git_print_commit_all (ctx, out, &commit, &look.pretty, &date, decorate,
+                              show_signature, &diff, against, n_against);
+        git_history_describe (&history, NULL);
+        if (history.graph) git_graph_captured ();
         first = 0;
-        shown++;
         /* git sends each commit as it is found, except into a file. */
         if (!into_file && fflush (stdout) == EOF)
             return git_fatal ("write failure on 'stdout': %s", strerror (errno));
@@ -10951,10 +10735,11 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         }
         git_commit_release (&commit);
     }
-    git_walk_release (&walk);
-    free (ordered);
-    if (git_something_lost (ctx)) return GIT_EXIT_FATAL;
-    return git_check_complained ? 2 : 0;
+    bad = history.failed;
+    git_graph_release (&graph);
+    git_history_release (&history);
+    if (!bad && git_something_lost (ctx)) bad = GIT_EXIT_FATAL;
+    return bad ? bad : git_check_complained ? 2 : 0;
 }
 
 static void
@@ -11239,6 +11024,7 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
                   bgit_patch_options *options)
 {
     bgit_patch_options_init (options);
+    options->abbrev = GIT_ABBREV;
     options->context = format->context;
     if (git_diff_inter_context (ctx, format, &options->inter_context) < 0)
         return -1;
@@ -11353,6 +11139,10 @@ git_diff_emit (git_context *ctx, FILE *out,
     int stats = format->stat || format->numstat || format->shortstat;
     bgit_diffstat_layout layout = format->stat_layout;
     layout.paint = options.paint;
+    if (!layout.width && git_stat_on_screen) {
+        layout.width = git_screen_width () - git_graph_beside ();
+        if (layout.width < 1) layout.width = 1;
+    }
     int patch = format->patch || (!named && !stats && !format->summary &&
                                   !format->raw && !format->no_patch &&
                                   !format->dirstat);
@@ -11781,6 +11571,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
 static int
 git_cmd_diff (git_context *ctx, WORD_LIST *args)
 {
+    git_stat_on_screen = 1;
     return git_diff_command (ctx, args, GIT_DIFF_ITSELF);
 }
 
@@ -12160,6 +11951,7 @@ git_cmd_whatchanged (git_context *ctx, WORD_LIST *args)
 static int
 git_cmd_show (git_context *ctx, WORD_LIST *args)
 {
+    git_stat_on_screen = 1;
     git_check_complained = 0;
     struct git_diff_format diff;
     git_diff_format_init (&diff);
@@ -16170,8 +15962,8 @@ git_blame_tell (struct git_blame *blame, struct git_blame_suspect *one,
         git_format_date_mode (raw, GIT_DATE_ISO, one->when, sizeof one->when);
         /* Nothing but zeros stands for no commit at all, and there is nothing
            to look up: it is shortened where it stands. */
-        snprintf (one->shown, sizeof one->shown, "%.*s", long_ids ? 40 : 8,
-                  one->commit);
+        snprintf (one->shown, sizeof one->shown, "%.*s",
+                  long_ids ? 40 : git_abbrev_digits (ctx) + 1, one->commit);
         return;
     }
     struct git_commit commit;
@@ -21202,6 +20994,37 @@ git_shortlog_read (struct git_shortlog *log, int email)
     }
     if (*subject && *who && git_shortlog_add (log, who, subject) < 0) return -1;
     return 0;
+}
+
+/* Nothing could be walked: say which of the revisions named is to blame,
+   in the words it was written in — a range is reported whole, as git
+   reports it. */
+static int
+git_log_start_trouble (git_context *ctx, const char *const *starts,
+                       const char *const *start_words, int n_starts,
+                       const char *const *excludes,
+                       const char *const *exclude_words, int n_excludes)
+{
+    char id[41];
+    for (int i = 0; i < n_excludes; i++)
+        if (git_resolve (ctx, excludes[i], id, NULL) < 0)
+            return exclude_words[i][0] == '^'
+                   ? git_fatal ("bad revision '%s'", exclude_words[i])
+                   : git_fatal_ambiguous (exclude_words[i]);
+    for (int i = 0; i < n_starts; i++)
+        if (strcmp (starts[i], "HEAD") &&
+            git_resolve (ctx, starts[i], id, NULL) < 0)
+            return git_fatal_ambiguous (start_words[i]);
+    char *branch = NULL;
+    if (bgit_symref_read (&ctx->repo, "HEAD", &branch) == 0 && branch) {
+        const char *name = !strncmp (branch, "refs/heads/", 11) ? branch + 11
+                                                                : branch;
+        int fatal = git_fatal ("your current branch '%s' does not have any "
+                               "commits yet", name);
+        free (branch);
+        return fatal;
+    }
+    return git_fatal_ambiguous ("HEAD");
 }
 
 static int
@@ -35046,7 +34869,7 @@ git_run (WORD_LIST *list)
 {
     struct git_alias alias = { 0 };
     git_given_settings ();
-    git_painting = git_paint_decided = git_decorate_any = 0;
+    git_painting = git_paint_decided = git_decorate_any = git_stat_on_screen = 0;
 again:
     /* Global options come before the command, as in git. */
     while (list) {

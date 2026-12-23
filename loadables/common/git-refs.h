@@ -248,7 +248,7 @@ git_ref_atom_read (struct git_refs *refs, const char *text, size_t len,
         break;
     case 'o':
         if (!arg) return 0;
-        if (!strcmp (arg, "short")) { atom->form = 's'; atom->count = 7; return 0; }
+        if (!strcmp (arg, "short")) { atom->form = 's'; atom->count = GIT_ABBREV; return 0; }
         if (!strncmp (arg, "short=", 6)) {
             char *end;
             long n = strtol (arg + 6, &end, 10);

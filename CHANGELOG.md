@@ -61,6 +61,8 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - `git diff` takes `-R` with everything, `--color`, `--color-words`, `--text`, `--binary`, `-C`, `--compact-summary`, `--dirstat`, `--patch-with-stat`, `--src-prefix` and more, and shows files with conflicts as a combined diff. `git show` and `git log` show merges with `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=`, and `git show` of a merge its combined diff.
+- `git log --graph` draws histories with merges, in colours too. `git log` and `git rev-list` take `A...B`, `--topo-order`, `--date-order`, `--author-date-order`, `--branches`, `--tags`, `--remotes`, `--glob`, `--exclude`, `--not`, `--boundary`, `--left-right`, `--left-only`, `--right-only`, `--parents`, `--full-history`, `--no-walk` and `A^@`, `A^!`, `A^-`; `git log` also `--source` and `-g`, which walks a reflog, and `git rev-list` paths. `--stat` is as wide as the screen in `git log`, `show` and `diff`.
+- Shortened ids in git grow with the number of packed objects, follow `core.abbrev`, and are never ambiguous in a patch. `git ls-tree` takes `--abbrev`. A shallow clone made by another git can be read by every command.
 - `git log --decorate` shows names in colours and leaves out those outside branches, remotes, tags and the stash, as git does; `--clear-decorations` shows all.
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.
 - `mail`, `mail -f FILE` and `mail -u USER` read a mailbox as on Debian: list, show, delete, save, reply, search and move messages at the `&` prompt.

@@ -68,7 +68,14 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [--min-parents=<n>] [--max-parents=<n>]
                  [--since=<date>] [--until=<date>] [-S<string>]
                  [-G<pattern>] [--pickaxe-regex] [--follow]
-                 [--inter-hunk-context=<n>]
+                 [--inter-hunk-context=<n>] [--graph] [--source]
+                 [--topo-order | --date-order | --author-date-order]
+                 [--all] [--branches[=<pattern>]] [--tags[=<pattern>]]
+                 [--remotes[=<pattern>]] [--glob=<pattern>]
+                 [--exclude=<pattern>] [--not] [--boundary] [--parents]
+                 [--left-right] [--left-only | --right-only]
+                 [--full-history] [--sparse] [-g | --walk-reflogs]
+                 [--no-walk[=(sorted | unsorted)]]
                  [<revision>...] [[--] <path>...]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
@@ -273,7 +280,11 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--parents] [--all] [--first-parent]
                  [--grep=<pattern>] [--author=<pattern>] [--merges]
                  [--no-merges] [--since=<date>] [--until=<date>]
-                 [--reverse] <commit>... [-- <path>...]
+                 [--topo-order | --date-order | --author-date-order]
+                 [--reverse] [--boundary] [--left-right] [--left-only]
+                 [--right-only] [--full-history] [--no-walk] [--timestamp]
+                 [--abbrev-commit] [--quiet] [--branches] [--tags]
+                 [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
 git check-ignore [-v] [--non-matching] [<pathname>...]
 git pack-objects [-q] <base-name> < <object-list>
@@ -289,11 +300,38 @@ git receive-pack <directory>
 Revisions take git's suffixes: `^` and `^<n>` for a parent, `~<n>` for n
 first-parent steps, `^{}` and `^{<type>}` to peel, `@{<n>}` for a ref's nth
 previous value, read from its reflog, and `<rev>:<path>` for what a path
-held in that revision. `log` and `rev-list` take ranges — `A..B` for what
-B has and A does not, `^A` to exclude — and `log` takes a pathspec after
-`--`, showing only the commits that changed something it names. `log
---graph` draws the column git draws, for a history without merges; a merge
-in the walk is refused rather than drawn wrongly.
+held in that revision. `HEAD@{<n>}` is read from HEAD's own log, which knows of
+changes of branch, `@{<n>}` from that of the branch.
+
+An id is shortened to seven digits, or more where the packs hold many objects,
+or as many as `core.abbrev` says, and always as far as it takes to tell it from
+the others. A shallow history, one that `.git/shallow` cuts off, ends there for
+every command, and `--decorate` calls such a commit `grafted`.
+
+`log` and `rev-list` take ranges: `A..B` for what B has and A does not,
+`A...B` for what only one of them has, `^A` and `--not` to leave out, and
+`A^@`, `A^!` and `A^-<n>` for a commit's parents. `--all`, `--branches`,
+`--tags`, `--remotes` and `--glob` stand for refs, and `--exclude` before one of
+them takes some away. `--left-right` says with `<` and `>` which side of
+`A...B` a commit is on, `--boundary` adds the commits a range ends at with
+`-`, and `--source` names the ref a commit was reached from.
+
+The newest commit comes first unless `--topo-order`, `--date-order` or
+`--author-date-order` keeps every parent behind all of its children. `log
+--graph` does so too, and draws the lines git draws, in the colours of
+`log.graphColors`: merges of any number of parents, `o` for a boundary and
+`...` where a commit was passed over. With a path, a merge that has all of it
+from one parent is followed there alone; `--full-history` follows every parent,
+and with `--parents` or `--graph` each commit is shown with its nearest parents
+that are shown. `log -g` goes through the log of a ref in place of a history.
+
+Not there: `--children`, `--simplify-merges`, `--simplify-by-decoration`,
+`--ancestry-path`, `--show-pulls`, `--cherry-pick`, `--cherry-mark`,
+`--decorate-refs`, `-L` and `--stdin`. `rev-list --objects` keeps to the options it
+had. Three things differ from Debian's Git on purpose: commits whose dates run
+backwards never make a range show what it should leave out, `--left-only` and
+`--right-only` also hold for two histories that share nothing, and beside a
+graph every line of a combined diff is set in.
 
 A patch is git's: the same hunks, in the same places, down to which of
 several equally short descriptions of a change gets written — how that is
@@ -302,7 +340,8 @@ two changes closer than twice the context become one hunk, and a file that
 does not end in a newline says so. `-U<n>` and `--unified=<n>` set how many
 lines of context a hunk carries, three by default, and ask for the patch as
 git does — so `git diff -U0 --stat` gives the summary and the patch both.
-`--stat` scales its graph the way git does, to the same eighty columns.
+`--stat` scales its graph the way git does, to the width of the screen or
+eighty columns, less what `--graph` takes.
 
 `--raw` writes a line for each file instead of a patch — the two modes,
 the two ids as far as they are abbreviated, and what happened to it, as

@@ -281,10 +281,10 @@ git config --add many.things two
 git config --get-all many.things
 git config --unset-all many.things
 git config --remove-section many 2>/dev/null || true
-# What was moved away further up goes back; the long file then has a history
-# of two renames to follow.
+# The long file goes and comes back, so that there are two renames to follow.
+git mv long.txt nest/renamed-long.txt
+git commit -q -m 'the long file is elsewhere'
 git mv nest/renamed-long.txt long.txt
-mkdir -p nest/deeper && git mv other-deeper/file.txt nest/deeper/file.txt
 git commit -q -m 'the long file is back'
 git log --oneline --follow long.txt > /dev/null
 git log --follow --stat -1 long.txt > /dev/null
@@ -847,7 +847,8 @@ GIT_COMMITTER_DATE='1750000100 +0000' \
 # The options of diff and the forms of history, each in a repository of its own.
 # These have complaints that are meant, so only the sanitizer is asked.
 for name in diff-options diff-unmerged diff-files-unmerged diff-colors \
-            diff-merges diff-ranges log-decorations; do
+            diff-merges diff-ranges \
+            log-decorations abbrev-shallow log-graph log-order log-reflog; do
   mkdir "$d/$name"
   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
