@@ -1296,7 +1296,7 @@ static const char *tar_old_option(const char *name)
 enum { TAR_IGNORED = 1, TAR_FULL_TIME, TAR_UTC, TAR_CHECK_DEVICE, TAR_NO_CHECK_DEVICE, TAR_ATIME, TAR_HOLES,
        TAR_SPARSE_VERSION, TAR_TEST_LABEL, TAR_INDEX_FILE, TAR_QUOTE_CHARS, TAR_NO_QUOTE_CHARS, TAR_DEFAULTS,
        TAR_RANGES, TAR_USAGE, TAR_REMOVE,
-       TAR_TOTALS, TAR_CHECKPOINT, TAR_CHECKPOINT_ACTION };
+       TAR_TOTALS, TAR_CHECKPOINT, TAR_CHECKPOINT_ACTION, TAR_BACKUP, TAR_SUFFIX };
 static const struct tar_more { const char *name; int id, arg; } tar_more[] = {
     { "seek", 'n', 0 }, { "no-seek", TAR_IGNORED, 0 }, { "read-full-records", 'B', 0 },
     { "preserve-order", 's', 0 }, { "same-order", 's', 0 }, { "check-links", 'l', 0 }, { "block-number", 'R', 0 },
@@ -1310,6 +1310,7 @@ static const struct tar_more { const char *name; int id, arg; } tar_more[] = {
     { "test-label", TAR_TEST_LABEL, 0 }, { "index-file", TAR_INDEX_FILE, 1 },
     { "quote-chars", TAR_QUOTE_CHARS, 1 }, { "no-quote-chars", TAR_NO_QUOTE_CHARS, 1 },
     { "show-defaults", TAR_DEFAULTS, 0 }, { "show-snapshot-field-ranges", TAR_RANGES, 0 }, { "usage", TAR_USAGE, 0 },
+    { "backup", TAR_BACKUP, 2 }, { "suffix", TAR_SUFFIX, 1 },
     { "totals", TAR_TOTALS, 2 }, { "checkpoint", TAR_CHECKPOINT, 2 }, { "checkpoint-action", TAR_CHECKPOINT_ACTION, 1 },
     { "remove-files", TAR_REMOVE, 0 }, { NULL, 0, 0 }
 };
@@ -1376,6 +1377,7 @@ int tar_builtin(WORD_LIST *list)
     if (!args) { builtin_error("out of memory"); dispose_words(environment); return 2; }
     struct bashos_pax_style look = {0};
     struct tar_meter meter = {0};
+    int backup = 0; const char *backup_control = NULL;
     int check_links = 0, same_order = 0, old_or_owner = 0;
     const char *index_file = NULL;
     struct tar_expansion expanded = {0};
@@ -1428,7 +1430,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --exclude-vcs skips the files of version control systems\nand --exclude-vcs-ignores what their ignore files name; --exclude-caches stores only\nCACHEDIR.TAG of a cache directory, --exclude-tag=FILE the same for another marker\n(-under: not even that file, -all: not the directory either).\n--one-file-system does not enter directories on other file systems.\n--remove-files deletes what was stored once the whole archive is written.\n-V LABEL writes a volume label, or checks it when reading; --test-label shows it.\n--full-time, --utc, -R (--block-number), --quote-chars and --index-file=FILE change the listing.\n-w asks before each file; -K NAME begins at that member; -l reports links that are not stored.\n--totals and --checkpoint[=N] with --checkpoint-action=ACTION (echo, dot, totals, exec, sleep, ...)\nreport how far the archive is.\nTAR_OPTIONS holds options that go before those given here.\n --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n-k, --keep-old-files fails for a file that exists; --skip-old-files passes over it;\n--keep-newer-files keeps one no older than the member. -U, --unlink-first removes it\nbefore extracting; --recursive-unlink removes a whole directory in the way.\n--no-overwrite-dir leaves the mode of existing directories alone; --overwrite writes into\nexisting files.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --exclude-vcs skips the files of version control systems\nand --exclude-vcs-ignores what their ignore files name; --exclude-caches stores only\nCACHEDIR.TAG of a cache directory, --exclude-tag=FILE the same for another marker\n(-under: not even that file, -all: not the directory either).\n--one-file-system does not enter directories on other file systems.\n--remove-files deletes what was stored once the whole archive is written.\n-V LABEL writes a volume label, or checks it when reading; --test-label shows it.\n--full-time, --utc, -R (--block-number), --quote-chars and --index-file=FILE change the listing.\n-w asks before each file; -K NAME begins at that member; -l reports links that are not stored.\n--backup[=CONTROL] renames a file before a member (or -c a new archive) takes its place; --suffix=S\nsets the ending, ~ by default.\n--totals and --checkpoint[=N] with --checkpoint-action=ACTION (echo, dot, totals, exec, sleep, ...)\nreport how far the archive is.\nTAR_OPTIONS holds options that go before those given here.\n --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n-k, --keep-old-files fails for a file that exists; --skip-old-files passes over it;\n--keep-newer-files keeps one no older than the member. -U, --unlink-first removes it\nbefore extracting; --recursive-unlink removes a whole directory in the way.\n--no-overwrite-dir leaves the mode of existing directories alone; --overwrite writes into\nexisting files.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         char short_option[2] = "";
@@ -1491,6 +1493,8 @@ int tar_builtin(WORD_LIST *list)
                     if (meter.nsignals < 8) meter.signals[meter.nsignals++] = sig;
                 } else meter.totals = 1;
                 meter.on = 1; continue;
+            case TAR_BACKUP: backup = 1; backup_control = value; continue;
+            case TAR_SUFFIX: backup = 1; look.backup_suffix = value; continue;
             case TAR_CHECKPOINT: if (tar_meter_checkpoint(&meter, value) < 0) { rc = 2; goto done; } continue;
             case TAR_CHECKPOINT_ACTION: if (tar_meter_action(&meter, value) < 0) { rc = 2; goto done; } continue;
             case TAR_REMOVE: writer.remove_files = 1; continue;
@@ -2150,6 +2154,12 @@ int tar_builtin(WORD_LIST *list)
     writer.strip_slash = !absolute_names;
     read_options.same_owner = same_owner < 0 ? geteuid() == 0 : same_owner;
     read_options.preserve = same_permissions < 0 ? geteuid() == 0 : same_permissions;
+    if (backup) {
+        const char *control = backup_control ? backup_control : getenv("VERSION_CONTROL");
+        look.backup = control && *control ? bos_argmatch(NULL, backup_control ? "--backup" : "$VERSION_CONTROL", control,
+                                                         bos_backup_names, bos_backup_vals) : BOS_BACKUP_EXISTING;
+        if (look.backup < 0) { look.backup = 0; rc = 2; goto done; }
+    }
     if (index_file && !(look.out = fopen(index_file, "w"))) {
         builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(index_file, read_options.quoting), strerror(errno));
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
@@ -2168,6 +2178,14 @@ int tar_builtin(WORD_LIST *list)
         builtin_error("Refusing to %s (missing -f option?)", mode == 'c' ? "write archive contents to terminal" :
                       "read archive contents from terminal");
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+    }
+    if (look.backup && mode == 'c' && strcmp(archive, "-")) {
+        struct stat old;
+        if ((stat(archive, &old) < 0 || S_ISREG(old.st_mode)) &&
+            bashos_pax_backup(archive, verbose > 0 && !zip && !compress_program) < 0) {
+            builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(archive, read_options.quoting), strerror(errno));
+            builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+        }
     }
     /* Open the archive before -C affects member paths. */
     if (!strcmp(archive, "-")) {
@@ -2604,6 +2622,7 @@ missing_short:
 missing_long:
     builtin_error("option '%.*s' requires an argument", (int)strcspn(bad, "="), bad); fputs(TAR_TRY, stderr); rc = 64;
 done:
+    free(look.backup_from); free(look.backup_to);
     if (!look.fatal) tar_meter_totals();
     tar_meter_end(&meter);
     if (in_environment && rc == 64) builtin_error("error parsing TAR_OPTIONS");

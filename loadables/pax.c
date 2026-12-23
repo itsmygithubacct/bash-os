@@ -51,6 +51,7 @@
 #include "gnu-mode.h"
 #include "pax-stream.h"
 #include "gnu-quote.h"
+#include "gnu-longopt.h"
 #include "child-wait.h"
 extern char *this_command_name;
 
@@ -2393,6 +2394,47 @@ static void tar_dangling_parent(const char *name){
     free(buf);
 }
 
+static void tar_backup_forget(void){
+    struct bashos_pax_style *look = bashos_pax_style;
+    free(look->backup_from); free(look->backup_to);
+    look->backup_from = look->backup_to = NULL;
+}
+static void tar_backup_say(const char *format, const char *from, const char *to){
+    char *a = tar_quote(from, BASHOS_QUOTE_LOCALE), *b = tar_quote(to, BASHOS_QUOTE_LOCALE);
+    fprintf(tar_lis(), format, a ? a : from, b ? b : to);
+    free(a); free(b);
+}
+int bashos_pax_backup(const char *name, int show){
+    struct bashos_pax_style *look = bashos_pax_style;
+    struct stat st;
+    tar_backup_forget();
+    if(lstat(name, &st) < 0 || S_ISDIR(st.st_mode)) return 0;
+    char *to = bos_backup_name(name, look->backup, look->backup_suffix);
+    if(!to || rename(name, to) < 0){
+        int e = errno;
+        char *q = tar_quote(to ? to : name, BASHOS_QUOTE_LOCALE);
+        builtin_error("%s: Cannot rename to %s: %s", name, q ? q : to ? to : name, strerror(e));
+        free(q); free(to); errno = e;
+        return -1;
+    }
+    if(show) tar_backup_say("Renaming %s to %s\n", name, to);
+    look->backup_from = strdup(name); look->backup_to = to;
+    return 0;
+}
+/* The member did not take the place of the file renamed for it. */
+static void tar_backup_undo(int show){
+    struct bashos_pax_style *look = bashos_pax_style;
+    struct stat st;
+    if(look->backup_from && look->backup_to && lstat(look->backup_from, &st) < 0 && errno == ENOENT){
+        if(rename(look->backup_to, look->backup_from) < 0){
+            char *q = tar_quote(look->backup_from, BASHOS_QUOTE_LOCALE);
+            builtin_error("%s: Cannot rename to %s: %s", look->backup_to, q ? q : look->backup_from, strerror(errno));
+            free(q);
+        } else if(show) tar_backup_say("Renaming %s back to %s\n", look->backup_to, look->backup_from);
+    }
+    tar_backup_forget();
+}
+
 /* tar -k, --skip-old-files, --keep-newer-files and -U: what to do about
    the member NAME when something has that name already. Returns 0 to
    extract it, 1 to pass over it, or -1 to pass over it as an error
@@ -2406,6 +2448,11 @@ static int tar_old_file(const struct bashos_pax_read_options *options, const cha
     char *bare = strndup(name, n);
     if(!bare){ builtin_error("out of memory"); return -1; }
     struct stat st, follow;
+    if(bashos_pax_style && bashos_pax_style->backup && !options->recursive_unlink &&
+       bashos_pax_backup(bare, options->verbose > 0) < 0){
+        builtin_error("%s: Was unable to backup this file: %s", bare, strerror(errno));
+        free(bare); return -1;
+    }
     int there = lstat(bare, &st) == 0;
     if(how == BASHOS_TAR_OLD_UNLINK_FIRST){
         if(tar_unlink_first(bare, options->recursive_unlink) < 0){
@@ -2534,6 +2581,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         free(archived_heap); archived_heap = NULL;
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
         size_t got = fread(h,1,512,f);
+        if(look && look->backup_from) tar_backup_undo(options->verbose > 0);
         if(look && look->touch && scan && !scan->dropped && got == 512) look->touch((long long)((ftello(f) - 1) / 512));
         if(look && look->block_number && !scan){
             off_t at = ftello(f);
@@ -3150,7 +3198,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             continue;
         }
 
-        if(options->old_files || options->recursive_unlink){
+        if(options->old_files || options->recursive_unlink || (look && look->backup)){
             int what = tar_old_file(options, name, ln, typeflag, mtime, mtime_ns);
             if(what){
                 if(what < 0) rc = EXECUTION_FAILURE;
@@ -3502,7 +3550,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             fprintf(stderr, "%s: %s vol 1, %lu files, %llu bytes read, 0 bytes written.\n",
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
-        free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
+        if(look && look->backup_from) tar_backup_undo(options->verbose > 0);
+    free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
         tar_warn_old_times = 0; pax_tar_end = -1;
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;

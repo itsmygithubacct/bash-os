@@ -53,11 +53,17 @@ struct bashos_pax_style {
     int seek_fd;                /* the archive's descriptor when it is counted, or 0 */
     void (*touch)(long long block);      /* a scan has read this block */
     void (*closing)(void);      /* before the line that ends a failed run */
+    int backup;                 /* --backup: BOS_BACKUP_..., 0 for none */
+    const char *backup_suffix;
+    char *backup_from, *backup_to;      /* the last file renamed */
     int fatal;                  /* the archive could not be read to its end */
     char *found_label;          /* the archive's label, malloc'd */
 };
 extern struct bashos_pax_style *bashos_pax_style;
 /* -w: whether to do ACTION ("add", "extract") to NAME. */
+/* tar --backup: rename NAME, unless it is absent or a directory. SHOW: say
+   so on the listing. Returns -1 (reported) when it cannot be renamed. */
+int bashos_pax_backup(const char *name, int show);
 int bashos_pax_confirm(const char *action, const char *name);
 
 struct bashos_pax_read_options {

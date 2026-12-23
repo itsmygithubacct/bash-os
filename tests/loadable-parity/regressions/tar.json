@@ -1985,6 +1985,26 @@
       "stdout": "tar: Write checkpoint 10\ntar: Write checkpoint 20\ntar: Write checkpoint 30\nrc:0\ntar: Read checkpoint 15\ntar: Read checkpoint 30\nrc:0\n..rc:0\n.tar: 10 write %%\ty\n.tar: 20 write %%\ty\n.tar: 30 write %%\ty\ntar:      |w: 92160 (90KiB\ntar:      |w: 194560 (190KiB\ntar:      |w: 296960 (290KiB\n15 t.tar -c 20 gnu\n30 t.tar -c 20 gnu\nrc:0\nrc:0\ntar: --checkpoint value is not an integer\ntar: Error is not recoverable: exiting now\nrc:2\ntar: sleep=x: not a valid timeout\ntar: Error is not recoverable: exiting now\nrc:2\ntar: exec: unknown checkpoint action\ntar: Error is not recoverable: exiting now\nrc:2\nrc:0\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "backup",
+      "kind": "contract",
+      "purpose": "--backup renames what a member replaces, whatever the other options, and undoes it when the member fails.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nmkdir -p s/d; echo 1 > s/d/f; ln -s f s/d/l; mkfifo s/d/p; tar -cf t.tar -C s d; mkdir x; tar -C x -xf t.tar\nq tar -C x --backup -xvf t.tar; ls x/d; q tar -C x --backup=numbered --keep-old-files -xf t.tar; ls x/d; q tar -C x --suffix=.k -xf t.tar; ls x/d\nq tar -C x --backup=none -xf t.tar; q tar -C x --backup=x -xf t.tar; VERSION_CONTROL=simple SIMPLE_BACKUP_SUFFIX=.q q tar -C x --backup -xf t.tar; ls x/d\necho 1 > a; ln a b; tar -cf h.tar a b; rm a; echo keep > b; q tar --backup -xvf h.tar b; cat b\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "d/\nd/l\nRenaming 'd/l' to 'd/l~'\nd/f\nRenaming 'd/f' to 'd/f~'\nd/p\nRenaming 'd/p' to 'd/p~'\nrc:0\nf\nf~\nl\nl~\np\np~\nrc:0\nf\nf.~1~\nf~\nl\nl.~1~\nl~\np\np.~1~\np~\nrc:0\nf\nf.~1~\nf.~2~\nf~\nl\nl.~1~\nl.~2~\nl~\np\np.~1~\np.~2~\np~\nrc:0\ntar: invalid argument 'x' for '--backup'\nValid arguments are:\n  - 'none', 'off'\n  - 'simple', 'never'\n  - 'existing', 'nil'\n  - 'numbered', 't'\nrc:2\nrc:0\nf\nf.q\nf.~1~\nf.~2~\nf~\nl\nl.q\nl.~1~\nl.~2~\nl~\np\np.q\np.~1~\np.~2~\np~\nb\nRenaming 'b' to 'b~'\ntar: b: Cannot hard link to 'a': No such file or directory\nRenaming 'b~' back to 'b'\ntar: Exiting with failure status due to previous errors\nrc:2\nkeep\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "backup-archive",
+      "kind": "contract",
+      "purpose": "-c --backup renames an archive that exists; other modes leave it.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\necho 1 > a; echo old > t.tar; q tar --backup -cvf t.tar a; cat t.tar~; q tar --backup=t -cf t.tar a; q tar --backup -rf t.tar a; ls; q tar --backup -cf /dev/null a\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "Renaming 't.tar' to 't.tar~'\na\nrc:0\nold\nrc:0\nrc:0\na\nt.tar\nt.tar.~1~\nt.tar~\nrc:0\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
