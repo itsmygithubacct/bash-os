@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,109 @@
+@@ -4915,6 +4915,115 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -14,7 +14,8 @@
 +        "fold", "dd", "od", "head", "uniq", "cut", "sed", "awk", "tee", "paste",
 +        "expand", "unexpand", "rev", "tac", "fmt", "pr", "xxd", "hexdump",
 +        "strings", "comm", "join", "shuf", "column", "iconv", "jq", "xargs",
-+        "split", "csplit", "seq", "timeout", "more", "watch", "ed", NULL };
++        "split", "csplit", "seq", "timeout", "more", "watch", "ed", "git", "mail",
++        "uv", NULL };
 +      const char *bashos_util = NULL;
 +      extern int bashos_util_child;
 +      int bashos_ps = 0;
@@ -36,6 +37,11 @@
 +          else if (interactive_shell || (cmdflags & CMD_NO_FORK))
 +            for (int i = 0; bashos_tty_utilities[i]; i++)
 +              if (STREQ (n, bashos_tty_utilities[i])) { bashos_util = bashos_tty_utilities[i]; break; }
++          /* In a script a command of its own process has the program's
++             name, for ps, pgrep and pkill. */
++          if (bashos_util == NULL && interactive_shell == 0 &&
++              (cmdflags & CMD_NO_FORK) && bashos_standalone_command (n))
++            bashos_util = n;
 +          /* At a prompt every builtin that stands in for a program is a job
 +             of its own, as the program would be. In the shell's process
 +             group it could be stopped, or wait for a stopped command, with
@@ -110,7 +116,7 @@
        if (already_forked)
  	{
  	  /* The builtin runs in this process. Release the parent before
-@@ -5774,6 +5825,65 @@
+@@ -5774,6 +5831,65 @@
     VAR points at the body of a function to execute.  WORDS is the arguments
     to the command, REDIRECTS specifies redirections to perform before the
     command is executed. */
@@ -176,7 +182,7 @@
  static void
  execute_subshell_builtin_or_function (WORD_LIST *words, REDIRECT *redirects,
  				      sh_builtin_func_t *builtin, SHELL_VAR *var,
-@@ -5825,6 +5879,11 @@
+@@ -5825,6 +5885,11 @@
        if (handler == SIG_IGN && signal_is_async_ignored (SIGINT) &&
  	  signal_is_trapped (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0)
  	set_signal_handler (SIGINT, SIG_IGN);

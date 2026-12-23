@@ -483,6 +483,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `fold` honors `--help` after flags such as `-s` and `-b`.
 - `paste` now prints help to stdout when `--help` follows other options.
 - `make 'a b'` makes the target `a b`; before, it took the first word for the target. So with `-o` and `-W`, and with a first target of that kind. An empty argument is no target.
+- Every command that a script starts in the background has its own name in `ps`, `pgrep -x`, `pidof` and `pkill`, such as `yes`, `gzip`, `ping` and `nc`; before, some showed as `bash`.
 
 ### Building and testing
 

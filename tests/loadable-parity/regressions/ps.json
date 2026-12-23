@@ -646,6 +646,26 @@
       "expected_status": 0,
       "stdout": "ps\nself-selected\n",
       "stderr": "empty"
+    },
+    {
+      "id": "names-in-the-background",
+      "kind": "parity",
+      "purpose": "A command that a script starts in the background has its own name for ps and pgrep.",
+      "requires": [
+        "ps",
+        "pgrep",
+        "yes",
+        "gzip",
+        "xz",
+        "zstd",
+        "bzip2",
+        "git",
+        "sleep"
+      ],
+      "script": "for c in yes \"gzip -c\" \"xz -c\" \"zstd -c\" \"bzip2 -c\" \"git hash-object --stdin\"; do\n  $c < /dev/zero > /dev/null 2>&1 & p=$!; n=0\n  while name=$(ps -p $p -o comm=); [[ $name != ${c%% *} && n -lt 40 ]]; do n=$((n + 1)); sleep 0.1; done\n  echo \"$c: $name $(pgrep -P $$ -x \"${c%% *}\" | grep -cx $p)\"; kill $p; wait $p 2> /dev/null || :\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
