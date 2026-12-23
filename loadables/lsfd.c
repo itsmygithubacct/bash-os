@@ -1550,7 +1550,7 @@ lf_name (const lf_file *f)
             const char *left = lf_fact_get (f->facts, LF_REMAINING), *every = lf_fact_get (f->facts, LF_INTERVAL);
             int runs = left && strcmp (left, "0.000000000");
             return DESCRIBE (K ("clockid", "remaining", "interval"), LF_CLOCKID, runs ? LF_REMAINING : LF_AINODECLASS,
-                             runs && every && strcmp (every, "0.000000000") ? LF_INTERVAL : LF_AINODECLASS);
+                             every && strcmp (every, "0.000000000") ? LF_INTERVAL : LF_AINODECLASS);
         }
         if (lf_fact_get (f->facts, LF_MAP_ID))
             return DESCRIBE (K ("id", "type", "name"), LF_MAP_ID, LF_MAP_TYPE, LF_BPF_NAME);
