@@ -125,7 +125,8 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
     if (fseeko (f, 0, SEEK_END) != 0) { clearerr (f); return 0; }
     off_t size = ftello (f);
     if (size < 0) { clearerr (f); return 0; }
-    if (size <= begin) return 1;
+    /* The end may be unknown, as in /proc. */
+    if (size <= begin) { if (fseeko (f, begin, SEEK_SET) != 0) clearerr (f); return 0; }
     char buf[8192];
     off_t pos = size;
     long long seen = 0;               /* delimiters found, from the end */
@@ -936,6 +937,28 @@ bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
     return bt_tail_lines (f, n_lines, delim);
 }
 
+/* The same for the input NAME, NULL for standard input, with a word when it
+   cannot be read to its end. */
+static int
+bt_process_named (const char *name, FILE *f, long long n_bytes, int from_start,
+                  long long start_count, long long n_lines, char delim)
+{
+    struct stat st;
+    int rc = 0;
+
+    errno = bt_read_error = 0;
+    if (fstat (fileno (f), &st) == 0 && S_ISDIR (st.st_mode))
+        bt_read_error = EISDIR;
+    else
+        rc = bt_process (f, n_bytes, from_start, start_count, n_lines, delim);
+    if (!bt_read_error)
+        return rc;
+    fflush (stdout);
+    fprintf (stderr, "tail: error reading %s: %s\n",
+             name ? bos_qaf (name) : "'standard input'", strerror (bt_read_error));
+    return -1;
+}
+
 static int
 bt_stdin_regular (FILE *f)
 {
@@ -1339,8 +1362,8 @@ operands:;
             return EXECUTION_FAILURE;
         }
         if (!initial_zero &&
-            bt_process (stdin_f, n_bytes, from_start, start_count,
-                        n_lines, delim) < 0)
+            bt_process_named (NULL, stdin_f, n_bytes, from_start, start_count,
+                              n_lines, delim) < 0)
             rc = EXECUTION_FAILURE;
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
@@ -1427,16 +1450,9 @@ operands:;
                 }
             }
             if (!initial_zero) {
-                errno = bt_read_error = 0;
-                if (bt_process (f, n_bytes, from_start, start_count,
-                                n_lines, delim) < 0)
+                if (bt_process_named (is_stdin ? NULL : p->word->word, f, n_bytes,
+                                      from_start, start_count, n_lines, delim) < 0)
                     rc = EXECUTION_FAILURE;
-                if (bt_read_error) {
-                    fflush (stdout);
-                    fprintf (stderr, "tail: error reading %s: %s\n",
-                             is_stdin ? "'standard input'" : bos_qaf (p->word->word), strerror (bt_read_error));
-                    rc = EXECUTION_FAILURE;
-                }
             }
             /* A pipe or FIFO on "-" is not followed. A regular file is. */
             if (is_stdin && follow && bt_stdin_regular (f)) {

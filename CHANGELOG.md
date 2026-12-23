@@ -38,6 +38,21 @@ All notable changes to bash-os are recorded here. Versions follow
 - `timeout`, `env --ignore-signal` and its sisters, `pkill`, `skill`, `setpriv --pdeathsig` and `unshare --kill-child` take the names of
   signals that Debian's programs take: `BUS`, `XCPU`, `IO`, `CLD` and all others, and `RTMIN+N` (`RTMAX-N` where Debian has it). `timeout -v`
   names them all, `env` accepts more than 32 signals and says when one cannot be changed.
+- `sshd` serves all that one connection carries at the same time: up to ten commands, shells and subsystems (as with
+  OpenSSH's `MaxSessions 10`) and the forwarded connections. Before, a second command waited for the end of the first, and
+  often both stood still for good, for example with a `ControlMaster`. A command or a forward that is not read, or does not
+  read, no longer holds up the others, and neither does a forward to a host that does not answer.
+- `sshd`: a command with agent forwarding (`ssh -A`) gets its input as it comes, and a session with a terminal has the agent
+  too.
+- `ssh exec`, on a handle or through a `ssh master`, gives the output and the status of a command that ends without reading all of its input (`-i FILE`).
+  Before, it reported a failure and dropped both, and through a master it could end the shell itself. A command that writes much while it reads much, such
+  as `cat` on a large file, no longer waits forever. An input file that is missing is reported before the command starts.
+- A `ssh master` no longer makes its clients wait for each other: not for one whose command has closed its output and stays, not for one that
+  does not read what it gets, and not for a server that takes long to open a channel. `ssh exec` with a command that closes its output and
+  reads on, as in `exec cat > FILE 2>&1`, sends all of the input and comes to an end, also through a master.
+- `tail` reports an input that cannot be read in every form: from standard input without an operand, and for files whose size is not known. It ended with 0 and said nothing.
+- `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
+- Stopping `sshd` as a service leaves the logins that are open alone, as with OpenSSH. `sv restart sshd` typed over `ssh` ended itself in the middle, and the server stayed down.
 
 ## 0.1.8 — 2026-12-23
 

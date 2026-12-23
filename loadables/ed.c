@@ -784,10 +784,11 @@ ed_read_file (ed_state *e, const char *name, long n, int *missing)
     if (ed_slurp (fd, &data) < 0) {
         if (!e->quiet) fprintf (stderr, "%s: %s\n", name, strerror (errno));
         rc = ed_fail (e, "Cannot read input file");
+        /* The whole lines before the error stay in the buffer. */
+        while (data.len && data.s[data.len - 1] != '\n') data.len--;
     }
     close (fd);
     if (pid > 0) ed_reap (pid, &cw);
-    if (rc) { free (data.s); return rc; }
 
     long bytes = (long) data.len, count = 0, cap = 0;
     ed_line **v = NULL;
@@ -816,8 +817,8 @@ ed_read_file (ed_state *e, const char *name, long n, int *missing)
         e->cur = n + count;
     }
     free (v);
-    if (!e->silent) printf ("%ld\n", bytes);
-    return ED_OK;
+    if (!rc && !e->silent) printf ("%ld\n", bytes);
+    return rc;
 }
 
 static int
