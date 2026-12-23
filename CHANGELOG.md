@@ -204,6 +204,9 @@ All notable changes to bash-os are recorded here. Versions follow
   behind the host or a `#part`, removes `.` and `..` from the path, and names the fault of a URL it refuses.
 - `curl` uses the variables `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`, refuses options that do not go
   together, follows redirects with the method curl uses, and gives curl's messages and exit statuses.
+- `curl --interface` never leaves by another interface when the one named has no address that fits. Logins that a server
+  refuses again and again count with the redirects, 50 at most without `--max-redirs`. `--resolve` tries all addresses of
+  an entry, and `--noproxy` takes networks such as `10.0.0.0/8`.
 - `prlimit` without a process, and `ionice`, `chrt` and `renice` with process 0, change only their own short life and no longer the shell. `prlimit --pid $$` still changes the shell.
 - `chrt --sched-runtime` works with `--other` and `--batch`.
 

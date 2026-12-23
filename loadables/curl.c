@@ -91,7 +91,8 @@
 #define BCURL_READ_CHUNK      32768
 #define BCURL_HEADER_MAX      16384
 #define BCURL_HDRBUF_MAX       8192
-#define BCURL_MAX_REDIRECTS       20   /* RFC 9110 §15.4 minimum recommendation; user override via --max-redirs */
+#define BCURL_MAX_REDIRECTS       50   /* as in curl; logins the server refuses count too */
+#define BCURL_MAX_HEADERS       5000   /* in all responses of a transfer together, as in curl */
 #define BCURL_CONNECT_TIMEOUT 300000             /* ms, as in curl */
 #define BCURL_HEADER_SLOTS      128
 #define BC_MAX_ADDRESSES         64   /* --resolve and --connect-to entries */
@@ -1615,8 +1616,13 @@ bc_wait (int fd, short events, long limit)
     }
 }
 
+/* What bc_bind returns, besides 0 and -1 (an error it reported), when the
+   next address may still do: the interface has no address of this family, the
+   address to bind to is of the other, or bind failed (errno has why). */
+enum { BC_BIND_NO_ADDRESS = -2, BC_BIND_OTHER_FAMILY = -3, BC_BIND_FAILED = -4 };
+
 /* --interface and --local-port: what the socket is bound to before it
-   connects. Returns -1 after error 45. */
+   connects. Returns -1 after an error for every address. */
 static int
 bc_bind (int fd, int family, const bc_opts *o)
 {
@@ -1625,14 +1631,16 @@ bc_bind (int fd, int family, const bc_opts *o)
   socklen_t sl = family == AF_INET6 ? sizeof (struct sockaddr_in6) : sizeof (struct sockaddr_in);
   int must_be = 0;                      /* 1 an interface, 2 an address */
   memset (&ss, 0, sizeof ss);
-  ss.ss_family = (sa_family_t) family;
   if (name && !strncmp (name, "if!", 3)) { must_be = 1; name += 3; }
   else if (name && !strncmp (name, "host!", 5)) { must_be = 2; name += 5; }
   if (name && *name && must_be != 2 && if_nametoindex (name))
     {
-      if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, name, (socklen_t) strlen (name) + 1) < 0)
+      if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, name, (socklen_t) strlen (name) + 1) == 0)
+        ss.ss_family = (sa_family_t) family;
+      else
         {
-          /* Without that right its address decides. */
+          /* Without that right its address decides. With none of this
+             family, a socket bound to nothing would take another route. */
           struct ifaddrs *all, *a;
           if (getifaddrs (&all) == 0)
             {
@@ -1641,6 +1649,7 @@ bc_bind (int fd, int family, const bc_opts *o)
                   { memcpy (&ss, a->ifa_addr, sl); break; }
               freeifaddrs (all);
             }
+          if (ss.ss_family != family) return BC_BIND_NO_ADDRESS;
         }
     }
   else if (name && *name)
@@ -1651,7 +1660,12 @@ bc_bind (int fd, int family, const bc_opts *o)
       hints.ai_socktype = SOCK_STREAM;
       if (must_be == 1 || getaddrinfo (name, NULL, &hints, &ai) != 0)
         {
-          bc_curl_error (45, "Couldn't bind to '%s' with errno %d: %s", name, ENODEV, strerror (ENODEV));
+          /* A name or an address of the other family only. */
+          hints.ai_family = AF_UNSPEC;
+          if (must_be != 1 && getaddrinfo (name, NULL, &hints, &ai) == 0)
+            { freeaddrinfo (ai); return BC_BIND_OTHER_FAMILY; }
+          bc_curl_error (45, "Couldn't bind to %s'%s' with errno %d: %s", must_be == 1 ? "interface " : "", name,
+                         ENODEV, strerror (ENODEV));
           bc_errcode = 45;
           return -1;
         }
@@ -1660,6 +1674,8 @@ bc_bind (int fd, int family, const bc_opts *o)
     }
   else if (!o->port_from)
     return 0;
+  else
+    ss.ss_family = (sa_family_t) family;
   for (int port = o->port_from; ; port++)
     {
       if (family == AF_INET6) ((struct sockaddr_in6 *) &ss)->sin6_port = htons ((uint16_t) port);
@@ -1667,10 +1683,7 @@ bc_bind (int fd, int family, const bc_opts *o)
       if (bind (fd, (struct sockaddr *) &ss, sl) == 0) return 0;
       if (errno != EADDRINUSE || port >= o->port_to) break;
     }
-  int err = errno;
-  bc_curl_error (45, "bind failed with errno %d: %s", err, strerror (err));
-  bc_errcode = 45;
-  return -1;
+  return BC_BIND_FAILED;
 }
 
 /* --connect-to HOST:PORT:HOST2:PORT2: an empty part matches or keeps
@@ -1716,6 +1729,8 @@ static int
 bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
 {
   struct addrinfo hints, *ai = NULL, *p;
+  struct addrinfo *given[BC_MAX_ADDRESSES];     /* of --resolve, IPv6 first */
+  int ngiven = 0;
   memset (&hints, 0, sizeof hints);
   hints.ai_family = bc_family;
   hints.ai_socktype = SOCK_STREAM;
@@ -1731,12 +1746,19 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
       if ((hl == 1 && e[0] == '*') || (hl == strlen (host) && !strncasecmp (e, host, hl)))
         if (pl == strlen (port) && !strncmp (c1 + 1, port, pl))
           {
-            const char *a = c2 + 1;
-            size_t al = strcspn (a, ",");
-            if (al && a[0] == '[' && a[al - 1] == ']') { a++; al -= 2; }
-            snprintf (forced, sizeof forced, "%.*s", (int) al, a);
-            lookup = forced;
             hints.ai_flags |= AI_NUMERICHOST;
+            for (int six = 1; six >= 0; six--)
+              for (const char *a = c2 + 1; *a; )
+                {
+                  size_t al = strcspn (a, ","), skip = al + (a[al] == ',');
+                  int brackets = al > 1 && a[0] == '[' && a[al - 1] == ']';
+                  snprintf (forced, sizeof forced, "%.*s", (int) al - 2 * brackets, a + brackets);
+                  a += skip;
+                  if (!!strchr (forced, ':') == six && ngiven < BC_MAX_ADDRESSES
+                      && getaddrinfo (forced, port, &hints, &given[ngiven]) == 0)
+                    ngiven++;
+                }
+            lookup = forced;
             break;
           }
     }
@@ -1745,8 +1767,8 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
    * QEMU slirp the built-in DNS forwarder is intermittently flaky on some names,
    * which would otherwise fail a plain-HTTP fetch on the first hiccup. Permanent
    * errors (EAI_NONAME, ...) still fail at once. */
-  int rc;
-  for (int attempt = 0; ; attempt++)
+  int rc = 0;
+  for (int attempt = 0; !ngiven; attempt++)
     {
       ai = NULL;
       rc = getaddrinfo (lookup, port, &hints, &ai);
@@ -1765,7 +1787,8 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
   int timed_out = 0;
   long limit = o->connect_time > 0 ? o->connect_time : BCURL_CONNECT_TIMEOUT;
   if (o->max_time > 0 && o->max_time < limit) limit = o->max_time;
-  for (p = ai; p; p = p->ai_next)
+  int n = 0, tried = 0, no_address = 0, bind_errno = 0;
+  for (p = ngiven ? given[0] : ai; p; p = p->ai_next ? p->ai_next : ++n < ngiven ? given[n] : NULL)
     {
       fd = socket (p->ai_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
       if (fd < 0) continue;
@@ -1780,8 +1803,17 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
           int prio = o->vlan - 1;
           setsockopt (fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof prio);
         }
-      if ((o->interface || o->port_from) && bc_bind (fd, p->ai_family, o) < 0)
-        { close (fd); freeaddrinfo (ai); return -1; }
+      int bound = o->interface || o->port_from ? bc_bind (fd, p->ai_family, o) : 0;
+      if (bound < 0)
+        {
+          if (bound == BC_BIND_FAILED) bind_errno = errno;
+          close (fd);
+          fd = -1;
+          if (bound == -1) { tried = -1; break; }
+          no_address |= bound == BC_BIND_NO_ADDRESS;
+          continue;
+        }
+      tried = 1;
       int flags = fcntl (fd, F_GETFL, 0);
       fcntl (fd, F_SETFL, flags | O_NONBLOCK);
       rc = connect (fd, p->ai_addr, p->ai_addrlen);
@@ -1797,7 +1829,9 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
       fcntl (fd, F_SETFL, flags);
       break;
     }
-  freeaddrinfo (ai);
+  if (ai) freeaddrinfo (ai);
+  while (ngiven > 0) freeaddrinfo (given[--ngiven]);
+  if (tried < 0) return -1;                     /* bc_bind has said why */
   if (fd >= 0)
     {
       struct sockaddr_storage ss;
@@ -1813,11 +1847,15 @@ bc_connect_tcp (const bc_opts *o, const char *host, const char *port)
     }
   if (fd < 0)
     {
-      if (timed_out) bc_curl_error (28, "Connection timed out after %ld milliseconds", bc_elapsed ());
+      if (!tried && bind_errno)
+        bc_curl_error (45, "bind failed with errno %d: %s", bind_errno, strerror (bind_errno));
+      else if (!tried && no_address)
+        bc_curl_error (45, "Couldn't bind to '%s': it has no address for a connection to %s", o->interface, host);
+      else if (timed_out) bc_curl_error (28, "Connection timed out after %ld milliseconds", bc_elapsed ());
       else
         bc_curl_error (7, "Failed to connect to %s port %s after %ld ms: Could not connect to server",
                        host, port, bc_elapsed ());
-      bc_errcode = timed_out ? 28 : 7;    /* CURLE_OPERATION_TIMEDOUT / CURLE_COULDNT_CONNECT */
+      bc_errcode = !tried && (bind_errno || no_address) ? 45 : timed_out ? 28 : 7;
     }
   return fd;
 }
@@ -4109,21 +4147,49 @@ bc_proto_allowed (const char *list, const char *scheme)
   return on;
 }
 
-/* --noproxy LIST: "*" or host names (a leading dot optional) that match the
-   host or one of its parent domains. */
+/* Whether the IPv4 address HOST is WANT, or in the network WANT/BITS. As in
+   curl, 0 or no number for BITS is no network. */
+static int
+bc_in_network (const char *host, char *want)
+{
+  struct in_addr a, b;
+  char *slash = strchr (want, '/');
+  int bits = slash ? atoi (slash + 1) : 0;
+  if (slash) *slash = '\0';
+  if (bits < 0 || bits > 32 || inet_pton (AF_INET, host, &a) != 1 || inet_pton (AF_INET, want, &b) != 1) return 0;
+  return (ntohl (a.s_addr ^ b.s_addr) >> (bits ? 32 - bits : 0)) == 0;
+}
+
+/* Whether LIST, of no_proxy or --noproxy, names HOST: "*", names that stand
+   for their subdomains too, addresses, and networks of IPv4. */
 static int
 bc_noproxy_match (const char *list, const char *host)
 {
-  char buf[1024];
-  snprintf (buf, sizeof buf, "%s", list);
+  struct in_addr ip;
+  int numeric = inet_pton (AF_INET, host, &ip) == 1;
   size_t hl = strlen (host);
-  for (char *save = NULL, *t = strtok_r (buf, ", ", &save); t; t = strtok_r (NULL, ", ", &save))
+  if (hl && host[hl - 1] == '.') hl--;
+  if (!strcmp (list, "*")) return 1;
+  /* Commas part the entries; text after a blank ends the list. */
+  for (const char *p = list, *next; *(p += strspn (p, ", \t")); p = next)
     {
-      if (!strcmp (t, "*")) return 1;
-      if (*t == '.') t++;
-      size_t tl = strlen (t);
-      if (tl == hl && !strcasecmp (t, host)) return 1;
-      if (tl < hl && host[hl - tl - 1] == '.' && !strcasecmp (host + hl - tl, t)) return 1;
+      char t[256];
+      size_t tl = strcspn (p, ", \t");
+      next = p + tl + strspn (p + tl, " \t");
+      if (*next != ',') next += strlen (next);
+      if (tl >= sizeof t) continue;
+      memcpy (t, p, tl);
+      t[tl] = '\0';
+      if (numeric)
+        {
+          if (bc_in_network (host, t)) return 1;
+          continue;
+        }
+      const char *name = t + (*t == '.');
+      tl = strlen (name);
+      if (tl && name[tl - 1] == '.') tl--;
+      if (tl && tl <= hl && !strncasecmp (host + hl - tl, name, tl) && (tl == hl || host[hl - tl - 1] == '.'))
+        return 1;
     }
   return 0;
 }
@@ -6420,6 +6486,17 @@ bc_etag_header (bc_opts *o)
   return bc_keep (line) ? bc_add_header_opt (o, line) : EXECUTION_FAILURE;
 }
 
+/* The transfer ends with CODE at a response that would lead to another
+   request: only -w is still written. */
+static int
+bc_give_up (const bc_opts *o, bc_response *r, int code)
+{
+  if (!bc_wo.exitcode) bc_wo.exitcode = code;
+  bc_emit_write_out (o, r);
+  bc_response_free (r);
+  return code;
+}
+
 /* Run the transfer that bc_sel.run stands for. */
 static int
 bc_run (bc_opts *o, WORD_LIST *list)
@@ -6561,7 +6638,7 @@ bc_run (bc_opts *o, WORD_LIST *list)
                          && access (o->cookie_input, R_OK) == 0;
 
   bc_response r;
-  int redirects = 0;
+  int redirects = 0, headers = 0;
   int retried = 0;
   long backoff = 1;
   for (;;)
@@ -6645,20 +6722,35 @@ bc_run (bc_opts *o, WORD_LIST *list)
       if (again || (o->follow && r.status >= 300 && r.status < 400
                     && (r.location[0] || r.location_too_long || r.location_bad)))
         {
-          /* --max-redirs 0 follows no redirect, as curl's does (x6-108). */
+          /* --max-redirs 0 follows no redirect, as curl's does (x6-108); a
+             further round of a login counts as well. */
           int rcap = !o->max_redirs_set ? BCURL_MAX_REDIRECTS
                      : o->max_redirs < 0 ? INT_MAX : o->max_redirs;
-          if (!again && ++redirects > rcap)
+          if (o->head || o->include)
+            {
+              int was_head = o->head;
+              o->head = 1;
+              int erc = bc_emit (o, &start_url, &r);
+              o->head = was_head;
+              if (erc < 0)
+                { bc_response_free (&r); return 23; }
+              o->head_hops++;
+            }
+          for (const char *h = r.headers; h && (h = strstr (h, "\r\n")); h += 2) headers++;
+          headers--;                            /* not the status line */
+          if (headers > BCURL_MAX_HEADERS)
+            { bc_curl_error (100, "Too many response headers, %d is max", BCURL_MAX_HEADERS);
+              return bc_give_up (o, &r, 100); }
+          if (redirects >= rcap)
             { bc_curl_error (47, "Maximum (%d) redirects followed", rcap);
-              bc_response_free (&r);
-              return 47; /* CURLE_TOO_MANY_REDIRECTS */ }
+              return bc_give_up (o, &r, 47); /* CURLE_TOO_MANY_REDIRECTS */ }
+          redirects++;
           if (!again && r.location_too_long)
             { bc_error ("redirect target is longer than %d bytes", BCURL_URL_MAX - 1);
-              bc_response_free (&r); return EXECUTION_FAILURE; }
+              return bc_give_up (o, &r, EXECUTION_FAILURE); }
           if (!again && r.location_bad)
             { bc_curl_error (3, "The redirect target URL could not be parsed: Malformed input to a URL function");
-              bc_response_free (&r);
-              return 3; /* CURLE_URL_MALFORMAT */ }
+              return bc_give_up (o, &r, 3); /* CURLE_URL_MALFORMAT */ }
           if (!again)
             {
               char next[BCURL_URL_MAX];
@@ -6672,27 +6764,16 @@ bc_run (bc_opts *o, WORD_LIST *list)
                 }
               if (bc_resolve_redirect (cur_url, r.location, next, sizeof next) < 0
                   || bc_url_normalize (next, NULL, o->path_as_is, cur_url) < 0)
-                { bc_response_free (&r); return 3; }
+                return bc_give_up (o, &r, 3);
               snprintf (scheme, sizeof scheme, "%.*s", (int) strcspn (cur_url, ":"), cur_url);
               if (!bc_proto_allowed (o->proto_redir ? o->proto_redir : "=http,https,ftp,ftps", scheme)
                   || (o->proto && !bc_proto_allowed (o->proto, scheme)))
                 {
                   bc_curl_error (1, "Protocol \"%s\" disabled (in redirect)", scheme);
-                  bc_response_free (&r);
-                  return 1;
+                  return bc_give_up (o, &r, 1);
                 }
             }
           bc_wo.redirects++;
-          if (o->head || o->include)
-            {
-              int was_head = o->head;
-              o->head = 1;
-              int erc = bc_emit (o, &start_url, &r);
-              o->head = was_head;
-              if (erc < 0)
-                { bc_response_free (&r); return 23; }
-              o->head_hops++;
-            }
           /* RFC 9110 15.4: 303 is retrieved with GET, and curl also turns a
            * POST into GET on 301/302. 307/308 and an explicit -X keep the
            * method and content. */
