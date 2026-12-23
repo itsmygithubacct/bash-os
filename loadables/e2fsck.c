@@ -1139,6 +1139,54 @@ ck_value_fits (const unsigned char *entry, uint32_t number, const unsigned char 
     return xf_g32 (value + 16) == number && xf_g32 (value + 100) == xf_g32 (owner + 100) ? 2 : 0;
 }
 
+/* Whether INODE holds the value of an attribute, whatever its mode says: it has the hash of its contents. */
+static int
+ck_value_whole (const unsigned char *inode)
+{
+    uint64_t size = xg_length (inode);
+    unsigned char *copy, *b;
+    uint32_t crc = ck_fs.seed;
+    int good = xf_g32 (inode + 32) & 0x200000 && xf_g16 (inode + 26) == 1 && xf_g32 (inode + 104) == 0 && size && size <= 65536;
+
+    if (!good)
+        return 0;
+    copy = xf_alloc (ck_fs.inode_size);
+    b = xf_alloc (ck_fs.bs);
+    memcpy (copy, inode, ck_fs.inode_size);
+    xf_p16 (copy, 0100600);
+    for (uint64_t i = 0; good && i * ck_fs.bs < size; i++)
+    {
+        uint64_t at = xf_file_block (&ck_fs, copy, i), part = size - i * ck_fs.bs;
+
+        good = at && ck_place (at) && xf_read (&ck_fs, at, b) == 0;
+        if (good)
+            crc = xf_crc (crc, b, part < ck_fs.bs ? (size_t) part : ck_fs.bs);
+    }
+    good = good && crc == xf_g32 (inode + 8);
+    free (copy);
+    free (b);
+    return good;
+}
+
+/* VALUE is inode AT, a sound value but for its mode. 1: it is put right. */
+static int
+ck_value_mode (uint32_t at, unsigned char *value)
+{
+    if (!ck_ask (0, &ck_fix, "Extended attribute inode %u is not a regular file.  ", at))
+        return 0;
+    xf_p16 (value, 0100000 | (xf_g16 (value) & 0777));
+    return 1;
+}
+
+/* Write inode AT of a value, also where pass 1 has read it already. */
+static void
+ck_put_value (uint32_t at, unsigned char *value)
+{
+    ck_put (at, value);
+    if (at >= ck_table_first && at - ck_table_first < ck_table_n)
+        memcpy (ck_table + (size_t) (at - ck_table_first) * ck_fs.inode_size, value, ck_fs.inode_size);
+}
+
 /* The value of ENTRY is in an inode of its own. 1: the attributes are to go. */
 static int
 ck_value (uint32_t number, const unsigned char *owner, const unsigned char *entry, uint64_t *clusters)
@@ -1156,6 +1204,8 @@ ck_value (uint32_t number, const unsigned char *owner, const unsigned char *entr
     }
     flags = xf_g32 (value + 32);
     fits = ck_value_fits (entry, number, owner, value);
+    if ((xf_g16 (value) & 0170000) != 0100000 && fits == 1 && ck_value_whole (value) && ck_value_mode (at, value))
+        ck_put_value (at, value);
     /* What holds a value but is damaged itself is not given up without a question. */
     if (xf_g16 (value + 26) == 0 || (xf_g16 (value) & 0170000) != 0100000 || (!(flags & 0x200000) && !fits))
         drop = ck_ask (flags & 0x200000 ? 0 : CK_PREEN, &ck_clear, "Inode %u has illegal extended attribute value inode %u.\n", number, at);
@@ -1168,9 +1218,7 @@ ck_value (uint32_t number, const unsigned char *owner, const unsigned char *entr
         if (!(flags & 0x200000))
         {
             xf_p32 (value + 32, flags | 0x200000);
-            ck_put (at, value);
-            if (at >= ck_table_first && at - ck_table_first < ck_table_n)
-                memcpy (ck_table + (size_t) (at - ck_table_first) * ck_fs.inode_size, value, ck_fs.inode_size);
+            ck_put_value (at, value);
         }
         if (fits == 1)
             *clusters += (xf_g32 (entry + 8) + cluster - 1) / cluster;
@@ -1200,14 +1248,14 @@ ck_uses_in (const unsigned char *area, size_t size)
 /* Read all inodes in use again and count the attributes that lie in others: some that were
    seen before are gone by now. */
 static void
-ck_count_uses (void)
+ck_count_uses (int early)
 {
     struct xf *x = &ck_fs;
     size_t chunk = 1024;
     struct xw_bits seen;
     unsigned char *table, *b;
 
-    if (!ck_with_values)
+    if (!ck_with_values && !early)
         return;
     free (ck_uses);
     ck_uses = calloc ((size_t) x->inodes + 1, sizeof *ck_uses);
@@ -1229,7 +1277,8 @@ ck_count_uses (void)
                 uint32_t extra = x->inode_size > 128 ? xf_g16 (inode + 128) : 0;
                 uint64_t file = xf_g32 (inode + 104) | (x->incompat & FI_64BIT ? (uint64_t) xf_g16 (inode + 118) << 32 : 0);
 
-                if (!ck_get (ck_inodes, g * x->group_inodes + i + k + 1))
+                if (early ? xf_g16 (inode) == 0 || (!xf_bit (xw_inode_map (&ck_w, g), i + k) && (xf_g16 (inode + 26) == 0 || xf_g32 (inode + 20)))
+                    : !ck_get (ck_inodes, g * x->group_inodes + i + k + 1))
                     continue;
                 if (extra && extra % 4 == 0 && 128 + extra + 8 <= x->inode_size && xf_g32 (inode + 128 + extra) == 0xEA020000)
                     ck_uses_in (inode + 132 + extra, x->inode_size - 132 - extra);
@@ -1248,11 +1297,12 @@ ck_count_uses (void)
 
 /* The attributes in AREA, SIZE bytes; those of BLOCK, or in inode NUMBER itself when that is 0.
    The first is at FIRST, the offsets count from AREA. VALUES gets the clusters of those that lie
-   in inodes of their own. 1: they are to go. */
+   in inodes of their own. 1: they are to go. When only the inode of a value is damaged, just that
+   attribute is taken out of AREA, and CUT set. */
 static int
-ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, const unsigned char *area, size_t size, size_t first, uint64_t *values)
+ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, unsigned char *area, size_t size, size_t first, uint64_t *values, int *cut)
 {
-    unsigned char *taken = xf_alloc (size);
+    unsigned char *taken = xf_alloc (size), *out = xf_alloc (size / 8 + 1);
     size_t at = first, left = size - first;
     int drop = 0;
 
@@ -1288,7 +1338,8 @@ ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, cons
                 ck_fs.incompat |= FI_EA_INODE;
                 xf_p32 (ck_fs.sb + SB_INCOMPAT, ck_fs.incompat);
             }
-            drop = ck_value (number, owner, entry, values);
+            if (ck_value (number, owner, entry, values))
+                out[at >> 3] |= (unsigned char) (1u << (at & 7));
         }
         else
         {
@@ -1322,6 +1373,27 @@ ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, cons
         drop = CK_EA_BAD ("allocation collision");
 #undef CK_EA_BAD
 done:
+    for (size_t from = first, to = first; !drop && from < size;)
+    {   /* the values that lie in AREA stay where they are */
+        size_t own = size - from >= 4 && xf_g32 (area + from) ? (16 + (size_t) area[from] + 3) & ~(size_t) 3 : 0;
+
+        if (own == 0)
+        {
+            drop = to == first && from > first;
+            if (from > to)
+                memset (area + to, 0, from - to);
+            break;
+        }
+        if (xf_bit (out, (uint32_t) from))
+            *cut = 1;
+        else
+        {
+            memmove (area + to, area + from, own);
+            to += own;
+        }
+        from += own;
+    }
+    free (out);
     free (taken);
     return drop;
 }
@@ -1373,7 +1445,7 @@ ck_blocks (struct ck_map *m)
     {
         unsigned char *b = xf_alloc (ck_fs.bs);
         struct ck_ea *a = ck_get (ck_used, ck_cluster (file)) ? ck_find_ea (file) : NULL, *more;
-        int good = 1, drop = 0;
+        int good = 1, drop = 0, cut = 0;
         uint64_t values = 0;
 
         if (a)
@@ -1389,7 +1461,14 @@ ck_blocks (struct ck_map *m)
             good = 0;
         }
         else
-            drop = ck_attributes (m->number, inode, file, b, ck_fs.bs, 32, &values);
+            drop = ck_attributes (m->number, inode, file, b, ck_fs.bs, 32, &values, &cut);
+        if (cut && !drop)
+        {
+            xf_p32 (b + 12, 0);         /* the hash of all of them: none, so the kernel shares it with nobody else */
+            if (ck_fs.ro_compat & FR_CSUM)
+                xf_p32 (b + 16, ck_ea_sum (file, b));
+            xw_block (&ck_w, file, b);
+        }
         if (!a && good && !drop && ck_fs.ro_compat & FR_CSUM && xf_g32 (b + 8) == 1 && xf_g32 (b + 16) != ck_ea_sum (file, b)
             && ck_ask (0, &ck_fix, "Inode %u extended attribute block %llu passes checks, but checksum does not match block.  ", m->number, (unsigned long long) file))
         {
@@ -1701,6 +1780,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     int special;
     struct ck_map m = { .number = number, .inode = inode };
     uint32_t own = ck_own, links = xf_g16 (inode + 26), mode, flags, extra;
+    int cut = 0;
     int keep = 0, whole = xf_inode_whole (&ck_fs, number, inode), asked = ck_changed + ck_invalid, reserved = number < own && number != 2,
         hidden = reserved || (ck_fs.compat & FC_ORPHAN_FILE && number == xf_g32 (ck_fs.sb + SB_ORPHAN_FILE))
                  || (ck_fs.ro_compat & FR_PROJECT && number == xf_g32 (ck_fs.sb + SB_PROJECT_QUOTA));
@@ -1794,6 +1874,11 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             xf_p32 (inode + 32, flags);
             m.changed = 1;
         }
+    }
+    if (flags & 0x200000 && mode != 0100000 && ck_value_whole (inode) && ck_value_mode (number, inode))
+    {
+        mode = 0100000;
+        m.changed = 1;
     }
     if (flags & 0x200000 && mode != 0100000
         && ck_ask (0, &ck_clear_flag, "Inode %u has the ea_inode flag set but is not a regular file.  ", number))
@@ -1912,7 +1997,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             }
         }
         else if (extra && extra <= ck_fs.inode_size - 128 - 8 && xf_g32 (inode + 128 + extra) == 0xEA020000
-                 && ck_attributes (number, inode, 0, inode + 128 + extra + 4, ck_fs.inode_size - 128 - extra - 4, 0, &m.values))
+                 && ck_attributes (number, inode, 0, inode + 128 + extra + 4, ck_fs.inode_size - 128 - extra - 4, 0, &m.values, &cut))
         {
             if (xf_g32 (inode + 32) & 0x10000000)
             {   /* a part of the contents of the file is among them */
@@ -1923,6 +2008,8 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             m.values = 0;
             m.changed = 1;
         }
+        else if (cut)
+            m.changed = 1;
     }
     if (flags & 0x80000 && !(ck_fs.incompat & FI_EXTENTS) && xf_g16 (inode + 40) != 0xF30A
         && ck_ask (0, &ck_clear, "Inode %u has EXTENTS_FL flag set on filesystem without extents support.\n", number))
@@ -2837,6 +2924,9 @@ ck_value_less (uint32_t number)
     {
         uint64_t count = ck_uses_said (value) - 1;
 
+        if (ck_uses && ck_uses[number])
+            ck_uses[number]--;
+
         xf_p32 (value + 12, (uint32_t) (count >> 32));
         xf_p32 (value + 36, (uint32_t) count);
         if (count)
@@ -2996,8 +3086,25 @@ ck_orphan_stays (uint32_t number, const unsigned char *inode)
             same += xf_g32 (entries[k] + 4) == at;
         good = at != number && ck_orphan_good (at, value) && xf_inode_whole (&ck_fs, at, value) && xf_g32 (value + 32) & 0x200000
                && (xf_g16 (value) & 0170000) == 0100000 && xf_g16 (value + 26) == 1 && xf_g32 (value + 104) == 0
-               && ck_uses_said (value) >= same && ck_value_fits (entries[i], number, inode, value) == 1
+               && ck_value_fits (entries[i], number, inode, value) == 1
                && xg_mapped (&ck_fs, value) && xg_walk (&ck_fs, value, xg_nothing, NULL) == 0;
+        if (!good)
+            break;
+        /* With a count that is too low the value would go although others have it. */
+        if (ck_uses == NULL)
+            ck_count_uses (1);
+        if (ck_uses_said (value) < ck_uses[at])
+        {
+            good = ck_ask (CK_PREEN, &ck_fix, "Extended attribute inode %u ref count is %llu, should be %u. ", at, (unsigned long long) ck_uses_said (value), ck_uses[at]);
+            if (good)
+            {
+                xf_p32 (value + 12, 0);
+                xf_p32 (value + 36, ck_uses[at]);
+                ck_put (at, value);
+            }
+            ck_force = 1;
+        }
+        good = good && ck_uses_said (value) >= same;
     }
     free (entries);
     free (value);
@@ -3234,6 +3341,8 @@ ck_orphans (void)
         free (b);
     }
     free (inode);
+    free (ck_uses);                     /* it is counted again after pass 1 */
+    ck_uses = NULL;
 }
 
 /* ---- the inode with the room for more descriptors ---- */
@@ -6437,10 +6546,10 @@ ck_main (int argc, char **argv)
     ck_resize_inode ();
     memcpy (ck_used, ck_meta, clusters);
     ck_pass_1 ();
-    ck_count_uses ();
+    ck_count_uses (0);
     ck_pass_2 ();
     ck_pass_3 ();
-    ck_count_uses ();
+    ck_count_uses (0);
     ck_pass_4 ();
     ck_pass_5 ();
     ck_orphan_file ();
