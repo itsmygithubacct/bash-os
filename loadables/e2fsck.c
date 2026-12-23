@@ -2969,20 +2969,26 @@ ck_tree_add (struct xw_runs *r, uint32_t logical, uint64_t at, uint32_t count, i
 static int
 ck_split_extent (struct xw_runs *r, uint32_t logical, uint64_t at, uint32_t count, int unwritten)
 {
-    while (count)
-    {
-        int shared = ck_is_shared (at, 1);
-        uint32_t n = 1, piece;
+    /* A length that found no room is not tried again: with the free blocks in single
+       pieces the search for it would go through the whole filesystem each time. */
+    static uint32_t most;
+    uint32_t n = 0, piece;
+    int shared = 0;
 
-        while (n < count && ck_is_shared (at + n, 1) == shared)
-            n++;
+    if (r->n == 0)
+        most = UINT32_MAX;
+    for (; count; n -= piece)
+    {
+        if (n == 0)
+            for (shared = ck_is_shared (at, 1), n = 1; n < count && ck_is_shared (at + n, 1) == shared; n++)
+                ;
         if (!shared)
             ck_tree_add (r, logical, at, piece = n, unwritten);
         else
         {
             uint64_t to = 0;
 
-            for (piece = n; piece && (to = ck_copy_run (at, piece)) == 0; piece /= 2)
+            for (piece = n < most ? n : most; piece && (to = ck_copy_run (at, piece)) == 0; most = piece /= 2)
                 ;
             if (to == 0)
                 return -1;
