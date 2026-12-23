@@ -33,6 +33,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`rsync --remove-source-files` deleted a file that was its own destination**, with status 0 and no message: after `rsync -a --remove-source-files s/ s/`, or with a destination that is a link to the source or has hard links to its files. It keeps such a file now, says so and ends with 23, as Debian's does. Unlike Debian's it also keeps a symbolic link there.
+- `rsync --delay-updates` puts a file in its place before it removes the source and before it makes hard links to it. With `-H`, a file could be missing in the destination, with an error.
+- **`iconv -o FILE` shortened a file that was also its input** when the conversion broke off, at a wrong byte for example. The file stays as it was, as with Debian's.
 - `gzip` starts where standard input stands. After something else had read the first lines of a file, `gzip -d`, `-t` and `-l` said `not in gzip format`.
 - `vmstat -d` lists disks without their partitions, `-D` counts both and names its totals as procps does; `-w` and `-t` work with `-d`.
 - `wc` quotes a file name that has a newline in it, so that each file stays on one line. `shred -v` quotes names as its other messages do.

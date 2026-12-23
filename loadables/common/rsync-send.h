@@ -307,11 +307,18 @@ rs_send_content (rs_window *w, const rs_sums *s, unsigned char *sum, rs_job *j)
 
 /* ----- the sender's loop ----- */
 
+/* Entry NDX has arrived. PLACE, in a local copy, is the device and the inode
+   of the file in the destination. */
 static void
-rs_sent_ok (int32_t ndx)
+rs_sent_ok (int32_t ndx, const char *place)
 {
     rs_file *f = rs_file_of (ndx, NULL);
     struct stat st;
+    uint64_t dev = 0, ino = 0;
+    if (place) {
+        memcpy (&dev, place, 8);
+        memcpy (&ino, place + 8, 8);
+    }
     if (!o.remove_source || o.dry_run || !f || f->flags & FF_MISSING)
         return;
     char *path = rs_join (f->root, f->name);
@@ -319,6 +326,8 @@ rs_sent_ok (int32_t ndx)
         ;
     else if (o.copy_links ? stat (path, &st) < 0 : lstat (path, &st) < 0)
         rs_fail (M_ERROR_XFER, "sender failed to re-lstat", path);
+    else if (place && dev == (uint64_t) st.st_dev && ino == (uint64_t) st.st_ino)
+        rs_msg (M_ERROR_XFER, "ERROR: Skipping sender remove of destination file: %s\n", f->name);
     else if (st.st_size != f->size || st.st_mtim.tv_sec != f->mtime || (uint32_t) st.st_mtim.tv_nsec != f->nsec)
         rs_msg (M_ERROR_XFER, "ERROR: Skipping sender remove for changed file: %s\n", f->name);
     else if (unlink (path) < 0) {

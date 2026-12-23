@@ -198,6 +198,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nmkdir dir\ntry() { echo hello > data; iconv -f UTF-8 -t UTF-8 -o data \"$@\" 2> msg < dir && r=0 || r=$?; [[ -s msg ]] || echo \"no word\"; echo \"$r $(< data)\"; }\necho new > other\ntry dir\ntry /proc/self/mem\ntry -\ntry data dir\ntry other dir"
+    },
+    {
+      "id": "broken-off-keeps-an-input",
+      "kind": "contract",
+      "purpose": "-o onto one of the inputs: when the conversion breaks off, the file stays as it was.",
+      "requires": [],
+      "script": "set +e; export LC_ALL=C; i=0\nnew() { i=$((i+1)); mkdir $i; echo \"== $*\"; cd $i; printf 'one\\n\\377\\ntwo\\n' > a; printf 'good\\n' > g; echo old > o; }\nend() { echo \"rc:$1\"; for f in a g o; do echo \"$f: $(od -An -c $f | tr -d ' \\n')\"; done; cd ..; }\nI=\"iconv -f utf8 -t latin1\"\nnew onto itself; $I a -o a 2>/dev/null; end $?\nnew hard link; ln a l; $I a -o l 2>/dev/null; end $?\nnew link; ln -s a l; $I a -o l 2>/dev/null; end $?\nnew standard input; $I < a -o a 2>/dev/null; end $?\nnew good, bad; $I g a -o g 2>/dev/null; end $?\nnew bad, good; $I a g -o g 2>/dev/null; end $?\nnew ignore; iconv -f utf8 -t latin1//IGNORE a -o a 2>/dev/null; end $?\nnew cut off; printf 'ab\\303' > a; $I a -o a 2>/dev/null; end $?\nnew not in the charset; printf 'ab\\342\\202\\254c' > a; $I a -o a 2>/dev/null; end $?\nnew another file; $I a -o o 2>/dev/null; end $?\nnew left out; $I -c a -o a 2>/dev/null; end $?\nnew good; printf '\\303\\251\\n' > g; $I g -o g 2>/dev/null; end $?\nexit 0",
+      "expected_status": 0,
+      "stdout": "== onto itself\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== hard link\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== link\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== standard input\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== good, bad\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== bad, good\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== ignore\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== cut off\nrc:1\na: ab303\ng: good\\n\no: old\\n\n== not in the charset\nrc:1\na: ab342202254c\ng: good\\n\no: old\\n\n== another file\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: one\\n\n== left out\nrc:1\na: one\\n\\ntwo\\n\ng: good\\n\no: old\\n\n== good\nrc:0\na: one\\n377\\ntwo\\n\ng: 351\\n\no: old\\n\n",
+      "stderr": "empty"
     }
   ]
 }

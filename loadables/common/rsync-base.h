@@ -57,7 +57,8 @@ enum {
     M_STATS = 10, M_IO_ERROR = 22, M_IO_TIMEOUT = 33, M_NOOP = 42, M_ERROR_EXIT = 86,
     M_SUCCESS = 100, M_DELETED = 101, M_NO_SEND = 102,
     /* between the receiver and the generator of this program only */
-    M_OWN_FLIST = 110, M_OWN_DONE = 111, M_OWN_EOF = 112, M_OWN_TOTALS = 113, M_OWN_PART = 114
+    M_OWN_FLIST = 110, M_OWN_DONE = 111, M_OWN_EOF = 112, M_OWN_TOTALS = 113, M_OWN_PART = 114,
+    M_OWN_LATE = 115
 };
 
 /* Bits of the error state that both sides share. */

@@ -448,7 +448,8 @@ rs_receive_file (rs_file *f, const rs_item *i, int phase)
             }
         }
         rs_now.tmp = NULL;
-        rs_tell (done ? M_SUCCESS : M_NO_SEND, i->ndx);
+        /* one that is not in its place yet is not done */
+        rs_tell (!done ? M_NO_SEND : f->flags & FF_LATE ? M_OWN_LATE : M_SUCCESS, i->ndx);
     } else {
         int again = phase == 0;
         int kept = o.inplace || (o.partial && !o.inplace);
@@ -476,15 +477,19 @@ rs_place_late (rs_list *l)
         const char *name = rs_dest_name (f);
         char *partial = rs_partial_name (name);
         struct stat st;
+        int done = 0;
         f->flags &= ~(unsigned) FF_LATE;
         if (rs_way_ok (name, 1)) {
             if (lstat (name, &st) == 0 && o.backup && !rs_backup (name, 0))
                 ;
             else if (rename (partial, name) < 0)
                 rs_fail (M_ERROR_XFER, "rename", partial);
-            else
+            else {
+                done = 1;
                 rs_partial_way (partial, 0);
+            }
         }
+        rs_tell (done ? M_SUCCESS : M_NO_SEND, l->start + k);
         free (partial);
     }
 }
