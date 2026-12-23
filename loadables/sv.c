@@ -1499,8 +1499,9 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
 {
   struct timespec start, now;
   clock_gettime (CLOCK_MONOTONIC, &start);
-  kill (-pid, SIGTERM);
-  kill (pid, SIGTERM);
+  /* Once only: many programs take a second one as an order to give up what
+     they are doing to end in order. The group may not be there yet. */
+  if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
   while (1)
     {
       if (rfd >= 0) bsv_drain_log_pipe_once (rfd, lfd, line_start, log_error);
