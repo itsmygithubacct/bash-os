@@ -15,9 +15,8 @@ if [[ ${had_level+set} ]]; then SHLVL=$had_level; else unset SHLVL; fi
 if [[ ${had_pwd+set} ]]; then PWD=$had_pwd; else export -n PWD; fi
 BASHOS_SHIM_COMMAND="$name=$name"
 case $name in
-    # The programs differ from the shell's builtins: printf has no -v, and
-    # pwd shows the physical directory.
-    printf) coreutils printf "$@" ;;
-    pwd) if [[ ${POSIXLY_CORRECT+set} ]]; then builtin pwd "$@"; else builtin pwd -P "$@"; fi ;;
+    # The programs differ from the shell's builtins of these names: printf has
+    # no -v, pwd shows the physical directory, and most take --help.
+    printf | pwd | echo | true | false | test | '[' | kill) coreutils "$name" "$@" ;;
     *) builtin "$name" "$@" ;;
 esac
