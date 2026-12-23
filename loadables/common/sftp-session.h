@@ -452,9 +452,10 @@ sx_copy (const char *from, const char *to)
         sf_say ("remote open(\"%s\"): %s", from, sf_error (status));
         return -1;
     }
+    int over = sf_same_there (sx.c, to, &a);    /* a copy onto itself empties nothing */
     a.mode = a.flags & SF_HAS_MODE ? a.mode & 0777 : 0666;
     a.flags = SF_HAS_MODE;
-    if ((status = sf_open (sx.c, to, SF_FOR_WRITE | SF_CREATE | SF_TRUNCATE, &a, &out))) {
+    if ((status = sf_open (sx.c, to, SF_FOR_WRITE | SF_CREATE | (over ? 0 : SF_TRUNCATE), &a, &out))) {
         sf_say ("remote open(\"%s\"): %s", to, sf_error (status));
         sf_close (sx.c, &in);
         return -1;
