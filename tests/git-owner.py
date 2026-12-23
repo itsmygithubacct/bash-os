@@ -41,7 +41,7 @@ fi
 t () {
     local where=$1 out status=0; shift
     out=$(cd $where && g "$@" 2>&1 < /dev/null) || status=$?
-    echo "[$where] $* = $status"; echo "${out//$R/DIR}"
+    echo "[$where] ${*//$R/DIR} = $status"; echo "${out//$R/DIR}"
     if [ -e ran ]; then echo 'a program ran'; rm ran; fi
 }
 all () {
@@ -50,6 +50,15 @@ all () {
     for r in all dir tree mine moved; do t $r status -s; t $r st | sed -n 1,2p; done
 }
 all
+# A link of one's own to what is another's counts for itself.
+mkdir way far; ln -s "$R/other" way/bare; ln -s "$R/dir/.git" far/.git; ln -s "$R/dir" way/tree; ln -s "$R/mine" way/mine
+"$ref" config --global protocol.file.allow always; "$ref" init -q -b main above
+for r in way/bare far far/.git way/tree way/tree/.git way/mine way/../other; do
+    t . ls-remote $r; t . clone -q $r copy; [ ! -e copy ] || { mv copy $(mktemp -d "$R/got.XXXXXX"); echo copied; }
+    t above submodule add -q "$R/$r" "s${r//\//-}"
+done
+t . ls-remote way/bare/; t . clone -q way/bare/ copy | sed 1q
+t above ls-files; t above config -f .gitmodules -l; "$ref" config --global --unset protocol.file.allow
 for SUDO_UID in 7 8 x 7x ''; do export SUDO_UID; echo "SUDO_UID=$SUDO_UID"; t all status -s; t mine status -s; done; unset SUDO_UID
 for r in all dir tree linked moved bare other; do t . ls-remote $r; t . clone -q $r copy; if [ -e copy ]; then mv copy copy-$r; echo copied; fi; done
 for v in '*' "$R/all" "$R/all/" "$R/*" "$R" "$R/all/.git" "$R/other" '~/../all' . ''; do

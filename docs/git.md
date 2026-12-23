@@ -1551,7 +1551,9 @@ repository says for itself does not count. `upload-pack` and `receive-pack`,
 and so clone, fetch, push and `ls-remote` of a path, look at the git
 directory, and neither `-c` nor settings in the environment reach them. A
 repository that `GIT_DIR` or `--git-dir` names is taken as it is, and so are
-the submodules of the one that is worked in.
+the submodules of the one that is worked in. A symbolic link of the user's own
+to a git directory counts as the user's, as in git, also for `clone` and
+`submodule add`.
 
 `safe.bareRepository=explicit` refuses a bare repository that is not named
 that way.

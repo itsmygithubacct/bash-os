@@ -350,17 +350,22 @@ int
 bgit_repo_enter (const char *git_dir, bgit_repo *out)
 {
     *bgit_repo_refused = '\0';
-    if (bgit_repo_open (git_dir, out) < 0) return -1;
-    char *inner = bgit_join (git_dir, ".git");
-    int file = inner && bgit_is_file (inner), rc = inner ? 0 : -1;
+    /* A slash at the end would lead past a link, whose owner counts. */
+    size_t len = strlen (git_dir);
+    while (len > 1 && git_dir[len - 1] == '/') len--;
+    char *place = strndup (git_dir, len), *inner = place ? bgit_join (place, ".git") : NULL;
+    int rc = inner ? bgit_repo_open (place, out) : -1;
     if (!rc) {
-        const char *found = file ? out->git_dir : bgit_is_dir (inner) ? inner : git_dir;
-        rc = bgit_check_owner (file ? inner : NULL, NULL, found, found);
+        int file = bgit_is_file (inner);
+        const char *found = file ? out->git_dir : bgit_is_dir (inner) ? inner : place;
+        if (bgit_check_owner (file ? inner : NULL, NULL, found, found) < 0) {
+            bgit_repo_release (out);
+            rc = -2;
+        }
     }
     free (inner);
-    if (!rc) return 0;
-    bgit_repo_release (out);
-    return -2;
+    free (place);
+    return rc;
 }
 
 int

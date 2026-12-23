@@ -25535,6 +25535,16 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
     return status;
 }
 
+/* The whole path of what is cloned. Nothing is folded out of it: "link/.."
+   is not where the link is, and git keeps the words as they were given. */
+static int
+git_clone_source (const char *path, char *out, size_t outsz)
+{
+    char here[4096] = "";
+    if (*path != '/' && !getcwd (here, sizeof here)) return -1;
+    return snprintf (out, outsz, "%s%s%s", here, *path == '/' ? "" : "/", path) >= (int) outsz ? -1 : 0;
+}
+
 static int
 git_clone_run (git_context *ctx, WORD_LIST *args)
 {
@@ -25620,7 +25630,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         return git_fatal ("this build's git clone takes a path, an ssh "
                           "address or an http URL; git:// is not done");
     if (from_bundle) {
-        if (git_absolute (source, absolute, sizeof absolute) < 0)
+        if (git_clone_source (source, absolute, sizeof absolute) < 0)
             return git_fatal ("cannot work out where '%s' is", source);
         return git_clone_bundle (ctx, absolute, source, target, remote_name,
                                  wanted, quiet, bare, no_checkout);
@@ -25628,7 +25638,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (instead || git_url_is_http (source) || git_url_is_ssh (source))
         snprintf (absolute, sizeof absolute, "%s", source);
     else {
-        if (git_absolute (source, absolute, sizeof absolute) < 0)
+        if (git_clone_source (source, absolute, sizeof absolute) < 0)
             return git_fatal ("cannot work out where '%s' is", source);
 
         /* git looks at a local path itself before starting anything, so
@@ -25638,8 +25648,17 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (bgit_repo_open (absolute, &check) < 0)
             return git_fatal ("repository '%s' does not exist", source);
         /* Whom it belongs to is for the far end to say, before anything in it
-           is read. */
-        instead = savestring (check.git_dir);
+           is read. The way there stays as it was given: a link on it may be
+           what belongs to the user. */
+        char inner[4200];
+        struct stat st;
+        snprintf (inner, sizeof inner, "%s/.git", absolute);
+        int inside = stat (inner, &st) == 0;
+        /* With a slash at its end the path is what the link leads to. */
+        size_t len = strlen (source);
+        int through = len && source[len - 1] == '/';
+        instead = savestring (inside ? (S_ISDIR (st.st_mode) ? inner : check.git_dir)
+                                     : through ? check.git_dir : absolute);
         bgit_repo_release (&check);
     }
 
