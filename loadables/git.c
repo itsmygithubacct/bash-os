@@ -7747,6 +7747,10 @@ git_child_variable (const char *name, const char *value)
     else if (!value) unbind_variable_noref (name);
 }
 
+/* The folder of the hooks where it is known already: a hook that is started in
+   a new working tree is looked for from the one the command was run in. */
+static const char *git_hooks_from;
+
 /* Where the hook NAME is: PATH as seen from the top of the working tree, where
    a hook is started, and FULL from anywhere. */
 static int
@@ -7757,7 +7761,8 @@ git_hook_path (git_context *ctx, const char *name, char *path, size_t path_size,
     const char *tree = ctx->repo.work_tree;
     char dir[4096];
     size_t tree_len = tree ? strlen (tree) : 0;
-    if (hooks && !strncmp (hooks, "~/", 2))
+    if (git_hooks_from) snprintf (dir, sizeof dir, "%s", git_hooks_from);
+    else if (hooks && !strncmp (hooks, "~/", 2))
         snprintf (dir, sizeof dir, "%s/%s", getenv ("HOME") ? getenv ("HOME") : "",
                   hooks + 2);
     else if (hooks) snprintf (dir, sizeof dir, "%s", hooks);
@@ -7778,13 +7783,13 @@ git_hook_path (git_context *ctx, const char *name, char *path, size_t path_size,
 /* Run the hook NAME with ARGS behind it, from the top of the working tree.
    INDEX is the index it is to look at, or NULL; with NO_EDITOR it is told
    that nobody will be asked; INPUT is what it reads. What it prints goes to
-   standard error. Returns 0 when it is content or not there, or 1. */
+   standard error. Returns what it leaves with, 0 also when it is not there. */
 static int
-git_run_hook (git_context *ctx, const char *name, const char *const *args,
-              const char *index, int no_editor, const char *input)
+git_hook_status (git_context *ctx, const char *name, const char *const *args,
+                 const char *index, int no_editor, const char *input)
 {
-    char path[8192], full[12400];
-    const char *tree = ctx->repo.work_tree;
+    char path[8192], full[12400], own[4200], folder[4096];
+    const char *tree = ctx->repo.work_tree, *git_dir = ctx->repo.git_dir;
     if (git_hook_path (ctx, name, path, sizeof path, full, sizeof full) < 0) return 1;
     if (access (full, F_OK) < 0) return 0;
     fflush (stdout);
@@ -7800,8 +7805,25 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
     if (!in) return 1;
     if (input) { fputs (input, in); fflush (in); rewind (in); }
     fflush (stderr);
+    /* It is told where the repository is when that is not the .git folder of
+       the tree it starts in. */
+    snprintf (own, sizeof own, "%s/.git", tree ? tree : "");
+    if (tree && !strcmp (own, git_dir)) {
+        size_t len = strlen (tree) + 1;
+        if (index && !strncmp (index, own, len + 4) && !strcmp (index + len, ".git/index"))
+            index += len;
+        git_dir = NULL;
+    } else if (git_absolute (git_dir, folder, sizeof folder) == 0) git_dir = folder;
+    int told[2];                         /* the child writes when it cannot start it */
+    char bad;
+    if (pipe2 (told, O_CLOEXEC) < 0) { fclose (in); return 1; }
     pid_t child = fork ();
-    if (child < 0) { fclose (in); return 1; }
+    if (child < 0) {
+        close (told[0]);
+        close (told[1]);
+        fclose (in);
+        return 1;
+    }
     if (!child) {
         git_restore_caller_pipe ();
         if ((tree && chdir (tree) < 0) || dup2 (fileno (in), 0) < 0 ||
@@ -7809,7 +7831,9 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
             _exit (127);
         if (index) git_child_variable ("GIT_INDEX_FILE", index);
         if (no_editor) git_child_variable ("GIT_EDITOR", ":");
+        if (git_dir) git_child_variable ("GIT_DIR", git_dir);
         git_child_variable ("GIT_PREFIX", ctx->prefix);
+        git_settings_environment ();
         array_needs_making = 1;
         maybe_make_export_env ();
         environ = export_env;
@@ -7823,12 +7847,41 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
             execv ("/bin/sh", (char *const *) shell);
         }
         fprintf (stderr, "fatal: cannot exec '%s': %s\n", path, strerror (errno));
+        (void) !write (told[1], "", 1);
         _exit (127);
     }
     int status = 0;
+    close (told[1]);
+    ssize_t failed;
+    while ((failed = read (told[0], &bad, 1)) < 0 && errno == EINTR) ;
+    close (told[0]);
     while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     fclose (in);
-    return WIFEXITED (status) && !WEXITSTATUS (status) ? 0 : 1;
+    if (failed > 0) return 1;
+    if (!WIFSIGNALED (status)) return WEXITSTATUS (status);
+    int sig = WTERMSIG (status);
+    if (sig != SIGINT && sig != SIGQUIT && sig != SIGPIPE)
+        fprintf (stderr, "error: %s died of signal %d\n", path, sig);
+    return 128 + sig;
+}
+
+/* The same where only a refusal counts, which is 1. */
+static int
+git_run_hook (git_context *ctx, const char *name, const char *const *args,
+              const char *index, int no_editor, const char *input)
+{
+    return git_hook_status (ctx, name, args, index, no_editor, input) != 0;
+}
+
+/* Files were written: HEAD was at the commit WAS and is at IS, either of them
+   NULL or empty for none. MOVED tells a move of HEAD from paths. */
+static int
+git_post_checkout (git_context *ctx, const char *was, const char *is, int moved)
+{
+    static const char none[] = "0000000000000000000000000000000000000000";
+    const char *args[] = { was && *was ? was : none, is && *is ? is : none,
+                           moved ? "1" : "0", NULL };
+    return git_hook_status (ctx, "post-checkout", args, NULL, 0, NULL);
 }
 
 /* Is there a file of the hook NAME that would be run? */
@@ -12895,6 +12948,7 @@ git_switch_to (git_context *ctx, struct git_state *state, const char *target,
     return git_switch_to_saying (ctx, state, target, detach, force, 0);
 }
 
+static int git_switched (git_context *ctx, const struct git_state *state, int status);
 static int git_checkout_orphan (git_context *ctx, struct git_state *state,
                                 const char *branch, const char *start, int force,
                                 int quiet, int switching);
@@ -12908,7 +12962,27 @@ static int git_checkout_guess (git_context *ctx, const char *name, char *start,
                                size_t size);
 static int git_track_name (git_context *ctx, const char *start, char *out,
                            size_t size);
+static int git_branch_name_ok (const char *name);
+static int git_branch_misnamed (git_context *ctx, const char *name);
 static int git_branch_held (git_context *ctx, const char *name);
+
+/* Before the first commit there is nothing to go to; a new branch NAME only
+   takes the place of the one HEAD names. */
+static int
+git_checkout_unborn (git_context *ctx, const char *name, int again, int quiet)
+{
+    char ref[4200], id[41];
+    if (!name) return git_fatal ("You are on a branch yet to be born");
+    if (!git_branch_name_ok (name)) return git_branch_misnamed (ctx, name);
+    if ((size_t) snprintf (ref, sizeof ref, "refs/heads/%s", name) >= sizeof ref)
+        return GIT_EXIT_FATAL;
+    if (!again && bgit_ref_read (&ctx->repo, ref, id) == 0)
+        return git_fatal ("a branch named '%s' already exists", name);
+    if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0) return GIT_EXIT_FATAL;
+    fflush (stdout);
+    if (!quiet) fprintf (stderr, "Switched to a new branch '%s'\n", name);
+    return 0;
+}
 
 static int
 git_cmd_switch (git_context *ctx, WORD_LIST *args)
@@ -12963,6 +13037,11 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     if (create && !target && !force) git_index_locks = 0;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    if (!state.have_head && !target && !orphan) {
+        int rc = git_checkout_unborn (ctx, create, again, quiet);
+        git_state_release (&state);
+        return rc;
+    }
 
     int status = 0;
     /* A lone dash is the branch before this one, which is what git makes
@@ -12983,7 +13062,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
                     if (track < 0) track = 1;
                 } else {
                     status = found ? GIT_EXIT_FATAL
-                                   : git_fatal ("invalid reference: %s", target);
+                                   : git_fatal ("invalid reference: %s",
+                                                strcmp (target, "-") ? target : "@{-1}");
                     goto done;
                 }
             } else if (strcmp (target, "HEAD") && strcmp (target, "@")) {
@@ -13007,14 +13087,28 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         else status = git_checkout_orphan (ctx, &state, orphan, NULL, force, quiet, 1);
     }
     else if (create)
-        status = git_checkout_new (ctx, &state, create, target, again, force, quiet, track, 1);
+        status = git_switched (ctx, &state, git_checkout_new (ctx, &state, create, target, again,
+                                                              force, quiet, track, 1));
     else
-        status = git_switch_to_saying (ctx, &state, target ? target : "HEAD", detach, force,
-                                       quiet ? GIT_SAY_QUIET : GIT_SAY_MOVE);
+        status = git_switched (ctx, &state,
+                               git_switch_to_saying (ctx, &state, target ? target : "HEAD",
+                                                     detach, force,
+                                                     quiet ? GIT_SAY_QUIET : GIT_SAY_MOVE));
 done:
     free (ref);
     git_state_release (&state);
     return status;
+}
+
+/* HEAD has moved from what STATE holds, with STATUS so far: the hook is asked,
+   which can no longer stop it. */
+static int
+git_switched (git_context *ctx, const struct git_state *state, int status)
+{
+    char id[41] = "";
+    if (status) return status;
+    if (bgit_ref_resolve (&ctx->repo, "HEAD", id, NULL) != 0) *id = '\0';
+    return git_post_checkout (ctx, state->have_head ? state->head : NULL, id, 1) != 0;
 }
 
 /* Start a branch with no history: HEAD names it, and what START holds, or
@@ -13023,8 +13117,9 @@ static int
 git_checkout_orphan (git_context *ctx, struct git_state *state, const char *branch,
                      const char *start, int force, int quiet, int switching)
 {
-    char ref[4096], held[41], tree[41] = "";
+    char ref[4096], held[41], tree[41] = "", commit[41] = "";
     if (state->have_head) memcpy (tree, state->head_tree, 41);
+    if (state->have_head && !switching) memcpy (commit, state->head, 41);
     snprintf (ref, sizeof ref, "refs/heads/%s", branch);
     if (bgit_ref_read (&ctx->repo, ref, held) == 0)
         return git_fatal ("a branch named '%s' already exists", branch);
@@ -13037,7 +13132,10 @@ git_checkout_orphan (git_context *ctx, struct git_state *state, const char *bran
                   bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0))
             return git_fatal ("'%s' is not a commit and a branch '%s' cannot be "
                               "created from it", start, branch);
-        if (start) git_convert_goal (ctx, start, id);
+        if (start) {
+            git_convert_goal (ctx, start, id);
+            if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) *commit = '\0';
+        }
         int rc = git_go_to (ctx, state, *tree ? tree : NULL, force);
         if (rc) return rc == 1 ? 1 : GIT_EXIT_FATAL;
         if (git_index_store (ctx, state->index, state->n_index) < 0)
@@ -13050,7 +13148,9 @@ git_checkout_orphan (git_context *ctx, struct git_state *state, const char *bran
     }
     git_operation_over (ctx, quiet);
     if (!quiet && !force && *tree && !switching) git_carried_say (ctx, state, tree);
-    return 0;
+    /* From nothing to nothing is not a move. */
+    if (!state->have_head && !*commit) return 0;
+    return git_post_checkout (ctx, state->have_head ? state->head : NULL, commit, 1) != 0;
 }
 
 /* What an argument that is both a revision and a file is refused with. */
@@ -13176,6 +13276,10 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     int status = 0;
+    if (!state.have_head && !target && !orphan && !n_paths) {
+        status = git_checkout_unborn (ctx, create, again, quiet);
+        goto done;
+    }
 
     if (n_paths) {
         /* Restore files from a tree, or from the index. */
@@ -13201,10 +13305,15 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             fprintf (stderr, "Updated %zu path%s from %s\n", bgit_checkout_count,
                      bgit_checkout_count == 1 ? "" : "s", from);
         }
+        if (!status) {
+            const char *head = state.have_head ? state.head : NULL;
+            status = git_post_checkout (ctx, head, head, 0);
+        }
         goto done;
     }
     if (create) {
-        status = git_checkout_new (ctx, &state, create, target, again, force, quiet, track, 0);
+        status = git_switched (ctx, &state, git_checkout_new (ctx, &state, create, target, again,
+                                                              force, quiet, track, 0));
         goto done;
     }
     if (orphan) {
@@ -13233,6 +13342,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         if (!quiet && state.branch)
             git_upstream_summary (ctx, &state, state.branch + (strncmp (state.branch,
                                   "refs/heads/", 11) ? 0 : 11), 0);
+        status = git_switched (ctx, &state, 0);
         goto done;
     }
     {
@@ -13252,7 +13362,8 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         if ((say & GIT_SAY_MOVE) && !names_branch && !detach && state.branch &&
             bgit_config_bool (&ctx->cfg, "advice.detachedHead", 1))
             say |= GIT_SAY_ADVICE;
-        status = git_switch_to_saying (ctx, &state, target, detach, force, say);
+        status = git_switched (ctx, &state,
+                               git_switch_to_saying (ctx, &state, target, detach, force, say));
     }
 done:
     git_state_release (&state);
@@ -13301,7 +13412,8 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         char id[41];
         if (git_resolve (ctx, from, id, NULL) < 0 ||
             bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0) {
-            status = git_fatal ("invalid reference: %s", from);
+            status = source || state.have_head ? git_fatal ("invalid reference: %s", from)
+                                               : git_fatal ("could not resolve HEAD");
             goto done;
         }
         if (source) git_convert_goal (ctx, source, id);
@@ -13320,6 +13432,10 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     bgit_checkout_given = NULL;
     if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
         status = rc == -2 ? 1 : GIT_EXIT_FATAL;
+    if (!status) {
+        const char *head = state.have_head ? state.head : NULL;
+        status = git_post_checkout (ctx, head, head, 0);
+    }
 done:
     git_state_release (&state);
     return status;
@@ -15522,7 +15638,7 @@ git_patch_id_finish_file (struct git_patch_id_stream *stream)
 static int
 git_patch_id_hunk (const char *line, int *before, int *after)
 {
-    if (strncmp (line, "@@ -", 4)) return 0;
+    if (strncmp (line, "/* The whole path of what is cloned. Nothing -", 4)) return 0;
     char *end = NULL;
     (void) strtol (line + 4, &end, 10);
     if (end == line + 4) return 0;
@@ -18512,7 +18628,7 @@ git_bisect_checkout (git_context *ctx, const char *commit)
     struct git_state state;
     git_index_locks = 1;
     if (git_state_load (ctx, &state) < 0) return -1;
-    int rc = git_switch_to (ctx, &state, commit, 1, 0);
+    int rc = git_switched (ctx, &state, git_switch_to (ctx, &state, commit, 1, 0));
     git_state_release (&state);
     return rc ? -1 : 0;
 }
@@ -18534,10 +18650,12 @@ git_bisect_test (git_context *ctx, const char *commit)
 {
     char subject[4096] = "", text[64];
     git_bisect_subject (ctx, commit, subject, sizeof subject);
-    printf ("[%s] %s\n", commit, subject);
     snprintf (text, sizeof text, "%s\n", commit);
     git_bisect_write (ctx, "BISECT_EXPECTED_REV", text);
-    return git_bisect_checkout (ctx, commit) < 0 ? GIT_EXIT_FATAL : 0;
+    fflush (stdout);
+    if (git_bisect_checkout (ctx, commit) < 0) return 1;
+    printf ("[%s] %s\n", commit, subject);
+    return 0;
 }
 
 /* What the two ends have in common has to be good, or the answer the bisection
@@ -18826,7 +18944,7 @@ git_bisect_reset (git_context *ctx, const char *target)
     if (target && *target) {
         struct git_state state;
         if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-        rc = git_switch_to_saying (ctx, &state, target, 0, 0, 1);
+        rc = git_switched (ctx, &state, git_switch_to_saying (ctx, &state, target, 0, 0, 1));
         git_state_release (&state);
         if (rc) {
             fflush (stdout);
@@ -18836,6 +18954,32 @@ git_bisect_reset (git_context *ctx, const char *target)
         }
     }
     git_bisect_clean (ctx);
+    return rc;
+}
+
+static int git_cmd_bisect (git_context *ctx, WORD_LIST *args);
+
+/* A verdict of `git bisect run`: what it prints comes when it is done, behind
+   what the checkout and its hook have to say. */
+static int
+git_bisect_told (git_context *ctx, WORD_LIST *verdict)
+{
+    fflush (stdout);
+    FILE *kept = tmpfile ();
+    int out = kept ? fcntl (1, F_DUPFD_CLOEXEC, 10) : -1;
+    if (out >= 0) dup2 (fileno (kept), 1);
+    int rc = git_cmd_bisect (ctx, verdict);
+    fflush (stdout);
+    if (out >= 0) {
+        char text[4096];
+        size_t n;
+        dup2 (out, 1);
+        close (out);
+        rewind (kept);
+        while ((n = fread (text, 1, sizeof text, kept)) > 0) fwrite (text, 1, n, stdout);
+        fflush (stdout);
+    }
+    if (kept) fclose (kept);
     return rc;
 }
 
@@ -19153,9 +19297,8 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
             WORD_LIST *verdict = make_word_list (make_word (
                 status == 125 ? "skip" : status ? state.bad_term : state.good_term), NULL);
             git_bisect_end = GIT_BISECT_GOES_ON;
-            rc = git_cmd_bisect (ctx, verdict);
+            rc = git_bisect_told (ctx, verdict);
             dispose_words (verdict);
-            fflush (stdout);
             if (git_bisect_end == GIT_BISECT_SKIPPED) {
                 fprintf (stderr, "error: bisect run cannot continue any more\n");
                 rc = 2;
@@ -28548,6 +28691,16 @@ git_clone_unchecked (void)
     return GIT_EXIT_FATAL;
 }
 
+/* The hook after a clone at COMMIT that is otherwise done, with STATUS so far. */
+static int
+git_cloned (git_context *ctx, const char *commit, int status)
+{
+    if (status) return status;
+    *git_clone_at.path = '\0';           /* what is there stays */
+    git_child_variable ("GIT_DIR", ctx->repo.git_dir);
+    return git_post_checkout (ctx, NULL, commit, 1);
+}
+
 /* Cloning from a bundle: there is no far end to ask, so the refs come from
    the header and the objects from the pack behind it. What is made is a
    clone like any other — tracking refs, a branch to stand on, and the
@@ -28696,6 +28849,9 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
         }
     }
     git_bundle_release (&bundle);
+    if (!status && *on_branch && !bare && !no_checkout &&
+        bgit_ref_resolve (&ctx->repo, "HEAD", head_id, NULL) == 0)
+        status = git_cloned (ctx, head_id, 0);
     return status;
 }
 
@@ -29220,6 +29376,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!status && *unborn && !bare && !no_checkout && have_refs)
         fprintf (stderr, "warning: remote HEAD refers to nonexistent ref, "
                          "unable to checkout\n");
+    if (*head_id && !bare && !no_checkout) status = git_cloned (ctx, head_id, status);
     return status;
 }
 
@@ -34240,13 +34397,13 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
         fflush (stdout);
         fprintf (stderr, "Cloning into '%s'...\n", full);
     }
-    const char *clone_args[4] = { "clone", "-q", url, path };
+    const char *clone_args[5] = { "clone", "-q", "-n", url, path };
     struct git_submodule sub;
     memset (&sub, 0, sizeof sub);
     snprintf (sub.name, sizeof sub.name, "%s", path);
     snprintf (sub.path, sizeof sub.path, "%s", path);
     snprintf (sub.url, sizeof sub.url, "%s", url);
-    if (git_run_in (ctx->repo.work_tree, clone_args, 4, 0) != 0 ||
+    if (git_run_in (ctx->repo.work_tree, clone_args, 5, 0) != 0 ||
         git_submodule_relocate (ctx, &sub) < 0)
         return git_fatal ("clone of '%s' into submodule path '%s' failed",
                           url, full);
@@ -34257,6 +34414,9 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
         git_fatal ("You are on a branch yet to be born");
         return git_fatal ("unable to checkout submodule '%s'", path);
     }
+    const char *fill_args[3] = { "checkout", "-f", "-q" };
+    if (git_run_in (full, fill_args, 3, 0) != 0)
+        return git_fatal ("unable to checkout submodule '%s'", path);
 
     /* What it is called and where it came from, for whoever clones this
        repository next; the url stays as it was given, relative and all. */
@@ -34529,7 +34689,7 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
             continue;
         }
         char full[4096], head[41];
-        int moved = 0, reattached = 0;
+        int moved = 0, empty = 0;
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
                   subs[i].path);
         if (bgit_submodule_head (full, head) < 0) {
@@ -34546,17 +34706,17 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
                                         "'%s'", subs[i].path);
                     break;
                 }
-                reattached = 1;
+                empty = 1;
             } else {
                 if (!quiet) {
                     fflush (stdout);
                     fprintf (stderr, "Cloning into '%s'...\n", full);
                 }
-                const char *clone_args[4] = { "clone", "-q", url,
+                const char *clone_args[5] = { "clone", "-q", "-n", url,
                                               subs[i].path };
                 /* git tries each a second time before it gives up. */
                 for (int again = 0; ; again = 1) {
-                    if (git_run_in (ctx->repo.work_tree, clone_args, 4, 0) == 0) break;
+                    if (git_run_in (ctx->repo.work_tree, clone_args, 5, 0) == 0) break;
                     git_fatal ("clone of '%s' into submodule path '%s' failed", url, full);
                     fprintf (stderr, again ? "Failed to clone '%s' a second time, aborting\n"
                                            : "Failed to clone '%s'. Retry scheduled\n",
@@ -34570,17 +34730,18 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
                     break;
                 }
                 if (!quiet && git_local_only (url)) fprintf (stderr, "done.\n");
-                moved = 1;
+                empty = 1;
             }
         }
-        if (reattached) {
+        if (empty) {
             /* The working tree is empty, whatever its HEAD says, so the
-               checkout has to be told to lay everything out again. */
+               checkout has to be told to lay everything out. */
             const char *fill_args[4] = { "checkout", "-q", "-f",
                                          subs[i].sha };
             if (git_run_in (full, fill_args, 4, 1) != 0) {
-                status = git_fatal ("Unable to checkout '%s' in submodule path "
-                                    "'%s'", subs[i].sha, subs[i].path);
+                git_fatal ("Unable to checkout '%s' in submodule path "
+                           "'%s'", subs[i].sha, subs[i].path);
+                status = 1;
                 break;
             }
             if (!quiet)
@@ -34588,14 +34749,14 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
                         subs[i].path, subs[i].sha);
             continue;
         }
-        /* Whether it was just cloned or was already there, it is moved to
-           the commit the index records. */
+        /* One that was there already is moved to the commit the index records. */
         if (bgit_submodule_head (full, head) == 0 &&
             strcmp (head, subs[i].sha)) {
             const char *checkout_args[3] = { "checkout", "-q", subs[i].sha };
             if (git_run_in (full, checkout_args, 3, 1) != 0) {
-                status = git_fatal ("Unable to checkout '%s' in submodule "
-                                    "path '%s'", subs[i].sha, subs[i].path);
+                git_fatal ("Unable to checkout '%s' in submodule "
+                           "path '%s'", subs[i].sha, subs[i].path);
+                status = 1;
                 break;
             }
             moved = 1;

@@ -1946,8 +1946,17 @@ hint.
 and `post-commit`; `git am` runs `applypatch-msg`, `pre-applypatch` and
 `post-applypatch`. `--no-verify` of `merge` and `am` leaves out those that
 may refuse, except `prepare-commit-msg`. `git push` runs `pre-push`, and
-`git receive-pack` its own. Not run yet are `pre-rebase`, `post-checkout`
-and those of the commits a rebase makes.
+`git receive-pack` its own. Not run yet are `pre-rebase` and those of the
+commits a rebase makes.
+
+`git checkout`, `switch`, `restore`, `worktree add` and `clone` run
+`post-checkout` when they are done, with the commit `HEAD` was at, the one it
+is at, and 1, or 0 where only files were taken. So do `git bisect`,
+`stash branch` and `submodule` for the checkouts they make. The hook cannot
+undo anything, but the command leaves with an error when it does.
+
+A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
+the `.git` folder it is started beside.
 
 ## Pathspecs
 
