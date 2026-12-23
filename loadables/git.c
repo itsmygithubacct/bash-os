@@ -4062,14 +4062,21 @@ git_state_release (struct git_state *state)
     memset (state, 0, sizeof *state);
 }
 
+/* Whether this command has compared the index with the files already. */
+static int git_index_looked;
+
 static int
 git_state_load (git_context *ctx, struct git_state *state)
 {
     memset (state, 0, sizeof *state);
     if (git_index_load (ctx, &state->index, &state->n_index) < 0) return -1;
     state->cap_index = state->n_index;
-    /* For a command that writes the index in any case. */
-    if (git_index_held.lock_path) git_index_freshen (ctx, state->index, state->n_index, NULL);
+    /* For a command that writes the index in any case. Once is enough for one
+       that loads it again for each letter or commit. */
+    if (git_index_held.lock_path && !git_index_looked) {
+        git_index_looked = 1;
+        git_index_freshen (ctx, state->index, state->n_index, NULL);
+    }
     char *symref = NULL;
     if (bgit_ref_resolve (&ctx->repo, "HEAD", state->head, &symref) == 0) {
         state->have_head = 1;
