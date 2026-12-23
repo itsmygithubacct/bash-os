@@ -1292,6 +1292,12 @@ tn_recover (void)
 
     puts ("Recovering journal.");
     r = x->compat & FC_HAS_JOURNAL ? tn_replay (&tn_w) : EBADF;
+    if (r == XJ_FAST_WAITS)
+    {
+        fflush (stdout);
+        fprintf (stderr, "%s: " XJ_FAST_TEXT ".\n", tn_program, tn_device);
+        tn_exit (1);
+    }
     if (r)
     {
         printf ("Please run e2fsck -fy %s.\n", tn_device);

@@ -219,7 +219,7 @@ static const struct ck_word ck_fix = { "Fix", "FIXED" }, ck_clear = { "Clear", "
     ck_delete = { "Delete file", "FILE DELETED" }, ck_clear_flag = { "Clear flag", "FLAG CLEARED" }, ck_create = { "Create", "CREATED" }, ck_salvage = { "Salvage", "SALVAGED" },
     ck_abort = { "Abort", "ABORTED" }, ck_truncate = { "Truncate", "TRUNCATED" }, ck_plain = { "", "RENAMED" }, ck_split = { "Split", "SPLIT" },
     ck_clear_inode = { "Clear inode", "INODE CLEARED" }, ck_index = { "Clear HTree index", "HTREE INDEX CLEARED" },
-    ck_update = { "Update quota info for quota type", "UPDATED" }, ck_run_it = { "Run journal anyway", "RAN" }, ck_clear_journal = { "Clear journal", "CLEARED" };
+    ck_update = { "Update quota info for quota type", "UPDATED" }, ck_run_it = { "Run journal anyway", "RAN" }, ck_clear_journal = { "Clear journal", "CLEARED" }, ck_drop = { "Drop them", "DROPPED" };
 
 static void
 ck_stop_note (void)
@@ -6572,7 +6572,9 @@ ck_journal_head (void)
     features = xf_b32 (b + 40);
     have = ck_journal_blocks (inode);
     size = xg_length (inode) / x->bs;
-    if (xg_length (inode) % x->bs || xg_length (inode) / x->bs > have || xg_length (inode) / x->bs < 1024)
+    if (!(x->incompat & FI_RECOVER) && size < have)
+        size = have;                    /* its map is right, as was looked at above */
+    if (xg_length (inode) % x->bs || xg_length (inode) / x->bs != have)
         ck_force = 1;                   /* pass 1 repairs the size */
     if (type == 0 || type > 5)
         ck_journal_unknown ("Journal version not supported by this e2fsck.");
@@ -6661,7 +6663,7 @@ ck_journal (void)
     uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), found;
     unsigned char *inode;
     uint64_t have;
-    int fix = 0, how;
+    int fix = 0, how, safe;
 
     if (!(x->compat & FC_HAS_JOURNAL))
     {
@@ -6690,17 +6692,19 @@ ck_journal (void)
         printf ("Can't find external journal\n\n%s: ********** WARNING: Filesystem still has errors **********\n\n", ck_device);
         ck_exit (12);                   /* the newest state is there, not here */
     }
+    /* With nothing waiting in the journal nothing can be lost with it, so -p may go on. */
+    safe = x->incompat & FI_RECOVER ? 0 : CK_PREEN;
     inode = xf_alloc (x->inode_size);
     fix = xj_find (x, 0, &how, &found, inode, NULL, &have) == 0;
     if (fix && how == XJ_EIGHT)
     {
-        fix = ck_ask (0, &ck_fix, "Superblock has an invalid journal (inode %u); the journal is in inode 8.\n", number);
+        fix = ck_ask (safe, &ck_fix, "Superblock has an invalid journal (inode %u); the journal is in inode 8.\n", number);
         if (fix)
             xf_p32 (x->sb + SB_JOURNAL_INODE, 8);
     }
     else if (fix && how == XJ_COPY)
     {
-        fix = ck_ask (0, &ck_fix, "Journal inode (inode 8) is damaged; the superblock has a copy of its block map.\n");
+        fix = ck_ask (safe, &ck_fix, "Journal inode (inode 8) is damaged; the superblock has a copy of its block map.\n");
         if (fix)
         {
             uint64_t blocks = 0;
@@ -6720,7 +6724,7 @@ ck_journal (void)
     free (inode);
     if (!fix)
     {
-        fix = ck_ask (0, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
+        fix = ck_ask (safe, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
         if (fix)
         {
             xf_p32 (x->sb + SB_JOURNAL_INODE, 0);
@@ -6735,8 +6739,12 @@ ck_journal (void)
         else if (x->incompat & FI_RECOVER && !ck_no)
             ck_die ("The journal of %s cannot be believed, and changes may wait there", ck_device);
     }
-    if (fix && !ck_no && xw_write_supers (&ck_w))
-        ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+    if (fix && !ck_no)
+    {
+        ck_wrote = ck_force = 1;
+        if (xw_write_supers (&ck_w))
+            ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+    }
 }
 
 static void
@@ -6784,7 +6792,7 @@ ck_write_out (int replayed)
     {   /* in the order of a journal, and then all of it once more */
         struct xf y;
         struct xw w;
-        struct xj_end say = { 0 };
+        struct xj_end say = { .drop = 1 };      /* that was asked the first time */
         const char *wrong;
 
         xh.on = 0;
@@ -7564,6 +7572,13 @@ ck_main (int argc, char **argv)
                 ck_w.first = 0;
             }
             r = ck_replay (&ck_w, &say);
+            if (r == XJ_FAST_WAITS)
+            {
+                if (!ck_ask (0, &ck_drop, XJ_FAST_TEXT ".\nWithout them the last changes that were synced are lost.\n", ck_device))
+                    ck_die ("The journal of %s was left as it is", ck_device);
+                say.drop = 1;
+                r = ck_replay (&ck_w, &say);
+            }
             if (r)
                 ck_die ("%s while recovering journal of %s", r == ENOTSUP ? "The journal is of a kind that is not supported here"
                         : r == EUCLEAN ? "The journal superblock is corrupt" : strerror (r < 0 ? EIO : r), ck_device);
@@ -7578,7 +7593,7 @@ ck_main (int argc, char **argv)
                 printf ("Journal checksum error found in %s\n", ck_device);
             else if (say.hurt & XJ_COMMIT)
                 printf ("Journal transaction %u was corrupt, replay was aborted.\n", say.transaction);
-            if (say.hurt & ~XJ_COMMIT)
+            if (say.hurt || say.drop)
             {   /* something of it is missing: everything has to be looked at */
                 xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) & ~1u);
                 ck_force = 1;

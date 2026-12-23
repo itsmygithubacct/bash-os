@@ -69,6 +69,9 @@ All notable changes to bash-os are recorded here. Versions follow
   superblock names a wrong inode, and uses the superblock's copy of the map when inode 8 is damaged. A filesystem with its
   journal on another device is refused. A damaged superblock and a journal with changes in it can be repaired together; that
   ended with 8 every time.
+- `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
+  word, and with them files that had been synced; now `e2fsck -p` and `tune2fs` stop, since only the kernel can replay them. After
+  a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
 - `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
   free, or that the damaged inode pointed to, before it knew which blocks the files have.
 - A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power
