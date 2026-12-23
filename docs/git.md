@@ -79,6 +79,7 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [--cherry-pick | --cherry-mark | --cherry]
                  [--children] [--ancestry-path[=<commit>]]
                  [--full-history] [--sparse] [-g | --walk-reflogs]
+                 [--reflog]
                  [-L (<start>,<end> | :<funcname>):<file>]...
                  [--no-walk[=(sorted | unsorted)]]
                  [<revision>...] [[--] <path>...]
@@ -764,6 +765,10 @@ one commit shows a file of the working tree against the index and that commit.
 Not there: `-B`, `-O`, `--output-indicator-*`, `--color-moved`, `--anchored`,
 `--ext-diff`, `--textconv`, and a blob against a file. They are refused, not
 passed over.
+
+`git log --reflog` begins at every commit that a reflog names, also those no
+branch has any more. What the reflog says was done is the text of
+`GIT_REFLOG_ACTION`, where a script has set it.
 
 `git reflog` is `git log -g --abbrev-commit --pretty=oneline` and takes the
 options of `git log`; in a format `%gd` is the entry's name and `%gs` what it

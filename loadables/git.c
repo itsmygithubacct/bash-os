@@ -405,6 +405,13 @@ git_action_did (const char *usual, const char *what)
     return line;
 }
 
+/* For a reset, of which a given action does not say where to. */
+static const char *
+git_reset_action (const char *usual)
+{
+    return *git_action_given ? git_action_did ("", "updating HEAD") : usual;
+}
+
 static const char *
 git_merge_action (const char *label)
 {
@@ -9489,6 +9496,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
               *merging_with ? " (merge)" : amend ? " (amend)"
               : *picked ? " (cherry-pick)"
               : state->have_head ? "" : " (initial)", subject);
+    if (*git_action_given) snprintf (reflog, sizeof reflog, "%s: %s", git_action_given, subject);
     if (!*subject) reflog[strlen (reflog) - 1] = '\0';
     const char *ref = state->branch ? state->branch : "HEAD";
     const char *old = state->have_head ? state->head : "";
@@ -13778,6 +13786,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
     git_head_label (state, from, sizeof from);
     snprintf (message, sizeof message, "checkout: moving from %s to %s", from,
               target);
+    if (*git_action_given) snprintf (message, sizeof message, "%s", git_action_given);
     if (is_branch && !detach) {
         if (git_head_attach (ctx, ref, state->have_head ? state->head : NULL, commit,
                              message) < 0)
@@ -14601,6 +14610,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     char message[1200];
     if (git_reset_for) snprintf (message, sizeof message, "%s", git_reset_for);
     else snprintf (message, sizeof message, "reset: moving to %s", target);
+    if (*git_action_given) snprintf (message, sizeof message, "%s", git_reset_action (""));
     /* A reset that does not move the branch leaves its log alone; HEAD's
        log records the reset either way, as git does. */
     int moved = !state.have_head || strcmp (state.head, commit) != 0;
@@ -16175,7 +16185,7 @@ git_am_commit (git_context *ctx, const char *author, const char *message,
     free (body);
     if (rc < 0) { git_state_release (&state); return -1; }
     char reflog[1200];
-    snprintf (reflog, sizeof reflog, "am: %s", subject);
+    snprintf (reflog, sizeof reflog, "%s: %s", git_action ("am"), subject);
     const char *ref = state.branch ? state.branch : "HEAD";
     if (bgit_ref_update (&ctx->repo, ref, written,
                          state.have_head ? state.head : NULL, reflog) < 0) {
@@ -22718,8 +22728,8 @@ git_merge_safe (git_context *ctx, struct git_state *state,
         if (git_merge_folder (ctx, path)) continue;
         /* A conflict that leaves our file as it is counts as well: --abort writes
            that file anew, and a change that is not staged would go. */
-        if (path->kind == BGIT_MERGE_CLEAN && !path->absent && !path->stale && !path->text &&
-            path->mode == path->our_mode && !strcmp (path->sha, path->our_sha))
+        if ((path->kind == BGIT_MERGE_CLEAN || path->kind == BGIT_MERGE_AUTO) &&
+            !path->absent && !path->stale && !path->text && path->mode == path->our_mode && !strcmp (path->sha, path->our_sha))
             continue;
         if (!path->text && path->mode &&
             (bgit_hex_to_sha (path->sha, sha) < 0 ||

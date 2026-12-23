@@ -1864,6 +1864,7 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
         if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) return GIT_EXIT_FATAL;
         git_head_label (state, was, sizeof was);
         snprintf (message, sizeof message, "checkout: moving from %s to %s", was, name);
+        if (*git_action_given) snprintf (message, sizeof message, "%s", git_action_given);
         if (git_head_attach (ctx, ref, commit, commit, message) < 0)
             return git_fatal ("unable to update HEAD");
         fflush (stdout);
