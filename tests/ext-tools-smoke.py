@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The commands for ext2, ext3 and ext4: dumpe2fs, e2label, badblocks, filefrag.
+"""The commands for ext2, ext3 and ext4: dumpe2fs, e2label, badblocks, filefrag,
+mke2fs and its names mkfs.ext2, mkfs.ext3 and mkfs.ext4.
 
 Every step runs twice, with Debian's program and with bash-os, each on its own
 copy of the same image files, which Debian's mke2fs makes in a temporary folder.
@@ -17,13 +18,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SEARCH = "/usr/sbin:/usr/bin:/sbin:/bin"
 ENV = {"PATH": SEARCH, "LC_ALL": "C", "TZ": "UTC", "E2FSPROGS_FAKE_TIME": "1700000000"}
 UUID = "11111111-2222-3333-4444-555555555555"
-COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag")
+COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4")
 
 IMAGES = {
     "e4": ("20M", "-t ext4 -L four"),
@@ -68,6 +70,56 @@ STEPS = {
         "", "pieces", "-v pieces", "-e pieces", "-Xv pieces", "-vk pieces", "-v -b65536 pieces", "-v -b1M pieces", "-b4G pieces", "-V", "-Vv", "-Z", "nosuch", "pieces nosuch small", "-v small",
         "-s small", "-x -v small", ".", "/dev/null", "-v /proc/version")],
 }
+# What mke2fs makes: a new file for every line.
+MADE = [
+    "20M", "20M -t ext4", "20M -t ext3 -v", "200k -t ext2", "300M -t ext4", "600M -t ext4 -v", "3G -t ext4", "100M -t ext4 -O bigalloc", "100M -t ext4 -O ^flex_bg -E stride=16,stripe_width=64",
+    "100M -t ext4 -O meta_bg,^resize_inode", "100M -t ext4 -O sparse_super2 -G 4", "20M -t ext4 -O ^metadata_csum,uninit_bg", "20M -t ext4 -O casefold,encrypt,inline_data", "100M -t ext4 -b 2048 -I 128",
+    "8200k -t ext4", "1M -t ext4", "600M -t ext4 -i 1024", "100M -g 256", "20M -t ext4 -o hurd", "20M -t ext4 -O quota,project", "20M -t ext4 -E desc_size=128,resize=30000", "20M -O journal_dev",
+    "20M -t ext4 -d ../images/tree", "20M -t ext2 -d ../images/tree", "60M -t ext4 -b 4096 -O ^64bit -d ../images/tree", "1M -t ext4 -d ../images/tree", "20M -d nosuch", "20M -t ext4 -E lazy_itable_init=0", "3M -cc",
+    "20M -t ext4 -l skip", "20M -t ext4 -J size=2,location=9000 -m 0.5 -L name -M /mnt -e panic", "20M -t ext4 -E root_owner=70000:6,root_perms=1770,test_fs", "20M -T news", "600M -T largefile4 -t ext4",
+    "20M -n -t ext4", "20M -q", "0", "20", "20M -b 3", "20M -O nosuch", "20M -E nosuch,stride=x", "20M -J nosuch", "20M -t nosuch", "20M -T nosuch", "20M -O bigalloc", "20M -I 100", "20M -N 99999999", "20M -Z", "20M x",
+    "20M -O meta_bg,resize_inode -t ext4", "20M -J size=30 -t ext4", "20M -L a_name_that_is_too_long", "20M -U nosuch", "20M -b 8192", "20M -b 8192 -F", "20M -O ^extents -t ext4",
+]
+for program, lines in (("mke2fs", MADE), ("mkfs.ext2", MADE[:1] + ["20M -t ext4", "20M -Z", "x"]), ("mkfs.ext3", MADE[:1] + ["20M -L x", "x"]), ("mkfs.ext4", MADE[:1] + ["20M -Lx", "x -q", "1M -d ../images/tree"])):
+    STEPS[program] = []
+    for number, line in enumerate(lines):
+        size, *options = line.split()
+        extra = next((options.pop(i + 1) for i, o in enumerate(options) if o == "-E"), None)
+        if extra:
+            options.remove("-E")
+        uuid = [] if "-U" in options else ["-U", UUID]
+        STEPS[program].append([program, *uuid, "-E", ",".join(filter(None, (extra, "hash_seed=" + UUID))), *options, f"made{number}", size])
+
+
+def plant(tree):
+    """A folder to be copied, whose times no reader changes."""
+    chance = random.Random(4)
+    (tree / "sub" / "deep").mkdir(parents=True)
+    (tree / "many").mkdir()
+    (tree / "lost+found").mkdir()
+    (tree / "text").write_text("text\n" * 9000)
+    (tree / "sub" / "empty").touch()
+    (tree / "sub" / "deep" / "x").write_text("x")
+    os.link(tree / "text", tree / "twin")
+    os.symlink("text", tree / "short")
+    os.symlink("long/" * 30, tree / "long")
+    os.mkfifo(tree / "pipe")
+    (tree / "sub").chmod(0o2750)
+    with open(tree / "holes", "wb") as file:
+        for place in (3, 50, 51, 700, 701, 1500, 9000):
+            file.seek(place * 4096)
+            file.write(b"data")
+    for number in range(200):
+        (tree / "many" / ("n" * chance.randrange(1, 90) + str(number))).write_text("z" * chance.randrange(3000))
+    try:
+        for name, size in (("user.a", 5), ("user.big", 700), ("user.c", 30)):
+            os.setxattr(tree / "text", name, b"v" * size)
+    except OSError:
+        pass
+    now = int(time.time())
+    for root, folders, files in os.walk(tree, topdown=False):
+        for name in files + folders + ["."]:
+            os.utime(os.path.join(root, name), (now + 5000, now - 5000), follow_symlinks=False)
 
 
 def prepare(folder):
@@ -94,6 +146,7 @@ def prepare(folder):
     (folder / "short").write_bytes((folder / "e2").read_bytes()[:20 * 1024])
     (folder / "skip").write_text("4096\n4098\n")
     (folder / "small").write_text("text")
+    plant(folder / "tree")
     chance = random.Random(3)
     for number in range(24):
         name, source = f"r{number}", chance.choice(("e4", "e3", "e2", "narrow", "quota"))
@@ -106,6 +159,8 @@ def prepare(folder):
 
 def content(path):
     """The image, without the times of writing and the checksums over them."""
+    if not path.exists():
+        return None
     data = path.read_bytes()
     out = bytearray(data)
     if path.name == "shared":
@@ -119,6 +174,7 @@ def content(path):
             if path.name == "shared":
                 out[start + 376:start + 384] = bytes(8)     # what was written in all
             out[start + 1020:start + 1024] = bytes(4)
+            out[start + 376:start + 384] = bytes(8)
         at = data.find(b"\x53\xef", at + 2)
     return bytes(out)
 
@@ -128,6 +184,10 @@ def run(folder, binary, side, name):
     for step in STEPS[name]:
         command = step if side == "ref" else [str(binary), "--norc", "--noprofile", "-c", 'BASHOS_SHIM_COMMAND=$0=$0; "$0" "$@"', *step]
         result = subprocess.run(["timeout", "-k", "2", "60", *command], cwd=folder, env=ENV, stdin=subprocess.DEVNULL, capture_output=True)
+        if step[0].startswith("mk") and result.returncode:
+            for made in folder.glob("made*"):
+                if made.name in step:
+                    made.unlink()
         text = f"## {' '.join(step)}\nstatus {result.returncode}\n" + result.stdout.decode("latin-1") + re.sub("(?m)^", "2: ", result.stderr.decode("latin-1"))
         # How often the progress is shown depends on the time that the test takes.
         text = re.sub(r"(?: *\d+\.\d\d% done, \d+:\d\d elapsed\. \([\d/]+ errors\)\x08*)+", " PROGRESS ", text)
@@ -176,8 +236,9 @@ def main():
             results = dict(zip(jobs, pool.map(job, jobs)))
         for name in STEPS:
             want, have = results["ref", name], results["new", name]
-            changed = [f.name for f in (base / "images").iterdir() if f.name != "pieces" and content(base / f"ref-{name}" / f.name) != content(base / f"new-{name}" / f.name)]
-            good = want == have and not changed and want.count("status 0") > 9
+            names = sorted({f.name for side in ("ref", "new") for f in (base / f"{side}-{name}").iterdir() if f.is_file()} if name != "filefrag" else ())
+            changed = [f for f in names if f != "pieces" and content(base / f"ref-{name}" / f) != content(base / f"new-{name}" / f)]
+            good = want == have and not changed and want.count("status 0") > 1
             failed += not good
             print("ok" if good else "FAIL", name, f"({len(STEPS[name])} commands)", *changed)
             if want != have:

@@ -828,6 +828,26 @@
         "-lblkid"
       ]
     },
+    "mke2fs": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
+    "mkfs.ext2": {
+      "requires": [
+        "mke2fs"
+      ]
+    },
+    "mkfs.ext3": {
+      "requires": [
+        "mke2fs"
+      ]
+    },
+    "mkfs.ext4": {
+      "requires": [
+        "mke2fs"
+      ]
+    },
     "nstat": {
       "libs": [
         "-lm"

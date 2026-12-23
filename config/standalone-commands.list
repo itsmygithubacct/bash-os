@@ -68,6 +68,10 @@ wget
 make
 openssl
 logger
+mke2fs
+mkfs.ext2
+mkfs.ext3
+mkfs.ext4
 badblocks
 filefrag
 e2label

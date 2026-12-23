@@ -3663,6 +3663,46 @@
     },
     {
       "loadables": [
+        "mke2fs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mkfs.ext2"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mkfs.ext3"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mkfs.ext4"
+      ],
+      "kind": "cli",
+      "packages": [
+        "e2fsprogs"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "dumpe2fs"
       ],
       "kind": "cli",

@@ -40,7 +40,7 @@ enum
     SB_FLAGS = 352, SB_STRIDE = 356, SB_MMP_INTERVAL = 358, SB_MMP_BLOCK = 360, SB_STRIPE = 368, SB_LOG_FLEX = 372,
     SB_CSUM_TYPE = 373, SB_KBYTES = 376, SB_SNAP_INODE = 384, SB_SNAP_ID = 388, SB_SNAP_RESERVED = 392,
     SB_SNAP_LIST = 400, SB_ERROR_COUNT = 404, SB_FIRST_ERROR = 408, SB_LAST_ERROR = 460, SB_MOUNT_TEXT = 512,
-    SB_USER_QUOTA = 576, SB_GROUP_QUOTA = 580, SB_OVERHEAD = 584, SB_BACKUP_GROUPS = 588, SB_PROJECT_QUOTA = 620,
+    SB_USER_QUOTA = 576, SB_GROUP_QUOTA = 580, SB_OVERHEAD = 584, SB_BACKUP_GROUPS = 588, SB_ENCRYPT_ALGOS = 596, SB_PROJECT_QUOTA = 620,
     SB_CSUM_SEED = 624, SB_WTIME_HI = 628, SB_MTIME_HI = 629, SB_CREATED_HI = 630, SB_LASTCHECK_HI = 631,
     SB_FIRST_ERROR_HI = 632, SB_LAST_ERROR_HI = 633, SB_FIRST_ERROR_CODE = 634, SB_LAST_ERROR_CODE = 635,
     SB_ENCODING = 636, SB_ENCODING_FLAGS = 638, SB_ORPHAN_FILE = 640, SB_CSUM = 1020
@@ -74,6 +74,7 @@ struct xf
     uint32_t seed;                      /* of the checksums */
     int journal_dev;
     int unchecked;                      /* opened with XF_NO_CSUM */
+    uint64_t base;                      /* where the filesystem begins in the file, in bytes */
 };
 
 static inline uint32_t xf_g16 (const void *p) { const unsigned char *b = p; return (uint32_t) (b[0] | b[1] << 8); }
@@ -176,7 +177,7 @@ xf_pwrite (int fd, const void *from, size_t n, uint64_t at)
 static int
 xf_read (const struct xf *x, uint64_t block, void *to)
 {
-    return block >= x->blocks ? EINVAL : xf_pread (x->fd, to, x->bs, block * x->bs);
+    return block >= x->blocks ? EINVAL : xf_pread (x->fd, to, x->bs, x->base + block * x->bs);
 }
 
 /* ---- names of features ---- */
@@ -446,7 +447,7 @@ xf_open (struct xf *x, const char *path, int how, uint64_t super, uint32_t block
     x->fd = open (path, (how & XF_WRITE ? O_RDWR : O_RDONLY) | O_CLOEXEC);
     if (x->fd < 0)
         return strerror (errno);
-    r = xf_pread (x->fd, x->sb, 1024, super ? super * blocksize : 1024);
+    r = xf_pread (x->fd, x->sb, 1024, x->base + (super ? super * blocksize : 1024));
     if (r)
         wrong = r < 0 ? "Attempt to read block from filesystem resulted in short read" : strerror (r);
     else if (xf_g16 (x->sb + SB_MAGIC) != 0xEF53)
@@ -492,7 +493,7 @@ xf_open (struct xf *x, const char *path, int how, uint64_t super, uint32_t block
                 if (group == 0 && x->first == 0 && x->bs == 1024)
                     at++;
             }
-            r = xf_pread (x->fd, x->gdt + (size_t) i * x->bs, x->bs, at * x->bs);
+            r = xf_pread (x->fd, x->gdt + (size_t) i * x->bs, x->bs, x->base + at * x->bs);
             if (r)
             {
                 snprintf (text, sizeof text, "%s", r < 0 ? "Can't read group descriptors" : strerror (r));
@@ -601,7 +602,7 @@ xf_inode (const struct xf *x, uint32_t number, unsigned char *to)
     table = xf_gd_block (x, group, GD_TABLE);
     if (table == 0 || table >= x->blocks)
         return EINVAL;
-    return xf_pread (x->fd, to, x->inode_size, table * x->bs + (uint64_t) at * x->inode_size);
+    return xf_pread (x->fd, to, x->inode_size, x->base + table * x->bs + (uint64_t) at * x->inode_size);
 }
 
 /* The checksum of the inode NUMBER, in the 16 or 32 bits that it has room for. */
