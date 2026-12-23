@@ -1515,6 +1515,16 @@
       "expected_status": 0,
       "stdout": "0\n2\n1\n0\n2\n1\n0\n2\n1\n0\n2\n1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-init-again",
+      "kind": "contract",
+      "purpose": "git init says that a repository is there already, and calls only a new one empty",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1; set +e; set +o pipefail\nr () { \"$@\" 2>&1 < /dev/null | sed \"s,$HOME,H,g\"; echo \"= ${PIPESTATUS[0]}\"; }\nr git init -b main a; r git init a; r git init -b x a; r git init --bare -b main b; r git init --bare b; mkdir -p c/.git; r git init -b main c; cd a; r git init\n",
+      "expected_status": 0,
+      "stdout": "Initialized empty Git repository in H/a/.git/\n= 0\nReinitialized existing Git repository in H/a/.git/\n= 0\nwarning: re-init: ignored --initial-branch=x\nReinitialized existing Git repository in H/a/.git/\n= 0\nInitialized empty Git repository in H/b/\n= 0\nReinitialized existing Git repository in H/b/\n= 0\nInitialized empty Git repository in H/c/.git/\n= 0\nReinitialized existing Git repository in H/a/.git/\n= 0\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -807,7 +807,9 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 
     char path[4096], content[4096];
     snprintf (path, sizeof path, "%s/HEAD", git_dir);
-    if (given && access (path, F_OK) == 0) {
+    /* What has no HEAD is a folder like any other, not a repository. */
+    existed = access (path, F_OK) == 0;
+    if (given && existed) {
         fflush (stdout);
         fprintf (stderr, "warning: re-init: ignored --initial-branch=%s\n", branch);
     }
@@ -844,8 +846,8 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 
     if (!quiet) {
         char *absolute = realpath (git_dir, NULL);
-        printf ("%s empty Git repository in %s/\n",
-                existed ? "Reinitialized existing" : "Initialized",
+        printf ("%s Git repository in %s/\n",
+                existed ? "Reinitialized existing" : "Initialized empty",
                 absolute ? absolute : git_dir);
         free (absolute);
     }
