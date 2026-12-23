@@ -130,6 +130,26 @@ for name,text in sources.items():
         if not there or there&have or re.search(rf'(?m)^{call} \(',text): continue
         if re.search(rf'\b{call} \([^;{{]*\)[^;{{]*\bweak\b',text) or re.search(rf'weak[^;{{]*\b{call} \(',text): continue
         undeclared.append(f'{name} calls {call} of {", ".join(sorted(there))}')
+# The same for the helper libraries whose headers a command includes.
+manifest=json.loads((ROOT/'config/helpers.json').read_text())
+longest=sorted(manifest['helpers'],key=len,reverse=True)
+def helpers_included(source,done):
+    if source in done or not source.is_file(): return set()
+    done.add(source); found=set()
+    for header in re.findall(r'(?m)^\s*#\s*include\s+"([^"]+)"',source.read_text(errors='replace')):
+        helper=next((n for n in longest if header.startswith((n+'.',n+'_',n+'/'))),None)
+        if helper: found.add(helper); continue
+        for folder in ('loadables','loadables/common'): found|=helpers_included(ROOT/folder/header,done)
+    return found
+for name in sources:
+    have,todo,seen={'_jsmn'},[name],{name}
+    while todo:
+        entry=manifest['commands'].get(todo.pop(),{})
+        have.update(entry.get('helpers',[]))
+        for other in entry.get('requires',[]):
+            if other not in seen: seen.add(other); todo.append(other)
+    while more:={r for n in have for r in manifest['helpers'][n].get('requires',[])}-have: have|=more
+    undeclared+=[f'{name} includes {n}' for n in sorted(helpers_included(ROOT/'loadables'/f'{name}.c',set())-have)]
 assert not undeclared,undeclared
 checks+=1
 print(f'profiles: {checks} selection checks passed')
