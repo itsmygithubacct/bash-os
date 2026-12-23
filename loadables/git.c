@@ -25916,12 +25916,12 @@ git_http_moved (git_conn *conn, const char *url)
     strcpy (conn->url, git_url_shown (base));
     free (base);
     now.asked = old->asked;
-    now.wanted = old->wanted;
     old->asked = NULL;
     if (!strcasecmp (now.protocol, old->protocol) && !strcasecmp (now.host, old->host)) {
         now.username = old->username;
         now.password = old->password;
         now.settled = old->settled;
+        now.wanted = old->wanted;
         old->username = old->password = NULL;
     }
     git_credential_clear (old);
@@ -25954,13 +25954,27 @@ git_http_request (git_conn *conn, const char *method, const char *url,
                   size_t body_len)
 {
     struct git_credential *cred = conn->cred;
-    size_t base = strlen (conn->url);
+    const char *tail = url + strlen (conn->url);
     char *again = NULL;
-    int moved = 0, rc = git_http_go (conn, method, url, content_type, body, body_len);
-    if (rc == 401 && !cred->wanted) {
-        if ((moved = git_http_moved (conn, url)) < 0) return -1;
-        if (moved && asprintf (&again, "%s%s", conn->url, url + base) < 0) return -1;
-        if (moved) url = again;
+    int moved = 0, steps = 0, rc = git_http_go (conn, method, url, content_type, body, body_len);
+    while (rc == 401) {
+        /* Another host that it was sent on to has not seen this login, and is
+           asked for in its own right. */
+        int more = steps++ < 20 ? git_http_moved (conn, url) : -1;
+        if (steps > 20) git_fatal ("unable to access '%s': it is sent on again and again",
+                                   git_url_shown (conn->url));
+        if (more < 0) {
+            free (again);
+            return -1;
+        }
+        if (more) {
+            free (again);
+            again = xmalloc (strlen (conn->url) + strlen (tail) + 1);
+            sprintf (again, "%s%s", conn->url, tail);
+            url = again;
+            moved = 1;
+        }
+        if (cred->wanted) break;
         conn->netrc = !conn->netrc && !(cred->username && cred->password) && git_http_netrc ();
         if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401)
             conn->netrc = 0;
@@ -25985,8 +25999,9 @@ git_http_request (git_conn *conn, const char *method, const char *url,
     }
     free (again);
     if (rc != 401) return rc;
-    /* What was good a moment ago is not taken out for one refusal. */
-    git_credential_tell (conn->ctx, cred, 0);
+    /* What was good a moment ago is not taken out for one refusal, and without a
+       login that was refused there is nothing to take out. */
+    if (cred->username && cred->password) git_credential_tell (conn->ctx, cred, 0);
     git_fatal ("Authentication failed for '%s/'", git_url_shown (conn->url));
     return -1;
 }

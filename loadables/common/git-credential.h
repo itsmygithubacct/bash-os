@@ -26,6 +26,7 @@ struct git_credential {
     int wanted;                 /* the far end asked for a name and password */
     int quit;                   /* a helper wants no further attempt */
     int settled;                /* the helpers know how it went */
+    int by_user;                /* the user typed it into a command */
 };
 
 static void
