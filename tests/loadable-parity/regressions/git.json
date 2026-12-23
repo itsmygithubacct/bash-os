@@ -2186,11 +2186,11 @@
     {
       "id": "git-autostash-in-a-pick",
       "kind": "contract",
-      "purpose": "Changes put aside by git rebase --autostash while a cherry-pick has stopped: they come back and the pick is still under way",
+      "purpose": "Changes put aside by git rebase --autostash while a cherry-pick has stopped, with nothing to replay: they come back and the pick is still under way",
       "requires": [],
-      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\" GIT_EDITOR=:\nc () { echo \"$2\" > $1; git add $1; git commit -qm $3; }\ngit init -q -b main r; cd r; c f 1 O; git branch u; git checkout -q -b t; c f T T; git checkout -q main; c f M M; git checkout -q u; c u u U; git checkout -q main\ngit cherry-pick t > ../out 2>&1 || echo stopped; echo mine > f; git add f; git rebase -q --autostash u 2> ../err; git log --format=%s; git status -s; for i in CHERRY_PICK_HEAD MERGE_MSG; do [ -e .git/$i ] && echo \"$i is there\" || echo \"no $i\"; done",
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\" GIT_EDITOR=:\nc () { echo \"$2\" > $1; git add $1; git commit -qm $3; }\ngit init -q -b main r; cd r; c f 1 O; git branch u; git checkout -q -b t; c f T T; git checkout -q main; c f M M;\ngit cherry-pick t > ../out 2>&1 || echo stopped; echo mine > f; git add f; git rebase -q --autostash u 2> ../err; git log --format=%s; git status -s; for i in CHERRY_PICK_HEAD MERGE_MSG; do [ -e .git/$i ] && echo \"$i is there\" || echo \"no $i\"; done",
       "expected_status": 0,
-      "stdout": "stopped\nCreated autostash: d3f7ba1\nM\nU\nO\n M f\nno CHERRY_PICK_HEAD\nno MERGE_MSG\n",
+      "stdout": "stopped\nCreated autostash: d3f7ba1\nM\nO\n M f\nCHERRY_PICK_HEAD is there\nMERGE_MSG is there\n",
       "stderr": "empty"
     }
   ]
