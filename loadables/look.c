@@ -22,6 +22,8 @@
 #define LK_WORDS "/usr/share/dict/words"
 #define LK_WORDS2 "/usr/share/dict/web2"
 
+static WORD_LIST *lk_words;
+static const char *lk_prog;
 static int lk_letters, lk_fold;
 
 /* How TEXT, without the characters that do not count, compares with the
@@ -79,22 +81,24 @@ lk_show (const char *text, const char *data, const char *end)
     return any;
 }
 
-int
-look_builtin (WORD_LIST *list)
+static void
+lk_main (int argc, char **unused)
 {
     static const struct bos_longopt longs[] = {
         { "alternative", BOS_NO_ARG, 'a' }, { "alphanum", BOS_NO_ARG, 'd' }, { "ignore-case", BOS_NO_ARG, 'f' },
         { "terminate", BOS_REQ_ARG, 't' }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
     };
-    const char *prog = bos_shim_prog_name ("look"), *file = bos_exported ("WORDLIST"), *data;
+    const char *file = bos_exported ("WORDLIST"), *data;
     int option, stop = 0, fd, rc = EXECUTION_FAILURE;
     struct stat st;
     char *text = NULL;
     bos_getopt g;
+    (void) argc;
+    (void) unused;
     lk_letters = lk_fold = 0;
     if (!file || access (file, R_OK))
         file = LK_WORDS;
-    bos_getopt_init (&g, prog, "adft:Vh", longs, list);
+    bos_getopt_init (&g, lk_prog, "adft:Vh", longs, lk_words);
     while ((option = bos_getopt_next (&g)) != -1)
         switch (option) {
         case 'a': file = LK_WORDS2; break;
@@ -114,7 +118,7 @@ look_builtin (WORD_LIST *list)
         }
     if (g.noperands < 1 || g.noperands > 2) {
         builtin_error ("bad usage");
-        bos_try_help (prog);
+        bos_try_help (lk_prog);
         goto done;
     }
     if (g.noperands == 2)
@@ -148,11 +152,17 @@ look_builtin (WORD_LIST *list)
     }
     close (fd);
 done:
-    free (text);
-    bos_getopt_free (&g);
-    rc = bos_finish_output (rc);
-    QUIT;
-    return rc;
+    _exit (bos_finish_output (rc));
+}
+
+/* In a process of its own: when the file is cut while it is mapped, reading
+   it ends the process, which must not be the shell. */
+int
+look_builtin (WORD_LIST *list)
+{
+    lk_prog = bos_shim_prog_name ("look");
+    lk_words = list;
+    return bos_run_apart_output (list, lk_main);
 }
 
 char *look_doc[] = {

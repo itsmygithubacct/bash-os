@@ -21,6 +21,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nprintf '%s\\n' apple apply banana band bandana can > f; printf 'a-b\\nAb c\\nabd\\nB' > g; : > e\nfor w in a app apple applex ba band c can d '' z; do t look $w f; done\nt look -f AB g; t look -df 'a-b' g; t look -t n banx f; t look -t z band f; t look B g; t look -f b g\nt look; t look a b c; t look -x; t look a nosuch; t look a e; t look a .; t look -t '' b f; t look --terminate\n"
+    },
+    {
+      "id": "cut-file",
+      "kind": "parity",
+      "purpose": "The file is cut while it is read; the shell goes on.",
+      "requires": [
+        "look"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nyes apple | head -c 3000000 > f; mkfifo p\n( exec 3< p; sleep 0.3; : > f; cat <&3 > /dev/null ) &\n{ look a f > p; echo \"rc=$?\"; } 2> /dev/null; wait; echo on\n"
     }
   ]
 }
