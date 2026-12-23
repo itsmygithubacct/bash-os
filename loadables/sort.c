@@ -123,8 +123,11 @@ typedef struct {
             size_t flen;
         };
         unsigned char digest[16];   /* -R */
+        long double number;         /* -g */
     };
-    int sign;           /* -n: -1, 0 or 1; 0 for zero and for a non-number */
+    int sign;           /* -n: -1, 0 or 1; 0 for zero and for a non-number
+                           -g: 0 for a non-number, 1 and 2 for -nan and
+                           nan, 3 for the others */
     int unit;           /* -h: signed magnitude of the suffix */
 } bs_keyval;
 
@@ -445,30 +448,15 @@ bs_version_cmp (const char *a, const char *b)
     return bs_version_part (a, na, b, nb);
 }
 
+/* -g: what is no number comes first, then NaN, then the numbers. */
 static int
-bs_general_numcmp (const char *a, const char *b)
+bs_general_cmp (const bs_keyval *a, const bs_keyval *b)
 {
-    char *ea = NULL;
-    char *eb = NULL;
-    long double na = strtold (a, &ea);
-    long double nb = strtold (b, &eb);
-
-    if (ea == a)
-        return (eb == b) ? 0 : -1;
-    if (eb == b)
-        return 1;
-
-    if (na < nb)
-        return -1;
-    if (na > nb)
-        return 1;
-    if (na == nb)
+    if (a->sign != b->sign)
+        return a->sign < b->sign ? -1 : 1;
+    if (a->sign != 3)
         return 0;
-    if (isnan (na) && isnan (nb))
-        return 0;
-    if (isnan (na))
-        return -1;
-    return 1;
+    return (a->number > b->number) - (a->number < b->number);
 }
 
 static int
@@ -1194,6 +1182,19 @@ bs_random_digest (bs_keyval *kv, const bs_keydef *k)
     bos_md5_end (&m, kv->digest);
 }
 
+static const char *bs_key_cstr (const bs_keyval *kv, char *scratch, size_t sz, char **heap);
+
+static void
+bs_general_parse (bs_keyval *kv)
+{
+    char scratch[256], *heap, *end;
+    const char *text = bs_key_cstr (kv, scratch, sizeof scratch, &heap);
+
+    kv->number = strtold (text, &end);
+    kv->sign = end == text ? 0 : !isnan (kv->number) ? 3 : signbit (kv->number) ? 1 : 2;
+    free (heap);
+}
+
 /* Fill KV from the line BUF of LEN bytes (no delimiter) for key K. */
 static void
 bs_load_key (bs_keyval *kv, const char *buf, size_t len, const bs_opts *o, const bs_keydef *k)
@@ -1206,6 +1207,8 @@ bs_load_key (bs_keyval *kv, const char *buf, size_t len, const bs_opts *o, const
         bs_numeric_parse (kv, k);
     else if (bs_key_mode (k) == BS_RANDOM)
         bs_random_digest (kv, k);
+    else if (bs_key_mode (k) == BS_GENERAL)
+        bs_general_parse (kv);
 }
 
 /* A 64-bit prefix of a key that orders like the key: unequal prefixes give
@@ -1233,6 +1236,17 @@ bs_prefix (const bs_keyval *kv, const bs_keydef *k)
             d *= 10;
         code = ((uint64_t) (kv->ilen < 8191 ? kv->ilen : 8191) << 50) | d;
         return kv->sign > 0 ? half + code : half - code;
+    }
+    if (mode == BS_GENERAL) {
+        /* The bits of a double order like its value, turned round below
+           zero. Rounding to one keeps the order of the numbers. */
+        double d = (double) kv->number + 0.0;
+        uint64_t p, top = (uint64_t) 1 << 63;
+
+        if (kv->sign != 3)
+            return (uint64_t) kv->sign;
+        memcpy (&p, &d, sizeof p);
+        return p & top ? ~p : p | top;
     }
     if (mode == BS_RANDOM) {
         uint64_t p = 0;
@@ -1430,6 +1444,8 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
         return a->unit - b->unit;
     if (mode == BS_NUMERIC || mode == BS_HUMAN)
         return bs_numeric_cmp (a, b);
+    if (mode == BS_GENERAL)
+        return bs_general_cmp (a, b);
     if (mode == BS_RANDOM && (cmp = memcmp (a->digest, b->digest, sizeof a->digest)) != 0)
         return cmp;
     if (mode == BS_TEXT || mode == BS_RANDOM)
@@ -1446,7 +1462,6 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
     ax = bs_key_cstr (a, sa, sizeof sa, &ha);
     bx = bs_key_cstr (b, sb, sizeof sb, &hb);
     switch (mode) {
-        case BS_GENERAL: cmp = bs_general_numcmp (ax, bx); break;
         case BS_MONTH:   cmp = bs_month_value (ax) - bs_month_value (bx); break;
         default:         cmp = bs_version_cmp (ax, bx); break;
     }
@@ -2579,7 +2594,7 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim,
                     for (int s = 0; s < o->nkeys; s++) {
                         lastkv[s] = ln->keys[s];
                         lastkv[s].s = last + (ln->keys[s].s - ln->buf);
-                        if (bs_key_mode (&o->keys[s]) == BS_RANDOM)
+                        if (bs_key_mode (&o->keys[s]) == BS_RANDOM || bs_key_mode (&o->keys[s]) == BS_GENERAL)
                             continue;
                         lastkv[s].ip = last + (ln->keys[s].ip - ln->buf);
                         lastkv[s].fp = last + (ln->keys[s].fp - ln->buf);

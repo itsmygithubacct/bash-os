@@ -1,72 +1,88 @@
 {
- "version": 1,
- "loadable": "sha512sum",
- "reference": "GNU coreutils 9.7 sha512sum (Debian 13), invoked by system Bash on the reference side.",
- "coverage": [
-  "sha512sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file.",
-  "Standard input, tagged output and checksum verification."
- ],
- "exclusions": [
-  "--version and --help print bash-os text, as the other loadables do."
- ],
- "cases": [
-  {
-   "id": "sha512sum-1",
-   "kind": "parity",
-   "purpose": "GNU sha512sum 9.7 output, checking and errors.",
-   "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt sha512sum abc\nt sha512sum --tag abc\nsha512sum < abc\nsha512sum -z abc | od -An -c | head -3\nsha512sum abc > s; t sha512sum -c s\nprintf '%064d  abc\\n' 0 > bad; t sha512sum -c bad\nt sha512sum /nosuch",
-   "requires": [
-    "sha512sum",
-    "od",
-    "tr",
-    "head"
-   ],
-   "expected_status": 0,
-   "stderr": "empty"
-  },
-  {
-   "id": "stdin",
-   "kind": "parity",
-   "purpose": "Compare SHA512 stdin behavior.",
-   "script": "printf abc | sha512sum",
-   "requires": [
-    "sha512sum"
-   ],
-   "expected_status": 0,
-   "stderr": "empty"
-  },
-  {
-   "id": "tag",
-   "kind": "parity",
-   "purpose": "Compare SHA512 tag behavior.",
-   "script": "sha512sum --tag /dev/null",
-   "requires": [
-    "sha512sum"
-   ],
-   "expected_status": 0,
-   "stderr": "empty"
-  },
-  {
-   "id": "verify",
-   "kind": "parity",
-   "purpose": "Compare SHA512 verify behavior.",
-   "script": "printf abc > data; sha512sum data > sums; sha512sum -c sums",
-   "requires": [
-    "sha512sum"
-   ],
-   "expected_status": 0,
-   "stderr": "empty"
-  },
-  {
-   "id": "mismatch",
-   "kind": "parity",
-   "purpose": "Compare SHA512 mismatch behavior.",
-   "script": "printf abc > data; sha512sum --tag data > sums; printf x > data; sha512sum -c --status sums",
-   "requires": [
-    "sha512sum"
-   ],
-   "expected_status": 1,
-   "stderr": "empty"
-  }
- ]
+  "version": 1,
+  "loadable": "sha512sum",
+  "reference": "GNU coreutils 9.7 sha512sum (Debian 13), invoked by system Bash on the reference side.",
+  "coverage": [
+    "sha512sum as on Debian through the shared sha*sum code: plain and --tag output, -z, standard input, checking with -c, and a missing file.",
+    "Standard input, tagged output and checksum verification."
+  ],
+  "exclusions": [
+    "--version and --help print bash-os text, as the other loadables do."
+  ],
+  "cases": [
+    {
+      "id": "sha512sum-1",
+      "kind": "parity",
+      "purpose": "GNU sha512sum 9.7 output, checking and errors.",
+      "script": "t() { printf '%s => ' \"$*\"; out=$(\"$@\" 2>&1) && rc=0 || rc=$?; printf '[%s] rc=%d\\n' \"$(printf '%s' \"$out\" | tr '\\n' '|')\" $rc; }\nprintf 'hello world, this is xxd!\\001\\377' > x1\nprintf Hi > h2\n{ head -c 64 /dev/zero; printf A; head -c 40 /dev/zero; } > zz\nprintf 'abc\\n' > abc\nt sha512sum abc\nt sha512sum --tag abc\nsha512sum < abc\nsha512sum -z abc | od -An -c | head -3\nsha512sum abc > s; t sha512sum -c s\nprintf '%064d  abc\\n' 0 > bad; t sha512sum -c bad\nt sha512sum /nosuch",
+      "requires": [
+        "sha512sum",
+        "od",
+        "tr",
+        "head"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "stdin",
+      "kind": "parity",
+      "purpose": "Compare SHA512 stdin behavior.",
+      "script": "printf abc | sha512sum",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "parity",
+      "purpose": "Compare SHA512 tag behavior.",
+      "script": "sha512sum --tag /dev/null",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verify",
+      "kind": "parity",
+      "purpose": "Compare SHA512 verify behavior.",
+      "script": "printf abc > data; sha512sum data > sums; sha512sum -c sums",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mismatch",
+      "kind": "parity",
+      "purpose": "Compare SHA512 mismatch behavior.",
+      "script": "printf abc > data; sha512sum --tag data > sums; printf x > data; sha512sum -c --status sums",
+      "requires": [
+        "sha512sum"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "lengths_around_blocks",
+      "kind": "parity",
+      "purpose": "Sums of lengths around one and two blocks and of data that comes in pieces.",
+      "requires": [
+        "sha512sum",
+        "sha384sum",
+        "head",
+        "tail",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "seq 40000 > data\nfor n in 0 1 111 112 113 127 128 129 239 240 255 256 257 65536 70000; do\n  head -c $n data > part\n  sha512sum < part\n  sha384sum < part\n  { head -c 100 part; tail -c +101 part; } | cat | sha512sum\ndone"
+    }
+  ]
 }

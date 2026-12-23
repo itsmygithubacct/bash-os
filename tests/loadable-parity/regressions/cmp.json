@@ -271,6 +271,20 @@
       "requires": [
         "cmp"
       ]
+    },
+    {
+      "id": "long_files_and_one_file_twice",
+      "kind": "parity",
+      "purpose": "The place and the line of a difference around 64 KiB, with -l, -n and -i, and a file compared with itself.",
+      "requires": [
+        "cmp",
+        "head",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e +o pipefail\nexport LC_ALL=C\nseq 40000 > a\nfor at in 0 65535 65536 65537 131071 150000; do\n  { head -c $at a; printf '#'; tail -c +$((at + 2)) a; } > b\n  cmp a b; echo $?\n  cmp -l a b; echo $?\n  cmp -n $at a b; echo $?\n  cmp -i 9 a b; echo $?\n  cmp -s a b; echo $?\ndone\nhead -c 70000 a > b\ncmp a b 2>&1; echo $?\ncmp a a; echo $?\ncmp -i 1:2 a a; echo $?\n{ read x; cmp - a; echo $?; } < a\ncmp a - < a; echo $?"
     }
   ]
 }

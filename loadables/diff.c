@@ -1826,6 +1826,13 @@ bd_paginate (FILE *page, const char *header)
     return WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : -1;
 }
 
+/* Whether some differences between the lines are not to count. */
+static int
+bd_ignoring (const bd_opts *o)
+{
+    return o->ignore_tabs || o->iflag || bd_ws_mode (o) || o->blank || o->ignore_re || o->strip_cr;
+}
+
 static int
 bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *header,
                   int missing)
@@ -1859,7 +1866,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
 
     const char *name0 = o->labels[0] ? o->labels[0] : p0;
     const char *name1 = o->labels[1] ? o->labels[1] : p1;
-    int ignoring = o->ignore_tabs || o->iflag || bd_ws_mode (o) || o->blank || o->ignore_re || o->strip_cr;
+    int ignoring = bd_ignoring (o);
     /* Equal bytes imply equal lines for every supported comparison mode.
        Avoid indexing lines and building an edit trace when
        the complete inputs already establish that there is no difference. */
@@ -2302,6 +2309,19 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top, int
             printf ("File %s is a %s while file %s is a %s\n",
                     p0, bd_file_type (&s0), p1, bd_file_type (&s1));
         }
+        return bd_finish_output (1);
+    }
+    /* A file is the same as itself, without reading it. */
+    if (!missing && !bd_is_stdin (p0) && !bd_is_stdin (p1) && S_ISREG (s0.st_mode) && s0.st_dev == s1.st_dev
+        && s0.st_ino == s1.st_ino && o->style != BD_SBS && o->style != BD_IFDEF) {
+        if (o->sflag) printf ("Files %s and %s are identical\n", p0, p1);
+        return bd_finish_output (0);
+    }
+    /* -q: two sizes say enough. A size of 0 may be that of a file in /proc. */
+    if (!missing && o->qflag && !bd_ignoring (o) && !bd_is_stdin (p0) && !bd_is_stdin (p1) && S_ISREG (s0.st_mode)
+        && S_ISREG (s1.st_mode) && s0.st_size > 0 && s1.st_size > 0 && s0.st_size != s1.st_size
+        && o->style != BD_SBS && o->style != BD_IFDEF) {
+        printf ("Files %s and %s differ\n", o->labels[0] ? o->labels[0] : p0, o->labels[1] ? o->labels[1] : p1);
         return bd_finish_output (1);
     }
     if (top && !o->paginate) return bd_compare_files (p0, p1, o, NULL, missing);

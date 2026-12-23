@@ -51,6 +51,15 @@ smaller builds include each of the 38 new names.
 - `less` now warns and skips a device or FIFO named on the command line
   unless given `-f`, as in less 668. Piping data into `less` still works.
 
+### Fixed
+
+- `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
+
+### Faster
+
+- `cmp`, `sort -g`, `cksum` and `sha512sum` are 1.7 to twelve times faster with large files. `cmp` and `diff` do not read a file that is
+  compared with itself, and `diff -q` does not read files of different sizes.
+
 ## 0.1.11 — 2026-12-24
 
 ### Fixed

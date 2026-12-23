@@ -736,6 +736,20 @@
       "script": "set +e\nexec 2>&1\nprintf 'a\\n\\nb\\nc\\nd\\n\\n\\n' > f\nprintf 'a\\nb\\n\\nc\\n\\nd\\n' > g\nprintf 'x' > h\nprintf 'x\\ny\\n' > i\nmkdir d e\ncp f d/n\ncp g e/n\nfor o in '' -B '-I ^b' '-B --left-column' '-B --suppress-common-lines' '-B --color=always'; do for s in -y --sdiff-merge-assist; do diff -W 40 $s $o f g; echo \"rc:$?\"; diff $s $o h i; echo \"rc:$?\"; done; done\ndiff -y d d\necho \"rc:$?\"\ndiff -r -- d e | head -n 1\ndiff -y -- d e | head -n 1\necho end\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "one_file_twice_and_sizes",
+      "kind": "parity",
+      "purpose": "A file compared with itself, by another name too, and -q with files of different sizes or none.",
+      "requires": [
+        "diff",
+        "ln",
+        "mkfifo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e +o pipefail\nexport LC_ALL=C\nseq 5 > a; seq 6 > b; : > e; printf '1 \\n2\\n3\\n4\\n5\\n' > w; ln a h; ln -s a l\nfor o in '' -q -s -qs -u -y '-D X' -N -r; do\n  for f in a h l; do echo \"## $o a $f\"; diff $o a $f; echo $?; done\ndone\nfor o in -q -qs '-q -b' -qi '--label L -q'; do\n  for f in b e w; do echo \"## $o a $f\"; diff $o a $f; echo $?; done\ndone\n{ read x; diff - a; echo $?; } < a"
     }
   ]
 }

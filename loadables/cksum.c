@@ -60,7 +60,8 @@
 #include "argv-permute.h"
 
 /* POSIX cksum CRC-32 table (non-reflected, polynomial 0x04C11DB7). */
-static uint32_t bck_table[256];
+/* bck_table[N][B]: what the byte B adds to the CRC with N bytes after it. */
+static uint32_t bck_table[16][256];
 static int bck_table_init = 0;
 
 static void
@@ -72,9 +73,29 @@ bck_init_table (void)
         for (int j = 0; j < 8; j++) {
             c = (c & 0x80000000U) ? (c << 1) ^ 0x04C11DB7U : (c << 1);
         }
-        bck_table[i] = c;
+        bck_table[0][i] = c;
     }
+    for (int n = 1; n < 16; n++)
+        for (int i = 0; i < 256; i++)
+            bck_table[n][i] = bck_table[n - 1][i] << 8 ^ bck_table[0][bck_table[n - 1][i] >> 24];
     bck_table_init = 1;
+}
+
+/* The CRC after the N bytes at P, sixteen of them at a time. */
+static uint32_t
+bck_crc (uint32_t crc, const unsigned char *p, size_t n)
+{
+    for (; n >= 16; p += 16, n -= 16) {
+        uint32_t sum = bck_table[15][p[0] ^ crc >> 24] ^ bck_table[14][p[1] ^ (crc >> 16 & 0xFF)]
+                       ^ bck_table[13][p[2] ^ (crc >> 8 & 0xFF)] ^ bck_table[12][p[3] ^ (crc & 0xFF)];
+        for (int i = 4; i < 16; i += 4)
+            sum ^= bck_table[15 - i][p[i]] ^ bck_table[14 - i][p[i + 1]]
+                   ^ bck_table[13 - i][p[i + 2]] ^ bck_table[12 - i][p[i + 3]];
+        crc = sum;
+    }
+    for (; n; p++, n--)
+        crc = crc << 8 ^ bck_table[0][(crc >> 24 ^ *p) & 0xFF];
+    return crc;
 }
 
 /* Stream FD into the running CRC + byte count. POSIX algorithm. */
@@ -84,12 +105,10 @@ bck_compute_fd (int fd, uint32_t *crc_out, uint64_t *bytes_out)
     bck_init_table ();
     uint32_t crc = 0;
     uint64_t bytes = 0;
-    unsigned char buf[8192];
+    unsigned char buf[65536];
     ssize_t n = 0;
     while ((n = bos_read (fd, buf, sizeof buf)) > 0) {
-        for (ssize_t i = 0; i < n; i++) {
-            crc = (crc << 8) ^ bck_table[((crc >> 24) ^ buf[i]) & 0xFF];
-        }
+        crc = bck_crc (crc, buf, (size_t) n);
         bytes += (uint64_t) n;
     }
     if (n < 0) return -1;
@@ -97,7 +116,7 @@ bck_compute_fd (int fd, uint32_t *crc_out, uint64_t *bytes_out)
        zero bytes, then final XOR with 0xFFFFFFFF. */
     uint64_t len = bytes;
     while (len > 0) {
-        crc = (crc << 8) ^ bck_table[((crc >> 24) ^ (len & 0xFF)) & 0xFF];
+        crc = (crc << 8) ^ bck_table[0][((crc >> 24) ^ (len & 0xFF)) & 0xFF];
         len >>= 8;
     }
     crc = ~crc;

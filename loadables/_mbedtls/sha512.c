@@ -144,10 +144,19 @@ static const uint64_t K[80] = {
 #define F0(x, y, z) (((x) & (y)) | ((z) & ((x) | (y))))
 #define F1(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
 
+/* One round; the names of the state words move on instead of the words. */
+#define ROUND(a, b, c, d, e, f, g, h, i) do {                            \
+    uint64_t t = (h) + S3(e) + F1(e, f, g) + K[i] + W[i];                \
+    (d) += t;                                                            \
+    (h) = t + S2(a) + F0(a, b, c);                                       \
+} while (0)
+
+/* W is room for the message schedule. The caller wipes it when it is done
+   with all of its blocks. */
 static int sha512_process_block(mbedtls_sha512_context *ctx,
-                                const unsigned char data[SHA512_BLOCK_SIZE])
+                                const unsigned char data[SHA512_BLOCK_SIZE],
+                                uint64_t W[80])
 {
-    uint64_t W[80], temp1, temp2;
     uint64_t A, B, C, D, E, F, G, H;
     int i;
 
@@ -159,17 +168,19 @@ static int sha512_process_block(mbedtls_sha512_context *ctx,
     A = ctx->state[0]; B = ctx->state[1]; C = ctx->state[2]; D = ctx->state[3];
     E = ctx->state[4]; F = ctx->state[5]; G = ctx->state[6]; H = ctx->state[7];
 
-    for (i = 0; i < 80; i++) {
-        temp1 = H + S3(E) + F1(E, F, G) + K[i] + W[i];
-        temp2 = S2(A) + F0(A, B, C);
-        H = G; G = F; F = E; E = D + temp1;
-        D = C; C = B; B = A; A = temp1 + temp2;
+    for (i = 0; i < 80; i += 8) {
+        ROUND(A, B, C, D, E, F, G, H, i);
+        ROUND(H, A, B, C, D, E, F, G, i + 1);
+        ROUND(G, H, A, B, C, D, E, F, i + 2);
+        ROUND(F, G, H, A, B, C, D, E, i + 3);
+        ROUND(E, F, G, H, A, B, C, D, i + 4);
+        ROUND(D, E, F, G, H, A, B, C, i + 5);
+        ROUND(C, D, E, F, G, H, A, B, i + 6);
+        ROUND(B, C, D, E, F, G, H, A, i + 7);
     }
 
     ctx->state[0] += A; ctx->state[1] += B; ctx->state[2] += C; ctx->state[3] += D;
     ctx->state[4] += E; ctx->state[5] += F; ctx->state[6] += G; ctx->state[7] += H;
-
-    mb_zeroize(W, sizeof W);
     return 0;
 }
 
@@ -179,6 +190,7 @@ int mbedtls_sha512_update(mbedtls_sha512_context *ctx,
     int ret = 0;
     size_t fill;
     unsigned int left;
+    uint64_t W[80];
 
     if (ilen == 0) return 0;
 
@@ -190,15 +202,17 @@ int mbedtls_sha512_update(mbedtls_sha512_context *ctx,
 
     if (left && ilen >= fill) {
         memcpy(ctx->buffer + left, input, fill);
-        if ((ret = sha512_process_block(ctx, ctx->buffer)) != 0) return ret;
+        ret = sha512_process_block(ctx, ctx->buffer, W);
         input += fill; ilen -= fill; left = 0;
+        if (ilen < SHA512_BLOCK_SIZE) mb_zeroize(W, sizeof W);
     }
-    while (ilen >= SHA512_BLOCK_SIZE) {
-        if ((ret = sha512_process_block(ctx, input)) != 0) return ret;
-        input += SHA512_BLOCK_SIZE; ilen -= SHA512_BLOCK_SIZE;
+    if (ilen >= SHA512_BLOCK_SIZE) {
+        for (; ilen >= SHA512_BLOCK_SIZE; input += SHA512_BLOCK_SIZE, ilen -= SHA512_BLOCK_SIZE)
+            ret = sha512_process_block(ctx, input, W);
+        mb_zeroize(W, sizeof W);
     }
     if (ilen > 0) memcpy(ctx->buffer + left, input, ilen);
-    return 0;
+    return ret;
 }
 
 int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *output,
@@ -207,7 +221,7 @@ int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *outpu
     if (bits > 7) return -1;
     int ret;
     unsigned int used = (unsigned int) (ctx->total[0] & 0x7F);
-    uint64_t high, low;
+    uint64_t high, low, W[80];
 
     /* Bit count BEFORE padding — encoded in the final 16 bytes. */
     high = (ctx->total[0] >> 61) | (ctx->total[1] << 3);
@@ -220,14 +234,15 @@ int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *outpu
         memset(ctx->buffer + used, 0, 112 - used);
     } else {
         memset(ctx->buffer + used, 0, SHA512_BLOCK_SIZE - used);
-        if ((ret = sha512_process_block(ctx, ctx->buffer)) != 0) return ret;
+        if ((ret = sha512_process_block(ctx, ctx->buffer, W)) != 0) return ret;
         memset(ctx->buffer, 0, 112);
     }
 
     MBEDTLS_PUT_UINT64_BE(high, ctx->buffer, 112);
     MBEDTLS_PUT_UINT64_BE(low,  ctx->buffer, 120);
 
-    if ((ret = sha512_process_block(ctx, ctx->buffer)) != 0) return ret;
+    if ((ret = sha512_process_block(ctx, ctx->buffer, W)) != 0) return ret;
+    mb_zeroize(W, sizeof W);
 
     /* 0: SHA-512 (64). 1: SHA-384 (48). 2: SHA-512/256 (32). 3: SHA-512/224 (28). */
     int nbytes = ctx->is384 == 0 ? 64 : ctx->is384 == 2 ? 32 : ctx->is384 == 3 ? 28 : 48;

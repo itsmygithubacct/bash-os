@@ -480,6 +480,20 @@
         "setsid"
       ],
       "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\ncp f g\nfor c in 'sort -o f f p' 'shuf -o f - < p' 'cp p f' 'tac f p > /dev/null'; do\n  [ \"$c\" = 'cp p f' ] && cp f o && c='cp p o'\n  \"$BASH\" quits \"$c; echo \\$?\"\n  cmp f g && echo same\ndone\nls\nrm -f ready said sig"
+    },
+    {
+      "id": "general_numeric_unique",
+      "kind": "parity",
+      "purpose": "sort -g with -u keeps one line of each number, also NaN and lines without a number, in memory, with -m and with a small -S; the order at the ends of the range is that of long double.",
+      "requires": [
+        "sort",
+        "cat",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nprintf '%s\\n' 3 1 -nan nan x '' 5 5.0 5 2 1e400 inf -inf -1e400 -0 0 0x1p3 8 1e-4000 9007199254740993 9007199254740992 + '1,5' > f\nfor o in -g -gr -gs -gu -gmu '-gu -S 1k' '-k1,1g -u' '-gm'; do echo \"## $o\"; sort $o f; done\nseq -f '%g z' 3000 -1 1 > n\ncat n n | sort -g -u -S 1k | cksum\nsort -g n | sort -gc && echo sorted"
     }
   ]
 }

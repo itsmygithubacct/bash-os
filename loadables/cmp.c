@@ -291,7 +291,7 @@ cmp_builtin (WORD_LIST *list)
         return 2;
     }
 
-    unsigned char buf[2][8192];
+    static unsigned char buf[2][65536];
     size_t used[2] = { 0, 0 }, available[2] = { 0, 0 };
     uint64_t off = 1, line = 1;
     int rc = 0;
@@ -303,6 +303,12 @@ cmp_builtin (WORD_LIST *list)
         rc = 2;
         goto done;
     }
+    /* One regular file twice, at the same place, needs no reading. */
+    struct stat st0, st1;
+    if (fstat (fd[0], &st0) == 0 && fstat (fd[1], &st1) == 0 && S_ISREG (st0.st_mode)
+        && st0.st_dev == st1.st_dev && st0.st_ino == st1.st_ino
+        && lseek (fd[0], 0, SEEK_CUR) == lseek (fd[1], 0, SEEK_CUR))
+        goto done;
     if (lflag) {
         uint64_t remaining = limit;
         for (int j = 0; j < 2; j++) {
@@ -364,7 +370,17 @@ cmp_builtin (WORD_LIST *list)
         size_t n0 = available[0] - used[0], n1 = available[1] - used[1];
         size_t lim = n0 < n1 ? n0 : n1;
         if ((uint64_t) lim > limit - (off - 1)) lim = (size_t) (limit - (off - 1));
-        for (size_t i = 0; i < lim; i++) {
+        size_t same = 0;        /* bytes at the start that need no look one by one */
+        if (lim && memcmp (buf[0] + used[0], buf[1] + used[1], lim) == 0) {
+            const unsigned char *p = buf[0] + used[0], *end = p + lim;
+            last_newline = end[-1] == '\n';
+            while (!sflag && (p = memchr (p, '\n', (size_t) (end - p))) != NULL) {
+                line++;
+                p++;
+            }
+            same = lim;
+        }
+        for (size_t i = same; i < lim; i++) {
             unsigned char a = buf[0][used[0] + i], b = buf[1][used[1] + i];
             if (a != b) {
                 char ta[8], tb[8];

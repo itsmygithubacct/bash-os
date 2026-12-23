@@ -423,6 +423,21 @@
       "requires": [
         "cksum"
       ]
+    },
+    {
+      "id": "lengths_around_steps",
+      "kind": "parity",
+      "purpose": "The CRC does not depend on how many bytes one read gives: lengths around 16 bytes and 64 KiB, whole and in pieces.",
+      "requires": [
+        "cksum",
+        "head",
+        "tail",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "seq 40000 > data\nfor n in 0 1 3 15 16 17 31 32 33 65535 65536 65537 131073; do\n  head -c $n data > part\n  cksum < part\n  { head -c 5 part; tail -c +6 part; } | cat | cksum\ndone"
     }
   ]
 }
