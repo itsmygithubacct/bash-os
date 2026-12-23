@@ -291,6 +291,7 @@ static int git_worktrees (git_context *ctx, struct git_worktree **out,
 static int git_absolute (const char *path, char *out, size_t outsz);
 /* From git-refs.h: the worktree that is on a branch, or comes back to it. */
 static const char *git_branch_user (git_context *ctx, const char *ref, int others);
+static int git_merge_head_sound (git_context *ctx);
 /* Drop the administrative directories of worktrees that are gone. */
 static int git_worktree_prune (git_context *ctx, int dry_run, int verbose, time_t expire);
 
@@ -7985,6 +7986,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     job.now = state;
 
     char merging_with[41] = "", picked[41] = "";
+    if (!git_merge_head_sound (ctx)) return git_commit_done (&job, GIT_EXIT_FATAL);
     git_read_state_id (ctx, "MERGE_HEAD", merging_with);
     git_read_state_id (ctx, "CHERRY_PICK_HEAD", picked);
     const char *under_way = *merging_with ? "merge"
@@ -19807,6 +19809,35 @@ git_read_state_id (git_context *ctx, const char *name, char out[41])
     return ok;
 }
 
+/* Is what MERGE_HEAD names, if it is there, a commit this repository has? A
+   commit with any other parent would be a broken one. */
+static int
+git_merge_head_sound (git_context *ctx)
+{
+    char path[4096], id[41], commit[41];
+    struct stat st;
+    if (git_state_file (ctx, "MERGE_HEAD", path, sizeof path) < 0 || lstat (path, &st) < 0)
+        return 1;
+    unsigned char *content = NULL;
+    size_t len = 0;
+    if (bgit_slurp_file (path, &content, &len) < 0) {
+        git_fatal ("could not open '%s' for reading: %s", path, strerror (errno));
+        return 0;
+    }
+    int sound = 1;
+    for (size_t at = 0; sound && (at < len || !len); ) {
+        const unsigned char *end = memchr (content + at, '\n', len - at);
+        int size = (int) ((end ? (size_t) (end - content) : len) - at);
+        snprintf (id, sizeof id, "%.*s", size, (const char *) content + at);
+        sound = size == 40 && strspn (id, "0123456789abcdef") == 40 &&
+                bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) == 0;
+        if (!sound) git_fatal ("Corrupt MERGE_HEAD file (%.*s)", size, (const char *) content + at);
+        at += (size_t) size + 1;
+    }
+    free (content);
+    return sound;
+}
+
 /* The name a merge records for what was merged, as git words it. A merge
    into anything but the branch a repository starts on says so — git names
    master and main and nothing else. */
@@ -28706,6 +28737,10 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                message once the conflict has been settled. */
             char merge_head[41] = "";
             char *edited = NULL;
+            if (!git_merge_head_sound (ctx)) {
+                git_state_release (&state);
+                return GIT_EXIT_FATAL;
+            }
             if (git_read_state_id (ctx, "MERGE_HEAD", merge_head)) {
                 char path[4096];
                 if (snprintf (path, sizeof path, "%s/COMMIT_EDITMSG",
@@ -28845,7 +28880,18 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             return git_fatal ("It seems that there is already a rebase-merge "
                               "directory");
         }
+        /* All that can be wrong comes before anything moves. */
+        char id[41];
+        if (git_resolve (ctx, upstream, id, NULL) < 0 ||
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, onto) < 0) {
+            git_state_release (&state);
+            return git_fatal ("invalid upstream '%s'", upstream);
+        }
         if (branch) {
+            if (git_branch_held (ctx, branch)) {
+                git_state_release (&state);
+                return GIT_EXIT_FATAL;
+            }
             if (git_want_clean (ctx, &state, "rebase") < 0) {
                 git_state_release (&state);
                 return 1;
@@ -28865,12 +28911,6 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                   state.branch ? state.branch : "detached HEAD");
         memcpy (orig, state.head, 41);
 
-        char id[41];
-        if (git_resolve (ctx, upstream, id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, onto) < 0) {
-            git_state_release (&state);
-            return git_fatal ("invalid upstream '%s'", upstream);
-        }
         if (git_want_clean (ctx, &state, "rebase") < 0) {
             git_state_release (&state);
             return 1;

@@ -929,6 +929,16 @@
       "expected_status": 0,
       "stdout": "# reset -q --hard\nfolder\n1\nkeep\n# checkout -q -f\nfolder\n1\nkeep\n# checkout -q -- d\nfolder\n1\nkeep\n# restore d\nfolder\n1\nkeep\n# checkout -q -f same\nfolder\n1\nkeep\n",
       "stderr": "empty"
+    },
+    {
+      "id": "commit-and-rebase-refuse",
+      "kind": "contract",
+      "purpose": "No commit with a parent that is not there, no rebase of a branch another worktree is on",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\ngit init -q -b main r; cd r; echo 1 > f; git add f; git commit -qm 1; tree=$(git rev-parse HEAD^{tree}); git branch x; git branch same\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\nfor id in b9988c46e47f93cac0c9c1ca00d9774e1bedd1a1 xx \"\"; do echo \"$id\" > .git/MERGE_HEAD; t commit --allow-empty -m m; done; echo $tree > .git/MERGE_HEAD; git commit --allow-empty -m m 2> /dev/null || echo \"tree $?\"\ngit log --format=%s; rm .git/MERGE_HEAD\necho \"# a branch another folder is on\"; git worktree add -q ../w x 2> /dev/null; cd ../w; echo n > n; git add n; git commit -qm n; cd ../r; echo k > k; git add k; git commit -qm k; old=$(git rev-parse x)\ngit rebase main x 2>&1 | sed \"s|at '.*/w'|at W|\" || echo \"= $?\"; git rebase nope same 2> /dev/null || echo \"= $?\"; git symbolic-ref HEAD; [ $old = $(git rev-parse x) ] && echo same",
+      "expected_status": 0,
+      "stdout": "$ git commit --allow-empty -m m\nfatal: Corrupt MERGE_HEAD file (b9988c46e47f93cac0c9c1ca00d9774e1bedd1a1)\n= 128\n$ git commit --allow-empty -m m\nfatal: Corrupt MERGE_HEAD file (xx)\n= 128\n$ git commit --allow-empty -m m\nfatal: Corrupt MERGE_HEAD file ()\n= 128\ntree 128\n1\n# a branch another folder is on\nfatal: 'x' is already used by worktree at W\n= 128\n= 128\nrefs/heads/main\nsame\n",
+      "stderr": "empty"
     }
   ]
 }
