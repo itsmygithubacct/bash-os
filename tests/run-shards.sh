@@ -3,6 +3,7 @@
 # Every check of run.sh is in exactly one part, and what belongs together is not split.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+unset BASHOS_TEST_SHARD     # this test is in one part itself
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # The part of run.sh that chooses, and all its checks, which only tell their number, group
 # and name here. A file that a check reads for its arguments is there ($1 = yes) or not.

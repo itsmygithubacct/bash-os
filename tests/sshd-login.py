@@ -34,6 +34,7 @@ ACCOUNTS = {        # name: password field, expiry day, shell
 
 def isolate():
     """Runs as uid 1000 of the namespace, with rights over its mounts only."""
+    os.umask(0o022)     # sudo sets 002 for some; no key counts in a folder that others may write to
     run = lambda *a: subprocess.run(a, check=True)
     run("mount", "--make-rprivate", "/")
     home = os.environ["OUTER_HOME"]
