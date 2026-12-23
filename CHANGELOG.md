@@ -63,6 +63,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
   attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
   same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
+- `e2fsck` and `tune2fs` no longer replay a journal whose inode is damaged: a map that is not whole can lead to blocks that only
+  look like a journal, and these were written over good ones. `e2fsck` asks before it gives such a journal up, `tune2fs` refuses.
+  `e2fsck` replays what is whole when one block of the log is damaged, where it ended with 8, finds the journal when the
+  superblock names a wrong inode, and uses the superblock's copy of the map when inode 8 is damaged. A filesystem with its
+  journal on another device is refused.
 - `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
   free, or that the damaged inode pointed to, before it knew which blocks the files have.
 - A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power

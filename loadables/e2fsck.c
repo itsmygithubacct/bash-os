@@ -6504,19 +6504,16 @@ ck_journal_blocks (const unsigned char *inode)
     return xg_walk (&ck_fs, inode, ck_count_block, &n) ? 0 : n;
 }
 
-/* The journal has to be a file that begins like one, long enough and without holes. */
+/* Whether inode NUMBER is a journal that can be believed. */
 static int
 ck_journal_good (uint32_t number)
 {
     struct xf *x = &ck_fs;
-    unsigned char *inode = xf_alloc (x->inode_size), *b = xf_alloc (x->bs);
-    uint64_t at;
-    int good = number && number <= x->inodes && xf_inode (x, number, inode) == 0 && (xf_g16 (inode) & 0170000) == 0100000 && xf_g16 (inode + 26)
-               && (at = xf_file_block (x, inode, 0)) != 0 && xf_read (x, at, b) == 0 && b[0] == 0xC0 && b[1] == 0x3B && b[2] == 0x39 && b[3] == 0x98
-               && ck_journal_blocks (inode) >= 1024;
+    unsigned char *inode = xf_alloc (x->inode_size);
+    uint64_t have;
+    int good = number && number <= x->inodes && xf_inode (x, number, inode) == 0 && xj_believe (x, number, inode, NULL, &have) == 0;
 
     free (inode);
-    free (b);
     return good;
 }
 
@@ -6536,14 +6533,25 @@ ck_journal_unknown (const char *what)
     ck_exit (12);
 }
 
+/* The checksum of the first block of a journal, where it has one. */
+static void
+ck_journal_sum (unsigned char *b)
+{
+    if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
+    {
+        memset (b + 252, 0, 4);
+        xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+    }
+}
+
 /* The first block of the journal says what the kernel needs to know of it. */
 static void
 ck_journal_head (void)
 {
     struct xf *x = &ck_fs;
-    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), type, features, length;
+    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), type, features;
     unsigned char *inode, *b;
-    uint64_t at, have;
+    uint64_t at, have, size;
     int changed = 0, wrong = 0;
 
     if (!(x->compat & FC_HAS_JOURNAL) || !ck_journal_good (number))
@@ -6554,8 +6562,8 @@ ck_journal_head (void)
         goto out;
     type = xf_b32 (b + 4);
     features = xf_b32 (b + 40);
-    length = xf_b32 (b + 16);
     have = ck_journal_blocks (inode);
+    size = xg_length (inode) / x->bs;
     if (xg_length (inode) % x->bs || xg_length (inode) / x->bs > have || xg_length (inode) / x->bs < 1024)
         ck_force = 1;                   /* pass 1 repairs the size */
     if (type == 0 || type > 5)
@@ -6576,23 +6584,14 @@ ck_journal_head (void)
         else if (!ck_no)
             changed = ck_force = 1;
     }
-    if ((type != 3 && type != 4) || xf_b32 (b + 12) != x->bs || length > have)
-        wrong = 1;
-    else if (type == 4 && features & (XJ_SUM2 | XJ_SUM3) && !changed)
-    {
-        unsigned char *copy = xf_alloc (x->bs);
-
-        memcpy (copy, b, x->bs);
-        memset (copy + 252, 0, 4);
-        wrong = xf_crc (~0u, copy, 1024) != xf_b32 (b + 252);
-        free (copy);
-    }
+    if (changed)
+        ck_journal_sum (b);
+    wrong = xj_head_look (x, b, have < size ? have : size) == EUCLEAN;
     /* When the filesystem was not in use, the journal holds nothing that is still
        wanted. Else changes are lost with it, and somebody has to agree. */
     if (wrong && ck_ask (x->incompat & FI_RECOVER ? 0 : CK_PREEN, &ck_fix, "Journal superblock is corrupt.\n"))
     {
         uint32_t sequence = xf_b32 (b + 24) + (uint32_t) have;
-        uint64_t size = xg_length (inode) / x->bs;
 
         memset (b, 0, 1024);
         xw_pb32 (b, 0xC03B3998);
@@ -6630,11 +6629,7 @@ ck_journal_head (void)
     }
     if (changed && !ck_no)
     {
-        if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
-        {
-            memset (b + 252, 0, 4);
-            xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
-        }
+        ck_journal_sum (b);
         ck_early (at, b);
         ck_wrote = 1;
     }
@@ -6643,37 +6638,79 @@ out:
     free (b);
 }
 
+static int
+ck_journal_count (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
+{
+    (void) at, (void) logical, (void) block;
+    *(uint64_t *) data += kind == XG_MAP ? 1 : count;
+    return 0;
+}
+
 static void
 ck_journal (void)
 {
     struct xf *x = &ck_fs;
-    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE);
-    int fix;
+    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), found;
+    unsigned char *inode;
+    uint64_t have;
+    int fix = 0, how;
 
     if (!(x->compat & FC_HAS_JOURNAL))
     {
-        if (number == 0)
-            return;
-        if (ck_journal_good (number))
+        if (number && ck_journal_good (number))
             fix = ck_ask (0, &ck_clear, "Superblock has_journal flag is clear, but a journal is present.\n");
-        else
+        else if (number)
             fix = ck_ask (0, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
         if (fix)
         {
             xf_p32 (x->sb + SB_JOURNAL_INODE, 0);
             ck_wrote = 1;
         }
+        if (x->incompat & FI_RECOVER && (number == 0 || fix)
+            && ck_ask (0, &ck_clear, "Superblock needs_recovery flag is set, but no journal is present.\n"))
+        {
+            x->incompat &= ~(uint32_t) FI_RECOVER;
+            xf_p32 (x->sb + SB_INCOMPAT, x->incompat);
+            ck_wrote = ck_force = 1;
+        }
         return;
     }
-    if ((number == 0 && !xf_is_zero (x->sb + 208, 16)) || ck_journal_good (number))
-        return;
-    if (number != 8 && ck_journal_good (8))
+    if (!xf_is_zero (x->sb + SB_JOURNAL_UUID, 16))
+    {
+        if (number == 0 && !(x->incompat & FI_RECOVER))
+            return;
+        printf ("Can't find external journal\n\n%s: ********** WARNING: Filesystem still has errors **********\n\n", ck_device);
+        ck_exit (12);                   /* the newest state is there, not here */
+    }
+    inode = xf_alloc (x->inode_size);
+    fix = xj_find (x, 0, &how, &found, inode, NULL, &have) == 0;
+    if (fix && how == XJ_EIGHT)
     {
         fix = ck_ask (0, &ck_fix, "Superblock has an invalid journal (inode %u); the journal is in inode 8.\n", number);
         if (fix)
             xf_p32 (x->sb + SB_JOURNAL_INODE, 8);
     }
-    else
+    else if (fix && how == XJ_COPY)
+    {
+        fix = ck_ask (0, &ck_fix, "Journal inode (inode 8) is damaged; the superblock has a copy of its block map.\n");
+        if (fix)
+        {
+            uint64_t blocks = 0;
+
+            xg_walk (x, inode, ck_journal_count, &blocks);
+            xw_set_blocks (x, inode, blocks);
+            xf_p32 (x->sb + SB_JOURNAL_INODE, 8);
+            xw_put_inode (&ck_w, 8, inode);
+            ck_wrote = ck_force = 1;
+        }
+    }
+    else if (fix)
+    {
+        free (inode);
+        return;
+    }
+    free (inode);
+    if (!fix)
     {
         fix = ck_ask (0, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
         if (fix)
@@ -6687,19 +6724,27 @@ ck_journal (void)
             if (x->compat & FC_ORPHAN_FILE)
                 ck_say ("The filesystem has an orphan file, too, that is of no use without a journal.\n");
         }
+        else if (x->incompat & FI_RECOVER && !ck_no)
+            ck_die ("The journal of %s cannot be believed, and changes may wait there", ck_device);
     }
     if (fix && !ck_no && xw_write_supers (&ck_w))
         ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
 }
 
+static void
+ck_journal_lost (uint64_t block)
+{
+    printf ("JBD2: Invalid checksum recovering data block %llu in log\n", (unsigned long long) block);
+}
+
 /* What the journal still holds goes to its places. */
 static int
-ck_replay (struct xw *w)
+ck_replay (struct xw *w, struct xj_end *say)
 {
     struct xf *x = w->x;
     unsigned char sb[1024];
     uint32_t mark = xf_g16 (x->sb + SB_STATE) & 2;
-    int r = xj_replay (w);
+    int r = xj_replay (w, say);
 
     if (r == 0)
         r = xf_pread (x->fd, sb, sizeof sb, 1024);
@@ -6731,6 +6776,7 @@ ck_write_out (int replayed)
     {   /* in the order of a journal, and then all of it once more */
         struct xf y;
         struct xw w;
+        struct xj_end say = { 0 };
         const char *wrong;
 
         xh.on = 0;
@@ -6745,7 +6791,7 @@ ck_write_out (int replayed)
         else
         {
             xw_init (&w, &y);
-            r = ck_replay (&w);
+            r = ck_replay (&w, &say);
             xw_free (&w);
             xf_close (&y);
         }
@@ -7490,8 +7536,10 @@ ck_main (int argc, char **argv)
             ck_say ("Warning: skipping journal recovery because doing a read-only filesystem check.\n");
         else
         {
+            struct xj_end say = { .lost = ck_journal_lost };
+
             printf ("%s: recovering journal\n", ck_device);
-            r = ck_replay (&ck_w);
+            r = ck_replay (&ck_w, &say);
             if (r)
                 ck_die ("%s while recovering journal of %s", r == ENOTSUP ? "The journal is of a kind that is not supported here"
                         : r == EUCLEAN ? "The journal superblock is corrupt" : strerror (r < 0 ? EIO : r), ck_device);
@@ -7502,6 +7550,16 @@ ck_main (int argc, char **argv)
             if (wrong)
                 ck_no_open (wrong);
             ck_begin ();
+            if (say.hurt & (XJ_BLOCK | XJ_LIST))
+                printf ("Journal checksum error found in %s\n", ck_device);
+            else if (say.hurt & XJ_COMMIT)
+                printf ("Journal transaction %u was corrupt, replay was aborted.\n", say.transaction);
+            if (say.hurt & ~XJ_COMMIT)
+            {   /* something of it is missing: everything has to be looked at */
+                xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) & ~1u);
+                ck_force = 1;
+            }
+            ck_journal ();              /* it may have held the inode, or the superblock */
         }
     }
     ck_journal_error ();
