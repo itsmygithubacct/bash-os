@@ -91,7 +91,8 @@ class ExpectTimeout(unittest.TestCase):
                             'expect expect 0 READY -t 0 && '
                             'expect expect-alt 0 NEVER READY -t 0 && '
                             'printf "buffered matches passed\\n"; '
-                            'expect expect 0 MISSING -t 0', [b'READY\n'])
+                            'expect expect 0 MISSING -t 0', [b'READY\n'],
+                            hold=5)  # The input must not end before the last wait.
         self.assertEqual(result.returncode, 1, result)
         self.assertEqual(result.stdout, 'buffered matches passed\n')
         for command in ('expect expect 0 MISSING -t 2',
