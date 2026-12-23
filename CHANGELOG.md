@@ -265,6 +265,7 @@ All notable changes to bash-os are recorded here. Versions follow
   also of the next URL, `-b` takes files and text together, and `-c` writes all of them in curl's order. Hosts, public
   suffixes, paths, secure cookies, end times and limits follow curl. The `SameSite` attribute no longer changes anything,
   as in curl. After a redirect to another host, a request with `-H Host:` has a `Host` header again.
+- `curl` refuses an empty value, as from an unset variable, for the 63 options that need one, such as `-o` and `--cacert`.
 - `realpath -a` and `ssh connect -h` set their variable also while a limit of `ulimit` is in force.
 - `tar` reads compressed archives with `gzip`, `bzip2`, `xz` or `zstd` in a process of its own, as GNU tar does: damaged data gives the messages of these commands and `Child returned status 1`, and what came before the damage is still listed or extracted. An archive that ends inside a member gives GNU's messages for files and pipes.
 - `sh -c` runs its last command as a child, as dash does; it replaced the shell before, so `$$` could name another program.

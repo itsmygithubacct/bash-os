@@ -6380,18 +6380,37 @@ bc_do_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, co
   return EXECUTION_SUCCESS;
 }
 
+/* Whether the option NAME needs a value that is not empty. */
+static int
+bc_needs_text (const char *name)
+{
+  static const char *const names[] = {
+    "abstract-unix-socket", "cacert", "capath", "cert-type", "ciphers", "cookie-jar", "crlfile", "curves",
+    "dump-header", "engine", "etag-compare", "etag-save", "ftp-account", "ftp-alternative-to-user", "ftp-port",
+    "haproxy-clientip", "hostpubmd5", "hostpubsha256", "interface", "ipfs-gateway", "key", "key-type", "krb",
+    "mail-auth", "mail-from", "netrc-file", "oauth2-bearer", "output", "output-dir", "pass", "pinnedpubkey",
+    "preproxy", "proto-default", "proxy-cacert", "proxy-capath", "proxy-cert-type", "proxy-ciphers",
+    "proxy-crlfile", "proxy-key-type", "proxy-pinnedpubkey", "proxy-service-name", "proxy-tls13-ciphers",
+    "proxy-tlsauthtype", "proxy-tlspassword", "proxy1.0", "pubkey", "range", "request", "request-target",
+    "sasl-authzid", "service-name", "sigalgs", "socks4", "socks4a", "socks5", "socks5-hostname", "tls13-ciphers",
+    "tlsauthtype", "tlsuser", "trace", "trace-ascii", "unix-socket", "url", NULL };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp (names[i], name)) return 1;
+  return 0;
+}
+
 /* Apply the option T, written as OPT, with ARG when it takes one. */
 static int
 bc_option (bc_opts *o, const struct bc_option *t, const char *opt, int on, const char *arg)
 {
   void *at = (char *) o + t->at;
   long n;
+  if (arg && !*arg && bc_needs_text (t->name))
+    return bc_option_fail (opt, "blank argument where content is expected", 2);
   switch (t->kind)
     {
     case OT_FLAG: case OT_SET: *(int *) at = on; break;
     case OT_STR:
-      if (t->at == offsetof (bc_opts, cookie_jar) && !*arg)
-        return bc_option_fail (opt, "blank argument where content is expected", 2);
       *(const char **) at = arg;
       break;
     case OT_NUM:
