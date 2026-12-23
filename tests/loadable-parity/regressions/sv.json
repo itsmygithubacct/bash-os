@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "sv",
+  "reference": "The messages and statuses of runit 2.2, as the sv of Debian 13 prints them for a missing and an unsupervised service.",
+  "coverage": [
+    "Services that are not there or have no supervisor, wrong command lines, and start, stop and check of a service of bash-os."
+  ],
+  "exclusions": [
+    "Folders under a runsv are covered by tests/sv-runit.py, with a stand-in for runsv.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "runit-messages",
+      "kind": "contract",
+      "purpose": "A missing service is a failure, with runit's words and status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "mkdir -p e/bare own/web/ run log; export SVDIR=$PWD/e BASHSV_DIR=$PWD/own BASHSV_RUNDIR=$PWD/run BASHSV_LOGDIR=$PWD/log\nfor o in \"status nosuch\" \"start nosuch\" \"status ./e/bare\" \"check ./e/bare\" \"-w 1 status ./e/bare\" \"-v status ./e/bare\" \"up nosuch bare ./none\"; do\n  if sv $o; then rc=0; else rc=$?; fi; echo \"$o: $rc\"\ndone\nif sv up 2>/dev/null; then rc=0; else rc=$?; fi; echo \"no service: $rc\"\nif sv nothing x 2>/dev/null; then rc=0; else rc=$?; fi; echo \"no command: $rc\"\nunset SVDIR; printf '#!%s\\nsleep 30\\n' \"$BASH\" > own/web/run; chmod +x own/web/run\nstate() { sv \"$@\" | sed -E 's/[0-9]+/N/g'; }\nstate status web; sv up web; state start web; state stop web; state check web",
+      "stdout": "fail: nosuch: unable to change to service directory: file does not exist\nstatus nosuch: 1\nfail: nosuch: unable to change to service directory: file does not exist\nstart nosuch: 1\nwarning: ./e/bare: unable to open supervise/ok: file does not exist\nstatus ./e/bare: 1\nwarning: ./e/bare: unable to open supervise/ok: file does not exist\ncheck ./e/bare: 1\nwarning: ./e/bare: unable to open supervise/ok: file does not exist\n-w 1 status ./e/bare: 1\nwarning: ./e/bare: unable to open supervise/ok: file does not exist\n-v status ./e/bare: 1\nfail: nosuch: unable to change to service directory: file does not exist\nwarning: bare: unable to open supervise/ok: file does not exist\nfail: ./none: unable to change to service directory: file does not exist\nup nosuch bare ./none: 3\nno service: 100\nno command: 100\ndown: web: Ns, normally up\nok: run: web: (pid N) Ns\nok: down: web: Ns, normally up\nok: down: web: Ns, normally up\n"
+    }
+  ]
+}

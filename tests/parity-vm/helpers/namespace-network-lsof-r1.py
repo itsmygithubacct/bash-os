@@ -350,8 +350,12 @@ def run(mode, binary=None):
                 if info['pid'] in want:
                     errors.extend(candidate_known(rows,info,result['children'][index]['proc_fds']))
             if label=='all':
-                if any(r['pid'] not in call['visible_pids'] for r in rows):
+                # A command is a process of its own, and lsof lists that too.
+                other=[r for r in rows if r['pid'] not in call['visible_pids']]
+                if len({r['pid'] for r in other})>1 or any(r['command']!='lsof' for r in other):
                     errors.append('enumeration included an untracked process')
+                if len([r for r in other if r['fd']==1 and r['path']==str(HOME/'all.out')])!=1:
+                    errors.append('enumeration without the process of lsof')
                 # Require stable descriptors on both owned children, and stable
                 # stdio of supervisor and shell stdin (other shell fds are redirected).
                 for pid_text,before in call['before'].items():

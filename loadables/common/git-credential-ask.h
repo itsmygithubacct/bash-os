@@ -227,6 +227,9 @@ static void
 git_credential_helper (git_context *ctx, const char *helper, const char *op, struct git_credential *cred)
 {
     int get = !strcmp (op, "get"), failed = 0;
+    /* Without the name and the password that were refused, a helper would take out
+       every login of the host. Only the user may ask for that. */
+    if (!strcmp (op, "erase") && !cred->by_user && !(cred->username && cred->password)) return;
     char *words[8], *said = NULL;
     size_t first = strcspn (helper, " \t");
     int store = first == 5 && !strncmp (helper, "store", 5);
@@ -548,7 +551,10 @@ git_cmd_credential (git_context *ctx, WORD_LIST *args)
     if (!cred.protocol || !cred.host)
         status = git_fatal ("refusing to work with credential missing %s field",
                             cred.host ? "protocol" : "host");
-    else if (!fill) git_credential_tell (ctx, &cred, accepted);
+    else if (!fill) {
+        cred.by_user = 1;
+        git_credential_tell (ctx, &cred, accepted);
+    }
     else if (git_credential_fill (ctx, &cred) < 0) status = GIT_EXIT_FATAL;
     else {
         text = git_credential_text (&cred, 0);

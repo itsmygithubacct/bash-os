@@ -123,8 +123,9 @@ def locked_proxy():
     return server
 
 
-def send_on(address):
-    """A server that sends every GET on to ADDRESS and takes nothing else."""
+def send_on(address, wants=None):
+    """A server that sends every GET on to ADDRESS and takes nothing else.
+    With WANTS, a name and secret, it does so only for those."""
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -132,7 +133,15 @@ def send_on(address):
             pass
 
         def do_GET(self):
-            seen.append(self.headers.get('Authorization'))
+            import base64
+            offered = self.headers.get('Authorization')
+            seen.append(offered)
+            if wants and offered != 'Basic ' + base64.b64encode(wants.encode()).decode():
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="front"')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             self.send_response(301)
             self.send_header('Location', address + self.path)
             self.send_header('Content-Length', '0')
@@ -703,6 +712,41 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
                 bgit('ls-remote', f'http://{given}@{host}/{path}', cwd=keeper, status=status)
                 now = store.read_text().replace('%3a', ':')
                 check(now == after, 'what is stored', path, given, kept, now)
+
+        # A host in front that asks for a login of its own, takes it and sends
+        # on to this one. This one is asked for in its own right, sees nothing
+        # of the other's login, and none that is stored for it goes for a
+        # request that never carried it.
+        front = send_on(f'http://{host}', wants='door:front')
+        try:
+            first = f'127.0.0.1:{front.server_address[1]}'
+            door = f'http://door:front@{first}\n'
+            wrong = f'http://someone:not-it@{host}\n'
+            second = f'http://another:one@{host}\n'
+            for kept, status, after in (
+                    (door + good, 0, {door, good}),
+                    (door + good + second, 0, {door, good, second}),
+                    (door + second + wrong, 128, None),
+                    (door, 128, {door})):
+                store.write_text(kept)
+                late.seen.clear()
+                asked = bgit('ls-remote', f'http://{first}/private.git', cwd=keeper,
+                             status=status, GIT_TERMINAL_PROMPT='0')
+                now = set(store.read_text().replace('%3a', ':').splitlines(True))
+                if after is None:
+                    # The one that was shown and refused goes, and only that.
+                    check(door in now and len(now) == 2, 'only the refused login goes', now)
+                else:
+                    check(now == after, 'what is stored behind a host in front', kept, now)
+                if kept == door:
+                    check(b"could not read Username for 'http://%s" % host.encode()
+                          in asked.stderr, 'the second host is asked for', asked.stderr)
+                import base64
+                shown = base64.b64encode(b'door:front').decode()
+                check(not any(shown in head.get('Authorization', '') for head in late.seen),
+                      'the login of the first host stays there')
+        finally:
+            front.shutdown()
     finally:
         late.shutdown()
 

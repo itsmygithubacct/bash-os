@@ -232,6 +232,16 @@ All notable changes to bash-os are recorded here. Versions follow
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
 - `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
+- **`sv` is runit's `sv`**: `sv [-v] [-w SECONDS] COMMAND SERVICE...` with all of its commands, among them `start`, `stop`, `check`, `reload`, `pause`,
+  `hup`, `term`, `exit`, `try-restart` and `force-restart`, for several services at once, with its messages and statuses, `SVDIR` and `SVWAIT`.
+  Besides the services of bash-os it speaks to folders that runit's `runsv` looks after. A script can rely on the status: `sv status` of a service
+  that is not there said `stopped` with status 0; now it is a `fail:` line and 1.
+  Three commands had another meaning. `sv status NAME` prints runit's line (`run: web: (pid 71) 5s`); `sv list [NAME]` has the old one, and so has
+  `sv status` alone. `sv once NAME` starts the service in the background and does not start it again when it ends; what it did is `sv foreground NAME`,
+  which `sv timer` now writes; a line that it wrote before starts the service in the background. `sv restart NAME` waits 7 seconds, or as long as `-w` says, ends with 1 when that was not enough, and goes on in the
+  background; `up`, `down` and `once` print nothing. A wrong command line ends with 100. Under the name `bashsv` all of this is as before.
+- `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
+- `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
 
 ## 0.1.8 — 2026-12-23
 

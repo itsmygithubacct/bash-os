@@ -10,11 +10,10 @@
  * State is written under /run/sv by default:
  *   <svc>/pid, <svc>/super-pid, <svc>/status, <svc>/down
  *
- * Verbs:
- *   sv up NAME
- *   sv down NAME
- *   sv restart NAME
- *   sv status [NAME]
+ * The commands of runit's sv, and how they work on these services, are in
+ * sv-runit.h. Those that are ours alone:
+ *   sv list [NAME]
+ *   sv foreground NAME
  *   sv boot
  *   sv shutdown
  *   sv run [-d DIR]
@@ -92,6 +91,7 @@
 #include "bashcred_privdrop.h"
 
 extern void maybe_make_export_env (void);
+extern char *this_command_name;
 
 static const char *bsv_sv_dir = "/etc/bash-os/sv";
 static const char *bsv_run_dir = "/run/sv";
@@ -101,6 +101,11 @@ static int bsv_log_generations = 1;
 #define BSV_LOG_GEN_MAX 16
 static volatile sig_atomic_t bsv_stop = 0;
 static int bsv_listen_activation = 0;
+static int bsv_quiet = 0;       /* what went well is not said */
+static int bsv_start_once = 0;  /* the start under way is `sv once` */
+/* In the supervisor: the file that is there when the service is not to be
+   started again, however it ends. */
+static char bsv_once_file[512];
 
 struct bsv_log_policy {
   off_t max_bytes;
@@ -778,6 +783,7 @@ bsv_finish_status_arg (int st)
 static int
 bsv_will_restart (const struct bsv_restart_policy *rp, int st)
 {
+  if (*bsv_once_file && access (bsv_once_file, F_OK) == 0) return 0;
   return rp->mode == BSV_RESTART_ALWAYS ||
          (rp->mode == BSV_RESTART_ON_FAILURE && !bsv_exit_was_success (st));
 }
@@ -2854,6 +2860,8 @@ bsv_supervise (const char *name)
   bsv_path (exit_file, sizeof exit_file, bsv_run_dir, name, "last-exit");
   unlink (exit_file);
   int oneshot = bsv_service_is_oneshot (run_script);
+  if (bsv_path (bsv_once_file, sizeof bsv_once_file, bsv_run_dir, name, "once") < 0)
+    bsv_once_file[0] = '\0';
 
   /* A supervisor that was killed leaves its service running. Two of them must
      not work on the same data: end that one in order first. */
@@ -3096,7 +3104,7 @@ bsv_stale_pid_cleanup (const char *name)
   if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid") < 0) return 0;
   if (bsv_read_pid (p, &pid) < 0) return 0;
   if (bsv_service_pid (name)) return 0;
-  printf ("sv: %s: cleaning stale pid %ld\n", name, (long) pid);
+  if (!bsv_quiet) printf ("sv: %s: cleaning stale pid %ld\n", name, (long) pid);
   unlink (p);                          /* remove stale pid file */
   bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid");
   unlink (p);                          /* remove stale super-pid file */
@@ -3211,8 +3219,8 @@ bsv_up_locked (const char *name, int lock)
             wbuf[strcspn (wbuf, "\r\n")] = '\0';
           fclose (sf);
         }
-      if (strcmp (sbuf, "oneshot-ok") == 0 && strcmp (wbuf, "down") != 0)
-        { printf ("%s: already up (oneshot-ok)\n", name); return EXECUTION_SUCCESS; }
+      if (!bsv_start_once && strcmp (sbuf, "oneshot-ok") == 0 && strcmp (wbuf, "down") != 0)
+        { if (!bsv_quiet) printf ("%s: already up (oneshot-ok)\n", name); return EXECUTION_SUCCESS; }
     }
   if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0 ||
       (unlink (down) < 0 && errno != ENOENT) ||
@@ -3265,7 +3273,7 @@ bsv_up_locked (const char *name, int lock)
   while (read (told[0], &none, 1) < 0 && errno == EINTR)
     ;
   close (told[0]);
-  printf ("%s: up\n", name);
+  if (!bsv_quiet) printf ("%s: up\n", name);
   return EXECUTION_SUCCESS;
 }
 
@@ -3282,6 +3290,12 @@ bsv_up (const char *name)
       bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
       access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
     { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
+  /* `sv once` leaves a word that the service is not to be started again, also
+     for one that runs already; any other start takes it away. */
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "once") < 0 ||
+      (bsv_start_once ? bsv_writef (down, "1\n") < 0
+                      : unlink (down) < 0 && errno != ENOENT))
+    { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   /* The supervisor will hold the lock, so there is one only, also when several
      sv up run at the same time. One that is about to stop is waited for: it
      would end after all. */
@@ -3298,7 +3312,7 @@ bsv_up (const char *name)
       if (bsv_super_running (name))
         {
           if (access (down, F_OK) < 0)
-            { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
+            { if (!bsv_quiet) printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
         }
       else if ((lock = bsv_lock (name)) >= 0)
         break;
@@ -3449,7 +3463,7 @@ bsv_down (const char *name)
   if (!bsv_super_running (name) && bsv_find_left (name, &left) &&
       bsv_left_kill (name, &left, SIGTERM) < 0 && errno != ESRCH)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
-  printf ("%s: down\n", name);
+  if (!bsv_quiet) printf ("%s: down\n", name);
   return EXECUTION_SUCCESS;
 }
 
@@ -4198,7 +4212,7 @@ bsv_timer_build_command (char *out, size_t out_sz, const char *name)
     }
 
   int n = snprintf (out + pos, pos < out_sz ? out_sz - pos : 0,
-                    "sv once ");
+                    "sv foreground ");
   if (n < 0 || pos + (size_t) n >= out_sz)
     return -1;
   pos += (size_t) n;
@@ -4711,11 +4725,36 @@ word (WORD_LIST *l)
   return l ? l->word->word : NULL;
 }
 
+#include "sv-runit.h"
+
+/* Whether the command line is for us and not runit's. Our own commands have
+   names that runit does not know; `status` and `shutdown` are ours without a
+   service. Under the name bashsv, by which the scripts of an image know this
+   builtin, all is as it was before sv spoke runit's language. */
+static int
+bsv_is_ours (WORD_LIST *list, int before)
+{
+  static const char *const own[] = {
+    "foreground", "list", "timer", "socket", "path", "signal", "notify", "boot",
+    "run", "log"
+  };
+  if (before) return 1;
+  if (!list) return 0;
+  const char *cmd = word (list);
+  if (!list->next && (!strcmp (cmd, "status") || !strcmp (cmd, "shutdown"))) return 1;
+  for (size_t i = 0; i < sizeof own / sizeof *own; i++)
+    if (!strcmp (cmd, own[i])) return 1;
+  return 0;
+}
+
 int
 sv_builtin (WORD_LIST *list)
 {
+  int before = this_command_name && !strcmp (this_command_name, "bashsv");
+  int ours = bsv_is_ours (list, before);
   const char *cmd = word (list);
-  if (!cmd) { builtin_usage (); return EX_USAGE; }
+  if (list && !strcmp (cmd, "--help")) { builtin_help (); return EX_USAGE; }
+  if (ours && !cmd) { builtin_usage (); return EX_USAGE; }
 
   /* Sync bash's exported-variable table to environ. Without this, env
      vars set via `export X=val` in the calling shell may not appear in
@@ -4757,6 +4796,7 @@ sv_builtin (WORD_LIST *list)
       if (end && *end == '\0')
         bsv_log_generations = bsv_clamp_log_generations (n);
     }
+  if (!ours) return svr_main (list);
   bsv_mkdir_p (bsv_run_dir, 0755);
   bsv_mkdir_p (bsv_log_dir, 0755);
 
@@ -4766,8 +4806,8 @@ sv_builtin (WORD_LIST *list)
     { const char *n = word (list->next); if (!n) { builtin_error ("down needs NAME"); return EX_USAGE; } return bsv_down_target (n); }
   if (strcmp (cmd, "restart") == 0)
     { const char *n = word (list->next); if (!n) { builtin_error ("restart needs NAME"); return EX_USAGE; } return bsv_restart_target (n); }
-  if (strcmp (cmd, "once") == 0)
-    { const char *n = word (list->next); if (!n) { builtin_error ("once needs NAME"); return EX_USAGE; } return bsv_once (n); }
+  if (strcmp (cmd, "once") == 0 || strcmp (cmd, "foreground") == 0)
+    { const char *n = word (list->next); if (!n) { builtin_error ("%s needs NAME", cmd); return EX_USAGE; } return bsv_once (n); }
   if (strcmp (cmd, "timer") == 0)
     {
       const char *n = word (list->next);
@@ -4795,7 +4835,7 @@ sv_builtin (WORD_LIST *list)
     }
   if (strcmp (cmd, "notify") == 0)
     return bsv_notify_send (list->next);
-  if (strcmp (cmd, "status") == 0)
+  if (strcmp (cmd, "status") == 0 || strcmp (cmd, "list") == 0)
     { const char *n = word (list->next); return n ? bsv_status_target (n) : bsv_each_service (bsv_status_one, 0); }
   if (strcmp (cmd, "boot") == 0)
     return bsv_start_enabled_ordered ();
@@ -4833,21 +4873,37 @@ sv_builtin (WORD_LIST *list)
 }
 
 char *sv_doc[] = {
-  "Service supervisor for bash-os.",
+  "Control services: those of bash-os, and folders that runit's runsv runs.",
   "",
-  "    sv up NAME",
-  "    sv down NAME",
-  "    sv restart NAME",
-  "    sv once NAME",
+  "    sv [-v] [-w SECONDS] COMMAND SERVICE...",
+  "",
+  "SERVICE is the name of a service in /etc/bash-os/sv, else of a folder in",
+  "/etc/service; with SVDIR set, of one in there. With a slash at its end, or a",
+  "slash or a dot in front, it is a path. COMMAND, of which the first letter will",
+  "do for those in the first two lines:",
+  "    status up down once pause cont hup alarm interrupt quit 1 2 term kill",
+  "    exit            tell the state; give the order or signal and go on",
+  "    start stop restart shutdown try-restart check reload",
+  "                    wait up to 7 seconds for it and tell how it went",
+  "    force-stop force-restart force-reload force-shutdown",
+  "                    the same, and KILL when the time is over",
+  "  -v  wait and tell, for every command",
+  "  -w  wait so many seconds, also SVWAIT; implies -v",
+  "`once` starts a service that is not started again when it ends. `check` asks",
+  "the service's ./check, if there is one. The status is the number of services",
+  "with which something went wrong, and 100 for a wrong command line.",
+  "",
+  "For the services of bash-os only:",
+  "    sv list [NAME]              state in one word, with pid=, want=",
+  "    sv status, sv shutdown      without a service: tell or stop all",
+  "    sv foreground NAME          run once, wait, pass on how it ended",
   "    sv timer NAME -- 'MIN HOUR DOM MON DOW'",
   "    sv timer NAME --cancel",
   "    sv socket NAME -- ADDR:PORT [--once]",
   "    sv path NAME -- PATH MASK [--once]",
   "    sv signal NAME SIGNAL",
   "    sv notify KEY=VALUE ...",
-  "    sv status [NAME]",
   "    sv boot",
-  "    sv shutdown",
   "    sv run [-d DIR]",
   "    sv log NAME [-n N]",
   "",
@@ -4879,6 +4935,6 @@ struct builtin sv_struct = {
   sv_builtin,
   BUILTIN_ENABLED,
   sv_doc,
-  "sv up|down|restart|once|timer|socket|path|signal|notify|status|boot|shutdown|run|log ...",
+  "sv [-v] [-w seconds] command service ...",
   0
 };
