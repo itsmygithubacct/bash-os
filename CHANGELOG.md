@@ -629,6 +629,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck -y` of a filesystem with `bigalloc` no longer deletes a file that shares a cluster with another. It cannot repair that and says so.
 - `e2fsck -y` no longer deletes a file of ext4 when it shares a block with another and the free blocks lie in pieces too short for its copy.
   It says so and changes nothing.
+- `e2fsck -y` no longer writes into the contents of a file that the damaged map of another one leads to. It says so and changes nothing, where
+  Debian's program damages the file.
 - `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.
