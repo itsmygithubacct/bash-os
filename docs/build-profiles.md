@@ -189,6 +189,8 @@ kernel settings the tests need.
 The native job runs in eight parts at the same time. `BASHOS_TEST_SHARD=K/N bash
 tests/run.sh` runs part K of N; each part needs a copy of the tree of its own.
 Without the variable everything runs, one check after the other.
+One job downloads the pinned sources for all the others with
+`config/fetch-sources.py`, which also fills `dl/` for a build without a network.
 
 The workflow also runs bounded fuzzing with Clang's libFuzzer, AddressSanitizer
 and UndefinedBehaviorSanitizer over the LDAP BER/filter parsers, the image
