@@ -349,6 +349,7 @@ check 'ssh tools beside those of Debian' python3 tests/ssh-tools-smoke.py out/ba
 check 'DNS tools beside those of Debian' python3 tests/dns-tools-smoke.py out/bash
 check 'kernel module tools beside those of Debian' python3 tests/kmod-tools-smoke.py out/bash
 check 'ext2, ext3 and ext4 tools beside those of Debian' python3 tests/ext-tools-smoke.py out/bash
+check 'filesystems mounted through a loop device' python3 tests/ext-in-use.py out/bash
 check 'network tools beside those of Debian' python3 tests/net-tools-smoke.py out/bash
 check 'ss beside that of Debian' python3 tests/ss-smoke.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash

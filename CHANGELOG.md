@@ -222,6 +222,7 @@ All notable changes to bash-os are recorded here. Versions follow
   an entry, and `--noproxy` takes networks such as `10.0.0.0/8`.
 - `prlimit` without a process, and `ionice`, `chrt` and `renice` with process 0, change only their own short life and no longer the shell. `prlimit --pid $$` still changes the shell.
 - `chrt --sched-runtime` works with `--other` and `--batch`.
+- `badblocks -w` and `-n` leave an image alone that is mounted through a loop device; they wrote to it below the mounted filesystem.
 - ^C during `xz` and `lz4` leaves no open files and memory in an interactive shell.
 - `rm -rf LINK/` empties the folder and returns 0, as on Debian; the link stays.
 - `dd` takes `nofollow`, `directory`, `dsync`, `sync`, `nonblock`, `noatime`, `noctty`, `direct` and `nocache` in `iflag=` and `oflag=`; the last two change nothing.
