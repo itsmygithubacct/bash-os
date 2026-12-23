@@ -525,6 +525,17 @@
       "script": "printf '%s\\n' aa 'a+' '^a+$' > lines\negrep '^a+$' lines\nfgrep '^a+$' lines\ngrep '^a+$' lines\ngrep -P 'a+' missing",
       "expected_status": 2,
       "stderr": "exact"
+    },
+    {
+      "id": "many-patterns",
+      "kind": "contract",
+      "purpose": "A list of thousands of patterns is searched in one pass over the text.",
+      "requires": [],
+      "script": "export LC_ALL=C\nseq 200000 > n; seq 1 10 200000 > p; seq 1 100 200000 > q\nfor o in -Fxf -vxFf -wFf -xf; do echo \"$o $(grep $o p n | cksum)\"; done\nfor o in -f -iFf -woFf -cwf; do echo \"$o $(grep $o q n | cksum)\"; done\nprintf '%s\\n' ab abc b '' > e; printf '%s\\n' xabcx ab.abc 'a b' > t; grep -oFf e t; echo; sed '$d' e > f; grep -owFf f t\nprintf '%s\\n' .a ..a zz1 zz2 > w; echo ..a.a | grep -owbFf w",
+      "stdout": "-Fxf 364527050 128889\n-vxFf 598772430 1160006\n-wFf 364527050 128889\n-xf 364527050 128889\n-f 3602409504 941976\n-iFf 3602409504 941976\n-woFf 3187956067 12888\n-cwf 2433100982 5\nabc\nab\nabc\nb\n\nab\nabc\nb\n0:..a\n3:.a\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
     }
   ]
 }

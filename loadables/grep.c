@@ -95,6 +95,8 @@ typedef struct {
     const char *file; long line;        /* a pattern read with -f: where from */
 } bg_str;
 
+typedef struct bg_set bg_set;
+
 enum bg_color { BG_MS, BG_MC, BG_SL, BG_CX, BG_FN, BG_LN, BG_BN, BG_SE, BG_NCOLORS };
 
 enum bg_mode { BG_FIXED, BG_REGEX, BG_PCRE };
@@ -122,6 +124,7 @@ typedef struct {
     /* the matcher */
     enum bg_mode mode;
     bg_str *needles; int n_needles; /* BG_FIXED: sorted longest first */
+    bg_set *set, *xset;             /* many needles, and many wrapped ones, as a tree (NULL: one by one) */
     bg_str *xneedles;               /* the same wrapped in the delimiter (-x, ^lit, lit$) */
     int wrap_l, wrap_r;             /* the wrapped needles carry a delimiter on that side */
     int implicit_dot;               /* -r with no operand: the working directory */
@@ -348,6 +351,204 @@ bg_memfind (const bg_opts *o, const char *hay, size_t hlen, size_t from, const b
     return BG_NOHIT;
 }
 
+/* ---- many needles at once ---- */
+
+/* The needles as one tree of their bytes, so that a place in the text is
+   looked at once and not once for each needle. A branch ends where only one
+   needle is left; the rest of that one is compared. The branches are in one
+   hash table, by the node they leave and their byte. */
+typedef struct {
+    uint32_t from, to;          /* the nodes; TO is 0 where there is no branch */
+    uint32_t key;               /* the needle that ends (or is the only one left) at TO, from 1 */
+    unsigned char byte, only;
+} bg_branch;
+
+struct bg_set {
+    const unsigned char *fold;  /* the case table, or NULL */
+    unsigned char *text;        /* the needles, folded */
+    struct bg_key { const unsigned char *s; size_t n; } *keys;
+    bg_branch *branches; size_t mask;
+    bg_branch first[256];       /* from the root, by the byte as it is in the text */
+    unsigned char pair[256][32];        /* the first two bytes a needle can have there */
+    int one;                    /* the only byte needles begin with, or -1 */
+    int empty;                  /* one needle is empty */
+};
+
+#ifndef BG_SET_MIN
+#define BG_SET_MIN 4            /* fewer needles are searched one by one */
+#endif
+#define BG_SET_NODES (16u * 1024 * 1024)
+
+static int
+bg_key_cmp (const void *a, const void *b)
+{
+    const struct bg_key *x = a, *y = b;
+    int c = memcmp (x->s, y->s, x->n < y->n ? x->n : y->n);
+    return c ? c : (x->n > y->n) - (x->n < y->n);
+}
+
+static size_t
+bg_set_slot (const bg_set *set, uint32_t from, unsigned char byte)
+{
+    uint64_t h = (((uint64_t) from << 8) | byte) * 0x9E3779B97F4A7C15ull;
+    size_t i = (size_t) (h >> 32) & set->mask;
+    while (set->branches[i].to && (set->branches[i].from != from || set->branches[i].byte != byte))
+        i = (i + 1) & set->mask;
+    return i;
+}
+
+static void
+bg_set_free (bg_set *set)
+{
+    if (!set) return;
+    free (set->text); free (set->keys); free (set->branches); free (set);
+}
+
+/* The tree of N needles, or NULL when there is no memory for it: they are
+   then searched one by one. */
+static bg_set *
+bg_set_make (const bg_opts *o, const bg_str *needles, int n)
+{
+    size_t total = 0, nodes = 1, size = 16, k = 0;
+    size_t *upto = NULL;
+    bg_set *set = calloc (1, sizeof *set);
+    if (!set) return NULL;
+    set->fold = o->fold ? o->lower : NULL;
+    for (int i = 0; i < n; i++) total += needles[i].n;
+    set->text = malloc (total + 1);
+    set->keys = malloc ((size_t) n * sizeof *set->keys);
+    upto = malloc ((size_t) n * sizeof *upto);
+    if (!set->text || !set->keys || !upto) goto none;
+    total = 0;
+    for (int i = 0; i < n; i++)
+    {
+        unsigned char *t = set->text + total;
+        for (size_t j = 0; j < needles[i].n; j++)
+        {
+            unsigned char c = (unsigned char) needles[i].s[j];
+            t[j] = set->fold ? set->fold[c] : c;
+        }
+        total += needles[i].n;
+        if (needles[i].n) set->keys[k++] = (struct bg_key) { t, needles[i].n };
+        else set->empty = 1;
+    }
+    qsort (set->keys, k, sizeof *set->keys, bg_key_cmp);
+    size_t unique = 0;
+    for (size_t i = 0; i < k; i++)
+        if (!unique || bg_key_cmp (&set->keys[unique - 1], &set->keys[i])) set->keys[unique++] = set->keys[i];
+    /* How far a needle goes in the tree: one byte beyond what it shares
+       with a neighbour in the order. */
+    size_t before = 0;
+    for (size_t i = 0; i < unique; i++)
+    {
+        size_t shared = 0;
+        const struct bg_key *a = &set->keys[i], *b = a + 1;
+        if (i + 1 < unique)
+            while (shared < a->n && shared < b->n && a->s[shared] == b->s[shared]) shared++;
+        size_t far = (shared > before ? shared : before) + 1;
+        upto[i] = far < a->n ? far : a->n;
+        nodes += upto[i];
+        if (nodes > BG_SET_NODES) goto none;
+        before = shared;
+    }
+    while (size < nodes * 2) size *= 2;
+    set->mask = size - 1;
+    if (!(set->branches = calloc (size, sizeof *set->branches))) goto none;
+    uint32_t last = 0;
+    for (size_t i = 0; i < unique; i++)
+    {
+        uint32_t at = 0;
+        bg_branch *b = NULL;
+        for (size_t j = 0; j < upto[i]; j++)
+        {
+            b = &set->branches[bg_set_slot (set, at, set->keys[i].s[j])];
+            if (!b->to) *b = (bg_branch) { .from = at, .to = ++last, .byte = set->keys[i].s[j] };
+            at = b->to;
+        }
+        b->key = (uint32_t) i + 1;
+        b->only = upto[i] < set->keys[i].n;
+    }
+    int begins = 0;
+    for (int c = 0; c < 256; c++)
+    {
+        unsigned char f = set->fold ? set->fold[c] : (unsigned char) c;
+        const bg_branch *b = &set->branches[bg_set_slot (set, 0, f)];
+        if (!b->to) continue;
+        set->first[c] = *b;
+        set->one = c; begins++;
+        for (int d = 0; d < 256; d++)
+        {
+            unsigned char g = set->fold ? set->fold[d] : (unsigned char) d;
+            int can = b->only ? set->keys[b->key - 1].s[1] == g
+                              : b->key || set->branches[bg_set_slot (set, b->to, g)].to;
+            if (can) set->pair[c][d >> 3] |= (unsigned char) (1 << (d & 7));
+        }
+    }
+    if (begins != 1) set->one = -1;
+    free (upto);
+    return set;
+none:
+    free (upto);
+    bg_set_free (set);
+    return NULL;
+}
+
+/* The longest needle at P[N] that is shorter than BELOW: its length, or -1. */
+static ssize_t
+bg_set_at (const bg_set *set, const char *p, size_t n, size_t below)
+{
+    ssize_t best = set->empty && below ? 0 : -1;
+    if (!n) return best;
+    const bg_branch *b = &set->first[(unsigned char) p[0]];
+    for (size_t depth = 1; b->to; depth++)
+    {
+        if (b->only)
+        {
+            const struct bg_key *key = &set->keys[b->key - 1];
+            if (key->n > n || key->n >= below) break;
+            if (!set->fold)
+                return memcmp (p + depth, key->s + depth, key->n - depth) ? best : (ssize_t) key->n;
+            while (depth < key->n && set->fold[(unsigned char) p[depth]] == key->s[depth]) depth++;
+            return depth == key->n ? (ssize_t) depth : best;
+        }
+        if (depth >= below) break;
+        if (b->key) best = (ssize_t) depth;
+        if (depth == n) break;
+        unsigned char c = (unsigned char) p[depth];
+        b = &set->branches[bg_set_slot (set, b->to, set->fold ? set->fold[c] : c)];
+    }
+    return best;
+}
+
+/* bg_kw_find with the tree. */
+static int
+bg_set_find (const bg_set *set, const char *hay, size_t hlen, size_t from, size_t *at, size_t *len)
+{
+    for (size_t i = from; i <= hlen; i++)
+    {
+        if (!set->empty)
+        {
+            if (set->one >= 0)
+            {
+                const char *q = i < hlen ? memchr (hay + i, set->one, hlen - i) : NULL;
+                if (!q) return 0;
+                i = (size_t) (q - hay);
+            }
+            else
+                while (i < hlen && !set->first[(unsigned char) hay[i]].to) i++;
+            if (i >= hlen) return 0;
+            if (i + 1 < hlen)
+            {
+                unsigned char d = (unsigned char) hay[i + 1];
+                if (!(set->pair[(unsigned char) hay[i]][d >> 3] & (1 << (d & 7)))) continue;
+            }
+        }
+        ssize_t n = bg_set_at (set, hay + i, hlen - i, (size_t) -1);
+        if (n >= 0) { *at = i; *len = (size_t) n; return 1; }
+    }
+    return 0;
+}
+
 /* A set of needles searched over one haystack: NEXT caches where each
    needle occurs next, so a needle is searched once per occurrence rather
    than once per call (with many needles and one frequent, a fresh search
@@ -361,6 +562,8 @@ static int
 bg_kw_find (const bg_opts *o, bg_kw *kw, const bg_str *needles, int n,
             const char *hay, size_t hlen, size_t from, size_t *at, size_t *len)
 {
+    const bg_set *set = needles == o->needles ? o->set : o->xset;
+    if (set) return bg_set_find (set, hay, hlen, from, at, len);
     if (kw->hay != hay || kw->hlen != hlen)
     {
         kw->hay = hay; kw->hlen = hlen;
@@ -982,11 +1185,20 @@ bg_fixed_line (const bg_opts *o, const char *line, size_t llen, size_t start, re
         if (o->wrap_l && at != 0) return 0;
         if (o->wrap_r && at + len != llen) { if (at >= llen) return 0; from = at + 1; continue; }
         if (!o->wflag) { m->rm_so = (regoff_t) at; m->rm_eo = (regoff_t) (at + len); return 1; }
-        if (!bg_wordchar_before (o, line, at))
+        /* With -F, GNU does not look at what is before START when the last
+           match in a selected line ended there. */
+        if ((o->Fflag && o->covers && start && at == start) || !bg_wordchar_before (o, line, at))
         {
             if (!bg_wordchar_at (o, line, llen, at + len))
             { m->rm_so = (regoff_t) at; m->rm_eo = (regoff_t) (at + len); return 1; }
-            for (int i = 0; i < o->n_needles; i++)
+            if (o->set)
+            {
+                ssize_t k = (ssize_t) len;
+                while ((k = bg_set_at (o->set, line + at, llen - at, (size_t) k)) >= 0)
+                    if (!bg_wordchar_at (o, line, llen, at + (size_t) k))
+                    { m->rm_so = (regoff_t) at; m->rm_eo = (regoff_t) (at + (size_t) k); return 1; }
+            }
+            else for (int i = 0; i < o->n_needles; i++)
             {
                 size_t k = o->needles[i].n;
                 if (k >= len || k > llen - at || !bg_eq (o, line + at, o->needles[i].s, k)) continue;
@@ -2230,6 +2442,18 @@ bg_compile (const char *pat, int flags)
     return re;
 }
 
+/* An arm of letters, digits and the like is valid in every dialect. */
+static int
+bg_plain_arm (const bg_str *arm)
+{
+    for (size_t i = 0; i < arm->n; i++)
+    {
+        unsigned char c = (unsigned char) arm->s[i];
+        if (c < ' ' || c > '~' || strchr ("\\[]*.^$+?{}()|", c)) return 0;
+    }
+    return 1;
+}
+
 /* Report every arm that is no valid pattern, as GNU grep does: 0 or -1. */
 static int
 bg_check_arms (bg_opts *o, int flags)
@@ -2238,6 +2462,7 @@ bg_check_arms (bg_opts *o, int flags)
     for (int i = 0; i < o->n_arms; i++)
     {
         regex_t re;
+        if (bg_plain_arm (&o->arms[i])) continue;
         const char *error = bg_regcomp (&re, o->arms[i].s, flags | REG_NOSUB);
         if (!error) { regfree (&re); continue; }
         if (o->arms[i].file) builtin_error ("%s:%ld: %s", o->arms[i].file, o->arms[i].line, error);
@@ -2414,6 +2639,11 @@ bg_setup (bg_opts *o)
         o->kw_blk = malloc ((size_t) n_needles * sizeof *o->kw_blk);
         o->kw_line = malloc ((size_t) n_needles * sizeof *o->kw_line);
         if (!o->kw_blk || !o->kw_line) return -1;
+        if (n_needles >= BG_SET_MIN)
+        {
+            o->set = bg_set_make (o, o->needles, n_needles);
+            if (o->xneedles && !o->wflag) o->xset = bg_set_make (o, o->xneedles, n_needles);
+        }
         return 0;
     }
     for (int i = 0; i < n_needles; i++) free (needles[i].s);
@@ -2508,6 +2738,7 @@ bg_free (bg_opts *o)
     free (o->arms);
     for (int i = 0; i < o->n_needles; i++) { free (o->needles[i].s); if (o->xneedles) free (o->xneedles[i].s); }
     free (o->needles); free (o->xneedles);
+    bg_set_free (o->set); bg_set_free (o->xset);
     free (o->must.s);
     for (int i = 0; i < o->n_re; i++) regfree (&o->re[i]);
     free (o->re);

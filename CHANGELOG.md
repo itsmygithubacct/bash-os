@@ -261,6 +261,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `grep` with a long list of patterns (`grep -Fvf LIST LOG`) looks for all of them in one pass over the text; 20,000 patterns on 200,000 lines take 0.1 seconds, not 19. `grep -F -o -w` finds a word straight behind the last one, as in Debian.
 - `arp -Ds HOST INTERFACE` names the interface to the kernel only with `pub`, and keeps the type of its hardware address, as in Debian; a line of blanks in a file for `arp -f` is an error, and `--symbolic` is the long name of `-N`.
 - `route` names a wrong netmask as it was given (`bogus netmask 16`) and knows `--symbolic`.
 - `xxd -r` counts its addresses from where the output stands, so it no longer writes over what is already in the file.
