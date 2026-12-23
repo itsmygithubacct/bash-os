@@ -325,10 +325,20 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
         return -1;
     }
     const char zeroes[41] = "0000000000000000000000000000000000000000";
-    int said = message && *message;
-    fprintf (f, "%s %s %s%s%s\n", old_sha && *old_sha ? old_sha : zeroes,
-             new_sha && *new_sha ? new_sha : zeroes, ident, said ? "\t" : "",
-             said ? message : "");
+    fprintf (f, "%s %s %s", old_sha && *old_sha ? old_sha : zeroes,
+             new_sha && *new_sha ? new_sha : zeroes, ident);
+    /* An entry is one line, whatever is in the message. */
+    int gap = '\t';
+    for (const char *p = message ? message : ""; *p; p++) {
+        if (isspace ((unsigned char) *p)) {
+            if (gap != '\t') gap = ' ';
+            continue;
+        }
+        if (gap) putc (gap, f);
+        gap = 0;
+        putc (*p, f);
+    }
+    putc ('\n', f);
     int rc = ferror (f) ? -1 : 0;
     if (fclose (f) != 0) rc = -1;
     if (rc < 0) builtin_error ("cannot write %s: %s", path, strerror (errno));

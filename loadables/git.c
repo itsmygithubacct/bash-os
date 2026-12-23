@@ -29782,6 +29782,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
               continue_it ? "continue" : "start");
 
     git_remove_state_file (ctx, "MERGE_MSG");
+    int was_dropped = 0;                  /* the last commit was there already */
     for (int i = leading; i < n_todo; i++) {
         char id[41], command[32], name[64];
         const char *rest = "";
@@ -29811,6 +29812,12 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
            into another is never moved to: it has to be made as part of
            that. */
         int melding = !strcmp (verb, "squash") || !strcmp (verb, "fixup");
+        /* The commit it belongs to was dropped: it becomes one of its own,
+           and no other commit is changed. */
+        if (melding && was_dropped) {
+            verb = "pick";
+            melding = 0;
+        }
         int moved_to = 0;
         if (!melding && strcmp (verb, "exec") && strcmp (verb, "break") &&
             strcmp (verb, "drop") && strcmp (verb, "label") &&
@@ -29973,7 +29980,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         }
         /* A commit that turned out to do nothing is dropped, and git says
            which one and why. */
-        if (!rc && empty && !strcmp (verb, "pick")) {
+        if (!rc && empty && !melding) {
             struct git_commit dropped;
             char subject[1024] = "";
             if (git_commit_read (ctx, id, &dropped) == 0) {
@@ -29984,18 +29991,20 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             fprintf (stderr, "dropping %s %s -- patch contents already "
                              "upstream\n", id, subject);
         }
+        was_dropped = !rc && empty && !melding;
 
         /* Whatever happened, this command is done. */
         git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
 
         /* A commit that went in cleanly may still have something asked of
            it: a message to write, a stop for amending, or being melded
-           into the one before it. */
-        if (!rc && strcmp (verb, "pick")) {
+           into the one before it. What was dropped has nothing: HEAD is
+           still the commit before it then. */
+        if (!rc && strcmp (verb, "pick") && (melding || !empty)) {
             char short_id[41], subject[1024] = "";
             git_abbrev (ctx, id, 7, short_id, sizeof short_id);
             struct git_commit applied;
-            if (git_commit_read (ctx, state.head, &applied) < 0) {
+            if (git_commit_read (ctx, empty ? id : state.head, &applied) < 0) {
                 git_state_release (&state);
                 return git_fatal ("the rebase could not go on at command %d of %d",
                           started_with + i + 1, total);
@@ -30005,7 +30014,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             snprintf (author, sizeof author, "%s <%s> %s", applied.author_name,
                       applied.author_email, applied.author_date);
             char parent[41] = "";
-            if (applied.n_parents) memcpy (parent, applied.parents[0], 41);
+            if (empty) memcpy (parent, state.head, 41);
+            else if (applied.n_parents) memcpy (parent, applied.parents[0], 41);
             char *message = strdup (applied.message);
             git_commit_release (&applied);
             if (!message) {
@@ -30040,8 +30050,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                           started_with + i + 1, total);
                 }
                 char reflog[1200];
-                snprintf (reflog, sizeof reflog, "rebase (reword): %.200s",
-                          written);
+                snprintf (reflog, sizeof reflog, "rebase (reword): %.*s",
+                          (int) strcspn (written, "\n"), written);
                 int replaced = git_rebase_replace_head (ctx, &state, parent,
                                                         author, written,
                                                         reflog, quiet);
@@ -30091,8 +30101,8 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                           started_with + i + 1, total);
             }
             char reflog[1200];
-            snprintf (reflog, sizeof reflog, "rebase (%s): %.200s", verb,
-                      written);
+            snprintf (reflog, sizeof reflog, "rebase (%s): %.*s", verb,
+                      (int) strcspn (written, "\n"), written);
             int replaced = git_rebase_replace_head (ctx, &state, base,
                                                     base_author, written,
                                                     reflog,
