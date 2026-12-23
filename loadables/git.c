@@ -23728,6 +23728,7 @@ git_url_shown (const char *url)
     return shown = made;
 }
 
+#include "git-url-match.h"
 #include "git-credential.h"
 #include "git-credential-cache.h"
 #include "git-credential-ask.h"
@@ -32753,6 +32754,54 @@ git_config_several (const char *path, const char *key, int unset)
     return 1;
 }
 
+/* config --get-urlmatch: SECTION[.NAME] as it counts for URL. */
+static int
+git_config_for_url (git_context *ctx, const bgit_config *cfg, const char *what, const char *url,
+                    const char *type, const char *fallback, int zero)
+{
+    struct git_url_form form;
+    char *section = savestring (what), *dot = strchr (section, '.');
+    size_t n = 0;
+    if (git_url_form_make (&form, url, 0) < 0) {
+        free (section);
+        return git_fatal ("not an address: %s", url);
+    }
+    if (dot) *dot = '\0';
+    for (char *p = section; *p; p++) *p = (char) tolower ((unsigned char) *p);
+    for (char *p = dot ? dot + 1 : NULL; p && *p; p++) *p = (char) tolower ((unsigned char) *p);
+    /* Of every name the one that counts, in the order of the names. */
+    const char **names = xmalloc ((cfg->n + 1) * sizeof *names), *name;
+    struct git_url_fit fit;
+    if (dot) names[n++] = dot + 1;
+    for (size_t i = 0; !dot && i < cfg->n; i++) {
+        if (!git_url_setting_fits (&cfg->entries[i], section, &form, &name, &fit)) continue;
+        size_t at = 0;
+        while (at < n && strcmp (names[at], name) < 0) at++;
+        if (at < n && !strcmp (names[at], name)) continue;
+        memmove (names + at + 1, names + at, (n++ - at) * sizeof *names);
+        names[at] = name;
+    }
+    int found = 0, bad = 0;
+    for (size_t i = 0; i < n && !bad; i++) {
+        const bgit_config_entry *entry = git_url_setting (cfg, section, names[i], &form);
+        const char *value = entry ? entry->value : fallback;
+        if (!entry && !value) continue;
+        found = 1;
+        size_t room = (value ? strlen (value) : 0) + 4200;
+        char *shown = xmalloc (room);
+        *shown = '\0';
+        if (value || type)
+            bad = git_config_shown (ctx, type, names[i], value ? value : "true", shown, room) < 0;
+        if (!bad && !dot) printf ("%s.%s%s", section, names[i], !value && !type ? "" : zero ? "\n" : " ");
+        if (!bad) printf ("%s%c", shown, zero ? '\0' : '\n');
+        free (shown);
+    }
+    free (names);
+    free (section);
+    git_url_form_clear (&form);
+    return bad ? GIT_EXIT_FATAL : !found;
+}
+
 static int
 git_cmd_config (git_context *ctx, WORD_LIST *args)
 {
@@ -32760,11 +32809,12 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
                         "[--name-only] [--type=<type> | --bool | --int] "
                         "[--default <value>] (--list | --get <key> | "
                         "--get-all <key> | --get-regexp <pattern> | "
+                        "--get-urlmatch <name> <url> | "
                         "--unset <key> | --unset-all <key> | "
                         "--remove-section <name> | --add <key> <value> | "
                         "<key> [<value>])";
     int list = 0, get = 0, get_all = 0, unset = 0, add = 0, zero = 0;
-    int get_regexp = 0, remove_section = 0, name_only = 0, unset_all = 0;
+    int urlmatch = 0, get_regexp = 0, remove_section = 0, name_only = 0, unset_all = 0;
     const char *type = NULL, *fallback = NULL;
     int global = 0, local = 0, system_scope = 0;
     const char *file = NULL;
@@ -32779,6 +32829,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--list") || !strcmp (w, "-l")) list = 1;
         else if (!strcmp (w, "--get")) get = 1;
         else if (!strcmp (w, "--get-all")) get_all = 1;
+        else if (!strcmp (w, "--get-urlmatch")) urlmatch = 1;
         else if (!strcmp (w, "--unset")) unset = 1;
         else if (!strcmp (w, "--unset-all")) unset = unset_all = 1;
         else if (!strcmp (w, "--get-regexp")) get_regexp = 1;
@@ -32802,7 +32853,8 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         else if (n < 2) positional[n++] = w;
         else return git_usage (usage);
     }
-    if (list + get + get_all + unset + add + get_regexp + remove_section > 1)
+    if (list + get + get_all + urlmatch + unset + add + get_regexp + remove_section > 1 ||
+        (urlmatch && n != 2))
         return git_usage (usage);
     if (global + local + system_scope + !!file > 1) {
         fflush (stdout);
@@ -32876,8 +32928,8 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
 
     int status = 0;
     int writing = add || unset || remove_section ||
-                  (!list && !get && !get_all && !get_regexp && positional[1]);
-    if (positional[0] && !list && !get_regexp && !remove_section &&
+                  (!list && !get && !get_all && !urlmatch && !get_regexp && positional[1]);
+    if (positional[0] && !list && !urlmatch && !get_regexp && !remove_section &&
         (status = bgit_config_key_wrong (positional[0]))) {
         const char *dot = strchr (positional[0], '.');
         fflush (stdout);
@@ -32967,6 +33019,10 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         }
         regfree (&compiled);
         status = found ? 0 : 1;
+        goto done;
+    }
+    if (urlmatch) {
+        status = git_config_for_url (ctx, &cfg, positional[0], positional[1], type, fallback, zero);
         goto done;
     }
     if (get_all) {

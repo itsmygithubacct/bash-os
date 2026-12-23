@@ -232,7 +232,8 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                  [--type=<type> | --bool | --int | --path]
                  [--default <value>]
                  (--list | --get <key> | --get-all <key>
-                  | --get-regexp <pattern> | --unset <key>
+                  | --get-regexp <pattern> | --get-urlmatch <name> <url>
+                  | --unset <key>
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]

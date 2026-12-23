@@ -38,6 +38,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` goes on at the address an http server sends it to, and asks for and sends a password there, such as `https://` instead of the
   `http://` that was named. A repository behind such an address could not be cloned.
   `http.followRedirects` is read.
+- `git config --get-urlmatch`.
 - `git` over http sends the name and password of an address only to a server that asks for them.
 - `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in
   Git: names and passwords with `%XX`, the name of the address, `--file FILE`, `~/.config/git/credentials`, several helpers,
