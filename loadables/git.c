@@ -12003,7 +12003,7 @@ git_go_to (git_context *ctx, struct git_state *state, const char *tree, int forc
         for (size_t i = 0; i < n; i++)
             if (!git_index_lookup (state->index, state->n_index, target[i].path)) {
                 changes[n_changes].path = target[i].path;
-                changes[n_changes++].written = 1;
+                changes[n_changes++].written = target[i].mode == 0160000 ? 2 : 1;
             }
         int rc = bgit_checkout_lost (&ctx->repo, &ctx->odb, changes, n_changes,
                                      state->index, state->n_index, &lost);
@@ -20082,7 +20082,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         bgit_index_entry entry = state.index[i];
         if (marks[i] && !quiet) printf ("rm '%s'\n", entry.path);
         if (!marks[i] || dry_run) { state.index[kept++] = entry; continue; }
-        if (!cached) git_stash_sweep (ctx, entry.path);
+        if (!cached) bgit_checkout_remove_entry (&ctx->repo, entry.path, entry.mode);
         free (entry.path);
         removed = 1;
     }
@@ -20412,7 +20412,7 @@ git_merge_safe (git_context *ctx, struct git_state *state,
             !strcmp (path->sha, path->our_sha))
             continue;
         changes[n_changes].path = path->path;
-        changes[n_changes++].written = git_merge_stands (path);
+        changes[n_changes++].written = !git_merge_stands (path) ? 0 : path->mode == 0160000 ? 2 : 1;
         /* A file here and a directory of that name there: git finds another
            name for one of them. */
         char part[4096];
@@ -20478,7 +20478,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
     /* What goes, goes first: a directory may be about to take its place. */
     for (size_t i = 0; i < n; i++)
         if (git_merge_goes (&paths[i]))
-            git_stash_sweep (ctx, paths[i].path);
+            bgit_checkout_remove_entry (&ctx->repo, paths[i].path, paths[i].our_mode);
     git_merge_attributes (ctx, state, paths, n);
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
@@ -20487,7 +20487,10 @@ git_merge_apply (git_context *ctx, struct git_state *state,
 
         if (!git_merge_stands (path) && path->kind == BGIT_MERGE_CLEAN) continue;
         struct stat there;
-        if (git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
+        /* A folder makes room for a file, never for a submodule: what is in it may be
+           the user's, and nobody has asked about it. */
+        if (git_merge_stands (path) && path->mode != 0160000 && (!path->our_mode || path->absent) &&
+            lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
         int written = 0, was_there = lstat (full, &there) == 0;
         if (path->text) {

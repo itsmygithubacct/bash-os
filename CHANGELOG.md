@@ -642,6 +642,9 @@ All notable changes to bash-os are recorded here. Versions follow
   It says so and changes nothing.
 - `git switch`, `checkout`, `merge`, `pull` and `reset --keep` refuse when a file of the user's stands where a tracked folder was;
   the file was overwritten.
+- `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+- `git merge`, `cherry-pick` and `revert` take a commit that moves a submodule to another commit; they ended with 128 and no message. A folder
+  with a submodule in it no longer stops a switch back to a branch that has the submodule.
 - `e2fsck -y` no longer writes into the contents of a file that the damaged map of another one leads to. It says so and changes nothing, where
   Debian's program damages the file.
 - `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;

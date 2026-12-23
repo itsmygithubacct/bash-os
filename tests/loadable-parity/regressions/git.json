@@ -1468,6 +1468,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "git-submodule-place",
+      "kind": "contract",
+      "purpose": "A file where a submodule was stays, and files below the folder one comes to; a merge and a cherry-pick move a submodule.",
+      "requires": [],
+      "script": "exec 2>&1; set +e\nexport HOME=$PWD LC_ALL=C TZ=UTC GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit config --global init.defaultBranch main; git config --global advice.detachedHead false\ngit init -q sub; cd sub; echo 1 > s; git add s; git commit -qm s1; echo 2 > s; git commit -qam s2; cd ..\ngit init -q r; cd r; echo k > k; git add k; git submodule add -q \"$HOME/sub\" mod 2> /dev/null; git commit -qm one; git branch one\ngit switch -q -c old; git -C mod checkout -q HEAD~1; echo new > n; git add n mod; git commit -qm 'mod goes back'\ngit switch -q main; git -C mod checkout -q -\ngit switch -q -c without; git rm -q --cached mod; git rm -q -f .gitmodules; git commit -qm 'no mod'; git switch -q main 2> /dev/null\necho \"# a merge and a cherry-pick of a commit that moves the submodule\"\ngit merge -q --no-ff -m m old; echo \"rc $?\"; git ls-files -s mod; cat n; git reset -q --hard main~1\ngit cherry-pick old > /dev/null; echo \"rc $?\"; git ls-files -s mod; cat n; git reset -q --hard main~1\necho \"# a file where the submodule was\"\nmv mod ../away\nfor c in 'switch without' 'checkout without' 'merge -q without' 'cherry-pick without' 'reset -q --hard without'; do\n  git reset -q --hard one 2> /dev/null; rm -rf mod; echo 'my own text' > mod\n  git $c > /dev/null 2>&1; echo \"$c: $? $(cat mod)\"; rm -f mod; mkdir mod; git switch -q -f -C main old~1 2> /dev/null\ndone\necho \"# files below the folder a submodule comes to\"\nfor c in 'merge -q --no-ff -m m one' 'merge -q one' 'cherry-pick one' 'switch -q one' 'rebase -q one' 'reset -q --hard one'; do\n  git switch -q -f --orphan \"t$((++t))\" 2> /dev/null; rm -rf mod; echo z > z; git add z; git commit -qm z\n  mkdir -p mod/deep; echo 'my own text' > mod/own; echo 'my own text' > mod/deep/own\n  case $c in merge*) set -- $c --allow-unrelated-histories ;; *) set -- $c ;; esac\n  git \"$@\" > /dev/null 2>&1; echo \"$c: $? $(cat mod/own mod/deep/own 2> /dev/null | wc -l) of 2\"\ndone\ntrue\n",
+      "expected_status": 0,
+      "stdout": "# a merge and a cherry-pick of a commit that moves the submodule\nrc 0\n160000 016665e6a8f4baa801b1001412431d19172d056b 0\tmod\nnew\nrc 0\n160000 016665e6a8f4baa801b1001412431d19172d056b 0\tmod\nnew\n# a file where the submodule was\nswitch without: 0 my own text\ncheckout without: 0 my own text\nmerge -q without: 0 my own text\ncherry-pick without: 0 my own text\nreset -q --hard without: 0 my own text\n# files below the folder a submodule comes to\nmerge -q --no-ff -m m one: 0 2 of 2\nmerge -q one: 0 2 of 2\ncherry-pick one: 0 2 of 2\nswitch -q one: 0 2 of 2\nrebase -q one: 0 2 of 2\nreset -q --hard one: 0 2 of 2\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

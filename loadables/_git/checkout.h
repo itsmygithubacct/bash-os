@@ -51,7 +51,7 @@ struct bgit_lost {
 /* A path that is about to be written, or else removed. */
 struct bgit_checkout_change {
     const char *path;
-    int written;
+    int written;              /* 2 for a submodule, for which a folder is not in the way */
 };
 /* What these changes would destroy that nobody has a copy of: files that are
    not what is staged, and untracked ones in the way. Returns 1 with LOST
@@ -104,6 +104,9 @@ int bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
 
 /* Remove a file from the working tree, and the directories it leaves empty. */
 void bgit_checkout_remove_path (const bgit_repo *repo, const char *path);
+
+/* The same for an entry with MODE: of a submodule only an empty folder goes. */
+void bgit_checkout_remove_entry (const bgit_repo *repo, const char *path, uint32_t mode);
 
 /* Set by a caller whose pathspecs may be patterns: is PATH named by them? */
 extern int (*bgit_checkout_named) (const char *path, const char *const *specs,
