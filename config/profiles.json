@@ -512,6 +512,8 @@
       "lzmore",
       "xzless",
       "lzless",
+      "lesspipe",
+      "lessfile",
       "zstdless",
       "top",
       "slabtop",

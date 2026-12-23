@@ -734,7 +734,9 @@
       "loadables": [
         "less",
         "lessecho",
-        "lesskey"
+        "lesskey",
+        "lesspipe",
+        "lessfile"
       ],
       "kind": "cli",
       "packages": [

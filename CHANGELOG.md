@@ -13,6 +13,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `toe`: lists the terminals whose descriptions are installed, or which entries of a source use which others.
 - Commands `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless` and `zstdless`: page compressed files with `more` and `less`.
 - Commands `znew`, `zforce` and `lzmainfo`: turn files of `compress` into gzip files, give gzip files their usual name, and show the header of `.lzma` files.
+- Commands `lesspipe` and `lessfile`: `less` shows what is in archives, packages and compressed files, after `eval "$(lesspipe)"`.
 - Commands `gzexe` and `bzexe`: compress programs so that they still run.
 - Commands `domainname`, `nisdomainname`, `ypdomainname` and `dnsdomainname`. `hostname -y` prints an empty NIS domain as an empty line, and its message for a missing one goes to standard output, both as in Debian.
 - Commands `lesskey` and `lessecho`, as in less 668.
