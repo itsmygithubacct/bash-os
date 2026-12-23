@@ -80,6 +80,7 @@ All notable changes to bash-os are recorded here. Versions follow
   left branches out, or deleted one. They end with an error now where it cannot be told.
 - `git diff`, `log --follow` and others that look for renames: a text that got other line ends (LF, CRLF) with its new name was not found as renamed, and the percentages differed from `git`'s.
   The last of several `-M` and `-C` sets the limit, also without a number.
+- `git log -g` passed over an entry whose commit is damaged as if there were none; it ends with an error now, and passes over those whose commit is gone. `git reflog` is `git log -g --oneline`, as in `git`, and takes the options of `log`.
 
 ## 0.1.8 — 2026-12-23
 

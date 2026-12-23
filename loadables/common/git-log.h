@@ -84,6 +84,7 @@ struct git_reflog_walk {
     size_t left;                /* entries still to come */
     size_t n;
     int by_date;
+    struct git_node *node;              /* of the next entry, once that is known */
 };
 
 struct git_history {
@@ -267,7 +268,8 @@ git_history_open_as (struct git_history *history, struct git_node *node, int qui
         bgit_sha_to_hex (ids[i], id);
         /* Only the entries matter there; and nobody asks for what is behind a
            commit that is left out, so a history cut short there is no fault. */
-        if (history->reflog || (history->no_walk && !history->n_paths) || node->flags & GIT_NODE_OUT) {
+        if (((history->reflog || history->no_walk) && !history->n_paths) ||
+            node->flags & GIT_NODE_OUT) {
             char *lost = history->ctx->odb.lost;
             if (!strcmp (lost, id)) *lost = '\0';
             memmove (ids[i], ids[i + 1], (size_t) (n - i - 1) * 20);
@@ -289,8 +291,9 @@ git_history_open_as (struct git_history *history, struct git_node *node, int qui
         }
         fflush (stdout);
         fprintf (stderr, "error: Could not read %s\n", id);
-        history->failed = git_fatal ("Failed to traverse parents of commit %s",
-                                     node->id);
+        history->failed = history->reflog
+            ? git_fatal ("cannot simplify commit %s (because of %s)", node->id, id)
+            : git_fatal ("Failed to traverse parents of commit %s", node->id);
         return -1;
     }
     free (ids);
@@ -1338,59 +1341,82 @@ git_history_reflog_add (struct git_history *history, const char *word)
     history->logs = xrealloc (history->logs, (size_t) (history->n_logs + 1) *
                                              sizeof *history->logs);
     history->logs[history->n_logs++] = walk;
+    /* The entry that is named to begin at is asked for by its id as well. */
+    if (mark && walk.left && strlen (walk.lines[walk.left - 1]) >= 82) {
+        char id[41];
+        memcpy (id, walk.lines[walk.left - 1] + 41, 40);
+        id[40] = '\0';
+        if (strspn (id, "0") < 40 && !bgit_odb_has (&ctx->odb, id))
+            return git_fatal ("bad object %s", word);
+    }
     return 0;
+}
+
+/* The commit of the entry WALK comes to next; NULL when there is none left, or
+   history->failed says why it cannot be shown. */
+static struct git_node *
+git_history_reflog_peek (struct git_history *history, struct git_reflog_walk *walk)
+{
+    for (; !walk->node && walk->left; walk->left--) {
+        const char *line = walk->lines[walk->left - 1];
+        unsigned char sha[20];
+        char id[41];
+        /* A step to nothing is one half of a rename. */
+        if (strlen (line) < 82 || strspn (line + 41, "0") >= 40) continue;
+        memcpy (id, line + 41, 40);
+        id[40] = '\0';
+        if (bgit_hex_to_sha (id, sha) < 0) continue;
+        if ((walk->node = git_history_node (history, sha))) break;
+        if (bgit_odb_stored (&history->ctx->odb, id)) {
+            history->failed = git_fatal ("unable to read %s", id);
+            break;
+        }
+        /* What a log speaks of may be gone long since. */
+        if (!strcmp (history->ctx->odb.lost, id)) *history->ctx->odb.lost = '\0';
+    }
+    return walk->node;
 }
 
 /* The next entry of all the logs that are walked, the newest first. */
 static struct git_node *
 git_history_reflog_next (struct git_history *history)
 {
-    for (;;) {
-        struct git_reflog_walk *best = NULL;
-        long long newest = 0;
-        for (int i = 0; i < history->n_logs; i++) {
-            struct git_reflog_walk *walk = &history->logs[i];
-            if (!walk->left) continue;
-            const char *close = strstr (walk->lines[walk->left - 1], "> ");
-            long long when = close ? strtoll (close + 2, NULL, 10) : 0;
-            if (!best || when > newest) { best = walk; newest = when; }
-        }
-        if (!best) return NULL;
-        size_t number = best->n - best->left;
-        const char *line = best->lines[--best->left];
-        /* A step to nothing is one half of a rename. */
-        if (strlen (line) < 82 || strspn (line + 41, "0") >= 40) continue;
-        unsigned char sha[20];
-        char id[41];
-        memcpy (id, line + 41, 40);
-        id[40] = '\0';
-        struct git_node *node = bgit_hex_to_sha (id, sha) < 0
-                                ? NULL : git_history_node (history, sha);
-        if (!node) {
-            /* What a log speaks of may be gone long since. */
-            if (!strcmp (history->ctx->odb.lost, id)) *history->ctx->odb.lost = '\0';
+    struct git_reflog_walk *best = NULL;
+    long long newest = 0;
+    for (int i = 0; i < history->n_logs; i++) {
+        struct git_reflog_walk *walk = &history->logs[i];
+        if (!git_history_reflog_peek (history, walk)) {
+            if (history->failed) return NULL;
             continue;
         }
-        const char *close = strstr (line, "> "), *message = strchr (line, '\t');
-        char at[128];
-        if (best->by_date && close) git_format_date_as (close + 2, history->log_date, at, sizeof at);
-        else snprintf (at, sizeof at, "%zu", number);
-        static const char *const folders[] = { "refs/heads/", "refs/tags/", "refs/remotes/",
-                                               "refs/" };
-        const char *shorter = best->name;
-        for (int i = 0; i < 4 && shorter == best->name; i++)
-            if (!strncmp (shorter, folders[i], strlen (folders[i])))
-                shorter += strlen (folders[i]);
-        free (history->log_selector);
-        free (history->log_short);
-        history->log_selector = xmalloc (strlen (best->name) + strlen (at) + 8);
-        history->log_short = xmalloc (strlen (shorter) + strlen (at) + 8);
-        sprintf (history->log_selector, "%s@{%s}", best->name, at);
-        sprintf (history->log_short, "%s@{%s}", shorter, at);
-        history->log_message = message ? message + 1 : "";
-        history->log_who = line + 82;
-        return node;
+        const char *close = strstr (walk->lines[walk->left - 1], "> ");
+        long long when = close ? strtoll (close + 2, NULL, 10) : 0;
+        if (!best || when > newest) { best = walk; newest = when; }
     }
+    if (!best) return NULL;
+    size_t number = best->n - best->left;
+    const char *line = best->lines[--best->left];
+    struct git_node *node = best->node;
+    best->node = NULL;
+    const char *close = strstr (line, "> "), *message = strchr (line, '\t');
+    char at[128];
+    if (best->by_date && close) git_format_date_as (close + 2, history->log_date, at, sizeof at);
+    else snprintf (at, sizeof at, "%zu", number);
+    static const char *const folders[] = { "refs/heads/", "refs/tags/", "refs/remotes/",
+                                           "refs/" };
+    const char *shorter = best->name;
+    for (int i = 0; i < 4 && shorter == best->name; i++)
+        if (!strncmp (shorter, folders[i], strlen (folders[i])))
+            shorter += strlen (folders[i]);
+    free (history->log_selector);
+    free (history->log_short);
+    history->log_selector = xmalloc (strlen (best->name) + strlen (at) + 8);
+    history->log_short = xmalloc (strlen (shorter) + strlen (at) + 8);
+    sprintf (history->log_selector, "%s@{%s}", best->name, at);
+    sprintf (history->log_short, "%s@{%s}", shorter, at);
+    history->log_message = message ? message + 1 : "";
+    history->log_who = line + 82;
+    return node;
 }
 
 /* WORD names nothing: say so, and for "REVISION:PATH" say which half of it. */
@@ -1464,6 +1490,11 @@ git_history_begin (struct git_history *history)
                 if (history->reflog && entry) *entry = '\0';
                 struct git_node *node = git_history_find (history, *ref ? ref : "HEAD",
                                                           &nothing);
+                /* The entry can be whole where the tip is not. */
+                if (!node && history->reflog && entry) {
+                    *ctx->odb.lost = '\0';
+                    node = git_history_find (history, name, &nothing);
+                }
                 free (ref);
                 if (node) git_history_begin_at (history, node, name, word.out);
                 char named[41];
