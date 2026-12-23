@@ -48,6 +48,26 @@
         "cksum",
         "cp"
       ]
+    },
+    {
+      "id": "remove-empties-other-names",
+      "kind": "contract",
+      "purpose": "-u leaves nothing under another name of the file.",
+      "requires": [],
+      "script": "set +e; umask 022\nfor how in unlink wipe wipesync; do echo secret > a; ln a b; shred --remove=$how a; echo \"$how rc=$? $(stat -c '%s %h' b)\"; [[ -e a ]]; echo \"a: $?\"; rm b; done\necho secret > a; ln a b; shred a; stat -c '%h' a; [[ -s b ]]; echo \"still there: $?\"\nexit 0",
+      "expected_status": 0,
+      "stdout": "unlink rc=0 0 1\na: 1\nwipe rc=0 0 1\na: 1\nwipesync rc=0 0 1\na: 1\n2\nstill there: 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "standard-output",
+      "kind": "contract",
+      "purpose": "The operand - is standard output, but not one that only appends.",
+      "requires": [],
+      "script": "set +e; umask 022\nprintf '%5000s' x > a; shred -n 1 -z - 1<> a; echo \"rc=$?\"; stat -c %s a; tr -d '\\0' < a | wc -c\necho keep > b; shred - 2>&1 >> b; echo \"rc=$?\"; cat b\nshred -u -n 1 -z - 1<> a; echo \"rc=$?\"; [[ -e a ]]; echo \"a: $?\"\nexit 0",
+      "expected_status": 0,
+      "stdout": "rc=0\n8192\n0\nshred: -: cannot shred append-only file descriptor\nrc=1\nkeep\nrc=0\na: 0\n",
+      "stderr": "empty"
     }
   ]
 }

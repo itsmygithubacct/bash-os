@@ -4567,8 +4567,25 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
                long long fixed_size, int verbose, int force, int exact,
                FILE *source, const char *source_name)
 {
-  int fd = open (path, O_WRONLY);
-  if (fd < 0 && force && errno == EACCES)
+  /* "-" is standard output, which must not be for appending only. */
+  int own = strcmp (path, "-") != 0;
+  int fd = own ? open (path, O_WRONLY) : dup (STDOUT_FILENO);
+  if (!own)
+    {
+      int fl = fd < 0 ? -1 : fcntl (fd, F_GETFL);
+      if (fl < 0 || fl & O_APPEND)
+        {
+          int e = errno;
+          if (fd >= 0) close (fd);
+          if (fl < 0)
+            builtin_error ("%s: fcntl failed: %s", bos_qf (path), strerror (e));
+          else
+            builtin_error ("%s: cannot shred append-only file descriptor", bos_qf (path));
+          return EXECUTION_FAILURE;
+        }
+      remove_how = BCU_RM_NONE;
+    }
+  if (own && fd < 0 && force && errno == EACCES)
     {
       struct stat st;
       if (stat (path, &st) == 0 && chmod (path, st.st_mode | S_IWUSR) == 0)
@@ -4658,6 +4675,13 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
     }
   if (rnd && !source) fclose (rnd);
   free (buf);
+  /* Another name, or a folder that keeps the file, is left with nothing. */
+  if (!error && remove_how != BCU_RM_NONE && ftruncate (fd, 0) < 0)
+    {
+      builtin_error ("%s: error truncating: %s", bos_qf (path), strerror (errno));
+      close (fd);
+      return EXECUTION_FAILURE;
+    }
   if (close (fd) < 0 && !error) error = errno;
   /* Never unlink a file after an unsuccessful overwrite. */
   if (error)
