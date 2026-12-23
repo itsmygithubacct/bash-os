@@ -196,8 +196,12 @@ def run(side, name, text):
             ["timeout", "-k", "2", "60", "unshare", "--map-root-user", "--map-auto", "-mnpiu", "--fork",
              "--mount-proc", "--kill-child", "/bin/bash", "-c", INNER, "inner", scratch, side],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = result.stdout.decode("utf-8", "replace")
+    if not Path("/usr/bin/crontab").exists():
+        # deluser of Debian passes over the crontab then; this shell has the command.
+        text = re.sub(r"(?m)^.*crontab.*\n", "", text)
     # A new hash has a salt of its own.
-    return re.sub(r"\$6\$[./\w]{8,16}\$[./\w]{86}|\$argon2id\$[^:]*", "HASH", result.stdout.decode("utf-8", "replace"))
+    return re.sub(r"\$6\$[./\w]{8,16}\$[./\w]{86}|\$argon2id\$[^:]*", "HASH", text)
 
 
 def main():

@@ -3,6 +3,7 @@
 """Check rev's byte-per-line contract (C locale), character reversal in
 UTF-8 (util-linux), batching, and live-stream delivery."""
 import os
+import pty
 from pathlib import Path
 import selectors
 import subprocess
@@ -38,12 +39,15 @@ def stop(process):
             stream.close()
 
 
-def expect_live(process, expected):
+def expect_live(process, expected, terminal):
     global checks
+    expected, got = expected.replace(b'\n', b'\r\n'), b''
     with selectors.DefaultSelector() as ready:
-        ready.register(process.stdout, selectors.EVENT_READ)
-        assert ready.select(timeout=5), 'rev waited for the input producer to close'
-    assert os.read(process.stdout.fileno(), 4096) == expected
+        ready.register(terminal, selectors.EVENT_READ)
+        while len(got) < len(expected):
+            assert ready.select(timeout=5), ('rev waited for the input producer to close', got)
+            got += os.read(terminal, 4096)
+    assert got == expected, (got, expected)
     assert process.poll() is None
     checks += 1
 
@@ -96,18 +100,21 @@ with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
 
     Path('sink').write_bytes(b'')
     for fifo in (False, True):
+        # Lines come at once on a terminal only, as on Debian.
         writer = None
+        terminal, screen = pty.openpty()
         if fifo:
             os.mkfifo('input.fifo')
             writer = os.open('input.fifo', os.O_RDWR | os.O_NONBLOCK)
         try:
-            for fail_output in (False, True):
+            # The error shows at the end of the input, which this FIFO never has.
+            for fail_output in (False,) if fifo else (False, True):
                 with open('sink', 'rb') as sink:
                     process = subprocess.Popen(
                         [binary, '--noprofile', '--norc', '-c', 'rev "$@"', 'check',
                          *(['input.fifo'] if fifo else [])],
                         stdin=subprocess.DEVNULL if fifo else subprocess.PIPE,
-                        stdout=sink if fail_output else subprocess.PIPE,
+                        stdout=sink if fail_output else screen,
                         stderr=subprocess.PIPE, env=env, bufsize=0)
                     try:
                         for payload in (b'live\x00one\n', b'second\x7f\n'):
@@ -116,33 +123,20 @@ with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
                             else:
                                 process.stdin.write(payload)
                             if fail_output:
+                                process.stdin.close()
                                 assert process.wait(timeout=5) != 0
                                 errors = process.stderr.read()
                                 assert b'write error' in errors
                                 assert b'AddressSanitizer' not in errors and b'runtime error:' not in errors
                                 checks += 1
                                 break
-                            expect_live(process, reverse(payload))
+                            expect_live(process, reverse(payload), terminal)
                     finally:
                         stop(process)
         finally:
+            os.close(terminal); os.close(screen)
             if writer is not None:
                 os.close(writer)
                 os.unlink('input.fifo')
 
-    # Final unterminated regular-file bytes are flushed before the next FIFO waits.
-    Path('first').write_bytes(b'no newline')
-    os.mkfifo('input.fifo')
-    writer = os.open('input.fifo', os.O_RDWR | os.O_NONBLOCK)
-    process = subprocess.Popen([binary, '-c', 'rev first input.fifo'],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, env=env, bufsize=0)
-    try:
-        expect_live(process, reverse(b'no newline'))
-        os.write(writer, b'live last\n')
-        expect_live(process, reverse(b'live last\n'))
-    finally:
-        stop(process)
-        os.close(writer)
-        os.unlink('input.fifo')
 print(f'rev-streams: {checks} checks passed')

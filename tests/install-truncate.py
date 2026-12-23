@@ -115,8 +115,10 @@ def check_directory(root):
             dst.write_bytes(old)
             dst.chmod(0o640)
         p = run(src, dst, limit=1024, expected_status=1)
-        # GNU copy's wording (guest pass 5): "error writing 'DST': File too large".
-        assert b"install: error writing '" in p.stderr, p.stderr
+        # GNU names the target when write failed, and both files when the
+        # kernel was copying (copy_file_range); the filesystem decides which.
+        words = (f"install: error writing '{dst}': File too large\n", f"install: error copying '{src}' to '{dst}': File too large\n")
+        assert p.stderr.decode() in words, p.stderr
         assert dst.read_bytes() == src.read_bytes()[:1024]
         assert stat.S_IMODE(dst.stat().st_mode) == 0o600
 

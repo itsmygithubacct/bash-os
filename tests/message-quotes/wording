@@ -90,16 +90,23 @@ lsof -i :nosuchport
 lsof -i x
 lsof -p x
 lsof -u nosuchuser
+make --bogus
+make -C
+make -Z
 man
 man --bogus
 mkfs --bogus
 nc -q
 passwd --bogus
 passwd -x x root
+peekfd
 ping -Z
 printf '* * * * mop a\n' | crontab -
 printf '99 * * * * a\n' | crontab -
 printf 'x y z\n' | crontab -
+pstree --bogus
+pstree -C x
+pstree -H x
 rsync
 rsync --info=x f g
 rsync nosuch d
@@ -148,6 +155,7 @@ strings -t q f
 sudo --bogus
 sudo -Z
 sysctl --bogus
+tabs --bogus
 tar cMf a.tar -L x f
 tar cf a.tar --atime-preserve=x f
 tar cf a.tar --exclude-tag

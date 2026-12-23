@@ -168,7 +168,7 @@ def main():
             results = dict(zip(jobs, pool.map(lambda job: run(folder, *job), jobs)))
         for name in SCENARIOS:
             want, have = results["ref", name], results["new", name]
-            if "status" not in want and ("unshare:" in want or "kmod-tools-smoke:" in want):
+            if "kmod-tools-smoke:" in want or ("status" not in want and "unshare:" in want):
                 print(f"SKIP {name}: {want.strip().splitlines()[-1]}")
                 continue
             # A run in which Debian's program itself crashed says nothing about ours.

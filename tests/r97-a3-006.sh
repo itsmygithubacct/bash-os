@@ -47,7 +47,7 @@ check 'pax -w as tar: small archive to /dev/full' "tar: -: Cannot write: $full|t
   "$(R 'BASHOS_PAX_AS=tar pax -w -b 10240 -- t >/dev/full')"
 check 'pax -w as tar: -f /dev/full' "tar: /dev/full: Cannot write: $full|tar: $fatal|rc=3" \
   "$(R 'BASHOS_PAX_AS=tar pax -w -b 10240 -f /dev/full -- s t')"
-check 'pax -w of a small archive to /dev/full ends' 'rc=1' "$(R 'pax -w -- t >/dev/full')"
+check 'pax -w of a small archive to /dev/full ends' 'pax: Failed write to archive volume: 1: No space left on device|rc=1' "$(R 'pax -w -- t >/dev/full')"
 # Archives that can be written are the same bytes as before.
 "$bash" --noprofile --norc -c 'enable tar pax; tar cf - s t' | cmp -s - a.tar \
   && ok 'cf - output unchanged' || no 'cf - output unchanged'

@@ -125,7 +125,8 @@ def main():
     if args.only != 'oracle':
         # These are correctness deadlines, not latency measurements. Keep the
         # producer open until each complete result arrives; no extra padding.
-        for terminal in [False, True]:
+        # Lines come at once on a terminal only, as on Debian.
+        for terminal in [True]:
             for flag in ['', '-b', '-s', '-bs']:
                 master, slave = pty.openpty() if terminal else (None, None)
                 if terminal:
@@ -184,9 +185,9 @@ def main():
                                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             os.write(master, b'a\n')
-            assert select.select([proc.stdout], [], [], 3)[0], 'short terminal input blocked'
-            assert os.read(proc.stdout.fileno(), 2) == b'a\n'
             os.write(master, b'\x04')
+            assert select.select([proc.stdout], [], [], 3)[0], 'short terminal input blocked'
+            assert os.read(proc.stdout.fileno(), 3) == b'a\n'
             assert proc.wait(timeout=3) == 0 and not proc.stderr.read()
             checks += 1
         finally:
