@@ -85,6 +85,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git blame`, `git describe` and `git format-patch -N` no longer stop at a commit that is gone or damaged when the answer does not need it.
 - `git diff -G` leaves out a change with a binary file on either side and with `--text` searches it, reads lines of more than 65535 bytes, and `-S` and `-G`
   no longer end with an error at a path that is not merged. `--pickaxe-regex` searches on behind a NUL byte.
+- `git` knows the empty tree `4b825dc...` in every repository, also where no file holds it, as `git` does: hooks compare the first commit with it. It was "not a valid object name".
+- `git branch`, `tag` and `for-each-ref` with `--contains`, `--merged` and their opposites, `merge-base --independent` and `branch -d`: when a commit on the way is missing or damaged they said so in no way and
+  left branches out, or deleted one. They end with an error now where it cannot be told.
+- `git diff`, `log --follow` and others that look for renames: a text that got other line ends (LF, CRLF) with its new name was not found as renamed, and the percentages differed from `git`'s.
+  The last of several `-M` and `-C` sets the limit, also without a number.
+- `git log -g` passed over an entry whose commit is damaged as if there were none; it ends with an error now, and passes over those whose commit is gone. `git reflog` is `git log -g --oneline`, as in `git`, and takes the options of `log`.
 
 ## 0.1.8 — 2026-12-23
 

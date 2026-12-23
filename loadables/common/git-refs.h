@@ -129,6 +129,7 @@ struct git_refs {
     size_t n_trees;
     struct git_ref_item *items;
     size_t n;
+    int unsure;                         /* whether a ref belongs in the listing */
 };
 
 /* The "short", "lstrip=" and "rstrip=" a name may be asked for with:
@@ -1102,6 +1103,25 @@ git_refs_release (struct git_refs *refs)
     bgit_refs_broken = NULL;
 }
 
+/* Does NEW contain OLD? When that cannot be told there is no listing. */
+static int
+git_ref_contains (struct git_refs *refs, const char *new, const char *old)
+{
+    int found = bgit_is_ancestor_whole (&refs->ctx->odb, old, new);
+    if (found < 0) refs->unsure = 1;
+    return found > 0;
+}
+
+/* Is COMMIT merged into TIP? Past a commit that is gone nothing is, as in git,
+   and that is said; a damaged one leaves no listing. */
+static int
+git_ref_merged (struct git_refs *refs, const char *commit, const char *tip)
+{
+    int found = bgit_is_ancestor (&refs->ctx->odb, commit, tip);
+    if (found < 0 && bgit_odb_stored (&refs->ctx->odb, refs->ctx->odb.lost)) refs->unsure = 1;
+    return found > 0;
+}
+
 /* Does the ref that holds ID pass the options that narrow the listing? */
 static int
 git_ref_passes (struct git_refs *refs, const char *id)
@@ -1136,15 +1156,15 @@ git_ref_passes (struct git_refs *refs, const char *id)
     if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) return 0;
     found = !refs->contains.n;
     for (int i = 0; i < refs->contains.n && !found; i++)
-        found = bgit_is_ancestor (&ctx->odb, refs->contains.ids[i], commit) > 0;
+        found = git_ref_contains (refs, commit, refs->contains.ids[i]);
     for (int i = 0; i < refs->not_contains.n && found; i++)
-        found = bgit_is_ancestor (&ctx->odb, refs->not_contains.ids[i], commit) <= 0;
+        found = !git_ref_contains (refs, commit, refs->not_contains.ids[i]);
     if (!found) return 0;
     found = !refs->merged.n;
     for (int i = 0; i < refs->merged.n && !found; i++)
-        found = bgit_is_ancestor (&ctx->odb, commit, refs->merged.ids[i]) > 0;
+        found = git_ref_merged (refs, commit, refs->merged.ids[i]);
     for (int i = 0; i < refs->not_merged.n && found; i++)
-        found = bgit_is_ancestor (&ctx->odb, commit, refs->not_merged.ids[i]) <= 0;
+        found = !git_ref_merged (refs, commit, refs->not_merged.ids[i]);
     return found;
 }
 
@@ -1290,6 +1310,7 @@ git_ref_keys_read (struct git_refs *refs)
 static int
 git_refs_sort (struct git_refs *refs)
 {
+    if (refs->unsure) return GIT_EXIT_FATAL;
     for (size_t i = 0; i < refs->n; i++) {
         struct git_ref_item *item = &refs->items[i];
         item->keys = xmalloc ((size_t) (refs->n_keys + 1) * sizeof *item->keys);
@@ -1873,7 +1894,8 @@ git_branch_settings (git_context *ctx, const char *name, const char *to, int cop
 
 /* Delete a branch, or with REMOTE a remote-tracking one. Unless forced, one
    that neither the branch it follows nor HEAD has all the commits of stays.
-   0, or -1 once the reason has been given. */
+   0, or -1 once the reason has been given; -2 if the history is not whole
+   enough to tell. */
 static int
 git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
                    int remote, int force, int quiet)
@@ -1904,9 +1926,10 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
         if (!follows || git_upstream_ref (ctx, name, 0, full, sizeof full) <= 0 ||
             bgit_ref_resolve (&ctx->repo, full, want, NULL) != 0)
             memcpy (want, state->have_head ? state->head : id, 41);
-        int merged = bgit_is_ancestor (&ctx->odb, id, want) > 0;
-        int in_head = !state->have_head ||
-                      bgit_is_ancestor (&ctx->odb, id, state->head) > 0;
+        int merged = bgit_is_ancestor_whole (&ctx->odb, id, want);
+        int in_head = merged < 0 ? -1 : !state->have_head ? 1 :
+                      bgit_is_ancestor_whole (&ctx->odb, id, state->head);
+        if (merged < 0 || in_head < 0) return -2;
         if (merged && !in_head)
             fprintf (stderr, "warning: deleting branch '%s' that has been "
                              "merged to\n         '%s', but not "
@@ -2446,9 +2469,10 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
     } else if (delete) {
         if (!n) status = git_fatal ("branch name required");
         /* One that cannot go does not stop the others. */
-        for (int i = 0; i < n; i++)
-            if (git_branch_delete (ctx, &state, names[i], remotes == 2, force, quiet) < 0)
-                status = 1;
+        for (int i = 0; i < n && status != GIT_EXIT_FATAL; i++) {
+            int rc = git_branch_delete (ctx, &state, names[i], remotes == 2, force, quiet);
+            if (rc < 0) status = rc == -2 ? GIT_EXIT_FATAL : 1;
+        }
     } else if (describe) {
         if (n > 1) status = git_fatal ("cannot edit description of more than one branch");
         else if (!n && !here) status = git_fatal ("cannot give description to detached HEAD");

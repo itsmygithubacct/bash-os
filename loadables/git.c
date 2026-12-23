@@ -346,6 +346,7 @@ static int git_write_state_file (git_context *ctx, const char *name,
                                  const char *content);
 static void git_remove_state_file (git_context *ctx, const char *name);
 /* pull ends in one of these, depending on what it was asked for. */
+static int git_cmd_log (git_context *ctx, WORD_LIST *args);
 static int git_cmd_rebase (git_context *ctx, WORD_LIST *args);
 /* The summary of what this build has, which the help command and --help
    both print, and the command that prints it. */
@@ -2175,94 +2176,22 @@ git_version_cmp (const char *s1, const char *s2)
 
 struct git_pretty;
 
-/* One reflog entry written the way --format= asks, and that format. */
-static void git_reflog_formatted (git_context *ctx,
-                                  const struct git_pretty *pretty,
-                                  const char *ref, size_t number,
-                                  const char *id, const char *message,
-                                  int first);
-static struct git_pretty *git_reflog_pretty (git_context *ctx,
-                                             const char *format, int *status);
-
+/* The log of a ref is `log -g`, a line for each entry. */
 static int
 git_cmd_reflog (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git reflog [show] [--format=<format>] [-<n>] "
-                        "[<ref>]";
-    const char *ref = NULL, *format = NULL;
-    long limit = -1;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "show")) continue;
-        if (!strncmp (w, "--format=", 9)) { format = w + 9; continue; }
-        if (!strncmp (w, "--pretty=", 9)) { format = w + 9; continue; }
-        if (!strcmp (w, "-n") && p->next) {
-            limit = atol ((p = p->next)->word->word);
-            continue;
-        }
-        if (!strncmp (w, "--max-count=", 12)) { limit = atol (w + 12); continue; }
-        if (w[0] == '-' && git_all_digits (w + 1)) { limit = atol (w + 1); continue; }
-        if (w[0] == '-' && w[1]) return git_usage (usage);
-        if (!ref) ref = w;
-        else return git_usage (usage);
-    }
-    if (!ref) ref = "HEAD";
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    int bad = 0;
-    struct git_pretty *pretty = format ? git_reflog_pretty (ctx, format, &bad)
-                                       : NULL;
-    if (bad) return bad;
-
-    /* A short name is a tag, a branch or a branch of a remote. */
-    char resolved[4096];
-    snprintf (resolved, sizeof resolved, "%s", ref);
-    char probe[4096];
-    static const char *const places[] = { "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s" };
-    for (int i = 0; strcmp (ref, "HEAD") && strncmp (ref, "refs/", 5) && i < 4; i++) {
-        char id[41];
-        if (snprintf (probe, sizeof probe, places[i], ref) < (int) sizeof probe &&
-            bgit_ref_read (&ctx->repo, probe, id) == 0) {
-            snprintf (resolved, sizeof resolved, "%s", probe);
-            break;
-        }
-    }
-
-    char **lines = NULL;
-    size_t n = 0;
-    int rc = bgit_reflog_lines (&ctx->repo, resolved, &lines, &n);
-    if (rc < 0) return git_fatal ("cannot read the reflog for %s", ref);
-    if (rc > 0) return 0;   /* no reflog: git prints nothing */
-
-    const char *display = ref;
-
-    /* Newest first, numbered from 0, as git shows them. */
-    long shown = 0;
-    for (size_t i = n; i > 0; i--) {
-        if (limit >= 0 && shown >= limit) break;
-        const char *line = lines[i - 1];
-        /* A step to nothing is one half of a rename. */
-        if (strlen (line) >= 82 && strspn (line + 41, "0") >= 40) continue;
-        shown++;
-        char new_id[41] = "";
-        const char *message = strchr (line, '\t');
-        if (strlen (line) >= 82) memcpy (new_id, line + 41, 40);
-        new_id[40] = '\0';
-        char abbreviated[41];
-        git_abbrev (ctx, new_id, GIT_ABBREV, abbreviated, sizeof abbreviated);
-        if (!pretty) {
-            printf ("%s %s@{%zu}: %s\n", abbreviated, display, n - i,
-                    message ? message + 1 : "");
-            continue;
-        }
-        git_reflog_formatted (ctx, pretty, display, n - i, new_id,
-                              message ? message + 1 : "", shown == 1);
-    }
-    free (pretty);
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    return 0;
+    static const char *const others[] = { "expire", "delete", "drop", "exists", "list", "write" };
+    if (args && !strcmp (args->word->word, "show")) args = args->next;
+    else for (size_t i = 0; args && i < sizeof others / sizeof *others; i++)
+        if (!strcmp (args->word->word, others[i]))
+            return git_usage ("git reflog [show] [<log-options>] [<ref>]");
+    WORD_LIST *oneline = make_word_list (make_word ("--pretty=oneline"), args);
+    WORD_LIST *all = make_word_list (make_word ("-g"),
+                                     make_word_list (make_word ("--abbrev-commit"), oneline));
+    int status = git_cmd_log (ctx, all);
+    oneline->next = NULL;
+    dispose_words (all);
+    return status;
 }
 
 /* ---- the index, trees, and commits ------------------------------------- */
@@ -10498,44 +10427,6 @@ git_color_text (const char *value)
     return escape;
 }
 
-/* One reflog entry written the way --format= asks: the entry's own two
-   placeholders, and the commit's for everything else. */
-static void
-git_reflog_formatted (git_context *ctx, const struct git_pretty *pretty,
-                      const char *ref, size_t number, const char *id,
-                      const char *message, int first)
-{
-    char selector[4096];
-    snprintf (selector, sizeof selector, "%s@{%zu}", ref, number);
-    struct git_commit commit;
-    if (!pretty->ends && !first) fputc ('\n', stdout);
-    if (git_commit_read (ctx, id, &commit) < 0) return;
-    git_expand_selector = selector;
-    git_expand_message = message;
-    struct git_date_format date;
-    git_date_format_init (&date);
-    if (pretty->short_date) date.mode = GIT_DATE_SHORT;
-    git_print_commit (ctx, stdout, &commit, pretty, &date, GIT_DECORATE_NO, 0,
-                      NULL, NULL, 0);
-    git_expand_selector = git_expand_message = NULL;
-    git_commit_release (&commit);
-}
-
-/* The format a reflog is to be written in, or NULL for its usual lines,
-   which is also what "oneline" means there. */
-static struct git_pretty *
-git_reflog_pretty (git_context *ctx, const char *format, int *status)
-{
-    struct git_pretty *pretty = xmalloc (sizeof *pretty);
-    git_pretty_init (pretty);
-    *status = git_pretty_read (ctx, format, pretty);
-    if (*status || pretty->kind == GIT_PRETTY_ONELINE) {
-        free (pretty);
-        return NULL;
-    }
-    return pretty;
-}
-
 /* What log and show have in common: the format, and the settings that
    stand in for options nobody gave. */
 struct git_log_look {
@@ -16216,6 +16107,7 @@ struct git_fsck {
        for logs and notes that may outlive what they name. LOOK only asks
        whether all can be read. */
     int guard, lax, look;
+    int empty_tree;            /* it is reached and in no file: every git knows it */
     char absent_now[41];       /* the first one missing: it may be newer than the list */
     char unsure[4400];
 };
@@ -16633,6 +16525,10 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
     if (f->look) return;
     long at = git_fsck_find (f, sha);
     if (at < 0 && f->guard) {
+        if (bgit_odb_built_in (sha)) {
+            f->empty_tree = 1;
+            return;
+        }
         /* It may have come after the objects were listed. */
         if (!f->lax || bgit_odb_has (&f->ctx->odb, sha)) {
             if (!*f->unsure) memcpy (f->absent_now, sha, 41);
@@ -16644,7 +16540,8 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
        first hears of it, and it is missing rather than linked to badly. */
     if (at < 0) {
         int first;
-        git_fsck_absent_note (f, sha, BGIT_UNKNOWN, &first);
+        git_fsck_absent_note (f, sha, bgit_odb_built_in (sha) ? BGIT_TREE : BGIT_UNKNOWN,
+                              &first);
         return;
     }
     if (!f->objects[at].present || f->objects[at].reachable) return;
@@ -16680,7 +16577,8 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
         return;
     }
     if (f->guard) {
-        if (!f->lax && !bgit_commit_ends (&f->ctx->odb, from->sha)) {
+        if (at < 0 && bgit_odb_built_in (child)) f->empty_tree = 1;
+        else if (!f->lax && !bgit_commit_ends (&f->ctx->odb, from->sha)) {
             if (!*f->unsure) memcpy (f->absent_now, child, 41);
             git_fsck_unsure (f, "object %s is missing", child);
         }
@@ -16693,7 +16591,7 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
        and so is one a head named before anything pointed at it. */
     int first = 0;
     if (!git_fsck_absent_note (f, child, expected, &first)) return;
-    if (first && at < 0) {
+    if (first && at < 0 && !bgit_odb_built_in (child)) {
         printf ("broken link from %7s %s\n", bgit_type_name (from->type),
                 from->sha);
         printf ("              to %7s %s\n", bgit_type_name (expected), child);
@@ -21254,7 +21152,8 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
     free (commits);
     if (rc < 0) {
         free (bases);
-        return independent || octopus ? GIT_EXIT_FATAL : 255;
+        if (!independent) return octopus ? GIT_EXIT_FATAL : 255;
+        return bgit_odb_stored (&ctx->odb, ctx->odb.lost) ? GIT_EXIT_FATAL : 1;
     }
     /* Only --all asks for more than the first, and --independent is a list
        by its nature. */
@@ -22665,9 +22564,12 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
     } else for (size_t i = 0; i < state.n; i++) state.objects[i].used = 0;
     free (walk.pending);
 
-    char (*ids)[41] = malloc ((state.n ? state.n : 1) * sizeof *ids);
+    char (*ids)[41] = malloc ((state.n + 1) * sizeof *ids);
     size_t n = 0;
     if (!status && !ids) status = git_fatal ("out of memory");
+    /* A pack is whole, also with what git knows without a file. */
+    if (!status && state.empty_tree)
+        strcpy (ids[n++], "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     for (size_t i = 0; !status && i < state.n; i++)
         if (state.objects[i].reachable &&
             (all || !bgit_odb_packed (&ctx->odb, state.objects[i].sha)))

@@ -36,8 +36,14 @@ int bgit_merge_bases_many (bgit_odb *odb, const char *one,
 int bgit_merge_bases_octopus (bgit_odb *odb, const char *const *commits, int n,
                               char (**out)[41], size_t *n_out);
 
-/* Is ANCESTOR reachable from COMMIT? 1 yes, 0 no, -1 on error. */
+/* Is ANCESTOR reachable from COMMIT? 1 yes, 0 no; -1 when that cannot be told,
+   because a commit between them cannot be read, which is said and is in
+   odb->lost then. */
 int bgit_is_ancestor (bgit_odb *odb, const char *ancestor, const char *commit);
+
+/* The same, but -1 as soon as any commit that was looked at has a parent that
+   cannot be read, also when a way was found. */
+int bgit_is_ancestor_whole (bgit_odb *odb, const char *ancestor, const char *commit);
 
 /* Those of COMMITS that no other reaches: `merge-base --independent`. */
 int bgit_independent (bgit_odb *odb, const char *const *commits, int n,
