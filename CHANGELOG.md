@@ -182,6 +182,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git branch -d` no longer deletes a branch with commits of its own when `HEAD` has no commit yet, as after `git switch --orphan`.
 - `sshd` takes a key when the home, `.ssh` or `authorized_keys` is writable for a group that the user is alone in, as Debian's does; `umask 002` leaves
   them so. A home that everybody may write to is refused also with the sticky bit.
+  It refuses when it cannot know who is in the group (LDAP, sssd, records of systemd, a line without a number), and, unlike Debian's, when an ACL lets a named user or group write.
 - `sshd` gives a session the language of `/etc/environment` and `/etc/default/locale`, and no longer the one the server was started with.
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.

@@ -53,10 +53,22 @@ The home, `.ssh` and `authorized_keys` have to belong to the user or root, and
 nobody else may write to them; otherwise no key in the file counts. As with
 Debian's sshd, the group may write when the user is the only one in it: each
 account that has it in `/etc/passwd` and each name that `/etc/group` lists for
-it has the uid of the user. All lines of `/etc/group` with that number count.
+it has the uid of the user. All lines of `/etc/group` with that number count,
+and a line without a clear number refuses.
 Accounts from elsewhere are not seen: when `/etc/nsswitch.conf` names another
 source than `files`, `compat` or `systemd` for `passwd`, `group` or
 `initgroups`, such as `sss` or `ldap`, a group that may write is refused.
+With `systemd` it is refused when there are user records, in `/etc/userdb`,
+`/run/userdb`, `/run/host/userdb`, `/usr/local/lib/userdb` or
+`/usr/lib/userdb`, when systemd-homed has a home, or when another service in
+`/run/systemd/userdb` has accounts.
+
+An ACL that lets a named user or a named group write refuses too. This is a
+difference on purpose: Debian's sshd looks at the mode only and takes such a
+file. An ACL that cannot be read refuses; a filesystem without ACLs has none.
+
+A password of the group is not looked at, here or there: whoever knows it gets
+into the group with `newgrp`. Give none to a group that may write to a home.
 
 ## Options before a key
 
