@@ -90,6 +90,9 @@ int bgit_reflog_append (const bgit_repo *repo, const char *refname,
 /* Make the folders PATH stands in. Returns 0, or -1. */
 int bgit_mkdir_parents (const char *path);
 
+/* Where the reflog of REFNAME is kept, whether there is one or not. */
+int bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out, size_t outsz);
+
 /* A ref's reflog, oldest first. Caller frees each line and the array. */
 int bgit_reflog_lines (const bgit_repo *repo, const char *refname,
                        char ***lines, size_t *n);

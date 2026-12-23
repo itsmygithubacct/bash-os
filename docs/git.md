@@ -199,26 +199,43 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  remove [-f] <path> | prune [-n] [-v] [--expire <time>] |
                  repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
-                 | add <name> <url> | remove <name> | set-url <name>
-                 <url> | get-url [--push] [--all] <name>
-git clone        [-q] [-l|--local] [--no-local] [--bare]
+                 | add [-t <branch>] [-m <branch>] [-f] [--[no-]tags]
+                   [--mirror[=(fetch | push)]] <name> <url>
+                 | rename <old> <new> | remove <name>
+                 | set-url [--push] <name> <url> [<old>]
+                 | set-url [--push] (--add | --delete) <name> <url>
+                 | get-url [--push] [--all] <name>
+                 | set-head <name> (-a | -d | <branch>)
+                 | set-branches [--add] <name> <branch>...
+                 | update [-p] [<name> | <group>]...
+git clone        [-q] [-v] [-l|--local] [--no-local] [--no-hardlinks]
+                 [-s|--shared] [--separate-git-dir=<path>] [--bare] [--mirror]
+                 [-c <key>=<value>] [--recurse-submodules]
                  [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
                  [--[no-]single-branch] [--no-tags] [--depth <n>]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  <path> | <file or http url> [<directory>]
-git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
-                 [-a|--append] [-u|--update-head-ok]
+git fetch        [-q] [-v] [-p|--prune] [-P|--prune-tags]
+                 [-t|--tags | -n|--no-tags] [-f|--force]
+                 [-a|--append] [-u|--update-head-ok] [--dry-run] [--atomic]
+                 [--porcelain] [--set-upstream] [--refmap=<refspec>]
+                 [--no-write-fetch-head] [--all | --multiple <name>...]
                  [--depth <n>] [--deepen <n>] [--unshallow]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
-git pull         [-q] [--ff-only] [--no-ff] [--rebase] [--[no-]autostash]
+git pull         [-q] [-v] [--ff-only] [--no-ff] [--rebase[=<how>]]
+                 [--[no-]autostash] [--dry-run] [--all] [--set-upstream]
+                 [--[no-]commit] [--squash] [-n | --stat] [--log[=<n>]]
+                 [-s <strategy>] [-X <option>] [--allow-unrelated-histories]
                  [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
                  [--tags] [--all] [-u|--set-upstream] [--no-verify]
                  [--force-with-lease[=<ref>[:<expect>]]] [--force-if-includes]
-                 [--receive-pack=<command>] [<remote> | <path> [<refspec>...]]
+                 [--receive-pack=<command>] [--atomic] [--mirror] [--prune]
+                 [--follow-tags] [--porcelain] [-o <option>] [--repo=<remote>]
+                 [<remote> | <path> [<refspec>...]]
 git ls-remote    [--heads] [--tags] [--symref] [--upload-pack=<command>]
                  [<repository>]
 git revert       [-e | --no-edit] [-n] [-s] [-m <parent>] [-X <option>]
@@ -232,7 +249,8 @@ git tag          [-a] [-s] [-u <key>] [-m <message> | -F <file>] [-e] [-f]
                  [--no-contains [<commit>]] [--merged [<commit>]]
                  [--no-merged [<commit>]] [--points-at <object>]
                  [<pattern>...]
-git init         [-q] [--bare] [-b <branch>] [<directory>]
+git init         [-q] [--bare] [-b <branch>] [--separate-git-dir <path>]
+                 [<directory>]
 git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--git-path <path>] [--show-toplevel] [--show-prefix]
                  [--show-cdup] [--path-format=(absolute | relative)]
@@ -259,7 +277,10 @@ git for-each-ref [--count=<n>] [--format=<format>] [--sort=<key>]
                  [--points-at=<object>] [--exclude=<pattern>]
                  [--ignore-case] [--omit-empty] [--include-root-refs]
                  [--stdin | <pattern>...]
-git reflog       [show] [<ref>]
+git reflog       [show] [<ref>] | list | exists <ref>
+                 | delete [--rewrite] [--updateref] [-n] [--verbose] <ref>@{<n>}...
+                 | expire [--expire=<time>] [--expire-unreachable=<time>]
+                   [--rewrite] [--updateref] [-n] [--verbose] [--all | <ref>...]
 git config       [--global | --local | --file <file>] [-z] [--name-only]
                  [--type=<type> | --bool | --int | --path]
                  [--default <value>]
@@ -725,7 +746,21 @@ would do to each — up to date, fast-forwardable, or with the local out of
 date. `-n` answers from what is already here without asking the far end,
 and says so where it would otherwise have looked. `git remote prune`
 takes away the tracking refs whose branches over there are gone, and with
-`-n` says which it would take.
+`-n` says which it would take. `git remote rename` moves the settings, the
+tracking refs and their logs to the new name, and what other settings say of the
+old one; the old refs go when all is there under the new name.
+
+`git push --atomic` moves every ref or none. The receiving end looks at all of
+them and asks its hooks first, then writes them; where one cannot be written,
+those before it go back to what they were. Somebody who reads in between can see
+some of them moved. `--mirror` makes the far end's refs those of this repository
+and deletes the others; `--prune` does so for what the refspecs with a star
+stand for. `--follow-tags`, or `push.followTags`, sends the annotated tags of the
+commits that are pushed. `-o`, or `push.pushOption`, hands words to the hooks of
+a far end that takes them; `git receive-pack` here does not. No push is signed.
+
+`git reflog delete` and `git reflog expire` take entries out of a reflog. The ref
+is locked meanwhile, so that no entry added at that time is lost.
 
 `git checkout` and `git switch` say what they did, as git says it: the
 branch they landed on, or that HEAD was already there, or that the branch
