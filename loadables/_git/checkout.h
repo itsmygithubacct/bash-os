@@ -32,6 +32,14 @@ int bgit_worktree_unlink (const char *full_path);
 int bgit_checkout_file (bgit_odb *odb, const char *full_path, const char *sha,
                         uint32_t mode);
 
+/* Put the file of an entry, or a submodule's directory, where it belongs, and
+   note its stat in the entry. */
+int bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *entry);
+
+/* Is the file of ENTRY there, with a content that is not what the entry says?
+   That it is marked skip-worktree makes no difference here. */
+int bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry);
+
 /* Make the working tree and the index match TREE (NULL for an empty tree),
    whatever was in them. *index is replaced with the new entries. */
 int bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,

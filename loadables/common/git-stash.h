@@ -271,10 +271,7 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                                  "fatal: Unable to process path %s\n", known->path,
                          known->path);
                 there = -1;
-            } else if (gone && held && (held->flags2 & 0x4000)) {
-                /* Left out by a sparse checkout, not deleted. */
-                there = 1;
-            }
+            } else if (gone && held && (held->flags2 & BGIT_SKIP_WORKTREE)) ;   /* as staged */
             else if (!gone && S_ISDIR (st.st_mode)) changed = changed || held;
             else if (gone && held && !was && !(held->flags2 & 0x2000)) {
                 /* What is staged as new and stands nowhere else goes along. */

@@ -294,3 +294,42 @@ bgit_ignore_match (const bgit_ignore *ignore, const char *path, int is_dir,
     if (matched) *matched = last;
     return last && !last->negated;
 }
+
+/* ---- sparse checkouts -------------------------------------------------- */
+
+int bgit_sparse_wanted;
+
+const bgit_sparse *
+bgit_sparse_of (const bgit_repo *repo)
+{
+    static bgit_sparse known;
+    static int read;
+    if (read && !strcmp (known.git_dir, repo->git_dir)) return &known;
+    bgit_ignore_release (&known.rules);
+    memset (&known, 0, sizeof known);
+    read = 1;
+    snprintf (known.git_dir, sizeof known.git_dir, "%s", repo->git_dir);
+    known.on = bgit_sparse_wanted > 0;
+    char path[4096];
+    if (known.on && snprintf (path, sizeof path, "%s/info/sparse-checkout",
+                              repo->git_dir) < (int) sizeof path)
+        known.chosen = bgit_ignore_read (&known.rules, path, path, "", 0) == 0;
+    return &known;
+}
+
+/* The last pattern that matches the file decides, or else the last one that
+   matches the directory it is in, and so on; without any it is left out. */
+int
+bgit_sparse_out (const bgit_sparse *sparse, const char *path)
+{
+    if (!sparse->chosen) return 0;
+    char part[4096];
+    if (snprintf (part, sizeof part, "%s", path) >= (int) sizeof part) return 0;
+    for (int directory = 0; ; directory = 1) {
+        const bgit_ignore_rule *rule = bgit_ignore_last (&sparse->rules, part, directory);
+        if (rule) return rule->negated;
+        char *slash = strrchr (part, '/');
+        if (!slash) return 1;
+        *slash = '\0';
+    }
+}

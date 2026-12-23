@@ -411,6 +411,7 @@ git_context_open (git_context *ctx)
     bgit_config_load (&ctx->cfg, &ctx->repo, git_overrides, git_n_overrides);
     /* Whether a byte outside ASCII is written as an escape in a path. */
     bgit_quote_path_fully = bgit_config_bool (&ctx->cfg, "core.quotePath", 1);
+    bgit_sparse_wanted = bgit_config_bool (&ctx->cfg, "core.sparseCheckout", 0);
     /* Reflog entries record the configured identity. */
     char ident[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, ident, sizeof ident) == 0)
@@ -2326,7 +2327,48 @@ git_index_load (git_context *ctx, bgit_index_entry **entries, size_t *n)
         git_fatal ("%s: index file open failed: %s", path, strerror (errno));
         return -1;
     }
-    return bgit_index_read (path, entries, n);
+    if (bgit_index_read (path, entries, n) < 0) return -1;
+    /* In a sparse checkout a file that is there after all counts as such. */
+    for (size_t i = 0; ctx->repo.work_tree && i < *n; i++) {
+        char full[4096];
+        struct stat st;
+        if (!((*entries)[i].flags2 & BGIT_SKIP_WORKTREE)) continue;
+        if (!bgit_sparse_of (&ctx->repo)->on) break;
+        if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, (*entries)[i].path) <
+            (int) sizeof full && lstat (full, &st) == 0)
+            (*entries)[i].flags2 &= ~BGIT_SKIP_WORKTREE;
+    }
+    return 0;
+}
+
+/* Is this path one that commands which stage files leave alone, unless they
+   are told --sparse? */
+static int
+git_sparse_entry (git_context *ctx, const bgit_index_entry *entry)
+{
+    return (entry->flags2 & BGIT_SKIP_WORKTREE) ||
+           bgit_sparse_out (bgit_sparse_of (&ctx->repo), entry->path);
+}
+
+static int git_advice_wanted (git_context *ctx, const char *name);
+
+/* Name the paths that were left alone. */
+static void
+git_sparse_advise (git_context *ctx, const char *const *names, size_t n)
+{
+    if (!n) return;
+    fflush (stdout);
+    fprintf (stderr, "The following paths and/or pathspecs matched paths that exist\n"
+                     "outside of your sparse-checkout definition, so will not be\n"
+                     "updated in the index:\n");
+    for (size_t i = 0; i < n; i++) fprintf (stderr, "%s\n", names[i]);
+    if (git_advice_wanted (ctx, "updateSparsePath"))
+        fprintf (stderr, "hint: If you intend to update such entries, try one of the "
+                         "following:\n"
+                         "hint: * Use the --sparse option.\n"
+                         "hint: * Disable or modify the sparsity rules.\n"
+                         "hint: Disable this message with \"git config "
+                         "advice.updateSparsePath false\"\n");
 }
 
 static int
@@ -4228,8 +4270,6 @@ git_cmd_var (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
-static int git_advice_wanted (git_context *ctx, const char *name);
-
 /* ---- add, status and commit -------------------------------------------- */
 
 /* The index, the HEAD tree and the status of everything, in one place. */
@@ -4339,6 +4379,7 @@ struct git_stage_how {
     int whole;                      /* write even what has not changed */
     int skip_errors;                /* go on after a file that failed */
     int warn_embedded;
+    int sparse;                     /* what a sparse checkout leaves out, too */
     int changed;                    /* set when the index is another now */
 };
 
@@ -4416,6 +4457,11 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
         if (verbose) printf ("remove '%s'\n", path);
         return 0;
     }
+    if (held && ((held->flags2 & BGIT_SKIP_WORKTREE) || (held->flags & 0x8000))) {
+        /* Marked: its file is not looked at. */
+        if (verbose) printf ("add '%s'\n", path);
+        return 0;
+    }
     int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, path);
     if (!there && remove) bgit_index_remove_path (&state->index, &state->n_index, path);
     else if (!there) why = "does not exist and --remove not passed";
@@ -4472,15 +4518,35 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
     return 0;
 }
 
+/* Set or clear a mark of the entry NAME, and leave the rest of it alone. */
+static int
+git_update_mark (git_context *ctx, struct git_state *state, const char *name, int assume,
+                 int skip)
+{
+    char path[4096];
+    bgit_index_entry *entry =
+        git_path_join_prefix (ctx->prefix, name, path, sizeof path) < 0
+            ? NULL : git_index_lookup (state->index, state->n_index, path);
+    if (!entry) return git_fatal ("Unable to mark file %s", name);
+    if (assume) entry->flags = (uint16_t) (assume > 0 ? entry->flags | 0x8000
+                                                      : entry->flags & ~0x8000);
+    else entry->flags2 = (uint16_t) (skip > 0 ? entry->flags2 | BGIT_SKIP_WORKTREE
+                                              : entry->flags2 & ~BGIT_SKIP_WORKTREE);
+    return 0;
+}
+
 static int
 git_cmd_update_index (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git update-index [--add] [--remove] "
                         "[--cacheinfo <mode>,<object>,<path>] [--index-info] "
+                        "[--[no-]assume-unchanged] [--[no-]skip-worktree] "
                         "[--] [<file>...]";
     int add = 0, remove = 0, index_info = 0;
     int gone = 0, replace = 0, verbose = 0, quiet = 0, missing = 0, unmerged = 0, refresh = 0;
     char modes[git_words (args)], chmod_now = 0;
+    signed char assumed[git_words (args)], skipped[git_words (args)];
+    int assume = 0, skip = 0;               /* 1 to mark, -1 to take a mark away */
     const char *cacheinfo[3] = { NULL, NULL, NULL };
     int n_cacheinfo = 0;
     const char *files[git_words (args)];
@@ -4509,6 +4575,10 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
             }
             chmod_now = w[8];
         }
+        else if (!no_more_options && !strcmp (w, "--assume-unchanged")) assume = 1;
+        else if (!no_more_options && !strcmp (w, "--no-assume-unchanged")) assume = -1;
+        else if (!no_more_options && !strcmp (w, "--skip-worktree")) skip = 1;
+        else if (!no_more_options && !strcmp (w, "--no-skip-worktree")) skip = -1;
         else if (!no_more_options && !strcmp (w, "--replace")) replace = 1;
         else if (!no_more_options && !strcmp (w, "--index-info")) index_info = 1;
         else if (!no_more_options && !strcmp (w, "--cacheinfo")) {
@@ -4533,6 +4603,8 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         else if (!no_more_options && w[0] == '-' && w[1]) return git_usage (usage);
         else {
             modes[n_files] = chmod_now;
+            assumed[n_files] = (signed char) assume;
+            skipped[n_files] = (signed char) skip;
             files[n_files++] = w;
         }
     }
@@ -4621,7 +4693,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
                 continue;
             }
             int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, entry->path);
-            if (!there && missing) continue;
+            if ((!there && missing) || (entry->flags2 & BGIT_SKIP_WORKTREE)) continue;
             if (there && !(entry->flags2 & 0x2000) &&
                 bgit_worktree_matches (&ctx->odb, full, entry, &st)) {
                 uint32_t mode = entry->mode;
@@ -4636,7 +4708,9 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         }
     }
     for (int i = 0; i < n_files && !status; i++)
-        status = git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
+        status = assumed[i] || skipped[i]
+            ? git_update_mark (ctx, &state, files[i], assumed[i], skipped[i])
+            : git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
                                  replace, verbose);
     entries = state.index;
     n = state.n_index;
@@ -4833,7 +4907,8 @@ git_stage_held (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < state->n_index; i++)
         if ((!i || strcmp (state->index[i].path, state->index[i - 1].path)) &&
             git_path_named (state->index[i].path, how->paths, how->n_paths) &&
-            !(state->index[i].flags2 & 0x4000) &&
+            !(how->sparse ? state->index[i].flags2 & BGIT_SKIP_WORKTREE
+                          : git_sparse_entry (ctx, &state->index[i])) &&
             (names[n] = strdup (state->index[i].path)))
             n++;
     for (size_t i = 0; i < n && status < 2; i++) {
@@ -5164,8 +5239,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (name, "ignore-errors")) skip_errors = on;
         else if (!strcmp (name, "ignore-missing")) missing = on;
         else if (!strcmp (name, "warn-embedded-repo")) how.warn_embedded = on;
-        /* Every path is inside the cone of a tree that is not sparse. */
-        else if (!strcmp (name, "sparse")) ;
+        else if (!strcmp (name, "sparse")) how.sparse = on;
         else if (!strcmp (name, "chmod") && !on) mode = NULL;
         else if (!strncmp (w, "--chmod=", 8)) mode = w + 8;
         else if (!strcmp (w, "--no-pathspec-from-file")) file = NULL;
@@ -5267,6 +5341,34 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         qsort (found.paths, found.n, sizeof *found.paths, git_names_order);
     int named = status ? status
         : git_add_named (ctx, &state, &found, &how, said, !how.new_files, missing);
+    /* What only names paths outside of a sparse checkout, and the new files
+       that are there. */
+    if (named < 2 && !how.sparse) {
+        const char **out = xmalloc (((size_t) n + found.n + 1) * sizeof *out);
+        size_t n_out = 0, kept = 0;
+        for (int i = 0; i < n; i++) {
+            if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
+            int inside = 0, outside = 0;
+            for (size_t j = 0; j < state.n_index && !inside; j++)
+                if (git_path_in_spec (state.index[j].path, paths[i]))
+                    *(git_sparse_entry (ctx, &state.index[j]) ? &outside : &inside) = 1;
+            for (size_t j = 0; j < found.n && !inside; j++)
+                inside = git_path_in_spec (found.paths[j], paths[i]);
+            if (outside && !inside) out[n_out++] = said[i];
+        }
+        git_sparse_advise (ctx, out, n_out);
+        if (n_out) named = 1;
+        n_out = 0;
+        for (size_t j = 0; j < found.n; j++)
+            if (bgit_sparse_out (bgit_sparse_of (&ctx->repo), found.paths[j]))
+                out[n_out++] = found.paths[j];
+            else found.paths[kept++] = found.paths[j];
+        git_sparse_advise (ctx, out, n_out);
+        if (n_out) named = 1;
+        for (size_t j = 0; j < n_out; j++) free ((char *) out[j]);
+        found.n = kept;
+        free (out);
+    }
     if (named > 1) status = named;
     if (status < 2) status = git_stage_held (ctx, &state, &how);
     if (status < 2) {
@@ -5279,6 +5381,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     for (size_t i = 0; mode && status < 2 && i < state.n_index; i++) {
         bgit_index_entry *entry = &state.index[i];
         if (!n || !git_path_named (entry->path, paths, n)) continue;
+        if (!how.sparse && git_sparse_entry (ctx, entry)) continue;
         if ((entry->mode & 0170000) != 0100000) {
             fflush (stdout);
             fprintf (stderr, "error: cannot chmod %s '%s'\n", mode, entry->path);
@@ -6202,6 +6305,13 @@ git_status_long (git_context *ctx, struct git_state *state,
                     "  (use \"git %s --skip\" to skip this patch)\n"
                     "  (use \"git %s --abort\" to cancel the %s operation)\n\n",
                     listed == 1 ? "Cherry-pick" : "Revert", verb, verb, verb, verb);
+    }
+    if (bgit_sparse_of (&ctx->repo)->on && state->n_index) {
+        size_t skipped = 0;
+        for (size_t i = 0; i < state->n_index; i++)
+            skipped += (state->index[i].flags2 & BGIT_SKIP_WORKTREE) != 0;
+        printf ("You are in a sparse checkout with %d%% of tracked files present.\n\n",
+                100 - (int) (100 * skipped / state->n_index));
     }
     /* git's hints change when a commit is being made from somewhere other
        than the working tree: during a merge or a cherry-pick there is
@@ -12130,6 +12240,10 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
     if (git_index_store (ctx, state->index, state->n_index) < 0)
         return GIT_EXIT_FATAL;
     if ((announce & GIT_SAY_MOVE) && !force) git_carried_say (ctx, state, tree);
+    if (announce & GIT_SAY_ADVICE) {
+        fflush (stdout);
+        git_detached_advice (target);
+    }
 
     char from[128], message[1200];
     git_head_label (state, from, sizeof from);
@@ -12553,7 +12667,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         }
         if ((say & GIT_SAY_MOVE) && !names_branch && !detach && state.branch &&
             bgit_config_bool (&ctx->cfg, "advice.detachedHead", 1))
-            git_detached_advice (target);
+            say |= GIT_SAY_ADVICE;
         status = git_switch_to_saying (ctx, &state, target, detach, force, say);
     }
 done:
@@ -12655,8 +12769,13 @@ git_reset_report (git_context *ctx, struct git_state *state)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
-        if (!gone &&
-            bgit_worktree_matches (&ctx->odb, full, &state->index[i], &st))
+        /* Without its file on purpose; one that is there is looked at. */
+        if ((state->index[i].flags2 & BGIT_SKIP_WORKTREE) &&
+            (gone || !bgit_sparse_of (&ctx->repo)->on))
+            continue;
+        bgit_index_entry plain = state->index[i];
+        plain.flags2 &= ~BGIT_SKIP_WORKTREE;
+        if (!gone && bgit_worktree_matches (&ctx->odb, full, &plain, &st))
             continue;
         if (first) { printf ("Unstaged changes after reset:\n"); first = 0; }
         printf ("%c\t%s\n", gone ? 'D' : 'M', state->index[i].path);
@@ -12801,7 +12920,10 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     if (hard) {
         int rc = bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state.index,
                                      &state.n_index);
-        if (rc < 0) { status = GIT_EXIT_FATAL; goto done; }
+        if (rc < 0) {
+            status = git_fatal ("Could not reset index file to revision '%s'.", target);
+            goto done;
+        }
         if (git_index_store (ctx, state.index, state.n_index) < 0) {
             status = GIT_EXIT_FATAL;
             goto done;
@@ -12830,14 +12952,13 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
                 entries[i].path = keep;
                 continue;
             }
+            const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entries[i].path);
             struct stat st;
-            /* What git is to do without stays so. */
-            if (before && !(before->flags & 0x3000) && (before->flags2 & 0x4000)) {
-                entries[i].flags2 |= 0x4000;
-                continue;
-            }
+            if (sparse->chosen ? bgit_sparse_out (sparse, entries[i].path)
+                               : before && (before->flags2 & BGIT_SKIP_WORKTREE))
+                entries[i].flags2 |= BGIT_SKIP_WORKTREE;
             if (lstat (full, &st) != 0) continue;
             if (!bgit_worktree_matches (&ctx->odb, full, &entries[i], &st))
                 continue;
@@ -14032,6 +14153,13 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 /* Whether it is there at all is asked first, so that the
                    complaint is git's one and not the reader's too. */
                 struct stat st;
+                bgit_index_entry *left = with_index
+                    ? git_index_lookup (state.index, state.n_index, from) : NULL;
+                if (left && (left->flags2 & BGIT_SKIP_WORKTREE) && lstat (source, &st) < 0) {
+                    /* A file that a sparse checkout leaves out comes back first. */
+                    left->flags2 &= ~BGIT_SKIP_WORKTREE;
+                    bgit_checkout_entry (&ctx->repo, &ctx->odb, left);
+                }
                 if (lstat (source, &st) < 0) {
                     fflush (stdout);
                     if (with_index && !git_index_lookup (state.index, state.n_index, from))
@@ -19971,9 +20099,9 @@ static int
 git_cmd_rm (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git rm [-f | --force] [-n | --dry-run] [-r] [--cached] "
-                        "[--ignore-unmatch] [-q | --quiet] [--] <path>...";
+                        "[--ignore-unmatch] [--sparse] [-q | --quiet] [--] <path>...";
     int cached = 0, no_more = 0, quiet = 0, force = 0, recursive = 0;
-    int dry_run = 0, ignore_unmatch = 0;
+    int dry_run = 0, ignore_unmatch = 0, sparse = 0;
     const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
 
@@ -19986,6 +20114,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         else if (!no_more && (!strcmp (w, "-f") || !strcmp (w, "--force"))) force = 1;
         else if (!no_more && (!strcmp (w, "-n") || !strcmp (w, "--dry-run"))) dry_run = 1;
         else if (!no_more && !strcmp (w, "--ignore-unmatch")) ignore_unmatch = 1;
+        else if (!no_more && !strcmp (w, "--sparse")) sparse = 1;
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else given[n_paths] = w, paths[n_paths++] = w;
     }
@@ -20003,21 +20132,30 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     int status = 0, removed = 0;
     char *marks = calloc (state.n_index + 1, 1);
     if (!marks) { git_state_release (&state); return GIT_EXIT_FATAL; }
+    const char *out[n_paths];
+    size_t n_out = 0;
     for (int i = 0; i < n_paths && !status; i++) {
-        int seen = 0;
+        int seen = 0, outside = 0;
         if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
         for (size_t j = 0; j < state.n_index; j++) {
             int fits = git_path_named (state.index[j].path, paths, n_paths)
                        ? git_rm_match (state.index[j].path, paths[i]) : 0;
+            if (fits && !sparse && git_sparse_entry (ctx, &state.index[j])) {
+                outside = 1;
+                continue;
+            }
             if (fits) marks[j] = 'r';
             if (fits > seen) seen = fits;
         }
-        if (!seen && !ignore_unmatch)
+        if (!seen && outside && !ignore_unmatch) out[n_out++] = given[i];
+        else if (!seen && !ignore_unmatch)
             status = git_fatal ("pathspec '%s' did not match any files", given[i]);
         else if (seen == 1 && !recursive)
             status = git_fatal ("not removing '%s' recursively without -r",
                                 given[i]);
     }
+
+    if (!status) git_sparse_advise (ctx, out, n_out);
 
     /* Work that is written down nowhere else stays without -f. */
     if (!status && !force) {
@@ -20083,7 +20221,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         git_index_store (ctx, state.index, state.n_index) < 0)
         status = GIT_EXIT_FATAL;
     git_state_release (&state);
-    return status;
+    return !status && n_out ? 1 : status;
 }
 
 /* ---- merge-base -------------------------------------------------------- */
@@ -20462,8 +20600,17 @@ git_merge_apply (git_context *ctx, struct git_state *state,
         struct stat there;
         if (git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
+        const bgit_index_entry *mine = git_index_lookup (state->index, state->n_index,
+                                                         path->path);
+        const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
+        int settled = path->kind == BGIT_MERGE_CLEAN || path->kind == BGIT_MERGE_AUTO;
+        int marked = mine && (mine->flags2 & BGIT_SKIP_WORKTREE);
+        /* Outside of a sparse checkout only a conflict gets its file. */
+        int left = settled && !path->text && bgit_sparse_out (sparse, path->path) &&
+                   (marked || lstat (full, &there) < 0);
         int written = 0;
-        if (path->text) {
+        if (left) ;
+        else if (path->text) {
             /* A conflict: the working tree gets the marked-up text. */
             if (git_write_worktree_file (full, path->text, path->len,
                                          path->mode) < 0) {
@@ -20550,6 +20697,8 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 *entry = *held;
                 entry->path = keep;
             }
+            if (left || (marked && settled && !sparse->chosen))
+                entry->flags2 |= BGIT_SKIP_WORKTREE;
             n_entries++;
         }
     }
@@ -31724,6 +31873,8 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
     int n = n_paths - 1, status = 0, moved = 0;
     char (*targets)[4096] = xmalloc ((size_t) n * sizeof *targets);
     char *skipped = xmalloc ((size_t) n), *directory = xmalloc ((size_t) n);
+    char **out = NULL;
+    size_t n_out = 0;
     for (int i = 0; i < n && !status; i++) {
         const char *source = paths[i], *target = targets[i], *wrong = NULL;
         size_t source_len = strlen (source);
@@ -31750,7 +31901,29 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             if (strncmp (state.index[j].path, source, source_len)) break;
             below = state.index[j].path[source_len] == '/';
         }
-        if (!*source || lstat (full, &st) < 0) wrong = "bad source";
+        /* What a sparse checkout leaves out stays where it is. */
+        const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
+        size_t before = n_out;
+        for (size_t j = at; j < state.n_index &&
+                            !strncmp (state.index[j].path, source, source_len); j++) {
+            const bgit_index_entry *entry = &state.index[j];
+            char rest[4096];
+            if ((entry->path[source_len] && entry->path[source_len] != '/') ||
+                (!held && lstat (full, &st) < 0) ||
+                snprintf (rest, sizeof rest, "%s/%s", ctx->repo.work_tree, entry->path) >=
+                    (int) sizeof rest)
+                continue;
+            int gone = (entry->flags2 & BGIT_SKIP_WORKTREE) && lstat (rest, &st) < 0;
+            snprintf (rest, sizeof rest, "%s%s", target, entry->path + source_len);
+            out = xrealloc (out, (n_out + 2) * sizeof *out);
+            if (gone || bgit_sparse_out (sparse, entry->path))
+                out[n_out++] = savestring (entry->path);
+            if (bgit_sparse_out (sparse, rest)) out[n_out++] = savestring (rest);
+        }
+        if (n_out > before) { skipped[i] = 1; continue; }
+        if (!*source || lstat (full, &st) < 0)
+            wrong = below && (state.index[at].flags2 & BGIT_SKIP_WORKTREE)
+                    ? "not under version control" : "bad source";
         else if (!strncmp (target, source, source_len) &&
                  (!target[source_len] || target[source_len] == '/'))
             wrong = "can not move directory into itself";
@@ -31785,6 +31958,11 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         if (skip) skipped[i] = 1;
         else status = git_fatal ("%s, source=%s, destination=%s", wrong, source, target);
     }
+
+    if (!status) git_sparse_advise (ctx, (const char *const *) out, n_out);
+    if (!status && n_out && !skip) status = 1;
+    for (size_t i = 0; i < n_out; i++) free (out[i]);
+    free (out);
 
     for (int i = 0; dry_run && i < n && !status; i++) {
         size_t above = strlen (paths[i]);

@@ -409,6 +409,10 @@ All notable changes to bash-os are recorded here. Versions follow
   other names of a hard link alone.
 - `git` reads dates as Git does in more forms: names of time zones, parts in any order, and seconds without a zone.
 - `git apply` and `git am` read quoted names and names with spaces, which became files with other names, and patches of modes, links and empty files; the mode of a file that a patch does not mention stays as it was.
+- `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
+  other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
+  `git update-index` has `--skip-worktree`, `--assume-unchanged` and their opposites.
+- `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 - `git apply` finds everything that is wrong with a patch before it changes the first file, also a file and a folder of one name. It refuses to turn a file
   into a link, takes only the modes Git has, applies the commits of submodules, renames links, puts a folder where a link was, works in a subfolder with names
   from there and outside a repository. `git am` no longer reads one byte behind a mail without a last newline, and knows `PST`.

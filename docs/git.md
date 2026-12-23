@@ -233,6 +233,7 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
+                 [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--cacheinfo <mode>,<object>,<path>]
@@ -1800,10 +1801,19 @@ unreachable objects into. Nor is the commit-graph, or a `packed-refs`
 written by gc. Nothing reads any of them that this build cannot answer
 another way, and git rebuilds them when it wants them.
 
+A sparse checkout is kept to, but not set up here: there is no
+`git sparse-checkout`. Where `core.sparseCheckout` is set, the patterns of
+`info/sparse-checkout` say which files are in the working tree; the others
+are in the index only, marked skip-worktree, and every command that writes
+files leaves them out, but for one with a conflict.
+`git add`, `git rm` and `git mv` leave such paths alone and say so, with
+status 1; `add` and `rm` take them with `--sparse`. A file that was marked by
+hand with `git update-index --skip-worktree` stays marked, and an edit in it
+stops a move that would overwrite it.
+
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable, partial clones, sparse
-checkouts, the split index, `add -p` and GPG signatures — as against
+at all, and neither is dumb HTTP. Reftable, partial clones, the split index, `add -p` and GPG signatures — as against
 the ssh signatures this build does make and check — are all outside what
 this port set out to do.
 

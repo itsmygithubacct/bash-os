@@ -67,4 +67,22 @@ void bgit_ignore_release (bgit_ignore *ignore);
 int bgit_ignore_match (const bgit_ignore *ignore, const char *path, int is_dir,
                        const bgit_ignore_rule **matched);
 
+/* A sparse checkout: files that no pattern of info/sparse-checkout names are in
+   the index only, marked skip-worktree. */
+typedef struct {
+    int on;             /* core.sparseCheckout */
+    int chosen;         /* and there are patterns to go by */
+    bgit_ignore rules;
+    char git_dir[4096];
+} bgit_sparse;
+
+/* core.sparseCheckout, as the caller found it for its repository. */
+extern int bgit_sparse_wanted;
+
+/* What REPO says about it, read once. */
+const bgit_sparse *bgit_sparse_of (const bgit_repo *repo);
+
+/* Is PATH a file that is not to be in the working tree? */
+int bgit_sparse_out (const bgit_sparse *sparse, const char *path);
+
 #endif /* BASH_OS_GIT_IGNORE_H */

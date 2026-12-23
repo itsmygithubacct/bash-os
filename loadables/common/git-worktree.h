@@ -264,6 +264,30 @@ struct git_worktree_new {
     int force, quiet, checkout, orphan, lock;
 };
 
+/* A new worktree of a sparse checkout is one too: it gets the patterns, and the
+   settings that are for one worktree only, unless they say where that is. */
+static void
+git_worktree_sparse (git_context *ctx, const char *admin)
+{
+    static const char *const names[] = { "info/sparse-checkout", "config.worktree" };
+    for (int i = 0; i < 2; i++) {
+        char from[4096], to[4096];
+        unsigned char *text = NULL;
+        size_t len = 0;
+        if (snprintf (from, sizeof from, "%s/%s", ctx->repo.git_dir, names[i]) >=
+                (int) sizeof from ||
+            snprintf (to, sizeof to, "%s/%s", admin, names[i]) >= (int) sizeof to ||
+            access (from, R_OK) < 0 || bgit_slurp_file (from, &text, &len) < 0)
+            continue;
+        FILE *out = NULL;
+        if ((!i || (!memmem (text, len, "worktree =", 10) && !memmem (text, len, "bare =", 6))) &&
+            bgit_mkdir_parents (to) == 0 && (out = fopen (to, "wxe")))
+            fwrite (text, 1, len, out);
+        if (out) fclose (out);
+        free (text);
+    }
+}
+
 static int
 git_worktree_make (git_context *ctx, const char *where, const struct git_worktree_new *want)
 {
@@ -348,6 +372,7 @@ git_worktree_make (git_context *ctx, const char *where, const struct git_worktre
     linked.git_dir = savestring (admin);
     linked.common_dir = savestring (ctx->repo.common_dir);
     linked.work_tree = savestring (path);
+    if (!status) git_worktree_sparse (ctx, admin);
     bgit_index_entry *entries = NULL;
     size_t n_entries = 0;
     char tree[41];

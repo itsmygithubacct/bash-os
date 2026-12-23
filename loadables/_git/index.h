@@ -37,6 +37,7 @@ typedef struct {
     unsigned char sha[20];
     uint16_t flags;     /* low 12 bits: path length (capped 0xFFF); high 4: stage etc. */
     uint16_t flags2;    /* v3: skip-worktree (0x4000), intent-to-add (0x2000) */
+#define BGIT_SKIP_WORKTREE 0x4000
     char *path;
 } bgit_index_entry;
 
