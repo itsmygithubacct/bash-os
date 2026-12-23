@@ -138,6 +138,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "k\n"
+    },
+    {
+      "id": "touch-fails",
+      "kind": "contract",
+      "purpose": "-t that cannot touch a file ends with 2.",
+      "requires": [],
+      "script": "set +e; umask 022\nprintf 'a: b\\n\\tcp b a\\n' > Makefile; echo new > b; mkdir a; touch -d 2000-1-1 a\nmkdir d; printf 'd/x: b\\n\\tcp b d/x\\n' > two; chmod 555 d\nmake -t -f two 2>&1; echo \"rc=$?\"\nchmod 755 d; make -t -f two 2>&1; echo \"rc=$?\"; [[ -e d/x ]] && echo touched\nexit 0",
+      "expected_status": 0,
+      "stdout": "touch d/x\nmake: touch: open: d/x: Permission denied\nrc=2\ntouch d/x\nrc=0\ntouched\n",
+      "stderr": "empty"
     }
   ]
 }

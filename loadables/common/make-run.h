@@ -1767,22 +1767,24 @@ mk_no_rule (struct mk_file *f)
     mk_say_at (NULL, text, stop);
 }
 
-static void
+static int
 mk_touch_file (struct mk_file *f)
 {
     if (f->phony)
-        return;
+        return 0;
     if (!mk.silent)
         printf ("touch %s\n", mk_shown (f));
     fflush (stdout);
     mk_started++;
     if (mk.just_print)
-        return;
+        return 0;
+    int bad = 0;
     int fd = open (mk_shown (f), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
     if (fd < 0 || futimens (fd, NULL) < 0)
-        mk_warn (NULL, "touch: open: %s: %s", mk_shown (f), strerror (errno));
+        mk_warn (NULL, "touch: open: %s: %s", mk_shown (f), strerror (errno)), bad = -1;
     if (fd >= 0)
         close (fd);
+    return bad;
 }
 
 /* How many lines of the recipe run even with -n, -q or -t. When all do, the
@@ -1821,7 +1823,8 @@ mk_finish_file (struct mk_file *f)
     if (mk.touch && f->status == MK_OK && f->recipe) {
         mk_recipe_lines (f->recipe);
         if (f->recipe->n && !every) {
-            mk_touch_file (f);
+            if (mk_touch_file (f) < 0)
+                f->status = MK_FAILED;
             touched = 1;
         }
     }
