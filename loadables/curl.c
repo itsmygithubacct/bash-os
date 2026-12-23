@@ -1736,7 +1736,7 @@ static const char *
 bc_cookie_host (const bc_opts *o, const bc_url *u, char *buf, size_t size)
 {
   const char *h = NULL;
-  for (int i = 0; !o->elsewhere && !h && i < o->nheaders; i++)
+  for (int i = 0; !o->offsite && !o->elsewhere && !h && i < o->nheaders; i++)
     if (bc_header_is (o->headers[i], "Host")) h = strchr (o->headers[i], ':');
   if (!h) return u->host;
   h++;
@@ -2452,9 +2452,9 @@ bc_send_request (int fd, const bc_opts *o, const char *buf, size_t n, size_t hea
         {
           /* The server answers before it has all: after a refusal the rest
              is not sent, as it may never be read. */
-          char head[10];
-          ssize_t k = recv (fd, head, sizeof head, MSG_PEEK | MSG_DONTWAIT);
-          if (k == (ssize_t) sizeof head && !memcmp (head, "HTTP/", 5) && head[9] >= '3') break;
+          char line[10];
+          ssize_t k = recv (fd, line, sizeof line, MSG_PEEK | MSG_DONTWAIT);
+          if (k == (ssize_t) sizeof line && !memcmp (line, "HTTP/", 5) && line[9] >= '3') break;
           p.events = POLLOUT;
           if (poll (&p, 1, bc_meter_wait (left)) < 0 && (errno != EINTR || bc_stopped ())) { rc = -1; break; }
         }
@@ -4761,8 +4761,9 @@ bc_netrc_word (const char **pp)
 }
 
 /* -n/--netrc: LOGIN:PASSWORD in *OUT for HOST from FILE or ~/.netrc: the
-   first entry of the host, or the default one. With a USER only an entry
-   with this login will do. -1: the file cannot be read. */
+   first entry of the host, or the default one. With a USER only a password
+   of this login will do, or one without a login in the last entry of the
+   file, as curl has it. -1: the file cannot be read. */
 static int
 bc_netrc_lookup (const char *file, const char *host, const char *user, char **out)
 {
@@ -4788,7 +4789,7 @@ bc_netrc_lookup (const char *file, const char *host, const char *user, char **ou
       int fresh = word && (!strcmp (word, "machine") || !strcmp (word, "default"));
       if (!word || fresh)
         {
-          if (here && (login || pass) && (!user || (login && !strcmp (login, user)))) { done = 1; continue; }
+          if (here && (user ? pass && (login ? !strcmp (login, user) : !word) : login || pass)) { done = 1; continue; }
           free (login);
           free (pass);
           login = pass = NULL;
