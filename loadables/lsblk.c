@@ -1955,7 +1955,7 @@ lb_main (int argc, char **argv)
         case 'O': all_columns = 1; break;
         case 'o': output = g.optarg; break;
         case 'p': lb.paths = 1; break;
-        case 'Q': filter = *g.optarg ? g.optarg : NULL; break;
+        case 'Q': filter = g.optarg; break;
         case 'S': lb.scsi = lb.nodeps = lb.list = 1; break;
         case 'N': lb.nvme = lb.nodeps = lb.list = 1; break;
         case 'v': lb.virtio = lb.nodeps = lb.list = 1; break;
@@ -2038,7 +2038,7 @@ lb_main (int argc, char **argv)
         if (name && k < 2 && column >= 0)
             *(k ? &lb.dedup : &lb.sort) = column + 1;
     }
-    if (filter) {
+    if (filter && *filter) {
         if (lb_new_filter (&lb.filter, filter) < 0)
             return EXECUTION_FAILURE;
         lb.filtered = 1;
@@ -2053,7 +2053,7 @@ lb_main (int argc, char **argv)
         named |= lb.column[i] == LB_NAME;
     /* -r, -P and -s print every way to a device, a list prints it once. */
     int lines = t->mode == TT_PAIRS || t->mode == TT_RAW;
-    int one_by_one = lb.list || lb.filtered || lb.sort;
+    int one_by_one = lb.list || filter || lb.sort;
     lb.list = one_by_one && !lb.tree && !lines && !lb.inverse;
     lb.flat = !lines && !lb.list
               && ((!named && !(t->mode == TT_JSON && lb.tree)) || (one_by_one && lb.inverse && !lb.tree));
@@ -2135,7 +2135,7 @@ lb_main (int argc, char **argv)
         for (size_t i = 0; i < nroots; i++)
             if (!i || roots[i] != roots[i - 1])
                 lb_walk (roots[i], NULL, -1, 0);
-    if (!lb.list && !(lb.flat && (named || one_by_one) && !lb.sort))
+    if (!lb.list && !(lb.flat && (named || (one_by_one && lb.inverse)) && !lb.sort))
         lb_sort_tops (t);
     if (t->nrows || t->mode == TT_JSON)
         tt_print (t);
