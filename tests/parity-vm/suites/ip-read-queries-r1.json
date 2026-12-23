@@ -27,7 +27,7 @@
       "timeout": 45,
       "helpers_sha256": {
         "helpers/ip-read-queries-r1.py": "12678168c320045ef13a20a7a1935dd3e712806c3207f16d192bf5666cd051ad",
-        "helpers/mig-w1-ip.py": "7fdb1a1c07fcd849570c083c136b154aef21db5102d97e1e93eb0ca0f08a59c1",
+        "helpers/mig-w1-ip.py": "0a235625a858a3b230d1290eb30534e4a58210a9598495fa7b6674dd4a856fe7",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     }

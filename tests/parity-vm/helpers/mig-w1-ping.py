@@ -212,6 +212,7 @@ def sc_deadline():
         L.check("no-reply: summary counts 2 transmitted, 0 received, 100% loss", s is not None and s[:3] == (2, 0, 100), r["out"])
         L.check("no-reply: exit status 1", r["rc"] == 1, str(r["rc"]))
         L.check("no-reply: after the second probe (0.2s) it waits for -W (total 0.6s..2.5s)", 0.6 <= r["elapsed"] <= 2.5, "elapsed=%.2f" % r["elapsed"])
+        L.check("no-reply: the reported run time ends with the last probe (150..450 ms), not with the wait", s is not None and 150 <= s[3] <= 450, r["out"])
         q = run_ping(["-4", "-q", "-c", "2", "-W", "0.5", "-i", "0.2", "10.77.0.2"])
         L.check("quiet: unanswered run prints no per-probe timeout lines but the summary", "timeout" not in q["out"] and summary(q["out"]) is not None and summary(q["out"])[:3] == (2, 0, 100), q["out"])
         q2 = run_ping(["-4", "-q", "-c", "2", "-i", "0.2", "127.0.0.1"])
@@ -224,6 +225,11 @@ def sc_deadline():
         L.check("deadline: fewer probes than -c were transmitted", sd is not None and 1 <= sd[0] < 20, d["out"])
         L.check("timing: elapsed is near the deadline, not count*interval (0.9s..3s, count*interval is 10s)", 0.9 <= d["elapsed"] <= 3.0, "elapsed=%.2f" % d["elapsed"])
         L.check("timing: reported run time agrees (400..1600 ms; iputils counts up to the last probe)", sd is not None and 400 <= sd[3] <= 1600, d["out"])
+        u = run_ping(["-4", "-c", "1", "-i", "0.3", "-W", "0.1", "-w", "1", "10.77.0.2"])
+        su = summary(u["out"])
+        L.check("deadline: -c counts replies then, so probes go out until the time is over", su is not None and 3 <= su[0] <= 4 and su[1] == 0 and u["rc"] == 1, u["out"])
+        a = run_ping(["-4", "-c", "2", "-i", "0.2", "-w", "5", "127.0.0.1"])
+        L.check("deadline: with the replies there it ends before the time", summary(a["out"]) is not None and summary(a["out"])[:3] == (2, 2, 0) and a["rc"] == 0 and a["elapsed"] < 3, a["out"])
     finally:
         peer.close()
 
@@ -450,9 +456,13 @@ def sc_no_socket():
     L.check("control: a valid ping under the socket-killing filter is terminated by SIGSYS (so the filter observes socket creation)", rc < 0 or rc == 128 + 31, "rc=%s err=%r" % (rc, err))
     # iputils takes any count and long waits (a1-141), so only malformed and negative values are rejected here.
     # Its status is 1 for a bad -c or -w and 2 for a bad -W or -i.
-    for args, want in ((["-c", "0"], 1), (["-c", "abc"], 1), (["-W", "-1"], 2), (["-w", "-1"], 1), (["-i", "-1"], 2), (["-i", "x"], 2), (["-c", ""], 1)):
+    for args, want in ((["-c", "0"], 1), (["-c", "abc"], 1), (["-W", "-1"], 2), (["-w", "-1"], 1), (["-w", "0.001"], 1), (["-w", "1.5"], 1), (["-w", "2147483648"], 1),
+                       (["-i", "-1"], 2), (["-i", ""], 2), (["-i", "2147484"], 2), (["-c", ""], 1)):
         rc, err = run(args + ["nonexistent.invalid"])
         L.check("rejected %s: status %d without any socket() call (not killed, no resolution failure)" % (" ".join(args), want), rc == want and err and "not known" not in err and "resolution" not in err, "rc=%s err=%r" % (rc, err))
+    for args in (["-i", "x"], ["-W", "1x"]):
+        rc, err = run(args + ["-c", "1", "127.0.0.1"])
+        L.check("%s: a warning of the text behind the number, and the run goes on to its socket" % " ".join(args), (rc < 0 or rc == 128 + 31) and "garbage: x" in err, "rc=%s err=%r" % (rc, err))
 
 
 SCEN = {"deadline": sc_deadline, "v4-request": sc_v4_request, "v4-accounting": sc_v4_accounting, "v4-matching": sc_v4_matching,

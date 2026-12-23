@@ -263,23 +263,27 @@ bp_parse_tos (const char *s, int *out)
   return 0;
 }
 
-/* Strict double parser for -W/-i flags (seconds, with subsecond precision).
-   NaN-safe range check uses !(v >= lo && v <= hi). */
+/* -W and -i: seconds, with a fraction. iputils warns about text behind the
+   number and goes on with what it has read, 0 where there is no number. What
+   is no time, or too long for INT_MAX milliseconds, is an error; WHAT names it. */
 static int
-bp_parse_double (const char *s, double lo, double hi, double *out,
-                 const char *what)
+bp_parse_seconds (const char *s, double *ms, const char *what)
 {
-  if (!s || !*s)
-    { builtin_error ("%s: numeric value required", what); return -1; }
+  char *end = (char *) s;
   errno = 0;
-  char *end = NULL;
   double v = strtod (s, &end);
-  if (errno == ERANGE || !end || *end != '\0' || end == s)
-    { builtin_error ("%s: must be a number (got '%s')", what, s); return -1; }
-  if (!(v >= lo && v <= hi))
-    { builtin_error ("%s: out of range [%g..%g] (got %g)", what, lo, hi, v);
-      return -1; }
-  *out = v;
+  if (*end || errno == ERANGE)
+    {
+      builtin_error ("option argument contains garbage: %s", end);
+      builtin_error ("this will become fatal error in the future");
+    }
+  if (!isfinite (v))
+    { builtin_error ("bad %s: %s: Numerical result out of range", what, s); return -1; }
+  if (end == s && !*s)
+    v = -1;
+  if (v < 0 || v * 1000 > INT_MAX)
+    { builtin_error ("bad %s: %s", what, s); return -1; }
+  *ms = v * 1000;
   return 0;
 }
 
@@ -366,10 +370,12 @@ bp_close_echo_socket (void *arg)
 struct bp_options {
   const char *source;
   int ttl, ttl_set, sndbuf, pmtu, stamp, audible, outstanding, adaptive, verbose, bind_src, rr;
-  int numeric, names, flood;
+  int numeric, names, flood, count_set;
   int tos, tos_set;
   unsigned char pattern[16];
-  int pattern_len;
+  int pattern_len, pattern_set;
+  unsigned mark;
+  int mark_set;
 };
 
 static int
@@ -391,6 +397,11 @@ bp_socket_options (int fd, int family, const struct bp_options *o)
   if (o->tos_set && o->tos
       && setsockopt (fd, ip, family == AF_INET ? IP_TOS : IPV6_TCLASS,
                      &o->tos, sizeof o->tos)) return -1;
+  if (o->mark_set && setsockopt (fd, SOL_SOCKET, SO_MARK, &o->mark, sizeof o->mark))
+    {
+      builtin_error ("WARNING: failed to set mark: %u: %s", o->mark, strerror (errno));
+      builtin_error ("=> missing cap_net_admin+p or cap_net_raw+p (since Linux 5.17) capability?");
+    }
   if (o->sndbuf && setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &o->sndbuf, sizeof o->sndbuf)) return -1;
   if (o->pmtu >= 0 && setsockopt (fd, ip, family == AF_INET ? IP_MTU_DISCOVER : IPV6_MTU_DISCOVER,
                                    &o->pmtu, sizeof o->pmtu)) return -1;
@@ -481,7 +492,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
     : (const void *) &((const struct sockaddr_in6 *) dst)->sin6_addr;
   inet_ntop (family, dstaddr, ip_str, sizeof ip_str);
   /* iputils prints the fill pattern before the header; -q suppresses it. */
-  if (o->pattern_len && !quiet)
+  if (o->pattern_set && !quiet)
     {
       printf ("PATTERN: 0x");
       for (int i = 0; i < o->pattern_len; i++)
@@ -528,8 +539,12 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
   double run_start = bp_now_ms ();
   if (!isfinite (run_start)) goto clock_error;
   double run_end = deadline_ms > 0 ? run_start + deadline_ms : INFINITY;
+  double last_sent = run_start;
+  /* With -w, COUNT is the number of replies wanted: probes go out until
+     they are there or the time is over. */
+  int until = deadline_ms > 0;
 
-  for (int seq = 1; seq <= count; seq++)
+  for (int seq = 1; until ? received < count : seq <= count; seq++)
     {
       QUIT;
       if (signal_is_pending (SIGINT)) goto interrupted;
@@ -555,13 +570,15 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           break;
         }
       sent++;
+      last_sent = tsend;
+      int last = !until && seq == count;
       if (!quiet && o->flood) { putchar ('.'); fflush (stdout); }
 
       /* Probes go out every -i seconds whether or not a reply came back;
          -W bounds the wait only after the last one (a1-118). */
-      double wait_ms = seq < count && interval_ms < timeout_ms ? interval_ms : timeout_ms;
+      double wait_ms = !last && interval_ms < timeout_ms ? interval_ms : timeout_ms;
       /* A flood waits up to 10 ms for each reply, then sends the next. */
-      if (o->flood && seq < count && wait_ms < 10.0) wait_ms = fmin (10.0, timeout_ms);
+      if (o->flood && !last && wait_ms < 10.0) wait_ms = fmin (10.0, timeout_ms);
       double deadline = fmin (tsend + wait_ms, run_end);
       for (;;)
         {
@@ -570,7 +587,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           double now = bp_now_ms ();
           if (!isfinite (now)) goto clock_error;
           if (now >= deadline)
-            { if (!quiet && o->outstanding) printf ("no answer yet for icmp_seq=%d\n", seq); break; }
+            { if (!quiet && o->outstanding && !last && now < run_end) printf ("no answer yet for icmp_seq=%d\n", seq); break; }
           struct pollfd pfd = { sock, POLLIN, 0 };
           int pr = poll (&pfd, 1, (int) ceil (deadline - now));
           if (pr < 0 && errno == EINTR) { QUIT; continue; }
@@ -654,7 +671,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
         }
       if (failed) break;
       /* Interval is measured between sends, including time spent waiting. */
-      if (seq < count)
+      if (until ? received < count : !last)
         {
           double gap = o->adaptive && received ? fmax (2.0, rtt_sum / received) : interval_ms;
           double next = fmin (tsend + gap, run_end);
@@ -678,18 +695,18 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
         }
     }
   {
-    double end = bp_now_ms ();
-    if (!isfinite (end)) goto clock_error;
     run_unwind_frame ("ping socket");
     printf ("\n--- %s ping statistics ---\n", host);
-    printf ("%d packets transmitted, %d received, %.0f%% packet loss, time %.0fms\n",
-            sent, received, sent > 0 ? 100.0 * (sent - received) / sent : 0.0,
-            end - run_start);
+    printf ("%d packets transmitted, %d received, %g%% packet loss, time %.0fms\n",
+            sent, received, sent > 0 ? (float) (100.0 * (sent - received) / sent) : 0.0,
+            floor (last_sent - run_start));
     if (received > 0 && timed)
       printf ("rtt min/avg/max/mdev = %.3f/%.3f/%.3f/%.3f ms\n",
               rtt_min, rtt_sum / received, rtt_max,
               bp_mdev (received, rtt_sum, rtt_sumsq));
-    return fflush (stdout) == 0 && !ferror (stdout) && !failed && received > 0 ? 0 : 1;
+    else
+      putchar ('\n');
+    return fflush (stdout) == 0 && !ferror (stdout) && !failed && received > 0 && !(until && o->count_set && received < count) ? 0 : 1;
   }
 clock_error:
   builtin_error ("monotonic clock unavailable or invalid");
@@ -1068,7 +1085,7 @@ ping_builtin (WORD_LIST *list)
   int interval_set = 0;
   double timeout_ms = 1000.0;
   double deadline_ms = 0;
-  const char *q_arg = NULL;
+  const char *q_arg = NULL, *m_arg = NULL;
   int datalen = 56;
   struct bp_options options = {.pmtu = -1};
 
@@ -1076,7 +1093,7 @@ ping_builtin (WORD_LIST *list)
   reset_internal_getopt ();
   while ((opt = internal_getopt (list, "46VTc:W:w:i:m:qQ:s:I:t:DOap:l:AUvM:S:BRnHf")) != -1)
     {
-      long lv; double dv;
+      long lv;
       switch (opt)
         {
         case '4': case '6':
@@ -1103,16 +1120,18 @@ ping_builtin (WORD_LIST *list)
           else if (!strcmp (list_optarg, "dont")) options.pmtu = IP_PMTUDISC_DONT;
           else if (!strcmp (list_optarg, "want")) options.pmtu = IP_PMTUDISC_WANT;
           else if (!strcmp (list_optarg, "probe")) options.pmtu = IP_PMTUDISC_PROBE;
-          else { builtin_error ("unknown PMTU setting: %s", list_optarg); return EX_USAGE; }
+          else { builtin_error ("invalid -M argument: %s", list_optarg); return EX_USAGE; }
           break;
         case 'p': {
-          size_t n = strlen (list_optarg);
-          if (strspn (list_optarg, "0123456789abcdefABCDEF") != n) {
-            builtin_error ("patterns must be specified as hex digits: %s", list_optarg);
+          /* 16 bytes count; an odd digit at the end is a byte of its own. */
+          size_t n = strspn (list_optarg, "0123456789abcdefABCDEF");
+          if (list_optarg[n]) {
+            builtin_error ("patterns must be specified as hex digits: %s", list_optarg + n);
             return EX_USAGE;
           }
-          if (!n || n > 32) return EX_USAGE;
-          for (size_t k = 0; k < n; k += 2) {
+          options.pattern_set = 1;
+          options.pattern_len = 0;
+          for (size_t k = 0; k < n && k < 32; k += 2) {
             char pair[] = {list_optarg[k], list_optarg[k+1], 0};
             options.pattern[options.pattern_len++] = strtoul (pair, NULL, 16);
           }
@@ -1141,38 +1160,21 @@ ping_builtin (WORD_LIST *list)
         case 'c':
           if (bp_parse_arg (list_optarg, 1, LONG_MAX, &lv) < 0)
             return 1;
-          count = lv > INT_MAX ? INT_MAX : (int) lv; break;
+          count = lv > INT_MAX ? INT_MAX : (int) lv; options.count_set = 1; break;
         case 'W':
-          if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-W TIMEOUT") < 0)
+          if (bp_parse_seconds (list_optarg, &timeout_ms, "linger time") < 0)
             return (EX_USAGE);
-          timeout_ms = dv * 1000.0; break;
+          break;
         case 'w':
-          {
-            /* Whole seconds as iputils takes them; a plain decimal fraction
-               such as .25 is also accepted. */
-            const char *w = list_optarg;
-            size_t digits = strspn (w, "0123456789");
-            if (w[digits] == '.' && w[digits + 1 + strspn (w + digits + 1, "0123456789")] == '\0'
-                && (digits || w[digits + 1]))
-              {
-                dv = strtod (w, NULL);
-                if (dv > INT_MAX)
-                  { builtin_error ("invalid argument: '%s': out of range: 0 <= value <= %d", w, INT_MAX); return 1; }
-              }
-            else if (bp_parse_arg (w, 0, INT_MAX, &lv) < 0)
-              return 1;
-            else
-              dv = lv;
-            deadline_ms = dv * 1000.0; break;
-          }
+          if (bp_parse_arg (list_optarg, 0, INT_MAX, &lv) < 0)
+            return 1;
+          deadline_ms = lv * 1000.0; break;
         case 'i':
-          if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-i INTERVAL") < 0)
+          if (bp_parse_seconds (list_optarg, &interval_ms, "timing interval") < 0)
             return (EX_USAGE);
-          interval_ms = dv * 1000.0; interval_set = 1; break;
-        case 'm':
-          if (bp_parse_int (list_optarg, 1, 64, &lv, "-m MAX_TTL") < 0)
-            return (EX_USAGE);
-          max_ttl = (int) lv; break;
+          interval_set = 1; break;
+        /* A mark for the packets, or with -T the highest TTL. */
+        case 'm': m_arg = list_optarg; break;
         case 'q': quiet = 1; break;
         case 's':
           {
@@ -1197,6 +1199,17 @@ ping_builtin (WORD_LIST *list)
     }
   list = loptend;
 
+  if (m_arg)
+    {
+      long lv;
+      if (trace_mode ? bp_parse_int (m_arg, 1, 64, &lv, "-m MAX_TTL") < 0
+          : bp_parse_arg (m_arg, 0, LONG_MAX > INT_MAX ? (long) UINT_MAX : LONG_MAX, &lv) < 0)
+        return trace_mode ? EX_USAGE : 1;
+      if (trace_mode)
+        max_ttl = (int) lv;
+      options.mark = (unsigned) lv;
+      options.mark_set = 1;
+    }
   if (q_arg && trace_mode)
     {
       long lv;
@@ -1252,7 +1265,7 @@ ping_builtin (WORD_LIST *list)
              ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
 
-  if (count <= 0) count = 1;
+  if (deadline_ms > 0 && !options.count_set) count = INT_MAX;
   /* -f sends as fast as replies come back, unless -i says otherwise. */
   if (options.flood && !interval_set) interval_ms = 0;
   if (timeout_ms < 1) timeout_ms = 1;
@@ -1280,7 +1293,8 @@ char *ping_doc[] = {
   "    -V           print version and exit",
   "    -c COUNT     ping: number of probes (default 5)",
   "    -W TIMEOUT   per-probe timeout in seconds (default 1)",
-  "    -w DEADLINE  ping: overall deadline in seconds (0 for none)",
+  "    -w DEADLINE  ping: end after so many whole seconds (0 for none);",
+  "                 -c then counts replies, and without -c there is no limit",
   "    -i INTERVAL  ping: inter-probe interval in seconds (default 1;",
   "                 under 0.002 only for root)",
   "    -f           ping: flood, a dot per probe sent (root only)",
@@ -1291,7 +1305,8 @@ char *ping_doc[] = {
   "    -Q TOS       ping: IPv4 TOS byte or IPv6 traffic class, decimal",
   "                 or 0x hex, 0-255",
   "    -T           traceroute mode (UDP probes, incremental TTL)",
-  "    -m MAX_TTL   trace: maximum TTL (default 30)",
+  "    -m MARK      ping: set the packets' mark (needs CAP_NET_ADMIN)",
+  "    -m MAX_TTL   with -T: maximum TTL (default 30)",
   "    -Q PROBES    with -T: probes per hop (default 3)",
   "",
   "Exit status: 0 on success (any reply / target reached), 1 otherwise.",

@@ -40,6 +40,7 @@ class World:
         self.t4c.connect(self.t4l.getsockname())
         self.t4a, _ = self.t4l.accept()
         self.t6l = self.tcp_listen(socket.AF_INET6, "::1", 5)
+        self.t4c.send(b"12345")         # stays unread
         self.u4 = self.udp(socket.AF_INET, "127.0.0.1")
         self.u6 = self.udp(socket.AF_INET6, "::1")
         self.u4c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -79,7 +80,7 @@ class World:
         return {
             ("tcp", "LISTEN", 0, 7, self.ep(self.t4l), "0.0.0.0:*"),
             ("tcp", "ESTAB", 0, 0, self.ep(self.t4c), self.ep(self.t4c, True)),
-            ("tcp", "ESTAB", 0, 0, self.ep(self.t4a), self.ep(self.t4a, True)),
+            ("tcp", "ESTAB", 5, 0, self.ep(self.t4a), self.ep(self.t4a, True)),
             ("tcp6", "LISTEN", 0, 5, self.ep(self.t6l), ":::*"),
             ("udp", "UNCONN", 0, 0, self.ep(self.u4), "0.0.0.0:*"),
             ("udp", "ESTAB", 0, 0, self.ep(self.u4c), self.ep(self.u4c, True)),
@@ -116,6 +117,8 @@ def parse_ss(text, only="tcp"):
         if len(t) >= 8 and t[0].startswith("u_"):   # name inode, peer inode
             t[5:8] = [t[6]]
         if len(t) >= 6:
+            if t[0] in ("tcp6", "udp6"):        # no name that ss uses
+                t[0] = "wrong:" + t[0]
             if t[0] in ("tcp", "udp") and t[4].startswith(("[", "*:")):
                 t[0] += "6"
                 t[5] = "[::]:*" if t[5] == "*:*" else t[5]
@@ -297,7 +300,7 @@ def ns_inet_model(w, shown="all", kind=""):
     # The table of the kernel that netstat reads has no backlog, so a listener has the queues 0.
     server = ("LISTEN", "UNCONN")
     names = {"ESTAB": "ESTABLISHED", "UNCONN": ""}
-    return {(net, names.get(state, state), 0, 0, local, peer)
+    return {(net, names.get(state, state), rq, 0 if state == "LISTEN" else sq, local, peer)
             for net, state, rq, sq, local, peer in w.inet_rows()
             if net.startswith(kind) and (shown == "all" or (state in server) == (shown == "servers"))}
 
