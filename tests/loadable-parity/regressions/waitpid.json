@@ -22,6 +22,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nm () { sed \"s/$p/PID/g\"; }\nsleep 0.2 & p=$!; t waitpid -v $p | m; t waitpid $p | m; t waitpid -e $p; t waitpid -ev $p | m\nsleep 3 & p=$!; t waitpid -t 0.1 $p; t waitpid -v -t 0.1 $p; t waitpid -c 2 $p; t waitpid -c 0 $p; t waitpid -c x $p; sleep 0.1 & q=$!; t waitpid -c 1 $p $q; kill $p\nt waitpid; t waitpid x; t waitpid 0; t waitpid -1; t waitpid -t x 1; t waitpid -x; t waitpid -c 1 -e 1; t waitpid 99999999999\n"
+    },
+    {
+      "id": "numbers",
+      "kind": "parity",
+      "purpose": "Counts, times and process numbers at the limits.",
+      "requires": [
+        "waitpid"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nsleep 5 & p=$!; for t in -1 -0.5 inf nan 1e19 1e30 1e-9 0x1p-6 1x \"\"; do echo \"== $t\"; waitpid -v -t \"$t\" $p 2>&1; echo \"rc=$?\"; done; kill $p\nt waitpid -c 2147483648 1; t waitpid -c 9223372036854775807 1; t waitpid -c 9223372036854775808 1; t waitpid 2147483648; t waitpid 4294967297; t waitpid -e 99999999; t waitpid -t -1 99999999\n"
     }
   ]
 }

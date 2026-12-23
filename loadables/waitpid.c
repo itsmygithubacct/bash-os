@@ -5,7 +5,6 @@
 #include <sys/syscall.h>
 #include <errno.h>
 #include <limits.h>
-#include <math.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,19 +20,19 @@
 
 enum { WP_TIMEOUT = 3 };
 
-/* A number from 1 to INT_MAX, or 0 with a message that starts with WHAT. */
-static int
-wp_number (const char *text, const char *what)
+/* A number from 1 to MOST, or 0 with a message that starts with WHAT. */
+static long long
+wp_number (const char *text, const char *what, long long most)
 {
     char *end;
     errno = 0;
-    long n = strtol (text, &end, 10);
+    long long n = strtoll (text, &end, 10);
     if (end == text || *end)
         builtin_error ("%s: '%s'", what, text);
-    else if (errno || n < 1 || n > INT_MAX)
+    else if (errno || n < 1 || n > most)
         builtin_error ("%s: '%s': %s", what, text, strerror (ERANGE));
     else
-        return (int) n;
+        return n;
     return 0;
 }
 
@@ -45,7 +44,8 @@ wp_now (void)
     return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
-/* Wait for COUNT of the processes in P. LIMIT: nanoseconds, or 0. */
+/* Wait for COUNT of the processes in P. LIMIT: nanoseconds, or 0. After a
+   signal that ends the command, the caller closes P first. */
 static int
 wp_wait (struct pollfd *p, const int *pid, int n, int count, long long limit, int verbose)
 {
@@ -54,7 +54,8 @@ wp_wait (struct pollfd *p, const int *pid, int n, int count, long long limit, in
         long long left = limit ? end - wp_now () : 0;
         struct timespec wait = { left > 0 ? left / 1000000000 : 0, left > 0 ? left % 1000000000 : 0 };
         int r = ppoll (p, (nfds_t) n, limit ? &wait : NULL, NULL);
-        QUIT;
+        if (interrupt_state || terminating_signal)
+            return EXECUTION_FAILURE;
         if (r < 0 && errno == EINTR) {
             run_pending_traps ();
             continue;
@@ -88,7 +89,8 @@ waitpid_builtin (WORD_LIST *list)
         { "count", BOS_REQ_ARG, 'c' }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
     };
     const char *prog = bos_shim_prog_name ("waitpid");
-    int option, verbose = 0, exited = 0, count = 0, alive = 0, rc = EXECUTION_FAILURE, *pid = NULL;
+    int option, verbose = 0, exited = 0, alive = 0, rc = EXECUTION_FAILURE, *pid = NULL;
+    long long count = 0;
     double seconds = 0;
     struct pollfd *p = NULL;
     bos_getopt g;
@@ -100,7 +102,7 @@ waitpid_builtin (WORD_LIST *list)
             char *end;
             errno = 0;
             seconds = strtod (g.optarg, &end);
-            if (end == g.optarg || *end || !isfinite (seconds)) {
+            if (end == g.optarg || *end) {
                 builtin_error ("Could not parse timeout: '%s'", g.optarg);
                 goto done;
             }
@@ -108,7 +110,7 @@ waitpid_builtin (WORD_LIST *list)
         }
         case 'e': exited = 1; break;
         case 'c':
-            if (!(count = wp_number (g.optarg, "Invalid count")))
+            if (!(count = wp_number (g.optarg, "Invalid count", LLONG_MAX)))
                 goto done;
             break;
         case 'V':
@@ -132,7 +134,7 @@ waitpid_builtin (WORD_LIST *list)
         goto done;
     }
     if (count > g.noperands) {
-        builtin_error ("can't wait for %d of %d PIDs", count, g.noperands);
+        builtin_error ("can't wait for %lld of %d PIDs", count, g.noperands);
         goto done;
     }
     pid = xmalloc ((size_t) g.noperands * sizeof *pid);
@@ -143,7 +145,7 @@ waitpid_builtin (WORD_LIST *list)
         p[i].revents = 0;
     }
     for (int i = 0; i < g.noperands; i++)
-        if (!(pid[i] = wp_number (g.operands[i], "failed to parse pid")))
+        if (!(pid[i] = (int) wp_number (g.operands[i], "failed to parse pid", INT_MAX)))
             goto done;
     for (int i = 0; i < g.noperands; i++) {
         p[i].fd = (int) syscall (434 /* pidfd_open */, pid[i], 0);
@@ -157,8 +159,13 @@ waitpid_builtin (WORD_LIST *list)
     }
     if (!count || count > alive)
         count = alive;
+    /* What the kernel takes for no time of a timer; the longest are cut. */
+    if (!(seconds > -1e-9 && seconds < 0x1p63)) {
+        builtin_error ("could not set timer: %s", strerror (EINVAL));
+        goto done;
+    }
     double limit = seconds > 0 ? seconds * 1e9 : 0;
-    rc = wp_wait (p, pid, g.noperands, count, limit > 9e18 ? 0 : (long long) limit, verbose);
+    rc = wp_wait (p, pid, g.noperands, (int) count, limit > 9e18 ? 0 : (long long) limit, verbose);
 done:
     for (int i = 0; p && i < g.noperands; i++)
         if (p[i].fd >= 0)
@@ -166,6 +173,7 @@ done:
     free (p);
     free (pid);
     bos_getopt_free (&g);
+    QUIT;
     return bos_finish_output (rc);
 }
 
