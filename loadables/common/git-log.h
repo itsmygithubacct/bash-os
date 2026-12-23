@@ -31,7 +31,8 @@ enum {
     GIT_NODE_REWRITTEN = 16384, /* `line` has been worked out */
     GIT_NODE_TWIN = 32768,      /* the other side has the same change */
     GIT_NODE_BELOW = 65536,     /* comes before one that --ancestry-path names */
-    GIT_NODE_ABOVE = 131072     /* comes from one of those, or is it */
+    GIT_NODE_ABOVE = 131072,    /* comes from one of those, or is it */
+    GIT_NODE_KNOWN = 262144     /* named, or a parent of one that was passed */
 };
 
 struct git_node {
@@ -44,9 +45,11 @@ struct git_node {
     struct git_node **line;     /* the nearest ones that are shown */
     struct git_node **children; /* of those that are walked, the last found first */
     int n_children;
+    char *same_as;              /* for each parent, whether the paths are the same there */
     struct git_line_file *lines; /* those that are followed, with -L */
     long long date, sort_date;
     const char *source;         /* the name it was first reached from */
+    int sides;                  /* of A...B: 1 behind A, 2 behind B, 4 behind a base */
     size_t unshown;             /* children that have to come before it */
     struct git_node *chain;     /* the next one in the same slot */
 };
@@ -97,6 +100,7 @@ struct git_history {
     struct git_history_word *through;   /* the commits of --ancestry-path=C */
     int n_through;
     struct git_nodes path_ends; /* and the nodes they are */
+    int apart;                  /* a -- stood behind the revisions */
     int no_walk;                /* 1 in the order of their dates, 2 as given */
     long limit, skip;
     struct git_log_filter *filter;
@@ -222,7 +226,7 @@ git_history_node (struct git_history *history, const unsigned char sha[20])
 /* Find out a commit's parents. Returns 0, or -1 when one cannot be read,
    which is said. */
 static int
-git_history_open (struct git_history *history, struct git_node *node)
+git_history_open_as (struct git_history *history, struct git_node *node, int quiet)
 {
     if (node->n_born >= 0) return 0;
     const bgit_commit_facts *facts = bgit_commit_get (&history->ctx->odb, node->sha);
@@ -243,6 +247,11 @@ git_history_open (struct git_history *history, struct git_node *node)
         char id[41];
         bgit_sha_to_hex (ids[i], id);
         free (ids);
+        if (quiet) {
+            free (node->born);
+            node->born = NULL;
+            return -1;
+        }
         fflush (stdout);
         fprintf (stderr, "error: Could not read %s\n", id);
         history->failed = git_fatal ("Failed to traverse parents of commit %s",
@@ -255,6 +264,12 @@ git_history_open (struct git_history *history, struct git_node *node)
     return 0;
 }
 
+static int
+git_history_open (struct git_history *history, struct git_node *node)
+{
+    return git_history_open_as (history, node, 0);
+}
+
 static void
 git_history_release (struct git_history *history)
 {
@@ -265,6 +280,7 @@ git_history_release (struct git_history *history)
             if (node->parents != node->born) free (node->parents);
             free (node->born);
             free (node->children);
+            free (node->same_as);
             git_lines_release (node->lines);
             free (node);
         }
@@ -289,7 +305,9 @@ git_history_release (struct git_history *history)
     memset (history, 0, sizeof *history);
 }
 
-/* Leave out a commit and all of those behind it that are known already. */
+/* Leave out a commit and those behind it, as far as they are known already.
+   Known are the parents of a commit whose turn has come or that was named, not
+   only the commit itself: dates that are out of order make that one step tell. */
 static void
 git_history_leave_out (struct git_history *history, struct git_node *node)
 {
@@ -300,9 +318,20 @@ git_history_leave_out (struct git_history *history, struct git_node *node)
         if (node->flags & GIT_NODE_OUT) continue;
         node->flags |= GIT_NODE_OUT;
         if (node->flags & GIT_NODE_WAITING) history->open--;
+        /* What cannot be read is reported when its turn comes. */
+        if (node->flags & GIT_NODE_KNOWN) git_history_open_as (history, node, 1);
         for (int i = 0; i < node->n_born; i++) git_nodes_add (&left, node->born[i]);
     }
     free (left.at);
+}
+
+/* The same for all behind a commit that is left out itself. */
+static void
+git_history_leave_out_behind (struct git_history *history, struct git_node *node)
+{
+    node->flags |= GIT_NODE_KNOWN;
+    git_history_open_as (history, node, 1);
+    for (int i = 0; i < node->n_born; i++) git_history_leave_out (history, node->born[i]);
 }
 
 static void
@@ -321,6 +350,24 @@ static int
 git_node_counts (const struct git_node *node)
 {
     return !(node->flags & GIT_NODE_OUT) || node->flags & GIT_NODE_NAMED_OUT;
+}
+
+/* A commit is like its parents when it is like all of those that count, or,
+   when none counts, like all of them. */
+static void
+git_history_judge (struct git_node *node, int n)
+{
+    int counting = 0, differs = 0, others_differ = 0;
+    for (int i = 0; i < node->n_born; i++) {
+        int counts = git_node_counts (node->born[i]);
+        /* git counts the second one in even where only the first is asked. */
+        if (i <= n) counting += counts;
+        if (i >= n || node->same_as[i]) continue;
+        if (counts) differs = 1;
+        else others_differ = 1;
+    }
+    node->flags &= ~GIT_NODE_SAME;
+    if (counting ? !differs : !others_differ) node->flags |= GIT_NODE_SAME;
 }
 
 /* Does a commit say anything about the paths, and which parents lead on? One
@@ -342,15 +389,14 @@ git_history_simplify (struct git_history *history, struct git_node *node)
             node->flags |= GIT_NODE_SAME;
         return;
     }
-    int counting = 0, differs = 0, others_differ = 0;
-    for (int i = 0; i < node->n_born && !(i && history->first_parent); i++) {
-        int counts = git_node_counts (node->born[i]);
-        counting += counts;
-        if (bgit_commit_tree (&ctx->odb, node->born[i]->id, older) < 0 ||
-            git_paths_differ (ctx, older, tree, history->paths, history->n_paths)) {
-            if (counts) differs = 1;
-            else others_differ = 1;
-        } else if (counts && !history->full) {
+    if (history->sparse && node->n_born == 1) return;
+    int n = history->first_parent ? 1 : node->n_born;
+    free (node->same_as);
+    node->same_as = xmalloc ((size_t) n);
+    for (int i = 0; i < n; i++) {
+        node->same_as[i] = bgit_commit_tree (&ctx->odb, node->born[i]->id, older) == 0 &&
+                           !git_paths_differ (ctx, older, tree, history->paths, history->n_paths);
+        if (node->same_as[i] && !history->full && git_node_counts (node->born[i])) {
             node->flags |= GIT_NODE_SAME;
             node->parents = xmalloc (sizeof *node->parents);
             node->parents[0] = node->born[i];
@@ -358,7 +404,20 @@ git_history_simplify (struct git_history *history, struct git_node *node)
             return;
         }
     }
-    if (counting ? !differs : !others_differ) node->flags |= GIT_NODE_SAME;
+    git_history_judge (node, n);
+}
+
+/* What has been left out since does not count any more. A commit that has said
+   nothing says nothing still. */
+static void
+git_history_judge_again (struct git_history *history)
+{
+    if (!history->n_paths || !history->full || history->first_parent || history->sparse) return;
+    for (size_t i = 0; i < history->list.n; i++) {
+        struct git_node *node = history->list.at[i];
+        if (!(node->flags & (GIT_NODE_OUT | GIT_NODE_SAME)) && node->n_born > 1 && node->same_as)
+            git_history_judge (node, node->n_born);
+    }
 }
 
 /* The one parent a commit that says nothing stands for, or NULL. */
@@ -388,6 +447,7 @@ git_history_pass (struct git_history *history, struct git_node *node)
     if (node->flags & GIT_NODE_OUT) {
         for (int i = 0; i < node->n_born; i++) {
             git_history_leave_out (history, node->born[i]);
+            git_history_leave_out_behind (history, node->born[i]);
             git_history_await (history, node->born[i]);
         }
         return 0;
@@ -397,7 +457,7 @@ git_history_pass (struct git_history *history, struct git_node *node)
     if (history->no_walk) return 0;
     for (int i = 0; i < node->n_parents && !(i && history->first_parent); i++) {
         struct git_node *parent = node->parents[i];
-        parent->flags |= node->flags & GIT_NODE_LEFT;
+        parent->flags |= GIT_NODE_KNOWN | (node->flags & GIT_NODE_LEFT);
         if (!parent->source) parent->source = node->source;
         git_history_await (history, parent);
     }
@@ -414,14 +474,17 @@ git_history_rewrite (struct git_history *history, struct git_node *node)
     node->line = node->parents;
     node->n_line = node->n_parents > 0 ? node->n_parents : 0;
     if ((!history->n_paths && !history->n_line_words) ||
-        !(history->parents || history->graph))
+        !(history->parents || history->graph || history->children) ||
+        (history->sparse && !history->n_line_words))
         return;
     node->line = xmalloc ((size_t) (node->n_line + 1) * sizeof *node->line);
     node->n_line = 0;
     for (int i = 0; i < node->n_parents; i++) {
         struct git_node *parent = node->parents[i];
-        /* What the paths make of it is known once its turn has come, or now. */
-        while (parent && (history->limited || git_history_pass (history, parent) == 0) &&
+        /* What the paths make of it is known once its turn has come, or now;
+           but the second parent of --first-parent has no turn. */
+        int waits = !history->limited && !(i && history->first_parent);
+        while (parent && (!waits || git_history_pass (history, parent) == 0) &&
                (parent->flags & (GIT_NODE_SAME | GIT_NODE_OUT)) == GIT_NODE_SAME) {
             struct git_node *behind = git_node_stands_for (history, parent);
             if (!behind && parent->n_parents > 0) break;
@@ -552,6 +615,7 @@ git_history_keep_path (struct git_history *history)
         again = 0;
         for (size_t i = 0; i < 2 * list->n; i++) {
             struct git_node *node = list->at[i < list->n ? list->n - 1 - i : i - list->n];
+            if (node->flags & GIT_NODE_OUT) continue;
             for (int j = 0; j < node->n_parents; j++) {
                 struct git_node *parent = node->parents[j];
                 unsigned before = node->flags ^ parent->flags;
@@ -564,11 +628,6 @@ git_history_keep_path (struct git_history *history)
     for (size_t i = 0; i < list->n; i++)
         if (!(list->at[i]->flags & (GIT_NODE_ABOVE | GIT_NODE_BELOW)))
             list->at[i]->flags |= GIT_NODE_OUT;
-    /* A merge is compared with fewer parents now. */
-    for (size_t i = 0; i < list->n; i++) {
-        list->at[i]->flags &= ~GIT_NODE_SAME;
-        if (!(list->at[i]->flags & GIT_NODE_OUT)) git_history_simplify (history, list->at[i]);
-    }
 }
 
 static void
@@ -590,7 +649,9 @@ git_history_find_children (struct git_history *history)
 
 /* How many commits that are left out are looked at beyond the oldest one
    that is not: a date that is wrong may hide a way that leads back. */
+#ifndef GIT_HISTORY_BEYOND
 #define GIT_HISTORY_BEYOND 64
+#endif
 
 /* Find all the commits before the first is shown, which is what an order, or
    leaving some out, asks for. */
@@ -599,22 +660,24 @@ git_history_list (struct git_history *history)
 {
     struct git_node *node;
     long long oldest = LLONG_MAX;
-    int beyond = 0;
+    int beyond = GIT_HISTORY_BEYOND;
     history->listed = 1;
-    while ((history->open || (history->queue.at &&
-                              (history->queue.at[0].date >= oldest ||
-                               beyond++ < GIT_HISTORY_BEYOND))) &&
-           (node = git_history_take (history))) {
-        if (git_history_too_old (history, node)) git_history_leave_out (history, node);
+    while ((node = git_history_take (history))) {
+        if (git_history_too_old (history, node)) node->flags |= GIT_NODE_OUT;
         if (git_history_pass (history, node) < 0) return -1;
-        if (node->flags & GIT_NODE_OUT) continue;
-        if (node->date < oldest) oldest = node->date;
-        beyond = 0;
+        if (node->flags & GIT_NODE_OUT) {
+            if (!history->queue.n) break;
+            if (history->open || history->queue.at[0].date >= oldest) beyond = GIT_HISTORY_BEYOND;
+            else if (!--beyond) break;
+            continue;
+        }
         if (history->filter->until >= 0 && node->date > history->filter->until) continue;
+        oldest = node->date;
         git_nodes_add (&history->list, node);
     }
     if (history->cherry) git_history_find_twins (history);
     if (history->ancestry) git_history_keep_path (history);
+    git_history_judge_again (history);
     size_t n = 0;
     for (size_t i = 0; i < history->list.n; i++) {
         node = history->list.at[i];
@@ -651,10 +714,17 @@ git_history_shows (struct git_history *history, struct git_node *node)
         for (int i = 0; i < node->n_parents; i++) ties += git_node_counts (node->parents[i]);
         if (ties < 2) return 0;
     }
-    if (!git_log_filtering (history->filter)) return 1;
+    const struct git_log_filter *filter = history->filter;
+    if (!git_log_filtering (filter)) return 1;
+    /* A merge that the paths have cut down to one parent is none any more. */
+    if ((filter->min_parents >= 0 && node->n_parents < filter->min_parents) ||
+        (filter->max_parents >= 0 && node->n_parents > filter->max_parents))
+        return 0;
     if (!(node->flags & GIT_NODE_JUDGED)) {
         node->flags |= GIT_NODE_JUDGED;
-        if (git_log_keeps_id (history->ctx, history->filter, node->id))
+        struct git_log_filter rest = *filter;
+        rest.min_parents = rest.max_parents = -1;
+        if (git_log_keeps_id (history->ctx, &rest, node->id))
             node->flags |= GIT_NODE_KEPT;
     }
     return (node->flags & GIT_NODE_KEPT) != 0;
@@ -723,7 +793,9 @@ git_history_forward (struct git_history *history)
             node = history->edges.at[i];
             if (node->flags & (GIT_NODE_SHOWN | GIT_NODE_EDGE)) continue;
             node->flags |= GIT_NODE_EDGE;
-            if (git_history_open (history, node) < 0) return NULL;
+            /* One that was only ever a second parent has none that git knows of. */
+            if (node->flags & GIT_NODE_KNOWN && git_history_open (history, node) < 0)
+                return NULL;
             git_nodes_add (&edges, node);
         }
         free (history->edges.at);
@@ -984,9 +1056,9 @@ static void
 git_history_begin_at (struct git_history *history, struct git_node *node,
                       const char *source, int out)
 {
+    node->flags |= GIT_NODE_KNOWN;
     if (out) {
-        git_history_leave_out (history, node);
-        node->flags |= GIT_NODE_NAMED_OUT;
+        node->flags |= GIT_NODE_NAMED_OUT | GIT_NODE_OUT;
         history->any_out = 1;
     }
     if (!node->source) node->source = source;
@@ -1018,6 +1090,42 @@ git_history_of_parents (struct git_history *history, const char *word, int out)
     return 1;
 }
 
+/* Get to know the commits behind two that were named, down to where nothing is
+   left that only one of them has. What is seen here counts as known in the
+   walk later on, as it does where git looks for the bases. */
+static void
+git_history_get_to_know (struct git_history *history, struct git_node *a, struct git_node *b)
+{
+    struct git_queue queue = { 0 };
+    struct git_nodes seen = { 0 };
+    struct git_node *both[2] = { a, b };
+    for (int i = 0; i < 2; i++) {
+        if (!both[i]->sides) git_nodes_add (&seen, both[i]);
+        both[i]->sides |= i + 1;
+        git_queue_add (&queue, both[i], both[i]->date);
+    }
+    for (;;) {
+        int open = 0;
+        for (size_t i = 0; i < queue.n && !open; i++) open = !(queue.at[i].node->sides & 4);
+        if (!open) break;
+        struct git_node *node = git_queue_take (&queue);
+        int sides = node->sides == 3 ? 7 : node->sides;
+        node->flags |= GIT_NODE_KNOWN;
+        git_history_open_as (history, node, 1);
+        for (int i = 0; i < node->n_born; i++) {
+            struct git_node *parent = node->born[i];
+            if ((parent->sides & sides) == sides) continue;
+            if (!parent->sides) git_nodes_add (&seen, parent);
+            parent->sides |= sides;
+            parent->flags |= GIT_NODE_KNOWN;
+            git_queue_add (&queue, parent, parent->date);
+        }
+    }
+    for (size_t i = 0; i < seen.n; i++) seen.at[i]->sides = 0;
+    free (seen.at);
+    free (queue.at);
+}
+
 /* A..B, what B has and A does not, and A...B, what only one of them has.
    Either side may be left out, and then means HEAD. */
 static int
@@ -1046,6 +1154,7 @@ git_history_range (struct git_history *history, const char *word, int out)
             if (base) git_history_begin_at (history, base, NULL, !out);
         }
         free (bases);
+        git_history_get_to_know (history, from, to);
         from->flags |= GIT_NODE_LEFT;
         history->any_out = 1;
     }
@@ -1253,7 +1362,9 @@ git_history_begin (struct git_history *history)
                                                    (int) (strstr (word.word, "..") - word.word),
                                                    word.word);
             if (git_history_range (history, word.word, word.out) < 0)
-                return history->failed ? history->failed : git_fatal_ambiguous (word.word);
+                return history->failed ? history->failed
+                     : history->apart ? git_fatal ("bad revision '%s'", word.word)
+                     : git_fatal_ambiguous (word.word);
         } else if (word.kind != GIT_WORD_REVISION) {
             bad = git_history_refs (history, &word, first_word, i);
             if (bad) return bad;
@@ -1280,7 +1391,7 @@ git_history_begin (struct git_history *history)
             if (kind < 0)
                 return history->failed ? history->failed
                      : git_resolve (ctx, name, id, NULL) == 0 ? git_fatal ("bad object %s", name)
-                     : *word.word == '^' ? git_fatal ("bad revision '%s'", word.word)
+                     : *word.word == '^' || history->apart ? git_fatal ("bad revision '%s'", word.word)
                      : git_fatal_ambiguous (word.word);
         }
     }
@@ -1303,6 +1414,9 @@ git_history_begin (struct git_history *history)
             git_nodes_add (&history->path_ends, history->tips.at[i]);
     if (history->ancestry && !history->path_ends.n)
         return git_fatal ("--ancestry-path given but there are no bottom commits");
+    for (size_t i = 0; i < history->tips.n; i++)
+        if (history->tips.at[i]->flags & GIT_NODE_NAMED_OUT)
+            git_history_leave_out_behind (history, history->tips.at[i]);
     /* What is left out is only known to be once all has been seen. */
     if (history->any_out) history->no_walk = 0;
     history->limited = history->any_out || history->order || history->ancestry ||
@@ -1354,7 +1468,8 @@ git_history_describe (struct git_history *history, struct git_node *node)
     }
     git_walked.source = history->source ? node->source : NULL;
     git_expand_source = node->source;
-    if (node->line != node->parents) {
+    /* A merge that the paths cut down is said to have the one parent left. */
+    if (node->line != node->born) {
         git_walked.parents = xmalloc ((size_t) (node->n_line + 1) * sizeof *git_walked.parents);
         git_walked.n_parents = node->n_line;
         for (int i = 0; i < node->n_line; i++)
@@ -1384,7 +1499,7 @@ git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage)
         const char *w = p->word->word, *taken = p->next ? p->next->word->word : NULL;
         int took;
         if (no_more) paths[n_paths++] = w;
-        else if (!strcmp (w, "--")) no_more = 1;
+        else if (!strcmp (w, "--")) no_more = history.apart = 1;
         else if (!strcmp (w, "--count")) count_only = 1;
         else if (!strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "--timestamp")) timestamp = 1;

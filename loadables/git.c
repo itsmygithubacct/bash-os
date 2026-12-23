@@ -10559,7 +10559,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
+        if (!no_more && !strcmp (w, "--")) { no_more = history.apart = 1; continue; }
         if (no_more) {
             if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
             else return git_fatal ("too many paths");
