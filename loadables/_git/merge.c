@@ -575,7 +575,7 @@ bgit_text_marker (struct bgit_text *text, const char *mark, const char *label, i
 /* How lines are compared. Trees are merged with the histogram, single files and
    the letters of git am the ordinary way, as git does it. */
 int bgit_merge_plain;
-static int bgit_merge_flags = BGIT_XDIFF_INDENT_HEURISTIC;
+static int bgit_merge_flags;
 
 /* Write one conflict, refined the way git refines it: the two sides are
    compared with each other, so whatever they turned out to agree on is
@@ -1600,9 +1600,10 @@ bgit_merge_trees (bgit_odb *odb, const char *objects_dir, const char *base_tree,
         const char *kept = path->deleted_in_ours ? their_label : our_label;
         if (path->kind == BGIT_MERGE_MODIFY_DELETE &&
             bgit_note_add (&path->note, bgit_text_of (
-                "CONFLICT (modify/delete): %s deleted in %s and modified in %s.  Version "
-                "%s of %s left in tree.\n", path->path,
-                path->deleted_in_ours ? our_label : their_label, kept, kept,
+                "CONFLICT (modify/delete): %s deleted in %s and modified in %s.%s"
+                "Version %s of %s left in tree.\n", path->path,
+                path->deleted_in_ours ? our_label : their_label, kept,
+                bgit_merge_plain ? " " : "  ", kept,
                 path->path)) < 0)
             goto done;
     }

@@ -11,7 +11,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git update-index` takes `--assume-unchanged`, `--skip-worktree`, their opposites, `--stdin` and `-z`; `git add` says when it passed over a file marked `--skip-worktree`.
 - `git diff --no-index` compares files and folders outside of a repository. `git diff` takes `--src-prefix`, `--dst-prefix` and `--default-prefix`, `-R` works on changed files, and the names of binary files that moved are right.
 - `git checkout`, `switch`, `reset`, `restore`, `merge`, `rebase` and `cherry-pick` look for every object they need before they write. Before, a missing one could stop them half way, without a word. Now the file and the object are named and nothing is changed.
-- When both sides of a merge renamed a file, each to a name of its own, both files hold what the two sides did to it. Before, ours was left without the changes of the other side.
+- `git merge` calls it a conflict when both sides insert lines at the same place, also where some of these lines are alike. Before, both could go in, in an order nobody chose.
+- `git apply --index` and `git am` write a file again that is only not there. `git am` names `git am --show-current-patch=diff` whenever a patch does not fit.
+- `git bisect` tests the commit two branches part from when the good one is not behind the bad one. Before, it stopped half way in histories with side branches. A `start` with ends that do not fit begins nothing, `reset` keeps the bisection when it cannot go back, and there is `git bisect next`.
+- `git log --decorate` and `%D` show branches, tags and the stash; the refs git keeps for its own work only with `--clear-decorations` or `log.initialDecorationSet=all`.
 - `git merge` cuts conflicts as git does, with the histogram, and its summary tells of renames.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
