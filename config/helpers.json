@@ -824,6 +824,11 @@
         "tic"
       ]
     },
+    "toe": {
+      "requires": [
+        "tic"
+      ]
+    },
     "pmap": {
       "requires": [
         "procstat"

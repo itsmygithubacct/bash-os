@@ -168,6 +168,7 @@ infocmp
 tic
 captoinfo
 infotocap
+toe
 tset
 tload
 snice

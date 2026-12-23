@@ -2122,6 +2122,65 @@ done:
   return status ? status : sh_chkwrite (EXECUTION_SUCCESS);
 }
 
+static struct tic_entry *
+tic_used (struct tic *t, const struct tic_entry *x, size_t u)
+{
+  for (size_t i = 0; i < t->count; i++)
+    if (tic_has_name (t->all[i].e.names, x->e.use[u].name))
+      return &t->all[i];
+  return NULL;
+}
+
+/* For toe: which entries of FILE use which, or with REVERSE are used by which. */
+int
+bashos_tic_uses (const char *file, int reverse)
+{
+  struct tic t;
+  char name[256];
+
+  memset (&t, 0, sizeof t);
+  t.me = "toe";
+  t.file = file;
+  t.extended = 1;
+  if (access (file, R_OK) < 0)
+    {
+      fprintf (stderr, "toe: can't open %s\n", file);
+      return EXECUTION_FAILURE;
+    }
+  struct stat st;
+  if (stat (file, &st) == 0 && !S_ISDIR (st.st_mode) && tic_load (&t, file) == 0)
+    tic_read (&t);
+  for (size_t i = 0; i < t.count && !interrupt_state; i++)
+    {
+      struct tic_entry *x = &t.all[i];
+      int some = 0;
+      tic_primary (name, sizeof name, x->e.names);
+      if (!reverse)
+        for (size_t u = 0; u < x->e.nuse; u++)
+          {
+            printf ("%s%s", some ? "" : name, some ? " " : ": ");
+            some = 1;
+            fputs (x->e.use[u].name, stdout);
+          }
+      else
+        for (size_t k = 0; k < t.count; k++)
+          for (size_t u = 0; u < t.all[k].e.nuse; u++)
+            if (tic_used (&t, &t.all[k], u) == x)
+              {
+                printf ("%s%s", some ? "" : name, some ? " " : ": ");
+            some = 1;
+                printf ("%.*s", bashos_ti_first_name (t.all[k].e.names), t.all[k].e.names);
+              }
+      if (some)
+        putchar ('\n');
+    }
+  for (size_t i = 0; i < t.count; i++)
+    bashos_ti_free (&t.all[i].e);
+  free (t.all);
+  free (t.d);
+  return EXECUTION_SUCCESS;
+}
+
 int
 tic_builtin (WORD_LIST *list)
 {

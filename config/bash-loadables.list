@@ -224,6 +224,7 @@ infocmp|infocmp [-01cCdDeEfgGIKlLnpqrtTuUVWx] [-A DIR] [-B DIR] [-Q N] [-R SUBSE
 tic|tic [-01acCDfgGIKLNqrstTUVWx] [-e NAMES] [-o DIR] [-Q[N]] [-R SUBSET] [-v[N]] [-w[N]] FILE
 captoinfo|captoinfo [-1afLNqrtTUVWx] [-e NAMES] [-w[N]] [FILE]
 infotocap|infotocap [-1aKfNqrtTUVWx] [-e NAMES] [-w[N]] FILE
+toe|toe [-ahsV] [-v[N]] [-u FILE] [-U FILE] [FOLDER...]
 tset|tset [-cIQqrSsVw] [-e CHAR] [-i CHAR] [-k CHAR] [-m MAP] [TERMINAL]
 tload|tload [-d SECS] [-s NUM] [TTY]
 snice|snice [+PRIORITY|-PRIORITY] [OPTION]... EXPRESSION

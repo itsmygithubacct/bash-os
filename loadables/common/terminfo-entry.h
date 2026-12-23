@@ -74,6 +74,7 @@ char *bashos_ti_escape (const char *text, int form);
 struct ti_ext *bashos_ti_ext (struct ti_entry *e, const char *name, int type, int add);
 int bashos_ti_first_name (const char *names);
 size_t bashos_ti_dirs (char ***list);
+int bashos_tic_uses (const char *file, int reverse);
 int bashos_tic (WORD_LIST *list, const char *me, int form);
 void bashos_ti_dump (const unsigned char *data, size_t len, int how, FILE *to);
 

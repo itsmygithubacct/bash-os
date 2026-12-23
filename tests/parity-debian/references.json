@@ -3813,13 +3813,14 @@
       "loadables": [
         "tic",
         "captoinfo",
-        "infotocap"
+        "infotocap",
+        "toe"
       ],
       "kind": "cli",
       "packages": [
         "ncurses-bin"
       ],
-      "notes": "Sources that the cases bring along, compiled and printed; -v tells less."
+      "notes": "Sources that the cases bring along, compiled, printed and listed; -v tells less."
     },
     {
       "loadables": [
