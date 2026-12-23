@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* mail-send.h — the sending side of Debian's mail command (bsd-mailx) for
-   mail.c: options, addresses, settings files, aliases, tilde escapes and the
+/* mail-send.h — Debian's mail command (bsd-mailx) for mail.c. Here is the
+   sending side, mail-read.h has the other one: options, addresses, settings files, aliases, tilde escapes and the
    dialogue on a terminal. The message goes to the sendmail program. Written
    from the manual page and from what the program does.
 
@@ -17,6 +17,7 @@
 #include <langinfo.h>
 #include <locale.h>
 #include <pwd.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -48,11 +49,23 @@ static struct {
     int tty, interactive, debug;
     /* the letter */
     ms_names to, cc, bcc, extra;
-    char *subject, *from, *replyto;
+    char *subject, *from, *replyto, *answers;
     FILE *body;
+    /* reading a mailbox */
+    int reader;                 /* 1 while the settings are read, 2 after */
+    int sending;                /* a letter is written there */
+    int other;                  /* the mailbox of somebody else, from -u */
+    ms_names alternates;
+    jmp_buf back;               /* where a letter that was given up ends */
 } ms;
 
 static volatile sig_atomic_t ms_intr, ms_hup;
+
+/* mail-read.h */
+static const char *mr_file_sign (const char *);
+static int mr_command (int, char *);
+static void mr_insert (const char *, int);
+static const char mr_help[];
 
 static void
 ms_on_signal (int sig)
@@ -160,6 +173,10 @@ ms_file_name (const char *in)
         if (m && strcmp (m, "&"))
             return ms_file_name (m);
         return ms_join (ms.home, "/", "mbox");
+    }
+    if (*in == '%' || !strcmp (in, "#")) {
+        const char *file = mr_file_sign (in);
+        return savestring (file);
     }
     const char *folder = ms_value ("folder");
     if (*in == '+' && in[1] && folder && *folder)
@@ -324,6 +341,8 @@ ms_give_up (int keep)
     if (keep && !ms_body_empty ())
         ms_dead_letter (ms.body);
     fflush (stdout);
+    if (ms.sending)
+        longjmp (ms.back, 1);
     _exit (0);
 }
 
@@ -427,6 +446,15 @@ ms_edit (const char *variable, const char *program)
 }
 
 static void
+ms_edit_with (int visual)
+{
+    if (visual)
+        ms_edit ("VISUAL", access ("/usr/bin/vi", X_OK) ? "vi" : "/usr/bin/vi");
+    else
+        ms_edit ("EDITOR", access ("/usr/bin/ex", X_OK) ? "ex" : "/usr/bin/ex");
+}
+
+static void
 ms_filter (const char *command)
 {
     FILE *out = ms_temp ();
@@ -451,47 +479,54 @@ ms_filter (const char *command)
 
 /* ---- commands of settings files and ~: ---- */
 
-enum { C_OTHER, C_ALIAS, C_CD, C_ECHO, C_ELSE, C_ENDIF, C_EXIT, C_HELP, C_IF,
+enum { C_ALIAS, C_CD, C_ECHO, C_ELSE, C_ENDIF, C_EXIT, C_HELP, C_IF,
        C_IGNORE, C_LIST, C_NOTE, C_RETAIN, C_SAVEIGNORE, C_SAVERETAIN, C_SET,
-       C_SHELL, C_SOURCE, C_UNSET, C_VERSION, C_MAIL };
+       C_SHELL, C_SOURCE, C_UNSET, C_VERSION, C_MAIL,
+       /* only at the prompt of a mailbox: */
+       R_FIRST, R_ALTERNATES = R_FIRST, R_BACK, R_DOT, R_FOLDER, R_FOLDERS, R_INC,
+       R_NEXT, R_QUIT, R_REPLY, R_SENDER, R_SHELL, R_WINDOW, R_WRITE_LETTER,
+       /* and these take messages: */
+       R_LIST, R_COPY = R_LIST, R_DELETE, R_DELETE_SHOW, R_EDIT, R_FROM, R_HEADERS,
+       R_HOLD, R_MBOX, R_MORE, R_MORE_ALL, R_PIPE, R_PRINT, R_PRINT_ALL, R_SAVE,
+       R_SIZE, R_TOP, R_TOUCH, R_UNDELETE, R_UNREAD, R_VISUAL, R_WRITE };
 
 /* In the order in which a shortened name finds its command. */
 static const struct { const char *name; int id, min, max; } ms_commands[] = {
-    { "next", C_OTHER, 0, -1 }, { "alias", C_ALIAS, 0, -1 },
-    { "print", C_OTHER, 0, -1 }, { "type", C_OTHER, 0, -1 },
-    { "Type", C_OTHER, 0, -1 }, { "Print", C_OTHER, 0, -1 },
-    { "visual", C_OTHER, 0, -1 }, { "top", C_OTHER, 0, -1 },
-    { "touch", C_OTHER, 0, -1 }, { "preserve", C_OTHER, 0, -1 },
-    { "delete", C_OTHER, 0, -1 }, { "dp", C_OTHER, 0, -1 },
-    { "dt", C_OTHER, 0, -1 }, { "undelete", C_OTHER, 0, -1 },
+    { "next", R_NEXT, 0, -1 }, { "alias", C_ALIAS, 0, -1 },
+    { "print", R_PRINT, 0, -1 }, { "type", R_PRINT, 0, -1 },
+    { "Type", R_PRINT_ALL, 0, -1 }, { "Print", R_PRINT_ALL, 0, -1 },
+    { "visual", R_VISUAL, 0, -1 }, { "top", R_TOP, 0, -1 },
+    { "touch", R_TOUCH, 0, -1 }, { "preserve", R_HOLD, 0, -1 },
+    { "delete", R_DELETE, 0, -1 }, { "dp", R_DELETE_SHOW, 0, -1 },
+    { "dt", R_DELETE_SHOW, 0, -1 }, { "undelete", R_UNDELETE, 0, -1 },
     { "unset", C_UNSET, 1, -1 }, { "mail", C_MAIL, 0, -1 },
-    { "mbox", C_OTHER, 0, -1 }, { "pipe", C_OTHER, 0, -1 },
-    { "|", C_OTHER, 0, -1 }, { "more", C_OTHER, 0, -1 },
-    { "page", C_OTHER, 0, -1 }, { "More", C_OTHER, 0, -1 },
-    { "Page", C_OTHER, 0, -1 }, { "unread", C_OTHER, 0, -1 },
-    { "Unread", C_OTHER, 0, -1 }, { "!", C_SHELL, 0, -1 },
-    { "copy", C_OTHER, 0, -1 }, { "chdir", C_CD, 0, 1 },
-    { "cd", C_CD, 0, 1 }, { "save", C_OTHER, 0, -1 },
+    { "mbox", R_MBOX, 0, -1 }, { "pipe", R_PIPE, 0, -1 },
+    { "|", R_PIPE, 0, -1 }, { "more", R_MORE, 0, -1 },
+    { "page", R_MORE, 0, -1 }, { "More", R_MORE_ALL, 0, -1 },
+    { "Page", R_MORE_ALL, 0, -1 }, { "unread", R_UNREAD, 0, -1 },
+    { "Unread", R_UNREAD, 0, -1 }, { "!", C_SHELL, 0, -1 },
+    { "copy", R_COPY, 0, -1 }, { "chdir", C_CD, 0, 1 },
+    { "cd", C_CD, 0, 1 }, { "save", R_SAVE, 0, -1 },
     { "source", C_SOURCE, 1, 1 }, { "set", C_SET, 0, -1 },
-    { "shell", C_OTHER, 0, -1 }, { "version", C_VERSION, 0, -1 },
-    { "group", C_ALIAS, 0, -1 }, { "write", C_OTHER, 0, -1 },
-    { "from", C_OTHER, 0, -1 }, { "file", C_OTHER, 0, -1 },
-    { "folder", C_OTHER, 0, -1 }, { "folders", C_OTHER, 0, -1 },
-    { "?", C_HELP, 0, -1 }, { "z", C_OTHER, 0, -1 },
-    { "headers", C_OTHER, 0, -1 }, { "help", C_HELP, 0, -1 },
-    { "=", C_OTHER, 0, -1 }, { "Reply", C_OTHER, 0, -1 },
-    { "Respond", C_OTHER, 0, -1 }, { "reply", C_OTHER, 0, -1 },
-    { "respond", C_OTHER, 0, -1 }, { "edit", C_OTHER, 0, -1 },
-    { "echo", C_ECHO, 0, -1 }, { "quit", C_OTHER, 0, -1 },
+    { "shell", R_SHELL, 0, -1 }, { "version", C_VERSION, 0, -1 },
+    { "group", C_ALIAS, 0, -1 }, { "write", R_WRITE, 0, -1 },
+    { "from", R_FROM, 0, -1 }, { "file", R_FOLDER, 0, -1 },
+    { "folder", R_FOLDER, 0, -1 }, { "folders", R_FOLDERS, 0, -1 },
+    { "?", C_HELP, 0, -1 }, { "z", R_WINDOW, 0, -1 },
+    { "headers", R_HEADERS, 0, -1 }, { "help", C_HELP, 0, -1 },
+    { "=", R_DOT, 0, -1 }, { "Reply", R_SENDER, 0, -1 },
+    { "Respond", R_SENDER, 0, -1 }, { "reply", R_REPLY, 0, -1 },
+    { "respond", R_REPLY, 0, -1 }, { "edit", R_EDIT, 0, -1 },
+    { "echo", C_ECHO, 0, -1 }, { "quit", R_QUIT, 0, -1 },
     { "list", C_LIST, 0, -1 }, { "xit", C_EXIT, 0, -1 },
-    { "exit", C_EXIT, 0, -1 }, { "size", C_OTHER, 0, -1 },
-    { "hold", C_OTHER, 0, -1 }, { "if", C_IF, 1, 1 },
+    { "exit", C_EXIT, 0, -1 }, { "size", R_SIZE, 0, -1 },
+    { "hold", R_HOLD, 0, -1 }, { "if", C_IF, 1, 1 },
     { "else", C_ELSE, 0, 0 }, { "endif", C_ENDIF, 0, 0 },
-    { "alternates", C_OTHER, 0, -1 }, { "ignore", C_IGNORE, 0, -1 },
+    { "alternates", R_ALTERNATES, 0, -1 }, { "ignore", C_IGNORE, 0, -1 },
     { "discard", C_IGNORE, 0, -1 }, { "retain", C_RETAIN, 0, -1 },
     { "saveignore", C_SAVEIGNORE, 0, -1 }, { "savediscard", C_SAVEIGNORE, 0, -1 },
     { "saveretain", C_SAVERETAIN, 0, -1 }, { "#", C_NOTE, 0, -1 },
-    { "inc", C_OTHER, 0, -1 }, { "new", C_OTHER, 0, -1 },
+    { "inc", R_INC, 0, -1 }, { "new", R_INC, 0, -1 },
 };
 #define MS_NCOMMANDS (sizeof ms_commands / sizeof *ms_commands)
 
@@ -531,9 +566,18 @@ ms_command (char *line)
         line++;
     if (!*line && ms.reading)
         return 0;
+    int prompt = ms.reader == 2 && !ms.sending;
+    if (prompt && ms.cond != 2) {
+        /* A message, or nothing at all, stands for "next". */
+        if (!*line || strchr ("0123456789.$^:/*+\"'(", *line))
+            return mr_command (R_NEXT, line);
+        if (*line == '-')
+            return mr_command (R_BACK, line + 1);
+    }
     size_t n = 1;
-    if (isalpha ((unsigned char) *line))
-        n = strspn (line, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    if (!strchr ("!|#=?", *line))
+        n = strcspn (line, " \t0123456789$^.:/-+*'\"");
+    n += !n;
     char *word = savestring (line);
     if (n < strlen (word))
         word[n] = '\0';
@@ -553,11 +597,24 @@ ms_command (char *line)
             printf ("Can't \"!\" while sourcing\n");
             return 1;
         }
-        ms_shell (line + 1, -1, -1);
+        int st = ms_shell (line + 1, -1, -1);
+        if (prompt && st)
+            printf ("Fatal error, process exited with code %d.\n",
+                    WIFEXITED (st) ? WEXITSTATUS (st) : 128 + WTERMSIG (st));
         puts ("!");
         return 0;
     }
-    if (id == C_OTHER || id == C_MAIL) {
+    if (prompt && id >= R_FIRST)
+        return mr_command (id, line + n);
+    if (prompt && id == C_MAIL && !ms.reading) {
+        mr_command (R_WRITE_LETTER, line + n);
+        return 0;
+    }
+    if (ms.reader && !ms.sending && id >= R_LIST) {
+        puts ("Illegal use of \"message list\"");
+        return 1;
+    }
+    if (id >= R_FIRST || id == C_MAIL) {
         printf ("May not execute \"%s\" while %s\n", name,
                 id == C_MAIL && ms.reading ? "sourcing" : "sending");
         return 1;
@@ -614,9 +671,18 @@ ms_command (char *line)
         break;
     }
     case C_ECHO:
+        for (size_t i = 0; prompt && i < a.n; i++) {
+            glob_t g;
+            a.v[i] = ms_file_name (a.v[i]);
+            if (strpbrk (a.v[i], "*?[") && !glob (a.v[i], 0, NULL, &g)) {
+                globfree (&g);
+                printf ("\"%s\": Ambiguous.\n", a.v[i]);
+                return 1;
+            }
+        }
         for (size_t i = 0; i < a.n; i++) {
             glob_t g;
-            char *s = ms_file_name (a.v[i]);
+            char *s = prompt ? a.v[i] : ms_file_name (a.v[i]);
             if (i)
                 putchar (' ');
             if (strpbrk (s, "*?[") && !glob (s, 0, NULL, &g)) {
@@ -634,9 +700,9 @@ ms_command (char *line)
             return 1;
         }
         if (strchr ("rR", *a.v[0]) && *a.v[0])
-            ms.cond = 2;
+            ms.cond = ms.reader ? 1 : 2;
         else if (strchr ("sS", *a.v[0]) && *a.v[0])
-            ms.cond = 1;
+            ms.cond = ms.reader ? 2 : 1;
         else {
             printf ("Unrecognized if-keyword: \"%s\"\n", a.v[0]);
             return 1;
@@ -657,6 +723,10 @@ ms_command (char *line)
         ms.cond = 0;
         break;
     case C_HELP:
+        if (prompt) {
+            fputs (mr_help, stdout);
+            break;
+        }
         puts ("Commands that may be used here:\n"
               "alias [NAME [ADDRESS...]]   show or define a group of addresses\n"
               "cd [DIRECTORY]              change the working directory\n"
@@ -723,6 +793,8 @@ ms_command (char *line)
             ms_var *v = ms_find_var (a.v[i]);
             if (v)
                 *v = ms.vars[--ms.nvars];
+            else if (prompt)
+                printf ("\"%s\": undefined variable\n", a.v[i]);
         }
         break;
     case C_VERSION:
@@ -1005,6 +1077,8 @@ ms_headers (FILE *f, const char *between, int replyto)
         fputs ("Content-Transfer-Encoding: 8bit\n", f);
     if (replyto && ms.replyto)
         fprintf (f, "Reply-To: %s\n", ms.replyto);
+    if (replyto && ms.answers)
+        fprintf (f, "In-Reply-To: %s\n", ms.answers);
     putc ('\n', f);
 }
 
@@ -1493,10 +1567,10 @@ ms_tilde (char *line, int *count)
             puts (ms_escapes[i]);
         return 0;
     case 'e':
-        ms_edit ("EDITOR", access ("/usr/bin/ex", X_OK) ? "ex" : "/usr/bin/ex");
+        ms_edit_with (0);
         break;
     case 'v':
-        ms_edit ("VISUAL", access ("/usr/bin/vi", X_OK) ? "vi" : "/usr/bin/vi");
+        ms_edit_with (1);
         break;
     case '!':
         ms_shell (line + 2, -1, -1);
@@ -1515,7 +1589,10 @@ ms_tilde (char *line, int *count)
     case 'F':
     case 'm':
     case 'M':
-        puts ("No appropriate messages");
+        if (ms.sending)
+            mr_insert (arg, c);
+        else
+            puts ("No appropriate messages");
         break;
     default:
         puts ("Unknown tilde escape.");
@@ -1592,40 +1669,48 @@ ms_usage (void)
     _exit (1);
 }
 
-/* Without recipients the program reads mail. That part does not exist here:
-   say what there is, and never touch the mailbox. */
-static void
-ms_no_reader (const char *file, int own, int check)
+/* Read a letter and send it. The status is that of the command. */
+static int
+ms_letter (void)
 {
-    struct stat st;
-    char *name;
-    if (file)
-        name = ms_file_name (file);
-    else {
-        const char *mail = own ? bos_exported ("MAIL") : NULL;
-        name = mail && *mail ? savestring (mail) : ms_join ("/var/mail/", ms.user, "");
+    ms.sending = ms.reader == 2;
+    int st = 0;
+    if (!ms.sending || !setjmp (ms.back)) {
+        ms_collect ();
+        int empty = ms_body_empty ();
+        if (!empty || !ms_value ("skipempty")) {
+            if (empty)
+                printf ("%s; hope that's ok\n",
+                        ms.subject ? "Null message body" : "No message, no subject");
+            st = ms_deliver ();
+        }
     }
-    int r = stat (name, &st);
-    if (r < 0 && (file || errno != ENOENT))
-        ms_warn (name);
-    else if (!r && S_ISDIR (st.st_mode)) {
-        errno = EISDIR;
-        ms_warn (name);
-    } else if (!file && (r < 0 || !st.st_size))
-        fprintf (stderr, "No mail for %s\n", ms.user);
-    else if (check)
-        _exit (0);
-    else
-        fprintf (stderr, "mail: %s: reading mailboxes is not supported, only sending\n", name);
-    _exit (1);
+    ms.sending = 0;
+    return st;
 }
+
+/* Begin a letter: nothing of the one before may stay. */
+static void
+ms_new_letter (void)
+{
+    const char *sender = ms_value ("from"), *reply = bos_exported ("REPLYTO");
+    ms.to.n = ms.cc.n = ms.bcc.n = 0;
+    ms.subject = ms.answers = NULL;
+    ms.from = sender ? ms_one_line (sender) : NULL;
+    ms.replyto = reply ? ms_one_line (reply) : NULL;
+    if (ms.body)
+        fclose (ms.body);
+    ms.body = ms_temp ();
+}
+
+#include "mail-read.h"
 
 static void
 ms_main (int argc, char **argv)
 {
     static const char takes[] = "abcrsu", flags[] = "dEefIiNnv";
     char *subject = NULL, *from = NULL, *user = NULL;
-    int file = 0, check = 0, no_rc = 0, ask = 0, only = 0, end = 0;
+    int file = 0, no_rc = 0, ask = 0, only = 0, end = 0;
     int skip = 0, quiet = 0, verbose = 0, ignore = 0;
 
     memset (&ms, 0, sizeof ms);
@@ -1648,7 +1733,7 @@ ms_main (int argc, char **argv)
                 switch (*a) {
                 case 'd': ms.debug = 1; break;
                 case 'E': skip = 1; break;
-                case 'e': check = 1; break;
+                case 'e': break;
                 case 'f': file = 1; break;
                 case 'I': ask = 1; break;
                 case 'i': ignore = 1; break;
@@ -1681,8 +1766,7 @@ ms_main (int argc, char **argv)
     char *folder = NULL;
     if (file && ms.to.n) {
         folder = ms.to.v[0];
-        ms.to.v++;
-        ms.to.n--;
+        memmove (ms.to.v, ms.to.v + 1, --ms.to.n * sizeof *ms.to.v);
     }
     if (only && !ms.to.n) {
         fputs ("mail: You must specify to-addr recipients when using -s, -c, -b, or -r\n", stderr);
@@ -1712,9 +1796,8 @@ ms_main (int argc, char **argv)
         ms.home = pw ? savestring (pw->pw_dir) : "/";
     if (ms.debug)
         printf ("user = %s, homedir = %s\n", ms.user, ms.home);
-    if (file || !ms.to.n)
-        ms_no_reader (!file ? NULL : folder ? folder : "&", !user, check);
-
+    ms.reader = file || !ms.to.n;
+    ms.other = user != NULL;
     ms.tty = isatty (0);
     ms.interactive = ms.tty || ask;
     if (ms.interactive)
@@ -1730,10 +1813,15 @@ ms_main (int argc, char **argv)
     if (!no_rc) {
         /* What Debian's package puts into that file, where there is none. */
         static const char *const usual[] = { "ask", "askcc", "append", "dot", "save", "crt" };
-        if (access ("/etc/mail.rc", F_OK) < 0 && errno == ENOENT)
+        static const char *const hidden[] = {
+            "received", "message-id", "resent-message-id", "status", "mail-from",
+            "return-path", "via", "delivered-to" };
+        if (access ("/etc/mail.rc", F_OK) < 0 && errno == ENOENT) {
             for (size_t i = 0; i < sizeof usual / sizeof *usual; i++)
                 ms_set (usual[i], "");
-        else
+            for (size_t i = 0; i < sizeof hidden / sizeof *hidden; i++)
+                ms_add (&ms.ignore, hidden[i]);
+        } else
             ms_source ("/etc/mail.rc", 0);
     }
     const char *rc = bos_exported ("MAILRC");
@@ -1748,6 +1836,10 @@ ms_main (int argc, char **argv)
         if (was.sa_handler != SIG_IGN)
             sigaction (SIGHUP, &sa, NULL);
     }
+    if (ms.reader) {
+        ms.reader = 2;
+        mr_main (!file ? NULL : folder ? folder : "&", user);
+    }
     const char *sender = from ? from : ms_value ("from");
     const char *reply = bos_exported ("REPLYTO");
     ms_names *lists[] = { &ms.to, &ms.cc, &ms.bcc };
@@ -1758,14 +1850,7 @@ ms_main (int argc, char **argv)
     ms.subject = subject ? ms_one_line (subject) : NULL;
     ms.replyto = reply ? ms_one_line (reply) : NULL;
     ms.body = ms_temp ();
-    ms_collect ();
-    if (ms_body_empty ()) {
-        if (ms_value ("skipempty"))
-            _exit ((fflush (stdout), 0));
-        printf ("%s; hope that's ok\n",
-                ms.subject ? "Null message body" : "No message, no subject");
-    }
-    int st = ms_deliver ();
+    int st = ms_letter ();
     fflush (stdout);
     _exit (st);
 }

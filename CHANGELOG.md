@@ -8,6 +8,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.
+- `mail`, `mail -f FILE` and `mail -u USER` read a mailbox as on Debian: list, show, delete, save, reply, search and move messages at the `&` prompt.
 - Command `sqlite3`: the shell of SQLite with all its options and dot commands, as on Debian. The library is now Debian's SQLite 3.46.1 with its security fixes, also for `sqlite` and Python, and has full-text search, R-Tree and the mathematical functions. The `sqlite` handle interface stays available.
 - Commands `ex` and `view`, and `vi -e`, `-s`, `-es`, `-c`, `+CMD`, `-S`, `-R` and the other options of Debian's vim.tiny: scripts edit files with ex commands from the command line or standard input. `ZZ` and `ZQ` leave the screen editor, which knows all these commands behind `:`. The older batch mode is `vi --ex`.
 - `rsync` shows the listing, items, progress and statistics, takes the usual options for selection, deletion, links and backups, and talks to other rsyncs over a remote shell in both directions or as a daemon client.
