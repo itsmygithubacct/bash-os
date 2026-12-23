@@ -1361,6 +1361,13 @@ where the submodule stays, or stops before it changes anything where something
 else is to go there; Git overwrites the file when the submodule changes. `stash`
 takes such a file along when there is something else to stash.
 
+A submodule gives way to a file when nothing is lost with its folder: it is at
+the commit the index has, without changes or files of its own, and its
+repository is in `.git/modules`, where it stays. Otherwise the command stops
+before it writes anything, also `checkout -f` and `reset --hard`; Git removes
+the folder with all that is in it. Ignored files count for nothing, as in
+`git rm`.
+
 A file is not moved into the folder of a submodule; Git does that and drops
 the submodule from the index.
 

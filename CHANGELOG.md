@@ -21,6 +21,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git rebase -i` asks for the message of a run of `squash` and `fixup` once, at its end.
 - `git fetch`, `pull`, `push` and `ls-remote` without a name take the only remote there is when it is not called `origin`.
 - A subject over two lines is written on one in what `git rebase` says, and only its first line goes into the reflog, the marks of a conflict and the title of a revert, as in Git.
+- `git update-index` takes every `--cacheinfo` it is given and a path with a comma in it. It took the first alone and said nothing, and cut the path at the comma.
+- A submodule gives way to a file in `git checkout`, `switch`, `merge`, `rebase`, `cherry-pick`, `reset` and `restore` when it holds nothing of its own. With changes, files or commits that are nowhere else it stays and the command stops before it writes anything, also with `-f` and `--hard`; Git takes them away.
 - `git merge` tells its hooks what is merged in `GIT_REFLOG_ACTION`, and `git merge --squash` runs `post-merge` also after a conflict.
 - `git checkout`, `switch`, `restore`, `worktree add`, `clone`, `bisect` and `submodule` run the hook `post-checkout`. Every hook gets the settings of `-c`, and `GIT_DIR` in a linked worktree or a submodule.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
