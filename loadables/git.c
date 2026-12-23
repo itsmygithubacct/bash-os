@@ -7931,6 +7931,8 @@ git_hook_status (git_context *ctx, const char *name, const char *const *args,
                              "false`.\n", path);
         return 0;
     }
+    /* It may read any object that was written so far. */
+    if (bgit_loose_settle () < 0) return 1;
     FILE *in = input ? tmpfile () : fopen ("/dev/null", "re");
     if (!in) return 1;
     if (input) { fputs (input, in); fflush (in); rewind (in); }
