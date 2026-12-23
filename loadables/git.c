@@ -24180,6 +24180,75 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
+/* Where a clone is being made, for as long as a failure takes it away again,
+   and whether the directory itself is new. */
+static struct { char path[4096]; int made; } git_clone_at;
+
+/* Take TARGET for a clone: a new directory or an empty one, and nothing else.
+   What is there belongs to somebody. */
+static int
+git_clone_place (const char *target)
+{
+    struct stat st;
+    int there = lstat (target, &st) == 0, taken = 0;
+    if (!there) {
+        if (bgit_mkdir_parents (target) < 0)
+            return git_fatal ("could not create leading directories of '%s': %s", target,
+                              strerror (errno));
+        if (mkdir (target, 0777) < 0 && errno != EEXIST)
+            return git_fatal ("could not create work tree dir '%s': %s", target,
+                              strerror (errno));
+        else if (errno == EEXIST && lstat (target, &st) == 0) there = 1;
+    }
+    if (there) {
+        DIR *dir = opendir (target);
+        struct dirent *entry;
+        if (!dir) taken = 1;
+        while (dir && !taken && (entry = readdir (dir)))
+            taken = strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..");
+        if (dir) closedir (dir);
+    }
+    if (taken)
+        return git_fatal ("destination path '%s' already exists and is not an empty directory.",
+                          target);
+    char real[PATH_MAX];
+    if (realpath (target, real) && strlen (real) < sizeof git_clone_at.path) {
+        strcpy (git_clone_at.path, real);
+        git_clone_at.made = !there;
+    }
+    return 0;
+}
+
+/* The clone failed: all that is in the directory came from it. */
+static void
+git_clone_undo (void)
+{
+    char child[4400];
+    struct dirent *entry;
+    if (!*git_clone_at.path) return;
+    if (chdir ("/") < 0) return;
+    DIR *dir = opendir (git_clone_at.path);
+    while (dir && (entry = readdir (dir))) {
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+        snprintf (child, sizeof child, "%s/%s", git_clone_at.path, entry->d_name);
+        git_remove_path (child);
+    }
+    if (dir) closedir (dir);
+    if (git_clone_at.made) rmdir (git_clone_at.path);
+    *git_clone_at.path = '\0';
+}
+
+/* The repository is whole when only the checkout goes wrong. */
+static int
+git_clone_unchecked (void)
+{
+    fflush (stdout);
+    fprintf (stderr, "warning: Clone succeeded, but checkout failed.\n"
+                     "You can inspect what was checked out with 'git status'\n"
+                     "and retry with 'git restore --source=HEAD :/'\n\n");
+    return GIT_EXIT_FATAL;
+}
+
 /* Cloning from a bundle: there is no far end to ask, so the refs come from
    the header and the objects from the pack behind it. What is made is a
    clone like any other — tracking refs, a branch to stand on, and the
@@ -24191,6 +24260,11 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
 {
     struct git_bundle bundle;
     if (git_bundle_read (absolute, &bundle) < 0) return 1;
+    int placed = git_clone_place (target);
+    if (placed) {
+        git_bundle_release (&bundle);
+        return placed;
+    }
     if (!quiet)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
                               : "Cloning into '%s'...\n", target);
@@ -24306,10 +24380,11 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
         /* And what is in that branch, on disk. */
         if (!status && !bare && !no_checkout) {
             struct git_state state;
-            if (git_state_load (ctx, &state) < 0) status = GIT_EXIT_FATAL;
+            *git_clone_at.path = '\0';
+            if (git_state_load (ctx, &state) < 0) status = git_clone_unchecked ();
             else {
                 if (git_switch_to (ctx, &state, on_branch, 0, 1) != 0)
-                    status = GIT_EXIT_FATAL;
+                    status = git_clone_unchecked ();
                 git_state_release (&state);
             }
         }
@@ -24319,7 +24394,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
 }
 
 static int
-git_cmd_clone (git_context *ctx, WORD_LIST *args)
+git_clone_run (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git clone [-q] [--bare] [-n|--no-checkout] "
                         "[-b|--branch <name>] [-o|--origin <name>] "
@@ -24388,6 +24463,7 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
         if (!base && git_url_is_ssh (copy)) base = strrchr (copy, ':');
         snprintf (target, sizeof target, "%s", base ? base + 1 : copy);
     }
+    for (size_t len = strlen (target); len > 1 && target[len - 1] == '/'; ) target[--len] = '\0';
     if (!*target) return git_fatal ("cannot work out a directory name");
 
     char absolute[4096];
@@ -24418,6 +24494,8 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
        configuration to read: what the far end wants said, and where a
        credential for it is kept. */
     bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+    int placed = git_clone_place (target);
+    if (placed) return placed;
     if (!quiet)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
                               : "Cloning into '%s'...\n", target);
@@ -24530,6 +24608,12 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("Remote branch %s not found in upstream %s",
                                 wanted, remote_name);
     }
+    if (!status && *head_id && !bgit_odb_has (&ctx->odb, head_id))
+        status = git_fatal ("remote did not send all necessary objects");
+    if (!status && !n_heads && !n_tags) {
+        fflush (stdout);
+        fprintf (stderr, "warning: You appear to have cloned an empty repository.\n");
+    }
     bgit_proto_refs_release (refs, n_refs);
     refs = NULL;
     n_refs = 0;
@@ -24585,14 +24669,15 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
             if (!status && !bare && !no_checkout) {
                 /* The working tree and index follow. */
                 struct git_state state;
-                if (git_state_load (ctx, &state) < 0) status = GIT_EXIT_FATAL;
+                *git_clone_at.path = '\0';
+                if (git_state_load (ctx, &state) < 0) status = git_clone_unchecked ();
                 else {
                     char tree[41];
                     if (bgit_commit_tree (&ctx->odb, head_id, tree) < 0 ||
                         bgit_checkout_tree (&ctx->repo, &ctx->odb, tree,
                                             &state.index, &state.n_index) < 0 ||
                         git_index_store (ctx, state.index, state.n_index) < 0)
-                        status = GIT_EXIT_FATAL;
+                        status = git_clone_unchecked ();
                     bgit_reflog_append (&ctx->repo, "HEAD", NULL, head_id,
                                         message);
                     git_state_release (&state);
@@ -24606,6 +24691,14 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
     if (!status && !quiet) fprintf (stderr, "done.\n");
+    return status;
+}
+
+static int
+git_cmd_clone (git_context *ctx, WORD_LIST *args)
+{
+    int status = git_clone_run (ctx, args);
+    if (status) git_clone_undo ();
     return status;
 }
 
