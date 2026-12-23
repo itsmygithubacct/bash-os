@@ -53,6 +53,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tail` reports an input that cannot be read in every form: from standard input without an operand, and for files whose size is not known. It ended with 0 and said nothing.
 - `tail -f` gives up a file that cannot be read any more, or a terminal that has gone, and goes on with the others; it ended, or waited without a word. `tail -F` of a folder waits until a file takes its place.
 - `sort -c` ends with status 2 after a read error also when it has found a line out of order before it.
+- `sftp --native` and `scp --native` are gone. They sent commands and files without encryption or login, to servers of old versions only. `BASHSSH_TRANSPORT=native` is refused by both as well.
 - `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
 - Stopping `sshd` as a service leaves the logins that are open alone, as with OpenSSH. `sv restart sshd` typed over `ssh` ended itself in the middle, and the server stayed down.
 

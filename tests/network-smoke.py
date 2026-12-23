@@ -89,31 +89,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run("nc", "connect", "127.0.0.1", port, "-w", "5", data=b"loopback\n") == b"loopback\n"
         worker.join(10); assert not worker.is_alive() and not errors, errors
 
+    # The older way runs a command of the shell there for each step, over ssh.
+    there = d / "there"; there.mkdir(); (there / "remote").write_bytes(b"file\x00bytes\n")
+    helper.write_text(f'#!/bin/sh\nfor c; do :; done\ncd "{there}" && exec sh -c "$c"\n'); helper.chmod(0o755)
+    (d / "batch").write_text(f"get remote {d / 'download'}\nquit\n")
+    run("sftp", "--openssh", "-b", d / "batch", "example.test", env=env)
+    assert (d / "download").read_bytes() == b"file\x00bytes\n"
+    run("scp", "--openssh", "example.test:remote", d / "copy", env=env)
+    assert (d / "copy").read_bytes() == b"file\x00bytes\n"
+    # Without encryption it is gone: nothing is connected to.
     with socket.socket() as server:
-        server.bind(("127.0.0.1", 0)); server.listen(); server.settimeout(10)
+        server.bind(("127.0.0.1", 0)); server.listen(); server.settimeout(.2)
         port = server.getsockname()[1]
-        def framed():
-            try:
-                for _ in range(3):
-                    with server.accept()[0] as conn:
-                        conn.settimeout(10)
-                        with conn.makefile("rb") as stream:
-                            assert stream.readline() == b"BASHSSH1\n"
-                            length = int(stream.readline().split()[1])
-                            stdin_length = int(stream.readline().split()[1])
-                            assert stream.readline() == b"\n"
-                            command = stream.read(length)
-                            stream.read(stdin_length)
-                            output = b"/tmp\n" if command == b"pwd" else b"file\x00bytes\n"
-                            header = f"BASHSSH1-RESP\nrc 0\nstdout-len {len(output)}\nstderr-len 0\n\n".encode()
-                            conn.sendall(header + output)
-            except Exception as e: errors.append(e)
-        worker = threading.Thread(target=framed, daemon=True); worker.start()
-        (d / "batch").write_text(f"get remote {d / 'download'}\nquit\n")
-        run("sftp", "--native", "-p", port, "-b", d / "batch", "127.0.0.1")
-        assert (d / "download").read_bytes() == b"file\x00bytes\n"
-        run("scp", "--native", "-P", port, "127.0.0.1:remote", d / "copy")
-        assert (d / "copy").read_bytes() == b"file\x00bytes\n"
-        worker.join(10); assert not worker.is_alive() and not errors, errors
+        run("sftp", "--native", "-p", port, "-b", d / "batch", "127.0.0.1", rc=1)
+        run("scp", "--native", "-P", port, "127.0.0.1:remote", d / "other", rc=1)
+        run("scp", "-P", port, "127.0.0.1:remote", d / "other", rc=1, env={**os.environ, "BASHSSH_TRANSPORT": "native"})
+        try: server.accept(); raise AssertionError("connected")
+        except TimeoutError: pass
+        assert not (d / "other").exists()
 
 print(f"network-smoke: {checks} checks passed")

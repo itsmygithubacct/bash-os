@@ -4,9 +4,9 @@
 client has to log in before anything runs. `--encrypted` is accepted and has no
 effect. Up to 0.1.7, `sshd run` without that word started a server with a
 protocol of its own that ran the commands of every client without a login; that
-protocol is gone from the server. The older transport of the client commands
-(`ssh connect --native`, `sftp --native`, `scp --native`) has no
-server in this project any more.
+protocol is gone from the server, and from `sftp` and `scp`. `ssh connect
+--native` still speaks it, to reach such a server; there is none in this
+project any more.
 
 `sshd run -F FILE` reads a subset of an OpenSSH server configuration. `help
 sshd` lists the directives this builtin accepts. A directive it does not
