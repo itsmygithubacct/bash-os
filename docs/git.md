@@ -2020,6 +2020,8 @@ again. When the list of what is left to do is missing, or empty while commands a
 open, `--continue` and `--skip` say so and stop; Git takes an empty one for a
 rebase that is done, and the commits that were left are not in the branch. A list
 that was made shorter by hand is followed, with a warning.
+Changes put aside by `--autostash` are named in the state until all of it goes at
+once; if they are in the files already they are not put back a second time.
 
 A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
 the `.git` folder it is started beside.
