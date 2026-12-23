@@ -57,6 +57,13 @@ for v in '*' "$R/all" "$R/all/" "$R/*" "$R" "$R/all/.git" "$R/other" '~/../all' 
     t all status -s; t all/sub status -s; t dir status -s; t other rev-parse --git-dir; t . ls-remote all
 done
 "$ref" config --global --unset safe.directory; all
+# A file changed within the second it was added in, and given away: only its
+# owner tells the two apart once the index is newer than both.
+for i in 1 2 3; do
+    "$ref" init -q again$i; cd again$i; echo a > f; "$ref" add f; echo b > f; chown 7 f; cd ..
+done
+sleep 1.1
+for i in 1 2 3; do cd again$i; echo n > n; "$ref" add n; cd ..; t again$i status -s; done
 '''
 
 

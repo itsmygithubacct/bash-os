@@ -207,7 +207,8 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
         entry->size == (uint32_t) st->st_size &&
         entry->mtime_sec == (uint32_t) st->st_mtim.tv_sec &&
         entry->ctime_sec == (uint32_t) st->st_ctim.tv_sec &&
-        entry->ino == (uint32_t) st->st_ino)
+        entry->ino == (uint32_t) st->st_ino &&
+        entry->uid == (uint32_t) st->st_uid && entry->gid == (uint32_t) st->st_gid)
         return 1;
     /* Another size is a change, whatever a filter would make of it. */
     if (entry->size && entry->size != (uint32_t) st->st_size) return 0;
