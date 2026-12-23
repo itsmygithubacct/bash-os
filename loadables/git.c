@@ -32424,6 +32424,28 @@ git_config_shown (git_context *ctx, const char *type, const char *key,
     return -1;
 }
 
+/* Has KEY several values in the file at PATH? One value does not take the place
+   of them, and one is not removed for all. Says so. */
+static int
+git_config_several (const char *path, const char *key, int unset)
+{
+    bgit_config one;
+    memset (&one, 0, sizeof one);
+    const char **values = NULL;
+    size_t count = 0;
+    if (bgit_config_read_file (&one, path, 2) >= 0)
+        count = bgit_config_get_all (&one, key, &values);
+    free (values);
+    bgit_config_release (&one);
+    if (count < 2) return 0;
+    fflush (stdout);
+    fprintf (stderr, "warning: %s has multiple values\n", key);
+    if (!unset)
+        fprintf (stderr, "error: cannot overwrite multiple values with a single value\n"
+                         "       Use --unset-all and --add to change %s.\n", key);
+    return 1;
+}
+
 static int
 git_cmd_config (git_context *ctx, WORD_LIST *args)
 {
@@ -32435,7 +32457,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
                         "--remove-section <name> | --add <key> <value> | "
                         "<key> [<value>])";
     int list = 0, get = 0, get_all = 0, unset = 0, add = 0, zero = 0;
-    int get_regexp = 0, remove_section = 0, name_only = 0;
+    int get_regexp = 0, remove_section = 0, name_only = 0, unset_all = 0;
     const char *type = NULL, *fallback = NULL;
     int global = 0, local = 0, system_scope = 0;
     const char *file = NULL;
@@ -32451,7 +32473,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--get")) get = 1;
         else if (!strcmp (w, "--get-all")) get_all = 1;
         else if (!strcmp (w, "--unset")) unset = 1;
-        else if (!strcmp (w, "--unset-all")) unset = 1;
+        else if (!strcmp (w, "--unset-all")) unset = unset_all = 1;
         else if (!strcmp (w, "--get-regexp")) get_regexp = 1;
         else if (!strcmp (w, "--remove-section")) remove_section = 1;
         else if (!strcmp (w, "--name-only")) name_only = 1;
@@ -32555,6 +32577,9 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
                 fprintf (stderr, "fatal: no such section: %s\n", positional[0]);
             }
         }
+        else if (!unset_all && !add && positional[0] && (unset || positional[1]) &&
+                 git_config_several (path, positional[0], unset))
+            status = 5;
         else if (unset)
             status = bgit_config_get (&cfg, positional[0]) == NULL ? 5
                    : (bgit_config_unset_file (path, positional[0]) < 0

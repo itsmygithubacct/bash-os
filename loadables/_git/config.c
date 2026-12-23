@@ -641,6 +641,24 @@ bgit_config_lock (bgit_lock *lock, const char *path, char *real, size_t size)
     return 0;
 }
 
+/* Does the setting on LINE go on in the next one? A backslash at the end says
+   so, but not one in a comment. */
+static int
+bgit_config_goes_on (const char *line)
+{
+    int quoted = 0;
+    for (; *line; line++) {
+        if (*line == '\\') {
+            if (line[1] == '\r' && line[2] == '\n') line++;
+            if (!*++line) return 0;
+            if (*line == '\n' && !line[1]) return 1;
+        }
+        else if (*line == '"') quoted = !quoted;
+        else if (!quoted && (*line == '#' || *line == ';')) return 0;
+    }
+    return 0;
+}
+
 /* Rewrite PATH with the key set, added or removed. */
 static int
 bgit_config_edit (const char *path, const char *key, const char *value,
@@ -670,6 +688,15 @@ bgit_config_edit (const char *path, const char *key, const char *value,
                 if (!grown) { fclose (f); goto oom; }
                 lines = grown;
                 cap = next;
+            }
+            /* A setting over several lines is one here: it stays or goes whole. */
+            if (n && bgit_config_goes_on (lines[n - 1])) {
+                size_t have = strlen (lines[n - 1]);
+                char *longer = realloc (lines[n - 1], have + strlen (buf) + 1);
+                if (!longer) { fclose (f); goto oom; }
+                strcpy (longer + have, buf);
+                lines[n - 1] = longer;
+                continue;
             }
             lines[n] = strdup (buf);
             if (!lines[n]) { fclose (f); goto oom; }
@@ -727,6 +754,14 @@ bgit_config_edit (const char *path, const char *key, const char *value,
 
     if (!remove && (!done || multiple)) {
         size_t at;
+        /* What is added starts a line of its own. */
+        size_t last = n ? strlen (lines[n - 1]) : 0;
+        if (last && lines[n - 1][last - 1] != '\n') {
+            char *whole = realloc (lines[n - 1], last + 2);
+            if (!whole) goto oom;
+            strcpy (whole + last, "\n");
+            lines[n - 1] = whole;
+        }
         if (section_seen) {
             at = section_end;
         } else {

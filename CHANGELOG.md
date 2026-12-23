@@ -564,6 +564,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git submodule update` takes submodules more than 85 folders deep; before, such a repository made it write past the end of an
   array. A submodule with a name of several folders finds its working tree.
 - `git` takes `{` and `[` in an `http` address as they stand; before, one such address became several requests.
+- `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;
+  takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
+  `--unset-all` says so.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
 
 ### Building and testing

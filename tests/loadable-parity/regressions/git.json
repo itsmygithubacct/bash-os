@@ -1346,6 +1346,16 @@
       "stdout": "one\n386\n251\none\n30\n17\none\n29\n14\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "config-lines",
+      "kind": "contract",
+      "purpose": "git config leaves a file it edits readable: no newline at the end, a setting over two lines, several values",
+      "requires": [],
+      "script": "exec 2>&1; set +e\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 LC_ALL=C\n# the last line of a file without a newline, a setting over two lines, and several values of one key\nprintf '[a]\\n\\tk = v' > f1; git config -f f1 new.k x; cat f1\nprintf '# note' > f2; git config -f f2 a.k x; cat f2\nprintf '[a]\\n\\tl = \"one ; x \\\\\\n two\"\\n\\tj = 1\\n' > f3; git config -f f3 --unset a.l; cat f3; git config -f f3 a.j\nprintf '[a]\\n\\tl = one \\\\\\n two\\n\\tj = 1\\n' > f4; git config -f f4 a.l new; cat f4\nprintf '[a]\\n\\tk = v\\n\\tk = w\\n' > f5; git config -f f5 a.k x 2>/dev/null; echo \"rc $?\"; git config -f f5 --unset a.k; echo \"rc $?\"; cat f5; git config -f f5 --unset-all a.k; echo \"rc $?\"; cat f5\ntrue",
+      "expected_status": 0,
+      "stdout": "[a]\n\tk = v\n[new]\n\tk = x\n# note\n[a]\n\tk = x\n[a]\n\tj = 1\n1\n[a]\n\tl = new\n\tj = 1\nrc 5\nwarning: a.k has multiple values\nrc 5\n[a]\n\tk = v\n\tk = w\nrc 0\n",
+      "stderr": "empty"
     }
   ]
 }
