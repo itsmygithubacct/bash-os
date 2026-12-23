@@ -29627,7 +29627,7 @@ git_rebase_clear (git_context *ctx)
         "head-name", "onto", "orig-head", "msgnum", "end", "done",
         "git-rebase-todo", "interactive", "message", "stopped-sha", "amend",
         "update-refs", "quiet", "dropped", "verbose", "keep_redundant_commits",
-        "drop_redundant_commits", "squash-onto", NULL
+        "drop_redundant_commits", "squash-onto", "strategy", "strategy_opts", NULL
     };
     char path[4096];
     for (int i = 0; names[i]; i++)
@@ -30889,7 +30889,7 @@ fail:
    commands in it, or -1. */
 static int
 git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
-                          const char *fork,
+                          const char *limit, const char *fork,
                           int cousins, int update_refs, const char *head_name,
                           const char (*over)[41], size_t n_over, FILE *out)
 {
@@ -30903,7 +30903,7 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
         bgit_refs_list (&ctx->repo, "refs/heads/", &plan.heads, &plan.n_heads);
 
     const char *starts[1] = { head };
-    const char *excludes[2] = { onto, fork };
+    const char *excludes[2] = { limit, fork };
     char (*ordered)[41] = NULL;
     size_t n = 0;
     if (git_collect_commits (ctx, starts, 1, excludes, *fork ? 2 : 1, 0, -1, &ordered,
@@ -30913,7 +30913,7 @@ git_rebase_merges_script (git_context *ctx, const char *head, const char *onto,
         free (ordered);
         return -1;
     }
-    const char *against[1] = { onto };
+    const char *against[1] = { limit };
     bgit_merge_bases_many (&ctx->odb, head, against, 1, &plan.forks,
                            &plan.n_forks);
     if (*fork) {
@@ -31192,6 +31192,7 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
     if (git_rebase_read (ctx, "verbose", mark, sizeof mark) == 0 &&
         git_rebase_read (ctx, "orig-head", orig, sizeof orig) == 0)
         git_rebase_stat (ctx, orig, state->head, 0);
+    git_strategy_usual ();
     git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
     if (!quiet) {
         fflush (stdout);
@@ -31208,9 +31209,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     const char *usage = "git rebase [-i] [-r] [--update-refs] [--[no-]reapply-cherry-picks]\n"
                         "                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]\n"
                         "                  [--[no-]autostash] [--empty=(drop | keep)] [--stat | -n | -v]\n"
-                        "                  [-x <command>] [--root | <upstream>] [<branch>]\n"
+                        "                  [-x <command>] [-X <option>] [--root | <upstream>] [<branch>]\n"
                         "   or: git rebase --continue | --abort | --skip | --quit | "
                         "--edit-todo | --show-current-patch";
+    const char *favor[git_words (args) + 1];
+    int n_favor = 0;
     struct git_rebase_want want = { .fork = -1, .stat = -1, .autostash = -1, .reapply = -1 };
     struct git_rebase_plan plan;
     int continue_it = 0, abort_it = 0, skip_it = 0, quit_it = 0, quiet = 0, interactive = 0;
@@ -31257,6 +31260,13 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return git_fatal ("the merge strategy '%s' is not supported here", value);
             continue;
         }
+        value = git_option_value (&p, "-X", "--strategy-option");
+        if (!value && !strncmp (w, "-X", 2) && w[2]) value = w + 2;
+        if (value) {
+            if (strpbrk (value, "\"\n")) return git_fatal ("unknown strategy option: -X%s", value);
+            favor[n_favor++] = value;
+            continue;
+        }
         if (!strcmp (w, "--continue")) continue_it = 1;
         else if (!strcmp (w, "--root")) want.root = 1;
         else if (!strcmp (w, "--keep-base")) want.keep_base = 1;
@@ -31286,8 +31296,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--apply") || !strcmp (w, "--signoff") ||
                  !strcmp (w, "--autosquash") || !strcmp (w, "--ignore-date") ||
                  !strcmp (w, "--reset-author-date") || !strcmp (w, "--ignore-whitespace") ||
-                 !strcmp (w, "--committer-date-is-author-date") || !strncmp (w, "-X", 2) ||
-                 !strncmp (w, "--strategy-option", 17) || !strncmp (w, "--whitespace", 12) ||
+                 !strcmp (w, "--committer-date-is-author-date") ||
+                 !strncmp (w, "--whitespace", 12) ||
                  !strncmp (w, "-C", 2) || !strncmp (w, "-S", 2) || !strncmp (w, "--gpg-sign", 10))
             return git_fatal ("git rebase %s is not supported here", w);
         else if (!strcmp (w, "--abort")) abort_it = 1;
@@ -31328,9 +31338,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     }
     if (n_after && rebase_merges)
         return git_fatal ("-x together with --rebase-merges is not supported here");
-    if (rebase_merges && (want.onto || want.root || want.keep_base))
-        return git_fatal ("--rebase-merges together with %s is not supported here",
-                          want.onto ? "--onto" : want.root ? "--root" : "--keep-base");
+    if (rebase_merges && want.root)
+        return git_fatal ("--rebase-merges together with --root is not supported here");
     if (want.reapply < 0) want.reapply = want.keep_base;
     if (!want.empty) want.empty = n_after ? 1 : interactive ? 2 : -1;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
@@ -31450,6 +31459,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         char quietly[8];
         if (git_rebase_read (ctx, "quiet", quietly, sizeof quietly) == 0) quiet = 1;
         want.verbose = git_rebase_read (ctx, "verbose", quietly, sizeof quietly) == 0;
+        git_rebase_strategy_read (ctx);
         want.empty = git_rebase_read (ctx, "keep_redundant_commits", quietly,
                                       sizeof quietly) == 0 ? 1
                      : git_rebase_read (ctx, "drop_redundant_commits", quietly,
@@ -31703,11 +31713,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             if (*merge_head) fprintf (builder, "parent %s\n", merge_head);
             fprintf (builder, "author %s\n", author);
             fprintf (builder, "committer %s\n", committer);
-            fprintf (builder, "\n%s", edited ? edited : picked.message);
-            if (edited) {
-                size_t len = strlen (edited);
-                if (!len || edited[len - 1] != '\n') fprintf (builder, "\n");
-            }
+            const char *words = edited ? edited : picked.message;
+            size_t len = strlen (words);
+            fprintf (builder, "\n%s%s", words, len && words[len - 1] == '\n' ? "" : "\n");
             fclose (builder);
             free (edited);
             char written[41];
@@ -31977,7 +31985,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             }
             int commands = n_todo;
             if (rebase_merges) {
-                commands = git_rebase_merges_script (ctx, orig, onto, plan.fork,
+                commands = git_rebase_merges_script (ctx, orig, onto, plan.upstream, plan.fork,
                                                      cousins, update_refs,
                                                      head_name,
                                                      (const char (*)[41]) over, n_over, out);
@@ -32133,6 +32141,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         git_rebase_write (ctx, "interactive", "");
         if (quiet) git_rebase_write (ctx, "quiet", "t\n");
         if (want.verbose) git_rebase_write (ctx, "verbose", "\n");
+        git_rebase_strategy_write (ctx, favor, n_favor);
+        git_rebase_strategy_read (ctx);
         if (want.empty != 2)
             git_rebase_write (ctx, want.empty == 1 ? "keep_redundant_commits"
                                                    : "drop_redundant_commits", "\n");
@@ -32633,6 +32643,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
 {
     git_rebase_waits = 0;
     int status = git_rebase_run (ctx, args);
+    git_strategy_usual ();
     /* One that ended before it began gives back what it put away. */
     if (git_rebase_waits) {
         git_rebase_clear (ctx);

@@ -204,7 +204,7 @@ git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]
                  [--[no-]autostash] [--empty=(drop | keep | stop)]
                  [--[no-]keep-empty] [--stat | -n | -v] [-x <command>]
-                 [--root | <upstream>] [<branch>] | --continue | --abort
+                 [-X <option>] [--root | <upstream>] [<branch>] | --continue | --abort
                  | --skip | --quit | --edit-todo | --show-current-patch
 git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  [--lock [--reason <text>]] [--orphan] [(-b | -B) <branch>]
@@ -1505,9 +1505,9 @@ the same. `--onto` names another place to go to, also as `A...B` for where two
 branches parted, `--keep-base` stays where the branch began, and `--root`
 replays all of it. `--autostash` puts changes away first and brings them back
 at the end; if they do not fit any more they stay in the list of stashes.
-`-X`, `--apply`, `--signoff`, `--autosquash` and the options for dates end with
-a message, and so does `--rebase-merges` together with `--onto`, `--keep-base`
-or `--root`.
+`-X` hands an option to the merges, also to those after `--continue`.
+`--apply`, `--signoff`, `--autosquash` and the options for dates end with
+a message, and so does `--rebase-merges` together with `--root`.
 
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
