@@ -1083,8 +1083,9 @@ bgit_config_blank (const char *text)
 
 /* A setting of SECTION stood before the piece AT and is gone. If it was the last
    thing under its heading, that goes too, with the empty lines behind it; but
-   one that a comment stands before stays. NAME is room to work in. */
-static void
+   one that a comment stands before stays. NAME is room to work in. Returns where
+   something was taken out, or the greatest number there is. */
+static size_t
 bgit_config_tidy (struct bgit_config_pieces *file, size_t at, bgit_buf *name, const char *section)
 {
     size_t from = at, to = at, heading = at;
@@ -1097,12 +1098,12 @@ bgit_config_tidy (struct bgit_config_pieces *file, size_t at, bgit_buf *name, co
               : strcmp (name->data, section) || !bgit_config_blank (rest) ? 0 : 2;
         if (own == 2) heading = from - 1;
     }
-    if (heading == at) return;
+    if (heading == at) return SIZE_MAX;
     size_t before = heading;
     while (before > 0 && bgit_config_blank (file->all[before - 1].text)) before--;
     if (before > 0) {
         const char *text = file->all[before - 1].text;
-        if (strchr ("#;", text[strspn (text, " \t\r\n")])) return;
+        if (strchr ("#;", text[strspn (text, " \t\r\n")])) return SIZE_MAX;
     }
     for (own = 1; own && to < file->n; to += own != 0) {
         const char *text = file->all[to].text;
@@ -1110,8 +1111,9 @@ bgit_config_tidy (struct bgit_config_pieces *file, size_t at, bgit_buf *name, co
         if (rest && strcmp (name->data, section)) break;
         own = bgit_config_blank (rest ? rest : text);
     }
-    if (to < file->n && !bgit_config_heading_of (file->all[to].text, name)) return;
+    if (to < file->n && !bgit_config_heading_of (file->all[to].text, name)) return SIZE_MAX;
     while (to > heading) bgit_config_piece_drop (file, --to);
+    return heading;
 }
 
 /* Change the pieces of a file as CHANGE says. Returns a status of
@@ -1156,7 +1158,14 @@ bgit_config_change_pieces (struct bgit_config_pieces *file, const struct bgit_co
             if (!removing && *made && i == (how == BGIT_CONFIG_LIST ? 0 : n - 1) &&
                 bgit_config_piece_put (file, fitting[i], made, strlen (made), 0) < 0) goto out;
         }
-        for (size_t i = n; removing && i-- > 0; ) bgit_config_tidy (file, fitting[i] - i, &heading, wanted);
+        /* Where a heading went with all that was under it, nothing is left to do. */
+        size_t gone = SIZE_MAX;
+        for (size_t i = n; removing && i-- > 0; ) {
+            size_t at = fitting[i] - i;
+            if (at > gone) continue;
+            size_t now = bgit_config_tidy (file, at, &heading, wanted);
+            if (now < gone) gone = now;
+        }
     } else if (*made) {
         if (!headed) {
             size_t size = 2 * section + 8;
