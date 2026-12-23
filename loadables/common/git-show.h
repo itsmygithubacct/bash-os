@@ -79,6 +79,7 @@ git_log_run_option (struct git_log_run *run, const char *w, const char *next, in
     /* Each parent is to be seen, so none is walked past for another. */
     else if (!strcmp (w, "-m")) {
         run->diff.merges = GIT_MERGES_EACH;
+        run->diff.merges_patch = 0;
         run->history.full = 1;
     }
     else if (!strcmp (w, "-q")) run->diff.no_patch = 1;
@@ -180,6 +181,17 @@ git_log_run_begin (struct git_log_run *run, int merges)
     if (!diff->merges) diff->merges = merges;
     int bad = git_pickaxe_settle (&run->filter, diff);
     if (bad) return bad;
+    /* With -L these say something else, see git_lines_left_out. */
+    if (history->n_line_words) {
+        if (diff->pickaxe || diff->filter || diff->filter_all) {
+            struct git_diff_format *kept = xmalloc (sizeof *kept);
+            *kept = *diff;
+            history->line_filter = kept;
+        }
+        diff->filter_all = 0;
+        diff->pickaxe = NULL;
+        diff->filter = 0;
+    }
     int leaves_out = diff->filter && !diff->filter_named && !diff->filter_all;
     diff->looks = diff->pickaxe || (diff->filter && !leaves_out) || diff->filter_all ||
                   run->follow ||
@@ -191,7 +203,7 @@ git_log_run_begin (struct git_log_run *run, int merges)
     if (leaves_out && !diff->looks && !diff->merges_patch && !git_diff_wanted (diff) &&
         !history->one_by_one) {
         if (diff->merges_only) run->merges_alone = 1;
-        else history->limit = 0;
+        else history->nothing = 1;
     }
     if ((diff->merges_patch || diff->merges_only) && !git_diff_wanted (diff) &&
         !diff->no_patch) {
