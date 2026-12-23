@@ -907,14 +907,24 @@ typedef off64_t tar_cookie_off;
 typedef off_t tar_cookie_off;
 #endif
 #include "tar-volume.h"
-struct tar_source { int fd; tar_cookie_off pos; };
+/* Reads never go past the end of a record, as what follows the archive in the
+   pipe may be for another program. */
+struct tar_source { int fd; tar_cookie_off pos; size_t record; };
 static ssize_t tar_source_read(void *cookie, char *buf, size_t n)
 {
     struct tar_source *s = cookie;
     ssize_t got;
+    size_t left = s->record - (size_t) (s->pos % (tar_cookie_off) s->record);
+    if (n > left) n = left;
     while ((got = read(s->fd, buf, n)) < 0 && errno == EINTR) QUIT;
     if (got > 0) s->pos += got;
     return got;
+}
+/* The last record is read to its end, else who writes it may get SIGPIPE. */
+static void tar_source_finish(struct tar_source *s)
+{
+    char rest[4096];
+    while (s->pos % (tar_cookie_off) s->record && !bos_program_is_dead() && tar_source_read(s, rest, sizeof rest) > 0) ;
 }
 static int tar_source_seek(void *cookie, tar_cookie_off *off, int whence)
 {
@@ -2455,7 +2465,7 @@ static int tar_run(WORD_LIST *list)
         payload = counter = wrapped;
         look.seek_fd = metered.jumps ? metered.fd : 0;
     }
-    struct tar_source source = { fileno(stream), 0 };
+    struct tar_source source = { fileno(stream), 0, record };
     if (!writing && !meter.on && !volume.on && !zip && !compress_program && lseek(source.fd, 0, SEEK_CUR) < 0) {
         cookie_io_functions_t io = { .read = tar_source_read, .seek = tar_source_seek };
         FILE *wrapped = fopencookie(&source, "rb", io);
@@ -2633,6 +2643,10 @@ static int tar_run(WORD_LIST *list)
         read_options.stream = zip || compress_program;
         read_options.quiet_end = child > 0;
         int read_failed = bashos_pax_read(payload, &read_options);
+        if (!volume.on && !zip && !compress_program && lseek(source.fd, 0, SEEK_CUR) < 0 && errno == ESPIPE) {
+            if (meter.on) source.pos = metered.pos;
+            tar_source_finish(&source);
+        }
         /* A name ending in .lz, .lzo, .Z or .taZ that is not a tar is given
            to that program's -d after the "not a tar archive" line, as GNU
            tar does. A ustar file keeps that name and is listed as it is.

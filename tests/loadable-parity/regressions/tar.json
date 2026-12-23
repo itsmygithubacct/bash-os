@@ -2059,6 +2059,20 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nseq 30000 > log; echo b > b\ntar -cf a.tar log b\ntar -czf a.tgz log\nmkfifo end\nexec 4<> end 5> end 4>&-\nrm end\ntrap '' PIPE\nfor args in '-cf - log' '-czf - log' '-cvf - log' '-xOf a.tar' '-xOf a.tar b' '-xzOf a.tgz'; do\n  echo \"## $args\"\n  tar $args 2>&1 >&5 && echo 0 || echo $?\ndone\nrm a.tar a.tgz"
+    },
+    {
+      "id": "last_record_read",
+      "kind": "parity",
+      "purpose": "An archive from a pipe is read to the end of its last record, so that the program that writes it does not get SIGPIPE; what follows stays in the pipe. The record is 20 blocks, or what -b says.",
+      "requires": [
+        "tar",
+        "head",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\necho a > f\ntar -cf a.tar f\nfor more in 0 5000 60000; do\n  for args in '-tvf -' '-xOf -' '-tf - f' '-tf - --occurrence=1 f' '-tf - -i' '-tf - -b1' '-tf - -b3' '-tf - -b40' '-tf - --totals' '-df -'; do\n    echo \"## $more $args\"\n    { cat a.tar; head -c $more /dev/zero; } | { tar $args > /dev/null 2>&1 && echo 0 || echo $?; wc -c; }\n  done\ndone"
     }
   ]
 }
