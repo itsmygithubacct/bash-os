@@ -1,540 +1,943 @@
 /* SPDX-License-Identifier: MIT */
-/* fsck.c — minimal ext2/ext4 superblock verifier (fsck.ext2/ext4).
- *
- *   fsck [-v] [-n] [-p] [-y] IMAGE
- *
- *   -v   verbose (print summary of decoded superblock fields)
- *   -n   no-changes — never modify IMAGE even when a repair is
- *        otherwise safe (default behavior if no repair flag is given)
- *   -p   "preen" — auto-repair safe issues without prompting
- *   -f   force check even if filesystem is marked clean (accepted; v1
- *        always performs all checks)
- *   -y   assume "yes" answers; equivalent to -p for the v1 repair
- *        surface
- *
- * v1 scope (paired with mkfs v1 which writes ext2-layout images
- * for both mkfs.ext2 and mkfs.ext4 wrappers):
- *   - Parses the ext2/3/4 superblock at byte offset 1024.
- *   - Verifies magic 0xEF53.
- *   - Sanity-checks block size, blocks-per-group, inodes-per-group,
- *     inode size, total blocks/inodes, first-data-block, group count
- *     consistency, and errors-behavior fields.
- *   - Reports the detected variant (ext2 / ext3 / ext4) by inspecting
- *     s_feature_compat / s_feature_incompat / s_feature_ro_compat.
- *
- * v1 repair pass (`-p` / `-y`):
- *   - If the superblock has the EXT2_ERROR_FS (0x0002) bit set in
- *     s_state AND no other sanity check failed, clear the bit and
- *     set EXT2_VALID_FS (0x0001), then write the superblock back to
- *     IMAGE. This is the minimal repair needed to "clean" a fs that
- *     was marked dirty by the kernel after an unclean shutdown but
- *     whose structural fields are otherwise sane. Anything beyond
- *     "dirty bit, no structural damage" is still treated as
- *     uncorrected (FSCK_ERR_FS).
- *
- * v1 does NOT do:
- *   - inode-table / block-bitmap / inode-bitmap traversal
- *   - directory consistency
- *   - journal replay
- *   - any non-dirty-bit write/repair
- *
- * Exit codes (subset of e2fsprogs `fsck.ext2` codes — see fsck(8)):
- *   0   no errors
- *   4   uncorrected errors detected (or would-be-corrected, since v1
- *       is verify-only and never repairs)
- *   8   operational error (can't open / can't read IMAGE)
- *  16   usage error
- *
- * Source counterparts:
- *   research/refs/e2fsprogs/lib/ext2fs/ext2_fs.h — struct layout
- *   research/refs/busybox/util-linux/fsck_minix.c — exit-code
- *     conventions (minix variant follows the same coding rules)
- *
- * --- LICENSE --- MIT, same boilerplate as file.c / free.c.
- */
+/* fsck.c: starts the checker that belongs to each filesystem, fsck.TYPE,
+   for the devices given or for those in /etc/fstab.
 
+   Written from the manual page and the observed behaviour of util-linux 2.41.
+   This command itself writes to no filesystem.
+
+   --- LICENSE --- MIT, same boilerplate as binhex.c. */
 #include <config.h>
-#if defined (HAVE_UNISTD_H)
-#  include <unistd.h>
-#endif
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <stdint.h>
-#include <sys/stat.h>
-
 #include "loadables.h"
+#include <blkid/blkid.h>
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <mntent.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/wait.h>
+#include "bos-gnu-help.h"
+#include "command-run.h"
+#include "ext-mounted.h"
+#include "run-apart.h"
 
-/* Exit codes (subset of fsck(8) convention). */
-#define FSCK_OK        0
-#define FSCK_ERR_FS    4
-#define FSCK_ERR_OP    8
-#define FSCK_ERR_USE  16
+enum { FK_REPAIRED = 1, FK_LEFT = 4, FK_ERROR = 8, FK_USAGE = 16, FK_CANCELED = 32 };
 
-/* Where the primary superblock lives in an ext2/3/4 image. */
-#define BFK_SB_OFFSET   1024
-#define BFK_SB_SIZE     1024     /* canonical superblock size in bytes */
-
-/* ext2/3/4 superblock magic (little-endian) at offset 56 within the SB. */
-#define BFK_EXT_MAGIC   0xEF53
-
-/* Feature bit flags we need to disambiguate ext2 / ext3 / ext4.
- * Matches linux/include/uapi/linux/ext2_fs.h and e2fsprogs/lib/ext2fs/ext2_fs.h. */
-#define BFK_F_COMPAT_HAS_JOURNAL    0x0004  /* ext3+ */
-#define BFK_F_INCOMPAT_EXTENTS      0x0040  /* ext4 */
-#define BFK_F_INCOMPAT_64BIT        0x0080  /* ext4 */
-#define BFK_F_INCOMPAT_FLEX_BG      0x0200  /* ext4 */
-#define BFK_F_ROCOMPAT_HUGE_FILE    0x0008  /* ext4 */
-
-/* Decoded fields we care about. All numbers are derived from the
- * little-endian on-disk image. Naming mirrors the kernel's
- * ext2_super_block struct (s_<name>). */
-typedef struct {
-    uint32_t s_inodes_count;
-    uint32_t s_blocks_count;
-    uint32_t s_r_blocks_count;
-    uint32_t s_free_blocks_count;
-    uint32_t s_free_inodes_count;
-    uint32_t s_first_data_block;
-    uint32_t s_log_block_size;
-    uint32_t s_log_frag_size;
-    uint32_t s_blocks_per_group;
-    uint32_t s_frags_per_group;
-    uint32_t s_inodes_per_group;
-    uint32_t s_mtime;
-    uint32_t s_wtime;
-    uint16_t s_mnt_count;
-    uint16_t s_max_mnt_count;
-    uint16_t s_magic;
-    uint16_t s_state;
-    uint16_t s_errors;
-    uint16_t s_minor_rev_level;
-    uint32_t s_lastcheck;
-    uint32_t s_checkinterval;
-    uint32_t s_creator_os;
-    uint32_t s_rev_level;
-    uint16_t s_def_resuid;
-    uint16_t s_def_resgid;
-    uint32_t s_first_ino;
-    uint16_t s_inode_size;
-    uint16_t s_block_group_nr;
-    uint32_t s_feature_compat;
-    uint32_t s_feature_incompat;
-    uint32_t s_feature_ro_compat;
-    char     s_volume_name[17];      /* 16 + NUL */
-} bfk_sb;
-
-static uint16_t bfk_u16 (const unsigned char *p) {
-    return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
-}
-static uint32_t bfk_u32 (const unsigned char *p) {
-    return (uint32_t) p[0]
-         | ((uint32_t) p[1] << 8)
-         | ((uint32_t) p[2] << 16)
-         | ((uint32_t) p[3] << 24);
-}
-
-/* Decode a 1024-byte superblock buffer into bfk_sb. Returns 0 on
- * success, -1 if the buffer doesn't carry a usable ext2/3/4 superblock
- * (i.e. magic mismatch). All other field validation is the caller's
- * responsibility. */
-static int
-bfk_decode_sb (const unsigned char *b, bfk_sb *sb)
+struct fk_fs
 {
-    sb->s_inodes_count        = bfk_u32 (b + 0);
-    sb->s_blocks_count        = bfk_u32 (b + 4);
-    sb->s_r_blocks_count      = bfk_u32 (b + 8);
-    sb->s_free_blocks_count   = bfk_u32 (b + 12);
-    sb->s_free_inodes_count   = bfk_u32 (b + 16);
-    sb->s_first_data_block    = bfk_u32 (b + 20);
-    sb->s_log_block_size      = bfk_u32 (b + 24);
-    sb->s_log_frag_size       = bfk_u32 (b + 28);
-    sb->s_blocks_per_group    = bfk_u32 (b + 32);
-    sb->s_frags_per_group     = bfk_u32 (b + 36);
-    sb->s_inodes_per_group    = bfk_u32 (b + 40);
-    sb->s_mtime               = bfk_u32 (b + 44);
-    sb->s_wtime               = bfk_u32 (b + 48);
-    sb->s_mnt_count           = bfk_u16 (b + 52);
-    sb->s_max_mnt_count       = bfk_u16 (b + 54);
-    sb->s_magic               = bfk_u16 (b + 56);
-    sb->s_state               = bfk_u16 (b + 58);
-    sb->s_errors              = bfk_u16 (b + 60);
-    sb->s_minor_rev_level     = bfk_u16 (b + 62);
-    sb->s_lastcheck           = bfk_u32 (b + 64);
-    sb->s_checkinterval       = bfk_u32 (b + 68);
-    sb->s_creator_os          = bfk_u32 (b + 72);
-    sb->s_rev_level           = bfk_u32 (b + 76);
-    sb->s_def_resuid          = bfk_u16 (b + 80);
-    sb->s_def_resgid          = bfk_u16 (b + 82);
-    sb->s_first_ino           = bfk_u32 (b + 84);
-    sb->s_inode_size          = bfk_u16 (b + 88);
-    sb->s_block_group_nr      = bfk_u16 (b + 90);
-    sb->s_feature_compat      = bfk_u32 (b + 92);
-    sb->s_feature_incompat    = bfk_u32 (b + 96);
-    sb->s_feature_ro_compat   = bfk_u32 (b + 100);
-    memcpy (sb->s_volume_name, b + 120, 16);
-    sb->s_volume_name[16] = '\0';
+    char *source, *device;              /* as it was written, and what it means */
+    char *target, *type, *options;      /* or NULL */
+    char *disk;                         /* the whole disk it lies on, or NULL */
+    int pass, done;
+};
 
-    if (sb->s_magic != BFK_EXT_MAGIC) return -1;
-    return 0;
+struct fk_run
+{
+    struct fk_run *next;
+    struct fk_fs *fs;
+    pid_t pid;                          /* 0: only shown */
+    char *type;
+    struct timeval start;
+    int lock, progress;
+};
+
+static struct fk_fs *fk_table;
+static size_t fk_ntable;
+static struct fk_run *fk_runs;
+static int fk_running, fk_all, fk_mounted, fk_show, fk_parallel, fk_no_root, fk_serial, fk_no_title, fk_verbose, fk_lock, fk_stats, fk_most;
+static int fk_stats_fd, fk_progress, fk_progress_fd, fk_progress_on;
+static FILE *fk_stats_file;
+static char *fk_types;
+static char **fk_passed;
+static size_t fk_npassed;
+static volatile sig_atomic_t fk_cancel;
+
+static _Noreturn void
+fk_exit (int status)
+{
+    if (fflush (stdout) || ferror (stdout))
+        status |= FK_ERROR;
+    fflush (stderr);
+    _exit (status);
 }
 
-/* Classify the on-disk variant from feature flags. The returned string
- * is a const literal; callers must not free it. */
-static const char *
-bfk_classify (const bfk_sb *sb)
+static void __attribute__ ((format (printf, 1, 2)))
+fk_warn (const char *format, ...)
 {
-    if (sb->s_feature_incompat & (BFK_F_INCOMPAT_EXTENTS
-                                | BFK_F_INCOMPAT_64BIT
-                                | BFK_F_INCOMPAT_FLEX_BG))
-        return "ext4";
-    if (sb->s_feature_ro_compat & BFK_F_ROCOMPAT_HUGE_FILE)
-        return "ext4";
-    if (sb->s_feature_compat & BFK_F_COMPAT_HAS_JOURNAL)
-        return "ext3";
-    return "ext2";
-}
+    va_list args;
 
-/* Run a sequence of sanity checks. Each failure is appended to errbuf
- * (separated by "; "). Returns the number of failures detected. */
-static int
-bfk_sanity (const bfk_sb *sb, char *errbuf, size_t errsz)
-{
-    int errs = 0;
-    size_t pos = 0;
-    errbuf[0] = '\0';
-
-#define BFK_FAIL(fmt, ...) do {                                       \
-        if (pos < errsz) {                                            \
-            int _n = snprintf (errbuf + pos, errsz - pos,             \
-                               "%s" fmt,                              \
-                               (errs ? "; " : ""), ##__VA_ARGS__);    \
-            if (_n > 0) pos += (size_t) _n;                           \
-        }                                                             \
-        errs++;                                                       \
-    } while (0)
-
-    /* Block size: 1024 << s_log_block_size, with 0..6 the legal range
-     * (1024..65536 bytes). e2fsprogs rejects anything >65536. */
-    if (sb->s_log_block_size > 6)
-        BFK_FAIL ("s_log_block_size=%u out of range (max 6)",
-                  (unsigned) sb->s_log_block_size);
-
-    if (sb->s_blocks_count == 0)
-        BFK_FAIL ("s_blocks_count=0");
-
-    if (sb->s_inodes_count == 0)
-        BFK_FAIL ("s_inodes_count=0");
-
-    if (sb->s_blocks_per_group == 0)
-        BFK_FAIL ("s_blocks_per_group=0");
-
-    if (sb->s_inodes_per_group == 0)
-        BFK_FAIL ("s_inodes_per_group=0");
-
-    /* s_first_data_block: 1 for 1024-byte blocks, 0 otherwise. */
-    {
-        uint32_t expected = (sb->s_log_block_size == 0) ? 1u : 0u;
-        if (sb->s_first_data_block != expected)
-            BFK_FAIL ("s_first_data_block=%u (expected %u for block size %u)",
-                      (unsigned) sb->s_first_data_block,
-                      (unsigned) expected,
-                      (unsigned) (1024u << sb->s_log_block_size));
-    }
-
-    /* Free counts must not exceed totals. */
-    if (sb->s_free_blocks_count > sb->s_blocks_count)
-        BFK_FAIL ("s_free_blocks_count(%u) > s_blocks_count(%u)",
-                  (unsigned) sb->s_free_blocks_count,
-                  (unsigned) sb->s_blocks_count);
-    if (sb->s_free_inodes_count > sb->s_inodes_count)
-        BFK_FAIL ("s_free_inodes_count(%u) > s_inodes_count(%u)",
-                  (unsigned) sb->s_free_inodes_count,
-                  (unsigned) sb->s_inodes_count);
-    if (sb->s_r_blocks_count > sb->s_blocks_count)
-        BFK_FAIL ("s_r_blocks_count(%u) > s_blocks_count(%u)",
-                  (unsigned) sb->s_r_blocks_count,
-                  (unsigned) sb->s_blocks_count);
-
-    /* Inode size:
-     *   rev 0 (s_rev_level == 0):       fixed at 128, s_inode_size field
-     *                                   unused (may be 0 on disk).
-     *   rev 1+ ("dynamic"):             128..block_size, must be a power
-     *                                   of two.
-     */
-    if (sb->s_rev_level >= 1) {
-        uint32_t bsz = 1024u << sb->s_log_block_size;
-        if (sb->s_inode_size < 128 || sb->s_inode_size > bsz)
-            BFK_FAIL ("s_inode_size=%u out of range [128,%u]",
-                      (unsigned) sb->s_inode_size, (unsigned) bsz);
-        else if ((sb->s_inode_size & (sb->s_inode_size - 1)) != 0)
-            BFK_FAIL ("s_inode_size=%u not a power of two",
-                      (unsigned) sb->s_inode_size);
-    }
-
-    /* Filesystem-state field — bit 0x0001 = clean, 0x0002 = errors.
-     * Note: the ERRORS bit is intentionally NOT counted as a sanity
-     * failure here. It signals "fs was marked dirty by the kernel"
-     * (e.g. after an unclean shutdown), which the repair pass below
-     * can clear when structural sanity is otherwise OK. Treating it
-     * as fatal here would prevent that repair. The all-zero legacy
-     * value is also allowed (older mkfs.ext2 leaves it 0 until first
-     * mount). The main builtin inspects sb->s_state directly to drive
-     * the repair branch. */
-
-    /* s_errors: 1=continue, 2=remount-ro, 3=panic, 0=unset. Any other
-     * value is suspicious. */
-    if (sb->s_errors > 3)
-        BFK_FAIL ("s_errors=%u (unknown behavior)",
-                  (unsigned) sb->s_errors);
-
-#undef BFK_FAIL
-    return errs;
+    fflush (stdout);
+    fputs ("fsck: ", stderr);
+    va_start (args, format);
+    vfprintf (stderr, format, args);
+    va_end (args);
+    putc ('\n', stderr);
 }
 
 static void
-bfk_print_summary (const char *path, const bfk_sb *sb)
+fk_canceled (int sig)
 {
-    const char *fst = bfk_classify (sb);
-    uint32_t bsz = (sb->s_log_block_size <= 6)
-                 ? (1024u << sb->s_log_block_size)
-                 : 0u;
-    /* groups = ceil (blocks / blocks_per_group). Guard divide-by-zero;
-     * the sanity pass already flagged it. */
-    uint32_t groups = 0;
-    if (sb->s_blocks_per_group)
-        groups = (sb->s_blocks_count + sb->s_blocks_per_group - 1)
-               / sb->s_blocks_per_group;
+    (void) sig;
+    fk_cancel = 1;
+}
 
-    fprintf (stderr, "%s: variant=%s block_size=%u blocks=%u inodes=%u"
-                     " groups=%u state=0x%04x rev=%u label=\"%s\"\n",
-             path, fst,
-             (unsigned) bsz,
-             (unsigned) sb->s_blocks_count,
-             (unsigned) sb->s_inodes_count,
-             (unsigned) groups,
-             (unsigned) sb->s_state,
-             (unsigned) sb->s_rev_level,
-             sb->s_volume_name);
+/* ---- filesystems ---- */
+
+/* Is WORD one of LIST, which has commas between its words? */
+static int
+fk_among (const char *list, const char *word)
+{
+    size_t n = strlen (word);
+
+    while (list && *list)
+    {
+        size_t have = strcspn (list, ",");
+
+        if (have == n && strncmp (list, word, n) == 0)
+            return 1;
+        list += have + (list[have] == ',');
+    }
+    return 0;
+}
+
+static int
+fk_is_tag (const char *text)
+{
+    static const char *const names[] = { "LABEL=", "UUID=", "PARTLABEL=", "PARTUUID=" };
+
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (strncmp (text, names[i], strlen (names[i])) == 0)
+            return 1;
+    return 0;
+}
+
+/* The device that TEXT stands for, a path or LABEL=... NULL: there is no such label. */
+static char *
+fk_resolve (const char *text)
+{
+    char *found;
+
+    if (fk_is_tag (text))
+        return blkid_get_devname (NULL, text, NULL);
+    found = realpath (text, NULL);
+    if (found == NULL)
+    {
+        found = savestring (text);
+        for (size_t n = strlen (found); n > 1 && found[n - 1] == '/'; n--)
+            found[n - 1] = '\0';
+    }
+    return found;
+}
+
+/* The whole disk below a block device: its name in /sys/block. */
+static char *
+fk_disk_of (const char *device)
+{
+    struct stat st;
+    char link[64], *path, *slash, *part;
+
+    if (stat (device, &st) < 0 || !S_ISBLK (st.st_mode))
+        return NULL;
+    snprintf (link, sizeof link, "/sys/dev/block/%u:%u", major (st.st_rdev), minor (st.st_rdev));
+    path = realpath (link, NULL);
+    if (path == NULL)
+        return NULL;
+    part = xmalloc (strlen (path) + 11);
+    sprintf (part, "%s/partition", path);
+    if (access (part, F_OK) == 0 && (slash = strrchr (path, '/')) != NULL)
+        *slash = '\0';
+    free (part);
+    slash = strrchr (path, '/');
+    part = savestring (slash ? slash + 1 : path);
+    free (path);
+    /* What is put together from other devices may share a disk with anything. */
+    if (strncmp (part, "dm-", 3) == 0 || strncmp (part, "md", 2) == 0 || strncmp (part, "loop", 4) == 0)
+    {
+        free (part);
+        return NULL;
+    }
+    return part;
+}
+
+static void
+fk_complete (struct fk_fs *fs)
+{
+    if (fs->type == NULL || strcmp (fs->type, "auto") == 0)
+    {
+        free (fs->type);
+        fs->type = blkid_get_tag_value (NULL, "TYPE", fs->device ? fs->device : fs->source);
+    }
+}
+
+static struct fk_fs *
+fk_add (struct fk_fs **list, size_t *n, const char *source)
+{
+    struct fk_fs *fs;
+
+    *list = xrealloc (*list, (*n + 1) * sizeof **list);
+    fs = *list + (*n)++;
+    memset (fs, 0, sizeof *fs);
+    fs->source = savestring (source);
+    return fs;
+}
+
+/* The words of /etc/fstab have \040 and the like for blanks. */
+static char *
+fk_word (char **at)
+{
+    char *from = *at + strspn (*at, " \t"), *to = from, *start = from;
+
+    if (*from == '\0')
+        return NULL;
+    while (*from && *from != ' ' && *from != '\t')
+        if (from[0] == '\\' && from[1] >= '0' && from[1] <= '3' && from[2] >= '0' && from[2] <= '7' && from[3] >= '0' && from[3] <= '7')
+        {
+            *to++ = (char) ((from[1] - '0') * 64 + (from[2] - '0') * 8 + from[3] - '0');
+            from += 4;
+        }
+        else
+            *to++ = *from++;
+    *at = from + (*from != '\0');
+    *to = '\0';
+    return start;
+}
+
+static void
+fk_read_table (void)
+{
+    const char *name = getenv ("FSTAB_FILE");
+    FILE *file;
+    char *line = NULL;
+    size_t room = 0;
+    int number = 0;
+
+    if (name == NULL || *name == '\0')
+        name = getenv ("LIBMOUNT_FSTAB");
+    if (name == NULL || *name == '\0')
+        name = "/etc/fstab";
+    file = fopen (name, "re");
+    if (file == NULL)
+        return;
+    while (getline (&line, &room, file) >= 0)
+    {
+        char *at = line, *words[6];
+        struct fk_fs *fs;
+        int n = 0;
+
+        number++;
+        line[strcspn (line, "\n")] = '\0';
+        at += strspn (at, " \t");
+        if (*at == '\0' || *at == '#')
+            continue;
+        while (n < 6 && (words[n] = fk_word (&at)) != NULL)
+            n++;
+        if (n < 3)
+        {
+            fk_warn ("%s: parse error at line %d -- ignored", name, number);
+            continue;
+        }
+        fs = fk_add (&fk_table, &fk_ntable, words[0]);
+        fs->target = savestring (words[1]);
+        fs->type = savestring (words[2]);
+        fs->options = savestring (n > 3 ? words[3] : "");
+        fs->pass = n > 5 ? atoi (words[5]) : 0;
+    }
+    free (line);
+    fclose (file);
+}
+
+/* The line of the table for a device or a mount point. */
+static struct fk_fs *
+fk_find (const char *path)
+{
+    for (size_t i = 0; i < fk_ntable; i++)
+    {
+        struct fk_fs *fs = fk_table + i;
+
+        if (strcmp (fs->source, path) == 0 || strcmp (fs->target, path) == 0)
+            return fs;
+        if (fs->device == NULL && (fs->source[0] == '/' || fk_is_tag (fs->source)))
+            fs->device = fk_resolve (fs->source);
+        if (fs->device && strcmp (fs->device, path) == 0)
+            return fs;
+    }
+    return NULL;
+}
+
+/* ---- which are wanted ---- */
+
+/* -t: types and opts=..., all of them with "no" or "!" before them or none. */
+static int
+fk_type_no (const char *word)
+{
+    return strncmp (word, "no", 2) == 0 ? 2 : word[0] == '!' ? 1 : 0;
+}
+
+static void
+fk_check_types (void)
+{
+    int plain = 0, no = 0;
+
+    for (const char *at = fk_types; at && *at; at += strcspn (at, ","), at += *at == ',')
+        if ((strncmp (at, "loop", 4) == 0 && (at[4] == ',' || at[4] == '\0')) || strncmp (at + fk_type_no (at), "opts=", 5) == 0)
+            ;
+        else if (fk_type_no (at))
+            no = 1;
+        else
+            plain = 1;
+    if (plain && no)
+    {
+        fk_warn ("Either all or none of the filesystem types passed to -t must be prefixed\nwith 'no' or '!'.");
+        fk_exit (FK_USAGE);
+    }
+}
+
+static int
+fk_type_wanted (const struct fk_fs *fs)
+{
+    int types = 0, found = 0, no = 0;
+
+    if (fk_types == NULL)
+        return 1;
+    for (const char *at = fk_types; *at; at += strcspn (at, ","), at += *at == ',')
+    {
+        size_t n = strcspn (at, ","), skip = (size_t) fk_type_no (at);
+        char *word = xmalloc (n + 1);
+
+        memcpy (word, at, n);
+        word[n] = '\0';
+        if (strcmp (word, "loop") == 0 || strncmp (word + skip, "opts=", 5) == 0)
+        {
+            int has = fk_among (fs->options, strcmp (word, "loop") ? word + skip + 5 : word);
+
+            free (word);
+            if (has == (skip != 0))
+                return 0;
+            continue;
+        }
+        types = 1;
+        no |= skip != 0;
+        found |= fs->type && strcmp (word + skip, fs->type) == 0;
+        free (word);
+    }
+    return !types || found != no;
+}
+
+static char *
+fk_program (const char *type)
+{
+    char *name = xmalloc (strlen (type) + 6);
+
+    sprintf (name, "fsck.%s", type);
+    return name;
+}
+
+/* Where PROGRAM is: a file in PATH, or its own name when the shell has it. */
+static char *
+fk_where (const char *program)
+{
+    char *found = strchr (program, '/') ? NULL : find_user_command (program);
+
+    if (found)
+    {
+        if (strchr (found, '/') && access (found, X_OK) == 0)
+            return found;
+        free (found);
+    }
+    return bos_program_builtin (program) && builtin_address_internal ((char *) program, 0) ? savestring (program) : NULL;
+}
+
+/* Those that are not checked in silence when their checker is missing. */
+static int
+fk_needed (const char *type)
+{
+    return fk_among ("minix,ext2,ext3,ext4,ext4dev,jfs,reiserfs", type);
+}
+
+static int
+fk_is_device (const struct fk_fs *fs)
+{
+    struct stat st;
+
+    return stat (fs->device ? fs->device : fs->source, &st) == 0 && S_ISBLK (st.st_mode);
+}
+
+static int
+fk_in_use (const struct fk_fs *fs)
+{
+    char where[4096];
+
+    return (xm_use (fs->device ? fs->device : fs->source, where, sizeof where) & XM_MOUNTED) != 0;
+}
+
+/* -A: whether the line of the table is to be left out. */
+static int
+fk_left_out (struct fk_fs *fs)
+{
+    static const char without[] = "ignore,iso9660,nfs,nfs4,cifs,smb3,smbfs,ncpfs,afs,ceph,9p,virtiofs,proc,sysfs,sw,swap,tmpfs,ramfs,devpts,devtmpfs,"
+                                  "cgroup,cgroup2,securityfs,debugfs,tracefs,configfs,fusectl,mqueue,hugetlbfs,pstore,bpf,efivarfs,binfmt_misc,autofs,"
+                                  "rootfs,overlay,none";
+    char *program, *found;
+
+    if (fs->pass == 0)
+        return 1;
+    if (fk_among (fs->options, "bind") || fk_among (fs->options, "rbind"))
+    {
+        fk_warn ("%s: skipping bad line in /etc/fstab: bind mount with nonzero fsck pass number", fs->target);
+        return 1;
+    }
+    if (fs->device == NULL)
+        fs->device = fk_resolve (fs->source);
+    if (!fk_is_device (fs))
+    {
+        if (fk_among (fs->options, "nofail"))
+        {
+            if (fk_verbose)
+                printf ("%s: skipping nonexistent device\n", fs->source);
+            return 1;
+        }
+        if (fk_verbose)
+            printf ("%s: nonexistent device (\"nofail\" fstab option may be used to skip this device)\n", fs->source);
+    }
+    fk_complete (fs);
+    if (fs->type == NULL)
+    {
+        if (fk_verbose)
+            printf ("%s: skipping unknown filesystem type\n", fs->source);
+        return 1;
+    }
+    if (!fk_type_wanted (fs) || fk_among (without, fs->type) || strncmp (fs->type, "fuse", 4) == 0)
+        return 1;
+    program = fk_program (fs->type);
+    found = fk_where (program);
+    if (found == NULL && fk_needed (fs->type))
+        fk_warn ("cannot check %s: %s not found", fs->source, program);
+    free (program);
+    free (found);
+    return found == NULL;
+}
+
+/* ---- running the checkers ---- */
+
+/* -l: nobody else that asks for the lock works on the same disk. */
+static int
+fk_take_lock (const struct fk_fs *fs)
+{
+    char path[400], text[4] = "";
+    int fd;
+
+    if (!fk_lock || fk_show || fs->disk == NULL)
+        return -1;
+    snprintf (path, sizeof path, "/sys/block/%s/queue/rotational", fs->disk);
+    fd = open (path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0)
+    {
+        int quick = read (fd, text, 1) == 1 && text[0] == '0';
+
+        close (fd);
+        if (quick)
+            return -1;
+    }
+    if (mkdir ("/run/fsck", 0755) < 0 && errno != EEXIST)
+    {
+        fk_warn ("cannot create directory %s: %s", "/run/fsck", strerror (errno));
+        return -1;
+    }
+    snprintf (path, sizeof path, "/run/fsck/%s.lock", fs->disk);
+    fd = open (path, O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0444);
+    while (fd >= 0 && flock (fd, LOCK_EX) < 0)
+        if (errno != EINTR || fk_cancel)
+        {
+            close (fd);
+            fd = -1;
+        }
+    if (fd < 0)
+        fk_warn ("cannot lock %s: %s", path, strerror (errno));
+    return fd;
+}
+
+/* ALONE: no other one is started in the meantime. */
+static void
+fk_start (struct fk_fs *fs, int alone)
+{
+    const char *type = fs->type, *device = fs->device ? fs->device : fs->source;
+    struct fk_run *run = xmalloc (sizeof *run);
+    char **words = xmalloc ((fk_npassed + 4) * sizeof *words), progress[16], *where;
+    size_t n = 0;
+
+    if (type == NULL)
+        type = fk_types && strncmp (fk_types, "no", 2) && !strpbrk (fk_types, ",=") ? fk_types : "ext2";
+    memset (run, 0, sizeof *run);
+    run->fs = fs;
+    run->type = fk_program (type);
+    run->lock = -1;
+    where = fk_where (run->type);
+    if (where == NULL && !fk_needed (type))
+    {
+        if (alone)
+            fk_warn ("%s not found; ignore %s", run->type, device);
+        free (run->type);
+        free (run);
+        free (words);
+        return;
+    }
+    words[n++] = run->type;
+    for (size_t i = 0; i < fk_npassed; i++)
+        words[n++] = fk_passed[i];
+    if (fk_progress && !fk_progress_on && fk_among ("ext2,ext3,ext4,ext4dev", type))
+    {
+        snprintf (progress, sizeof progress, "-C%d", fk_progress_fd);
+        words[n++] = progress;
+        run->progress = fk_progress_on = 1;
+    }
+    words[n++] = (char *) device;
+    words[n] = NULL;
+    if (fk_verbose || fk_show)
+    {
+        printf ("[%s (%d) -- %s] ", where ? where : run->type, fk_running + 1, fs->target ? fs->target : device);
+        for (size_t i = 0; i < n; i++)
+            printf ("%s ", words[i]);
+        putchar ('\n');
+    }
+    run->lock = fk_take_lock (fs);
+    gettimeofday (&run->start, NULL);
+    fflush (stdout);
+    fflush (stderr);
+    if (!fk_show)
+    {
+        run->pid = fork ();
+        if (run->pid == 0)
+        {
+            extern char **environ;
+
+            signal (SIGINT, SIG_DFL);
+            signal (SIGTERM, SIG_DFL);
+            signal (SIGPIPE, SIG_DFL);
+            bos_run_program (run->type, words, NULL);
+            bos_exec_program (run->type, words, environ, 1);
+            fk_warn ("error %d (%s) while executing %s for %s", errno, strerror (errno), run->type, device);
+            _exit (FK_ERROR);
+        }
+        if (run->pid < 0)
+        {
+            fk_warn ("fork failed: %s", strerror (errno));
+            fk_exit (FK_ERROR);
+        }
+    }
+    free (words);
+    free (where);
+    run->next = fk_runs;
+    fk_runs = run;
+    fk_running++;
+}
+
+static void
+fk_print_stats (const struct fk_run *run, int status, const struct rusage *used)
+{
+    const char *device = run->fs->device ? run->fs->device : run->fs->source;
+    struct timeval now, took;
+
+    gettimeofday (&now, NULL);
+    timersub (&now, &run->start, &took);
+    if (fk_stats_file)
+        fprintf (fk_stats_file, "%s %d %ld %lld.%06ld %lld.%06ld %lld.%06ld\n", device, status, used->ru_maxrss, (long long) took.tv_sec, (long) took.tv_usec,
+                 (long long) used->ru_utime.tv_sec, (long) used->ru_utime.tv_usec, (long long) used->ru_stime.tv_sec, (long) used->ru_stime.tv_usec);
+    else
+        printf ("%s: status %d, rss %ld, real %lld.%06ld, user %lld.%06ld, sys %lld.%06ld\n", device, status, used->ru_maxrss, (long long) took.tv_sec,
+                (long) took.tv_usec, (long long) used->ru_utime.tv_sec, (long) used->ru_utime.tv_usec, (long long) used->ru_stime.tv_sec, (long) used->ru_stime.tv_usec);
+    fflush (fk_stats_file ? fk_stats_file : stdout);
+}
+
+/* Wait for one checker to end; its status. */
+static int
+fk_wait (void)
+{
+    struct rusage used = { 0 };
+    struct fk_run **at, *run;
+    int status = 0, told = 0;
+    pid_t pid = 0;
+
+    if (fk_runs == NULL)
+        return 0;
+    if (!fk_show)
+        for (;;)
+        {
+            if (fk_cancel && !told)
+            {
+                for (run = fk_runs; run; run = run->next)
+                    kill (run->pid, SIGTERM);
+                told = 1;
+            }
+            pid = wait4 (-1, &status, 0, &used);
+            if (pid < 0 && errno == EINTR)
+                continue;
+            if (pid < 0)
+            {
+                fk_warn ("waitpid failed: %s", strerror (errno));
+                fk_exit (FK_ERROR);
+            }
+            for (run = fk_runs; run && run->pid != pid; run = run->next)
+                ;
+            if (run)
+                break;
+        }
+    for (at = &fk_runs; (*at)->pid != pid; at = &(*at)->next)
+        ;
+    run = *at;
+    *at = run->next;
+    fk_running--;
+    if (WIFSIGNALED (status))
+    {
+        if (WTERMSIG (status) == SIGINT)
+            status = FK_LEFT;
+        else
+        {
+            fk_warn ("Warning... %s for device %s exited with signal %d.", run->type, run->fs->device ? run->fs->device : run->fs->source, WTERMSIG (status));
+            status = FK_ERROR;
+        }
+    }
+    else
+        status = WEXITSTATUS (status);
+    if (fk_stats && !fk_show)
+        fk_print_stats (run, status, &used);
+    if (run->lock >= 0)
+        close (run->lock);
+    if (run->progress)
+        fk_progress_on = 0;
+    free (run->type);
+    free (run);
+    return status;
+}
+
+static int
+fk_wait_all (void)
+{
+    int status = 0;
+
+    while (fk_runs)
+        status |= fk_wait ();
+    return status;
+}
+
+/* Does a checker work on the same disk? What disk it is may not be known. */
+static int
+fk_disk_busy (const struct fk_fs *fs)
+{
+    if (getenv ("FSCK_FORCE_ALL_PARALLEL"))
+        return 0;
+    for (const struct fk_run *run = fk_runs; run; run = run->next)
+        if (fs->disk == NULL || run->fs->disk == NULL || strcmp (fs->disk, run->fs->disk) == 0)
+            return 1;
+    return 0;
+}
+
+static int
+fk_check_all (void)
+{
+    int status = 0, last = 0;
+
+    for (size_t i = 0; i < fk_ntable; i++)
+    {
+        struct fk_fs *fs = fk_table + i;
+
+        fs->done = fk_left_out (fs);
+        if (!fs->done)
+            fs->disk = fk_disk_of (fs->device ? fs->device : fs->source);
+        if (!fs->done && fs->pass > last)
+            last = fs->pass;
+    }
+    if (fk_verbose)
+        puts ("Checking all file systems.");
+    /* The root before all others, alone. */
+    if (!fk_parallel)
+        for (size_t i = 0; i < fk_ntable; i++)
+            if (!fk_table[i].done && strcmp (fk_table[i].target, "/") == 0)
+            {
+                if (!fk_no_root && !(fk_mounted && fk_in_use (fk_table + i)))
+                {
+                    fk_start (fk_table + i, 1);
+                    status |= fk_wait_all ();
+                }
+                fk_table[i].done = 1;
+                break;
+            }
+    for (size_t i = 0; i < fk_ntable; i++)
+        if (fk_no_root && strcmp (fk_table[i].target, "/") == 0)
+            fk_table[i].done = 1;
+    for (int pass = 1, next; pass <= last && !fk_cancel; pass = next)
+    {
+        int open = 1;
+
+        next = last + 1;
+        while (open && !fk_cancel)
+        {
+            open = 0;
+            for (size_t i = 0; i < fk_ntable && !fk_cancel; i++)
+            {
+                struct fk_fs *fs = fk_table + i;
+
+                if (fs->done)
+                    continue;
+                if (fs->pass > pass)
+                {
+                    next = fs->pass < next ? fs->pass : next;
+                    continue;
+                }
+                if (fk_mounted && fk_in_use (fs))
+                {
+                    fs->done = 1;
+                    continue;
+                }
+                if (fk_disk_busy (fs) || (fk_running && (fk_serial || (fk_most && fk_running >= fk_most))))
+                {
+                    open = 1;
+                    continue;
+                }
+                fk_start (fs, 1);
+                fs->done = 1;
+            }
+            if (open)
+                status |= fk_wait ();
+        }
+        status |= fk_wait_all ();
+    }
+    return status | fk_wait_all ();
+}
+
+/* ---- options ---- */
+
+/* The number of a descriptor in the rest of a word, or in the next word. */
+static int
+fk_number (const char *rest, char *next, int *number, int *took)
+{
+    const char *text = *rest ? rest : next;
+    char *end;
+    long value;
+
+    *took = 0;
+    if (text == NULL || !isdigit ((unsigned char) *text))
+        return 0;
+    value = strtol (text, &end, 10);
+    if (*end || value > INT_MAX)
+        return 0;
+    *number = (int) value;
+    *took = *rest ? 1 : 2;
+    return 1;
+}
+
+static void
+fk_pass (const char *start, const char *text)
+{
+    char *word = xmalloc (strlen (start) + strlen (text) + 1);
+
+    sprintf (word, "%s%s", start, text);
+    fk_passed = xrealloc (fk_passed, (fk_npassed + 1) * sizeof *fk_passed);
+    fk_passed[fk_npassed++] = word;
+}
+
+static _Noreturn void
+fk_main (int argc, char **argv)
+{
+    struct fk_fs *list = NULL;
+    size_t n = 0;
+    int only_pass = 0, status = 0, took;
+    struct sigaction action = { .sa_handler = fk_canceled };
+    const char *most = getenv ("FSCK_MAX_INST");
+
+    sigaction (SIGINT, &action, NULL);
+    sigaction (SIGTERM, &action, NULL);
+    for (int i = 1; i < argc; i++)
+    {
+        char *word = argv[i], rest[2] = "", *others;
+        size_t have = 0;
+
+        if ((word[0] == '/' && !only_pass) || strchr (word, '='))
+        {
+            char *device = fk_resolve (word);
+
+            if (device == NULL)
+            {
+                fk_warn (geteuid () ? "must be root to scan for matching filesystems: %s" : "couldn't find matching filesystem: %s", word);
+                fk_exit (FK_ERROR);
+            }
+            fk_add (&list, &n, device);
+            free (device);
+            continue;
+        }
+        if (word[0] != '-' || only_pass)
+        {
+            fk_pass ("", word);
+            continue;
+        }
+        if (strcmp (word, "--help") == 0)
+        {
+            if (!bos_gnu_help ("fsck"))
+                builtin_usage ();
+            fk_exit (0);
+        }
+        if (strcmp (word, "--version") == 0)
+        {
+            puts ("fsck from util-linux 2.41.5");
+            fk_exit (0);
+        }
+        others = xmalloc (strlen (word) + 2);
+        for (char *at = word + 1; *at; at++)
+        {
+            if (only_pass)
+            {
+                others[have++] = *at;
+                continue;
+            }
+            switch (*at)
+            {
+            case 'A': fk_all = 1; break;
+            case 'l': fk_lock = 1; break;
+            case 'M': fk_mounted = 1; break;
+            case 'N': fk_show = 1; break;
+            case 'P': fk_parallel = 1; break;
+            case 'R': fk_no_root = 1; break;
+            case 's': fk_serial = 1; break;
+            case 'T': fk_no_title = 1; break;
+            case 'V': fk_verbose = 1; break;
+            case '-': only_pass = 1; break;
+            case 'C':
+                fk_progress = 1;
+                if (fk_number (at + 1, argv[i + 1], &fk_progress_fd, &took))
+                {
+                    i += took == 2;
+                    at = took == 1 ? strchr (at, '\0') - 1 : at;
+                }
+                break;
+            case 'r':
+                fk_stats = 1;
+                if (fk_number (at + 1, argv[i + 1], &fk_stats_fd, &took))
+                {
+                    const char *text = took == 1 ? at + 1 : argv[i + 1];
+
+                    fk_stats_file = fcntl (fk_stats_fd, F_GETFD) < 0 ? NULL : fdopen (fk_stats_fd, "w");
+                    if (fk_stats_file == NULL)
+                    {
+                        fk_warn ("invalid argument of -r: %s: %s", text, strerror (errno));
+                        fk_exit (FK_ERROR);
+                    }
+                    i += took == 2;
+                    at = strchr (at, '\0') - 1;
+                }
+                else if (at[1])
+                {
+                    fk_warn ("invalid argument of -r: '%s'", at + 1);
+                    fk_exit (FK_USAGE);
+                }
+                break;
+            case 't':
+                if (fk_types)
+                {
+                    fk_warn ("option '%s' may be specified only once", "-t");
+                    fk_exit (FK_USAGE);
+                }
+                if (at[1] == '\0' && argv[i + 1] == NULL)
+                {
+                    fk_warn ("option '%s' requires an argument", "-t");
+                    fk_exit (FK_USAGE);
+                }
+                fk_types = at[1] ? at + 1 : argv[++i];
+                at = strchr (word, '\0') - 1;
+                fk_check_types ();
+                break;
+            case '?':
+                if (!bos_gnu_help ("fsck"))
+                    builtin_usage ();
+                fk_exit (0);
+            default:
+                others[have++] = *at;
+            }
+        }
+        others[have] = '\0';
+        rest[0] = '-';
+        if (have)
+            fk_pass (rest, others);
+        free (others);
+    }
+    fk_most = most ? atoi (most) : 0;
+    if (!fk_no_title)
+        puts ("fsck from util-linux 2.41.5");
+    fflush (stdout);
+    fk_read_table ();
+    if (fk_lock && n > 1)
+    {
+        fk_warn ("the -l option can be used with one device only -- ignore");
+        fk_lock = 0;
+    }
+    if (n == 0 || fk_all)
+    {
+        status = fk_check_all ();
+        fk_exit (status | (fk_cancel ? FK_CANCELED : 0));
+    }
+    for (size_t i = 0; i < n && !fk_cancel; i++)
+    {
+        struct fk_fs *fs = fk_find (list[i].source);
+
+        if (fs == NULL)
+            fs = list + i;
+        fk_complete (fs);
+        if (fs->disk == NULL)
+            fs->disk = fk_disk_of (fs->device ? fs->device : fs->source);
+        if (fk_mounted && fk_in_use (fs))
+            continue;
+        fk_start (fs, fk_serial || n == 1);
+        if (fk_serial || (fk_most > 0 && fk_running >= fk_most))
+            status |= fk_wait ();
+    }
+    status |= fk_wait_all ();
+    fk_exit (status | (fk_cancel ? FK_CANCELED : 0));
 }
 
 int
 fsck_builtin (WORD_LIST *list)
 {
-    int verbose = 0;
-    int repair_dirty = 0;     /* -p / -y / -a → clear dirty bit if safe */
-    int no_changes = 0;       /* -n → force verify-only even with -y */
-    /* Parse leading -X flags. -n / -f / -a remain accepted-but-mostly-
-     * no-op for fsck(8) compatibility. -p / -y now enable the v1
-     * dirty-bit repair branch. -n overrides -p/-y (read-only wins).
-     * Unknown flags are a usage error (EX_USAGE). */
-    while (list && list->word->word[0] == '-' && list->word->word[1] != '\0') {
-        const char *w = list->word->word;
-        if (w[0] == '-' && w[1] == '-' && w[2] == '\0') {
-            list = list->next;     /* end-of-options marker */
-            break;
-        }
-        if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) {
-            verbose = 1;
-        } else if (!strcmp (w, "-p") || !strcmp (w, "-y")
-                || !strcmp (w, "-a")) {
-            repair_dirty = 1;
-        } else if (!strcmp (w, "-n")) {
-            no_changes = 1;
-        } else if (!strcmp (w, "-f")) {
-            /* accepted for fsck(8) compat; v1 always checks fully */
-        } else if (!strcmp (w, "--help")) {
+    if (list && list->next == NULL && strcmp (list->word->word, "--help") == 0)
+    {
+        if (!bos_gnu_help ("fsck"))
             builtin_usage ();
-            return FSCK_OK;
-        } else {
-            builtin_error ("unknown flag: %s", w);
-            return FSCK_ERR_USE;
-        }
-        list = list->next;
+        return EXECUTION_SUCCESS;
     }
-    if (no_changes) repair_dirty = 0;
-
-    if (!list) {
-        builtin_error ("missing IMAGE operand");
-        builtin_usage ();
-        return FSCK_ERR_USE;
-    }
-    const char *path = list->word->word;
-    if (list->next) {
-        /* fsck(8) supports multiple devices on the command line; for
-         * the bash-os v1 we only handle one to keep the interface
-         * tight. The wrappers (fsck.ext2.sh / fsck.ext4.sh) only ever
-         * pass a single IMAGE. */
-        builtin_error ("only a single IMAGE is supported in this version");
-        return FSCK_ERR_USE;
-    }
-
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        builtin_error ("open %s: %s", path, strerror (errno));
-        return FSCK_ERR_OP;
-    }
-
-    /* Seek to the primary superblock and read 1024 bytes. */
-    if (lseek (fd, (off_t) BFK_SB_OFFSET, SEEK_SET) != (off_t) BFK_SB_OFFSET) {
-        builtin_error ("seek %s: %s", path, strerror (errno));
-        close (fd);
-        return FSCK_ERR_OP;
-    }
-    unsigned char buf[BFK_SB_SIZE];
-    ssize_t want = (ssize_t) sizeof buf;
-    ssize_t got = 0;
-    while (got < want) {
-        ssize_t n = read (fd, buf + got, (size_t) (want - got));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            builtin_error ("read %s: %s", path, strerror (errno));
-            close (fd);
-            return FSCK_ERR_OP;
-        }
-        if (n == 0) {
-            builtin_error ("%s: short read (image too small for ext2 superblock)", path);
-            close (fd);
-            return FSCK_ERR_FS;
-        }
-        got += n;
-    }
-    close (fd);
-
-    bfk_sb sb;
-    if (bfk_decode_sb (buf, &sb) < 0) {
-        /* No usable superblock — print the actual magic for the
-         * diagnostic and report uncorrected corruption. */
-        unsigned m0 = buf[56], m1 = buf[57];
-        fprintf (stderr,
-                 "%s: BAD: ext2/3/4 superblock magic mismatch"
-                 " (got 0x%02x%02x, expected 0x53ef)\n",
-                 path, m1, m0);
-        return FSCK_ERR_FS;
-    }
-
-    char errbuf[512];
-    int errs = bfk_sanity (&sb, errbuf, sizeof errbuf);
-
-    if (verbose)
-        bfk_print_summary (path, &sb);
-
-    if (errs > 0) {
-        fprintf (stderr,
-                 "%s: BAD: %d superblock sanity check%s failed: %s\n",
-                 path, errs, (errs == 1 ? "" : "s"), errbuf);
-        return FSCK_ERR_FS;
-    }
-
-    /* Sanity is clean. Check the EXT2_ERROR_FS dirty bit and decide
-     * whether to clear it (repair_dirty) or report it (no flag). */
-    int is_dirty = (sb.s_state & 0x0002u) != 0;
-
-    if (is_dirty && repair_dirty) {
-        /* Open IMAGE write-side, seek to s_state offset, write the
-         * cleared+VALID value. Keep the open scope tight. */
-        int wfd = open (path, O_WRONLY | O_CLOEXEC);
-        if (wfd < 0) {
-            builtin_error ("open(%s) for repair: %s", path, strerror (errno));
-            return FSCK_ERR_OP;
-        }
-        if (lseek (wfd, (off_t) (BFK_SB_OFFSET + 58), SEEK_SET)
-                != (off_t) (BFK_SB_OFFSET + 58)) {
-            builtin_error ("seek %s: %s", path, strerror (errno));
-            close (wfd);
-            return FSCK_ERR_OP;
-        }
-        uint16_t old_state = sb.s_state;
-        uint16_t new_state = (old_state & ~0x0002u) | 0x0001u;
-        unsigned char ss_bytes[2] = {
-            (unsigned char) (new_state & 0xff),
-            (unsigned char) ((new_state >> 8) & 0xff)
-        };
-        ssize_t wrote = 0;
-        while (wrote < 2) {
-            ssize_t n = write (wfd, ss_bytes + wrote, (size_t) (2 - wrote));
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                builtin_error ("write %s: %s", path, strerror (errno));
-                close (wfd);
-                return FSCK_ERR_OP;
-            }
-            wrote += n;
-        }
-        if (fsync (wfd) < 0) {
-            /* fsync failure is recoverable from the test's POV (data
-             * still in cache) but worth logging. */
-            builtin_warning ("fsync %s: %s", path, strerror (errno));
-        }
-        close (wfd);
-        printf ("%s: cleared dirty bit (s_state 0x%04x -> 0x%04x), %s, "
-                "%u inodes %u blocks\n",
-                path,
-                (unsigned) old_state, (unsigned) new_state,
-                bfk_classify (&sb),
-                (unsigned) sb.s_inodes_count,
-                (unsigned) sb.s_blocks_count);
-        return FSCK_OK;
-    }
-
-    if (is_dirty) {
-        /* Dirty bit set but no repair flag — operator must opt in.
-         * Diagnostic uses "ERRORS bit set" (matching the e2fsprogs
-         * convention and the historical fsck v0 wording) so
-         * downstream consumers grepping for that phrase are stable. */
-        fprintf (stderr,
-                 "%s: s_state has ERRORS bit set (0x%04x); "
-                 "rerun with -p or -y to clear\n",
-                 path, (unsigned) sb.s_state);
-        return FSCK_ERR_FS;
-    }
-
-    printf ("%s: clean, %s, %u inodes %u blocks\n",
-            path,
-            bfk_classify (&sb),
-            (unsigned) sb.s_inodes_count,
-            (unsigned) sb.s_blocks_count);
-    return FSCK_OK;
+    return bos_run_apart (list, fk_main);
 }
 
 char *fsck_doc[] = {
-    "Verify (and optionally clear the dirty bit on) an ext2/ext3/ext4",
-    "image's primary superblock.",
+    "Check filesystems and repair them. For each one the command fsck.TYPE of its",
+    "type is started, such as fsck.ext4; the options that are not listed here, and",
+    "all words after `--', are given to it.",
     "",
-    "    fsck [-v] [-n] [-p|-y] [-f] IMAGE",
+    "A FILESYSTEM is a device or image file with its path (that begins with `/'),",
+    "a mount point of /etc/fstab, LABEL=... or UUID=... Without any, all of",
+    "/etc/fstab are checked whose last field is not 0, in the order of that field.",
     "",
-    "Reads the superblock at byte offset 1024 and runs ~10 sanity",
-    "checks (magic, block size, free counts <= totals, inode size, etc.).",
+    "  -A         check all of /etc/fstab",
+    "  -R         with -A: not the root filesystem",
+    "  -t LIST    with -A: only these types, with commas between them; with `no'",
+    "             before each: all others. `opts=OPTION' asks for a mount option.",
+    "             Otherwise: the type, when it cannot be found out",
+    "  -N         only show what would be run",
+    "  -V         show what is run",
+    "  -T         no title at the beginning",
+    "  -M         leave out what is mounted",
+    "  -s         one after the other",
+    "  -P         with -A: the root filesystem together with others",
+    "  -C[FD]     tell the progress, for fsck.ext2, fsck.ext3 and fsck.ext4",
+    "  -r[FD]     show status, memory and time of each checker",
+    "  -l         lock the disk against others that use this option",
     "",
-    "Without -p/-y fsck is verify-only: a fs whose s_state has the",
-    "EXT2_ERROR_FS bit set returns rc 4 with `rerun with -p or -y to",
-    "clear` on stderr.",
-    "",
-    "With -p (preen) or -y (assume-yes), if sanity is otherwise clean,",
-    "the EXT2_ERROR_FS bit is cleared and EXT2_VALID_FS is set in the",
-    "superblock, written back to IMAGE, and rc is 0. -n overrides",
-    "-p/-y (read-only wins). Anything beyond the dirty-bit case is",
-    "still treated as uncorrected (rc 4).",
-    "",
-    "Exit codes (subset of fsck(8) convention):",
-    "    0   clean, or dirty bit cleared via -p/-y",
-    "    4   uncorrected errors detected (or dirty without -p/-y)",
-    "    8   I/O / open / read / write failure",
-    "   16   usage error",
-    "",
-    "Pair the mkfs.ext2.sh / mkfs.ext4.sh wrappers (which call",
-    "mkfs) with fsck.ext2.sh / fsck.ext4.sh (which call this).",
-    (char *)NULL
+    "Exit Status:",
+    "The sum of: 0 in order, 1 repaired, 2 restart needed, 4 errors left,",
+    "8 a check failed, 16 wrong use, 32 canceled.",
+    (char *) NULL
 };
 
 struct builtin fsck_struct = {
-    "fsck",
-    fsck_builtin,
-    BUILTIN_ENABLED,
-    fsck_doc,
-    "fsck [-v] [-n] [-p] [-f] [-y] IMAGE",
-    0
+    "fsck", fsck_builtin, BUILTIN_ENABLED, fsck_doc, "fsck [OPTION]... [--] [FS-OPTION]... [FILESYSTEM]...", 0
 };

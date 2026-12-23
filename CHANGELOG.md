@@ -90,6 +90,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `mke2fs`, `mkfs.ext2`, `mkfs.ext3` and `mkfs.ext4`, as in e2fsprogs 1.47: make ext2, ext3 and ext4 filesystems with all their features, also from a directory (`-d`), byte for byte as Debian does. `-S` leaves the data alone.
 - Command `tune2fs`, as in e2fsprogs 1.47: change settings, features, quotas, the journal, the UUID and the checksums of an ext2, ext3 or ext4 filesystem.
 - Commands `e2fsck`, `fsck.ext2`, `fsck.ext3` and `fsck.ext4`, as in e2fsprogs 1.47: check and repair ext2, ext3 and ext4 filesystems. A repair is checked once more before anything is written; when in doubt nothing is changed.
+- `fsck` starts the checker of each filesystem, `fsck.TYPE`, for devices or for `/etc/fstab`, as in util-linux 2.41. The earlier `fsck` looked only at the superblock, and with `-p` or `-y` it marked a filesystem with errors as clean without checking it. An image file needs its whole path now.
 - Command `filefrag`, as in e2fsprogs 1.47: show in how many pieces files lie on the disk.
 - Command `badblocks`, as in e2fsprogs 1.47: look for blocks that cannot be read or written; `-w` prints the right numbers of blocks whose content differs.
 - Command `getent`: look up accounts, groups, hosts, services, protocols, networks, aliases and the other system databases, as on Debian.

@@ -858,6 +858,11 @@
         "-lblkid"
       ]
     },
+    "fsck": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
     "fsck.ext2": {
       "requires": [
         "e2fsck"

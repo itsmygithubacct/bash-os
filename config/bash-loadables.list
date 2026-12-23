@@ -424,7 +424,7 @@ at|at
 batch|batch
 crontab|crontab
 payload|payload
-fsck|fsck
+fsck|fsck [OPTION]... [--] [FS-OPTION]... [FILESYSTEM]...
 mkfs|mkfs IMAGE [-L LABEL] [-b BLOCKSIZE] [-m PCT] [-F] [-n]
 lpr|lpr {submit FILE|- | list [-l] | cancel ID}
 opt|opt

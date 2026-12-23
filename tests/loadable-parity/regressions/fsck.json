@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "loadable": "fsck",
+  "reference": "The same script runs with the fsck of the package util-linux 2.41 of Debian 13.",
+  "coverage": [
+    "The table of filesystems, devices, types, options for the checker, statuses. The checkers are scripts of the case."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Locks, whole disks and mounted filesystems need privileges and devices.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "table",
+      "kind": "parity",
+      "purpose": "All of /etc/fstab: order, types, options, what is left out.",
+      "requires": [
+        "fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; W=$PWD; mkdir -p bin; PATH=$W/bin:$PATH\nfor t in ext4 ext2 vfat good left slow; do printf '#!/bin/sh\\necho \"[%s] $#: $*\"\\n' $t > bin/fsck.$t; done\necho 'exit 1' >> bin/fsck.vfat; echo 'exit 4' >> bin/fsck.left; printf 'echo late\\nexit 2\\n' >> bin/fsck.slow; chmod 755 bin/*\n: > one; : > two; : > three\nprintf '%s\\n' '# a comment' \"$W/one / ext4 defaults 0 1\" \"$W/two /srv/b vfat ro,noatime 0 3\" \"$W/three /srv/a ext4 rw 0 2\" \"$W/none /srv/e ext4 nofail 0 2\" \"$W/two /srv/no ext4 rw 0 0\" 'none /srv/t tmpfs rw 0 2' \"$W/two /srv/un auto rw 0 2\" \"$W/one /srv/bind none bind 0 2\" bad \"$W/three /srv/with\\\\040blank good rw 0 4\" > table\nexport FSTAB_FILE=$W/table\nrun () { echo \"## $*\" | sed \"s,$W,.,g\"; fsck \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; sed \"s,$W,.,g\" .o; sed \"s,$W,.,g; s/^/2: /\" .e; echo \"status $r\"; }\nrun; run -A; run -TV; run -TA; run -TAN; run -TARN; run -TAPN; run -TAsN; run -TAN -t ext4; run -TAN -t noext4; run -TAN -t opts=ro; run -TAN -t noopts=ro; run -TAN -t vfat,opts=ro; run -TAN -t ext4,noopts=ro; run -TAN -t ext4,vfat; run -TAN -t '!vfat'; run -TA -C; run -TA -- -b 5; run -TA one\nFSTAB_FILE=$W/nothing; run -TA; run -A; run -AV\nrm -rf bin; rm -f one two three table .o .e"
+    },
+    {
+      "id": "devices",
+      "kind": "parity",
+      "purpose": "Devices, mount points, images, types and the options for the checker.",
+      "requires": [
+        "fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; W=$PWD; mkdir -p bin; PATH=$W/bin:$PATH\nfor t in ext4 ext2 vfat good left slow; do printf '#!/bin/sh\\necho \"[%s] $#: $*\"\\n' $t > bin/fsck.$t; done\necho 'exit 1' >> bin/fsck.vfat; echo 'exit 4' >> bin/fsck.left; printf 'echo late\\nexit 2\\n' >> bin/fsck.slow; chmod 755 bin/*\n: > one; : > two; : > three\nprintf '%s\\n' '# a comment' \"$W/one / ext4 defaults 0 1\" \"$W/two /srv/b vfat ro,noatime 0 3\" \"$W/three /srv/a ext4 rw 0 2\" \"$W/none /srv/e ext4 nofail 0 2\" \"$W/two /srv/no ext4 rw 0 0\" 'none /srv/t tmpfs rw 0 2' \"$W/two /srv/un auto rw 0 2\" \"$W/one /srv/bind none bind 0 2\" bad \"$W/three /srv/with\\\\040blank good rw 0 4\" > table\nexport FSTAB_FILE=$W/table\nrun () { echo \"## $*\" | sed \"s,$W,.,g\"; fsck \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; sed \"s,$W,.,g\" .o; sed \"s,$W,.,g; s/^/2: /\" .e; echo \"status $r\"; }\none=$W/one two=$W/two; run $one; run -T $one; run -TV $one -f -- -y; run -TN $W/three \"$W/two\"; run -TN /srv/b /srv/a; run -TN '/srv/with blank'; run -TN /srv/b/; run -TMN $one; run -T -fn $one; run -Tfn $one; run -T -at ext4 $one; run -TN $one -- $two; run -TN $one -E a=b\nfor c in '-C' '-C0' '-C 1' '-C5' '-C x' '-Cx' '-C5x'; do run -TN $c $one; done\nFSTAB_FILE=$W/nothing; run -TN $one; run -T -t good $one; run -T -t left $one; run -T -t left,good $one; run -T -t vfat -C $one; run -T -t nothere $one; run -TV -t missing $one; run -T -t opts=ro $one; run -Ts -t vfat $one $two; run -T $W/nosuch\necho ...; run -Ts -t slow $one $two; FSCK_MAX_INST=1 run -T -t slow $one $two; for s in KILL TERM INT; do echo \"kill -$s \\$\\$\" >> bin/fsck.good; run -T -t good $one; sed -i '$d' bin/fsck.good; done\nrm -rf bin; rm -f one two three table .o .e"
+    },
+    {
+      "id": "wrong_use",
+      "kind": "parity",
+      "purpose": "Wrong options and their statuses.",
+      "requires": [
+        "fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; W=$PWD; mkdir -p bin; PATH=$W/bin:$PATH\nfor t in ext4 ext2 vfat good left slow; do printf '#!/bin/sh\\necho \"[%s] $#: $*\"\\n' $t > bin/fsck.$t; done\necho 'exit 1' >> bin/fsck.vfat; echo 'exit 4' >> bin/fsck.left; printf 'echo late\\nexit 2\\n' >> bin/fsck.slow; chmod 755 bin/*\n: > one; : > two; : > three\nprintf '%s\\n' '# a comment' \"$W/one / ext4 defaults 0 1\" \"$W/two /srv/b vfat ro,noatime 0 3\" \"$W/three /srv/a ext4 rw 0 2\" \"$W/none /srv/e ext4 nofail 0 2\" \"$W/two /srv/no ext4 rw 0 0\" 'none /srv/t tmpfs rw 0 2' \"$W/two /srv/un auto rw 0 2\" \"$W/one /srv/bind none bind 0 2\" bad \"$W/three /srv/with\\\\040blank good rw 0 4\" > table\nexport FSTAB_FILE=$W/table\nrun () { echo \"## $*\" | sed \"s,$W,.,g\"; fsck \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; sed \"s,$W,.,g\" .o; sed \"s,$W,.,g; s/^/2: /\" .e; echo \"status $r\"; }\none=$W/one; run -t; run -T -t ext4 -t ext2 $one; run -T -t ext4 $one -t; run -TAt ext4,noext2; run -TrV $one; run -Tr 77 $one; run -T -c -t; run -T LABEL=no-such-label-here 2>&1 | sed 's/must be root to scan for/no/; s/couldn.t find/no/'; run --version; run -T --version\nrm -rf bin; rm -f one two three table .o .e"
+    }
+  ]
+}

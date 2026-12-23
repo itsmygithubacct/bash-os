@@ -575,6 +575,16 @@
     },
     {
       "loadables": [
+        "fsck"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "fsck.ext4"
       ],
       "kind": "cli",
@@ -1698,7 +1708,6 @@
     },
     {
       "loadables": [
-        "fsck",
         "mkfs"
       ],
       "kind": "adapter",
@@ -1707,7 +1716,6 @@
       ],
       "notes": "Match the ext filesystem version, features and regular-file image; bash-os implements a smaller custom interface.",
       "programs": [
-        "fsck",
         "e2fsck",
         "mkfs",
         "mke2fs",
