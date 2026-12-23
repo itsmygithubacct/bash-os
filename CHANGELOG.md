@@ -27,6 +27,11 @@ All notable changes to bash-os are recorded here. Versions follow
   behind its memory. `git status` says that an am has stopped, and `git rebase` does not start then.
 - `git` finds the objects a repository borrows from one that borrows itself, as after `git clone --shared` of a
   shared clone; they were missing. A folder that is not there is named, and `git count-objects -v` lists them.
+- `git merge`, `git cherry-pick`, `git revert` and `git am` run the hooks they have: a `pre-merge-commit`, `commit-msg`, `prepare-commit-msg`,
+  `applypatch-msg` or `pre-applypatch` that refuses stops them, where it was passed over before, and `post-merge`, `post-commit` and
+  `post-applypatch` are told. `--no-verify` leaves out those that may refuse.
+- `git am --continue` goes on with what another Git has stopped at, and the other way round. `--abort`, `--skip` and `--quit` work whatever
+  `mailinfo.quotedCr` says.
 - `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
 - `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.

@@ -1631,8 +1631,15 @@ reset.
 or from `core.hooksPath`, at the top of the working tree and with
 `GIT_INDEX_FILE` naming the index the commit is made of; `-n` leaves out the
 first and the third. A hook that is not executable is passed over with a
-hint. `git receive-pack` runs its hooks too. No other command runs one yet:
-a merge, a rebase, a checkout or a push does not.
+hint.
+
+`git merge` runs `pre-merge-commit`, `prepare-commit-msg`, `commit-msg` and
+`post-merge`; `git cherry-pick` and `git revert` run `prepare-commit-msg`
+and `post-commit`; `git am` runs `applypatch-msg`, `pre-applypatch` and
+`post-applypatch`. `--no-verify` of `merge` and `am` leaves out those that
+may refuse, except `prepare-commit-msg`. `git push` runs `pre-push`, and
+`git receive-pack` its own. Not run yet are `pre-rebase`, `post-checkout`
+and those of the commits a rebase makes.
 
 ## Pathspecs
 

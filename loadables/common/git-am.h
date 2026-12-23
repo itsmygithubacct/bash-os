@@ -11,7 +11,8 @@
 
 /* One letter: what it says, and the patch that was in it. */
 struct git_am_mail {
-    char author[GIT_WHO_SIZE];
+    char name[4096], mail[4096], date[1024];
+    char author[GIT_WHO_SIZE];   /* made of these three */
     char subject[4096];          /* the first line of the message */
     char *message;
     size_t message_len;          /* there may be a NUL byte in it */
@@ -19,6 +20,15 @@ struct git_am_mail {
     size_t patch_len;
     char wrong[1200];            /* why it cannot be committed, once applied */
 };
+
+static void git_setting_quoted (struct git_text *text, const char *s, size_t len);
+
+/* What git takes for a blank. */
+static int
+git_am_blank (int c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
 
 /* How letters are to be read. */
 struct git_am_how {
@@ -78,8 +88,13 @@ static int
 git_am_is_box (const char *text, size_t len)
 {
     size_t at = 0;
-    while (at < len && isspace ((unsigned char) text[at])) at++;
-    if (at == len) return 0;
+    while (at < len && git_am_blank (text[at])) at++;
+    if (at == len) {
+        /* Lines with nothing in them say nothing, but one of blanks is a header
+           that goes on. */
+        while (at && strchr ("\r\n", text[at - 1])) at--;
+        return at > 0;
+    }
     if (len - at >= 5 && !memcmp (text + at, "From ", 5)) return 1;
     /* From the line on that is not blank, with what stands in front of it. */
     while (at && text[at - 1] != '\n') at--;
@@ -207,7 +222,7 @@ git_am_blanks (char *s)
 {
     size_t n = 0;
     for (const char *p = s; *p; p++) {
-        if (!isspace ((unsigned char) *p)) s[n++] = *p;
+        if (!git_am_blank (*p)) s[n++] = *p;
         else if (n && s[n - 1] != ' ') s[n++] = ' ';
     }
     if (n && s[n - 1] == ' ') n--;
@@ -261,10 +276,10 @@ git_am_sender (const char *from, char *name, size_t name_size, char *mail, size_
         if (!last) { free (s); return; }
         first++;
     }
-    while (at && first > s && !isspace ((unsigned char) first[-1]) &&
+    while (at && first > s && !git_am_blank (first[-1]) &&
            !strchr ("<>()", first[-1]))
         first--;
-    while (at && *last && !isspace ((unsigned char) *last) && !strchr ("<>()", *last)) last++;
+    while (at && *last && !git_am_blank (*last) && !strchr ("<>()", *last)) last++;
     snprintf (mail, mail_size, "%.*s", (int) (last - first), first);
     if (first > s && first[-1] == '<') first--;
     if (*last == '>') last++;
@@ -378,7 +393,7 @@ git_am_headers (struct git_am_reader *in, int part)
         if (held.n && size && (*line == ' ' || *line == '\t')) {
             git_text_put (&held, " ");
             size_t skip = 0;
-            while (skip < size && isspace ((unsigned char) line[skip])) skip++;
+            while (skip < size && git_am_blank (line[skip])) skip++;
             git_text_add (&held, line + skip, size - skip);
             continue;
         }
@@ -399,10 +414,10 @@ git_am_patch_begins (const char *line, size_t len)
     if (len > 6 && !memcmp (line, "diff -", 6)) return 1;
     if (len > 7 && !memcmp (line, "Index: ", 7)) return 1;
     if (len < 4 || memcmp (line, "---", 3)) return 0;
-    if (line[3] == ' ' && len > 4 && !isspace ((unsigned char) line[4])) return 1;
+    if (line[3] == ' ' && len > 4 && !git_am_blank (line[4])) return 1;
     for (size_t i = 3; i < len; i++)
         if (line[i] == '\n') return 1;
-        else if (!isspace ((unsigned char) line[i])) return 0;
+        else if (!git_am_blank (line[i])) return 0;
     return 1;
 }
 
@@ -414,7 +429,7 @@ git_am_scissors (const char *line, size_t len)
     size_t cut = 0, seen = 0, scissors = 0, first = 0, last = 0;
     int along = 0;
     for (size_t i = 0; i < len; i++) {
-        if (isspace ((unsigned char) line[i])) { if (along) seen++, cut++; continue; }
+        if (git_am_blank (line[i])) { if (along) seen++, cut++; continue; }
         if (!along && !seen) first = i;
         last = i;
         int pair = i + 1 < len && (!memcmp (line + i, ">8", 2) || !memcmp (line + i, "8<", 2) ||
@@ -446,7 +461,7 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
     if (in->stage == 1 && git_am_to_utf8 (&now, 0, in->charset) < 0) { in->wrong = 1; free (now.s); return; }
     if (in->stage == 0) {
         size_t size = now.n;
-        while (size && isspace ((unsigned char) now.s[size - 1])) size--;
+        while (size && git_am_blank (now.s[size - 1])) size--;
         int indented = now.n && (*now.s == ' ' || *now.s == '\t');
         if (!size && !indented) {
             if (in->inner) in->stage = 1;
@@ -630,6 +645,26 @@ git_am_body (struct git_am_reader *in)
     git_am_flow (in, 1);
 }
 
+/* Put the author together as a commit has it, or say what is wrong with it. */
+static void
+git_am_author (struct git_am_mail *mail)
+{
+    char stamp[128] = "";
+    *mail->wrong = '\0';
+    if (!*mail->date) {
+        time_t now = time (NULL);
+        struct tm tm;
+        char zone[16];
+        strftime (zone, sizeof zone, "%z", localtime_r (&now, &tm));
+        snprintf (stamp, sizeof stamp, "%lld %s", (long long) now, zone);
+    } else if (bgit_date_raw (mail->date, stamp, sizeof stamp) < 0)
+        snprintf (mail->wrong, sizeof mail->wrong, "invalid date format: %s", mail->date);
+    if (!*mail->name)
+        snprintf (mail->wrong, sizeof mail->wrong, "empty ident name (for <%s>) not allowed",
+                  mail->mail);
+    snprintf (mail->author, sizeof mail->author, "%s <%s> %s", mail->name, mail->mail, stamp);
+}
+
 /* Read a letter. Returns 0, or -1 after saying what is wrong with it. */
 static int
 git_am_read (const char *text, size_t len, const struct git_am_how *how,
@@ -646,7 +681,7 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
         size_t size;
         git_am_line (&in, &line, &size);
     }
-    while (in.at < in.end && isspace ((unsigned char) *in.at)) in.at++;
+    while (in.at < in.end && git_am_blank (*in.at)) in.at++;
     git_am_headers (&in, 0);
     git_am_body (&in);
     if (in.open.n) git_am_take (&in, in.open.s, in.open.n);
@@ -658,7 +693,7 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
                                          in.inner & 4 ? in.date : NULL };
     for (int i = 0; i < 3; i++)
         for (size_t n = said_there[i] ? strlen (said_there[i]) : 0;
-             n && isspace ((unsigned char) said_there[i][n - 1]); )
+             n && git_am_blank (said_there[i][n - 1]); )
             said_there[i][--n] = '\0';
     for (int i = 0; i < 3; i++)
         if (said_there[i]) {
@@ -681,7 +716,7 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
     int rc = 0;
     if (in.wrong) rc = git_fatal ("could not parse patch");
     else {
-        char name[4096] = "", mail[4096] = "", stamp[128] = "";
+        char name[4096] = "", mail[4096] = "";
         git_am_subject (subject.s, how->keep);
         git_text_printf (&said, "%s\n\n", subject.s);
         if (in.text.n) git_text_add (&said, in.text.s, in.text.n);
@@ -690,10 +725,10 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
         if (clean == 1 && *said.s == '\n') said.s[clean = 0] = '\0';
         if (how->message_id && in.id) {
             /* The subject is a paragraph by itself, else it is just one line more. */
-            int worded = 0;
-            for (size_t i = 0; i < in.text.n; i++) worded |= !isspace ((unsigned char) in.text.s[i]);
+            size_t worded = in.text.n, lines = 0;
+            while (worded && git_am_blank (in.text.s[worded - 1])) lines += in.text.s[--worded] == '\n';
             said.n = clean;
-            git_text_printf (&said, "%sMessage-ID: %s\n", worded || !clean ? "" : "\n", in.id);
+            git_text_printf (&said, "%sMessage-ID: %s\n", (worded && lines < 2) || !clean ? "" : "\n", in.id);
             clean = said.n;
         }
         out->message_len = clean;
@@ -715,20 +750,12 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
             fflush (stdout);
             fprintf (stderr, "warning: quoted CRLF detected\n");
         }
-        if (!in.date || !*in.date) {
-            time_t now = time (NULL);
-            struct tm tm;
-            char zone[16];
-            strftime (zone, sizeof zone, "%z", localtime_r (&now, &tm));
-            snprintf (stamp, sizeof stamp, "%lld %s", (long long) now, zone);
-        } else if (bgit_date_raw (in.date, stamp, sizeof stamp) < 0)
-            snprintf (out->wrong, sizeof out->wrong, "invalid date format: %s", in.date);
         if (strlen (name) + 1 >= sizeof name || strlen (mail) + 1 >= sizeof mail)
             rc = git_fatal ("the name of the sender is too long");
-        if (!*name)
-            snprintf (out->wrong, sizeof out->wrong, "empty ident name (for <%s>) not allowed",
-                      mail);
-        snprintf (out->author, sizeof out->author, "%s <%s> %s", name, mail, stamp);
+        snprintf (out->name, sizeof out->name, "%s", name);
+        snprintf (out->mail, sizeof out->mail, "%s", mail);
+        snprintf (out->date, sizeof out->date, "%s", in.date ? in.date : "");
+        git_am_author (out);
     }
     free (subject.s);
     free (from.s);
@@ -752,7 +779,7 @@ git_am_split (git_context *ctx, const char *text, size_t len, int single, int ke
               long *last)
 {
     size_t start = 0;
-    while (start < len && isspace ((unsigned char) text[start])) start++;
+    while (start < len && git_am_blank (text[start])) start++;
     if (single && start == len) len = start = 0;
     int box = !single && len - start >= 5 && !memcmp (text + start, "From ", 5);
     /* A patch with nothing in it is a letter, too, for git to complain of. */
@@ -896,8 +923,71 @@ struct git_am {
     int strip;                   /* -p, or -1 */
     const char *advice;          /* what to say when it stops, or NULL */
     int committer_date;          /* the author's is the committer's too */
+    int unverified;              /* run no hook that may refuse */
+    int again;                   /* the next letter was read before */
     int ignore_date;             /* the author's date is the time of the commit */
 };
+
+/* What becomes of a letter is kept in the files git has for it, so that either
+   can go on where the other has stopped: lines NAME='VALUE' for the author, and
+   the message by itself. */
+static int
+git_am_keep (git_context *ctx, const struct git_am_mail *mail)
+{
+    static const char *const names[] = { "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                                         "GIT_AUTHOR_DATE" };
+    const char *const values[] = { mail->name, mail->mail, mail->date };
+    struct git_text text = { NULL, 0, 0 };
+    for (int i = 0; i < 3; i++) {
+        git_text_printf (&text, "%s=", names[i]);
+        git_setting_quoted (&text, values[i], strlen (values[i]));
+        git_text_put (&text, "\n");
+    }
+    int rc = git_am_state_write (ctx, "author-script", text.s) < 0 ||
+             git_am_state_put (ctx, "final-commit", mail->message, mail->message_len) < 0;
+    free (text.s);
+    return rc ? -1 : 0;
+}
+
+static int
+git_am_kept (git_context *ctx, struct git_am_mail *mail)
+{
+    static const char *const names[] = { "GIT_AUTHOR_NAME=", "GIT_AUTHOR_EMAIL=",
+                                         "GIT_AUTHOR_DATE=" };
+    char *const values[] = { mail->name, mail->mail, mail->date };
+    const size_t sizes[] = { sizeof mail->name, sizeof mail->mail, sizeof mail->date };
+    char path[4096];
+    unsigned char *text = NULL;
+    size_t len = 0;
+    int found = 0;
+    memset (mail, 0, sizeof *mail);
+    git_am_state_path (ctx, "author-script", path, sizeof path);
+    if (bgit_slurp_file (path, &text, &len) < 0) return -1;
+    char *script = git_message_room ((char *) text, len);
+    for (const char *at = script; at && *at; ) {
+        int which = 0;
+        while (which < 3 && strncmp (at, names[which], strlen (names[which]))) which++;
+        if (which == 3) break;
+        at += strlen (names[which]);
+        size_t n = 0;
+        for (int quoted = 0; *at && (quoted || *at != '\n'); at++) {
+            if (*at == '\'') { quoted = !quoted; continue; }
+            if (*at == '\\' && !quoted && at[1]) at++;
+            if (n + 1 < sizes[which]) values[which][n++] = *at;
+        }
+        values[which][n] = '\0';
+        found |= 1 << which;
+        if (*at) at++;
+    }
+    free (script);
+    git_am_state_path (ctx, "final-commit", path, sizeof path);
+    if (found != 7 || bgit_slurp_file (path, &text, &mail->message_len) < 0) return -1;
+    if (!(mail->message = git_message_room ((char *) text, mail->message_len))) return -1;
+    snprintf (mail->subject, sizeof mail->subject, "%.*s",
+              (int) strcspn (mail->message, "\n"), mail->message);
+    git_am_author (mail);
+    return 0;
+}
 
 /* Write the commit of a letter with the dates that were asked for. */
 static int
@@ -922,6 +1012,7 @@ git_am_record (struct git_am *am, const char *author, const char *message, size_
                   (long long) at, zone);
         author = now;
     }
+    if (!am->unverified && git_run_hook (am->ctx, "pre-applypatch", NULL, NULL, 0, NULL)) return 1;
     git_am_committed = NULL;
     if (am->committer_date && (stamp = strrchr (author, '>')) && stamp[1]) {
         snprintf (when, sizeof when, "%s", stamp + 2);
@@ -929,6 +1020,7 @@ git_am_record (struct git_am *am, const char *author, const char *message, size_
     }
     int rc = git_am_commit (am->ctx, author, message, subject);
     git_am_committed = NULL;
+    if (!rc) git_run_hook (am->ctx, "post-applypatch", NULL, NULL, 0, NULL);
     return rc;
 }
 
@@ -995,6 +1087,30 @@ git_am_staged (git_context *ctx, char **names)
     return staged;
 }
 
+/* What to do with lines that end in CR: 'w' warn, 'n' nothing, 's' strip, or 0. */
+static int
+git_am_quoted_cr (const char *word)
+{
+    return !strcmp (word, "warn") ? 'w' : !strcmp (word, "nowarn") ? 'n'
+           : !strcmp (word, "strip") ? 's' : 0;
+}
+
+/* What the settings say of CR, which git only looks at when it reads a letter. */
+static int
+git_am_quoted_cr_set (struct git_am *am)
+{
+    const char *set = bgit_config_get (&am->ctx->cfg, "mailinfo.quotedcr");
+    int standing = set ? git_am_quoted_cr (set) : 0;
+    if (set && !standing) {
+        fflush (stdout);
+        fprintf (stderr, "error: bad action '%s' for 'mailinfo.quotedcr'\n", set);
+        git_fatal ("bad config variable 'mailinfo.quotedcr'");
+        return -1;
+    }
+    if (!am->how.quoted_cr) am->how.quoted_cr = standing;
+    return 0;
+}
+
 /* Take the letters from the next one on. */
 static int
 git_am_run (struct git_am *am)
@@ -1009,7 +1125,7 @@ git_am_run (struct git_am *am)
         size_t len = 0;
         if (bgit_slurp_file (path, &raw, &len) < 0) continue;
         size_t blank = 0;
-        while (blank < len && isspace (raw[blank])) blank++;
+        while (blank < len && git_am_blank (raw[blank])) blank++;
         if (blank == len) {
             free (raw);
             git_am_state_shown (ctx, path, sizeof path);
@@ -1018,7 +1134,17 @@ git_am_run (struct git_am *am)
             return git_fatal ("could not parse patch");
         }
         struct git_am_mail mail;
-        int rc = git_am_read ((const char *) raw, len, &am->how, &mail);
+        git_am_state_path (ctx, "patch", patch, sizeof patch);
+        struct stat had;
+        if (am->again && stat (patch, &had) == 0 && git_am_kept (ctx, &mail) == 0) {
+            free (raw);
+            am->again = 0;
+            mail.patch_len = (size_t) had.st_size;
+            goto known;
+        }
+        am->again = 0;
+        int rc = git_am_quoted_cr_set (am);
+        if (!rc) rc = git_am_read ((const char *) raw, len, &am->how, &mail);
         free (raw);
         if (rc < 0) return GIT_EXIT_FATAL;
         if (am->signoff) {
@@ -1031,17 +1157,14 @@ git_am_run (struct git_am *am)
                 mail.message_len = strlen (mail.message);
             }
         }
-        git_am_state_path (ctx, "patch", patch, sizeof patch);
         FILE *f = fopen (patch, "w");
         int bad = !f || fwrite (mail.patch, 1, mail.patch_len, f) != mail.patch_len;
         if (f && fclose (f)) bad = 1;
-        if (bad || git_am_state_write (ctx, "author", mail.author) < 0 ||
-            git_am_state_write (ctx, "subject", mail.subject) < 0 ||
-            git_am_state_write (ctx, "wrong", mail.wrong) < 0 ||
-            git_am_state_put (ctx, "message", mail.message, mail.message_len) < 0) {
+        if (bad || git_am_keep (ctx, &mail) < 0) {
             git_am_release (&mail);
             return git_fatal ("could not write the state of am");
         }
+known:
         if (!mail.patch_len && am->empty != 'k') {
             int drop = am->empty == 'd';
             if (drop) {
@@ -1050,6 +1173,25 @@ git_am_run (struct git_am *am)
             git_am_release (&mail);
             if (drop) continue;
             return git_am_stopped (am, 0, 1);
+        }
+        if (!am->unverified && git_hook_there (ctx, "applypatch-msg")) {
+            /* The hook may change the message, or say no to it. */
+            static const char file[] = "rebase-apply/final-commit";
+            char shown[4200], *text = NULL;
+            const char *args[2] = { shown, NULL };
+            size_t size = 0;
+            git_hook_shown (ctx, file, shown, sizeof shown);
+            rc = git_run_hook (ctx, "applypatch-msg", args, NULL, 0, NULL);
+            if (!rc && !(text = git_message_get (ctx, file, &size)))
+                rc = git_fatal ("'%s' was deleted by the applypatch-msg hook", shown);
+            if (rc) {
+                free (text);
+                git_am_release (&mail);
+                return rc;
+            }
+            free (mail.message);
+            mail.message = text;
+            mail.message_len = size;
         }
         if (!mail.patch_len) {
             if (!am->quiet) printf ("Creating an empty commit: %s\n", mail.subject);
@@ -1076,7 +1218,7 @@ git_am_run (struct git_am *am)
         rc = *mail.wrong ? (git_fatal ("%s", mail.wrong), -1)
              : git_am_record (am, mail.author, mail.message, mail.message_len, mail.subject);
         git_am_release (&mail);
-        if (rc < 0) return GIT_EXIT_FATAL;
+        if (rc) return rc < 0 ? GIT_EXIT_FATAL : rc;
     }
     git_am_state_clear (ctx);
     return 0;
@@ -1087,18 +1229,11 @@ static int
 git_am_continue (struct git_am *am, int allow_empty)
 {
     git_context *ctx = am->ctx;
-    char author[GIT_WHO_SIZE] = "", subject[4096] = "", path[4096];
-    unsigned char *message = NULL;
-    size_t len = 0;
+    char path[4096];
     struct stat st;
-    git_am_state_path (ctx, "message", path, sizeof path);
-    git_am_state_read (ctx, "author", author, sizeof author);
-    git_am_state_read (ctx, "subject", subject, sizeof subject);
-    if (!*author || bgit_slurp_file (path, &message, &len) < 0)
-        return git_fatal ("could not read what was being applied");
-    char *text = git_message_room ((char *) message, len);
-    if (!text) return GIT_EXIT_FATAL;
-    if (!am->quiet) printf ("Applying: %s\n", subject);
+    struct git_am_mail mail;
+    if (git_am_kept (ctx, &mail) < 0) return git_fatal ("could not read what was being applied");
+    if (!am->quiet) printf ("Applying: %s\n", mail.subject);
     git_am_state_path (ctx, "patch", path, sizeof path);
     int patch = stat (path, &st) == 0 && st.st_size > 0, staged = git_am_staged (ctx, NULL);
     if (staged == 0 && allow_empty && !patch)
@@ -1115,15 +1250,13 @@ git_am_continue (struct git_am *am, int allow_empty)
                     "as such.\n"
                     "You might run `git rm` on a file to accept \"deleted by them\" for "
                     "it.\n");
-        free (text);
+        git_am_release (&mail);
         return staged < 0 ? GIT_EXIT_FATAL : git_am_stopped (am, 0, !patch);
     }
-    char wrong[1200] = "";
-    git_am_state_read (ctx, "wrong", wrong, sizeof wrong);
-    int rc = *wrong ? (git_fatal ("%s", wrong), -1)
-             : git_am_record (am, author, text, len, subject);
-    free (text);
-    if (rc < 0) return GIT_EXIT_FATAL;
+    int rc = *mail.wrong ? (git_fatal ("%s", mail.wrong), -1)
+             : git_am_record (am, mail.author, mail.message, mail.message_len, mail.subject);
+    git_am_release (&mail);
+    if (rc) return rc < 0 ? GIT_EXIT_FATAL : rc;
     am->next++;
     return git_am_run (am);
 }
@@ -1279,7 +1412,7 @@ git_am_file (struct git_am *am, int format, const char *name)
         if (none) rc = git_am_file (am, 's', "-");
     } else {
         size_t blank = 0;
-        while (blank < len && isspace ((unsigned char) text[blank])) blank++;
+        while (blank < len && git_am_blank (text[blank])) blank++;
         if (blank == len && strcmp (name, "-")) {
             fflush (stdout);
             fprintf (stderr, "error: empty mbox: '%s'\n", name);
@@ -1291,14 +1424,6 @@ git_am_file (struct git_am *am, int format, const char *name)
     }
     free (text);
     return rc;
-}
-
-/* What to do with lines that end in CR: 'w' warn, 'n' nothing, 's' strip, or 0. */
-static int
-git_am_quoted_cr (const char *word)
-{
-    return !strcmp (word, "warn") ? 'w' : !strcmp (word, "nowarn") ? 'n'
-           : !strcmp (word, "strip") ? 's' : 0;
 }
 
 static int
@@ -1339,15 +1464,16 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--committer-date-is-author-date")) am.committer_date = 1;
         else if (!strcmp (w, "--ignore-date")) am.ignore_date = 1;
         else if (!strcmp (w, "--no-quiet")) am.quiet = 0;
+        else if (!strcmp (w, "-n") || !strcmp (w, "--no-verify")) am.unverified = 1;
+        else if (!strcmp (w, "--verify")) am.unverified = 0;
         else if (!strcmp (w, "--no-keep") || !strcmp (w, "--no-keep-non-patch")) am.how.keep = 0;
         else if (!strcmp (w, "--no-committer-date-is-author-date")) am.committer_date = 0;
         else if (!strcmp (w, "--no-ignore-date")) am.ignore_date = 0;
         else if (!strcmp (w, "--no-resolvemsg")) am.advice = NULL;
         else if (!strcmp (w, "--no-patch-format")) format = 0;
         else if (!strncmp (w, "-p", 2) && w[2] && git_all_digits (w + 2)) am.strip = atoi (w + 2);
-        else if (!strcmp (w, "-u") || !strcmp (w, "--utf8") || !strcmp (w, "--no-verify") ||
-                 !strcmp (w, "-n") || !strcmp (w, "--no-gpg-sign") ||
-                 !strcmp (w, "--verify") || !strcmp (w, "--no-reject") ||
+        else if (!strcmp (w, "-u") || !strcmp (w, "--utf8") ||
+                 !strcmp (w, "--no-gpg-sign") || !strcmp (w, "--no-reject") ||
                  !strcmp (w, "--no-interactive") ||
                  !strcmp (w, "--rerere-autoupdate") ||
                  !strcmp (w, "--no-rerere-autoupdate")) ;
@@ -1404,13 +1530,6 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         }
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    const char *set = bgit_config_get (&ctx->cfg, "mailinfo.quotedcr");
-    int standing = set ? git_am_quoted_cr (set) : 0;
-    if (set && !standing) {
-        fflush (stdout);
-        fprintf (stderr, "error: bad action '%s' for 'mailinfo.quotedcr'\n", set);
-        return git_fatal ("bad config variable 'mailinfo.quotedcr'");
-    }
     char dir[4096], path[4096], held[64], shown[4096];
     struct stat st;
     git_am_state_path (ctx, "", dir, sizeof dir);
@@ -1428,16 +1547,15 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
                                   *held == 't';
         /* How the letters are to be read was said when it began. */
         am.how.keep_cr = 1;
-        if (git_am_state_read (ctx, "how", held, sizeof held) < 0 ||
-            sscanf (held, "%d %d %d %d", &am.how.keep, &am.how.scissors, &am.how.message_id,
-                    &am.strip) != 4) {
-            am.how.keep = am.how.scissors = am.how.message_id = 0;
-            am.strip = -1;
-        }
-        /* The name and the words are git's own, so either can go on with it. */
+        am.strip = -1;
+        am.how.keep = git_am_state_read (ctx, "keep", held, sizeof held) < 0 ? 0
+                      : *held == 't' ? 'k' : *held == 'b' ? 'b' : 0;
+        am.how.scissors = git_am_state_read (ctx, "scissors", held, sizeof held) == 0
+                          ? *held == 't' : bgit_config_bool (&ctx->cfg, "mailinfo.scissors", 0);
+        am.how.message_id = git_am_state_read (ctx, "messageid", held, sizeof held) == 0 &&
+                            *held == 't';
         am.how.quoted_cr = git_am_state_read (ctx, "quoted-cr", held, sizeof held) == 0
                            ? git_am_quoted_cr (held) : 0;
-        if (!am.how.quoted_cr) am.how.quoted_cr = standing;
         if (!am.signoff) am.signoff = git_am_state_read (ctx, "sign", held, sizeof held) == 0 &&
                                       *held == 't';
         if (git_am_state_read (ctx, "empty", held, sizeof held) == 0) am.empty = *held == 's' ? 0 : *held;
@@ -1452,7 +1570,22 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
             free (data);
             return 0;
         }
-        if (!strcmp (action, "retry")) return git_am_run (&am);
+        if (git_am_state_read (ctx, "utf8", held, sizeof held) == 0 && *held == 'f')
+            return git_fatal ("git am --no-utf8 is not supported here");
+        /* Of the options for git apply there is one here. */
+        char *option = shown;
+        if (git_am_state_read (ctx, "apply-opt", shown, sizeof shown) < 0) *shown = '\0';
+        while (*(option += strspn (option, " "))) {
+            char *end = option + strcspn (option, " ");
+            if (sscanf (option, "'-p%d'", &am.strip) != 1)
+                return git_fatal ("git am %.*s is not supported here", (int) (end - option),
+                                  option);
+            option = end;
+        }
+        if (!strcmp (action, "retry")) {
+            am.again = 1;
+            return git_am_run (&am);
+        }
         if (strcmp (action, "skip")) return git_am_continue (&am, *action == 'a');
         struct git_state state;
         if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -1501,21 +1634,24 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
     }
     snprintf (held, sizeof held, "%ld\n", am.last);
     char id[41] = "", line[64], mode[2] = { am.empty ? (char) am.empty : 's', '\0' };
-    char how[64];
-    snprintf (how, sizeof how, "%d %d %d %d\n", am.how.keep, am.how.scissors,
-              am.how.message_id, am.strip);
+    char option[32] = "\n";
+    if (am.strip >= 0) snprintf (option, sizeof option, " '-p%d'\n", am.strip);
     if (bgit_ref_resolve (&ctx->repo, "HEAD", id, NULL) < 0) *id = '\0';
     snprintf (line, sizeof line, "%s\n", id);
     am.next = 1;
     const char *quoted = am.how.quoted_cr == 's' ? "strip\n" : am.how.quoted_cr == 'n' ? "nowarn\n"
                          : am.how.quoted_cr ? "warn\n" : "\n";
-    if (!am.how.quoted_cr) am.how.quoted_cr = standing;
     if (rc < 0 || git_am_state_write (ctx, "quoted-cr", quoted) < 0 || git_am_state_write (ctx, "last", held) < 0 ||
         git_am_state_write (ctx, "applying", "") < 0 ||
         git_am_state_write (ctx, "quiet", am.quiet ? "t\n" : "f\n") < 0 ||
         git_am_state_write (ctx, "sign", am.signoff ? "t\n" : "f\n") < 0 ||
         git_am_state_write (ctx, "empty", mode) < 0 ||
-        git_am_state_write (ctx, "how", how) < 0 || git_am_mark (&am) < 0) {
+        git_am_state_write (ctx, "keep", am.how.keep == 'k' ? "t\n" : am.how.keep ? "b\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "scissors", am.how.scissors ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "messageid", am.how.message_id ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "apply-opt", option) < 0 ||
+        git_am_state_write (ctx, "threeway", "f\n") < 0 ||
+        git_am_state_write (ctx, "utf8", "t\n") < 0 || git_am_mark (&am) < 0) {
         git_am_state_clear (ctx);
         return git_fatal ("failed to split patches.");
     }
