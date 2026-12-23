@@ -34,6 +34,16 @@
         "lz4",
         "tail"
       ]
+    },
+    {
+      "id": "other-names",
+      "kind": "contract",
+      "purpose": "unlz4 and lz4cat unpack a file, standard input and nothing that is cut off.",
+      "requires": [],
+      "script": "seq 5000 > a; lz4 -q a a.lz4; rm a\nlz4cat a.lz4 | cksum; lz4cat < a.lz4 | cksum; unlz4 -c a.lz4 | cksum; unlz4 -q a.lz4; echo \"$?\"; cksum < a; ls\nhead -c 100 a.lz4 > b.lz4; lz4cat b.lz4 > /dev/null 2>&1 && echo whole || echo cut",
+      "stdout": "1163661111 23893\n1163661111 23893\n1163661111 23893\n0\n1163661111 23893\na\na.lz4\ncut\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
