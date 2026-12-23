@@ -46,4 +46,7 @@ int bgit_commit_tree (bgit_odb *odb, const char *sha, char out[41]);
 int bgit_peel_to_type (bgit_odb *odb, const char *sha, enum bgit_type want,
                        char out[41]);
 
+/* What kind of object SHA is. Returns 0, or -1. */
+int bgit_object_type (bgit_odb *odb, const char *sha, enum bgit_type *type);
+
 #endif /* BASH_OS_GIT_REVISION_H */

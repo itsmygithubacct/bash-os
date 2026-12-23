@@ -239,7 +239,7 @@ bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out,
            ? 0 : -1;
 }
 
-static int
+int
 bgit_mkdir_parents (const char *path)
 {
     char buf[4096];
@@ -653,6 +653,8 @@ bgit_ref_collect_add (struct bgit_ref_collect *c, const char *name,
     return 0;
 }
 
+void (*bgit_refs_broken) (const char *name);
+
 /* Walk refs/ under one git directory. */
 static int
 bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
@@ -698,7 +700,7 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
             if (bgit_ref_read (c->repo, line + 5, sha) == 0 &&
                 bgit_ref_collect_add (c, name, sha) < 0)
                 rc = -1;
-        }
+        } else if (bgit_refs_broken) bgit_refs_broken (name);
         free (line);
         if (rc < 0) break;
     }

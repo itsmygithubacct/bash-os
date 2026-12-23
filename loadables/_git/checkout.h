@@ -70,6 +70,8 @@ int bgit_checkout_reset (const bgit_repo *repo, bgit_odb *odb, const char *tree,
    `git checkout -- <path>` do. PATHS are worktree-relative. Returns -2,
    having said so, when a pathspec named nothing: git leaves with 1 there,
    not with the 128 a real failure gets. */
+extern size_t bgit_checkout_count;             /* the files it had to write */
+extern const char *const *bgit_checkout_given; /* the paths as they were typed */
 int bgit_checkout_paths (const bgit_repo *repo, bgit_odb *odb,
                          const char *tree, bgit_index_entry **index, size_t *n,
                          const char *const *paths, size_t n_paths,

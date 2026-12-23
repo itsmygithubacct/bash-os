@@ -910,6 +910,19 @@ git_ref_unique (git_context *ctx, const char *name)
 {
     static const char *const strip[] = { "refs/heads/", "refs/tags/",
                                          "refs/remotes/", "refs/" };
+    /* A remote goes by its own name for the branch its HEAD is on. */
+    size_t whole = strlen (name);
+    if (!strncmp (name, "refs/remotes/", 13) && whole > 18 &&
+        !strcmp (name + whole - 5, "/HEAD")) {
+        static char remote[4200];
+        char id[41];
+        char *ref = NULL;
+        snprintf (remote, sizeof remote, "%.*s", (int) (whole - 18), name + 13);
+        int plain = git_resolve (ctx, remote, id, &ref) == 0 && ref &&
+                    !strncmp (ref, "refs/remotes/", 13);
+        free (ref);
+        if (plain) return remote;
+    }
     for (int i = 0; i < 4; i++) {
         static const char *const places[] = { "", "refs/", "refs/tags/",
                                               "refs/heads/", "refs/remotes/" };
@@ -1966,61 +1979,7 @@ git_cmd_show_ref (git_context *ctx, WORD_LIST *args)
     return found ? 0 : 1;
 }
 
-/* ---- for-each-ref ------------------------------------------------------ */
-
-static void
-git_format_ref (git_context *ctx, const bgit_ref *ref, const char *format)
-{
-    for (const char *p = format; *p; p++) {
-        if (*p != '%') { putchar (*p); continue; }
-        if (p[1] == '%') { putchar ('%'); p++; continue; }
-        if (p[1] != '(') { putchar (*p); continue; }
-        const char *close = strchr (p, ')');
-        if (!close) { putchar (*p); continue; }
-        size_t len = (size_t) (close - p - 2);
-        char field[64];
-        if (len >= sizeof field) { p = close; continue; }
-        memcpy (field, p + 2, len);
-        field[len] = '\0';
-        p = close;
-        if (!strcmp (field, "refname")) {
-            fputs (ref->name, stdout);
-        } else if (!strcmp (field, "refname:short") || !strcmp (field, "refname:strip=2")) {
-            const char *shortened = ref->name;
-            static const char *const strip[] = {
-                "refs/heads/", "refs/tags/", "refs/remotes/", NULL
-            };
-            for (int i = 0; strip[i]; i++)
-                if (!strncmp (ref->name, strip[i], strlen (strip[i])))
-                    shortened = ref->name + strlen (strip[i]);
-            fputs (shortened, stdout);
-        } else if (!strcmp (field, "objectname")) {
-            fputs (ref->sha, stdout);
-        } else if (!strcmp (field, "objectname:short")) {
-            char abbreviated[41];
-            git_abbrev (ctx, ref->sha, 7, abbreviated, sizeof abbreviated);
-            fputs (abbreviated, stdout);
-        } else if (!strcmp (field, "objecttype") || !strcmp (field, "objectsize")) {
-            enum bgit_type type;
-            unsigned char *data = NULL;
-            size_t size = 0;
-            if (bgit_odb_read (&ctx->odb, ref->sha, &type, &data, &size) == 0) {
-                if (!strcmp (field, "objecttype")) fputs (bgit_type_name (type), stdout);
-                else printf ("%zu", size);
-                free (data);
-            }
-        }
-    }
-    putchar ('\n');
-}
-
-/* ---- ordering a listing of refs ---------------------------------------- */
-
-static long long git_header_date (const char *data, size_t len,
-                                  const char *field);
-static long long git_object_date (git_context *ctx, const char *sha,
-                                  const char *field);
-static long long git_commit_date (git_context *ctx, const char *sha);
+/* ---- versions in order -------------------------------------------------- */
 
 /* strverscmp's rules, which is what git's version sort follows: a run of
    digits compares as a number, a run with a leading zero as a fraction, and
@@ -2068,180 +2027,6 @@ git_version_cmp (const char *s1, const char *s2)
     default:
         return state;
     }
-}
-
-/* One of git's sort keys. A leading '-' turns the comparison round. */
-struct git_ref_key {
-    const char *name;
-    int reverse;
-};
-
-/* A ref and the dates a sort might ask it for, read once so that the
-   comparison need not read the object again. */
-struct git_ref_order {
-    bgit_ref ref;
-    long long committer, author, tagger;
-    char type[16];
-};
-
-static const struct git_ref_key *git_sort_keys;
-static int git_n_sort_keys;
-
-/* Is this one of the keys this build knows? */
-static int
-git_ref_key_known (const char *name)
-{
-    static const char *const known[] = {
-        "refname", "objectname", "objecttype", "committerdate", "authordate",
-        "taggerdate", "creatordate", "version:refname", "v:refname", NULL
-    };
-    for (int i = 0; known[i]; i++)
-        if (!strcmp (name, known[i])) return 1;
-    return 0;
-}
-
-static long long
-git_ref_key_date (const struct git_ref_order *o, const char *key)
-{
-    if (!strcmp (key, "committerdate")) return o->committer;
-    if (!strcmp (key, "authordate")) return o->author;
-    if (!strcmp (key, "taggerdate")) return o->tagger;
-    /* A tag has a date of its own; anything else is dated by its commit. */
-    if (!strcmp (key, "creatordate"))
-        return o->tagger ? o->tagger : o->committer;
-    return 0;
-}
-
-static int
-git_ref_order_cmp (const void *pa, const void *pb)
-{
-    const struct git_ref_order *a = pa, *b = pb;
-    for (int k = 0; k < git_n_sort_keys; k++) {
-        const char *key = git_sort_keys[k].name;
-        int order = 0;
-        if (!strcmp (key, "refname")) order = strcmp (a->ref.name, b->ref.name);
-        else if (!strcmp (key, "objectname"))
-            order = strcmp (a->ref.sha, b->ref.sha);
-        else if (!strcmp (key, "objecttype")) order = strcmp (a->type, b->type);
-        else if (!strcmp (key, "version:refname") || !strcmp (key, "v:refname"))
-            order = git_version_cmp (a->ref.name, b->ref.name);
-        else {
-            long long da = git_ref_key_date (a, key);
-            long long db = git_ref_key_date (b, key);
-            order = da < db ? -1 : da > db ? 1 : 0;
-        }
-        if (order) return git_sort_keys[k].reverse ? -order : order;
-    }
-    /* Whatever the keys leave undecided, the name settles, as git's does. */
-    return strcmp (a->ref.name, b->ref.name);
-}
-
-/* Put a listing of refs in the order KEYS asks for. The last key given is
-   the one that matters most, which is git's rule; the array is rewritten in
-   place. Returns 0, or -1 with nothing changed. */
-static int
-git_sort_refs (git_context *ctx, bgit_ref *refs, size_t n,
-               const struct git_ref_key *keys, int n_keys)
-{
-    if (!n_keys || n < 2) return 0;
-    struct git_ref_order *order = calloc (n, sizeof *order);
-    if (!order) return -1;
-    for (size_t i = 0; i < n; i++) {
-        order[i].ref = refs[i];
-        enum bgit_type type;
-        unsigned char *data = NULL;
-        size_t len = 0;
-        if (bgit_odb_read (&ctx->odb, refs[i].sha, &type, &data, &len) == 0) {
-            snprintf (order[i].type, sizeof order[i].type, "%s",
-                      type == BGIT_COMMIT ? "commit" : type == BGIT_TREE ? "tree"
-                      : type == BGIT_TAG ? "tag" : "blob");
-            if (type == BGIT_TAG)
-                order[i].tagger = git_header_date ((const char *) data, len,
-                                                   "tagger ");
-            free (data);
-        }
-        char commit[41];
-        if (bgit_peel_to_type (&ctx->odb, refs[i].sha, BGIT_COMMIT, commit) == 0) {
-            order[i].committer = git_commit_date (ctx, commit);
-            order[i].author = git_object_date (ctx, commit, "author ");
-        }
-    }
-    /* The keys are given in order of increasing importance. */
-    struct git_ref_key reversed[8];
-    int n_reversed = 0;
-    for (int k = n_keys - 1; k >= 0 && n_reversed < 8; k--)
-        reversed[n_reversed++] = keys[k];
-    git_sort_keys = reversed;
-    git_n_sort_keys = n_reversed;
-    qsort (order, n, sizeof *order, git_ref_order_cmp);
-    git_sort_keys = NULL;
-    git_n_sort_keys = 0;
-    for (size_t i = 0; i < n; i++) refs[i] = order[i].ref;
-    free (order);
-    return 0;
-}
-
-static int
-git_cmd_for_each_ref (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git for-each-ref [--count=<n>] [--format=<format>] "
-                        "[--sort=<key>] [<pattern>...]";
-    const char *format = "%(objectname) %(objecttype)\t%(refname)";
-    long limit = -1;
-    const char *patterns[git_words (args)];
-    int n_patterns = 0;
-    struct git_ref_key keys[8];
-    int n_keys = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strncmp (w, "--format=", 9)) format = w + 9;
-        else if (!strcmp (w, "--format") && p->next) { format = p->next->word->word; p = p->next; }
-        else if (!strncmp (w, "--count=", 8)) limit = atol (w + 8);
-        else if (!strncmp (w, "--sort=", 7) || (!strcmp (w, "--sort") && p->next)) {
-            const char *key = w[6] == '=' ? w + 7 : (p = p->next)->word->word;
-            if (n_keys >= (int) (sizeof keys / sizeof *keys))
-                return git_fatal ("too many sort keys");
-            keys[n_keys].reverse = *key == '-';
-            if (keys[n_keys].reverse) key++;
-            if (!git_ref_key_known (key))
-                return git_fatal ("unknown field name: %s", key);
-            keys[n_keys++].name = key;
-        }
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_patterns < (int) (sizeof patterns / sizeof *patterns))
-            patterns[n_patterns++] = w;
-        else return git_usage (usage);
-    }
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    bgit_ref *refs = NULL;
-    size_t count = 0;
-    if (bgit_refs_list (&ctx->repo, "", &refs, &count) < 0)
-        return git_fatal ("cannot read refs");
-    if (git_sort_refs (ctx, refs, count, keys, n_keys) < 0) {
-        bgit_refs_free (refs, count);
-        return GIT_EXIT_FATAL;
-    }
-    long printed = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (n_patterns) {
-            int matched = 0;
-            for (int j = 0; j < n_patterns && !matched; j++) {
-                size_t plen = strlen (patterns[j]);
-                if (!strncmp (refs[i].name, patterns[j], plen) &&
-                    (refs[i].name[plen] == '\0' || refs[i].name[plen] == '/' ||
-                     patterns[j][plen - 1] == '/'))
-                    matched = 1;
-            }
-            if (!matched) continue;
-        }
-        if (limit >= 0 && printed >= limit) break;
-        git_format_ref (ctx, &refs[i], format);
-        printed++;
-    }
-    bgit_refs_free (refs, count);
-    return 0;
 }
 
 /* ---- reflog ------------------------------------------------------------ */
@@ -2315,8 +2100,10 @@ git_cmd_reflog (git_context *ctx, WORD_LIST *args)
     long shown = 0;
     for (size_t i = n; i > 0; i--) {
         if (limit >= 0 && shown >= limit) break;
-        shown++;
         const char *line = lines[i - 1];
+        /* A step to nothing is one half of a rename. */
+        if (strlen (line) >= 82 && strspn (line + 41, "0") >= 40) continue;
+        shown++;
         char new_id[41] = "";
         const char *message = strchr (line, '\t');
         if (strlen (line) >= 82) memcpy (new_id, line + 41, 40);
@@ -3916,41 +3703,6 @@ git_sha_hash (const char *sha)
         hash *= 1099511628211UL;
     }
     return hash;
-}
-
-static long long
-git_header_date (const char *data, size_t len, const char *field)
-{
-    size_t flen = strlen (field);
-    long long when = 0;
-    const char *p = data, *end = data + len;
-    while (p < end) {
-        const char *nl = memchr (p, '\n', (size_t) (end - p));
-        size_t line = nl ? (size_t) (nl - p) : (size_t) (end - p);
-        if (!line) break;
-        if (line > flen && !memcmp (p, field, flen)) {
-            /* "<field> Name <email> <seconds> <zone>" */
-            const char *gt = memchr (p, '>', line);
-            if (gt) when = strtoll (gt + 1, NULL, 10);
-            break;
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-    return when;
-}
-
-/* The date on one of an object's header lines: 0 when it has none. */
-static long long
-git_object_date (git_context *ctx, const char *sha, const char *field)
-{
-    enum bgit_type type;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (&ctx->odb, sha, &type, &data, &len) < 0) return 0;
-    long long when = git_header_date ((const char *) data, len, field);
-    free (data);
-    return when;
 }
 
 static long long
@@ -5637,29 +5389,6 @@ static int git_collect_commits (git_context *ctx, const char *const *revs,
                                 int n_excludes, int first_parent, long limit,
                                 char (**out)[41], size_t *n_out);
 
-/* Is this ref one the listing was narrowed to? */
-static int
-git_ref_listed (git_context *ctx, const char *sha, const char *merged,
-                const char *not_merged, const char *contains,
-                const char *points_at)
-{
-    char commit[41];
-    if (*points_at && strcmp (sha, points_at)) {
-        char peeled[41];
-        if (bgit_peel_to_type (&ctx->odb, sha, BGIT_COMMIT, peeled) < 0 ||
-            strcmp (peeled, points_at))
-            return 0;
-    }
-    if (!*merged && !*not_merged && !*contains) return 1;
-    if (bgit_peel_to_type (&ctx->odb, sha, BGIT_COMMIT, commit) < 0) return 0;
-    if (*merged && bgit_is_ancestor (&ctx->odb, commit, merged) <= 0) return 0;
-    if (*not_merged && bgit_is_ancestor (&ctx->odb, commit, not_merged) > 0)
-        return 0;
-    if (*contains && bgit_is_ancestor (&ctx->odb, contains, commit) <= 0)
-        return 0;
-    return 1;
-}
-
 /* Where REMOTE's branch FULL is kept here: its fetch refspecs say. Returns 1
    and the ref, or 0. */
 static int
@@ -5737,6 +5466,7 @@ git_upstream_ref (git_context *ctx, const char *branch, int push, char *ref,
             if (remote && !strcmp (to, remote) && (!merge || strcmp (merge, key)))
                 return 0;
         }
+        if ((!how || !strcmp (how, "simple")) && (!remote || !merge)) return 0;
         if (!how || (strcmp (how, "upstream") && strcmp (how, "tracking")))
             return git_tracking_ref (ctx, to, key, ref, size);
     }
@@ -8636,6 +8366,28 @@ git_format_date_as (const char *raw, const struct git_date_format *how,
     long long seconds = 0;
     char zone[8] = "+0000";
     sscanf (raw, "%lld %7s", &seconds, zone);
+    unsigned long long stamp = strtoull (raw, NULL, 10);
+    if (*raw != '-' && stamp > LLONG_MAX) {
+        seconds = 0;
+        strcpy (zone, "+0000");
+    }
+    struct tm tm;
+    time_t probe = (time_t) seconds;
+    if (mode != GIT_DATE_RAW && mode != GIT_DATE_UNIX && mode != GIT_DATE_RELATIVE &&
+        !gmtime_r (&probe, &tm)) {
+        /* A time no calendar here reaches. With a zone that takes it past
+           what a time can hold git gives up, else it starts from nothing. */
+        int away = atoi (zone + 1);
+        away = (away / 100) * 3600 + (away % 100) * 60;
+        if (!how->local && zone[0] != '-' && seconds > LLONG_MAX - away) {
+            fflush (stdout);
+            fprintf (stderr, "fatal: Timestamp too large for this system: %llu\n",
+                     stamp + (unsigned long long) away);
+            _exit (GIT_EXIT_FATAL);
+        }
+        seconds = 0;
+        strcpy (zone, "+0000");
+    }
     if (mode == GIT_DATE_RAW && !how->local) {
         snprintf (out, outsz, "%lld %s", seconds, zone);
         return;
@@ -8647,7 +8399,11 @@ git_format_date_as (const char *raw, const struct git_date_format *how,
     if (mode == GIT_DATE_RELATIVE) {
         /* How long ago, in the units git chooses for the distance. */
         long long now = (long long) time (NULL);
-        long long diff = now > seconds ? now - seconds : 0;
+        if (now < seconds) {
+            snprintf (out, outsz, "in the future");
+            return;
+        }
+        long long diff = now - seconds;
         if (diff < 90) {
             snprintf (out, outsz, "%lld second%s ago", diff,
                       diff == 1 ? "" : "s");
@@ -8700,7 +8456,6 @@ git_format_date_as (const char *raw, const struct git_date_format *how,
 
     /* The clock the date is read off: the commit's own zone, or the
        reader's when the mode ends in -local. */
-    struct tm tm;
     if (how->local) {
         time_t when = (time_t) seconds;
         /* This builtin outlives any one command, and TZ may have been set
@@ -11328,6 +11083,14 @@ git_cmd_verify (git_context *ctx, WORD_LIST *args, enum bgit_type want)
             worst = 1;
             continue;
         }
+        if (want == BGIT_TAG && !memmem (data, len, "\n-----BEGIN ", 12)) {
+            if (verbose) fwrite (data, 1, len, stdout);
+            fflush (stdout);
+            fprintf (stderr, "error: no signature found\n");
+            free (data);
+            worst = 1;
+            continue;
+        }
         char *payload = NULL;
         size_t payload_len = 0;
         if (git_verify_signature (ctx, stderr, data, len, type,
@@ -11367,439 +11130,6 @@ git_head_label (struct git_state *state, char *out, size_t outsz)
         snprintf (out, outsz, "%s", state->branch + 11);
     else if (state->have_head) snprintf (out, outsz, "%s", state->head);
     else snprintf (out, outsz, "(no branch)");
-}
-
-/* Does this name match any of the patterns given? No patterns means every
-   name does, which is what a listing with none asked for shows. */
-static int
-git_name_globbed (const char *name, const char *const *patterns, int n)
-{
-    if (!n) return 1;
-    for (int i = 0; i < n; i++)
-        if (patterns[i] && fnmatch (patterns[i], name, 0) == 0) return 1;
-    return 0;
-}
-
-/* The working tree that has REF checked out, or NULL when none has. */
-static const char *
-git_branch_user (git_context *ctx, const char *ref)
-{
-    struct git_worktree *trees = NULL;
-    size_t n = 0;
-    const char *found = NULL;
-    static char path[4096];
-    if (git_worktrees (ctx, &trees, &n) < 0) return NULL;
-    for (size_t i = 0; i < n && !found; i++)
-        if (!strcmp (trees[i].branch, ref)) {
-            snprintf (path, sizeof path, "%s", trees[i].path);
-            found = path;
-        }
-    free (trees);
-    return found;
-}
-
-/* Delete a branch, or with REMOTE a remote-tracking one. Unless forced, one
-   that neither the branch it follows nor HEAD has all the commits of stays.
-   0, or -1 once the reason has been given. */
-static int
-git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
-                   int remote, int force, int quiet)
-{
-    const char *kind = remote ? "remote-tracking branch" : "branch";
-    char ref[4200], id[41];
-    snprintf (ref, sizeof ref, "refs/%s/%s", remote ? "remotes" : "heads", name);
-    fflush (stdout);
-    const char *user = remote ? NULL : git_branch_user (ctx, ref);
-    if (user) {
-        fprintf (stderr, "error: cannot delete branch '%s' used by worktree "
-                         "at '%s'\n", name, user);
-        return -1;
-    }
-    if (bgit_ref_read (&ctx->repo, ref, id) != 0) {
-        fprintf (stderr, "error: %s '%s' not found\n", kind, name);
-        return -1;
-    }
-    if (!remote && !force) {
-        char upstream[4200] = "", want[41];
-        long ahead, behind;
-        int follows = git_status_upstream (ctx, state, name, upstream,
-                                           sizeof upstream, &ahead, &behind) == 1;
-        if (!follows || git_resolve (ctx, upstream, want, NULL) < 0)
-            memcpy (want, state->have_head ? state->head : id, 41);
-        int merged = bgit_is_ancestor (&ctx->odb, id, want) > 0;
-        int in_head = !state->have_head ||
-                      bgit_is_ancestor (&ctx->odb, id, state->head) > 0;
-        if (merged && !in_head)
-            fprintf (stderr, "warning: deleting branch '%s' that has been "
-                             "merged to\n         'refs/remotes/%s', but not "
-                             "yet merged to HEAD\n", name, upstream);
-        else if (!merged && in_head)
-            fprintf (stderr, "warning: not deleting branch '%s' that is not "
-                             "yet merged to\n         'refs/remotes/%s', even "
-                             "though it is merged to HEAD\n", name, upstream);
-        if (!merged) {
-            fprintf (stderr, "error: the branch '%s' is not fully merged\n", name);
-            if (bgit_config_bool (&ctx->cfg, "advice.forcedeletebranch", 1))
-                fprintf (stderr, "hint: If you are sure you want to delete it, "
-                                 "run 'git branch -D %s'\nhint: Disable this "
-                                 "message with \"git config "
-                                 "advice.forceDeleteBranch false\"\n", name);
-            return -1;
-        }
-    }
-    if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return -1;
-    char abbreviated[41];
-    git_abbrev (ctx, id, 7, abbreviated, sizeof abbreviated);
-    if (!quiet) printf ("Deleted %s %s (was %s).\n", kind, name, abbreviated);
-    return 0;
-}
-
-static int
-git_cmd_branch (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git branch [-v | -vv] [-a | -r] [--show-current] "
-                        "[--merged [<commit>]] [--no-merged [<commit>]] "
-                        "[--contains <commit>] [--points-at <object>] "
-                        "[--list [<pattern>...]] [<name> [<start>]] "
-                        "| (-d | -D) <name> | (-m | -M) <old> <new>";
-    int verbose = 0, show_current = 0, delete_branch = 0, move_branch = 0, force = 0;
-    int list = 0, quiet = 0;
-    int show_remotes = 0, only_remotes = 0;
-    /* What to leave out of the listing: each is a commit a branch has to
-       reach, or be reached by, or stand on. */
-    const char *merged = NULL, *not_merged = NULL, *contains = NULL;
-    const char *points_at = NULL;
-    int want_merged = 0, want_not_merged = 0;
-    /* Listing takes as many patterns as are given; making or moving a
-       branch takes at most two names. */
-    const char *names[git_words (args)];
-    memset (names, 0, sizeof names);
-    int n_names = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose += verbose < 2;
-        else if (!strcmp (w, "-l") || !strcmp (w, "--list")) list = 1;
-        else if (!strcmp (w, "--show-current")) show_current = 1;
-        else if (!strcmp (w, "--merged")) {
-            want_merged = 1;
-            if (p->next && p->next->word->word[0] != '-')
-                merged = (p = p->next)->word->word;
-        }
-        else if (!strncmp (w, "--merged=", 9)) { want_merged = 1; merged = w + 9; }
-        else if (!strcmp (w, "--no-merged")) {
-            want_not_merged = 1;
-            if (p->next && p->next->word->word[0] != '-')
-                not_merged = (p = p->next)->word->word;
-        }
-        else if (!strncmp (w, "--no-merged=", 12)) {
-            want_not_merged = 1;
-            not_merged = w + 12;
-        }
-        else if (!strcmp (w, "--contains") && p->next)
-            contains = (p = p->next)->word->word;
-        else if (!strncmp (w, "--contains=", 11)) contains = w + 11;
-        else if (!strcmp (w, "--points-at") && p->next)
-            points_at = (p = p->next)->word->word;
-        else if (!strncmp (w, "--points-at=", 12)) points_at = w + 12;
-        else if (!strcmp (w, "-a") || !strcmp (w, "--all")) show_remotes = 1;
-        else if (!strcmp (w, "-r") || !strcmp (w, "--remotes")) {
-            show_remotes = 1;
-            only_remotes = 1;
-        }
-        else if (!strcmp (w, "-d") || !strcmp (w, "--delete")) delete_branch = 1;
-        else if (!strcmp (w, "-D")) { delete_branch = 1; force = 1; }
-        else if (!strcmp (w, "-m") || !strcmp (w, "--move")) move_branch = 1;
-        else if (!strcmp (w, "-M")) { move_branch = 1; force = 1; }
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
-        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_names < (int) (sizeof names / sizeof *names))
-            names[n_names++] = w;
-        else return git_usage (usage);
-    }
-    /* Without --list, a name is a branch to make and a second is where to
-       start it; there is no third. */
-    if (!list && !delete_branch && n_names > 2) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    struct git_state state;
-    if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    int status = 0;
-
-    if (show_current) {
-        if (state.branch && !strncmp (state.branch, "refs/heads/", 11))
-            printf ("%s\n", state.branch + 11);
-        goto done;
-    }
-    if (delete_branch) {
-        if (!n_names) { status = git_fatal ("branch name required"); goto done; }
-        /* One that cannot go does not stop the others. */
-        for (int i = 0; i < n_names; i++)
-            if (git_branch_delete (ctx, &state, names[i], only_remotes, force,
-                                   quiet) < 0)
-                status = 1;
-        goto done;
-    }
-    if (move_branch) {
-        const char *from = n_names == 2 ? names[0]
-                         : (state.branch && !strncmp (state.branch, "refs/heads/", 11)
-                            ? state.branch + 11 : NULL);
-        const char *to = n_names == 2 ? names[1] : names[0];
-        if (!from || !to) { status = git_usage (usage); goto done; }
-        char old_ref[4096], new_ref[4096], id[41];
-        snprintf (old_ref, sizeof old_ref, "refs/heads/%s", from);
-        snprintf (new_ref, sizeof new_ref, "refs/heads/%s", to);
-        if (bgit_ref_read (&ctx->repo, old_ref, id) != 0) {
-            status = git_fatal ("no branch named '%s'", from);
-            goto done;
-        }
-        char existing[41];
-        if (!force && bgit_ref_read (&ctx->repo, new_ref, existing) == 0) {
-            status = git_fatal ("a branch named '%s' already exists", to);
-            goto done;
-        }
-        char message[1200];
-        snprintf (message, sizeof message, "Branch: renamed %s to %s",
-                  old_ref, new_ref);
-        if (bgit_ref_update (&ctx->repo, new_ref, id, NULL, message) < 0 ||
-            bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-        if (state.branch && !strcmp (state.branch, old_ref) &&
-            bgit_symref_write (&ctx->repo, "HEAD", new_ref, NULL) < 0)
-            status = GIT_EXIT_FATAL;
-        goto done;
-    }
-    /* With --list, whatever was named is a pattern for the listing rather
-       than a branch to make. */
-    if (n_names && !list) {
-        /* Create a branch at a starting point, HEAD by default. */
-        char ref[4096], id[41];
-        snprintf (ref, sizeof ref, "refs/heads/%s", names[0]);
-        if (!bgit_ref_name_ok (ref)) {
-            status = git_fatal ("'%s' is not a valid branch name.", names[0]);
-            goto done;
-        }
-        char existing[41];
-        if (!force && bgit_ref_read (&ctx->repo, ref, existing) == 0) {
-            status = git_fatal ("a branch named '%s' already exists", names[0]);
-            goto done;
-        }
-        const char *user = git_branch_user (ctx, ref);
-        if (user) {
-            status = git_fatal ("cannot force update the branch '%s' used by "
-                                "worktree at '%s'", names[0], user);
-            goto done;
-        }
-        const char *start = names[1] ? names[1] : "HEAD";
-        char resolved[41];
-        if (git_resolve (ctx, start, resolved, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, resolved, BGIT_COMMIT, id) < 0) {
-            status = git_fatal ("not a valid object name: '%s'.", start);
-            goto done;
-        }
-        /* git records the start point as it was written; with none given,
-           the branch HEAD stands on, or HEAD itself when it stands on no
-           branch. It says too whether the branch was made or moved. */
-        const char *from = names[1] ? names[1]
-                         : (state.branch &&
-                            !strncmp (state.branch, "refs/heads/", 11)
-                            ? state.branch + 11 : "HEAD");
-        char already[41];
-        char message[1200];
-        snprintf (message, sizeof message, "branch: %s %s",
-                  bgit_ref_read (&ctx->repo, ref, already) == 0 ? "Reset to"
-                                                                : "Created from",
-                  from);
-        if (bgit_ref_update (&ctx->repo, ref, id, NULL, message) < 0)
-            status = GIT_EXIT_FATAL;
-        goto done;
-    }
-
-    /* Each of the three tests, resolved once, and any that cannot be
-       resolved is git's own complaint. */
-    char merged_id[41] = "", not_merged_id[41] = "", contains_id[41] = "";
-    char points_id[41] = "";
-    if (want_merged &&
-        (git_resolve (ctx, merged ? merged : "HEAD", merged_id, NULL) < 0 ||
-         bgit_peel_to_type (&ctx->odb, merged_id, BGIT_COMMIT, merged_id) < 0)) {
-        status = git_fatal ("malformed object name %s", merged ? merged : "HEAD");
-        goto done;
-    }
-    if (want_not_merged &&
-        (git_resolve (ctx, not_merged ? not_merged : "HEAD", not_merged_id,
-                      NULL) < 0 ||
-         bgit_peel_to_type (&ctx->odb, not_merged_id, BGIT_COMMIT,
-                            not_merged_id) < 0)) {
-        status = git_fatal ("malformed object name %s",
-                            not_merged ? not_merged : "HEAD");
-        goto done;
-    }
-    if (contains &&
-        (git_resolve (ctx, contains, contains_id, NULL) < 0 ||
-         bgit_peel_to_type (&ctx->odb, contains_id, BGIT_COMMIT,
-                            contains_id) < 0)) {
-        /* git says this one as an error against the options it was given,
-           and leaves with the status a usage mistake carries. */
-        fflush (stdout);
-        fprintf (stderr, "error: malformed object name %s\n", contains);
-        status = GIT_EXIT_USAGE;
-        goto done;
-    }
-    if (points_at && git_resolve (ctx, points_at, points_id, NULL) < 0) {
-        fflush (stdout);
-        fprintf (stderr, "error: malformed object name '%s'\n", points_at);
-        status = GIT_EXIT_USAGE;
-        goto done;
-    }
-
-    /* A branch checked out in another worktree is marked, as git marks it. */
-    struct git_worktree *trees = NULL;
-    size_t n_trees = 0;
-    git_worktrees (ctx, &trees, &n_trees);
-
-    /* With --list the names given are patterns the branch has to match. */
-    int n_glob = list ? n_names : 0;
-    /* No arguments: list the branches, and with -a or -r the tracking refs
-       that stand for branches at the far end. */
-    bgit_ref *refs = NULL;
-    size_t n_refs = 0;
-    if (!only_remotes && bgit_refs_list (&ctx->repo, "refs/heads/", &refs,
-                                         &n_refs) < 0) {
-        status = git_fatal ("cannot read refs");
-        goto done;
-    }
-    bgit_ref *tracking = NULL;
-    size_t n_tracking = 0;
-    if (show_remotes &&
-        bgit_refs_list (&ctx->repo, "refs/remotes/", &tracking,
-                        &n_tracking) < 0) {
-        bgit_refs_free (refs, n_refs);
-        status = git_fatal ("cannot read refs");
-        goto done;
-    }
-    /* git pads every name in the listing to one width, so that the ids
-       line up down the whole of it. */
-    size_t width = 0;
-    for (size_t j = 0; j < n_refs; j++) {
-        if (!git_ref_listed (ctx, refs[j].sha, merged_id, not_merged_id,
-                             contains_id, points_id) ||
-            !git_name_globbed (refs[j].name + 11, names, n_glob))
-            continue;
-        size_t len = strlen (refs[j].name + 11);
-        if (len > width) width = len;
-    }
-    for (size_t j = 0; j < n_tracking; j++) {
-        if (!git_ref_listed (ctx, tracking[j].sha, merged_id, not_merged_id,
-                             contains_id, points_id) ||
-            !git_name_globbed (tracking[j].name + 13, names, n_glob))
-            continue;
-        size_t len = strlen (tracking[j].name + 13) + (only_remotes ? 0 : 8);
-        if (len > width) width = len;
-    }
-    for (size_t i = 0; i < n_refs; i++) {
-        const char *name = refs[i].name + 11;
-        if (!git_ref_listed (ctx, refs[i].sha, merged_id, not_merged_id,
-                             contains_id, points_id) ||
-            !git_name_globbed (name, names, n_glob))
-            continue;
-        int current = state.branch && !strcmp (state.branch, refs[i].name);
-        int elsewhere = 0;
-        const char *checked_out_at = NULL;
-        for (size_t w = 0; w < n_trees && !elsewhere; w++)
-            if (!current && !strcmp (trees[w].branch, refs[i].name)) {
-                elsewhere = 1;
-                checked_out_at = trees[w].path;
-            }
-        const char *mark = current ? "*" : elsewhere ? "+" : " ";
-        if (!verbose) {
-            printf ("%s %s\n", mark, name);
-            continue;
-        }
-        struct git_commit commit;
-        char abbreviated[41], subject[4096] = "";
-        git_abbrev (ctx, refs[i].sha, 7, abbreviated, sizeof abbreviated);
-        if (git_commit_read (ctx, refs[i].sha, &commit) == 0) {
-            git_subject (&commit, subject, sizeof subject);
-            git_commit_release (&commit);
-        }
-        /* -v says how far the branch has got from what it follows, and
-           -vv says what that is as well. */
-        char following[512] = "";
-        if (verbose) {
-            char upstream[512];
-            long ahead = 0, behind = 0;
-            /* How far this branch has got, not how far HEAD has: the
-                comparison is made from the branch's own tip. */
-            struct git_state at_branch = state;
-            at_branch.have_head = 1;
-            memcpy (at_branch.head, refs[i].sha, 41);
-            int tracks = git_status_upstream (ctx, &at_branch, name, upstream,
-                                              sizeof upstream, &ahead, &behind);
-            char apart[128] = "";
-            if (tracks == 2) snprintf (apart, sizeof apart, "gone");
-            else if (tracks == 1 && ahead && behind)
-                snprintf (apart, sizeof apart, "ahead %ld, behind %ld", ahead,
-                          behind);
-            else if (tracks == 1 && ahead)
-                snprintf (apart, sizeof apart, "ahead %ld", ahead);
-            else if (tracks == 1 && behind)
-                snprintf (apart, sizeof apart, "behind %ld", behind);
-            if (verbose > 1 && tracks && *apart)
-                snprintf (following, sizeof following, "[%s: %s] ", upstream,
-                          apart);
-            else if (verbose > 1 && tracks)
-                snprintf (following, sizeof following, "[%s] ", upstream);
-            else if (*apart)
-                snprintf (following, sizeof following, "[%s] ", apart);
-        }
-        /* A branch another worktree has checked out says where that is,
-           which -vv shows between the id and what it follows. */
-        char where[4200] = "";
-        if (verbose > 1 && checked_out_at && *checked_out_at)
-            snprintf (where, sizeof where, "(%s) ", checked_out_at);
-        printf ("%s %-*s %s %s%s%s\n", mark, (int) width, name,
-                abbreviated, where, following, subject);
-    }
-    bgit_refs_free (refs, n_refs);
-
-    for (size_t i = 0; i < n_tracking; i++) {
-        const char *name = tracking[i].name + 13;
-        if (!git_ref_listed (ctx, tracking[i].sha, merged_id, not_merged_id,
-                             contains_id, points_id) ||
-            !git_name_globbed (name, names, n_glob))
-            continue;
-        char shown[4096];
-        snprintf (shown, sizeof shown, "%s%s", only_remotes ? "" : "remotes/",
-                  name);
-        /* A symbolic tracking ref shows what it points at. */
-        char *target = NULL;
-        if (bgit_symref_read (&ctx->repo, tracking[i].name, &target) == 0 &&
-            target) {
-            printf ("  %-*s -> %s\n", verbose ? (int) width : 0, shown,
-                    target + 13);
-            free (target);
-            continue;
-        }
-        free (target);
-        if (!verbose) {
-            printf ("  %s\n", shown);
-            continue;
-        }
-        struct git_commit commit;
-        char abbreviated[41], subject[4096] = "";
-        git_abbrev (ctx, tracking[i].sha, 7, abbreviated, sizeof abbreviated);
-        if (git_commit_read (ctx, tracking[i].sha, &commit) == 0) {
-            git_subject (&commit, subject, sizeof subject);
-            git_commit_release (&commit);
-        }
-        printf ("  %-*s %s %s\n", (int) width, shown, abbreviated, subject);
-    }
-    bgit_refs_free (tracking, n_tracking);
-done:
-    git_state_release (&state);
-    return status;
 }
 
 /* Point HEAD straight at a commit, which is what being detached means. */
@@ -12115,7 +11445,12 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
                 fprintf (stderr, "Already on '%s'\n", target);
             else fprintf (stderr, "Switched to branch '%s'\n", target);
             fflush (stderr);
-            git_upstream_summary (ctx, state, target, 0);
+            /* How far the branch is from what it follows, not the one HEAD
+               was on until now. */
+            struct git_state now = *state;
+            now.have_head = 1;
+            snprintf (now.head, sizeof now.head, "%s", commit);
+            git_upstream_summary (ctx, &now, target, 0);
             fflush (stdout);
         } else {
             char abbreviated[41], subject[4096] = "";
@@ -12138,76 +11473,124 @@ git_switch_to (git_context *ctx, struct git_state *state, const char *target,
     return git_switch_to_saying (ctx, state, target, detach, force, 0);
 }
 
+static int git_checkout_orphan (git_context *ctx, struct git_state *state,
+                                const char *branch, const char *start, int force,
+                                int quiet);
+
+/* From git-refs.h: a new branch and what it follows, or a guess at one. */
+static int git_track_option (const char *w, int *track);
+static int git_checkout_new (git_context *ctx, struct git_state *state,
+                             const char *name, const char *start, int again,
+                             int force, int quiet, int track, int switching);
+static int git_checkout_guess (git_context *ctx, const char *name, char *start,
+                               size_t size);
+static int git_track_name (git_context *ctx, const char *start, char *out,
+                           size_t size);
+static int git_branch_held (git_context *ctx, const char *name);
+
 static int
 git_cmd_switch (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git switch [-q] [-c <new-branch>] [-C <new-branch>] "
-                        "[--detach] [-f] <branch>";
-    const char *create = NULL, *target = NULL;
-    int detach = 0, force = 0, force_create = 0, quiet = 0;
+    const char *usage = "git switch [-q] [-f] [-t | --track[=(direct|inherit)] | "
+                        "--no-track] [--no-guess] [--ignore-other-worktrees] "
+                        "(<branch> | -d <commit> | (-c | -C) <new-branch> "
+                        "[<start>] | --orphan <new-branch>)";
+    const char *create = NULL, *target = NULL, *orphan = NULL;
+    int detach = 0, force = 0, again = 0, quiet = 0, track = -1, guess = -1;
+    int others = 0, extra = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) { quiet = 1; continue; }
-        if ((!strcmp (w, "-c") || !strcmp (w, "--create")) && p->next) {
-            create = p->next->word->word; p = p->next;
-        } else if (!strcmp (w, "-C") && p->next) {
-            create = p->next->word->word; force_create = 1; p = p->next;
-        } else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
+        const char *w = p->word->word, *value;
+        int trouble = 0;
+        if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if ((value = git_option_value (&p, "-c", "--create"))) create = value;
+        else if ((value = git_option_value (&p, "-C", "--force-create"))) {
+            create = value;
+            again = 1;
+        }
+        else if ((value = git_option_value (&p, NULL, "--orphan"))) orphan = value;
+        else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force") ||
+                 !strcmp (w, "--discard-changes")) force = 1;
+        else if (!strcmp (w, "-t")) track = 1;
+        else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
+            trouble = git_track_option (w, &track);
+        else if (!strcmp (w, "--guess")) guess = 1;
+        else if (!strcmp (w, "--no-guess")) guess = 0;
+        else if (!strcmp (w, "--ignore-other-worktrees")) others = 1;
+        else if (!strcmp (w, "--")) ;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!target) target = w;
-        else return git_usage (usage);
+        else extra = 1;
+        if (trouble) return trouble;
     }
-    if (!create && !target) return git_usage (usage);
+    if (extra) return git_fatal ("only one reference expected");
+    if (create && orphan)
+        return git_fatal ("options '-c', '-C', and '--orphan' cannot be used together");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    char name[4096], start[4200], previous[4096], path[4200];
+    if (track > 0 && !create && !orphan) {
+        if (!target) return git_fatal ("--track needs a branch name");
+        if (!git_track_name (ctx, target, name, sizeof name))
+            return git_fatal ("missing branch name; try -c");
+        create = name;
+    }
+    if (!create && !orphan && !target && !detach)
+        return git_fatal ("missing branch or commit argument");
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
     int status = 0;
-    if (create) {
-        char ref[4096], id[41], commit[41];
-        snprintf (ref, sizeof ref, "refs/heads/%s", create);
-        char existing[41];
-        if (!force_create && bgit_ref_read (&ctx->repo, ref, existing) == 0) {
-            status = git_fatal ("a branch named '%s' already exists", create);
-            goto done;
-        }
-        const char *start = target ? target : "HEAD";
-        if (git_resolve (ctx, start, id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) {
-            status = git_fatal ("invalid reference: %s", start);
-            goto done;
-        }
-        /* switch -c writes the start point as it was typed, so an
-           implicit one stays "HEAD"; git branch names the branch instead. */
-        /* A branch that was already there is being put back, and git's
-           log says so in its own words. */
-        char was[41];
-        int had_it = bgit_ref_read (&ctx->repo, ref, was) == 0;
-        char message[1200];
-        snprintf (message, sizeof message, "branch: %s %s",
-                  had_it ? "Reset to" : "Created from", start);
-        if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-        status = git_switch_to_saying (ctx, &state, create, 0, force,
-                                       quiet ? GIT_SAY_NOTHING
-                                             : GIT_SAY_MOVE | GIT_SAY_NEW |
-                                               (had_it ? GIT_SAY_RESET : 0));
-        goto done;
-    }
-    if (!target) { status = git_usage (usage); goto done; }
     /* A lone dash is the branch before this one, which is what git makes
        of it here. */
-    char previous[4096];
-    if (!strcmp (target, "-") &&
+    if (target && !strcmp (target, "-") &&
         git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
         target = previous;
-    status = git_switch_to_saying (ctx, &state, target, detach, force,
-                                   quiet ? GIT_SAY_NOTHING : GIT_SAY_MOVE);
+    snprintf (path, sizeof path, "%s/BISECT_START", ctx->repo.git_dir);
+    int bisecting = access (path, F_OK) == 0;
+    char id[41], *ref = NULL;
+    if (!create && !orphan && !detach) {
+        snprintf (path, sizeof path, "refs/heads/%s", target);
+        if (bgit_ref_resolve (&ctx->repo, path, id, NULL) != 0) {
+            if (git_resolve (ctx, target, id, &ref) < 0) {
+                if (guess < 0) guess = bgit_config_bool (&ctx->cfg, "checkout.guess", 1);
+                int found = guess ? git_checkout_guess (ctx, target, start, sizeof start) : 0;
+                if (found == 1) {
+                    create = target;
+                    target = start;
+                    if (track < 0) track = 1;
+                } else {
+                    status = found ? GIT_EXIT_FATAL
+                                   : git_fatal ("invalid reference: %s", target);
+                    goto done;
+                }
+            } else if (strcmp (target, "HEAD") && strcmp (target, "@")) {
+                /* Only a branch is switched to, unless asked otherwise. */
+                const char *kind = "commit", *shown = target;
+                if (strpbrk (target, "^~:")) ;
+                else if (ref && !strncmp (ref, "refs/tags/", 10)) kind = "tag", shown = ref + 10;
+                else if (ref && !strncmp (ref, "refs/remotes/", 13))
+                    kind = "remote branch", shown = ref + 13;
+                status = git_fatal ("a branch is expected, got %s '%s'", kind, shown);
+                if (bgit_config_bool (&ctx->cfg, "advice.suggestDetachingHead", 1))
+                    fprintf (stderr, "hint: If you want to detach HEAD at the commit, try "
+                                     "again with the --detach option.\n");
+                goto done;
+            }
+        } else if (!others && (status = git_branch_held (ctx, target))) goto done;
+    }
+    if (bisecting) {
+        fflush (stdout);
+        fprintf (stderr, "warning: you are switching branch while bisecting\n");
+    }
+    if (orphan) status = git_checkout_orphan (ctx, &state, orphan, target, force, quiet);
+    else if (create)
+        status = git_checkout_new (ctx, &state, create, target, again, force, quiet, track, 1);
+    else
+        status = git_switch_to_saying (ctx, &state, target ? target : "HEAD", detach, force,
+                                       quiet ? GIT_SAY_NOTHING : GIT_SAY_MOVE);
 done:
+    free (ref);
     git_state_release (&state);
     return status;
 }
@@ -12243,36 +11626,121 @@ git_checkout_orphan (git_context *ctx, struct git_state *state, const char *bran
     return 0;
 }
 
+/* What an argument that is both a revision and a file is refused with. */
+static int
+git_fatal_either (const char *name)
+{
+    fflush (stdout);
+    fprintf (stderr, "fatal: ambiguous argument '%s': both revision and filename\n"
+                     "Use '--' to separate paths from revisions, like this:\n"
+                     "'git <command> [<revision>...] -- [<file>...]'\n", name);
+    return GIT_EXIT_FATAL;
+}
+
 static int
 git_cmd_checkout (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git checkout [-q] [-b <new-branch>] [--detach] [-f] "
-                        "[--orphan <new-branch>] "
-                        "(<branch> | [<tree-ish>] -- <path>...)";
+    const char *usage = "git checkout [-q] [-f] [--detach | [-t | "
+                        "--track[=(direct|inherit)] | --no-track] [-l] "
+                        "(-b | -B) <new-branch> | --orphan <new-branch>] "
+                        "[--no-guess] [--ignore-other-worktrees] [<branch>] "
+                        "| [<tree-ish>] [--] <path>...";
     const char *create = NULL, *target = NULL, *orphan = NULL;
-    const char *paths[git_words (args)];
-    int n_paths = 0, again = 0, detach = 0, force = 0, no_more = 0, quiet = 0;
+    int words = git_words (args), n_paths = 0, dashes = 0, before = 0;
+    const char *paths[words + 1], *given[words + 1];
+    int again = 0, detach = 0, force = 0, quiet = 0, track = -1, guess = -1, others = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
-        if (!no_more && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) {
-            quiet = 1;
-            continue;
+        const char *w = p->word->word, *value;
+        int trouble = 0;
+        if (dashes || w[0] != '-' || !w[1]) {
+            paths[n_paths++] = w;
+            before += !dashes;
         }
-        if (!no_more && (!strcmp (w, "-b") || !strcmp (w, "-B")) && p->next) {
+        else if (!strcmp (w, "--")) dashes = 1;
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if ((!strcmp (w, "-b") || !strcmp (w, "-B")) && p->next) {
+            if (create && again != (w[1] == 'B'))
+                return git_fatal ("options '-b', '-B', and '--orphan' cannot be used "
+                                  "together");
             again = w[1] == 'B';
-            create = p->next->word->word; p = p->next;
-        } else if (!no_more && !strcmp (w, "--orphan") && p->next) {
-            orphan = p->next->word->word; p = p->next;
-        } else if (!no_more && !strcmp (w, "--detach")) detach = 1;
-        else if (!no_more && (!strcmp (w, "-f") || !strcmp (w, "--force"))) force = 1;
-        else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!no_more && !target && !n_paths) target = w;
-        else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
-        else return git_fatal ("too many paths");
+            create = (p = p->next)->word->word;
+        }
+        else if ((value = git_option_value (&p, NULL, "--orphan"))) orphan = value;
+        else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
+        else if (!strcmp (w, "-l")) ;           /* every branch has a log here */
+        else if (!strcmp (w, "-t")) track = 1;
+        else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
+            trouble = git_track_option (w, &track);
+        else if (!strcmp (w, "--guess")) guess = 1;
+        else if (!strcmp (w, "--no-guess")) guess = 0;
+        else if (!strcmp (w, "--ignore-other-worktrees")) others = 1;
+        else if (!strcmp (w, "--overlay") || !strcmp (w, "--no-progress") ||
+                 !strcmp (w, "--progress")) ;
+        else return git_usage (usage);
+        if (trouble) return trouble;
     }
+    if (create && orphan)
+        return git_fatal ("options '-b', '-B', and '--orphan' cannot be used together");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    char name[4096], start[4200], previous[4096], id[41];
+    int first = 0;
+    if (track > 0 && !create && !orphan) {
+        if (!n_paths || (dashes && !before)) return git_fatal ("--track needs a branch name");
+        if (!git_track_name (ctx, paths[0], name, sizeof name))
+            return git_fatal ("missing branch name; try -b");
+        create = name;
+    }
+    /* The first word is a branch or a commit where there is one of that
+       name, and what follows it are paths. */
+    if (before) {
+        const char *word = paths[0];
+        if (!strcmp (word, "-") &&
+            git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
+            word = previous;
+        const char *here = paths[0];
+        char full[8300];
+        struct stat st;
+        const char *spec = here;
+        int there = !dashes && git_paths_from_here (ctx, &spec, 1) == 0 && *here != ':' &&
+                    (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree
+                                       ? ctx->repo.work_tree : ".", spec) < sizeof full &&
+                    *spec != GIT_SPEC_MAGIC && lstat (full, &st) == 0;
+        if (git_resolve (ctx, word, id, NULL) == 0) {
+            if (there && n_paths > 1) return git_fatal_either (here);
+            target = word;
+            first = 1;
+        } else if (create || orphan || (dashes && before > 1)) {
+            if (!create && !orphan) return git_fatal ("only one reference expected");
+            target = word;
+            first = 1;
+        } else {
+            if (guess < 0) guess = bgit_config_bool (&ctx->cfg, "checkout.guess", 1);
+            int found = guess && !detach && (dashes || n_paths == 1)
+                        ? git_checkout_guess (ctx, word, start, sizeof start) : 0;
+            if (found < 0) return GIT_EXIT_FATAL;
+            if (found && there)
+                return git_fatal ("'%s' could be both a local file and a tracking branch.\n"
+                                  "Please use -- (and optionally --no-guess) to "
+                                  "disambiguate", word);
+            if (found) {
+                create = word;
+                target = start;
+                if (track < 0) track = 1;
+                first = 1;
+            } else if (dashes) return git_fatal ("invalid reference: %s", word);
+        }
+    }
+    n_paths -= first;
+    memmove (paths, paths + first, (size_t) n_paths * sizeof *paths);
+    memcpy (given, paths, (size_t) n_paths * sizeof *paths);
+    if (n_paths && detach)
+        return git_fatal ("git checkout: --detach does not take a path argument '%s'",
+                          paths[0]);
+    if (n_paths && (create || orphan))
+        return git_fatal ("'%s' is not a commit and a branch '%s' cannot be created from it",
+                          paths[0], create ? create : orphan);
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
@@ -12283,96 +11751,62 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     if (n_paths) {
         /* Restore files from a tree, or from the index. */
         char tree[41] = "";
-        int have_tree = 0;
-        if (target) {
-            char id[41];
-            if (git_resolve (ctx, target, id, NULL) < 0 ||
-                bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0) {
-                status = git_fatal ("invalid reference: %s", target);
-                goto done;
-            }
-            have_tree = 1;
+        if (target && (git_resolve (ctx, target, id, NULL) < 0 ||
+                       bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)) {
+            status = git_fatal ("unable to read tree (%s)", id);
+            goto done;
         }
+        bgit_checkout_given = given;
         int rc = bgit_checkout_paths (&ctx->repo, &ctx->odb,
-                                      have_tree ? tree : NULL, &state.index,
+                                      target ? tree : NULL, &state.index,
                                       &state.n_index, paths,
-                                      (size_t) n_paths, have_tree, 1);
+                                      (size_t) n_paths, target != NULL, 1);
+        bgit_checkout_given = NULL;
         if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
             status = rc == -2 ? 1 : GIT_EXIT_FATAL;
+        else if (!quiet && !dashes) {
+            fflush (stdout);
+            char from[41] = "the index";
+            if (target) git_abbrev (ctx, tree, 7, from, sizeof from);
+            fprintf (stderr, "Updated %zu path%s from %s\n", bgit_checkout_count,
+                     bgit_checkout_count == 1 ? "" : "s", from);
+        }
         goto done;
     }
     if (create) {
-        WORD_LIST *rest = NULL;
-        (void) rest;
-        char ref[4096], id[41], commit[41];
-        snprintf (ref, sizeof ref, "refs/heads/%s", create);
-        const char *start = target ? target : "HEAD";
-        int had_it = bgit_ref_read (&ctx->repo, ref, id) == 0;
-        if (had_it && !again) {
-            status = git_fatal ("a branch named '%s' already exists", create);
-            goto done;
-        }
-        if (!bgit_ref_name_ok (ref)) {
-            status = git_fatal ("'%s' is not a valid branch name", create);
-            goto done;
-        }
-        if (git_resolve (ctx, start, id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0) {
-            status = git_fatal ("invalid reference: %s", start);
-            goto done;
-        }
-        char message[1200];
-        snprintf (message, sizeof message, "branch: %s %s",
-                  had_it ? "Reset to" : "Created from", start);
-        if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-        /* From where HEAD is there is nothing to move, and a merge that is
-           not concluded goes on over there. */
-        if (!target && !had_it && !force && state.have_head) {
-            char from[128];
-            git_head_label (&state, from, sizeof from);
-            snprintf (message, sizeof message, "checkout: moving from %s to %s",
-                      from, create);
-            if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0)
-                status = GIT_EXIT_FATAL;
-            else {
-                bgit_reflog_append (&ctx->repo, "HEAD", commit, commit, message);
-                fflush (stdout);
-                if (!quiet) fprintf (stderr, "Switched to a new branch '%s'\n", create);
-            }
-            goto done;
-        }
-        status = git_switch_to_saying (ctx, &state, create, 0, force,
-                                       quiet ? GIT_SAY_NOTHING
-                                             : GIT_SAY_MOVE | GIT_SAY_NEW |
-                                               (had_it ? GIT_SAY_RESET : 0));
+        status = git_checkout_new (ctx, &state, create, target, again, force, quiet, track, 0);
         goto done;
     }
     if (orphan) {
         status = git_checkout_orphan (ctx, &state, orphan, target, force, quiet);
         goto done;
     }
-    if (!target && detach) target = "HEAD";
-    if (target && !detach && !strcmp (target, "HEAD") && !force && state.have_head) {
+    if (!target) target = "HEAD";
+    if (!detach && (!strcmp (target, "HEAD") || !strcmp (target, "@")) && !force &&
+        state.have_head) {
         /* No move at all, only what has been changed. */
         if (!quiet) git_carried_say (ctx, &state, state.head_tree);
+        if (!quiet && state.branch)
+            git_upstream_summary (ctx, &state, state.branch + (strncmp (state.branch,
+                                  "refs/heads/", 11) ? 0 : 11), 0);
         goto done;
     }
-    if (!target) { status = git_usage (usage); goto done; }
-    char previous[4096];
-    if (!strcmp (target, "-") &&
-        git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
-        target = previous;
     {
         /* A detached HEAD nobody asked for outright gets git's paragraph
            about it in front of the move. */
         int say = quiet ? GIT_SAY_NOTHING : GIT_SAY_MOVE;
-        char branch_ref[4096], held[41];
+        char branch_ref[4200], held[41];
         snprintf (branch_ref, sizeof branch_ref, "refs/heads/%s", target);
-        int names_branch = bgit_ref_read (&ctx->repo, branch_ref, held) == 0;
-        if ((say & GIT_SAY_MOVE) && !names_branch && !detach)
+        int names_branch = bgit_ref_resolve (&ctx->repo, branch_ref, held, NULL) == 0;
+        if (names_branch && !detach && !others && (status = git_branch_held (ctx, target)))
+            goto done;
+        if (git_resolve (ctx, target, id, NULL) == 0 &&
+            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, held) < 0) {
+            status = git_fatal ("unable to read tree (%s)", id);
+            goto done;
+        }
+        if ((say & GIT_SAY_MOVE) && !names_branch && !detach && state.branch &&
+            bgit_config_bool (&ctx->cfg, "advice.detachedHead", 1))
             git_detached_advice (target);
         status = git_switch_to_saying (ctx, &state, target, detach, force, say);
     }
@@ -12388,7 +11822,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
                         "[-s <tree> | --source=<tree>] <path>...";
     int staged = 0, worktree = 0, no_more = 0;
     const char *source = NULL;
-    const char *paths[git_words (args)];
+    const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -12408,6 +11842,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     if (!n_paths) return git_usage (usage);
     if (!staged && !worktree) worktree = 1;      /* git's default */
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
@@ -12429,6 +11864,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     }
     /* Staging a path back means the index follows the tree, and a path the
        tree does not have leaves the index altogether. */
+    bgit_checkout_given = given;
     int rc = staged
         ? bgit_reset_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                             &state.index, &state.n_index, paths,
@@ -12436,6 +11872,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         : bgit_checkout_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                                &state.index, &state.n_index, paths,
                                (size_t) n_paths, 0, worktree);
+    bgit_checkout_given = NULL;
     if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
         status = rc == -2 ? 1 : GIT_EXIT_FATAL;
 done:
@@ -18794,14 +18231,15 @@ git_patch_name (const char *subject, char *out, size_t outsz)
     int gap = 0;
     for (const char *p = subject; *p && at + 1 < outsz; p++) {
         unsigned char c = (unsigned char) *p;
-        if (isalnum (c) || c == '.' || c == '_') {
-            if (gap && at + 1 < outsz) out[at++] = '-';
+        if ((c < 128 && isalnum (c)) || c == '.' || c == '_') {
+            if (gap && at && at + 1 < outsz) out[at++] = '-';
             gap = 0;
             if (at + 1 < outsz) out[at++] = (char) c;
+            while (c == '.' && p[1] == '.') p++;
         } else
             gap = 1;
     }
-    while (at && out[at - 1] == '.') at--;
+    while (at && (out[at - 1] == '.' || out[at - 1] == '-')) at--;
     out[at] = '\0';
 }
 
@@ -19449,275 +18887,6 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
     }
     git_shortlog_release (&log);
     return status;
-}
-
-static int
-git_cmd_tag (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git tag [-a] [-s] [-u <key>] [-m <message>] [-f] "
-                        "<name> [<commit>] | -d <name>... "
-                        "| [-l] [-n[<num>]] [--contains <commit>] "
-                        "[--merged <commit>] [--no-merged <commit>] "
-                        "[--points-at <object>] [<pattern>]";
-    int annotate = 0, delete_tag = 0, list = 0, force = 0, sign = 0, lines = 0;
-    struct git_ref_key keys[8];
-    int n_keys = 0;
-    const char *merged = NULL, *not_merged = NULL, *contains = NULL;
-    const char *points_at = NULL;
-    int want_merged = 0, want_not_merged = 0;
-    const char *message = NULL, *signing_key = NULL;
-    /* Two for making one tag, and as many as are given for deleting. */
-    const char *names[git_words (args)];
-    memset (names, 0, sizeof names);
-    int n_names = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-a") || !strcmp (w, "--annotate")) annotate = 1;
-        else if (!strcmp (w, "-s") || !strcmp (w, "--sign")) sign = annotate = 1;
-        else if (!strcmp (w, "--no-sign")) sign = 0;
-        else if ((!strcmp (w, "-u") || !strcmp (w, "--local-user")) && p->next) {
-            signing_key = p->next->word->word;
-            sign = annotate = 1;
-            p = p->next;
-        }
-        else if (!strncmp (w, "--local-user=", 13)) {
-            signing_key = w + 13;
-            sign = annotate = 1;
-        }
-        else if (!strcmp (w, "-d") || !strcmp (w, "--delete")) delete_tag = 1;
-        else if (!strcmp (w, "-l") || !strcmp (w, "--list")) list = 1;
-        else if (!strncmp (w, "--sort=", 7) || (!strcmp (w, "--sort") && p->next)) {
-            const char *key = w[6] == '=' ? w + 7 : (p = p->next)->word->word;
-            if (n_keys >= (int) (sizeof keys / sizeof *keys))
-                return git_fatal ("too many sort keys");
-            keys[n_keys].reverse = *key == '-';
-            if (keys[n_keys].reverse) key++;
-            if (!git_ref_key_known (key))
-                return git_fatal ("unknown field name: %s", key);
-            keys[n_keys++].name = key;
-            list = 1;
-        }
-        else if (!strcmp (w, "-n")) { lines = 1; list = 1; }
-        else if (w[0] == '-' && w[1] == 'n' && git_all_digits (w + 2)) {
-            lines = atoi (w + 2);
-            if (lines < 1) lines = 1;
-            list = 1;
-        }
-        else if (!strcmp (w, "--contains") && p->next) {
-            contains = (p = p->next)->word->word;
-            list = 1;
-        }
-        else if (!strncmp (w, "--contains=", 11)) { contains = w + 11; list = 1; }
-        else if (!strcmp (w, "--points-at") && p->next) {
-            points_at = (p = p->next)->word->word;
-            list = 1;
-        }
-        else if (!strncmp (w, "--points-at=", 12)) { points_at = w + 12; list = 1; }
-        else if (!strcmp (w, "--merged")) {
-            want_merged = list = 1;
-            if (p->next && p->next->word->word[0] != '-')
-                merged = (p = p->next)->word->word;
-        }
-        else if (!strncmp (w, "--merged=", 9)) {
-            want_merged = list = 1;
-            merged = w + 9;
-        }
-        else if (!strcmp (w, "--no-merged")) {
-            want_not_merged = list = 1;
-            if (p->next && p->next->word->word[0] != '-')
-                not_merged = (p = p->next)->word->word;
-        }
-        else if (!strncmp (w, "--no-merged=", 12)) {
-            want_not_merged = list = 1;
-            not_merged = w + 12;
-        }
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
-        else if (!strcmp (w, "-m") && p->next) {
-            message = p->next->word->word; annotate = 1; p = p->next;
-        } else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_names < (int) (sizeof names / sizeof *names))
-            names[n_names++] = w;
-        else return git_usage (usage);
-    }
-    if (!delete_tag && n_names > 2) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    if (delete_tag) {
-        if (!n_names) return 0;
-        /* git deletes as many as it is given, says so for each, and a
-           name it does not know is an error that does not stop it. */
-        int status = 0;
-        for (int i = 0; i < n_names; i++) {
-            char ref[4096], id[41];
-            snprintf (ref, sizeof ref, "refs/tags/%s", names[i]);
-            if (bgit_ref_read (&ctx->repo, ref, id) != 0) {
-                fflush (stdout);
-                fprintf (stderr, "error: tag '%s' not found.\n", names[i]);
-                status = 1;
-                continue;
-            }
-            if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0)
-                return GIT_EXIT_FATAL;
-            char abbreviated[41];
-            git_abbrev (ctx, id, 7, abbreviated, sizeof abbreviated);
-            printf ("Deleted tag '%s' (was %s)\n", names[i], abbreviated);
-        }
-        return status;
-    }
-    if (list || !n_names) {
-        char merged_id[41] = "", not_merged_id[41] = "", contains_id[41] = "";
-        char points_id[41] = "";
-        if (want_merged &&
-            (git_resolve (ctx, merged ? merged : "HEAD", merged_id, NULL) < 0 ||
-             bgit_peel_to_type (&ctx->odb, merged_id, BGIT_COMMIT,
-                                merged_id) < 0))
-            return git_fatal ("malformed object name %s",
-                              merged ? merged : "HEAD");
-        if (want_not_merged &&
-            (git_resolve (ctx, not_merged ? not_merged : "HEAD", not_merged_id,
-                          NULL) < 0 ||
-             bgit_peel_to_type (&ctx->odb, not_merged_id, BGIT_COMMIT,
-                                not_merged_id) < 0))
-            return git_fatal ("malformed object name %s",
-                              not_merged ? not_merged : "HEAD");
-        if (contains &&
-            (git_resolve (ctx, contains, contains_id, NULL) < 0 ||
-             bgit_peel_to_type (&ctx->odb, contains_id, BGIT_COMMIT,
-                                contains_id) < 0)) {
-            fflush (stdout);
-            fprintf (stderr, "error: malformed object name %s\n", contains);
-            return GIT_EXIT_USAGE;
-        }
-        if (points_at && git_resolve (ctx, points_at, points_id, NULL) < 0) {
-            fflush (stdout);
-            fprintf (stderr, "error: malformed object name '%s'\n", points_at);
-            return GIT_EXIT_USAGE;
-        }
-        bgit_ref *refs = NULL;
-        size_t n = 0;
-        if (bgit_refs_list (&ctx->repo, "refs/tags/", &refs, &n) < 0)
-            return git_fatal ("cannot read refs");
-        if (git_sort_refs (ctx, refs, n, keys, n_keys) < 0) {
-            bgit_refs_free (refs, n);
-            return GIT_EXIT_FATAL;
-        }
-        for (size_t i = 0; i < n; i++) {
-            const char *name = refs[i].name + 10;
-            if (names[0] && fnmatch (names[0], name, 0) != 0) continue;
-            if (!git_ref_listed (ctx, refs[i].sha, merged_id, not_merged_id,
-                                 contains_id, points_id))
-                continue;
-            if (!lines) {
-                printf ("%s\n", name);
-                continue;
-            }
-            /* -n writes what the tag says, or what the commit it names
-               says when the tag is a light one, a line at a time. */
-            char *message = git_tag_note (ctx, refs[i].sha);
-            const char *at = message ? message : "";
-            for (int shown = 0; shown < lines; shown++) {
-                const char *nl = strchr (at, '\n');
-                size_t len = nl ? (size_t) (nl - at) : strlen (at);
-                if (!len && !nl) break;
-                if (!shown) printf ("%-15s %.*s\n", name, (int) len, at);
-                else printf ("    %.*s\n", (int) len, at);
-                if (!nl) break;
-                at = nl + 1;
-            }
-            if (!*at && !message) printf ("%-15s\n", name);
-            free (message);
-        }
-        bgit_refs_free (refs, n);
-        return 0;
-    }
-
-    char ref[4096];
-    snprintf (ref, sizeof ref, "refs/tags/%s", names[0]);
-    char existing[41];
-    int replaced = bgit_ref_read (&ctx->repo, ref, existing) == 0;
-    if (!force && replaced)
-        return git_fatal ("tag '%s' already exists", names[0]);
-    char id[41], commit[41];
-    const char *target = names[1] ? names[1] : "HEAD";
-    if (git_resolve (ctx, target, id, NULL) < 0 ||
-        bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0)
-        return git_fatal ("Failed to resolve '%s' as a valid ref.", target);
-
-    char pointed[41];
-    memcpy (pointed, commit, 41);
-    if (annotate) {
-        char tagger[1024];
-        {
-            int trouble = git_identity (ctx, 1, tagger, sizeof tagger);
-            if (trouble) return trouble;
-        }
-        /* With nothing said on the command line, the message is written in
-           the editor, over the note git leaves there. */
-        char written[8192];
-        if (!message) {
-            char editmsg[4096];
-            if (snprintf (editmsg, sizeof editmsg, "%s/TAG_EDITMSG",
-                          ctx->repo.git_dir) >= (int) sizeof editmsg)
-                return GIT_EXIT_FATAL;
-            FILE *out = fopen (editmsg, "w");
-            if (!out) return git_fatal ("could not write '%s'", editmsg);
-            fprintf (out, "\n#\n# Write a message for tag:\n#   %s\n"
-                          "# Lines starting with '#' will be ignored.\n",
-                     names[0]);
-            fclose (out);
-            if (git_edit_file (ctx, editmsg, 0) < 0) return GIT_EXIT_FATAL;
-            size_t edited_len = 0;
-            char *edited = git_message_body (editmsg, &edited_len);
-            if (!edited || !edited_len) {
-                free (edited);
-                return git_fatal ("no tag message?");
-            }
-            snprintf (written, sizeof written, "%s", edited);
-            free (edited);
-            message = written;
-        }
-        char body[8192];
-        int len = snprintf (body, sizeof body,
-                            "object %s\ntype commit\ntag %s\ntagger %s\n\n%s%s",
-                            commit, names[0], tagger, message ? message : "",
-                            (message && *message &&
-                             message[strlen (message) - 1] == '\n') ? "" : "\n");
-        if (len < 0 || len >= (int) sizeof body)
-            return git_fatal ("tag message too long");
-        /* A signed tag carries its signature after the message, over
-           everything that stands before it. */
-        char *signed_body = NULL;
-        if (!sign) sign = bgit_config_bool (&ctx->cfg, "tag.gpgSign", 0);
-        if (sign) {
-            char *armour = NULL;
-            if (git_sign_object (ctx, signing_key, tagger,
-                                 (const unsigned char *) body, (size_t) len,
-                                 &armour) < 0)
-                return git_fatal ("failed to write tag object");
-            size_t room = (size_t) len + strlen (armour) + 1;
-            signed_body = malloc (room);
-            if (!signed_body) { free (armour); return GIT_EXIT_FATAL; }
-            int whole = snprintf (signed_body, room, "%s%s", body, armour);
-            free (armour);
-            if (whole < 0) { free (signed_body); return GIT_EXIT_FATAL; }
-            len = whole;
-        }
-        int wrote = bgit_write_object (ctx->odb.object_dirs[0], "tag",
-                                       (const unsigned char *)
-                                       (signed_body ? signed_body : body),
-                                       (size_t) len, 1, pointed);
-        free (signed_body);
-        if (wrote < 0) return GIT_EXIT_FATAL;
-    }
-    if (bgit_ref_update (&ctx->repo, ref, pointed, NULL, NULL) < 0)
-        return GIT_EXIT_FATAL;
-    if (replaced && strcmp (existing, pointed)) {
-        char abbreviated[41];
-        git_abbrev (ctx, existing, 7, abbreviated, sizeof abbreviated);
-        printf ("Updated tag '%s' (was %s)\n", names[0], abbreviated);
-    }
-    return 0;
 }
 
 /* How well PATH fits SPEC: 0 not at all, 1 as something inside the directory
@@ -25808,7 +24977,7 @@ git_absolute (const char *path, char *out, size_t outsz)
 
 static int
 git_worktree_add (git_context *ctx, const char *where, const char *start,
-                  const char *new_branch, int detach, int force)
+                  const char *new_branch, int detach, int force, int quiet)
 {
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -25848,7 +25017,8 @@ git_worktree_add (git_context *ctx, const char *where, const char *start,
     /* git says what it is preparing on stderr, and where HEAD landed on
        stdout. */
     fflush (stdout);
-    if (*branch_ref) {
+    if (quiet) ;
+    else if (*branch_ref) {
         const char *shown = branch_ref + 11;
         fprintf (stderr, "Preparing worktree (%s '%s')\n",
                  creating ? "new branch" : "checking out", shown);
@@ -25980,7 +25150,7 @@ git_worktree_add (git_context *ctx, const char *where, const char *start,
             git_subject (&parsed, subject, sizeof subject);
             git_commit_release (&parsed);
         }
-        printf ("HEAD is now at %s %s\n", abbreviated, subject);
+        if (!quiet) printf ("HEAD is now at %s %s\n", abbreviated, subject);
     }
     (void) content;
     git_state_release (&state);
@@ -26015,11 +25185,11 @@ git_worktree_remove (git_context *ctx, const char *where, int force)
 static int
 git_cmd_worktree (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git worktree add [-b <branch>] [--detach] [-f] "
+    const char *usage = "git worktree add [-b <branch>] [--detach] [-f] [-q] "
                         "<path> [<commit>] | list [--porcelain] | "
                         "remove [-f] <path> | prune";
     const char *verb = NULL, *where = NULL, *start = NULL, *new_branch = NULL;
-    int porcelain = 0, detach = 0, force = 0;
+    int porcelain = 0, detach = 0, force = 0, quiet = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -26027,6 +25197,7 @@ git_cmd_worktree (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "--porcelain")) porcelain = 1;
         else if (!strcmp (w, "--detach")) detach = 1;
         else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "-b") && p->next) { new_branch = p->next->word->word; p = p->next; }
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!where) where = w;
@@ -26069,7 +25240,7 @@ git_cmd_worktree (git_context *ctx, WORD_LIST *args)
     }
     if (!strcmp (verb, "add")) {
         if (!where) return git_usage (usage);
-        return git_worktree_add (ctx, where, start, new_branch, detach, force);
+        return git_worktree_add (ctx, where, start, new_branch, detach, force, quiet);
     }
     if (!strcmp (verb, "remove")) {
         if (!where) return git_usage (usage);
@@ -27647,7 +26818,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
     if (abort_it) {
         if (!running) {
             git_state_release (&state);
-            return git_fatal ("No rebase in progress?");
+            return git_fatal ("no rebase in progress");
         }
         char head_name[4096], orig[41];
         if (git_rebase_read (ctx, "head-name", head_name, sizeof head_name) < 0 ||
@@ -27690,7 +26861,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
     if (continue_it || skip_it) {
         if (!running) {
             git_state_release (&state);
-            return git_fatal ("No rebase in progress?");
+            return git_fatal ("no rebase in progress");
         }
         if (git_rebase_read (ctx, "head-name", head_name, sizeof head_name) < 0 ||
             git_rebase_read (ctx, "onto", onto, sizeof onto) < 0 ||
@@ -30086,6 +29257,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
 
 /* ---- cherry-pick and revert -------------------------------------------- */
 
+#include "git-refs.h"
 #include "git-pick.h"
 
 /* ---- merge-file -------------------------------------------------------- */
@@ -31425,6 +30597,7 @@ static const struct { const char *name, *options; } git_short_options[] = {
     { "commit",       "qvF:m:c:C:st:eS?aiponzu?" },
     { "count-objects", "vH" },
     { "fetch",        "vqafmtnj:pPkuo:46" },
+    { "for-each-ref", "sp" },
     { "hash-object",  "t:w" },
     { "init",         "qb:" },
     { "ls-files",     "ztvfcdmoiskux:X:" },
@@ -31474,6 +30647,11 @@ static const struct { const char *name, *options; } git_long_options[] = {
                 "ahead-behind porcelain long null amend no-post-rewrite "
                 "untracked-files? pathspec-from-file= pathspec-file-nul "
                 "allow-empty allow-empty-message" },
+    { "checkout", "guess overlay quiet recurse-submodules? progress merge "
+                  "conflict= detach track? force orphan= overwrite-ignore "
+                  "ignore-other-worktrees ours! theirs! patch "
+                  "ignore-skip-worktree-bits pathspec-from-file= "
+                  "pathspec-file-nul" },
     { "for-each-ref", "shell perl python tcl omit-empty count= format= color? "
                       "exclude=! sort= points-at= merged+! no-merged+! "
                       "contains+! no-contains+! ignore-case stdin "

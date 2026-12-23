@@ -133,7 +133,7 @@ bgit_tag_target (bgit_odb *odb, const char *sha, char out[41],
     return rc;
 }
 
-static int
+int
 bgit_object_type (bgit_odb *odb, const char *sha, enum bgit_type *type)
 {
     unsigned char *data = NULL;
@@ -219,17 +219,20 @@ bgit_rev_base (const bgit_repo *repo, bgit_odb *odb, const char *name,
         }
     }
     static const char *const prefixes[] = {
-        "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", NULL
+        "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/", NULL
     };
     for (int i = 0; prefixes[i]; i++) {
-        char candidate[4096];
-        if (snprintf (candidate, sizeof candidate, "%s%s", prefixes[i], name) >=
-            (int) sizeof candidate)
+        char candidate[4096], *target = NULL;
+        /* A remote's own name is the branch its HEAD is on. */
+        if (snprintf (candidate, sizeof candidate, "%s%s%s", prefixes[i], name,
+                      i == 4 ? "/HEAD" : "") >= (int) sizeof candidate)
             continue;
-        if (bgit_ref_read (repo, candidate, out) == 0) {
-            if (symref) *symref = strdup (candidate);
+        if (bgit_ref_resolve (repo, candidate, out, &target) == 0) {
+            if (symref) *symref = target ? target : strdup (candidate);
+            else free (target);
             return 0;
         }
+        free (target);
     }
     if (bgit_all_hex (name) && strlen (name) >= 4 && strlen (name) <= 40) {
         int was_quiet = odb->quiet;

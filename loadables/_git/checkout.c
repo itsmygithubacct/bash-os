@@ -607,6 +607,9 @@ bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
            bgit_checkout_named (path, paths, (int) n_paths);
 }
 
+size_t bgit_checkout_count;
+const char *const *bgit_checkout_given;
+
 /* The work behind bgit_checkout_paths. With MATCHED, a pathspec that names
    nothing is recorded there instead of being an error: the caller is
    looking somewhere else for it as well. */
@@ -622,6 +625,34 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     const bgit_index_entry *from = tree ? source : *index;
     size_t n_from = tree ? n_source : *n;
 
+    /* Nothing is written unless every path is there to be restored. */
+    int held = 0;
+    for (size_t p = 0; p < n_paths; p++) {
+        int found = 0;
+        for (size_t i = 0; i < n_from; i++) {
+            if (!bgit_specs_name (from[i].path, paths, n_paths, p)) continue;
+            found = 1;
+            if (tree || !((from[i].flags >> 12) & 3) ||
+                (i && !strcmp (from[i - 1].path, from[i].path)))
+                continue;
+            fflush (stdout);
+            fprintf (stderr, "error: path '%s' is unmerged\n", from[i].path);
+            held = 1;
+        }
+        if (!found && !matched) {
+            fflush (stdout);
+            fprintf (stderr, "error: pathspec '%s' did not match any file(s) "
+                     "known to git\n", bgit_checkout_given ? bgit_checkout_given[p]
+                                                           : paths[p]);
+            held = 1;
+        }
+    }
+    bgit_checkout_count = 0;
+    if (held) {
+        bgit_index_free_entries (source, n_source);
+        return -2;
+    }
+
     for (size_t p = 0; p < n_paths; p++) {
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
@@ -631,10 +662,16 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             char full[4096], sha[41];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
             bgit_sha_to_hex (from[i].sha, sha);
+            struct stat st;
+            /* A file that is as it should be stays untouched. */
             if (to_worktree &&
-                bgit_checkout_file (odb, full, sha, from[i].mode) < 0) {
-                bgit_index_free_entries (source, n_source);
-                return -1;
+                !(lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
+                  bgit_worktree_matches (odb, full, &from[i], &st))) {
+                if (bgit_checkout_file (odb, full, sha, from[i].mode) < 0) {
+                    bgit_index_free_entries (source, n_source);
+                    return -1;
+                }
+                bgit_checkout_count++;
             }
             if (to_index) {
                 bgit_index_entry entry;
@@ -684,12 +721,6 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             }
         }
         if (found && matched) matched[p] = 1;
-        else if (!found && !matched) {
-            fprintf (stderr, "error: pathspec '%s' did not match any file(s) "
-                     "known to git\n", paths[p]);
-            bgit_index_free_entries (source, n_source);
-            return -2;
-        }
     }
     if (*n > 1) qsort (*index, *n, sizeof **index, bgit_index_path_cmp);
     bgit_index_free_entries (source, n_source);

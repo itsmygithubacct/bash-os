@@ -98,14 +98,24 @@ git name-rev     [--name-only] [--tags] [--refs=<pattern>] [--all]
 git describe     [--tags] [--long] [--always] [--abbrev=<n>] [--exact-match]
                  [--match <pattern>] [--candidates=<n>] [--dirty[=<mark>]]
                  [<commit-ish>...]
-git branch       [-v | -vv] [-a | -r] [--show-current]
-                 [--merged [<commit>]] [--no-merged [<commit>]]
-                 [--contains <commit>] [--points-at <object>]
-                 [--list [<pattern>...]] [<name> [<start>]]
-                 | (-d | -D) <name> | (-m | -M) <old> <new>
-git switch       [-q] [-c <new>] [--detach] <branch>
-git checkout     [-q] [-f] [(-b | -B) <new>] [--detach] <branch>
-                 | [--] <path>...
+git branch       [-v | -vv] [-a | -r] [--show-current] [--color[=<when>]]
+                 [--column[=<how>]] [--abbrev=<n>] [-i] [--sort=<key>]
+                 [--format=<format>] [--merged [<commit>]]
+                 [--no-merged [<commit>]] [--contains [<commit>]]
+                 [--no-contains [<commit>]] [--points-at <object>]
+                 [--list [<pattern>...]]
+                 | [-f] [-t | --track[=(direct | inherit)] | --no-track]
+                 <name> [<start>] | (-d | -D) [-r] <name>...
+                 | (-m | -M | -c | -C) [<old>] <new>
+                 | (-u <upstream> | --unset-upstream) [<name>]
+                 | --edit-description [<name>]
+git switch       [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+                 [--ignore-other-worktrees] <branch> | -d <commit>
+                 | (-c | -C) <new> [<start>] | --orphan <new>
+git checkout     [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+                 [--ignore-other-worktrees] [--detach] [<branch>]
+                 | (-b | -B) <new> [<start>] | --orphan <new> [<start>]
+                 | [<tree-ish>] [--] <path>...
 git restore      [--staged] [--worktree] [--source=<tree>] [--] <path>...
 git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
@@ -158,11 +168,14 @@ git ls-remote    [--heads] [--tags] [--symref] [--upload-pack=<command>]
 git revert       [-e | --no-edit] [-n] [-s] [-m <parent>] [-X <option>]
                  [--reference] <commit>... | --continue | --skip | --abort
                  | --quit
-git tag          [-a] [-s] [-u <key>] [-m <message>] [-f] [<name>
-                 [<object>]] | -d <name>... | [-l] [-n[<num>]]
-                 [--contains <commit>] [--merged <commit>]
-                 [--no-merged <commit>] [--points-at <object>]
-                 [--sort=<key>] [<pattern>]
+git tag          [-a] [-s] [-u <key>] [-m <message> | -F <file>] [-e] [-f]
+                 [--trailer <trailer>] [--cleanup=<mode>] [--create-reflog]
+                 <name> [<object>] | -d <name>... | -v <name>...
+                 | [-l] [-n[<num>]] [-i] [--column[=<how>]] [--color[=<when>]]
+                 [--sort=<key>] [--format=<format>] [--contains [<commit>]]
+                 [--no-contains [<commit>]] [--merged [<commit>]]
+                 [--no-merged [<commit>]] [--points-at <object>]
+                 [<pattern>...]
 git init         [-q] [--bare] [-b <branch>] [<directory>]
 git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--git-path <path>] [--show-toplevel] [--show-prefix]
@@ -184,7 +197,12 @@ git update-ref   [-m <reason>] (-d <ref> [<old>] | <ref> <new> [<old>])
 git symbolic-ref [-m <reason>] [-q] [--short] <name> [<ref>]
 git show-ref     [--head] [--heads] [--tags] [-q] [--verify] [<pattern>...]
 git for-each-ref [--count=<n>] [--format=<format>] [--sort=<key>]
-                 [<pattern>...]
+                 [--shell | --perl | --python | --tcl] [--color[=<when>]]
+                 [--merged[=<commit>]] [--no-merged[=<commit>]]
+                 [--contains[=<commit>]] [--no-contains[=<commit>]]
+                 [--points-at=<object>] [--exclude=<pattern>]
+                 [--ignore-case] [--omit-empty] [--include-root-refs]
+                 [--stdin | <pattern>...]
 git reflog       [show] [<ref>]
 git config       [--global | --local | --file <file>] [-z] [--name-only]
                  [--type=<type> | --bool | --int | --path]
@@ -780,14 +798,32 @@ body alike, exactly as it was written.
 
 `git branch --list` takes as many patterns as are given and shows the
 branches whose names match any of them, matching the name as git does —
-without the `refs/heads/` or `refs/remotes/` in front. `git tag --sort=<key>`
-and `git for-each-ref --sort=<key>` put a listing in order by `refname`,
-`objectname`, `objecttype`, `committerdate`, `authordate`, `taggerdate`,
-`creatordate` or `version:refname` (`v:refname`), a leading `-` turning the
-comparison round, the last key given mattering most, and the name settling
-whatever the keys leave undecided. The version order is the one git uses,
-where a run of digits counts as a number and a run with a leading zero as a
-fraction. Any other key is refused by name.
+without the `refs/heads/` or `refs/remotes/` in front. `git tag --sort=<key>`,
+`git branch --sort=<key>` and `git for-each-ref --sort=<key>` put a listing in
+order by any field a format may name, or by `version:refname` (`v:refname`),
+a leading `-` turning the comparison round, the last key given mattering most,
+and the name settling whatever the keys leave undecided. The version order is
+the one git uses, where a run of digits counts as a number and a run with a
+leading zero as a fraction; `versionsort.suffix` is followed. `branch.sort`
+and `tag.sort` set the order where no key is given.
+
+`--format` takes the same fields in all three commands: the name of the ref
+and its parts, the object with its id, type and size, the headers of a commit
+or a tag, the people and dates in it, the subject, body and trailers, the
+upstream and the push target with `:track` and `:trackshort`,
+`%(ahead-behind:<commit>)`, `%(HEAD)`, `%(worktreepath)` and `%(color:...)`, a `*` in front
+asking for what a tag stands on; `%(align:...)` and `%(if)`, `%(then)`,
+`%(else)`, `%(end)` arrange them. Not there yet, and refused by name:
+`%(signature)`, `%(is-base:...)`, `:mailmap`, and `%(deltabase)` and
+`%(objectsize:disk)` of an object that is in a pack.
+
+A branch follows another one as git arranges it: a start that is a remote's
+branch is followed, `-t` asks for it with any branch, `--track=inherit` takes
+over what the start follows, and `branch.autoSetupMerge` and
+`branch.autoSetupRebase` are read. Renaming, copying and deleting a branch
+does the same with its settings. `git checkout x` and `git switch x`, where
+no branch `x` is and one remote has it, make it and let it follow; with
+several remotes `checkout.defaultRemote` decides, or nothing is done.
 
 A path is written the way git writes one. Where a name holds a byte that
 would not read back as itself — a control character, a quote, a backslash,

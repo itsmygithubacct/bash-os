@@ -448,19 +448,19 @@ bgit_config_split (const char *key, char *section, size_t section_sz,
 static void
 bgit_config_quote (const char *value, char *out, size_t outsz)
 {
-    int needs = !*value || isspace ((unsigned char) value[0]) ||
-                isspace ((unsigned char) value[strlen (value) - 1]) ||
-                strpbrk (value, "#;\"\\\n\t") != NULL;
+    /* Quotes keep a space at an end and what would begin a comment; the rest
+       does with a backslash. */
+    int needs = *value && (value[0] == ' ' || value[strlen (value) - 1] == ' ' ||
+                           strpbrk (value, "#;\r") != NULL);
     size_t w = 0;
-    if (!needs) { snprintf (out, outsz, "%s", value); return; }
-    if (w + 1 < outsz) out[w++] = '"';
+    if (needs && w + 1 < outsz) out[w++] = '"';
     for (const char *p = value; *p && w + 3 < outsz; p++) {
         if (*p == '"' || *p == '\\') { out[w++] = '\\'; out[w++] = *p; }
         else if (*p == '\n') { out[w++] = '\\'; out[w++] = 'n'; }
         else if (*p == '\t') { out[w++] = '\\'; out[w++] = 't'; }
         else out[w++] = *p;
     }
-    if (w + 1 < outsz) out[w++] = '"';
+    if (needs && w + 1 < outsz) out[w++] = '"';
     out[w] = '\0';
 }
 
@@ -557,6 +557,16 @@ bgit_config_edit (const char *path, const char *key, const char *value,
             memmove (lines + i, lines + i + 1, (n - i - 1) * sizeof *lines);
             n--; i--;
             done = 1;
+            /* The heading goes with the last setting under it. */
+            const char *next = i + 1 < n ? lines[i + 1] : "[";
+            while (*next == ' ' || *next == '\t') next++;
+            if (*next == '[' && bgit_config_is_section (lines[i], section, subsection) &&
+                strchr (lines[i], ']')[1 + strspn (strchr (lines[i], ']') + 1, " \t\r\n")] == '\0') {
+                free (lines[i]);
+                memmove (lines + i, lines + i + 1, (n - i - 1) * sizeof *lines);
+                n--; i--;
+                in_section = 0;
+            }
             continue;
         }
         if (multiple) continue;   /* --add leaves existing values alone */
@@ -924,4 +934,83 @@ bgit_ident (const bgit_config *cfg, int committer, char *out, size_t outsz)
               offset < 0 ? '-' : '+', absolute / 3600, (absolute % 3600) / 60);
     return snprintf (out, outsz, "%s <%s> %s", name, email, when) <
            (int) outsz ? 0 : -1;
+}
+
+/* A section's heading as it is written: [branch "name"]. */
+static void
+bgit_config_heading (const char *name, char *out, size_t size)
+{
+    const char *dot = strchr (name, '.');
+    size_t at = (size_t) snprintf (out, size, "[%.*s", dot ? (int) (dot - name)
+                                                           : (int) strlen (name), name);
+    if (dot) {
+        at += (size_t) snprintf (out + at, size - at, " \"");
+        for (dot++; *dot && at + 4 < size; dot++) {
+            if (*dot == '"' || *dot == '\\') out[at++] = '\\';
+            out[at++] = *dot;
+        }
+        out[at++] = '"';
+    }
+    snprintf (out + at, size - at, "]");
+}
+
+int
+bgit_config_move_section_file (const char *path, const char *from, const char *to,
+                               int copy)
+{
+    char section[256], subsection[4200], heading[8600];
+    const char *dot = strchr (from, '.');
+    snprintf (section, sizeof section, "%.*s", dot ? (int) (dot - from)
+                                                   : (int) strlen (from), from);
+    snprintf (subsection, sizeof subsection, "%s", dot ? dot + 1 : "");
+    bgit_config_heading (to, heading, sizeof heading);
+
+    FILE *in = fopen (path, "r");
+    if (!in) return 1;
+    char *text = NULL, *again = NULL, *line = NULL;
+    size_t text_len = 0, again_len = 0, cap = 0;
+    ssize_t len;
+    FILE *out = open_memstream (&text, &text_len);
+    FILE *second = open_memstream (&again, &again_len);
+    int found = 0, inside = 0, rc = -1;
+    if (!out || !second) goto done;
+    while ((len = getline (&line, &cap, in)) > 0) {
+        const char *at = line + strspn (line, " \t");
+        if (*at == '[') {
+            /* A copy stands right behind the section it is of. */
+            if (inside && copy) {
+                fflush (second);
+                fwrite (again, 1, again_len, out);
+                rewind (second);
+            }
+            inside = bgit_config_is_section (line, section, subsection);
+            if (inside) {
+                const char *rest = strchr (line + strlen (section), ']') + 1;
+                found = 1;
+                fprintf (copy ? second : out, "%s%s", heading, rest);
+                if (copy) fwrite (line, 1, (size_t) len, out);
+                continue;
+            }
+        }
+        fwrite (line, 1, (size_t) len, out);
+        if (inside && copy) fwrite (line, 1, (size_t) len, second);
+    }
+    fflush (second);
+    if (inside && copy) fwrite (again, 1, again_len, out);
+    if (ferror (in) || fflush (out)) goto done;
+    rc = 1;
+    if (!found) goto done;
+    bgit_lock lock;
+    rc = -1;
+    if (bgit_lock_acquire (&lock, path) < 0) goto done;
+    if (bgit_lock_write (&lock, text, text_len) < 0) bgit_lock_rollback (&lock);
+    else rc = bgit_lock_commit (&lock);
+done:
+    fclose (in);
+    if (out) fclose (out);
+    if (second) fclose (second);
+    free (line);
+    free (text);
+    free (again);
+    return rc;
 }

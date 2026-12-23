@@ -73,6 +73,8 @@ int bgit_ref_delete (const bgit_repo *repo, const char *refname,
    sorted by name, a loose ref hiding the packed one. */
 int bgit_refs_list (const bgit_repo *repo, const char *prefix,
                     bgit_ref **out, size_t *n);
+/* Told of a file among the refs that holds none, while listing them. */
+extern void (*bgit_refs_broken) (const char *name);
 void bgit_refs_free (bgit_ref *refs, size_t n);
 
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
@@ -80,6 +82,9 @@ void bgit_refs_free (bgit_ref *refs, size_t n);
 int bgit_reflog_append (const bgit_repo *repo, const char *refname,
                         const char *old_sha, const char *new_sha,
                         const char *message);
+
+/* Make the folders PATH stands in. Returns 0, or -1. */
+int bgit_mkdir_parents (const char *path);
 
 /* A ref's reflog, oldest first. Caller frees each line and the array. */
 int bgit_reflog_lines (const bgit_repo *repo, const char *refname,

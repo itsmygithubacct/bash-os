@@ -252,7 +252,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git add` has `-N`, `--chmod`, `--refresh`, `--renormalize`, `--ignore-errors`, `--ignore-missing`, `--no-all` and `--pathspec-from-file`. A path that matches nothing is an error, and nothing is added then; without a path it says so and ends with 0.
 - `git commit` runs the hooks `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit` and `post-rewrite`; before, it passed over them without a word. The hooks of `git receive-pack` get `GIT_DIR`, as git sets it.
 - `git commit` takes paths, `-i`, `-o`, `--dry-run`, `--short`, `--porcelain`, `--long`, `-z`, `-u`, `--fixup`, `--squash`, `--trailer`, `--cleanup`, `-t`, `--no-status`, `-vv`, an author by part of the name and dates such as `yesterday`. With `-a`, a commit that is given up leaves the index as it was.
-- `git checkout` and `git restore` take patterns as paths.
+- `git checkout` and `git restore` take patterns as paths. Nothing is restored when one of the paths names no file; before, the paths in front of it had been overwritten by then. A path in conflict is refused, no longer overwritten.
+- `git checkout NAME` and `git switch NAME` make a branch that only a remote has, and take `-t`, `--no-track`, `--no-guess` and `--ignore-other-worktrees`. `git checkout FILE` works without `--`.
+- `git for-each-ref`, `git branch` and `git tag` have all fields, filters and orders of git but four, which are refused by name; `git branch` has `-c`, `-u`, `--unset-upstream`, `--track`, `--edit-description`, and renames and deletes the settings with the branch; `git tag` has `-F`, `-e`, `-v`, `--trailer` and `--cleanup`.
+- `git config` writes values quoted as git does.
 - `git stash push FILE` is refused; it saved all changes, not those of FILE. `git stash save TEXT` takes TEXT as the message.
 - `git diff` names the paths of a merge that is not concluded.
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.

@@ -66,6 +66,12 @@ int bgit_config_unset_file (const char *path, const char *key);
    when the file has no such section. */
 int bgit_config_remove_section_file (const char *path, const char *section);
 
+/* Give every section FROM ("branch.old") the name TO, or with COPY put one
+   of that name behind it with the same settings. Returns 0, 1 when there is
+   no such section, or -1. */
+int bgit_config_move_section_file (const char *path, const char *from,
+                                   const char *to, int copy);
+
 /* Where `git config` writes without --file: the repository's config. */
 int bgit_config_repo_file (const bgit_repo *repo, char *out, size_t outsz);
 /* And with --global: GIT_CONFIG_GLOBAL, or ~/.gitconfig. */
