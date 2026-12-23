@@ -211,6 +211,16 @@
       "expected_status": 0,
       "stdout": "rc=0\n2\n\n1\n2\n4755 a\n755 a.old\n2\nno backup\n",
       "stderr": "empty"
+    },
+    {
+      "id": "older-backup-stays",
+      "kind": "contract",
+      "purpose": "When the new backup cannot be written, the older one and the file stay. Debian's vim has removed the older one by then.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; umask 022; seq 20000 > a; echo older > a~\n(trap '' XFSZ; ulimit -f 8; ex -s -c 'set backup' -c '1s/1/NEW/' -c w -c q! a > /dev/null 2>&1; echo \"rc=$?\")\nhead -n 1 a; tail -n 1 a; cat a~; ls\nexit 0",
+      "stdout": "rc=1\n1\n20000\nolder\na\na~\n"
     }
   ]
 }

@@ -1343,17 +1343,26 @@ ve_no_backup (const char *path)
     return skip;
 }
 
-/* 'backup': keep the N bytes OLD of PATH beside it, with 'backupext'. */
+/* 'backup': keep the N bytes OLD of PATH beside it, with 'backupext'. An
+   older backup goes away only when the new one is complete. */
 static int
-ve_keep_backup (const char *path, const char *old, size_t n, mode_t mode)
+ve_keep_backup (const char *path, const char *old, size_t n, const struct stat *st)
 {
-    char *name;
+    char *name, *temp = NULL;
     if (asprintf (&name, "%s%s", path, ve_opt ("backupext")) < 0) return -1;
-    struct stat st;
-    int bad = lstat (name, &st) == 0 && unlink (name) < 0, fd = -1;
-    if (!bad) bad = (fd = open (name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0;
-    if (!bad) bad = ve_write_all (fd, old, n) < 0 || fchmod (fd, mode & 0777) < 0;
-    if (fd >= 0 && close (fd) < 0) bad = 1;
+    if (asprintf (&temp, "%s.XXXXXX", name) < 0) temp = NULL;
+    int fd = temp ? mkstemp (temp) : -1, bad = fd < 0;
+    if (!bad) {
+        mode_t mode = st->st_mode & 0777;
+        /* Without its group, the backup is not for more people than the file. */
+        if (st->st_gid != getegid () && fchown (fd, (uid_t) -1, st->st_gid) < 0)
+            mode &= ~070 | (mode & 7) << 3;
+        bad = ve_write_all (fd, old, n) < 0 || fchmod (fd, mode) < 0;
+        if (close (fd) < 0) bad = 1;
+        if (!bad) bad = rename (temp, name) < 0;
+        if (bad) unlink (temp);
+    }
+    free (temp);
     free (name);
     return bad ? -1 : 0;
 }
@@ -1422,7 +1431,7 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
         if (regular && !bang && have != (size_t) st.st_size)
             refused = 1;
         if (regular && !refused && ve_on ("backup") && *ve_opt ("backupext") && !ve_no_backup (path)
-            && have == (size_t) st.st_size && ve_keep_backup (path, old, have, st.st_mode) < 0 && !bang)
+            && have == (size_t) st.st_size && ve_keep_backup (path, old, have, &st) < 0 && !bang)
             refused = 1;
         if (refused) {
             free (old);
