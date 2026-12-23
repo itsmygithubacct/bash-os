@@ -15619,6 +15619,7 @@ struct git_fsck_object {
     unsigned char present;     /* readable, and named by what it holds */
     unsigned char used;        /* something points at it */
     unsigned char reachable;   /* a root reaches it */
+    unsigned char checked;     /* its content has been gone through */
 };
 
 /* Referenced by something reachable but not in the store. */
@@ -15629,8 +15630,11 @@ struct git_fsck_absent {
 
 struct git_fsck {
     git_context *ctx;
-    struct git_fsck_object *objects;
+    struct git_fsck_object *objects;   /* in the order of their ids */
     size_t n;
+    /* Where the ids begin that start with each three digits: what a tree holds
+       is looked up a few million times in a history of some length. */
+    size_t first[4097];
     struct git_fsck_absent *absent;
     size_t n_absent, cap_absent;
     int show_unreachable, show_dangling, show_roots, show_tags;
@@ -15696,10 +15700,26 @@ git_fsck_unpack_error (struct git_fsck *f, const char *path)
              git_fsck_shown_path (f, path));
 }
 
+/* The first three digits of an id as a number, or -1. */
+static int
+git_fsck_bucket (const char *sha)
+{
+    int value = 0;
+    for (int i = 0; i < 3; i++) {
+        int digit = sha[i] >= '0' && sha[i] <= '9' ? sha[i] - '0'
+                  : sha[i] >= 'a' && sha[i] <= 'f' ? sha[i] - 'a' + 10 : -1;
+        if (digit < 0) return -1;
+        value = value * 16 + digit;
+    }
+    return value;
+}
+
 static long
 git_fsck_find (const struct git_fsck *f, const char *sha)
 {
-    size_t low = 0, high = f->n;
+    int bucket = git_fsck_bucket (sha);
+    if (bucket < 0) return -1;
+    size_t low = f->first[bucket], high = f->first[bucket + 1];
     while (low < high) {
         size_t mid = low + (high - low) / 2;
         int order = strcmp (f->objects[mid].sha, sha);
@@ -15805,122 +15825,79 @@ git_fsck_mark_used (struct git_fsck *f, void *arg, const char *child,
     if (at >= 0) f->objects[at].used = 1;
 }
 
-/* An object's own checks: that it is named by what it holds, and that a
-   commit says the things a commit has to say. */
+/* An object that is what its name says: whether what is in it can be, and
+   what it points at. O is not looked at a second time. */
 static void
-git_fsck_check_object (struct git_fsck *f, struct git_fsck_object *o)
+git_fsck_check_content (struct git_fsck *f, struct git_fsck_object *o,
+                        enum bgit_type type, const unsigned char *data,
+                        size_t len)
 {
-    enum bgit_type type = BGIT_UNKNOWN;
-    unsigned char *data = NULL;
-    size_t len = 0;
-    if (bgit_odb_read (&f->ctx->odb, o->sha, &type, &data, &len) < 0) {
-        if (!f->connectivity_only) {
-            char path[4096];
-            if (bgit_odb_loose_path (&f->ctx->odb, o->sha, path, sizeof path) == 0) {
-                git_fsck_unpack_error (f, path);
-                fprintf (stderr, "error: %s: object corrupt or missing: %s\n",
-                         o->sha, git_fsck_shown_path (f, path));
-            }
-            else
-                fprintf (stderr, "error: %s: object corrupt or missing\n", o->sha);
-            f->errors |= 1;
-        }
-        o->present = f->connectivity_only ? 1 : 0;
-        return;
-    }
-    o->type = (unsigned char) type;
     o->present = 1;
+    if (o->checked) return;
+    o->checked = 1;
+    o->type = (unsigned char) type;
     if (f->verbose)
         fprintf (stderr, "Checking %s %s\n", bgit_type_name (type), o->sha);
 
-    if (!f->connectivity_only) {
-        char header[64];
-        int header_len = snprintf (header, sizeof header, "%s %zu",
-                                   bgit_type_name (type), len);
-        unsigned char *whole = malloc ((size_t) header_len + 1 + len);
-        if (whole) {
-            memcpy (whole, header, (size_t) header_len + 1);
-            if (len) memcpy (whole + header_len + 1, data, len);
-            unsigned char digest[20];
-            char hex[41];
-            bgit_sha1 (whole, (size_t) header_len + 1 + len, digest);
-            bgit_sha_to_hex (digest, hex);
-            free (whole);
-            char path[4096];
-            if (strcmp (hex, o->sha) != 0 &&
-                bgit_odb_loose_path (&f->ctx->odb, o->sha, path,
-                                     sizeof path) == 0) {
-                fprintf (stderr,
-                         "error: %s: hash-path mismatch, found at: %s\n",
-                         hex, git_fsck_shown_path (f, path));
-                f->errors |= 1;
-                o->present = 0;
-                free (data);
-                return;
-            }
+    if (!f->connectivity_only && type == BGIT_COMMIT) {
+        /* git reads a commit's header from the top, the tree first. One
+           that does not start that way is not a commit it can parse, and
+           it says that rather than naming the field that is missing. */
+        int parsed = len > 45 && !memcmp (data, "tree ", 5) &&
+                     data[45] == '\n';
+        if (parsed) {
+            char tree[41];
+            memcpy (tree, data + 5, 40);
+            tree[40] = '\0';
+            parsed = bgit_all_hex (tree);
         }
-        if (type == BGIT_COMMIT) {
-            /* git reads a commit's header from the top, the tree first. One
-               that does not start that way is not a commit it can parse, and
-               it says that rather than naming the field that is missing. */
-            int parsed = len > 45 && !memcmp (data, "tree ", 5) &&
-                         data[45] == '\n';
-            if (parsed) {
-                char tree[41];
-                memcpy (tree, data + 5, 40);
-                tree[40] = '\0';
-                parsed = bgit_all_hex (tree);
+        if (!parsed) {
+            char path[4096];
+            fprintf (stderr, "error: bogus commit object %s\n", o->sha);
+            if (bgit_odb_loose_path (&f->ctx->odb, o->sha, path,
+                                     sizeof path) == 0)
+                fprintf (stderr, "error: %s: object could not be parsed: "
+                                 "%s\n", o->sha,
+                         git_fsck_shown_path (f, path));
+            else
+                fprintf (stderr, "error: %s: object could not be parsed\n",
+                         o->sha);
+            f->errors |= 1;
+            o->present = 0;
+            return;
+        }
+        static const struct { const char *label, *id; } wanted[] = {
+            { "author ", "missingAuthor" },
+            { "committer ", "missingCommitter" },
+        };
+        for (size_t i = 0; i < sizeof wanted / sizeof wanted[0]; i++) {
+            size_t label_len = strlen (wanted[i].label);
+            int found = 0;
+            size_t at = 0;
+            while (at < len) {
+                size_t end = at;
+                while (end < len && data[end] != '\n') end++;
+                if (end == at) break;
+                if (end - at > label_len &&
+                    !strncmp ((const char *) data + at, wanted[i].label,
+                              label_len)) {
+                    found = 1;
+                    break;
+                }
+                at = end + 1;
             }
-            if (!parsed) {
-                char path[4096];
-                fprintf (stderr, "error: bogus commit object %s\n", o->sha);
-                if (bgit_odb_loose_path (&f->ctx->odb, o->sha, path,
-                                         sizeof path) == 0)
-                    fprintf (stderr, "error: %s: object could not be parsed: "
-                                     "%s\n", o->sha,
-                             git_fsck_shown_path (f, path));
-                else
-                    fprintf (stderr, "error: %s: object could not be parsed\n",
-                             o->sha);
+            if (!found) {
+                char name[32];
+                snprintf (name, sizeof name, "%.*s",
+                          (int) label_len - 1, wanted[i].label);
+                fprintf (stderr,
+                         "error in commit %s: %s: invalid format - "
+                         "expected '%s' line\n", o->sha, wanted[i].id, name);
                 f->errors |= 1;
-                o->present = 0;
-                free (data);
+                /* git stops at the first thing wrong with an object: it
+                   neither calls it a root nor follows what it points
+                   at, though the object itself is still there. */
                 return;
-            }
-            static const struct { const char *label, *id; } wanted[] = {
-                { "author ", "missingAuthor" },
-                { "committer ", "missingCommitter" },
-            };
-            for (size_t i = 0; i < sizeof wanted / sizeof wanted[0]; i++) {
-                size_t label_len = strlen (wanted[i].label);
-                int found = 0;
-                size_t at = 0;
-                while (at < len) {
-                    size_t end = at;
-                    while (end < len && data[end] != '\n') end++;
-                    if (end == at) break;
-                    if (end - at > label_len &&
-                        !strncmp ((const char *) data + at, wanted[i].label,
-                                  label_len)) {
-                        found = 1;
-                        break;
-                    }
-                    at = end + 1;
-                }
-                if (!found) {
-                    char name[32];
-                    snprintf (name, sizeof name, "%.*s",
-                              (int) label_len - 1, wanted[i].label);
-                    fprintf (stderr,
-                             "error in commit %s: %s: invalid format - "
-                             "expected '%s' line\n", o->sha, wanted[i].id, name);
-                    f->errors |= 1;
-                    /* git stops at the first thing wrong with an object: it
-                       neither calls it a root nor follows what it points
-                       at, though the object itself is still there. */
-                    free (data);
-                    return;
-                }
             }
         }
     }
@@ -15939,6 +15916,97 @@ git_fsck_check_object (struct git_fsck *f, struct git_fsck_object *o)
         if (!parents) printf ("root %s\n", o->sha);
     }
     git_fsck_links (f, type, data, len, git_fsck_mark_used, NULL);
+}
+
+/* A loose object is read from its own file, also when a pack has it too. */
+static void
+git_fsck_check_loose (struct git_fsck *f, struct git_fsck_object *o)
+{
+    char path[4096], hex[41];
+    unsigned char *whole = NULL, digest[20];
+    enum bgit_type type = BGIT_UNKNOWN;
+    size_t size = 0, len = 0;
+    long at = -1;
+    if (bgit_odb_loose_path (&f->ctx->odb, o->sha, path, sizeof path) < 0) return;
+    /* The path ends in xx/ and the other 38 digits. */
+    char folder[4096];
+    snprintf (folder, sizeof folder, "%.*s", (int) (strlen (path) - 42), path);
+    if (bgit_read_loose_at (folder, o->sha, &whole, &size) == 0)
+        at = bgit_parse_header (whole, size, &type, &len);
+    if (at < 0 || (size_t) at + len != size) {
+        git_fsck_unpack_error (f, path);
+        fprintf (stderr, "error: %s: object corrupt or missing: %s\n", o->sha,
+                 git_fsck_shown_path (f, path));
+        f->errors |= 1;
+        free (whole);
+        return;
+    }
+    bgit_sha1 (whole, size, digest);
+    bgit_sha_to_hex (digest, hex);
+    if (strcmp (hex, o->sha)) {
+        fprintf (stderr, "error: %s: hash-path mismatch, found at: %s\n", hex,
+                 git_fsck_shown_path (f, path));
+        f->errors |= 1;
+    } else git_fsck_check_content (f, o, type, whole + at, len);
+    free (whole);
+}
+
+static void
+git_fsck_pack_object (void *arg, const char *sha, enum bgit_type type,
+                      const unsigned char *data, size_t len)
+{
+    struct git_fsck *f = arg;
+    long at = git_fsck_find (f, sha);
+    if (at >= 0) git_fsck_check_content (f, &f->objects[at], type, data, len);
+}
+
+static void
+git_fsck_pack_fault (void *arg, enum bgit_pack_fault what, const char *pack,
+                     const char *sha, uint64_t off)
+{
+    struct git_fsck *f = arg;
+    unsigned long long at = off;
+    /* What the index names is there, if in no good state. */
+    long known = sha ? git_fsck_find (f, sha) : -1;
+    if (known >= 0) f->objects[known].present = 1;
+    pack = git_fsck_shown_path (f, pack);
+    f->errors |= 4;
+    switch (what) {
+    case BGIT_FAULT_INDEX:
+        fprintf (stderr, "error: Packfile index for %s hash mismatch\n", pack);
+        break;
+    case BGIT_FAULT_FOREIGN:
+        fprintf (stderr, "error: packfile %s does not match index\n"
+                         "error: packfile %s cannot be accessed\n", pack, pack);
+        break;
+    case BGIT_FAULT_PACK:
+        fprintf (stderr, "error: %s pack checksum mismatch\n", pack);
+        break;
+    case BGIT_FAULT_CRC:
+        fprintf (stderr, "error: index CRC mismatch for object %s from %s at "
+                         "offset %llu\n", sha, pack, at);
+        break;
+    case BGIT_FAULT_UNREADABLE:
+        fprintf (stderr, "error: cannot unpack %s from %s at offset %llu\n",
+                 sha, pack, at);
+        break;
+    case BGIT_FAULT_OTHER:
+        fprintf (stderr, "error: packed %s from %s is corrupt\n", sha, pack);
+        break;
+    }
+}
+
+/* With --connectivity-only an object is there when its name is, and is read
+   only for what it points at. */
+static void
+git_fsck_check_links (struct git_fsck *f, struct git_fsck_object *o)
+{
+    enum bgit_type type = BGIT_UNKNOWN;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    o->present = 1;
+    if (bgit_odb_read (&f->ctx->odb, o->sha, &type, &data, &len) < 0) return;
+    git_fsck_check_content (f, o, type, data, len);
     free (data);
 }
 
@@ -16064,6 +16132,17 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
     }
 }
 
+/* Whether an id names a blob in a pack whose bytes are the ones its index
+   has the checksum of, and so are those of every base it is a delta of. */
+static int
+git_blob_sound (struct git_fsck *f, const char *sha)
+{
+    unsigned char id[20];
+    return bgit_hex_to_sha (sha, id) == 0 &&
+           bgit_odb_type (&f->ctx->odb, id) == BGIT_BLOB &&
+           bgit_odb_packed_sound (&f->ctx->odb, id);
+}
+
 static void
 git_fsck_reach (struct git_fsck *f, struct git_fsck_walk *walk)
 {
@@ -16076,6 +16155,11 @@ git_fsck_reach (struct git_fsck *f, struct git_fsck_walk *walk)
         f->objects[at].reachable = 1;
         f->objects[at].used = 1;
         if (f->verbose) fprintf (stderr, "Checking %s\n", sha);
+        /* A file leads nowhere. fsck has read it already, and for a command
+           that deletes it is enough that its bytes in the pack are the ones
+           that were written: nothing goes by what they say. */
+        if (f->objects[at].type == BGIT_BLOB || (f->guard && git_blob_sound (f, sha)))
+            continue;
         enum bgit_type type = BGIT_UNKNOWN;
         unsigned char *data = NULL;
         size_t len = 0;
@@ -16347,6 +16431,10 @@ git_fsck_collect (struct git_fsck *f)
         f->objects[i].type = BGIT_UNKNOWN;
     }
     free (names);
+    for (size_t bucket = 0, i = 0; bucket < 4097; bucket++) {
+        while (i < n && git_fsck_bucket (f->objects[i].sha) < (int) bucket) i++;
+        f->first[bucket] = i;
+    }
     return 0;
 }
 
@@ -16513,8 +16601,16 @@ git_cmd_fsck (git_context *ctx, WORD_LIST *args)
     if (fsck.verbose)
         for (size_t i = 0; i < ctx->odb.n_object_dirs; i++)
             fprintf (stderr, "Checking object directory\n");
-    for (size_t i = 0; i < fsck.n; i++)
-        git_fsck_check_object (&fsck, &fsck.objects[i]);
+    if (fsck.connectivity_only)
+        for (size_t i = 0; i < fsck.n; i++)
+            git_fsck_check_links (&fsck, &fsck.objects[i]);
+    else {
+        struct bgit_pack_check check = { git_fsck_pack_fault,
+                                         git_fsck_pack_object, &fsck };
+        for (size_t i = 0; i < fsck.n; i++)
+            git_fsck_check_loose (&fsck, &fsck.objects[i]);
+        bgit_odb_check_packs (&ctx->odb, &check);
+    }
 
     struct git_fsck_walk walk;
     memset (&walk, 0, sizeof walk);
@@ -16590,7 +16686,8 @@ git_cmd_fsck (git_context *ctx, WORD_LIST *args)
                 fsck.absent[i].sha);
     for (size_t i = 0; i < fsck.n; i++) {
         struct git_fsck_object *o = &fsck.objects[i];
-        if (!o->present || o->reachable) continue;
+        /* One that could not be read has been spoken of. */
+        if (!o->present || o->reachable || !o->checked) continue;
         if (fsck.show_unreachable)
             printf ("unreachable %s %s\n", bgit_type_name (o->type), o->sha);
         else if (!o->used && fsck.show_dangling)

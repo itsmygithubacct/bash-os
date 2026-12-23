@@ -433,6 +433,20 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
 }
 
 int
+bgit_object_id (enum bgit_type type, const unsigned char *content, size_t len,
+                unsigned char digest[20])
+{
+    char header[64];
+    int n = snprintf (header, sizeof header, "%s %zu", bgit_type_name (type), len);
+    SHA1_CTX ctx;
+    SHA1DCInit (&ctx);
+    SHA1DCSetSafeHash (&ctx, 0);
+    SHA1DCUpdate (&ctx, header, (size_t) n + 1);
+    if (len) SHA1DCUpdate (&ctx, (const char *) content, len);
+    return SHA1DCFinal (digest, &ctx) == 0 ? 0 : -1;
+}
+
+int
 bgit_write_object (const char *objects_dir, const char *type,
                    const unsigned char *content, size_t clen, int do_write,
                    char sha_hex[41])

@@ -320,6 +320,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
 - `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
 - `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
+- `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
+- `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
 - `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
 - `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
 - `git gc`, `repack`, `push` and `bundle create` compare an object read from a pack with its name before they pack it anew, so that a damaged pack cannot give wrong objects to a new one.

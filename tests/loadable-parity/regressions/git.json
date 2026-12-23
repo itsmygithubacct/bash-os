@@ -1071,6 +1071,16 @@
       "stdout": "40755 sub: 0 4\n40000 .git: 0 4\ninfo pack pack of another name: 0 15\nHEAD on no branch: 0 c6 6\nHEAD on no branch: 0 c6 6\ntag of a tag: 0 tag 0\na boundary with an old date: 3\na history cut short: made\nand something else gone: refused\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "fsck-packs",
+      "kind": "contract",
+      "purpose": "fsck notices a damaged pack, index and loose copy, and gc leaves a damaged pack alone.",
+      "requires": [],
+      "script": "export HOME=$PWD LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit init -q -b main a; cd a; seq 1 300 > f; echo hello > g; git add .; git commit -qm 1; sed -i 5s/.*/five/ f; git commit -qam 2; echo last > h; git add h; git commit -qm 3; git gc -q; cd ..\n# X in place of the byte at $2 from the end of file $1\nspoil () { chmod u+w \"$1\"; printf X | dd of=\"$1\" bs=1 seek=$(($(wc -c < \"$1\") - $2)) conv=notrunc 2> /dev/null; }\nlook () { git -C \"$1\" fsck > out 2>&1 && s=0 || s=$?; sed 's/pack-[0-9a-f]*/pack-N/g; s/ at offset.*//' out | grep -E \"checksum|hash mismatch|CRC|cannot unpack|does not match|corrupt or missing\" | sort -u || :; echo \"= $s\"; }\ngit -C a fsck; echo \"= $?\"\ncp -r a pack; spoil pack/.git/objects/pack/*.pack 24; look pack\ncp -r a idx; spoil idx/.git/objects/pack/*.idx 5; look idx\n# a copy of a packed file on its own, and only that is damaged\ncp -r a loose; id=$(git -C a rev-parse HEAD:h); mkdir -p \"loose/.git/objects/${id:0:2}\"; printf 'no object at all' > \"loose/.git/objects/${id:0:2}/${id:2}\"; look loose\ncp -r a after; git -C after gc -q --prune=now; git -C after fsck; echo \"= $?\"\np=$(echo pack/.git/objects/pack/*.pack); git -C pack gc -q > /dev/null 2>&1 && echo collected || echo \"nothing collected\"; [[ -e $p ]] && echo \"the pack is there\"",
+      "expected_status": 0,
+      "stdout": "= 0\nerror: .git/objects/pack/pack-N.pack pack checksum mismatch\nerror: cannot unpack e9f1816de795d8e46914856d53c0f1de4291ce89 from .git/objects/pack/pack-N.pack\nerror: index CRC mismatch for object e9f1816de795d8e46914856d53c0f1de4291ce89 from .git/objects/pack/pack-N.pack\n= 4\nerror: Packfile index for .git/objects/pack/pack-N.pack hash mismatch\n= 4\nerror: b25fa3fc473b6efd5ded03bcddbc4d37fc20674b: object corrupt or missing: .git/objects/b2/5fa3fc473b6efd5ded03bcddbc4d37fc20674b\n= 1\n= 0\nnothing collected\nthe pack is there\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -46,6 +46,7 @@ struct bgit_pack_file {
     struct bgit_pack_place { /* its objects by where they stand, when asked */
         uint64_t off;
         uint32_t i;          /* the index entry */
+        uint32_t sound;      /* these bytes and all below them were checked */
     } *places;
     uint32_t n_places;
     int unsound;             /* the index is not what it was written as */
@@ -459,7 +460,7 @@ bgit_pack_place_of (struct bgit_pack_file *p, uint64_t off)
         p->n_places = total;
         for (uint32_t i = 0; i < total; i++)
             p->places[i] = (struct bgit_pack_place)
-                { bgit_pack_offset_at (p->idx, p->idx_len, i), i };
+                { bgit_pack_offset_at (p->idx, p->idx_len, i), i, 0 };
         qsort (p->places, total, sizeof *p->places, bgit_pack_place_cmp);
         for (uint32_t i = 1; i < total; i++)
             if (p->places[i].off == p->places[i - 1].off) p->unsound = 1;
@@ -475,6 +476,56 @@ bgit_pack_place_of (struct bgit_pack_file *p, uint64_t off)
     return -1;
 }
 
+/* What bgit_odb_locate says of the object at PLACE in one pack. */
+static int
+bgit_packed_at (const bgit_odb *odb, size_t which, const unsigned char *pack,
+                size_t plen, long place, bgit_packed *at)
+{
+    const struct bgit_pack_file *p = &odb->packs[which];
+    uint64_t end = (size_t) place + 1 < p->n_places ? p->places[place + 1].off
+                                                    : plen - 20;
+    at->which = which;
+    at->pack = pack;
+    at->off = p->places[place].off;
+    at->end = end;
+    if (at->off >= end || end > plen - 20) return -1;
+    at->crc = bgit_pack_be32 (p->idx + 1032 + (size_t) p->n_places * 20 +
+                              (size_t) p->places[place].i * 4);
+    return 0;
+}
+
+int
+bgit_odb_packed_sound (bgit_odb *odb, const unsigned char sha[20])
+{
+    bgit_packed at;
+    if (bgit_odb_locate (odb, sha, &at) < 0) return 0;
+    struct bgit_pack_file *p = &odb->packs[at.which];
+    for (int depth = 0; depth <= BGIT_PACK_MAX_DELTA_DEPTH; depth++) {
+        size_t place = (size_t) bgit_pack_place_of (p, at.off);
+        /* What many are a delta of is looked at once. */
+        if (p->places[place].sound) return 1;
+        int type;
+        uint64_t size, data, base;
+        if (bgit_pack_crc32 (at.pack + at.off, (size_t) (at.end - at.off)) != at.crc ||
+            bgit_pack_read_obj_header (at.pack, at.end, at.off, &type, &size, &data) < 0)
+            return 0;
+        if (type == BGIT_PACK_OFS_DELTA) {
+            if (bgit_pack_base_at (at.pack, at.end, at.off, &data, &base) < 0) return 0;
+        } else if (type == BGIT_PACK_REF_DELTA) {
+            if (at.end - data < 20) return 0;
+            base = bgit_pack_lookup_offset (p->idx, p->idx_len, at.pack + data);
+            if (base == (uint64_t) -1) return 0;
+        } else {
+            p->places[place].sound = 1;
+            return 1;
+        }
+        long next = bgit_pack_place_of (p, base);
+        if (next < 0 || bgit_packed_at (odb, at.which, at.pack, p->pack_len, next, &at) < 0)
+            return 0;
+    }
+    return 0;
+}
+
 int
 bgit_odb_locate (bgit_odb *odb, const unsigned char sha[20], bgit_packed *at)
 {
@@ -488,15 +539,8 @@ bgit_odb_locate (bgit_odb *odb, const unsigned char sha[20], bgit_packed *at)
         const unsigned char *pack = bgit_pack_mapping (p, &plen);
         long place = pack ? bgit_pack_place_of (p, off) : -1;
         if (place < 0) continue;
-        uint64_t end = (size_t) place + 1 < p->n_places
-                       ? p->places[place + 1].off : plen - 20;
-        if (off >= end || end > plen - 20) continue;
-        odb->last_pack = at->which = which;
-        at->pack = pack;
-        at->off = off;
-        at->end = end;
-        at->crc = bgit_pack_be32 (p->idx + 1032 + (size_t) p->n_places * 20 +
-                                  (size_t) p->places[place].i * 4);
+        if (bgit_packed_at (odb, which, pack, plen, place, at) < 0) continue;
+        odb->last_pack = which;
         return 0;
     }
     return -1;
@@ -522,6 +566,58 @@ bgit_type_from_pack (int pack_type)
     case BGIT_PACK_BLOB:   return BGIT_BLOB;
     case BGIT_PACK_TAG:    return BGIT_TAG;
     default:               return BGIT_UNKNOWN;
+    }
+}
+
+void
+bgit_odb_check_packs (bgit_odb *odb, const struct bgit_pack_check *check)
+{
+    bgit_odb_scan_packs (odb);
+    for (size_t k = 0; k < odb->n_packs; k++) {
+        struct bgit_pack_file *p = &odb->packs[k];
+        const char *path = p->pack_path;
+        unsigned char digest[20];
+        char hex[41];
+        size_t plen = 0;
+        if (p->idx_len < 1072 ||
+            bgit_sha1 (p->idx, p->idx_len - 20, digest) < 0 ||
+            memcmp (digest, p->idx + p->idx_len - 20, 20))
+            check->fault (check->arg, BGIT_FAULT_INDEX, path, NULL, 0);
+        const unsigned char *pack = bgit_pack_mapping (p, &plen);
+        if (!pack || p->idx_len < 1072 ||
+            memcmp (pack + plen - 20, p->idx + p->idx_len - 40, 20) ||
+            bgit_pack_be32 (pack + 8) != bgit_pack_be32 (p->idx + 8 + 255 * 4)) {
+            check->fault (check->arg, BGIT_FAULT_FOREIGN, path, NULL, 0);
+            continue;
+        }
+        if (bgit_sha1 (pack, plen - 20, digest) < 0 ||
+            memcmp (digest, pack + plen - 20, 20))
+            check->fault (check->arg, BGIT_FAULT_PACK, path, NULL, 0);
+        bgit_pack_place_of (p, 0);             /* puts them in order */
+        for (uint32_t i = 0; i < p->n_places; i++) {
+            const unsigned char *sha = p->idx + 1032 + (size_t) p->places[i].i * 20;
+            uint64_t off = p->places[i].off;
+            bgit_packed at;
+            unsigned char *data = NULL;
+            size_t len = 0;
+            int kind;
+            bgit_sha_to_hex (sha, hex);
+            if (bgit_packed_at (odb, k, pack, plen, (long) i, &at) < 0 ||
+                bgit_pack_crc32 (pack + at.off, (size_t) (at.end - at.off)) != at.crc)
+                check->fault (check->arg, BGIT_FAULT_CRC, path, hex, off);
+            enum bgit_type type = BGIT_UNKNOWN;
+            if (off < plen - 20 &&
+                bgit_pack_read_object_at (pack, plen, p->idx, p->idx_len, NULL, off,
+                                          &kind, &data, &len, 0) == 0)
+                type = bgit_type_from_pack (kind);
+            if (type == BGIT_UNKNOWN)
+                check->fault (check->arg, BGIT_FAULT_UNREADABLE, path, hex, off);
+            else if (bgit_object_id (type, data, len, digest) < 0 ||
+                     memcmp (digest, sha, 20))
+                check->fault (check->arg, BGIT_FAULT_OTHER, path, hex, off);
+            else check->object (check->arg, hex, type, data, len);
+            free (data);
+        }
     }
 }
 

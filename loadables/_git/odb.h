@@ -82,6 +82,10 @@ int bgit_fd_spans_add (struct bgit_fd_spans *spans, unsigned long long off,
 int bgit_sha1_fd (int fd, unsigned long long n, unsigned char digest[20],
                   struct bgit_fd_spans *spans, int *changed);
 
+/* The id an object of TYPE with this content has. Returns as bgit_sha1. */
+int bgit_object_id (enum bgit_type type, const unsigned char *content,
+                    size_t len, unsigned char digest[20]);
+
 /* Deflate DATA into a malloc'd buffer. Caller frees *out. Silent. */
 int bgit_deflate (const unsigned char *data, size_t n,
                   unsigned char **out, size_t *out_len);
@@ -179,6 +183,10 @@ typedef struct {
 int bgit_odb_locate (bgit_odb *odb, const unsigned char sha[20],
                      bgit_packed *at);
 
+/* 1 when a pack has the object and its bytes there, and those of all it is a
+   delta of, are the ones the index has the checksums of. Silent. */
+int bgit_odb_packed_sound (bgit_odb *odb, const unsigned char sha[20]);
+
 /* The id of the object at OFF in the pack NEXT_TO is in. Returns 0, or -1.
    Silent. */
 int bgit_odb_id_at (bgit_odb *odb, const bgit_packed *next_to, uint64_t off,
@@ -187,6 +195,29 @@ int bgit_odb_id_at (bgit_odb *odb, const bgit_packed *next_to, uint64_t off,
 /* 1 when every pack and its index still have the bytes they were written with,
    by the checksums they end in, and belong together. 0 otherwise. Silent. */
 int bgit_odb_packs_sound (bgit_odb *odb);
+
+/* What bgit_odb_check_packs has to say. */
+enum bgit_pack_fault {
+    BGIT_FAULT_INDEX,            /* the index is not as it was written */
+    BGIT_FAULT_FOREIGN,          /* pack and index are not of one another */
+    BGIT_FAULT_PACK,             /* the pack is not as it was written */
+    BGIT_FAULT_CRC,              /* an object's bytes, against the index */
+    BGIT_FAULT_UNREADABLE,       /* an object that cannot be unpacked */
+    BGIT_FAULT_OTHER             /* one that is not what it is named */
+};
+
+struct bgit_pack_check {
+    void (*fault) (void *arg, enum bgit_pack_fault what, const char *pack,
+                   const char *sha, uint64_t off);
+    /* Every object that is what its name says, with its content. */
+    void (*object) (void *arg, const char *sha, enum bgit_type type,
+                    const unsigned char *data, size_t len);
+    void *arg;
+};
+
+/* Go through every pack from front to back: checksums, and each object read
+   and named anew. */
+void bgit_odb_check_packs (bgit_odb *odb, const struct bgit_pack_check *check);
 
 /* What kind of object an id names, without unpacking what is packed; -1 when
    it is not here or cannot be told. Silent. */
