@@ -228,6 +228,45 @@ def subsystems(binary):
                 yield f"{user}, program missing", int(server.ssh("", "-b", "-", user=user, program="sftp", text="pwd\n")[0] > 0), want
 
 
+def attempts(binary):
+    """How often one connection may try, and for how long."""
+    more = [W / f"more{i}" for i in range(8)]
+    if not more[0].exists():
+        for path in more:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path], check=True)
+    def offers(server, n):
+        options = [x for path in more[:n] for x in ("-i", path)]
+        status, _, err = server.ssh("echo in", "-v", *options, "-i", W / "id", "-o", "IdentitiesOnly=yes", key=None, level="VERBOSE")
+        return status, err.count("Offering public key"), "Too many authentication failures" in err
+    with Server(binary) as server:
+        yield "5 wrong keys", offers(server, 5), (0, 6, False)
+        yield "6 wrong keys", offers(server, 6), (255, 6, True)
+    with Server(binary, "MaxAuthTries 2\nLoginGraceTime 1") as server:
+        yield "1 of 2", offers(server, 1), (0, 2, False)
+        yield "2 of 2", offers(server, 2), (255, 2, True)
+        began = time.time()
+        with socket.create_connection(("127.0.0.1", int(server.port)), 15) as idle:
+            while idle.recv(1024):
+                pass
+        yield "the time is up", time.time() - began < 12, True
+        yield "a session goes on", server.ssh("sleep 1.5; echo in")[1], "in"
+
+
+def addresses(binary):
+    """--auth-fail-max shuts out the address, for a time."""
+    if not binary:
+        return
+    with Server(binary, "", ["--auth-fail-max", "2", "--auth-fail-cooldown-sec", "2"]) as server:
+        good, bad = (lambda *o: server.ssh("echo in", *o)[0]), (lambda: server.ssh("echo in", key="other")[0])
+        for _ in range(4):                      # who only looks is not counted
+            socket.create_connection(("127.0.0.1", int(server.port))).close()
+        yield "a login in between", [bad(), good(), bad(), good()], [255, 0, 255, 0]
+        yield "two refused", [bad(), bad(), good()], [255, 255, 255]
+        yield "another address", good("-b", "127.0.0.2"), 0
+        time.sleep(3)
+        yield "after the time", good(), 0
+
+
 def host_keys(binary):
     """A key is made whole or not at all."""
     if not binary:
@@ -245,7 +284,7 @@ def host_keys(binary):
     yield "old", (folder / "old").read_text(), "old\n"
 
 
-CHECKS = [security_key, accounts, nologin, environment, subsystems, host_keys]
+CHECKS = [security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses]
 
 
 def inner(binary):

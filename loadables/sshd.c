@@ -203,7 +203,7 @@ static volatile sig_atomic_t reload_server;
  * Capture is loopback-by-default (per the file docstring) so "per-IP"
  * is mostly per-source-IP for whichever loopback / LAN clients reach
  * the listener. */
-#define BSSHD_FAIL_TBL_MAX 16
+#define BSSHD_FAIL_TBL_MAX 1024
 static struct {
   char ip[48];          /* INET6_ADDRSTRLEN=46 + slack */
   int fails;
@@ -666,11 +666,60 @@ static void bsshd_unlink_pidfile (void)
   unlink (path);
 }
 
-static void bsshd_reap_children (void)
+/* The connections that are being served, each by a child, and from where. */
+enum { BSSHD_REFUSED = 77, BSSHD_NOT_TRIED };  /* status without a login */
+static volatile sig_atomic_t g_refused;        /* was there an attempt? */
+static struct bsshd_served { pid_t pid; char ip[48]; } *g_served;
+static size_t g_n_served, g_max_served;
+
+static void
+bsshd_note_child (pid_t pid, const char *ip)
 {
-  int st;
-  while (waitpid (-1, &st, WNOHANG) > 0)
-    ;
+  if (g_n_served == g_max_served)
+    {
+      size_t want = g_max_served ? 2 * g_max_served : 16;
+      struct bsshd_served *more = realloc (g_served, want * sizeof *more);
+      if (!more)
+        return;
+      g_served = more;
+      g_max_served = want;
+    }
+  g_served[g_n_served].pid = pid;
+  snprintf (g_served[g_n_served++].ip, sizeof g_served->ip, "%s", ip);
+}
+
+/* Take in the children that have ended. One whose login was refused counts
+   against its address, and a login makes up for what was before. */
+static void
+bsshd_reap_children (long window_s)
+{
+  for (size_t i = 0; i < g_n_served;)
+    {
+      int st;
+      pid_t got = waitpid (g_served[i].pid, &st, WNOHANG);
+      if (got == 0 || (got < 0 && errno == EINTR))
+        {
+          i++;
+          continue;
+        }
+      if (got > 0 && g_served[i].ip[0])
+        {
+          int slot = bsshd_peer_slot (g_served[i].ip);
+          int status = WIFEXITED (st) ? WEXITSTATUS (st) : BSSHD_REFUSED;
+          if (status < BSSHD_REFUSED)
+            bsshd_peer_clear (slot);
+          else if (status == BSSHD_REFUSED)
+            bsshd_peer_record_fail (slot, window_s, time (NULL));
+        }
+      g_served[i] = g_served[--g_n_served];
+    }
+}
+
+/* Only there to end the waiting for the next connection. */
+static void
+bsshd_on_child (int sig)
+{
+  (void) sig;
 }
 
 static void bsshd_session_path (const char *id, char *path, size_t psz)
@@ -780,8 +829,7 @@ static uint64_t g_ssh_rekey_data = 0;   /* bytes; 0 = unset */
 static char g_hostkeys[BSSHD_MAX_HOSTKEYS][256];
 static int  g_n_hostkeys = 0;
 
-/* F06 item 6a: sshd_config security directives. Defaults match the existing
-   (un-gated) behaviour so configs without these lines are unaffected. */
+/* sshd_config security directives and their defaults. */
 static int  g_permit_root = 1;     /* 0=no, 1=yes (default), 2=prohibit-password */
 static unsigned g_authority_v2_encoding; /* explicit new protocol; zero keeps legacy behavior */
 static int g_authority_v2_qualification;
@@ -796,8 +844,8 @@ bsshd_route_latch (void)
   if (!g_authority_v2_encoding && bashos_route_present (BASHOS_ROUTE_IDENTITY_NODE))
     g_authority_v2_encoding = BASHOS_AUTH_V2_STANDARD_PHC;
 }
-static long g_max_auth_tries = 0;  /* 0 = unlimited; >0 = per-connection cap */
-static long g_login_grace_s = 0;   /* 0 = no pre-auth deadline; >0 = seconds */
+static long g_max_auth_tries = 6;  /* refused requests per connection, as OpenSSH */
+static long g_login_grace_s = 120; /* seconds until the login, 0 = for ever */
 static int  g_permit_tty = 1;      /* 0 = refuse PTY requests globally */
 static char g_banner_path[512];    /* empty = no pre-auth banner */
 
@@ -3355,7 +3403,7 @@ static void
 bsshd_login_grace_alarm (int sig)
 {
   (void) sig;
-  _exit (1);
+  _exit (g_refused ? BSSHD_REFUSED : BSSHD_NOT_TRIED);
 }
 
 /* F06 item 6a: send the pre-auth Banner (if configured) over the session. The
@@ -3415,7 +3463,7 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
                       bsshd_target_user *verified_v2_target)
 {
   int ssh_methods = 0;
-  long tries = 0;
+  long tries = 0, asked = 0;
   bsshd_route_latch ();
   if (auth_methods & BSSHD_AUTH_PUBLICKEY)
     ssh_methods |= SSH_AUTH_METHOD_PUBLICKEY;
@@ -3440,7 +3488,7 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
       /* The initial method-discovery request carries no credential. Advertise
          the configured methods without spending a password/key failure. */
       if (ssh_message_type (msg) == SSH_REQUEST_AUTH &&
-          ssh_message_subtype (msg) == SSH_AUTH_METHOD_NONE)
+          ssh_message_subtype (msg) == SSH_AUTH_METHOD_NONE && !asked++)
         {
           ssh_message_auth_set_methods (msg, ssh_methods);
           ssh_message_reply_default (msg);
@@ -3448,15 +3496,9 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
           continue;
         }
       if (ssh_message_type (msg) == SSH_REQUEST_AUTH
-          && ssh_message_subtype (msg) == SSH_AUTH_METHOD_PUBLICKEY)
+          && ssh_message_subtype (msg) == SSH_AUTH_METHOD_PUBLICKEY
+          && (auth_methods & BSSHD_AUTH_PUBLICKEY))
         {
-          if (!(auth_methods & BSSHD_AUTH_PUBLICKEY))
-            {
-              ssh_message_auth_set_methods (msg, ssh_methods);
-              ssh_message_reply_default (msg);
-              ssh_message_free (msg);
-              continue;
-            }
           const char *user = ssh_message_auth_user (msg);
           ssh_key pubkey = ssh_message_auth_pubkey (msg);
           int state = ssh_message_auth_publickey_state (msg);
@@ -3513,13 +3555,13 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
               return 0;
             }
         }
-      /* F06 item 6a: MaxAuthTries — count each genuinely failed auth request
-         (the pubkey PK_OK probe and method-not-allowed paths `continue` above
-         and never reach here). Drop the connection once the cap is hit. */
-      if (g_max_auth_tries > 0 && ssh_message_type (msg) == SSH_REQUEST_AUTH
-          && ++tries >= g_max_auth_tries)
+      /* Every refused request counts, also of a method that is not offered,
+         but not the first question which methods there are. */
+      if (ssh_message_type (msg) == SSH_REQUEST_AUTH)
+        g_refused = 1;
+      if (g_refused && ++tries >= g_max_auth_tries)
         {
-          ssh_message_reply_default (msg);
+          ssh_session_set_disconnect_message (session, "Too many authentication failures");
           ssh_message_free (msg);
           return -1;
         }
@@ -3899,10 +3941,19 @@ run_encrypted (const char *addr, const char *port, const char *key,
   fprintf (stderr, "sshd encrypted listening addr=%s port=%s\n", addr, port);
   long served = 0;
   int result = EXECUTION_SUCCESS;
+  /* The shell's own handler would take the children and their statuses. */
+  struct sigaction on_child, before;
+  memset (&on_child, 0, sizeof on_child);
+  on_child.sa_handler = bsshd_on_child;
+  on_child.sa_flags = SA_NOCLDSTOP;
+  sigemptyset (&on_child.sa_mask);
+  g_n_served = 0;
+  if (!once)
+    sigaction (SIGCHLD, &on_child, &before);
   int lfd = ssh_bind_get_fd (bind);
   while (!stop_server)
     {
-      bsshd_reap_children ();
+      bsshd_reap_children (auth_fail_window_s);
       int key_explicit = 1;
       bsshd_reload_config_if_requested (config_path, &addr, &port, &key,
                                         &key_explicit, &auth_methods,
@@ -3915,6 +3966,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
       int cfd = accept4 (lfd, (struct sockaddr *) &peer, &peer_len, SOCK_CLOEXEC);
       if (cfd < 0 && errno == EINTR) continue;
       if (cfd < 0) break;
+      bsshd_reap_children (auth_fail_window_s);
 
       int slot = -1;
       char peer_ip[48] = "";
@@ -3926,6 +3978,10 @@ run_encrypted (const char *addr, const char *port, const char *key,
           if (bsshd_peer_blocked (slot, auth_fail_max, auth_fail_window_s,
                                   auth_fail_cooldown_s, now))
             {
+              if (!bsshd_fail_tbl[slot].blocked_logged)
+                fprintf (stderr, "sshd: %s has to wait after %d connections with a refused login\n",
+                         peer_ip, bsshd_fail_tbl[slot].fails);
+              bsshd_fail_tbl[slot].blocked_logged = 1;
               close (cfd);
               served++;
               if (once) break;
@@ -3974,7 +4030,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
           bsshd_authz_options authz;
           bsshd_authz_options_clear (&authz);
           char auth_user[BC_PD_NAME_MAX] = "";
-          int authed_by_password = 0;
+          int authed_by_password = 0, logged_in = 0;
 	  int hc = -1;
           /* F06 item 6a: LoginGraceTime — bound the connect→auth window. */
           if (g_login_grace_s > 0)
@@ -4025,10 +4081,13 @@ run_encrypted (const char *addr, const char *port, const char *key,
                   hc = -1;
                 }
               else
-                hc = bsshd_encrypted_handle_direct_tcpip (session, session_target,
-                                                     allow_forwarding,
-                                                     allow_agent_forwarding,
-                                                     &authz);
+                {
+                  logged_in = 1;
+                  hc = bsshd_encrypted_handle_direct_tcpip (session, session_target,
+                                                       allow_forwarding,
+                                                       allow_agent_forwarding,
+                                                       &authz);
+                }
             }
           if (session)
             {
@@ -4037,7 +4096,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
             }
           close (cfd);
           bsshd_session_remove (sid);
-          _exit (hc < 0 ? 1 : 0);
+          _exit (!logged_in ? (g_refused ? BSSHD_REFUSED : BSSHD_NOT_TRIED) : hc < 0 ? 1 : 0);
         }
       close (cfd);
       if (once)
@@ -4056,14 +4115,13 @@ run_encrypted (const char *addr, const char *port, const char *key,
                    WIFSIGNALED (status) ? 128 + WTERMSIG (status) : EXECUTION_SUCCESS;
           break;
         }
+      bsshd_note_child (pid, peer_ip);
       bsshd_child_guard_parent_end (&guard);
       served++;
-      if (auth_fail_max > 0 && slot >= 0)
-        bsshd_peer_clear (slot);
-      if (once) break;
     }
-  while (waitpid (-1, NULL, WNOHANG) > 0)
-    ;
+  bsshd_reap_children (auth_fail_window_s);
+  if (!once)
+    sigaction (SIGCHLD, &before, NULL);
   bsshd_unlink_pidfile ();
   ssh_bind_free (bind);
   return result;
@@ -4904,7 +4962,7 @@ char *sshd_doc[] = {
   "    /dev/bashos-auth-v2 exists. A refusal or error of that authority is",
   "    final: no other password check is tried.",
   "status | stop | reload | sessions | kick SESSION_ID",
-  "    Per-IP failed-handshake rate-limit: after N fails within SEC seconds,",
+  "    --auth-fail-max: after N connections with a refused login within SEC seconds,",
   "    refuse further connections from that IP for the cooldown. Default off.",
   "    Default host-key path: /etc/bash-os/ssh/host_ed25519, overridable",
   "    via BASHSSHD_HOSTKEY in the environment.  Missing default-path key",

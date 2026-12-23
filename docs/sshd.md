@@ -22,6 +22,15 @@ a key. (OpenSSH refuses that one too, unless it uses PAM; with PAM, as Debian
 sets it up, not even a locked password stops a key.) While `/etc/nologin` or
 `/run/nologin` exists only root can log in; the others see what stands in it.
 
+## How often and how long
+
+A connection ends after six refused requests (`MaxAuthTries`) and when nobody
+has logged in after 120 seconds (`LoginGraceTime`, 0 for no limit), the
+defaults of OpenSSH. A client that offers many keys has to be told which one
+to use, as there. With `--auth-fail-max N` an address that had `N`
+connections with a refused login within `--auth-fail-window-sec` (60) is cut
+off for `--auth-fail-cooldown-sec` (300); a login starts the count again.
+
 ## Subsystem
 
 SFTP is not implicit. A client subsystem request is accepted only when a
