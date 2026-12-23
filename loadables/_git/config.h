@@ -69,6 +69,9 @@ int bgit_config_bool (const bgit_config *cfg, const char *key, int fallback);
 int bgit_config_set_file (const char *path, const char *key, const char *value,
                           int multiple);
 int bgit_config_unset_file (const char *path, const char *key);
+/* Make the N VALUES all that KEY has in the file, where the first one was. */
+int bgit_config_set_all_file (const char *path, const char *key, const char *const *values,
+                              size_t n);
 
 /* Take a whole section out of one file, header and all. Returns 0, or 1
    when the file has no such section. */
