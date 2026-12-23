@@ -1016,17 +1016,46 @@ static void ck_inside_wrong (uint32_t, const char *);
 struct ck_ea { uint64_t at; uint32_t count, said; uint64_t values; };
 static struct ck_ea *ck_ea;
 static size_t ck_nea;
+static size_t *ck_ea_slot, ck_ea_slots, ck_ea_entered;  /* by the block: the number in ck_ea, and one; 0: free */
+
+static size_t
+ck_ea_place (uint64_t at)
+{
+    return (size_t) (at * 0x9E3779B97F4A7C15u >> 20) & (ck_ea_slots - 1);
+}
 static int ck_ea_done;          /* the counts on the disk were compared */
 
 static struct ck_ea *
 ck_find_ea (uint64_t at)
 {
-    for (size_t i = ck_nea; i-- > 0;)
-        if (ck_ea[i].at == at)
-            return ck_ea + i;
+    if (ck_ea_slots)
+        for (size_t i = ck_ea_place (at); ck_ea_slot[i]; i = (i + 1) & (ck_ea_slots - 1))
+            if (ck_ea[ck_ea_slot[i] - 1].at == at)
+                return ck_ea + ck_ea_slot[i] - 1;
     return NULL;
 }
 
+/* Number I is found by its block from now on. A place under its old block stays, and leads to nothing. */
+static void
+ck_ea_enter (size_t i)
+{
+    size_t at;
+
+    if ((ck_ea_entered + 1) * 2 > ck_ea_slots)
+    {
+        free (ck_ea_slot);
+        ck_ea_slots = ck_ea_slots ? ck_ea_slots * 2 : 256;
+        ck_ea_slot = xf_alloc (ck_ea_slots * sizeof *ck_ea_slot);
+        ck_ea_entered = 0;
+        for (size_t k = 0; k < ck_nea; k++)
+            if (k != i)
+                ck_ea_enter (k);
+    }
+    for (at = ck_ea_place (ck_ea[i].at); ck_ea_slot[at]; at = (at + 1) & (ck_ea_slots - 1))
+        ;
+    ck_ea_slot[at] = i + 1;
+    ck_ea_entered++;
+}
 
 struct ck_map
 {
@@ -1940,6 +1969,7 @@ ck_blocks (struct ck_map *m)
                     ck_die ("out of memory");
                 ck_ea = more;
                 ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4), values };
+                ck_ea_enter (ck_nea - 1);
             }
         }
         else
@@ -3263,7 +3293,10 @@ ck_clone_ea (uint32_t number)
         ck_put (other, inode);
     }
     if (a)
+    {
         a->at = to;
+        ck_ea_enter ((size_t) (a - ck_ea));
+    }
     if (a && ck_fs.ro_compat & FR_CSUM)
     {   /* the sum goes by the place */
         unsigned char *b = xf_alloc (ck_fs.bs);
