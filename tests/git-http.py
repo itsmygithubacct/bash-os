@@ -15,6 +15,7 @@ import pty
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,8 @@ def at_terminal(answers, *args, cwd):
     pid, fd = pty.fork()
     if not pid:
         os.chdir(cwd)
+        # A suite in the background may have been told to ignore it.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         os.execve(str(binary), ['bash', '--noprofile', '--norc', '-c',
                                 'git "$@" < /dev/null; s=$?; echo; exit $s', 'git', *args],
                   {**ENV, 'HOME': str(cwd), 'PATH': ''})
@@ -454,6 +457,19 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
         result = bgit('ls-remote', private, cwd=minder, status=128, GIT_TERMINAL_PROMPT='0')
         check(b'could not read Username' in result.stderr, 'and forgotten', result.stderr[:200])
 
+        # One that asks for nothing does not see what the address holds, and
+        # settings may be for all hosts of a kind.
+        seen_before = len(server.seen)
+        bgit('ls-remote', f'http://someone:a-secret@{host}/far.git', cwd=bare)
+        check(len(server.seen) > seen_before and
+              not any('Authorization' in one for one in server.seen[seen_before:]),
+              'a password is only sent when asked for')
+        wild = tmp/'wild'
+        wild.mkdir()
+        (wild/'.gitconfig').write_text('[credential "http://127.*.0.*:*"]\n\thelper = store\n')
+        (wild/'.git-credentials').write_text(f'http://someone:a-secret@{host}\n')
+        bgit('ls-remote', private, cwd=wild)
+
         # A server that sends on: what follows goes there, and the password
         # is asked and sent for the place it ends at.
         there = f'localhost:{server.server_address[1]}'
@@ -471,6 +487,9 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
                   == git(served/'private.git', 'log', '--format=%H').stdout and
                   git(moved, 'config', 'remote.origin.url').stdout.decode().strip() == first,
                   'and all of it comes')
+            result = bgit('-c', 'http.followRedirects=false', 'ls-remote', first, cwd=helped,
+                          status=128)
+            check(b'301' in result.stderr, 'or it is not followed', result.stderr[:200])
         finally:
             porch.shutdown()
 

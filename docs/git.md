@@ -1444,8 +1444,8 @@ a host, is settled in one place. What comes back is read from memory
 rather than from a descriptor, which the pkt-line reader does either way.
 A far end that asks for a name and secret is answered from the address, by
 the helpers of `credential.helper`, by a program that asks, or at the
-terminal, in this order. The one in the address goes with the first request,
-the others after a request came back without one, which is when git asks too.
+terminal, in this order. None goes with the first request, only once that
+came back without an answer, which is when git asks too.
 
 - `store` keeps them in a file, and `cache` in the memory of a process of its
   own, for 15 minutes or `--timeout=<seconds>`. Any other helper is a program:
@@ -1468,7 +1468,7 @@ the others after a request came back without one, which is when git asks too.
 
 `http.extraHeader` is said with every request, and a
 redirect is followed on the first request and no other, which is what
-git means by `http.followRedirects = initial`: what follows goes to the
+git means by `http.followRedirects = initial`; `true` and `false` are taken too: what follows goes to the
 address it ended up at, and a name and password are asked and sent for that one.
 
 Both ends stand on their own. git's client clones and fetches through

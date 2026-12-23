@@ -23,6 +23,7 @@ struct git_credential {
     size_t n_helpers;
     int ready, with_path;
     int raw_prompt, allow_cr, not_asking;
+    int wanted;                 /* the far end asked for a name and password */
     int quit;                   /* a helper wants no further attempt */
     int settled;                /* the helpers know how it went */
 };
@@ -115,6 +116,29 @@ git_credential_fits (const struct git_credential *want, const struct git_credent
     return 1;
 }
 
+/* Whether HOST is what WANT says, where a * between dots stands for any one
+   part. The port that goes without saying may be said. */
+static int
+git_credential_host_fits (const char *want, const char *host, const char *protocol)
+{
+    const char *usual = !strcasecmp (protocol, "http") ? ":80" :
+                        !strcasecmp (protocol, "https") ? ":443" : "";
+    size_t n = strlen (want), m = strlen (host), u = strlen (usual);
+    if (u && n > u && !strcmp (want + n - u, usual)) n -= u;
+    if (u && m > u && !strcmp (host + m - u, usual)) m -= u;
+    const char *w = want, *h = host, *w_end = want + n, *h_end = host + m;
+    for (;;) {
+        size_t a = 0, b = 0;
+        while (w + a < w_end && !strchr (".:", w[a])) a++;
+        while (h + b < h_end && !strchr (".:", h[b])) b++;
+        if (!(a == 1 && *w == '*' && b) && (a != b || strncasecmp (w, h, a))) return 0;
+        w += a;
+        h += b;
+        if (w == w_end || h == h_end) return w == w_end && h == h_end;
+        if (*w++ != *h++) return 0;
+    }
+}
+
 /* Whether the settings credential.PATTERN.* are for CRED: a host may be given
    without the scheme, and a path stands for what is below it. */
 static int
@@ -129,7 +153,9 @@ git_credential_setting_fits (const char *pattern, const struct git_credential *c
     int fits = git_credential_split (&for_what, made, 0, NULL) == 0;
     free (made);
     if (fits && !bare) fits = !strcasecmp (for_what.protocol, cred->protocol);
-    if (fits && *for_what.host) fits = !strcasecmp (for_what.host, cred->host);
+    if (fits && *for_what.host)
+        fits = bare ? !strcasecmp (for_what.host, cred->host)
+                    : git_credential_host_fits (for_what.host, cred->host, cred->protocol);
     if (fits && for_what.username)
         fits = cred->username && !strcmp (for_what.username, cred->username);
     if (fits && for_what.path) {

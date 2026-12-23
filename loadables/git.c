@@ -23818,11 +23818,10 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
             argv[argc++] = "-H";
             argv[argc++] = (char *) conn->headers[i];
         }
-        /* git follows a redirect on the first request and no other, which
-           is what http.followRedirects means by "initial". */
+        /* As a rule only the first request, http.followRedirects=initial. */
         if (conn->follow) argv[argc++] = "-L";
         char *secret = NULL;
-        if (conn->cred->username && conn->cred->password) {
+        if (conn->cred->wanted && conn->cred->username && conn->cred->password) {
             size_t n = strlen (conn->cred->username) + strlen (conn->cred->password) + 2;
             secret = xmalloc (n);
             snprintf (secret, n, "%s:%s", conn->cred->username, conn->cred->password);
@@ -23944,6 +23943,7 @@ git_http_moved (git_conn *conn, const char *url)
     strcpy (conn->url, git_url_shown (base));
     free (base);
     now.asked = old->asked;
+    now.wanted = old->wanted;
     old->asked = NULL;
     if (!strcasecmp (now.protocol, old->protocol) && !strcasecmp (now.host, old->host)) {
         now.username = old->username;
@@ -23957,8 +23957,8 @@ git_http_moved (git_conn *conn, const char *url)
 }
 
 /* Ask, and if the far end wants a name and secret, find one and ask
-   again. The first ask carries none, which is what a far end that wants
-   none expects. */
+   again. The first ask carries none, not even one from the address: a far end
+   that wants none does not get to see it. */
 static int
 git_http_request (git_conn *conn, const char *method, const char *url,
                   const char *content_type, const unsigned char *body,
@@ -23968,9 +23968,11 @@ git_http_request (git_conn *conn, const char *method, const char *url,
     size_t base = strlen (conn->url);
     char *again = NULL;
     int moved = 0, rc = git_http_ask (conn, method, url, content_type, body, body_len);
-    if (rc == 401 && !(cred->username && cred->password)) {
+    if (rc == 401 && !cred->wanted) {
+        cred->wanted = 1;
         if ((moved = git_http_moved (conn, url)) < 0 ||
-            git_credential_fill (conn->ctx, cred) < 0) return -1;
+            (!(cred->username && cred->password) &&
+             git_credential_fill (conn->ctx, cred) < 0)) return -1;
         if (moved && asprintf (&again, "%s%s", conn->url, url + base) < 0) return -1;
         if (moved) url = again;
         rc = git_http_ask (conn, method, url, content_type, body, body_len);
@@ -24321,9 +24323,11 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
                                                &conn->headers);
         char ask[4300];
         snprintf (ask, sizeof ask, "%s/info/refs?service=%s", conn->url, service);
-        conn->follow = 1;
+        const char *follow = bgit_config_get (&ctx->cfg, "http.followRedirects");
+        int always = !follow || !strcasecmp (follow, "initial") ? -1 : git_credential_truth (follow);
+        conn->follow = always != 0;
         int rc = git_http_request (conn, "GET", ask, NULL, NULL, 0);
-        conn->follow = 0;
+        conn->follow = always > 0;
         return rc < 0 ? -1 : 0;
     }
 
