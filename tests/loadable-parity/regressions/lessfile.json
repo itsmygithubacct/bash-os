@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "loadable": "lessfile",
+  "reference": "The same script runs with lessfile of less 668 of Debian.",
+  "coverage": [
+    "The variables for each kind of shell, and the file with what is shown of archives and compressed files."
+  ],
+  "exclusions": [
+    "Archives that need a program outside this build (unzip, unrar, rpm, isoinfo and others) are not opened.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "variables",
+      "kind": "parity",
+      "purpose": "Without arguments, the commands that set LESSOPEN and LESSCLOSE.",
+      "requires": [
+        "lessfile"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nfor s in /bin/bash /bin/sh /bin/csh /usr/bin/tcsh ''; do\n  SHELL=$s; export SHELL; o=$(lessfile); echo \"rc=$?\"; o=${o//\\/usr\\/bin\\//}; echo \"${o//\\/bin\\//}\"\ndone"
+    },
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "The new file for each kind of file, and none for others; the second form removes it.",
+      "requires": [
+        "lessfile",
+        "tar",
+        "gzip",
+        "bzip2",
+        "xz",
+        "zstd",
+        "ar",
+        "mkdir",
+        "touch",
+        "cat",
+        "rm",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir w; cd w; mkdir d; echo hello > d/a; echo two > 'd/b c'; touch -d '2024-01-02 03:04:05Z' d/a 'd/b c' d\ntar --sort=name --owner=0 --group=0 --numeric-owner -cf f.tar d\ngzip -c f.tar > f.tar.gz; gzip -c f.tar > f.tgz; gzip -c f.tar > F.TAR.GZ; bzip2 -c f.tar > f.tar.bz2; xz -c f.tar > f.tar.xz; zstd -qc f.tar > f.tar.zst; zstd -qc f.tar > f.tzst\ngzip -c d/a > a.gz; gzip -c d/a > 'sp ace.GZ'; gzip -c d/a > noend; bzip2 -c d/a > a.bz2; xz -c d/a > a.xz; zstd -qc d/a > a.zst\nar rcD l.a d/a; cat f.tar > 'host:x.tar'; echo junk > bad.gz; echo junk > bad.tar; echo plain > plain.txt; mkdir dir.gz\nfor f in f.tar f.tar.gz f.tgz F.TAR.GZ f.tar.bz2 f.tar.xz f.tar.zst f.tzst a.gz 'sp ace.GZ' a.bz2 a.xz a.zst l.a host:x.tar noend bad.gz bad.tar plain.txt dir.gz d nosuch.gz ''; do\n  echo \"== $f\"; o=$(lessfile \"$f\"); echo \"rc=$?\"; [ -z \"$o\" ] || { case $o in \"$PWD\"/lessf??????) echo named ;; esac; stat -c %a \"$o\"; cat \"$o\"; lessfile \"$f\" \"$o\"; echo \"rc=$?\"; [ ! -e \"$o\" ] || echo \"still there\"; }\ndone\ncd ..; rm -r w"
+    },
+    {
+      "id": "own-files",
+      "kind": "contract",
+      "purpose": "What a filter wrote that refused the file is not shown; only a file of its own is removed; no folder for the file is an error.",
+      "requires": [
+        "lessfile",
+        "gzip",
+        "chmod",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nprintf '%s\\n' '#!/bin/sh' 'case $1 in' '  *.txt) echo \"filter $# [$1]\"; echo unseen >&2; exit 0 ;;' '  *) echo part; exit 1 ;;' 'esac' > .lessfilter\necho plain > a.txt; echo hello | gzip -c > a.gz; echo other > b.c\nchmod 755 .lessfilter\nfor f in a.txt a.gz b.c; do o=$(lessfile \"$f\"); echo \"rc=$?\"; [ -z \"$o\" ] || { cat \"$o\"; lessfile \"$f\" \"$o\"; }; done; echo lessf*\necho keep > other; lessfile a.gz other; echo \"rc=$?\"; cat other\nTMPDIR=$PWD/nosuch lessfile a.gz 2> err.txt; echo \"rc=$?\"; read -r x < err.txt; echo \"${x#*lessfile: }\" | { read -r a b _; echo \"$a $b\"; }",
+      "stdout": "rc=0\nfilter 1 [a.txt]\nrc=0\nhello\nrc=0\nlessf*\nrc=0\nkeep\nrc=1\ncannot make\n"
+    },
+    {
+      "id": "signal",
+      "kind": "contract",
+      "purpose": "A signal while the file is made leaves no file.",
+      "requires": [
+        "lessfile",
+        "sleep",
+        "chmod",
+        "rm",
+        "mkfifo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nprintf '%s\\n' '#!/bin/sh' 'echo part; echo > started; read x < wait' > .lessfilter; chmod 755 .lessfilter; echo x > a.txt; mkfifo wait\nfor s in TERM HUP; do\n  lessfile a.txt & p=$!\n  for i in {1..200}; do [ -e started ] && break; sleep .05; done\n  rm -f started; kill -$s $p; wait $p; r=$?; echo \"ended $((r > 128))\"; for f in lessf*; do echo \"$f\"; done\ndone 2> err.txt",
+      "stdout": "ended 1\nlessf*\nended 1\nlessf*\n"
+    }
+  ]
+}

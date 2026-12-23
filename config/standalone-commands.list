@@ -434,6 +434,8 @@ xzmore
 lzmore
 xzless
 lzless
+lesspipe
+lessfile
 lzmainfo
 lzdiff
 lzcmp

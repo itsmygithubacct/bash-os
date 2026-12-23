@@ -728,7 +728,9 @@
     },
     {
       "loadables": [
-        "less"
+        "less",
+        "lesspipe",
+        "lessfile"
       ],
       "kind": "cli",
       "packages": [
