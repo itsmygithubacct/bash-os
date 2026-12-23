@@ -32,6 +32,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
 - `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.
 - `git checkout -b NAME` and `git switch -c NAME` work before the first commit. They said that `HEAD` is not a commit.
+- `git merge`, `rebase` and `pull` with `--autostash` and `-X ours` or `-X theirs`: `-X` was still in force when the changes that had been put
+  aside came back, so those that conflict were settled away and lost. `git pull --rebase` takes `-X`.
 - `git rebase` runs the hooks `pre-rebase`, `post-checkout`, `prepare-commit-msg`, `pre-commit`, `commit-msg`, `post-commit` and `post-rewrite`, and stops where one refuses. `--no-verify` leaves out `pre-rebase`.
 - `git rebase -i` asks for the message of a run of `squash` and `fixup` once, at its end.
 - `git fetch`, `pull`, `push` and `ls-remote` without a name take the only remote there is when it is not called `origin`.

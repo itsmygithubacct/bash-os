@@ -29609,9 +29609,11 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         blocked = git_fatal ("You have not concluded your merge (MERGE_HEAD exists).\n"
                              "Please, commit your changes before you merge.");
     for (int i = 0; rebase && state.have_head && i < n_merging; i++)
-        if (!strcmp (merging[i], "-X") || !strcmp (merging[i], "-s")) {
+        if (!strcmp (merging[i], "-X")) i++;
+        else if (!strcmp (merging[i], "-s") && strcmp (merging[++i], "ort") &&
+                 strcmp (merging[i], "recursive")) {
             git_state_release (&state);
-            return git_fatal ("%s together with a rebase is not supported here", merging[i]);
+            return git_fatal ("-s %s together with a rebase is not supported here", merging[i]);
         }
     if (!blocked && rebase && !autostash && state.have_head &&
         git_want_clean (ctx, &state, "pull with rebase") < 0)
@@ -29735,6 +29737,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
                           "branches.");
     }
 
+    const char *strategy[n_merging + 1];
+    int n_strategy = 0;
     WORD_LIST *onto = make_word_list (make_word ((char *) (*fork && rebase && !merges ? fork : target)),
                                       NULL);
     git_index_locks = 1;
@@ -29746,6 +29750,13 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
             onto = make_word_list (make_word ((char *) target), onto);
             onto = make_word_list (make_word ("--onto"), onto);
         }
+        /* Of what was said for a merge these count here, too. */
+        for (int i = 0; i < n_merging; i++)
+            if (!strcmp (merging[i], "-X") || !strcmp (merging[i], "-s")) {
+                strategy[n_strategy++] = merging[i++];
+                strategy[n_strategy++] = merging[i];
+            }
+        while (n_strategy-- > 0) onto = make_word_list (make_word ((char *) strategy[n_strategy]), onto);
         if (quiet) onto = make_word_list (make_word ("-q"), onto);
         if (merges) memcpy (git_rebase_taken_out, fork, 41);
         status = git_cmd_rebase (ctx, onto);
