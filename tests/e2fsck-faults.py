@@ -278,6 +278,21 @@ def main():
     seen = {n: with_memory(n) for n in range(max(high - 1500, 1000), high, 30)}
     check('too little memory', with_memory(high + 1000) == (1, False) and not [n for n, (code, same) in seen.items() if code in (0, 1) or not same], str(seen))
 
+    # 13. a file has the attribute block of another one, whose count is wrong: both keep what they had
+    now = bytearray(whole)
+    free = next(n for n in range(3000, 6000) if now[n * 1024:n * 1024 + 1024] == bytes(1024) and not now[word(now, 2048) * 1024 + (n - 1) // 8] >> (n - 1) % 8 & 1)
+    entry = struct.pack('<BBHIII', 1, 1, 1020, 0, 4, 0x64026261) + b'a\0\0\0'
+    now[free * 1024:free * 1024 + 1024] = (struct.pack('<IIII', 0xEA020000, 5, 1, 0) + bytes(16) + entry).ljust(1020, b'\0') + b'abcd'
+    wanted = bytes(now[free * 1024:free * 1024 + 1024])
+    struct.pack_into('<I', now, inode(11, 104), free)
+    struct.pack_into('<I', now, inode(large, 40), free)
+    write('p', now)
+    code, said = run('e2fsck -fy', 'p')
+    now = read('p')
+    data, held_by = word(now, inode(large, 40)), word(now, inode(11, 104))
+    good = data != held_by and now[data * 1024:data * 1024 + 1024] == wanted and word(now, held_by * 1024 + 4) == 1 and now[held_by * 1024 + 1020:held_by * 1024 + 1024] == b'abcd'
+    check('an attribute block with a wrong count that a file has, too', code == 1 and good and run('e2fsck -fn', 'p')[0] == 0, f'status {code}\n{said}')
+
     # 9. a long symbolic link whose count of blocks is too small is kept
     short, number = sorted((n for n in range(12, 20) if struct.unpack_from('<H', whole, inode(n, 0))[0] >> 12 == 10), key=lambda n: word(whole, inode(n, 4)))
     now = bytearray(whole)

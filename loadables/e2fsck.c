@@ -1013,7 +1013,7 @@ static void ck_inside_wrong (uint32_t, const char *);
 
 /* Attribute blocks: several inodes may have the same. */
 
-struct ck_ea { uint64_t at; uint32_t count, said; uint64_t values; };
+struct ck_ea { uint64_t at; uint32_t count, said; uint64_t values; int wrong; };
 static struct ck_ea *ck_ea;
 static size_t ck_nea;
 static size_t *ck_ea_slot, ck_ea_slots, ck_ea_entered;  /* by the block: the number in ck_ea, and one; 0: free */
@@ -1968,7 +1968,7 @@ ck_blocks (struct ck_map *m)
                 if (more == NULL)
                     ck_die ("out of memory");
                 ck_ea = more;
-                ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4), values };
+                ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4), values, 0 };
                 ck_ea_enter (ck_nea - 1);
             }
         }
@@ -2782,8 +2782,17 @@ ck_attribute_counts (void)
     for (size_t i = 0; i < ck_nea; i++)
         if (ck_ea[i].count != ck_ea[i].said
             && ck_ask (0, &ck_fix, "Extended attribute block %llu has reference count %u, should be %u.  ", (unsigned long long) ck_ea[i].at, ck_ea[i].said, ck_ea[i].count))
-            ck_ea_write (ck_ea + i);
+            ck_ea[i].wrong = 1;
     ck_ea_done = 1;
+}
+
+/* The numbers go into the blocks when each has its own: a file that had one, too, keeps its contents. */
+static void
+ck_attribute_write (void)
+{
+    for (size_t i = 0; i < ck_nea && !ck_no; i++)
+        if (ck_ea[i].wrong && ck_ea[i].count)
+            ck_ea_write (ck_ea + i);
 }
 
 /* ---- blocks that more than one owner claims ---- */
@@ -4405,6 +4414,7 @@ ck_pass_1 (void)
         ck_w.late = ck_claimed;         /* a block that was given back stays as it was: the writing can end in the middle */
     }
     ck_shared ();
+    ck_attribute_write ();
     ck_resize_make ();
     if (!ck_get (ck_dirs, 2))
     {

@@ -60,6 +60,8 @@ All notable changes to bash-os are recorded here. Versions follow
   failure) no longer costs a file its contents: the copies are written first, and what they replace after them. An image gets
   the room it needs before anything is written; when there is none, nothing is changed.
 - `e2fsck -y` keeps a symbolic link of 60 characters or more whose count of blocks is too small, and a shorter one whose count is too large. They were deleted.
+- `e2fsck -y` corrects the count of an attribute block that a file has among its data, too, after each has its own copy. It
+  was refused with 12.
 - `e2fsck -y` takes a second block out of the map of a symbolic link, which has only one. It counted the block and ended with 1.
 - `e2fsck` tells of a file whose blocks lie wrong in their cluster (`bigalloc`): status 4 with `-n` and `-p`, else 12, as
   this is not repaired here. It was 0, without a word.
