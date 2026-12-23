@@ -3,6 +3,21 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Next version — unreleased
+
+### Git
+
+- `git pull` takes `--no-edit`, `--rebase=VALUE`, `--squash`, `-s`, `-X` and the other options of a merge or a fetch, and the reflogs name the pull as it was given. `GIT_REFLOG_ACTION` is followed by pull, fetch, merge and rebase.
+- `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
+  other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
+  `git update-index` has `--skip-worktree`, `--assume-unchanged` and their opposites.
+- `git rebase` takes `--onto`, `--keep-base`, `--root`, `--fork-point`, `--autostash`, `-f`, `--empty`, `--stat`, `-v`, `--edit-todo` and
+  `--show-current-patch`, and without an upstream it uses the one the branch follows. It and `git pull --rebase` no longer replay commits that were
+  taken out of that branch, and `git merge-base --fork-point` names the commit.
+- `git rebase` keeps commits that were empty from the start and makes no empty commit when a conflict is settled with nothing left.
+- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
+- `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
@@ -400,7 +415,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git mv` refuses to move a file in conflict or one that is not tracked, does not make directories that are missing, checks every move before the first, and notes what was moved if a later one fails.
 - `git reset --hard`, `checkout` and `restore` put a folder back where a link had taken its place, and leave what the link leads to alone; they stopped half way before.
 - `git commit` refuses when `MERGE_HEAD` names no commit that is there; before, it made a commit with a missing parent. `git rebase UPSTREAM BRANCH` refuses a branch that another worktree is on, and goes nowhere when the upstream is wrong.
-- `git pull` takes `--no-edit`, `--rebase=VALUE`, `--squash`, `-s`, `-X` and the other options of a merge or a fetch, and the reflogs name the pull as it was given. `GIT_REFLOG_ACTION` is followed by pull, fetch, merge and rebase.
 - `git stash` keeps what is staged of a new file that is gone from the folder, so that `git stash pop` brings it back; before, only `--index` did.
 - `git am` reads names and subjects that are encoded, headers that are folded or stand in the text, and mails in quoted-printable, base64, other
   encodings or several parts; before, they went into the commit as they stood in the mail. It has `-s`, `--empty`, `--allow-empty`, `--quit` and
@@ -410,16 +424,6 @@ All notable changes to bash-os are recorded here. Versions follow
   other names of a hard link alone.
 - `git` reads dates as Git does in more forms: names of time zones, parts in any order, and seconds without a zone.
 - `git apply` and `git am` read quoted names and names with spaces, which became files with other names, and patches of modes, links and empty files; the mode of a file that a patch does not mention stays as it was.
-- `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
-  other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
-  `git update-index` has `--skip-worktree`, `--assume-unchanged` and their opposites.
-- `git rebase` takes `--onto`, `--keep-base`, `--root`, `--fork-point`, `--autostash`, `-f`, `--empty`, `--stat`, `-v`, `--edit-todo` and
-  `--show-current-patch`, and without an upstream it uses the one the branch follows. It and `git pull --rebase` no longer replay commits that were
-  taken out of that branch, and `git merge-base --fork-point` names the commit.
-- `git rebase` keeps commits that were empty from the start, makes no empty commit when a conflict is settled with nothing left, and `reword` and `squash`
-  no longer write broken lines into the reflog, which hid older entries from `git reflog -N`.
-- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
-- `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 - `git apply` finds everything that is wrong with a patch before it changes the first file, also a file and a folder of one name. It refuses to turn a file
   into a link, takes only the modes Git has, applies the commits of submodules, renames links, puts a folder where a link was, works in a subfolder with names
   from there and outside a repository. `git am` no longer reads one byte behind a mail without a last newline, and knows `PST`.

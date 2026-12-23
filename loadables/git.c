@@ -28067,7 +28067,8 @@ git_rebase_other_parents (const struct git_commit *commit)
 static int
 git_rebase_replace_head (git_context *ctx, struct git_state *state,
                          const char *parent, const char *others, const char *author,
-                         const char *message, const char *reflog, int quiet)
+                         const char *message, const char *reflog,
+                         const char *was, int quiet)
 {
     char tree[41];
     if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index,
@@ -28098,9 +28099,9 @@ git_rebase_replace_head (git_context *ctx, struct git_state *state,
     snprintf (subject, sizeof subject, "%.*s", (int) strcspn (message, "\n"), message);
     char before[41] = "";
     if (parent && *parent) bgit_commit_tree (&ctx->odb, parent, before);
-    /* The same commit again is no step to write down. */
+    /* The same commit again, WAS or the one at HEAD, is no step to write down. */
     if (strcmp (written, state->head) &&
-        git_head_detach (ctx, state, written, reflog) < 0)
+        git_head_detach (ctx, state, written, strcmp (written, was) ? reflog : NULL) < 0)
         return -1;
     memcpy (state->head, written, 41);
     memcpy (state->head_tree, tree, 41);
@@ -29880,7 +29881,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                           subject);
                 int replaced = git_rebase_replace_head (ctx, &state, parent, others,
                                                         author, written,
-                                                        reflog, quiet);
+                                                        reflog, "", quiet);
                 free (written);
                 free (others);
                 if (replaced < 0) {
@@ -30008,9 +30009,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     return 1;
                 }
                 const char *first = strchr (edited, '\n');
-                snprintf (subject,
-                          first ? (size_t) (first - edited) + 1
-                                : sizeof subject, "%s", edited);
+                snprintf (subject, first && (size_t) (first - edited) < sizeof subject
+                                   ? (size_t) (first - edited) + 1 : sizeof subject,
+                          "%s", edited);
             }
             char *body = NULL;
             size_t body_len = 0;
@@ -30681,6 +30682,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
 
         /* What is melded into another commit is made in any case. */
         int empty = want.empty == 1 || (melding && want.empty == 2);
+        char was[41];
+        memcpy (was, state.head, 41);
         int rc = moved_to ? 0 : git_rebase_apply (ctx, &state, id, &empty, melding ? NULL : verb);
         if (rc == -2) {
         in_the_way:;
@@ -30825,7 +30828,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                           (int) strcspn (written, "\n"), written);
                 int replaced = git_rebase_replace_head (ctx, &state, parent, "",
                                                         author, written,
-                                                        reflog, 0);
+                                                        reflog, was, 0);
                 free (written);
                 if (replaced < 0) {
                     git_state_release (&state);
@@ -30894,7 +30897,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                       (int) strcspn (written, "\n"), written);
             int replaced = git_rebase_replace_head (ctx, &state, base, others,
                                                     base_author, written,
-                                                    reflog,
+                                                    reflog, was,
                                                     !strcmp (verb, "fixup"));
             free (written);
             free (others);
