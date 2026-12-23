@@ -81,6 +81,22 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
   attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
   same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
+- `e2fsck` and `tune2fs` no longer replay a journal whose inode is damaged: a map that is not whole can lead to blocks that only
+  look like a journal, and these were written over good ones. `e2fsck` asks before it gives such a journal up, `tune2fs` refuses.
+  `e2fsck` replays what is whole when one block of the log is damaged, where it ended with 8, finds the journal when the
+  superblock names a wrong inode, and uses the superblock's copy of the map when inode 8 is damaged. A filesystem with its
+  journal on another device is refused. A damaged superblock and a journal with changes in it can be repaired together; that
+  ended with 8 every time.
+- `e2fsck -y` deleted the names of files whose inodes the group calls unused, as can be after a damaged journal was given up, and the
+  files with them. The group is now corrected and the check begins again, as with Debian's; `-p` repairs it, too.
+- `e2fsck -y` gave up all blocks of a file or folder below an extent block in which the number of its level was wrong. It corrects the number
+  when the rest makes sense. Names that lead to the orphan file or the quota file of the projects are invalid, as with Debian's.
+- `e2fsck` knows a folder by its contents when its type is destroyed, as Debian's does, and makes it a folder again; it removed the folder,
+  and its files came into `lost+found` without their names. A long symbolic link with the flag of an indexed folder is kept.
+- `resize2fs` gives the last group a block map of its own also when it ends where a whole group does.
+- `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
+  word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
+  a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
 - `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
   free, or that the damaged inode pointed to, before it knew which blocks the files have.
 - A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power

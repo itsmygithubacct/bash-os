@@ -57,7 +57,7 @@ static struct
 /* The repair is done by a child, whose writes stay in memory. Its parent, that
    has not looked at anything yet, has another child check what came out, and
    only when that finds nothing any more it goes to the device. */
-enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_NO_MEMORY = 98, CK_STOPPED = -2 };
+enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_KEEP = 'k', CK_AGAIN = 99, CK_NO_MEMORY = 98, CK_STOPPED = -2 };
 static int ck_read_fd = -1, ck_write_fd = -1;   /* the device, from the start to the end */
 static struct xf ck_mmp_fs;
 static struct xc_mmp ck_mmp;                    /* multiple mount protection, taken by the parent */
@@ -70,6 +70,7 @@ static int ck_ask_fd = -1, ck_told_fd = -1;     /* to the parent, and from it */
 static int ck_store = -1;               /* a file in memory with the blocks */
 static int ck_replayed;                 /* the journal was replayed, in memory */
 static int ck_last_round;
+enum { CK_ROUNDS = 3 };         /* how often a check may begin again */
 
 static void ck_cancel (void);
 static void ck_signals (void (*how) (int));
@@ -173,11 +174,15 @@ ck_stage (uint64_t piece)
     return xw_bits_get (&ck_first, piece) ? 0 : xw_bits_get (&ck_last, piece) ? 2 : 1;
 }
 
+/* The copy of the superblock that is used, when the first one is not. */
+static uint64_t ck_copy_at;
+static uint32_t ck_copy_size;
+
 /* Hand what is held to the parent; what it says: 0 written, -1 still wrong, or an error. */
 static int
 ck_hand_over (int what)
 {
-    struct { int what, replayed; uint64_t n, last; } say = { what, ck_replayed, 0, 0 };
+    struct { int what, replayed; uint64_t n, last, copy_at; uint32_t copy_size; } say = { what, ck_replayed, 0, 0, ck_copy_at, ck_copy_size };
     int answer = EIO;
 
     for (size_t i = 0; i < xh.room; i++)
@@ -202,6 +207,13 @@ ck_hand_over (int what)
     return answer;
 }
 
+static void __attribute__ ((noreturn))
+ck_refuse (void)
+{
+    printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n%s: They cannot all be repaired here, so none was; the filesystem is only marked as having errors.\n", ck_device, ck_device);
+    ck_exit (4);
+}
+
 static const char *const ck_reserved[] = { "", "<The bad blocks inode>", "/", "<The user quota inode>", "<The group quota inode>", "<The boot loader inode>",
     "<The undelete directory inode>", "<The group descriptor inode>", "<The journal inode>", "<Reserved inode 9>", "<Reserved inode 10>" };
 
@@ -215,7 +227,7 @@ static const struct ck_word ck_fix = { "Fix", "FIXED" }, ck_clear = { "Clear", "
     ck_delete = { "Delete file", "FILE DELETED" }, ck_clear_flag = { "Clear flag", "FLAG CLEARED" }, ck_create = { "Create", "CREATED" }, ck_salvage = { "Salvage", "SALVAGED" },
     ck_abort = { "Abort", "ABORTED" }, ck_truncate = { "Truncate", "TRUNCATED" }, ck_plain = { "", "RENAMED" }, ck_split = { "Split", "SPLIT" },
     ck_clear_inode = { "Clear inode", "INODE CLEARED" }, ck_index = { "Clear HTree index", "HTREE INDEX CLEARED" },
-    ck_update = { "Update quota info for quota type", "UPDATED" }, ck_run_it = { "Run journal anyway", "RAN" }, ck_clear_journal = { "Clear journal", "CLEARED" };
+    ck_update = { "Update quota info for quota type", "UPDATED" }, ck_run_it = { "Run journal anyway", "RAN" }, ck_clear_journal = { "Clear journal", "CLEARED" }, ck_drop = { "Drop them", "DROPPED" };
 
 static void
 ck_stop_note (void)
@@ -1445,6 +1457,26 @@ ck_extents_until (const unsigned char *e, int depth)
     return start;
 }
 
+/* Whether the entries of a block of the map make sense at level DEPTH: in
+   order, and on the filesystem. Those of another level do not. */
+static int
+ck_fits_level (const unsigned char *b, int depth)
+{
+    uint64_t next = 0;
+
+    for (uint32_t i = 1; i <= xf_g16 (b + 2); i++)
+    {
+        const unsigned char *e = b + 12 * i;
+        uint32_t count = depth ? 1 : xf_g16 (e + 4) > 32768 ? xf_g16 (e + 4) - 32768u : xf_g16 (e + 4);
+        uint64_t at = depth ? xf_g32 (e + 4) | (uint64_t) xf_g16 (e + 8) << 32 : xf_g32 (e + 8) | (uint64_t) xf_g16 (e + 6) << 32;
+
+        if (count == 0 || xf_g32 (e) < next || !ck_place (at) || !ck_place (at + count - 1))
+            return 0;
+        next = (uint64_t) xf_g32 (e) + count;
+    }
+    return 1;
+}
+
 static int
 ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint64_t from, uint64_t limit)
 {
@@ -1471,7 +1503,7 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
             wrong = "an invalid extent";
         else if (depth == 0 && logical < next)
             wrong = logical >= m->begin ? "a duplicate extent" : "an out of order extent";
-        else if (depth == 0 && (uint64_t) logical + count > limit)
+        else if (depth == 0 && ((uint64_t) logical + count > limit || (uint64_t) logical + count > UINT32_MAX))
             wrong = "an extent beyond the end";
         else if (depth == 0 && behind && xf_g32 (e + 12) > logical && xf_g32 (e + 12) < (uint64_t) logical + count
                  && ((uint64_t) logical + count > end
@@ -1544,8 +1576,11 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
         else
         {
             unsigned char *b = xf_alloc (ck_fs.bs);
-            int bad = xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 2) == 0 || (int) xf_g16 (b + 6) != depth - 1 || xf_g16 (b + 2) > xf_g16 (b + 4)
-                      || (uint32_t) (xf_g16 (b + 4) + 1) * 12 > ck_fs.bs || (uint32_t) (xf_g16 (b + 4) + 3) * 12 < ck_fs.bs - 12;
+            int bad = xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 2) == 0 || xf_g16 (b + 2) > xf_g16 (b + 4)
+                      || (uint32_t) (xf_g16 (b + 4) + 1) * 12 > ck_fs.bs || (uint32_t) (xf_g16 (b + 4) + 3) * 12 < ck_fs.bs - 12,
+                other = !bad && (int) xf_g16 (b + 6) != depth - 1;
+
+            bad |= other && !ck_fits_level (b, depth - 1);
 
             if (bad)
             {
@@ -1562,6 +1597,12 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                 uint32_t start = xf_g32 (b + 12);
                 int new;
 
+                if (other)
+                {   /* all in it is right but the number of its level: Debian's says nothing, and the kernel does not read it */
+                    other = ck_ask (CK_PREEN, &ck_fix, "Inode %u extent block %llu says it is of level %u, should be %d.  ", m->number, (unsigned long long) at, xf_g16 (b + 6), depth - 1);
+                    xf_p16 (b + 6, (uint32_t) (depth - 1));
+                }
+
                 if (depth > m->deep)
                     m->deep = depth;
                 if (start != logical
@@ -1574,7 +1615,9 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                 m->end = next;
                 new = ck_extents (m, b, ck_fs.bs, depth - 1, next, i + 1 < xf_g16 (node + 2) ? ck_extents_until (e + 12, depth - 1) : limit);
                 next = m->end;
-                if (!new && !ck_extent_sum (m, b))
+                if (other)
+                    new = 1;
+                else if (!new && !ck_extent_sum (m, b))
                 {
                     int before = ck_changed;
 
@@ -2347,6 +2390,30 @@ ck_without_key (const unsigned char *inode)
     return none;
 }
 
+/* Whether the first block of an inode of no sensible type begins with the
+   names "." for itself and "..": it is a folder that lost its type. */
+static int
+ck_folder_inside (uint32_t number, const unsigned char *inode)
+{
+    unsigned char *b;
+    uint64_t at = 0;
+    int r;
+
+    if (xf_g32 (inode + 32) & 0x10000000)
+        return 0;
+    if (!(xf_g32 (inode + 32) & 0x80000))
+        at = xf_g32 (inode + 40);
+    else if (xf_g16 (inode + 40) == 0xF30A && xf_g16 (inode + 42) && xf_g16 (inode + 42) <= 4 && xf_g16 (inode + 46) <= 5)
+        at = xf_file_block (&ck_fs, inode, 0);
+    if (at == 0 || !ck_place (at))
+        return 0;
+    b = xf_alloc (ck_fs.bs);
+    r = xf_read (&ck_fs, at, b) == 0 && xf_g32 (b) == number && xf_g16 (b + 4) == 12 && b[6] == 1 && b[8] == '.' && xf_g32 (b + 12) >= 1
+        && xf_g32 (b + 12) <= ck_fs.inodes && b[18] == 2 && b[20] == '.' && b[21] == '.' && xf_g16 (b + 16) >= 12 && xf_g16 (b + 16) % 4 == 0;
+    free (b);
+    return r;
+}
+
 static void
 ck_one_inode (uint32_t number, unsigned char *inode)
 {
@@ -2400,6 +2467,20 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         mode = 0100000;
         xf_p16 (inode, mode);
         m.changed = 1;
+    }
+    if (number >= own && mode != 0040000 && mode != 0100000 && mode != 0120000 && ck_folder_inside (number, inode))
+    {
+        char kind[60];
+
+        snprintf (kind, sizeof kind, "%s", mode == 0010000 ? "named pipe" : mode == 0020000 ? "character device" : mode == 0060000 ? "block device" : "socket");
+        if (mode != 0010000 && mode != 0020000 && mode != 0060000 && mode != 0140000)
+            snprintf (kind, sizeof kind, "unknown file type with mode 0%o", xf_g16 (inode));
+        if (ck_ask (0, &ck_fix, "Inode %u is a %s but it looks like it is really a directory.\n", number, kind))
+        {
+            mode = 0040000;
+            xf_p16 (inode, mode | (xf_g16 (inode) & 07777));
+            m.changed = 1;
+        }
     }
     if (number == 2 && mode != 0040000)
     {   /* everything hangs on it: a new one would only be a guess */
@@ -2745,8 +2826,6 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         ck_set (ck_inodes, number, 0);
         return;
     }
-    if (mode == 0120000 && !ck_link_good (inode))
-        ck_set (ck_badlink, number, 1);         /* pass 2 tells it with the name */
     if (flags & 0x1000 && m.dir && !(xf_g32 (inode + 32) & 0x10000000) && ck_htree (number, inode))
         m.changed = 1;
     if (flags & 0x1000 && !m.dir && ck_ask (CK_PREEN, &ck_index, "Inode %u has INDEX_FL flag set but is not a directory.\n", number))
@@ -2754,6 +2833,8 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
         m.changed = 1;
     }
+    if (mode == 0120000 && !ck_link_good (inode))
+        ck_set (ck_badlink, number, 1);         /* pass 2 tells it with the name */
     if (m.regular && xg_length (inode) >> 31)
         ck_count.large++;
     if (hidden)
@@ -4511,19 +4592,54 @@ ck_index_node (const unsigned char *inode, uint32_t logical, const unsigned char
     return xf_g32 (b) == 0 && xf_g16 (b + 4) == ck_fs.bs && b[6] == 0 && b[7] == 0;
 }
 
-/* An entry leads to an inode that is not in use: say so when it lies where
-   the group says that none was ever used. */
+/* A group said of inodes with a name that they were never in use. The first
+   pass did not look at them, so all begins again. */
+static int ck_anew;
+
+/* Whether NUMBER is the orphan file or the quota file of the projects, which
+   have no name. What only the superblock calls so may be somebody's file. */
+static int
+ck_nameless (uint32_t number)
+{
+    const struct xf *x = &ck_fs;
+    int orphans = x->compat & FC_ORPHAN_FILE && number == xf_g32 (x->sb + SB_ORPHAN_FILE), r = 0;
+    unsigned char *inode, *b;
+    uint64_t at;
+
+    if (number < ck_own || (!orphans && !(x->ro_compat & FR_PROJECT && number == xf_g32 (x->sb + SB_PROJECT_QUOTA))))
+        return 0;
+    inode = xf_alloc (x->inode_size);
+    b = xf_alloc (x->bs);
+    if (xf_inode (x, number, inode) == 0 && (at = xf_file_block (x, inode, 0)) && ck_place (at) && xf_read (x, at, b) == 0)
+        r = orphans ? xf_g32 (b + x->bs - 8) == 0x0B10CA04 : xf_g32 (b) == 0xD9C03F14;
+    free (inode);
+    free (b);
+    return r;
+}
+
+/* An entry leads to an inode that is not in use. Where the group says that
+   none was ever used, the group is taken to be wrong, not the name. Returns
+   whether the name is known to lead nowhere. */
 static int
 ck_unused_area (const unsigned char *e, uint32_t dir, uint32_t number)
 {
     struct xf *x = &ck_fs;
     uint32_t g = (number - 1) / x->group_inodes, unused = xw_lazy (x) ? xf_gd_count (x, g, GD_UNUSED) : 0;
+    int yes;
 
     if (xw_lazy (x) && xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT)
-        ck_ask (0, &ck_fix, "Entry '%s' in %s (%u) references inode %u in group %u where _INODE_UNINIT is set.\n", ck_name (e), ck_path (dir), dir, number, g);
+        yes = ck_ask (CK_PREEN, &ck_fix, "Entry '%s' in %s (%u) references inode %u in group %u where _INODE_UNINIT is set.\n", ck_name (e), ck_path (dir), dir, number, g);
     else if (unused && (number - 1) % x->group_inodes >= x->group_inodes - (unused > x->group_inodes ? x->group_inodes : unused))
-        ck_ask (0, &ck_fix, "Entry '%s' in %s (%u) references inode %u found in group %u's unused inodes area.\n", ck_name (e), ck_path (dir), dir, number, g);
-    return 1;
+        yes = ck_ask (CK_PREEN, &ck_fix, "Entry '%s' in %s (%u) references inode %u found in group %u's unused inodes area.\n", ck_name (e), ck_path (dir), dir, number, g);
+    else
+        return !ck_anew;
+    if (yes)
+    {
+        xf_p16 (xf_gd (x, g) + GD_FLAGS, xf_g16 (xf_gd (x, g) + GD_FLAGS) & ~(uint32_t) GF_INODE_UNINIT);
+        xw_set_count (x, g, GD_UNUSED, 0);
+        ck_anew = 1;
+    }
+    return !ck_anew;
 }
 
 /* Whether the entries from AT to the end of the block look right. */
@@ -4836,7 +4952,7 @@ ck_names (const struct ck_piece *p)
         }
         if (dot && !(ck_no && dot == 1 && number == dir && ck_uses && ck_uses[number]))
             ;
-        else if (!dot && (number > x->inodes || (number < ck_own && number != 2)))
+        else if (!dot && (number > x->inodes || (number < ck_own && number != 2) || ck_nameless (number)))
             gone = ck_ask (0, &ck_clear, "Entry '%s' in %s (%u) has invalid inode #: %u.\n", ck_name (e), ck_path (dir), dir, number) ? 1 : -1;
         else if (!dot && !ck_get (ck_inodes, number) && ck_unused_area (e, dir, number))
             gone = ck_ask (CK_PREEN, &ck_clear, "Entry '%s' in %s (%u) has deleted/unused inode %u.  ", ck_name (e), ck_path (dir), dir, number) ? 1 : -1;
@@ -5240,6 +5356,27 @@ ck_index_hashes (void)
     free (inode);
 }
 
+/* What was repaired so far stays, the groups say the truth, and the next round
+   reads all of their inodes. */
+static void __attribute__ ((noreturn))
+ck_begin_anew (void)
+{
+    int r = -1;
+
+    if (!ck_last_round)
+    {
+        if (xw_write_groups (&ck_w) || xw_write_supers (&ck_w))
+            ck_die ("%s while beginning again", strerror (ck_w.error));
+        r = ck_hand_over (CK_KEEP);
+        if (r > 0)
+            ck_die ("%s while beginning again", strerror (r));
+        ck_remember ();
+        puts ("Restarting e2fsck from the beginning...");
+        ck_exit (CK_AGAIN);
+    }
+    ck_refuse ();
+}
+
 static void
 ck_pass_2 (void)
 {
@@ -5252,6 +5389,8 @@ ck_pass_2 (void)
         ck_names (ck_piece + i);
     ck_index_hashes ();
     ck_find_doubles ();
+    if (ck_anew)
+        ck_begin_anew ();
 }
 
 /* ---- pass 3: everything hangs together ---- */
@@ -6409,7 +6548,11 @@ ck_copy (uint32_t bs, int how)
             wrong = "The ext2 superblock is corrupt";
         }
         if (wrong == NULL)
+        {
+            ck_copy_at = (uint64_t) size * 8 + (size == 1024);
+            ck_copy_size = size;
             break;
+        }
     }
     return wrong;
 }
@@ -6456,6 +6599,29 @@ ck_super (void)
                 ck_w.changed[g] |= 4;
             }
         }
+        if (xf_g16 (xf_gd (x, x->groups - 1) + GD_FLAGS) & GF_BLOCK_UNINIT
+            && ck_ask (CK_PREEN, &ck_fix, "Last group block bitmap uninitialized.  "))
+        {   /* it is not as long as the others, so its map cannot be left to a rule */
+            unsigned char *d = xf_gd (x, x->groups - 1);
+
+            xf_p16 (d + GD_FLAGS, xf_g16 (d + GD_FLAGS) & ~(uint32_t) GF_BLOCK_UNINIT);
+            ck_w.changed[x->groups - 1] |= 4;
+            ck_wrote = 1;
+        }
+        for (uint32_t g = 0; g < x->groups; g++)
+            if (xf_gd_count (x, g, GD_UNUSED) > xf_gd_count (x, g, GD_FREE_INODES))
+            {   /* more that were never used than are free: this alone does not count as an error either */
+                int changed = ck_changed;
+
+                if (ck_ask (CK_PREEN, &ck_fix, "Group descriptor %u has invalid unused inodes count %u.  ", g, xf_gd_count (x, g, GD_UNUSED)))
+                {
+                    xw_set_count (x, g, GD_UNUSED, 0);
+                    ck_w.changed[g] |= 4;
+                    ck_wrote = 1;
+                }
+                ck_changed = changed;
+                ck_force = 1;
+            }
     }
 }
 
@@ -6504,19 +6670,16 @@ ck_journal_blocks (const unsigned char *inode)
     return xg_walk (&ck_fs, inode, ck_count_block, &n) ? 0 : n;
 }
 
-/* The journal has to be a file that begins like one, long enough and without holes. */
+/* Whether inode NUMBER is a journal that can be believed. */
 static int
 ck_journal_good (uint32_t number)
 {
     struct xf *x = &ck_fs;
-    unsigned char *inode = xf_alloc (x->inode_size), *b = xf_alloc (x->bs);
-    uint64_t at;
-    int good = number && number <= x->inodes && xf_inode (x, number, inode) == 0 && (xf_g16 (inode) & 0170000) == 0100000 && xf_g16 (inode + 26)
-               && (at = xf_file_block (x, inode, 0)) != 0 && xf_read (x, at, b) == 0 && b[0] == 0xC0 && b[1] == 0x3B && b[2] == 0x39 && b[3] == 0x98
-               && ck_journal_blocks (inode) >= 1024;
+    unsigned char *inode = xf_alloc (x->inode_size);
+    uint64_t have;
+    int good = number && number <= x->inodes && xf_inode (x, number, inode) == 0 && xj_believe (x, number, inode, NULL, &have) == 0;
 
     free (inode);
-    free (b);
     return good;
 }
 
@@ -6536,14 +6699,25 @@ ck_journal_unknown (const char *what)
     ck_exit (12);
 }
 
+/* The checksum of the first block of a journal, where it has one. */
+static void
+ck_journal_sum (unsigned char *b)
+{
+    if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
+    {
+        memset (b + 252, 0, 4);
+        xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+    }
+}
+
 /* The first block of the journal says what the kernel needs to know of it. */
 static void
 ck_journal_head (void)
 {
     struct xf *x = &ck_fs;
-    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), type, features, length;
+    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), type, features;
     unsigned char *inode, *b;
-    uint64_t at, have;
+    uint64_t at, have, size;
     int changed = 0, wrong = 0;
 
     if (!(x->compat & FC_HAS_JOURNAL) || !ck_journal_good (number))
@@ -6554,9 +6728,11 @@ ck_journal_head (void)
         goto out;
     type = xf_b32 (b + 4);
     features = xf_b32 (b + 40);
-    length = xf_b32 (b + 16);
     have = ck_journal_blocks (inode);
-    if (xg_length (inode) % x->bs || xg_length (inode) / x->bs > have || xg_length (inode) / x->bs < 1024)
+    size = xg_length (inode) / x->bs;
+    if (!(x->incompat & FI_RECOVER) && size < have)
+        size = have;                    /* its map is right, as was looked at above */
+    if (xg_length (inode) % x->bs || xg_length (inode) / x->bs != have)
         ck_force = 1;                   /* pass 1 repairs the size */
     if (type == 0 || type > 5)
         ck_journal_unknown ("Journal version not supported by this e2fsck.");
@@ -6576,29 +6752,26 @@ ck_journal_head (void)
         else if (!ck_no)
             changed = ck_force = 1;
     }
-    if ((type != 3 && type != 4) || xf_b32 (b + 12) != x->bs || length > have)
-        wrong = 1;
-    else if (type == 4 && features & (XJ_SUM2 | XJ_SUM3) && !changed)
-    {
-        unsigned char *copy = xf_alloc (x->bs);
-
-        memcpy (copy, b, x->bs);
-        memset (copy + 252, 0, 4);
-        wrong = xf_crc (~0u, copy, 1024) != xf_b32 (b + 252);
-        free (copy);
-    }
+    if (changed)
+        ck_journal_sum (b);
+    wrong = xj_head_look (x, b, have < size ? have : size) == EUCLEAN;
     /* When the filesystem was not in use, the journal holds nothing that is still
        wanted. Else changes are lost with it, and somebody has to agree. */
     if (wrong && ck_ask (x->incompat & FI_RECOVER ? 0 : CK_PREEN, &ck_fix, "Journal superblock is corrupt.\n"))
     {
-        uint32_t sequence = xf_b32 (b + 24) + (uint32_t) have;
-        uint64_t size = xg_length (inode) / x->bs;
+        uint32_t sequence = xf_b32 (b + 24) + (uint32_t) have, fast = xf_b32 (b + 84);
+        uint64_t all = size >= 1024 && size < have ? size : have;
 
         memset (b, 0, 1024);
+        if (x->compat & FC_FAST_COMMIT && all > 1024)
+        {   /* without room for them the kernel does not mount it */
+            fast = fast ? fast : 256;
+            xw_pb32 (b + 84, (uint32_t) (all - fast >= 1024 && fast < all ? fast : all - 1024));
+        }
         xw_pb32 (b, 0xC03B3998);
         xw_pb32 (b + 4, 4);
         xw_pb32 (b + 12, x->bs);
-        xw_pb32 (b + 16, (uint32_t) (size >= 1024 && size < have ? size : have));
+        xw_pb32 (b + 16, (uint32_t) all);
         xw_pb32 (b + 20, 1);
         xw_pb32 (b + 24, sequence ? sequence : 1);      /* what still stands there is older */
         memcpy (b + 48, x->sb + SB_UUID, 16);
@@ -6630,11 +6803,7 @@ ck_journal_head (void)
     }
     if (changed && !ck_no)
     {
-        if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
-        {
-            memset (b + 252, 0, 4);
-            xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
-        }
+        ck_journal_sum (b);
         ck_early (at, b);
         ck_wrote = 1;
     }
@@ -6643,39 +6812,83 @@ out:
     free (b);
 }
 
+static int
+ck_journal_count (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
+{
+    (void) at, (void) logical, (void) block;
+    *(uint64_t *) data += kind == XG_MAP ? 1 : count;
+    return 0;
+}
+
 static void
 ck_journal (void)
 {
     struct xf *x = &ck_fs;
-    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE);
-    int fix;
+    uint32_t number = xf_g32 (x->sb + SB_JOURNAL_INODE), found;
+    unsigned char *inode;
+    uint64_t have;
+    int fix = 0, how, safe;
 
     if (!(x->compat & FC_HAS_JOURNAL))
     {
-        if (number == 0)
-            return;
-        if (ck_journal_good (number))
+        if (number && ck_journal_good (number))
             fix = ck_ask (0, &ck_clear, "Superblock has_journal flag is clear, but a journal is present.\n");
-        else
+        else if (number)
             fix = ck_ask (0, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
         if (fix)
         {
             xf_p32 (x->sb + SB_JOURNAL_INODE, 0);
             ck_wrote = 1;
         }
+        if (x->incompat & FI_RECOVER && (number == 0 || fix)
+            && ck_ask (0, &ck_clear, "Superblock needs_recovery flag is set, but no journal is present.\n"))
+        {
+            x->incompat &= ~(uint32_t) FI_RECOVER;
+            xf_p32 (x->sb + SB_INCOMPAT, x->incompat);
+            ck_wrote = ck_force = 1;
+        }
         return;
     }
-    if ((number == 0 && !xf_is_zero (x->sb + 208, 16)) || ck_journal_good (number))
-        return;
-    if (number != 8 && ck_journal_good (8))
+    if (!xf_is_zero (x->sb + SB_JOURNAL_UUID, 16))
     {
-        fix = ck_ask (0, &ck_fix, "Superblock has an invalid journal (inode %u); the journal is in inode 8.\n", number);
+        if (number == 0 && !(x->incompat & FI_RECOVER))
+            return;
+        printf ("Can't find external journal\n\n%s: ********** WARNING: Filesystem still has errors **********\n\n", ck_device);
+        ck_exit (12);                   /* the newest state is there, not here */
+    }
+    /* With nothing waiting in the journal nothing can be lost with it, so -p may go on. */
+    safe = x->incompat & FI_RECOVER ? 0 : CK_PREEN;
+    inode = xf_alloc (x->inode_size);
+    fix = xj_find (x, 0, &how, &found, inode, NULL, &have) == 0;
+    if (fix && how == XJ_EIGHT)
+    {
+        fix = ck_ask (safe, &ck_fix, "Superblock has an invalid journal (inode %u); the journal is in inode 8.\n", number);
         if (fix)
             xf_p32 (x->sb + SB_JOURNAL_INODE, 8);
     }
-    else
+    else if (fix && how == XJ_COPY)
     {
-        fix = ck_ask (0, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
+        fix = ck_ask (safe, &ck_fix, "Journal inode (inode 8) is damaged; the superblock has a copy of its block map.\n");
+        if (fix)
+        {
+            uint64_t blocks = 0;
+
+            xg_walk (x, inode, ck_journal_count, &blocks);
+            xw_set_blocks (x, inode, blocks);
+            xf_p32 (x->sb + SB_JOURNAL_INODE, 8);
+            xw_put_inode (&ck_w, 8, inode);
+            ck_wrote = ck_force = 1;
+        }
+    }
+    else if (fix)
+    {
+        free (inode);
+        return;
+    }
+    free (inode);
+    if (!fix)
+    {
+        fix = ck_ask (safe, &ck_clear, "Superblock has an invalid journal (inode %u).\n", number);
         if (fix)
         {
             xf_p32 (x->sb + SB_JOURNAL_INODE, 0);
@@ -6687,23 +6900,35 @@ ck_journal (void)
             if (x->compat & FC_ORPHAN_FILE)
                 ck_say ("The filesystem has an orphan file, too, that is of no use without a journal.\n");
         }
+        else if (x->incompat & FI_RECOVER && !ck_no)
+            ck_die ("The journal of %s cannot be believed, and changes may wait there", ck_device);
     }
-    if (fix && !ck_no && xw_write_supers (&ck_w))
-        ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+    if (fix && !ck_no)
+    {
+        ck_wrote = ck_force = 1;
+        if (xw_write_supers (&ck_w))
+            ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+    }
+}
+
+static void
+ck_journal_lost (uint64_t block)
+{
+    printf ("JBD2: Invalid checksum recovering data block %llu in log\n", (unsigned long long) block);
 }
 
 /* What the journal still holds goes to its places. */
 static int
-ck_replay (struct xw *w)
+ck_replay (struct xw *w, struct xj_end *say)
 {
     struct xf *x = w->x;
     unsigned char sb[1024];
     uint32_t mark = xf_g16 (x->sb + SB_STATE) & 2;
-    int r = xj_replay (w);
+    int r = xj_replay (w, say);
 
     if (r == 0)
         r = xf_pread (x->fd, sb, sizeof sb, 1024);
-    if (r)
+    if (r || (ck_copy_at && !xh.on))    /* a damaged one gets no right checksum before it is replaced */
         return r;
     xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) | mark);
     /* The journal may have held the superblock too. */
@@ -6731,12 +6956,13 @@ ck_write_out (int replayed)
     {   /* in the order of a journal, and then all of it once more */
         struct xf y;
         struct xw w;
+        struct xj_end say = { .drop = 1 };      /* that was asked the first time */
         const char *wrong;
 
         xh.on = 0;
         memset (&w, 0, sizeof w);
         xf_opened = fd;
-        wrong = xf_open (&y, ck_path_name, XF_WRITE, 0, 0, &no_sum);
+        wrong = xf_open (&y, ck_path_name, XF_WRITE, ck_copy_at, ck_copy_size, &no_sum);
         if (wrong)
         {
             fprintf (stderr, "%s: %s while opening %s again to replay its journal; nothing was changed\n", ck_program, wrong, ck_path_name);
@@ -6745,7 +6971,7 @@ ck_write_out (int replayed)
         else
         {
             xw_init (&w, &y);
-            r = ck_replay (&w);
+            r = ck_replay (&w, &say);
             xw_free (&w);
             xf_close (&y);
         }
@@ -6753,13 +6979,15 @@ ck_write_out (int replayed)
         if (r == 0)
             r = xf_pread_now (fd, sb, sizeof sb, 1024);
     }
+    if (ck_copy_at)
+        memcpy (sb, last, sizeof sb);
     if (r == 0 && xf_g16 (sb + SB_MAGIC) == 0xEF53)
     {
         xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
         if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
             xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
         r = xf_pwrite (fd, sb, sizeof sb, 1024);        /* held, for what follows */
-        if (r == 0)
+        if (r == 0 && !ck_copy_at)
             r = xf_pwrite_now (fd, sb, sizeof sb, 1024);
         if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
             r = errno;
@@ -7003,7 +7231,7 @@ ck_divide (void)
     for (int round = 0;; round++)
     {
         int ask[2], told[2], status = 0, store = memfd_create ("e2fsck", MFD_CLOEXEC), written = 0;
-        struct { int what, replayed; uint64_t n, last; } say;
+        struct { int what, replayed; uint64_t n, last, copy_at; uint32_t copy_size; } say;
         pid_t child;
 
         fflush (NULL);
@@ -7018,7 +7246,9 @@ ck_divide (void)
             ck_ask_fd = ask[1];
             ck_told_fd = told[0];
             ck_store = store;
-            ck_last_round = round == 2;
+            ck_last_round = round == CK_ROUNDS;
+            if (round)          /* what the rounds before have done was not written yet */
+                ck_force = ck_changed = 1;
             if (!xh.on)
                 xh_begin (1024);
             return 0;
@@ -7054,6 +7284,8 @@ ck_divide (void)
                     answer = xh_write (-1, piece + 8, 1024, (number - 1) * 1024);
             }
             ck_replayed |= say.replayed;
+            ck_copy_at = say.copy_at;
+            ck_copy_size = say.copy_size;
             if (answer == 0 && say.what == CK_LOOK)
             {
                 pid_t second = fork ();
@@ -7077,6 +7309,8 @@ ck_divide (void)
                 answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED
                          : WIFEXITED (status) && WEXITSTATUS (status) == CK_NO_MEMORY ? ENOMEM : -1;
             }
+            else if (answer == 0 && say.what == CK_KEEP)
+                answer = -1;
             if (answer == 0)
             {
                 answer = ck_write_out (ck_replayed);
@@ -7091,7 +7325,7 @@ ck_divide (void)
         while (waitpid (child, &status, 0) < 0 && errno == EINTR)
             ;
         ck_child = 0;
-        if (WIFEXITED (status) && WEXITSTATUS (status) == CK_AGAIN && !written && round < 2)
+        if (WIFEXITED (status) && WEXITSTATUS (status) == CK_AGAIN && !written && round < CK_ROUNDS)
             continue;
         if (!WIFEXITED (status))
         {
@@ -7463,6 +7697,11 @@ ck_main (int argc, char **argv)
         wrong = ck_copy (size, ck_write ? XF_WRITE : 0);
         copied = 1;
     }
+    if (super && !wrong)
+    {
+        ck_copy_at = super;
+        ck_copy_size = x->bs;
+    }
     if (wrong)
         ck_die ("The group descriptors of %s are damaged and no good copy was found", ck_device);
     if (copied && ck_preen)
@@ -7490,8 +7729,26 @@ ck_main (int argc, char **argv)
             ck_say ("Warning: skipping journal recovery because doing a read-only filesystem check.\n");
         else
         {
+            struct xj_end say = { .lost = ck_journal_lost };
+
             printf ("%s: recovering journal\n", ck_device);
-            r = ck_replay (&ck_w);
+            if (ck_copy_at)
+            {   /* it stands for the first one from here on, unless the journal has a newer one */
+                ck_w.first = 1;
+                if (xw_write_groups (&ck_w) || xw_write_supers (&ck_w))
+                    ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+                ck_w.first = 0;
+            }
+            r = ck_replay (&ck_w, &say);
+            if (r == XJ_FAST_WAITS)
+            {
+                if (ck_yes)     /* a yes to all is none to the loss of what was synced */
+                    ck_die (XJ_FAST_TEXT ". Nothing was changed.\nWithout them the last changes that were synced are lost; to drop them all the same, run it without -y and answer the question", ck_device);
+                if (!ck_ask (0, &ck_drop, XJ_FAST_TEXT ".\nWithout them the last changes that were synced are lost.\n", ck_device))
+                    ck_die ("The journal of %s was left as it is", ck_device);
+                say.drop = 1;
+                r = ck_replay (&ck_w, &say);
+            }
             if (r)
                 ck_die ("%s while recovering journal of %s", r == ENOTSUP ? "The journal is of a kind that is not supported here"
                         : r == EUCLEAN ? "The journal superblock is corrupt" : strerror (r < 0 ? EIO : r), ck_device);
@@ -7502,6 +7759,16 @@ ck_main (int argc, char **argv)
             if (wrong)
                 ck_no_open (wrong);
             ck_begin ();
+            if (say.hurt & (XJ_BLOCK | XJ_LIST))
+                printf ("Journal checksum error found in %s\n", ck_device);
+            else if (say.hurt & XJ_COMMIT)
+                printf ("Journal transaction %u was corrupt, replay was aborted.\n", say.transaction);
+            if (say.hurt || say.drop)
+            {   /* something of it is missing: everything has to be looked at */
+                xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) & ~1u);
+                ck_force = 1;
+            }
+            ck_journal ();              /* it may have held the inode, or the superblock */
         }
     }
     ck_journal_error ();
@@ -7569,6 +7836,7 @@ ck_main (int argc, char **argv)
             {   /* the kernel brings the totals up to date only when it is done with a filesystem */
                 xw_set_free_blocks (x, sum);
                 xf_p32 (x->sb + SB_FREE_INODES, inodes);
+                xf_p32 (x->sb + SB_WTIME, (uint32_t) ck_w.now);
                 if (xw_write_supers (&ck_w))
                     ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
             }
@@ -7650,10 +7918,7 @@ ck_main (int argc, char **argv)
             ck_exit (CK_AGAIN);
         }
         if (r < 0)
-        {
-            printf ("\n%s: ********** WARNING: Filesystem still has errors **********\n\n%s: They cannot all be repaired here, so none was; the filesystem is only marked as having errors.\n", ck_device, ck_device);
-            ck_exit (4);
-        }
+            ck_refuse ();
         ck_ask_fd = -1;
         if (r)
             ck_die ("%s while writing out and closing file system", strerror (r));
