@@ -13,6 +13,7 @@ import json
 import os
 import pty
 import re
+import resource
 import select
 import subprocess
 import sys
@@ -129,6 +130,10 @@ def run(shell, name, script):
 
 
 def main():
+    # The record was made without core dumps; with them the shells say so. With 0 a program
+    # named in core_pattern still gets one, with 1 nobody does.
+    hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+    resource.setrlimit(resource.RLIMIT_CORE, (1 if hard else 0, hard))
     record = sys.argv[1] == "--record"
     shell = os.path.realpath(sys.argv[2] if record else sys.argv[1])
     pattern = "" if record else "".join(sys.argv[2:3])

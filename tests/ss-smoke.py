@@ -285,7 +285,8 @@ def inner(ours, reference):
         ip link add d0 address 02:00:00:00:00:01 type dummy; ip link set d0 up
         ip addr add 10.0.0.1/24 dev d0; ip -6 addr add fe80::1/64 dev d0 nodad; ip netns add own""", shell=True, check=True)
     open("cond", "w").write("sport = :80\nor sport = :22\n")
-    clean = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": os.getcwd()}
+    # The name server of this machine may lie in the network made here, where nobody answers.
+    clean = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": os.getcwd(), "RES_OPTIONS": "timeout:1 attempts:1"}
     shell = [ours, "--norc", "--noprofile", "-c", 'ss "$@"', "ss"]
     kind = subprocess.run([ours, "--norc", "--noprofile", "-c", "type -t ss"], env=clean, capture_output=True, text=True).stdout
     if kind != "builtin\n":
