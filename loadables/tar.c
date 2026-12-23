@@ -28,6 +28,7 @@
 #include "gzip-stream.h"
 #include "date-parse.h"
 #include "child-wait.h"
+#include "run-killable.h"
 #include "tar-meter.h"
 
 extern char *this_command_name;
@@ -910,7 +911,8 @@ struct tar_source { int fd; tar_cookie_off pos; };
 static ssize_t tar_source_read(void *cookie, char *buf, size_t n)
 {
     struct tar_source *s = cookie;
-    ssize_t got = read(s->fd, buf, n);
+    ssize_t got;
+    while ((got = read(s->fd, buf, n)) < 0 && errno == EINTR) QUIT;
     if (got > 0) s->pos += got;
     return got;
 }
@@ -976,6 +978,16 @@ static void tar_meter_edited(off_t from, off_t end)
     tar_meter_records((long) ((end + record - 1) / record - from / record), 1, 0);
 }
 
+/* The unfinished copy of an archive that is being changed. A signal that
+   ends the child of an interactive shell removes it. */
+static char *volatile tar_stage_name;
+static void tar_end_by_signal(int sig)
+{
+    if (tar_stage_name) unlink(tar_stage_name);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 /* Keep the destination open and locked until a complete replacement is
    ready. The absolute path still denotes the archive after any -C, and
    resolving it once leaves a symbolic link to the archive intact. */
@@ -990,6 +1002,7 @@ struct tar_edit {
 static void tar_edit_clear(struct tar_edit *e)
 {
     if (e->out) fclose(e->out);
+    tar_stage_name = NULL;
     if (e->stage) unlink(e->stage);
     free(e->stage);
     free(e->target);
@@ -1017,6 +1030,7 @@ static int tar_edit_open(struct tar_edit *e, FILE *in, const char *archive)
     int tmp = mkostemp(path, O_CLOEXEC);
     if (tmp < 0) { free(path); return -1; }
     e->stage = path;
+    tar_stage_name = path;
     if (fstat(tmp, &e->staged)) { close(tmp); return -1; }
     e->out = fdopen(tmp, "w+b");
     if (!e->out) { close(tmp); return -1; }
@@ -1078,6 +1092,7 @@ static int tar_edit_install(struct tar_edit *e, FILE *in)
         return -1;
     }
     if (rename(e->stage, e->target)) return -1;
+    tar_stage_name = NULL;
     free(e->stage);
     e->stage = NULL;
     return 0;
@@ -1370,7 +1385,7 @@ static int tar_set_old(const char **set, const char *name)
     return 0;
 }
 
-int tar_builtin(WORD_LIST *list)
+static int tar_run(WORD_LIST *list)
 {
     size_t count = 0;
     WORD_LIST *environment, *command_line = list;
@@ -2721,6 +2736,12 @@ done:
     free(args); free(members); free(member_unanchored); free(member_wildcards);
     if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 2; }
     return rc;
+}
+
+/* ^C must leave nothing of tar behind in the shell, wherever it waited. */
+int tar_builtin(WORD_LIST *list)
+{
+    return bos_interrupt_returns() ? bos_run_killable(tar_run, list, tar_end_by_signal) : tar_run(list);
 }
 
 char *tar_doc[] = {

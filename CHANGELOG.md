@@ -17,6 +17,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
 - `tar -x` takes `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink` and `--no-overwrite-dir`, which say what becomes of files that are there already.
 - `tar` has volume labels (`-V`, `--test-label`), `--full-time`, `--utc`, `-R`, `--index-file`, `--quote-chars`, `-w`, `-K`, `-l`, `-o`, `--atime-preserve` and `--sparse-version`, reads `TAR_OPTIONS`, and accepts the options for tapes that change nothing here.
+- ^C ends `tar` as it ends a program, also in an interactive shell and with a trap on INT.
 - `tar -M` writes and reads archives of several volumes, with `-L`, `-F`, `--volno-file` and several `-f`, in GNU and posix format.
 - `tar --backup[=CONTROL]` and `--suffix` rename files that extraction or a new archive would replace.
 - `tar --totals[=SIGNAL]` reports the bytes read or written; `--checkpoint` and `--checkpoint-action` report or act every so many records.

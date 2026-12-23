@@ -229,7 +229,10 @@ static void tar_meter_act(struct tar_meter *m)
         case TAR_DO_WAIT: {
             sigset_t set, old; int got;
             sigemptyset(&set); sigaddset(&set, (int) a->number);
-            sigprocmask(SIG_BLOCK, &set, &old); sigwait(&set, &got); sigprocmask(SIG_SETMASK, &old, NULL);
+            sigprocmask(SIG_BLOCK, &set, &old);
+            while ((got = sigwaitinfo(&set, NULL)) < 0 && errno == EINTR && !terminating_signal && !interrupt_state) ;
+            sigprocmask(SIG_SETMASK, &old, NULL);
+            if (got < 0) QUIT;
             break;
         }
         }

@@ -407,7 +407,7 @@ static int tar_volume_check(struct tar_volume *v)
         }
         if (type != 'g' && (type != 'x' || !found)) { if (found) got = -2; break; }
         unsigned long long n = tar_volume_number(h + 124, 12);
-        if (n > 65536 || !(text = malloc((size_t) n + 512))) break;
+        if (n > 65536 || !(text = calloc(1, (size_t) n + 513))) break;
         for (used = 0; used < n; used += 512) if (tar_volume_get(v, (unsigned char *) text + used) <= 0) break;
         if (type == 'g' && used >= n) {
             size_t len; const char *s;

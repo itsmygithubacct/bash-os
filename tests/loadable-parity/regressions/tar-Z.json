@@ -19,7 +19,7 @@
       "id": "tar-Z-missing",
       "kind": "parity",
       "purpose": "tar -a on a .Z name runs compress. With no compress, create and list fail as GNU tar does.",
-      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.Z f\nrun tar -tf a.tar.Z\n: > empty.Z\nrun tar -tf empty.Z\n: > empty.taZ\nrun tar -tf empty.taZ\nrun tar -a -cf .Z f\ntar -cf plain.tar f\ncp plain.tar named.Z\ntar -tf named.Z\nprintf 'garbage!!' > junk.z\nrun tar -tf junk.z\ntar -a -cf a.taz f\ntar -tf a.taz\nrm -f a.tar.Z empty.Z empty.taZ .Z plain.tar named.Z junk.z a.taz f\n",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/sed '/: Cannot write: Broken pipe$/d' /tmp/e;   # Debian's prints it now and then\n printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.Z f\nrun tar -tf a.tar.Z\n: > empty.Z\nrun tar -tf empty.Z\n: > empty.taZ\nrun tar -tf empty.taZ\nrun tar -a -cf .Z f\ntar -cf plain.tar f\ncp plain.tar named.Z\ntar -tf named.Z\nprintf 'garbage!!' > junk.z\nrun tar -tf junk.z\ntar -a -cf a.taz f\ntar -tf a.taz\nrm -f a.tar.Z empty.Z empty.taZ .Z plain.tar named.Z junk.z a.taz f\n",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [

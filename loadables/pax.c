@@ -2260,7 +2260,7 @@ int bashos_pax_confirm(const char *action, const char *name){
     char first = 0, c = 0;
     for(size_t n = 0; c != '\n'; n++){
         ssize_t got;
-        while((got = read(in, &c, 1)) < 0 && errno == EINTR) ;
+        while((got = read(in, &c, 1)) < 0 && errno == EINTR) QUIT;
         if(got <= 0){ if(!n){ putc('\n', tar_lis()); fflush(tar_lis()); } break; }
         if(!n) first = c;
     }
