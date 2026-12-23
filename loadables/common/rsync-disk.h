@@ -73,6 +73,22 @@ rs_leads_out (const char *name)
     else if (errno == EXDEV) {
         errno = ELOOP;
         return 1;
+    } else if (errno == ENOSYS || errno == EPERM) {
+        /* An older kernel, or a container that does not allow the call: then
+           no link is followed, for nothing says where it leads. */
+        for (char *at = dir; at; ) {
+            struct stat st;
+            at = strchr (at + 1, '/');
+            if (at)
+                *at = 0;
+            int link = *dir && lstat (dir, &st) == 0 && S_ISLNK (st.st_mode);
+            if (at)
+                *at = '/';
+            if (link) {
+                errno = ELOOP;
+                return 1;
+            }
+        }
     }
     return 0;
 }
