@@ -466,7 +466,8 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
               'a password is only sent when asked for')
         wild = tmp/'wild'
         wild.mkdir()
-        (wild/'.gitconfig').write_text('[credential "http://127.*.0.*:*"]\n\thelper = store\n')
+        (wild/'.gitconfig').write_text('[credential "http://127.*.0.*:%s"]\n\thelper = store\n'
+                                       % server.server_address[1])
         (wild/'.git-credentials').write_text(f'http://someone:a-secret@{host}\n')
         bgit('ls-remote', private, cwd=wild)
 
@@ -524,6 +525,45 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
                   for headers in server.seen[before:]),
               'an extra header reaches the far end',
               [h.get('X-Bash-Os') for h in server.seen[before:]])
+
+        # Settings for one address are for that one, wherever a server sends to.
+        other = serve(served)
+        try:
+            port, port2 = server.server_address[1], other.server_address[1]
+            here, there = f'http://127.0.0.1:{port}', f'http://127.0.0.1:{port2}'
+            scoped = tmp/'scoped'
+            scoped.mkdir()
+
+            def headers_of(text, address=url, *more):
+                (scoped/'.gitconfig').write_text(text)
+                before, before2 = len(server.seen), len(other.seen)
+                bgit(*more, 'ls-remote', address, cwd=scoped)
+                return ({h.get('X-Bash-Os') for h in server.seen[before:]},
+                        {h.get('X-Bash-Os') for h in other.seen[before2:]})
+
+            only = '[http "%s"]\n\textraHeader = X-Bash-Os: %s\n'
+            check(headers_of(only % (here, 'one') + only % (there, 'two')) == ({'one'}, set()),
+                  'a header for one address')
+            check(headers_of(only % (there, 'two')) == ({None}, set()),
+                  'a header for another address stays out')
+            check(headers_of(only % (here + '/fa', 'part')) == ({None}, set()),
+                  'a part of a folder name is another folder')
+            check(headers_of('[http]\n\textraHeader = X-Bash-Os: all\n\textraHeader =\n') ==
+                  ({None}, set()), 'an empty header takes back those before it')
+            # A proxy for one address: the other server takes the part of it.
+            server.seen.clear()
+            other.seen.clear()
+            (scoped/'.gitconfig').write_text(f'[http "http://none.invalid"]\n\tproxy = {there}\n')
+            bgit('ls-remote', url, cwd=scoped)
+            check(server.seen and not other.seen, 'a proxy for another address is not asked')
+            # It is no proxy and has nothing to say; that it was asked is enough.
+            bgit('ls-remote', 'http://none.invalid/far.git', cwd=scoped, status=128, no_proxy='')
+            check(other.seen, 'a proxy for an address is asked for it')
+            result = bgit('-c', 'http.pinnedPubkey=sha256//AAAA', 'ls-remote',
+                          'https://127.0.0.1:1/far.git', cwd=scoped, status=128)
+            check(b'innedpubkey' in result.stderr, 'what cannot be done is said', result.stderr)
+        finally:
+            other.shutdown()
 
         # An address with nothing behind it is refused, not half-cloned.
         missing = f'http://127.0.0.1:{server.server_address[1]}/nothing.git'

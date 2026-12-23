@@ -116,31 +116,22 @@ git_credential_fits (const struct git_credential *want, const struct git_credent
     return 1;
 }
 
-/* Whether HOST is what WANT says, where a * between dots stands for any one
-   part. The port that goes without saying may be said. */
-static int
-git_credential_host_fits (const char *want, const char *host, const char *protocol)
+static void
+git_credential_encode (struct git_text *out, const char *text, const char *plain)
 {
-    const char *usual = !strcasecmp (protocol, "http") ? ":80" :
-                        !strcasecmp (protocol, "https") ? ":443" : "";
-    size_t n = strlen (want), m = strlen (host), u = strlen (usual);
-    if (u && n > u && !strcmp (want + n - u, usual)) n -= u;
-    if (u && m > u && !strcmp (host + m - u, usual)) m -= u;
-    const char *w = want, *h = host, *w_end = want + n, *h_end = host + m;
-    for (;;) {
-        size_t a = 0, b = 0;
-        while (w + a < w_end && !strchr (".:", w[a])) a++;
-        while (h + b < h_end && !strchr (".:", h[b])) b++;
-        if (!(a == 1 && *w == '*' && b) && (a != b || strncasecmp (w, h, a))) return 0;
-        w += a;
-        h += b;
-        if (w == w_end || h == h_end) return w == w_end && h == h_end;
-        if (*w++ != *h++) return 0;
+    for (; *text; text++) {
+        unsigned char c = (unsigned char) *text;
+        char piece[4];
+        if ((c < 0x80 && isalnum (c)) || strchr ("-_.~", c) || strchr (plain, c))
+            snprintf (piece, sizeof piece, "%c", c);
+        else snprintf (piece, sizeof piece, "%%%02x", c);
+        git_text_put (out, piece);
     }
 }
 
 /* Whether the settings credential.PATTERN.* are for CRED: a host may be given
-   without the scheme, and a path stands for what is below it. */
+   without the scheme, and a path stands for what is below it. A whole address is
+   compared as for http.* (git-url-match.h). */
 static int
 git_credential_setting_fits (const char *pattern, const struct git_credential *cred,
                              const char *path)
@@ -148,14 +139,37 @@ git_credential_setting_fits (const char *pattern, const struct git_credential *c
     struct git_credential for_what;
     size_t n = strlen (pattern) + 8;
     char *made = xmalloc (n);
+    struct git_url_form want, url;
+    if (strstr (pattern, "://") && git_url_form_make (&want, pattern, 1) == 0) {
+        struct git_text whole = { NULL, 0, 0 };
+        struct git_url_fit how;
+        const char *host = cred->host;
+        int is = 0;
+        git_text_printf (&whole, "%s://", cred->protocol);
+        if (cred->username) {
+            git_credential_encode (&whole, cred->username, "");
+            git_text_printf (&whole, "@");
+        }
+        git_text_printf (&whole, "%s/", host);
+        if (path) git_credential_encode (&whole, path, "/!*'();:@&=+$,[]");
+        /* A host with other bytes would be read as something else here. */
+        if (!host[strspn (host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._:[]")] &&
+            git_url_form_make (&url, whole.s, 0) == 0) {
+            is = git_url_fits (&want, &url, &how);
+            git_url_form_clear (&url);
+        }
+        git_url_form_clear (&want);
+        free (whole.s);
+        free (made);
+        return is;
+    }
     int bare = !strstr (pattern, "://");
     snprintf (made, n, "%s%s", bare ? "any://" : "", pattern);
     int fits = git_credential_split (&for_what, made, 0, NULL) == 0;
     free (made);
     if (fits && !bare) fits = !strcasecmp (for_what.protocol, cred->protocol);
     if (fits && *for_what.host)
-        fits = bare ? !strcasecmp (for_what.host, cred->host)
-                    : git_credential_host_fits (for_what.host, cred->host, cred->protocol);
+        fits = !strcasecmp (for_what.host, cred->host);
     if (fits && for_what.username)
         fits = cred->username && !strcmp (for_what.username, cred->username);
     if (fits && for_what.path) {
@@ -330,19 +344,6 @@ git_credential_look (const char *file, struct git_credential *cred)
     free (line);
     fclose (in);
     return found;
-}
-
-static void
-git_credential_encode (struct git_text *out, const char *text, const char *plain)
-{
-    for (; *text; text++) {
-        unsigned char c = (unsigned char) *text;
-        char piece[4];
-        if ((c < 0x80 && isalnum (c)) || strchr ("-_.~", c) || strchr (plain, c))
-            snprintf (piece, sizeof piece, "%c", c);
-        else snprintf (piece, sizeof piece, "%%%02x", c);
-        git_text_put (out, piece);
-    }
 }
 
 /* Write FILE anew without the lines CRED is for: with ADD, CRED takes their

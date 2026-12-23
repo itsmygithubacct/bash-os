@@ -1467,10 +1467,28 @@ came back without an answer, which is when git asks too.
 `git credential-store` and `git credential-cache` do the same for scripts;
 `git credential-cache exit` forgets all at once.
 
-`http.extraHeader` is said with every request, and a
-redirect is followed on the first request and no other, which is what
+A redirect is followed on the first request and no other, which is what
 git means by `http.followRedirects = initial`; `true` and `false` are taken too: what follows goes to the
 address it ended up at, and a name and password are asked and sent for that one.
+
+These settings of `http.*` are read: `sslVerify`, `sslCAInfo`, `sslCAPath`,
+`sslCert`, `sslKey`, `sslVersion`, `proxy` (and `remote.<name>.proxy`),
+`extraHeader`, `userAgent`, `cookieFile`, `saveCookies`, `lowSpeedLimit`,
+`lowSpeedTime` and `followRedirects`, with the variables that go before them,
+such as `GIT_SSL_CAINFO`. As `http.<address>.<name>` one is for what lies below
+that address, compared as git does it; `git config --get-urlmatch http.<name>
+<address>` shows which one counts.
+
+**A setting for one address is never used for another**, and here this goes
+further than git: where a server sends on to another one, the request to that one
+has what the settings say of its own address, while git keeps to those of the
+first, an `sslVerify = false`, a client certificate and a header with a token among
+them. An `Authorization` or `Cookie` in an `http.extraHeader` for all addresses is
+left out there too.
+
+`pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
+for is refused. A key with a password is not opened, a proxy is not spoken to by
+https, and one that wants a login gets it as `Basic`. `.curlrc` is not read.
 
 Both ends stand on their own. git's client clones and fetches through
 this build's `upload-pack` and gets the history it would get from git's;

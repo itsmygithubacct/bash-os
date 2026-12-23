@@ -38,6 +38,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` goes on at the address an http server sends it to, and asks for and sends a password there, such as `https://` instead of the
   `http://` that was named. A repository behind such an address could not be cloned.
   `http.followRedirects` is read.
+- `git` reads `http.sslVerify`, `sslCAInfo`, `sslCAPath`, `sslCert`, `sslKey`, `sslVersion`, `proxy`, `remote.NAME.proxy`, `userAgent`
+  and others, and all of them for one address too: `http.ADDRESS.NAME`. They were passed over in silence, `http.ADDRESS.extraHeader`
+  among them. A setting for one address is never used for another, also not when a server sends on to it. `http.pinnedPubkey` and
+  `sslCipherList`, which cannot be done, are an error. `~/.curlrc` no longer has a say in what `git` does.
 - `git config --get-urlmatch`.
 - `git` over http sends the name and password of an address only to a server that asks for them.
 - `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in

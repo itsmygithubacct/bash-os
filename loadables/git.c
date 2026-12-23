@@ -216,8 +216,11 @@ struct git_conn {
     const char *service;
     struct git_credential *cred; /* the name and password for it */
     char *landed;                /* where the last request ended up */
-    const char **headers;        /* what http.extraHeader adds */
-    size_t n_headers;
+    char *address;               /* the URL with the name in it: http.* is for that */
+    char *named;                 /* and as it was given */
+    char *sent_on;               /* where the last answer sends on to */
+    struct git_http_words *words;       /* what http.* means for a request */
+    struct git_credential *proxy;       /* the name and password for a proxy */
     int follow;                  /* whether this request may be redirected */
     unsigned char *request;
     size_t request_len, request_cap;
@@ -23757,16 +23760,70 @@ git_http_asked (int fd)
     return out.s;
 }
 
-/* Ask the far end for something over HTTP, with curl doing the talking:
+static int git_transport_check (git_context *ctx, const char *url);
+static int git_config_shown (git_context *ctx, const char *type, const char *key,
+                             const char *value, char *out, size_t outsz);
+#include "git-http-settings.h"
+
+static int
+git_http_same_server (const char *one, const char *two)
+{
+    struct git_url_form a, b;
+    int same = git_url_form_make (&a, one, 0) == 0;
+    if (git_url_form_make (&b, two, 0) < 0) same = 0;
+    same = same && git_url_same_server (&a, &b);
+    git_url_form_clear (&a);
+    git_url_form_clear (&b);
+    return same;
+}
+
+/* What http.ADDRESS.* is compared with for a request to URL: without what the
+   request adds to the address, and with the name in it as long as it is the
+   server that one was for. */
+static char *
+git_http_address (git_conn *conn, const char *url)
+{
+    static const char *const added[] = { "/info/refs?service=", "/git-upload-pack",
+                                         "/git-receive-pack" };
+    size_t len = strlen (url);
+    for (size_t i = 0; i < 3; i++) {
+        const char *at = strstr (url, added[i]);
+        if (at && (!i || !at[strlen (added[i])])) len = (size_t) (at - url);
+    }
+    const char *mark = strstr (conn->address, "://"), *host = strstr (url, "://");
+    size_t from = (size_t) (host + 3 - url), user = 0;
+    const char *shown = strstr (git_url_shown (conn->address), "://");
+    if (mark && shown) user = strlen (mark) - strlen (shown);
+    if (!git_http_same_server (conn->address, url)) user = 0;
+    char *made = xmalloc (len + user + 1);
+    sprintf (made, "%.*s%.*s%.*s", (int) from, url, (int) user, user ? mark + 3 : "",
+             (int) (len - from), url + from);
+    return made;
+}
+
+/* Ask the far end for something over HTTP once, with curl doing the talking:
    the builtin when this build has it, and the command otherwise, which
-   is how pkg fetches. The answer, and the three digits of status curl
-   is asked to add after it, come back through a pipe. */
+   is how pkg fetches. The answer, and what curl is asked to add after it,
+   come back through a pipe. Returns 0, -1 with a message, 401, or 300 when
+   the answer sends on to conn->sent_on and that is to be followed. */
 static int
 git_http_ask (git_conn *conn, const char *method, const char *url,
               const char *content_type, const unsigned char *body,
               size_t body_len)
 {
     int into[2], back[2];
+    char *address = git_http_address (conn, url);
+    if (git_http_settings (conn->ctx, address, conn->named, conn->proxy, conn->words) < 0) {
+        free (address);
+        return -1;
+    }
+    /* For messages, without what the request added. */
+    char shown[4096];
+    snprintf (shown, sizeof shown, "%s", git_url_shown (address));
+    free (address);
+    /* The name and password are for one server. */
+    int login = conn->cred->wanted && conn->cred->username && conn->cred->password &&
+                git_http_same_server (conn->url, url);
     if (pipe (into) < 0) return -1;
     if (pipe (back) < 0) {
         close (into[0]);
@@ -23797,13 +23854,14 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         if (dup2 (into[0], 0) < 0 || dup2 (back[1], 1) < 0) _exit (127);
         close (into[0]);
         close (back[1]);
-        char *argv[64];
+        char **argv = xmalloc ((conn->words->n + 32) * sizeof *argv);
         int argc = 0;
         argv[argc++] = "curl";
+        argv[argc++] = "-q";      /* .curlrc is not for git */
         argv[argc++] = "-sS";
         argv[argc++] = "-g";      /* braces in an address are part of it */
         argv[argc++] = "-w";
-        argv[argc++] = "\\n%{url_effective}\\n%{http_code}";
+        argv[argc++] = "\\n%{redirect_url}\\n%{http_connect}\\n%{http_code}";
         if (heads >= 0) {
             argv[argc++] = "-D";
             argv[argc++] = heads_name;
@@ -23814,15 +23872,9 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
             argv[argc++] = "-H";
             argv[argc++] = type_header;
         }
-        for (size_t i = 0; i < conn->n_headers &&
-                           argc + 10 < (int) (sizeof argv / sizeof *argv); i++) {
-            argv[argc++] = "-H";
-            argv[argc++] = (char *) conn->headers[i];
-        }
-        /* As a rule only the first request, http.followRedirects=initial. */
-        if (conn->follow) argv[argc++] = "-L";
+        for (size_t i = 0; i < conn->words->n; i++) argv[argc++] = conn->words->at[i];
         char *secret = NULL;
-        if (conn->cred->wanted && conn->cred->username && conn->cred->password) {
+        if (login) {
             size_t n = strlen (conn->cred->username) + strlen (conn->cred->password) + 2;
             secret = xmalloc (n);
             snprintf (secret, n, "%s:%s", conn->cred->username, conn->cred->password);
@@ -23837,11 +23889,13 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         argv[argc++] = (char *) method;
         argv[argc++] = (char *) url;
         argv[argc] = NULL;
+        /* Files are named from the top of the working tree. */
+        if (conn->ctx->repo.work_tree && chdir (conn->ctx->repo.work_tree) < 0) _exit (127);
         bos_prepare_child ();
         bos_run_builtin ("curl", argv, NULL);
         /* A secret must not reach the command line of another program;
            with the builtin it stays in this process's own memory. */
-        if (secret) _exit (127);
+        if (secret || conn->words->secret) _exit (127);
         execvp ("curl", argv);
         _exit (127);
     }
@@ -23879,34 +23933,45 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         conn->cred->asked = git_http_asked (heads);
         close (heads);
     }
+    /* The last three lines are what curl was asked to add: where the answer sends
+       on to, what a proxy said to a tunnel, and the status, three digits each. */
+    size_t from = len > 8 && answer[len - 4] == '\n' && answer[len - 8] == '\n' ? len - 8 : 0;
+    while (from && answer[from - 1] != '\n') from--;
+    int status = from ? (answer[len - 3] - '0') * 100 + (answer[len - 2] - '0') * 10 +
+                        (answer[len - 1] - '0') : 0;
+    if (from && (status == 407 || !strncmp ((char *) answer + len - 7, "407", 3))) {
+        free (answer);
+        git_credential_tell (conn->ctx, conn->proxy, 0);
+        git_fatal ("unable to access '%s': the proxy wants another name or password",
+                   shown);
+        return -1;
+    }
     if (!WIFEXITED (wait_status) || WEXITSTATUS (wait_status)) {
         free (answer);
-        git_fatal ("unable to access '%s'", git_url_shown (conn->url));
+        git_fatal ("unable to access '%s'", shown);
         return -1;
     }
-    /* The last two lines are what curl was asked to add: where the answer came
-       from, and three digits of status. */
-    size_t from = len > 4 && answer[len - 4] == '\n' ? len - 4 : 0;
-    while (from && answer[from - 1] != '\n') from--;
     if (!from) {
         free (answer);
-        git_fatal ("unable to access '%s': nothing came back", git_url_shown (conn->url));
+        git_fatal ("unable to access '%s': nothing came back", shown);
         return -1;
     }
-    int status = (answer[len - 3] - '0') * 100 + (answer[len - 2] - '0') * 10 +
-                 (answer[len - 1] - '0');
-    answer[len - 4] = '\0';
-    free (conn->landed);
-    conn->landed = savestring ((char *) answer + from);
+    answer[len - 8] = '\0';
+    free (conn->sent_on);
+    conn->sent_on = savestring ((char *) answer + from);
     len = from - 1;
+    if (conn->proxy->password) git_credential_tell (conn->ctx, conn->proxy, 1);
+    if (conn->follow && status >= 300 && status < 400 && *conn->sent_on) {
+        free (answer);
+        return 300;
+    }
     if (status == 401) {
         free (answer);
         return 401;
     }
     if (status != 200) {
         free (answer);
-        git_fatal ("unable to access '%s': the far end said %d", git_url_shown (conn->url),
-                   status);
+        git_fatal ("unable to access '%s': the far end said %d", shown, status);
         return -1;
     }
     free (conn->response);
@@ -23915,6 +23980,34 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     bgit_pkt_from_memory (&conn->reader, conn->response, conn->response_len);
     conn->io.reader = &conn->reader;
     return 0;
+}
+
+/* Ask, and go where the far end sends on to. Each step is a request of its own,
+   with what the settings say for that address. */
+static int
+git_http_go (git_conn *conn, const char *method, const char *url,
+             const char *content_type, const unsigned char *body, size_t body_len)
+{
+    char *at = savestring (url);
+    int rc;
+    for (int steps = 0; (rc = git_http_ask (conn, method, at, content_type, body, body_len)) == 300;
+         steps++) {
+        if (steps == 20) {
+            git_fatal ("unable to access '%s': it is sent on again and again",
+                       git_url_shown (conn->url));
+            rc = -1;
+        } else if (!git_url_is_http (conn->sent_on)) {
+            git_fatal ("unable to access '%s': it sends on to another kind of address",
+                       git_url_shown (conn->url));
+            rc = -1;
+        } else if (git_transport_check (conn->ctx, conn->sent_on) < 0) rc = -1;
+        if (rc < 0) break;
+        free (at);
+        at = savestring (conn->sent_on);
+    }
+    free (conn->landed);
+    conn->landed = at;
+    return rc;
 }
 
 /* When the request for URL was sent on, go on from where it ended up: what
@@ -23941,6 +24034,9 @@ git_http_moved (git_conn *conn, const char *url)
         git_fatal ("the far end sends on to no address");
         return -1;
     }
+    char *address = git_http_address (conn, base);
+    free (conn->address);
+    conn->address = address;
     strcpy (conn->url, git_url_shown (base));
     free (base);
     now.asked = old->asked;
@@ -23968,7 +24064,7 @@ git_http_request (git_conn *conn, const char *method, const char *url,
     struct git_credential *cred = conn->cred;
     size_t base = strlen (conn->url);
     char *again = NULL;
-    int moved = 0, rc = git_http_ask (conn, method, url, content_type, body, body_len);
+    int moved = 0, rc = git_http_go (conn, method, url, content_type, body, body_len);
     if (rc == 401 && !cred->wanted) {
         cred->wanted = 1;
         if ((moved = git_http_moved (conn, url)) < 0 ||
@@ -23976,7 +24072,7 @@ git_http_request (git_conn *conn, const char *method, const char *url,
              git_credential_fill (conn->ctx, cred) < 0)) return -1;
         if (moved && asprintf (&again, "%s%s", conn->url, url + base) < 0) return -1;
         if (moved) url = again;
-        rc = git_http_ask (conn, method, url, content_type, body, body_len);
+        rc = git_http_go (conn, method, url, content_type, body, body_len);
     }
     if (rc == 0) {
         git_credential_tell (conn->ctx, cred, 1);
@@ -24319,13 +24415,21 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
         conn->io.write = git_http_write;
         conn->io.done = git_http_done;
         conn->io.reader = &conn->reader;
-        /* Whatever the configuration wants said with every request. */
-        conn->n_headers = bgit_config_get_all (&ctx->cfg, "http.extraHeader",
-                                               &conn->headers);
+        conn->address = savestring (url);
+        conn->named = savestring (url);
+        conn->words = xmalloc (sizeof *conn->words);
+        memset (conn->words, 0, sizeof *conn->words);
+        conn->proxy = xmalloc (sizeof *conn->proxy);
+        memset (conn->proxy, 0, sizeof *conn->proxy);
         char ask[4300];
         snprintf (ask, sizeof ask, "%s/info/refs?service=%s", conn->url, service);
-        const char *follow = bgit_config_get (&ctx->cfg, "http.followRedirects");
+        struct git_url_form form;
+        char *follow = NULL;
+        if (git_url_form_make (&form, url, 0) == 0)
+            follow = git_http_value (ctx, &form, "followredirects", NULL);
+        git_url_form_clear (&form);
         int always = !follow || !strcasecmp (follow, "initial") ? -1 : git_credential_truth (follow);
+        free (follow);
         conn->follow = always != 0;
         int rc = git_http_request (conn, "GET", ask, NULL, NULL, 0);
         conn->follow = always > 0;
