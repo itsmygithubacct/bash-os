@@ -4,8 +4,9 @@
 # Run through tests/git-parity.py, never on its own.
 # requires: init add write-tree commit-tree update-ref log
 set +e
+git init -q -b main .
+# The histories follow each other in one repository; each names its commits anew.
 history() {
-    mkdir "$1" && cd "$1" && git init -q -b main . || return
     while read -r number time parents content; do
         above=
         for parent in ${parents//,/ }; do [ "$parent" = - ] || above="$above -p t$parent"; done
@@ -84,4 +85,4 @@ H
 ask --first-parent t27 -- a; ask --first-parent --parents t27 -- a; ask --parents t27 -- a; ask --first-parent --boundary t24..t27 -- a
 ask --first-parent --topo-order --parents t27 -- a; ask --graph --first-parent t27 -- a; ask --reverse t27 -- a; ask --sparse --no-merges t27 -- a)
 
-for words in 'nosuch -- a' 'nosuch..t1 -- a' '^nosuch -- a' 'nosuch' 't1^- -- a'; do git -C one log $words > /dev/null; echo "$words: $?"; done
+for words in 'nosuch -- a' 'nosuch..t1 -- a' '^nosuch -- a' 'nosuch' 't1^- -- a'; do git log $words > /dev/null; echo "$words: $?"; done

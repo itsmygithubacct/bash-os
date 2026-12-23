@@ -241,14 +241,18 @@ git_history_open_as (struct git_history *history, struct git_node *node, int qui
     for (int i = 0; i < n; i++) {
         node->born[i] = git_history_node (history, ids[i]);
         if (node->born[i]) continue;
-        if (history->reflog) {              /* only the entries matter there */
+        char id[41];
+        bgit_sha_to_hex (ids[i], id);
+        /* Only the entries matter there; and nobody asks for what is behind a
+           commit that is left out, so a history cut short there is no fault. */
+        if (history->reflog || node->flags & GIT_NODE_OUT) {
+            char *lost = history->ctx->odb.lost;
+            if (!strcmp (lost, id)) *lost = '\0';
             memmove (ids[i], ids[i + 1], (size_t) (n - i - 1) * 20);
             n--;
             i--;
             continue;
         }
-        char id[41];
-        bgit_sha_to_hex (ids[i], id);
         free (ids);
         if (quiet) {
             free (node->born);
