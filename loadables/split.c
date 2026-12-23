@@ -287,7 +287,7 @@ bs_filter_close (FILE *out, const char *name)
         }
     int rc = 0;
     if (fclose (out) == EOF && !bs_ignorable ()) {
-        builtin_error ("write %s: %s", name, strerror (errno ? errno : EIO));
+        builtin_error ("%s: %s", bos_qf (name), strerror (errno ? errno : EIO));
         rc = -1;
     }
     int status;
@@ -378,7 +378,7 @@ bs_open_output (const char *name, const struct stat *input)
         return NULL;
     }
     if (output.st_dev == input->st_dev && output.st_ino == input->st_ino) {
-        builtin_error ("%s would overwrite the input", name);
+        builtin_error ("%s would overwrite input; aborting", bos_qaf (name));
         close (fd);
         return NULL;
     }
@@ -401,7 +401,7 @@ bs_close_output (FILE *out, const char *name)
     if (bs_filter)
         return bs_filter_close (out, name);
     if (fclose (out) == EOF) {
-        builtin_error ("write %s: %s", name, strerror (errno ? errno : EIO));
+        builtin_error ("%s: %s", bos_qf (name), strerror (errno ? errno : EIO));
         return -1;
     }
     return 0;
@@ -458,7 +458,7 @@ bs_put_piece (const unsigned char *data, size_t n, int to_stdout,
         if (!*open_out) return -1;
     }
     if (n && fwrite (data, 1, n, *open_out) != n && !bs_ignorable ()) {
-        builtin_error ("write %s: %s", namebuf, strerror (errno ? errno : EIO));
+        builtin_error ("%s: %s", bos_qf (namebuf), strerror (errno ? errno : EIO));
         return -1;
     }
     return 0;
@@ -997,7 +997,7 @@ one_way:
                 left_in_chunk = byte_chunk;
             }
             if (fwrite (buf, 1, r, fout) != r && !bs_ignorable ()) {
-                builtin_error ("write %s: %s", namebuf, strerror (errno));
+                builtin_error ("%s: %s", bos_qf (namebuf), strerror (errno));
                 rc = EXECUTION_FAILURE;
                 break;
             }
@@ -1044,7 +1044,7 @@ one_way:
                 }
                 size_t take = left > line_bytes - used ? (size_t) (line_bytes - used) : (size_t) left;
                 if (fwrite (rp, 1, take, fout) != take && !bs_ignorable ()) {
-                    builtin_error ("write %s: %s", namebuf, strerror (errno ? errno : EIO));
+                    builtin_error ("%s: %s", bos_qf (namebuf), strerror (errno ? errno : EIO));
                     rc = EXECUTION_FAILURE;
                     break;
                 }
@@ -1076,7 +1076,7 @@ one_way:
                 }
             }
             if (fwrite (line, 1, (size_t) n, fout) != (size_t) n && !bs_ignorable ()) {
-                builtin_error ("write %s: %s", namebuf, strerror (errno ? errno : EIO));
+                builtin_error ("%s: %s", bos_qf (namebuf), strerror (errno ? errno : EIO));
                 rc = EXECUTION_FAILURE;
                 break;
             }

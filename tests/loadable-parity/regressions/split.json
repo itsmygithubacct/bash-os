@@ -330,6 +330,16 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'split -5x g; echo $?; split -0x g; echo $?; split -0 g; echo $?; split -1 g; ls; split -1 -l 1 g; echo $?'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "output-errors",
+      "kind": "contract",
+      "purpose": "What is said when a piece would replace the input or cannot be written; the input stays.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\nseq 9 > xaa; q split -l 3 xaa; cat xaa\nseq 9 > a; ln -s a yab; q split -l 3 a y; cat a yaa\nseq 3000 > b; (trap '' XFSZ; ulimit -f 4; q split -b 8000 b z; q split -l 2500 b z; q split -n 2 b z)\nexit 0",
+      "expected_status": 0,
+      "stdout": "split: 'xaa' would overwrite input; aborting\nrc=1\n1\n2\n3\n4\n5\n6\n7\n8\n9\nsplit: 'yab' would overwrite input; aborting\nrc=1\n1\n2\n3\n4\n5\n6\n7\n8\n9\n1\n2\n3\nsplit: zaa: File too large\nrc=1\nsplit: zaa: File too large\nrc=1\nsplit: zaa: File too large\nrc=1\n",
+      "stderr": "empty"
     }
   ]
 }
