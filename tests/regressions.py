@@ -22,6 +22,7 @@ class BuiltinTest(unittest.TestCase):
         self.root = Path(directory.name)
 
     def shell(self, script, *args, **kwargs):
+        kwargs.setdefault("stdin", None if "input" in kwargs else subprocess.DEVNULL)
         return subprocess.run(
             [BINARY, "--noprofile", "--norc", "-c", script, "regression", *args],
             cwd=self.root,
