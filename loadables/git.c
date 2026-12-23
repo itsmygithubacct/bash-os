@@ -23686,6 +23686,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         int argc = 0;
         argv[argc++] = "curl";
         argv[argc++] = "-sS";
+        argv[argc++] = "-g";      /* braces in an address are part of it */
         argv[argc++] = "-w";
         argv[argc++] = "%{http_code}";
         argv[argc++] = "-H";
@@ -31344,7 +31345,8 @@ git_submodule_link (git_context *ctx, const struct git_submodule *sub)
        step further off for each folder in the name. */
     struct git_text worktree = { NULL, 0, 0 };
     git_text_put (&worktree, "../../");
-    for (const char *p = sub->name; *p; p++) if (*p == '/') git_text_put (&worktree, "../");
+    for (const char *p = sub->name; *p; p++)
+        if (*p == '/' && p[1] && p[1] != '/') git_text_put (&worktree, "../");
     git_text_printf (&worktree, "../%s", sub->path);
     char config_path[4200];
     snprintf (config_path, sizeof config_path, "%s/config", to);

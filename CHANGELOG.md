@@ -563,6 +563,7 @@ All notable changes to bash-os are recorded here. Versions follow
   and, from earlier versions, in `.git/logs`.
 - `git submodule update` takes submodules more than 85 folders deep; before, such a repository made it write past the end of an
   array. A submodule with a name of several folders finds its working tree.
+- `git` takes `{` and `[` in an `http` address as they stand; before, one such address became several requests.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
 
 ### Building and testing
