@@ -97,6 +97,9 @@ struct git_history {
     int children, ancestry;
     const char **line_words;    /* what every -L says */
     int n_line_words, lines_stay;       /* with --no-renames in one file */
+    int every_parent;           /* while they are asked for by name */
+    int nothing;                /* walk, but show none */
+    const struct git_diff_format *line_filter;  /* -S, -G or --diff-filter with -L */
     struct git_history_word *through;   /* the commits of --ancestry-path=C */
     int n_through;
     struct git_nodes path_ends; /* and the nodes they are */
@@ -226,6 +229,25 @@ git_history_node (struct git_history *history, const unsigned char sha[20])
     return node;
 }
 
+static int git_node_counts (const struct git_node *node);
+
+/* Has one of the first N parents of NODE all that the paths are about? Then
+   that one alone matters, and what the others are is not asked. */
+static int
+git_history_led_by (struct git_history *history, const struct git_node *node, int n)
+{
+    char tree[41], older[41];
+    if (!history->n_paths || history->full ||
+        bgit_commit_tree (&history->ctx->odb, node->id, tree) < 0)
+        return 0;
+    for (int i = 0; i < n; i++)
+        if (git_node_counts (node->born[i]) &&
+            bgit_commit_tree (&history->ctx->odb, node->born[i]->id, older) == 0 &&
+            !git_paths_differ (history->ctx, older, tree, history->paths, history->n_paths))
+            return 1;
+    return 0;
+}
+
 /* Find out a commit's parents. Returns 0, or -1 when one cannot be read,
    which is said. */
 static int
@@ -245,13 +267,19 @@ git_history_open_as (struct git_history *history, struct git_node *node, int qui
         bgit_sha_to_hex (ids[i], id);
         /* Only the entries matter there; and nobody asks for what is behind a
            commit that is left out, so a history cut short there is no fault. */
-        if (history->reflog || node->flags & GIT_NODE_OUT) {
+        if (history->reflog || (history->no_walk && !history->n_paths) || node->flags & GIT_NODE_OUT) {
             char *lost = history->ctx->odb.lost;
             if (!strcmp (lost, id)) *lost = '\0';
             memmove (ids[i], ids[i + 1], (size_t) (n - i - 1) * 20);
             n--;
             i--;
             continue;
+        }
+        if (!quiet && !history->every_parent && git_history_led_by (history, node, i)) {
+            char *lost = history->ctx->odb.lost;
+            if (!strcmp (lost, id)) *lost = '\0';
+            n = i;
+            break;
         }
         free (ids);
         if (quiet) {
@@ -710,7 +738,7 @@ git_history_list (struct git_history *history)
 static int
 git_history_shows (struct git_history *history, struct git_node *node)
 {
-    if (node->flags & (GIT_NODE_OUT | GIT_NODE_HIDDEN | GIT_NODE_SHOWN) ||
+    if (history->nothing || node->flags & (GIT_NODE_OUT | GIT_NODE_HIDDEN | GIT_NODE_SHOWN) ||
         git_history_too_old (history, node))
         return 0;
     if (node->flags & GIT_NODE_SAME && (!history->sparse || history->n_line_words)) {
@@ -732,6 +760,7 @@ git_history_shows (struct git_history *history, struct git_node *node)
         node->flags |= GIT_NODE_JUDGED;
         struct git_log_filter rest = *filter;
         rest.min_parents = rest.max_parents = -1;
+        if (history->n_line_words) rest.pickaxe = rest.diff_grep = NULL;
         if (git_log_keeps_id (history->ctx, &rest, node->id))
             node->flags |= GIT_NODE_KEPT;
     }
@@ -1104,7 +1133,10 @@ git_history_of_parents (struct git_history *history, const char *word, int out)
         return -1;
     int nothing;
     struct git_node *node = git_history_find (history, base, &nothing);
-    if (!node || git_history_open (history, node) < 0) return -1;
+    history->every_parent = 1;
+    int unread = !node || git_history_open (history, node) < 0;
+    history->every_parent = 0;
+    if (unread) return -1;
     /* They are said to come from the commit that they are the parents of. */
     const char *source = savestring (base);
     int only = mark[1] == '-' ? mark[2] ? atoi (mark + 2) : 1 : 0;
@@ -1334,7 +1366,11 @@ git_history_reflog_next (struct git_history *history)
         id[40] = '\0';
         struct git_node *node = bgit_hex_to_sha (id, sha) < 0
                                 ? NULL : git_history_node (history, sha);
-        if (!node) continue;
+        if (!node) {
+            /* What a log speaks of may be gone long since. */
+            if (!strcmp (history->ctx->odb.lost, id)) *history->ctx->odb.lost = '\0';
+            continue;
+        }
         const char *close = strstr (line, "> "), *message = strchr (line, '\t');
         char at[128];
         if (best->by_date && close) git_format_date_as (close + 2, history->log_date, at, sizeof at);
@@ -1453,11 +1489,12 @@ git_history_begin (struct git_history *history)
     if (history->graph && history->no_walk)
         return git_fatal ("options '%s' and '%s' cannot be used together", "--no-walk",
                           "--graph");
+    /* What needs all of a history is put off until that is walked, and with it
+       git puts off the paths. */
+    if (history->no_walk &&
+        (history->order || history->children || history->ancestry || history->cherry))
+        history->n_paths = 0;
     if (history->one_by_one && history->no_walk) {
-        /* What needs all of a history is put off until that is walked, and
-           with it git puts off the paths. */
-        if (history->order || history->children || history->ancestry || history->cherry)
-            history->n_paths = 0;
         history->tips.n = 0;
         return 0;
     }
