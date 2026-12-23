@@ -24,6 +24,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git diff HEAD`, `reset`, `add -A` and `commit -a` no longer take a file marked `--assume-unchanged` or `--skip-worktree` for deleted when it is not there.
   `git commit FILE` and `git checkout -- FILE` look at a file marked the first way when it is named.
 - `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+  A file in the place of a submodule that stays, or of a folder above it, is left there as well, also where the submodule changes, and `git stash` keeps it in the stash.
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
 - `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
@@ -157,6 +158,35 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
 - `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
 - `build.sh` asks `ftp.gnu.org` once when it cannot be reached, and takes the rest from GNU's mirrors. It waited for it again with each of the 20 patches of Bash.
+- `git pull` takes `--no-edit`, `--rebase=VALUE`, `--squash`, `-s`, `-X` and the other options of a merge or a fetch, and the reflogs name the pull as it was given. `GIT_REFLOG_ACTION` is followed by pull, fetch, merge and rebase.
+- `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
+  other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
+- `git rebase` takes `--onto`, `--keep-base`, `--root`, `--fork-point`, `-f`, `--empty`, `--stat`, `-v`, `--edit-todo` and
+  `--show-current-patch`, and without an upstream it uses the one the branch follows. It and `git pull --rebase` no longer replay commits that were
+  taken out of that branch, and `git merge-base --fork-point` names the commit.
+- `git rebase` keeps commits that were empty from the start and makes no empty commit when a conflict is settled with nothing left.
+- `git rebase -i` keeps a list with a mistake for `git rebase --edit-todo`, `--abort` also undoes a rebase that was killed in the editor, a branch that a
+  command of the rebase goes to moves along with it, `-r` leaves out what the upstream has already, and a line of the list may have 4000 bytes.
+- Edits in files marked `--assume-unchanged` are kept by `git checkout BRANCH` and `git reset --hard`, and are not staged by `git apply --index` and `git am`.
+- `git am` reads exports of Mercurial, patches and series of StGit and mail folders, has `-k`, `--keep-non-patch`, `-c`, `-m`, `--keep-cr`, `-p`,
+  `--patch-format`, `--quoted-cr`, `--committer-date-is-author-date`, `--ignore-date`, `--resolvemsg` and `--retry`, and takes names, dates and texts as Git does.
+- `git apply` takes patches with NUL bytes, refuses names like `git~1` that are `.git` on Windows, and writes `--stat` and `--summary` as Git does.
+- `git` reads the dates of commits by the rules of Git: numbers that are no zone are passed over, and nothing after 2099 is taken.
+- `git am` puts the lines of `format=flowed` letters together again, keeps the CR of Mercurial and StGit patches, reads `mailinfo.quotedCr`, keeps
+  `--quoted-cr` for `--continue` and `--skip`, and takes `--no-keep`, `--no-quiet` and the like. A NUL byte in the first lines of a letter no longer makes it read
+  behind its memory. `git rebase` does not start while an am has stopped.
+- `git` finds the objects a repository borrows from one that borrows itself, as after `git clone --shared` of a
+  shared clone; they were missing. A folder that is not there is named, and `git count-objects -v` lists them.
+- `git merge`, `git cherry-pick`, `git revert` and `git am` run the hooks they have: a `pre-merge-commit`, `commit-msg`, `prepare-commit-msg`,
+  `applypatch-msg` or `pre-applypatch` that refuses stops them, where it was passed over before, and `post-merge`, `post-commit` and
+  `post-applypatch` are told. `--no-verify` leaves out those that may refuse.
+- `git am --continue` goes on with what another Git has stopped at, and the other way round. `--abort`, `--skip` and `--quit` work whatever
+  `mailinfo.quotedCr` says.
+- `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
+- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`, the reflogs name `git am --abort`, and the message of a merge by `git pull . BRANCH` leaves out where it came from.
+- `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
+- `git checkout`, `merge`, `cherry-pick`, `rebase` and `stash` look at a file once more right before they replace or remove it. One that was changed
+  in the meantime, by an editor or by a filter, stays as it is, with a warning, where Debian's Git overwrites it without a word.
 - `git diff --cached` ends with an error when the commit of `HEAD` is damaged, in place of showing every file as new; `git rev-list` and `git log`
   do when a commit or a tag they are given, or that `--all`, `--branches` or `--tags` finds, cannot be read, in place of an empty list.
 - `git blame`, `git describe` and `git format-patch -N` no longer stop at a commit that is gone or damaged when the answer does not need it.

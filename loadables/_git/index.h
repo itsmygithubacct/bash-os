@@ -37,6 +37,7 @@ typedef struct {
     unsigned char sha[20];
     uint16_t flags;     /* low 12 bits: path length (capped 0xFFF); high 4: stage etc. */
     uint16_t flags2;    /* v3: skip-worktree (0x4000), intent-to-add (0x2000) */
+#define BGIT_SKIP_WORKTREE 0x4000
     char *path;
 } bgit_index_entry;
 
@@ -58,6 +59,7 @@ int bgit_index_parse_stage (const char *s, int *out);
 
 /* A repository-relative path: no empty, dot, parent or .git components. */
 int bgit_index_path_valid (const char *path);
+int bgit_path_windows (const char *path);
 
 /* Copy ctime, mtime, dev, ino, mode, uid, gid and size from ST. */
 void bgit_index_entry_set_stat (bgit_index_entry *e, const struct stat *st);
