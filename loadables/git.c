@@ -30997,15 +30997,35 @@ git_rebase_path (git_context *ctx, const char *name, char *out, size_t outsz)
                      *name ? "/" : "", name) >= (int) outsz ? -1 : 0;
 }
 
+/* A state file is written next to the old one, and then takes its place: ended
+   at any moment, or with a full disk, there is the old one or the new one. */
+static FILE *
+git_rebase_begin (git_context *ctx)
+{
+    char path[4096];
+    return git_rebase_path (ctx, "new", path, sizeof path) < 0 ? NULL : fopen (path, "w");
+}
+
+static int
+git_rebase_put (git_context *ctx, FILE *file, const char *name)
+{
+    char fresh[4096], path[4096];
+    if (!file) return -1;
+    int bad = ferror (file);
+    if (fclose (file)) bad = 1;
+    if (git_rebase_path (ctx, "new", fresh, sizeof fresh) < 0) return -1;
+    if (!bad && git_rebase_path (ctx, name, path, sizeof path) == 0 && rename (fresh, path) == 0)
+        return 0;
+    unlink (fresh);
+    return -1;
+}
+
 static int
 git_rebase_write (git_context *ctx, const char *name, const char *content)
 {
-    char path[4096];
-    if (git_rebase_path (ctx, name, path, sizeof path) < 0) return -1;
-    FILE *file = fopen (path, "w");
-    if (!file) return -1;
-    fputs (content, file);
-    return fclose (file) == 0 ? 0 : -1;
+    FILE *file = git_rebase_begin (ctx);
+    if (file) fputs (content, file);
+    return git_rebase_put (ctx, file, name);
 }
 
 /* One line of a state file, without its newline. */
@@ -31079,9 +31099,25 @@ git_rebase_clear (git_context *ctx)
         "git-rebase-todo", "interactive", "message", "stopped-sha", "amend",
         "update-refs", "quiet", "dropped", "verbose", "keep_redundant_commits",
         "drop_redundant_commits", "squash-onto", "rewritten-list",
-        "rewritten-pending", "message-squash", "message-fixup", "current-fixups", NULL
+        "rewritten-pending", "message-squash", "message-fixup", "current-fixups",
+        "new", "git-rebase-todo.new", NULL
     };
-    char path[4096];
+    char path[4096], old[4096];
+    struct stat st;
+    /* Half of a state is of no use to anybody: all of it goes at once, unless
+       changes that were put aside are still to come back. */
+    if (git_rebase_path (ctx, "autostash", path, sizeof path) == 0 && lstat (path, &st) < 0 &&
+        git_state_file (ctx, "rebase-merge.over", old, sizeof old) == 0 &&
+        git_rebase_path (ctx, "", path, sizeof path) == 0 && lstat (path, &st) == 0) {
+        char inner[4200];
+        for (int again = 0; again < 2; again++) {
+            if (again && rename (path, old) < 0) break;
+            for (int i = 0; names[i]; i++)
+                if (snprintf (inner, sizeof inner, "%s/%s", old, names[i]) < (int) sizeof inner)
+                    unlink (inner);
+            rmdir (old);
+        }
+    }
     for (int i = 0; names[i]; i++)
         if (git_rebase_path (ctx, names[i], path, sizeof path) == 0)
             unlink (path);
@@ -31574,55 +31610,73 @@ git_rebase_refs_apply (git_context *ctx, int quiet)
     free (names); free (was); free (now);
 }
 
-/* What has been done and what is left, written down after every command,
-   so that a rebase which stops can be taken up where it left off. The names
-   in a line are made full once, and kept. */
-static void
-git_rebase_record (git_context *ctx, char (**done_lines)[GIT_TODO_LINE], int *done_count,
-                   char todo[][GIT_TODO_LINE], int n_todo, int at_command)
+/* The lines of the list with the names in them made full, once. */
+static char **git_rebase_shown;
+
+static char **
+git_rebase_shown_of (git_context *ctx, char (*todo)[GIT_TODO_LINE], int n_todo)
 {
-    static char **shown;
-    char path[4096], written[GIT_TODO_LINE];
-    if (!shown) {
-        shown = xmalloc ((size_t) (n_todo + 1) * sizeof *shown);
-        for (int j = 0; j < n_todo; j++) {
-            git_rebase_line_render (ctx, todo[j], 1, written, sizeof written);
-            shown[j] = savestring (written);
-        }
+    char written[GIT_TODO_LINE];
+    if (git_rebase_shown) return git_rebase_shown;
+    git_rebase_shown = xmalloc ((size_t) (n_todo + 1) * sizeof *git_rebase_shown);
+    for (int j = 0; j < n_todo; j++) {
+        git_rebase_line_render (ctx, todo[j], 1, written, sizeof written);
+        git_rebase_shown[j] = savestring (written);
     }
-    git_rebase_room (done_lines, *done_count);
-    snprintf ((*done_lines)[(*done_count)++], GIT_TODO_LINE, "%s", shown[at_command]);
-    FILE *file = git_rebase_path (ctx, "done", path, sizeof path) == 0
-                 ? fopen (path, "w") : NULL;
-    if (file) {
-        for (int j = 0; j < *done_count; j++) fprintf (file, "%s\n", (*done_lines)[j]);
-        fclose (file);
+    return git_rebase_shown;
+}
+
+/* Write down what is left to do, from the command at FROM on. */
+static int
+git_rebase_todo_keep (git_context *ctx, char (*todo)[GIT_TODO_LINE], int n_todo, int from)
+{
+    char **shown = git_rebase_shown_of (ctx, todo, n_todo);
+    FILE *file = git_rebase_begin (ctx);
+    for (int i = from; file && i < n_todo; i++) fprintf (file, "%s\n", shown[i]);
+    return git_rebase_put (ctx, file, "git-rebase-todo");
+}
+
+/* What has been done and what is left, written down after every command,
+   so that a rebase which stops can be taken up where it left off. Returns -1
+   when that cannot be written: what stands there then still has the command
+   in it. */
+static int
+git_rebase_record (git_context *ctx, char (**done_lines)[GIT_TODO_LINE], int *done_count,
+                   char todo[][GIT_TODO_LINE], int n_todo, int at_command, int how_many)
+{
+    char **shown = git_rebase_shown_of (ctx, todo, n_todo);
+    for (int j = 0; j < how_many; j++) {
+        git_rebase_room (done_lines, *done_count);
+        snprintf ((*done_lines)[(*done_count)++], GIT_TODO_LINE, "%s", shown[at_command + j]);
     }
-    file = git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0
-           ? fopen (path, "w") : NULL;
-    if (file) {
-        for (int j = at_command + 1; j < n_todo; j++) fprintf (file, "%s\n", shown[j]);
-        fclose (file);
-    }
+    /* In this order: ended between the two, a command is in both and is tried
+       again. In neither it would be lost. */
+    FILE *file = git_rebase_begin (ctx);
+    for (int j = 0; file && j < *done_count; j++) fprintf (file, "%s\n", (*done_lines)[j]);
+    if (git_rebase_put (ctx, file, "done") == 0 &&
+        git_rebase_todo_keep (ctx, todo, n_todo, at_command + how_many) == 0) return 0;
+    git_fatal ("could not write the todo list of the rebase");
+    return -1;
 }
 
 /* Where the rebase is going and how far along it is: what --continue and
-   status read to find their way back. */
-static void
+   status read to find their way back. msgnum comes last: with it a rebase can
+   go on. */
+static int
 git_rebase_state_files (git_context *ctx, const char *head_name,
                         const char *onto, const char *orig, int done_count,
                         int total, char *content, size_t size)
 {
     snprintf (content, size, "%s\n", head_name);
-    git_rebase_write (ctx, "head-name", content);
+    if (git_rebase_write (ctx, "head-name", content) < 0) return -1;
     snprintf (content, size, "%s\n", onto);
-    git_rebase_write (ctx, "onto", content);
+    if (git_rebase_write (ctx, "onto", content) < 0) return -1;
     snprintf (content, size, "%s\n", orig);
-    git_rebase_write (ctx, "orig-head", content);
-    snprintf (content, size, "%d\n", done_count);
-    git_rebase_write (ctx, "msgnum", content);
+    if (git_rebase_write (ctx, "orig-head", content) < 0) return -1;
     snprintf (content, size, "%d\n", total);
-    git_rebase_write (ctx, "end", content);
+    if (git_rebase_write (ctx, "end", content) < 0) return -1;
+    snprintf (content, size, "%d\n", done_count);
+    return git_rebase_write (ctx, "msgnum", content);
 }
 
 /* Run a command the way a todo list's `exec` asks for: through this
@@ -32361,22 +32415,6 @@ git_merge_report (git_context *ctx, FILE *out, const bgit_merge_path *paths, siz
 
 #include "git-rebase.h"
 
-/* Write down what is left to do, from the command at FROM on. */
-static int
-git_rebase_todo_keep (git_context *ctx, char (*todo)[GIT_TODO_LINE], int n_todo, int from)
-{
-    char path[4096], shown[GIT_TODO_LINE];
-    FILE *left = git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0
-                 ? fopen (path, "w") : NULL;
-    for (int i = from; left && i < n_todo; i++) {
-        git_rebase_line_render (ctx, todo[i], 1, shown, sizeof shown);
-        fprintf (left, "%s\n", shown);
-    }
-    if (left && fclose (left) == 0) return 0;
-    git_fatal ("could not write the todo list of the rebase");
-    return -1;
-}
-
 /* Apply one commit onto HEAD, the way cherry-pick does. Returns 0 when it
    settled, 1 when it did not, -1 on failure. A commit whose changes are all
    there already is not made, and EMPTY is 1 then, unless it was 1 before.
@@ -32528,6 +32566,30 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
 
 #define GIT_REBASE_AUTOSTASH "rebase-merge/autostash"
 
+/* Did a checkout of TREE that failed leave the files as they were? 1, or -1 when
+   it did not or nobody can say. */
+static int
+git_rebase_untouched (git_context *ctx, const char *tree)
+{
+    struct git_state now;
+    bgit_index_entry *to = NULL;
+    size_t n = 0;
+    if (git_state_load (ctx, &now) < 0) return -1;
+    int same = git_changed_since (ctx, &now) == 0 &&
+               bgit_read_tree (&ctx->odb, tree, &to, &n) == 0;
+    for (size_t i = 0; same && i < n; i++) {
+        char full[4096];
+        struct stat st;
+        if (git_index_lookup (now.index, now.n_index, to[i].path)) continue;
+        same = snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, to[i].path) <
+                   (int) sizeof full && lstat (full, &st) < 0 &&
+               (errno == ENOENT || errno == ENOTDIR);
+    }
+    if (to) bgit_index_free_entries (to, n);
+    git_state_release (&now);
+    return same ? 1 : -1;
+}
+
 /* Put the branch back where HEAD now is, and attach HEAD to it again. */
 static int
 git_rebase_finish (git_context *ctx, struct git_state *state,
@@ -32545,7 +32607,7 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
     char orig[41] = "";
     git_rebase_read (ctx, "orig-head", orig, sizeof orig);
     if (attached && *orig && bgit_ref_read (&ctx->repo, head_name, was) == 0 &&
-        strcmp (was, orig)) {
+        strcmp (was, orig) && strcmp (was, state->head)) {
         /* Somebody has moved the branch meanwhile, and that is not undone. */
         fflush (stdout);
         fprintf (stderr, "error: update_ref failed for ref '%s': cannot lock ref '%s': is at "
@@ -32766,11 +32828,18 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             git_state_release (&state);
             return git_fatal ("no rebase in progress");
         }
-        char head_name[4096], orig[41];
+        char head_name[4096], orig[41], begun[32];
         if (git_rebase_read (ctx, "head-name", head_name, sizeof head_name) < 0 ||
             git_rebase_read (ctx, "orig-head", orig, sizeof orig) < 0) {
             git_state_release (&state);
-            return git_fatal ("cannot read the rebase state");
+            if (git_rebase_read (ctx, "msgnum", begun, sizeof begun) < 0) {
+                /* orig-head is there before anything moves. */
+                git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
+                git_rebase_clear (ctx);
+                return 0;
+            }
+            return git_fatal ("cannot read the rebase state; 'git rebase --quit' leaves everything "
+                              "as it is\nand forgets the rebase");
         }
         char tree[41];
         /* A file that nobody added is not written over. */
@@ -32825,6 +32894,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             fflush (stdout);
             fprintf (stderr, "error: this rebase was ended before it moved anything\n"
                              "End it with 'git rebase --abort', and start it again.\n");
+            return 1;
+        }
+        if (!git_rebase_todo_whole (ctx, 0)) {
+            git_state_release (&state);
             return 1;
         }
         if (!git_rebase_todo_sound (ctx, "error: please fix this using "
@@ -33065,21 +33138,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         git_remove_state_file (ctx, "REBASE_HEAD");
         /* What is left to do. */
         char path[4096];
-        if (git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0) {
-            FILE *file = fopen (path, "r");
-            if (file) {
-                char line[GIT_TODO_LINE];
-                while (fgets (line, sizeof line, file)) {
-                    size_t len = strlen (line);
-                    while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-                        line[--len] = '\0';
-                    if (!*line) continue;
-                    git_rebase_room (&todo, n_todo);
-                    snprintf (todo[n_todo++], sizeof todo[0], "%s", line);
-                }
-                fclose (file);
-            }
-        }
+        n_todo = git_rebase_list (ctx, "git-rebase-todo", &todo);
         if (git_rebase_path (ctx, "done", path, sizeof path) == 0) {
             FILE *file = fopen (path, "r");
             if (file) {
@@ -33426,14 +33485,24 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         /* From here on there is a way back, whatever happens. */
         if (git_rebase_prepare (ctx, head_name, onto, orig) < 0) {
             git_state_release (&state);
-            return GIT_EXIT_FATAL;
-        }
-        if (git_move_to (ctx, &state, tree, "checkout") != 0) {
-            git_state_release (&state);
             git_rebase_clear (ctx);
             git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
+            return git_fatal ("could not write the state of the rebase");
+        }
+        int moved = git_move_to (ctx, &state, tree, "checkout");
+        if (moved) {
+            git_state_release (&state);
+            if (moved < 0) moved = git_rebase_untouched (ctx, tree);
             fflush (stdout);
+            if (moved > 0) {
+                git_rebase_clear (ctx);
+                git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
+            }
             fprintf (stderr, "error: could not detach HEAD\n");
+            /* Some files may be written: --abort puts them back. */
+            if (moved < 0)
+                fprintf (stderr, "hint: The files may be half way between the two commits. To bring "
+                                 "them back,\nhint: run \"git rebase --abort\".\n");
             return 1;
         }
         char start_message[1200];
@@ -33470,48 +33539,40 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             git_state_release (&state);
             return GIT_EXIT_FATAL;
         }
-        /* Where this rebase is going, written down before it starts, so
-           that anything asking — status, or an editor's note — can say. */
-        {
-            char state_content[8192];
-            git_rebase_state_files (ctx, head_name, onto, orig, 0,
-                                    n_todo, state_content,
-                                    sizeof state_content);
-        }
-        git_rebase_write (ctx, "interactive", "");
-        if (quiet) git_rebase_write (ctx, "quiet", "t\n");
-        if (want.verbose) git_rebase_write (ctx, "verbose", "\n");
-        if (want.empty != 2)
-            git_rebase_write (ctx, want.empty == 1 ? "keep_redundant_commits"
-                                                   : "drop_redundant_commits", "\n");
-        if (*git_rebase_nothing) {
-            char line[64];
-            snprintf (line, sizeof line, "%s\n", git_rebase_nothing);
-            git_rebase_write (ctx, "squash-onto", line);
-        }
-        git_rebase_waits = 0;
+        /* All that a later --continue goes by is written down before the first
+           commit, and the list before the file that says that it can go on. */
+        char line[64], state_content[8192];
+        snprintf (line, sizeof line, "%s\n", git_rebase_nothing);
+        int unwritten = git_rebase_write (ctx, "interactive", "") < 0 ||
+            (quiet && git_rebase_write (ctx, "quiet", "t\n") < 0) ||
+            (want.verbose && git_rebase_write (ctx, "verbose", "\n") < 0) ||
+            (want.empty != 2 && git_rebase_write (ctx, want.empty == 1 ? "keep_redundant_commits"
+                                                  : "drop_redundant_commits", "\n") < 0) ||
+            (*git_rebase_nothing && git_rebase_write (ctx, "squash-onto", line) < 0);
         /* The branches this list says to carry along, so that a stop and
            a later continue still know about them. */
         git_rebase_refs_start (ctx, todo, n_todo);
+        /* What was stepped over is written down as done, so that the numbering
+           counts it. A list that is not right waits for somebody as it is. */
+        if (leading && git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo,
+                                          0, leading) < 0) goto unwritten;
+        if (unwritten || (!leading && !unsound && git_rebase_todo_keep (ctx, todo, n_todo, 0) < 0) ||
+            git_rebase_state_files (ctx, head_name, onto, orig, done_count, n_todo, state_content,
+                                    sizeof state_content) < 0) {
+            git_fatal ("could not write the state of the rebase");
+            goto unwritten;
+        }
+        git_rebase_waits = 0;
         if (unsound) {
-            /* The list waits for somebody to put it right. */
             git_state_release (&state);
             return 1;
         }
-        /* What was stepped over is written down as done, so that the
-           numbering and a later --continue both count it. */
-        for (int i = 0; i < leading; i++)
-            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
         /* The last of them becomes another commit when something goes into it. */
         if (leading && strcmp (start_at, onto) && git_meld_follows (todo, n_todo, leading - 1))
             git_rebase_rewritten (ctx, &state, start_at, 1);
         if (left) {
-            char content[8192];
-            git_rebase_state_files (ctx, head_name, onto, orig, done_count, n_todo, content,
-                                    sizeof content);
-            int kept = git_rebase_todo_keep (ctx, todo, n_todo, leading);
             git_state_release (&state);
-            return kept < 0 ? GIT_EXIT_FATAL : 1;
+            return 1;
         }
     }
 
@@ -33569,7 +33630,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             verb = "pick";
             melding = 0;
         }
-        int moved_to = 0;
+        int moved_to = 0, there = continue_it && i == leading && !strcmp (verb, "pick") &&
+                                  git_rebase_made (ctx, &state, name);
         if (state.have_head && strcmp (git_rebase_seen, state.head_tree) &&
             (melding || !strcmp (verb, "pick") || !strcmp (verb, "reword") ||
              !strcmp (verb, "edit"))) {
@@ -33578,7 +33640,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                              "hint: commit your changes or stash them to proceed.\n");
             goto in_the_way;
         }
-        if (!melding && !want.force && strcmp (verb, "noop") && strcmp (verb, "exec") && strcmp (verb, "break") &&
+        if (!there && !melding && !want.force && strcmp (verb, "noop") && strcmp (verb, "exec") && strcmp (verb, "break") &&
             strcmp (verb, "drop") && strcmp (verb, "label") &&
             strcmp (verb, "reset") && strcmp (verb, "merge") &&
             strcmp (verb, "update-ref") && strcmp (verb, "noop") && *name &&
@@ -33607,21 +33669,24 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     git_rebase_rewritten (ctx, &state, id, git_meld_follows (todo, n_todo, i));
                     if (was_dropped) git_rebase_forget (ctx, "dropped");
                     was_dropped = 0;
-                    git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+                    if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
+                        goto unwritten;
                     continue;
                 }
             }
         }
 
         if (!strcmp (verb, "noop")) {
-            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+            if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
+                goto unwritten;
             continue;
         }
 
         /* A branch carried along reaches its place here; it is moved
            when the whole rebase is done, as git moves it. */
         if (!strcmp (verb, "update-ref")) {
-            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+            if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
+                goto unwritten;
             if (*name) git_rebase_refs_mark (ctx, name, state.head);
             continue;
         }
@@ -33637,8 +33702,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             if (rc <= -2) goto in_the_way;
             if (rc >= 0 && git_state_follow (ctx, &state) < 0) return GIT_EXIT_FATAL;
             snprintf (git_rebase_seen, sizeof git_rebase_seen, "%s", state.head_tree);
-            if (rc >= 0)
-                git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+            if (rc >= 0 &&
+                git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0) goto unwritten;
             if (rc >= 0 && strcmp (verb, "label")) {
                 if (was_dropped) git_rebase_forget (ctx, "dropped");
                 was_dropped = 0;
@@ -33680,7 +33745,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
            what stops can be taken up again. */
         if (!strcmp (verb, "exec") || !strcmp (verb, "break") ||
             !strcmp (verb, "drop") || !strcmp (verb, "noop")) {
-            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+            if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
+                goto unwritten;
             if (!strcmp (verb, "drop") || !strcmp (verb, "noop")) continue;
             if (!strcmp (verb, "exec")) {
                 fflush (stdout);
@@ -33693,6 +33759,14 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 git_state_release (&state);
                 if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
                 snprintf (git_rebase_seen, sizeof git_rebase_seen, "%s", state.head_tree);
+                /* It may have changed what is left to do, too. */
+                int n_now = git_rebase_todo_again (ctx, &todo, n_todo, i + 1);
+                if (n_now < 0) {
+                    git_state_release (&state);
+                    return 1;
+                }
+                total += n_now - n_todo;
+                n_todo = n_now;
                 int left = git_changed_since (ctx, &state);
                 git_say_changes (left, "rebase");
                 if (ran == 0 && !left) continue;
@@ -33732,7 +33806,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
 
         /* What is melded into another commit is made in any case. */
-        int empty = want.empty == 1 || (melding && want.empty == 2);
+        int empty = !there && (want.empty == 1 || (melding && want.empty == 2));
         int more = git_meld_follows (todo, n_todo, i);
         struct git_meld meld = { NULL, NULL, NULL, 0 };
         if (melding && git_rebase_at_nothing (&state)) {
@@ -33763,7 +33837,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             char shown[GIT_TODO_LINE];
             int kept = git_rebase_todo_keep (ctx, todo, n_todo, i);
             git_state_release (&state);
-            if (kept < 0) return GIT_EXIT_FATAL;
+            if (kept < 0) return git_fatal ("could not write the todo list of the rebase");
             git_rebase_line_render (ctx, todo[i], 1, shown, sizeof shown);
             fflush (stdout);
             fprintf (stderr, "hint: Could not execute the todo command\nhint:\n"
@@ -33784,6 +33858,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
         /* A commit that turned out to do nothing is dropped, and git says
            which one and why. */
+        if (there && !rc && empty) empty = 0;       /* ended right after it was made */
         if (!rc && empty) {
             struct git_commit dropped;
             char subject[1024] = "";
@@ -33792,7 +33867,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 git_commit_release (&dropped);
             }
             /* Or the rebase stops there, for somebody to say what to do. */
-            git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+            if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
+                goto unwritten;
             fflush (stdout);
             if (want.empty != 2) {
                 fprintf (stderr, "dropping %s %s -- patch contents already upstream\n", id,
@@ -33840,7 +33916,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (was_dropped) git_rebase_forget (ctx, "dropped");
         was_dropped = 0;
         /* Whatever happened, this command is done. */
-        git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i);
+        if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
+            goto unwritten;
     edited:
 
         /* A commit that went in cleanly may still have something asked of
@@ -33974,6 +34051,13 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         }
     }
 
+    /* Every command has to be among those that are done, or the branch would
+       lose a commit without a word. */
+    if (done_count != total) {
+        git_state_release (&state);
+        return git_fatal ("%d of the %d commands of this rebase are done; the branch stays as it is",
+                          done_count, total);
+    }
     /* Everything replayed: the branch follows HEAD and HEAD follows it. */
     if (!*head_name &&
         git_rebase_read (ctx, "head-name", head_name, sizeof head_name) < 0) {
@@ -33983,6 +34067,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     status = git_rebase_finish (ctx, &state, head_name, onto, quiet);
     git_state_release (&state);
     return status;
+unwritten:
+    /* What stands on the disk still has the command that could not be taken from
+       the list: --continue tries it again, and --abort goes back. */
+    git_state_release (&state);
+    return GIT_EXIT_FATAL;
 }
 
 static int
