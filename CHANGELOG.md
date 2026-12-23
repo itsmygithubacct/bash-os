@@ -400,6 +400,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git mv` refuses to move a file in conflict or one that is not tracked, does not make directories that are missing, checks every move before the first, and notes what was moved if a later one fails.
 - `git reset --hard`, `checkout` and `restore` put a folder back where a link had taken its place, and leave what the link leads to alone; they stopped half way before.
 - `git commit` refuses when `MERGE_HEAD` names no commit that is there; before, it made a commit with a missing parent. `git rebase UPSTREAM BRANCH` refuses a branch that another worktree is on, and goes nowhere when the upstream is wrong.
+- `git pull` takes `--no-edit`, `--rebase=VALUE`, `--squash`, `-s`, `-X` and the other options of a merge or a fetch, and the reflogs name the pull as it was given. `GIT_REFLOG_ACTION` is followed by pull, fetch, merge and rebase.
 - `git stash` keeps what is staged of a new file that is gone from the folder, so that `git stash pop` brings it back; before, only `--index` did.
 - `git am` reads names and subjects that are encoded, headers that are folded or stand in the text, and mails in quoted-printable, base64, other
   encodings or several parts; before, they went into the commit as they stood in the mail. It has `-s`, `--empty`, `--allow-empty`, `--quit` and

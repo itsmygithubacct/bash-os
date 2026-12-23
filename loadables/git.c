@@ -323,6 +323,32 @@ static int git_write_state_file (git_context *ctx, const char *name,
 static void git_remove_state_file (git_context *ctx, const char *name);
 /* pull ends in one of these, depending on what it was asked for. */
 static int git_cmd_rebase (git_context *ctx, WORD_LIST *args);
+
+/* What the reflog is to say was done, where GIT_REFLOG_ACTION or a pull has
+   settled that; USUAL otherwise. */
+static char git_action_given[1000];
+
+static const char *
+git_action (const char *usual)
+{
+    return *git_action_given ? git_action_given : usual;
+}
+
+static const char *
+git_action_did (const char *usual, const char *what)
+{
+    static char line[1200];
+    snprintf (line, sizeof line, "%s: %s", git_action (usual), what);
+    return line;
+}
+
+static const char *
+git_merge_action (const char *label)
+{
+    static char line[1100];
+    snprintf (line, sizeof line, "merge %.1000s", label);
+    return git_action (line);
+}
 /* The summary of what this build has, which the help command and --help
    both print, and the command that prints it. */
 static void git_help_summary (void);
@@ -25880,8 +25906,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     /* git records the command as it was given, but for a name and
        password, so a reflog says which fetch it was. */
     char action[4096];
-    size_t action_len = (size_t) snprintf (action, sizeof action, "fetch");
-    for (WORD_LIST *p = args; p && action_len < sizeof action; p = p->next)
+    size_t action_len = (size_t) snprintf (action, sizeof action, "%s", git_action ("fetch"));
+    for (WORD_LIST *p = *git_action_given ? NULL : args; p && action_len < sizeof action; p = p->next)
         action_len += (size_t) snprintf (action + action_len,
                                         sizeof action - action_len, " %s",
                                         git_url_shown (p->word->word));
@@ -27456,20 +27482,70 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
 {
     /* Fetch, then join what was fetched to this branch — by merging it,
        or by replaying this branch on top of it. */
-    const char *usage = "git pull [-q] [--ff-only] [--no-ff] [--rebase] "
-                        "[<remote> [<refspec>...]]";
-    const char *name = NULL;
-    const char *given[32];
-    size_t n_given = 0;
-    int ff_only = 0, no_ff = 0, rebase = -1, quiet = 0;
+    const char *usage = "git pull [-q] [--ff | --ff-only | --no-ff] [-r | --rebase[=(false | true | merges)] "
+                        "| --no-rebase] [--no-edit | -e] [--no-commit] [--squash] [-n | --stat] "
+                        "[--log[=<n>]] [--signoff] [-s <strategy>] [-X (ours | theirs)] "
+                        "[--allow-unrelated-histories] [-t | --no-tags] [-p] [-f] "
+                        "[--upload-pack=<command>] [<remote> [<refspec>...]]";
+    static const char *const for_merge[] = {
+        "--no-edit", "--edit", "-e", "--commit", "--no-commit", "--squash", "--no-squash", "-n", "--stat",
+        "--no-stat", "--summary", "--no-summary", "--log", "--no-log", "--signoff", "--no-signoff",
+        "--verify", "--no-verify", "--allow-unrelated-histories", NULL };
+    static const char *const for_fetch[] = {
+        "-t", "--tags", "--no-tags", "-p", "--prune", "-f", "--force", NULL };
+    const char *name = NULL, *value;
+    const char *given[32], *merging[2 * git_words (args) + 1], *fetching[git_words (args) + 1];
+    size_t n_given = 0, n_merging = 0, n_fetching = 0;
+    int ff_only = 0, no_ff = 0, ff = 0, rebase = -1, quiet = 0, merges = 0;
+    /* The reflogs name the pull as it was given, but for a name and password. */
+    size_t at = *git_action_given ? sizeof git_action_given : 4;
+    if (at == 4) strcpy (git_action_given, "pull");
+    for (WORD_LIST *p = args; p && at < sizeof git_action_given; p = p->next)
+        at += (size_t) snprintf (git_action_given + at, sizeof git_action_given - at, " %s",
+                                 git_url_shown (p->word->word));
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        int known = 0;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) { quiet = 1; continue; }
-        if (!strcmp (w, "--ff-only")) { ff_only = 1; continue; }
-        if (!strcmp (w, "--no-ff")) { no_ff = 1; continue; }
-        if (!strcmp (w, "--ff")) continue;
+        if (!strcmp (w, "--ff-only")) { ff_only = 1; no_ff = ff = 0; continue; }
+        if (!strcmp (w, "--no-ff")) { no_ff = 1; ff_only = ff = 0; continue; }
+        if (!strcmp (w, "--ff")) { ff = 1; ff_only = no_ff = 0; continue; }
         if (!strcmp (w, "-r") || !strcmp (w, "--rebase")) { rebase = 1; continue; }
-        if (!strcmp (w, "--no-rebase")) { rebase = 0; continue; }
+        if (!strcmp (w, "--no-rebase")) { rebase = merges = 0; continue; }
+        /* A merge leaves changes where they are or refuses; a rebase refuses. */
+        if (!strcmp (w, "--no-autostash") || !strcmp (w, "--autostash")) continue;
+        if (!strncmp (w, "--rebase=", 9)) {
+            value = w + 9;
+            merges = !strcmp (value, "merges") || !strcmp (value, "m");
+            rebase = merges || !strcasecmp (value, "true") || !strcasecmp (value, "yes") ||
+                     !strcasecmp (value, "on") || !strcmp (value, "1");
+            if (!strcmp (value, "interactive") || !strcmp (value, "i"))
+                return git_fatal ("this build's git pull has no interactive rebase");
+            if (!rebase && strcasecmp (value, "false") && strcasecmp (value, "no") &&
+                strcasecmp (value, "off") && strcmp (value, "0")) {
+                fflush (stdout);
+                fprintf (stderr, "error: invalid value for '--rebase': '%s'\n", value);
+                return 129;
+            }
+            continue;
+        }
+        if ((value = git_option_value (&p, "-s", "--strategy"))) {
+            merging[n_merging++] = "-s";
+            merging[n_merging++] = value;
+            continue;
+        }
+        if ((value = git_option_value (&p, "-X", "--strategy-option")) ||
+            (!strncmp (w, "-X", 2) && w[2] && (value = w + 2))) {
+            merging[n_merging++] = "-X";
+            merging[n_merging++] = value;
+            continue;
+        }
+        for (int i = 0; for_merge[i] && !known; i++)
+            if (!strcmp (w, for_merge[i])) known = 1;
+        if (known || !strncmp (w, "--log=", 6)) { merging[n_merging++] = w; continue; }
+        for (int i = 0; for_fetch[i] && !known; i++)
+            if (!strcmp (w, for_fetch[i])) known = 1;
+        if (known || !strncmp (w, "--upload-pack=", 14)) { fetching[n_fetching++] = w; continue; }
         if (w[0] == '-' && w[1]) return git_usage (usage);
         if (!name) name = w;
         else if (n_given < sizeof given / sizeof *given) given[n_given++] = w;
@@ -27479,9 +27555,10 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     /* What was not said on the command line the configuration may say —
        and when neither says anything, a pull that cannot simply catch up
        is one git refuses to guess about. */
-    int said = rebase >= 0 || ff_only || no_ff, merges = 0;
+    int said = rebase >= 0 || ff_only || no_ff || ff;
     char branch[4096], key[4200];
     const char *remote = git_branch_remote (ctx, branch, sizeof branch);
+    int asked = rebase >= 0;
     if (rebase < 0) {
         snprintf (key, sizeof key, "branch.%s.rebase", branch);
         const char *configured = *branch ? bgit_config_get (&ctx->cfg, key) : NULL;
@@ -27498,11 +27575,12 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
             rebase = merges || bgit_config_bool (&ctx->cfg, key, 0);
         }
     }
-    if (!ff_only && !no_ff) {
-        const char *ff = bgit_config_get (&ctx->cfg, "pull.ff");
-        if (ff) said = 1;
-        if (ff && !strcmp (ff, "only")) ff_only = 1;
-        else if (ff && !strcmp (ff, "false")) no_ff = 1;
+    if (!ff_only && !no_ff && !ff) {
+        value = bgit_config_get (&ctx->cfg, "pull.ff");
+        if (value) said = 1;
+        /* --rebase and --no-rebase say more than a standing "only". */
+        if (value && !strcmp (value, "only")) *(asked ? &ff : &ff_only) = 1;
+        else if (value && !strcmp (value, "false")) no_ff = 1;
     }
 
     /* Nothing is fetched that could not be joined afterwards. */
@@ -27530,6 +27608,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         fetch_args = make_word_list (make_word ((char *) given[i]), fetch_args);
     if (name) fetch_args = make_word_list (make_word ((char *) name), fetch_args);
     if (quiet) fetch_args = make_word_list (make_word ("-q"), fetch_args);
+    for (size_t i = n_fetching; i-- > 0; )
+        fetch_args = make_word_list (make_word ((char *) fetching[i]), fetch_args);
     int status = git_cmd_fetch (ctx, fetch_args);
     dispose_words (fetch_args);
     if (status) return 1;
@@ -27592,6 +27672,13 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     }
     if (n_fetched > 1 && rebase) return git_fatal ("Cannot rebase onto multiple branches.");
     if (n_fetched > 1) return git_fatal ("this build's git pull joins one branch at a time");
+    /* Where there is nothing to replay the branch just catches up; and
+       --ff-only allows nothing else. */
+    if (rebase && *head && (ff_only || bgit_is_ancestor (&ctx->odb, head, fetched) > 0)) {
+        rebase = no_ff = ff = 0;
+        ff_only = 1;
+        n_merging = 0;
+    }
     const char *target = rebase ? fetched : "FETCH_HEAD";
 
     /* Two branches that have each gone their own way can be joined by a
@@ -27631,6 +27718,9 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     } else {
         if (no_ff) onto = make_word_list (make_word ("--no-ff"), onto);
         if (ff_only) onto = make_word_list (make_word ("--ff-only"), onto);
+        if (ff) onto = make_word_list (make_word ("--ff"), onto);
+        for (size_t i = n_merging; i-- > 0; )
+            onto = make_word_list (make_word ((char *) merging[i]), onto);
         if (quiet) onto = make_word_list (make_word ("-q"), onto);
         status = git_cmd_merge (ctx, onto);
     }
@@ -28072,11 +28162,11 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         }
         /* Coming back to where HEAD already stands is nothing at all, and
            git leaves no line in the reflog for it. */
-        snprintf (action, action_size, "rebase (reset): '%s'", name);
+        snprintf (action, action_size, "%s (reset): '%s'", git_action ("rebase"), name);
         if (!strcmp (target, state->head)) return 0;
         char tree[41];
         char reflog[1200];
-        snprintf (reflog, sizeof reflog, "rebase (reset): '%s'", name);
+        snprintf (reflog, sizeof reflog, "%s (reset): '%s'", git_action ("rebase"), name);
         if (bgit_commit_tree (&ctx->odb, target, tree) < 0 ||
             git_go_to (ctx, state, tree, 3) != 0 ||
             git_index_store (ctx, state->index, state->n_index) < 0 ||
@@ -28144,7 +28234,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
                 git_move_to (ctx, state, tree, "merge") != 0 ||
                 git_index_store (ctx, state->index, state->n_index) < 0 ||
                 git_head_detach (ctx, state, original,
-                                 "rebase: fast-forward") < 0)
+                                 git_action_did ("rebase", "fast-forward")) < 0)
                 return -1;
             memcpy (state->head, original, 41);
             memcpy (state->head_tree, tree, 41);
@@ -29344,7 +29434,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         return -1;
     }
     char reflog[1200];
-    snprintf (reflog, sizeof reflog, "rebase (pick): %s", subject);
+    snprintf (reflog, sizeof reflog, "%s (pick): %s", git_action ("rebase"), subject);
 
     char committer[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, committer, sizeof committer) < 0) {
@@ -29380,9 +29470,9 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
                    const char *head_name, const char *onto, int quiet)
 {
     char message[1200], branch_message[1200];
-    snprintf (message, sizeof message, "rebase (finish): returning to %s",
+    snprintf (message, sizeof message, "%s (finish): returning to %s", git_action ("rebase"),
               head_name);
-    snprintf (branch_message, sizeof branch_message, "rebase (finish): %s onto %s",
+    snprintf (branch_message, sizeof branch_message, "%s (finish): %s onto %s", git_action ("rebase"),
               head_name, onto);
     /* A branch that ends where it started has not moved, and git's log
        does not say it has. */
@@ -29502,7 +29592,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                so only HEAD goes back. */
             char message[1200];
             snprintf (message, sizeof message,
-                      "rebase (abort): returning to %s", head_name);
+                      "%s (abort): returning to %s", git_action ("rebase"), head_name);
             if (strncmp (head_name, "refs/", 5)) {
                 if (git_head_detach (ctx, &state, orig, message) < 0)
                     status = GIT_EXIT_FATAL;
@@ -29638,7 +29728,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 snprintf (subject, sizeof subject, "%.*s", (int) strcspn (written, "\n"),
                           written);
                 char reflog[1200];
-                snprintf (reflog, sizeof reflog, "rebase (continue): %s",
+                snprintf (reflog, sizeof reflog, "%s (continue): %s", git_action ("rebase"),
                           subject);
                 int replaced = git_rebase_replace_head (ctx, &state, parent, others,
                                                         author, written,
@@ -29806,7 +29896,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             git_remove_state_file (ctx, "MERGE_MODE");
             git_remove_state_file (ctx, "MERGE_MSG");
             char reflog[1200];
-            snprintf (reflog, sizeof reflog, "rebase (continue): %s", subject);
+            snprintf (reflog, sizeof reflog, "%s (continue): %s", git_action ("rebase"), subject);
             char old_tree[41];
             memcpy (old_tree, state.head_tree, 41);
             if (git_head_detach (ctx, &state, written, reflog) < 0) {
@@ -30058,7 +30148,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             if (!status) {
                 char start_message[1200];
                 snprintf (start_message, sizeof start_message,
-                          "rebase (start): checkout %s", upstream);
+                          "%s (start): checkout %s", git_action ("rebase"), upstream);
                 bgit_reflog_append (&ctx->repo, "HEAD", state.head, onto,
                                     start_message);
                 memcpy (state.head, onto, 41);
@@ -30206,7 +30296,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             return 1;
         }
         char start_message[1200];
-        snprintf (start_message, sizeof start_message, "rebase (start): checkout %s",
+        snprintf (start_message, sizeof start_message, "%s (start): checkout %s", git_action ("rebase"),
                   upstream);
         if (git_index_store (ctx, state.index, state.n_index) < 0 ||
             git_head_detach (ctx, &state, start_at, start_message) < 0) {
@@ -30247,7 +30337,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
     int started_with = done_count - leading;
     int total = started_with + n_todo;
     char action[1200];
-    snprintf (action, sizeof action, "rebase (%s)",
+    snprintf (action, sizeof action, "%s (%s)", git_action ("rebase"),
               continue_it ? "continue" : "start");
 
     git_remove_state_file (ctx, "MERGE_MSG");
@@ -30277,7 +30367,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         if (!strcmp (verb, "pick") || !strcmp (verb, "reword") ||
             !strcmp (verb, "edit") || !strcmp (verb, "squash") ||
             !strcmp (verb, "fixup"))
-            snprintf (action, sizeof action, "rebase (%s)", verb);
+            snprintf (action, sizeof action, "%s (%s)", git_action ("rebase"), verb);
 
         /* A commit already standing on HEAD is moved to rather than
            replayed, which is what git does. What is about to be melded
@@ -30306,7 +30396,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 if (moved < 0 ||
                     git_index_store (ctx, state.index, state.n_index) < 0 ||
                     git_head_detach (ctx, &state, id,
-                                     "rebase: fast-forward") < 0) {
+                                     git_action_did ("rebase", "fast-forward")) < 0) {
                     git_state_release (&state);
                     return git_fatal ("the rebase could not go on at command %d of %d",
                           started_with + i + 1, total);
@@ -30538,7 +30628,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                           started_with + i + 1, total);
                 }
                 char reflog[1200];
-                snprintf (reflog, sizeof reflog, "rebase (reword): %.*s",
+                snprintf (reflog, sizeof reflog, "%s (reword): %.*s", git_action ("rebase"),
                           (int) strcspn (written, "\n"), written);
                 int replaced = git_rebase_replace_head (ctx, &state, parent, "",
                                                         author, written,
@@ -30607,7 +30697,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                 return 1;
             }
             char reflog[1200];
-            snprintf (reflog, sizeof reflog, "rebase (%s): %.*s", verb,
+            snprintf (reflog, sizeof reflog, "%s (%s): %.*s", git_action ("rebase"), verb,
                       (int) strcspn (written, "\n"), written);
             int replaced = git_rebase_replace_head (ctx, &state, base, others,
                                                     base_author, written,
@@ -33285,6 +33375,8 @@ git_run (WORD_LIST *list)
 {
     struct git_alias alias = { 0 };
     git_given_settings ();
+    if (!bgit_env ("GIT_REFLOG_ACTION", git_action_given, sizeof git_action_given))
+        *git_action_given = '\0';
 again:
     /* Global options come before the command, as in git. */
     while (list) {

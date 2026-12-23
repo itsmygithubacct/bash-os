@@ -179,7 +179,7 @@ git_merge_commit (git_context *ctx, struct git_state *state,
     free (body);
     if (rc < 0) return GIT_EXIT_FATAL;
     char reflog[1200];
-    snprintf (reflog, sizeof reflog, "merge %s: Merge made by the '%s' strategy.", label,
+    snprintf (reflog, sizeof reflog, "%s: Merge made by the '%s' strategy.", git_merge_action (label),
               how->strategy);
     if (bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", commit,
                          state->head, reflog) < 0)
@@ -216,7 +216,7 @@ git_merge_forward (git_context *ctx, struct git_state *state,
         fflush (stdout);
         if (git_merge_squash_message (ctx, state->head, theirs) < 0) return GIT_EXIT_FATAL;
     } else {
-        snprintf (reflog, sizeof reflog, "merge %s: Fast-forward%s", label, ignored);
+        snprintf (reflog, sizeof reflog, "%s: Fast-forward%s", git_merge_action (label), ignored);
         if (bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", theirs,
                              state->head, reflog) < 0)
             return GIT_EXIT_FATAL;
@@ -312,7 +312,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         fprintf (stderr, "Merge with strategy %s failed.\n", how->strategy);
         free (names);
         git_forget_operation (ctx);
-        snprintf (reflog, sizeof reflog, "merge %s: updating HEAD", label);
+        snprintf (reflog, sizeof reflog, "%s: updating HEAD", git_merge_action (label));
         bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, reflog);
         return 2;
     }
