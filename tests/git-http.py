@@ -196,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
         git(repo, 'commit', '-q', '-am', 'the second commit')
         git(repo, 'push', '-q', str(served/'far.git'), 'main')
         fetched = bgit('fetch', cwd=mine)
-        check(f'From {url}'.encode() in fetched.stderr, 'fetch says where from',
+        check(f'From {url.removesuffix(".git")}\n'.encode() in fetched.stderr, 'fetch says where from',
               fetched.stderr[:200])
         check(git(mine, 'rev-parse', 'refs/remotes/origin/main').stdout
               == git(served/'far.git', 'rev-parse', 'main').stdout,
