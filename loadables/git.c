@@ -910,7 +910,7 @@ git_shown_dir (git_context *ctx, const char *dir, int how, char *out, size_t siz
     else if (here[at] == '/' && !dir[at]) shared = at;
     *out = '\0';
     for (const char *c = here + shared; *c; c++)
-        if (c == here + shared ? *c : *c == '/' && c[1])
+        if ((c == here + shared ? *c : *c == '/' && c[1]) && used + 3 < size)
             used += (size_t) snprintf (out + used, size - used, "../");
     const char *rest = dir + shared;
     while (*rest == '/') rest++;
@@ -30627,7 +30627,7 @@ git_merge_to_tree (git_context *ctx, const char *ours, const char *theirs,
 /* ---- submodules --------------------------------------------------------- */
 
 struct git_submodule {
-    char name[256];
+    char name[4096];
     char path[4096];
     char url[4096];      /* as .gitmodules writes it, which may be relative */
     char sha[41];        /* the commit the index records */
@@ -30762,7 +30762,11 @@ git_submodules (git_context *ctx, struct git_state *state,
         char key[4400];
         snprintf (key, sizeof key, "submodule.%s.url", sub->name);
         const char *url = bgit_config_get (&modules, key);
-        if (url && git_submodule_value_ok (key, url)) snprintf (sub->url, sizeof sub->url, "%s", url);
+        if (url && strlen (url) >= sizeof sub->url) {
+            /* A part of an address is another address. */
+            fflush (stdout);
+            fprintf (stderr, "warning: ignoring '%.60s...', the address is too long\n", key);
+        } else if (url && git_submodule_value_ok (key, url)) strcpy (sub->url, url);
     }
     bgit_config_release (&modules);
     *out = subs;
@@ -30792,7 +30796,7 @@ git_submodule_url_maybe (git_context *ctx, const char *url, char *out,
                          size_t outsz, int say)
 {
     if (strncmp (url, "./", 2) && strncmp (url, "../", 3)) {
-        snprintf (out, outsz, "%s", url);
+        if ((size_t) snprintf (out, outsz, "%s", url) >= outsz) *out = '\0';
         return;
     }
     const char *origin = bgit_config_get (&ctx->cfg, "remote.origin.url");
@@ -30805,8 +30809,11 @@ git_submodule_url_maybe (git_context *ctx, const char *url, char *out,
                          "its own authoritative upstream.\n");
     }
     char base[4096];
-    snprintf (base, sizeof base, "%s",
-              origin ? origin : (ctx->repo.work_tree ? ctx->repo.work_tree : "."));
+    *out = '\0';                 /* what does not fit is no address */
+    if (snprintf (base, sizeof base, "%s",
+                  origin ? origin : (ctx->repo.work_tree ? ctx->repo.work_tree : ".")) >=
+        (int) sizeof base)
+        return;
     size_t len = strlen (base);
     while (len > 1 && base[len - 1] == '/') base[--len] = '\0';
     const char *rest = url;
@@ -30818,7 +30825,7 @@ git_submodule_url_maybe (git_context *ctx, const char *url, char *out,
         if (slash && slash != base) *slash = '\0';
         else if (slash) slash[1] = '\0';
     }
-    snprintf (out, outsz, "%s/%s", base, rest);
+    if ((size_t) snprintf (out, outsz, "%s/%s", base, rest) >= outsz) *out = '\0';
 }
 
 static void
@@ -31270,8 +31277,11 @@ static int
 git_submodule_relocate (git_context *ctx, const struct git_submodule *sub)
 {
     char from[4096], to[4096], link[4096], target[4096];
-    snprintf (from, sizeof from, "%s/%s/.git", ctx->repo.work_tree, sub->path);
-    snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name);
+    if (snprintf (from, sizeof from, "%s/%s/.git", ctx->repo.work_tree, sub->path) >=
+            (int) sizeof from ||
+        snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name) >=
+            (int) sizeof to)
+        return -1;
     /* Every directory above it, as mkdir -p would. */
     char made[4096];
     snprintf (made, sizeof made, "%s", to);
@@ -31289,8 +31299,12 @@ git_submodule_relocate (git_context *ctx, const struct git_submodule *sub)
 static int
 git_submodule_link (git_context *ctx, const struct git_submodule *sub)
 {
-    char to[4096], link[4096], target[4096];
-    snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name);
+    char to[4096], link[4096];
+    if (snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name) >=
+            (int) sizeof to ||
+        snprintf (link, sizeof link, "%s/%s/.git", ctx->repo.work_tree, sub->path) >=
+            (int) sizeof link)
+        return -1;
     /* The working tree's own directory, and every one above it. */
     {
         char made[4096];
@@ -31304,26 +31318,28 @@ git_submodule_link (git_context *ctx, const struct git_submodule *sub)
         mkdir (made, 0777);
     }
     /* Back to the superproject's root from the submodule, then down. */
-    size_t depth = 1;
-    for (const char *p = sub->path; *p; p++) if (*p == '/') depth++;
-    char up[256] = "";
-    for (size_t i = 0; i < depth; i++)
-        snprintf (up + i * 3, sizeof up - i * 3, "../");
+    struct git_text target = { NULL, 0, 0 };
+    git_text_put (&target, "gitdir: ../");
+    for (const char *p = sub->path; *p; p++) if (*p == '/') git_text_put (&target, "../");
     const char *git_dir_name = strrchr (ctx->repo.common_dir, '/');
-    snprintf (target, sizeof target, "gitdir: %s%s/modules/%s\n", up,
-              git_dir_name ? git_dir_name + 1 : ".git", sub->name);
-    snprintf (link, sizeof link, "%s/%s/.git", ctx->repo.work_tree, sub->path);
+    git_text_printf (&target, "%s/modules/%s\n", git_dir_name ? git_dir_name + 1 : ".git",
+                     sub->name);
     FILE *out = fopen (link, "w");
-    if (!out) return -1;
-    fputs (target, out);
-    fclose (out);
-    /* And the other half of the pairing: where its working tree is. */
-    char worktree[4096];
-    snprintf (worktree, sizeof worktree, "%s%s../%s", "../../",
-              strchr (sub->name, '/') ? "../" : "", sub->path);
-    char config_path[4096];
+    int put = out && fputs (target.s, out) >= 0;
+    if (out && fclose (out)) put = 0;
+    free (target.s);
+    if (!put) return -1;
+    /* And the other half of the pairing: where its working tree is, which is a
+       step further off for each folder in the name. */
+    struct git_text worktree = { NULL, 0, 0 };
+    git_text_put (&worktree, "../../");
+    for (const char *p = sub->name; *p; p++) if (*p == '/') git_text_put (&worktree, "../");
+    git_text_printf (&worktree, "../%s", sub->path);
+    char config_path[4200];
     snprintf (config_path, sizeof config_path, "%s/config", to);
-    return bgit_config_set_file (config_path, "core.worktree", worktree, 0);
+    int rc = bgit_config_set_file (config_path, "core.worktree", worktree.s, 0);
+    free (worktree.s);
+    return rc;
 }
 
 static int
