@@ -35,6 +35,7 @@
 #include <limits.h>
 #include <arpa/inet.h>
 #include <grp.h>
+#include <pwd.h>
 
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -1352,11 +1353,43 @@ bsshd_user_env_file (const bsshd_target_user *target)
   return text;
 }
 
+/* The language of this computer, from FILE with a NAME=VALUE in each line. Only
+   the names of a language are taken, and no more than ROOM of them. */
+static void
+bsshd_env_language (char **envp, int *n, int room, const char *file)
+{
+  FILE *f = fopen (file, "re");
+  char *line = NULL;
+  size_t size = 0;
+  while (f && *n < room && getline (&line, &size, f) >= 0)
+    {
+      char *name = line + strspn (line, " \t");
+      if (!strncmp (name, "export ", 7)) name += 7 + strspn (name + 7, " \t");
+      size_t len = strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"), end = strcspn (name, "#\r\n");
+      if (name[len] != '=' || !((len == 4 && !strncmp (name, "LANG", 4))
+                                || (len == 8 && !strncmp (name, "LANGUAGE", 8))
+                                || !strncmp (name, "LC_", 3)))
+        continue;
+      while (end > len + 1 && strchr (" \t", name[end - 1])) end--;
+      name[end] = name[len] = '\0';
+      char *value = name + len + 1;
+      size_t held = strlen (value);
+      if (held > 1 && (*value == '"' || *value == '\'') && value[held - 1] == *value)
+        {
+          value[held - 1] = '\0';
+          value++;
+        }
+      bsshd_env_put (envp, n, name, value);
+    }
+  free (line);
+  if (f) fclose (f);
+}
+
 static char **
 bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
                    const char *xtra_v)
 {
-  int n = 0, size = 20 + g_n_sessenv;
+  int n = 0, size = 64 + g_n_sessenv;
   for (char **e = environ; e && *e; e++)
     size++;
   if (g_user_env[0])
@@ -1368,25 +1401,14 @@ bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
   char **envp = calloc ((size_t) size, sizeof *envp);
   if (!envp)
     return NULL;
-  /* What the client sends goes before the language of the daemon and behind
-     all else. */
+  /* What the client sends goes behind all else. The language the daemon
+     itself was started with is not that of its sessions. */
   for (int i = 0; i < g_n_sessenv; i++)
     bsshd_env_put (envp, &n, g_sessenv_name[i], g_sessenv_val[i] ? g_sessenv_val[i] : "");
-  int sent = n;
   bsshd_env_put (envp, &n, "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-  for (char **e = environ; e && *e; e++)
-    if (!strncmp (*e, "PATH=", 5) || !strncmp (*e, "TZ=", 3)
-        || !strncmp (*e, "LANG=", 5) || !strncmp (*e, "LANGUAGE=", 9)
-        || !strncmp (*e, "LC_", 3))
-      {
-        char *name = strndup (*e, strcspn (*e, "="));
-        int known = 0;
-        for (int i = 0; name && name[0] == 'L' && i < sent; i++)
-          known |= !strncmp (envp[i], *e, strlen (name) + 1);
-        if (name && !known && (*e)[strlen (name)] == '=')
-          bsshd_env_put (envp, &n, name, *e + strlen (name) + 1);
-        free (name);
-      }
+  const char *zone = getenv ("TZ");
+  if (zone)
+    bsshd_env_put (envp, &n, "TZ", zone);
   if (g_pty_term[0])
     bsshd_env_put (envp, &n, "TERM", g_pty_term);
   if (target && target->enabled)
@@ -1420,6 +1442,8 @@ bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
       if (*line && *line != '#')
         bsshd_env_put_user (envp, &n, line);
     }
+  bsshd_env_language (envp, &n, size - 8, "/etc/environment");
+  bsshd_env_language (envp, &n, size - 8, "/etc/default/locale");
   /* Where the client comes from is not for the account to say. */
   if (g_ssh_have_conn)
     {
@@ -2008,12 +2032,12 @@ bsshd_from_allowed (const char *patterns, const char *peer)
   return patterns && peer && bsshd_address_list (peer, patterns) == 1;
 }
 
-/* Take the quotes from a value; a backslash goes only before a quote. */
+/* Take the quotes from a value, which has to have them; a backslash goes only
+   before a quote. */
 static int
 bsshd_dequote_option_value (char *s)
 {
-  if (!s) return 0;
-  if (*s != '"') return *s && !strpbrk (s, "\"\\");
+  if (!s || *s != '"') return 0;
   char *r = s + 1, *w = s;
   while (*r)
     {
@@ -2060,7 +2084,7 @@ bsshd_host_port (char *text, char **host, int *port, int alone)
           text[n - 1] = '\0';
           text++;
         }
-      else if (strchr (text, ':'))
+      else if (*text == '[' || strchr (text, ':'))
         return 0;
       *host = text;
     }
@@ -2312,12 +2336,56 @@ bsshd_path_under (const char *path, const char *dir)
   return path[n] == '\0' || path[n] == '/';
 }
 
+/* Is GID the group of UID alone? Debian gives each account a group of its own,
+   and with it a umask that lets the group write. All that have it, as their
+   own or in its list, are this user, and there has to be one. A name in the
+   list without an account, or a group without a line, is not known to be. */
+static int
+bsshd_group_is_own (gid_t gid, uid_t uid)
+{
+  int found = 0, named = 0, others = 0;
+  struct passwd *pw;
+  struct group *gr;
+  FILE *f = fopen ("/etc/passwd", "re");
+  if (!f) return 0;
+  while (!others && (pw = fgetpwent (f)))
+    if (pw->pw_gid == gid)
+      {
+        found = 1;
+        others = pw->pw_uid != uid;
+      }
+  fclose (f);
+  f = others ? NULL : fopen ("/etc/group", "re");
+  if (!f) return 0;
+  while (!others && (gr = fgetgrent (f)))
+    if (gr->gr_gid == gid)
+      {
+        named = 1;
+        for (char **name = gr->gr_mem; *name && !others; name++)
+          {
+            bc_user_info member;
+            found = 1;
+            others = bc_lookup_user_by_name (*name, &member) < 0 || member.uid != uid;
+          }
+      }
+  fclose (f);
+  return named && found && !others;
+}
+
+/* May somebody else than UID write to this? */
+static int
+bsshd_others_write (const struct stat *st, uid_t uid)
+{
+  return st->st_mode & S_IWOTH
+         || (st->st_mode & S_IWGRP && !bsshd_group_is_own (st->st_gid, uid));
+}
+
 /* OpenSSH StrictModes. The key file is a regular file, not group or world
-   writable, owned by the user or (only when it lives under that user's home)
+   writable (a group that only the user is in does not count), owned by the user or (only when it lives under that user's home)
    by root. Each directory from the file up through the home, or through /
    when the file is outside the home, is owned by the user or root and is not
-   group or world writable. A sticky directory such as /tmp may be writable
-   by others. */
+   group or world writable. Outside the home a sticky directory such as /tmp
+   may be writable by others. */
 static int
 bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
 {
@@ -2328,7 +2396,7 @@ bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
 
   if (!path || stat (path, &st) < 0 || !S_ISREG (st.st_mode))
     return 0;
-  if ((st.st_mode & 022) != 0)
+  if (bsshd_others_write (&st, uid))
     return 0;
   if (realpath (path, canon) == NULL)
     return 0;
@@ -2352,8 +2420,9 @@ bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
       dir = canon[0] ? canon : "/";
       if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode))
         return 0;
-      writable = (st.st_mode & 022) != 0;
-      sticky = (st.st_mode & S_ISVTX) != 0;
+      writable = bsshd_others_write (&st, uid);
+      sticky = (st.st_mode & S_ISVTX) != 0
+               && !(have_home && bsshd_path_under (dir, home_canon));
       if ((st.st_uid != uid && st.st_uid != 0) || (writable && !sticky))
         return 0;
       if (have_home && strcmp (dir, home_canon) == 0)
