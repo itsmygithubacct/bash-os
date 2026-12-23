@@ -61,7 +61,7 @@ enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_STOPPED = -2 };
 static int ck_read_fd = -1, ck_write_fd = -1;   /* the device, from the start to the end */
 static struct xf ck_mmp_fs;
 static struct xc_mmp ck_mmp;                    /* multiple mount protection, taken by the parent */
-static int ck_noted;                            /* an error in the journal was taken over */
+static int ck_noted;                            /* changed without a question: a noted error, orphans */
 static int ck_mmp_taken, ck_look;               /* ck_look: this is the second look */
 static const char *ck_doing;                    /* what is being read, for the message of an error */
 static volatile sig_atomic_t ck_signal;
@@ -240,10 +240,7 @@ ck_ask (int how, const struct ck_word *word, const char *format, ...)
         ck_cancel ();
     if (ck_preen && how & CK_QUIET)
     {
-        if (how & CK_NO_OK)
-            ck_wrote = 1;
-        else
-            ck_changed = 1;
+        ck_changed = 1;
         return 1;
     }
     if (ck_preen)
@@ -2515,6 +2512,28 @@ ck_shared (void)
 /* ---- inodes that were deleted or cut while still open ---- */
 
 /* Cut the old map of a file after KEEP blocks. */
+/* Give back the cluster of block AT. With LOGICAL a block of a file that keeps KEEP
+   blocks: what else is in the cluster where it ends may still be in use. */
+static uint64_t ck_given, ck_at_end;    /* blocks given back; a block in the cluster at the end */
+
+static void
+ck_give (uint64_t at)
+{
+    if (xw_used (&ck_w, at))
+        ck_given += ck_fs.ratio;
+    xw_mark (&ck_w, at, 0);
+}
+
+static void
+ck_give_run (uint64_t at, uint32_t count, uint64_t logical, uint64_t keep)
+{
+    for (uint32_t i = 0; i < count; i++)
+        if (keep % ck_fs.ratio && (logical + i) / ck_fs.ratio == keep / ck_fs.ratio)
+            ck_at_end = at + i;
+        else
+            ck_give (at + i);
+}
+
 static int
 ck_cut_old (unsigned char *slot, int level, uint64_t logical, uint64_t keep)
 {
@@ -2568,7 +2587,7 @@ ck_cut_extents (uint32_t number, const unsigned char *inode, unsigned char *node
                 r = ck_cut_extents (number, inode, b, depth - 1, keep);
             if (r && xf_g16 (b + 2) == 0)
             {
-                xw_mark (&ck_w, at, 0);
+                ck_give (at);
                 ck_cut (node, i);
                 changed = 1;
             }
@@ -2581,7 +2600,7 @@ ck_cut_extents (uint32_t number, const unsigned char *inode, unsigned char *node
         }
         else if (logical >= keep)
         {
-            xw_mark_run (&ck_w, at, count, 0);
+            ck_give_run (at, count, logical, keep);
             ck_cut (node, i);
             changed = 1;
         }
@@ -2589,7 +2608,7 @@ ck_cut_extents (uint32_t number, const unsigned char *inode, unsigned char *node
         {
             uint32_t left = (uint32_t) (keep - logical);
 
-            xw_mark_run (&ck_w, at + left, count - left, 0);
+            ck_give_run (at + left, count - left, logical + left, keep);
             xf_p16 (e + 4, raw > 32768 ? left + 32768 : left);
             changed = 1;
         }
@@ -2605,18 +2624,87 @@ ck_count_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t coun
     return 0;
 }
 
+struct ck_quota { struct xf *x; const unsigned char *inode; struct xq_old old; uint64_t blocks; int broken; };
+
+/* Whether a run of the file is in the logical cluster *DATA. */
+static int
+ck_in_cluster (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
+{
+    uint64_t want = *(uint64_t *) data;
+
+    (void) at, (void) block;
+    return kind == XG_DATA && logical / ck_fs.ratio <= want && (logical + count - 1) / ck_fs.ratio >= want;
+}
+
+static uint64_t
+ck_owned (const unsigned char *inode)
+{
+    return (xf_g32 (inode + 28) | (uint64_t) xf_g16 (inode + 116) << 32) * (xf_g32 (inode + 32) & 0x40000 ? ck_fs.bs : 512);
+}
+
+static int ck_quota_block (const struct ck_quota *q, uint32_t n, unsigned char *to);
+
+/* The owners of INODE have BYTES and INODES less: their entries are changed where they are. */
+static void
+ck_quota_less (const unsigned char *inode, uint64_t bytes, uint32_t inodes)
+{
+    static const int fields[] = { SB_USER_QUOTA, SB_GROUP_QUOTA, SB_PROJECT_QUOTA };
+    struct xf *x = &ck_fs;
+    uint32_t ids[] = { xf_g16 (inode + 2) | xf_g16 (inode + 120) << 16, xf_g16 (inode + 24) | xf_g16 (inode + 122) << 16,
+                       x->inode_size > 128 && xf_g16 (inode + 128) >= 32 ? xf_g32 (inode + 156) : 0 };
+    unsigned char *own, b[1024], *whole;
+
+    if (!(x->ro_compat & FR_QUOTA) || (bytes == 0 && inodes == 0))
+        return;
+    own = xf_alloc (x->inode_size);
+    whole = xf_alloc (x->bs);
+    for (int kind = 0; kind < (x->ro_compat & FR_PROJECT ? 3 : 2); kind++)
+    {
+        uint32_t number = xf_g32 (x->sb + fields[kind]), n = 1;
+        struct ck_quota q = { .x = x, .inode = own };
+
+        if (number == 0 || number > x->inodes || xf_inode (x, number, own))
+            continue;
+        q.blocks = xg_length (own) / 1024;
+        for (int shift = 24; n && shift >= 0; shift -= 8)
+            n = ck_quota_block (&q, n, b) ? 0 : xf_g32 (b + (ids[kind] >> shift & 255) * 4);
+        if (n == 0 || ck_quota_block (&q, n, b))
+            continue;                   /* the check of the quota says so */
+        for (int i = 0; i < 14; i++)
+        {
+            unsigned char *e = b + 16 + i * 72;
+            uint64_t at;
+
+            if (xf_g32 (e) != ids[kind] || xf_is_zero (e, 72))
+                continue;
+            xf_p64 (e + 24, xf_g64 (e + 24) > inodes ? xf_g64 (e + 24) - inodes : 0);
+            xf_p64 (e + 48, xf_g64 (e + 48) > bytes ? xf_g64 (e + 48) - bytes : 0);
+            at = xf_file_block (x, own, n / (x->bs / 1024));
+            if (at && xf_read (x, at, whole) == 0)
+            {
+                memcpy (whole + n % (x->bs / 1024) * 1024, b, 1024);
+                xw_block (&ck_w, at, whole);
+            }
+            break;
+        }
+    }
+    free (own);
+    free (whole);
+}
+
 /* Finish what the kernel had begun with inode NUMBER. */
 static void
 ck_orphan (uint32_t number, unsigned char *inode)
 {
     uint32_t links = xf_g16 (inode + 26);
-    uint64_t size = xg_length (inode), blocks = 0, keep = links ? (size + ck_fs.bs - 1) / ck_fs.bs : 0, file = xf_g32 (inode + 104) | (uint64_t) xf_g16 (inode + 118) << 32;
+    uint64_t size = xg_length (inode), blocks = 0, had = ck_owned (inode), keep = links ? (size + ck_fs.bs - 1) / ck_fs.bs : 0, file = xf_g32 (inode + 104) | (uint64_t) xf_g16 (inode + 118) << 32;
     unsigned char *map = inode + 40;
 
     ck_say ("%s orphaned inode %u (uid=%u, gid=%u, mode=0%o, size=%llu)\n", links ? "Truncating" : "Clearing", number,
             xf_g16 (inode + 2) | xf_g16 (inode + 120) << 16, xf_g16 (inode + 24) | xf_g16 (inode + 122) << 16, xf_g16 (inode), (unsigned long long) size);
-    if (ck_fs.ratio == 1 && xg_mapped (&ck_fs, inode) && xg_walk (&ck_fs, inode, xg_nothing, NULL) == 0)
+    if (xg_mapped (&ck_fs, inode) && xg_walk (&ck_fs, inode, xg_nothing, NULL) == 0)
     {
+        ck_given = ck_at_end = 0;
         if (xf_g32 (inode + 32) & 0x80000)
             ck_cut_extents (number, inode, map, xf_g16 (map + 6), keep);
         else
@@ -2634,9 +2722,21 @@ ck_orphan (uint32_t number, unsigned char *inode)
         }
         if (xf_g16 (map) == 0xF30A && xf_g16 (map + 2) == 0)
             xf_p16 (map + 6, 0);
-        xg_walk (&ck_fs, inode, ck_count_run, &blocks);
-        xw_set_blocks (&ck_fs, inode, blocks + (file ? 1 : 0));
+        if (ck_at_end)
+        {
+            uint64_t cluster = keep / ck_fs.ratio;
+
+            if (xg_walk (&ck_fs, inode, ck_in_cluster, &cluster) == 0)
+                ck_give (ck_at_end);
+        }
+        if (ck_fs.ratio == 1)
+            xg_walk (&ck_fs, inode, ck_count_run, &blocks);
+        else
+            blocks = had / ck_fs.bs > ck_given ? had / ck_fs.bs - ck_given : 0;
+        xw_set_blocks (&ck_fs, inode, blocks + (file && ck_fs.ratio == 1 ? 1 : 0));
+        xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x40000u);
     }
+    ck_quota_less (inode, links ? had - (ck_owned (inode) < had ? ck_owned (inode) : had) : had, links == 0);
     if (links == 0)
     {
         if (file && ck_place (file))
@@ -2665,7 +2765,7 @@ ck_orphan (uint32_t number, unsigned char *inode)
     else
         xf_p32 (inode + 20, 0);
     ck_put (number, inode);
-    ck_wrote = 1;
+    ck_wrote = ck_noted = 1;
 }
 
 /* Whether NUMBER can be on the list of orphans. */
@@ -2679,6 +2779,16 @@ ck_orphan_good (uint32_t number, unsigned char *inode)
         return 0;
     mode = xf_g16 (inode) & 0170000;
     return mode == 0100000 || mode == 0040000 || mode == 0120000 || (xf_g16 (inode + 26) == 0 && mode);
+}
+
+/* A file that is gone and has attributes in inodes of their own: these would have to go with it. */
+static int
+ck_orphan_stays (uint32_t number, const unsigned char *inode)
+{
+    if (xf_g16 (inode + 26) || xq_values (&ck_fs, inode) == 0)
+        return 0;
+    ck_say ("Orphaned inode %u has an attribute in an inode of its own (ea_inode); it stays for the kernel to clear.\n", number);
+    return 1;
 }
 
 /* Whether the list of orphans can be followed to its end. */
@@ -2787,7 +2897,7 @@ ck_orphans (void)
 {
     struct xf *x = &ck_fs;
     unsigned char *inode = xf_alloc (x->inode_size);
-    uint32_t next = xf_g32 (x->sb + SB_LAST_ORPHAN), file = xf_g32 (x->sb + SB_ORPHAN_FILE);
+    uint32_t next = xf_g32 (x->sb + SB_LAST_ORPHAN), file = xf_g32 (x->sb + SB_ORPHAN_FILE), kept = 0;
 
     if (next && !ck_orphan_good (next, inode))
     {
@@ -2811,9 +2921,22 @@ ck_orphans (void)
         if (steps > x->inodes || !ck_orphan_good (now, inode))
             break;              /* pass 1 finds what is left */
         next = xf_g32 (inode + 20);
-        ck_orphan (now, inode);
+        if (ck_orphan_stays (now, inode))
+        {
+            if (xf_g32 (inode + 20) != kept)
+            {
+                xf_p32 (inode + 20, kept);
+                ck_put (now, inode);
+            }
+            kept = now;
+        }
+        else
+            ck_orphan (now, inode);
         xf_p32 (x->sb + SB_LAST_ORPHAN, next);
     }
+    if (kept)
+        xf_p32 (x->sb + SB_LAST_ORPHAN, kept);
+    kept = 0;
     if (!ck_no && x->compat & FC_ORPHAN_FILE && x->ro_compat & FR_ORPHANS && file && file <= x->inodes)
     {
         unsigned char *own = xf_alloc (x->inode_size), *b = xf_alloc (x->bs);
@@ -2825,17 +2948,27 @@ ck_orphans (void)
 
                 if (at == 0 || xf_read (x, at, b) || !ck_orphan_block_good (own, at, b))
                     continue;       /* pass 1 finds what is left */
-                for (uint32_t k = 0; k + 8 < x->bs; k += 4)
-                    if (xf_g32 (b + k) && ck_orphan_good (xf_g32 (b + k), inode))
-                        ck_orphan (xf_g32 (b + k), inode);
                 if (xf_is_zero (b, x->bs - 8))
                     continue;
-                memset (b, 0, x->bs - 8);
+                for (uint32_t k = 0; k + 8 < x->bs; k += 4)
+                {
+                    if (xf_g32 (b + k) && ck_orphan_good (xf_g32 (b + k), inode))
+                    {
+                        if (ck_orphan_stays (xf_g32 (b + k), inode))
+                        {
+                            kept++;
+                            continue;
+                        }
+                        ck_orphan (xf_g32 (b + k), inode);
+                    }
+                    xf_p32 (b + k, 0);
+                }
                 if (x->ro_compat & FR_CSUM)
                     xf_p32 (b + x->bs - 4, ck_orphan_sum (own, at, b));
                 xw_block (&ck_w, at, b);
             }
-        x->ro_compat &= ~(uint32_t) FR_ORPHANS;
+        if (kept == 0)
+            x->ro_compat &= ~(uint32_t) FR_ORPHANS;
         xf_p32 (x->sb + SB_RO_COMPAT, x->ro_compat);
         ck_wrote = 1;
         free (own);
@@ -4555,7 +4688,6 @@ ck_pass_5 (void)
 
 /* ---- quota files ---- */
 
-struct ck_quota { struct xf *x; const unsigned char *inode; struct xq_old old; uint64_t blocks; int broken; };
 
 static int
 ck_quota_block (const struct ck_quota *q, uint32_t n, unsigned char *to)
@@ -5751,7 +5883,7 @@ ck_main (int argc, char **argv)
     }
     if (!ck_preen && !ck_no && !ck_yes && (!isatty (0) || !isatty (1)))
     {
-        fprintf (stderr, "%s: need terminal for interactive repairs\n", ck_program);
+        fputs ("e2fsck: need terminal for interactive repairs\n", stderr);
         ck_exit (8);
     }
     ck_device = blkid_get_devname (NULL, g.operands[0], NULL);
@@ -5954,6 +6086,13 @@ ck_main (int argc, char **argv)
             if (most > 0 && most - mounts <= 5)
                 most - mounts == 1 ? printf (" (check after next mount)") : printf (" (check in %d mounts)", most - mounts);
             putchar ('\n');
+            if (!ck_no && (sum != xw_free_blocks (x) || inodes != xf_g32 (x->sb + SB_FREE_INODES)))
+            {   /* the kernel brings the totals up to date only when it is done with a filesystem */
+                xw_set_free_blocks (x, sum);
+                xf_p32 (x->sb + SB_FREE_INODES, inodes);
+                if (xw_write_supers (&ck_w))
+                    ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+            }
             ck_early_end ();
         }
         printf ("%s%s, check forced.\n", ck_device, why);
