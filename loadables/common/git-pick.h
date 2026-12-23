@@ -582,33 +582,6 @@ git_pick_advice (git_context *ctx, const struct git_pick *pick)
            stderr);
 }
 
-/* Say what the merge did with each path that was not simply taken. Returns
-   how many are in conflict. */
-static int
-git_pick_report (const bgit_merge_path *paths, size_t n, const char *their_label)
-{
-    int conflicts = 0;
-    for (size_t i = 0; i < n; i++) {
-        const bgit_merge_path *path = &paths[i];
-        const char *us = path->deleted_in_ours ? "HEAD" : their_label;
-        const char *them = path->deleted_in_ours ? their_label : "HEAD";
-        if (path->kind == BGIT_MERGE_AUTO || path->kind == BGIT_MERGE_CONTENT ||
-            path->kind == BGIT_MERGE_ADD_ADD)
-            printf ("Auto-merging %s\n", path->path);
-        if (path->kind == BGIT_MERGE_CONTENT)
-            printf ("CONFLICT (content): Merge conflict in %s\n", path->path);
-        else if (path->kind == BGIT_MERGE_ADD_ADD)
-            printf ("CONFLICT (add/add): Merge conflict in %s\n", path->path);
-        else if (path->kind == BGIT_MERGE_MODIFY_DELETE)
-            printf ("CONFLICT (modify/delete): %s deleted in %s and modified in %s.  "
-                    "Version %s of %s left in tree.\n", path->path, us, them, them,
-                    path->path);
-        else continue;
-        conflicts++;
-    }
-    return conflicts;
-}
-
 /* Take one commit over: 0, 1 when it stopped for somebody to look at it,
    or the status of a failure. */
 static int
@@ -640,7 +613,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         (!state.have_head && git_empty_tree (ctx, state.head_tree) < 0))
         goto done;
     if (pick->no_commit) memcpy (state.head_tree, staged, 41);
-    else if (strcmp (staged, state.head_tree)) {
+    else if (strcmp (staged, state.head_tree) || git_index_marked (&state)) {
         git_pick_error ("your local changes would be overwritten by %s.", verb);
         fputs ("hint: commit your changes or stash them to proceed.\n", stderr);
         status = git_pick_failed (pick);
@@ -692,7 +665,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         status = git_pick_failed (pick);
         goto done;
     }
-    int conflicts = git_pick_report (paths, n_paths, label);
+    int conflicts = git_merge_report (stdout, paths, n_paths);
     if (git_merge_apply (ctx, &state, paths, n_paths) < 0) goto done;
 
     /* The message the commit will carry, whichever way this went. */
@@ -871,7 +844,7 @@ git_pick_continue (git_context *ctx, struct git_pick *pick)
         struct git_state state;
         char staged[41];
         if (git_state_load (ctx, &state) < 0) { free (ids); return GIT_EXIT_FATAL; }
-        int dirty = git_index_unmerged (&state) ||
+        int dirty = git_index_unmerged (&state) || git_index_marked (&state) ||
                     bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state.index,
                                      state.n_index, staged) < 0 ||
                     (state.have_head && strcmp (staged, state.head_tree));

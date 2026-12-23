@@ -7836,6 +7836,18 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
                              strerror (problem))
                 : git_fatal ("could not read '%s': %s", from, strerror (problem)));
         }
+        /* A squash that conflicted left its commits in one file and the
+           conflicts in the other. */
+        char squashed[4200];
+        unsigned char *before = NULL;
+        size_t n_before = 0;
+        if (ready && from == ready && !strcmp (source_kind, "merge") &&
+            (size_t) snprintf (squashed, sizeof squashed, "%s/SQUASH_MSG",
+                               ctx->repo.git_dir) < sizeof squashed &&
+            access (squashed, R_OK) == 0 &&
+            bgit_slurp_file (squashed, &before, &n_before) == 0)
+            fwrite (before, 1, n_before, made);
+        free (before);
         fwrite (data, 1, size, made);
         free (data);
     }
@@ -11272,13 +11284,16 @@ git_want_clean (git_context *ctx, struct git_state *state, const char *verb)
 
 /* The paths staged since HEAD, a space between them, or NULL. */
 static char *
-git_staged_names (git_context *ctx, struct git_state *state)
+git_staged_names (git_context *ctx, struct git_state *state, int *staged)
 {
     bgit_diff_entry *entries = NULL;
     size_t n = 0, size = 1;
+    /* What cannot be read may well be staged. */
+    *staged = 1;
     if (bgit_diff_tree_index (&ctx->odb, state->have_head ? state->head_tree : NULL,
-                              state->index, state->n_index, &entries, &n) < 0 || !n)
+                              state->index, state->n_index, &entries, &n) < 0)
         return NULL;
+    if (!n) { *staged = 0; return NULL; }
     for (size_t i = 0; i < n; i++) size += strlen (entries[i].path) + 1;
     char *names = xmalloc (size), *at = names;
     for (size_t i = 0; i < n; i++)
@@ -11366,6 +11381,8 @@ git_lost_first (struct bgit_lost *lost)
 }
 
 static void git_forget_operation (git_context *ctx);
+static const char *git_index_marked (const struct git_state *state);
+static int git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths);
 
 /* What `git reset --merge` does: take TREE where the index or a conflict has
    something else, and leave changes that are not staged alone. */
@@ -13882,16 +13899,18 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
             git_state_release (&state);
             return git_fatal ("failed to clean index");
         }
-        char *names = git_staged_names (ctx, &state);
+        int staged = 0;
+        char *names = git_staged_names (ctx, &state, &staged);
         git_state_release (&state);
-        if (names) {
+        if (staged) {
             /* Giving up is to leave all of it as it is. */
             char held[64], path[4096];
             git_am_state_path (ctx, "abort-safety", path, sizeof path);
             unlink (path);
             snprintf (held, sizeof held, "%ld\n", first);
             git_am_state_write (ctx, "next", held);
-            return git_fatal ("Dirty index: cannot apply patches (dirty: %s)", names);
+            return git_fatal ("Dirty index: cannot apply patches (dirty: %s)",
+                              names ? names : "unreadable");
         }
     }
     for (long number = first; number <= last; number++) {
@@ -19375,9 +19394,9 @@ git_merge_label (git_context *ctx, const char *name,
         snprintf (subject, subject_size, "Merge branch '%s'", symref + 11);
     } else if (symref && !strpbrk (name, "^~") &&
                !strncmp (symref, "refs/remotes/", 13)) {
-        snprintf (label, label_size, "%s", symref + 13);
-        snprintf (subject, subject_size, "Merge remote-tracking branch '%s'",
-                  symref + 13);
+        const char *shown = strncmp (name, "refs/", 5) ? symref + 13 : name;
+        snprintf (label, label_size, "%s", shown);
+        snprintf (subject, subject_size, "Merge remote-tracking branch '%s'", shown);
     } else {
         snprintf (label, label_size, "%s", name);
         snprintf (subject, subject_size, "Merge commit '%s'", name);
@@ -19403,7 +19422,14 @@ git_merge_path_cmp (const void *a, const void *b)
 static int
 git_merge_stands (const bgit_merge_path *path)
 {
-    return path->mode || (path->kind != BGIT_MERGE_CLEAN && path->kind != BGIT_MERGE_AUTO);
+    return path->mode != 0;
+}
+
+/* Whether there is a file of ours that is to go. */
+static int
+git_merge_goes (const bgit_merge_path *path)
+{
+    return path->our_mode && !path->mode && !path->absent && path->kind == BGIT_MERGE_CLEAN;
 }
 
 static int
@@ -19415,7 +19441,7 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     size_t n_changes = 0;
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
-        if (path->kind == BGIT_MERGE_CLEAN && path->mode == path->our_mode &&
+        if (!path->absent && !path->text && path->mode == path->our_mode &&
             !strcmp (path->sha, path->our_sha))
             continue;
         changes[n_changes].path = path->path;
@@ -19460,16 +19486,16 @@ git_merge_apply (git_context *ctx, struct git_state *state,
     size_t n_entries = 0, capacity = 0;
     /* What goes, goes first: a directory may be about to take its place. */
     for (size_t i = 0; i < n; i++)
-        if (paths[i].our_mode && !git_merge_stands (&paths[i]))
+        if (git_merge_goes (&paths[i]))
             git_stash_sweep (ctx, paths[i].path);
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
         char full[4096];
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path->path);
 
-        if (!git_merge_stands (path)) continue;
+        if (!git_merge_stands (path) && path->kind == BGIT_MERGE_CLEAN) continue;
         struct stat there;
-        if (!path->our_mode && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
+        if (git_merge_stands (path) && (!path->our_mode || path->absent) && lstat (full, &there) == 0 && S_ISDIR (there.st_mode))
             bgit_checkout_clear_dir (full);
         int written = 0;
         if (path->text) {
@@ -19480,7 +19506,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 return -1;
             }
         } else if (path->mode &&
-                   (path->mode != path->our_mode ||
+                   (path->absent || path->mode != path->our_mode ||
                     strcmp (path->sha, path->our_sha))) {
             if (bgit_checkout_file (&ctx->odb, full, path->sha, path->mode) < 0) {
                 bgit_index_free_entries (entries, n_entries);
@@ -19562,6 +19588,17 @@ git_merge_apply (git_context *ctx, struct git_state *state,
             n_entries++;
         }
     }
+    /* A path only marked for adding is no part of any side, and stays. */
+    for (size_t i = 0; i < state->n_index; i++) {
+        bgit_index_entry marked = state->index[i];
+        if (!(marked.flags2 & 0x2000) || git_index_lookup (entries, n_entries, marked.path))
+            continue;
+        if (!(marked.path = strdup (marked.path)) ||
+            git_index_put (&entries, &n_entries, &capacity, &marked) < 0) {
+            bgit_index_free_entries (entries, n_entries);
+            return -1;
+        }
+    }
     int rc = git_index_store (ctx, entries, n_entries);
     bgit_index_free_entries (state->index, state->n_index);
     state->index = entries;
@@ -19587,363 +19624,12 @@ git_merge_summary (git_context *ctx, const char *old_tree, const char *new_tree)
     return rc;
 }
 
-static int
-git_cmd_merge (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git merge [-m <message>] [--no-ff] [--ff-only] "
-                        "[--no-commit] [-e | --no-edit] [-q] <commit> "
-                        "| --abort";
-    const char *message = NULL, *name = NULL;
-    int no_ff = 0, ff_only = 0, no_commit = 0, abort_merge = 0, quiet = 0;
-    int edit = 0;
+static int git_base_tree (git_context *ctx, char (*bases)[41], size_t n_bases,
+                          char out_tree[41]);
+static int git_index_unmerged (const struct git_state *state);
+static void git_unmerged_error (const char *doing);
 
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-m") && p->next) { message = p->next->word->word; p = p->next; }
-        else if (!strcmp (w, "--no-ff")) no_ff = 1;
-        else if (!strcmp (w, "--ff")) no_ff = 0;
-        else if (!strcmp (w, "--ff-only")) ff_only = 1;
-        else if (!strcmp (w, "--no-commit")) no_commit = 1;
-        else if (!strcmp (w, "--abort")) abort_merge = 1;
-        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
-        /* A merge that settles is committed without asking, as git's is
-           when it is not asked; -e says to write the message after all. */
-        else if (!strcmp (w, "--no-edit")) edit = 0;
-        else if (!strcmp (w, "-e") || !strcmp (w, "--edit")) edit = 1;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!name) name = w;
-        else return git_fatal ("this build's git merge takes one commit");
-    }
-    if (!abort_merge && !name) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    if (!ctx->repo.work_tree)
-        return git_fatal ("this operation must be run in a work tree");
-
-    char merge_head_path[4096];
-    if (git_state_file (ctx, "MERGE_HEAD", merge_head_path,
-                        sizeof merge_head_path) < 0)
-        return GIT_EXIT_FATAL;
-    struct stat merging;
-    int in_merge = lstat (merge_head_path, &merging) == 0;
-
-    struct git_state state;
-    if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    int status = 0;
-
-    if (abort_merge) {
-        if (!in_merge) {
-            git_state_release (&state);
-            return git_fatal ("There is no merge to abort (MERGE_HEAD missing).");
-        }
-        /* Put the working tree and index back to HEAD. */
-        if (git_reset_merge (ctx, &state, state.head_tree) != 0) {
-            git_state_release (&state);
-            return git_fatal ("Could not reset index file to revision 'HEAD'.");
-        }
-        /* git aborts a merge by a reset to HEAD that keeps what was not part
-           of it, and the reflog says so. */
-        if (!status)
-            bgit_reflog_append (&ctx->repo, "HEAD", state.head, state.head,
-                                "reset: moving to HEAD");
-        git_forget_operation (ctx);
-        git_state_release (&state);
-        return status;
-    }
-    if (in_merge) {
-        git_state_release (&state);
-        return git_fatal ("You have not concluded your merge (MERGE_HEAD exists).");
-    }
-    if (!state.have_head) {
-        git_state_release (&state);
-        return git_fatal ("Non-fast-forward commit does not make sense into an "
-                          "empty head");
-    }
-    for (size_t i = 0; i < state.n_index; i++)
-        if ((state.index[i].flags >> 12) & 3) {
-            git_state_release (&state);
-            return git_fatal ("You have not concluded your merge (MERGE_HEAD "
-                              "exists).");
-        }
-
-    char their_id[41], their_commit[41];
-    if (git_resolve (ctx, name, their_id, NULL) < 0 ||
-        bgit_peel_to_type (&ctx->odb, their_id, BGIT_COMMIT, their_commit) < 0) {
-        git_state_release (&state);
-        return git_fatal ("%s - not something we can merge", name);
-    }
-    char label[256], subject[1024];
-    git_merge_label (ctx, name, label, sizeof label,
-                     subject, sizeof subject, state.branch);
-    if (message) snprintf (subject, sizeof subject, "%s", message);
-
-    char (*bases)[41] = NULL;
-    size_t n_bases = 0;
-    const char *twos[1] = { their_commit };
-    if (bgit_merge_bases_many (&ctx->odb, state.head, twos, 1, &bases,
-                               &n_bases) < 0) {
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    if (!n_bases) {
-        free (bases);
-        git_state_release (&state);
-        return git_fatal ("refusing to merge unrelated histories");
-    }
-    /* Two branches that have merged each other have more than one base,
-       and neither on its own is what the merge should be held against. */
-    char made_up_base[41] = "";
-    if (n_bases > 1 && git_base_tree (ctx, bases, n_bases, made_up_base) < 0) {
-        free (bases);
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    char base[41];
-    memcpy (base, bases[0], 41);
-    free (bases);
-
-    if (!strcmp (base, their_commit)) {
-        git_state_release (&state);
-        if (!quiet) printf ("Already up to date.\n");
-        return 0;
-    }
-    int fast_forward = !strcmp (base, state.head);
-    if (ff_only && !fast_forward) {
-        git_state_release (&state);
-        return git_fatal ("Not possible to fast-forward, aborting.");
-    }
-
-    char their_tree[41];
-    if (bgit_commit_tree (&ctx->odb, their_commit, their_tree) < 0) {
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-
-    if (fast_forward && !no_ff) {
-        char old_short[41], new_short[41];
-        git_abbrev (ctx, state.head, 7, old_short, sizeof old_short);
-        git_abbrev (ctx, their_commit, 7, new_short, sizeof new_short);
-        if (!quiet) printf ("Updating %s..%s\n", old_short, new_short);
-        git_orig_head (ctx, state.head);
-        int rc = git_move_to (ctx, &state, their_tree, "merge");
-        if (rc > 0) {
-            git_state_release (&state);
-            return 1;
-        }
-        if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0) {
-            git_state_release (&state);
-            return GIT_EXIT_FATAL;
-        }
-        char reflog[1200];
-        snprintf (reflog, sizeof reflog, "merge %s: Fast-forward", label);
-        const char *ref = state.branch ? state.branch : "HEAD";
-        if (bgit_ref_update (&ctx->repo, ref, their_commit, state.head, reflog) < 0)
-            status = GIT_EXIT_FATAL;
-        if (!status && state.branch)
-            bgit_reflog_append (&ctx->repo, "HEAD", state.head, their_commit, reflog);
-        if (!status && !quiet) {
-            printf ("Fast-forward\n");
-            git_merge_summary (ctx, state.head_tree, their_tree);
-        }
-        git_state_release (&state);
-        return status;
-    }
-
-    char base_tree[41];
-    if (*made_up_base) memcpy (base_tree, made_up_base, 41);
-    else if (bgit_commit_tree (&ctx->odb, base, base_tree) < 0) {
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-
-    bgit_merge_path *paths = NULL;
-    size_t n_paths = 0;
-    git_orig_head (ctx, state.head);
-    /* What is staged is no part of either side, and a merge commit made from
-       the index would have it. */
-    char *staged_names = git_staged_names (ctx, &state);
-    if (staged_names) {
-        fflush (stdout);
-        fprintf (stderr, "error: Your local changes to the following files would "
-                         "be overwritten by merge:\n  %s\n"
-                         "Merge with strategy ort failed.\n", staged_names);
-        free (staged_names);
-        git_state_release (&state);
-        return 2;
-    }
-    if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0], base_tree,
-                          state.head_tree, their_tree, "HEAD", label,
-                          &paths, &n_paths) < 0) {
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    if (git_merge_safe (ctx, &state, paths, n_paths) < 0) {
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        fprintf (stderr, "Merge with strategy ort failed.\n");
-        return 2;
-    }
-
-    int conflicts = 0;
-    for (size_t i = 0; i < n_paths; i++) {
-        const bgit_merge_path *path = &paths[i];
-        if (path->kind == BGIT_MERGE_AUTO || path->kind == BGIT_MERGE_CONTENT ||
-            path->kind == BGIT_MERGE_ADD_ADD)
-            printf ("Auto-merging %s\n", path->path);
-        switch (path->kind) {
-        case BGIT_MERGE_CONTENT:
-            conflicts++;
-            printf ("CONFLICT (content): Merge conflict in %s\n", path->path);
-            break;
-        case BGIT_MERGE_ADD_ADD:
-            conflicts++;
-            printf ("CONFLICT (add/add): Merge conflict in %s\n", path->path);
-            break;
-        case BGIT_MERGE_MODIFY_DELETE:
-            conflicts++;
-            printf ("CONFLICT (modify/delete): %s deleted in %s and modified in "
-                    "%s.  Version %s of %s left in tree.\n", path->path,
-                    path->deleted_in_ours ? "HEAD" : label,
-                    path->deleted_in_ours ? label : "HEAD",
-                    path->deleted_in_ours ? label : "HEAD", path->path);
-            break;
-        default:
-            break;
-        }
-    }
-
-    if (git_merge_apply (ctx, &state, paths, n_paths) < 0) {
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-
-    if (conflicts) {
-        char content[8192];
-        snprintf (content, sizeof content, "%s\n", their_commit);
-        git_write_state_file (ctx, "MERGE_HEAD", content);
-        git_write_state_file (ctx, "MERGE_MODE", no_ff ? "no-ff" : "");
-        size_t at = (size_t) snprintf (content, sizeof content,
-                                       "%s\n\n# Conflicts:\n", subject);
-        for (size_t i = 0; i < n_paths && at < sizeof content; i++)
-            if (paths[i].kind != BGIT_MERGE_CLEAN && paths[i].kind != BGIT_MERGE_AUTO)
-                at += (size_t) snprintf (content + at, sizeof content - at,
-                                         "#\t%s\n", paths[i].path);
-        git_write_state_file (ctx, "MERGE_MSG", content);
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        printf ("Automatic merge failed; fix conflicts and then commit the "
-                "result.\n");
-        return 1;
-    }
-
-    char tree[41];
-    if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state.index,
-                         state.n_index, tree) < 0) {
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    if (no_commit) {
-        char content[128];
-        snprintf (content, sizeof content, "%s\n", their_commit);
-        git_write_state_file (ctx, "MERGE_HEAD", content);
-        git_write_state_file (ctx, "MERGE_MODE", no_ff ? "no-ff" : "");
-        snprintf (content, sizeof content, "%s\n", subject);
-        git_write_state_file (ctx, "MERGE_MSG", content);
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        printf ("Automatic merge went well; stopped before committing as "
-                "requested\n");
-        return 0;
-    }
-
-    char author[1024], committer[1024];
-    {
-        int trouble = git_identities (ctx, author, sizeof author, committer,
-                                      sizeof committer);
-        if (trouble) {
-            bgit_merge_paths_free (paths, n_paths);
-            git_state_release (&state);
-            return trouble;
-        }
-    }
-    /* With -e the message is written in the editor over what the merge
-       would have said by itself. */
-    char written[8192];
-    if (edit) {
-        char editmsg[4096];
-        snprintf (editmsg, sizeof editmsg, "%s/MERGE_MSG", ctx->repo.git_dir);
-        FILE *out = fopen (editmsg, "w");
-        if (!out) {
-            bgit_merge_paths_free (paths, n_paths);
-            git_state_release (&state);
-            return git_fatal ("could not write '%s'", editmsg);
-        }
-        fprintf (out, "%s\n", subject);
-        git_commit_template (ctx, out, &state, author, committer, 0, 0);
-        fclose (out);
-        if (git_edit_file (ctx, editmsg, 0) < 0) {
-            bgit_merge_paths_free (paths, n_paths);
-            git_state_release (&state);
-            return GIT_EXIT_FATAL;
-        }
-        size_t len = 0;
-        char *edited = git_message_body (editmsg, &len);
-        if (!edited || !len) {
-            free (edited);
-            bgit_merge_paths_free (paths, n_paths);
-            git_state_release (&state);
-            fflush (stdout);
-            fprintf (stderr, "Aborting commit due to empty commit message.\n");
-            return 1;
-        }
-        snprintf (written, sizeof written, "%s", edited);
-        free (edited);
-        size_t at = strlen (written);
-        while (at && written[at - 1] == '\n') written[--at] = '\0';
-        snprintf (subject, sizeof subject, "%s", written);
-    }
-    char *body = NULL;
-    size_t body_len = 0;
-    FILE *builder = open_memstream (&body, &body_len);
-    if (!builder) {
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    fprintf (builder, "tree %s\n", tree);
-    fprintf (builder, "parent %s\n", state.head);
-    fprintf (builder, "parent %s\n", their_commit);
-    fprintf (builder, "author %s\n", author);
-    fprintf (builder, "committer %s\n", committer);
-    fprintf (builder, "\n%s\n", subject);
-    fclose (builder);
-
-    char commit[41];
-    int rc = bgit_write_object (ctx->odb.object_dirs[0], "commit",
-                                (const unsigned char *) body, body_len, 1, commit);
-    free (body);
-    if (rc < 0) {
-        bgit_merge_paths_free (paths, n_paths);
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    char reflog[1200];
-    snprintf (reflog, sizeof reflog, "merge %s: Merge made by the 'ort' strategy.",
-              label);
-    const char *ref = state.branch ? state.branch : "HEAD";
-    if (bgit_ref_update (&ctx->repo, ref, commit, state.head, reflog) < 0)
-        status = GIT_EXIT_FATAL;
-    if (!status && state.branch)
-        bgit_reflog_append (&ctx->repo, "HEAD", state.head, commit, reflog);
-    if (!status && !quiet) {
-        printf ("Merge made by the 'ort' strategy.\n");
-        git_merge_summary (ctx, state.head_tree, tree);
-    }
-    bgit_merge_paths_free (paths, n_paths);
-    git_state_release (&state);
-    return status;
-}
+#include "git-merge.h"
 
 /* ---- packs -------------------------------------------------------------- */
 
@@ -25752,9 +25438,6 @@ git_rebase_label_read (git_context *ctx, const char *name, char out[41])
     return bgit_ref_read (&ctx->repo, ref, out) == 0 ? 0 : -1;
 }
 
-static int git_merge_report (FILE *out, const bgit_merge_path *paths,
-                             size_t n_paths, const char *label);
-
 static void
 git_rebase_labels_clear (git_context *ctx)
 {
@@ -25904,7 +25587,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         bgit_merge_paths_free (paths, n_paths);
         return -1;
     }
-    int conflicts = git_merge_report (saying, paths, n_paths, shown_label);
+    int conflicts = git_merge_report (saying, paths, n_paths);
     fclose (saying);
     if (conflicts) fputs (said, stdout);
     free (said);
@@ -26863,35 +26546,30 @@ fail:
     return -1;
 }
 
+/* A path that is marked for adding (git add -N), or NULL. */
+static const char *
+git_index_marked (const struct git_state *state)
+{
+    for (size_t i = 0; i < state->n_index; i++)
+        if (state->index[i].flags2 & 0x2000) return state->index[i].path;
+    return NULL;
+}
+
 /* What a merge has to say for itself, and how much of it did not settle.
    A rebase holds this back unless something did not settle — git buffers
    the same words and throws them away when the merge came out clean. */
 static int
-git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths,
-                  const char *label)
+git_merge_report (FILE *out, const bgit_merge_path *paths, size_t n_paths)
 {
     int conflicts = 0;
     for (size_t i = 0; i < n_paths; i++) {
         const bgit_merge_path *path = &paths[i];
-        if (path->kind == BGIT_MERGE_AUTO || path->kind == BGIT_MERGE_CONTENT ||
-            path->kind == BGIT_MERGE_ADD_ADD)
-            fprintf (out, "Auto-merging %s\n", path->path);
-        if (path->kind == BGIT_MERGE_CONTENT) {
-            conflicts++;
-            fprintf (out, "CONFLICT (content): Merge conflict in %s\n",
-                     path->path);
-        } else if (path->kind == BGIT_MERGE_ADD_ADD) {
-            conflicts++;
-            fprintf (out, "CONFLICT (add/add): Merge conflict in %s\n",
-                     path->path);
-        } else if (path->kind == BGIT_MERGE_MODIFY_DELETE) {
-            conflicts++;
-            fprintf (out, "CONFLICT (modify/delete): %s deleted in %s and "
-                          "modified in %s.  Version %s of %s left in tree.\n",
-                     path->path, path->deleted_in_ours ? "HEAD" : label,
-                     path->deleted_in_ours ? label : "HEAD",
-                     path->deleted_in_ours ? label : "HEAD", path->path);
+        if (path->warning) {
+            fflush (stdout);
+            fputs (path->warning, stderr);
         }
+        if (path->note) fputs (path->note, out);
+        conflicts += path->kind != BGIT_MERGE_CLEAN && path->kind != BGIT_MERGE_AUTO;
     }
     return conflicts;
 }
@@ -26941,7 +26619,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         git_commit_release (&picked);
         return -1;
     }
-    int conflicts = git_merge_report (saying, paths, n_paths, label);
+    int conflicts = git_merge_report (saying, paths, n_paths);
     fclose (saying);
     if (conflicts) fputs (said, stdout);
     free (said);
@@ -26949,6 +26627,18 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         bgit_merge_paths_free (paths, n_paths);
         git_commit_release (&picked);
         return -1;
+    }
+    if (conflicts && !silent) {
+        /* Ready for a commit made by hand. */
+        struct git_text text = { NULL, 0, 0 };
+        git_text_put (&text, picked.message);
+        if (text.n && text.s[text.n - 1] != '\n') git_text_put (&text, "\n");
+        git_text_put (&text, "\n# Conflicts:\n");
+        for (size_t i = 0; i < n_paths; i++)
+            if (paths[i].kind != BGIT_MERGE_CLEAN && paths[i].kind != BGIT_MERGE_AUTO)
+                git_text_printf (&text, "#\t%s\n", paths[i].path);
+        git_write_state_file (ctx, "MERGE_MSG", text.s);
+        free (text.s);
     }
     bgit_merge_paths_free (paths, n_paths);
     if (conflicts) {
@@ -27548,7 +27238,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             bgit_is_ancestor (&ctx->odb, onto, state.head) > 0) {
             const char *shown = head_name;
             if (!strncmp (shown, "refs/heads/", 11)) shown += 11;
-            printf ("Current branch %s is up to date.\n", shown);
+            if (!quiet) printf ("Current branch %s is up to date.\n", shown);
             git_state_release (&state);
             return 0;
         }
@@ -27705,6 +27395,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         }
         memcpy (state.head, start_at, 41);
         memcpy (state.head_tree, tree, 41);
+        git_forget_operation (ctx);
 
         char path[4096];
         if (git_rebase_path (ctx, "", path, sizeof path) < 0 ||
@@ -27739,6 +27430,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
     snprintf (action, sizeof action, "rebase (%s)",
               continue_it ? "continue" : "start");
 
+    git_remove_state_file (ctx, "MERGE_MSG");
     for (int i = leading; i < n_todo; i++) {
         char id[41], command[32], name[64];
         const char *rest = "";
@@ -28706,28 +28398,7 @@ git_cmd_stash (git_context *ctx, WORD_LIST *args)
        carry untracked files, and git puts those back and says where it
        stands either way. */
     int refused = git_merge_safe (ctx, &state, paths, n_paths) < 0;
-    int conflicts = 0;
-    for (size_t i = 0; !refused && i < n_paths; i++) {
-        const bgit_merge_path *path = &paths[i];
-        if (path->kind == BGIT_MERGE_AUTO || path->kind == BGIT_MERGE_CONTENT ||
-            path->kind == BGIT_MERGE_ADD_ADD)
-            printf ("Auto-merging %s\n", path->path);
-        if (path->kind == BGIT_MERGE_CONTENT) {
-            conflicts++;
-            printf ("CONFLICT (content): Merge conflict in %s\n", path->path);
-        } else if (path->kind == BGIT_MERGE_ADD_ADD) {
-            conflicts++;
-            printf ("CONFLICT (add/add): Merge conflict in %s\n", path->path);
-        } else if (path->kind == BGIT_MERGE_MODIFY_DELETE) {
-            conflicts++;
-            printf ("CONFLICT (modify/delete): %s deleted in %s and modified "
-                    "in %s.  Version %s of %s left in tree.\n", path->path,
-                    path->deleted_in_ours ? "Updated upstream" : "Stashed changes",
-                    path->deleted_in_ours ? "Stashed changes" : "Updated upstream",
-                    path->deleted_in_ours ? "Stashed changes" : "Updated upstream",
-                    path->path);
-        }
-    }
+    int conflicts = refused ? 0 : git_merge_report (stdout, paths, n_paths);
     if (!refused && git_merge_apply (ctx, &state, paths, n_paths) < 0) {
         bgit_merge_paths_free (paths, n_paths);
         git_commit_release (&stash);

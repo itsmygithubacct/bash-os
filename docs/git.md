@@ -125,8 +125,12 @@ git clean        [-d] [-f] [-n] [-q] [-x | -X] [--] [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | (--independent | --octopus) <commit>...
 git merge-file   [-p] [-L <label>]... <current> <base> <other>
-git merge        [-m <message>] [--no-ff] [--ff-only] [--no-commit]
-                 [-e | --no-edit] [-q] <commit> | --abort
+git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
+                 [--no-ff | --ff-only] [-e | --no-edit] [-s <strategy>]
+                 [-X (ours | theirs)] [--allow-unrelated-histories]
+                 [--signoff] [-q] [-m <message>] [-F <file>]
+                 [--into-name <branch>] [<commit>]
+                 | --abort | --continue | --quit
 git check-attr   [--cached] [--source=<tree-ish>] [-a | --all | <attr>...]
                  [--] <path>... | --stdin [-z]
 git cherry       [-v] [--abbrev[=<n>]] [<upstream> [<head> [<limit>]]]
@@ -917,6 +921,15 @@ conflict markers in the working tree, the three sides in the index as
 stages 1, 2 and 3, and `MERGE_HEAD` behind; `git status` then reports the
 unmerged paths, `git add` settles one, `git commit` concludes the merge
 with two parents, and `git merge --abort` puts everything back.
+
+A file that one side renamed keeps what the other side did to it, and a file
+added to a directory that the other side moved is put in the new place as a
+conflict for the user to look at. A file on one side and a directory, or a
+link, of the same name on the other are parted: the file is left beside it as
+`NAME~HEAD` or `NAME~BRANCH`. The same goes for `cherry-pick`, `revert`,
+`rebase` and `stash pop`. `ort` (or `recursive`) and `ours` are the
+strategies there are; merging several commits at once is refused, as are
+`--autostash` and signing.
 
 `git cherry-pick` and `git revert` are the same operation with the sides
 swapped: both take what one commit changed against its parent and merge it

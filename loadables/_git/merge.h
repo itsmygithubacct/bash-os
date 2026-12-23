@@ -73,6 +73,7 @@ enum bgit_merge_kind {
     BGIT_MERGE_CONTENT,        /* the lines could not be settled */
     BGIT_MERGE_ADD_ADD,        /* both sides added it, differently */
     BGIT_MERGE_MODIFY_DELETE,  /* one side deleted what the other changed */
+    BGIT_MERGE_OTHER,          /* a conflict of names; the note says which */
 };
 
 typedef struct {
@@ -85,6 +86,11 @@ typedef struct {
     uint32_t base_mode, our_mode, their_mode;
     char base_sha[41], our_sha[41], their_sha[41];
     int deleted_in_ours;       /* for modify/delete, which side let it go */
+    int absent;                /* our side is known here, but not by this name:
+                                  there is no file of it to replace or remove */
+    int lines;                 /* the two sides' lines were merged */
+    char *note;                /* what git says about it, whole lines, or NULL */
+    char *warning;             /* and what it says on standard error */
 } bgit_merge_path;
 
 /* Merge two trees over their base. Blobs that merge cleanly are written to

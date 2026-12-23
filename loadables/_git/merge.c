@@ -10,10 +10,13 @@
 #  include <unistd.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "diff.h"
+#include "rename.h"
 #include "loadables.h"
 
 #include "index.h"
@@ -779,16 +782,25 @@ bgit_merge_paths_free (bgit_merge_path *paths, size_t n)
     for (size_t i = 0; i < n; i++) {
         free (paths[i].path);
         free (paths[i].text);
+        free (paths[i].note);
+        free (paths[i].warning);
     }
     free (paths);
 }
 
-/* The entry for PATH in a tree that was read into index entries. */
+/* The entry for PATH in a tree that was read into index entries, which are
+   in the order of their paths. */
 static const bgit_index_entry *
 bgit_entry_for_path (const bgit_index_entry *entries, size_t n, const char *path)
 {
-    for (size_t i = 0; i < n; i++)
-        if (!strcmp (entries[i].path, path)) return &entries[i];
+    size_t low = 0, high = n;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        int order = strcmp (entries[middle].path, path);
+        if (!order) return &entries[middle];
+        if (order < 0) low = middle + 1;
+        else high = middle;
+    }
     return NULL;
 }
 
@@ -830,131 +842,735 @@ bgit_blob_text (bgit_odb *odb, const bgit_index_entry *entry, char **text,
     return 0;
 }
 
+/* ---- names -------------------------------------------------------------- */
+
+/* One path of the merge on its way to being settled: the file each side has
+   for it, and the name that side knows it by. */
+struct bgit_item {
+    const char *path;
+    const bgit_index_entry *base, *ours, *theirs;
+    const char *our_name, *their_name;
+    int absent;                 /* ours has it, by another name */
+    int drop;                   /* ours has it here, and it is to go */
+    char *note;
+    enum { BGIT_ITEM_MERGE, BGIT_ITEM_STAGES, BGIT_ITEM_DELETED } how;
+    char sha[41];               /* BGIT_ITEM_STAGES: what to leave there */
+    uint32_t mode;
+    char *text;
+    size_t len;
+};
+
+struct bgit_merge_ctx {
+    bgit_odb *odb;
+    const char *objects_dir, *our_label, *their_label;
+    bgit_index_entry *base, *ours, *theirs;
+    size_t n_base, n_ours, n_theirs;
+    struct bgit_item *items;    /* by path; made with room to spare */
+    size_t n_items;
+    char **made;                /* names and entries made on the way */
+    size_t n_made;
+    bgit_merge_path *paths;
+    size_t n_paths;
+};
+
+/* What one side renamed: FROM of the base is TO there. */
+struct bgit_moves {
+    bgit_diff_entry *entries;
+    size_t n;
+};
+
+static char *
+bgit_text_of (const char *format, ...)
+{
+    char *text = NULL;
+    va_list args;
+    va_start (args, format);
+    if (vasprintf (&text, format, args) < 0) text = NULL;
+    va_end (args);
+    return text;
+}
+
+/* Join MORE to *TEXT, taking MORE over. */
+static int
+bgit_note_add (char **text, char *more)
+{
+    if (!more) return -1;
+    if (!*text) { *text = more; return 0; }
+    char *whole = bgit_text_of ("%s%s", *text, more);
+    free (more);
+    if (!whole) return -1;
+    free (*text);
+    *text = whole;
+    return 0;
+}
+
+static struct bgit_item *
+bgit_item_at (struct bgit_merge_ctx *merge, const char *path)
+{
+    size_t low = 0, high = merge->n_items;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        int order = strcmp (merge->items[middle].path, path);
+        if (!order) return &merge->items[middle];
+        if (order < 0) low = middle + 1;
+        else high = middle;
+    }
+    return NULL;
+}
+
+/* The renames of one side against the base. They only matter where the other
+   side changed or deleted a file that is gone here, or added one, so nothing
+   is compared otherwise. */
+static int
+bgit_moves_find (struct bgit_merge_ctx *merge, const bgit_index_entry *side,
+                 size_t n_side, const bgit_index_entry *other, size_t n_other,
+                 struct bgit_moves *moves)
+{
+    memset (moves, 0, sizeof *moves);
+    int gone = 0, touched = 0, fresh = 0;
+    for (size_t i = 0; i < merge->n_base; i++) {
+        const bgit_index_entry *was = &merge->base[i];
+        if (bgit_entry_for_path (side, n_side, was->path)) continue;
+        gone = 1;
+        if (!bgit_same_entry (was, bgit_entry_for_path (other, n_other, was->path)))
+            touched = 1;
+    }
+    for (size_t i = 0; gone && !touched && i < n_other; i++)
+        if (!bgit_entry_for_path (merge->base, merge->n_base, other[i].path)) touched = 1;
+    for (size_t i = 0; gone && touched && !fresh && i < n_side; i++)
+        fresh = !bgit_entry_for_path (merge->base, merge->n_base, side[i].path);
+    if (!fresh) return 0;
+    if (bgit_diff_entries (merge->base, merge->n_base, side, n_side, &moves->entries,
+                           &moves->n) < 0 ||
+        bgit_detect_renames (merge->odb, &moves->entries, &moves->n) < 0)
+        return -1;
+    size_t kept = 0;
+    for (size_t i = 0; i < moves->n; i++) {
+        bgit_diff_entry *entry = &moves->entries[i];
+        if (entry->status == 'R') {
+            bgit_diff_entry held = moves->entries[kept];
+            moves->entries[kept++] = *entry;
+            *entry = held;
+        }
+    }
+    for (size_t i = kept; i < moves->n; i++) {
+        free (moves->entries[i].path);
+        free (moves->entries[i].from);
+    }
+    moves->n = kept;
+    return 0;
+}
+
+static const char *
+bgit_moved_to (const struct bgit_moves *moves, const char *from)
+{
+    for (size_t i = 0; i < moves->n; i++)
+        if (!strcmp (moves->entries[i].from, from)) return moves->entries[i].path;
+    return NULL;
+}
+
+/* Whether any path in ENTRIES is below the directory of LEN bytes. */
+static int
+bgit_has_directory (const bgit_index_entry *entries, size_t n, const char *dir, size_t len)
+{
+    size_t low = 0, high = n;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        int order = strncmp (entries[middle].path, dir, len);
+        if (!order) order = (unsigned char) entries[middle].path[len] - '/';
+        if (!order) return 1;
+        if (order < 0) low = middle + 1;
+        else high = middle;
+    }
+    return 0;
+}
+
+/* Where most files of the directory a new file PATH is in went, when one
+   side moved all of it: the name the file would have there. */
+static char *
+bgit_directory_moved (const struct bgit_moves *moves, const bgit_index_entry *side,
+                      size_t n_side, const char *path)
+{
+    for (size_t len = strlen (path); len-- > 0; ) {
+        if (path[len] != '/') continue;
+        if (bgit_has_directory (side, n_side, path, len)) return NULL;
+        const char *best = NULL;
+        size_t best_len = 0;
+        int best_votes = 0, tie = 0;
+        for (size_t i = 0; i < moves->n; i++) {
+            const char *from = moves->entries[i].from, *to = moves->entries[i].path;
+            if (strncmp (from, path, len) || from[len] != '/') continue;
+            /* The rest of the name has to have come along. */
+            const char *base_from = strrchr (from, '/'), *base_to = strrchr (to, '/');
+            size_t deep = strlen (from) - strlen (base_from) - len;
+            size_t to_dir = base_to ? (size_t) (base_to - to) : 0;
+            if (to_dir < deep || strncmp (to + to_dir - deep, from + len, deep)) continue;
+            to_dir -= deep;
+            int votes = 0;
+            for (size_t j = 0; j < moves->n; j++) {
+                const char *of = moves->entries[j].from, *at = moves->entries[j].path;
+                if (strncmp (of, path, len) || of[len] != '/') continue;
+                const char *slash = strrchr (of, '/'), *end = strrchr (at, '/');
+                size_t below = (size_t) (slash - of) - len;
+                size_t its = end ? (size_t) (end - at) : 0;
+                votes += its == to_dir + below && !strncmp (at, to, to_dir) &&
+                         !strncmp (at + to_dir, of + len, below);
+            }
+            if (votes > best_votes) {
+                best = to;
+                best_len = to_dir;
+                best_votes = votes;
+                tie = 0;
+            } else if (votes == best_votes && (best_len != to_dir ||
+                                               strncmp (best, to, to_dir)))
+                tie = 1;
+        }
+        if (!best_votes) continue;
+        if (tie) return NULL;
+        return best_len ? bgit_text_of ("%.*s%s", (int) best_len, best, path + len)
+                        : strdup (path + len + 1);
+    }
+    return NULL;
+}
+
+/* Keep a string that items point to. */
+static char *
+bgit_keep (struct bgit_merge_ctx *merge, char *text)
+{
+    char **grown = text ? realloc (merge->made, (merge->n_made + 1) * sizeof *grown) : NULL;
+    if (!grown) { free (text); return NULL; }
+    merge->made = grown;
+    return merge->made[merge->n_made++] = text;
+}
+
+/* A label as a part of a file name. */
+static char *
+bgit_name_beside (struct bgit_merge_ctx *merge, const char *path, const char *label)
+{
+    char *name = bgit_text_of ("%s~%s", path, label);
+    if (!name) return NULL;
+    for (char *at = name + strlen (path); *at; at++) if (*at == '/') *at = '_';
+    for (int number = 0; bgit_item_at (merge, name); number++) {
+        free (name);
+        name = bgit_text_of ("%s~%s_%d", path, label, number);
+        if (!name) return NULL;
+        for (char *at = name + strlen (path); *at; at++) if (*at == '/') *at = '_';
+    }
+    return name;
+}
+
+static bgit_merge_path *
+bgit_path_new (struct bgit_merge_ctx *merge, const char *name)
+{
+    bgit_merge_path *path = &merge->paths[merge->n_paths];
+    memset (path, 0, sizeof *path);
+    path->path = strdup (name);
+    if (!path->path) return NULL;
+    merge->n_paths++;
+    return path;
+}
+
+/* Merge the lines of one file. RESULT gets the text, and its id when the two
+   sides could be settled. Returns 1 when they could not. */
+static int
+bgit_merge_lines (struct bgit_merge_ctx *merge, const struct bgit_item *item,
+                  const char *name, bgit_merge_path *result)
+{
+    char *base = NULL, *ours = NULL, *theirs = NULL;
+    size_t base_len = 0, our_len = 0, their_len = 0;
+    int rc = -1;
+    char *our_label = NULL, *their_label = NULL;
+    if (bgit_blob_text (merge->odb, item->base, &base, &base_len) < 0 ||
+        bgit_blob_text (merge->odb, item->ours, &ours, &our_len) < 0 ||
+        bgit_blob_text (merge->odb, item->theirs, &theirs, &their_len) < 0)
+        goto done;
+    result->lines = 1;
+#define BGIT_BINARY(text, len) memchr (text, 0, (len) < 8000 ? (len) : 8000)
+    if (BGIT_BINARY (base, base_len) || BGIT_BINARY (ours, our_len) ||
+        BGIT_BINARY (theirs, their_len)) {
+        const bgit_index_entry *kept =
+            bgit_merge_favor == BGIT_FAVOR_THEIRS ? item->theirs : item->ours;
+        bgit_sha_to_hex (kept->sha, result->sha);
+        rc = bgit_merge_favor == BGIT_FAVOR_NONE;
+        if (rc && !(result->warning = bgit_text_of (
+                        "warning: Cannot merge binary files: %s (%s vs. %s)\n", name,
+                        merge->our_label, merge->their_label)))
+            rc = -1;
+        goto done;
+    }
+#undef BGIT_BINARY
+    int named = strcmp (item->our_name, item->their_name);
+    our_label = named ? bgit_text_of ("%s:%s", merge->our_label, item->our_name)
+                      : strdup (merge->our_label);
+    their_label = named ? bgit_text_of ("%s:%s", merge->their_label, item->their_name)
+                        : strdup (merge->their_label);
+    bgit_merge_result merged;
+    if (!our_label || !their_label ||
+        bgit_merge_content (base, base_len, ours, our_len, theirs, their_len, our_label,
+                            their_label, &merged) < 0)
+        goto done;
+    if (merged.conflicts) {
+        result->text = merged.text;
+        result->len = merged.len;
+        rc = 1;
+    } else {
+        rc = bgit_write_object (merge->objects_dir, "blob",
+                                (const unsigned char *) merged.text, merged.len, 1,
+                                result->sha) < 0 ? -1 : 0;
+        free (merged.text);
+    }
+done:
+    free (base);
+    free (ours);
+    free (theirs);
+    free (our_label);
+    free (their_label);
+    return rc;
+}
+
+static uint32_t
+bgit_merge_mode (const struct bgit_item *item)
+{
+    /* Whichever side changed the mode wins. */
+    return item->base && item->ours->mode == item->base->mode ? item->theirs->mode
+                                                              : item->ours->mode;
+}
+
+#define BGIT_KIND(entry) ((entry)->mode & 0170000)
+
+/* Settle one item, as one path or as two. */
+static int
+bgit_item_settle (struct bgit_merge_ctx *merge, struct bgit_item *item)
+{
+    const bgit_index_entry *ours = item->ours, *theirs = item->theirs, *base = item->base;
+    if (item->drop) {
+        /* The file is known by another name now, and goes from here. */
+        const bgit_index_entry *here = bgit_entry_for_path (merge->ours, merge->n_ours,
+                                                            item->path);
+        if (!ours && !theirs && !base && here) {
+            bgit_merge_path *gone = bgit_path_new (merge, item->path);
+            if (!gone) return -1;
+            bgit_fill_side (here, &gone->our_mode, gone->our_sha);
+            return 0;
+        }
+    }
+    if (!ours && !theirs && !base) return 0;
+    bgit_merge_path *result = bgit_path_new (merge, item->path);
+    if (!result) return -1;
+    result->absent = item->absent;
+    result->note = item->note;
+    item->note = NULL;
+    bgit_fill_side (base, &result->base_mode, result->base_sha);
+    bgit_fill_side (ours, &result->our_mode, result->our_sha);
+    bgit_fill_side (theirs, &result->their_mode, result->their_sha);
+    if (item->how == BGIT_ITEM_STAGES) {
+        result->kind = BGIT_MERGE_OTHER;
+        result->mode = item->mode;
+        memcpy (result->sha, item->sha, 41);
+        result->text = item->text;
+        result->len = item->len;
+        item->text = NULL;
+        return 0;
+    }
+    if (item->how != BGIT_ITEM_DELETED) {
+        const bgit_index_entry *settled = NULL;
+        int done = 1;
+        if (bgit_same_entry (ours, theirs)) settled = ours;      /* both agree */
+        else if (bgit_same_entry (base, ours)) settled = theirs; /* only they touched it */
+        else if (bgit_same_entry (base, theirs)) settled = ours; /* only we did */
+        else done = 0;
+        if (done) {
+            bgit_fill_side (settled, &result->mode, result->sha);
+            if (result->note) result->kind = BGIT_MERGE_OTHER;
+            return 0;
+        }
+    }
+    if (!ours || !theirs) {
+        /* One side deleted what the other changed. The side that still has it
+           keeps it in the working tree, as git leaves it. */
+        result->kind = BGIT_MERGE_MODIFY_DELETE;
+        result->deleted_in_ours = !ours;
+        bgit_fill_side (ours ? ours : theirs, &result->mode, result->sha);
+        if (item->how == BGIT_ITEM_DELETED && bgit_same_entry (base, ours ? ours : theirs))
+            result->kind = BGIT_MERGE_OTHER;
+        return 0;
+    }
+    if (BGIT_KIND (ours) != BGIT_KIND (theirs)) {
+        /* A file here and a link there: the file gets another name, and the
+           base goes with the one it is like. */
+        int move_ours = BGIT_KIND (ours) == 0100000;
+        char *name = bgit_name_beside (merge, item->path,
+                                       move_ours ? merge->our_label : merge->their_label);
+        if (!name) return -1;
+        bgit_merge_path *second = bgit_path_new (merge, name);
+        free (name);
+        if (!second) return -1;
+        result = second - 1;
+        result->kind = second->kind = BGIT_MERGE_OTHER;
+        int with_file = base && BGIT_KIND (base) == 0100000;
+        bgit_fill_side (with_file ? base : NULL, &second->base_mode, second->base_sha);
+        bgit_fill_side (with_file ? NULL : base, &result->base_mode, result->base_sha);
+        if (move_ours) {
+            bgit_fill_side (ours, &second->our_mode, second->our_sha);
+            /* The file at this name is replaced; its stage is over there. */
+            bgit_fill_side (NULL, &result->our_mode, result->our_sha);
+        } else {
+            bgit_fill_side (theirs, &second->their_mode, second->their_sha);
+            bgit_fill_side (NULL, &result->their_mode, result->their_sha);
+        }
+        second->absent = 1;
+        bgit_fill_side (move_ours ? theirs : ours, &result->mode, result->sha);
+        bgit_fill_side (move_ours ? ours : theirs, &second->mode, second->sha);
+        return bgit_note_add (&result->note, bgit_text_of (
+            "CONFLICT (distinct types): %s had different types on each side; renamed "
+            "one of them so each can be recorded somewhere.\n", item->path));
+    }
+    result->mode = bgit_merge_mode (item);
+    if (BGIT_KIND (ours) != 0100000) {
+        /* Two links or two submodules cannot be mixed: ours stays. */
+        if (bgit_merge_favor != BGIT_FAVOR_NONE) {
+            bgit_fill_side (bgit_merge_favor == BGIT_FAVOR_OURS ? ours : theirs,
+                            &result->mode, result->sha);
+            return 0;
+        }
+        result->kind = base ? BGIT_MERGE_CONTENT : BGIT_MERGE_ADD_ADD;
+        bgit_sha_to_hex (ours->sha, result->sha);
+        return 0;
+    }
+    if (!memcmp (ours->sha, theirs->sha, 20) ||
+        (base && !memcmp (base->sha, theirs->sha, 20))) {
+        bgit_sha_to_hex (ours->sha, result->sha);
+        return 0;
+    }
+    if (base && !memcmp (base->sha, ours->sha, 20)) {
+        bgit_sha_to_hex (theirs->sha, result->sha);
+        return 0;
+    }
+    int rc = bgit_merge_lines (merge, item, item->path, result);
+    if (rc < 0) return -1;
+    result->kind = !rc ? BGIT_MERGE_AUTO : base ? BGIT_MERGE_CONTENT : BGIT_MERGE_ADD_ADD;
+    return 0;
+}
+
+/* Bring the files one side renamed together with what the other side did to
+   them by the old name. */
+static int
+bgit_items_rename (struct bgit_merge_ctx *merge, const struct bgit_moves *mine,
+                   const struct bgit_moves *other, int in_ours)
+{
+    const char *here = in_ours ? merge->our_label : merge->their_label;
+    const char *there = in_ours ? merge->their_label : merge->our_label;
+    for (size_t i = 0; i < mine->n; i++) {
+        const char *from = mine->entries[i].from, *to = mine->entries[i].path;
+        struct bgit_item *old = bgit_item_at (merge, from), *new = bgit_item_at (merge, to);
+        if (!old || !new || !old->base) continue;
+        const char *also = bgit_moved_to (other, from);
+        const bgit_index_entry *left = in_ours ? old->theirs : old->ours;
+        const bgit_index_entry *blocked = in_ours ? new->theirs : new->ours;
+        if (also && !strcmp (also, to)) {
+            if (!in_ours) continue;                 /* both did the same */
+            new->base = old->base;
+            old->base = NULL;
+            continue;
+        }
+        if (also) {
+            struct bgit_item *second = bgit_item_at (merge, also);
+            if (!in_ours || blocked || !second || second->ours) continue;
+            struct bgit_item both = { .base = old->base, .ours = new->ours,
+                                      .theirs = second->theirs, .path = from,
+                                      .our_name = to, .their_name = also };
+            bgit_merge_path merged;
+            memset (&merged, 0, sizeof merged);
+            uint32_t mode = bgit_merge_mode (&both);
+            int rc = 0;
+            if (!memcmp (both.ours->sha, both.theirs->sha, 20) ||
+                !memcmp (both.base->sha, both.theirs->sha, 20))
+                bgit_sha_to_hex (both.ours->sha, merged.sha);
+            else if (!memcmp (both.base->sha, both.ours->sha, 20))
+                bgit_sha_to_hex (both.theirs->sha, merged.sha);
+            else rc = bgit_merge_lines (merge, &both, from, &merged);
+            if (rc < 0) return -1;
+            struct bgit_item *sides[2] = { new, second };
+            for (int s = 0; s < 2; s++) {
+                bgit_index_entry *made = calloc (1, sizeof *made);
+                if (!made || !bgit_keep (merge, (char *) made)) return -1;
+                *made = *(s ? both.theirs : both.ours);
+                if (!rc && bgit_hex_to_sha (merged.sha, made->sha) < 0) return -1;
+                made->mode = mode;
+                /* What our side holds is compared by its own id. */
+                if (s) sides[s]->theirs = made;
+                else sides[s]->ours = made;
+                sides[s]->how = BGIT_ITEM_STAGES;
+                sides[s]->mode = mode;
+                memcpy (sides[s]->sha, merged.sha, 41);
+                if (merged.text) {
+                    sides[s]->text = malloc (merged.len + 1);
+                    if (!sides[s]->text) return -1;
+                    memcpy (sides[s]->text, merged.text, merged.len);
+                    sides[s]->len = merged.len;
+                }
+            }
+            free (merged.text);
+            free (merged.warning);
+            old->how = BGIT_ITEM_STAGES;
+            old->mode = 0;
+            if (bgit_note_add (&old->note, bgit_text_of (
+                    "CONFLICT (rename/rename): %s renamed to %s in %s and to %s in %s.\n",
+                    from, to, here, also, there)) < 0)
+                return -1;
+            continue;
+        }
+        if (blocked) {
+            /* The other side has a file of its own by the new name. What it
+               did to the old one goes into ours first. */
+            if (left && memcmp (left->sha, old->base->sha, 20)) continue;
+            if (in_ours) old->theirs = NULL;
+            else old->ours = NULL, old->drop = 1;
+            old->base = NULL;
+            continue;
+        }
+        new->base = old->base;
+        if (in_ours) {
+            new->theirs = left;
+            new->their_name = from;
+            old->theirs = NULL;
+        } else {
+            new->ours = left;
+            new->our_name = from;
+            new->absent = 1;
+            old->ours = NULL;
+            old->drop = 1;
+        }
+        old->base = NULL;
+        if (!left) {
+            new->how = BGIT_ITEM_DELETED;
+            if (bgit_note_add (&new->note, bgit_text_of (
+                    "CONFLICT (rename/delete): %s renamed to %s in %s, but deleted in %s.\n",
+                    from, to, here, there)) < 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static int
+bgit_item_cmp (const void *a, const void *b)
+{
+    return strcmp (((const struct bgit_item *) a)->path,
+                   ((const struct bgit_item *) b)->path);
+}
+
+/* Files one side added in a directory the other side renamed: git suggests
+   the new directory, and leaves it to the user. */
+static int
+bgit_items_follow (struct bgit_merge_ctx *merge, const struct bgit_moves *moves,
+                   const struct bgit_moves *adders, int in_ours)
+{
+    const bgit_index_entry *side = in_ours ? merge->ours : merge->theirs;
+    size_t n_side = in_ours ? merge->n_ours : merge->n_theirs, n = merge->n_items;
+    if (!moves->n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        struct bgit_item *item = &merge->items[i];
+        const bgit_index_entry *added = in_ours ? item->theirs : item->ours;
+        if (item->base || !added || (in_ours ? item->ours : item->theirs)) continue;
+        int renamed = 0;
+        for (size_t j = 0; j < adders->n; j++)
+            renamed |= !strcmp (adders->entries[j].path, item->path);
+        if (renamed) continue;
+        char *name = bgit_directory_moved (moves, side, n_side, item->path);
+        if (!name) continue;
+        if (bgit_item_at (merge, name)) { free (name); continue; }
+        if (!bgit_keep (merge, name)) return -1;
+        struct bgit_item *fresh = &merge->items[merge->n_items];
+        memset (fresh, 0, sizeof *fresh);
+        fresh->path = fresh->our_name = fresh->their_name = name;
+        fresh->note = bgit_text_of (
+            "CONFLICT (file location): %s added in %s inside a directory that was renamed "
+            "in %s, suggesting it should perhaps be moved to %s.\n", item->path,
+            in_ours ? merge->their_label : merge->our_label,
+            in_ours ? merge->our_label : merge->their_label, name);
+        if (!fresh->note) return -1;
+        merge->n_items++;
+        if (in_ours) {
+            fresh->theirs = added;
+            item->theirs = NULL;
+        } else {
+            fresh->ours = added;
+            fresh->absent = 1;
+            item->ours = NULL;
+            item->drop = 1;
+        }
+        /* Kept in order, for names are looked up in it. */
+        qsort (merge->items, merge->n_items, sizeof *merge->items, bgit_item_cmp);
+        i = (size_t) -1;
+        n = merge->n_items;
+    }
+    return 0;
+}
+
+static int
+bgit_path_cmp (const void *a, const void *b)
+{
+    return strcmp (((const bgit_merge_path *) a)->path,
+                   ((const bgit_merge_path *) b)->path);
+}
+
+/* A file and a directory of one name: the file gets a name beside it. */
+static int
+bgit_paths_part (struct bgit_merge_ctx *merge)
+{
+    size_t n = merge->n_paths;
+    qsort (merge->paths, n, sizeof *merge->paths, bgit_path_cmp);
+    for (size_t i = 0; i < n; i++) {
+        bgit_merge_path *path = &merge->paths[i];
+        if (!path->mode) continue;
+        size_t len = strlen (path->path);
+        int below = 0;
+        for (size_t j = i + 1; j < n && !below; j++) {
+            const char *other = merge->paths[j].path;
+            if (strncmp (other, path->path, len)) break;
+            below = other[len] == '/' && merge->paths[j].mode;
+            if ((unsigned char) other[len] > '/') break;
+        }
+        if (!below) continue;
+        int from_ours = path->our_mode != 0;
+        const char *label = from_ours ? merge->our_label : merge->their_label;
+        char *name = bgit_name_beside (merge, path->path, label);
+        if (!name) return -1;
+        bgit_merge_path *moved = bgit_path_new (merge, name);
+        free (name);
+        if (!moved) return -1;
+        char *kept = moved->path;
+        *moved = *path;
+        moved->path = kept;
+        path->note = path->warning = path->text = NULL;
+        path->len = 0;
+        path->mode = 0;
+        path->sha[0] = '\0';
+        path->kind = BGIT_MERGE_CLEAN;
+        path->lines = 0;
+        moved->absent = 1;
+        if (moved->kind == BGIT_MERGE_CLEAN || moved->kind == BGIT_MERGE_AUTO) {
+            moved->kind = BGIT_MERGE_OTHER;
+            moved->base_mode = 0;
+            if (from_ours) moved->their_mode = 0;
+        }
+        if (bgit_note_add (&moved->note, bgit_text_of (
+                "CONFLICT (file/directory): directory in the way of %s from %s; moving it "
+                "to %s instead.\n", path->path, label, moved->path)) < 0)
+            return -1;
+    }
+    qsort (merge->paths, merge->n_paths, sizeof *merge->paths, bgit_path_cmp);
+    return 0;
+}
+
 int
 bgit_merge_trees (bgit_odb *odb, const char *objects_dir, const char *base_tree,
                   const char *our_tree, const char *their_tree,
                   const char *our_label, const char *their_label,
                   bgit_merge_path **out, size_t *n_out)
 {
-    bgit_index_entry *base = NULL, *ours = NULL, *theirs = NULL;
-    size_t n_base = 0, n_ours = 0, n_theirs = 0;
-    bgit_merge_path *paths = NULL;
-    size_t n_paths = 0;
+    struct bgit_merge_ctx merge;
+    struct bgit_moves ours = { NULL, 0 }, theirs = { NULL, 0 };
+    memset (&merge, 0, sizeof merge);
+    merge.odb = odb;
+    merge.objects_dir = objects_dir;
+    merge.our_label = our_label;
+    merge.their_label = their_label;
     int rc = -1;
 
-    if ((base_tree && bgit_read_tree (odb, base_tree, &base, &n_base) < 0) ||
-        (our_tree && bgit_read_tree (odb, our_tree, &ours, &n_ours) < 0) ||
-        (their_tree && bgit_read_tree (odb, their_tree, &theirs, &n_theirs) < 0))
+    if ((base_tree && bgit_read_tree (odb, base_tree, &merge.base, &merge.n_base) < 0) ||
+        (our_tree && bgit_read_tree (odb, our_tree, &merge.ours, &merge.n_ours) < 0) ||
+        (their_tree && bgit_read_tree (odb, their_tree, &merge.theirs,
+                                       &merge.n_theirs) < 0))
         goto done;
+    if (merge.n_base > 1)
+        qsort (merge.base, merge.n_base, sizeof *merge.base, bgit_index_path_cmp);
+    if (merge.n_ours > 1)
+        qsort (merge.ours, merge.n_ours, sizeof *merge.ours, bgit_index_path_cmp);
+    if (merge.n_theirs > 1)
+        qsort (merge.theirs, merge.n_theirs, sizeof *merge.theirs, bgit_index_path_cmp);
 
-    paths = calloc (n_base + n_ours + n_theirs + 1, sizeof *paths);
-    if (!paths) goto done;
+    /* A path may leave a second one beside it, twice at the most. */
+    size_t room = merge.n_base + merge.n_ours + merge.n_theirs;
+    merge.items = calloc (2 * room + 1, sizeof *merge.items);
+    merge.paths = calloc (8 * room + 1, sizeof *merge.paths);
+    if (!merge.items || !merge.paths) goto done;
 
     /* Every path any of the three trees knows, in order, each seen once. */
     size_t i = 0, j = 0, k = 0;
-    while (i < n_ours || j < n_theirs || k < n_base) {
-        const char *candidate = NULL;
-        if (i < n_ours) candidate = ours[i].path;
-        if (j < n_theirs && (!candidate || strcmp (theirs[j].path, candidate) < 0))
-            candidate = theirs[j].path;
-        if (k < n_base && (!candidate || strcmp (base[k].path, candidate) < 0))
-            candidate = base[k].path;
+    while (i < merge.n_ours || j < merge.n_theirs || k < merge.n_base) {
+        const char *path = NULL;
+        if (i < merge.n_ours) path = merge.ours[i].path;
+        if (j < merge.n_theirs && (!path || strcmp (merge.theirs[j].path, path) < 0))
+            path = merge.theirs[j].path;
+        if (k < merge.n_base && (!path || strcmp (merge.base[k].path, path) < 0))
+            path = merge.base[k].path;
+        struct bgit_item *item = &merge.items[merge.n_items++];
+        item->path = item->our_name = item->their_name = path;
+        if (i < merge.n_ours && !strcmp (merge.ours[i].path, path))
+            item->ours = &merge.ours[i++];
+        if (j < merge.n_theirs && !strcmp (merge.theirs[j].path, path))
+            item->theirs = &merge.theirs[j++];
+        if (k < merge.n_base && !strcmp (merge.base[k].path, path))
+            item->base = &merge.base[k++];
+    }
 
-        const bgit_index_entry *our_entry = bgit_entry_for_path (ours, n_ours, candidate);
-        const bgit_index_entry *their_entry = bgit_entry_for_path (theirs, n_theirs, candidate);
-        const bgit_index_entry *base_entry = bgit_entry_for_path (base, n_base, candidate);
-        if (i < n_ours && !strcmp (ours[i].path, candidate)) i++;
-        if (j < n_theirs && !strcmp (theirs[j].path, candidate)) j++;
-        if (k < n_base && !strcmp (base[k].path, candidate)) k++;
+    if (bgit_moves_find (&merge, merge.ours, merge.n_ours, merge.theirs, merge.n_theirs,
+                         &ours) < 0 ||
+        bgit_moves_find (&merge, merge.theirs, merge.n_theirs, merge.ours, merge.n_ours,
+                         &theirs) < 0 ||
+        bgit_items_rename (&merge, &ours, &theirs, 1) < 0 ||
+        bgit_items_rename (&merge, &theirs, &ours, 0) < 0 ||
+        bgit_items_follow (&merge, &ours, &theirs, 1) < 0 ||
+        bgit_items_follow (&merge, &theirs, &ours, 0) < 0)
+        goto done;
+    for (i = 0; i < merge.n_items; i++)
+        if (bgit_item_settle (&merge, &merge.items[i]) < 0) goto done;
+    if (bgit_paths_part (&merge) < 0) goto done;
 
-        bgit_merge_path *result = &paths[n_paths];
-        result->path = strdup (candidate);
-        if (!result->path) goto done;
-        result->kind = BGIT_MERGE_CLEAN;
-        bgit_fill_side (base_entry, &result->base_mode, result->base_sha);
-        bgit_fill_side (our_entry, &result->our_mode, result->our_sha);
-        bgit_fill_side (their_entry, &result->their_mode, result->their_sha);
-        n_paths++;
-
-        if (bgit_same_entry (our_entry, their_entry)) {
-            /* Both sides agree, whether they changed it or not. */
-            bgit_fill_side (our_entry, &result->mode, result->sha);
-            continue;
-        }
-        if (bgit_same_entry (base_entry, our_entry)) {
-            /* Only they touched it. */
-            bgit_fill_side (their_entry, &result->mode, result->sha);
-            continue;
-        }
-        if (bgit_same_entry (base_entry, their_entry)) {
-            /* Only we touched it. */
-            bgit_fill_side (our_entry, &result->mode, result->sha);
-            continue;
-        }
-        if (!our_entry || !their_entry) {
-            /* One side deleted what the other changed. The side that still
-               has it keeps it in the working tree, as git leaves it. */
-            result->kind = BGIT_MERGE_MODIFY_DELETE;
-            result->deleted_in_ours = our_entry == NULL;
-            const bgit_index_entry *kept = our_entry ? our_entry : their_entry;
-            bgit_fill_side (kept, &result->mode, result->sha);
-            continue;
-        }
-
-        /* Both sides have it and they differ: merge the lines. */
-        char *base_text = NULL, *our_text = NULL, *their_text = NULL;
-        size_t base_len = 0, our_len = 0, their_len = 0;
-        if (bgit_blob_text (odb, base_entry, &base_text, &base_len) < 0 ||
-            bgit_blob_text (odb, our_entry, &our_text, &our_len) < 0 ||
-            bgit_blob_text (odb, their_entry, &their_text, &their_len) < 0) {
-            free (base_text); free (our_text); free (their_text);
+    /* What git says about each. */
+    for (i = 0; i < merge.n_paths; i++) {
+        bgit_merge_path *path = &merge.paths[i];
+        if (path->lines &&
+            bgit_note_add (&path->note, bgit_text_of ("Auto-merging %s\n", path->path)) < 0)
             goto done;
-        }
-        bgit_merge_result merged;
-        int merge_rc = bgit_merge_content (base_text, base_len, our_text, our_len,
-                                           their_text, their_len, our_label,
-                                           their_label, &merged);
-        free (base_text);
-        free (our_text);
-        free (their_text);
-        if (merge_rc < 0) goto done;
-
-        /* A mode both sides changed differently is a conflict of its own;
-           otherwise whichever side changed it wins. */
-        uint32_t mode = our_entry->mode;
-        if (base_entry && our_entry->mode == base_entry->mode)
-            mode = their_entry->mode;
-
-        if (merged.conflicts) {
-            result->kind = base_entry ? BGIT_MERGE_CONTENT : BGIT_MERGE_ADD_ADD;
-            result->text = merged.text;
-            result->len = merged.len;
-            result->mode = mode;
-            continue;
-        }
-        char sha[41];
-        if (bgit_write_object (objects_dir, "blob",
-                               (const unsigned char *) merged.text, merged.len,
-                               1, sha) < 0) {
-            free (merged.text);
+        if ((path->kind == BGIT_MERGE_CONTENT || path->kind == BGIT_MERGE_ADD_ADD) &&
+            bgit_note_add (&path->note, bgit_text_of (
+                "CONFLICT (%s): Merge conflict in %s\n",
+                (path->mode & 0170000) == 0160000 ? "submodule"
+                : path->kind == BGIT_MERGE_CONTENT ? "content" : "add/add",
+                path->path)) < 0)
             goto done;
-        }
-        free (merged.text);
-        result->kind = BGIT_MERGE_AUTO;
-        result->mode = mode;
-        memcpy (result->sha, sha, 41);
+        const char *kept = path->deleted_in_ours ? their_label : our_label;
+        if (path->kind == BGIT_MERGE_MODIFY_DELETE &&
+            bgit_note_add (&path->note, bgit_text_of (
+                "CONFLICT (modify/delete): %s deleted in %s and modified in %s.  Version "
+                "%s of %s left in tree.\n", path->path,
+                path->deleted_in_ours ? our_label : their_label, kept, kept,
+                path->path)) < 0)
+            goto done;
     }
     rc = 0;
 
 done:
-    bgit_index_free_entries (base, n_base);
-    bgit_index_free_entries (ours, n_ours);
-    bgit_index_free_entries (theirs, n_theirs);
+    for (i = 0; i < merge.n_items; i++) {
+        free (merge.items[i].note);
+        free (merge.items[i].text);
+    }
+    for (i = 0; i < merge.n_made; i++) free (merge.made[i]);
+    free (merge.made);
+    free (merge.items);
+    bgit_diff_free (ours.entries, ours.n);
+    bgit_diff_free (theirs.entries, theirs.n);
+    bgit_index_free_entries (merge.base, merge.n_base);
+    bgit_index_free_entries (merge.ours, merge.n_ours);
+    bgit_index_free_entries (merge.theirs, merge.n_theirs);
     if (rc < 0) {
-        bgit_merge_paths_free (paths, n_paths);
+        bgit_merge_paths_free (merge.paths, merge.n_paths);
         return -1;
     }
-    *out = paths;
-    *n_out = n_paths;
+    *out = merge.paths;
+    *n_out = merge.n_paths;
     return 0;
 }
