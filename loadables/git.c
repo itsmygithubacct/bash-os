@@ -27008,6 +27008,14 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     if (bundled) {
         if (git_bundle_read (url, &bundle) < 0)
             return git_fatal ("could not read bundle '%s'", url);
+        /* All of it is in the file, and nobody is there to ask for less. */
+        if (wish) {
+            fflush (stdout);
+            fprintf (stderr, "warning: option \"%s\" is ignored for %s\n",
+                     how.depth ? "depth" : *how.since ? "deepen-since" : "deepen-not", url);
+            memset (&how, 0, sizeof how);
+            wish = 0;
+        }
     } else if (git_far_end_open (&conn, ctx, url, program, 1) < 0) return GIT_EXIT_FATAL;
 
     const char *prefixes[34 * GIT_REF_PLACES + 1];
