@@ -506,10 +506,11 @@ git_apply_plain_header (struct git_apply_reader *in)
 
 /* Read a patch into the files and hunks it describes. STRIP below 0 is for one
    that was not given. With SHOWN it is only to be shown, and a file that would
-   not change is no fault. In the folder PREFIX, plain names begin there, and
+   not change is no fault. REVERSE is for -R. In the folder PREFIX, plain names begin there, and
    what lies outside of it is left out. */
 static int
-git_apply_parse (const char *text, size_t len, int strip, int shown, const char *prefix,
+git_apply_parse (const char *text, size_t len, int strip, int shown, int reverse,
+                 const char *prefix,
                  struct git_apply_file **out, size_t *n_out, size_t *n_left_out)
 {
     size_t left_out = 0;
@@ -550,7 +551,9 @@ git_apply_parse (const char *text, size_t len, int strip, int shown, const char 
                 goto wrong;
             }
         }
-        const char *name = file->new_path ? file->new_path : file->old_path;
+        /* The name it ends up with counts, which with -R is the old one. */
+        const char *name = reverse ? file->old_path : file->new_path;
+        if (!name) name = reverse ? file->new_path : file->old_path;
         if (name && strncmp (name, prefix, strlen (prefix))) {
             git_apply_drop (file);
             in.n--;

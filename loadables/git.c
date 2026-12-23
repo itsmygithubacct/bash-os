@@ -13782,7 +13782,7 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
     if (!outside && git_context_open (ctx) != 0) { free (text); return GIT_EXIT_FATAL; }
     struct git_apply_file *files = NULL;
     size_t n = 0, left_out = 0;
-    if (git_apply_parse (text ? text : "", len, strip, (stat_only || numstat || summary) && !apply && !check,
+    if (git_apply_parse (text ? text : "", len, strip, (stat_only || numstat || summary) && !apply && !check, reverse,
                          outside || git_apply_top ? "" : ctx->prefix, &files, &n, &left_out) < 0) {
         free (text);
         return GIT_EXIT_FATAL;
