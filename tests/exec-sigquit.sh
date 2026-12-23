@@ -86,6 +86,28 @@ for tool in 'sleep 60' 'cat never' 'head never' 'tail never' 'tail -f st' 'wc ne
   check "SIGQUIT ends $tool, not the script" $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
     "exec 9<>never; echo 1 > st; $at state; was=\$REPLY; { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & $tool > tool.out; echo \$?; wait; state; [[ \$REPLY == \"\$was\" ]] && echo next || echo \"\$was, now \$REPLY\""
 done
+# Input that pauses after a lot was read, input without end, an output that
+# nobody reads: the tool ends there, too.
+i=0; while [ $i -lt 6 ]; do printf '%0999999d\n' $i; i=$((i + 1)); done > "$d/long"
+i=0; while [ $i -lt 60000 ]; do echo "line $i of a file"; i=$((i + 1)); done > "$d/lines"
+for tool in 'uniq never > o' 'tail -c 5 never > o' 'tail -n 3 never > o' 'head -n -5 never > o' 'head -c 1T /dev/zero > /dev/null' \
+  'cut -c1-15 lines > never' 'cut -d" " -f1 lines > never' 'uniq lines > never' 'cat lines > never'; do
+  check "SIGQUIT ends $tool" $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "exec 9<>never; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & case '$tool' in *' never '*) \"\$BASH\" -c 'cat long lines > never' & ;; esac; $tool; echo \$?; kill \$! 2> /dev/null; echo next"
+done
+# Nothing is said about files that were not looked at.
+printf '%032d  never\n%032d  none\n' 0 0 > "$d/list"
+check 'SIGQUIT ends md5sum -c' $'131\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+  "exec 9<>never; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & md5sum -c list 2>&1; echo \$?"
+for tool in head tail; do
+  check "SIGQUIT ends $tool with several files" $'131 1\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "exec 9<>never; echo 1 > st; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & $tool st never st > o; r=\$?; n=0; while read -r x; do [[ \$x == '==> st <==' ]] && n=\$((n + 1)); done < o; echo \$r \$n"
+done
+# A closed pipe with a trap on EXIT, for which the shell has a handler.
+for tool in 'cat lines' 'cut -c 1 lines' 'head -n 50000 lines'; do
+  check "a closed pipe ends $tool, not the script with a trap on EXIT" $'141\n141\nbye 0\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "trap 'echo bye \$?' EXIT; exec 9<>never 8>never 9>&-; $tool >&8; echo \$?; trap - EXIT; $tool >&8; echo \$?; trap 'echo bye \$?' EXIT; :"
+done
 # One that is not on the list: nothing changes.
 check 'SIGQUIT leaves sort alone' $'0\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
   "echo a > st; { sleep 0.2; kill -QUIT \$\$; sleep 0.2; echo b > never; } & sort never > tool.out; echo \$?; echo next"

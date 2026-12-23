@@ -89,6 +89,19 @@ bt_close_stdin (FILE *f)
     return rc;
 }
 
+/* These find nothing more when a signal would have ended the program. */
+static size_t
+bt_read (void *to, size_t size, size_t n, FILE *f)
+{
+    return bos_program_is_dead () ? 0 : fread (to, size, n, f);
+}
+
+static ssize_t
+bt_getdelim (char **line, size_t *cap, int delim, FILE *f)
+{
+    return bos_program_is_dead () ? -1 : getdelim (line, cap, delim, f);
+}
+
 static int
 bt_write (const void *p, size_t n)
 {
@@ -136,7 +149,7 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
         size_t want = (size_t) (pos - begin > (off_t) sizeof buf ? (off_t) sizeof buf : pos - begin);
         pos -= (off_t) want;
         if (fseeko (f, pos, SEEK_SET) != 0) { clearerr (f); return 0; }
-        if (fread (buf, 1, want, f) != want) { clearerr (f); return 0; }
+        if (bt_read (buf, 1, want, f) != want) { clearerr (f); return 0; }
         for (size_t i = want; i > 0; i--) {
             if (buf[i - 1] == delim) {
                 if (trailing && pos + (off_t) i == size) continue;   /* the trailing one */
@@ -147,7 +160,7 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
     }
     if (fseeko (f, start, SEEK_SET) != 0) { clearerr (f); return 0; }
     size_t r;
-    while ((r = fread (buf, 1, sizeof buf, f)) > 0)
+    while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
     return 1;
 }
@@ -173,7 +186,7 @@ bt_tail_lines (FILE *f, long long n, char delim)
     int oom = 0;
     char *line = NULL; size_t lcap = 0; ssize_t rd;
     errno = 0;
-    while ((rd = getdelim (&line, &lcap, delim, f)) != -1) {
+    while ((rd = bt_getdelim (&line, &lcap, delim, f)) != -1) {
         if (count == cap && (unsigned long long) cap < (unsigned long long) n) {
             size_t ncap = cap ? cap * 2 : 64;
             if (ncap < cap || (unsigned long long) ncap > (unsigned long long) n)
@@ -230,7 +243,7 @@ bt_tail_lines_from (FILE *f, long long start, char delim)
     size_t cap = 0;
     ssize_t rd;
     long long nr = 1;
-    while ((rd = getdelim (&line, &cap, delim, f)) != -1) {
+    while ((rd = bt_getdelim (&line, &cap, delim, f)) != -1) {
         if (nr >= start && bt_write (line, (size_t) rd) < 0) {
             free (line);
             return -1;
@@ -255,7 +268,7 @@ bt_tail_bytes (FILE *f, long long c)
             if (fseeko (f, off, SEEK_SET) == 0) {
                 char buf[8192];
                 size_t r;
-                while ((r = fread (buf, 1, sizeof buf, f)) > 0)
+                while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
                     if (bt_write (buf, r) < 0) return -1;
                 return 0;
             }
@@ -280,7 +293,7 @@ bt_tail_bytes (FILE *f, long long c)
             if (!nb) { free (buf); builtin_error ("memory exhausted"); return -1; }
             buf = nb; bcap = ncap;
         }
-        size_t r = fread (buf + total, 1, bcap - total, f);
+        size_t r = bt_read (buf + total, 1, bcap - total, f);
         if (r == 0) break;
         total += r;
         if (total - keep >= keep && total > keep) {
@@ -315,12 +328,12 @@ bt_tail_bytes_from (FILE *f, long long start)
         unsigned long long left = (unsigned long long) (start - 1);
         while (left > 0) {
             size_t want = left > sizeof buf ? sizeof buf : (size_t) left;
-            r = fread (buf, 1, want, f);
+            r = bt_read (buf, 1, want, f);
             if (r == 0) return 0;
             left -= r;
         }
     }
-    while ((r = fread (buf, 1, sizeof buf, f)) > 0)
+    while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
     return 0;
 }
@@ -1359,7 +1372,7 @@ operands:;
            header when that operand is followed (GNU starts from the last
            file): 1 = a named file (last in PATHS), 2 = standard input. */
         int last_followed = 0;
-        for (WORD_LIST *p = list; p; p = p->next) {
+        for (WORD_LIST *p = list; p && !bos_program_is_dead (); p = p->next) {
             /* GNU treats "-" as standard input (header "standard input"). */
             int is_stdin = (strcmp (p->word->word, "-") == 0);
             FILE *f;

@@ -1,6 +1,6 @@
 --- head.c.orig
-+++ head.c
-@@ -34,133 +34,476 @@
++++ head.c.orig
+@@ -34,133 +34,481 @@
 
  #include <stdio.h>
  #include <errno.h>
@@ -123,7 +123,7 @@
 +head_write (const void *data, size_t length)
  {
 -  int ch;
-+  if (fwrite (data, 1, length, stdout) == length)
++  if (!PROGRAM_IS_DEAD && fwrite (data, 1, length, stdout) == length)
 +    return 0;
 +  head_write_failed = 1;
 +  head_write_errno = errno;
@@ -151,6 +151,7 @@
 -	    break;
 -	}
 +      QUIT;
++      if (PROGRAM_IS_DEAD) return -1;
 +      want = count < sizeof buffer ? (size_t)count : sizeof buffer;
 +      n = fread (buffer, 1, want, fp);
 +      if (n && head_write (buffer, n) < 0) return -1;
@@ -272,6 +273,7 @@
 +      while (pos > start && left)
 +        {
 +          QUIT;
++          if (PROGRAM_IS_DEAD) return -1;
 +          want = pos - start < HEAD_BUFSIZE ? (size_t)(pos - start) : HEAD_BUFSIZE;
 +          pos -= want;
 +          n = pread (fileno (fp), buffer, want, pos);
@@ -315,6 +317,7 @@
        QUIT;
 -      rval = file_head (fp, nline);
 -      fclose (fp);
++      if (PROGRAM_IS_DEAD) { result = -1; break; }
 +      chunk = malloc (sizeof *chunk);
 +      if (chunk == 0) { errno = ENOMEM; result = -1; break; }
 +      chunk->begin = 0;
@@ -391,6 +394,8 @@
 +  off_t start;
 +  int fd, standard, seekable, result, saved_errno;
 +
++  if (PROGRAM_IS_DEAD)
++    return -1;
 +  standard = name == 0 || strcmp (name, "-") == 0;
 +  /* Ownership follows how the descriptor was obtained, even if open returns
 +     descriptor zero because shell stdin was closed. Never use global stdin. */
