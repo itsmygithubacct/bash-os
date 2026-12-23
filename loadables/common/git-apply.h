@@ -212,13 +212,23 @@ git_apply_read_bytes (struct git_apply_reader *in, struct git_apply_file *file)
     git_apply_next (in);
     for (int back = 0; back < 2; back++) {
         const char *at = in->line;
+        long first = in->number;
         if (!git_apply_at (in, "literal ") && !git_apply_at (in, "delta ")) {
             if (back) break;            /* the way back may be left out */
             return git_apply_wrong ("unrecognized binary patch at line %ld", in->number - 1);
         }
         if (bgit_binary_read (&at, in->end, &in->number, &file->bytes[back],
-                              &file->n_bytes[back], &file->is_delta[back]) < 0)
-            return git_apply_wrong ("corrupt binary patch at line %ld", in->number);
+                              &file->n_bytes[back], &file->is_delta[back]) < 0) {
+            /* The line that is wrong is shown with its number. */
+            for (long skip = in->number - first; skip > 0 && at < in->end; skip--) {
+                const char *nl = memchr (at, '\n', (size_t) (in->end - at));
+                at = nl ? nl + 1 : in->end;
+            }
+            const char *nl = memchr (at, '\n', (size_t) (in->end - at));
+            size_t width = nl ? (size_t) (nl - at) : (size_t) (in->end - at);
+            return git_apply_wrong ("corrupt binary patch at line %ld: %.*s", in->number,
+                                    width > 200 ? 200 : (int) width, at);
+        }
         const char *nl = memchr (at, '\n', (size_t) (in->end - at));
         in->line = at;
         in->len = nl ? (size_t) (nl - at) + 1 : (size_t) (in->end - at);

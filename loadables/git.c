@@ -13754,6 +13754,7 @@ git_apply_binary (git_context *ctx, const struct git_apply_file *file, const cha
         }
         free (after);
         after = NULL;
+        rc = file->bytes[0] ? 0 : -1;
         if (!file->bytes[0] && !file->bytes[1])
             fprintf (stderr, "error: missing binary patch data for '%s'\n", name);
         else if (!file->bytes[0])
@@ -13770,8 +13771,7 @@ git_apply_binary (git_context *ctx, const struct git_apply_file *file, const cha
                 rc = 0;
             }
             /* What comes out has to be what the patch says it is. */
-            if (rc < 0)
-                fprintf (stderr, "error: binary patch does not apply to '%s'\n", name);
+            if (rc < 0) after = NULL;
             else if (bgit_write_object (NULL, "blob", after, *out_len, 0, id) == 0 &&
                      !strcmp (id, file->new_id)) {
                 *out = (char *) after;
@@ -13781,6 +13781,7 @@ git_apply_binary (git_context *ctx, const struct git_apply_file *file, const cha
                                  "(expecting %s, got %s)\n", name, file->new_id, id);
             free (after);
         }
+        if (rc < 0) fprintf (stderr, "error: binary patch does not apply to '%s'\n", name);
     }
     fprintf (stderr, "error: %s: patch does not apply\n", name);
     return -1;
