@@ -36,11 +36,17 @@ git_am_from_line (const char *line, size_t len)
     if (len < 20 || memcmp (line, "From ", 5)) return 0;
     size_t at = len;
     while (at > 5 && line[at - 1] != ':') at--;
-    if (at < 8 || at + 2 > len || !isdigit ((unsigned char) line[at - 2]) ||
+    /* "10:20:30 2023", with the seconds. */
+    if (at < 10 || at + 2 > len || !isdigit ((unsigned char) line[at - 2]) ||
+        !isdigit ((unsigned char) line[at - 3]) || !isdigit ((unsigned char) line[at - 5]) ||
         !isdigit ((unsigned char) line[at]) || !isdigit ((unsigned char) line[at + 1]))
         return 0;
     at += 2;
     while (at < len && (line[at] == ' ' || line[at] == '\t')) at++;
+    if (at < len && (line[at] == '+' || line[at] == '-')) {
+        if (line[at] == '-') return 0;
+        at++;
+    }
     int year = 0;
     for (; at < len && isdigit ((unsigned char) line[at]) && year < 100000; at++)
         year = year * 10 + line[at] - '0';
@@ -374,7 +380,7 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
         char **keep = !strncasecmp (now.s, "From:", 5) ? &in->from
                     : !strncasecmp (now.s, "Subject:", 8) ? &in->subject
                     : !strncasecmp (now.s, "Date:", 5) ? &in->date : NULL;
-        int patch = !strncmp (now.s, "[PATCH]", 7) && !in->inner;
+        int patch = !strncmp (now.s, "[PATCH]", 7);
         if (in->folding && (*now.s == ' ' || *now.s == '\t')) {
             struct git_text whole = { NULL, 0, 0 };
             now.s[size] = '\0';
@@ -388,13 +394,16 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
             free (now.s);
             return;
         }
-        if (keep || patch) {
+        /* Each header counts once, and a second one is text; a line that begins
+           with [PATCH] always is the subject. */
+        int which = keep == &in->from ? 2 : keep == &in->date ? 4 : 1;
+        if (patch || (keep && !(in->inner & which))) {
             const char *value = patch ? now.s : strchr (now.s, ':') + 1;
             if (patch) keep = &in->subject;
             now.s[size] = '\0';
             free (*keep);
             in->folding = *keep = strdup (value + strspn (value, " \t"));
-            in->inner = 1;
+            in->inner |= which;
             free (now.s);
             return;
         }
@@ -509,6 +518,7 @@ git_am_read (const char *text, size_t len, struct git_am_mail *out)
         git_am_subject (subject.s);
         git_text_printf (&said, "%s\n\n", subject.s);
         if (in.text.n) git_text_add (&said, in.text.s, in.text.n);
+        git_text_add (&said, "\n", 1);          /* the last line may lack its own */
         git_message_clean (said.s, said.n, 0);
         out->message = said.s;
         said.s = NULL;

@@ -843,7 +843,7 @@ bgit_date_zone (const char *text, long *offset, size_t *read)
 {
     static const struct { const char *name; int hours; } zones[] = {
         { "IDLW", -12 }, { "NT", -11 }, { "CAT", -10 }, { "HST", -10 }, { "HDT", -9 },
-        { "YST", -9 }, { "MST", -7 }, { "PDT", -7 }, { "MDT", -6 }, { "CST", -6 },
+        { "YST", -9 }, { "PST", -8 }, { "YDT", -8 }, { "MST", -7 }, { "PDT", -7 }, { "MDT", -6 }, { "CST", -6 },
         { "CDT", -5 }, { "EST", -5 }, { "EDT", -4 }, { "AST", -3 }, { "ADT", -2 },
         { "WAT", -1 }, { "GMT", 0 }, { "UTC", 0 }, { "WET", 0 }, { "BST", 1 },
         { "CET", 1 }, { "FWT", 1 }, { "MET", 1 }, { "MEWT", 1 }, { "CEST", 2 },
