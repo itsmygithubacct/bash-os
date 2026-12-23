@@ -53,6 +53,7 @@ git diff         [<option>...] --no-index <path> <path>
 git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [-n <number>] [--skip=<n>] [--reverse] [--first-parent]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
+                 [--clear-decorations]
                  [--show-signature] [--grep=<pattern>] [--author=<pattern>]
                  [--committer=<pattern>] [-i] [-E] [-F] [--invert-grep]
                  [--all-match] [--merges | --no-merges]
@@ -63,6 +64,7 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [<revision>...] [[--] <path>...]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
+                 [--clear-decorations]
                  [--show-signature] [--inter-hunk-context=<n>] [<object>...]
 git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
@@ -85,8 +87,8 @@ git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
                  | verify <file> | list-heads <file> | unbundle <file>)
 git bisect       (start [--term-new=<t>] [--term-old=<t>] [<bad> [<good>...]]
-                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | terms
-                 | log | replay <file> | run <cmd>... | reset [<commit>])
+                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | next
+                 | terms | log | replay <file> | run <cmd>... | reset [<commit>])
 git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  [-F <file>] [<object>] | append [-m <msg>] [<object>] |
                  copy [-f] <from> <to> | show [<object>] |
@@ -685,6 +687,12 @@ transcript `git bisect log` prints is what `git bisect replay` reads back.
 ends words of one's own, which the refs and the transcript then use.
 `reset` puts HEAD back where `start` found it.
 
+A good commit need not be behind the bad one. Where it is not, the commit the
+two part from is tested first: if that one is good the search goes on between it
+and the bad one, and if it is bad the fault was repaired on the other branch,
+which is said with status 3. Asked once, unless a verdict is given on another
+commit than the one that was put out.
+
 Which commit is offered next is git's own choice: the one that halves
 what is left best, counted as how many of the remaining commits each one
 reaches. Of two alike the older is taken. That count is worked out parents
@@ -1016,6 +1024,10 @@ shown only where the date is not, and only when it is not the reader's
 own. Near or far is counted in days on the calendar, not in seconds, so
 the same commit reads differently either side of the reader's midnight —
 which is git's own arithmetic, checked against it across five zones.
+
+Branches, tags, remote branches and the stash are shown beside a commit; other
+refs, those of a bisection among them, only with `--clear-decorations` or
+`log.initialDecorationSet=all`.
 
 The names that point at a commit go where git puts them: `--decorate`
 after the id, `--decorate=full` with every ref written out whole, and with

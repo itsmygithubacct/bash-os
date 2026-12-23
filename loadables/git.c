@@ -9338,6 +9338,21 @@ git_body (const struct git_commit *commit)
 enum { GIT_DECORATE_UNSAID = -2, GIT_DECORATE_AUTO, GIT_DECORATE_NO,
        GIT_DECORATE_SHORT, GIT_DECORATE_FULL };
 
+/* Branches, tags, what was fetched and the stash are shown; the refs git keeps for
+   its own work only when all are asked for. */
+static int git_decorate_all;
+
+static int
+git_decorates (git_context *ctx, const char *name)
+{
+    static const char *const usual[] = { "refs/heads/", "refs/tags/", "refs/remotes/" };
+    for (int i = 0; i < 3; i++)
+        if (!strncmp (name, usual[i], strlen (usual[i]))) return 1;
+    if (!strcmp (name, "refs/stash") || git_decorate_all) return 1;
+    const char *all = bgit_config_get (&ctx->cfg, "log.initialDecorationSet");
+    return all && !strcmp (all, "all");
+}
+
 /* The names that point at a commit, in the order git lists them: what
    HEAD stands on first, then every other ref in the reverse of the order
    they are read in, which is the order git's own list ends up in. With
@@ -9365,6 +9380,7 @@ git_decorations_with (git_context *ctx, const char *id, int full,
     if (bgit_refs_list (&ctx->repo, "refs/", &refs, &n_refs) == 0) {
         for (size_t i = n_refs; i-- > 0 && at + 2 < outsz;) {
             const char *name = refs[i].name;
+            if (!git_decorates (ctx, name)) continue;
             /* A tag decorates the commit it names, however many tag
                objects stand between. */
             char pointed[41];
@@ -10670,6 +10686,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
             look.dated = 1;
         }
         else if (!strcmp (w, "--decorate")) decorate = GIT_DECORATE_SHORT;
+        else if (!strcmp (w, "--clear-decorations")) git_decorate_all = 1;
         else if (!strcmp (w, "--no-decorate")) decorate = GIT_DECORATE_NO;
         else if (!strncmp (w, "--decorate=", 11)) {
             const char *which = w + 11;
@@ -12126,6 +12143,7 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
             look.dated = 1;
         }
         else if (!strcmp (w, "--decorate")) decorate = GIT_DECORATE_SHORT;
+        else if (!strcmp (w, "--clear-decorations")) git_decorate_all = 1;
         else if (!strcmp (w, "--no-decorate")) decorate = GIT_DECORATE_NO;
         else if (!strncmp (w, "--decorate=", 11)) {
             const char *which = w + 11;
@@ -18144,6 +18162,14 @@ git_bisect_candidates (struct git_bisect *state, char (**out)[41],
 
 struct git_bisect_weighed { char id[41]; int distance; };
 
+static long
+git_bisect_among (char (*ids)[41], size_t n, const char *id)
+{
+    for (size_t k = 0; k < n; k++)
+        if (!strcmp (ids[k], id)) return (long) k;
+    return -1;
+}
+
 static int
 git_bisect_weighed_order (const void *a, const void *b)
 {
@@ -18287,7 +18313,8 @@ git_bisect_choose (struct git_bisect *state, char (*ids)[41], size_t n,
                 best = (long) k;
             }
         }
-        if (best < 0 && n > 1) {
+        long end = git_bisect_among (ids, n, state->bad);
+        if (best < 0 && (n > 1 || (end >= 0 && skipped[end]))) {
             git_bisect_name_left (state, ids, weights, n);
             git_bisect_end = GIT_BISECT_SKIPPED;
             best = -2;
@@ -18327,6 +18354,93 @@ git_bisect_subject (git_context *ctx, const char *id, char *out, size_t outsz)
     return 0;
 }
 
+/* Put COMMIT out for testing. */
+static int
+git_bisect_test (git_context *ctx, const char *commit)
+{
+    char subject[4096] = "", text[64];
+    git_bisect_subject (ctx, commit, subject, sizeof subject);
+    printf ("[%s] %s\n", commit, subject);
+    snprintf (text, sizeof text, "%s\n", commit);
+    git_bisect_write (ctx, "BISECT_EXPECTED_REV", text);
+    return git_bisect_checkout (ctx, commit) < 0 ? GIT_EXIT_FATAL : 0;
+}
+
+/* What the two ends have in common has to be good, or the answer the bisection
+   would give means nothing. Where a good commit is not behind the bad one, this
+   puts the place they part from out for testing. Asked until the answer is yes.
+   Returns 0 when it is, -1 with a commit put out, or a status. */
+static int
+git_bisect_ends_fit (struct git_bisect *state)
+{
+    git_context *ctx = state->ctx;
+    char path[4096], (*bases)[41] = NULL, expected[64] = "";
+    size_t n = 0;
+    int behind = 1, status = 0;
+    if (git_bisect_path (ctx, "BISECT_ANCESTORS_OK", path, sizeof path) < 0)
+        return GIT_EXIT_FATAL;
+    if (access (path, F_OK) == 0) return 0;
+    const char **good = xmalloc (state->n_good * sizeof *good);
+    for (size_t i = 0; i < state->n_good; i++) {
+        good[i] = state->good[i];
+        int is = behind ? bgit_is_ancestor (&ctx->odb, good[i], state->bad) : 0;
+        if (is < 0) status = GIT_EXIT_FATAL;
+        if (is <= 0) behind = 0;
+    }
+    if (!behind && !status &&
+        bgit_merge_bases_many (&ctx->odb, state->bad, good, state->n_good, &bases, &n) < 0)
+        status = GIT_EXIT_FATAL;
+    free (good);
+    struct git_text all = { NULL, 0, 0 };
+    git_text_put (&all, "");
+    for (size_t i = 0; i < state->n_good; i++)
+        git_text_printf (&all, "%s%s", i ? " " : "", state->good[i]);
+    git_bisect_read_line (ctx, "BISECT_EXPECTED_REV", expected, sizeof expected);
+    for (size_t i = 0; i < n && !status; i++) {
+        size_t k = 0;
+        if (!strcmp (bases[i], state->bad)) {
+            fflush (stdout);
+            status = 3;
+            if (strcmp (expected, state->bad)) {
+                fprintf (stderr, "Some %s revs are not ancestors of the %s rev.\n"
+                                 "git bisect cannot work properly in this case.\n"
+                                 "Maybe you mistook %s and %s revs?\n",
+                         state->good_term, state->bad_term, state->good_term,
+                         state->bad_term);
+                status = 1;
+            } else if (!strcmp (state->bad_term, "bad") && !strcmp (state->good_term, "good"))
+                fprintf (stderr, "The merge base %s is bad.\nThis means the bug has been "
+                                 "fixed between %s and [%s].\n", state->bad, state->bad, all.s);
+            else if (!strcmp (state->bad_term, "new") && !strcmp (state->good_term, "old"))
+                fprintf (stderr, "The merge base %s is new.\nThe property has changed "
+                                 "between %s and [%s].\n", state->bad, state->bad, all.s);
+            else
+                fprintf (stderr, "The merge base %s is %s.\nThis means the first '%s' commit "
+                                 "is between %s and [%s].\n", state->bad, state->bad_term,
+                         state->good_term, state->bad, all.s);
+            break;
+        }
+        while (k < state->n_good && strcmp (state->good[k], bases[i])) k++;
+        if (k < state->n_good) continue;
+        for (k = 0; k < state->n_skipped && strcmp (state->skipped[k], bases[i]);) k++;
+        if (k < state->n_skipped) {
+            fflush (stdout);
+            fprintf (stderr, "warning: the merge base between %s and [%s] must be skipped.\n"
+                             "So we cannot be sure the first %s commit is between %s and %s.\n"
+                             "We continue anyway.\n", state->bad, all.s, state->bad_term,
+                     bases[i], state->bad);
+            continue;
+        }
+        printf ("Bisecting: a merge base must be tested\n");
+        status = git_bisect_test (ctx, bases[i]);
+        if (!status) status = -1;
+    }
+    free (bases);
+    free (all.s);
+    if (!status) git_bisect_write (ctx, "BISECT_ANCESTORS_OK", "");
+    return status;
+}
+
 /* Say where the bisection stands, and either put the next commit out for
    testing or name the first bad one. */
 static int
@@ -18346,19 +18460,8 @@ git_bisect_step (struct git_bisect *state)
             printf ("status: waiting for good commit(s), bad commit known\n");
         return 0;
     }
-    /* Every good commit has to be behind the bad one, or the answer the
-       bisection would give means nothing. */
-    for (size_t i = 0; i < state->n_good; i++)
-        if (bgit_is_ancestor (&ctx->odb, state->good[i], state->bad) <= 0) {
-            fflush (stdout);
-            fprintf (stderr, "Some %s revs are not ancestors of the %s rev.\n"
-                             "git bisect cannot work properly in this case.\n"
-                             "Maybe you mistook %s and %s revs?\n",
-                     state->good_term, state->bad_term, state->good_term,
-                     state->bad_term);
-            return 1;
-        }
-    git_bisect_write (ctx, "BISECT_ANCESTORS_OK", "");
+    int sure = git_bisect_ends_fit (state);
+    if (sure) return sure < 0 ? 0 : sure;
 
     char (*ids)[41] = NULL;
     size_t n = 0;
@@ -18390,6 +18493,7 @@ git_bisect_step (struct git_bisect *state)
             struct git_diff_format diff;
             git_diff_format_init (&diff);
             diff.stat = 1;
+            diff.summary = 1;
             struct git_date_format date;
             git_date_format_set (&date, "default");
             struct git_pretty pretty;
@@ -18409,13 +18513,7 @@ git_bisect_step (struct git_bisect *state)
     printf ("Bisecting: %d revision%s left to test after this (roughly %d "
             "step%s)\n", left, left == 1 ? "" : "s", steps,
             steps == 1 ? "" : "s");
-    char subject[4096] = "";
-    git_bisect_subject (ctx, chosen, subject, sizeof subject);
-    printf ("[%s] %s\n", chosen, subject);
-    char text[64];
-    snprintf (text, sizeof text, "%s\n", chosen);
-    git_bisect_write (ctx, "BISECT_EXPECTED_REV", text);
-    return git_bisect_checkout (ctx, chosen) < 0 ? GIT_EXIT_FATAL : 0;
+    return git_bisect_test (ctx, chosen);
 }
 
 /* What `git bisect run` runs. git hands the words to the system; here they
@@ -18523,6 +18621,24 @@ git_bisect_verdict (struct git_bisect *state, const char *kind,
     return 0;
 }
 
+/* Remove what was written down of a bisection. */
+static void
+git_bisect_clean (git_context *ctx)
+{
+    static const char *const names[] = {
+        "BISECT_START", "BISECT_TERMS", "BISECT_NAMES", "BISECT_LOG", "BISECT_EXPECTED_REV",
+        "BISECT_ANCESTORS_OK", "BISECT_HEAD"
+    };
+    bgit_ref *refs = NULL;
+    size_t n = 0;
+    if (bgit_refs_list (&ctx->repo, "refs/bisect/", &refs, &n) == 0) {
+        for (size_t i = 0; i < n; i++)
+            bgit_ref_delete (&ctx->repo, refs[i].name, NULL, NULL);
+        bgit_refs_free (refs, n);
+    }
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) git_bisect_remove (ctx, names[i]);
+}
+
 /* Take the bisection down: the refs, the files, and back to where it
    started. */
 static int
@@ -18532,27 +18648,20 @@ git_bisect_reset (git_context *ctx, const char *target)
     if (!target && git_bisect_read_line (ctx, "BISECT_START", where,
                                          sizeof where) == 0 && *where)
         target = where;
-    bgit_ref *refs = NULL;
-    size_t n = 0;
-    if (bgit_refs_list (&ctx->repo, "refs/bisect/", &refs, &n) == 0) {
-        for (size_t i = 0; i < n; i++)
-            bgit_ref_delete (&ctx->repo, refs[i].name, NULL, NULL);
-        bgit_refs_free (refs, n);
-    }
     int rc = 0;
     if (target && *target) {
         struct git_state state;
         if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
         rc = git_switch_to_saying (ctx, &state, target, 0, 0, 1);
         git_state_release (&state);
+        if (rc) {
+            fflush (stdout);
+            fprintf (stderr, "error: could not check out original HEAD '%s'. Try 'git bisect "
+                             "reset <commit>'.\n", target);
+            return 1;
+        }
     }
-    git_bisect_remove (ctx, "BISECT_START");
-    git_bisect_remove (ctx, "BISECT_TERMS");
-    git_bisect_remove (ctx, "BISECT_NAMES");
-    git_bisect_remove (ctx, "BISECT_LOG");
-    git_bisect_remove (ctx, "BISECT_EXPECTED_REV");
-    git_bisect_remove (ctx, "BISECT_ANCESTORS_OK");
-    git_bisect_remove (ctx, "BISECT_HEAD");
+    git_bisect_clean (ctx);
     return rc;
 }
 
@@ -18561,7 +18670,7 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
 {
     const char *usage =
         "git bisect (start [<bad> [<good>...]] | bad [<rev>] | good [<rev>] | "
-        "skip [<rev>...] | terms | log | replay <file> | run <cmd>... | "
+        "skip [<rev>...] | next | terms | log | replay <file> | run <cmd>... | "
         "reset [<commit>])";
     if (!args) {
         fflush (stdout);
@@ -18654,6 +18763,7 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
             rc = git_bisect_step (&state);
         }
         git_bisect_release (&state);
+        if (rc) git_bisect_clean (ctx);     /* nothing was begun */
         return rc;
     }
 
@@ -18692,7 +18802,7 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
     /* A replay starts a bisection of its own, so it does not need one
        already under way; the verdicts do. */
     if (!git_bisect_running (ctx) && strcmp (verb, "terms") &&
-        strcmp (verb, "replay")) {
+        strcmp (verb, "replay") && (strcmp (verb, "next") || !rest)) {
         fflush (stdout);
         fprintf (stderr, "You need to start by \"git bisect start\"\n\n");
         return 1;
@@ -18718,6 +18828,16 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
         return rc;
     }
 
+    if (!strcmp (verb, "next")) {
+        int rc = 1;
+        if (rest) {
+            fflush (stdout);
+            fprintf (stderr, "error: 'git bisect next' requires 0 arguments\n");
+        } else rc = git_bisect_step (&state);
+        git_bisect_release (&state);
+        return rc;
+    }
+
     int is_bad = !strcmp (verb, state.bad_term) || !strcmp (verb, "new");
     int is_good = !strcmp (verb, state.good_term) || !strcmp (verb, "old");
     if (is_bad || is_good || !strcmp (verb, "skip")) {
@@ -18733,6 +18853,14 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
             if (git_resolve (ctx, names[i], id, NULL) < 0) {
                 rc = git_fatal ("Bad rev input: %s", names[i]);
                 break;
+            }
+            /* Of another commit than the one that was out: what was asked about the
+               ends has to be asked again. */
+            char expected[64] = "";
+            if (git_bisect_read_line (ctx, "BISECT_EXPECTED_REV", expected,
+                                      sizeof expected) == 0 && strcmp (expected, id)) {
+                git_bisect_remove (ctx, "BISECT_EXPECTED_REV");
+                git_bisect_remove (ctx, "BISECT_ANCESTORS_OK");
             }
             if (is_bad) {
                 memcpy (state.bad, id, 41);
