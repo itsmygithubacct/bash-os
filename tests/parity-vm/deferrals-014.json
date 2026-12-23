@@ -26184,7 +26184,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -p PID lists a controlled child's regular-file descriptor with its path Recorded statuses static=PASS, dynamic=PASS. Static candidate result: pid=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'pid': {'args': ['-p', '3'], 'candidate_status': 0, 'candidate_selected_children': [3], 'native_selected_children': [3], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7521]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7527]', 'candidate_present': False, 'native_inode_present': False}]}}",
-              "definition_sha256": "c9215334d781050b9976f950389e32693f93e2450d955ca38b39839343aeca3e",
+              "definition_sha256": "b54d7066ff528a7864102797d56e2f1c0627c1c202c697c730369e9a8305c974",
               "group": "shell",
               "id": "migration-namespace-network-lsof-pid-r1"
             }
@@ -26198,7 +26198,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -p PID lists directory, FIFO and socket descriptors with the right type classes Recorded statuses static=PASS, dynamic=PASS. Static candidate result: pid=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'pid': {'args': ['-p', '3'], 'candidate_status': 0, 'candidate_selected_children': [3], 'native_selected_children': [3], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7521]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7527]', 'candidate_present': False, 'native_inode_present': False}]}}",
-              "definition_sha256": "c9215334d781050b9976f950389e32693f93e2450d955ca38b39839343aeca3e",
+              "definition_sha256": "b54d7066ff528a7864102797d56e2f1c0627c1c202c697c730369e9a8305c974",
               "group": "shell",
               "id": "migration-namespace-network-lsof-pid-r1"
             }
@@ -26212,7 +26212,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: rows are restricted to the selected PID Recorded statuses static=PASS, dynamic=PASS. Static candidate result: pid=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'pid': {'args': ['-p', '3'], 'candidate_status': 0, 'candidate_selected_children': [3], 'native_selected_children': [3], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7521]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7527]', 'candidate_present': False, 'native_inode_present': False}]}}",
-              "definition_sha256": "c9215334d781050b9976f950389e32693f93e2450d955ca38b39839343aeca3e",
+              "definition_sha256": "b54d7066ff528a7864102797d56e2f1c0627c1c202c697c730369e9a8305c974",
               "group": "shell",
               "id": "migration-namespace-network-lsof-pid-r1"
             }
@@ -26255,7 +26255,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: filtered enumeration (bare PID operands, multiple -p) over that set Recorded statuses static=PASS, dynamic=PASS. Static candidate result: scan=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'all': {'args': [], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-scan-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-scan-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-scan-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7932]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-scan-b', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-scan-b/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-scan-b/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7938]', 'candidate_present': True, 'native_inode_present': True}]}, 'bare': {'args': ['3', '5'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-scan-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-scan-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-scan-a/regular'",
-              "definition_sha256": "4a1f06dec138d448096fe923a3a192f355f5adaedcf7efd302366b409695fbcb",
+              "definition_sha256": "3d8b86454179a778f21cd2a6929b61eccbe9253a96a7c0128cd734ebf1a885ec",
               "group": "shell",
               "id": "migration-namespace-network-lsof-scan-r1"
             }
@@ -26304,7 +26304,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -u NAME selects processes owned by NAME Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'and': {'args': ['-a', '-u', 'root', '-p', '3'], 'candidate_status': 1, 'candidate_selected_children': [], 'native_selected_children': [3], 'stderr': 'fixture: line 13: lsof: unknown arg: -a\\nlsof: usage: lsof\\n', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-a/regular', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8278]', 'candidate_present': False, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8284]', 'candidate_present': False, 'native_inode_present': False}]}, 'name': {'args': ['-u', 'root'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': True, 'native_inode_prese",
-              "definition_sha256": "e9235b42022663e45675d67f3184eec0ea89b4e284a17ced34f89f45545a4e56",
+              "definition_sha256": "30413eb146156dd12ff4abbe31132d3ff896af9f640fdb99a5031ff3eef10690",
               "group": "shell",
               "id": "migration-namespace-network-lsof-user-r1"
             }
@@ -26318,7 +26318,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -u UID (numeric) selects the same processes Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'and': {'args': ['-a', '-u', 'root', '-p', '3'], 'candidate_status': 1, 'candidate_selected_children': [], 'native_selected_children': [3], 'stderr': 'fixture: line 13: lsof: unknown arg: -a\\nlsof: usage: lsof\\n', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-a/regular', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8278]', 'candidate_present': False, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8284]', 'candidate_present': False, 'native_inode_present': False}]}, 'name': {'args': ['-u', 'root'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': True, 'native_inode_prese",
-              "definition_sha256": "e9235b42022663e45675d67f3184eec0ea89b4e284a17ced34f89f45545a4e56",
+              "definition_sha256": "30413eb146156dd12ff4abbe31132d3ff896af9f640fdb99a5031ff3eef10690",
               "group": "shell",
               "id": "migration-namespace-network-lsof-user-r1"
             }
@@ -26346,7 +26346,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -u combined with -p follows lsof's OR selection unless -a is given Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'and': {'args': ['-a', '-u', 'root', '-p', '3'], 'candidate_status': 1, 'candidate_selected_children': [], 'native_selected_children': [3], 'stderr': 'fixture: line 13: lsof: unknown arg: -a\\nlsof: usage: lsof\\n', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-a/regular', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8278]', 'candidate_present': False, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8284]', 'candidate_present': False, 'native_inode_present': False}]}, 'name': {'args': ['-u', 'root'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': True, 'native_inode_prese",
-              "definition_sha256": "e9235b42022663e45675d67f3184eec0ea89b4e284a17ced34f89f45545a4e56",
+              "definition_sha256": "30413eb146156dd12ff4abbe31132d3ff896af9f640fdb99a5031ff3eef10690",
               "group": "shell",
               "id": "migration-namespace-network-lsof-user-r1"
             }
@@ -29793,7 +29793,7 @@
           "evidence": [
             {
               "assertion": "netstat -tuxan makes no sock_diag socket, opens the five tables of /proc, and prints each owned IPv4/IPv6 TCP, UDP and Unix socket once; the Unix listener with STREAM, LISTENING, inode and path.",
-              "definition_sha256": "6416caf0266cc92b4354953a219dfad9f1b6cad3c696ff31df48c28686a0db71",
+              "definition_sha256": "9d3ec31aff2f0a52c741db469921c582c7f8599074bf8afba24f8eb53dc0c4db",
               "group": "shell",
               "id": "migration-netstat-transport-fallback-r1"
             }
@@ -29807,7 +29807,7 @@
           "evidence": [
             {
               "assertion": "With all five tables of /proc denied netstat ends with failure and a diagnostic.",
-              "definition_sha256": "e9a6e24410cf080a836977ea0b1045328fcd33d8d9485ac9cf7e81bd2724d93a",
+              "definition_sha256": "f29cc1e693dd8b8611c6d9e2195cc70b290f9d7500bd48848aa0b3946ca9a90f",
               "group": "shell",
               "id": "migration-netstat-transport-denied-r1"
             }
@@ -41797,13 +41797,13 @@
             },
             {
               "assertion": "cd space\\ dir over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-farm600-sftp-remaining-reviewed-navigation-escaped, whose protocol is gone.",
-              "definition_sha256": "639589e81eeee3115a67dc97c00879de93d43e26a7de5f474f466b6c33a593f4",
+              "definition_sha256": "26438f7abc30dce7c0766c20cdf449fe733954cad2718b6568003a3735c6916f",
               "group": "shell",
               "id": "sftp-ssh-navigation-escaped"
             },
             {
               "assertion": "cd \"space dir\" over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-farm600-sftp-remaining-reviewed-navigation-quoted, whose protocol is gone.",
-              "definition_sha256": "c83e5061e7c024f483f5579be125688af90b819cf159e664422b5b45d98666e8",
+              "definition_sha256": "b7e1bcb81873a5c02bae3413fe57b4f04485631d00c8eda2bc8b2b8ee39f6526",
               "group": "shell",
               "id": "sftp-ssh-navigation-quoted"
             }
@@ -41829,7 +41829,7 @@
             },
             {
               "assertion": "cd space\\ dir over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-farm600-sftp-remaining-reviewed-navigation-escaped, whose protocol is gone.",
-              "definition_sha256": "639589e81eeee3115a67dc97c00879de93d43e26a7de5f474f466b6c33a593f4",
+              "definition_sha256": "26438f7abc30dce7c0766c20cdf449fe733954cad2718b6568003a3735c6916f",
               "group": "shell",
               "id": "sftp-ssh-navigation-escaped"
             }
@@ -41869,7 +41869,7 @@
           "evidence": [
             {
               "assertion": "cd \"space dir\" over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-transfer-sftp-native-frames-r4, whose protocol is gone.",
-              "definition_sha256": "c83e5061e7c024f483f5579be125688af90b819cf159e664422b5b45d98666e8",
+              "definition_sha256": "b7e1bcb81873a5c02bae3413fe57b4f04485631d00c8eda2bc8b2b8ee39f6526",
               "group": "shell",
               "id": "sftp-ssh-navigation-quoted"
             }
