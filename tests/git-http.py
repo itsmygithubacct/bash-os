@@ -10,6 +10,7 @@ what is new is the envelope, so what it is checked against is git's
 address. Nothing outside this machine is contacted.
 """
 
+import base64
 import os
 import pty
 from pathlib import Path
@@ -432,6 +433,25 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
         check(b'terminal prompts disabled' in result.stderr and
               (helped/'asked').read_text() == questions, 'GIT_ASKPASS goes before it',
               result.stderr[:200])
+
+        # ~/.netrc has it before any helper is asked, once the server wants one.
+        rc = tmp/'netrc'
+        rc.mkdir()
+        (rc/'.netrc').write_text('machine other.example login someone password no\n'
+                                 'machine 127.0.0.1 login someone password a-secret\n')
+        (rc/'.gitconfig').write_text('[credential]\n\thelper = "!echo asked > ~/asked; :"\n')
+        server.seen.clear()
+        listed = bgit('ls-remote', private, cwd=rc)
+        check(b'refs/heads/main' in listed.stdout and not (rc/'asked').exists() and
+              'Authorization' not in server.seen[0], 'a login from ~/.netrc', listed.stderr)
+        server.seen.clear()
+        bgit('ls-remote', f'http://nobody@{host}/private.git', cwd=rc, status=128,
+             GIT_TERMINAL_PROMPT='0')
+        guesses = {'Basic ' + base64.b64encode(f'{name}:a-secret'.encode()).decode()
+                   for name in ('nobody', 'someone')}
+        check((rc/'asked').exists() and
+              not any(h.get('Authorization') in guesses for h in server.seen),
+              'not the password of another name')
 
         # Cookies are kept for one command, with http.cookieFile, and may be saved.
         jar = tmp/'jar'

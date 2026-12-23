@@ -222,6 +222,7 @@ struct git_conn {
     struct git_http_words *words;       /* what http.* means for a request */
     struct git_credential *proxy;       /* the name and password for a proxy */
     char *jar, *jar_of;          /* the cookies so far, and the file they began with */
+    int netrc;                   /* whether ~/.netrc is asked for the login */
     int follow;                  /* whether this request may be redirected */
     unsigned char *request;
     size_t request_len, request_cap;
@@ -23955,7 +23956,19 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
             argv[argc++] = "--cookie-jar";
             argv[argc++] = conn->words->save ? conn->words->cookies : "-";
         }
-        char *secret = NULL;
+        char *secret = NULL, *named = NULL;
+        if (!login && conn->netrc && git_http_same_server (conn->url, url)) {
+            argv[argc++] = "--netrc-optional";
+            /* Only the password of that name will do. */
+            if (conn->cred->username) {
+                struct git_text with = { NULL, 0, 0 };
+                const char *host = strstr (url, "://") + 3;
+                git_text_printf (&with, "%.*s", (int) (host - url), url);
+                git_credential_encode (&with, conn->cred->username, "");
+                git_text_printf (&with, "@%s", host);
+                named = with.s;
+            }
+        }
         if (login) {
             size_t n = strlen (conn->cred->username) + strlen (conn->cred->password) + 2;
             secret = xmalloc (n);
@@ -23969,7 +23982,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         }
         argv[argc++] = "-X";
         argv[argc++] = (char *) method;
-        argv[argc++] = (char *) url;
+        argv[argc++] = named ? named : (char *) url;
         argv[argc] = NULL;
         bos_prepare_child ();
         bos_run_builtin ("curl", argv, NULL);
@@ -24154,8 +24167,21 @@ git_http_moved (git_conn *conn, const char *url)
 /* Whether the command is to say only what is wrong. */
 static int git_far_quiet;
 
+/* Whether there is a ~/.netrc. Only the variable says where that is. */
+static int
+git_http_netrc (void)
+{
+    const char *home = getenv ("HOME");
+    char path[4096];
+    struct stat st;
+    return home && *home &&
+           snprintf (path, sizeof path, "%s/.netrc", home) < (int) sizeof path &&
+           stat (path, &st) == 0 && S_ISREG (st.st_mode) && st.st_size > 0 &&
+           access (path, R_OK) == 0;
+}
+
 /* Ask, and if the far end wants a name and secret, find one and ask
-   again. The first ask carries none, not even one from the address: a far end
+   again: in ~/.netrc, then with the helpers and at the terminal. The first ask carries none, not even one from the address: a far end
    that wants none does not get to see it. */
 static int
 git_http_request (git_conn *conn, const char *method, const char *url,
@@ -24167,13 +24193,21 @@ git_http_request (git_conn *conn, const char *method, const char *url,
     char *again = NULL;
     int moved = 0, rc = git_http_go (conn, method, url, content_type, body, body_len);
     if (rc == 401 && !cred->wanted) {
-        cred->wanted = 1;
-        if ((moved = git_http_moved (conn, url)) < 0 ||
-            (!(cred->username && cred->password) &&
-             git_credential_fill (conn->ctx, cred) < 0)) return -1;
+        if ((moved = git_http_moved (conn, url)) < 0) return -1;
         if (moved && asprintf (&again, "%s%s", conn->url, url + base) < 0) return -1;
         if (moved) url = again;
-        rc = git_http_go (conn, method, url, content_type, body, body_len);
+        conn->netrc = !conn->netrc && !(cred->username && cred->password) && git_http_netrc ();
+        if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401)
+            conn->netrc = 0;
+        if (rc == 401) {
+            cred->wanted = 1;
+            if (!(cred->username && cred->password) &&
+                git_credential_fill (conn->ctx, cred) < 0) {
+                free (again);
+                return -1;
+            }
+            rc = git_http_go (conn, method, url, content_type, body, body_len);
+        }
     }
     if (rc == 0) {
         git_credential_tell (conn->ctx, cred, 1);

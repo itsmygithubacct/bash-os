@@ -1488,10 +1488,11 @@ them. An `Authorization` or `Cookie` in an `http.extraHeader` for all addresses 
 left out there too; a header of any other name, such as `X-Token`, is sent on, as
 by git: one that is a secret belongs in `http.<address>.extraHeader`.
 
-
-With `http.cookieFile` set, even to nothing, cookies a server sets are kept for
-the other requests of the same command, and with `http.saveCookies` in that file.
-A proxy gets a login only once it asks for one.
+A server that asks for a login gets the one `~/.netrc` has for its host, before
+any helper is asked; with a name in the address only the password of that name
+will do. With `http.cookieFile` set, even to nothing, cookies a server sets are
+kept for the other requests of the same command, and with `http.saveCookies` in
+that file. A proxy too gets a login only once it asks for one.
 
 `pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
 for is refused. A key with a password is not opened, a proxy is not spoken to by
