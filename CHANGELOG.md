@@ -222,6 +222,7 @@ All notable changes to bash-os are recorded here. Versions follow
   an entry, and `--noproxy` takes networks such as `10.0.0.0/8`.
 - `prlimit` without a process, and `ionice`, `chrt` and `renice` with process 0, change only their own short life and no longer the shell. `prlimit --pid $$` still changes the shell.
 - `chrt --sched-runtime` works with `--other` and `--batch`.
+- `tee --output-error=exit` ends at a file that it cannot open, before it copies anything.
 - `sort --files0-from=F -o OUT` takes `OUT` for the output, and `-c` with `-o` is refused.
 - `csplit` reports a piece that it cannot write, for example on a full disk, and returns 1; it left cut pieces with status 0. After an error it removes all pieces, also beyond 1024.
 - `shred -u` leaves nothing under another name of the file, and `shred -` writes over standard output.

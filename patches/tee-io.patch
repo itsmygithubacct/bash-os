@@ -11,7 +11,7 @@
  
  #if !defined (errno)
  extern int errno;
-@@ -57,49 +61,227 @@
+@@ -57,49 +61,228 @@
  #define TEE_BUFSIZE	8192
  
  extern int interrupt_immediately;
@@ -96,7 +96,7 @@
  tee_builtin (WORD_LIST *list)
  {
 -  int opt, append, nointr, rval, fd, fflags;
-+  int append, nointr, rval, fd, fflags, mode;
++  int append, nointr, rval, fd, fflags, mode, ended;
    int n, nr, nw;
    FLIST *fl;
    char *buf, *bp;
@@ -108,6 +108,7 @@
 -  reset_internal_getopt ();
    append = nointr = 0;
 +  mode = TEE_SIGPIPE;
++  ended = 0;
    tee_flist = (FLIST *)NULL;
 -  while ((opt = internal_getopt (list, "ai")) != -1)
 +  /* GNU getopt_long order: options anywhere before "--", long options by
@@ -256,7 +257,7 @@
    tee_flist->next = (FLIST *)NULL;
  
    /* Add file arguments to list of output files. */
-@@ -107,9 +289,16 @@
+@@ -107,10 +290,23 @@
    for (rval = EXECUTION_SUCCESS; list; list = list->next)
      {
        fd = open (list->word->word, fflags, 0666);
@@ -272,9 +273,16 @@
 -          builtin_error ("%s: cannot open: %s", list->word->word, strerror (errno));
 +          tee_file_error (list->word->word, errno);
            rval = EXECUTION_FAILURE;
++          /* The exit modes stop here, before any input is read. */
++          if (mode == TEE_EXIT || mode == TEE_EXIT_NOPIPE)
++            {
++              ended = 1;
++              break;
++            }
          }
        else
-@@ -123,42 +312,86 @@
+         {
+@@ -123,42 +319,87 @@
        QUIT;
      }
  
@@ -296,7 +304,8 @@
 -	  }
 -	while (n -= nw);
 -      }
-+  while (1)
++  nr = 0;
++  while (!ended)
 +    {
 +      nr = read (0, buf, TEE_BUFSIZE);
 +      if (nr < 0 && errno == EINTR)
@@ -383,7 +392,7 @@
    return (rval);
  }
  
-@@ -169,6 +402,13 @@
+@@ -169,6 +410,13 @@
  	"filename argument.  If the `-a' option is given, the specified",
  	"files are appended to, otherwise they are overwritten.  If the",
  	"`-i' option is supplied, tee ignores interrupts.",
@@ -397,7 +406,7 @@
  	(char *)NULL
  };
  
-@@ -177,6 +417,6 @@
+@@ -177,6 +425,6 @@
  	tee_builtin,		/* function implementing the builtin */
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	tee_doc,		/* array of long documentation strings. */

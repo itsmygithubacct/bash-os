@@ -222,6 +222,16 @@
       "script": "set +e\nprintf 'a\\n' > f\ntee x >&- < f; echo $?; cat x; tee y z >&- < f; echo $?; cat y z\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "exit-mode-open-failure",
+      "kind": "contract",
+      "purpose": "With --output-error=exit a file that cannot be opened ends tee before it copies.",
+      "requires": [],
+      "script": "set +e; umask 022\nmkdir d\nfor m in warn warn-nopipe exit exit-nopipe; do\necho \"== $m\"; echo old > x; echo new | tee --output-error=$m d x 2>&1 | LC_ALL=C sort; echo \"rc=${PIPESTATUS[1]} $(<x)\"\necho old > x; echo new | tee --output-error=$m x d 2>&1 | LC_ALL=C sort; echo \"rc=${PIPESTATUS[1]} $(<x)\"\ndone\necho old > x; echo new | tee d x 2>&1 | LC_ALL=C sort; echo \"rc=${PIPESTATUS[1]} $(<x)\"\nexit 0",
+      "expected_status": 0,
+      "stdout": "== warn\nnew\ntee: d: Is a directory\nrc=1 new\nnew\ntee: d: Is a directory\nrc=1 new\n== warn-nopipe\nnew\ntee: d: Is a directory\nrc=1 new\nnew\ntee: d: Is a directory\nrc=1 new\n== exit\ntee: d: Is a directory\nrc=1 old\ntee: d: Is a directory\nrc=1 \n== exit-nopipe\ntee: d: Is a directory\nrc=1 old\ntee: d: Is a directory\nrc=1 \nnew\ntee: d: Is a directory\nrc=1 new\n",
+      "stderr": "empty"
     }
   ]
 }
