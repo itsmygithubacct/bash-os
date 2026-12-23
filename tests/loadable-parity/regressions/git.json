@@ -2022,6 +2022,16 @@
       "expected_status": 0,
       "stdout": " M a\n T l\n M x\nindex as it was\none\nl@\nx\n= 0\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-file-for-submodule",
+      "kind": "contract",
+      "purpose": "A file in the place of a submodule is a change of type, and git rm -f does not take it.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit init -q -b main s; cd s; echo a > a; git add a; git commit -qm a; cd ..\ngit init -q -b main p; cd p; echo b > b; git add b; git commit -qm b; git submodule add -q ../s m 2>&1; git commit -qm m\nnew () { rm -rf ./m; echo mine > m; }\nt () { new; echo \"\\$ git $*\"; git \"$@\" > ../o 2>&1 && : || echo \"= $?\"; grep -v \"warning: unable to rmdir\\|^rm 'm'\" ../o || :; git status -s; ls -Fd m; }\nt status --porcelain=v2; t diff; t diff --raw HEAD; t diff-files; t -c submodule.m.ignore=all diff --raw; t commit -am x --dry-run --short\nt rm m; t rm -f m; cat m; t reset --hard; t checkout -f; t restore m\nnew; git rm -q --cached m; git add m; git commit -qm file; git restore -s HEAD~1 m; git status -s; ls -Fd m\nnew; git reset -q --hard HEAD~1; echo \"= $?\"; git status -s; ls -Fd m\n",
+      "expected_status": 0,
+      "stdout": "$ git status --porcelain=v2\n1 .T S... 160000 160000 100644 307a82f5e82de603865d48ed6135b8ffabf44885 307a82f5e82de603865d48ed6135b8ffabf44885 m\n T m\nm\n$ git diff\ndiff --git a/m b/m\ndeleted file mode 160000\nindex 307a82f..0000000\n--- a/m\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit 307a82f5e82de603865d48ed6135b8ffabf44885\ndiff --git a/m b/m\nnew file mode 100644\nindex 0000000..351be5b\n--- /dev/null\n+++ b/m\n@@ -0,0 +1 @@\n+mine\n T m\nm\n$ git diff --raw HEAD\n:160000 100644 307a82f 0000000 T\tm\n T m\nm\n$ git diff-files\n:160000 100644 307a82f5e82de603865d48ed6135b8ffabf44885 0000000000000000000000000000000000000000 T\tm\n T m\nm\n$ git -c submodule.m.ignore=all diff --raw\n T m\nm\n$ git commit -am x --dry-run --short\nT  m\n T m\nm\n$ git rm m\n= 1\nerror: the following file has local modifications:\n    m\n(use --cached to keep the file, or -f to force removal)\n T m\nm\n$ git rm -f m\n= 128\nfatal: could not remove 'm'\n T m\nm\nmine\n$ git reset --hard\nHEAD is now at 3451188 m\nm/\n$ git checkout -f\nm/\n$ git restore m\nm/\n D m\nm/\n= 0\nm/\n",
+      "stderr": "empty"
     }
   ]
 }

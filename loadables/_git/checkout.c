@@ -548,7 +548,10 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     if (entry->mode == 0160000) {
         /* What is in a submodule is its own business. */
         const char *name;
-        if (lstat (full, &st) == 0 && S_ISDIR (st.st_mode)) return 0;
+        if (lstat (full, &st) == 0) {
+            if (S_ISDIR (st.st_mode)) return 0;
+            bgit_worktree_unlink (full);
+        }
         int parent = bgit_worktree_parent (full, 1, &name);
         if (parent < 0) return -1;
         int rc = mkdirat (parent, name, 0777);

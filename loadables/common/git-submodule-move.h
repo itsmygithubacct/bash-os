@@ -222,8 +222,9 @@ git_submodule_delete (git_context *ctx, const char *path)
     if (parent < 0) return errno == ENOENT ? 0 : -1;
     close (parent);
     if (lstat (full, &st) < 0) return 0;
+    if (!S_ISDIR (st.st_mode)) return -1;       /* a file of the user's */
     snprintf (link, sizeof link, "%s/.git", full);
-    if (S_ISDIR (st.st_mode) && lstat (link, &st) == 0 && S_ISDIR (st.st_mode)) return -1;
+    if (lstat (link, &st) == 0 && S_ISDIR (st.st_mode)) return -1;
     return git_remove_path (full);
 }
 

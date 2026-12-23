@@ -203,6 +203,7 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
        itself is never read. One that was never cloned has nothing to say,
        which is what git says about it. */
     if (entry->mode == 0160000) {
+        if (!S_ISDIR (st->st_mode)) return 0;
         char head[41];
         if (bgit_submodule_head (full_path, head) < 0) return 1;
         char stored[41];
@@ -996,6 +997,8 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         if ((index[j].flags & 0x8000) || (index[j].flags2 & 0x4000)) continue;
         int module = index[j].mode == 0160000;
         if (module && bgit_submodule_ignored && bgit_submodule_ignored (index[j].path) > 2) continue;
+        /* A file in the place of a submodule is a change like that of any file. */
+        module = module && lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
         if (bgit_status_known.index == index && bgit_status_known.n == n_index &&
             bgit_status_known.same[j] && !module && !(index[j].flags2 & 0x2000))
             continue;
@@ -1015,7 +1018,7 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
                           : !bgit_worktree_matches (odb, full, &index[j], &st)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;
-            entry->worktree_mode = index[j].mode == 0160000
+            entry->worktree_mode = module
                                    ? 0160000 : bgit_worktree_mode_over (&st, index[j].mode);
             entry->unstaged = bgit_status_kind (index[j].mode) !=
                               bgit_status_kind (entry->worktree_mode)
