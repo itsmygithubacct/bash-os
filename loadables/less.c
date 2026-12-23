@@ -4386,11 +4386,8 @@ bl_bound_key (int tty, int c)
         }
         if (hit)
         {
-            if (!hit->native)
-            {
-                if (hit->code == 102) bl_write (tty, "\a");
-                return 0;
-            }
+            if (hit->code == 102) bl_write (tty, "\a");
+            if (!hit->native && hit->code != 101) return 0;
             if (hit->code == 24 && hit->extra) bl_quit_status = (unsigned char) hit->extra[0];
             else if (hit->extra)
                 for (size_t i = strlen (hit->extra); i > 0; i--)
@@ -4398,6 +4395,7 @@ bl_bound_key (int tty, int c)
                     int k = (unsigned char) hit->extra[i - 1];
                     bl_unget (k == '\n' || k == '\r' ? BL_KEY_RET : k == 0x7f || k == '\b' ? BL_KEY_BS : k);
                 }
+            if (!hit->native) return 0;            /* noaction: only what its string types */
             if (!*hit->native) return c;
             for (size_t i = strlen (hit->native); i > 1; i--)
                 bl_unget ((unsigned char) hit->native[i - 1] | BL_NATIVE);
@@ -4412,7 +4410,10 @@ bl_bound_key (int tty, int c)
         bl_write (tty, "\a");
         return 0;
     }
-    /* No binding after all: less's own meaning of the keys. */
+    /* No binding after all. Several keys are dropped, unless the first one
+       begins commands of several keys that less has itself. */
+    if (n > 1 && typed[0] != ':' && typed[0] != 'Z' && typed[0] != BL_KEY_ESC && typed[0] != 0x18 &&
+        typed[0] != 0x0f) return 0;
     for (; n > 1; n--) bl_unget (typed[n - 1] | BL_NATIVE);
     return typed[0];
 }
