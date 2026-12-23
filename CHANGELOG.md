@@ -16,6 +16,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `openssl s_client` connects with TLS 1.2 or 1.3, displays the peer chain and checks certificates with the same rules as `openssl verify`.
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
 - `tar -x` takes `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink` and `--no-overwrite-dir`, which say what becomes of files that are there already.
+- `tar` has volume labels (`-V`, `--test-label`), `--full-time`, `--utc`, `-R`, `--index-file`, `--quote-chars`, `-w`, `-K`, `-l`, `-o`, `--atime-preserve` and `--sparse-version`, reads `TAR_OPTIONS`, and accepts the options for tapes that change nothing here.
 - `tar --remove-files` deletes what was stored once the whole archive is written; a file that changed meanwhile stays.
 - `tar -c` takes `--exclude-vcs`, `--exclude-vcs-ignores`, `--exclude-caches`, `--exclude-tag` and their `-under` and `-all` forms, and `--one-file-system`. Patterns of `--exclude-ignore` files are matched as in GNU tar, also against the whole path.
 - `tar --mode` stores the permissions that `chmod` would give each file.
@@ -203,6 +204,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `fold -c` and file operands of `col` are refused.
 - `find` refuses `-exec ... {} +` with more than one `{}` or with other text beside it. `dd` refuses conflicting conversions, and `diff` two different `-S` names.
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
+- `tar -cz` and the other compressors wrote an empty archive when one of the named files was missing or unreadable; the others are stored now, as on Debian.
+- `tar` reports an operand that is given twice, or that lies below another one, as not found when nothing is left for it, as GNU tar does; `--occurrence` with a directory selects what is below it.
 - `curl` takes a URL without `http://`, with a login (`http://user:password@host/`), an IPv6 address, a query
   behind the host or a `#part`, removes `.` and `..` from the path, and names the fault of a URL it refuses.
 - `curl` uses the variables `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`, refuses options that do not go

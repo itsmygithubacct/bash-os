@@ -35,6 +35,27 @@ struct bashos_pax_scan {
 };
 int bashos_pax_copy_span(FILE *, FILE *, off_t, off_t);
 
+/* tar: how its listings and questions look, for reading and writing alike;
+   bashos_pax_style is NULL for pax. */
+struct bashos_pax_style {
+    FILE *out;                  /* the listing: stdout, stderr or --index-file */
+    int full_time, utc;         /* --full-time, --utc */
+    int date_width;
+    int block_number;           /* -R: "block N: " before each line */
+    long long base;             /* blocks before the ones read now (-W) */
+    const unsigned long long *written;   /* bytes archived, when ftello cannot say */
+    unsigned char quote[32];    /* --quote-chars, a bit for each byte */
+    int confirm;                /* -w */
+    int tty;                    /* where the answers come from */
+    const char *label;          /* -V when reading: the label asked for */
+    const char *start;          /* -K: the member to begin at */
+    int label_only;             /* --test-label: stop at the first member */
+    char *found_label;          /* the archive's label, malloc'd */
+};
+extern struct bashos_pax_style *bashos_pax_style;
+/* -w: whether to do ACTION ("add", "extract") to NAME. */
+int bashos_pax_confirm(const char *action, const char *name);
+
 struct bashos_pax_read_options {
     const struct pax_owner_filter *owners;
     /* stream: read as from a pipe, though it is a file. fatal: set when the
@@ -204,6 +225,9 @@ struct bashos_pax_write_context {
     int strip_slash;
     /* sparse (tar -S): files with holes become GNU PAX 1.0 sparse members */
     int sparse;
+    /* tar --sparse-version=MAJOR.MINOR for posix archives */
+    int sparse_set;
+    unsigned long sparse_major, sparse_minor;
     /* acls (tar --acls): store POSIX ACLs as SCHILY.acl.* records */
     int acls, xattrs;
     /* update (pax -u, tar -u): skip files no newer than their archived copy */
@@ -314,6 +338,10 @@ int bashos_pax_add_rule_file(struct bashos_pax_write_context *, const char *, in
 int bashos_pax_tagged(const struct bashos_pax_write_context *, const char *path, const char **tag);
 int bashos_pax_enter_dir(struct bashos_pax_write_context *, int dirfd);
 void bashos_pax_leave_dir(struct bashos_pax_write_context *, struct pax_exclude_rule *previous);
+/* tar -V: the archive's label, before its first member. */
+int bashos_pax_write_label(FILE *, const char *label, struct bashos_pax_write_context *);
+/* tar -l: name each stored file that has links which are not stored. */
+void bashos_pax_missing_links(const struct bashos_pax_write_context *);
 /* Remove the files stored so far, those that are still the same ones.
    Returns 0, or -1 when something is left (reported). */
 int bashos_pax_remove_stored(struct bashos_pax_write_context *);

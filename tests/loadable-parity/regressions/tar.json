@@ -1449,7 +1449,7 @@
       "id": "r135-a2-021-022",
       "kind": "contract",
       "purpose": "Recognize record-size suffixes and apply wildcards only to subsequent member operands.",
-      "script": "mkdir d\ntouch d/a d/b d/two.o\nbuiltin tar --no-wildcards --exclude='*.o' -cf literal d\nbuiltin tar -tf literal | grep -qx d/two.o\nrm d/two.o\nbuiltin tar --record-size=1K -cf archive d\n[[ $(stat -c%s archive) == 3072 ]]\n[[ $(builtin tar -tf archive --wildcards 'd/?' --no-wildcards d/a | sort) == $'d/a\\nd/b' ]]\nif builtin tar -tf archive 'd/?' --wildcards 2>err; then exit 1; fi\ngrep -q 'Not found in archive' err",
+      "script": "mkdir d\ntouch d/a d/b d/two.o\nbuiltin tar --no-wildcards --exclude='*.o' -cf literal d\nbuiltin tar -tf literal | grep -qx d/two.o\nrm d/two.o\nbuiltin tar --record-size=1K -cf archive d\n[[ $(stat -c%s archive) == 3072 ]]\n[[ $(builtin tar -tf archive --wildcards 'd/?' --no-wildcards d/a 2>/dev/null | sort) == $'d/a\\nd/b' ]]\nif builtin tar -tf archive 'd/?' --wildcards 2>err; then exit 1; fi\ngrep -q 'Not found in archive' err",
       "expected_status": 0,
       "stdout": "",
       "stderr": "empty"
@@ -1903,6 +1903,66 @@
       "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\necho 1 > a\nfor o in -z -j -J --zstd; do q tar $o -cf t.tar a nosuch; tar $o -tf t.tar; done\nmkdir d; echo 1 > d/f; cd d; q tar -cvf ../t.tar ../a ../d; tar -tf ../t.tar\nexit 0\n",
       "expected_status": 0,
       "stdout": "tar: nosuch: Cannot stat: No such file or directory\ntar: Exiting with failure status due to previous errors\nrc:2\na\ntar: nosuch: Cannot stat: No such file or directory\ntar: Exiting with failure status due to previous errors\nrc:2\na\ntar: nosuch: Cannot stat: No such file or directory\ntar: Exiting with failure status due to previous errors\nrc:2\na\ntar: nosuch: Cannot stat: No such file or directory\ntar: Exiting with failure status due to previous errors\nrc:2\na\ntar: Removing leading `../' from member names\n../a\ntar: Removing leading `../' from hard link targets\n../d/\n../d/f\nrc:0\na\nd/\nd/f\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "labels",
+      "kind": "contract",
+      "purpose": "-V writes a volume label and checks it when reading; --test-label shows it.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022\necho 1 > a; mkdir d\nq tar -V 'my label' -cvf t.tar a d; q tar -tf t.tar a; tar --owner=o:1 --group=g:1 -V 'my label' -cf o.tar a d; tar -tvf o.tar | cut -c 1-28\nq tar -V 'my*' -xvf t.tar; q tar -V other -tf t.tar; q tar --test-label -f t.tar; q tar --test-label -f t.tar x; q tar --test-label -vf t.tar x 'my label'\nq tar -V other -rf t.tar a; tar --format=posix --label=pax -cf p.tar a; q tar -tf p.tar; tar -cf n.tar a; q tar -V x -tf n.tar; q tar --test-label -f n.tar\nq tar --format=ustar -V x -cf u.tar a; q tar -V \"$(printf 'x%.0s' {1..100})\" -cf u.tar a; q tar --delete -f t.tar 'my label'; tar -tf t.tar\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "my label\na\nd/\nrc:0\nmy label\na\nrc:0\nV--------- 0/0              \n-rw-r--r-- o/g              \ndrwxr-xr-x o/g              \nmy label\na\nd/\nrc:0\ntar: Volume 'my label' does not match 'other'\ntar: Error is not recoverable: exiting now\nrc:2\nmy label\nrc:0\nrc:1\nmy label\nrc:0\ntar: Volume 'my label' does not match 'other'\ntar: Error is not recoverable: exiting now\nrc:2\npax\na\nrc:0\ntar: Archive not labeled to match 'x'\ntar: Error is not recoverable: exiting now\nrc:2\nrc:0\ntar: GNU features wanted on incompatible archive format\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: Volume label is too long (limit is 99 bytes)\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\nrc:0\na\nd/\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "listing-options",
+      "kind": "contract",
+      "purpose": "--full-time, --utc, --block-number, --index-file and --quote-chars change how a listing looks.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022; export TZ=JST-9\necho 12345 > a; echo x > 'b c'; touch -d @1000000000.25 a; touch -d @1000000000 'b c'\ntar --format=posix --owner=o:1 --group=g:2 -cf t.tar a 'b c'\ntar --full-time -tvf t.tar; tar --utc --full-time -tf t.tar; tar --block-number -tf t.tar; tar -Rxvf t.tar; tar -Rcvf u.tar a 'b c'\nq tar --index-file=list -tf t.tar; cat list; tar --quote-chars=' b' -tf t.tar; q tar --full-time=1 -tf t.tar\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "-rw-r--r-- o/g               6 2001-09-09 10:46:40.25 a\n-rw-r--r-- o/g               2 2001-09-09 10:46:40    b c\n-rw-r--r-- o/g               6 2001-09-09 01:46:40.25 a\n-rw-r--r-- o/g               2 2001-09-09 01:46:40    b c\nblock 2: a\nblock 6: b c\nblock 8: ** Block of NULs **\nblock 3: a\nblock 7: b c\nblock 8: ** Block of NULs **\nblock 0: a\nblock 2: b c\nrc:0\na\nb c\na\n\\b\\ c\ntar: option '--full-time' doesn't allow an argument\nTry 'tar --help' or 'tar --usage' for more information.\nrc:64\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "interactive",
+      "kind": "contract",
+      "purpose": "-w asks before each file is stored or extracted; only y or Y agrees.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022\nmkdir d; echo 1 > d/a; echo 2 > d/b; echo 3 > c\nprintf 'y\\nno\\nYes\\ny\\n' | tar -w --sort=name -cf t.tar d c; echo; tar -tf t.tar; rm -r c d\nprintf 'y\\n' | tar -w -xvf t.tar; ls -R\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "add 'd'?add 'd/a'?add 'd/b'?add 'c'?\nd/\nd/b\nc\nextract 'd'?d/\nextract 'd/b'?\nextract 'c'?\n.:\nd\nt.tar\n\n./d:\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "starting-file",
+      "kind": "contract",
+      "purpose": "-K begins at a member; an operand given twice is found once.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nfor i in 1 2 3 4; do echo $i > $i; done; tar -cf t.tar 1 2 3 4 2\nq tar -K 3 -tf t.tar; q tar -K 3 -tf t.tar 2 4; q tar --starting-file=9 -tf t.tar; q tar -K 3 -cf u.tar 1; q tar -tf t.tar 1 1\nmkdir d; echo 1 > d/a; tar -cf t.tar d d/a; q tar -tf t.tar d d/a; q tar --occurrence=1 -tf t.tar d\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "3\nrc:0\n3\n4\n2\nrc:0\ntar: 9: Not found in archive\ntar: Exiting with failure status due to previous errors\nrc:2\ntar: '--starting-file' cannot be used with '-c'\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\n1\ntar: 1: Not found in archive\ntar: Exiting with failure status due to previous errors\nrc:2\nd/\nd/a\nd/a\ntar: d/a: Not found in archive\ntar: Exiting with failure status due to previous errors\nrc:2\nd/\nd/a\nd/a\nrc:0\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "accepted-options",
+      "kind": "contract",
+      "purpose": "Options for tapes and for what this tar does anyway are accepted.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022; echo 1 > a; ln a b\nfor o in -n --seek --no-seek -B --read-full-records --no-check-device --check-device --delay-directory-restore --no-delay-directory-restore --no-selinux --rmt-command=x --rsh-command=x --restrict --atime-preserve=replace --hole-detection=raw --to-command=cat; do\n  tar $o -cf t.tar a || echo \"$o\"; done; tar -tf t.tar\nq tar -l -cf t.tar a; q tar -l -cf t.tar a b; q tar -s -tf t.tar; q tar --same-order -cf t.tar a; q tar --atime-preserve=x -cf t.tar a; q tar --sort name -cf t.tar a; q tar -1m -c a\ntar -o -cf t.tar a; tar --owner=o -tvf t.tar | cut -c 11-20 | tr -d '0-9'; q tar --show-defaults; touch -d 2001-01-01 a; tar --atime-preserve -cf t.tar a; stat -c %X a\ntruncate -s 1M s; echo end >> s; for v in 0.0 0.1 1.0; do tar --format=posix --sparse-version=$v -cf s.tar s; mkdir x$v; tar -C x$v -xf s.tar; cmp s x$v/s; tar -tvf s.tar | wc -l; done; q tar --sparse-version=x -cf t.tar a\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "a\ntar: Missing links to 'a'.\nrc:0\nrc:0\na\nb\nrc:0\ntar: '--same-order' cannot be used with '-c'\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: invalid argument 'x' for '--atime-preserve'\nValid arguments are:\n  - 'replace'\n  - 'system'\nrc:2\nrc:0\ntar: Options '-[0-7][lmh]' not supported by *this* tar\nTry 'tar --help' or 'tar --usage' for more information.\nrc:64\n /\n--format=gnu -f- -b20 --quoting-style=escape --rmt-command=/usr/sbin/rmt --rsh-command=/usr/bin/rsh\nrc:0\n978307200\n1\n1\n1\ntar: Invalid sparse version value\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "environment-options",
+      "kind": "contract",
+      "purpose": "TAR_OPTIONS holds options that go before those of the command line.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\necho 1 > a; echo 2 > 'b c'\nTAR_OPTIONS=-v q tar cf t.tar a 'b c'; TAR_OPTIONS=\"--exclude 'b c'\" q tar -tf t.tar; TAR_OPTIONS=a q tar -tf t.tar; TAR_OPTIONS=\"--exclude 'a\" q tar -tf t.tar; TAR_OPTIONS=--nosuch q tar -tf t.tar; TAR_OPTIONS=-f q tar -t\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "a\nb c\nrc:0\na\nrc:0\ntar: non-option arguments in TAR_OPTIONS\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: cannot split TAR_OPTIONS: missing closing quote\ntar: Error is not recoverable: exiting now\nrc:2\ntar: unrecognized option '--nosuch'\nTry 'tar --help' or 'tar --usage' for more information.\ntar: error parsing TAR_OPTIONS\nrc:64\ntar: option requires an argument -- 'f'\nTry 'tar --help' or 'tar --usage' for more information.\ntar: error parsing TAR_OPTIONS\nrc:64\n",
       "stderr": "empty",
       "timeout": 15
     }
