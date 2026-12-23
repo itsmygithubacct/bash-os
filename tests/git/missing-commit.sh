@@ -6,7 +6,7 @@
 # requires: init add commit checkout merge tag diff log rev-list merge-base rev-parse branch
 t () { printf '$ git %s\n' "$*"; git "$@" 2>/dev/null; echo "= $?"; }
 n=1700000000
-c () { n=$((n + 60)); mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" >"$1"; git add .; GIT_AUTHOR_DATE="$n +0000" GIT_COMMITTER_DATE="$n +0000" git commit -q -m "$1 $2"; }
+c () { n=$((n + 60)); [[ $1 != */* ]] || mkdir -p "${1%/*}"; printf '%s\n' "$2" >"$1"; git add .; GIT_AUTHOR_DATE="$n +0000" GIT_COMMITTER_DATE="$n +0000" git commit -q -m "$1 $2"; }
 m () { n=$((n + 60)); GIT_AUTHOR_DATE="$n +0000" GIT_COMMITTER_DATE="$n +0000" git merge -q --no-ff -m "$1" "$2"; }
 git init -q -b main .
 c f one; git tag a; c d/x dee; git tag b; c f two; git tag c
