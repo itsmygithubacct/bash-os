@@ -34,9 +34,9 @@
     },
     {
       "id": "metadata_extended_help",
-      "purpose": "Bash help must include the documented ss subset and -p annotation option from the loadable's long help, not merely register a name.",
+      "purpose": "Bash help must include what ss does and its -p option from the loadable's long help, not merely register a name.",
       "kind": "contract",
-      "script": "doc=$(help ss); [[ $doc == *\"ss(8) subset over NETLINK_SOCK_DIAG.\"* && $doc == *\"-p\"* && $doc == *\"annotate rows with the holding process\"* ]] && printf 'documented-help\\n'",
+      "script": "doc=$(help ss); [[ $doc == *\"Show the sockets of the system, or a summary of them.\"* && $doc == *\"-p, --processes\"* && $doc == *\"who holds the socket\"* ]] && printf 'documented-help\\n'",
       "expected_status": 0,
       "stdout": "documented-help\n",
       "stderr": "empty"
