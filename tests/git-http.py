@@ -299,7 +299,7 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
         git(served/'private.git', 'update-ref', 'refs/heads/side', git(
             served/'private.git', 'commit-tree', '-m', 'there', 'HEAD^{tree}',
             '-p', 'HEAD').stdout.decode().strip())
-        for words in (('fetch',), ('fetch', named, 'side'),
+        for words in (('fetch',), ('fetch', named, 'side'), ('fetch', named, 'side:new'),
                       ('pull', '--no-rebase', named, 'side')):
             said += bgit(*words, cwd=kept).stderr
         said += git(kept, 'log', '--format=%B').stdout + git(kept, 'reflog').stdout

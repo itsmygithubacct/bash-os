@@ -25713,6 +25713,14 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         free (wants);
         wants = sorted;
     }
+    /* git records the command as it was given, but for a name and
+       password, so a reflog says which fetch it was. */
+    char action[4096];
+    size_t action_len = (size_t) snprintf (action, sizeof action, "fetch");
+    for (WORD_LIST *p = args; p && action_len < sizeof action; p = p->next)
+        action_len += (size_t) snprintf (action + action_len,
+                                        sizeof action - action_len, " %s",
+                                        git_url_shown (p->word->word));
     /* The address is told without what every address may end with, and without
        a name and password in it: FETCH_HEAD goes into the message of a merge. */
     url = git_url_shown (url);
@@ -25729,14 +25737,6 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         int len = (int) strlen (want->unmade ? "(none)" : git_ref_short (want->src));
         if (len > width) width = len;
     }
-    /* git records the command as it was given, so a reflog says which
-       fetch it was. */
-    char action[4096];
-    size_t action_len = (size_t) snprintf (action, sizeof action, "fetch");
-    for (WORD_LIST *p = args; p && action_len < sizeof action; p = p->next)
-        action_len += (size_t) snprintf (action + action_len,
-                                        sizeof action - action_len, " %s",
-                                        p->word->word);
     /* What is gone goes first: its name may be in the way of a new one. */
     int trouble = 0, in_the_way = 0;
     for (size_t i = 0; !status && i < n_gone; i++)
