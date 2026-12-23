@@ -143,6 +143,7 @@ vim-tiny
 wget
 whiptail
 wireguard-tools
+wtmpdb
 xauth
 xvfb
 xxd
