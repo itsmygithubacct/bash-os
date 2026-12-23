@@ -75,6 +75,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` takes more of what stands before a key in `authorized_keys`: `restrict`, `expiry-time=`, `permitopen=`, `permitlisten=` and `environment=`. It refused such a key before. A program that `command=` names finds in `SSH_ORIGINAL_COMMAND` what the client asked for.
 - `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
 - `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
+- `git diff --cached` ends with an error when the commit of `HEAD` is damaged, in place of showing every file as new; `git rev-list` and `git log`
+  do when a commit or a tag they are given, or that `--all`, `--branches` or `--tags` finds, cannot be read, in place of an empty list.
+- `git blame`, `git describe` and `git format-patch -N` no longer stop at a commit that is gone or damaged when the answer does not need it.
+- `git diff -G` leaves out a change with a binary file on either side and with `--text` searches it, reads lines of more than 65535 bytes, and `-S` and `-G`
+  no longer end with an error at a path that is not merged. `--pickaxe-regex` searches on behind a NUL byte.
+
 
 ## 0.1.8 — 2026-12-23
 

@@ -1100,7 +1100,9 @@ git_history_find (struct git_history *history, const char *word, int *nothing)
     if (git_resolve (history->ctx, word, id, NULL) < 0) return NULL;
     if (bgit_peel_to_type (&history->ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
         bgit_hex_to_sha (commit, sha) < 0) {
-        *nothing = bgit_odb_has (&history->ctx->odb, id);
+        /* That it is there is not enough: it has to be read as something else. */
+        *nothing = bgit_peel_to_type (&history->ctx->odb, id, BGIT_TREE, commit) == 0 ||
+                   bgit_peel_to_type (&history->ctx->odb, id, BGIT_BLOB, commit) == 0;
         return NULL;
     }
     return git_history_node (history, sha);
@@ -1269,8 +1271,11 @@ git_history_refs (struct git_history *history, const struct git_history_word *wo
                 excluded = 1;
         if (excluded) continue;
         struct git_node *node = git_history_find (history, name, &nothing);
-        if (!node && !nothing && i < n) {
-            git_fatal ("bad object %s", name + skipped);
+        char full[41];
+        /* A HEAD without a commit yet is no fault. */
+        if (!node && !nothing &&
+            (i < n || git_resolve (history->ctx, name, full, NULL) == 0)) {
+            git_fatal ("bad object %s", i < n ? name + skipped : name);
             bgit_refs_free (refs, n);
             return GIT_EXIT_FATAL;
         }
