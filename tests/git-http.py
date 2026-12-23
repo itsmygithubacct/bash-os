@@ -574,6 +574,15 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
         finally:
             other.shutdown()
 
+        # Closed descriptors: what is opened instead must not take their numbers.
+        for closed in ('<&-', '<&- 2>&-', '0<&- 1>&2 2>&-'):
+            result = subprocess.run([str(binary), '--noprofile', '--norc', '-c',
+                                     f'PATH=; git ls-remote "$0" {closed}', url],
+                                    capture_output=True, timeout=60, cwd=str(tmp),
+                                    env={**ENV, 'HOME': str(tmp), 'PATH': ''})
+            check(result.returncode == 0 and b'refs/heads/main' in result.stdout + result.stderr,
+                  f'ls-remote with {closed}', result)
+
         # An address with nothing behind it is refused, not half-cloned.
         missing = f'http://127.0.0.1:{server.server_address[1]}/nothing.git'
         result = bgit('ls-remote', missing, cwd=tmp, status=128)

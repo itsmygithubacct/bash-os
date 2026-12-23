@@ -33790,6 +33790,10 @@ git_builtin (WORD_LIST *list)
     if (pid == 0) {
         bos_child_wait_child (&guard);
         bos_prepare_child ();
+        /* What is opened later must not get the number of a closed 0, 1 or 2. */
+        int hole = open ("/dev/null", O_RDWR);
+        while (hole >= 0 && hole < 2) hole = dup (hole);
+        if (hole > 2) close (hole);
         bos_stdout_block (NULL);
         bgit_lock_guard ();
         git_exit_owner = getpid ();

@@ -1565,6 +1565,16 @@
       "expected_status": 0,
       "stdout": "unset\n750 .git\n640 .git/HEAD\n640 .git/config\n640 .git/index\n640 .git/refs/heads/main\n750 .git/refs/heads/b\n640 .git/refs/heads/b/c\n750 .git/logs\n640 .git/logs/HEAD\n750 .git/objects\n750 .git/objects/58\n440 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n1\n2770 .git\n660 .git/HEAD\n660 .git/config\n660 .git/index\n660 .git/refs/heads/main\n2770 .git/refs/heads/b\n660 .git/refs/heads/b/c\n2770 .git/logs\n660 .git/logs/HEAD\n2770 .git/objects\n2770 .git/objects/58\n440 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n2\n2775 .git\n664 .git/HEAD\n664 .git/config\n664 .git/index\n664 .git/refs/heads/main\n2775 .git/refs/heads/b\n664 .git/refs/heads/b/c\n2775 .git/logs\n664 .git/logs/HEAD\n2775 .git/objects\n2775 .git/objects/58\n444 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\n0640\n2750 .git\n640 .git/HEAD\n640 .git/config\n640 .git/index\n640 .git/refs/heads/main\n2750 .git/refs/heads/b\n640 .git/refs/heads/b/c\n2750 .git/logs\n640 .git/logs/HEAD\n2750 .git/objects\n2750 .git/objects/58\n440 .git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb\nInitialized empty shared Git repository\nReinitialized existing shared Git repository\nno 128\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-closed-descriptors",
+      "kind": "contract",
+      "purpose": "git works with standard input, output or errors closed",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.c GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.c\ngit init -q -b main r; cd r; echo x > f\ngit add f <&- >&- 2>&-; echo $?\ngit commit -q -m m <&-; echo $?\ngit log --format=%s <&- 2>&-; echo $?\ngit log --format=%s >&-; echo $?\ngit ls-remote --heads . <&- | cut -c42-\ngit clone -q . ../c <&- >&-; echo $?\ngit fsck <&- >&- 2>&-; echo $?\ngit -C ../c log --format=%s; cat f\n",
+      "expected_status": 0,
+      "stdout": "0\n0\nm\n0\n0\nrefs/heads/main\n0\n0\nm\nx\n",
+      "stderr": "empty"
     }
   ]
 }

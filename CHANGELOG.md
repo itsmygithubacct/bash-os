@@ -44,6 +44,7 @@ All notable changes to bash-os are recorded here. Versions follow
   `sslCipherList`, which cannot be done, are an error. `~/.curlrc` no longer has a say in what `git` does.
 - `git config --get-urlmatch`.
 - A request with a wrong address no longer ends the password cache of `git`.
+- `git` works with standard input, output or errors closed; http failed then.
 - `core.sharedRepository` and `git init --shared`. New folders of objects were always 755, so that others of the group could not add
   to a repository even with a umask of 002, and the index and the objects did not follow the umask either.
 - `git` over http sends the name and password of an address only to a server that asks for them.
