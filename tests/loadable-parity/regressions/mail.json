@@ -1,15 +1,16 @@
 {
   "version": 1,
   "loadable": "mail",
-  "reference": "The contract cases use GNU Bash's documented type/help builtins and the mail builtin's published short synopsis/help text. The multi-subcommand bash-os mail API has no matching GNU CLI with equivalent queue, alias, framing, or SMTP semantics, so no operation parity oracle is claimed; those operations are listed as deferred and require independent protocol or format models.",
+  "reference": "The contract cases use GNU Bash's documented type/help builtins, the mail builtin's published short synopsis/help text, and text recorded from Debian's bsd-mailx for sending. The other subcommands have no matching GNU CLI with equivalent queue, alias, framing, or SMTP semantics, so no operation parity oracle is claimed; those operations are listed as deferred and require independent protocol or format models.",
   "coverage": [
     "Bash reports mail as a builtin.",
     "Bash exposes the documented short synopsis and selected full-help entries.",
+    "Sending as Debian's mail command: options, addresses, groups, settings, ~ escapes, statuses and dead.letter, with a sendmail stand-in of the test.",
     "Deferred operation areas: direct enqueue and queue files; queue listing/show/delete; aliases and local recipient expansion; AF_UNIX submission protocol; SMTP outbound and inbound; DKIM; queue runner wakeup."
   ],
   "exclusions": [
     "No standalone GNU sendmail, mailq, alias compiler, or SMTP server provides an equivalent oracle for this loadable's private subcommands.",
-    "No mail operation was executed: current task restrictions prohibit network activity and require metadata-only contracts plus deferred operation cases.",
+    "No queue, submission or SMTP operation was executed: current task restrictions prohibit network activity and require metadata-only contracts plus deferred operation cases.",
     "No live service, host spool, account database, installed credential, TLS deployment, or external peer is in scope."
   ],
   "cases": [
@@ -28,7 +29,7 @@
       "purpose": "Check Bash's short-help output against the published mail builtin synopsis. The expected synopsis is fixed from the builtin's documented short-help contract.",
       "script": "help -s mail",
       "expected_status": 0,
-      "stdout": "mail: mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]\n",
+      "stdout": "mail: mail [-dEIinv] [-a header] [-b addr] [-c addr] [-r from] [-s subject] addr... or mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]\n",
       "stderr": "empty"
     },
     {
@@ -39,6 +40,46 @@
       "expected_status": 0,
       "stdout": "mail help contains documented queue and verification entries\n",
       "stderr": "empty"
+    },
+    {
+      "id": "debian-send",
+      "kind": "contract",
+      "purpose": "Options, addresses, headers and empty letters of Debian's mail command, with a sendmail of the test. The expected text was recorded from bsd-mailx 8.1.2 of Debian 13, whose own notices come after the output of sendmail.",
+      "script": "export LC_ALL=C HOME=. MAILRC=./rc USER=root\nprintf '#!%s\\necho \"sendmail $*\"\\nwhile IFS= read -r l || [ -n \"$l\" ]; do echo \"> $l\"; done\\n[ ! -e fail ] || exit 75\\n' \"$BASH\" > sm\nchmod 755 sm\nrc() { echo \"set sendmail=./sm\" > rc; [ $# = 0 ] || printf '%s\\n' \"$@\" >> rc; }\nt() { echo \"## $*\"; if \"$@\" 2>&1; then echo \"rc=0\"; else echo \"rc=$?\"; fi; }\nrc\nt mail -n -s 'two words' a@x.org b@x.org <<< hello\nt mail -n a@x.org <<< hello\nt mail -n -s s -c c1,c2 -c c3 -b b1@x a <<< hello\nt mail -n a -s s -r 'Me <me@from>' -- -b <<< hello\nt mail -n -s s -a 'X-Loop: foo' -a 'Content-Type: text/html' a <<< '<p>'\nt mail -n -s s a < /dev/null\nt mail -n a < /dev/null\nt mail -n -E -s s a < /dev/null\nprintf 'x\\n.\\n~s y\\r\\nno end' | t mail -n -v -Es s a\nt mail -n -s $'a\\nb' -a $'X: 1\\nY: 2' a <<< x\nLC_ALL=C.UTF-8 t mail -n -s s a <<< x\n",
+      "expected_status": 0,
+      "stdout": "## mail -n -s two words a@x.org b@x.org\nsendmail -i -t\n> To: a@x.org, b@x.org\n> Subject: two words\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> hello\nrc=0\n## mail -n a@x.org\nsendmail -i -t\n> To: a@x.org\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> hello\nrc=0\n## mail -n -s s -c c1,c2 -c c3 -b b1@x a\nsendmail -i -t\n> To: a\n> Subject: s\n> Cc: c1,c2, c3\n> Bcc: b1@x\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> hello\nrc=0\n## mail -n a -s s -r Me <me@from> -- -b\nsendmail -i -t -f me@from\n> From: Me <me@from>\n> To: -b, a\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> hello\nrc=0\n## mail -n -s s -a X-Loop: foo -a Content-Type: text/html a\nsendmail -i -t\n> To: a\n> Subject: s\n> X-Loop: foo\n> Content-Type: text/html\n> MIME-Version: 1.0\n> Content-Transfer-Encoding: 8bit\n> \n> <p>\nrc=0\n## mail -n -s s a\nNull message body; hope that's ok\nsendmail -i -t\n> To: a\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \nrc=0\n## mail -n a\nNo message, no subject; hope that's ok\nsendmail -i -t\n> To: a\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \nrc=0\n## mail -n -E -s s a\nrc=0\n## mail -n -v -Es s a\nsendmail -i -t -v\n> To: a\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\n> .\n> ~s y\n> no end\nrc=0\n## mail -n -s a\nb -a X: 1\nY: 2 a\nsendmail -i -t\n> To: a\n> Subject: a b\n> X: 1 Y: 2\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\nrc=0\n## mail -n -s s a\nsendmail -i -t\n> To: a\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"UTF-8\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "debian-names",
+      "kind": "contract",
+      "purpose": "Groups, repeated addresses and the settings file. The expected text was recorded from bsd-mailx 8.1.2 of Debian 13, whose own notices come after the output of sendmail.",
+      "script": "export LC_ALL=C HOME=. MAILRC=./rc USER=root\nprintf '#!%s\\necho \"sendmail $*\"\\nwhile IFS= read -r l || [ -n \"$l\" ]; do echo \"> $l\"; done\\n[ ! -e fail ] || exit 75\\n' \"$BASH\" > sm\nchmod 755 sm\nrc() { echo \"set sendmail=./sm\" > rc; [ $# = 0 ] || printf '%s\\n' \"$@\" >> rc; }\nt() { echo \"## $*\"; if \"$@\" 2>&1; then echo \"rc=0\"; else echo \"rc=$?\"; fi; }\nrc\nt mail -n -s s b A a B -c a -c c -b c <<< x\nrc 'alias g a@x \"Joe Doe <j@x>\" h' 'group h b@x g2' 'alias g2 \"c d\"'\nt mail -n -s s g z -c h <<< x\nrc 'alias g a h' 'alias h g b'\nt mail -n -s s g <<< x\nrc 'set from=\"Me <me@h>\" metoo verbose' 'if r' 'set from=no' 'endif' 'alias a b' 'bogus' 'alias a c'\nt mail -n -s s a <<< x\nrc 'set skipempty' 'set x=\"a\\tb\" y=c\\' ' z' 'set nope' 'unset nope sendmail' 'set'\nt mail -n -s s a < /dev/null\n",
+      "expected_status": 0,
+      "stdout": "## mail -n -s s b A a B -c a -c c -b c\nsendmail -i -t\n> To: A, b\n> Subject: s\n> Bcc: c\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\nrc=0\n## mail -n -s s g z -c h\nsendmail -i -t\n> To: a@x, b@x, c d, Joe Doe <j@x>, z\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\nrc=0\n## mail -n -s s g\nExpanding alias to depth larger than 25\nsendmail -i -t\n> To: a, b\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\nrc=0\n## mail -n -s s a\nUnknown command: \"bogus\"\nsendmail -i -t -f me@h -m -v\n> From: Me <me@h>\n> To: b\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> x\nrc=0\n## mail -n -s s a\nskipempty\t\nx\ta\tb\ny\tc\nz\t\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "debian-errors",
+      "kind": "contract",
+      "purpose": "Wrong calls, no mail, and a sendmail that fails or is not there. The expected text was recorded from bsd-mailx 8.1.2 of Debian 13, whose own notices come after the output of sendmail.",
+      "script": "export LC_ALL=C HOME=. MAILRC=./rc USER=root\nprintf '#!%s\\necho \"sendmail $*\"\\nwhile IFS= read -r l || [ -n \"$l\" ]; do echo \"> $l\"; done\\n[ ! -e fail ] || exit 75\\n' \"$BASH\" > sm\nchmod 755 sm\nrc() { echo \"set sendmail=./sm\" > rc; [ $# = 0 ] || printf '%s\\n' \"$@\" >> rc; }\nt() { echo \"## $*\"; if \"$@\" 2>&1; then echo \"rc=0\"; else echo \"rc=$?\"; fi; }\nrc\nu() { t \"$@\" < /dev/null; }\nu mail -n -s subject\nu mail -n -c x\nu mail -n -b x\nu mail -n -r x\nu mail -x\nu mail -s\nu mail --help\nu mail -f box a b\nu mail -f box\nu mail -f\nMAIL=box u mail\nu mail -u no-such-user-here\n: > fail\nt mail -n -s s a <<< one 2>&1\nunset MAILRC\nrm fail\necho 'set sendmail=./none' > .mailrc\nt mail -n -s s a <<< two\n",
+      "expected_status": 0,
+      "stdout": "## mail -n -s subject\nmail: You must specify to-addr recipients when using -s, -c, -b, or -r\nrc=1\n## mail -n -c x\nmail: You must specify to-addr recipients when using -s, -c, -b, or -r\nrc=1\n## mail -n -b x\nmail: You must specify to-addr recipients when using -s, -c, -b, or -r\nrc=1\n## mail -n -r x\nmail: You must specify to-addr recipients when using -s, -c, -b, or -r\nrc=1\n## mail -x\nmail: invalid option -- 'x'\nusage: mail [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n       mail [-dEIiNnv] -f [name]\n       mail [-dEIiNnv] [-u user]\nrc=1\n## mail -s\nmail: option requires an argument -- 's'\nusage: mail [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n       mail [-dEIiNnv] -f [name]\n       mail [-dEIiNnv] [-u user]\nrc=1\n## mail --help\nmail: invalid option -- '-'\nusage: mail [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n       mail [-dEIiNnv] -f [name]\n       mail [-dEIiNnv] [-u user]\nrc=1\n## mail -f box a b\nmail: Cannot give -f and people to send to\nrc=1\n## mail -f box\nmail: box: No such file or directory\nrc=1\n## mail -f\nmail: ./mbox: No such file or directory\nrc=1\n## mail\nNo mail for root\nrc=1\n## mail -u no-such-user-here\nmail: \"no-such-user-here\" is not a user of this system\nrc=1\n## mail -n -s s a\nsendmail -i -t\n> To: a\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> one\nCan't send mail: sendmail process failed with error code 75\nrc=1\n## mail -n -s s a\nmail: ./none: No such file or directory\nCan't send mail: sendmail process failed with error code 1\nrc=1\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "debian-escapes",
+      "kind": "contract",
+      "purpose": "The ~ escapes with -I, and dead.letter. The expected text was recorded from bsd-mailx 8.1.2 of Debian 13, whose own notices come after the output of sendmail.",
+      "script": "export LC_ALL=C HOME=. MAILRC=./rc USER=root\nprintf '#!%s\\necho \"sendmail $*\"\\nwhile IFS= read -r l || [ -n \"$l\" ]; do echo \"> $l\"; done\\n[ ! -e fail ] || exit 75\\n' \"$BASH\" > sm\nchmod 755 sm\nrc() { echo \"set sendmail=./sm\" > rc; [ $# = 0 ] || printf '%s\\n' \"$@\" >> rc; }\nt() { echo \"## $*\"; if \"$@\" 2>&1; then echo \"rc=0\"; else echo \"rc=$?\"; fi; }\nrc\nprintf '%s\\n' one '~s new subject' '~c x y,z' '~b w' '~t q' '~R r@x' '~~tilde' '~p' '~zz' '~:set a' '~!echo cmd' . after | SHELL=$BASH t mail -n -I -s s a\nprintf '%s\\n' one '~r f' '~w out' '~w out' '~r none' '~r' '~.' after > in\nprintf 'in\\nto\\n' > f\nSHELL=$BASH t mail -n -I -s s a < in\nprintf '%s\\n' text '~q' after | t mail -n -I -s s a\nprintf '%s\\n' text '~x' after | t mail -n -I -s s a\nwhile IFS= read -r l; do echo \"dead: $l\"; done < dead.letter\n",
+      "expected_status": 0,
+      "stdout": "## mail -n -I -s s a\n-------\nMessage contains:\nTo: a q\nSubject: new subject\nCc: x y z\nBcc: w\nMIME-Version: 1.0\nContent-Type: text/plain; charset=\"ANSI_X3.4-1968\"\nContent-Transfer-Encoding: 8bit\n\none\n~tilde\nUnknown tilde escape.\ncmd\n!\nEOT\nsendmail -i -t\n> To: a, q\n> Subject: new subject\n> Cc: x, y, z\n> Bcc: w\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> Reply-To: r@x\n> \n> one\n> ~tilde\n> .\n> after\nrc=0\n## mail -n -I -s s a\n\"f\" 2/6\n\"out\" 3/10\n\"out\" File exists\nmail: none: No such file or directory\nInterpolate what file?\nsendmail -i -t\n> To: a\n> Subject: s\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> one\n> in\n> to\nrc=0\n## mail -n -I -s s a\nInterrupt\nrc=0\n## mail -n -I -s s a\nrc=0\ndead: text\n",
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "direct_queue_submission",

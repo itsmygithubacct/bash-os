@@ -29,7 +29,7 @@
       "purpose": "Check Bash's short-help output against the published mail builtin synopsis. The expected synopsis is fixed from the builtin's documented short-help contract.",
       "script": "help -s mail",
       "expected_status": 0,
-      "stdout": "mail: mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]\n",
+      "stdout": "mail: mail [-dEIinv] [-a header] [-b addr] [-c addr] [-r from] [-s subject] addr... or mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]\n",
       "stderr": "empty"
     },
     {

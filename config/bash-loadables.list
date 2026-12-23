@@ -520,7 +520,7 @@ sftp-server|sftp-server [-ehR] [-d start_directory] [-f log_facility] [-l log_le
 pkg|pkg
 uv|uv [UV-ARGS ...]
 ntp|ntp
-mail|mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]
+mail|mail [-dEIinv] [-a header] [-b addr] [-c addr] [-r from] [-s subject] addr... or mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]
 rsync|rsync [OPTION]... SRC... [[USER@]HOST:]DEST
 wg|wg
 acme|acme

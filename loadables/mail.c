@@ -8,6 +8,9 @@
  * socket, aliases and DKIM are also implemented below. MX lookup, queue scheduling and retry policy belong
  * to the caller; deliver-fd preserves the queued entry on every outcome.
  *
+ * Without one of these subcommands it is Debian's mail command, see
+ * common/mail-send.h.
+ *
  * Subcommands:
  *     mail submit [-f SENDER] [--socket PATH] [--queue DIR] [--direct] [--] RCPT...
  *         Read a message on stdin and submit it. By default connects to
@@ -2406,12 +2409,17 @@ usage:
   return EX_USAGE;
 }
 
+#include "exported-env.h"
+#include "mail-send.h"
+
 /* ---- dispatch ------------------------------------------------------ */
 
 static int
 bm_dispatch (WORD_LIST *list)
 {
-  if (!list) { builtin_usage (); return EX_USAGE; }
+  /* Any other first word belongs to the command of Debian: an option or an
+     address. "mail -- submit" writes to a user of that name. */
+  if (!list) return bos_run_apart (list, ms_main);
   const char *cmd = list->word->word;
   WORD_LIST *args = list->next;
 
@@ -2427,8 +2435,7 @@ bm_dispatch (WORD_LIST *list)
   if (!strcmp (cmd, "smtpd"))        return bm_smtpd_cmd (args);
   if (!strcmp (cmd, "dkim-verify"))  return bm_dkim_verify_cmd (args);
 
-  builtin_error ("unknown subcommand: %s (try submit/serve/queue-list/queue-show/queue-delete/queue-flush/newaliases/expand/deliver-fd/smtpd/dkim-verify)", cmd);
-  return EX_USAGE;
+  return bos_run_apart (list, ms_main);
 }
 
 int
@@ -2443,6 +2450,22 @@ mail_builtin (WORD_LIST *list)
 }
 
 char *mail_doc[] = {
+  "Send mail as Debian's mail command does, or work on the local mail queue.",
+  "",
+  "    mail [-dEIinv] [-a HEADER] [-b ADDR] [-c ADDR] [-r FROM] [-s SUBJECT]",
+  "         [--] ADDR...",
+  "        Read a letter on stdin and hand it to the sendmail program.",
+  "        -s sets the subject, -c and -b add copies and blind copies, -r",
+  "        names the sender, -a adds a header field. -E sends nothing when",
+  "        the text is empty, -v lets sendmail report, -d only shows how it",
+  "        would be called. -i ignores interrupts, -I allows ~ escapes",
+  "        (~? lists them) without a terminal, -n skips /etc/mail.rc.",
+  "        Groups and settings come from /etc/mail.rc and ~/.mailrc. A letter",
+  "        that cannot be sent is added to ~/dead.letter. Exit 0 or 1.",
+  "        Reading a mailbox (no ADDR, -f, -u) is not supported.",
+  "        The words below come first: write \"mail -- submit\" to send to a",
+  "        user of that name.",
+  "",
   "Local mail queue + UNIX-socket submission daemon (MTA 6.1).",
   "",
   "    mail submit [-f SENDER] [--socket PATH] [--queue DIR] [--direct] [--] RCPT...",
@@ -2507,6 +2530,6 @@ struct builtin mail_struct = {
   mail_builtin,
   BUILTIN_ENABLED,
   mail_doc,
-  "mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]",
+  "mail [-dEIinv] [-a header] [-b addr] [-c addr] [-r from] [-s subject] addr... or mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]",
   0
 };
