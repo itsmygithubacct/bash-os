@@ -30,7 +30,10 @@ with the files of an `Include` line read where it stands, in the order of their
 names. A `Match` block that applies goes before the settings outside of all
 blocks; of several that apply, the first with a value for a setting has it.
 `AcceptEnv`, `HostKey` and `Subsystem` lines with other names add up.
-`ListenAddress` and `Port` do not: this server has one address, the last.
+The command line goes before the file. After SIGHUP the file is read afresh:
+all of it is taken over, or nothing when something in it is wrong. Address,
+port, host keys and algorithms stay until the next start.
+`ListenAddress` and `Port` do not add up: this server has one address, the last.
 
 `Match` knows `all`, `user LIST` and `address LIST`. A list has commas, `*` and
 `?`, and `!` before what is excluded; for `address` also networks such as

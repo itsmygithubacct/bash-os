@@ -40,8 +40,15 @@ All notable changes to bash-os are recorded here. Versions follow
   - Of a setting that stands twice, the last value counted, where OpenSSH takes the first. `PasswordAuthentication no` in a
     file of `Include` was undone by a later `yes`. The first counts now, also among `Match` blocks: if you relied on the
     last one, change the order.
-  - An `Include` line with several files used only the first, without a word. It is an error now; write one line for each.
-  - After a reload that failed, the server went on without the `Match` blocks behind the bad line.
+  - An `Include` line with several files used only the first, one that went too deep was passed over, and several files of a
+    pattern were read in any order. All of them are read now, in the order of their names, or `sshd` does not start.
+  - A name in quotes in a `Match` line (`Match User "alice"`) never matched. The end of a line of more than 1023 characters
+    was read as a setting of its own; such a line is refused now.
+  - A reload that failed said that it keeps the settings, but `Match` blocks were gone and values from the new file stayed. A
+    reload that worked undid `--auth-method publickey`, and kept what was no longer in the file, such as
+    `AllowTcpForwarding yes`. A reload now takes all of the new file or nothing, and the command line goes before the file.
+    That is so at the start too: `--allow-forwarding` and `--auth-method` count whatever the file says, before or after `-F`.
+  - `AuthorizedKeysFile none` read a file `none` in the home of the account. It means no file now.
   - Where forwarding was allowed, `ssh -R 0.0.0.0:PORT:...` opened the port to the network. It stays on loopback, on
     127.0.0.1 and ::1, unless the new `GatewayPorts yes` or `clientspecified` allows more, as with OpenSSH.
   - `AllowTcpForwarding local` and `remote` allowed both directions. Each allows only its own now.

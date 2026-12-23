@@ -4154,6 +4154,26 @@ static const char *const bsshd_single[] = {
   "LoginGraceTime", "PermitTTY", "Banner"
 };
 static unsigned g_config_seen;
+static char *g_keys_of_file;    /* where AuthorizedKeysFile has put us */
+
+/* Take the next word of a line; quotes hold blanks and are left out. Return 1,
+   0 at the end of the line, -1 when a quote is not closed. */
+static int
+bsshd_config_word (char **at, char **word)
+{
+  char *p = *at + strspn (*at, " \t"), *out = p, quote = 0;
+  if (!*p) return 0;
+  *word = p;
+  for (; *p && (quote || (*p != ' ' && *p != '\t')); p++)
+    if (quote ? *p == quote : *p == '"' || *p == '\'')
+      quote = quote ? 0 : *p;
+    else
+      *out++ = *p;
+  if (quote) return -1;
+  *at = *p ? p + 1 : p;
+  *out = '\0';
+  return 1;
+}
 
 static int
 bsshd_apply_config (const char *path, const char **addr, const char **port,
@@ -4167,12 +4187,7 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
   int lineno = 0;
   int cur_match = -1;          /* index into g_match, or -1 in the global section */
   if (depth == 0)
-    {
-      g_n_match = 0;   /* reset (covers reload); preserve across Include recursion */
-      g_n_subsys = 0;
-      g_gateway_ports = BSSHD_GW_NO;
-      g_config_seen = 0;
-    }
+    g_config_seen = 0;
   while (fgets (line, sizeof line, f))
     {
       lineno++;
@@ -4199,23 +4214,25 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           struct bsshd_match_block *mb = &g_match[cur_match];
           memset (mb, 0, sizeof *mb);
           mb->ov_permit_root = mb->ov_permit_tty = mb->ov_allow_fwd = mb->ov_allow_agent = -1;
-          char *save = NULL;
-          for (char *tok = strtok_r (crit, " \t", &save); tok; tok = strtok_r (NULL, " \t", &save))
+          char *tok, *v;
+          int got;
+          while ((got = bsshd_config_word (&crit, &tok)) > 0)
             {
               if (!strcasecmp (tok, "all")) { mb->crit_all = 1; continue; }
-              char *v = strchr (tok, '=');
-              if (v) *v++ = '\0';
-              else v = strtok_r (NULL, " \t", &save);
+              if ((v = strchr (tok, '='))) *v++ = '\0';
+              else if (bsshd_config_word (&crit, &v) <= 0) v = NULL;
               int user = !strcasecmp (tok, "user");
               if (!user && strcasecmp (tok, "address"))
                 { builtin_error ("run: config %s:%d: unsupported Match criterion: %s (want all|user|address)", path, lineno, tok); fclose (f); return -1; }
               char *to = user ? mb->crit_user : mb->crit_addr;
-              if (!v || !*v || *to || strpbrk (v, "\"'\\")
+              if (!v || !*v || *to || strchr (v, '\\')
                   || (!user && bsshd_address_list (NULL, v) == -2))
                 { builtin_error ("run: config %s:%d: Match %s needs one list of %s, separated by commas", path, lineno, tok,
                                  user ? "names or patterns" : "addresses, networks (ADDRESS/BITS) or patterns"); fclose (f); return -1; }
               snprintf (to, sizeof mb->crit_user, "%s", v);
             }
+          if (got < 0)
+            { builtin_error ("run: config %s:%d: a quote is not closed", path, lineno); fclose (f); return -1; }
           if (mb->crit_all && (mb->crit_user[0] || mb->crit_addr[0]))
             { builtin_error ("run: config %s:%d: Match all goes with no other criterion", path, lineno); fclose (f); return -1; }
           if (!mb->crit_all && !mb->crit_user[0] && !mb->crit_addr[0])
@@ -4263,18 +4280,9 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       p = bsshd_trim (p);
       if (*p == '=')
         p = bsshd_trim (p + 1);
-      if ((*p == '"' || *p == '\'') && p[strlen (p) - 1] == *p)
-        {
-          char quote = *p++;
-          char *end = strrchr (p, quote);
-          if (end) *end = '\0';
-        }
-      char *value = p;
-      char *end = value;
-      while (*end && *end != ' ' && *end != '\t')
-        end++;
-      char *more = *end ? bsshd_trim (end + 1) : end;
-      *end = '\0';
+      char *value = "";
+      if (bsshd_config_word (&p, &value) < 0)
+        { builtin_error ("run: config %s:%d: a quote is not closed", path, lineno); fclose (f); return -1; }
       if (!*value)
         { builtin_error ("run: config %s:%d: missing value for %s", path, lineno, keyw); fclose (f); return -1; }
 
@@ -4288,6 +4296,8 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       unsigned *seen = cur_match >= 0 ? &g_match[cur_match].seen : &g_config_seen;
       size_t which = 0, singles = sizeof bsshd_single / sizeof *bsshd_single;
       while (which < singles && strcasecmp (keyw, bsshd_single[which])) which++;
+      if (p[strspn (p, " \t")] && strcasecmp (keyw, "Include"))
+        builtin_warning ("run: config %s:%d: only the first value of %s is used", path, lineno, keyw);
       if (which < singles)
         {
           if (*seen & 1u << which) continue;
@@ -4307,7 +4317,15 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           *key = strdup (value); if (key_explicit) *key_explicit = 1;
         }
       else if (!strcasecmp (keyw, "AuthorizedKeysFile"))
-        setenv ("BASHSSHD_AUTHORIZED_KEYS", value, 1);
+        {
+          if (strchr (value, '%'))
+            builtin_warning ("run: config %s:%d: %% in AuthorizedKeysFile is not replaced", path, lineno);
+          /* What is no regular file holds no key. */
+          if (!strcasecmp (value, "none")) value = "/dev/null";
+          setenv ("BASHSSHD_AUTHORIZED_KEYS", value, 1);
+          free (g_keys_of_file);
+          g_keys_of_file = strdup (value);
+        }
       else if (!strcasecmp (keyw, "PasswordAuthentication"))
         {
           int yes = 0;
@@ -4433,46 +4451,48 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
         {
           /* Include glob — recurse (depth-capped), relative to the parent dir for
              non-absolute patterns. Threads the same out-params + shared globals;
-             an included file is parsed at its own top level. */
-          if (*more)
-            { builtin_error ("run: config %s:%d: one file or pattern to an Include line", path, lineno); fclose (f); return -1; }
+             an included file is parsed at its own top level. The line may name
+             several files. */
           if (depth >= BSSHD_INCLUDE_MAX_DEPTH)
             { builtin_error ("run: config %s:%d: Include goes too deep", path, lineno); fclose (f); return -1; }
           char dbuf[768]; snprintf (dbuf, sizeof dbuf, "%s", path);
           char *d = strrchr (dbuf, '/'); if (d) *d = '\0'; else snprintf (dbuf, sizeof dbuf, ".");
-          char pat[2048];
-          if (value[0] == '/') snprintf (pat, sizeof pat, "%s", value);
-          else snprintf (pat, sizeof pat, "%s/%s", dbuf, value);
-          glob_t g;
-          /* In the order of their names, since the first value counts. */
-          int got = glob (pat, 0, NULL, &g);
-          if (got != 0 && got != GLOB_NOMATCH)
-            { builtin_error ("run: config %s:%d: Include %s cannot be read", path, lineno, value); globfree (&g); fclose (f); return -1; }
-          for (size_t i = 0; got == 0 && i < g.gl_pathc; i++)
-            if (bsshd_apply_config (g.gl_pathv[i], addr, port, key, key_explicit,
-                                    auth_methods, allow_forwarding, allow_agent_forwarding,
-                                    depth + 1) < 0)
-              { globfree (&g); fclose (f); return -1; }
-          globfree (&g);
+          int got;
+          do
+            {
+              char pat[2048];
+              if (value[0] == '/') snprintf (pat, sizeof pat, "%s", value);
+              else snprintf (pat, sizeof pat, "%s/%s", dbuf, value);
+              glob_t g;
+              /* In the order of their names, since the first value counts. */
+              int found = glob (pat, 0, NULL, &g);
+              if (found != 0 && found != GLOB_NOMATCH)
+                { builtin_error ("run: config %s:%d: Include %s cannot be read", path, lineno, value); globfree (&g); fclose (f); return -1; }
+              for (size_t i = 0; found == 0 && i < g.gl_pathc; i++)
+                if (bsshd_apply_config (g.gl_pathv[i], addr, port, key, key_explicit,
+                                        auth_methods, allow_forwarding, allow_agent_forwarding,
+                                        depth + 1) < 0)
+                  { globfree (&g); fclose (f); return -1; }
+              globfree (&g);
+            }
+          while ((got = bsshd_config_word (&p, &value)) > 0);
+          if (got < 0)
+            { builtin_error ("run: config %s:%d: a quote is not closed", path, lineno); fclose (f); return -1; }
         }
       else
         { builtin_error ("run: config %s:%d: unsupported directive: %s", path, lineno, keyw); fclose (f); return -1; }
     }
   fclose (f);
-  if (depth == 0
-      && (*auth_methods & (BSSHD_AUTH_PUBLICKEY | BSSHD_AUTH_PASSWORD)) == 0)
-    {
-      builtin_error ("run: config %s: at least one auth method must remain enabled", path);
-      return -1;
-    }
   return 0;
 }
 
-/* What a config file sets besides its caller's variables: kept before a
-   reload, and put back when that fails, or restrictions of a Match block
-   behind the bad line would be gone. */
+/* All that a config file sets besides its caller's variables, as it was before
+   any file was read (BSSHD_DEFAULTS), and as it is while a new file is read
+   (BSSHD_IN_FORCE): when that fails it is put back, or restrictions of a Match
+   block behind the bad line would be gone. */
+enum { BSSHD_DEFAULTS, BSSHD_IN_FORCE };
 static int
-bsshd_config_keep (int restore)
+bsshd_config_keep (int which, int restore)
 {
   static const struct { void *at; size_t size; } part[] = {
 #define PART(x) { &x, sizeof x }
@@ -4484,22 +4504,87 @@ bsshd_config_keep (int restore)
     PART (g_login_grace_s), PART (g_banner_path)
 #undef PART
   };
-  static char *kept, *keys;
+  static char *copies[2], *files[2];
   size_t total = 0, at = 0;
   for (size_t i = 0; i < sizeof part / sizeof *part; i++)
     total += part[i].size;
   if (!restore)
     {
       const char *now = getenv ("BASHSSHD_AUTHORIZED_KEYS");
-      free (keys);
-      keys = now ? strdup (now) : NULL;
-      if ((now && !keys) || (!kept && !(kept = malloc (total)))) return -1;
+      /* A second server in the same shell begins as the first did. */
+      if (which == BSSHD_IN_FORCE || !copies[which] || !now
+          || !g_keys_of_file || strcmp (now, g_keys_of_file))
+        {
+          char *file = now ? strdup (now) : NULL;
+          if (now && !file) return -1;
+          free (files[which]);
+          files[which] = file;
+        }
+      if (!copies[which])
+        {
+          if (!(copies[which] = malloc (total))) return -1;
+        }
+      else if (which == BSSHD_DEFAULTS) return 0;
     }
+  char *kept = copies[which];
+  const char *keys = files[which];
   for (size_t i = 0; i < sizeof part / sizeof *part; at += part[i++].size)
     if (restore) memcpy (part[i].at, kept + at, part[i].size);
     else memcpy (kept + at, part[i].at, part[i].size);
   if (restore && keys) setenv ("BASHSSHD_AUTHORIZED_KEYS", keys, 1);
   else if (restore) unsetenv ("BASHSSHD_AUTHORIZED_KEYS");
+  return 0;
+}
+
+/* What the command line says: it goes before the file, also after a reload. */
+static struct {
+  const char *addr, *port, *keys[BSSHD_MAX_HOSTKEYS];
+  int n_keys, auth_methods, allow_forwarding, allow_agent_forwarding;
+} g_cli;
+
+/* Put together the defaults, the file at config_path if there is one, and the
+   command line. Unless all of it was right nothing changes. */
+static int
+bsshd_read_settings (const char *config_path, const char *default_key,
+                     const char **addr, const char **port, const char **key,
+                     int *key_explicit, int *auth_methods,
+                     int *allow_forwarding, int *allow_agent_forwarding)
+{
+  const char *new_addr = "127.0.0.1", *new_port = "22", *new_key = default_key;
+  int explicit = 0, methods = BSSHD_AUTH_PUBLICKEY, forwarding = 0, agent = 0;
+  if (bsshd_config_keep (BSSHD_IN_FORCE, 0) < 0)
+    { builtin_error ("run: %s", strerror (errno)); return -1; }
+  bsshd_config_keep (BSSHD_DEFAULTS, 1);
+  int bad = config_path
+            && bsshd_apply_config (config_path, &new_addr, &new_port, &new_key,
+                                   &explicit, &methods, &forwarding, &agent, 0) < 0;
+  if (g_cli.auth_methods) methods = g_cli.auth_methods;
+  if (!bad && !(methods & (BSSHD_AUTH_PUBLICKEY | BSSHD_AUTH_PASSWORD)))
+    {
+      builtin_error ("run: config %s: at least one auth method must remain enabled", config_path);
+      bad = 1;
+    }
+  /* Of two host keys of one kind the last is used. */
+  if (!bad && g_n_hostkeys + g_cli.n_keys > BSSHD_MAX_HOSTKEYS)
+    { builtin_error ("run: more than %d host keys", BSSHD_MAX_HOSTKEYS); bad = 1; }
+  if (bad)
+    {
+      bsshd_config_keep (BSSHD_IN_FORCE, 1);
+      return -1;
+    }
+  for (int i = 0; i < g_cli.n_keys; i++)
+    {
+      new_key = g_cli.keys[i];
+      explicit = 1;
+      snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", new_key);
+    }
+  *addr = g_cli.addr ? g_cli.addr : new_addr;
+  *port = g_cli.port ? g_cli.port : new_port;
+  *key = new_key;
+  *key_explicit = explicit;
+  *auth_methods = methods;
+  *allow_forwarding = g_cli.allow_forwarding ? g_cli.allow_forwarding : forwarding;
+  *allow_agent_forwarding = g_cli.allow_agent_forwarding || agent;
   return 0;
 }
 
@@ -4519,37 +4604,13 @@ bsshd_reload_config_if_requested (const char *config_path,
       fprintf (stderr, "sshd: reload requested; no config file was supplied\n");
       return;
     }
-  const char *new_addr = *addr;
-  const char *new_port = *port;
-  const char *new_key = *key;
-  int new_key_explicit = key_explicit ? *key_explicit : 0;
-  int new_auth_methods = auth_methods ? *auth_methods : 0;
-  int new_allow_forwarding = allow_forwarding ? *allow_forwarding : 0;
-  int new_allow_agent_forwarding = allow_agent_forwarding ? *allow_agent_forwarding : 0;
-  if (bsshd_config_keep (0) < 0)
-    {
-      fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
-               config_path);
-      return;
-    }
-  if (bsshd_apply_config (config_path, &new_addr, &new_port, &new_key,
-                          &new_key_explicit, &new_auth_methods,
-                          &new_allow_forwarding,
-                          &new_allow_agent_forwarding, 0) < 0)
-    {
-      bsshd_config_keep (1);
-      fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
-               config_path);
-      return;
-    }
-  if (addr) *addr = new_addr;
-  if (port) *port = new_port;
-  if (key) *key = new_key;
-  if (key_explicit) *key_explicit = new_key_explicit;
-  if (auth_methods) *auth_methods = new_auth_methods;
-  if (allow_forwarding) *allow_forwarding = new_allow_forwarding;
-  if (allow_agent_forwarding) *allow_agent_forwarding = new_allow_agent_forwarding;
-  fprintf (stderr, "sshd: reloaded config %s\n", config_path);
+  if (bsshd_read_settings (config_path, *key, addr, port, key, key_explicit,
+                           auth_methods, allow_forwarding,
+                           allow_agent_forwarding) < 0)
+    fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
+             config_path);
+  else
+    fprintf (stderr, "sshd: reloaded config %s\n", config_path);
 }
 
 static int run (WORD_LIST *args)
@@ -4564,41 +4625,37 @@ static int run (WORD_LIST *args)
      auto-generation rather than refusal — see the missing-key branch
      below. */
   const char *env_default = getenv ("BASHSSHD_HOSTKEY");
-  const char *addr = "127.0.0.1", *port = "22", *w;
-  const char *key = (env_default && *env_default)
+  const char *addr, *port, *key, *w;
+  const char *default_key = (env_default && *env_default)
                     ? env_default
                     : "/etc/bash-os/ssh/host_ed25519";
   const char *target_user = NULL;
   const char *config_path = NULL;
   bsshd_target_user target;
   memset (&target, 0, sizeof target);
-  int once = 0, key_explicit = 0, encrypted = 0;
-  int allow_forwarding = 0, allow_agent_forwarding = 0;
-  int auth_methods = BSSHD_AUTH_PUBLICKEY;
+  int once = 0, key_explicit, encrypted = 0;
+  int allow_forwarding, allow_agent_forwarding, auth_methods;
+  memset (&g_cli, 0, sizeof g_cli);
   long max_conn = 0;  /* 0 = unlimited */
   /* Per-IP auth-fail accounting (default 0/0/0 = disabled). */
   long auth_fail_max = 0, auth_fail_window_s = 60, auth_fail_cooldown_s = 300;
   while ((w = nw (&args)))
     {
-      if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) addr = nw (&args);
-      else if (!strcmp (w, "-p") && args) port = nw (&args);
+      if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) g_cli.addr = nw (&args);
+      else if (!strcmp (w, "-p") && args) g_cli.port = nw (&args);
       else if (!strcmp (w, "-k") && args)
         {
           /* Each -k after the first adds a host key, as repeated HostKey
              lines do, so one server can offer Ed25519, ECDSA and RSA. */
-          if (key_explicit && key && g_n_hostkeys < BSSHD_MAX_HOSTKEYS)
-            snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", key);
-          key = nw (&args);
-          key_explicit = 1;
+          if (g_cli.n_keys == BSSHD_MAX_HOSTKEYS)
+            { builtin_error ("run: more than %d host keys", BSSHD_MAX_HOSTKEYS); return EX_USAGE; }
+          g_cli.keys[g_cli.n_keys++] = nw (&args);
         }
       else if ((!strcmp (w, "-F") || !strcmp (w, "--config")) && args)
         {
-          const char *cfg = nw (&args);
-          config_path = cfg;
-          if (bsshd_apply_config (cfg, &addr, &port, &key, &key_explicit,
-                                  &auth_methods, &allow_forwarding,
-                                  &allow_agent_forwarding, 0) < 0)
-            return EX_USAGE;
+          if (config_path)
+            { builtin_error ("run: one -F only; the file can have Include lines"); return EX_USAGE; }
+          config_path = nw (&args);
         }
 	      else if ((!strcmp (w, "-u") || !strcmp (w, "--user")) && args) target_user = nw (&args);
 	      else if (!strcmp (w, "--encrypted")) encrypted = 1;
@@ -4608,12 +4665,12 @@ static int run (WORD_LIST *args)
 	        g_authority_v2_encoding = BASHOS_AUTH_V2_LEGACY_HEX;
 	      else if (!strcmp (w, "--authority-v2-qualification"))
 	        g_authority_v2_qualification = 1;
-	      else if (!strcmp (w, "--allow-forwarding")) allow_forwarding = BSSHD_FWD_ALL;
-	      else if (!strcmp (w, "--allow-agent-forwarding")) allow_agent_forwarding = 1;
+	      else if (!strcmp (w, "--allow-forwarding")) g_cli.allow_forwarding = BSSHD_FWD_ALL;
+	      else if (!strcmp (w, "--allow-agent-forwarding")) g_cli.allow_agent_forwarding = 1;
 	      else if (!strcmp (w, "--auth-method") && args)
 	        {
 	          const char *val = nw (&args);
-	          if (bsshd_parse_auth_methods (val, &auth_methods) < 0)
+	          if (bsshd_parse_auth_methods (val, &g_cli.auth_methods) < 0)
 	            { builtin_error ("run: --auth-method expects publickey,password"); return EX_USAGE; }
 	        }
 	      else if (!strcmp (w, "--help") || !strcmp (w, "-h"))
@@ -4663,6 +4720,12 @@ static int run (WORD_LIST *args)
         }
       else { builtin_error ("run: unknown arg: %s", w); return EX_USAGE; }
     }
+  if (bsshd_config_keep (BSSHD_DEFAULTS, 0) < 0)
+    { builtin_error ("run: %s", strerror (errno)); return EXECUTION_FAILURE; }
+  if (bsshd_read_settings (config_path, default_key, &addr, &port, &key,
+                           &key_explicit, &auth_methods, &allow_forwarding,
+                           &allow_agent_forwarding) < 0)
+    return EX_USAGE;
   if ((g_authority_v2_encoding && !encrypted) ||
       (g_authority_v2_qualification && !g_authority_v2_encoding)) {
     builtin_error ("run: versioned authority requires encrypted SSH and explicit --authority-v2");

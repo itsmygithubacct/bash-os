@@ -86,11 +86,14 @@ ORDER = [
     (f'Match User {me}\n{NO}Match All\n{YES}', '--'), (f'Match User {me}\n{YES}Match All\n{NO}', '++'),
     (f'{NO}Match User {me}\n{YES}', '++'), (f'Match User {me}\n{NO}{YES}', '--'),
     (f'{YES}Match User nobody\n{NO}Match Address 10.0.0.0/8\n{NO}', '+-'),
-    ('Include INC[12]\n', '-' * 2), (f'Include MATCH\n{YES}', '--'),
+    ('Include INC[12]\n', '--'), ('Include INC1 INC2\n', '--'), ('Include INC2 INC1\n', '++'),
+    (f'Include INC2 MATCH\n', '--'), (f'{YES}Match User "{me}"\n{NO}', '--'),
+    (f"{YES}Match User '{me}'\n{NO}", '--'), (f'{YES}Match "User={me}"\n{NO}', '--'),
+    (f'{YES}Match "All"\n{NO}', '--'), ('AllowTcpForwarding "no"\n', '--'),
+    (f'{YES}Match User "{me}\n{NO}', 'x'), ('Include LOOP\n', 'x'), (f'Include NONE*\n{NO}', '--'), (f'Include MATCH\n{YES}', '--'),
 ]
 # These OpenSSH takes, and bash-os does not: aloud, not in silence
-LOUD = [f'{YES}Match Address localhost\n{NO}', f'{YES}Match Group *\n{NO}', 'Include INC INC2\n',
-        f'{YES}Match User "{me}"\n{NO}', f'{YES}#{"x" * 1500}\n']
+LOUD = [f'{YES}Match Address localhost\n{NO}', f'{YES}Match Group *\n{NO}', f'{YES}#{"x" * 1500}\n']
 
 checks = 0
 
@@ -113,6 +116,7 @@ with tempfile.TemporaryDirectory(prefix='sshd-restrict-',
     (tmp/'INC').write_text(NO)
     (tmp/'INC2').write_text(YES)
     (tmp/'INC1').write_text(NO)
+    (tmp/'LOOP').write_text(f'Include {tmp}/LOOP\n{NO}')
     (tmp/'MATCH').write_text(f'Match User {me}\n{NO}')
     target = socket.create_server((V4, 7001))
 
@@ -123,9 +127,9 @@ with tempfile.TemporaryDirectory(prefix='sshd-restrict-',
             peer.close()
     threading.Thread(target=answer, daemon=True).start()
 
-    def serve(port, config, keys):
+    def serve(port, config, keys, *options):
         """A server on all addresses; None when it refuses the config."""
-        for word in ('INC', 'MATCH'):
+        for word in ('INC', 'MATCH', 'LOOP', 'NONE'):
             config = config.replace(f' {word}', f' {tmp}/{word}')
         path = tmp/f'config{port}'
         if openssh:
@@ -135,7 +139,8 @@ with tempfile.TemporaryDirectory(prefix='sshd-restrict-',
         path.write_text(config)
         command = [str(binary), '-D', '-e', '-f', str(path)] if openssh else [
             str(binary), '--noprofile', '--norc', '-c',
-            'sshd run --encrypted -a :: -p "$1" -k "$2" -F "$3"', '_', str(port), str(tmp/'host'), str(path)]
+            'sshd run --encrypted -a :: -p "$1" -k "$2" -F "$3" "${@:4}"', '_', str(port), str(tmp/'host'), str(path),
+            *options]
         with open(tmp/f'log{port}', 'wb') as log:
             server = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                       start_new_session=True,
@@ -258,20 +263,60 @@ with tempfile.TemporaryDirectory(prefix='sshd-restrict-',
 
     # A reload that fails changes nothing, also not the blocks behind the bad line
     if not openssh:
-        good = f'{YES}Match User nobody\n{YES}Match User {me}\n{NO}'
-        server = serve(2412, good, keys_file(2412, public))
-        for text, word, want in ((f'{YES}Match Colour red\n{NO}', 'failed', ''), (good, 'reloaded', ''),
-                                 (YES, 'reloaded', 'reached')):
-            log = tmp/'log2412'
+        def reload(port, server, text, word):
+            log = tmp/f'log{port}'
             before = log.read_text().count(word)
-            (tmp/'config2412').write_text(text)
+            (tmp/f'config{port}').write_text(text)
             os.kill(server.pid, signal.SIGHUP)
             deadline = time.monotonic()+10
             while log.read_text().count(word) == before and time.monotonic() < deadline:
-                ssh(2412, V4, 'true')       # it looks for a reload between two clients
+                ssh(port, V4, 'true')       # it looks for a reload between two clients
             check(log.read_text().count(word) > before, 'no reload', text, log.read_text())
-            got = ssh(2412, V4, options=('-W', f'{V4}:7001')).stdout
-            check(got == want, 'after a reload', text, got, want)
+
+        def reaches(port):
+            return ssh(port, V4, options=('-W', f'{V4}:7001')).stdout == 'reached'
+
+        def passes(port):
+            return ssh(port, V4, 'echo "$FOO_X"', options=('-o', 'SetEnv=FOO_X=1')).stdout == '1\n'
+
+        good = f'{YES}AcceptEnv FOO_*\nMatch User nobody\n{YES}Match User {me}\n{NO}'
+        server = serve(2412, good, keys_file(2412, public))
+        for text, word, forward, name in (
+                (f'{YES}Match Colour red\n{NO}', 'failed', False, True),
+                (f'{YES}wrong\n', 'failed', False, True),
+                (f'{YES}AuthorizedKeysFile none\nAcceptEnv LANG\nwrong\n', 'failed', False, True),
+                (good, 'reloaded', False, True),
+                # what is no longer there does not count any more
+                (YES, 'reloaded', True, False), ('PermitTTY no\n', 'reloaded', False, False)):
+            reload(2412, server, text, word)
+            check((reaches(2412), passes(2412)) == (forward, name), 'after a reload', text)
+        reload(2412, server, 'AuthorizedKeysFile none\n', 'reloaded')
+        shutil.copy(tmp/'id.pub', tmp/'none')
+        check(ssh(2412, V4, 'true').returncode == 255, 'AuthorizedKeysFile none')
         stop(server)
+
+        # The command line goes before the file, now and after a reload
+        text = f'PasswordAuthentication yes\n{NO}'
+        server = serve(2413, text, keys_file(2413, public), '--auth-method', 'publickey', '--allow-forwarding')
+        for _ in range(2):
+            said = ssh(2413, V4, 'true', options=('-o', 'PubkeyAuthentication=no')).stderr
+            check('denied (publickey).' in said and reaches(2413), 'command line', said)
+            reload(2413, server, text, 'reloaded')
+        stop(server)
+
+        # One server after the other in the same shell: nothing of the first is left
+        (tmp/'first').write_text(f'{YES}PermitTTY no\nAuthorizedKeysFile none\nMatch All\n{YES}')
+        (tmp/'second').write_text('PermitTTY yes\n')
+        both = subprocess.Popen(
+            [str(binary), '--noprofile', '--norc', '-c',
+             'for f in first second; do sshd run --encrypted --once -p 2414 -k "$1/host" -F "$1/$f"; done',
+             '_', str(tmp)], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            env={**env, 'BASHSSHD_RUN_DIR': str(tmp/'run2414'),
+                 'BASHSSHD_AUTHORIZED_KEYS': str(keys_file(2414, public))})
+        for want in (255, 0):
+            while 'listening' not in both.stderr.readline():
+                assert both.poll() is None, 'sshd has ended'
+            check(ssh(2414, V4, 'true').returncode == want, 'two servers', want)
+        both.communicate(timeout=20)
 
 print(f'sshd-restrictions: {checks} checks passed')
