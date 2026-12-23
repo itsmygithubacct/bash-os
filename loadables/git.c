@@ -7730,17 +7730,15 @@ git_child_variable (const char *name, const char *value)
     else if (!value) unbind_variable_noref (name);
 }
 
-/* Run the hook NAME with ARGS behind it, from the top of the working tree.
-   INDEX is the index it is to look at, or NULL; with NO_EDITOR it is told
-   that nobody will be asked; INPUT is what it reads. What it prints goes to
-   standard error. Returns 0 when it is content or not there, or 1. */
+/* Where the hook NAME is: PATH as seen from the top of the working tree, where
+   a hook is started, and FULL from anywhere. */
 static int
-git_run_hook (git_context *ctx, const char *name, const char *const *args,
-              const char *index, int no_editor, const char *input)
+git_hook_path (git_context *ctx, const char *name, char *path, size_t path_size,
+               char *full, size_t full_size)
 {
     const char *hooks = bgit_config_get (&ctx->cfg, "core.hooksPath");
     const char *tree = ctx->repo.work_tree;
-    char dir[4096], path[8192];
+    char dir[4096];
     size_t tree_len = tree ? strlen (tree) : 0;
     if (hooks && !strncmp (hooks, "~/", 2))
         snprintf (dir, sizeof dir, "%s/%s", getenv ("HOME") ? getenv ("HOME") : "",
@@ -7753,11 +7751,24 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
             common += tree_len + 1;
         snprintf (dir, sizeof dir, "%s/hooks", common);
     }
-    if (snprintf (path, sizeof path, "%s/%s", dir, name) >= (int) sizeof path)
-        return 1;
-    char full[12400];
-    snprintf (full, sizeof full, "%s%s%s", *path == '/' || !tree ? "" : tree,
+    if (snprintf (path, path_size, "%s/%s", dir, name) >= (int) path_size)
+        return -1;
+    snprintf (full, full_size, "%s%s%s", *path == '/' || !tree ? "" : tree,
               *path == '/' || !tree ? "" : "/", path);
+    return 0;
+}
+
+/* Run the hook NAME with ARGS behind it, from the top of the working tree.
+   INDEX is the index it is to look at, or NULL; with NO_EDITOR it is told
+   that nobody will be asked; INPUT is what it reads. What it prints goes to
+   standard error. Returns 0 when it is content or not there, or 1. */
+static int
+git_run_hook (git_context *ctx, const char *name, const char *const *args,
+              const char *index, int no_editor, const char *input)
+{
+    char path[8192], full[12400];
+    const char *tree = ctx->repo.work_tree;
+    if (git_hook_path (ctx, name, path, sizeof path, full, sizeof full) < 0) return 1;
     if (access (full, F_OK) < 0) return 0;
     fflush (stdout);
     if (access (full, X_OK) < 0) {
@@ -7803,15 +7814,61 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
     return WIFEXITED (status) && !WEXITSTATUS (status) ? 0 : 1;
 }
 
-/* Is there a file of the hook NAME? */
+/* Is there a file of the hook NAME that would be run? */
 static int
 git_hook_there (git_context *ctx, const char *name)
 {
-    char path[8192];
-    const char *hooks = bgit_config_get (&ctx->cfg, "core.hooksPath");
-    if (hooks) return 1;
-    return snprintf (path, sizeof path, "%s/hooks/%s", ctx->repo.common_dir,
-                     name) < (int) sizeof path && access (path, X_OK) == 0;
+    char path[8192], full[12400];
+    return git_hook_path (ctx, name, path, sizeof path, full, sizeof full) == 0 &&
+           access (full, X_OK) == 0;
+}
+
+/* FILE of the repository as a hook is told of it, from the top of the tree. */
+static void
+git_hook_shown (git_context *ctx, const char *file, char *out, size_t size)
+{
+    const char *tree = ctx->repo.work_tree, *dir = ctx->repo.git_dir;
+    size_t len = tree ? strlen (tree) : 0;
+    if (len && !strncmp (dir, tree, len) && dir[len] == '/') dir += len + 1;
+    snprintf (out, size, "%s/%s", dir, file);
+}
+
+/* Write a message into FILE of the repository, and read it back as it is. */
+static int
+git_message_put (git_context *ctx, const char *file, const char *text, size_t len)
+{
+    char path[4096];
+    snprintf (path, sizeof path, "%s/%s", ctx->repo.git_dir, file);
+    FILE *out = fopen (path, "w");
+    int bad = !out || fwrite (text, 1, len, out) != len;
+    if (out && fclose (out)) bad = 1;
+    if (bad) git_fatal ("could not write '%s'", path);
+    return bad ? -1 : 0;
+}
+
+static char *
+git_message_get (git_context *ctx, const char *file, size_t *len)
+{
+    char path[4096];
+    unsigned char *text = NULL;
+    snprintf (path, sizeof path, "%s/%s", ctx->repo.git_dir, file);
+    if (bgit_slurp_file (path, &text, len) < 0) return NULL;
+    return git_message_room ((char *) text, *len);
+}
+
+/* Run a hook of a commit, which gets the index as it is on the disk. */
+static int
+git_commit_hook (git_context *ctx, const char *name, const char *file, const char *kind,
+                 int no_editor)
+{
+    char index[4096], shown[4200];
+    const char *args[3] = { file ? shown : NULL, kind, NULL };
+    if (!git_hook_there (ctx, name)) return git_run_hook (ctx, name, args, NULL, 1, NULL);
+    git_index_drop ();
+    if (getenv ("GIT_INDEX_FILE")) git_index_path (ctx, index, sizeof index);
+    else git_hook_shown (ctx, "index", index, sizeof index);
+    if (file) git_hook_shown (ctx, file, shown, sizeof shown);
+    return git_run_hook (ctx, name, args, index, no_editor, NULL);
 }
 
 /* Put the trailer GIVEN with --trailer at the end of a message. Takes TEXT
