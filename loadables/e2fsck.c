@@ -7652,6 +7652,8 @@ ck_main (int argc, char **argv)
             r = ck_replay (&ck_w, &say);
             if (r == XJ_FAST_WAITS)
             {
+                if (ck_yes)     /* a yes to all is none to the loss of what was synced */
+                    ck_die (XJ_FAST_TEXT ". Nothing was changed.\nWithout them the last changes that were synced are lost; to drop them all the same, run it without -y and answer the question", ck_device);
                 if (!ck_ask (0, &ck_drop, XJ_FAST_TEXT ".\nWithout them the last changes that were synced are lost.\n", ck_device))
                     ck_die ("The journal of %s was left as it is", ck_device);
                 say.drop = 1;

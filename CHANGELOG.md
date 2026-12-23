@@ -72,7 +72,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck -y` deleted the names of files whose inodes the group calls unused, as can be after a damaged journal was given up, and the
   files with them. The group is now corrected and the check begins again, as with Debian's; `-p` repairs it, too.
 - `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
-  word, and with them files that had been synced; now `e2fsck -p` and `tune2fs` stop, since only the kernel can replay them. After
+  word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
   a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
 - `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
   free, or that the damaged inode pointed to, before it knew which blocks the files have.
