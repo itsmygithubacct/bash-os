@@ -1456,6 +1456,18 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "file_where_a_folder_was",
+      "kind": "parity",
+      "purpose": "A file of the user's that stands where a tracked folder was is not overwritten by switch, checkout, merge, pull and reset.",
+      "requires": [
+        "git"
+      ],
+      "script": "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=n GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=n GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000100 +0000'\nmkdir repo && cd repo\ngit init -q -b main .\nmkdir dir; echo 1 > dir/x; echo k > k; git add .; git commit -qm 1\ngit checkout -qb side; echo 2 > dir/x; git commit -qam 2; git checkout -q main\nfor c in 'switch side' 'checkout side' 'merge side' 'pull -q . side' 'reset --keep side' 'reset --merge side'; do\n  rm -rf dir; echo 'my own text' > dir\n  git $c > /dev/null 2>&1 < /dev/null && rc=0 || rc=$?\n  echo \"$c: $rc $(cat dir 2> /dev/null || echo gone) $(git symbolic-ref --short HEAD) $(git log -1 --format=%s)\"\n  rm -rf dir; git reset -q --hard\ndone\necho '# a folder that is only gone does not stop it'\nrm -r dir; git switch -q side; cat dir/x\ncd ..; rm -rf repo\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

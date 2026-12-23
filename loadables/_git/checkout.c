@@ -509,9 +509,12 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
             bgit_index_entry seen = bgit_checkout_seen (staged);
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) rc = -1;
-            else if (staged->mode != 0160000 && lstat (full, &st) == 0 &&
-                     (S_ISDIR (st.st_mode) ||
-                      !bgit_worktree_matches (odb, full, &seen, &st)))
+            else if (staged->mode == 0160000) ;
+            else if (lstat (full, &st) < 0) {
+                /* ENOENT: the file was only taken away. ENOTDIR: a file of the
+                   user's stands where a folder on the way was. */
+                if (errno != ENOENT) rc = bgit_lost_add (&lost->stale, path);
+            } else if (S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &seen, &st))
                 rc = bgit_lost_add (&lost->stale, path);
         } else if (changes[i].written) {
             bgit_ignore_on_the_way (&ignore, repo, path);
@@ -647,6 +650,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             if ((was_there = lstat (full, &st) == 0))
                 stale = S_ISDIR (st.st_mode) ||
                         !bgit_worktree_matches (odb, full, &seen, &st);
+            else stale = errno != ENOENT;       /* as in bgit_checkout_lost */
         }
         if ((stopped && bgit_lost_add (&lost->changed, path) < 0) ||
             (stale && bgit_lost_add (&lost->stale, path) < 0))

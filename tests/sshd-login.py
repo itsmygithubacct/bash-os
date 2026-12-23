@@ -216,7 +216,7 @@ def subsystems(binary):
     """A subsystem program is started by the shell of the account, which may refuse."""
     config = "Subsystem sftp /usr/lib/openssh/sftp-server\nSubsystem say printf '%s,' one 'two three' $USER\nSubsystem in internal-sftp"
     with Server(binary, config) as server:
-        for user, want in ("tester", (0, 0, "one,two three,tester,", 0)), ("closed", (1, 1, None, 0)), ("odd", (1, 1, "", 1)):
+        for user, want in ("tester", (0, 0, "one,two three,tester,", 0)), ("closed", (1, 1, None, 0)), ("odd", (1, 1, "", 1)), ("true", (1, 1, "", 0)):
             have = [int(server.ssh("", "-b", "-", *more, user=user, program="sftp", text="pwd\n")[0] > 0) for more in ([], ["-s", "in"])]
             say = server.ssh("say", "-s", user=user)[1] if want[2] is not None else None
             run = int(server.ssh("echo in", user=user)[1] != "in")
