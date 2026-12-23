@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **555 loadables** (532 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 555 full-catalog entries.
+Full catalog: **563 loadables** (540 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 563 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 307 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 315 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **307 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **315 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 154 |
-| device | 232 |
-| server | 467 |
-| desktop | 247 |
-| full | 555 |
+| core | 158 |
+| device | 236 |
+| server | 471 |
+| desktop | 255 |
+| full | 563 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -294,7 +294,9 @@ separate package. Fixture tests use a stand-in
 | [`dmesg`](../loadables/dmesg.c) | D S F | [Contract](../tests/dmesg-fixture.py); [S](../tests/system-process-sanitize.sh) | dmesg; dmesg | 67.456 / — / —; [dmesg-kmsgfixture](#case-dmesg-kmsgfixture), 21 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`dmsetup`](../loadables/dmsetup.c) | D S F | [Contract](../docs/opus-dmsetup.md); [limited](#scope-notes); [S](../tests/opus-dmsetup-ioctl.py) | —; dmsetup | N/M | P3 | The suite issues no ioctl on a host device-mapper node; actual-device qualification remains. Historical measurements keep their original source provenance. |
 | [`dns`](../loadables/dns.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | nslookup; dig / drill | 202.979 / — / —; [dns-checkzone](#case-dns-checkzone), 3 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`dnsdomainname`](../loadables/dnsdomainname.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/dnsdomainname.json) | dnsdomainname; dnsdomainname (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`doas`](../loadables/doas.c) | S F | [Contract](../docs/sol-doas.md); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | —; doas (missing) | N/M | P3 | Do not report an authentication result that did not run. Live /dev/bashos-auth authentication was not performed. |
+| [`domainname`](../loadables/domainname.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/domainname.json) | —; domainname (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`dpkg-deb`](../loadables/dpkg-deb.c) | S F | [Contract](../tests/loadable-parity/regressions/dpkg-deb.json) | dpkg-deb; dpkg-deb (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`dpkg-divert`](../loadables/dpkg-divert.c) | S F | [Contract](../tests/loadable-parity/regressions/dpkg-divert.json) | —; dpkg-divert (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`dpkg-query`](../loadables/dpkg-query.c) | S F | [Contract](../tests/loadable-parity/regressions/dpkg-query.json) | —; dpkg-query (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -408,6 +410,10 @@ separate package. Fixture tests use a stand-in
 | [`ldap`](../loadables/ldap.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh); [Fz](../tests/fuzz-ldap.c) | —; ldapsearch (missing) | 12.463 / — / —; [ldap-filter-test](#case-ldap-filter-test), 99 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`ldd`](../loadables/ldd.c) | S F | [Contract](../tests/loadable-parity/regressions/ldd.json) | —; ldd (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`less`](../loadables/less.c) | T F | [Parity](../tests/loadable-parity/regressions/less.json); [S](../tests/helper-sanitize.sh) | less; less | 65.529 / 21.682 / 128.587; [less](#case-less), 29 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`lessecho`](../loadables/lessecho.c) | T F | [Parity](../tests/loadable-parity/regressions/lessecho.json) | —; lessecho (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`lessfile`](../loadables/lessfile.c) | T F | [Parity](../tests/loadable-parity/regressions/lessfile.json) | —; lessfile (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`lesskey`](../loadables/lesskey.c) | T F | [Parity](../tests/loadable-parity/regressions/lesskey.json) | —; lesskey (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`lesspipe`](../loadables/lesspipe.c) | T F | [Parity](../tests/loadable-parity/regressions/lesspipe.json) | —; lesspipe (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`link`](../loadables/link.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/link.json) | link; link | 4.270 / 88.007 / 72.466; [link](#case-link), 116 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`linux32`](../loadables/linux32.c) | S F | [Parity](../tests/loadable-parity/regressions/linux32.json) | linux32; linux32 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`linux64`](../loadables/linux64.c) | S F | [Parity](../tests/loadable-parity/regressions/linux64.json) | linux64; linux64 (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -481,6 +487,7 @@ separate package. Fixture tests use a stand-in
 | [`newusers`](../loadables/newusers.c) | S F | [Parity](../tests/loadable-parity/regressions/newusers.json) | —; newusers (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`ngettext`](../loadables/ngettext.c) | S F | [Parity](../tests/loadable-parity/regressions/ngettext.json) | —; ngettext (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`nice`](../loadables/nice.c) | C D S T F | [Contract](../tests/process-wrapper-state.py); [S](../tests/system-process-sanitize.sh) | —; nice | 27.693 / — / 43.905; [nice](#case-nice), 52 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`nisdomainname`](../loadables/nisdomainname.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/nisdomainname.json) | —; nisdomainname (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`nl`](../loadables/nl.c) | C D S T F | [Parity](../tests/nl-parity.py); [limited](#scope-notes); [S](../tests/nl-sanitize.sh) | nl; nl | 44.415 / 208.982 / 116.079; [nl](#case-nl), 48 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`nohup`](../loadables/nohup.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/nohup.json); [S](../tests/system-process-sanitize.sh) | —; nohup | 35.808 / — / 57.743; [nohup](#case-nohup), 66 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`notify`](../loadables/notify.c) | T F | [Contract](../tests/misc-smoke.py) | —; systemd-notify | 5.690 / — / —; [notify](#case-notify), 112 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
@@ -718,6 +725,7 @@ separate package. Fixture tests use a stand-in
 | [`xzless`](../loadables/xzless.c) | T F | [Parity](../tests/loadable-parity/regressions/zmore.json) | —; xzless (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`xzmore`](../loadables/xzmore.c) | T F | [Parity](../tests/loadable-parity/regressions/zmore.json) | —; xzmore (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`yes`](../loadables/yes.c) | F | [Parity](../tests/loadable-parity/regressions/yes.json) | yes; yes (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`ypdomainname`](../loadables/ypdomainname.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/ypdomainname.json) | —; ypdomainname (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zcat`](../loadables/zcat.c) | S T F | [Parity](../tests/loadable-parity/regressions/zcat.json); [S](../tests/helper-sanitize.sh) | zcat; zcat | 56.812 / 171.397 / ERROR; [zcat](#case-zcat), 52 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`zcmp`](../loadables/zcmp.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zcmp.json) | —; zcmp (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zdiff`](../loadables/zdiff.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zdiff.json) | —; zdiff (missing) | N/M | P3 | Add a matched workload and timing. |
