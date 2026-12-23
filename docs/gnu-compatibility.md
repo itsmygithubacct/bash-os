@@ -55,7 +55,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `partx` | As util-linux 2.41, with the same library for the tables. `-u` reports a partition that could not be added again, and an image whose loop device cannot be set up is refused; Debian stays silent there. |
 | `blkdiscard` | As util-linux 2.41. |
 | `zramctl` | As util-linux 2.41. When the kernel offers a device that is in use, `--find` reports that none is free; Debian tries for ever. |
-| `wdctl` | As util-linux 2.41. |
+| `wdctl` | As util-linux 2.41, but a file that is no device keeps its content; the original writes a letter into it. |
 | `sfdisk` | As util-linux 2.41, for DOS and GPT tables of disks and images, with the same bytes written. The help of a terminal session is worded differently. Not there: tables of other kinds (`sun`, `sgi`), nested tables (`-Y`) and colors. A chain of logical partitions that returns to itself is read once, and a logical partition with no room is refused instead of made with an impossible size. |
 | `mkfs.minix` | As util-linux 2.41, with the same bytes written. A bad block in the area of the tables is refused, where the original crashes, and with versions 2 and 3 the ninth and later bad blocks are noted in the right places. |
 | `fsck.minix` | As util-linux 2.41. A repair of version 3 is written to its place; the original writes it over data. Directories that contain each other are not followed without end. |

@@ -117,13 +117,16 @@ wd_bits (int dir, const char *name, int base)
     return wd_read (dir, name, text, sizeof text) ? 0 : strtoul (text, NULL, base);
 }
 
-/* Close a watchdog so that it stops. */
+/* Tell a watchdog to stop when it is closed. The original writes into any file
+   that it is given by mistake; here only a device gets the letter. */
 static void
-wd_close (int fd, const char *path)
+wd_disarm (int fd, const char *path)
 {
+    struct stat st;
+    if (!fstat (fd, &st) && !S_ISCHR (st.st_mode))
+        return;
     if (write (fd, "V", 1) != 1)
         builtin_error ("%s: failed to disarm watchdog: %s", path, strerror (errno));
-    close (fd);
 }
 
 /* Nothing may end this process while it holds a running watchdog. */
@@ -164,7 +167,8 @@ wd_ask (const char *path, struct wd_info *w)
         w->has_pretimeout = !ioctl (fd, WDIOC_GETPRETIMEOUT, &w->pretimeout);
         w->has_timeleft = !ioctl (fd, WDIOC_GETTIMELEFT, &w->timeleft);
     }
-    wd_close (fd, path);
+    wd_disarm (fd, path);
+    close (fd);
     wd_hold (0);
     snprintf (w->identity, sizeof w->identity, "%.*s", (int) sizeof ident.identity, (const char *) ident.identity);
     w->firmware = ident.firmware_version;
@@ -220,8 +224,7 @@ wd_set (const char *path, const int *timeout, const int *pretimeout)
         return -1;
     }
     /* Said at once: whatever goes wrong below, the watchdog stops. */
-    if (write (fd, "V", 1) != 1)
-        builtin_error ("%s: failed to disarm watchdog: %s", path, strerror (errno));
+    wd_disarm (fd, path);
     if (timeout) {
         n = *timeout;
         if (ioctl (fd, WDIOC_SETTIMEOUT, &n)) {

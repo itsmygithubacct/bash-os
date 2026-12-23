@@ -22,6 +22,19 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in nofile 'nofile nofile2' '-x nofile' '-O nofile' '-s x nofile' '-s 5x nofile' '-s 99999999999 nofile' '-p x nofile' '-s 5 nofile' '-g x nofile' '-f BAD nofile' '-f SETTIMEOUT,BAD nofile' '-f settimeout nofile' '-f SETTIMEOUT, nofile' '-o BAD nofile' '-o +FLAG nofile' '-f OVERHEAT -F nofile' '-X' '--bogus' '-g' '--setpre 5 nofile'; do t wdctl $o; done\nt wdctl .; t wdctl -s '' nofile; t wdctl -o '' nofile\n"
+    },
+    {
+      "id": "plain-file",
+      "kind": "contract",
+      "purpose": "A file that is no device keeps its content; the wdctl of util-linux 2.41 writes a V into it.",
+      "requires": [
+        "wdctl"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "0 hello\n1 hello\n1 hello\n",
+      "script": "export LC_ALL=C\nfor o in '' '-s 10' '-p 5'; do echo hello > f; rc=0; wdctl $o f > /dev/null 2>&1 || rc=$?; echo \"$rc $(< f)\"; done\n"
     }
   ]
 }
