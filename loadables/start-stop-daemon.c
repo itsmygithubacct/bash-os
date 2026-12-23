@@ -1079,6 +1079,13 @@ ss_start (void)
             printf (" in directory %s", ss.root);
         if (ss.nice)
             printf (", and add %i to the priority", ss.nice);
+        if (ss.policy >= 0)
+            printf (", with scheduling policy %s with priority %i",
+                    ss.policy == SCHED_FIFO ? "fifo" : ss.policy == SCHED_RR ? "rr" : "other", ss.priority);
+        if (ss.io_class)
+            printf (", with IO scheduling class %s with priority %i",
+                    ss.io_class == SS_IO_IDLE ? "idle" : ss.io_class == SS_IO_REAL_TIME ? "real-time" : "best-effort",
+                    ss.io_level);
         puts (".");
         return 0;
     }
