@@ -64,6 +64,10 @@ void bgit_ignore_release (bgit_ignore *ignore);
 /* Does PATH (relative to the worktree, no leading "./") match? IS_DIR says
    whether it is a directory. Returns 1 for ignored, 0 for not, and with
    MATCHED the rule that decided, which may be a negation. */
+/* How many files with rules were there and could not be read. While there is one,
+   nobody can say what is ignored. */
+extern int bgit_ignore_blind;
+
 int bgit_ignore_match (const bgit_ignore *ignore, const char *path, int is_dir,
                        const bgit_ignore_rule **matched);
 

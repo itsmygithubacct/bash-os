@@ -172,7 +172,7 @@ git_apart_list (const char *folder, char ***names, size_t *n)
     }
     struct dirent *entry;
     size_t cap = 0;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         if (*n == cap) {
             cap = cap ? cap * 2 : 32;

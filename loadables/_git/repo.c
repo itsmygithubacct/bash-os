@@ -52,14 +52,120 @@ bgit_is_file (const char *path)
     return path && stat (path, &st) == 0 && S_ISREG (st.st_mode);
 }
 
+void (*bgit_unread) (const char *path, int why);
+
+static int
+bgit_not_there (int why)
+{
+    return why == ENOENT || why == ENOTDIR || why == EISDIR || why == ENAMETOOLONG;
+}
+
+void
+bgit_told (const char *path, int why)
+{
+    if (!bgit_not_there (why) && bgit_unread) bgit_unread (path, why);
+    errno = why;
+}
+
+/* The name of an open file or folder, for a message. */
+static void
+bgit_unread_fd (int fd, int why)
+{
+    char link[64], name[4096];
+    if (!bgit_unread) return;
+    snprintf (link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink (link, name, sizeof name - 1);
+    if (n < 0) n = snprintf (name, sizeof name, "a file");
+    name[n] = '\0';
+    bgit_unread (name, why);
+}
+
+FILE *
+bgit_fopen (const char *path, const char *how)
+{
+    FILE *file = fopen (path, how);
+    int why = errno;
+    if (!file) bgit_told (path, why);
+    return file;
+}
+
+DIR *
+bgit_opendir (const char *path)
+{
+    DIR *dir = opendir (path);
+    int why = errno;
+    if (!dir) bgit_told (path, why);
+    return dir;
+}
+
+struct dirent *
+bgit_readdir (DIR *dir)
+{
+    errno = 0;
+    struct dirent *entry = readdir (dir);
+    if (!entry && errno && errno != ENOENT) bgit_unread_fd (dirfd (dir), errno);
+    return entry;
+}
+
+/* A stream that came to an end because of an error. One that is no plain file
+   is for its reader to judge. */
+void
+bgit_ended (FILE *file, int why)
+{
+    struct stat st;
+    if (ferror (file) && fileno (file) >= 0 && fstat (fileno (file), &st) == 0 &&
+        S_ISREG (st.st_mode))
+        bgit_unread_fd (fileno (file), why);
+}
+
+ssize_t
+bgit_getline (char **line, size_t *room, FILE *file)
+{
+    ssize_t n = getline (line, room, file);
+    if (n < 0) bgit_ended (file, errno);
+    return n;
+}
+
+char *
+bgit_fgets (char *out, int size, FILE *file)
+{
+    char *got = fgets (out, size, file);
+    if (!got || ferror (file)) bgit_ended (file, errno);
+    return got;
+}
+
+/* Whether the file HEAD can be read and names a ref or a commit. Another one is
+   that of no repository. */
+static int
+bgit_is_head (const char *path)
+{
+    char line[4096], link[4096];
+    struct stat st;
+    ssize_t n = readlink (path, link, sizeof link - 1);
+    if (n > 5 && !memcmp (link, "refs/", 5)) return 1;
+    if (!path || stat (path, &st) != 0 || !S_ISREG (st.st_mode)) return 0;
+    FILE *f = fopen (path, "r");
+    if (!f && errno != EACCES && bgit_unread) bgit_unread (path, errno);
+    if (!f) return 0;
+    int got = bgit_fgets (line, sizeof line, f) != NULL;
+    fclose (f);
+    if (!got) return 0;
+    if (!strncmp (line, "ref:", 4)) {
+        const char *at = line + 4;
+        while (*at == ' ' || *at == '\t') at++;
+        return !strncmp (at, "refs/", 5);
+    }
+    return strspn (line, "0123456789abcdefABCDEF") >= 40;
+}
+
 /* Read a small file, trimming trailing newlines. NULL if unreadable. */
 static char *
 bgit_read_line_file (const char *path)
 {
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return NULL;
     char buf[4096];
-    if (!fgets (buf, sizeof buf, f)) { fclose (f); return NULL; }
+    if (!bgit_fgets (buf, sizeof buf, f)) { fclose (f); return NULL; }
     fclose (f);
     size_t n = strlen (buf);
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
@@ -135,7 +241,7 @@ bgit_repo_fill (const char *git_dir, const char *work_tree, bgit_repo *out)
     char *refs = bgit_join (out->common_dir, "refs");
     char *objects = bgit_join (out->common_dir, "objects");
     const char *object_override = getenv ("GIT_OBJECT_DIRECTORY");
-    int valid = bgit_is_file (head) && bgit_is_dir (refs) &&
+    int valid = bgit_is_head (head) && bgit_is_dir (refs) &&
                 bgit_is_dir (object_override && *object_override ?
                              object_override : objects);
     free (head); free (refs); free (objects);
@@ -176,7 +282,7 @@ bgit_repo_open (const char *git_dir, bgit_repo *out)
     if (!bgit_is_dir (git_dir)) return -1;
     /* A bare repository, or a git directory named directly. */
     char *head = bgit_join (git_dir, "HEAD");
-    int looks_like_repo = bgit_is_file (head);
+    int looks_like_repo = bgit_is_head (head);
     free (head);
     if (!looks_like_repo) return -1;
     return bgit_repo_fill (git_dir, NULL, out);
@@ -303,7 +409,8 @@ bgit_check_owner (const char *git_file, const char *work_tree, const char *git_d
     int others = test && (atoi (test) || !strcasecmp (test, "true") || !strcasecmp (test, "yes") ||
                           !strcasecmp (test, "on"));
     if (bgit_repo_own_work) return 0;
-    if (!others && (!git_file || bgit_is_own (git_file)) && (!work_tree || bgit_is_own (work_tree)) &&
+    if (!others && (!git_file || bgit_is_own (git_file)) &&
+        (!work_tree || bgit_is_own (work_tree)) &&
         bgit_is_own (git_dir))
         return 0;
     if (bgit_is_declared_safe (work_tree ? work_tree : git_dir)) return 0;
@@ -463,7 +570,7 @@ bgit_repo_discover (const char *start, bgit_repo *out)
         /* A bare repository given as the starting directory. */
         char *head = bgit_join (cur, "HEAD");
         char *objects = bgit_join (cur, "objects");
-        int bare = bgit_is_file (head) && bgit_is_dir (objects);
+        int bare = bgit_is_head (head) && bgit_is_dir (objects);
         free (head); free (objects);
         if (bare) {
             int rc = bgit_repo_fill (cur, NULL, out);
@@ -609,9 +716,16 @@ bgit_add_alternates (const char *objects, char ***dirs, size_t *n, size_t *cap, 
     size_t room = 0;
     if (!file) return -1;
     FILE *f = fopen (file, "r");
+    int why = errno;
+    if (!f && why != EACCES) bgit_told (file, why);
+    if (!f && why == EACCES && bgit_unread) {
+        fflush (stdout);
+        fprintf (stderr, "warning: unable to access '%s': %s\n", file, strerror (why));
+    }
     free (file);
     if (!f) return 0;
     ssize_t len = getdelim (&list, &room, '\0', f);
+    if (len < 0) bgit_ended (f, errno);
     fclose (f);
     int rc = len > 0 ? bgit_alternates_named (list, '\n', objects, dirs, n, cap, depth) : 0;
     free (list);

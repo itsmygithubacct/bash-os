@@ -154,6 +154,8 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
     if (!S_ISDIR (st.st_mode)) {
         bgit_index_entry entry = { .path = name };
         if (!git_path_named (name, how->paths, how->n_paths)) return 0;
+        /* One that is changed after this is not taken away. */
+        bgit_checkout_note (&ctx->repo, name, NULL);
         int rc = git_stash_file (ctx, name, &entry);
         return rc <= 0 ? rc : git_stash_add (list, &entry);
     }
@@ -171,7 +173,7 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
         return -1;
     }
     int rc = 0;
-    for (struct dirent *at; !rc && (at = readdir (dir)); ) {
+    for (struct dirent *at; !rc && (at = bgit_readdir (dir)); ) {
         if (!strcmp (at->d_name, ".") || !strcmp (at->d_name, "..")) continue;
         rc = (size_t) snprintf (inner, sizeof inner, "%s/%s", name, at->d_name) >=
                  sizeof inner ? -1
@@ -322,6 +324,10 @@ git_stash_gather (git_context *ctx, struct git_state *state,
         git_submodules_look (ctx, 3);
         rc = bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state->index, state->n_index,
                           state->head_tree, 1, how->untracked > 1, 0, &entries, &n);
+        if (!rc && bgit_ignore_blind && how->untracked == 1) {
+            git_fatal ("without the rules in it nobody can say what is ignored; make it readable first");
+            rc = -1;
+        }
         for (size_t k = 0; !rc && k < n; k++)
             if (entries[k].untracked || entries[k].ignored)
                 rc = git_stash_untracked (ctx, how, entries[k].path, &made->untracked);
@@ -513,6 +519,45 @@ git_stash_unmatched (git_context *ctx, struct git_state *state,
     return missing ? git_stash_complain ("Did you forget to 'git add'?") : 0;
 }
 
+/* Take away the directories below PATH, "" for the top, that hold nothing but
+   directories, except those IGNORE covers. */
+static void
+git_stash_hollow (git_context *ctx, bgit_ignore *ignore, const char *path)
+{
+    char full[4096], here[4096], **names = NULL;
+    size_t n = 0;
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
+    if (ignore && *path) bgit_ignore_add_dir (ignore, &ctx->repo, path);
+    DIR *dir = opendir (full);
+    if (!dir) return;
+    for (struct dirent *at; (at = bgit_readdir (dir)); ) {
+        struct stat st;
+        char inner[4096], git[4200];
+        if (!strcmp (at->d_name, ".") || !strcmp (at->d_name, "..") ||
+            (!*path && !strcmp (at->d_name, ".git")) ||
+            (size_t) snprintf (inner, sizeof inner, "%s%s%s", path, *path ? "/" : "",
+                               at->d_name) >= sizeof inner ||
+            (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, inner) >=
+                sizeof full || lstat (full, &st) < 0 || !S_ISDIR (st.st_mode))
+            continue;
+        snprintf (git, sizeof git, "%s/.git", full);
+        if (access (git, F_OK) == 0 || errno != ENOENT) continue;
+        const bgit_ignore_rule *rule = NULL;
+        if (ignore && bgit_ignore_match (ignore, inner, 1, &rule)) continue;
+        names = xrealloc (names, (n + 1) * sizeof *names);
+        names[n++] = savestring (inner);
+    }
+    closedir (dir);
+    if (!getcwd (here, sizeof here)) *here = '\0';
+    for (size_t i = 0; i < n; i++) {
+        git_stash_hollow (ctx, ignore, names[i]);
+        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, names[i]);
+        if (strcmp (full, here)) rmdir (full);
+        free (names[i]);
+    }
+    free (names);
+}
+
 static int
 git_stash_push (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
                 const char *const *said)
@@ -547,10 +592,13 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
     for (size_t i = 0; i < made.untracked.n; i++)
         git_stash_sweep (ctx, made.untracked.entries[i].path);
     if (!how->n_paths) {
-        /* The directories that hold no file go as well. */
-        const char *clean[] = { "-f", "-q", "-d", "-x", ":/" };
-        if (how->untracked == 1) clean[3] = "-q";
-        if (how->untracked) git_stash_run (ctx, git_cmd_clean, clean, 5);
+        /* The directories that hold no file go as well, but no file that is not in
+           the stash, whatever is seen now. */
+        bgit_ignore ignore;
+        if (how->untracked && bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) == 0) {
+            git_stash_hollow (ctx, how->untracked == 1 ? &ignore : NULL, "");
+            bgit_ignore_release (&ignore);
+        }
         rc = git_stash_run (ctx, git_cmd_reset, hard, 2);
         if (!rc && how->keep) {
             struct git_state now;

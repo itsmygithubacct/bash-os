@@ -1556,7 +1556,7 @@ git_am_folder (struct git_am *am, const char *name)
         DIR *dir = opendir (path);
         struct dirent *entry;
         if (!dir) continue;
-        while ((entry = readdir (dir))) {
+        while ((entry = bgit_readdir (dir))) {
             if (*entry->d_name == '.') continue;
             snprintf (path, sizeof path, "%s/%s", below[i], entry->d_name);
             names = xrealloc (names, (n + 1) * sizeof *names);

@@ -10,6 +10,7 @@
 #  include <unistd.h>
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -133,6 +134,8 @@ bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
     return 0;
 }
 
+int bgit_ignore_blind;
+
 /* Read one exclude file. SOURCE is the name to report, BASE the directory
    its patterns are relative to. */
 static int
@@ -140,13 +143,25 @@ bgit_ignore_read (bgit_ignore *ignore, const char *path, const char *source,
                   const char *base, int rank)
 {
     FILE *f = fopen (path, "r");
-    if (!f) return 1;
+    if (!f) {
+        int why = errno;
+        if (why != ENOENT && why != ENOTDIR) {
+            static char said[4096];
+            bgit_ignore_blind++;
+            if (!strcmp (said, source)) return 1;
+            snprintf (said, sizeof said, "%s", source);
+            fflush (stdout);
+            fprintf (stderr, "warning: unable to access '%s': %s\n", source, strerror (why));
+        }
+        errno = why;
+        return 1;
+    }
     /* A line has to be whole: the rest of a long one would be a rule that
        nobody wrote. */
     char *line = NULL;
     size_t room = 0;
     long number = 0;
-    while (getline (&line, &room, f) >= 0) {
+    while (bgit_getline (&line, &room, f) >= 0) {
         number++;
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
@@ -207,6 +222,9 @@ bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
     if (!repo->work_tree || !name) return 0;
     char path[4096], source[4096];
     if (relative && *relative) {
+        /* Of a folder that is closed nothing can be named, nor taken away. */
+        snprintf (path, sizeof path, "%s/%s", repo->work_tree, relative);
+        if (access (path, X_OK) < 0 && errno == EACCES) return 0;
         snprintf (path, sizeof path, "%s/%s/%s", repo->work_tree, relative,
                   name);
         snprintf (source, sizeof source, "%s/%s", relative, name);

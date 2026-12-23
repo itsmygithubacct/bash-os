@@ -1743,7 +1743,7 @@ git_cat_file_batch (git_context *ctx, int with_content, int all_objects)
     size_t cap = 0;
     ssize_t got;
     clearerr (stdin);
-    while ((got = getline (&line, &cap, stdin)) > 0) {
+    while ((got = bgit_getline (&line, &cap, stdin)) > 0) {
         while (got > 0 && (line[got - 1] == '\n' || line[got - 1] == '\r'))
             line[--got] = '\0';
         if (!got) continue;
@@ -1956,7 +1956,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
         size_t cap = 0;
         ssize_t got;
         clearerr (stdin);
-        while ((got = getline (&line, &cap, stdin)) > 0) {
+        while ((got = bgit_getline (&line, &cap, stdin)) > 0) {
             while (got > 0 && (line[got - 1] == '\n' || line[got - 1] == '\r'))
                 line[--got] = '\0';
             if (!got) continue;
@@ -4223,6 +4223,20 @@ git_state_load (git_context *ctx, struct git_state *state)
             *state->head = *state->head_tree = '\0';
         }
     }
+    else {
+        /* Without a commit is only a branch that has no file. One that holds something
+           else is broken, and to go on as if it were new would lose what it had. */
+        char path[4096];
+        struct stat st;
+        if (symref && bgit_ref_path (&ctx->repo, symref, path, sizeof path) == 0 &&
+            stat (path, &st) == 0 && S_ISREG (st.st_mode)) {
+            git_fatal ("cannot lock ref 'HEAD': unable to resolve reference '%s': "
+                       "reference broken", symref);
+            free (symref);
+            git_state_release (state);
+            return -1;
+        }
+    }
     if (!symref) {
         /* An unborn branch still names where a commit will go. */
         char *target = NULL;
@@ -4594,7 +4608,7 @@ git_update_lines (struct git_state *state)
     size_t size = 0;
     int status = 0;
     clearerr (stdin);
-    while (!status && getline (&line, &size, stdin) > 0) {
+    while (!status && bgit_getline (&line, &size, stdin) > 0) {
         bgit_index_entry entry;
         int gone = 0;
         line[strcspn (line, "\n")] = '\0';
@@ -5447,6 +5461,8 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     if (how.new_files &&
         bgit_worktree_walk (&ctx->repo, git_new_file, &found) < 0)
         status = GIT_EXIT_FATAL;
+    if (!status && found.n && bgit_ignore_blind && !how.force)
+        status = git_fatal ("without the rules in it nobody can say what is ignored; make it readable first");
     if (found.n > 1)
         qsort (found.paths, found.n, sizeof *found.paths, git_names_order);
     int named = status ? status
@@ -7307,11 +7323,11 @@ git_sign_object (git_context *ctx, const char *named, const char *ident,
     rewind (status_file);
     char line[4096];
     int created = 0;
-    while (fgets (line, sizeof line, status_file))
+    while (bgit_fgets (line, sizeof line, status_file))
         if (!strncmp (line, "[GNUPG:] SIG_CREATED ", 21)) created = 1;
     if (waited != child || !WIFEXITED (status) || WEXITSTATUS (status) || !created) {
         rewind (status_file);
-        while (fgets (line, sizeof line, status_file)) fputs (line, stderr);
+        while (bgit_fgets (line, sizeof line, status_file)) fputs (line, stderr);
         fputs ("error: gpg failed to sign the data\n", stderr);
         goto done;
     }
@@ -12360,7 +12376,7 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
     if (from_stdin) {
         char *line = NULL;
         size_t room = 0;
-        while (!rc && getline (&line, &room, stdin) > 0) {
+        while (!rc && bgit_getline (&line, &room, stdin) > 0) {
             char *second;
             line[strcspn (line, "\n")] = '\0';
             second = strchr (line, ' ');
@@ -14600,7 +14616,7 @@ git_apply_clears (const struct git_apply_plan *plan, const char *path, const cha
     DIR *dir = opendir (path);
     if (!dir) return 0;
     int clear = 1;
-    for (struct dirent *entry; clear && (entry = readdir (dir)); ) {
+    for (struct dirent *entry; clear && (entry = bgit_readdir (dir)); ) {
         char below[4096], its[4096];
         struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
@@ -14693,7 +14709,7 @@ static void
 git_apply_empty_dir (const char *path)
 {
     DIR *dir = opendir (path);
-    for (struct dirent *entry; dir && (entry = readdir (dir)); ) {
+    for (struct dirent *entry; dir && (entry = bgit_readdir (dir)); ) {
         char below[4096];
         if (strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..") &&
             snprintf (below, sizeof below, "%s/%s", path, entry->d_name) < (int) sizeof below)
@@ -15545,9 +15561,9 @@ git_am_state_read (git_context *ctx, const char *name, char *out, size_t outsz)
 {
     char path[4096];
     git_am_state_path (ctx, name, path, sizeof path);
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return -1;
-    if (!fgets (out, (int) outsz, f)) { fclose (f); return -1; }
+    if (!bgit_fgets (out, (int) outsz, f)) { fclose (f); return -1; }
     fclose (f);
     size_t at = strlen (out);
     while (at && (out[at - 1] == '\n' || out[at - 1] == '\r')) out[--at] = '\0';
@@ -15562,7 +15578,7 @@ git_am_state_clear (git_context *ctx)
     DIR *handle = opendir (path);
     if (handle) {
         struct dirent *entry;
-        while ((entry = readdir (handle))) {
+        while ((entry = bgit_readdir (handle))) {
             if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
                 continue;
             char one[4096];
@@ -15981,7 +15997,7 @@ git_cmd_patch_id (git_context *ctx, WORD_LIST *args)
     ssize_t got;
     int status = 0;
     clearerr (stdin);
-    while ((got = getline (&line, &capacity, stdin)) >= 0) {
+    while ((got = bgit_getline (&line, &capacity, stdin)) >= 0) {
         size_t len = (size_t) got;
         if ((!strncmp (line, "commit ", 7) || !strncmp (line, "From ", 5) ||
              strncmp (line, "\\ ", 2)) &&
@@ -16959,10 +16975,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
     unsigned long long count = 0, size = 0, garbage = 0, garbage_size = 0;
     unsigned long long packable = 0;
     if (objects) {
-        DIR *top = opendir (objects);
+        DIR *top = bgit_opendir (objects);
         if (top) {
             struct dirent *entry;
-            while ((entry = readdir (top))) {
+            while ((entry = bgit_readdir (top))) {
                 if (strlen (entry->d_name) != 2 ||
                     !isxdigit ((unsigned char) entry->d_name[0]) ||
                     !isxdigit ((unsigned char) entry->d_name[1]))
@@ -16971,10 +16987,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
                 if ((size_t) snprintf (dir, sizeof dir, "%s/%s", objects,
                                        entry->d_name) >= sizeof dir)
                     continue;
-                DIR *inner = opendir (dir);
+                DIR *inner = bgit_opendir (dir);
                 if (!inner) continue;
                 struct dirent *one;
-                while ((one = readdir (inner))) {
+                while ((one = bgit_readdir (inner))) {
                     if (one->d_name[0] == '.') continue;
                     char path[4096];
                     if ((size_t) snprintf (path, sizeof path, "%s/%s", dir,
@@ -17012,10 +17028,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
     if (objects &&
         (size_t) snprintf (pack_dir, sizeof pack_dir, "%s/pack",
                            objects) < sizeof pack_dir) {
-        DIR *handle = opendir (pack_dir);
+        DIR *handle = bgit_opendir (pack_dir);
         if (handle) {
             struct dirent *entry;
-            while ((entry = readdir (handle))) {
+            while ((entry = bgit_readdir (handle))) {
                 size_t len = strlen (entry->d_name);
                 if (len < 5 || strcmp (entry->d_name + len - 4, ".idx")) continue;
                 char path[4096];
@@ -17659,7 +17675,7 @@ git_fsck_reach (struct git_fsck *f, struct git_fsck_walk *walk)
 static DIR *
 git_fsck_opendir (struct git_fsck *f, const char *dir)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle && errno != ENOENT && errno != ENOTDIR)
         git_fsck_unsure (f, "cannot read %s: %s", dir, strerror (errno));
     return handle;
@@ -17731,7 +17747,7 @@ git_fsck_below (struct git_fsck *f, struct git_fsck_walk *walk, const char *dir,
 {
     DIR *handle = git_fsck_opendir (f, dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
             (len > 5 && !strcmp (entry->d_name + len - 5, ".lock")))
@@ -17824,7 +17840,7 @@ git_fsck_under_way (struct git_fsck *f, struct git_fsck_walk *walk, const char *
             git_fsck_below (f, walk, path, git_fsck_named_in);
     DIR *handle = git_fsck_opendir (f, dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         if (strspn (entry->d_name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != len ||
             !strcmp (entry->d_name, "HEAD") ||
@@ -17844,7 +17860,7 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
     DIR *handle = git_fsck_opendir (f, dir);
     if (!handle) return;
     struct dirent *entry;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
             continue;
         char path[4096];
@@ -17862,14 +17878,14 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
             git_fsck_reflog_roots (f, walk, path);
             continue;
         }
-        FILE *log = fopen (path, "r");
+        FILE *log = bgit_fopen (path, "r");
         if (!log) {
             if (errno != ENOENT) git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
             continue;
         }
         char *line = NULL;
         size_t room = 0;
-        while (getline (&line, &room, log) >= 0) {
+        while (bgit_getline (&line, &room, log) >= 0) {
             if (strlen (line) < 82) continue;
             char old_sha[41], new_sha[41];
             memcpy (old_sha, line, 40);
@@ -18026,7 +18042,7 @@ git_fsck_heads (struct git_fsck *f, struct git_fsck_walk *walk, int reflogs,
             git_fsck_reflog_roots (f, walk, path);
         DIR *handle = git_fsck_opendir (f, trees);
         struct dirent *entry;
-        while (handle && (entry = readdir (handle))) {
+        while (handle && (entry = bgit_readdir (handle))) {
             char dir[4096];
             struct stat st;
             if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
@@ -19548,7 +19564,7 @@ git_cmd_name_rev (git_context *ctx, WORD_LIST *args)
     if (from_stdin) {
         char line[8192];
         clearerr (stdin);
-        while (fgets (line, sizeof line, stdin)) {
+        while (bgit_fgets (line, sizeof line, stdin)) {
             /* Every id in the line is named where it stands, which is what
                annotating a stream means. */
             size_t at = 0;
@@ -20252,9 +20268,9 @@ static void
 git_prune_leftovers (const struct git_fsck *f, const char *dir, int dry_run,
                      int verbose, time_t expire)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         char path[4096];
         struct stat st;
         if (strncmp (entry->d_name, "tmp_", 4) &&
@@ -20311,10 +20327,10 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
         git_prune_leftovers (&walk_state, objects, dry_run, verbose, expire);
         if (snprintf (packs, sizeof packs, "%s/pack", objects) < (int) sizeof packs)
             git_prune_leftovers (&walk_state, packs, dry_run, verbose, expire);
-        DIR *top = opendir (objects);
+        DIR *top = bgit_opendir (objects);
         if (top) {
             struct dirent *entry;
-            while ((entry = readdir (top))) {
+            while ((entry = bgit_readdir (top))) {
                 char path[4096];
                 if (strlen (entry->d_name) != 2 ||
                     !isxdigit ((unsigned char) entry->d_name[0]) ||
@@ -20325,10 +20341,10 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
                                        entry->d_name) >= sizeof dir)
                     continue;
                 git_prune_leftovers (&walk_state, dir, dry_run, verbose, expire);
-                DIR *inner = opendir (dir);
+                DIR *inner = bgit_opendir (dir);
                 if (!inner) continue;
                 struct dirent *one;
-                while ((one = readdir (inner))) {
+                while ((one = bgit_readdir (inner))) {
                     if (strlen (one->d_name) != 38) continue;
                     char sha[41];
                     sha[0] = entry->d_name[0];
@@ -20879,7 +20895,7 @@ git_shortlog_read (struct git_shortlog *log, int email)
     char who[GIT_WHO_SIZE] = "";
     int want_subject = 0;
     char subject[4096] = "";
-    while (fgets (line, sizeof line, stdin)) {
+    while (bgit_fgets (line, sizeof line, stdin)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
@@ -21555,11 +21571,11 @@ git_merge_label (git_context *ctx, const char *name,
         char line[8192] = "";
         if (snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir) <
             (int) sizeof path) {
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             if (file) {
                 char *held = NULL;
                 size_t room = 0;
-                while (getline (&held, &room, file) >= 0) {
+                while (bgit_getline (&held, &room, file) >= 0) {
                     char *first = strchr (held, '\t');
                     if (!first || strncmp (first + 1, "\t", 1)) continue;
                     snprintf (line, sizeof line, "%s", first + 2);
@@ -22632,7 +22648,7 @@ git_cmd_pack_objects (git_context *ctx, WORD_LIST *args)
     bgit_idset seen;
     memset (&seen, 0, sizeof seen);
     clearerr (stdin);
-    while (fgets (line, sizeof line, stdin)) {
+    while (bgit_fgets (line, sizeof line, stdin)) {
         unsigned char sha[20];
         int is_new = 0;
         size_t id_len = strcspn (line, " \t\n\r");
@@ -22716,11 +22732,11 @@ git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
     struct git_old_pack *packs = NULL;
     *out = NULL;
     *n_out = 0;
-    DIR *handle = opendir (pack_dir);
+    DIR *handle = bgit_opendir (pack_dir);
     if (!handle) return errno == ENOENT ? 0 : git_fatal ("cannot read %s", pack_dir);
     struct dirent *entry;
     int status = 0;
-    while (!status && (entry = readdir (handle))) {
+    while (!status && (entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         char path[8300];
         struct stat st;
@@ -22851,10 +22867,10 @@ git_repack_unpack (git_context *ctx, const struct git_fsck *f, const struct git_
 static void
 git_repack_drop_midx (const char *pack_dir)
 {
-    DIR *handle = opendir (pack_dir);
+    DIR *handle = bgit_opendir (pack_dir);
     struct dirent *entry;
     char path[8300];
-    while (handle && (entry = readdir (handle)))
+    while (handle && (entry = bgit_readdir (handle)))
         if (!strncmp (entry->d_name, "multi-pack-index", 16) &&
             snprintf (path, sizeof path, "%s/%s", pack_dir, entry->d_name) < (int) sizeof path)
             unlink (path);
@@ -23014,16 +23030,16 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
         return git_fatal ("cannot reopen the object store");
     ctx->odb.quiet = 1;
     objects = ctx->odb.object_dirs[0];
-    DIR *top = opendir (objects);
+    DIR *top = bgit_opendir (objects);
     struct dirent *entry;
-    while (top && (entry = readdir (top))) {
+    while (top && (entry = bgit_readdir (top))) {
         char dir[4096];
         if (strlen (entry->d_name) != 2 || !bgit_all_hex (entry->d_name) ||
             snprintf (dir, sizeof dir, "%s/%s", objects, entry->d_name) >= (int) sizeof dir)
             continue;
-        DIR *inner = opendir (dir);
+        DIR *inner = bgit_opendir (dir);
         struct dirent *one;
-        while (inner && (one = readdir (inner))) {
+        while (inner && (one = bgit_readdir (inner))) {
             char sha[41];
             if (strlen (one->d_name) != 38) continue;
             snprintf (sha, sizeof sha, "%.2s%.38s", entry->d_name, one->d_name);
@@ -23052,10 +23068,10 @@ git_loose_count (git_context *ctx, unsigned long limit)
     if (!ctx->odb.n_object_dirs) return 0;
     const char *objects = ctx->odb.object_dirs[0];
     unsigned long count = 0;
-    DIR *top = opendir (objects);
+    DIR *top = bgit_opendir (objects);
     if (!top) return 0;
     struct dirent *entry;
-    while ((entry = readdir (top)) && count < limit) {
+    while ((entry = bgit_readdir (top)) && count < limit) {
         if (strlen (entry->d_name) != 2 ||
             !isxdigit ((unsigned char) entry->d_name[0]) ||
             !isxdigit ((unsigned char) entry->d_name[1]))
@@ -23064,10 +23080,10 @@ git_loose_count (git_context *ctx, unsigned long limit)
         if ((size_t) snprintf (dir, sizeof dir, "%s/%s", objects,
                                entry->d_name) >= sizeof dir)
             continue;
-        DIR *inner = opendir (dir);
+        DIR *inner = bgit_opendir (dir);
         if (!inner) continue;
         struct dirent *one;
-        while ((one = readdir (inner)) && count < limit)
+        while ((one = bgit_readdir (inner)) && count < limit)
             if (strlen (one->d_name) == 38) count++;
         closedir (inner);
     }
@@ -23084,11 +23100,11 @@ git_pack_count (git_context *ctx)
     if ((size_t) snprintf (dir, sizeof dir, "%s/pack",
                            ctx->odb.object_dirs[0]) >= sizeof dir)
         return 0;
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle) return 0;
     unsigned long count = 0;
     struct dirent *entry;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         if (len > 5 && !strcmp (entry->d_name + len - 5, ".pack")) count++;
     }
@@ -23337,10 +23353,10 @@ static void
 git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
                        const struct git_reflog_rule *rules, size_t n_rules)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle) return;
     struct dirent *entry;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
             continue;
         char path[4096], name[4096];
@@ -23393,7 +23409,7 @@ git_gc_claim (git_context *ctx, int force, char *path, size_t size, char *who, s
         bgit_lock_complain ("fatal: ", lock_path, why);
         return -1;
     }
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     int known = file && fstat (fileno (file), &st) == 0 &&
                 fscanf (file, "%ld %255s", &pid, their_host) == 2;
     if (file) fclose (file);
@@ -23505,10 +23521,10 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
         char worktrees[4096];
         if ((size_t) snprintf (worktrees, sizeof worktrees, "%s/worktrees",
                                ctx->repo.common_dir) < sizeof worktrees) {
-            DIR *handle = opendir (worktrees);
+            DIR *handle = bgit_opendir (worktrees);
             if (handle) {
                 struct dirent *entry;
-                while ((entry = readdir (handle))) {
+                while ((entry = bgit_readdir (handle))) {
                     if (entry->d_name[0] == '.') continue;
                     char dir[4096], name[4096];
                     if ((size_t) snprintf (dir, sizeof dir, "%s/%s/logs",
@@ -27937,7 +27953,7 @@ git_clone_place (const char *target)
         DIR *dir = opendir (target);
         struct dirent *entry;
         if (!dir) taken = 1;
-        while (dir && !taken && (entry = readdir (dir)))
+        while (dir && !taken && (entry = bgit_readdir (dir)))
             taken = strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..");
         if (dir) closedir (dir);
     }
@@ -27961,7 +27977,7 @@ git_clone_undo (void)
     if (!*git_clone_at.path) return;
     if (chdir ("/") < 0) return;
     DIR *dir = opendir (git_clone_at.path);
-    while (dir && (entry = readdir (dir))) {
+    while (dir && (entry = bgit_readdir (dir))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         snprintf (child, sizeof child, "%s/%s", git_clone_at.path, entry->d_name);
         git_remove_path (child);
@@ -29731,10 +29747,10 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     size_t room = 0;
     int n_fetched = 0;
     snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir);
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return git_fatal ("could not open '%s' for reading: %s", path,
                                  strerror (errno));
-    while (getline (&line, &room, file) >= 0)
+    while (bgit_getline (&line, &room, file) >= 0)
         if (strlen (line) > 42 && line[40] == '\t' && line[41] == '\t') {
             if (!n_fetched++) snprintf (fetched, sizeof fetched, "%.40s", line);
         }
@@ -29862,9 +29878,9 @@ git_worktree_head (git_context *ctx, const char *git_dir, struct git_worktree *o
                                          "BISECT_START" };
     for (size_t i = 0; i < 3 && !*out->busy; i++) {
         if (snprintf (path, sizeof path, "%s/%s", git_dir, names[i]) >= (int) sizeof path) continue;
-        FILE *state = fopen (path, "r");
+        FILE *state = bgit_fopen (path, "r");
         if (!state) continue;
-        if (fgets (line, sizeof line, state)) {
+        if (bgit_fgets (line, sizeof line, state)) {
             line[strcspn (line, "\r\n")] = '\0';
             if (!strncmp (line, "refs/heads/", 11) || i == 2)
                 snprintf (out->busy, sizeof out->busy, "%s%.4000s",
@@ -29875,9 +29891,9 @@ git_worktree_head (git_context *ctx, const char *git_dir, struct git_worktree *o
     }
     if (snprintf (path, sizeof path, "%s/HEAD", git_dir) >= (int) sizeof path)
         return;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return;
-    if (fgets (line, sizeof line, file)) {
+    if (bgit_fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
@@ -29926,12 +29942,12 @@ git_worktrees (git_context *ctx, struct git_worktree **out, size_t *n_out)
     char dir[4096];
     if (snprintf (dir, sizeof dir, "%s/worktrees", ctx->repo.common_dir) <
         (int) sizeof dir) {
-        DIR *handle = opendir (dir);
+        DIR *handle = bgit_opendir (dir);
         if (handle) {
             char names[GIT_WORKTREES][256];
             size_t n_names = 0;
             struct dirent *entry;
-            while ((entry = readdir (handle)) && n_names < GIT_WORKTREES) {
+            while ((entry = bgit_readdir (handle)) && n_names < GIT_WORKTREES) {
                 if (entry->d_name[0] == '.') continue;
                 snprintf (names[n_names++], sizeof names[0], "%s", entry->d_name);
             }
@@ -29944,9 +29960,9 @@ git_worktrees (git_context *ctx, struct git_worktree **out, size_t *n_out)
                 snprintf (tree->admin, sizeof tree->admin, "%s/%s", dir, names[i]);
                 char gitdir[4096], line[4096];
                 snprintf (gitdir, sizeof gitdir, "%s/gitdir", tree->admin);
-                FILE *file = fopen (gitdir, "r");
+                FILE *file = bgit_fopen (gitdir, "r");
                 if (!file) continue;
-                if (!fgets (line, sizeof line, file)) { fclose (file); continue; }
+                if (!bgit_fgets (line, sizeof line, file)) { fclose (file); continue; }
                 fclose (file);
                 size_t len = strlen (line);
                 while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
@@ -30056,10 +30072,10 @@ git_rebase_read (git_context *ctx, const char *name, char *out, size_t outsz)
 {
     char path[4096];
     if (git_rebase_path (ctx, name, path, sizeof path) < 0) return -1;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return -1;
     out[0] = '\0';
-    if (!fgets (out, (int) outsz, file)) { fclose (file); return -1; }
+    if (!bgit_fgets (out, (int) outsz, file)) { fclose (file); return -1; }
     fclose (file);
     size_t len = strlen (out);
     while (len && (out[len - 1] == '\n' || out[len - 1] == '\r')) out[--len] = '\0';
@@ -30088,11 +30104,11 @@ git_rebase_list (git_context *ctx, const char *name, char (**lines)[GIT_TODO_LIN
 {
     char path[4096];
     if (git_rebase_path (ctx, name, path, sizeof path) < 0) return 0;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return 0;
     int n = 0;
     char line[GIT_TODO_LINE];
-    while (fgets (line, sizeof line, file)) {
+    while (bgit_fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
@@ -30492,19 +30508,19 @@ git_rebase_refs_read (git_context *ctx, char (*names)[4096], char (*was)[41],
 {
     char path[4096];
     if (git_rebase_path (ctx, "update-refs", path, sizeof path) < 0) return 0;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return 0;
     int n = 0;
     char line[4096];
-    while (n < max && fgets (line, sizeof line, file)) {
+    while (n < max && bgit_fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (!*line) continue;
         snprintf (names[n], 4096, "%s", line);
-        if (!fgets (line, sizeof line, file)) break;
+        if (!bgit_fgets (line, sizeof line, file)) break;
         snprintf (was[n], 41, "%.40s", line);
-        if (!fgets (line, sizeof line, file)) break;
+        if (!bgit_fgets (line, sizeof line, file)) break;
         snprintf (now[n], 41, "%.40s", line);
         n++;
     }
@@ -32182,10 +32198,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         char path[4096];
         n_todo = git_rebase_list (ctx, "git-rebase-todo", &todo);
         if (git_rebase_path (ctx, "done", path, sizeof path) == 0) {
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             if (file) {
                 char line[GIT_TODO_LINE];
-                while (fgets (line, sizeof line, file)) {
+                while (bgit_fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                         line[--len] = '\0';
@@ -32458,10 +32474,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return 1;
             }
             n_todo = 0;
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             if (file) {
                 char line[GIT_TODO_LINE];
-                while (fgets (line, sizeof line, file)) {
+                while (bgit_fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                         line[--len] = '\0';
@@ -33676,7 +33692,7 @@ git_empty_directory (const char *path)
     if (!dir) return -1;
     struct dirent *entry;
     int failed = 0;
-    while ((entry = readdir (dir))) {
+    while ((entry = bgit_readdir (dir))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         char full[4096];
         if (snprintf (full, sizeof full, "%s/%s", path, entry->d_name) >=
@@ -33784,7 +33800,7 @@ git_folder_empty (const char *path)
     DIR *dir = opendir (path);
     struct dirent *entry;
     int empty = dir != NULL;
-    while (empty && (entry = readdir (dir)))
+    while (empty && (entry = bgit_readdir (dir)))
         empty = !strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..");
     if (dir) closedir (dir);
     return empty;
@@ -34746,7 +34762,7 @@ git_remove_path (const char *full)
     if (!dir) return -1;
     struct dirent *entry;
     int rc = 0;
-    while ((entry = readdir (dir))) {
+    while ((entry = bgit_readdir (dir))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         char child[4096];
         if (snprintf (child, sizeof child, "%s/%s", full, entry->d_name) >=
@@ -34911,7 +34927,7 @@ git_attr_read (struct git_attr_state *s, FILE *f, const char *base)
     char *line = NULL;
     size_t cap = 0;
     int rc = 0;
-    while (getline (&line, &cap, f) >= 0) {
+    while (bgit_getline (&line, &cap, f) >= 0) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '#' || *p == '\n') continue;
@@ -36219,6 +36235,28 @@ git_exit_locks (void)
     if (getpid () == git_exit_owner) bgit_lock_release_all ();
 }
 
+/* What the repository says of itself cannot be read: nothing is to be done that
+   rests on it. This runs in the child of git_builtin only. */
+static void
+git_unread (const char *path, int why)
+{
+    char here[4096];
+    size_t len = getcwd (here, sizeof here) ? strlen (here) : 0;
+    if (len > 1 && !strncmp (path, here, len) && path[len] == '/') path += len + 1;
+    fflush (stdout);
+    len = strlen (path);
+    if (len >= 6 && !strcmp (path + len - 6, "config")) {
+        fprintf (stderr, "warning: unable to access '%s': %s\n", path, strerror (why));
+        fprintf (stderr, "fatal: unable to access '%s': %s\n", path, strerror (why));
+    } else fprintf (stderr, "fatal: couldn't read %s: %s\n", path, strerror (why));
+    if (why == EACCES)
+        fprintf (stderr, "hint: Look at the owner and the rights of that file and of the folders "
+                         "above it.\n");
+    fflush (stderr);
+    bgit_lock_release_all ();
+    _exit (GIT_EXIT_FATAL);
+}
+
 int
 git_builtin (WORD_LIST *list)
 {
@@ -36238,6 +36276,7 @@ git_builtin (WORD_LIST *list)
         return GIT_EXIT_FATAL;
     }
     if (pid == 0) {
+        bgit_unread = git_unread;
         bos_child_wait_child (&guard);
         bos_prepare_child ();
         /* What is opened later must not get the number of a closed 0, 1 or 2. */

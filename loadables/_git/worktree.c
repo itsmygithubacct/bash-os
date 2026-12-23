@@ -261,7 +261,7 @@ bgit_walk_at (const bgit_repo *repo, const char *relative, bgit_walk_fn fn,
     char **names = NULL;
     size_t n = 0, cap = 0;
     struct dirent *entry;
-    while ((entry = readdir (handle)) != NULL) {
+    while ((entry = bgit_readdir (handle)) != NULL) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         if (!*relative && !strcmp (entry->d_name, ".git")) continue;
         if (n == cap) {
@@ -597,7 +597,7 @@ bgit_dir_has_entries (const bgit_repo *repo, const char *relative)
     if (!handle) return 0;
     struct dirent *entry;
     int found = 0;
-    while (!found && (entry = readdir (handle)) != NULL)
+    while (!found && (entry = bgit_readdir (handle)) != NULL)
         found = strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..");
     closedir (handle);
     return found;

@@ -163,7 +163,7 @@ git_submodule_borrows_near (const char *store)
     snprintf (path, sizeof path, "%s/objects/info/alternates", store);
     FILE *in = fopen (path, "r");
     int near = !in && errno != ENOENT;
-    while (in && !near && fgets (line, sizeof line, in))
+    while (in && !near && bgit_fgets (line, sizeof line, in))
         near = *line != '/' && *line != '#' && *line != '\n';
     if (in) fclose (in);
     return near;
@@ -291,7 +291,7 @@ git_folder_has_repo (const char *path, int top, char *out, size_t size)
     struct dirent *entry;
     int found = 0;
     if (!dir) return -1;
-    while (!found && (errno = 0, entry = readdir (dir))) {
+    while (!found && (errno = 0, entry = bgit_readdir (dir))) {
         char next[4096];
         struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
@@ -336,7 +336,7 @@ git_submodule_in_use (const char *full, const bgit_index_entry *entry)
     DIR *dir = opendir (full);
     if (!dir) return 1;
     int empty = 1;
-    for (struct dirent *e; empty && (e = readdir (dir)); )
+    for (struct dirent *e; empty && (e = bgit_readdir (dir)); )
         empty = !strcmp (e->d_name, ".") || !strcmp (e->d_name, "..");
     closedir (dir);
     if (empty) return 0;

@@ -135,6 +135,8 @@ int bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                       int to_worktree, int must_match);
 
 /* Remove a file from the working tree, and the directories it leaves empty. */
+void bgit_checkout_note (const bgit_repo *repo, const char *path,
+                         const bgit_index_entry *entry);
 void bgit_checkout_remove_path (const bgit_repo *repo, const char *path);
 
 /* The same for an entry with MODE: of a submodule only an empty folder goes, and

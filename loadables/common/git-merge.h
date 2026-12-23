@@ -68,11 +68,11 @@ git_merge_subjects (git_context *ctx, struct git_text *text, const char *name,
                            "--pretty=tformat:%s", range };
     int rc = git_merge_log (ctx, file, args, 5), n = 0;
     rewind (file);
-    while (fgets (line, sizeof line, file)) n++;
+    while (bgit_fgets (line, sizeof line, file)) n++;
     if (n > limit) git_text_printf (text, "\n* %s: (%d commits)\n", name, n);
     else if (n) git_text_printf (text, "\n* %s:\n", name);
     rewind (file);
-    for (int i = 0; i < limit && fgets (line, sizeof line, file); i++)
+    for (int i = 0; i < limit && bgit_fgets (line, sizeof line, file); i++)
         git_text_printf (text, "  %s", line);
     if (n > limit) git_text_put (text, "  ...\n");
     fclose (file);

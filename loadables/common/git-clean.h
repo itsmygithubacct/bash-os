@@ -66,7 +66,7 @@ git_clean_names (const char *full, struct git_clean_list *names)
     DIR *dir = opendir (full);
     if (!dir) return -1;
     int rc = 0;
-    for (struct dirent *at; !rc && (at = readdir (dir)); )
+    for (struct dirent *at; !rc && (at = bgit_readdir (dir)); )
         if (strcmp (at->d_name, ".") && strcmp (at->d_name, ".."))
             rc = git_clean_add (names, at->d_name, "");
     closedir (dir);
@@ -352,6 +352,8 @@ git_cmd_clean (git_context *ctx, WORD_LIST *args)
     bgit_ignore_load (&clean.ignore, &ctx->repo, &ctx->cfg);
     if (git_clean_walk (&clean, "", 1, 0) < 0)
         status = git_fatal ("cannot read the working tree");
+    if (!status && bgit_ignore_blind && !clean.with_ignored)
+        status = git_fatal ("without the rules in it nobody can say what is ignored; make it readable first");
     if (clean.found.n > 1)
         qsort (clean.found.paths, clean.found.n, sizeof *clean.found.paths, git_clean_cmp);
     for (size_t i = 0; !status && i < clean.found.n; i++) {

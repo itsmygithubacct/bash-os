@@ -14,7 +14,10 @@
 #ifndef BASH_OS_GIT_REPO_H
 #define BASH_OS_GIT_REPO_H
 
+#include <dirent.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <sys/types.h>
 
 typedef struct {
     char *git_dir;       /* this worktree's git directory */
@@ -31,6 +34,22 @@ typedef struct {
    safe.bareRepository rules out, is none either; bgit_repo_refused then says
    why. One that GIT_DIR names is taken as it is. */
 int bgit_repo_discover (const char *start, bgit_repo *out);
+
+/* What a repository says of itself is there, is not there, or cannot be told. Only
+   ENOENT and ENOTDIR (or a folder of that name) mean that it is not there. With any
+   other error, also one in the middle of a file or a folder, these call BGIT_UNREAD,
+   when a program has set it, with the name and the error; it is to say so and to end
+   the command, before anything is written that rests on a wrong picture. Without it
+   they answer as fopen, opendir, readdir, getline and fgets do. */
+extern void (*bgit_unread) (const char *path, int why);
+FILE *bgit_fopen (const char *path, const char *how);
+DIR *bgit_opendir (const char *path);
+struct dirent *bgit_readdir (DIR *dir);
+ssize_t bgit_getline (char **line, size_t *room, FILE *file);
+char *bgit_fgets (char *out, int size, FILE *file);
+/* The same after a call of another kind that failed with WHY. */
+void bgit_told (const char *path, int why);
+void bgit_ended (FILE *file, int why);      /* after another way to read to the end */
 
 /* Why the last repository that was found was not taken, or "". */
 extern char bgit_repo_refused[];

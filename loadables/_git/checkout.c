@@ -185,7 +185,7 @@ bgit_checkout_forget (void)
 
 /* Note what is at PATH now, before it is looked at. ENTRY is what the index
    has for it, or NULL. Without memory there is no note, and no check. */
-static void
+void
 bgit_checkout_note (const bgit_repo *repo, const char *path, const bgit_index_entry *entry)
 {
     char full[4096];
@@ -444,7 +444,7 @@ bgit_folder_has_repo (const char *full, int deep)
     DIR *dir = deep > 64 ? NULL : opendir (full);
     if (!dir) return 1;
     int found = 0;
-    for (struct dirent *entry; !found && (errno = 0, entry = readdir (dir)); ) {
+    for (struct dirent *entry; !found && (errno = 0, entry = bgit_readdir (dir)); ) {
         char inner[4096];
         struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
@@ -485,7 +485,7 @@ bgit_submodule_inner (const char *top, const char *full, const char *rel,
         (int) sizeof place) return 0;
     DIR *dir = opendir (place);
     if (!dir) return 0;
-    for (struct dirent *entry; alone && (errno = 0, entry = readdir (dir)); ) {
+    for (struct dirent *entry; alone && (errno = 0, entry = bgit_readdir (dir)); ) {
         char path[4096], inner[8200], sha[41];
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
             (!*rel && !strcmp (entry->d_name, ".git")))
@@ -577,7 +577,7 @@ bgit_folder_remove (const char *full)
     const char *name;
     struct stat st;
     DIR *dir = opendir (full);
-    for (struct dirent *entry; dir && (entry = readdir (dir)); ) {
+    for (struct dirent *entry; dir && (entry = bgit_readdir (dir)); ) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
             snprintf (inner, sizeof inner, "%s/%s", full, entry->d_name) >= (int) sizeof inner ||
             lstat (inner, &st) < 0)
@@ -616,7 +616,7 @@ bgit_checkout_clear_dir (const char *full)
     }
     DIR *dir = opendir (full);
     struct dirent *entry;
-    while (dir && (entry = readdir (dir)) != NULL) {
+    while (dir && (entry = bgit_readdir (dir)) != NULL) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
             snprintf (inner, sizeof inner, "%s/%s", full, entry->d_name) >=
             (int) sizeof inner || lstat (inner, &st) < 0)
@@ -780,7 +780,7 @@ bgit_dir_untracked (const bgit_repo *repo, const bgit_ignore *ignore, const char
     if (!dir) return 1;
     struct dirent *entry;
     int found = 0;
-    while (!found && (entry = readdir (dir)) != NULL) {
+    while (!found && (entry = bgit_readdir (dir)) != NULL) {
         char inner[4096], place[8192];
         struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;

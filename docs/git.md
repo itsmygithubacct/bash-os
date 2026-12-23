@@ -1971,6 +1971,19 @@ edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
+### What cannot be read
+
+A file of the repository counts as missing only when the system says that it is
+not there. When a branch, `HEAD`, `packed-refs`, a reflog, the index or the
+configuration is there but cannot be read, the command stops with 128 and
+writes nothing. git goes on in some of these cases: with a branch file it may
+not read, its `reset --hard` empties the working tree.
+
+When a file with ignore rules cannot be read, `add` of new files, `clean`
+without `-x` and `stash -u` refuse, as nobody can say which files are ignored.
+git only warns, and takes ignored files as well. `status` warns and goes on here
+too.
+
 ## Hooks
 
 `git commit` runs `pre-commit`, `prepare-commit-msg`, `commit-msg`,

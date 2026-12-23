@@ -225,7 +225,7 @@ bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
             }
             if (included) {
                 char *text2 = NULL;
-                FILE *f = fopen (included, "r");
+                FILE *f = bgit_fopen (included, "r");
                 if (f) {
                     size_t cap = 4096, len = 0;
                     text2 = malloc (cap);
@@ -240,6 +240,7 @@ bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
                                 text2 = grown;
                             }
                         }
+                        bgit_ended (f, errno);
                         text2[len] = '\0';
                     }
                     fclose (f);
@@ -258,6 +259,9 @@ static int
 bgit_config_read_at (bgit_config *cfg, const char *path, int level, int depth)
 {
     FILE *f = fopen (path, "r");
+    /* One of the user that is closed to this program counts for nothing. */
+    if (!f && errno == EACCES && level != 0 && level != 1) bgit_fopen (path, "r");
+    else if (!f && errno != EACCES) bgit_fopen (path, "r");
     if (!f) return 1;
     size_t cap = 4096, len = 0;
     char *text = malloc (cap);
@@ -272,6 +276,7 @@ bgit_config_read_at (bgit_config *cfg, const char *path, int level, int depth)
             text = grown;
         }
     }
+    bgit_ended (f, errno);
     text[len] = '\0';
     fclose (f);
     int rc = bgit_config_parse (cfg, path, text, level, depth);
@@ -760,7 +765,7 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         goto oom;
     }
     if (f) {
-        while (getline (&buf, &room, f) >= 0) {
+        while (bgit_getline (&buf, &room, f) >= 0) {
             if (n == cap) {
                 size_t next = cap ? cap * 2 : 64;
                 char **grown = realloc (lines, next * sizeof *grown);
@@ -912,13 +917,13 @@ bgit_config_remove_section_file (const char *path, const char *name)
         return 1;
     for (char *at = section; *at; at++) *at = (char) tolower ((unsigned char) *at);
 
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return 1;
     char **lines = NULL;
     size_t n = 0, cap = 0;
     char *buf = NULL;
     size_t room = 0;
-    while (getline (&buf, &room, f) >= 0) {
+    while (bgit_getline (&buf, &room, f) >= 0) {
         if (n == cap) {
             size_t next = cap ? cap * 2 : 64;
             char **grown = realloc (lines, next * sizeof *grown);
@@ -1371,7 +1376,7 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     bgit_lock lock;
     if (access (path, F_OK) < 0) return 1;
     if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
-    FILE *in = fopen (real, "r");
+    FILE *in = bgit_fopen (real, "r");
     if (!in) {
         fprintf (stderr, "error: could not read config file %s: %s\n", path, strerror (errno));
         bgit_lock_rollback (&lock);
@@ -1384,7 +1389,7 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     FILE *second = open_memstream (&again, &again_len);
     int found = 0, inside = 0, rc = -1;
     if (!out || !second) goto done;
-    while ((len = getline (&line, &cap, in)) > 0) {
+    while ((len = bgit_getline (&line, &cap, in)) > 0) {
         const char *at = line + strspn (line, " \t");
         if (*at == '[') {
             /* A copy stands right behind the section it is of. */

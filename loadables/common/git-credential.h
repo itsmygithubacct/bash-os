@@ -328,7 +328,7 @@ git_credential_look (const char *file, struct git_credential *cred)
     size_t room = 0;
     ssize_t len;
     int found = 0;
-    while (!found && (len = getline (&line, &room, in)) >= 0) {
+    while (!found && (len = bgit_getline (&line, &room, in)) >= 0) {
         if (len && line[len - 1] == '\n') line[len - 1] = '\0';
         struct git_credential kept;
         if (git_credential_split (&kept, line, 0, NULL) == 0 && kept.username &&
@@ -391,7 +391,7 @@ git_credential_write (const char *file, const struct git_credential *cred, int a
     char *line = NULL;
     size_t room = 0;
     ssize_t len;
-    while (in && !bad && (len = getline (&line, &room, in)) >= 0) {
+    while (in && !bad && (len = bgit_getline (&line, &room, in)) >= 0) {
         if (len && line[len - 1] == '\n') line[len - 1] = '\0';
         git_text_put (&old, line);
         git_text_put (&old, "\n");
