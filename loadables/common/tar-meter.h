@@ -166,6 +166,21 @@ static void tar_meter_expand(const struct tar_meter *m, const char *format, size
     }
 }
 
+/* In a child: run COMMAND with these COUNT variables besides the exported
+   ones (bash's own setenv would change shell variables). */
+static void tar_shell_with(const char *command, const char *const *names, const char *const *values, size_t count)
+{
+    extern char **environ;
+    size_t have = 0, n = 0;
+    while (environ && environ[have]) have++;
+    char **table = calloc(have + count + 1, sizeof *table);
+    if (!table) _exit(127);
+    for (size_t i = 0; i < have; i++) if (strncmp(environ[i], "TAR_", 4)) table[n++] = environ[i];
+    for (size_t i = 0; i < count; i++) if (asprintf(&table[n++], "%s=%s", names[i], values[i]) < 0) _exit(127);
+    char *argv[] = { "/bin/sh", "-c", (char *) command, NULL };
+    execve("/bin/sh", argv, table);
+    _exit(127);
+}
 static void tar_meter_exec(const struct tar_meter *m, const char *command)
 {
     char point[32], blocks[32], mode[8];
@@ -178,19 +193,9 @@ static void tar_meter_exec(const struct tar_meter *m, const char *command)
     pid_t pid = fork();
     if (!pid) {
         bos_child_wait_child(&guard);
-        /* bash's own setenv changes shell variables: a table of our own. */
-        extern char **environ;
         const char *const names[] = { "TAR_VERSION", "TAR_ARCHIVE", "TAR_CHECKPOINT", "TAR_BLOCKING_FACTOR", "TAR_SUBCOMMAND", "TAR_FORMAT" };
         const char *const values[] = { "1.35", m->archive, point, blocks, mode, m->format };
-        size_t have = 0, n = 0, more = sizeof names / sizeof *names;
-        while (environ && environ[have]) have++;
-        char **table = calloc(have + more + 1, sizeof *table);
-        if (!table) _exit(127);
-        for (size_t i = 0; i < have; i++) if (strncmp(environ[i], "TAR_", 4)) table[n++] = environ[i];
-        for (size_t i = 0; i < more; i++) if (asprintf(&table[n++], "%s=%s", names[i], values[i]) < 0) _exit(127);
-        char *argv[] = { "/bin/sh", "-c", (char *) command, NULL };
-        execve("/bin/sh", argv, table);
-        _exit(127);
+        tar_shell_with(command, names, values, sizeof names / sizeof *names);
     }
     if (pid > 0) while (waitpid(pid, &(int){0}, 0) < 0 && errno == EINTR) ;
     else builtin_error("fork: %s", strerror(errno));

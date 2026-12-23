@@ -113,7 +113,9 @@ static void put_gnu_number(unsigned char *dst, size_t n, long long v){
 /* tar mode (GNU tar's words): a truncated archive is "Unexpected EOF in
    archive", reported once; the reader then ends with GNU's fatal line. */
 static int pax_tar_words, pax_unexpected_eof;
+static int pax_aborted(void){ return bashos_pax_style && bashos_pax_style->aborted; }
 static void pax_truncated(const char *pax_words){
+    if(bashos_pax_style && bashos_pax_style->aborted) return;
     if(!pax_tar_words){ builtin_error("%s", pax_words); return; }
     if(!pax_unexpected_eof++) builtin_error("Unexpected EOF in archive");
 }
@@ -141,7 +143,7 @@ static void pax_member_cut(off_t pos, unsigned long long n){
     pax_truncated(NULL);
     off_t missing = pos - pax_tar_origin + (off_t)n - pax_tar_end * 512;
     if(pax_tar_end >= 0 && pax_tar_uneven && missing >= 2 * PAX_RECORD * 512) pax_misaligned();
-    else builtin_error("Unexpected EOF in archive");
+    else if(!pax_aborted()) builtin_error("Unexpected EOF in archive");
 }
 /* Skip N bytes that go beyond the end: 0 when nobody notices, or -1. */
 static off_t pax_tar_size;      /* of the member's data, without padding */
@@ -1285,7 +1287,7 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct 
                                 int *ugswidth){
     char perms[12], owner[288], group[288], size[64], when[64];
     perms[0] = typeflag == '5' ? 'd' : typeflag == '2' ? 'l' : typeflag == '3' ? 'c' :
-               typeflag == '4' ? 'b' : typeflag == '6' ? 'p' : typeflag == '1' ? 'h' : typeflag == 'V' ? 'V' : '-';
+               typeflag == '4' ? 'b' : typeflag == '6' ? 'p' : typeflag == '1' ? 'h' : typeflag == 'V' ? 'V' : typeflag == 'M' ? 'M' : '-';
     static const char rwx[] = "rwxrwxrwx";
     for(int i = 0; i < 9; i++) perms[1+i] = (mode & (0400u >> i)) ? rwx[i] : '-';
     if(mode & 04000) perms[3] = (mode & 0100) ? 's' : 'S';
@@ -1335,6 +1337,7 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct 
     if(typeflag == '2') fprintf(out, " -> %s", ln);
     else if(typeflag == '1') fprintf(out, " link to %s", ln);
     else if(typeflag == 'V') fputs("--Volume Header--", out);
+    else if(typeflag == 'M') fprintf(out, "--Continued at byte %lu--", octal((const char *)h + 369, 12));
     putc('\n', out);
     if(tar_list_level >= 2 && eff) tar_verbose_details(out, eff);
 }
@@ -1891,7 +1894,7 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
         int same = 1;
         while(left){
             size_t want = left > sizeof a ? sizeof a : (size_t)left;
-            if(fread(a, 1, want, f) != want){ fclose(in); builtin_error("Unexpected EOF in archive"); return -1; }
+            if(fread(a, 1, want, f) != want){ fclose(in); if(!pax_aborted()) builtin_error("Unexpected EOF in archive"); return -1; }
             left -= want;
             if(same && (fread(b, 1, want, in) != want || memcmp(a, b, want))) same = 0;
         }
@@ -2516,7 +2519,15 @@ static int tar_volume_label(const struct bashos_pax_read_options *options, const
                             const unsigned char *h, time_t mtime, long long block, unsigned char *found,
                             unsigned long *seen, int *ugswidth, int *checked){
     struct bashos_pax_style *look = bashos_pax_style;
-    if(!*checked && fnmatch(look->label, label, 0)){
+    size_t bare = strlen(label);
+    if(look->volumes){
+        while(bare && label[bare-1] >= '0' && label[bare-1] <= '9') bare--;
+        if(bare < 8 || !label[bare] || strncmp(label + bare - 8, " Volume ", 8)) bare = strlen(label); else bare -= 8;
+    }
+    char *plain = strndup(label, bare);
+    int matches = *checked || !fnmatch(look->label, label, 0) || (plain && !fnmatch(look->label, plain, 0));
+    free(plain);
+    if(!matches){
         char *q = tar_quote(label, BASHOS_QUOTE_LOCALE), *w = tar_quote(look->label, BASHOS_QUOTE_LOCALE);
         builtin_error("Volume %s does not match %s", q ? q : label, w ? w : look->label);
         free(q); free(w);
@@ -2724,7 +2735,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 if(!options->tar_mode) builtin_error("%s: archive truncated in GNU extended header", hdrname);
                 else {
                     /* the archive is over here, but this does not end tar at once */
-                    if(!pax_unexpected_eof) builtin_error("Unexpected EOF in archive");
+                    if(!pax_unexpected_eof && !pax_aborted()) builtin_error("Unexpected EOF in archive");
                     if(options->member_errors) ++*options->member_errors;
                     pax_unexpected_eof = 0;
                 }
@@ -2732,7 +2743,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             trim_gnu_long_body(body, sz);
             if(typeflag == 'L'){
-                pax_meta_free(&local);
+                /* A long link target may have come before (GNU tar's order). */
                 if(pax_set_string(&local.path, body, strlen(body)) < 0) rc = EXECUTION_FAILURE;
             } else {
                 if(pax_set_string(&local.linkpath, body, strlen(body)) < 0) rc = EXECUTION_FAILURE;
@@ -3076,6 +3087,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             name = within_top_level(name, options->top_level);
             if(typeflag == '1') ln = within_top_level(ln, options->top_level);
+        }
+        if(options->tar_mode && typeflag == 'M'){
+            /* -M: the end of a file that begins in another volume */
+            builtin_error("%s: Cannot extract -- file is continued from another volume", name);
+            rc = EXECUTION_FAILURE;
+            if(skip_bytes(f, body_padded) < 0) rc = 1;
+            free(smap.v); pax_meta_free(&eff);
+            continue;
         }
         if(options->tar_mode && !options->preserve && !options->to_command) mode &= ~mask;
         unsigned long map_bytes = 0;
@@ -3496,7 +3515,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                    and keeps only the member's whole 512-byte blocks. */
                 if(options->tar_mode){
                     if(!pax_unexpected_eof) pax_member_cut(body_at, sparse ? sz - map_bytes : sz);
-                    else builtin_error("Unexpected EOF in archive");
+                    else if(!pax_aborted()) builtin_error("Unexpected EOF in archive");
                     if(!sparse && truncate(name, (off_t)((sz - left) / 512 * 512)) < 0) rc = EXECUTION_FAILURE;
                 }
                 else builtin_error("%s: archive truncated in member body", name);
@@ -3558,7 +3577,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     }
     if(pax_tar_words && pax_unexpected_eof) no_dir = 1;
     if(scan && rc) no_dir = 1;  /* A failed scan cannot say which names are missing. */
-    for(size_t i = 0; i < options->count && !no_dir && rc != 141; i++) if(!found[i]){
+    if(!(look && look->aborted)) for(size_t i = 0; i < options->count && !no_dir && rc != 141; i++) if(!found[i]){
         /* GNU tar's hint for a pattern used as a plain member name. */
         if(options->tar_mode && !options->wildcards && !warned_pattern &&
            strpbrk(options->members[i], "*?[")){
@@ -3575,7 +3594,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         else rc = 1;
     }
     free(found); free(seen); free(vname); free(dotdot_prefix); free(prefixes);
-    if(pax_unexpected_eof){
+    if(look && look->aborted) rc = EXECUTION_FAILURE;
+    else if(pax_unexpected_eof){
         if(look) bashos_pax_style->fatal = 1;
         builtin_error("Error is not recoverable: exiting now"); rc = 1;
     }

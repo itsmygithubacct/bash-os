@@ -56,6 +56,8 @@ struct bashos_pax_style {
     int backup;                 /* --backup: BOS_BACKUP_..., 0 for none */
     const char *backup_suffix;
     char *backup_from, *backup_to;      /* the last file renamed */
+    int aborted;                /* the reason has been given: no more messages */
+    int volumes;                /* -M: labels end in " Volume N" */
     int fatal;                  /* the archive could not be read to its end */
     char *found_label;          /* the archive's label, malloc'd */
 };

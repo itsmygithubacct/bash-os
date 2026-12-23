@@ -17,6 +17,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
 - `tar -x` takes `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink` and `--no-overwrite-dir`, which say what becomes of files that are there already.
 - `tar` has volume labels (`-V`, `--test-label`), `--full-time`, `--utc`, `-R`, `--index-file`, `--quote-chars`, `-w`, `-K`, `-l`, `-o`, `--atime-preserve` and `--sparse-version`, reads `TAR_OPTIONS`, and accepts the options for tapes that change nothing here.
+- `tar -M` writes and reads archives of several volumes, with `-L`, `-F`, `--volno-file` and several `-f`, in GNU and posix format.
 - `tar --backup[=CONTROL]` and `--suffix` rename files that extraction or a new archive would replace.
 - `tar --totals[=SIGNAL]` reports the bytes read or written; `--checkpoint` and `--checkpoint-action` report or act every so many records.
 - `tar --remove-files` deletes what was stored once the whole archive is written; a file that changed meanwhile stays.
@@ -206,6 +207,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `fold -c` and file operands of `col` are refused.
 - `find` refuses `-exec ... {} +` with more than one `{}` or with other text beside it. `dd` refuses conflicting conversions, and `diff` two different `-S` names.
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
+- `tar` keeps a long link target that is stored before a long name, so such hard and symbolic links extract.
 - `tar -cz` and the other compressors wrote an empty archive when one of the named files was missing or unreadable; the others are stored now, as on Debian.
 - `tar` reports an operand that is given twice, or that lies below another one, as not found when nothing is left for it, as GNU tar does; `--occurrence` with a directory selects what is below it.
 - `curl` takes a URL without `http://`, with a login (`http://user:password@host/`), an IPv6 address, a query

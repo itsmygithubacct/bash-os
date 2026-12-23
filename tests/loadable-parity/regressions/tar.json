@@ -2005,6 +2005,46 @@
       "stdout": "Renaming 't.tar' to 't.tar~'\na\nrc:0\nold\nrc:0\nrc:0\na\nt.tar\nt.tar.~1~\nt.tar~\nrc:0\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "long-link-and-name",
+      "kind": "contract",
+      "purpose": "A long link target stored before a long name is kept.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022; L=$(printf %0150d 7); M=$(printf %0150d 8); echo hi > $L; ln $L $M; ln -s $L ${M}s; tar -cf t.tar $L $M ${M}s; tar -tvf t.tar | cut -c1-10; rm $M ${M}s; q tar -xf t.tar; cat $M ${M}s\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "-rw-r--r--\nhrw-r--r--\nlrwxrwxrwx\nrc:0\nhi\nhi\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "multi-volume",
+      "kind": "contract",
+      "purpose": "-M cuts an archive at the tape length and joins it again; a wrong or missing volume is reported.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nhead -c 25000 /dev/zero > a; echo hi > b\nfor f in gnu posix; do q tar -cML 20 -H $f -f 1 -f 2 a b; stat -c %s 1 2; q tar -tMf 1 -f 2; mkdir x$f; q tar -C x$f -xMf 1 -f 2; cmp a x$f/a; cat x$f/b; q tar -dMf 1 -f 2; done\nq tar -cML 20 -V lab -f 1 -f 2 a b; tar -tvf 2 | cut -c1; q tar -tMV lab -f 1 -f 2; q tar -tMV no -f 1 -f 2\nq tar -cML 20 -f 1 -f 2 a b; q tar -xf 2 a; q tar -tMf 1 -f a </dev/null\nprintf 'z\\n?\\nn\\nn 2\\n' | q tar -tMf 1; printf 'q\\n' | q tar -cML 20 -f w a b\necho 5 > n; q tar -cML 20 --volno-file=n -f 1 -f 2 a; cat n; q tar -cML 20 --volno-file=n -f 1 a </dev/null\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "rc:0\n20480\n10240\na\nb\nrc:0\nrc:0\nhi\nrc:0\nrc:0\n20480\n20480\na\nb\nrc:0\nrc:0\nhi\nrc:0\nrc:0\nV\nM\n-\nlab Volume 1\na\nb\nrc:0\ntar: Volume 'lab Volume 1' does not match 'no'\ntar: Error is not recoverable: exiting now\nrc:2\nrc:0\ntar: a: Cannot extract -- file is continued from another volume\ntar: Exiting with failure status due to previous errors\nrc:2\na\ntar: 'a' is not continued on this volume\ntar: EOF where user reply was expected\ntar: Error is not recoverable: exiting now\nrc:2\na\n\u0007Prepare volume #2 for '1' and hit return: Invalid input. Type ? for help.\n\u0007Prepare volume #2 for '1' and hit return:  n name        Give a new file name for the next (and subsequent) volume(s)\n q             Abort tar\n y or newline  Continue operation\n !             Spawn a subshell\n ?             Print this list\n\u0007Prepare volume #2 for '1' and hit return: File name not specified. Try again.\n\u0007Prepare volume #2 for '1' and hit return: b\nrc:0\ntar: No new volume; exiting.\n\ntar: WARNING: Archive is incomplete\ntar: Error is not recoverable: exiting now\nrc:2\nrc:0\n6\ntar: EOF where user reply was expected\ntar: WARNING: Archive is incomplete\ntar: Error is not recoverable: exiting now\nrc:2\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "multi-volume-script",
+      "kind": "contract",
+      "purpose": "-F runs a command for the next volume, which may name it.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\nhead -c 25000 /dev/zero > a; q tar -cL 20 -F 'echo $TAR_VOLUME $TAR_ARCHIVE $TAR_SUBCOMMAND $TAR_FORMAT; echo w$TAR_VOLUME >&$TAR_FD' -f w a; ls; q tar -t -F 'echo w$TAR_VOLUME >&$TAR_FD' -f w; q tar -cL 20 -F 'exit 3' -f w a\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "2 w -c gnu\nrc:0\na\nw\nw2\na\nrc:0\ntar: 'exit 3' command failed\ntar: Error is not recoverable: exiting now\nrc:2\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "multi-volume-refused",
+      "kind": "contract",
+      "purpose": "What does not go with -M.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\necho hi > b; q tar -czMf t b; q tar -cWMf t b; q tar -cMH ustar -f t b; q tar -cL 9 -f t b; q tar -cL x -f t b; q tar -cf t -f u b; q tar -cMf t b; q tar -tMf t; q tar -rMf t b; q tar -tf t\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "tar: Cannot use multi-volume compressed archives\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: Cannot verify multi-volume archives\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: GNU features wanted on incompatible archive format\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: Volume length cannot be less than record size\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: x: Invalid tape length\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: Multiple archive files require '-M' option\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\nrc:0\nb\nrc:0\nrc:0\nb\nb\nrc:0\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
