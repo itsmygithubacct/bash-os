@@ -56,6 +56,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch origin A:B` writes the branch B; before, it wrote a ref called B outside `refs/heads`. It refuses a branch that is
   checked out, replaces a tag only with `-f`, and has `-f`, `-n`, `-a`, `-u` and `tag NAME`.
 - `git clone`, `git fetch`, `git push` and `git bundle create` move and write nothing when an object of the history is missing.
+- `git push` replaces a tag of the remote only with `-f`, takes a short name for what the remote has by it, follows `push.default`,
+  `pushRemote`, `pushDefault` and `pushurl`, runs the `pre-push` hook, and has `--force-with-lease`, `--force-if-includes` and `--all`.
+- `git receive-pack` follows `receive.denyDeletes`, `receive.denyDeleteCurrent` and `receive.denyCurrentBranch`.
 - `git diff-tree`, `git diff-index` and `git diff-files` compare trees, the index and the working tree in the form scripts read. `git log`, `git show` and the `git diff` commands take `--diff-filter`.
 - `git cherry-pick` and `git revert` take several commits and ranges, `-x`, `-s`, `-e`, `--ff`, `-m`, `-X`, `--allow-empty`, `--empty`, `--skip` and `--quit`. `git checkout` has `--orphan`, and `--detach` without a commit.
 - Command `wget`: fetch files over HTTP and HTTPS, as on Debian; fetching whole sites and FTP are not supported.

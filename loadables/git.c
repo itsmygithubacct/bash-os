@@ -24142,7 +24142,9 @@ struct git_push_want {
     int is_new;
     int forced_update;       /* it was not a fast-forward */
     int remote_refused;      /* the far end said no, rather than this end */
-    int sent;
+    int sent, answered;
+    int same;                /* it is there already */
+    size_t place;            /* where it stands in the far end's list */
     const char *refused;
 };
 
@@ -24156,79 +24158,7 @@ git_ref_short (const char *ref)
     return ref;
 }
 
-/* The full name of a ref this repository has, for a name as it was
-   given: a branch, a tag, or a name that is already full. Returns 1 when
-   one was found. */
-static int
-git_push_source (git_context *ctx, const char *name, char *out, size_t outsz,
-                 char id[41])
-{
-    const char *shapes[] = { "%s", "refs/heads/%s", "refs/tags/%s", NULL };
-    for (int i = 0; shapes[i]; i++) {
-        char full[4096];
-        snprintf (full, sizeof full, shapes[i], name);
-        if (strncmp (full, "refs/", 5)) continue;
-        if (bgit_ref_read (&ctx->repo, full, id) == 0) {
-            snprintf (out, outsz, "%s", full);
-            return 1;
-        }
-    }
-    /* Not a ref: a revision may still name something to push. */
-    if (git_resolve (ctx, name, id, NULL) == 0) {
-        snprintf (out, outsz, "%s", name);
-        return 1;
-    }
-    return 0;
-}
 
-static int
-git_push_want (git_context *ctx, struct git_push_want **wants, size_t *n,
-               size_t *cap, const char *spec, int force, int deleting)
-{
-    if (*n == *cap) {
-        size_t next = *cap ? *cap * 2 : 8;
-        struct git_push_want *grown = realloc (*wants, next * sizeof *grown);
-        if (!grown) return -1;
-        *wants = grown;
-        *cap = next;
-    }
-    struct git_push_want *want = &(*wants)[*n];
-    memset (want, 0, sizeof *want);
-    want->forced = force;
-    if (*spec == '+') {
-        want->forced = 1;
-        spec++;
-    }
-    const char *colon = strchr (spec, ':');
-    char source[4096] = "", target[4096] = "";
-    if (deleting) snprintf (target, sizeof target, "%s", spec);
-    else if (!colon) snprintf (source, sizeof source, "%s", spec);
-    else {
-        snprintf (source, sizeof source, "%.*s", (int) (colon - spec), spec);
-        snprintf (target, sizeof target, "%s", colon + 1);
-    }
-
-    if (!*source) {
-        /* Nothing on the near side: the ref over there is to be unmade. */
-        memcpy (want->id, GIT_NULL_ID, 41);
-        if (!*target) return git_fatal ("this build's git push needs a ref to "
-                                        "delete") < 0 ? -1 : -1;
-        snprintf (want->src, sizeof want->src, "%s", target);
-    } else if (!git_push_source (ctx, source, want->src, sizeof want->src,
-                                 want->id)) {
-        git_fatal ("src refspec %s does not match any", source);
-        return -1;
-    }
-    if (!*target) snprintf (target, sizeof target, "%s", want->src);
-    if (!strncmp (target, "refs/", 5))
-        snprintf (want->dst, sizeof want->dst, "%s", target);
-    else
-        snprintf (want->dst, sizeof want->dst, "refs/%s/%s",
-                  !strncmp (want->src, "refs/tags/", 10) ? "tags" : "heads",
-                  target);
-    (*n)++;
-    return 0;
-}
 
 /* Resolve hook paths before changing the child's working directory.  Git
    runs receive hooks from the repository's git directory, and relative
@@ -24334,6 +24264,142 @@ git_receive_hook (const bgit_repo *repo, const bgit_config *cfg,
     return result;
 }
 
+/* Something for the one who pushes to read, down the second side-band channel. */
+static void
+git_receive_say (char *aside, size_t size, size_t *len, const char *text, const char *name)
+{
+    if (*len >= size - 1) return;
+    int n = snprintf (aside + *len, size - *len, text, name);
+    if (n > 0) *len += (size_t) n < size - *len ? (size_t) n : size - *len - 1;
+}
+
+/* What receive.denyDeleteCurrent or receive.denyCurrentBranch says: 0 lets it
+   be, 1 warns, 2 refuses, 3 is not set, 4 changes the files as well. */
+static int
+git_receive_rule (const bgit_config *cfg, const char *key)
+{
+    const char *set = bgit_config_get (cfg, key);
+    if (!set) return 3;
+    if (!strcasecmp (set, "ignore")) return 0;
+    if (!strcasecmp (set, "warn")) return 1;
+    if (!strcasecmp (set, "refuse")) return 2;
+    if (!strcasecmp (set, "updateInstead")) return 4;
+    return bgit_config_bool (cfg, key, 1) ? 2 : 0;
+}
+
+/* Whether a command of a push may be done, as far as the settings here and
+   what is checked out go. Returns git's word for why not, or NULL. */
+static const char *
+git_receive_check (git_context *ctx, const struct git_push_command *command, int have,
+                   const char *current, const char *head, char *aside, size_t size, size_t *len)
+{
+    const char *name = command->name;
+    int unmaking = !strcmp (command->new_id, GIT_NULL_ID), out = 0;
+    if (strncmp (name, "refs/", 5) || !bgit_ref_name_ok (name)) {
+        git_receive_say (aside, size, len, "error: refusing to update funny ref '%s' remotely\n", name);
+        return "funny refname";
+    }
+    int branch = !strncmp (name, "refs/heads/", 11);
+    struct git_worktree *trees = NULL;
+    size_t n = 0;
+    if (branch && git_worktrees (ctx, &trees, &n) == 0) {
+        for (size_t i = 0; i < n; i++)
+            out |= !strcmp (trees[i].branch, name) && (*trees[i].admin || !ctx->repo.bare);
+        free (trees);
+    }
+    if (out) {
+        int rule = git_receive_rule (&ctx->cfg, "receive.denyCurrentBranch");
+        if (rule == 1) git_receive_say (aside, size, len, "warning: updating the current branch\n", name);
+        if (rule > 1) {
+            git_receive_say (aside, size, len, "error: refusing to update checked out branch: %s\n", name);
+            if (rule == 3)
+                git_receive_say (aside, size, len,
+                    "error: The files over there would no longer be the ones of the branch, and\n"
+                    "error: seem to undo what was pushed. Push to a bare repository, or to another\n"
+                    "error: branch. receive.denyCurrentBranch over there allows it all the same,\n"
+                    "error: with 'warn' or 'ignore'; 'refuse' keeps this text away.\n", name);
+            if (rule == 4)
+                git_receive_say (aside, size, len,
+                    "error: receive.denyCurrentBranch is updateInstead, which this build does not do\n",
+                    name);
+            return "branch is currently checked out";
+        }
+    }
+    if (unmaking && have && branch) {
+        if (bgit_config_bool (&ctx->cfg, "receive.denyDeletes", 0)) {
+            git_receive_say (aside, size, len, "error: denying ref deletion for %s\n", name);
+            return "deletion prohibited";
+        }
+        if (head && !strcmp (head, name)) {
+            int rule = git_receive_rule (&ctx->cfg, "receive.denyDeleteCurrent");
+            if (rule == 1) git_receive_say (aside, size, len, "warning: deleting the current branch\n", name);
+            if (rule == 3)
+                git_receive_say (aside, size, len,
+                    "error: The current branch is not deleted: the next 'git clone' would find no\n"
+                    "error: branch to check out. receive.denyDeleteCurrent over there allows it,\n"
+                    "error: with 'warn' or 'ignore'; 'refuse' keeps this text away.\n", name);
+            if (rule > 1) {
+                git_receive_say (aside, size, len, "error: refusing to delete the current branch: %s\n", name);
+                return "deletion of the current branch prohibited";
+            }
+        }
+    }
+    if (have ? strcmp (current, command->old_id) : strcmp (command->old_id, GIT_NULL_ID))
+        return "fetch first";
+    if (unmaking && !have) {
+        git_receive_say (aside, size, len, "warning: deleting a non-existent ref\n", name);
+        return NULL;
+    }
+    if (!unmaking && branch) {
+        enum bgit_type type;
+        unsigned char *data = NULL;
+        size_t size_of = 0;
+        int read = bgit_odb_read (&ctx->odb, command->new_id, &type, &data, &size_of);
+        free (data);
+        if (read < 0) return "missing necessary objects";
+        if (type != BGIT_COMMIT) {
+            git_receive_say (aside, size, len, "error: %s can only be at a commit\n", name);
+            return "failed to update ref";
+        }
+        if (have && strcmp (current, command->new_id) &&
+            bgit_config_bool (&ctx->cfg, "receive.denyNonFastForwards", 0) &&
+            bgit_is_ancestor (&ctx->odb, current, command->new_id) <= 0) {
+            git_receive_say (aside, size, len,
+                             "error: denying non-fast-forward %s (you should pull first)\n", name);
+            return "non-fast-forward";
+        }
+    }
+    return NULL;
+}
+
+/* Refuse every command whose objects are not all here. */
+static int
+git_receive_complete (bgit_repo *repo, bgit_odb *odb, struct git_push_command *commands, size_t n)
+{
+    bgit_ref *refs = NULL;
+    size_t n_refs = 0;
+    if (bgit_refs_list (repo, "refs/", &refs, &n_refs) < 0) return -1;
+    const char **held = calloc (n_refs + 1, sizeof *held), **roots = calloc (n + 1, sizeof *roots);
+    size_t n_roots = 0;
+    char missing[41];
+    int rc = held && roots ? 0 : -1;
+    for (size_t i = 0; !rc && i < n_refs; i++) held[i] = refs[i].sha;
+    for (size_t i = 0; !rc && i < n; i++)
+        if (strcmp (commands[i].new_id, GIT_NULL_ID)) roots[n_roots++] = commands[i].new_id;
+    /* All at once, and one by one only when something is missing. */
+    int whole = rc ? rc : !n_roots ? 1 : bgit_connected (odb, roots, n_roots, held, n_refs, missing);
+    for (size_t i = 0; !whole && i < n; i++) {
+        roots[0] = commands[i].new_id;
+        if (strcmp (commands[i].new_id, GIT_NULL_ID) &&
+            bgit_connected (odb, roots, 1, held, n_refs, missing) <= 0)
+            commands[i].refused = "missing necessary objects";
+    }
+    free (held);
+    free (roots);
+    bgit_refs_free (refs, n_refs);
+    return whole < 0 ? -1 : 0;
+}
+
 /* git receive-pack: the far end of a push. This is git's first protocol,
    and the one it still uses for a push: the refs this repository has,
    then the changes the other end wants, then a pack, then what became of
@@ -24426,6 +24492,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     }
 
     /* Then the pack, which comes only when something is being added. */
+    int unpacked = 1;
     if (!status && n_commands && sending_objects) {
         unsigned char *pack = NULL;
         size_t pack_len = 0;
@@ -24436,8 +24503,13 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         bgit_pkt_pending (&reader, &pending, &pending_len);
         if (bgit_pack_read_stream (0, pending, pending_len, &pack, &pack_len) < 0 ||
             git_store_pack_into (&repo, &odb, pack, pack_len) < 0)
-            status = GIT_EXIT_FATAL;
+            unpacked = 0;
         free (pack);
+        /* No ref may point at a history with holes in it. */
+        if (unpacked && git_receive_complete (&repo, &odb, commands, n_commands) < 0)
+            status = GIT_EXIT_FATAL;
+        for (size_t i = 0; !unpacked && i < n_commands; i++)
+            commands[i].refused = "unpacker error";
     }
 
     /* What each change may do. A branch this repository has checked out
@@ -24447,13 +24519,11 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     char aside[8192];
     size_t aside_len = 0;
     char *head = NULL;
-    if (!repo.bare) bgit_symref_read (&repo, "HEAD", &head);
+    bgit_symref_read (&repo, "HEAD", &head);
     /* A push that would lose commits is the pushing end's to refuse: git
        lets one through here unless it has been told not to. */
     bgit_config far_config;
     int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
-    int deny_non_fast_forwards = bgit_config_bool (&far_config,
-                                                   "receive.denyNonFastForwards", 0);
     /* Do not silently bypass hooks or receive routing that this receiver
        cannot yet honor.  Refuse the push before any ref is updated. */
     char transaction_hook[8192];
@@ -24463,11 +24533,23 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         access (transaction_hook, X_OK) == 0 ||
         bgit_config_get (&far_config, "receive.procReceiveRefs") != NULL;
     int pre_hook = 0;
-    if (!status && n_commands && !unsupported)
+    /* A bare repository keeps no log of its refs unless it is told to. */
+    const char *logs = config_ok ? bgit_config_get (&far_config, "core.logAllRefUpdates") : NULL;
+    int logged = !logs ? !repo.bare : !strcasecmp (logs, "always") ||
+                 bgit_config_bool (&far_config, "core.logAllRefUpdates", 0);
+    int left = 0;
+    for (size_t i = 0; i < n_commands; i++) left += !commands[i].refused;
+    if (!status && left && !unsupported)
         pre_hook = git_receive_hook (&repo, &far_config, "pre-receive",
                                      commands, n_commands, side_band);
     if (pre_hook < 0) status = GIT_EXIT_FATAL;
+    git_context far;
+    memset (&far, 0, sizeof far);
+    far.repo = repo;
+    far.odb = odb;
+    far.cfg = far_config;
     for (size_t i = 0; !status && i < n_commands; i++) {
+        if (commands[i].refused) continue;
         if (unsupported) {
             commands[i].refused = "unsupported receive hook configuration";
             continue;
@@ -24480,28 +24562,8 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         int unmaking = !strcmp (command->new_id, GIT_NULL_ID);
         char current[41] = "";
         int have = bgit_ref_read (&repo, command->name, current) == 0;
-        if (head && !strcmp (head, command->name)) {
-            command->refused = "branch is currently checked out";
-            if (aside_len < sizeof aside - 1) {
-                int n = snprintf (aside + aside_len, sizeof aside - aside_len,
-                                  "error: refusing to update checked "
-                                  "out branch: %s\n", command->name);
-                if (n > 0) {
-                    size_t room = sizeof aside - aside_len;
-                    aside_len += (size_t) n < room ? (size_t) n : room - 1;
-                }
-            }
-        }
-        else if (have && strcmp (current, command->old_id))
-            command->refused = "fetch first";
-        else if (!have && strcmp (command->old_id, GIT_NULL_ID))
-            command->refused = "fetch first";
-        else if (!unmaking && !bgit_odb_has (&odb, command->new_id))
-            command->refused = "missing necessary objects";
-        else if (!unmaking && have && deny_non_fast_forwards &&
-                 strcmp (current, command->new_id) &&
-                 bgit_is_ancestor (&odb, current, command->new_id) <= 0)
-            command->refused = "non-fast-forward";
+        command->refused = git_receive_check (&far, command, have, current, head, aside,
+                                              sizeof aside, &aside_len);
         if (command->refused) continue;
         int update_hook = git_receive_hook (&repo, &far_config, "update",
                                             command, 1, side_band);
@@ -24510,10 +24572,12 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             command->refused = "hook declined";
             continue;
         }
-        int wrote = unmaking
+        int wrote = unmaking && !have ? 0 : unmaking
             ? bgit_ref_delete (&repo, command->name, have ? current : NULL, NULL)
-            : bgit_ref_update (&repo, command->name, command->new_id,
-                               have ? current : "", "push");
+            : logged
+            ? bgit_ref_update (&repo, command->name, command->new_id,
+                               have ? current : "", "push")
+            : bgit_ref_set (&repo, command->name, command->new_id, have ? current : "");
         if (wrote < 0) command->refused = "failed to update ref";
     }
     bgit_config_release (&far_config);
@@ -24526,7 +24590,8 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         status = GIT_EXIT_FATAL;
     if (!status && wants_report) {
         unsigned char report[65000];
-        size_t len = git_pkt_into (report, 0, sizeof report, "unpack ok\n");
+        size_t len = git_pkt_into (report, 0, sizeof report,
+                                   unpacked ? "unpack ok\n" : "unpack the pack is damaged\n");
         for (size_t i = 0; i < n_commands; i++) {
             char line[4300];
             if (commands[i].refused)
@@ -24751,7 +24816,8 @@ git_report_fetch (git_context *ctx, const char *name,
 static void
 git_report_push (git_context *ctx, const struct git_push_want *want)
 {
-    const char *from = git_ref_short (want->src);
+    int gone = !strcmp (want->id, GIT_NULL_ID);
+    const char *from = gone ? "(delete)" : git_ref_short (want->src);
     const char *to = git_ref_short (want->dst);
     /* git pads what stands in brackets to the same eighteen columns,
        whichever of them it is. */
@@ -24759,22 +24825,31 @@ git_report_push (git_context *ctx, const struct git_push_want *want)
     if (want->refused) {
         snprintf (what, sizeof what, "[%s]",
                   want->remote_refused ? "remote rejected" : "rejected");
-        fprintf (stderr, " ! %-18s%s -> %s (%s)\n", what, from, to,
-                 want->refused);
+        if (gone && want->remote_refused)
+            fprintf (stderr, " ! %-18s%s (%s)\n", what, to, want->refused);
+        else
+            fprintf (stderr, " ! %-18s%s -> %s (%s)\n", what, from, to, want->refused);
         return;
     }
-    if (!strcmp (want->id, GIT_NULL_ID)) {
+    if (want->same) {
+        fprintf (stderr, " = %-18s%s -> %s\n", "[up to date]", from, to);
+        return;
+    }
+    if (gone) {
         fprintf (stderr, " - %-18s%s\n", "[deleted]", to);
         return;
     }
     if (want->is_new) {
         snprintf (what, sizeof what, "[new %s]",
-                  strncmp (want->dst, "refs/tags/", 10) ? "branch" : "tag");
+                  !strncmp (want->dst, "refs/tags/", 10) ? "tag" :
+                  !strncmp (want->dst, "refs/heads/", 11) ? "branch" : "reference");
         fprintf (stderr, " * %-18s%s -> %s\n", what, from, to);
         return;
     }
     char old_short[41], new_short[41];
-    git_abbrev (ctx, want->old, 7, old_short, sizeof old_short);
+    if (bgit_odb_has (&ctx->odb, want->old))
+        git_abbrev (ctx, want->old, 7, old_short, sizeof old_short);
+    else snprintf (old_short, sizeof old_short, "%.7s", want->old);
     git_abbrev (ctx, want->id, 7, new_short, sizeof new_short);
     if (want->forced_update)
         fprintf (stderr, " + %s...%s %s -> %s (forced update)\n", old_short,
@@ -24811,37 +24886,49 @@ git_push_rejection_advice (git_context *ctx, const struct git_push_want *wants,
         if (disabled) return;
     }
     if (!git_advice_wanted (ctx, "pushUpdateRejected")) return;
-    for (size_t i = 0; i < n; i++) {
-        const struct git_push_want *w = &wants[i];
-        if (!w->refused || w->remote_refused) continue;
-        if (!strcmp (w->refused, "fetch first")) {
-            if (git_advice_wanted (ctx, "pushFetchFirst"))
-                fputs ("hint: Updates were rejected because the remote contains work that you do not\n"
-                       "hint: have locally. This is usually caused by another repository pushing to\n"
-                       "hint: the same ref. If you want to integrate the remote changes, use\n"
-                       "hint: 'git pull' before pushing again.\n"
-                       "hint: See the 'Note about fast-forwards' in 'git push --help' for details.\n", stderr);
+    /* One piece of advice, for the first of these there is. */
+    static const struct { const char *why, *key, *text; } advice[] = {
+        { "", "pushNonFFCurrent",
+          "hint: Updates were rejected because the tip of your current branch is behind\n"
+          "hint: its remote counterpart. If you want to integrate the remote changes,\n"
+          "hint: use 'git pull' before pushing again.\n"
+          "hint: See the 'Note about fast-forwards' in 'git push --help' for details.\n" },
+        { "non-fast-forward", "pushNonFFMatching",
+          "hint: Updates were rejected because a pushed branch tip is behind its remote\n"
+          "hint: counterpart. If you want to integrate the remote changes, use 'git pull'\n"
+          "hint: before pushing again.\n"
+          "hint: See the 'Note about fast-forwards' in 'git push --help' for details.\n" },
+        { "already exists", "pushAlreadyExists",
+          "hint: Updates were rejected because the tag already exists in the remote.\n" },
+        { "fetch first", "pushFetchFirst",
+          "hint: Updates were rejected because the remote contains work that you do not\n"
+          "hint: have locally. This is usually caused by another repository pushing to\n"
+          "hint: the same ref. If you want to integrate the remote changes, use\n"
+          "hint: 'git pull' before pushing again.\n"
+          "hint: See the 'Note about fast-forwards' in 'git push --help' for details.\n" },
+        { "needs force", "pushNeedsForce",
+          "hint: Only --force makes a ref of the remote stop or start naming something\n"
+          "hint: that is not a commit.\n" },
+        { "remote ref updated since checkout", "pushRefNeedsUpdate",
+          "hint: Updates were rejected because the tip of the remote-tracking branch has\n"
+          "hint: been updated since the last checkout. If you want to integrate the\n"
+          "hint: remote changes, use 'git pull' before pushing again.\n"
+          "hint: See the 'Note about fast-forwards' in 'git push --help' for details.\n" },
+    };
+    for (size_t k = 0; k < sizeof advice / sizeof *advice; k++)
+        for (size_t i = 0; i < n; i++) {
+            const struct git_push_want *w = &wants[i];
+            if (!w->refused || w->remote_refused) continue;
+            if (*advice[k].why ? strcmp (w->refused, advice[k].why)
+                : strcmp (w->refused, "non-fast-forward") || !branch || strcmp (w->dst, branch))
+                continue;
+            if (git_advice_wanted (ctx, advice[k].key)) fputs (advice[k].text, stderr);
             return;
         }
-        if (!strcmp (w->refused, "non-fast-forward")) {
-            int current = branch && !strcmp (w->src, branch);
-            if (!git_advice_wanted (ctx, current ? "pushNonFFCurrent" : "pushNonFFMatching")) return;
-            if (current)
-                fputs ("hint: Updates were rejected because the tip of your current branch is behind\n"
-                       "hint: its remote counterpart. If you want to integrate the remote changes,\n"
-                       "hint: use 'git pull' before pushing again.\n", stderr);
-            else
-                fputs ("hint: Updates were rejected because a pushed branch tip is behind its remote\n"
-                       "hint: counterpart. If you want to integrate the remote changes, use 'git pull'\n"
-                       "hint: before pushing again.\n", stderr);
-            fputs ("hint: See the 'Note about fast-forwards' in 'git push --help' for details.\n", stderr);
-            return;
-        }
-    }
 }
 
 /* One side of a refspec, with the star that stands for the rest. A
-   refspec is "<src>:<dst>", either side possibly ending in "*", and a +
+   refspec is "<src>:<dst>", either side possibly with a "*", and a +
    in front says an update need not be a fast-forward. */
 struct git_refspec {
     char src[4096];
@@ -24849,7 +24936,7 @@ struct git_refspec {
     int forced;
 };
 
-/* Does NAME match PATTERN, which may end in a star? What the star stood
+/* Does NAME match PATTERN, which may hold a star? What the star stood
    for is left in REST. */
 static int
 git_refspec_matches (const char *pattern, const char *name, char *rest,
@@ -25959,194 +26046,426 @@ git_cmd_clone (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
+/* What a push is working on. */
+struct git_push_job {
+    git_context *ctx;
+    const char *name, *url;            /* the remote as named, and where it is */
+    int by_name, force, wrong;
+    bgit_proto_ref *theirs;
+    size_t n_theirs;
+    struct git_push_want *wants;
+    size_t n, cap;
+};
+
+/* The ref here that NAME is short for. Returns how many there would be; one
+   among the branches and tags counts before one elsewhere. */
 static int
-git_cmd_push (git_context *ctx, WORD_LIST *args)
+git_push_source (git_context *ctx, const char *name, char *out, size_t outsz, char id[41])
 {
-    const char *usage = "git push [-q] [-f|--force] [--delete] [--tags] "
-                        "[-n|--dry-run] [-u|--set-upstream] "
-                        "[--receive-pack=<command>] [<remote> | <path> "
-                        "[<refspec>...]]";
-    const char *name = NULL, *program = NULL;
-    const char *specs[64];
-    size_t n_specs = 0;
-    int quiet = 0, force = 0, deleting = 0, with_tags = 0, dry_run = 0;
-    int set_upstream = 0;
+    int strong = 0, weak = 0;
+    char full[4300], at[41], far[4300] = "", far_id[41] = "";
+    for (int k = 0; k < GIT_REF_PLACES; k++) {
+        snprintf (full, sizeof full, git_ref_places[k], name);
+        if (strncmp (full, "refs/", 5) && strcmp (full, "HEAD")) continue;
+        if (!bgit_ref_name_ok (full) || bgit_ref_resolve (&ctx->repo, full, at, NULL) != 0) continue;
+        if (strcmp (full, name) && strncmp (full, "refs/heads/", 11) &&
+            strncmp (full, "refs/tags/", 10)) {
+            if (weak++) continue;
+            snprintf (far, sizeof far, "%s", full);
+            memcpy (far_id, at, 41);
+        } else if (!strong++) {
+            snprintf (out, outsz, "%s", full);
+            memcpy (id, at, 41);
+        }
+    }
+    if (strong) return strong;
+    if (weak) {
+        snprintf (out, outsz, "%s", far);
+        memcpy (id, far_id, 41);
+    }
+    return weak;
+}
 
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
-        else if (!strcmp (w, "--delete") || !strcmp (w, "-d")) deleting = 1;
-        else if (!strcmp (w, "--tags")) with_tags = 1;
-        else if (!strcmp (w, "-n") || !strcmp (w, "--dry-run")) dry_run = 1;
-        else if (!strcmp (w, "-u") || !strcmp (w, "--set-upstream")) set_upstream = 1;
-        else if (!strncmp (w, "--receive-pack=", 15)) program = w + 15;
-        else if (!strcmp (w, "--receive-pack") && p->next) {
-            program = p->next->word->word;
-            p = p->next;
-        }
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!name) name = w;
-        else if (n_specs < sizeof specs / sizeof *specs) specs[n_specs++] = w;
-        else return git_fatal ("this build's git push takes fewer refspecs "
-                               "than that");
+/* The same for a ref of the far end. */
+static int
+git_push_target (const struct git_push_job *job, const char *name, char *out, size_t outsz)
+{
+    int strong = 0, weak = 0;
+    char full[4300], far[4300] = "";
+    for (int k = 0; k < GIT_REF_PLACES; k++) {
+        snprintf (full, sizeof full, git_ref_places[k], name);
+        size_t i = 0;
+        while (i < job->n_theirs && strcmp (job->theirs[i].name, full)) i++;
+        if (i == job->n_theirs) continue;
+        if (strcmp (full, name) && strncmp (full, "refs/heads/", 11) &&
+            strncmp (full, "refs/tags/", 10)) {
+            if (!weak++) snprintf (far, sizeof far, "%s", full);
+        } else if (!strong++) snprintf (out, outsz, "%s", full);
     }
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    struct git_state state;
-    if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    if (!name) {
-        if (!state.have_head || !state.branch) {
-            git_state_release (&state);
-            return git_fatal ("You are not currently on a branch.");
+    if (!strong && weak) snprintf (out, outsz, "%s", far);
+    return strong ? strong : weak;
+}
+
+/* One more ref to set over there. Two for the same one are a mistake, unless
+   the second is only one of many a star stands for. */
+static int
+git_push_add (struct git_push_job *job, const char *src, const char *dst, const char *id,
+              int forced, int of_many)
+{
+    for (size_t i = 0; i < job->n; i++) {
+        if (strcmp (job->wants[i].dst, dst)) continue;
+        if (of_many) return 0;
+        fprintf (stderr, "error: dst ref %s receives from more than one src\n", dst);
+        job->wrong = 1;
+        return 0;
+    }
+    if (job->n == job->cap) {
+        size_t next = job->cap ? job->cap * 2 : 8;
+        struct git_push_want *grown = realloc (job->wants, next * sizeof *grown);
+        if (!grown) return git_fatal ("out of memory");
+        job->wants = grown;
+        job->cap = next;
+    }
+    struct git_push_want *want = &job->wants[job->n++];
+    memset (want, 0, sizeof *want);
+    snprintf (want->src, sizeof want->src, "%s", src);
+    snprintf (want->dst, sizeof want->dst, "%s", dst);
+    memcpy (want->id, id, 40);
+    want->forced = forced || job->force;
+    want->is_new = 1;
+    for (size_t i = 0; i < job->n_theirs; i++)
+        if (!strcmp (job->theirs[i].name, dst)) {
+            memcpy (want->old, job->theirs[i].id, 41);
+            want->is_new = 0;
+            want->place = i;
         }
-        char key[4096];
-        snprintf (key, sizeof key, "branch.%s.remote", state.branch + 11);
-        const char *configured = bgit_config_get (&ctx->cfg, key);
-        name = configured ? configured : "origin";
+    if (want->is_new) want->place = job->n_theirs + job->n;
+    return 0;
+}
+
+/* One refspec as it was written, against the refs of both ends. */
+static int
+git_push_spec (struct git_push_job *job, const char *text, int deleting)
+{
+    git_context *ctx = job->ctx;
+    const char *spec = text;
+    int forced = *spec == '+';
+    spec += forced;
+    const char *colon = deleting ? NULL : strchr (spec, ':');
+    char source[4096] = "", target[4096] = "", src[4300] = "", dst[4300] = "", id[41] = "";
+    if (deleting) snprintf (target, sizeof target, "%s", spec);
+    else {
+        snprintf (source, sizeof source, "%.*s", colon ? (int) (colon - spec) : (int) strlen (spec), spec);
+        snprintf (target, sizeof target, "%s", colon ? colon + 1 : "");
     }
 
-    /* A name from the configuration stands for its URL; anything else is
-       the path itself, which is what git accepts too. */
-    const char *url = git_remote_url (ctx, name);
-    int by_name = url != NULL;
-    if (!url) url = name;
-    if (!git_can_reach (url)) {
-        git_state_release (&state);
-        return git_fatal ("this build's git push takes a path, an ssh address "
-                          "or an http URL; git:// is not done");
-    }
-
-    /* What to ask for: a refspec each, the tags if they were asked for,
-       and the branch this end is on when nothing was named. */
-    struct git_push_want *wants = NULL;
-    size_t n_wants = 0, cap = 0;
-    int status = 0;
-    for (size_t i = 0; !status && i < n_specs; i++)
-        if (git_push_want (ctx, &wants, &n_wants, &cap, specs[i], force,
-                           deleting) < 0)
-            status = GIT_EXIT_FATAL;
-    if (!status && with_tags) {
-        bgit_ref *tags = NULL;
-        size_t n_tags = 0;
-        if (bgit_refs_list (&ctx->repo, "refs/tags/", &tags, &n_tags) == 0) {
-            for (size_t i = 0; !status && i < n_tags; i++)
-                if (git_push_want (ctx, &wants, &n_wants, &cap, tags[i].name,
-                                   force, 0) < 0)
-                    status = GIT_EXIT_FATAL;
-            bgit_refs_free (tags, n_tags);
+    /* A lone colon is every branch both ends have; a star, all it matches. */
+    int both = !deleting && !*source && !*target;
+    if (both || strchr (source, '*')) {
+        struct git_refspec many;
+        memset (&many, 0, sizeof many);
+        snprintf (many.src, sizeof many.src, "%s", both ? "refs/heads/*" : source);
+        snprintf (many.dst, sizeof many.dst, "%s", *target ? target : many.src);
+        bgit_ref *refs = NULL;
+        size_t n = 0;
+        if (bgit_refs_list (&ctx->repo, "refs/", &refs, &n) < 0) return GIT_EXIT_FATAL;
+        int status = 0;
+        for (size_t i = 0; !status && i < n; i++) {
+            char rest[4096], full[4096];
+            if (!git_refspec_matches (many.src, refs[i].name, rest, sizeof rest)) continue;
+            git_refspec_target (&many, rest, full, sizeof full);
+            size_t k = 0;
+            while (both && k < job->n_theirs && strcmp (job->theirs[k].name, full)) k++;
+            if (both && k == job->n_theirs) continue;
+            status = git_push_add (job, refs[i].name, full, refs[i].sha, forced, 1);
         }
-    }
-    if (!status && !n_wants && !n_specs) {
-        if (!state.have_head || !state.branch) {
-            free (wants);
-            git_state_release (&state);
-            return git_fatal ("You are not currently on a branch.");
-        }
-        if (git_push_want (ctx, &wants, &n_wants, &cap, state.branch, force, 0) < 0)
-            status = GIT_EXIT_FATAL;
-    }
-    if (status || !n_wants) {
-        free (wants);
-        git_state_release (&state);
+        bgit_refs_free (refs, n);
         return status;
     }
 
-    /* The far end is asked over the protocol, which for a push is the
-       first one git spoke and the one it still uses. */
-    git_conn conn;
-    if (git_conn_open (&conn, ctx, url, program, "git-receive-pack") < 0) {
-        free (wants);
-        git_state_release (&state);
-        return GIT_EXIT_FATAL;
-    }
-    bgit_proto_ref *theirs = NULL;
-    size_t n_theirs = 0;
-    char *capabilities = NULL;
-    if (bgit_proto_read_refs_v0 (conn.io.reader, &theirs, &n_theirs,
-                                 &capabilities) < 0)
-        status = git_far_end_gone ();
-
-    /* What the far end holds for each of them now, which is what the push
-       says it is replacing. */
-    int refused_any = 0, anything = 0, missing = 0;
-    for (size_t i = 0; !status && i < n_wants; i++) {
-        struct git_push_want *want = &wants[i];
-        for (size_t k = 0; k < n_theirs; k++)
-            if (!strcmp (theirs[k].name, want->dst)) {
-                memcpy (want->old, theirs[k].id, 41);
-                break;
+    if (*source) {
+        const char *asked = strcmp (source, "@") ? source : "HEAD";
+        int hits = git_push_source (ctx, asked, src, sizeof src, id);
+        if (hits > 1) {
+            fprintf (stderr, "error: src refspec %s matches more than one\n", source);
+            job->wrong = 1;
+            return 0;
+        }
+        /* Not a ref: a revision may still name something to push. */
+        if (!hits) {
+            if (git_resolve (ctx, source, id, NULL) != 0 || !bgit_odb_has (&ctx->odb, id)) {
+                fprintf (stderr, "error: src refspec %s does not match any\n", source);
+                job->wrong = 1;
+                return 0;
             }
-        want->is_new = !*want->old;
-        int unmaking = !strcmp (want->id, GIT_NULL_ID);
-        if (unmaking && want->is_new) {
-            /* One that is not there stops all of the push. */
-            fflush (stdout);
-            fprintf (stderr, "error: unable to delete '%s': remote ref does not exist\n",
-                     git_ref_short (want->dst));
-            missing = 1;
+            snprintf (src, sizeof src, "%s", source);
         }
-        else if (!unmaking && !want->is_new && !strcmp (want->old, want->id))
-            continue;                              /* already where it goes */
-        else if (!unmaking && !want->is_new && !want->forced) {
-            /* A push may only move a ref forward unless it is forced, and
-               git tells apart a tip this end has never seen from one it
-               has seen but not built on. */
-            if (!bgit_odb_has (&ctx->odb, want->old))
-                want->refused = "fetch first";
-            else if (bgit_is_ancestor (&ctx->odb, want->old, want->id) <= 0)
-                want->refused = "non-fast-forward";
-        }
-        if (!unmaking && !want->is_new && !want->refused &&
-            bgit_is_ancestor (&ctx->odb, want->old, want->id) <= 0)
-            want->forced_update = 1;
-        if (want->refused) refused_any = 1;
-        anything = 1;
-    }
-    if (!status && !anything) {
-        if (!quiet) fprintf (stderr, "Everything up-to-date\n");
-        bgit_proto_refs_release (theirs, n_theirs);
-        free (capabilities);
-        free (wants);
-        if (git_conn_close (&conn) < 0) status = git_far_end_gone ();
-        git_state_release (&state);
-        return status;
-    }
+    } else memcpy (id, GIT_NULL_ID, 41);
 
-    if (!status && missing) {
-        fprintf (stderr, "error: failed to push some refs to '%s'\n", url);
-        bgit_proto_refs_release (theirs, n_theirs);
-        free (capabilities);
-        free (wants);
-        git_conn_close (&conn);
-        git_state_release (&state);
+    /* What HEAD stands for is the branch it is on. */
+    char *on = NULL, kind[4300];
+    snprintf (kind, sizeof kind, "%s", src);
+    if (!strcmp (src, "HEAD") && bgit_symref_read (&ctx->repo, "HEAD", &on) == 0 && on)
+        snprintf (kind, sizeof kind, "%s", on);
+    free (on);
+    if (!*target && !strncmp (kind, "refs/", 5)) snprintf (dst, sizeof dst, "%s", kind);
+    else if (!*target) {
+        fprintf (stderr, "error: %s is no branch or tag; say where it goes: %s:refs/heads/NAME\n",
+                 source, source);
+        job->wrong = 1;
+        return 0;
+    } else {
+        int hits = git_push_target (job, target, dst, sizeof dst);
+        if (hits > 1) {
+            fprintf (stderr, "error: dst refspec %s matches more than one\n", target);
+            job->wrong = 1;
+            return 0;
+        }
+        if (hits) ;
+        else if (!strncmp (target, "refs/", 5)) snprintf (dst, sizeof dst, "%s", target);
+        else if (!*source) {
+            fprintf (stderr, "error: unable to delete '%s': remote ref does not exist\n", target);
+            job->wrong = 1;
+            return 0;
+        } else if (!strncmp (kind, "refs/heads/", 11)) snprintf (dst, sizeof dst, "refs/heads/%s", target);
+        else if (!strncmp (kind, "refs/tags/", 10)) snprintf (dst, sizeof dst, "refs/tags/%s", target);
+        else {
+            fprintf (stderr, "error: The far end has no ref '%s', and '%s' is no branch or tag here to "
+                             "take the kind of ref from.\nhint: Write the whole name, such as "
+                             "'%s:refs/heads/%s'.\n", target, source, source, target);
+            job->wrong = 1;
+            return 0;
+        }
+    }
+    if (!bgit_ref_name_ok (dst)) return git_fatal ("invalid refspec '%s'", text);
+    return git_push_add (job, src, dst, id, forced, 0);
+}
+
+/* The ref here that keeps what REF of the remote NAME was last seen at. */
+static int
+git_push_tracking (git_context *ctx, const char *name, const char *ref, char out[4096])
+{
+    char key[4200], rest[4096];
+    snprintf (key, sizeof key, "remote.%s.fetch", name);
+    for (size_t i = 0; i < ctx->cfg.n; i++) {
+        struct git_refspec spec;
+        if (strcmp (ctx->cfg.entries[i].key, key) || !ctx->cfg.entries[i].value) continue;
+        git_refspec_read (ctx->cfg.entries[i].value, &spec);
+        if (!*spec.dst || !git_refspec_matches (spec.src, ref, rest, sizeof rest)) continue;
+        git_refspec_target (&spec, rest, out, 4096);
         return 1;
     }
+    return 0;
+}
 
-    /* Saying what it would do and doing it are the same up to here. */
-    if (!status && dry_run) {
-        fflush (stdout);
-        fprintf (stderr, "To %s\n", url);
-        for (size_t i = 0; i < n_wants; i++)
-            if (wants[i].refused || !wants[i].is_new || *wants[i].id)
-                git_report_push (ctx, &wants[i]);
-        if (refused_any) {
-            fprintf (stderr, "error: failed to push some refs to '%s'\n", url);
-            git_push_rejection_advice (ctx, wants, n_wants, state.branch);
+/* A --force-with-lease: the ref, and what it has to be over there. */
+struct git_push_lease {
+    char ref[4096];
+    char expect[41];
+    int tracking;                      /* what is kept here of it instead */
+};
+
+/* The lease for a ref, if there is one, into EXPECT. */
+static int
+git_push_lease_for (const struct git_push_job *job, const struct git_push_lease *leases, size_t n,
+                    int all, const char *ref, char expect[41], char tracking[4096])
+{
+    int found = 0, from_here = 0;
+    *tracking = '\0';
+    for (size_t i = 0; !found && i < n; i++)
+        for (int k = 0; !found && k < GIT_REF_PLACES; k++) {
+            char full[4300];
+            snprintf (full, sizeof full, git_ref_places[k], leases[i].ref);
+            if (strcmp (full, ref)) continue;
+            found = 1;
+            from_here = leases[i].tracking;
+            memcpy (expect, leases[i].expect, 41);
         }
-        bgit_proto_refs_release (theirs, n_theirs);
-        free (capabilities);
-        free (wants);
-        if (git_conn_close (&conn) < 0) status = git_far_end_gone ();
-        git_state_release (&state);
-        return refused_any ? 1 : status;
+    if (!found && all) found = from_here = 1;
+    if (from_here && (!job->by_name || !git_push_tracking (job->ctx, job->name, ref, tracking) ||
+                      bgit_ref_read (&job->ctx->repo, tracking, expect) != 0)) {
+        memcpy (expect, GIT_NULL_ID, 41);
+        *tracking = '\0';
     }
+    return found;
+}
 
-    /* The changes, with what this end can do, and then a pack holding
-       everything the far end does not have yet. */
-    int first = 1;
-    for (size_t i = 0; !status && i < n_wants; i++) {
-        struct git_push_want *want = &wants[i];
-        if (want->refused) continue;
+/* Whether the branch here ever was at, or built on, what was last seen of the
+   far end. */
+static int
+git_push_seen (git_context *ctx, const char *local, const char *id)
+{
+    char **lines = NULL;
+    size_t n = 0;
+    int seen = 0;
+    if (bgit_reflog_lines (&ctx->repo, local, &lines, &n) == 0) {
+        for (size_t i = 0; i < n; i++) {
+            char at[41];
+            if (!seen && strlen (lines[i]) > 81) {
+                memcpy (at, lines[i] + 41, 40);
+                at[40] = '\0';
+                seen = bgit_odb_has (&ctx->odb, at) && bgit_is_ancestor (&ctx->odb, id, at) > 0;
+            }
+            free (lines[i]);
+        }
+        free (lines);
+    }
+    return seen;
+}
+
+static int
+git_push_order (const void *a, const void *b)
+{
+    const struct git_push_want *x = a, *y = b;
+    return (x->place > y->place) - (x->place < y->place);
+}
+
+/* Whether an id is that of a commit, or of a tag of one. */
+static int
+git_push_is_commit (git_context *ctx, const char *id)
+{
+    char peeled[41];
+    enum bgit_type type;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    if (git_peel_fully (&ctx->odb, id, peeled) != 0) memcpy (peeled, id, 41);
+    if (bgit_odb_read (&ctx->odb, peeled, &type, &data, &len) < 0) return 0;
+    free (data);
+    return type == BGIT_COMMIT;
+}
+
+/* The remotes the configuration has: the one there is, if there is one only. */
+static const char *
+git_push_only_remote (git_context *ctx)
+{
+    static char only[4096];
+    *only = '\0';
+    for (size_t i = 0; i < ctx->cfg.n; i++) {
+        const char *key = ctx->cfg.entries[i].key;
+        size_t len = strlen (key);
+        if (len < 12 || strncmp (key, "remote.", 7) || strcmp (key + len - 4, ".url")) continue;
+        char name[4096];
+        snprintf (name, sizeof name, "%.*s", (int) (len - 11), key + 7);
+        if (*only && strcmp (only, name)) return NULL;
+        snprintf (only, sizeof only, "%s", name);
+    }
+    return *only ? only : NULL;
+}
+
+/* What a push without a refspec sends, by push.default. */
+static int
+git_push_standing (git_context *ctx, const char *head, const char *name, const char *follows,
+                   char spec[8300], int *set_upstream)
+{
+    const char *how = bgit_config_get (&ctx->cfg, "push.default");
+    if (!how) how = "simple";
+    if (!strcmp (how, "tracking")) how = "upstream";
+    int elsewhere = strcmp (name, follows) != 0;
+    if (!strcmp (how, "nothing"))
+        return git_fatal ("You didn't specify any refspecs to push, and push.default is \"nothing\".");
+    if (!strcmp (how, "matching")) {
+        strcpy (spec, ":");
+        return 0;
+    }
+    if (strcmp (how, "simple") && strcmp (how, "upstream") && strcmp (how, "current")) {
+        fprintf (stderr, "error: malformed value for push.default: %s\n"
+                         "error: must be one of nothing, matching, simple, upstream or current\n", how);
+        return git_fatal ("bad config variable 'push.default'");
+    }
+    if (!head)
+        return git_fatal ("You are not currently on a branch.\nTo push what HEAD is at, name the "
+                          "branch it goes to:\n\n    git push %s HEAD:<name-of-remote-branch>\n", name);
+    const char *branch = git_ref_short (head);
+    char key[4200];
+    snprintf (spec, 8300, "%s:%s", head, head);
+    if (!strcmp (how, "current") || (elsewhere && !strcmp (how, "simple"))) return 0;
+    if (elsewhere)
+        return git_fatal ("You are pushing to remote '%s', which is not the upstream of\nyour current "
+                          "branch '%s', without telling me what to push\nto update which remote "
+                          "branch.", name, branch);
+    snprintf (key, sizeof key, "branch.%s.merge", branch);
+    const char *merge = bgit_config_get (&ctx->cfg, key);
+    snprintf (key, sizeof key, "branch.%s.remote", branch);
+    if (!merge || !bgit_config_get (&ctx->cfg, key)) {
+        if (bgit_config_bool (&ctx->cfg, "push.autoSetupRemote", 0)) {
+            *set_upstream = 1;
+            return 0;
+        }
+        return git_fatal ("The current branch %s has no upstream branch.\nTo push it and follow it "
+                          "there from now on, use\n\n    git push --set-upstream %s %s\n\nor set "
+                          "push.autoSetupRemote to have that done for every new branch.\n",
+                          branch, name, branch);
+    }
+    if (!strcmp (how, "simple") && strcmp (merge, head))
+        return git_fatal ("The upstream branch of your current branch does not match\nthe name of your "
+                          "current branch.  To push to the upstream branch, use\n\n    git push %s "
+                          "HEAD:%s\n\nTo push to the branch of the same name, use\n\n    git push %s "
+                          "HEAD\n\npush.default says which one a push without a name takes.\n",
+                          name, git_ref_short (merge), name);
+    snprintf (spec, 8300, "%s:%s", head, merge);
+    return 0;
+}
+
+/* The pre-push hook hears of every ref that would move. */
+static int
+git_push_hook (const struct git_push_job *job)
+{
+    if (!git_hook_there (job->ctx, "pre-push")) return 0;
+    char *text = NULL;
+    size_t len = 0;
+    FILE *out = open_memstream (&text, &len);
+    if (!out) return 1;
+    for (size_t i = 0; i < job->n; i++) {
+        const struct git_push_want *want = &job->wants[i];
+        if (want->refused || want->same) continue;
+        int gone = !strcmp (want->id, GIT_NULL_ID);
+        fprintf (out, "%s %s %s %s\n", gone ? "(delete)" : want->src, want->id, want->dst,
+                 want->is_new ? GIT_NULL_ID : want->old);
+    }
+    if (fclose (out)) return 1;
+    const char *const words[] = { job->name, job->url, NULL };
+    int rc = git_run_hook (job->ctx, "pre-push", words, NULL, 0, text);
+    free (text);
+    return rc;
+}
+
+/* What the far end is to have and does not: into SEND. All of it has to be
+   here, or nothing goes. */
+static int
+git_push_objects (const struct git_push_job *job, char (**send)[41], size_t *n_send)
+{
+    const char **stop = calloc (job->n_theirs + 1, sizeof *stop);
+    const char **roots = calloc (job->n + 1, sizeof *roots);
+    char missing[41] = "";
+    size_t n_roots = 0;
+    int rc = stop && roots ? 0 : -1;
+    for (size_t i = 0; !rc && i < job->n_theirs; i++) stop[i] = job->theirs[i].id;
+    for (size_t i = 0; !rc && i < job->n; i++)
+        if (!job->wants[i].refused && !job->wants[i].same && strcmp (job->wants[i].id, GIT_NULL_ID))
+            roots[n_roots++] = job->wants[i].id;
+    if (!rc && n_roots)
+        rc = bgit_reachable_objects (&job->ctx->odb, roots, n_roots, stop, job->n_theirs, send, n_send,
+                                     missing);
+    free (stop);
+    free (roots);
+    if (rc < 0) return git_fatal ("out of memory");
+    if (*missing) {
+        fflush (stdout);
+        fprintf (stderr, "fatal: object %s, which the push needs, is missing\n"
+                         "error: failed to push some refs to '%s'\n", missing, job->url);
+        return 1;
+    }
+    return 0;
+}
+
+/* The commands and the pack, and what the far end says to them. */
+static int
+git_push_send (struct git_push_job *job, git_conn *conn, char (*send)[41], size_t n_send)
+{
+    int status = 0, first = 1, only_gone = 1;
+    for (size_t i = 0; !status && i < job->n; i++) {
+        struct git_push_want *want = &job->wants[i];
+        if (want->refused || want->same) continue;
         char line[8192];
         size_t len = (size_t) snprintf (line, sizeof line, "%s %s %s",
                                         want->is_new ? GIT_NULL_ID : want->old,
@@ -26158,167 +26477,377 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
                                       GIT_AGENT_STRING);
             first = 0;
         }
-        if (bgit_proto_write (&conn.io, line, len) < 0)
+        if (bgit_proto_write (&conn->io, line, len) < 0)
             status = git_far_end_gone ();
         want->sent = 1;
+        if (strcmp (want->id, GIT_NULL_ID)) only_gone = 0;
     }
-    if (!status && first) {
-        /* Everything was refused before it was sent. */
-        fflush (stdout);
-        fprintf (stderr, "To %s\n", url);
-        for (size_t i = 0; i < n_wants; i++)
-            if (wants[i].refused) git_report_push (ctx, &wants[i]);
-        fprintf (stderr, "error: failed to push some refs to '%s'\n", url);
-        git_push_rejection_advice (ctx, wants, n_wants, state.branch);
-        bgit_proto_refs_release (theirs, n_theirs);
-        free (capabilities);
-        free (wants);
-        git_conn_close (&conn);
-        git_state_release (&state);
-        return 1;
-    }
-    if (!status && bgit_proto_flush (&conn.io) < 0) status = git_far_end_gone ();
+    if (!status && bgit_proto_flush (&conn->io) < 0) status = git_far_end_gone ();
 
-    if (!status) {
-        const char **stop = calloc (n_theirs ? n_theirs : 1, sizeof *stop);
-        const char **roots = calloc (n_wants, sizeof *roots);
-        size_t n_roots = 0;
-        if (!stop || !roots) status = GIT_EXIT_FATAL;
-        for (size_t i = 0; !status && i < n_theirs; i++) stop[i] = theirs[i].id;
-        for (size_t i = 0; !status && i < n_wants; i++)
-            if (wants[i].sent && strcmp (wants[i].id, GIT_NULL_ID))
-                roots[n_roots++] = wants[i].id;
-        /* A push that only deletes sends no pack. The far end waits for
-           none, and may be gone before one could be written. */
-        int deleting = !n_roots;
-        char (*send)[41] = NULL, missing_id[41] = "";
-        size_t n_send = 0;
-        if (!status && !deleting &&
-            bgit_reachable_objects (&ctx->odb, roots, n_roots, stop, n_theirs, &send,
-                                    &n_send, missing_id) < 0)
-            status = GIT_EXIT_FATAL;
-        free (stop);
-        free (roots);
-        unsigned char *pack = NULL;
-        size_t pack_len = 0;
-        struct bgit_pack_idx_entry *entries = NULL;
-        unsigned char checksum[20];
-        char checksum_hex[41] = "";
-        if (!status && !deleting &&
-            git_pack_build (&ctx->odb, send, n_send, &pack, &pack_len,
-                            &entries, checksum, checksum_hex) < 0)
-            status = GIT_EXIT_FATAL;
-        free (send);
-        free (entries);
-        /* The pack goes over as it is, after the commands; over HTTP the
-           two together are the one request, which is sent now. */
-        if (!status && ((!deleting && bgit_proto_raw (&conn.io, pack, pack_len) < 0) ||
-                        bgit_proto_done (&conn.io) < 0))
-            status = git_far_end_gone ();
-        free (pack);
-    }
+    /* A push that only deletes sends no pack. The far end waits for none, and
+       may be gone before one could be written. Over HTTP the commands and the
+       pack are the one request, which is sent now. */
+    unsigned char *pack = NULL;
+    size_t pack_len = 0;
+    struct bgit_pack_idx_entry *entries = NULL;
+    unsigned char checksum[20];
+    char checksum_hex[41] = "";
+    if (!status && !only_gone &&
+        git_pack_build (&job->ctx->odb, send, n_send, &pack, &pack_len, &entries, checksum,
+                        checksum_hex) < 0)
+        status = GIT_EXIT_FATAL;
+    free (entries);
+    if (!status && ((!only_gone && bgit_proto_raw (&conn->io, pack, pack_len) < 0) ||
+                    bgit_proto_done (&conn->io) < 0))
+        status = git_far_end_gone ();
+    free (pack);
+    if (status) return status;
 
-    /* What the far end made of it: the report arrives as packets inside
-       the first side-band channel, and anything it wants said goes to
-       the second. */
+    /* The report arrives as packets inside the first side-band channel, and
+       anything the far end wants said goes to the second. */
     int unpacked = 0;
     bgit_proto_aside aside;
     memset (&aside, 0, sizeof aside);
-    if (!status) {
-        unsigned char *report = NULL;
-        size_t report_len = 0, report_cap = 0;
-        for (;;) {
-            const unsigned char *data = NULL;
-            int got = bgit_pkt_read (conn.io.reader, &data);
-            if (got == BGIT_PKT_FLUSH || got == BGIT_PKT_EOF) break;
-            if (got < 0) { status = git_far_end_gone (); break; }
-            if (got < 1) continue;
-            if (data[0] == 2 || data[0] == 3) {
-                bgit_proto_aside_say (&aside, data + 1, (size_t) got - 1);
-                continue;
-            }
-            if (bgit_pack_buf_append (&report, &report_len, &report_cap,
-                                      data + 1, (size_t) got - 1) < 0) {
-                status = GIT_EXIT_FATAL;
-                break;
-            }
-        }
-        bgit_pkt_reader inside;
-        bgit_pkt_from_memory (&inside, report, report_len);
-        for (; !status;) {
-            char *line = NULL;
-            int got = bgit_pkt_read_line (&inside, &line);
-            if (got < 0) break;
-            if (!strncmp (line, "unpack ok", 9)) unpacked = 1;
-            else if (!strncmp (line, "unpack ", 7)) {
+    unsigned char *report = NULL;
+    size_t report_len = 0, report_cap = 0;
+    while (!status) {
+        const unsigned char *data = NULL;
+        int got = bgit_pkt_read (conn->io.reader, &data);
+        if (got == BGIT_PKT_FLUSH || got == BGIT_PKT_EOF) break;
+        if (got < 0) status = git_far_end_gone ();
+        else if (got && (data[0] == 2 || data[0] == 3))
+            bgit_proto_aside_say (&aside, data + 1, (size_t) got - 1);
+        else if (got && bgit_pack_buf_append (&report, &report_len, &report_cap, data + 1,
+                                              (size_t) got - 1) < 0)
+            status = GIT_EXIT_FATAL;
+    }
+    bgit_pkt_reader inside;
+    bgit_pkt_from_memory (&inside, report, report_len);
+    char *line = NULL;
+    while (!status && bgit_pkt_read_line (&inside, &line) >= 0) {
+        if (!strncmp (line, "unpack ", 7)) {
+            unpacked = 1;
+            if (strncmp (line + 7, "ok", 2)) {
                 fflush (stdout);
                 fprintf (stderr, "error: remote unpack failed: %s\n", line + 7);
             }
-            else if (!strncmp (line, "ng ", 3)) {
-                char *why = strchr (line + 3, ' ');
-                if (why) {
-                    *why = '\0';
-                    for (size_t i = 0; i < n_wants; i++)
-                        if (!strcmp (wants[i].dst, line + 3)) {
-                            wants[i].refused = strdup (why + 1);
-                            wants[i].remote_refused = 1;
-                            refused_any = 1;
-                        }
-                }
-            }
-            free (line);
         }
-        bgit_pkt_release (&inside);
-        free (report);
-        bgit_proto_aside_flush (&aside);
+        char *why = strncmp (line, "ng ", 3) ? NULL : strchr (line + 3, ' ');
+        if (why) *why++ = '\0';
+        for (size_t i = 0; i < job->n; i++) {
+            struct git_push_want *want = &job->wants[i];
+            if (strncmp (line, "ok ", 3) && !why) break;
+            if (!want->sent || strcmp (want->dst, line + 3)) continue;
+            want->answered = 1;
+            if (!why) continue;
+            want->refused = strdup (why);
+            want->remote_refused = 1;
+        }
+        free (line);
+        line = NULL;
     }
-    if (!status && !unpacked)
-        status = git_fatal ("the far end did not say what it did");
+    bgit_pkt_release (&inside);
+    free (report);
+    bgit_proto_aside_flush (&aside);
+    if (!status && !unpacked) status = git_fatal ("the far end did not say what it did");
+    /* A ref it said nothing about has not moved as far as anyone knows. */
+    for (size_t i = 0; !status && i < job->n; i++)
+        if (job->wants[i].sent && !job->wants[i].answered) {
+            job->wants[i].refused = "remote failed to report status";
+            job->wants[i].remote_refused = 1;
+        }
+    return status;
+}
 
-    if (!status && (!quiet || refused_any)) {
-        fflush (stdout);
-        fprintf (stderr, "To %s\n", url);
-        for (size_t i = 0; i < n_wants; i++)
-            if (!quiet || wants[i].refused)
-                git_report_push (ctx, &wants[i]);
+static int
+git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int quiet, int verbose,
+              int dry_run, int hooks, int set_upstream, const struct git_push_lease *leases,
+              size_t n_leases, int lease_all, int must_include)
+{
+    git_context *ctx = job->ctx;
+    if (job->n) qsort (job->wants, job->n, sizeof *job->wants, git_push_order);
+
+    /* A push may only move a branch forward, and may not touch a tag that is
+       there, unless it is forced. */
+    int moving = 0, refused = 0;
+    for (size_t i = 0; i < job->n; i++) {
+        struct git_push_want *want = &job->wants[i];
+        int gone = !strcmp (want->id, GIT_NULL_ID), forced = want->forced;
+        char expect[41], tracking[4096];
+        const char *why = NULL;
+        if (!gone && !want->is_new && !strcmp (want->old, want->id)) {
+            want->same = 1;
+            continue;
+        }
+        if (git_push_lease_for (job, leases, n_leases, lease_all, want->dst, expect, tracking)) {
+            if (strcasecmp (expect, want->is_new ? GIT_NULL_ID : want->old)) why = "stale info";
+            else if (must_include && *tracking && !gone && strncmp (want->src, "refs/", 5) == 0 &&
+                     !git_push_seen (ctx, want->src, expect))
+                why = "remote ref updated since checkout";
+            else forced = 1;
+        }
+        if (!why && !gone && !want->is_new) {
+            if (!strncmp (want->dst, "refs/tags/", 10)) why = "already exists";
+            else if (!bgit_odb_has (&ctx->odb, want->old)) why = "fetch first";
+            else if (!git_push_is_commit (ctx, want->old) || !git_push_is_commit (ctx, want->id))
+                why = "needs force";
+            else if (bgit_is_ancestor (&ctx->odb, want->old, want->id) <= 0) why = "non-fast-forward";
+            if (why && forced) {
+                want->forced_update = 1;
+                why = NULL;
+            }
+        } else if (why && want->forced) {
+            want->forced_update = !gone && !want->is_new;
+            why = NULL;
+        }
+        want->refused = why;
+        refused |= why != NULL;
+        moving |= !why;
     }
-    if (!status && refused_any) {
-        fprintf (stderr, "error: failed to push some refs to '%s'\n", url);
-        git_push_rejection_advice (ctx, wants, n_wants, state.branch);
+
+    int status = 0;
+    char (*send)[41] = NULL;
+    size_t n_send = 0;
+    if (hooks && moving && git_push_hook (job)) {
+        fprintf (stderr, "error: failed to push some refs to '%s'\n", job->url);
+        return 1;
+    }
+    if (moving && !dry_run) {
+        status = git_push_objects (job, &send, &n_send);
+        if (!status) status = git_push_send (job, conn, send, n_send);
+        free (send);
+        if (status) return status;
+        moving = 0;
+        for (size_t i = 0; i < job->n; i++) {
+            if (job->wants[i].refused) refused = 1;
+            else moving |= !job->wants[i].same;
+        }
+    }
+
+    fflush (stdout);
+    if (refused || (!quiet && (moving || (verbose && job->n)))) fprintf (stderr, "To %s\n", job->url);
+    for (int turn = 0; turn < 3; turn++)
+        for (size_t i = 0; i < job->n; i++) {
+            const struct git_push_want *want = &job->wants[i];
+            if (turn != (want->refused ? 2 : !want->same)) continue;
+            if (want->same ? verbose && !quiet : want->refused || !quiet) git_report_push (ctx, want);
+        }
+    if (refused) {
+        fprintf (stderr, "error: failed to push some refs to '%s'\n", job->url);
+        git_push_rejection_advice (ctx, job->wants, job->n, head);
+    }
+
+    /* What the far end has now is worth recording for a remote that has a
+       name to record it under; and -u makes the branch follow it. */
+    for (size_t i = 0; !dry_run && job->by_name && i < job->n; i++) {
+        struct git_push_want *want = &job->wants[i];
+        char tracking[4096], here[41];
+        if (want->refused || !git_push_tracking (ctx, job->name, want->dst, tracking)) continue;
+        int kept = bgit_ref_read (&ctx->repo, tracking, here) == 0;
+        if (verbose) fprintf (stderr, "updating local tracking ref '%s'\n", tracking);
+        if (strcmp (want->id, GIT_NULL_ID)) {
+            if (!kept || strcmp (here, want->id))
+                bgit_ref_update (&ctx->repo, tracking, want->id, NULL, "update by push");
+        } else if (kept) bgit_ref_delete (&ctx->repo, tracking, NULL, NULL);
+    }
+    for (size_t i = 0; set_upstream && job->by_name && i < job->n; i++) {
+        struct git_push_want *want = &job->wants[i];
+        const char *local = strcmp (want->src, "HEAD") || !head ? want->src : head;
+        char tracking[4096], key[4200];
+        if (want->refused || strncmp (local, "refs/heads/", 11) ||
+            strncmp (want->dst, "refs/heads/", 11) || !strcmp (want->id, GIT_NULL_ID))
+            continue;
+        if (!git_push_tracking (ctx, job->name, want->dst, tracking)) strcpy (tracking, want->dst);
+        if (dry_run) {
+            if (!quiet) printf ("Would set upstream of '%s' to '%s' of '%s'\n", local + 11,
+                                want->dst + 11, job->name);
+            continue;
+        }
+        snprintf (key, sizeof key, "branch.%s.remote", local + 11);
+        if (git_config_write (ctx, key, job->name) < 0) status = GIT_EXIT_FATAL;
+        snprintf (key, sizeof key, "branch.%s.merge", local + 11);
+        if (git_config_write (ctx, key, want->dst) < 0) status = GIT_EXIT_FATAL;
+        if (!quiet) printf ("branch '%s' set up to track '%s'.\n", local + 11, git_ref_short (tracking));
+    }
+    if (!quiet && !moving && !refused) fprintf (stderr, "Everything up-to-date\n");
+    return status ? status : refused;
+}
+
+static int
+git_cmd_push (git_context *ctx, WORD_LIST *args)
+{
+    const char *usage = "git push [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete] [--tags] [--all] "
+                        "[-u|--set-upstream] [--no-verify] [--force-with-lease[=<ref>[:<expect>]]] "
+                        "[--force-if-includes] [--receive-pack=<command>] "
+                        "[<remote> | <path> [<refspec>...]]";
+    const char *name = NULL, *program = NULL;
+    const char *specs[64], *lease_words[32];
+    struct git_push_lease leases[32];
+    enum { MOST = sizeof specs / sizeof *specs };
+    size_t n_specs = 0, n_leases = 0;
+    int quiet = 0, force = 0, deleting = 0, with_tags = 0, dry_run = 0, all = 0, verbose = 0;
+    int set_upstream = 0, hooks = 1, lease_all = 0, must_include = -1, ended = 0;
+
+    for (WORD_LIST *p = args; p; p = p->next) {
+        const char *w = p->word->word;
+        if (ended || w[0] != '-' || !w[1]) {
+            if (!name) name = w;
+            else if (n_specs + 2 >= MOST)
+                return git_fatal ("this build's git push takes fewer refspecs than that");
+            else if (!strcmp (w, "tag") && !deleting) {
+                char tag[8400];
+                if (!p->next) return git_fatal ("tag shorthand without <tag>");
+                p = p->next;
+                snprintf (tag, sizeof tag, "refs/tags/%s", p->word->word);
+                specs[n_specs++] = savestring (tag);
+            }
+            else specs[n_specs++] = w;
+        }
+        else if (!strcmp (w, "--")) ended = 1;
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
+        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
+        else if (!strcmp (w, "--no-force")) force = 0;
+        else if (!strcmp (w, "--delete") || !strcmp (w, "-d")) deleting = 1;
+        else if (!strcmp (w, "--tags")) with_tags = 1;
+        else if (!strcmp (w, "--all") || !strcmp (w, "--branches")) all = 1;
+        else if (!strcmp (w, "-n") || !strcmp (w, "--dry-run")) dry_run = 1;
+        else if (!strcmp (w, "-u") || !strcmp (w, "--set-upstream")) set_upstream = 1;
+        else if (!strcmp (w, "--no-verify")) hooks = 0;
+        else if (!strcmp (w, "--verify")) hooks = 1;
+        else if (!strcmp (w, "--force-with-lease")) lease_all = 1;
+        else if (!strcmp (w, "--no-force-with-lease")) lease_all = 0, n_leases = 0;
+        else if (!strncmp (w, "--force-with-lease=", 19)) {
+            if (n_leases == sizeof leases / sizeof *leases)
+                return git_fatal ("this build's git push takes fewer leases than that");
+            lease_words[n_leases++] = w + 19;
+        }
+        else if (!strcmp (w, "--force-if-includes")) must_include = 1;
+        else if (!strcmp (w, "--no-force-if-includes")) must_include = 0;
+        else if (!strncmp (w, "--receive-pack=", 15)) program = w + 15;
+        else if (!strcmp (w, "--receive-pack") && p->next) {
+            program = p->next->word->word;
+            p = p->next;
+        }
+        else return git_usage (usage);
+    }
+    if (deleting && (all || with_tags))
+        return git_fatal ("options '--delete' and '%s' cannot be used together",
+                          all ? "--all/--branches" : "--tags");
+    if (deleting && !n_specs) return git_fatal ("--delete doesn't make sense without any refs");
+    if (all && with_tags)
+        return git_fatal ("options '--tags' and '--all/--branches' cannot be used together");
+    if (all && n_specs) return git_fatal ("--all can't be combined with refspecs");
+    for (size_t i = 0; i < n_specs; i++) {
+        const char *spec = specs[i] + (*specs[i] == '+'), *colon = strchr (spec, ':');
+        if (deleting && colon) return git_fatal ("--delete only accepts plain target ref names");
+        const char *first = strchr (spec, '*'), *last = strrchr (spec, '*');
+        int far = colon && last > colon, stars = 0;
+        for (const char *c = spec; *c; c++) stars += *c == '*';
+        if ((colon && (strchr (colon + 1, ':') || (!colon[1] && colon > spec))) || !*spec ||
+            (stars && (deleting || stars != 1 + (colon != NULL) || (colon && (first > colon || !far)))))
+            return git_fatal ("invalid refspec '%s'", specs[i]);
+    }
+
+    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    for (size_t i = 0; i < n_leases; i++) {
+        const char *colon = strchr (lease_words[i], ':');
+        snprintf (leases[i].ref, sizeof leases[i].ref, "%.*s",
+                  colon ? (int) (colon - lease_words[i]) : (int) strlen (lease_words[i]), lease_words[i]);
+        leases[i].tracking = !colon;
+        memcpy (leases[i].expect, GIT_NULL_ID, 41);
+        if (colon && colon[1] && git_resolve (ctx, colon + 1, leases[i].expect, NULL) != 0) {
+            fprintf (stderr, "error: cannot parse expected object name '%s'\n", colon + 1);
+            return GIT_EXIT_USAGE;
+        }
+    }
+    if (must_include < 0) must_include = bgit_config_bool (&ctx->cfg, "push.useForceIfIncludes", 0);
+
+    /* Where to: the remote named, or the one this branch is pushed to. */
+    char *head = NULL, branch[4096], key[4200];
+    const char *follows = git_branch_remote (ctx, branch, sizeof branch);
+    if (*branch && bgit_symref_read (&ctx->repo, "HEAD", &head) != 0) head = NULL;
+    if (!follows) follows = git_push_only_remote (ctx);
+    if (!follows) follows = "origin";
+    if (!name && *branch) {
+        snprintf (key, sizeof key, "branch.%s.pushRemote", branch);
+        name = bgit_config_get (&ctx->cfg, key);
+    }
+    if (!name) name = bgit_config_get (&ctx->cfg, "remote.pushDefault");
+    int named = name != NULL;
+    if (!name) name = follows;
+
+    /* A name from the configuration stands for its URL; anything else is
+       the path itself, which is what git accepts too. */
+    struct git_push_job job;
+    memset (&job, 0, sizeof job);
+    job.ctx = ctx;
+    job.name = name;
+    job.force = force;
+    job.by_name = git_remote_url (ctx, name) != NULL;
+    snprintf (key, sizeof key, "remote.%s.pushurl", name);
+    job.url = bgit_config_get (&ctx->cfg, key);
+    if (job.url) job.by_name = 1;
+    else job.url = job.by_name ? git_remote_url (ctx, name) : name;
+    int status = 0;
+    if (!job.by_name && !named && !strcmp (name, "origin"))
+        status = git_fatal ("No configured push destination.\nName a URL or a path on the command line, "
+                            "or give this repository a remote:\n\n    git remote add <name> <url>\n");
+    else if (!git_can_reach (job.url))
+        status = git_fatal ("this build's git push takes a path, an ssh address "
+                            "or an http URL; git:// is not done");
+
+    /* What to send, when no refspec was given: the tags or branches asked for,
+       what the remote is configured with, or what push.default says. */
+    char standing[8300];
+    if (with_tags) specs[n_specs++] = "refs/tags/*";
+    if (all) specs[n_specs++] = "refs/heads/*";
+    snprintf (key, sizeof key, "remote.%s.push", name);
+    int from_config = !n_specs;
+    for (size_t i = 0; !status && from_config && i < ctx->cfg.n; i++) {
+        if (strcmp (ctx->cfg.entries[i].key, key) || !ctx->cfg.entries[i].value) continue;
+        if (n_specs == MOST)
+            status = git_fatal ("this build's git push takes fewer refspecs than that");
+        else specs[n_specs++] = ctx->cfg.entries[i].value;
+    }
+    if (!status && !n_specs) {
+        status = git_push_standing (ctx, head, name, follows, standing, &set_upstream);
+        specs[n_specs++] = standing;
+    }
+    if (status) {
+        free (head);
+        return status;
+    }
+
+    /* The far end is asked over the protocol, which for a push is the
+       first one git spoke and the one it still uses. */
+    if (verbose) fprintf (stderr, "Pushing to %s\n", job.url);
+    git_conn conn;
+    if (git_conn_open (&conn, ctx, job.url, program, "git-receive-pack") < 0) {
+        free (head);
+        return GIT_EXIT_FATAL;
+    }
+    char *capabilities = NULL;
+    if (bgit_proto_read_refs_v0 (conn.io.reader, &job.theirs, &job.n_theirs,
+                                 &capabilities) < 0 || (!job.n_theirs && !capabilities))
+        status = git_far_end_gone ();
+    fflush (stdout);
+    for (int many = 0; many < 2; many++)
+        for (size_t i = 0; !status && i < n_specs; i++)
+            if (many == (strchr (specs[i], '*') || !strcmp (specs[i], ":") || !strcmp (specs[i], "+:")))
+                status = git_push_spec (&job, specs[i], deleting);
+    if (!status && job.wrong) {
+        fprintf (stderr, "error: failed to push some refs to '%s'\n", job.url);
         status = 1;
     }
-
-    /* What went over is now what the far end has, which is worth
-       recording for a remote that has a name to record it under. */
-    for (size_t i = 0; status <= 1 && i < n_wants; i++) {
-        struct git_push_want *want = &wants[i];
-        if (want->refused || !want->sent) continue;
-        if (by_name && !strncmp (want->dst, "refs/heads/", 11)) {
-            char tracking[4096];
-            snprintf (tracking, sizeof tracking, "refs/remotes/%s/%s", name,
-                      want->dst + 11);
-            if (strcmp (want->id, GIT_NULL_ID))
-                bgit_ref_set (&ctx->repo, tracking, want->id, NULL);
-            else bgit_ref_delete (&ctx->repo, tracking, NULL, NULL);
-        }
-        /* -u makes the branch follow where it was just pushed. */
-        if (set_upstream && by_name && !strncmp (want->src, "refs/heads/", 11) &&
-            strcmp (want->id, GIT_NULL_ID)) {
-            char key[4096];
-            snprintf (key, sizeof key, "branch.%s.remote", want->src + 11);
-            git_config_write (ctx, key, name);
-            snprintf (key, sizeof key, "branch.%s.merge", want->src + 11);
-            git_config_write (ctx, key, want->dst);
-            if (!quiet)
-                fprintf (stderr, "branch '%s' set up to track '%s/%s'.\n",
-                         want->src + 11, name, git_ref_short (want->dst));
-        }
-    }
-    bgit_proto_refs_release (theirs, n_theirs);
+    if (!status)
+        status = git_push_run (&job, &conn, head, quiet, verbose, dry_run, hooks, set_upstream,
+                               leases, n_leases, lease_all, must_include);
+    bgit_proto_refs_release (job.theirs, job.n_theirs);
     free (capabilities);
-    free (wants);
+    free (job.wants);
+    free (head);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
-    git_state_release (&state);
     return status;
 }
 

@@ -179,9 +179,10 @@ git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
 git pull         [-q] [--ff-only] [--no-ff] [--rebase]
                  [<remote> | <path> [<refspec>...]]
-git push         [-q] [-f|--force] [--delete] [--tags] [-n|--dry-run]
-                 [-u|--set-upstream] [--receive-pack=<command>]
-                 [<remote> | <path> [<refspec>...]]
+git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
+                 [--tags] [--all] [-u|--set-upstream] [--no-verify]
+                 [--force-with-lease[=<ref>[:<expect>]]] [--force-if-includes]
+                 [--receive-pack=<command>] [<remote> | <path> [<refspec>...]]
 git ls-remote    [--heads] [--tags] [--symref] [--upload-pack=<command>]
                  [<repository>]
 git revert       [-e | --no-edit] [-n] [-s] [-m <parent>] [-X <option>]
@@ -1272,6 +1273,20 @@ to move a ref that would otherwise lose commits, and `:<dst>` — or
 `--delete <dst>` — to unmake one. `--tags` adds every tag this
 repository has, `-u` makes the branch follow where it was pushed, and
 `--dry-run` says what all of that would do without doing any of it.
+
+A short name on the far side of a refspec is the ref the far end has by it,
+branch or tag; when it has none, the new ref is of the kind the near side is.
+A tag that is there is not replaced without force. Without a refspec,
+`remote.<name>.push`, then `push.default` and the upstream say what goes, and
+`branch.<name>.pushRemote` and `remote.pushDefault` say where.
+`--force-with-lease` replaces a ref only if the far end still has it as it
+was last seen here, or as `<expect>` says. The `pre-push` hook is run.
+
+At the far end `receive.denyDeletes`, `receive.denyDeleteCurrent`,
+`receive.denyCurrentBranch` and `receive.denyNonFastForwards` are followed,
+the last but one for linked worktrees too; `updateInstead` is refused. Still
+missing are `--atomic`, `--mirror`, `--prune`, `--porcelain`, `--follow-tags`,
+push options and `url.<base>.insteadOf`.
 
 The pushing end refuses two things before it sends anything, the way git
 does, and tells them apart the way git does: a tip it has never seen
