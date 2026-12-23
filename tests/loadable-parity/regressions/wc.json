@@ -347,6 +347,15 @@
       "script": "export LC_ALL=C.UTF-8\nprintf '😀🫠🩷🪿🛜🟰\\n' | wc -L",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "name-with-a-newline",
+      "kind": "parity",
+      "purpose": "A name with a newline is quoted and stays on one line; other names are written as they are.",
+      "requires": ["wc"],
+      "script": "export LC_ALL=C.UTF-8\nmkdir d; cd d\nfor n in $'nl\\nx' $'tab\\tx' $'esc\\033x' \"it's\" $'q\\'\\n' 'a b'; do printf 'one two\\n' > \"$n\"; done\nwc *; wc -l $'nl\\nx'; wc -c -- $'q\\'\\n' 'a b'; printf '%s\\0' * | wc --files0-from=-; wc $'no\\nfile' || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
