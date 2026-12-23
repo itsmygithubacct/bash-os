@@ -3119,8 +3119,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "missing target, unknown fstype (no probing) and size=bogus fail with status 1 and the kernel errno text matching a raw mount(2) call (ENOENT, ENODEV, EINVAL) and util-linux failure class 32; no mount is created; -t/-o without value, conflicting verbs and one operand return status 2 with the documented message",
-              "definition_sha256": "c45601c4488eac609b1939bd74e3ff535b9be68f9183c6dd1e2bd84a87916785",
+              "assertion": "missing target, unknown fstype (no probing) and size=bogus fail with status 32 and the kernel errno text matching a raw mount(2) call (ENOENT, ENODEV, EINVAL) and util-linux failure class 32; no mount is created; -t/-o without value, conflicting verbs and one operand return status 2 with the documented message",
+              "definition_sha256": "afcd9d4905358dc761e88cd3049bf7540918e444079ee0da349aa3f51246e2ca",
               "group": "shell",
               "id": "mig-w6-bashmount-mount-failures"
             }
@@ -3176,8 +3176,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "with fd 3 open in the mount, -u fails status 1 EBUSY text (raw umount2 EBUSY, still mounted); -u -l succeeds, removes the mountinfo entry and fd 3 still reads its content",
-              "definition_sha256": "875303980e9a6d1172db1af343dc4924ba9c5c496e56d558605d946d7141a4b0",
+              "assertion": "with fd 3 open in the mount, -u fails status 32 EBUSY text (raw umount2 EBUSY, still mounted); -u -l succeeds, removes the mountinfo entry and fd 3 still reads its content",
+              "definition_sha256": "c5614b056c8ef8aea80fd3e02a80f04ab24458460fd4c9226ffd35be3ecc65df",
               "group": "shell",
               "id": "mig-w6-bashmount-umount-lazy"
             }
@@ -3204,8 +3204,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "non-mountpoint EINVAL, missing path ENOENT and busy mount EBUSY give status 1 with the matching errno text (raw umount2 oracle) and util-linux failure class 32; the busy mount stays; -u without operand and -f without -u return status 2",
-              "definition_sha256": "ccc9cc35d0af0c497287ba2f3bf145d9d96187cc61ee255886c3449e30a2053f",
+              "assertion": "non-mountpoint EINVAL, missing path ENOENT and busy mount EBUSY give status 32 with the matching errno text (raw umount2 oracle) and util-linux failure class 32; the busy mount stays; -u without operand and -f without -u return status 2",
+              "definition_sha256": "774b454a7a5cf71e01841ea74871f599af29245d8b20b4d79c92e520b0f4f5a5",
               "group": "shell",
               "id": "mig-w6-bashmount-umount-errors"
             }
@@ -4918,7 +4918,7 @@
             },
             {
               "assertion": "batch writes 0600 job files with '# run_at=' headers into the private spool",
-              "definition_sha256": "6a3c78120b442163203f55186cdc9552c7477e78f6941a1e27fcc8d0ced9bfc5",
+              "definition_sha256": "c99a7016b082eee05f2863c69fd469af0094efb25425737da30b67abdc220984",
               "group": "legacy",
               "id": "legacy/batch/queue-artifact"
             },
@@ -4985,12 +4985,12 @@
           "id": "r3"
         },
         {
-          "behavior": "Immediate (low-load) policy: run_at is submission time; no load gating.",
+          "behavior": "Immediate (low-load) policy: run_at is the minute of submission; no load gating.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "run_at header equals a decimal epoch shape",
-              "definition_sha256": "6a3c78120b442163203f55186cdc9552c7477e78f6941a1e27fcc8d0ced9bfc5",
+              "assertion": "run_at is the whole minute that the receipt names",
+              "definition_sha256": "c99a7016b082eee05f2863c69fd469af0094efb25425737da30b67abdc220984",
               "group": "legacy",
               "id": "legacy/batch/queue-artifact"
             },
@@ -16205,12 +16205,12 @@
       },
       "requirements": [
         {
-          "behavior": "fsck on a block device holding an ext2 filesystem (written by mke2fs) reads the primary superblock through the device node and reports clean status 0 / verbose fields consistent with dumpe2fs.",
+          "behavior": "fsck on a block device holding an ext2 filesystem (written by mke2fs) reads it through the device node and says what fsck and e2fsck of Debian say, with status 0.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "fsck and fsck -v on a loop device holding an mke2fs ext2 filesystem: status 0, stdout and verbose summary equal the dumpe2fs values.",
-              "definition_sha256": "33e2ccfbe72dc2cdd0e07e82ac0075c8a033c78d599bb55196f25e60d451d1ae",
+              "assertion": "fsck without options, with -n, -p, -f -n and -f -p on a loop device with a sound ext2 filesystem: status, words and unchanged device equal fsck and e2fsck of Debian.",
+              "definition_sha256": "860ecf1d606cc696adc42f99d283c39933bb898205f68615dab5e6893b56f993",
               "group": "shell",
               "id": "mig-w7-fsck-block-device-clean-root"
             }
@@ -16219,12 +16219,12 @@
           "id": "r1"
         },
         {
-          "behavior": "Dirty-state handling on a device: without -p status 4 and unchanged bytes; with -p the two-byte s_state repair is written through the device and persists (re-read via the backing file).",
+          "behavior": "Dirty-state handling on a device: -n and a check without a terminal and without -p end as those of e2fsck and leave the mark; -p checks, removes the mark through the device, and the change persists (re-read via the backing file).",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "ERRORS bit set: no -p gives status 4 with device unchanged; -p clears only s_state (offset 1082) through the device, persisting in the backing file.",
-              "definition_sha256": "85b9100764cff0ac70567d4b862fb02796c6dd92e4293a9e020a4a2f61885663",
+              "assertion": "Error mark set: -n and a check without a terminal have the status and words of e2fsck and leave the mark; -p removes it through the device, the backing file has the change, and a later check says clean.",
+              "definition_sha256": "a6990a374f6a27c0d9139e93ed35af4f400c26fc448662ee41f4c9013430388a",
               "group": "shell",
               "id": "mig-w7-fsck-block-device-dirty-root"
             }
@@ -16237,8 +16237,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "uid 2000 on a root-owned loop node: EACCES, status 8; missing node: ENOENT, status 8; root: status 0.",
-              "definition_sha256": "e9df44bc920dcf2e7aef84068c1e237a643105fabe313470243fde8dd4f29369",
+              "assertion": "uid 2000 on a loop node of root, and a missing node: the status and words of fsck and e2fsck of Debian; root checks the same node.",
+              "definition_sha256": "d19772ab218b36fc28dceca5c42b2a372fb4a34e66eaa5cc36d9b827d7cac34e",
               "group": "shell",
               "id": "mig-w7-fsck-block-device-open-errors-root"
             }
@@ -19386,7 +19386,7 @@
           "evidence": [
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "91dab9c3a8d0d9514af4a178a0ab3d614360f45409530c857cee6429a34bbb55",
+              "definition_sha256": "0502445fca6b78e9d7d688ca266dcf1a42437c299dabed328f8d07b4b6c44781",
               "group": "shell",
               "id": "devices-hwclock-adj-valid-r1"
             },
@@ -19413,7 +19413,7 @@
           "evidence": [
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "cf146522678ae0a8bae83ecb435a759b59becf96c198d63e54ade20bfef6accc",
+              "definition_sha256": "a3e7d6c9c27413712397927deb0c3affa66794b5ef7f71decd4a04e47b3d8296",
               "group": "shell",
               "id": "devices-hwclock-adj-missing-r1"
             },
@@ -19564,18 +19564,18 @@
       },
       "requirements": [
         {
-          "behavior": "--adjust applies positive and negative drift with a fractional remainder: correction = (rtc - last_adjust) * drift / 86400 + not_adjusted, whole seconds truncated toward zero written to the RTC, the remainder retained in adjtime, last_adjust updated.",
+          "behavior": "--adjust applies positive and negative drift as util-linux does: the drift since last_adjust and the remainder are added to the time, whole seconds are written to the RTC, and adjtime gets the new last_adjust and a remainder of 0.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Both builds record the supplied RTC value, positive drift correction, RTC_SET_TIME fields and rewritten fractional remainder and last-adjustment time.",
-              "definition_sha256": "7d7e933dfd2c7383bae07d69dc7800298c4f9841a43c8b4d6439b56522470320",
+              "assertion": "The RTC is read and written once, two seconds later for a drift of 1.75, and adjtime gets the new last-adjustment time and remainder 0.",
+              "definition_sha256": "0c6bf92304323c61dd6cce3abb18a22aaca423193c35fb53afe643c4bd50c748",
               "group": "shell",
               "id": "devices-hwclock-adjust-positive-r1"
             },
             {
-              "assertion": "Both builds record the negative drift correction, RTC_SET_TIME fields and rewritten fractional remainder and last-adjustment time.",
-              "definition_sha256": "9fc6efa2c76a8a3addcab17e268946e3c08be5e69900fd4e168b9e46e493b7f5",
+              "assertion": "The RTC is read and written once, earlier for a drift of -1.75, and adjtime gets the new last-adjustment time and remainder 0.",
+              "definition_sha256": "c532071b431f94a62eb4b2fd3b67b69f38e8da36b8b151dddbc9044ea179e664",
               "group": "shell",
               "id": "devices-hwclock-adjust-negative-r1"
             }
@@ -19585,12 +19585,12 @@
           "next_step": "implement_fixture"
         },
         {
-          "behavior": "A correction that truncates to zero makes no RTC write and leaves adjtime unchanged.",
+          "behavior": "A correction of less than one second makes no RTC write, says so, and leaves adjtime unchanged.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Both builds record no RTC_SET_TIME and unchanged adjtime bytes, mode and inode for a subsecond correction.",
-              "definition_sha256": "4f25d760a790ddc81fb38d1e6a4b380e52dd97b4ece5f229a25aed116880335d",
+              "assertion": "No RTC_SET_TIME, unchanged adjtime bytes, mode and inode for a subsecond correction, and the message of util-linux that none is needed.",
+              "definition_sha256": "87d1aa54def7aa293671fadc7ff0c511ab0788b87088068600a473ab5c8f618c",
               "group": "shell",
               "id": "devices-hwclock-adjust-subsecond-r1"
             }
@@ -19600,18 +19600,18 @@
           "next_step": "implement_fixture"
         },
         {
-          "behavior": "last_adjust 0 refuses adjustment ('last adjustment time is zero') before RTC access; --adjust with --noadjfile is a usage error.",
+          "behavior": "last_adjust 0 leaves the RTC and adjtime as they are, with status 0; --adjust with --noadjfile is a usage error, status 1.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Both builds record the zero-time refusal diagnostic and no RTC path open.",
-              "definition_sha256": "821047e17575a8979ac2012e2d6a91de4b83d9365aac0cc1bdd4ba4a5d95f18a",
+              "assertion": "The RTC is read, nothing is written and nothing said, adjtime is unchanged, status 0.",
+              "definition_sha256": "f5cf7a8edd851eebdfd963bce6aacb0757d17954e95b338e0b5e526a7272c28b",
               "group": "shell",
               "id": "devices-hwclock-adjust-last-zero-r1"
             },
             {
-              "assertion": "Both builds record the --adjust --noadjfile usage error and no RTC path open.",
-              "definition_sha256": "8411b6da1b238dace4e8e0b284a3e2c30eff1b7432dfc76cf6e58f9e55d43ac4",
+              "assertion": "--adjust --noadjfile is a usage error, status 1, and no RTC path is opened.",
+              "definition_sha256": "ce8e4ff0f64c76b4b11936e02721a9d56e499de7d178e87d9ddbf56c01c6c83e",
               "group": "shell",
               "id": "devices-hwclock-adjust-noadjfile-r1"
             }
@@ -19930,30 +19930,30 @@
       },
       "requirements": [
         {
-          "behavior": "--show and -r print the RTC calendar returned by RTC_RD_TIME as YYYY-MM-DDTHH:MM:SS for ordinary and leap-day (2024-02-29) calendars.",
+          "behavior": "--show and -r print the RTC calendar returned by RTC_RD_TIME as YYYY-MM-DD HH:MM:SS.ffffff+00:00 for ordinary and leap-day (2024-02-29) calendars.",
           "coverage": "covered",
           "evidence": [
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "75a6c961a750b48f7043e68ee15adf79cc01aa1b8f20ebbe5c1dccdef55b1bf5",
+              "definition_sha256": "e822a8d95d0768c878b15efbc8aaf1b12b9b9edfae0550cb8598744e9f240691",
               "group": "shell",
               "id": "devices-hwclock-show-ordinary-utc-r1"
             },
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "a4f1347423552b61d271ec4f540eed11a233b3dfb9bca1f984c9c7ca983de9d5",
+              "definition_sha256": "a27ea8352faf20f6a43a8a3044e7bd9dc7c9e7ba0594ce7e4b7cdd7cd140e263",
               "group": "shell",
               "id": "devices-hwclock-show-leap-local-r1"
             },
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "335a60102722628a0896e294782bff39b8bc28e972641e0f833a21efdc6c0ab1",
+              "definition_sha256": "ce3155dac8e4dc76ea6908e8c36355dabcf30d4772570043dd6ff6873a6b9981",
               "group": "shell",
               "id": "devices-hwclock-show-leap-utc-r1"
             },
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "1aec917e2889d7b23a784849eef287f6f70da25bdc9fcf1935566676824d6b2f",
+              "definition_sha256": "0cd97b801d968d7718fdb7b03ee81e6d9542d8e0990a6e31bdafeb276b9e8141",
               "group": "shell",
               "id": "devices-hwclock-show-ordinary-local-r1"
             }
@@ -19968,25 +19968,25 @@
           "evidence": [
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "75a6c961a750b48f7043e68ee15adf79cc01aa1b8f20ebbe5c1dccdef55b1bf5",
+              "definition_sha256": "e822a8d95d0768c878b15efbc8aaf1b12b9b9edfae0550cb8598744e9f240691",
               "group": "shell",
               "id": "devices-hwclock-show-ordinary-utc-r1"
             },
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "a4f1347423552b61d271ec4f540eed11a233b3dfb9bca1f984c9c7ca983de9d5",
+              "definition_sha256": "a27ea8352faf20f6a43a8a3044e7bd9dc7c9e7ba0594ce7e4b7cdd7cd140e263",
               "group": "shell",
               "id": "devices-hwclock-show-leap-local-r1"
             },
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "335a60102722628a0896e294782bff39b8bc28e972641e0f833a21efdc6c0ab1",
+              "definition_sha256": "ce3155dac8e4dc76ea6908e8c36355dabcf30d4772570043dd6ff6873a6b9981",
               "group": "shell",
               "id": "devices-hwclock-show-leap-utc-r1"
             },
             {
               "assertion": "Bounded synthetic calendar evidence; primary receipt and strict reader required before use.",
-              "definition_sha256": "1aec917e2889d7b23a784849eef287f6f70da25bdc9fcf1935566676824d6b2f",
+              "definition_sha256": "0cd97b801d968d7718fdb7b03ee81e6d9542d8e0990a6e31bdafeb276b9e8141",
               "group": "shell",
               "id": "devices-hwclock-show-ordinary-local-r1"
             }
@@ -20085,7 +20085,7 @@
           "evidence": [
             {
               "assertion": "Both builds observe the synthetic RTC write and unchanged adjtime bytes, mode, inode and links.",
-              "definition_sha256": "d91e187189e3deefe8c940ba6c6596734ec34c54e6a594fff7ff6a8091465f41",
+              "definition_sha256": "b83d4e9e68e2b7b2e147d5a08da01bbf1e1894b4d61ab63440803e480d54b77a",
               "group": "shell",
               "id": "devices-hwclock-systohc-noadjfile-r1"
             }
@@ -21019,7 +21019,7 @@
           "evidence": [
             {
               "assertion": "Private mapped netns: addr add of 192.0.2.1/24, 198.51.100.7/32 and fd00::1/64 then addr del run through the builtin and through iproute2; complete ip -j address/route state is identical after each step, literal expectations (addresses present/absent, connected route created, delete-absent and re-add leave state) hold.",
-              "definition_sha256": "3d0d52607f31cbcc383333c8146923e90d2d55b762daeca7e670a48eb81da357",
+              "definition_sha256": "7769ce0a221918e97022628017030a742e678a4505b5bdd5360ad138e3a36c11",
               "group": "shell",
               "id": "mig-w1-ip-addr-add-del"
             }
@@ -21033,7 +21033,7 @@
           "evidence": [
             {
               "assertion": "addr replace creates absent IPv4 and IPv6 addresses, replace of an existing address keeps one copy, addr change of an existing address keeps it, replace on a missing device fails; builtin state and rc class equal iproute2 after every step.",
-              "definition_sha256": "645cc038e4d2890bb73e517c7df02d1639bd5997a242c104a353e9f6027b8e0f",
+              "definition_sha256": "091aa45bb17b1ca532351ee9971e8b7e75682e4672c019602808c7a5f5d7a031",
               "group": "shell",
               "id": "mig-w1-ip-addr-change-replace"
             }
@@ -21047,19 +21047,19 @@
           "evidence": [
             {
               "assertion": "addr flush dev d0 to 192.0.2.0/24 removes both addresses inside the prefix while other d0 addresses and d1 stay; state equals iproute2.",
-              "definition_sha256": "709eac827ce6d1c9f37188d27b39ddc89c4e27933726a68e3ebe1013b94f7e93",
+              "definition_sha256": "67a0deab22ae08de6ba4daf32df3372cc8ce125b222ac8838cc15bed6a058de9",
               "group": "shell",
               "id": "mig-w1-ip-addr-flush-to"
             },
             {
               "assertion": "addr flush dev d0 scope host removes only the host-scope address; state equals iproute2.",
-              "definition_sha256": "7ff068c8dad72e96b1d324eb70c37775c618d9e079194ba730f63eae150445d4",
+              "definition_sha256": "764ab9c6f41789d07bac09449106ba0bc2b36b9a326fae4413d03e73b7eb06b4",
               "group": "shell",
               "id": "mig-w1-ip-addr-flush-scope"
             },
             {
               "assertion": "addr flush dev d0 removes every d0 address and leaves d1; state equals iproute2.",
-              "definition_sha256": "b0ea7b774bb7627fc5cc7d972dfd6bb1f4e406a0475df6f0908aed2f3aa14195",
+              "definition_sha256": "9032c4a37e9f70de00cfbc4951c5ad5de5fe44c8fe710971a63aed6cbd7cc3d9",
               "group": "shell",
               "id": "mig-w1-ip-addr-flush-dev"
             }
@@ -21073,19 +21073,19 @@
           "evidence": [
             {
               "assertion": "addr show d0 lists exactly iproute2's address set for d0 in text and -j, including the literal seeded rows.",
-              "definition_sha256": "c8fa82b3a4c68a987f7a6e3e7577486891bb644d3ea7d5395169a4a54458f15f",
+              "definition_sha256": "23b5dca292bcef0ba245c0f1e6f185cd41b2c69ca6b099887ab62dd52d9cf9db",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-dev"
             },
             {
               "assertion": "addr show to 192.0.2.0/24 selects the same addresses as iproute2 in text and -j.",
-              "definition_sha256": "864841eff208e6c5163f9d7a1eb2602e7f5eae6512db6fa26867ef27b70ef795",
+              "definition_sha256": "55a8651e060f21e9cab713eb90f90b8d92ddbb59205c9ce2ac5e52040049c175",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-to"
             },
             {
               "assertion": "addr show scope host selects the same addresses as iproute2 in text and -j.",
-              "definition_sha256": "f45f5953ff46c08fb415f185cc9f316de3d01cf5773996088d77501f7ee69259",
+              "definition_sha256": "6912f139295f2301507f762174ddecd5e3c5f7e434aba346563fd96d66443840",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-scope"
             }
@@ -21114,13 +21114,13 @@
           "evidence": [
             {
               "assertion": "-batch FILE with comment lines, blank lines, indented comments, tabs and repeated spaces applies the same commands as iproute2 (state equal after the step; literal addresses present).",
-              "definition_sha256": "1f93d21395d7f3e846d6cc5eb1ecd22d7df3f90f7bdce834173c36c4e5c8f3b1",
+              "definition_sha256": "672c0d9e5ce1178f4eee16de09527a6edb146d6e520ecd343fc07c657137594d",
               "group": "shell",
               "id": "mig-w1-ip-batch-tokenize"
             },
             {
               "assertion": "-batch line with a double-quoted device word: iproute2 accepts and applies it, the builtin rejects it with unknown interface \"d0\", so rc and state differ (reached FAIL, kept).",
-              "definition_sha256": "cb5729f43b2fdc9f45370f13b18bf87df51150d6e445a1c998ce47cd533c0a41",
+              "definition_sha256": "a579269d7eee97dd932af63d735fcfb3cd09057289b40f7cea550145ee5de38f",
               "group": "shell",
               "id": "mig-w1-ip-batch-quoting"
             }
@@ -21134,7 +21134,7 @@
           "evidence": [
             {
               "assertion": "Without -force the first failing command stops the batch: earlier command applied, later one not, status nonzero; the builtin diagnostic does not name the failing batch line (expected FAIL against the line-number requirement).",
-              "definition_sha256": "cf3e35b424fc744096f5f618211a4147f0a6bcf8251ebf4ad2b614951c3053a2",
+              "definition_sha256": "24c81d28f31da4bdc5a0c7bac190251994874a3df355260b0e69f25ffadf72ec",
               "group": "shell",
               "id": "mig-w1-ip-batch-stop"
             }
@@ -21148,7 +21148,7 @@
           "evidence": [
             {
               "assertion": "With -force later commands after two failures are applied, state equals iproute2 and the overall status is nonzero.",
-              "definition_sha256": "fb82a7761a98eeeba5a2989f0b2e8c114ac67e66a11281bf18523b1ba0ac678d",
+              "definition_sha256": "0ee1fb61472a266db5d3b3f2c9b8e1f97556a76c26108aca5eae9b78e4ead806",
               "group": "shell",
               "id": "mig-w1-ip-batch-force"
             }
@@ -21162,7 +21162,7 @@
           "evidence": [
             {
               "assertion": "-batch - reads address and link commands from standard input; state equals iproute2 and literal addresses/MTU are applied.",
-              "definition_sha256": "e336cf5306c5db0daa0d14494c04c1083c802c56b205d713452404406ea671b5",
+              "definition_sha256": "67c4390cff131d290d814f6bbe9fe9644431c2170b024f42311506d2b47459fe",
               "group": "shell",
               "id": "mig-w1-ip-batch-stdin"
             }
@@ -21191,7 +21191,7 @@
           "evidence": [
             {
               "assertion": "link set d0 up then down changes administrative state/operstate as iproute2; unknown link rejected.",
-              "definition_sha256": "7bab0ea1c5c3ef3e6b7adfb1e7387e4f390a3aa6c38591a22db4d9edb6bf4acf",
+              "definition_sha256": "bbc85d96046157116128c55715fef95dce8f0c7c82836a413b09d77eade18373",
               "group": "shell",
               "id": "mig-w1-ip-link-updown"
             }
@@ -21205,7 +21205,7 @@
           "evidence": [
             {
               "assertion": "link set d0 mtu 1400 / address MAC / both change attributes; invalid mtu and MAC leave the link unchanged; state equals iproute2.",
-              "definition_sha256": "f1b3f51fce979396f71d370fba5300c4f3a010117994429cb49dc8c1b570f2f8",
+              "definition_sha256": "b9b62a383c449ea3ca7959f1891f8af77ec855830e18f17ea5e5a29b3d4f03c7",
               "group": "shell",
               "id": "mig-w1-ip-link-mtu-address"
             }
@@ -21219,7 +21219,7 @@
           "evidence": [
             {
               "assertion": "link add d0 type dummy creates an ether link, down by default; duplicate rejected; state equals iproute2.",
-              "definition_sha256": "07e453d5c815a4a507b78f89a50368492cb03920c9bcc66e493faed203d3c0c3",
+              "definition_sha256": "22b87484319e8846a235abb606db0977709836d2a3914376ad1efdaa80db7804",
               "group": "shell",
               "id": "mig-w1-ip-link-add-dummy"
             }
@@ -21233,7 +21233,7 @@
           "evidence": [
             {
               "assertion": "link add v0 type veth peer v1 creates both ends as peers, further pair created and brought up; state equals iproute2.",
-              "definition_sha256": "0365edef37b9b96259b3a2889d7da986b82517b284d20a6a5a16b325fcc6cf61",
+              "definition_sha256": "f49f1b57fada708e2fb3f1afd524d6b94bb16ad1deffc4315f8e453f3d2ab50a",
               "group": "shell",
               "id": "mig-w1-ip-link-add-veth"
             }
@@ -21247,7 +21247,7 @@
           "evidence": [
             {
               "assertion": "link del removes a dummy and a veth together with its peer; deleting a missing link fails; state equals iproute2.",
-              "definition_sha256": "f843e825ad5dff3abeeb6bc1235f3a27f2c1dbc006d3efe165687a9d46d19bac",
+              "definition_sha256": "be5f87e9286935d33933e8fc214a625270e4fc998079d9c6df93e29296ef99cd",
               "group": "shell",
               "id": "mig-w1-ip-link-del"
             }
@@ -21276,31 +21276,31 @@
           "evidence": [
             {
               "assertion": "Default link show text for dummy, veth and loopback links compared field by field with iproute2 JSON; flags field differs (MULTICAST present, NOARP/LOWER_UP absent) so the case FAILs.",
-              "definition_sha256": "4933affef1333f89a5bad9ff9f4176b6e4d80c7e518ef1f3a577532a43346e0d",
+              "definition_sha256": "e48c9829a8b04ef2d60cbd8fb105acec2bdb90c15fe0ae85b2a9dd43b8628a38",
               "group": "shell",
               "id": "mig-w1-ip-link-show-default"
             },
             {
               "assertion": "-br link show rows match iproute2 for state, MAC and kernel flags.",
-              "definition_sha256": "2cbc35ffec36b060494ed39992b6d460e2712536afb3c79efeb5727372c69e24",
+              "definition_sha256": "e71edb17e44362baa9f64b80cf1d12c3a2511a8e4df012dcf52931072acb9edc",
               "group": "shell",
               "id": "mig-w1-ip-link-show-brief"
             },
             {
               "assertion": "-o link show rows compared with iproute2 facts; flags differ like the default form.",
-              "definition_sha256": "a3f7aea592afda4ff9b87626d1128222b9484664043f885510ec25fa2bd80de0",
+              "definition_sha256": "52fe038e83aef34211c412a860cde6467cb6f7fffa7225f74c990fa155d13316",
               "group": "shell",
               "id": "mig-w1-ip-link-show-oneline"
             },
             {
               "assertion": "-j link show field values equal iproute2 for ifindex, mtu, operstate, link_type, address, broadcast, flags.",
-              "definition_sha256": "602a4bb7583e5c4d00b55f5a5e4da772e9db0747f3803414eca06d4246656321",
+              "definition_sha256": "943e77e0763c9f702b2bf956787fda6834ada0a21b8c65003b2453e25a978170",
               "group": "shell",
               "id": "mig-w1-ip-link-show-json"
             },
             {
               "assertion": "Strict -j link object keys: the builtin omits qdisc, txqlen, group, linkmode and link that iproute2 emits (reached FAIL).",
-              "definition_sha256": "7e3385399ec2af3e153cbb6336eeb922f296c652847a6242721a84d7fbddb9d8",
+              "definition_sha256": "cc37b5b3c6c58bd9685afbd131e51a79e7cf4f14aa4adcaca7a416add5806abc",
               "group": "shell",
               "id": "mig-w1-ip-link-show-json-schema"
             }
@@ -21314,31 +21314,31 @@
           "evidence": [
             {
               "assertion": "-4 addr show equals iproute2's IPv4 address rows (text and -j).",
-              "definition_sha256": "792c14e177ba03f9e01b59931587b8a6f5ab7b7de2432de0afd06389c31199e4",
+              "definition_sha256": "201c7fbd32c512bb594c7899de8f91c644c0a7129ae2d0829f02ca9f09ba07f4",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-4"
             },
             {
               "assertion": "-6 addr show equals iproute2's IPv6 address rows (text and -j).",
-              "definition_sha256": "2cf51662ad4334a0e78d54c93ef16e8dcab614e3064c80b4845eba3137fc7f0f",
+              "definition_sha256": "6be9c2e02b95162b3ce1e3d5162465fb07ad959f2d8aabb502cf5cb7ef16e1a6",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-6"
             },
             {
               "assertion": "addr show dev selector equals iproute2.",
-              "definition_sha256": "c8fa82b3a4c68a987f7a6e3e7577486891bb644d3ea7d5395169a4a54458f15f",
+              "definition_sha256": "23b5dca292bcef0ba245c0f1e6f185cd41b2c69ca6b099887ab62dd52d9cf9db",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-dev"
             },
             {
               "assertion": "addr show to PREFIX selector equals iproute2.",
-              "definition_sha256": "864841eff208e6c5163f9d7a1eb2602e7f5eae6512db6fa26867ef27b70ef795",
+              "definition_sha256": "55a8651e060f21e9cab713eb90f90b8d92ddbb59205c9ce2ac5e52040049c175",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-to"
             },
             {
               "assertion": "addr show scope selector equals iproute2.",
-              "definition_sha256": "f45f5953ff46c08fb415f185cc9f316de3d01cf5773996088d77501f7ee69259",
+              "definition_sha256": "6912f139295f2301507f762174ddecd5e3c5f7e434aba346563fd96d66443840",
               "group": "shell",
               "id": "mig-w1-ip-addr-show-scope"
             }
@@ -21352,25 +21352,25 @@
           "evidence": [
             {
               "assertion": "route show rows (dst/via/dev/metric/src) equal iproute2's main-table IPv4 routes.",
-              "definition_sha256": "bb6112dd6f7ce06ce70f79bd3293fd7a39b3f810ca97d847bd4357f5a4a85ec4",
+              "definition_sha256": "739999946cb512956fc9d9e80cd2cbab5cb349ce1038d7eb203406e1f9962af3",
               "group": "shell",
               "id": "mig-w1-ip-route-show-plain"
             },
             {
               "assertion": "route show dev d1 rows equal iproute2.",
-              "definition_sha256": "79bab3c053a1551e231e1f97076d3b8a647dadfed09b4800607118800ad59c8e",
+              "definition_sha256": "2e79c0838787f7f87289f83bfccad3932f4371bf0ec24dbb2dedd8b1f9c67194",
               "group": "shell",
               "id": "mig-w1-ip-route-show-dev"
             },
             {
               "assertion": "route show and route show default rows equal iproute2 including the seeded default route.",
-              "definition_sha256": "2486075e71d659be9f596c101556619e54ecbb006c921bea12ca8ad4b096390e",
+              "definition_sha256": "c0ead18d02650d54fe9caf1d190d985a2773201d1754d9c417ce4547faeb6643",
               "group": "shell",
               "id": "mig-w1-ip-route-show-default"
             },
             {
               "assertion": "route show table 100 matches; route show table all omits every IPv6 route that iproute2 prints (reached FAIL).",
-              "definition_sha256": "d67155406786e2ffbbb866dea93b5f85785c4597569ad84cdcf575ea857cc953",
+              "definition_sha256": "c4049c90c2887547914f06102272e744a108246c8f975b3fab03ad8c33edf24a",
               "group": "shell",
               "id": "mig-w1-ip-route-show-table"
             }
@@ -21384,19 +21384,19 @@
           "evidence": [
             {
               "assertion": "rule show rows equal iproute2 except the fwmark rule prints /0xffffffff mask (reached FAIL).",
-              "definition_sha256": "b11171f7d5a7815b92d62efa95531bca0097928cc1f2b08a7033c710d2b121db",
+              "definition_sha256": "d5db9cc2126f0b9c6bafdb22900ed0cc7836243e45778081dad4a0d61ec50db2",
               "group": "shell",
               "id": "mig-w1-ip-rule-show-text"
             },
             {
               "assertion": "-j rule show priority/src/dst/prefix/fwmark/table facts equal iproute2 JSON.",
-              "definition_sha256": "05a1dbc17eec4fdf3ab1925b015f41ca034411ccf9a38b6445540b46c21a3c6d",
+              "definition_sha256": "2280e0b85952ba3f765b8d7d2fad212d3933d288f106c80ca3e36e375e1d2823",
               "group": "shell",
               "id": "mig-w1-ip-rule-show-json"
             },
             {
               "assertion": "Strict -j rule schema: from/from_prefix/family/fwmask versus iproute2 src/srclen (reached FAIL).",
-              "definition_sha256": "a86c9159224b23400dbea32654f6966272d1d7771198b91faaef263a8d64672d",
+              "definition_sha256": "810be7fff79d6c8200b7191d5766729b9aca08651e1f17cf11a138ca26a2a759",
               "group": "shell",
               "id": "mig-w1-ip-rule-show-json-schema"
             }
@@ -21410,19 +21410,19 @@
           "evidence": [
             {
               "assertion": "neigh show: seeded PERMANENT neighbours equal iproute2 in text and -j.",
-              "definition_sha256": "df4df9c3c707a18f2c2e64543fa1cdea3426e61c2c1613825fd9024235480da0",
+              "definition_sha256": "4ea73858917413c192e575caa5c9e366515387bd7b00c36529fb67f5b923b4f9",
               "group": "shell",
               "id": "mig-w1-ip-neigh-show-all"
             },
             {
               "assertion": "neigh show dev d0: PERMANENT rows equal iproute2 in text and -j.",
-              "definition_sha256": "6a7f477b9c18de8b5dab112951f0a80b968ce34fc1475e2c44f25dbbe0d39a20",
+              "definition_sha256": "19cd1b834dfd8a8d334e1a075e2a4d7b636d90f936981b9b52bddf29fb2a5e1e",
               "group": "shell",
               "id": "mig-w1-ip-neigh-show-dev"
             },
             {
               "assertion": "neigh show full row set includes ff02::2 NOARP rows iproute2 hides (reached FAIL).",
-              "definition_sha256": "2320b380713fdfaa5bc915ad5e59c23f8233658955e3172dc5482af976ba9f81",
+              "definition_sha256": "e3c7402aab51f46f05baf2cc42924a71890346f192cbbdd7d46b2aec861a06ae",
               "group": "shell",
               "id": "mig-w1-ip-neigh-show-strict"
             }
@@ -21451,13 +21451,13 @@
           "evidence": [
             {
               "assertion": "route add/del with via, dev, table and metric: state equals iproute2; literal routes present then removed, bad delete/unreachable gateway rejected.",
-              "definition_sha256": "97782fbe8982578bf9f93cae8539572797ea17bac5393eabda5512a86871db5f",
+              "definition_sha256": "0f0ba7693b72ae7502f6d40783d2d81d740ff60da92978856f9b88b5fa891b88",
               "group": "shell",
               "id": "mig-w1-ip-route-add-del"
             },
             {
               "assertion": "route replace, append and change on 203.0.113.0/24 and replace-creates; state equals iproute2 after each step.",
-              "definition_sha256": "34ad618f4ccd84f80a3909a1b0a9c9434bd6229dbb9dbccd202d7a9b2c5c539b",
+              "definition_sha256": "1b6167202f2ffe5784a232290516df6938590d482a0f3145f4f6d36e119ed924",
               "group": "shell",
               "id": "mig-w1-ip-route-change"
             }
@@ -21471,7 +21471,7 @@
           "evidence": [
             {
               "assertion": "route flush dev d0: the builtin refuses with 'destructive flush is not implemented' and rc 1 while iproute2 removes d0's main-table routes (reached FAIL).",
-              "definition_sha256": "5530725c66397207db9d200083e94c3a3071925887c03b3ddafdf343648ad66d",
+              "definition_sha256": "c396aba1235256fb5ad4cfa206255bc184addf7e236887f059b20e59b4e0eca3",
               "group": "shell",
               "id": "mig-w1-ip-route-flush"
             }
@@ -21485,7 +21485,7 @@
           "evidence": [
             {
               "assertion": "rule add with from/to/fwmark/uidrange/ipproto/table/priority matches iproute2; rule del without table fails with ENOENT, and rule flush keeps the main/default rules iproute2 removes (reached FAIL).",
-              "definition_sha256": "7c666e6f133b5ce8da438751c06b2ca3d09ab8e8857c46967684944075a4dbcc",
+              "definition_sha256": "632c60c2be2e356071b3618b1236d49bc670c8178912febc537242e7eb00ea65",
               "group": "shell",
               "id": "mig-w1-ip-rule"
             }
@@ -21499,7 +21499,7 @@
           "evidence": [
             {
               "assertion": "neigh add/change/replace/del with lladdr and nud state: state and rc class equal iproute2 after every step.",
-              "definition_sha256": "7c28d2decc5dfd7282e6b7c72d68f5e026c2792f3656fe822b310e9e278bf9d1",
+              "definition_sha256": "3fdc217b24cb71c742878f3ade1412ab2f865c4890903e3988547cc25f37f7e5",
               "group": "shell",
               "id": "mig-w1-ip-neigh"
             }
@@ -24591,18 +24591,18 @@
           "id": "r4"
         },
         {
-          "behavior": "-n (GNU: suppress line numbers; candidate: -n LINES sets page rows) against known dimensions and page count",
+          "behavior": "-z N sets the lines that space moves by, and the page still fills the screen; -n takes no number, as in less 668.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "A 10-line page: space advances the top line by 10. GNU spells the window size -z 10 (GNU -n takes no argument), the candidate documents -n LINES, so the two sides use different spellings; semantic PTY assertion on the decoded top row; only the scrolling distance is shared (GNU still draws the full screen, the candidate draws 10 rows)",
-              "definition_sha256": "f30ef7257f08cddbfef40f7d4fe6010fd157b75edc7b106debe0b3c4a423aacd",
+              "assertion": "With -z 10 space moves the top line by 10; the decoded top row equals that of less 668.",
+              "definition_sha256": "aac859c158e06885196c3d0e680277d08e9c333bda9a8cbcd2f18da8e40f99fb",
               "group": "terminal",
               "id": "migration-less-page-size"
             },
             {
-              "assertion": "The documented -n 10 page contains exactly ten data rows; space advances by ten rows, with the prompt below the data.; Decoded rows 0 and 9 establish page contents; row 10 is a nonempty prompt and row 11 is empty. Exact terminal restoration and successful quit are required.",
-              "definition_sha256": "fef293ecabe6176450c2455a27f76a66b6426ac112e0c09fbf2521dd1894496f",
+              "assertion": "With -n -z 10 the page fills the screen (rows 0, 9 and 10) and space moves it by ten lines; the terminal is restored and q ends with 0.",
+              "definition_sha256": "f56b47b7c51a52e6eab60d290a09c935c32d80bf4df2d24be50923e892edbbca",
               "group": "terminal",
               "id": "migration-less-page-size-rendering"
             }
@@ -26041,8 +26041,8 @@
               "id": "legacy/lsblk/tree-branches"
             },
             {
-              "assertion": "contract: exact --list --nodeps --noheadings --pairs output with partitions suppressed",
-              "definition_sha256": "9bf9c6dab573e02270d7e6ea8986094cb20ed78515afe634da9a9b74bef09bf6",
+              "assertion": "contract: exact --nodeps --noheadings --pairs output with partitions suppressed",
+              "definition_sha256": "7abc2fffb14177e72bb1127b1430842a203753221b4133d79cb6ecf8e22f166e",
               "group": "legacy",
               "id": "legacy/lsblk/nodeps-list"
             },
@@ -26184,7 +26184,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -p PID lists a controlled child's regular-file descriptor with its path Recorded statuses static=PASS, dynamic=PASS. Static candidate result: pid=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'pid': {'args': ['-p', '3'], 'candidate_status': 0, 'candidate_selected_children': [3], 'native_selected_children': [3], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7521]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7527]', 'candidate_present': False, 'native_inode_present': False}]}}",
-              "definition_sha256": "e307850f0d64bc8a71ad7423bf079bf98e25589cbee2726f8523cfb5995abda2",
+              "definition_sha256": "c9215334d781050b9976f950389e32693f93e2450d955ca38b39839343aeca3e",
               "group": "shell",
               "id": "migration-namespace-network-lsof-pid-r1"
             }
@@ -26198,7 +26198,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -p PID lists directory, FIFO and socket descriptors with the right type classes Recorded statuses static=PASS, dynamic=PASS. Static candidate result: pid=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'pid': {'args': ['-p', '3'], 'candidate_status': 0, 'candidate_selected_children': [3], 'native_selected_children': [3], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7521]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7527]', 'candidate_present': False, 'native_inode_present': False}]}}",
-              "definition_sha256": "e307850f0d64bc8a71ad7423bf079bf98e25589cbee2726f8523cfb5995abda2",
+              "definition_sha256": "c9215334d781050b9976f950389e32693f93e2450d955ca38b39839343aeca3e",
               "group": "shell",
               "id": "migration-namespace-network-lsof-pid-r1"
             }
@@ -26212,7 +26212,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: rows are restricted to the selected PID Recorded statuses static=PASS, dynamic=PASS. Static candidate result: pid=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'pid': {'args': ['-p', '3'], 'candidate_status': 0, 'candidate_selected_children': [3], 'native_selected_children': [3], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7521]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-pid-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-pid-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-pid-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7527]', 'candidate_present': False, 'native_inode_present': False}]}}",
-              "definition_sha256": "e307850f0d64bc8a71ad7423bf079bf98e25589cbee2726f8523cfb5995abda2",
+              "definition_sha256": "c9215334d781050b9976f950389e32693f93e2450d955ca38b39839343aeca3e",
               "group": "shell",
               "id": "migration-namespace-network-lsof-pid-r1"
             }
@@ -26255,7 +26255,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: filtered enumeration (bare PID operands, multiple -p) over that set Recorded statuses static=PASS, dynamic=PASS. Static candidate result: scan=ok. Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'all': {'args': [], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-scan-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-scan-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-scan-a/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7932]', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-scan-b', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-scan-b/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-scan-b/regular', 'candidate_present': True, 'native_inode_present': True}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[7938]', 'candidate_present': True, 'native_inode_present': True}]}, 'bare': {'args': ['3', '5'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-scan-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-scan-a/fifo', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-scan-a/regular'",
-              "definition_sha256": "b423de334805effe92689b8fbf528d2e372ae1c7f705952a8d5c9637548d4b70",
+              "definition_sha256": "4a1f06dec138d448096fe923a3a192f355f5adaedcf7efd302366b409695fbcb",
               "group": "shell",
               "id": "migration-namespace-network-lsof-scan-r1"
             }
@@ -26304,7 +26304,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -u NAME selects processes owned by NAME Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'and': {'args': ['-a', '-u', 'root', '-p', '3'], 'candidate_status': 1, 'candidate_selected_children': [], 'native_selected_children': [3], 'stderr': 'fixture: line 13: lsof: unknown arg: -a\\nlsof: usage: lsof\\n', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-a/regular', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8278]', 'candidate_present': False, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8284]', 'candidate_present': False, 'native_inode_present': False}]}, 'name': {'args': ['-u', 'root'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': True, 'native_inode_prese",
-              "definition_sha256": "72514fff298d90fb47d664f03ca836ecd691a23ecc9623c7fba68bb8320dea7a",
+              "definition_sha256": "e9235b42022663e45675d67f3184eec0ea89b4e284a17ced34f89f45545a4e56",
               "group": "shell",
               "id": "migration-namespace-network-lsof-user-r1"
             }
@@ -26318,7 +26318,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -u UID (numeric) selects the same processes Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'and': {'args': ['-a', '-u', 'root', '-p', '3'], 'candidate_status': 1, 'candidate_selected_children': [], 'native_selected_children': [3], 'stderr': 'fixture: line 13: lsof: unknown arg: -a\\nlsof: usage: lsof\\n', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-a/regular', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8278]', 'candidate_present': False, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8284]', 'candidate_present': False, 'native_inode_present': False}]}, 'name': {'args': ['-u', 'root'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': True, 'native_inode_prese",
-              "definition_sha256": "72514fff298d90fb47d664f03ca836ecd691a23ecc9623c7fba68bb8320dea7a",
+              "definition_sha256": "e9235b42022663e45675d67f3184eec0ea89b4e284a17ced34f89f45545a4e56",
               "group": "shell",
               "id": "migration-namespace-network-lsof-user-r1"
             }
@@ -26332,7 +26332,7 @@
           "evidence": [
             {
               "assertion": "On both builds, candidate and native unfiltered probes independently see the same UID-2000 witness descriptor; root-name and numeric-root selectors exclude it during identity-bracketed observations. This does not claim visibility of inaccessible root-owned descriptors.",
-              "definition_sha256": "85e51307f257198813ac77ba45a647147ae79a50e66b4d983942c7f625664c18",
+              "definition_sha256": "bbaeb6311f16c79a4ae15d3d46191bf9fde90d08f38cfa6f4cabdf1d9ce023dd",
               "group": "shell",
               "id": "migration-lsof-other-uid-exclusion-r2"
             }
@@ -26346,7 +26346,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: -u combined with -p follows lsof's OR selection unless -a is given Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'userns-limit.raw': '7796\\n', 'userns-policy.raw': '1\\n'}; Decoded candidate/native selected children and stable descriptor inode/type/path comparisons: {'and': {'args': ['-a', '-u', 'root', '-p', '3'], 'candidate_status': 1, 'candidate_selected_children': [], 'native_selected_children': [3], 'stderr': 'fixture: line 13: lsof: unknown arg: -a\\nlsof: usage: lsof\\n', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-a/regular', 'candidate_present': False, 'native_inode_present': True}, {'pid': 3, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8278]', 'candidate_present': False, 'native_inode_present': True}, {'pid': 5, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-b', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-b/fifo', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 3, 'kind': 'REG', 'target': '/tmp/parity-case/fixture-user-b/regular', 'candidate_present': False, 'native_inode_present': False}, {'pid': 5, 'fd': 6, 'kind': 'sock', 'target': 'socket:[8284]', 'candidate_present': False, 'native_inode_present': False}]}, 'name': {'args': ['-u', 'root'], 'candidate_status': 0, 'candidate_selected_children': [3, 5], 'native_selected_children': [3, 5], 'stderr': '', 'stable_descriptor_checks': [{'pid': 3, 'fd': 4, 'kind': 'DIR', 'target': '/tmp/parity-case/fixture-user-a', 'candidate_present': True, 'native_inode_present': True}, {'pid': 3, 'fd': 5, 'kind': 'FIFO', 'target': '/tmp/parity-case/fixture-user-a/fifo', 'candidate_present': True, 'native_inode_prese",
-              "definition_sha256": "72514fff298d90fb47d664f03ca836ecd691a23ecc9623c7fba68bb8320dea7a",
+              "definition_sha256": "e9235b42022663e45675d67f3184eec0ea89b4e284a17ced34f89f45545a4e56",
               "group": "shell",
               "id": "migration-namespace-network-lsof-user-r1"
             }
@@ -29134,12 +29134,12 @@
       },
       "requirements": [
         {
-          "behavior": "Missing operands for connect/listen/scan and an unknown verb return usage status 2 with empty stdout",
+          "behavior": "Missing operands for connect/listen/scan return usage status 2 with empty stdout",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "contract: connect=2 listen=2 scan=2 unknown=2, stdout only the printed codes",
-              "definition_sha256": "3153a5bc6d6c6de36cb6daa286e88c8bda28bdfc10497cd6aa44c22e2d55f853",
+              "assertion": "contract: connect=2 listen=2 scan=2, stdout only the printed codes",
+              "definition_sha256": "93c5906ebb5e20eb20b63127eb0900b825b8c4e6a933b8943efb838815769775",
               "group": "legacy",
               "id": "legacy/nc/parser-missing-arguments"
             }
@@ -29201,7 +29201,7 @@
           "evidence": [
             {
               "assertion": "rejections occur with no host operand, inside a no-network bubblewrap namespace",
-              "definition_sha256": "3153a5bc6d6c6de36cb6daa286e88c8bda28bdfc10497cd6aa44c22e2d55f853",
+              "definition_sha256": "93c5906ebb5e20eb20b63127eb0900b825b8c4e6a933b8943efb838815769775",
               "group": "legacy",
               "id": "legacy/nc/parser-missing-arguments"
             },
@@ -29582,7 +29582,7 @@
           "evidence": [
             {
               "assertion": "-t/--tcp, -u/--udp, -x/--unix print identical output and select exactly the fixture's TCP, UDP or unix rows; -tl/--tcp --listening and -ta/--tcp --all identical.",
-              "definition_sha256": "23b0e9046673fed581002e14d344efc553d081e4d56cebc35f1d20f3c24ec621",
+              "definition_sha256": "499bc08cb20adafa581fc85e482b0007ae382cd698d587ca6ff3b44804f18765",
               "group": "shell",
               "id": "mig-w1-sock-ns-aliases"
             }
@@ -29591,12 +29591,12 @@
           "id": "r1"
         },
         {
-          "behavior": "-l shows only listening sockets; -a shows all states; with neither, all states are shown.",
+          "behavior": "-l shows only listening sockets; -a shows all states; with neither, the connected ones are shown.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "-tl shows only TCP listeners, -ta and plain -t all states, -ul only unconnected UDP, -xl only the unix listener, -xa all four unix sockets.",
-              "definition_sha256": "4a8966bf45f8a4102e1990d03da97bacf436a88818f2df6822c4ed5bc2d2e353",
+              "assertion": "-tl and -ul show only listeners and unconnected UDP, -ta and -ua all states, no flag of state the connected ones, -xl only the unix listener with ACC, -xa all four unix sockets.",
+              "definition_sha256": "3909a591e91de714621266e0be66989b7ae0aa3fd96e738bfcec9576816abf4d",
               "group": "shell",
               "id": "mig-w1-sock-ns-states"
             }
@@ -29609,8 +29609,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "netstat with no family flag lists every TCP and UDP socket and all unix sockets.",
-              "definition_sha256": "6d3c0d93a9389d0322b609478a0f66a3260fc37f20682091b5e6b5c170dd8bb1",
+              "assertion": "netstat with no family flag lists the connected TCP and UDP sockets and the unix sockets but the listener; -a lists all.",
+              "definition_sha256": "db28eef290f425787b725e8492bbaef412d396f078a32308a470ac800aa5c7bd",
               "group": "shell",
               "id": "mig-w1-sock-ns-default"
             }
@@ -29624,7 +29624,7 @@
           "evidence": [
             {
               "assertion": "Five netstat calls in one shell (-tl, plain, -x, -ul, plain): each call's output reflects only its own flags and the last plain call equals the first.",
-              "definition_sha256": "9ba436aea225363735d54693fcad32bab407e0ca0ad8604e38239509d0e9223b",
+              "definition_sha256": "705a4316bf80795f6ef665afb5c836f82b6645def7511f04fe5a7bf3a610dfde",
               "group": "shell",
               "id": "mig-w1-sock-ns-reset"
             }
@@ -29652,14 +29652,14 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "netstat -t IPv4 rows (Recv-Q, Send-Q, endpoints, state) equal the fixture sockets, listener Send-Q equals the backlog.",
-              "definition_sha256": "00a834e505b8005e5daf6956f34ab6f078aa7962e5befffd1b896f098c904909",
+              "assertion": "netstat -t rows (endpoints, state) equal the fixture sockets; the queues are those of the table of the kernel, which has no backlog.",
+              "definition_sha256": "7ac44ff954ed14e0f22d233749b34a13f2cac60c73ad11fad8f1a314d7703d47",
               "group": "shell",
               "id": "mig-w1-sock-ns-tcp"
             },
             {
-              "assertion": "TCP state labels are ESTAB/LISTEN rather than the net-tools ESTABLISHED (reached FAIL).",
-              "definition_sha256": "0da14c8a82d10366c68f0a219c615107056adc1d19631b9dbd1fd87ba84939df",
+              "assertion": "TCP states are spelled as net-tools does, ESTABLISHED and LISTEN.",
+              "definition_sha256": "a845025d14e6a24b07897e9e3289b8953c2a130380cb6c3ebb0c5a0a2bd72860",
               "group": "shell",
               "id": "mig-w1-sock-ns-tcp-labels"
             }
@@ -29668,12 +29668,12 @@
           "id": "r1"
         },
         {
-          "behavior": "UDP rows are shown with their state label.",
+          "behavior": "UDP rows name a state only when the socket is connected, as net-tools does.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "netstat -u rows and their state labels equal the fixture sockets and iproute2 ss -uan.",
-              "definition_sha256": "d704e43590e3b36a64f46e736babdbbe97c82a1bdbdaa55f87752c6aa5a1e0a1",
+              "assertion": "netstat -ua rows equal the fixture sockets; a state is named only where iproute2 ss -uan has a connected socket.",
+              "definition_sha256": "a811616c406c4d76b244ffb24cb3b959b2386a44eb0423a14069c4470f3c576f",
               "group": "shell",
               "id": "mig-w1-sock-ns-udp"
             }
@@ -29687,7 +29687,7 @@
           "evidence": [
             {
               "assertion": "IPv6 TCP/UDP rows use bracket-free numeric addresses (::1:PORT, :::*).",
-              "definition_sha256": "00cd5b33b0e12accf8804d1ef2442a133a074e6e4344e44bebfa81e050899c27",
+              "definition_sha256": "8130a5a9251694bd3919680d27335a82ba7460cb2abcb58d47a07ee697745aed",
               "group": "shell",
               "id": "mig-w1-sock-ns-ipv6"
             }
@@ -29700,8 +29700,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "The first line of netstat -t/-u/-x/no-flag output is the legacy Proto/Recv-Q/Send-Q/Local Address/Foreign Address/State header.",
-              "definition_sha256": "98a245aab68ddf84e8ec9f642a7b05fa6e7725f77879cc44eed8a35356267bfc",
+              "assertion": "The title and the legacy Proto/Recv-Q/Send-Q/Local Address/Foreign Address/State header come first.",
+              "definition_sha256": "b1a160d01ddc9a892c0b9d2a2ab4201fda3920fd8dc1c76c59b606f6e198c9fb",
               "group": "shell",
               "id": "mig-w1-sock-ns-header"
             }
@@ -29730,7 +29730,7 @@
           "evidence": [
             {
               "assertion": "netstat -p annotates the fixture's listener and established ends with its pid and program, attributes a child's listener to the child, and is unannotated without -p.",
-              "definition_sha256": "1ed8f8fa489eb2eb9f50d59c378072c88ce12e876b2ab3280237a759e9685390",
+              "definition_sha256": "f588f3e581ab87d831cf243e300ce431b026222656deb8469100554e5112dc23",
               "group": "shell",
               "id": "mig-w1-sock-annot-ns"
             }
@@ -29739,12 +29739,12 @@
           "id": "r1"
         },
         {
-          "behavior": "When the owner's /proc/PID/fd is not readable, the row stays and the annotation is omitted, without failure.",
+          "behavior": "When the owner's /proc/PID/fd is not readable, the row stays with a - in place of the owner, without failure.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "netstat -tp with unreadable process directories exits 0 and keeps the owner's row without an annotation.",
-              "definition_sha256": "bf8abd077895e8b7b92c94416969e5511ee6cc24fcf550b26042bcc56cdd2c34",
+              "assertion": "netstat -tap with unreadable process directories exits 0 and keeps the owner's row with a - for the owner.",
+              "definition_sha256": "e29649160247b70b281885963cacec0e530b97ddcaae9dae1b0a99fe1a13c4f9",
               "group": "shell",
               "id": "mig-w1-sock-annot-denied"
             }
@@ -29768,18 +29768,18 @@
       },
       "requirements": [
         {
-          "behavior": "A malformed or interrupted sock_diag dump is handled (fallback or error) without duplicate or partial rows.",
+          "behavior": "netstat reads only the tables of /proc: a malformed or interrupted sock_diag dump cannot reach it, and no row is doubled or partial.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Original obligation: A malformed or interrupted sock_diag dump is handled (fallback or error) without duplicate or partial rows. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: netstat-interrupt=verified. Independent raw observations: Saved result files {'fault-control-interrupt.out': 'control=ok\\n', 'fault-control-interrupt.err': '', 'fault-netstat-interrupt.out': 'Proto Recv-Q Send-Q Local Address               Foreign Address             State\\ntcp   0      0      127.0.0.1:35685            0.0.0.0:*                  LISTEN\\n', 'fault-netstat-interrupt.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518477433, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 18, 'seq': 3518477433, 'pid': 0}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518477434, 'pid': 0}]}]; candidate status 0, output 'Proto Recv-Q Send-Q Local Address               Foreign Address             State\\ntcp   0      0      127.0.0.1:35685            0.0.0.0:*                  LISTEN\\n' stderr ''",
-              "definition_sha256": "ff4cc3c1fd72e5dd259b4d663b61cf5efe9c439f5db6597aaf8b6eda9eb61260",
+              "assertion": "With an interrupted dump ready for whoever asks, netstat -tan asks for none, prints the listener of /proc once and no injected row, status 0.",
+              "definition_sha256": "ef772f7a5565bfa151fd674aa576c83f531e50b82afac99e64d1a9edb831dfa8",
               "group": "shell",
               "id": "migration-namespace-network-netstat-netlink-interrupt-r1"
             },
             {
-              "assertion": "Original obligation: A malformed or interrupted sock_diag dump is handled (fallback or error) without duplicate or partial rows. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: netstat-malformed=verified. Independent raw observations: Saved result files {'fault-control-malformed.out': 'control=ok\\n', 'fault-control-malformed.err': '', 'fault-netstat-malformed.out': 'Proto Recv-Q Send-Q Local Address               Foreign Address             State\\ntcp   0      0      127.0.0.1:40067            0.0.0.0:*                  LISTEN\\n', 'fault-netstat-malformed.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518464633, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:8', 'messages': [{'malformed': 'short-header', 'remaining': 8}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518464634, 'pid': 0}]}]; candidate status 0, output 'Proto Recv-Q Send-Q Local Address               Foreign Address             State\\ntcp   0      0      127.0.0.1:40067            0.0.0.0:*                  LISTEN\\n' stderr ''",
-              "definition_sha256": "8fdc0c849a8e42f1d99205ced4214162f74c6a8560fef2b697ffd545bf9a2e43",
+              "assertion": "With a malformed dump ready for whoever asks, netstat -tan asks for none, prints the listener of /proc once and no injected row, status 0.",
+              "definition_sha256": "e023292e44d4768713b9e89279036c25179ea0c08970e2c0b50e5d683a97743e",
               "group": "shell",
               "id": "migration-namespace-network-netstat-netlink-malformed-r1"
             }
@@ -29788,12 +29788,12 @@
           "id": "r1"
         },
         {
-          "behavior": "When sock_diag is unavailable, each family falls back to /proc/net/* and still prints correct rows.",
+          "behavior": "Without sock_diag each family is read from /proc/net/* and printed with correct rows.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "On both builds, native denial controls and same-candidate-PID notifications verified five NETLINK_SOCK_DIAG refusals followed by proc access; owned IPv4/IPv6 TCP, UDP and Unix socket rows were retained. The Unix listener is LISTEN, not required LISTENING, a reached literal fallback FAIL. The live proc fallback is not the separate Unix sock_diag-mock requirement.",
-              "definition_sha256": "ed1207f9bcf26095bc9b0446298174944c25c2d09a4d66f3e563f46e9bf488ba",
+              "assertion": "netstat -tuxan makes no sock_diag socket, opens the five tables of /proc, and prints each owned IPv4/IPv6 TCP, UDP and Unix socket once; the Unix listener with STREAM, LISTENING, inode and path.",
+              "definition_sha256": "6416caf0266cc92b4354953a219dfad9f1b6cad3c696ff31df48c28686a0db71",
               "group": "shell",
               "id": "migration-netstat-transport-fallback-r1"
             }
@@ -29802,12 +29802,12 @@
           "id": "r2"
         },
         {
-          "behavior": "A denied transport (no sock_diag, unreadable proc table) gives failure status with a diagnostic.",
+          "behavior": "Unreadable tables of /proc give failure status with a diagnostic.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "On both builds, independently controlled same-candidate-PID sock_diag and all five proc paths were denied; candidate returned status 1 but candidate stderr was empty, a reached diagnostic FAIL. Observer stderr and helper assertion traceback are not candidate diagnostics.",
-              "definition_sha256": "97c97ee91c1bfea6fb0acc0b1d59820aa0e23e4074346b7db8d4d73867badeb3",
+              "assertion": "With all five tables of /proc denied netstat ends with failure and a diagnostic.",
+              "definition_sha256": "e9a6e24410cf080a836977ea0b1045328fcd33d8d9485ac9cf7e81bd2724d93a",
               "group": "shell",
               "id": "migration-netstat-transport-denied-r1"
             }
@@ -29849,14 +29849,14 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "netstat -x lists the stream listener as u_str with its path but labels it LISTEN instead of LISTENING (reached FAIL); existing record retained.",
-              "definition_sha256": "8d844f1928ee2c38bd92eed8b01392b0c89de2a19a1514a1060ad9ec578ccf2c",
+              "assertion": "netstat -xa lists the stream listener with ACC, STREAM, LISTENING and its path.",
+              "definition_sha256": "436efcdbe331c27fc8c3b50d26a197fe2ed5d21f910d587e0530ef5e3514f568",
               "group": "shell",
               "id": "mig-w1-sock-ns-unix"
             },
             {
-              "assertion": "Original obligation: A unix stream listener row shows type, LISTENING state and its path. Recorded statuses static=FAIL, dynamic=FAIL.",
-              "definition_sha256": "6aeb145781cc6a64ce234727bc726b32249250fdd02b2092a197ae6a4a6f6186",
+              "assertion": "The listener has one row with STREAM, ACC, LISTENING, its inode and path.",
+              "definition_sha256": "baac77e1322ac26b9a7379b057ebd74e2295cdd176f631a8735eabc077a1ed55",
               "group": "shell",
               "id": "migration-namespace-network-netstat-unix-r1"
             }
@@ -29869,14 +29869,14 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Connected pair appears as two ESTAB rows, not CONNECTED (reached FAIL).",
-              "definition_sha256": "8d844f1928ee2c38bd92eed8b01392b0c89de2a19a1514a1060ad9ec578ccf2c",
+              "assertion": "The connected pair appears as two CONNECTED rows.",
+              "definition_sha256": "436efcdbe331c27fc8c3b50d26a197fe2ed5d21f910d587e0530ef5e3514f568",
               "group": "shell",
               "id": "mig-w1-sock-ns-unix"
             },
             {
-              "assertion": "Original obligation: A connected unix pair shows CONNECTED rows. Recorded statuses static=FAIL, dynamic=FAIL.",
-              "definition_sha256": "6aeb145781cc6a64ce234727bc726b32249250fdd02b2092a197ae6a4a6f6186",
+              "assertion": "The client and the accepted end have one STREAM CONNECTED row each, with their inodes.",
+              "definition_sha256": "baac77e1322ac26b9a7379b057ebd74e2295cdd176f631a8735eabc077a1ed55",
               "group": "shell",
               "id": "migration-namespace-network-netstat-unix-r1"
             }
@@ -29889,14 +29889,14 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Unix labels are LISTEN/ESTAB/UNCONN (TCP-style), not the SS_* vocabulary (reached FAIL); Recv-Q of the receiving end equals 5 queued bytes.",
-              "definition_sha256": "8d844f1928ee2c38bd92eed8b01392b0c89de2a19a1514a1060ad9ec578ccf2c",
+              "assertion": "LISTENING and CONNECTED are the only states, a bound datagram socket has none, and the inodes are those of the kernel's table.",
+              "definition_sha256": "436efcdbe331c27fc8c3b50d26a197fe2ed5d21f910d587e0530ef5e3514f568",
               "group": "shell",
               "id": "mig-w1-sock-ns-unix"
             },
             {
-              "assertion": "Original obligation: State labels follow the SS_* unix states, not TCP states. Recorded statuses static=FAIL, dynamic=FAIL.",
-              "definition_sha256": "6aeb145781cc6a64ce234727bc726b32249250fdd02b2092a197ae6a4a6f6186",
+              "assertion": "The states are LISTENING and CONNECTED.",
+              "definition_sha256": "baac77e1322ac26b9a7379b057ebd74e2295cdd176f631a8735eabc077a1ed55",
               "group": "shell",
               "id": "migration-namespace-network-netstat-unix-r1"
             }
@@ -29905,12 +29905,12 @@
           "id": "r3"
         },
         {
-          "behavior": "Queue fields for unix rows match the kernel's counts.",
+          "behavior": "Unix rows carry the inode numbers of the kernel's table. (net-tools has no queue columns for them.)",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Original obligation: Queue fields for unix rows match the kernel's counts. Recorded statuses static=FAIL, dynamic=FAIL.",
-              "definition_sha256": "6aeb145781cc6a64ce234727bc726b32249250fdd02b2092a197ae6a4a6f6186",
+              "assertion": "The inode of each row is that of the owned socket in the kernel's own dump.",
+              "definition_sha256": "baac77e1322ac26b9a7379b057ebd74e2295cdd176f631a8735eabc077a1ed55",
               "group": "shell",
               "id": "migration-namespace-network-netstat-unix-r1"
             }
@@ -33678,7 +33678,7 @@
           "evidence": [
             {
               "assertion": "-V/--version/-h/--help/unknown options: procps writes version and help to stdout with status 0; the candidate writes help to stderr, rejects -Vc with status 2 and prints a different version line (text excluded by design; status and stream choice reached FAIL on both builds).",
-              "definition_sha256": "f82852c1b4fdb54a07fee1e9d293232e428b2383362236165b2d5ad5e5d634b4",
+              "definition_sha256": "9b57bc48d4f7fcccff6572eaed5947f6fee74070b1b2b42985ddcc243d43eaaa",
               "group": "shell",
               "id": "mig-g1-pgrep-version-help"
             }
@@ -34253,8 +34253,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Against a veth peer that ignores echo, each probe prints 'seq N: timeout' after -W 0.5, the summary reports 2 transmitted, 0 received, 100% loss and the status is 1.",
-              "definition_sha256": "146497d7532e9e5fa5cad12f5729a2f8cdc49b758217f25bc35b95fc233725af",
+              "assertion": "Against a veth peer that ignores echo nothing is printed for a probe; the summary reports 2 transmitted, 0 received, 100% loss, the status is 1, and the last probe is waited for as -W 0.5 says.",
+              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34267,8 +34267,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "-q suppresses the timeout lines of an unanswered run and the reply lines of an answered run (127.0.0.1) while the summary stays; without -q two reply lines appear.",
-              "definition_sha256": "146497d7532e9e5fa5cad12f5729a2f8cdc49b758217f25bc35b95fc233725af",
+              "assertion": "-q leaves out the reply lines of an answered run (127.0.0.1) while the summary stays; without -q two reply lines appear.",
+              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34282,7 +34282,7 @@
           "evidence": [
             {
               "assertion": "-w 1 with -c 20 -i 0.5 ends at the deadline with fewer than 20 probes transmitted and status 1.",
-              "definition_sha256": "146497d7532e9e5fa5cad12f5729a2f8cdc49b758217f25bc35b95fc233725af",
+              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34295,8 +34295,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Measured elapsed time is 0.9-3 s and the reported run time 900-1600 ms, near the 1 s deadline rather than count*interval (10 s).",
-              "definition_sha256": "146497d7532e9e5fa5cad12f5729a2f8cdc49b758217f25bc35b95fc233725af",
+              "assertion": "Measured elapsed time is 0.9-3 s and the reported run time 400-1600 ms, near the 1 s deadline rather than count*interval (10 s).",
+              "definition_sha256": "372b2039eb54808e44240dbcaa070f22d2d0302fcd6e61c3e800431fee26c4b7",
               "group": "shell",
               "id": "mig-w1-ping-deadline"
             }
@@ -34325,7 +34325,7 @@
           "evidence": [
             {
               "assertion": "A sniffer on lo sees exactly one echo request (type 8, code 0) with identifier equal to the ping process id and sequence 1, 64-byte ICMP message.",
-              "definition_sha256": "8fd0d5aa13de24c9c5cdfc9be10a2002a3bd08cf2912e36c803fb5e009da0453",
+              "definition_sha256": "62699d0357225b8aed6fbf1c78e3cbd08e17d010d12f3565e03c64c50cf772fa",
               "group": "shell",
               "id": "mig-w1-ping-v4-request"
             }
@@ -34339,7 +34339,7 @@
           "evidence": [
             {
               "assertion": "A forging peer sends replies with wrong identifier, wrong sequence and wrong payload: none is accepted (0 received, status 1); after the forged ones the exact reply is accepted (1 received, status 0).",
-              "definition_sha256": "453bc43e2638f64af710662274471da090255a6a5d4b0e7840d445bd64959298",
+              "definition_sha256": "1f0c1d8513eceaed8b635c491e626bcd3989d12dfac7ec7c553d921a2354087a",
               "group": "shell",
               "id": "mig-w1-ping-v4-matching"
             }
@@ -34352,8 +34352,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "One reply line 'icmp_seq=1 ttl=N time=T ms', summary 1 transmitted/1 received/0% loss, rtt line, status 0, header 'PING 127.0.0.1 (127.0.0.1) 56 data bytes'.",
-              "definition_sha256": "e4c27da8cb3d75d8c225f8890aff4734b55425f5e4f2c67b92716e956fb5fd65",
+              "assertion": "One reply line 'icmp_seq=1 ttl=N time=T ms', summary 1 transmitted/1 received/0% loss, rtt line, status 0, header 'PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.'.",
+              "definition_sha256": "7f39feebf835f6f860f92f106ec14c9a49fab56a843327010e35c028138b882f",
               "group": "shell",
               "id": "mig-w1-ping-v4-accounting"
             }
@@ -34367,7 +34367,7 @@
           "evidence": [
             {
               "assertion": "Request bytes decoded independently: ICMP ones-complement checksum valid, IPv4 header IHL 5/proto 1/valid header checksum, kernel reply echoes id, seq and data.",
-              "definition_sha256": "8fd0d5aa13de24c9c5cdfc9be10a2002a3bd08cf2912e36c803fb5e009da0453",
+              "definition_sha256": "62699d0357225b8aed6fbf1c78e3cbd08e17d010d12f3565e03c64c50cf772fa",
               "group": "shell",
               "id": "mig-w1-ping-v4-request"
             }
@@ -34396,7 +34396,7 @@
           "evidence": [
             {
               "assertion": "A sniffer on lo sees one ICMPv6 echo request (type 128, code 0, 64 bytes) with id equal to the process id, sequence 1 and a valid RFC 4443 pseudo-header checksum.",
-              "definition_sha256": "9c144d8e0b3325a4c611bb33021bad60c05a58d681f2b20089e6890a9b81a8e0",
+              "definition_sha256": "97209b4f53743e4ddd3bad260a96eb6bff398ee94105216c56c6c6445c6847c2",
               "group": "shell",
               "id": "mig-w1-ping-v6-request"
             }
@@ -34410,7 +34410,7 @@
           "evidence": [
             {
               "assertion": "Forged replies with wrong id/seq/payload and a correct reply from a different source address fd77::3 are all ignored (0 received); the matching reply from fd77::2 is then accepted (1 received).",
-              "definition_sha256": "1d2b512be4060f688168c9611d49f4872379763998b95a84faa53ef0358b067b",
+              "definition_sha256": "690d7b5702247b7021275574e6c033878264a29b4dd880d46deb0e55c10e21ee",
               "group": "shell",
               "id": "mig-w1-ping-v6-matching"
             }
@@ -34424,7 +34424,7 @@
           "evidence": [
             {
               "assertion": "Two ::1 echoes give two reply lines, 2 transmitted/2 received/0% loss and status 0.",
-              "definition_sha256": "f7a8e7eb99b17dfee916b2ac2b1375a7355d838c7d0d977ff584220cb8c2cdce",
+              "definition_sha256": "ac43f57eb91ec8a070a84d8281a43ae5ba83c139f684d6f3f82349b17205d582",
               "group": "shell",
               "id": "mig-w1-ping-v6-accounting"
             }
@@ -34448,7 +34448,7 @@
       },
       "requirements": [
         {
-          "behavior": "Documented -w range 0.001..86400 is accepted at both ends and rejected just outside (0, 86401) with usage status.",
+          "behavior": "-w takes 0 and any whole number of seconds up to 2147483647, as iputils does; a negative one ends with status 1.",
           "coverage": "covered",
           "evidence": [
             {
@@ -34458,8 +34458,8 @@
               "id": "migration-namespace-network-ping-deadline-ends-r2"
             },
             {
-              "assertion": "Original obligation: Documented -w range 0.001..86400 is accepted at both ends and rejected just outside (0, 86401) with usage status. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: invalid=17/17; observer=quiet. Independent raw observations: Saved result files {'ping.raw': \"case=c-abc option=-c value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: must be a decimal integer (got 'abc')\\ncase=c-trailing option=-c value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: must be a decimal integer (got '1x')\\ncase=c-empty option=-c value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: numeric value required\\ncase=W-abc option=-W value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: must be a number (got 'abc')\\ncase=W-trailing option=-W value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: must be a number (got '1x')\\ncase=W-empty option=-W value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: numeric value required\\ncase=w-abc option=-w value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: must be a number (got 'abc')\\ncase=w-trailing option=-w value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: must be a number (got '1x')\\ncase=w-empty option=-w value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: numeric value required\\ncase=i-abc option=-i value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: must be a number (got 'abc')\\ncase=i-trailing option=-i value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: must be a number (got '1x')\\ncase=i-empty option=-i value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: numeric value required\\ncase=deadline-zero option=-w value=[0] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: out of range [0.001..86400] (got 0)\\ncase=deadline-over option=-w value=[86401] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: out of range [0.001..86400] (got 86401)\\ncase=count-zero option=-c value=[0] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: out of range [1..10000] (got 0)\\ncase=timeout-negative option=-W value=[-1] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: out of range [0.1..60] (got -1)\\ncase=interval-negative option=-i value=[-1] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: out of range [0.1..60] (got -1)\\n\"}; Seventeen individual malformed/boundary cases have saved status 2; observer records 183 events, 0 marked resolver/socket offenders; arbitrary in-process resolver calls are not traced",
-              "definition_sha256": "71805ee7b6ce87202d9248221a865c561b7bc21c365bb63a213205cfe5338b21",
+              "assertion": "A negative -w is rejected with status 1.",
+              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             }
@@ -34468,12 +34468,12 @@
           "id": "r1"
         },
         {
-          "behavior": "Malformed numbers ('abc', '1x', empty) for -c, -W, -w, -i are rejected with usage status.",
+          "behavior": "Malformed numbers ('abc', '1x', empty) for -c, -W, -w, -i are rejected, with status 1 for -c and -w and 2 for -W and -i.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Original obligation: Malformed numbers ('abc', '1x', empty) for -c, -W, -w, -i are rejected with usage status. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: invalid=17/17; observer=quiet. Independent raw observations: Saved result files {'ping.raw': \"case=c-abc option=-c value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: must be a decimal integer (got 'abc')\\ncase=c-trailing option=-c value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: must be a decimal integer (got '1x')\\ncase=c-empty option=-c value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: numeric value required\\ncase=W-abc option=-W value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: must be a number (got 'abc')\\ncase=W-trailing option=-W value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: must be a number (got '1x')\\ncase=W-empty option=-W value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: numeric value required\\ncase=w-abc option=-w value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: must be a number (got 'abc')\\ncase=w-trailing option=-w value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: must be a number (got '1x')\\ncase=w-empty option=-w value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: numeric value required\\ncase=i-abc option=-i value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: must be a number (got 'abc')\\ncase=i-trailing option=-i value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: must be a number (got '1x')\\ncase=i-empty option=-i value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: numeric value required\\ncase=deadline-zero option=-w value=[0] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: out of range [0.001..86400] (got 0)\\ncase=deadline-over option=-w value=[86401] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: out of range [0.001..86400] (got 86401)\\ncase=count-zero option=-c value=[0] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: out of range [1..10000] (got 0)\\ncase=timeout-negative option=-W value=[-1] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: out of range [0.1..60] (got -1)\\ncase=interval-negative option=-i value=[-1] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: out of range [0.1..60] (got -1)\\n\"}; Seventeen individual malformed/boundary cases have saved status 2; observer records 183 events, 0 marked resolver/socket offenders; arbitrary in-process resolver calls are not traced",
-              "definition_sha256": "71805ee7b6ce87202d9248221a865c561b7bc21c365bb63a213205cfe5338b21",
+              "assertion": "abc, 1x and an empty value are rejected for each of -c, -W, -w and -i: status 1 for -c and -w, 2 for -W and -i, a diagnostic and no output.",
+              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             }
@@ -34482,12 +34482,12 @@
           "id": "r2"
         },
         {
-          "behavior": "Out-of-range -c, -W, -i values are rejected with usage status.",
+          "behavior": "Out-of-range -c, -W, -i values (zero or negative counts, negative times) are rejected, with status 1 for -c and 2 for -W and -i.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Original obligation: Out-of-range -c, -W, -i values are rejected with usage status. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: invalid=17/17; observer=quiet. Independent raw observations: Saved result files {'ping.raw': \"case=c-abc option=-c value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: must be a decimal integer (got 'abc')\\ncase=c-trailing option=-c value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: must be a decimal integer (got '1x')\\ncase=c-empty option=-c value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: numeric value required\\ncase=W-abc option=-W value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: must be a number (got 'abc')\\ncase=W-trailing option=-W value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: must be a number (got '1x')\\ncase=W-empty option=-W value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: numeric value required\\ncase=w-abc option=-w value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: must be a number (got 'abc')\\ncase=w-trailing option=-w value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: must be a number (got '1x')\\ncase=w-empty option=-w value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: numeric value required\\ncase=i-abc option=-i value=[abc] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: must be a number (got 'abc')\\ncase=i-trailing option=-i value=[1x] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: must be a number (got '1x')\\ncase=i-empty option=-i value=[] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: numeric value required\\ncase=deadline-zero option=-w value=[0] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: out of range [0.001..86400] (got 0)\\ncase=deadline-over option=-w value=[86401] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -w DEADLINE: out of range [0.001..86400] (got 86401)\\ncase=count-zero option=-c value=[0] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -c COUNT: out of range [1..10000] (got 0)\\ncase=timeout-negative option=-W value=[-1] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -W TIMEOUT: out of range [0.1..60] (got -1)\\ncase=interval-negative option=-i value=[-1] status=2\\nstdout:\\nstderr:\\ninner.sh: line 12: ping: -i INTERVAL: out of range [0.1..60] (got -1)\\n\"}; Seventeen individual malformed/boundary cases have saved status 2; observer records 183 events, 0 marked resolver/socket offenders; arbitrary in-process resolver calls are not traced",
-              "definition_sha256": "71805ee7b6ce87202d9248221a865c561b7bc21c365bb63a213205cfe5338b21",
+              "assertion": "-c 0, -c -5, -W -1 and -i -1 are rejected: status 1 for -c, 2 for -W and -i.",
+              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             }
@@ -34501,13 +34501,13 @@
           "evidence": [
             {
               "assertion": "Original obligation: Rejected arguments do not resolve the host or open a socket (marked-interval observation).",
-              "definition_sha256": "71805ee7b6ce87202d9248221a865c561b7bc21c365bb63a213205cfe5338b21",
+              "definition_sha256": "d72dbf51d7701f903b195d2e9d8245b3c617c4ffef9c013ded9c646052f41eae",
               "group": "shell",
               "id": "migration-namespace-network-ping-invalid-options-r2"
             },
             {
-              "assertion": "Under a seccomp filter that kills any SOCK_RAW or AF_INET SOCK_DGRAM socket() call (control: a valid ping is killed, baseline -V runs), ten rejected argument forms (-c 0/abc/10001/empty, -W 0/61, -w 0/86401, -i 0.01/x) with an unresolvable host name exit status 2 without being killed.",
-              "definition_sha256": "7f26fea03ac20abdba8c1cca3c30af5496303f47286fd3b050f6dd9745260a84",
+              "assertion": "Under a seccomp filter that kills any SOCK_RAW or AF_INET SOCK_DGRAM socket() call (control: a valid ping is killed, baseline -V runs), seven rejected argument forms (-c 0/abc/empty, -w -1, -W -1, -i -1/x) with an unresolvable host name end with 1 (-c, -w) or 2 (-W, -i) without being killed.",
+              "definition_sha256": "d11b135263e2e6ba8949ab4bb19c09d25f9dd8620d2705759c6ef69f6b046fbb",
               "group": "shell",
               "id": "mig-w1-ping-no-socket"
             }
@@ -34536,7 +34536,7 @@
           "evidence": [
             {
               "assertion": "Sniffer on the client veth records UDP probes with TTL 1 then 2 to ports 33434, 33435 (one probe per hop with -Q 1) and TTL 1,1,1,2,2,2 with the default three probes.",
-              "definition_sha256": "ab224f0dc1743d117d0bcfed3ccf062acb7a1ed1cc581977d3044a1efd8750ed",
+              "definition_sha256": "5e45dc581e1ed5d28c25180e1ffb6a6ef947d56b4b71f1b4275db05a6b5ce42e",
               "group": "shell",
               "id": "mig-w1-ping-trace-ttl"
             }
@@ -34550,7 +34550,7 @@
           "evidence": [
             {
               "assertion": "Hop 1 is printed with the router's time-exceeded source 10.77.0.2 and an rtt; with the router's time-exceeded replies dropped hop 1 prints a '*' timeout and the trace continues to hop 2.",
-              "definition_sha256": "2b06cde529f751bacdc6f525b86272f76f05ae765bfa77b514728bceaf9cc6dc",
+              "definition_sha256": "325dbc7e0dff47466b4efa8d2bf0aae8e0cb405a54a9c2ce97cfe88d72564a5f",
               "group": "shell",
               "id": "mig-w1-ping-trace-hops"
             }
@@ -34564,7 +34564,7 @@
           "evidence": [
             {
               "assertion": "The destination's port-unreachable ends the trace at hop 2 (10.88.0.2) with status 0.",
-              "definition_sha256": "1110ff9189b5ecde7e8472e6437a70a1b545168543278b63514ea5337d0f418c",
+              "definition_sha256": "f6d252c76e6355eba2af34ee6b4ccd6ab1f23542d88df13bc05fe2525b4ae1c6",
               "group": "shell",
               "id": "mig-w1-ping-trace-reached"
             }
@@ -34578,7 +34578,7 @@
           "evidence": [
             {
               "assertion": "Toward a nonexistent host behind the router, probes continue through TTL 1,2,3 and the run ends at -m 3 with status 1.",
-              "definition_sha256": "30bda47f2df7118c661e5ce3605225c9deaadf31244c7cdc06885498659d8534",
+              "definition_sha256": "150bed4b657d5b395c7e5216eebca42b33409006ac81eb3942737d3858cbca87",
               "group": "shell",
               "id": "mig-w1-ping-trace-unreached"
             }
@@ -36071,7 +36071,7 @@
           "evidence": [
             {
               "assertion": "util-linux text NOFILE table on both sides",
-              "definition_sha256": "1854d69d222819f5fe5d433a8fa336efd1a2f799eb6d8c94e05e02f003cacbef",
+              "definition_sha256": "05ed494a0559c0a891b5911d62787e972f6335b5a6ec94158f60805884052ff3",
               "group": "legacy",
               "id": "legacy/prlimit/query-self-text"
             },
@@ -36123,7 +36123,7 @@
           "evidence": [
             {
               "assertion": "candidate JSON bytes vs independent ulimit-derived contract (not util-linux parity)",
-              "definition_sha256": "a95c83277bcee8a973af483b722661bb817cac61e6d0788589076eb19e881723",
+              "definition_sha256": "ac7a8b84225582ee4e36caab9d3822d3693e587a6777f01a6790e0ca9f917b92",
               "group": "legacy",
               "id": "legacy/prlimit/query-self-json-contract"
             },
@@ -36331,13 +36331,13 @@
           "evidence": [
             {
               "assertion": "synthetic record with ')' in comm and STAT flags (candidate-only contract)",
-              "definition_sha256": "9caeef8f975b9f41cc72034babb2ef378cb8d600a9931b74f49c52931500163e",
+              "definition_sha256": "4e2cfa02771acf84bb4979cec277ee3d5e738dec033a3244eb50733b19fe11dc",
               "group": "legacy",
               "id": "legacy/ps/proc-columns-and-stat-flags"
             },
             {
               "assertion": "synthetic -f layout and [comm] fallback",
-              "definition_sha256": "02353d07ff513ebe5a922784d5ffd63ac4bf846235caab8b1c8cead2a4246d9a",
+              "definition_sha256": "19906b0e80587752b463dcb61991a915c44175b273356378189d73dc69469c12",
               "group": "legacy",
               "id": "legacy/ps/full-format-pid-list-and-empty-cmdline"
             },
@@ -41749,7 +41749,7 @@
     },
     {
       "coverage": "full",
-      "current_reason": "All five original session-navigation requirements now have paired observations. The new selected-directory listing exercises native BASHSSH1 framing and a tree-backed OpenSSH control together; all earlier evidence and quoted-path failures remain.",
+      "current_reason": "All five requirements have observations. The framed protocol without encryption is gone from sftp; the same steps are compared with those of OpenSSH over ssh. Those two cases were compared with OpenSSH outside the VM; a run in the VM is still to come.",
       "migration": "replacement",
       "notes": "Keep all accepted companion evidence and the original purpose, reason and requirements. Local fixture transport is not SSH authentication or encryption; reached mismatches remain FAIL. Signature mathematics was not recomputed in this data-only review. Primary review 221 independently binds saved paired VM sources and records, applies literal requirements, and preserves all recorded statuses and evidence objects. r3: The tree-backed cd/ls passes in --openssh mode via a local SSH-shaped command adapter; the quoted case fails before the intended listing. This original scenario specifically requires the candidate's BASHSSH1 framing peer plus a tree-backed independent OpenSSH SFTP mock. The proposed tree-backed case does not exercise BASHSSH1, so do not combine it automatically with a separate canned native-framing observation. The paired remaining-navigation fixture closes the earlier r3 framing/control gap for escaped paths. Quoted cd still fails before the selected-directory listing. Protected VM identity, pinned sources, candidates and artifacts, exact raw frame decoding, independent controls and clean teardown were reviewed. The prepared-image digest is in run provenance; the manifest digest is plan-recorded and was separately checked by primary. No SSH authentication, encryption or path confinement is claimed. Binary upload/download coverage is unchanged.",
       "original": {
@@ -41790,16 +41790,16 @@
               "id": "migration-transfer-sftp-navigation-r4"
             },
             {
-              "assertion": "Both frozen builds complete the escaped relative cd through the native BASHSSH1 peer, establish the selected cwd and list its unique file. Complete request and response frames agree with the independent tree-backed OpenSSH control.",
-              "definition_sha256": "9764c43260d5639e79089ff51345dbe6297368ae2a9348f0812fd800332113f2",
+              "assertion": "cd space\\ dir over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-farm600-sftp-remaining-reviewed-navigation-escaped, whose protocol is gone.",
+              "definition_sha256": "639589e81eeee3115a67dc97c00879de93d43e26a7de5f474f466b6c33a593f4",
               "group": "shell",
-              "id": "migration-farm600-sftp-remaining-reviewed-navigation-escaped"
+              "id": "sftp-ssh-navigation-escaped"
             },
             {
-              "assertion": "Both frozen builds send a malformed quoted cd command to the controlled BASHSSH1 peer, receive status 127 and retain the initial cwd. This reached path-parsing failure remains FAIL despite candidate builtin status zero; the intended selected-directory listing is not reached.",
-              "definition_sha256": "8f84c9aea11c461e218f7bd981239b206e7b0b3404659b53d3de5c5cac3396a3",
+              "assertion": "cd \"space dir\" over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-farm600-sftp-remaining-reviewed-navigation-quoted, whose protocol is gone.",
+              "definition_sha256": "c83e5061e7c024f483f5579be125688af90b819cf159e664422b5b45d98666e8",
               "group": "shell",
-              "id": "migration-farm600-sftp-remaining-reviewed-navigation-quoted"
+              "id": "sftp-ssh-navigation-quoted"
             }
           ],
           "gap": "",
@@ -41822,10 +41822,10 @@
               "id": "migration-transfer-sftp-navigation-r4"
             },
             {
-              "assertion": "Both frozen builds list selected-needle after cd to the directory containing a space. The complete native BASHSSH1 pwd, cd and ls frames bind the selected cwd and exact listing to independently successful tree-backed OpenSSH controls, distinct root and decoy files, and complete untruncated captures.",
-              "definition_sha256": "9764c43260d5639e79089ff51345dbe6297368ae2a9348f0812fd800332113f2",
+              "assertion": "cd space\\ dir over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-farm600-sftp-remaining-reviewed-navigation-escaped, whose protocol is gone.",
+              "definition_sha256": "639589e81eeee3115a67dc97c00879de93d43e26a7de5f474f466b6c33a593f4",
               "group": "shell",
-              "id": "migration-farm600-sftp-remaining-reviewed-navigation-escaped"
+              "id": "sftp-ssh-navigation-escaped"
             }
           ],
           "gap": "",
@@ -41858,14 +41858,14 @@
           "id": "r4"
         },
         {
-          "behavior": "Native BASHSSH1 framing: each verb is sent as one framed command including the quoted cwd prefix.",
+          "behavior": "Every step of a session is done in the folder that cd has set. (Before: as one framed command of the BASHSSH1 protocol, which is gone.)",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "Original obligation: Native BASHSSH1 framing: each verb is sent as one framed command including the quoted cwd prefix. Both builds recorded three ordered commands, exact cmd-len headers, empty stdin, and zero trailing bytes; candidate stdout contains the expected pwd and listing.",
-              "definition_sha256": "5027afb5172469d1748cd9e36939dad9c5c18dc974ce1aa3deba036a25dbde36",
-              "group": "network",
-              "id": "migration-transfer-sftp-native-frames-r4"
+              "assertion": "cd \"space dir\" over ssh: pwd names the folder and ls shows its entry only. Takes the place of migration-transfer-sftp-native-frames-r4, whose protocol is gone.",
+              "definition_sha256": "c83e5061e7c024f483f5579be125688af90b819cf159e664422b5b45d98666e8",
+              "group": "shell",
+              "id": "sftp-ssh-navigation-quoted"
             }
           ],
           "gap": "",
@@ -42614,7 +42614,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: Multipart sock_diag replies spanning several recv() buffers are fully rendered. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: multipart=ok. Independent raw observations: 720 named owned sockets each occur once in candidate output; independent native dump contains 4 datagrams",
-              "definition_sha256": "9daf0abd2d527b36992f90e4785b3b19c39ae042dffb2bb1ccfdb336f9f7b45a",
+              "definition_sha256": "8bfe7aa09ee451fa1beaaad72fe12bf218d3dc6c147c1f75d2ada71eae4fa315",
               "group": "shell",
               "id": "migration-namespace-network-ss-multipart-unix-r1"
             },
@@ -42634,13 +42634,13 @@
           "evidence": [
             {
               "assertion": "Original obligation: NLMSG_ERROR/ACK, EINTR and unmatched sequence numbers are handled without misrendering. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-error=verified. Independent raw observations: Saved result files {'fault-control-error.out': 'control=ok\\n', 'fault-control-error.err': '', 'fault-ss-error.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:52735        0.0.0.0:*\\n', 'fault-ss-error.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518461561, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:36', 'messages': [{'length': 36, 'type': 2, 'flags': 2, 'seq': 3518461561, 'pid': 0, 'error': -22}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518461562, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:52735        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "84c05b1a4314208df55d89c0635d1b9e3c6e10cabfe92e28fc82c5af1dedb757",
+              "definition_sha256": "726b24642784b5c0c0f5738a2afb67f48f3fdb512ece3277970c256ae79fdcd4",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-error-r1"
             },
             {
               "assertion": "Original obligation: NLMSG_ERROR/ACK, EINTR and unmatched sequence numbers are handled without misrendering. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-retry=verified. Independent raw observations: Saved result files {'fault-control-retry.out': 'control=ok\\n', 'fault-control-retry.err': '', 'fault-ss-retry.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      2       5        127.0.0.1:40001        0.0.0.0:*\\n', 'fault-ss-retry.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518442105, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40002, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:36', 'messages': [{'length': 36, 'type': 2, 'flags': 2, 'seq': 3518442104, 'pid': 0, 'error': 0}]}, {'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518442104, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518442104, 'pid': 0}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518442105, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      2       5        127.0.0.1:40001        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "3d443435830639cdc6bb18c7ed3dbda6e47b589fd115116ad29a1730e680e243",
+              "definition_sha256": "7cd1febe2ec28f631c14bebddef3acb2ea8d4cc285cc659b09126d3976e2740c",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-retry-r1"
             }
@@ -42654,7 +42654,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: Malformed or truncated messages are rejected without partial rows. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-malformed=verified. Independent raw observations: Saved result files {'fault-control-malformed.out': 'control=ok\\n', 'fault-control-malformed.err': '', 'fault-ss-malformed.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:56429        0.0.0.0:*\\n', 'fault-ss-malformed.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518454905, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:8', 'messages': [{'malformed': 'short-header', 'remaining': 8}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518454906, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:56429        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "0fbb5108daf57bf922c057546c5bb764685d8d8651d6fb4210aff6cba67dbb63",
+              "definition_sha256": "74866270656c2977083a5ed64006041aca344ea5701daa5b12305b50d33ff35f",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-malformed-r1"
             }
@@ -42668,7 +42668,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: An interrupted dump (NLM_F_DUMP_INTR) is retried or reported. Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'fault-control-interrupt.out': 'control=ok\\n', 'fault-control-interrupt.err': '', 'fault-ss-interrupt.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:47273        0.0.0.0:*\\n', 'fault-ss-interrupt.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518457977, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 18, 'seq': 3518457977, 'pid': 0}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518457978, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:47273        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "fdf7d9d58431737b8c3fed7a8aad255f0eee6b047fd92701ca07aeec7007cb73",
+              "definition_sha256": "7473e01e898735218da7a721b2da27833631378f0080eb36c82ccd44f19c91dd",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-interrupt-r1"
             }
@@ -42682,19 +42682,19 @@
           "evidence": [
             {
               "assertion": "Original obligation: After an invalid family dump, the fallback renders atomically (no duplicated partial netlink rows). Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-error=verified. Independent raw observations: Saved result files {'fault-control-error.out': 'control=ok\\n', 'fault-control-error.err': '', 'fault-ss-error.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:52735        0.0.0.0:*\\n', 'fault-ss-error.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518461561, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:36', 'messages': [{'length': 36, 'type': 2, 'flags': 2, 'seq': 3518461561, 'pid': 0, 'error': -22}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518461562, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:52735        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "84c05b1a4314208df55d89c0635d1b9e3c6e10cabfe92e28fc82c5af1dedb757",
+              "definition_sha256": "726b24642784b5c0c0f5738a2afb67f48f3fdb512ece3277970c256ae79fdcd4",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-error-r1"
             },
             {
               "assertion": "Original obligation: After an invalid family dump, the fallback renders atomically (no duplicated partial netlink rows). Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'fault-control-interrupt.out': 'control=ok\\n', 'fault-control-interrupt.err': '', 'fault-ss-interrupt.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:47273        0.0.0.0:*\\n', 'fault-ss-interrupt.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518457977, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 18, 'seq': 3518457977, 'pid': 0}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518457978, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:47273        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "fdf7d9d58431737b8c3fed7a8aad255f0eee6b047fd92701ca07aeec7007cb73",
+              "definition_sha256": "7473e01e898735218da7a721b2da27833631378f0080eb36c82ccd44f19c91dd",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-interrupt-r1"
             },
             {
               "assertion": "Original obligation: After an invalid family dump, the fallback renders atomically (no duplicated partial netlink rows). Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-malformed=verified. Independent raw observations: Saved result files {'fault-control-malformed.out': 'control=ok\\n', 'fault-control-malformed.err': '', 'fault-ss-malformed.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:56429        0.0.0.0:*\\n', 'fault-ss-malformed.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518454905, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:8', 'messages': [{'malformed': 'short-header', 'remaining': 8}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518454906, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:56429        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "0fbb5108daf57bf922c057546c5bb764685d8d8651d6fb4210aff6cba67dbb63",
+              "definition_sha256": "74866270656c2977083a5ed64006041aca344ea5701daa5b12305b50d33ff35f",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-malformed-r1"
             }
@@ -42819,12 +42819,12 @@
       },
       "requirements": [
         {
-          "behavior": "Default selection with no family flag shows TCP sockets (documented default).",
+          "behavior": "Without a family flag the connected sockets of every kind are shown, as iproute2 does.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "ss with no flag lists exactly the fixture's TCP rows (tcp and tcp6) and no UDP/unix rows.",
-              "definition_sha256": "140b27ea8081a17abcc226c7d5c5bbbed2c33e37eba24a6c7cd3d22573ef9703",
+              "assertion": "ss with no flag lists the fixture's connected TCP, UDP and unix sockets, and none without a peer.",
+              "definition_sha256": "a1603f08dcae78c1fa529efe1ca742db5d49e92d3a11d7bb87111c97cd7c70b5",
               "group": "shell",
               "id": "mig-w1-sock-ss-default"
             }
@@ -42838,7 +42838,7 @@
           "evidence": [
             {
               "assertion": "ss -t/-u/-x/-tu/-tx/-ux/-tux each select exactly the corresponding families' rows against the fixture's sockets.",
-              "definition_sha256": "227fc1f8588ac2f1d61a6bae7ddbad7767947e1ea1ff38231ee7bfe3e79c4606",
+              "definition_sha256": "352a4b315297a324ad5982787b9e6b23a83627c2ee72b4a8a66e2a82cdb0638a",
               "group": "shell",
               "id": "mig-w1-sock-ss-families"
             }
@@ -42851,8 +42851,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "ss -tl/-ul/-xl show only listening or unconnected-bound sockets; -ta/-ua/-xa show all states, row sets equal to the fixture model.",
-              "definition_sha256": "955e2c73fe9683d275eeb5c62d8c8854d280bd9c4a304b04f7a0e88f6f6f4647",
+              "assertion": "ss -tl/-ul/-xl show only listening or unconnected-bound sockets, the unconnected unix datagram socket among them; -ta/-ua/-xa show all states, row sets equal to the fixture model.",
+              "definition_sha256": "fe48287eb15841a8cd19d3a073d24b10d725612c10ccff08c4bfc2010fd50923",
               "group": "shell",
               "id": "mig-w1-sock-ss-listen-all"
             }
@@ -42866,7 +42866,7 @@
           "evidence": [
             {
               "assertion": "IPv4 endpoints print as 127.0.0.1:PORT, but IPv6 endpoints print as ::1:PORT and peer :::* instead of [::1]:PORT and [::]:* (reached FAIL).",
-              "definition_sha256": "bc873e9c6e9fc673d2782285e29fd0f7d383a981d7fa1b1a29e0cb97ba2c09b7",
+              "definition_sha256": "f99fcd5c9e12e98729816b2f2fc5acff9417645ece7fda603721ba72fbd01d3f",
               "group": "shell",
               "id": "mig-w1-sock-ss-numeric"
             }
@@ -42880,7 +42880,7 @@
           "evidence": [
             {
               "assertion": "ss -tuxa row sets (netid, state, queues, endpoints; unix netid/state/path) equal iproute2 ss -tuxan in the same namespace.",
-              "definition_sha256": "da1a605b7d3e4fe53a7a0d5775d1810995ffc1715b8621f8be24af3e940622b8",
+              "definition_sha256": "1c8192cc4b512c3458b5fabbd49db1f5060f54d487f51a9cfe0ee822d0d80b9e",
               "group": "shell",
               "id": "mig-w1-sock-ss-vs-iproute2"
             }
@@ -42909,13 +42909,13 @@
           "evidence": [
             {
               "assertion": "Original obligation: when sock_diag is unavailable TCP/UDP/Unix rows are read from /proc/net tables (IPv4 and unix controlled records).",
-              "definition_sha256": "7e3d3364785a342c73b1e4ae49be525ff6d1b723c8d07172620a9022408f6d0c",
+              "definition_sha256": "9b55801b0a3e3ae7c11e5535ce2ed7b4e4bfe461304d262ec28107f0189839cc",
               "group": "shell",
               "id": "migration-namespace-network-ss-proc-fallback-r2"
             },
             {
               "assertion": "With socket(AF_NETLINK, NETLINK_SOCK_DIAG) denied by seccomp, ss -tuxa exits 0 and lists IPv4 and IPv6 TCP/UDP rows (identity and state) equal to the fixture sockets plus unix rows from /proc/net/unix; netstat likewise lists the IPv6 listener.",
-              "definition_sha256": "34366a00e58df87afa675a73da5fb0c23c9a5b127770655a231ffdd2ad45870f",
+              "definition_sha256": "d96211fa22ddf298b9a790f5bc7f8eb716479759b68a3c9dac8fe6038b1e7393",
               "group": "shell",
               "id": "mig-w1-sock-fallback"
             }
@@ -42929,37 +42929,37 @@
           "evidence": [
             {
               "assertion": "Header-only and zero-byte /proc/net/{tcp,tcp6,udp,udp6,unix} served from memfds through SECCOMP ADDFD: ss -tuxa exits 0 with a silent stderr and prints the header alone (iproute2 agrees); no real namespace socket leaks in.",
-              "definition_sha256": "40f97a28fbc328d0e4767dbde1d16a749409343566e73adf9325bbdaa5082169",
+              "definition_sha256": "a2f9fc4b1ebc8c6e6c4e613556d205231e507f51412c6d1452cc2746855ff827",
               "group": "shell",
               "id": "mig-w1-procmock-empty"
             },
             {
               "assertion": "Five-state IPv4 TCP, IPv4 UDP, IPv6 and six unix synthetic rows: identity, state, Recv-Q/Send-Q and IPv4 endpoints equal an independently encoded expectation; IPv6 endpoints print as ::1:5000 and :::22 instead of [::1]:5000 and [::]:22 (reached FAIL).",
-              "definition_sha256": "be423cd0a3c5bb4d3bc0e73f4c10d70f91f10ef9ff74ec7a6621926964e0141a",
+              "definition_sha256": "3d3fae3d27d8ad6cb2cf76fce9c28d474c23be4bc13a50633b1862ffa0050c71",
               "group": "shell",
               "id": "mig-w1-procmock-populated"
             },
             {
-              "assertion": "ss -tuxl on the synthetic tables keeps only LISTEN TCP, bound-only UDP and listening unix rows, equal to iproute2 ss -tuxl on the same text.",
-              "definition_sha256": "e42dabcbfee7cc63568c25d3242e0b613834009c418e667fbf3435c538a9f665",
+              "assertion": "ss -tuxl on the synthetic tables keeps LISTEN TCP, bound-only UDP and listening or unconnected unix rows; equal to iproute2 ss -tuxl on the same text but for the bound datagram socket, which iproute2 takes for connected.",
+              "definition_sha256": "67e87d4a5eec38aaeb9972c6a095269be6f9dec5863cfcf0f8c8b6a912de37f1",
               "group": "shell",
               "id": "mig-w1-procmock-listening"
             },
             {
               "assertion": "One populated table among header-only ones yields exactly that table's rows.",
-              "definition_sha256": "2c333542b0d9eb4add315f3594125e5f4c5529f5dd7c95f7f9c801a00bf913a9",
+              "definition_sha256": "82b9f0345e8b7ad1ce9c02d592a4bf7f2ed40de481a8a76d36916ac616647d7a",
               "group": "shell",
               "id": "mig-w1-procmock-one-table"
             },
             {
               "assertion": "Unix St=2 renders SYN-SENT like iproute2, but St=4 (disconnecting) renders CLOSE-WAIT where iproute2 ss prints CLOSING (reached FAIL).",
-              "definition_sha256": "0bf71430b2c111e38aea0be2fc139a31072284e8930b478f20134fa322d39fcd",
+              "definition_sha256": "cdfd643629552dd4575f5a834fe640c02ee28bb63e501a87d298542dfe55a38c",
               "group": "shell",
               "id": "mig-w1-procmock-unix-states"
             },
             {
               "assertion": "IPv4 rows and IPv6 identity/state/queues equal iproute2 ss -tuan with PROC_ROOT on the same text; IPv6 endpoint text differs by the missing brackets (reached FAIL).",
-              "definition_sha256": "f7d539ed01944732f2827171834d56a06d092d20b06765bde3881b4295d90db9",
+              "definition_sha256": "9d4a6c35c051584eb4e3715bef24bdef528c79901e1dad5ff5dedc4ec08566cf",
               "group": "shell",
               "id": "mig-w1-procmock-vs-iproute2"
             }
@@ -42973,7 +42973,7 @@
           "evidence": [
             {
               "assertion": "Original obligation: Queue fields not present in proc tables are shown per documented limitation (unix rows report 0 queues). Recorded statuses static=PASS, dynamic=PASS. Static candidate result: fallback=ok. Independent raw observations: Candidate output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:60549        0.0.0.0:*\\nudp    UNCONN      0       0        127.0.0.1:58825        0.0.0.0:*\\nu_str  ESTAB       0       0        /tmp/parity-case/socket-fallback/server *\\nu_str  LISTEN      0       0        /tmp/parity-case/socket-fallback/server *\\nu_str  ESTAB       0       0        /tmp/parity-case/socket-fallback/client *\\nu_dgr  ESTAB       0       0        *                      *\\n'; decoded raw Unix diagnostic inode/state/queue records {'accepted': {'length': 104, 'type': 20, 'flags': 2, 'seq': 4367889, 'pid': 199, 'family': 1, 'socket_type': 1, 'state': 1, 'inode': 7276, 'attributes': [{'type': 0, 'hex': '2f746d702f7061726974792d636173652f736f636b65742d66616c6c6261636b2f73657276657200'}, {'type': 2, 'hex': '6b1c0000'}, {'type': 4, 'hex': '1400000000000000', 'queues': [20, 0]}, {'type': 6, 'hex': '00'}]}, 'client': {'length': 104, 'type': 20, 'flags': 2, 'seq': 4367889, 'pid': 199, 'family': 1, 'socket_type': 1, 'state': 1, 'inode': 7275, 'attributes': [{'type': 0, 'hex': '2f746d702f7061726974792d636173652f736f636b65742d66616c6c6261636b2f636c69656e7400'}, {'type': 2, 'hex': '6c1c0000'}, {'type': 4, 'hex': '0000000000030000', 'queues': [0, 768]}, {'type': 6, 'hex': '00'}]}, 'listener': {'length': 96, 'type': 20, 'flags': 2, 'seq': 4367889, 'pid': 199, 'family': 1, 'socket_type': 1, 'state': 10, 'inode': 7274, 'attributes': [{'type': 0, 'hex': '2f746d702f7061726974792d636173652f736f636b65742d66616c6c6261636b2f73657276657200'}, {'type': 4, 'hex': '0000000004000000', 'queues': [0, 4]}, {'type': 6, 'hex': '00'}]}}",
-              "definition_sha256": "7e3d3364785a342c73b1e4ae49be525ff6d1b723c8d07172620a9022408f6d0c",
+              "definition_sha256": "9b55801b0a3e3ae7c11e5535ce2ed7b4e4bfe461304d262ec28107f0189839cc",
               "group": "shell",
               "id": "migration-namespace-network-ss-proc-fallback-r2"
             }
@@ -42987,19 +42987,19 @@
           "evidence": [
             {
               "assertion": "Original obligation: No partial netlink rows precede fallback rows. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-error=verified. Independent raw observations: Saved result files {'fault-control-error.out': 'control=ok\\n', 'fault-control-error.err': '', 'fault-ss-error.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:52735        0.0.0.0:*\\n', 'fault-ss-error.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518461561, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:36', 'messages': [{'length': 36, 'type': 2, 'flags': 2, 'seq': 3518461561, 'pid': 0, 'error': -22}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518461562, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:52735        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "84c05b1a4314208df55d89c0635d1b9e3c6e10cabfe92e28fc82c5af1dedb757",
+              "definition_sha256": "726b24642784b5c0c0f5738a2afb67f48f3fdb512ece3277970c256ae79fdcd4",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-error-r1"
             },
             {
               "assertion": "Original obligation: No partial netlink rows precede fallback rows. Recorded statuses static=FAIL, dynamic=FAIL. Static candidate result: . Independent raw observations: Saved result files {'fault-control-interrupt.out': 'control=ok\\n', 'fault-control-interrupt.err': '', 'fault-ss-interrupt.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:47273        0.0.0.0:*\\n', 'fault-ss-interrupt.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518457977, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 18, 'seq': 3518457977, 'pid': 0}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518457978, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:47273        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "fdf7d9d58431737b8c3fed7a8aad255f0eee6b047fd92701ca07aeec7007cb73",
+              "definition_sha256": "7473e01e898735218da7a721b2da27833631378f0080eb36c82ccd44f19c91dd",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-interrupt-r1"
             },
             {
               "assertion": "Original obligation: No partial netlink rows precede fallback rows. Recorded statuses static=PASS, dynamic=PASS. Static candidate result: ss-malformed=verified. Independent raw observations: Saved result files {'fault-control-malformed.out': 'control=ok\\n', 'fault-control-malformed.err': '', 'fault-ss-malformed.out': 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:56429        0.0.0.0:*\\n', 'fault-ss-malformed.err': ''}; Injected netlink headers [{'reply': 'value:88', 'messages': [{'length': 88, 'type': 20, 'flags': 2, 'seq': 3518454905, 'pid': 0, 'family': 2, 'state': 10, 'source_port': 40001, 'receive_queue': 2, 'send_queue': 5}]}, {'reply': 'value:8', 'messages': [{'malformed': 'short-header', 'remaining': 8}]}, {'reply': 'value:20', 'messages': [{'length': 20, 'type': 3, 'flags': 2, 'seq': 3518454906, 'pid': 0}]}]; candidate status 0, output 'Netid  State       Recv-Q  Send-Q   Local Address:Port     Peer Address:Port\\ntcp    LISTEN      0       0        127.0.0.1:56429        0.0.0.0:*\\n' stderr ''",
-              "definition_sha256": "0fbb5108daf57bf922c057546c5bb764685d8d8651d6fb4210aff6cba67dbb63",
+              "definition_sha256": "74866270656c2977083a5ed64006041aca344ea5701daa5b12305b50d33ff35f",
               "group": "shell",
               "id": "migration-namespace-network-ss-netlink-malformed-r1"
             }
@@ -43028,7 +43028,7 @@
           "evidence": [
             {
               "assertion": "ss -p annotates listener, accepted and client ends and a child's listener with the correct comm, pid and fd (parent vs child distinguished), ss -xp the unix listener, and equals iproute2's annotation for the same listener.",
-              "definition_sha256": "a9d3e660d5eab4e33982ec2d83f5403a64168a8c966d494a27017e76bd379c85",
+              "definition_sha256": "995dc9b8c3b9242a30cfaf2cf2f1051f3a90eaeadcc32b14dd67650982831147",
               "group": "shell",
               "id": "mig-w1-sock-annot-ss"
             }
@@ -43041,8 +43041,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "With CAP_SYS_PTRACE removed from the scanner, non-dumpable owners' /proc/PID/fd are unreadable: ss -tp and netstat -tp exit 0, every row is still listed, unreadable rows carry no annotation; control with capabilities shows annotation.",
-              "definition_sha256": "bf8abd077895e8b7b92c94416969e5511ee6cc24fcf550b26042bcc56cdd2c34",
+              "assertion": "With CAP_SYS_PTRACE removed from the scanner, non-dumpable owners' /proc/PID/fd are unreadable: ss -tap and netstat -tap exit 0, every row is still listed, unreadable rows name no owner; control with capabilities shows it.",
+              "definition_sha256": "e29649160247b70b281885963cacec0e530b97ddcaae9dae1b0a99fe1a13c4f9",
               "group": "shell",
               "id": "mig-w1-sock-annot-denied"
             }
@@ -43056,7 +43056,7 @@
           "evidence": [
             {
               "assertion": "25 ss -tp runs while a neighbour opens and closes 40 sockets in a loop all exit 0 and keep the stable owner annotated; netstat -tp under churn exits 0 (one bounded churn schedule).",
-              "definition_sha256": "0555f62eb066e3ce62362ff1d21f1757c2e82b7bfc0a85a639029be34b26fad2",
+              "definition_sha256": "a18bba114b62e02d2feadca09e4f8ac39d05edb80436201231530aeaa38682c0",
               "group": "shell",
               "id": "mig-w1-sock-annot-vanish"
             }
@@ -43268,12 +43268,12 @@
       },
       "requirements": [
         {
-          "behavior": "Native (project-specific BASHSSH1, plaintext) connect + exec: stdin from -i file delivered, remote stdout/stderr separated",
+          "behavior": "ssh connect --native (project-specific BASHSSH1, plaintext) and exec: stdin from -i file delivered, remote stdout/stderr separated",
           "coverage": "covered",
           "evidence": [
             {
               "assertion": "project-specific contract evidence (currently labelled parity): peer recorded cmd \"report\", header lines, stdin \"input line\\n\", no trailing bytes; stdout \"remote out\\n\", stderr \"remote err\\n\" exact, status 0; the reference is an independent Bash /dev/tcp client of the same framing, not an upstream SSH implementation",
-              "definition_sha256": "5a41f574862295be727e366d258be62d11a28612bf3653102d5f900c349c0979",
+              "definition_sha256": "d66f5f097f70472526ebcb2861cd14b55d869323bba82346baafbaf13c8ec525",
               "group": "network",
               "id": "ssh-native-exec"
             }
@@ -43282,12 +43282,12 @@
           "id": "r1"
         },
         {
-          "behavior": "Remote exit status forwarded (native)",
+          "behavior": "Remote exit status forwarded (--native)",
           "coverage": "covered",
           "evidence": [
             {
               "assertion": "project-specific contract evidence: rc=3 bound through -V RC with empty out/err; reference is the independent Bash BASHSSH1 client",
-              "definition_sha256": "bbc862886c7b8c502ff2966b9b0bf43764ff744d2f1bd1ec6a44963aa81ee85f",
+              "definition_sha256": "b5ea0351c6e54f604ac9055a61361555cf449fb1fe86eaf95500f429f1a6b13b",
               "group": "network",
               "id": "ssh-native-exec-status"
             }
@@ -43853,12 +43853,12 @@
           "id": "r1"
         },
         {
-          "behavior": "Native `sshd keygen -f PATH` writes the documented placeholder key and .pub with mode 0600",
+          "behavior": "`sshd keygen -f PATH` writes a real host key with mode 0600 and PATH.pub beside it",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "placeholder key mode 0600 and .pub present",
-              "definition_sha256": "ece1d7beb991d698beb724334422a6d96ac63489e11fd6aea35198204dbd1e4d",
+              "assertion": "key mode 0600 and .pub present",
+              "definition_sha256": "73ccc42da564c530cfa09bcb2e739e8580fd4e23133ecfcfb97b688cce68c9bd",
               "group": "shell",
               "id": "migration-sshd-keygen-native"
             },
@@ -43922,13 +43922,13 @@
       },
       "requirements": [
         {
-          "behavior": "Native BASHSSH1 request framing (cmd-len, stdin-len, blank line, payload) is accepted and the BASHSSH1-RESP header carries rc, stdout-len, stderr-len",
+          "behavior": "The BASHSSH1 protocol, which ran commands without a login, is gone: a frame of it gets the greeting of ssh and the end of the connection, and its command does not run.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "BASHSSH1 frame accepted and BASHSSH1-RESP header exact",
-              "definition_sha256": "6ccde27ee50be6dcdd83dca408a4d9037d36d2d31c5d97c2f2dd1b06264c2d94",
-              "group": "network",
+              "assertion": "a BASHSSH1 frame: greeting of ssh, no answer, the command did not run, no session record is left",
+              "definition_sha256": "f95afb1efd96b512472c2bbab136e560b034bcd2c74a14f5b1a4d88b45f2fa70",
+              "group": "shell",
               "id": "migration-sshd-native-once-frame"
             }
           ],
@@ -43940,10 +43940,10 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "stdin reaches the command; stdout/stderr separate",
-              "definition_sha256": "6ccde27ee50be6dcdd83dca408a4d9037d36d2d31c5d97c2f2dd1b06264c2d94",
-              "group": "network",
-              "id": "migration-sshd-native-once-frame"
+              "assertion": "<alpha> and <beta> come back on standard output and remote-err on standard error, over ssh with a login by key",
+              "definition_sha256": "a986bb236611aa39c14f5d85f4f3c42cd3f60a79832afd7f584594f75f908332",
+              "group": "shell",
+              "id": "migration-sshd-encrypted-exec"
             }
           ],
           "gap": "",
@@ -43954,10 +43954,10 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "remote status 3",
-              "definition_sha256": "6ccde27ee50be6dcdd83dca408a4d9037d36d2d31c5d97c2f2dd1b06264c2d94",
-              "group": "network",
-              "id": "migration-sshd-native-once-frame"
+              "assertion": "remote status 7 is the status of the client",
+              "definition_sha256": "a986bb236611aa39c14f5d85f4f3c42cd3f60a79832afd7f584594f75f908332",
+              "group": "shell",
+              "id": "migration-sshd-encrypted-exec"
             }
           ],
           "gap": "",
@@ -43968,22 +43968,22 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "--once exits 0 after one connection",
-              "definition_sha256": "6ccde27ee50be6dcdd83dca408a4d9037d36d2d31c5d97c2f2dd1b06264c2d94",
-              "group": "network",
-              "id": "migration-sshd-native-once-frame"
+              "assertion": "--once: the server ends with 0 after the one connection",
+              "definition_sha256": "a986bb236611aa39c14f5d85f4f3c42cd3f60a79832afd7f584594f75f908332",
+              "group": "shell",
+              "id": "migration-sshd-encrypted-exec"
             }
           ],
           "gap": "",
           "id": "r4"
         },
         {
-          "behavior": "Session recording: a native session record is written under the runtime sessions directory",
+          "behavior": "Session recording: a session record is written under the runtime sessions directory",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "native session record listed while live, kind native",
-              "definition_sha256": "3f873e6ac6a776597bd7846d3566099ebf100a01da08e89c06b91cd6d08cadbf",
+              "assertion": "session record listed while live, kind encrypted",
+              "definition_sha256": "25fdded29851cb975734365fbb55232c6085d17868ce8a6d04a692bfca480569",
               "group": "shell",
               "id": "migration-sshd-session-lifecycle"
             }
@@ -44012,7 +44012,7 @@
           "evidence": [
             {
               "assertion": "status running with own pid, then not running after stop",
-              "definition_sha256": "3f873e6ac6a776597bd7846d3566099ebf100a01da08e89c06b91cd6d08cadbf",
+              "definition_sha256": "25fdded29851cb975734365fbb55232c6085d17868ce8a6d04a692bfca480569",
               "group": "shell",
               "id": "migration-sshd-session-lifecycle"
             }
@@ -44026,7 +44026,7 @@
           "evidence": [
             {
               "assertion": "live session listed; stale dead-pid record not listed and removed",
-              "definition_sha256": "3f873e6ac6a776597bd7846d3566099ebf100a01da08e89c06b91cd6d08cadbf",
+              "definition_sha256": "25fdded29851cb975734365fbb55232c6085d17868ce8a6d04a692bfca480569",
               "group": "shell",
               "id": "migration-sshd-session-lifecycle"
             },
@@ -44045,8 +44045,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "kick closes exactly the held session before its command could finish",
-              "definition_sha256": "3f873e6ac6a776597bd7846d3566099ebf100a01da08e89c06b91cd6d08cadbf",
+              "assertion": "kick closes exactly the held connection",
+              "definition_sha256": "25fdded29851cb975734365fbb55232c6085d17868ce8a6d04a692bfca480569",
               "group": "shell",
               "id": "migration-sshd-session-lifecycle"
             },
@@ -44066,7 +44066,7 @@
           "evidence": [
             {
               "assertion": "stop status 0, server exit 0, pidfile removed",
-              "definition_sha256": "3f873e6ac6a776597bd7846d3566099ebf100a01da08e89c06b91cd6d08cadbf",
+              "definition_sha256": "25fdded29851cb975734365fbb55232c6085d17868ce8a6d04a692bfca480569",
               "group": "shell",
               "id": "migration-sshd-session-lifecycle"
             },
@@ -44086,7 +44086,7 @@
           "evidence": [
             {
               "assertion": "reload signals, server stays running",
-              "definition_sha256": "3f873e6ac6a776597bd7846d3566099ebf100a01da08e89c06b91cd6d08cadbf",
+              "definition_sha256": "25fdded29851cb975734365fbb55232c6085d17868ce8a6d04a692bfca480569",
               "group": "shell",
               "id": "migration-sshd-session-lifecycle"
             },
@@ -44738,7 +44738,7 @@
           "evidence": [
             {
               "assertion": "each form reaches lookup of the expected target (root or nosuch) with status 1; -c marker file never created",
-              "definition_sha256": "5f3b56a7b854e504942d6362bab3b058adf7945302472b58e4f8efb42b3deb40",
+              "definition_sha256": "d075a19014f4e7e002e08b18cb6494b7005aa3948348aae32ed54566503c2a25",
               "group": "shell",
               "id": "migration-su-argument-usage-and-lookup"
             }
@@ -44752,7 +44752,7 @@
           "evidence": [
             {
               "assertion": "private database lacks root; bare su and every option-only form report no such user: root",
-              "definition_sha256": "5f3b56a7b854e504942d6362bab3b058adf7945302472b58e4f8efb42b3deb40",
+              "definition_sha256": "d075a19014f4e7e002e08b18cb6494b7005aa3948348aae32ed54566503c2a25",
               "group": "shell",
               "id": "migration-su-argument-usage-and-lookup"
             }
@@ -44761,12 +44761,12 @@
           "id": "r2"
         },
         {
-          "behavior": "Extra arguments, missing -c argument and unknown flags are usage errors (status 2).",
+          "behavior": "A missing -c argument and unknown flags end with status 1 and the words of util-linux; arguments after the user go to the shell.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "nosuch extra, -- nosuch extra, -c, --zq: status 2 with documented diagnostic class",
-              "definition_sha256": "5f3b56a7b854e504942d6362bab3b058adf7945302472b58e4f8efb42b3deb40",
+              "assertion": "-c without an argument and --zq: status 1 with the words of getopt_long and the Try line; 'nosuch extra' and '-- nosuch extra' reach the lookup of nosuch.",
+              "definition_sha256": "d075a19014f4e7e002e08b18cb6494b7005aa3948348aae32ed54566503c2a25",
               "group": "shell",
               "id": "migration-su-argument-usage-and-lookup"
             }
@@ -44775,12 +44775,12 @@
           "id": "r3"
         },
         {
-          "behavior": "Invalid user names are rejected before lookup.",
+          "behavior": "A user name of any form is only looked up; one that is not there ends with status 1 and the message of util-linux.",
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "'Bad Name', '', 1abc, -- -l, 33-byte name: invalid user status 2; 32-byte name reaches lookup; malformed-id row and missing database are status 1",
-              "definition_sha256": "5f3b56a7b854e504942d6362bab3b058adf7945302472b58e4f8efb42b3deb40",
+              "assertion": "'Bad Name', '', 1abc, -- -l, names of 32 and 33 bytes and a row with a malformed id: no such user, status 1; a missing database is status 1.",
+              "definition_sha256": "d075a19014f4e7e002e08b18cb6494b7005aa3948348aae32ed54566503c2a25",
               "group": "shell",
               "id": "migration-su-argument-usage-and-lookup"
             }
@@ -51817,13 +51817,13 @@
           "evidence": [
             {
               "assertion": "-p duration wording on synthetic /proc/uptime",
-              "definition_sha256": "343e66aeba496bd52ad477758992878dc00fbcef2a46b79176d43be5431058b0",
+              "definition_sha256": "3e3a095929fadae9f870b3f39935f55c7a12af7d38372e4ecd268e7c6d4b1823",
               "group": "legacy",
               "id": "legacy/uptime/pretty-unit-boundaries"
             },
             {
               "assertion": "-p day forms",
-              "definition_sha256": "12995d2c889edc1b676ee01c38325e7eefc8abb7f9dacd798ef26c7a981651f8",
+              "definition_sha256": "9763208e25753126fc50a93180e20560702190a7b7cbe4a209683e7505db9c6f",
               "group": "legacy",
               "id": "legacy/uptime/pretty-day-forms"
             },
@@ -53511,7 +53511,7 @@
           "evidence": [
             {
               "assertion": "Four utmp sessions on real ptys: rows with pts tty, utmp login time, JCPU/PCPU of about 2 s summed from /proc and the burner command as WHAT, against an independent model computed from the synthetic utmp and controlled /proc data.",
-              "definition_sha256": "ed0f3693860c7ad3ea45f235765fa3ea18692518b0cea648ffc2aea5532818b2",
+              "definition_sha256": "0d77dbd7331f4d7bcb59f9d89771e751cca63825f23713b03e6e918d80344ce5",
               "group": "shell",
               "id": "mig-w7-w-live-rows-model"
             }
@@ -53538,8 +53538,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "IDLE derived from tty atimes of 7 s, 90 s, 3700 s and 90000 s: seconds, colon and days classes against the model.",
-              "definition_sha256": "ed0f3693860c7ad3ea45f235765fa3ea18692518b0cea648ffc2aea5532818b2",
+              "assertion": "IDLE derived from tty atimes of 7 s, 90 s, 3700 s and 180000 s: seconds, colon and days classes against the model.",
+              "definition_sha256": "0d77dbd7331f4d7bcb59f9d89771e751cca63825f23713b03e6e918d80344ce5",
               "group": "shell",
               "id": "mig-w7-w-live-rows-model"
             }
@@ -53559,7 +53559,7 @@
             },
             {
               "assertion": "Rows compared with an independent model because procps w prints no rows for the synthetic utmp without -u and blank tty/idle fields with it.",
-              "definition_sha256": "ed0f3693860c7ad3ea45f235765fa3ea18692518b0cea648ffc2aea5532818b2",
+              "definition_sha256": "0d77dbd7331f4d7bcb59f9d89771e751cca63825f23713b03e6e918d80344ce5",
               "group": "shell",
               "id": "mig-w7-w-live-rows-model"
             }
@@ -53714,8 +53714,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "non-terminal -e exits after one failing child (custom contract)",
-              "definition_sha256": "1338956a66f5a7644cd4ddae9aaa24b0acff7665dad9246bac46bdff3af7cbcf",
+              "assertion": "off a terminal -e ends with 8 after one failing child, as procps documents",
+              "definition_sha256": "8996d155df32a5ad8f2e16f798922a5f6b17dd98ae4369e901d8ad8d7fc2a4d6",
               "group": "legacy",
               "id": "legacy/watch/watch-bounded-exec-failure"
             },
@@ -53754,8 +53754,8 @@
           "coverage": "covered",
           "evidence": [
             {
-              "assertion": "custom -C capture contains reverse-video bytes",
-              "definition_sha256": "6f42e2ef96e5b2277dd54e06ef9d57ef60da153c862397c526269136836dfa07",
+              "assertion": "off a terminal -d puts the changed digit in reverse video",
+              "definition_sha256": "1535423d3210ada2758ae686db4ab25f33a97c6d8eff1cd46e5e5fc045d55655",
               "group": "legacy",
               "id": "legacy/watch/watch-bounded-diff-capture"
             },
@@ -55281,5 +55281,145 @@
   "schema": 1,
   "takeover_parent_mapping_sha256": "34889b404ccbc44a7c68ed6eb6e611714543a9ba3ce784aa60da14c34290ce0c",
   "takeover_r11_parent_mapping_sha256": "47e878b7c8f8d2f932efb01e61e23bf5e7f5a2aca05018b2291c74b7ed936bcd",
-  "updated_reference_count": 99
+  "updated_reference_count": 99,
+  "changed_after_qualification": {
+    "note": "The cases below have changed since the qualification of 0.1.4, because the commands follow Debian's more closely now. Their sums and, where needed, their sentences were brought up to date after reading each change. What qualification_status says is not true of them until they have passed in the VM on both builds. A sentence that ends in (reached FAIL) tells of a run of 0.1.4.",
+    "cases": [
+      "devices-hwclock-adj-missing-r1",
+      "devices-hwclock-adj-valid-r1",
+      "devices-hwclock-adjust-last-zero-r1",
+      "devices-hwclock-adjust-negative-r1",
+      "devices-hwclock-adjust-noadjfile-r1",
+      "devices-hwclock-adjust-positive-r1",
+      "devices-hwclock-adjust-subsecond-r1",
+      "devices-hwclock-show-leap-local-r1",
+      "devices-hwclock-show-leap-utc-r1",
+      "devices-hwclock-show-ordinary-local-r1",
+      "devices-hwclock-show-ordinary-utc-r1",
+      "devices-hwclock-systohc-noadjfile-r1",
+      "legacy/batch/queue-artifact",
+      "legacy/lsblk/nodeps-list",
+      "legacy/nc/parser-missing-arguments",
+      "legacy/prlimit/query-self-json-contract",
+      "legacy/prlimit/query-self-text",
+      "legacy/ps/full-format-pid-list-and-empty-cmdline",
+      "legacy/ps/proc-columns-and-stat-flags",
+      "legacy/uptime/pretty-day-forms",
+      "legacy/uptime/pretty-unit-boundaries",
+      "legacy/watch/watch-bounded-diff-capture",
+      "legacy/watch/watch-bounded-exec-failure",
+      "mig-g1-pgrep-version-help",
+      "mig-w1-ip-addr-add-del",
+      "mig-w1-ip-addr-change-replace",
+      "mig-w1-ip-addr-flush-dev",
+      "mig-w1-ip-addr-flush-scope",
+      "mig-w1-ip-addr-flush-to",
+      "mig-w1-ip-addr-show-4",
+      "mig-w1-ip-addr-show-6",
+      "mig-w1-ip-addr-show-dev",
+      "mig-w1-ip-addr-show-scope",
+      "mig-w1-ip-addr-show-to",
+      "mig-w1-ip-batch-force",
+      "mig-w1-ip-batch-quoting",
+      "mig-w1-ip-batch-stdin",
+      "mig-w1-ip-batch-stop",
+      "mig-w1-ip-batch-tokenize",
+      "mig-w1-ip-link-add-dummy",
+      "mig-w1-ip-link-add-veth",
+      "mig-w1-ip-link-del",
+      "mig-w1-ip-link-mtu-address",
+      "mig-w1-ip-link-show-brief",
+      "mig-w1-ip-link-show-default",
+      "mig-w1-ip-link-show-json",
+      "mig-w1-ip-link-show-json-schema",
+      "mig-w1-ip-link-show-oneline",
+      "mig-w1-ip-link-updown",
+      "mig-w1-ip-neigh",
+      "mig-w1-ip-neigh-show-all",
+      "mig-w1-ip-neigh-show-dev",
+      "mig-w1-ip-neigh-show-strict",
+      "mig-w1-ip-route-add-del",
+      "mig-w1-ip-route-change",
+      "mig-w1-ip-route-flush",
+      "mig-w1-ip-route-show-default",
+      "mig-w1-ip-route-show-dev",
+      "mig-w1-ip-route-show-plain",
+      "mig-w1-ip-route-show-table",
+      "mig-w1-ip-rule",
+      "mig-w1-ip-rule-show-json",
+      "mig-w1-ip-rule-show-json-schema",
+      "mig-w1-ip-rule-show-text",
+      "mig-w1-ping-deadline",
+      "mig-w1-ping-no-socket",
+      "mig-w1-ping-trace-hops",
+      "mig-w1-ping-trace-reached",
+      "mig-w1-ping-trace-ttl",
+      "mig-w1-ping-trace-unreached",
+      "mig-w1-ping-v4-accounting",
+      "mig-w1-ping-v4-matching",
+      "mig-w1-ping-v4-request",
+      "mig-w1-ping-v6-accounting",
+      "mig-w1-ping-v6-matching",
+      "mig-w1-ping-v6-request",
+      "mig-w1-procmock-empty",
+      "mig-w1-procmock-listening",
+      "mig-w1-procmock-one-table",
+      "mig-w1-procmock-populated",
+      "mig-w1-procmock-unix-states",
+      "mig-w1-procmock-vs-iproute2",
+      "mig-w1-sock-annot-denied",
+      "mig-w1-sock-annot-ns",
+      "mig-w1-sock-annot-ss",
+      "mig-w1-sock-annot-vanish",
+      "mig-w1-sock-fallback",
+      "mig-w1-sock-ns-aliases",
+      "mig-w1-sock-ns-default",
+      "mig-w1-sock-ns-header",
+      "mig-w1-sock-ns-ipv6",
+      "mig-w1-sock-ns-reset",
+      "mig-w1-sock-ns-states",
+      "mig-w1-sock-ns-tcp",
+      "mig-w1-sock-ns-tcp-labels",
+      "mig-w1-sock-ns-udp",
+      "mig-w1-sock-ns-unix",
+      "mig-w1-sock-ss-default",
+      "mig-w1-sock-ss-families",
+      "mig-w1-sock-ss-listen-all",
+      "mig-w1-sock-ss-numeric",
+      "mig-w1-sock-ss-vs-iproute2",
+      "mig-w6-bashmount-mount-failures",
+      "mig-w6-bashmount-umount-errors",
+      "mig-w6-bashmount-umount-lazy",
+      "mig-w7-fsck-block-device-clean-root",
+      "mig-w7-fsck-block-device-dirty-root",
+      "mig-w7-fsck-block-device-open-errors-root",
+      "mig-w7-w-live-rows-model",
+      "migration-less-page-size",
+      "migration-less-page-size-rendering",
+      "migration-lsof-other-uid-exclusion-r2",
+      "migration-namespace-network-lsof-pid-r1",
+      "migration-namespace-network-lsof-scan-r1",
+      "migration-namespace-network-lsof-user-r1",
+      "migration-namespace-network-netstat-netlink-interrupt-r1",
+      "migration-namespace-network-netstat-netlink-malformed-r1",
+      "migration-namespace-network-netstat-unix-r1",
+      "migration-namespace-network-ping-invalid-options-r2",
+      "migration-namespace-network-ss-multipart-unix-r1",
+      "migration-namespace-network-ss-netlink-error-r1",
+      "migration-namespace-network-ss-netlink-interrupt-r1",
+      "migration-namespace-network-ss-netlink-malformed-r1",
+      "migration-namespace-network-ss-netlink-retry-r1",
+      "migration-namespace-network-ss-proc-fallback-r2",
+      "migration-netstat-transport-denied-r1",
+      "migration-netstat-transport-fallback-r1",
+      "migration-sshd-keygen-native",
+      "migration-sshd-native-once-frame",
+      "migration-sshd-session-lifecycle",
+      "migration-su-argument-usage-and-lookup",
+      "sftp-ssh-navigation-escaped",
+      "sftp-ssh-navigation-quoted",
+      "ssh-native-exec",
+      "ssh-native-exec-status"
+    ]
+  }
 }

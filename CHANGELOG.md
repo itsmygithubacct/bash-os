@@ -53,6 +53,43 @@ All notable changes to bash-os are recorded here. Versions follow
 - `timeout`, `env --ignore-signal` and its sisters, `pkill`, `skill`, `setpriv --pdeathsig` and `unshare --kill-child` take the names of
   signals that Debian's programs take: `BUS`, `XCPU`, `IO`, `CLD` and all others, and `RTMIN+N` (`RTMAX-N` where Debian has it). `timeout -v`
   names them all, `env` accepts more than 32 signals and says when one cannot be changed.
+- `sshd` serves all that one connection carries at the same time: up to ten commands, shells and subsystems (as with
+  OpenSSH's `MaxSessions 10`) and the forwarded connections. Before, a second command waited for the end of the first, and
+  often both stood still for good, for example with a `ControlMaster`. A command or a forward that is not read, or does not
+  read, no longer holds up the others, and neither does a forward to a host that does not answer.
+- `sshd`: a command with agent forwarding (`ssh -A`) gets its input as it comes, and a session with a terminal has the agent
+  too.
+- `ssh exec`, on a handle or through a `ssh master`, gives the output and the status of a command that ends without reading all of its input (`-i FILE`).
+  Before, it reported a failure and dropped both, and through a master it could end the shell itself. A command that writes much while it reads much, such
+  as `cat` on a large file, no longer waits forever. An input file that is missing is reported before the command starts.
+- A `ssh master` no longer makes its clients wait for each other: not for one whose command has closed its output and stays, not for one that
+  does not read what it gets, and not for a server that takes long to open a channel. `ssh exec` with a command that closes its output and
+  reads on, as in `exec cat > FILE 2>&1`, sends all of the input and comes to an end, also through a master.
+- `tail` reports an input that cannot be read in every form: from standard input without an operand, and for files whose size is not known. It ended with 0 and said nothing.
+- `tail -f` gives up a file that cannot be read any more, or a terminal that has gone, and goes on with the others; it ended, or waited without a word. `tail -F` of a folder waits until a file takes its place.
+- `sort -c` ends with status 2 after a read error also when it has found a line out of order before it.
+- `sftp --native` and `scp --native` are gone. They sent commands and files without encryption or login, to servers of old versions only. `BASHSSH_TRANSPORT=native` is refused by both as well.
+- `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
+- Stopping `sshd` as a service leaves the logins that are open alone, as with OpenSSH. `sv restart sshd` typed over `ssh` ended itself in the middle, and the server stayed down.
+- `sv` gives a service 90 seconds to end after `TERM`, as systemd does; it was 2, too few for a database. The line
+  `# stop-timeout: TIME` in its run script sets another time (`20`, `1min 30s`, `infinity`). `sv restart` and `sv shutdown` wait as long,
+  and `sv up` waits for a service that is still stopping.
+- `sv` could run a service twice, on the same data: when two `sv up` came at the same time, and when its supervisor had been killed and
+  the service itself ran on. There is one supervisor for a service now, and what a killed one has left is ended first, also a worker
+  whose first process is gone and a main process that the service has named with `MAINPID=`. A service stopped with `SIGSTOP` ends at once.
+- `sv` called a service down when its first process had ended, and `restart` started the new one while others of its group (a program started
+  without `exec`, a worker) were still writing. It waits for all of them now, and sends them `KILL` when `stop-timeout` is over. Before a restart after
+  a failure they are ended as well. `^C` at the prompt no longer reaches the supervisors that were started there.
+- After one failed write to a log with timestamps (a disk that is full for a moment) `sv` logged nothing more, and did not restart the service
+  when it ended. It tries again with the next output, says in the log how much is missing, and restarts the service as always.
+- `sv` turned a log over only when a service started: that of a service that runs for long grew without limit. It is turned over while the service
+  runs as well. A readiness check, a notice, the finish script or a `sv once` beside it no longer renames the log under a service that is writing to it.
+- `man` shows pages as Debian does: with header, footer and indentation, filled and adjusted lines, tables, and the macros of man(7) and mdoc(7), at the width of `MANWIDTH`, `COLUMNS` or the terminal. It printed little more than the bare text before. Unlike there, words are divided only where the page itself says how, so some lines end elsewhere. On a terminal the page goes through `-P`, `MANPAGER`, `PAGER` or `less`, with bold and underlined text.
+- `man` takes the options of Debian's: `-l` for files, `-M`, `-P`, `-s`/`-S`, `-a`, `-w`, `-e`, `-k`, `-I`, `--regex`, `--wildcard`, `-L`, `-r`, `-E`, `-7`, `--nh`, `--nj` and others. It finds `foo.3`, `foo(3)`, `git log` for `git-log`, and pages packed with gzip, and follows `.so`. **`-f` is now `whatis`, as on Debian; use `-l` for a file.** A page that is not there ends with status 16 (it was 1).
+- `sshd` with `AllowTcpForwarding yes`: every account could listen at ports below 1024 with `ssh -R 80:...`, as the server did it with its own rights. Only root can now, or as far as `net.ipv4.ip_unprivileged_port_start` says.
+- `sshd` takes more of what stands before a key in `authorized_keys`: `restrict`, `expiry-time=`, `permitopen=`, `permitlisten=` and `environment=`. It refused such a key before. A program that `command=` names finds in `SSH_ORIGINAL_COMMAND` what the client asked for.
+- `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
+- `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
 
 ## 0.1.8 — 2026-12-23
 
@@ -121,6 +158,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git log --graph` draws histories with merges, in colours too. `git log` and `git rev-list` take `A...B`, `--topo-order`, `--date-order`, `--author-date-order`, `--branches`, `--tags`, `--remotes`, `--glob`, `--exclude`, `--not`, `--boundary`, `--left-right`, `--left-only`, `--right-only`, `--parents`, `--full-history`, `--no-walk` and `A^@`, `A^!`, `A^-`; `git log` also `--source` and `-g`, which walks a reflog, and `git rev-list` paths. `--stat` is as wide as the screen in `git log`, `show` and `diff`.
 - `git log -L START,END:FILE` and `-L :FUNCNAME:FILE` follow lines through the history, renames and merges, `git show -L` shows them in one commit, and `git blame -L` takes `:FUNCNAME` and `^/PATTERN/`. `git log` and `git rev-list` take `--children`, `--ancestry-path`, `--cherry-pick`, `--cherry-mark` and `--cherry`.
 - `git show` takes the options of `git log`, ranges (`git show A..B`) and paths (`git show REV -- FILE`). `git log` and `git show` take `--exit-code`, `--full-diff`, `--pickaxe-all` and `--line-prefix`, and `-S`, `-G` and `--diff-filter` choose files as well as commits, in merges too.
+- `git diff` refuses a range beside another revision, and `--cached` or `--merge-base` with one, as git does. `git diff A B` works where the commit of `HEAD` is missing. Where a commit is missing in the history,
+  `git merge-base`, `A...B` and `git merge` say so and end with an error instead of taking the base that they could find, and `git log -g` shows the entries that are left. `git rev-list --objects` takes `COMMIT^!`, `COMMIT^@` and `COMMIT^-`.
 - Shortened ids in git grow with the number of packed objects, follow `core.abbrev`, and are never ambiguous in a patch. `git ls-tree` takes `--abbrev`. A shallow clone made by another git can be read by every command.
 - `git log --decorate` shows names in colours and leaves out those outside branches, remotes, tags and the stash, as git does; `--clear-decorations` shows all.
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* scp — copy files between hosts, as the scp of Debian 13 does. The command is
-   in common/scp-client.h. The older transport of sftp.c is used only when it is
+   in common/scp-client.h. The older way of sftp.c is used only when it is
    asked for. */
 #include <config.h>
 
@@ -26,7 +26,10 @@ scp_builtin (WORD_LIST *list)
   int remote = 0;
   for (WORD_LIST *l = list; l; l = l->next)
     remote |= *l->word->word != '-' && sf_colon (l->word->word);
-  if (!remote || !bashsftp_private_wanted (list))
+  int older = remote ? bashsftp_private_wanted (list) : 0;
+  if (older < 0)
+    return EXECUTION_FAILURE;
+  if (!older)
     return bos_run_apart (list, sn_main);
   int rc = bashsftp_scp_dispatch (list);
   return rc == EX_USAGE ? EXECUTION_FAILURE : rc;
@@ -54,8 +57,8 @@ char *scp_doc[] = {
   "The exit status is 0, 1 when a file was not copied, or 255 when there is no",
   "connection.",
   "",
-  "With --native or --openssh, or with BASHSSH_TRANSPORT set, the older transport",
-  "of this shell is used: scp --native [-r] [-P PORT] [-i KEY] [-l USER] SRC DST",
+  "With --openssh, or with BASHSSH_TRANSPORT=openssh, each step is a command of the",
+  "shell there, run over ssh: scp --openssh [-r] [-P PORT] [-i KEY] [-l USER] SRC DST",
   (char *) NULL
 };
 

@@ -98,6 +98,12 @@ while o < len(b):
         if pid := self.text(name, 'super-pid'):
             self.pids.add(int(pid))
 
+    def kill(self, pid):
+        """End PID, and wait until it has let go of its locks."""
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        self.pids.discard(pid)
+
     def reap(self):
         while True:
             try:
@@ -338,7 +344,8 @@ sv log fixture > /dev/null''')
             # Shutdown drains a large TERM-handler record and escalates an owned
             # TERM-ignoring child; both paths must remove live PID state.
             for name, handler in [('termflush','emit() or sys.exit(0)'), ('termonce','count()'), ('termdown','count()'), ('stubborn','None')]:
-                f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/'+name+'.py"', '# restart: never\n', 't\ns0\n')
+                f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/'+name+'.py"', '# restart: never\n'
+                          + ('# stop-timeout: 1\n' if name == 'stubborn' else ''), 't\ns0\n')
                 (f.root/(name+'.py')).write_text("import os, signal, sys, time\n"
                     "def count(): os.write(1,b'T\\n'); time.sleep(0.5); sys.exit(0)\n"
                     "def emit():\n"
@@ -380,6 +387,189 @@ sv log fixture > /dev/null''')
                 if name in ('termonce','termdown'):
                     assert unframe((f.root/'logs'/name).read_bytes()) == b'T\n', ('TERM came twice', name, (f.root/'logs'/name).read_bytes())
                 f.reap()
+            # Without a stop-timeout there is time to end; a start waits for that.
+            f.service('slow', 'trap "read -t 4 < <(sleep 5); echo end >> \\"$SV_TEST_ROOT/slow.log\\"; exit 0" TERM\n'
+                      'echo start >> "$SV_TEST_ROOT/slow.log"\nwhile :; do read -t .05 < <(:) || :; done')
+            f.up('slow')
+            f.wait(lambda: (f.root/'slow.log').exists(), 'slow service')
+            f.run('down','slow')
+            f.up('slow')
+            f.wait(lambda: (f.root/'slow.log').read_text() == 'start\nend\nstart\n', 'start after a slow stop')
+            f.run('down','slow')
+            f.wait(lambda: not f.text('slow','super-pid'), 'slow stop')
+            assert f.text('slow','last-exit') == 'success 0\n', f.text('slow','last-exit')
+            # One supervisor and one instance, whatever comes at the same time.
+            (f.root/'single.py').write_text("import os,signal,sys,time\n"
+                "def say(x): os.write(f,x)\n"
+                "f=os.open(os.environ['SV_TEST_ROOT']+'/single.log',os.O_WRONLY|os.O_APPEND|os.O_CREAT)\n"
+                "signal.signal(signal.SIGTERM,lambda *a: (time.sleep(.3),say(b'-'),sys.exit(0)))\n"
+                "say(b'+')\nwhile True: signal.pause()\n")
+            f.service('single', 'exec '+sys.executable+' "$SV_TEST_ROOT/single.py"')
+            log=f.root/'single.log'
+            f.run(script='PATH=; for ((i=0;i<6;i++)); do sv up single & sv restart single & sv up single & done >/dev/null; wait')
+            f.wait(lambda: log.exists() and log.read_bytes().endswith(b'+'), 'one instance')
+            assert '++' not in log.read_text() and '--' not in log.read_text(), log.read_text()
+            # A supervisor that is killed leaves its service; the next one ends that first.
+            log.write_text('')
+            f.kill(int(f.text('single','super-pid')))
+            f.up('single')
+            f.wait(lambda: log.read_text().endswith('+'), 'instance after a killed supervisor')
+            assert log.read_text() == '-+', log.read_text()
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            # The whole group counts, not just its first process: a script without exec,
+            # and a worker that outlives a main process that failed.
+            log.write_text('')
+            f.service('single', sys.executable+' "$SV_TEST_ROOT/single.py"; :')
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+', 'script without exec')
+            f.run('restart','single')
+            f.wait(lambda: log.read_text() == '+-+', 'restart without exec')
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            assert log.read_text() == '+-+-', log.read_text()
+            log.write_text('')
+            f.service('single', sys.executable+' "$SV_TEST_ROOT/single.py" & '
+                      'until [ -s "$SV_TEST_ROOT/single.log" ]; do read -t .05 < <(:); done; exit 1', '# restart-delay: 0\n')
+            f.up('single')
+            f.wait(lambda: log.read_text().startswith('+-+-'), 'worker of a failed service')
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            assert '++' not in log.read_text() and log.read_text().endswith('-'), log.read_text()
+            f.service('single', 'exec '+sys.executable+' "$SV_TEST_ROOT/single.py"')
+            log.write_text('-+-')
+            # Numbers that belong to a foreign process by now.
+            foreign=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
+            try:
+                for leaf, text in [('pid',foreign.pid),('super-pid',foreign.pid),('pid-start',1)]:
+                    (f.root/'run/single'/leaf).write_text(str(text)+'\n')
+                f.run('down','single')
+                f.up('single')
+                f.wait(lambda: log.read_text() == '-+-+', 'start beside a foreign process')
+                f.run('down','single')
+                f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+                assert foreign.poll() is None, 'a foreign process was ended'
+            finally:
+                foreign.kill()
+                foreign.wait()
+            # The lock is also there when the first numbers are free, and is no one else's.
+            f.run(script='PATH=; sv up single <&-')
+            pid=f.text('single','super-pid')
+            f.pids.add(int(pid))
+            f.wait(lambda: f.text('single','pid'), 'start with a closed input')
+            f.up('single')
+            assert f.text('single','super-pid') == pid, 'a second supervisor'
+            assert (f.root/'run/single/lock').stat().st_mode & 0o777 == 0o600
+            service=int(f.text('single','pid'))
+            held={os.path.basename(os.readlink(x)) for x in Path(f'/proc/{service}/fd').iterdir() if os.path.islink(x)}
+            assert not held & {'lock','log-lock'}, held
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            # What is left when the supervisor and the first process are gone, and a main
+            # process that the service has named itself.
+            f.service('single', sys.executable+' "$SV_TEST_ROOT/single.py" & exec '+sys.executable+' -c "import time; time.sleep(60)"')
+            log.write_text('')
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+' and f.text('single','pid'), 'worker')
+            for leaf in ('super-pid','pid'):
+                f.kill(int(f.text('single',leaf)))
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+-+', 'the worker left behind is ended first')
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            (f.root/'main.py').write_text("import os,socket,runpy,time\n"
+                "s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM); p=os.fork()\n"
+                "if p:\n s.sendto(b'READY=1\\nMAINPID=%d'%p,'\\0'+os.environ['NOTIFY_SOCKET'][1:]); time.sleep(60)\n"
+                "runpy.run_path(os.environ['SV_TEST_ROOT']+'/single.py')\n")
+            f.service('mainpid', 'exec '+sys.executable+' "$SV_TEST_ROOT/main.py"', '# readiness: notify\n')
+            log.write_text('')
+            f.up('mainpid')
+            f.wait(lambda: 'ready' in f.text('mainpid','status') and log.read_text() == '+', 'MAINPID')
+            pid=int(f.text('mainpid','pid'))
+            assert os.getpgid(pid) != pid and f.text('mainpid','pid-start').strip(), pid
+            f.kill(int(f.text('mainpid','super-pid')))
+            f.up('mainpid')
+            f.wait(lambda: log.read_text() == '+-+', 'the main process left behind is ended first')
+            f.run('down','mainpid')
+            f.wait(lambda: not f.text('mainpid','super-pid'), 'mainpid stop')
+            # A service that is stopped goes on, to end.
+            f.service('single', 'exec '+sys.executable+' "$SV_TEST_ROOT/single.py"')
+            log.write_text('')
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+', 'single')
+            os.kill(int(f.text('single','pid')), signal.SIGSTOP)
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'end of a stopped service', timeout=8)
+            assert log.read_text() == '+-', log.read_text()
+            print('start: one supervisor and one instance; a service left behind is ended first',flush=True)
+            # A log that takes nothing for a while: go on, say so, and restart as always.
+            f.service('fulllog', 'echo one; until [ -e "$SV_TEST_ROOT/go" ]; do read -t .05 < <(:); done; echo two; '
+                      'until [ -e "$SV_TEST_ROOT/end" ]; do read -t .05 < <(:); done; exit 1', '# restart-delay: 0\n', 't\n')
+            limit=f.root/'logs/fulllog'
+            limit.write_bytes(b'x'*4095+b'\n')
+            f.run(script='PATH=; ulimit -f 4; trap "" XFSZ; sv up fulllog')
+            f.pids.add(int(f.text('fulllog','super-pid')))
+            f.wait(lambda: 'running' in f.text('fulllog','status'), 'full log')
+            time.sleep(.3)
+            assert limit.stat().st_size == 4096
+            limit.write_bytes(b'')
+            (f.root/'go').touch()
+            f.wait(lambda: b'two' in limit.read_bytes(), 'log after room again')
+            assert b'sv: up to 4 bytes of output are missing here' in limit.read_bytes(), limit.read_bytes()
+            pid=f.text('fulllog','pid')
+            (f.root/'end').touch()
+            f.wait(lambda: f.text('fulllog','pid') not in ('',pid), 'restart after a log error')
+            f.run('down','fulllog')
+            f.wait(lambda: not f.text('fulllog','super-pid'), 'fulllog stop')
+            print('log: goes on after a failed write, with a note, and the service is restarted',flush=True)
+            # The log of a running service is turned over, and no line gets lost or comes twice.
+            (f.root/'lines.py').write_text("import os,sys,time\nfor k in range(300):\n"
+                " os.write(1,b''.join(b'%06d %s\\n'%(k*20+i,b'x'*90) for i in range(20)))\n time.sleep(.005)\n"
+                "open(os.environ['SV_TEST_ROOT']+'/'+sys.argv[1]+'.done','w').close()\ntime.sleep(60)\n")
+            for name, config in [('turned','s50000\nn16\n'),('turnedt','s50000\nn16\nt\n')]:
+                f.service(name, 'exec '+sys.executable+' "$SV_TEST_ROOT/lines.py" '+name, '# restart: never\n', config)
+                f.up(name)
+            for name in ('turned','turnedt'):
+                f.wait(lambda: (f.root/(name+'.done')).exists(), 'lines of '+name)
+                time.sleep(.3)
+                main=f.root/'logs'/name
+                assert main.stat().st_size < 100000, (name, main.stat().st_size)
+                f.run('down',name)
+                f.wait(lambda: not f.text(name,'super-pid'), 'stop '+name)
+                parts=[Path(str(main)+'.'+str(n)) for n in range(16,0,-1)]+[main]
+                parts=[x for x in parts if x.exists()]
+                data=b''.join(x.read_bytes() for x in parts)
+                if name == 'turnedt':
+                    data=unframe(data)
+                assert len(parts) > 3, (name, parts)
+                assert data == b''.join(b'%06d %s\n'%(k,b'x'*90) for k in range(6000)), (name, len(data))
+                assert not list((f.root/'logs').glob(name+'.turn-*'))
+            # Two instances with one log, and one beside a service that runs.
+            f.service('both', 'exec '+sys.executable+' "$SV_TEST_ROOT/both.py"', '# restart: never\n', 's100000\nn16\n')
+            (f.root/'both.py').write_text("import os,time\nfor k in range(500):\n"
+                " os.write(1,b''.join(b'<%d %06d %s>\\n'%(os.getpid(),k*20+i,b'x'*60) for i in range(20)))\n time.sleep(.003)\n")
+            f.run(script='PATH=; sv once both & sv once both & wait')
+            parts=sorted((f.root/'logs').glob('both*'), key=lambda x: -int(x.suffix[1:] or 0))
+            data=b''.join(x.read_bytes() for x in parts)
+            seen=re.findall(rb'<(\d+) (\d+) x{60}>', data)
+            assert len(seen) == len(set(seen)) == 20000 and len({a for a,_ in seen}) == 2, (len(seen), len(set(seen)))
+            f.service('beside', '[ -n "$ONCE" ] || { trap "exit 0" TERM; while :; do echo line; read -t .02 < <(:); done; }',
+                      '# restart: never\n', 's100000\nn4\n')
+            f.up('beside')
+            f.wait(lambda: f.text('beside','pid') and (f.root/'logs/beside').exists(), 'beside')
+            with (f.root/'logs/beside').open('ab') as extra:
+                extra.write((b'x'*99+b'\n')*1200)
+            f.run(script='PATH=; ONCE=1 sv once beside')
+            assert os.path.samefile(f'/proc/{int(f.text("beside","pid"))}/fd/1', f.root/'logs/beside'), 'the log went away from the service'
+            f.run('down','beside')
+            f.wait(lambda: not f.text('beside','super-pid'), 'beside stop')
+            print('rotation: while the service runs, every line once and in order',flush=True)
+            for value, good in [('1min 30s',True),('infinity',True),('500ms',True),('soon',False),('5 miles',False),('',False)]:
+                f.service('value', 'exit 0', '# restart: never\n# stop-timeout: '+value+'\n')
+                f.run('up','value')
+                f.wait(lambda: not f.text('value','super-pid') and f.text('value','status') != 'starting\n', 'value '+value)
+                assert (f.text('value','status') == 'exited rc=0\n') == good, (value, f.text('value','status'))
+            print('shutdown: stop-timeout, and time to end without one',flush=True)
             # A stop holds, also right after the start and in the pause before the next one.
             for n in range(8):
                 f.service('brief'+str(n), 'while :; do read -t .05 < <(:) || :; done')

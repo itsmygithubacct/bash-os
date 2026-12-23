@@ -4119,6 +4119,16 @@ int bashos_channel_is_eow(ssh_channel channel)
 }
 
 /**
+ * @brief Tell whether the peer has closed the channel, also while data it sent
+ *        before that is still unread here.
+ */
+int bashos_channel_is_closing(ssh_channel channel)
+{
+    return channel == NULL || channel->delayed_close != 0 ||
+           channel->state == SSH_CHANNEL_STATE_CLOSED;
+}
+
+/**
  * @brief Tell the peer that nobody reads this side of the channel any more,
  *        as OpenSSH does, so that it can stop its command.
  */

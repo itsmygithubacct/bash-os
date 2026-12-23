@@ -1,128 +1,204 @@
 {
   "version": 1,
   "loadable": "man",
-  "reference": "There is no matching GNU man(1) CLI oracle for this minimal Bash builtin. Expected results are contract values from loadables/man.c's public help/source documentation plus fixed roff inputs rendered independently according to its documented supported subset. Bash type/help availability is checked through Bash's own metadata builtins. No expectation is copied from candidate output.",
+  "reference": "The expected output of the pages and the messages is that of man of Debian 13 (man-db 2.13.1 with groff 1.23.0) for the same pages, which were written for these cases.",
   "coverage": [
-    "Bash builtin type and help metadata availability.",
-    "Roff from stdin: section headings, paragraph spacing, comments, font escapes and common special characters.",
-    "No-fill blocks preserve literal indentation and spacing.",
-    "Relative -f file rendering and file-not-found diagnostics.",
-    "Relative MANPATH lookup, explicit section selection, -w path output and colon-list search order.",
-    "Missing page and incomplete option diagnostics.",
-    "Repeated stdin rendering resets EOF after empty sources and processes later private streams, independently of unknown-request handling."
+    "Pages with the macros of man(7) and mdoc(7), tables and roff requests, in ASCII and UTF-8, at two widths.",
+    "Pages given as files, on standard input and packed with gzip.",
+    "Sections, -M and MANPATH, .so, patterns, -a and -w.",
+    "Messages and status for what is not there."
   ],
   "exclusions": [
-    "Full man-db/mandoc formatting and advanced roff requests such as tables, pic and eqn are outside this minimal renderer contract.",
-    "The interactive /bash-os/man.sh pager wrapper and installed system man-page corpus are not exercised; cases use stdin or private relative fixtures only."
+    "The pages installed on a system are not used; pages come from the case.",
+    "The pager needs a terminal: tests/man-page.py runs it."
   ],
   "cases": [
     {
       "id": "metadata-type-help",
       "kind": "contract",
-      "purpose": "The target is advertised to Bash as a builtin and has help metadata. This checks Bash type/help behavior without invoking man-page lookup.",
+      "purpose": "man is a builtin with a help text.",
       "script": "type -t man\nhelp man > metadata-output\nprintf 'help entry available\\n'",
       "expected_status": 0,
       "stdout": "builtin\nhelp entry available\n",
       "stderr": "empty"
     },
     {
-      "id": "stdin-roff-sections-and-escapes",
+      "id": "man-page",
       "kind": "contract",
-      "purpose": "The documented man - interface renders a bounded roff stream. The literal expected text is independently transcribed from the documented SH/SS, PP, comment, font and common-special subset.",
-      "script": "man - <<'ROFF'\n.TH DEMO 1\n.\\\" ignored comment\n.SH NAME\ndemo \\- sample \\(co\n.PP\nA \\fBbold\\fR and \\fIitalic\\fR word.\n.SS NOTES\nliteral \\\\ path and \\&sign.\nROFF",
+      "purpose": "A page with the macros of man(7): header, footer, indentation, filled and adjusted lines, tagged paragraphs, bullets and an example.",
+      "script": "export LC_ALL=C MANWIDTH=80\ncat > demo.1 <<'PAGE'\n.TH DEMO 1 2026-01-02 \"demo 1.0\" \"Demo Commands\"\n.SH NAME\ndemo \\- show how a page is set\n.SH SYNOPSIS\n.B demo\n.RB [ \\-v ]\n.RI [ file ...]\n.SH DESCRIPTION\n.B demo\nreads each\n.I file\nand prints what it holds, one line after another, until the whole of it was read.\nIt understands several interrelationships.\n.PP\nA second paragraph (see\n.BR other (5)).\n.TP\n.B \\-v\nSay more. This text is long enough to need a second line below the first one.\n.TP 4\n.BI \\-\\-size= N\nShort.\n.IP \\(bu 2\nfirst point\n.IP \\(bu 2\nsecond point\n.SS Details\n.RS\n.nf\nint  main(void)\n{\n    return 0;\n}\n.fi\n.RE\n.SH \"EXIT STATUS\"\n0 if all is well.\nPAGE\nman -l demo.1",
       "expected_status": 0,
-      "stdout": "NAME\ndemo - sample (c)\n\nA bold and italic word.\n\n  NOTES\nliteral \\ path and sign.\n",
+      "stdout": "DEMO(1)                          Demo Commands                          DEMO(1)\n\nNAME\n       demo - show how a page is set\n\nSYNOPSIS\n       demo [-v] [file...]\n\nDESCRIPTION\n       demo  reads  each file and prints what it holds, one line after another,\n       until  the   whole   of   it   was   read.    It   understands   several\n       interrelationships.\n\n       A second paragraph (see other(5)).\n\n       -v     Say  more.  This  text is long enough to need a second line below\n              the first one.\n\n       --size=N\n           Short.\n\n       o first point\n\n       o second point\n\n   Details\n              int  main(void)\n              {\n                  return 0;\n              }\n\nEXIT STATUS\n       0 if all is well.\n\ndemo 1.0                           2026-01-02                           DEMO(1)\n",
       "stderr": "empty"
     },
     {
-      "id": "stdin-no-fill",
+      "id": "man-page-utf8-narrow",
       "kind": "contract",
-      "purpose": "The documented minimal roff renderer supports .nf/.fi; this fixed input checks that a no-fill block keeps leading and repeated spaces while surrounding paragraph structure is rendered.",
-      "script": "man - <<'ROFF'\n.TH BLOCK 1\n.SH EXAMPLE\n.nf\n  first  line\n    second line\n.fi\n.PP\nafter\nROFF",
+      "purpose": "The same page in UTF-8 at 50 columns.",
+      "script": "export LC_ALL=C.UTF-8 MANWIDTH=50\ncat > demo.1 <<'PAGE'\n.TH DEMO 1 2026-01-02 \"demo 1.0\" \"Demo Commands\"\n.SH NAME\ndemo \\- show how a page is set\n.SH SYNOPSIS\n.B demo\n.RB [ \\-v ]\n.RI [ file ...]\n.SH DESCRIPTION\n.B demo\nreads each\n.I file\nand prints what it holds, one line after another, until the whole of it was read.\nIt understands several interrelationships.\n.PP\nA second paragraph (see\n.BR other (5)).\n.TP\n.B \\-v\nSay more. This text is long enough to need a second line below the first one.\n.TP 4\n.BI \\-\\-size= N\nShort.\n.IP \\(bu 2\nfirst point\n.IP \\(bu 2\nsecond point\n.SS Details\n.RS\n.nf\nint  main(void)\n{\n    return 0;\n}\n.fi\n.RE\n.SH \"EXIT STATUS\"\n0 if all is well.\nPAGE\nman -l demo.1",
       "expected_status": 0,
-      "stdout": "EXAMPLE\n  first  line\n    second line\n\nafter\n",
+      "stdout": "DEMO(1)           Demo Commands           DEMO(1)\n\nNAME\n       demo - show how a page is set\n\nSYNOPSIS\n       demo [-v] [file...]\n\nDESCRIPTION\n       demo  reads  each  file and prints what it\n       holds, one line after another,  until  the\n       whole  of  it  was  read.   It understands\n       several interrelationships.\n\n       A second paragraph (see other(5)).\n\n       -v     Say more. This text is long  enough\n              to  need  a  second  line below the\n              first one.\n\n       --size=N\n           Short.\n\n       \u2022 first point\n\n       \u2022 second point\n\n   Details\n              int  main(void)\n              {\n                  return 0;\n              }\n\nEXIT STATUS\n       0 if all is well.\n\ndemo 1.0            2026-01-02            DEMO(1)\n",
       "stderr": "empty"
     },
     {
-      "id": "file-operand-render",
+      "id": "mdoc-page",
       "kind": "contract",
-      "purpose": "The documented -f PATH form reads a relative page file and renders its section, body, paragraph break and alternating bold request. The expected text is hand-derived from the literal fixture.",
-      "script": "printf '%s\\n' '.TH LOCAL 1' '.SH NAME' 'local \\- file page' '.PP' '.BR bold (1)' > local.1\nman -f local.1",
+      "purpose": "A page with the macros of mdoc(7).",
+      "script": "export LC_ALL=C MANWIDTH=80\ncat > probe.8 <<'PAGE'\n.Dd March 4, 2026\n.Dt PROBE 8\n.Os\n.Sh NAME\n.Nm probe\n.Nd look at a thing\n.Sh SYNOPSIS\n.Nm\n.Op Fl av\n.Op Fl o Ar file\n.Ar thing ...\n.Sh DESCRIPTION\nThe\n.Nm\nutility looks at every\n.Ar thing\nand says what it sees.\n.Bl -tag -width indent\n.It Fl a\nLook at all.\n.It Fl o Ar file\nWrite to\n.Ar file ,\nnot to standard output.\n.El\n.Bd -literal -offset indent\nprobe -a one\n.Ed\n.Bl -bullet -compact\n.It\none\n.It\ntwo\n.El\n.Sh SEE ALSO\n.Xr demo 1 ,\n.Xr other 5\nPAGE\nman -l probe.8",
       "expected_status": 0,
-      "stdout": "NAME\nlocal - file page\n\nbold (1)\n",
+      "stdout": "PROBE(8)                     System Manager's Manual                   PROBE(8)\n\nNAME\n       probe -- look at a thing\n\nSYNOPSIS\n       probe [-av] [-o file] thing ...\n\nDESCRIPTION\n       The probe utility looks at every thing and says what it sees.\n\n       -a      Look at all.\n\n       -o file\n               Write to file, not to standard output.\n\n             probe -a one\n       o   one\n       o   two\n\nSEE ALSO\n       demo(1), other(5)\n\nDebian                           March 4, 2026                         PROBE(8)\n",
       "stderr": "empty"
     },
     {
-      "id": "section-selection-and-where",
+      "id": "table-page",
       "kind": "contract",
-      "purpose": "Private pages in sections 1 and 3 exercise the documented MANPATH search, -w resolved-path output, explicit -s selection and SECTION NAME shorthand. The path and rendered strings are fixed by the relative fixture.",
-      "script": "mkdir -p manuals/man1 manuals/man3\nprintf '%s\\n' '.TH SAMPLE 1' '.SH SECTION' 'one' > manuals/man1/sample.1\nprintf '%s\\n' '.TH SAMPLE 3' '.SH SECTION' 'three' > manuals/man3/sample.3\nMANPATH=manuals man -w sample\nMANPATH=manuals man -s 3 sample\nMANPATH=manuals man 1 sample",
+      "purpose": "Tables with a box and with a filled column.",
+      "script": "export LC_ALL=C MANWIDTH=80\ncat > table.5 <<'PAGE'\n.TH TABLE 5\n.SH NAME\ntable \\- rows and columns\n.SH TABLE\n.TS\nallbox;\nlb cb rb\nl c r.\nName\tKind\tSize\none\tfile\t10\nthree\tfolder\t4096\n.TE\n.TS\nl lx.\nkey\tT{\na text that is filled in its own column, over more than one line of the page\nT}\n.TE\nPAGE\nman -l table.5",
       "expected_status": 0,
-      "stdout": "manuals/man1/sample.1\nSECTION\nthree\nSECTION\none\n",
+      "stdout": "TABLE(5)                      File Formats Manual                      TABLE(5)\n\nNAME\n       table - rows and columns\n\nTABLE\n       +-------+--------+------+\n       | Name  |  Kind  | Size |\n       +-------+--------+------+\n       | one   |  file  |   10 |\n       +-------+--------+------+\n       | three | folder | 4096 |\n       +-------+--------+------+\n       key   a  text  that is filled in its own column, over more than one line\n             of the page\n\n                                                                       TABLE(5)\n",
       "stderr": "empty"
     },
     {
-      "id": "manpath-colon-order",
+      "id": "roff-requests",
       "kind": "contract",
-      "purpose": "The documented colon-separated MANPATH lookup uses the first root that contains the requested page. Two private roots make the selected relative path and rendered page unambiguous.",
-      "script": "mkdir -p first/man1 second/man1\nprintf '%s\\n' '.SH SOURCE' 'first-root' > first/man1/choose.1\nprintf '%s\\n' '.SH SOURCE' 'second-root' > second/man1/choose.1\nMANPATH=first:second man -w choose\nMANPATH=first:second man choose",
+      "purpose": "Strings, registers, macros, conditions, indentation, and a request that does not exist.",
+      "script": "export LC_ALL=C MANWIDTH=80\ncat > roff.7 <<'PAGE'\n.TH ROFF 7\n.de EX2\n.  RS\n\\\\$1: \\\\$2\n.  RE\n..\n.ds who world\n.nr n 3\n.SH NAME\nroff \\- requests\n.SH BODY\nHello \\*[who], \\fBbold\\fR \\(co \\[aq]quoted\\[aq] a\\e.\n.ie \\nn>2 more than two\n.el not more\n.EX2 left \"right side\"\n.UNKNOWN is left out\n.nf\n  first  line\n\\&.dot\n.fi\n.ad l\nLines of this paragraph are not stretched to the right side, because the page asks for that itself.\n.in +4\n.ti -2\nindented by a request\n.br\nend\nPAGE\nman -l roff.7",
       "expected_status": 0,
-      "stdout": "first/man1/choose.1\nSOURCE\nfirst-root\n",
+      "stdout": "ROFF(7)                 Miscellaneous Information Manual                ROFF(7)\n\nNAME\n       roff - requests\n\nBODY\n       Hello world, bold (C) 'quoted' a\\.  more than two\n              left: right side\n         first  line\n       .dot\n       Lines of this paragraph are not stretched to the right side, because the\n       page asks for that itself.\n         indented by a request\n           end\n\n                                                                        ROFF(7)\n",
       "stderr": "empty"
     },
     {
-      "id": "missing-manual-entry",
+      "id": "formatting-kept",
       "kind": "contract",
-      "purpose": "A name absent from the private MANPATH produces no page text, a failing status and a diagnostic; wording is intentionally not pinned because the documented contract only requires lookup/render behavior.",
-      "script": "MANPATH=empty man absent-page",
-      "expected_status": 1,
-      "stdout": "",
-      "stderr": "nonempty"
-    },
-    {
-      "id": "missing-file-operand",
-      "kind": "contract",
-      "purpose": "The documented -f PATH form reports a missing relative fixture file as an error without rendering output.",
-      "script": "man -f absent.1",
-      "expected_status": 1,
-      "stdout": "",
-      "stderr": "nonempty"
-    },
-    {
-      "id": "section-option-needs-argument",
-      "kind": "contract",
-      "purpose": "The documented -s SECTION form requires its section argument; an incomplete invocation returns a usage failure and emits a diagnostic without page output.",
-      "script": "man -s",
-      "expected_status": 2,
-      "stdout": "",
-      "stderr": "nonempty"
-    },
-    {
-      "id": "empty-and-unknown-request",
-      "kind": "contract",
-      "purpose": "After empty stdin reaches EOF, the next invocation must read its newly redirected stream and ignore the unknown request; exact body output must remain visible.",
-      "script": ": > empty; man - < empty; printf '.UNKNOWN ignored\\nplain\\n' | man -",
+      "purpose": "MAN_KEEP_FORMATTING keeps bold and underlined text in a pipe.",
+      "script": "export LC_ALL=C.UTF-8 MANWIDTH=80 MAN_KEEP_FORMATTING=1\ncat > demo.1 <<'PAGE'\n.TH DEMO 1 2026-01-02 \"demo 1.0\" \"Demo Commands\"\n.SH NAME\ndemo \\- show how a page is set\n.SH SYNOPSIS\n.B demo\n.RB [ \\-v ]\n.RI [ file ...]\n.SH DESCRIPTION\n.B demo\nreads each\n.I file\nand prints what it holds, one line after another, until the whole of it was read.\nIt understands several interrelationships.\n.PP\nA second paragraph (see\n.BR other (5)).\n.TP\n.B \\-v\nSay more. This text is long enough to need a second line below the first one.\n.TP 4\n.BI \\-\\-size= N\nShort.\n.IP \\(bu 2\nfirst point\n.IP \\(bu 2\nsecond point\n.SS Details\n.RS\n.nf\nint  main(void)\n{\n    return 0;\n}\n.fi\n.RE\n.SH \"EXIT STATUS\"\n0 if all is well.\nPAGE\nman -l demo.1 | cat -v",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "plain\n"
-    },
-    {
-      "id": "unknown-request-fresh-input",
-      "kind": "contract",
-      "purpose": "A fresh stdin invocation ignores an unsupported roff request and emits its following body.",
-      "script": "printf '.UNKNOWN ignored\\nplain\\n' | man -",
-      "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "plain\n"
-    },
-    {
-      "id": "repeated-private-streams-after-eof",
-      "kind": "contract",
-      "purpose": "Each man invocation must consume its current private stdin after prior empty and nonempty files reached EOF; unknown requests are ignored and render state resets between sources.",
-      "script": ": > empty\nprintf '.SH FIRST\\nfirst-body\\n' > first\nprintf '.UNKNOWN ignored\\nsecond-body\\n' > second\nfor page in empty first empty second; do\n man - < \"$page\"\ndone",
-      "expected_status": 0,
-      "stdout": "FIRST\nfirst-body\nsecond-body\n",
+      "stdout": "^[[4mDEMO^[[24m(1)                          Demo Commands                          ^[[4mDEMO^[[24m(1)\n\n^[[1mNAME^[[0m\n       demo - show how a page is set\n\n^[[1mSYNOPSIS^[[0m\n       ^[[1mdemo ^[[22m[^[[1m-v^[[22m] [^[[4mfile^[[24m...]\n\n^[[1mDESCRIPTION^[[0m\n       ^[[1mdemo  ^[[22mreads  each ^[[4mfile^[[24m and prints what it holds, one line after another,\n       until  the   whole   of   it   was   read.    It   understands   several\n       interrelationships.\n\n       A second paragraph (see ^[[1mother^[[22m(5)).\n\n       ^[[1m-v     ^[[22mSay  more.  This  text is long enough to need a second line below\n              the first one.\n\n       ^[[1m--size=^[[4m^[[22mN^[[0m\n           Short.\n\n       M-bM-^@M-\" first point\n\n       M-bM-^@M-\" second point\n\n   ^[[1mDetails^[[0m\n              int  main(void)\n              {\n                  return 0;\n              }\n\n^[[1mEXIT STATUS^[[0m\n       0 if all is well.\n\ndemo 1.0                           2026-01-02                           ^[[4mDEMO^[[24m(1)\n",
       "stderr": "empty"
+    },
+    {
+      "id": "standard-input",
+      "kind": "contract",
+      "purpose": "man -l - reads the page from standard input, each time from the start.",
+      "script": "export LC_ALL=C MANWIDTH=80\nfor t in one two; do printf '.TH X 1\\n.SH NAME\\nx \\\\- %s\\n' $t | man -l -; done",
+      "expected_status": 0,
+      "stdout": "X(1)                        General Commands Manual                        X(1)\n\nNAME\n       x - one\n\n                                                                           X(1)\nX(1)                        General Commands Manual                        X(1)\n\nNAME\n       x - two\n\n                                                                           X(1)\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "packed-page",
+      "kind": "contract",
+      "purpose": "A page packed with gzip is read as it is, by name and as a file.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\ngzip -n a/man1/foo.1\nman -M a foo\nman -l a/man1/foo.1.gz\nman -M a -w foo | own",
+      "expected_status": 0,
+      "stdout": "foo(1)                      General Commands Manual                      foo(1)\n\nNAME\n       foo - command\n\n                                                                         foo(1)\nfoo(1)                      General Commands Manual                      foo(1)\n\nNAME\n       foo - command\n\n                                                                         foo(1)\na/man1/foo.1.gz\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "sections",
+      "kind": "contract",
+      "purpose": "A section in front, with -s, as a suffix and in parentheses, and several in the order given.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\nman -M a 3 foo; man -M a -s 3 foo; man -M a foo.3; man -M a \"foo(3)\"; { man -M a -S 3:1 -w foo; man -M a -s 1,3 -w foo; man -M a -w 3 tls; man -M a -aw foo; } | own",
+      "expected_status": 0,
+      "stdout": "foo(3)                      Library Functions Manual                     foo(3)\n\nNAME\n       foo - function\n\n                                                                         foo(3)\nfoo(3)                      Library Functions Manual                     foo(3)\n\nNAME\n       foo - function\n\n                                                                         foo(3)\nfoo(3)                      Library Functions Manual                     foo(3)\n\nNAME\n       foo - function\n\n                                                                         foo(3)\nfoo(3)                      Library Functions Manual                     foo(3)\n\nNAME\n       foo - function\n\n                                                                         foo(3)\na/man3/foo.3\na/man1/foo.1\na/man3/tls.3ssl\na/man1/foo.1\na/man3/foo.3\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "manpath",
+      "kind": "contract",
+      "purpose": "MANPATH says where to look, -M goes before it, and .so names a page below the same folder.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\nMANPATH=$PWD/b man foo; MANPATH=$PWD/b man -M $PWD/a foo; MANPATH=$PWD/a man also; MANPATH=$PWD/a:$PWD/b man -aw foo | own",
+      "expected_status": 0,
+      "stdout": "foo(1)                      General Commands Manual                      foo(1)\n\nNAME\n       foo - other\n\n                                                                         foo(1)\nfoo(1)                      General Commands Manual                      foo(1)\n\nNAME\n       foo - command\n\n                                                                         foo(1)\nfoo(3)                      Library Functions Manual                     foo(3)\n\nNAME\n       foo - function\n\n                                                                         foo(3)\na/man1/foo.1\nb/man1/foo.1\na/man3/foo.3\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "names",
+      "kind": "contract",
+      "purpose": "Two words name a page with a dash, letters may be capital, patterns give all pages.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\n{ man -M a -w foo bar; man -M a -w --no-subpages foo bar || echo \"= $?\"; man -M a -w FOO; man -M a -I -w FOO || echo \"= $?\"; man -M a -w --wildcard \"fm*\"; man -M a -w --regex \"fm+t\"; man -M a -e ssl -w tls; } | own",
+      "expected_status": 0,
+      "stdout": "a/man1/foo-bar.1\na/man1/foo.1\n= 16\na/man1/foo.1\n= 16\na/man5/fmt.5\na/man5/fmt.5\na/man3/tls.3ssl\n",
+      "stderr": "exact",
+      "stderr_text": "No manual entry for bar\nNo manual entry for FOO\n"
+    },
+    {
+      "id": "not-found",
+      "kind": "contract",
+      "purpose": "A page that is not there, with and without its section, beside one that is.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\nman -M a nosuch || echo \"= $?\"; man -M a 3 nosuch || echo \"= $?\"; man -M a nosuch fmt || echo \"= $?\"; man -M a -w nosuch || echo \"= $?\"",
+      "expected_status": 0,
+      "stdout": "= 16\n= 16\nfmt(5)                        File Formats Manual                        fmt(5)\n\nNAME\n       fmt - format\n\n                                                                         fmt(5)\n= 16\n= 16\n",
+      "stderr": "exact",
+      "stderr_text": "No manual entry for nosuch\nNo manual entry for nosuch in section 3\nNo manual entry for nosuch\nNo manual entry for nosuch\n"
+    },
+    {
+      "id": "endless-links",
+      "kind": "contract",
+      "purpose": "Pages that only name each other, or one that is not there, are no pages.",
+      "script": "export LC_ALL=C MANWIDTH=80\nmkdir -p a/man1\nprintf '.so man1/two.1\\n' > a/man1/one.1; printf '.so man1/one.1\\n' > a/man1/two.1; printf '.so man1/none.1\\n' > a/man1/three.1\nman -M a one 2> err || echo \"= $?\"; sed 's,: .*/a/,: a/,' err; man -M a three || echo \"= $?\"",
+      "expected_status": 0,
+      "stdout": "= 16\nman: a/man1/one.1 is self referencing\nNo manual entry for one\n= 16\n",
+      "stderr": "exact",
+      "stderr_text": "man: can't resolve man1/none.1\nNo manual entry for three\n"
+    },
+    {
+      "id": "files-not-found",
+      "kind": "contract",
+      "purpose": "A file that is not there, a folder, and a name with a slash.",
+      "script": "export LC_ALL=C MANWIDTH=80\nmkdir d\nman -l nofile || echo \"= $?\"; man -l d || echo \"= $?\"; man ./nofile || echo \"= $?\"",
+      "expected_status": 0,
+      "stdout": "= 16\n= 16\n= 16\n",
+      "stderr": "exact",
+      "stderr_text": "man: nofile: No such file or directory\nman: d: Is a directory\nman: ./nofile: No such file or directory\nNo manual entry for ./nofile\n"
+    },
+    {
+      "id": "no-page",
+      "kind": "contract",
+      "purpose": "No page is named, or only a section.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\nman || echo \"= $?\"; man -M a 1 || echo \"= $?\"",
+      "expected_status": 0,
+      "stdout": "= 1\n= 1\n",
+      "stderr": "exact",
+      "stderr_text": "What manual page do you want?\nFor example, try 'man man'.\nNo manual entry for 1\n(Alternatively, what manual page do you want from section 1?)\nFor example, try 'man man'.\n"
+    },
+    {
+      "id": "no-pager-in-a-pipe",
+      "kind": "contract",
+      "purpose": "Nothing goes through a pager when the output is not a terminal.",
+      "script": "export LC_ALL=C MANWIDTH=80\nown () { sed \"s,$PWD/,,\"; }\nmkdir -p a/man1 a/man3 a/man5 b/man1\npage () { printf '.TH %s %s\\n.SH NAME\\n%s \\\\- %s\\n' \"$1\" \"$2\" \"$1\" \"$3\" > \"$4\"; }\npage foo 1 command a/man1/foo.1\npage foo 3 function a/man3/foo.3\npage foo-bar 1 subcommand a/man1/foo-bar.1\npage tls 3ssl library a/man3/tls.3ssl\npage fmt 5 format a/man5/fmt.5\npage foo 1 other b/man1/foo.1\nprintf '.so man3/foo.3\\n' > a/man1/also.1\nman -M a -P false foo; MANPAGER=false PAGER=false man -M a foo",
+      "expected_status": 0,
+      "stdout": "foo(1)                      General Commands Manual                      foo(1)\n\nNAME\n       foo - command\n\n                                                                         foo(1)\nfoo(1)                      General Commands Manual                      foo(1)\n\nNAME\n       foo - command\n\n                                                                         foo(1)\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "option-needs-argument",
+      "kind": "contract",
+      "purpose": "Wrong use of the options is said and ends with status 1.",
+      "script": "man -s || echo \"= $?\"; man --nope || echo \"= $?\"",
+      "expected_status": 0,
+      "stdout": "= 1\n= 1\n",
+      "stderr": "exact",
+      "stderr_text": "man: option requires an argument -- 's'\nTry 'man --help' for more information.\nman: unrecognized option '--nope'\nTry 'man --help' for more information.\n"
+    },
+    {
+      "id": "dash-is-standard-input",
+      "kind": "contract",
+      "purpose": "man - is the same as man -l -, as in earlier versions of bash-os.",
+      "script": "export MANWIDTH=60\nprintf '.TH X 1\\n.SH NAME\\nx \\\\- y\\n' > x.1\nman - < x.1 > a; man -l x.1 > b; cmp a b && echo same",
+      "expected_status": 0,
+      "stdout": "same\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "damaged-page",
+      "kind": "contract",
+      "purpose": "A packed page that is cut off is shown as far as it goes, and ends with status 3.",
+      "script": "i=0; { printf '.TH X 1\\n.SH NAME\\nx \\\\- y\\n'; while [ $i -lt 300 ]; do printf 'word%s ' $((i * i)); i=$((i+1)); done; } | gzip -n > x.1.gz\nhead -c 300 x.1.gz > cut.1.gz\nman -l x.1.gz > whole\nman -l cut.1.gz > part || echo \"= $?\"\n[ -s part ] && [ $(wc -c < part) -lt $(wc -c < whole) ] && echo shorter",
+      "expected_status": 0,
+      "stdout": "= 3\nshorter\n",
+      "stderr": "exact",
+      "stderr_text": "man: cut.1.gz: the file is damaged or cut off\n"
     }
   ]
 }

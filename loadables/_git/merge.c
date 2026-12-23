@@ -210,10 +210,11 @@ bgit_ids_add (struct bgit_ids *list, const char *sha)
 }
 
 /* Paint down to the common ancestors, as git does: the commits carrying
-   both marks, oldest ancestors dropped as stale. */
+   both marks, oldest ancestors dropped as stale. With WHOLE a commit that is
+   not there is said and is an error: what comes out may be wrong without it. */
 static int
 bgit_paint_down (bgit_odb *odb, const char *one, const char *const *twos,
-                 int n_twos, struct bgit_ids *result)
+                 int n_twos, struct bgit_ids *result, int whole)
 {
     struct bgit_marks marks;
     struct bgit_queue queue;
@@ -252,6 +253,13 @@ bgit_paint_down (bgit_odb *odb, const char *one, const char *const *twos,
             struct bgit_mark *parent = bgit_marks_at (&marks, parents[i]);
             if (!parent) goto done;
             if ((parent->flags & flags) == flags) continue;
+            char none[1][41];
+            if (whole && bgit_commit_parents (odb, parents[i], none, 1) < 0) {
+                fflush (stdout);
+                fprintf (stderr, "error: Could not read %s\nerror: could not parse commit %s\n",
+                         parents[i], parents[i]);
+                goto done;
+            }
             parent->flags |= flags;
             if (bgit_queue_put (&queue, parents[i],
                                 bgit_commit_date (odb, parents[i])) < 0)
@@ -272,7 +280,7 @@ bgit_is_ancestor (bgit_odb *odb, const char *ancestor, const char *commit)
     struct bgit_ids bases;
     memset (&bases, 0, sizeof bases);
     const char *twos[1] = { commit };
-    if (bgit_paint_down (odb, ancestor, twos, 1, &bases) < 0) {
+    if (bgit_paint_down (odb, ancestor, twos, 1, &bases, 0) < 0) {
         free (bases.ids);
         return -1;
     }
@@ -325,7 +333,7 @@ bgit_merge_bases_many (bgit_odb *odb, const char *one, const char *const *twos,
 
     struct bgit_ids result;
     memset (&result, 0, sizeof result);
-    if (bgit_paint_down (odb, one, twos, n_twos, &result) < 0 ||
+    if (bgit_paint_down (odb, one, twos, n_twos, &result, 1) < 0 ||
         bgit_remove_redundant (odb, &result) < 0) {
         free (result.ids);
         return -1;

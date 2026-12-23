@@ -275,6 +275,18 @@
       "script": "seq 12 > f\ntail -b f\ntail -l f\ntail -n +5 -n 2 f\ntail -n +5 -n -2 f\ntail -c +2 -c 3 f",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "read_errors_are_said",
+      "kind": "parity",
+      "purpose": "An input that cannot be read is an error on every way through tail: lines and bytes, from the end and from the start, a file and standard input. The other files still come.",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nmkdir dir; echo hello > data\nfor args in '-n 2' '-n +2' '-c 5' '-c +1'; do\n  for from in '/proc/self/mem' 'dir' 'data /proc/self/mem data' '-q /proc/self/mem data' '-' '' '- data'; do\n    [[ $args == -c* && $from == *data* ]] && continue   # GNU's gives up there\n    echo \"## $args $from\"\n    tail $args $from < dir 2>&1 && echo 0 || echo $?\n  done\ndone"
     }
   ]
 }
