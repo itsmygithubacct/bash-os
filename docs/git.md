@@ -1431,9 +1431,11 @@ talking — the builtin when this build has it, and the command otherwise,
 which is how `pkg` fetches — so TLS, and everything else about reaching
 a host, is settled in one place. What comes back is read from memory
 rather than from a descriptor, which the pkt-line reader does either way.
-A far end that asks for a name and secret is answered from the file
-`credential.helper store` keeps them in, after the first request comes
-back without one — which is when git asks too. With nothing to answer
+A far end that asks for a name and secret is answered from the address, or
+from the file `credential.helper store` keeps them in (what is accepted is
+written there, what is refused taken out; no other helper is run). The one
+in the address goes with the first request, the other after a request came
+back without one, which is when git asks too. With nothing to answer
 with, it says so in git's words rather than waiting for a terminal it
 has not got. `http.extraHeader` is said with every request, and a
 redirect is followed on the first request and no other, which is what

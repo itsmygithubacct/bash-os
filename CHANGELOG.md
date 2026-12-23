@@ -22,6 +22,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git submodule update` passes over submodules that are not initialized; it ended with 128 at the first of them. Submodules of a
   submodule find their git directory.
 - `git clone --bare NAME` makes `NAME.git`.
+- `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in
+  Git: names and passwords with `%XX`, the name of the address, `--file FILE`, `~/.config/git/credentials`, several helpers,
+  `credential.ADDRESS.helper`, `credential.username` and `credential.useHttpPath`. **What the server accepted is written into the
+  store, and what it refused is taken out.**
 
 ## 0.1.8 — 2026-12-23
 

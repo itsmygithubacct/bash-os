@@ -202,6 +202,7 @@ git_path_from_here (const git_context *ctx, const char *path, char *buf,
 /* A conversation with a far end. Over a path it is a child with a pipe
    each way, the way git starts its own; over HTTP it is a URL, where
    each request is a POST of its own and the answer comes back whole. */
+struct git_credential;
 struct git_conn {
     bgit_proto_io io;
     bgit_pkt_reader reader;
@@ -213,7 +214,7 @@ struct git_conn {
     /* or a URL, and what is being built to send to it */
     char url[4096];
     const char *service;
-    char secret[1024];           /* a name and secret, once one is needed */
+    struct git_credential *cred; /* the name and password for it */
     const char **headers;        /* what http.extraHeader adds */
     size_t n_headers;
     int follow;                  /* whether this request may be redirected */
@@ -23694,26 +23695,7 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
 
 
 
-/* The scheme and host part of a URL, which is what a stored credential
-   is matched on. */
-static void
-git_url_host (const char *url, char *out, size_t outsz)
-{
-    const char *after = strstr (url, "://");
-    after = after ? after + 3 : url;
-    /* An @ behind the first slash is part of the path: a host with one there is
-       not the host the @ is followed by. */
-    size_t len = strcspn (after, "/?#");
-    const char *host = after;
-    for (size_t i = 0; i < len; i++) if (after[i] == '@') host = after + i + 1;
-    len -= (size_t) (host - after);
-    size_t scheme = (size_t) (after - url);
-    *out = '\0';
-    if (scheme + len >= outsz) return;     /* a part of it is another host */
-    memcpy (out, url, scheme);
-    memcpy (out + scheme, host, len);
-    out[scheme + len] = '\0';
-}
+#include "git-credential.h"
 
 /* An address as a message, a reflog and FETCH_HEAD show it, without the name
    and secret in it. What it gives holds until the next call. */
@@ -23740,57 +23722,6 @@ git_url_shown (const char *url)
     strcpy (made + (after - url), host);
     free (shown);
     return shown = made;
-}
-
-/* A name and secret for URL, out of the file `credential.helper store`
-   keeps them in: a URL to a line, name and secret inside it. Returns 1
-   when one was found, and leaves it in OUT. */
-static int
-git_http_credentials (git_context *ctx, const char *url, char *out, size_t outsz)
-{
-    const char *helper = bgit_config_get (&ctx->cfg, "credential.helper");
-    if (!helper || strncmp (helper, "store", 5)) return 0;
-    char path[4096] = "";
-    const char *named = strstr (helper, "--file=");
-    if (named) snprintf (path, sizeof path, "%s", named + 7);
-    else {
-        const char *home = getenv ("HOME");
-        if (!home) return 0;
-        snprintf (path, sizeof path, "%s/.git-credentials", home);
-    }
-    unsigned char *content = NULL;
-    size_t len = 0;
-    if (bgit_slurp_file (path, &content, &len) < 0) return 0;
-
-    char want[1024];
-    git_url_host (url, want, sizeof want);
-    if (!*want) return 0;
-    int found = 0;
-    char *line = (char *) content;
-    char *end = (char *) content + len;
-    while (!found && line < end) {
-        char *stop = memchr (line, '\n', (size_t) (end - line));
-        size_t line_len = stop ? (size_t) (stop - line) : (size_t) (end - line);
-        char entry[2048];
-        if (line_len && line_len < sizeof entry) {
-            memcpy (entry, line, line_len);
-            entry[line_len] = '\0';
-            /* "<scheme>://<name>:<secret>@<host>" */
-            char *at = strrchr (entry, '@');
-            const char *after = strstr (entry, "://");
-            if (at && after) {
-                char host[1024];
-                git_url_host (entry, host, sizeof host);
-                *at = '\0';
-                if (!strcmp (host, want) &&
-                    snprintf (out, outsz, "%s", after + 3) < (int) outsz)
-                    found = 1;
-            }
-        }
-        line = stop ? stop + 1 : end;
-    }
-    free (content);
-    return found;
 }
 
 /* Ask the far end for something over HTTP, with curl doing the talking:
@@ -23849,9 +23780,13 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         /* git follows a redirect on the first request and no other, which
            is what http.followRedirects means by "initial". */
         if (conn->follow) argv[argc++] = "-L";
-        if (*conn->secret) {
+        char *secret = NULL;
+        if (conn->cred->username && conn->cred->password) {
+            size_t n = strlen (conn->cred->username) + strlen (conn->cred->password) + 2;
+            secret = xmalloc (n);
+            snprintf (secret, n, "%s:%s", conn->cred->username, conn->cred->password);
             argv[argc++] = "-u";
-            argv[argc++] = conn->secret;
+            argv[argc++] = secret;
         }
         if (body) {
             argv[argc++] = "--data-binary";
@@ -23865,7 +23800,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         bos_run_builtin ("curl", argv, NULL);
         /* A secret must not reach the command line of another program;
            with the builtin it stays in this process's own memory. */
-        if (*conn->secret) _exit (127);
+        if (secret) _exit (127);
         execvp ("curl", argv);
         _exit (127);
     }
@@ -23937,18 +23872,25 @@ git_http_request (git_conn *conn, const char *method, const char *url,
                   const char *content_type, const unsigned char *body,
                   size_t body_len)
 {
+    struct git_credential *cred = conn->cred;
     int rc = git_http_ask (conn, method, url, content_type, body, body_len);
+    if (rc == 401 && !(cred->username && cred->password)) {
+        git_credential_fill (conn->ctx, cred);
+        if (cred->username && cred->password)
+            rc = git_http_ask (conn, method, url, content_type, body, body_len);
+    }
+    if (rc == 0) git_credential_tell (conn->ctx, cred, 1);
     if (rc != 401) return rc;
-    if (!*conn->secret && conn->ctx &&
-        git_http_credentials (conn->ctx, conn->url, conn->secret,
-                              sizeof conn->secret))
-        rc = git_http_ask (conn, method, url, content_type, body, body_len);
-    if (rc != 401) return rc;
-    if (*conn->secret)
-        git_fatal ("Authentication failed for '%s'", git_url_shown (conn->url));
-    else
-        git_fatal ("could not read Username for '%s': terminal prompts "
-                   "disabled", git_url_shown (conn->url));
+    if (cred->username && cred->password) {
+        /* What was good a moment ago is not taken out for one refusal. */
+        git_credential_tell (conn->ctx, cred, 0);
+        git_fatal ("Authentication failed for '%s/'", git_url_shown (conn->url));
+    } else {
+        char *where = git_credential_where (cred);
+        git_fatal ("could not read %s for '%s': terminal prompts disabled",
+                   cred->username ? "Password" : "Username", where);
+        free (where);
+    }
     return -1;
 }
 
@@ -24257,7 +24199,21 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
 
     if (git_url_is_http (url)) {
         conn->over_http = 1;
-        snprintf (conn->url, sizeof conn->url, "%s", url);
+        /* The name and password are for the header, not for the address. */
+        const char *bad = NULL, *bare = git_url_shown (url);
+        conn->cred = xmalloc (sizeof *conn->cred);
+        if (git_credential_split (conn->cred, url, 1, &bad) < 0) {
+            fflush (stdout);
+            if (bad) fprintf (stderr, "warning: url contains a newline in its %s component: %s\n",
+                              bad, bare);
+            git_fatal ("credential url cannot be parsed: %s", bare);
+            return -1;
+        }
+        if (strlen (bare) >= sizeof conn->url) {
+            git_fatal ("the address is too long");
+            return -1;
+        }
+        strcpy (conn->url, bare);
         size_t len = strlen (conn->url);
         while (len && conn->url[len - 1] == '/') conn->url[--len] = '\0';
         conn->io.context = conn;

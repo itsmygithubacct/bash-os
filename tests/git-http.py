@@ -167,6 +167,8 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
 
     git(tmp, 'clone', '-q', '--bare', str(repo), str(served/'private.git'))
     server = serve(served, wants='someone:a-secret')
+    odd_server = serve(served, wants='us er@x:p:a/%@')
+    odd_host = f'127.0.0.1:{odd_server.server_address[1]}'
     url = f'http://127.0.0.1:{server.server_address[1]}/far.git'
     try:
         # What the far end has, asked for over HTTP: git's answer and this
@@ -289,6 +291,37 @@ with tempfile.TemporaryDirectory(prefix='git-http-') as name:
         result = bgit('ls-remote', f'http://someone:not-it@{host}/private.git', cwd=bare,
                       status=128)
         check(b'not-it' not in result.stderr, 'no secret in a message', result.stderr[:200])
+
+        # What an address cannot hold is written as %XX, in the address and in
+        # the store. What was accepted is kept there, for its owner alone, what
+        # was refused goes, and the entries of others stay.
+        odd = tmp/'odd'
+        odd.mkdir()
+        store = odd/'.git-credentials'
+        (odd/'.gitconfig').write_text('[credential]\n\thelper = store\n')
+        odd_url = f'http://us%20er%40x:p%3aa%2F%25%40@{odd_host}/private.git'
+        bare_url = f'http://{odd_host}/private.git'
+        bgit('ls-remote', odd_url, cwd=odd)
+        entry = 'http://us%20er%40x:p%3aa%2f%25%40@' + odd_host.replace(':', '%3a')
+        check(store.read_text() == entry + '\n' and store.stat().st_mode & 0o777 == 0o600,
+              'what was accepted is kept', store.read_text())
+        bgit('ls-remote', bare_url, cwd=odd)
+        bgit('ls-remote', f'http://us%20er%40x@{odd_host}/private.git', cwd=odd)
+        result = bgit('ls-remote', f'http://else@{odd_host}/private.git', cwd=odd, status=128)
+        check(b"could not read Password for 'http://else@" in result.stderr,
+              'the name in the address decides', result.stderr[:200])
+        store.write_text(f'# mine\nhttp://a:b@c\nhttp://us%20er%40x:old@{odd_host}\n{entry}\n')
+        store.chmod(0o644)
+        result = bgit('ls-remote', bare_url, cwd=odd, status=128)
+        check(b'Authentication failed' in result.stderr and
+              store.read_text() == f'# mine\nhttp://a:b@c\n{entry}\n',
+              'what was refused goes', store.read_text())
+        bgit('ls-remote', bare_url, cwd=odd)
+        check(store.read_text() == f'{entry}\n# mine\nhttp://a:b@c\n' and
+              store.stat().st_mode & 0o777 == 0o600, 'and the next is used', store.read_text())
+        result = bgit('ls-remote', f'http://a%0ab:c@{odd_host}/private.git', cwd=odd, status=128)
+        check(b'contains a newline in its username' in result.stderr, 'no newline in a name',
+              result.stderr[:200])
 
         # A secret in the address stays in the configuration, and does not get
         # into reflogs, FETCH_HEAD, messages and the commits of a merge.
