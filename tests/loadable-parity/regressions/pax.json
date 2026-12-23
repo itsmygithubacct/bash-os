@@ -119,6 +119,15 @@
       "expected_status": 0,
       "stdout": "",
       "stderr": "empty"
+    },
+    {
+      "id": "archive-cannot-be-written",
+      "kind": "contract",
+      "purpose": "A failed write of the archive is reported with its reason, and the status is 1.",
+      "script": "set +e; umask 022\nseq 20000 > a\npax -w a 2>&1 > /dev/full; echo \"rc=$?\"\n(trap '' XFSZ; ulimit -f 8; pax -w -f x a 2>&1; echo \"rc=$?\")\npax -w -f whole a; mkdir d; cd d\n(trap '' XFSZ; ulimit -f 8; pax -r -f ../whole 2>&1; echo \"rc=$?\")\nexit 0",
+      "expected_status": 0,
+      "stdout": "pax: Failed write to archive volume: 1: No space left on device\nrc=1\npax: Failed write to archive volume: 1: File too large\nrc=1\npax: a: write error: File too large\nrc=1\n",
+      "stderr": "empty"
     }
   ]
 }

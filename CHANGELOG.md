@@ -240,6 +240,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `pax` reports an archive or member that it cannot write, with the reason.
 - `patch -z ""` is refused, as on Debian.
 - `make -t` returns 2 when it cannot touch a file.
 - `iconv -o FILE` keeps the old text of FILE when an input cannot be opened.

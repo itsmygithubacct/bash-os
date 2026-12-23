@@ -3476,7 +3476,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             unsigned long left = sparse ? 0 : sz; unsigned char buf[4096]; int short_body = 0;
             /* tar: one "NAME: Cannot write: REASON" (GNU tar's) for the
                member, whose remaining data is then read past. */
-            int werr = 0;
+            int werr = 0, said = 0;
             if(sparse && sparse_write(f, o, &smap, sz - map_bytes, realsize) < 0) short_body = 1;
             while(left){
                 size_t want = left > sizeof buf ? sizeof buf : (size_t)left;
@@ -3486,7 +3486,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                     errno = 0;
                     if(fwrite(buf,1,n,o) != n || (options->tar_mode && ferror(o))){
                         if(options->tar_mode) werr = errno ? errno : EIO;
-                        else builtin_error("%s: write error", name);
+                        else {
+                            if(!said) builtin_error("%s: write error: %s", name, strerror(errno ? errno : EIO));
+                            said = 1;
+                        }
                         rc = 1;
                     }
                 }
@@ -6347,12 +6350,14 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
         if(!c){ if(out != stdout) fclose(out); builtin_error("out of memory"); return EXECUTION_FAILURE; }
         out = c;
     }
+    int failed = 0;             /* pax: the errno of the first failed write */
     off_t start = use_pos ? ftello(real) : 0;
     if(start < 0) start = 0;
     int rc = 0;
     for(size_t i = 0; i < nfiles; i++){
         ctx->one_fs_have = 0;
         rc |= bashos_pax_write_member_context(out, files[i], ctx);
+        if(!failed && ferror(out)) failed = errno ? errno : EIO;
         /* GNU tar stops at an archive write error. */
         if(tar_check && counted.err) break;
     }
@@ -6372,6 +6377,8 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
               fwrite(zero, 1, 512, out) == 512) total += 512;
         total -= (unsigned long long)start;
     }
+    errno = 0;
+    if(!ctx->tar_words && !failed && (fflush(out) || ferror(out))) failed = errno ? errno : EIO;
     if(out != real){ if(fclose(out)) rc = 1; out = real; }
     /* What the archive stream still holds fails here, if anywhere. */
     if(tar_check && !counted.err){
@@ -6384,8 +6391,16 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
         fprintf(stderr, "%s: ustar vol 1, %lu files, 0 bytes read, %llu bytes written.\n",
                 this_command_name, written, total);
     }
-    if(out != stdout){ if(fclose(out)) rc = 1; }
-    else fflush(stdout);
+    errno = 0;
+    if(out != stdout ? fclose(out) : fflush(stdout) || (!ctx->tar_words && ferror(stdout))){
+        if(!failed) failed = errno ? errno : EIO;
+        if(out != stdout) rc = 1;
+    }
+    if(failed && !ctx->tar_words){
+        builtin_error("Failed write to archive volume: 1: %s", strerror(failed));
+        if(real == stdout) clearerr(stdout);
+        rc = 1;
+    }
     if(tar_check && counted.err){
         if(counted.err == EPIPE){ clearerr(stdout); return 141; }
         builtin_error("%s: Cannot write: %s", archive ? archive : "-", strerror(counted.err));
