@@ -459,7 +459,7 @@ bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit
             bgit_lock_rollback (head);
             return -1;
         }
-        if (bgit_lock_try (i ? lock : head, path, 100) == 0) continue;
+        if (bgit_lock_try (i ? lock : head, path, bgit_wait_ref) == 0) continue;
         int why = errno;
         snprintf (lock_path, sizeof lock_path, "%s.lock", path);
         bgit_lock_complain (before, lock_path, why);
@@ -640,7 +640,7 @@ bgit_ref_delete (const bgit_repo *repo, const char *refname,
     all.fd = -1;
     if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
     int rc = -1;
-    if (bgit_lock_try (&all, packed, 1000) < 0) {
+    if (bgit_lock_try (&all, packed, bgit_wait_packed) < 0) {
         int why = errno;
         snprintf (lock_path, sizeof lock_path, "%s.lock", packed);
         bgit_lock_complain ("error: ", lock_path, why);

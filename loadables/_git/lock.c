@@ -57,6 +57,8 @@ bgit_lock_abandon (bgit_lock *lock)
     lock->fd = -1;
 }
 
+int bgit_wait_ref = 100, bgit_wait_packed = 1000;
+
 int
 bgit_lock_try (bgit_lock *lock, const char *path, int wait)
 {
@@ -86,7 +88,7 @@ bgit_lock_try (bgit_lock *lock, const char *path, int wait)
         }
         sigprocmask (SIG_SETMASK, &before, NULL);
         if (!why) return 0;
-        if (why != EEXIST || waited >= wait) break;
+        if (why != EEXIST || (wait >= 0 && waited >= wait)) break;
         /* Not the same wait for all that wait. */
         int pause = 5 + (int) ((getpid () + waited) % 11);
         struct timespec nap = { 0, pause * 1000000L };

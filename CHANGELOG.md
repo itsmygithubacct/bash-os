@@ -310,6 +310,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` runs the filters of `.gitattributes`: `filter.<name>.clean`, `smudge` and `process`, and `required`, as `git-lfs` and `git-crypt` need them. Before, `git add` stored such files as they lie in the folder, without a word.
 - `git` follows `core.autocrlf`, `core.eol`, `core.safecrlf`, `core.checkRoundtripEncoding` and the attributes `text`, `eol`, `ident` and `working-tree-encoding`. `core.fileMode=false` no longer stages modes.
 - `git commit` marks and checks the encoding of messages with `i18n.commitEncoding`; `log`, `show` and `format-patch` turn them into `i18n.logOutputEncoding` or `--encoding=`. A message that is not UTF-8 is repaired with a warning, and one with a NUL byte refused.
+- `git` takes `core.filesRefLockTimeout` and `core.packedRefsTimeout`.
 - `git format-patch` writes mail headers for names and subjects outside of ASCII, folds long ones, and has `-q`.
 - `git update-index` needs `--add` for a new path, as in Debian, and takes `--refresh`, `--really-refresh`, `--chmod`, `--force-remove`, `--replace`, `--unmerged`, `--ignore-missing`, `-q` and `--verbose`.
 - `git cat-file --filters`, `hash-object --path` and `--no-filters`, `add --renormalize`.

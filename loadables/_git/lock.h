@@ -35,6 +35,10 @@ int bgit_lock_acquire (bgit_lock *lock, const char *path);
    writer gets WAIT milliseconds to be done. */
 int bgit_lock_try (bgit_lock *lock, const char *path, int wait);
 
+/* How long to wait for a ref and for packed-refs: core.filesRefLockTimeout and
+   core.packedRefsTimeout. Below 0 is for as long as it takes. */
+extern int bgit_wait_ref, bgit_wait_packed;
+
 /* Say on stderr why LOCK_PATH is not to be had, WHY being the errno, behind
    BEFORE. */
 void bgit_lock_complain (const char *before, const char *lock_path, int why);

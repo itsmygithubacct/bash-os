@@ -406,6 +406,10 @@ git_context_open (git_context *ctx)
     char ident[1024];
     if (bgit_ident (&ctx->cfg, 1, ident, sizeof ident) == 0)
         bgit_refs_set_ident (ident);
+    const char *wait = bgit_config_get (&ctx->cfg, "core.filesreflocktimeout");
+    if (wait) bgit_wait_ref = atoi (wait);
+    if ((wait = bgit_config_get (&ctx->cfg, "core.packedrefstimeout")))
+        bgit_wait_packed = atoi (wait);
     git_convert_use (ctx);
     return 0;
 }
@@ -11545,7 +11549,7 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
     char path[4096];
     if (bgit_ref_path (&ctx->repo, "HEAD", path, sizeof path) < 0) return -1;
     bgit_lock lock;
-    if (bgit_lock_try (&lock, path, 100) < 0) {
+    if (bgit_lock_try (&lock, path, bgit_wait_ref) < 0) {
         char lock_path[4200];
         int why = errno;
         snprintf (lock_path, sizeof lock_path, "%s.lock", path);
