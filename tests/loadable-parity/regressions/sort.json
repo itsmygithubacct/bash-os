@@ -440,6 +440,16 @@
       "script": "for c in 'sort --reverse' 'uniq --count' 'wc --lines' 'tail --quiet' 'comm --total' 'fold --spaces' 'rev --zero' 'paste --serial' 'pr --double-space' 'expand --initial' 'unexpand --first-only' 'csplit --quiet' 'diff --brief' 'iconv --list'; do\n    $c=1 /dev/null 2>&1 | head -1 || :\ndone",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "output-errors",
+      "kind": "contract",
+      "purpose": "Failures around -o: what is reported, the status, and that the inputs stay.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\nprintf '2\\n1\\n' > a; printf 'keep\\n' > o\nq sort -c -o o a; q sort -C a -oo; cat o\nq sort a -o /dev/full\nq sort nope a -o o; cat o\nprintf '2\\n1\\n' > =b; q sort -o =b -- =b; cat =b\nprintf 'a\\0' > list; q sort --files0-from=list -o list2; cat list2\nq sort --files0-from=list -k 1 -t , --output list2; q sort --files0-from=list a\nseq 3000 > big; q sort big -o /dev/full; for f in a big; do (sort $f > /dev/full) 2>&1; (sort -m $f > /dev/full) 2>&1; done\nexit 0",
+      "expected_status": 0,
+      "stdout": "sort: options '-co' are incompatible\nrc=2\nsort: options '-Co' are incompatible\nrc=2\nkeep\nsort: fflush failed: /dev/full: No space left on device\nsort: write error\nrc=2\nsort: cannot read: nope: No such file or directory\nrc=2\nkeep\nrc=0\n1\n2\nrc=0\n1\n2\nrc=0\nsort: extra operand 'a'\nfile operands cannot be combined with --files0-from\nTry 'sort --help' for more information.\nrc=2\nsort: write failed: /dev/full: No space left on device\nsort: write error\nrc=2\nsort: fflush failed: 'standard output': No space left on device\nsort: write error\nsort: fflush failed: 'standard output': No space left on device\nsort: write error\nsort: write failed: 'standard output': No space left on device\nsort: write error\nsort: write failed: 'standard output': No space left on device\nsort: write error\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -1605,11 +1605,17 @@ typedef struct {
     char buf[32768];
 } bs_out;
 
+/* Bytes of the final output so far. Debian's sort hands them to the system in
+   blocks of BS_OUT_BLOCK, and an error in the only block is one of fflush. */
+#define BS_OUT_BLOCK 4096
+static size_t bs_out_total;
+
 static void
 bs_out_flush (bs_out *ob)
 {
     if (ob->n)
         fwrite (ob->buf, 1, ob->n, ob->f);
+    bs_out_total += ob->n;
     ob->n = 0;
 }
 
@@ -1620,6 +1626,7 @@ bs_out_write (bs_out *ob, const char *p, size_t len)
         bs_out_flush (ob);
         if (len >= sizeof ob->buf) {
             fwrite (p, 1, len, ob->f);
+            bs_out_total += len;
             return;
         }
     }
@@ -2689,6 +2696,7 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
             bs_out ob;
             ob.f = outf;
             ob.n = 0;
+            bs_out_total = 0;
             bs_emit_lines (&ob, elems, in.n, o);
             bs_out_flush (&ob);
         } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim, x->compress) < 0)
@@ -3142,6 +3150,10 @@ bs_sort (WORD_LIST *list, const char **files)
     if (bs_check_ordering (&o) < 0)
         return BS_TROUBLE;
 
+    if (o.cflag && output_file) {
+        builtin_error ("options '-%co' are incompatible", o.Cflag ? 'C' : 'c');
+        return BS_TROUBLE;
+    }
     if (bs_debug) {
         /* GNU: annotations go to standard output only. */
         if (o.cflag || output_file) {
@@ -3338,6 +3350,7 @@ bs_sort (WORD_LIST *list, const char **files)
         bs_out ob;
         ob.f = outf;
         ob.n = 0;
+        bs_out_total = 0;
         if (o.mergeflag)
             bs_emit_merged (&ob, lines, runs, nruns, &o);
         else
@@ -3390,6 +3403,7 @@ bs_stream_merge (const char **files, size_t n_files, const bs_opts *o)
         bs_pre_reverse = o->keys[0].reverse;
         bs_ext_names = names;
         clearerr (stdout);
+        bs_out_total = 0;
         int merged = bs_ext_merge (f, n, stdout, o, o->zflag ? '\0' : '\n', NULL);
         if (merged < 0)
             rc = BS_TROUBLE;
@@ -3416,10 +3430,11 @@ static void
 bs_write_error (const char *name)
 {
     int e = errno ? errno : EIO;
+    const char *what = bs_out_total > BS_OUT_BLOCK ? "write failed" : "fflush failed";
     if (name)
-        bs_file_error ("fflush failed", name, e);
+        bs_file_error (what, name, e);
     else
-        builtin_error ("fflush failed: 'standard output': %s", strerror (e));
+        builtin_error ("%s: 'standard output': %s", what, strerror (e));
     builtin_error ("write error");
 }
 
@@ -3444,6 +3459,24 @@ sort_builtin (WORD_LIST *list)
             if (!after_dd && !strcmp (w, "--")) { after_dd = 1; continue; }
             if (after_dd || w[0] != '-' || !w[1]) { if (!operands) first_operand = w; operands = 1; }
             opts = make_word_list (make_word (w), opts);
+            /* the next word may belong to this option */
+            if (!after_dd && w[0] == '-' && w[1] && p->next) {
+                static const char *const with[] = { "--key", "--output", "--buffer-size", "--field-separator",
+                    "--temporary-directory", "--batch-size", "--parallel", "--compress-program",
+                    "--random-source", "--sort", NULL };
+                int takes = 0;
+                if (w[1] == '-')
+                    for (int i = 0; with[i] && !takes; i++)
+                        takes = !strcmp (w, with[i]);
+                else {
+                    size_t at = strcspn (w + 1, "koStT") + 1;
+                    takes = w[at] && !w[at + 1];
+                }
+                if (takes) {
+                    p = p->next;
+                    opts = make_word_list (make_word (p->word->word), opts);
+                }
+            }
         }
         if (from) {
             if (operands) {
