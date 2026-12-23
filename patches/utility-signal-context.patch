@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4598,6 +4598,36 @@
+@@ -4598,6 +4598,37 @@
  /* The meaty part of all the executions.  We have to start hacking the
     real execution of commands here.  Fork a process, set things up,
     execute the command. */
@@ -12,6 +12,7 @@
 +{
 +  static const char *const commands[] = {
 +    "cat", "cp", "grep", "gzip", "md5sum", "sed", "sort", "tail", "tar", "tr", "wc",
++    "xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat", "lz4", "unlz4", "lz4cat", "lz4c",
 +    (const char *)0
 +  };
 +  static const int signals[] = { SIGHUP, SIGINT, SIGTERM };
@@ -37,7 +38,7 @@
  /* A file size, processor time or memory limit is in force. */
  static int
  bashos_limits_set (void)
-@@ -5125,7 +5155,12 @@
+@@ -5125,7 +5156,12 @@
        /* Under a limit whose signal or failure would end the shell itself, a
           utility gets a process of its own, as the program has. */
        if (builtin && already_forked == 0 && bashos_standalone_command (this_command_name) &&
@@ -51,7 +52,7 @@
          {
            char *label = savestring (the_printed_command_except_trap ?
                                      the_printed_command_except_trap : this_command_name);
-@@ -5137,7 +5172,7 @@
+@@ -5137,7 +5173,7 @@
  #if defined (PROCESS_SUBSTITUTION)
            clear_fifo_list ();
  #endif
@@ -60,7 +61,7 @@
          }
        if (already_forked)
  	{
-@@ -5148,6 +5183,9 @@
+@@ -5148,6 +5184,9 @@
  	    {
  	      bashos_sole_builtin = builtin;
  	      bashos_sole_depth = executing_builtin + 1;
@@ -70,7 +71,7 @@
  	    }
  	  /* A utility run in a child of its own, in the background
  	     ("sleep 5 &") or as a pipeline element ("sleep 5 | tail -n1",
-@@ -6207,8 +6245,10 @@
+@@ -6207,8 +6246,10 @@
  	set_signal_handler (SIGINT, SIG_IGN);
        if (bashos_util_child)
  	{

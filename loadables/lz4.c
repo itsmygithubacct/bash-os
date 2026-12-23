@@ -31,7 +31,6 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include "loadables.h"
-#include "run-killable.h"
 #include "_lz4_lz4.h"
 #include "_lz4_lz4hc.h"
 #define LZ4F_STATIC_LINKING_ONLY
@@ -1156,17 +1155,10 @@ out:
   return status;
 }
 
-static int
-lz4_run (WORD_LIST *list)
-{
-  return bashos_lz4_run (list, "lz4", 0);
-}
-
-/* ^C must not leave its descriptors and memory in an interactive shell. */
 int
 lz4_builtin (WORD_LIST *list)
 {
-    return bos_interrupt_returns () ? bos_run_killable (lz4_run, list, NULL) : lz4_run (list);
+  return bashos_lz4_run (list, "lz4", 0);
 }
 
 char *lz4_doc[] = {

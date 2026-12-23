@@ -40,7 +40,6 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
-#include "run-killable.h"
 
 #ifndef FICLONE
 #  define FICLONE _IOW (0x94, 9, int)
@@ -1802,8 +1801,8 @@ cp_cleanup (cp_ctx *c)
     cp_ohold = 0;
 }
 
-static int
-cp_run (WORD_LIST *list)
+int
+cp_builtin (WORD_LIST *list)
 {
     cp_ctx c;
     bos_getopt g;
@@ -2099,13 +2098,6 @@ cp_run (WORD_LIST *list)
     bos_getopt_free (&g);
     cp_cleanup (&c);
     return sh_chkwrite (rc);
-}
-
-/* ^C must not leave its descriptors and memory in an interactive shell. */
-int
-cp_builtin (WORD_LIST *list)
-{
-    return bos_interrupt_returns () ? bos_run_killable (cp_run, list, NULL) : cp_run (list);
 }
 
 char *cp_doc[] = {
