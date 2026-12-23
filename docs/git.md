@@ -62,7 +62,8 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
                  [--show-signature] [--inter-hunk-context=<n>] [<object>...]
-git am           [-q] [--continue | --skip | --abort] [<mbox>...]
+git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
+git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [<since> | <range>]
 git blame        [-s] [-l] [-c] [-w] [-L <start>[,<end>]] [<rev>]
@@ -87,7 +88,7 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  copy [-f] <from> <to> | show [<object>] |
                  remove [--ignore-missing] [<object>...] | prune [-n] |
                  get-ref)
-git apply        [--check] [--stat] [--numstat] [--summary] [-R] [-p<n>]
+git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
 git grep         [-i] [-n] [-l] [-c] [-h] [-w] [-v] [-E | -F]
                  [-e <pattern>] [--cached] [<pattern>] [<tree-ish>]
@@ -521,7 +522,14 @@ committed with the author and date it carried, and `Applying: <subject>`
 says which one is going on. A patch that will not go on stops it with
 git's words and leaves what it was doing under `rebase-apply`, so
 `--continue` takes it up once the paths have been settled by hand,
-`--skip` passes over it, and `--abort` puts the branch back where it was.
+`--skip` passes over it, and `--abort` puts the branch back where it was,
+unless commits of your own were made meanwhile. `--quit` ends it and leaves
+everything as it is, `--allow-empty` records a mail without a patch, as
+`--empty=keep` does from the start, and `--show-current-patch` shows the one
+it stopped at. Names and subjects may be encoded words, headers may be folded
+or stand at the top of the text, and the text may be quoted-printable or
+base64, in another encoding, or in several parts. With `-3` a patch that does
+not fit stops like any other: nothing is merged here.
 
 `git format-patch` writes each commit out as mail, the way a patch is
 sent: the magic `From <id> Mon Sep 17 00:00:00 2001` line, who wrote it
@@ -775,6 +783,15 @@ each path to drop (`rename from` and `rename to` have already lost the
 and `--cached` carry it into the index
 as well, or into the index alone. A binary file is taken from the
 repository where the patch names its whole id (`--full-index`).
+
+Patches of other programs are read too: names with a time behind them,
+`f.orig` beside `f`, and `/dev/null` or the first second of 1970 for no file
+at all. Hunks may come in any order but not touch the same lines, a file may
+come twice, and two files may change names with each other. A hunk that is
+cut off, or that has more or fewer lines than it says, is a corrupt patch;
+`--unidiff-zero` allows hunks without context and `--allow-empty` a patch
+with nothing in it. White space at the end of lines is not warned about, and
+`-C<n>`, `--whitespace=`, `--directory=`, `-v` and `-3` are refused.
 
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or a

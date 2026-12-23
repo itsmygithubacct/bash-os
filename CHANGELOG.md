@@ -345,6 +345,13 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git merge`, `checkout`, `switch` and `reset --keep` stop at a file that was only taken out of the index and that they would remove. `git reset` leaves no conflict in the index.
 - `git clean` leaves repositories inside of untracked directories, and ignored files in them, alone; it removed both. It refuses to remove the current directory and has `-e`.
 - `git mv` refuses to move a file in conflict or one that is not tracked, does not make directories that are missing, checks every move before the first, and notes what was moved if a later one fails.
+- `git am` reads names and subjects that are encoded, headers that are folded or stand in the text, and mails in quoted-printable, base64, other
+  encodings or several parts; before, they went into the commit as they stood in the mail. It has `-s`, `--empty`, `--allow-empty`, `--quit` and
+  `--show-current-patch`, and `--abort` keeps commits made meanwhile.
+- `git apply` refuses a patch that was cut off or whose hunks have the wrong length, instead of applying a part of it. It reads hunks in any order,
+  a file twice, files that change names with each other, and patches of `diff -u`, has `--unidiff-zero`, `--allow-empty` and `--apply`, and leaves
+  other names of a hard link alone.
+- `git` reads dates as Git does in more forms: names of time zones, parts in any order, and seconds without a zone.
 - `git apply` and `git am` read quoted names and names with spaces, which became files with other names, and patches of modes, links and empty files; the mode of a file that a patch does not mention stays as it was.
 - `git status` and `git diff` see files behind a directory that was replaced by a link as deleted, and `git status -uall` names repositories inside of the tree.
 - `git diff` names the paths of a merge that is not concluded.
