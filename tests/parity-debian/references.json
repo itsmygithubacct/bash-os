@@ -3417,7 +3417,8 @@
     },
     {
       "loadables": [
-        "swaplabel"
+        "swaplabel",
+        "zramctl"
       ],
       "kind": "cli",
       "packages": [

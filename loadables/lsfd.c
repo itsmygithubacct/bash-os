@@ -62,9 +62,9 @@
     X (DELETED, "DELETED", TT_RIGHT | TT_NUMBER, B "the file has no name any more") \
     X (DEV, "DEV", TT_RIGHT, S "device that has the file") \
     X (DEVTYPE, "DEVTYPE", TT_RIGHT, S "blk, char or nodev") \
-    X (ENDPOINTS, "ENDPOINTS", TT_LINES, S "who is at the other end") \
+    X (ENDPOINTS, "ENDPOINTS", TT_LINES | TT_LIST, S "who is at the other end") \
     X (EVENTFD_ID, "EVENTFD.ID", TT_RIGHT | TT_NUMBER, N "number of an eventfd") \
-    X (TFDS, "EVENTPOLL.TFDS", TT_LINES | TT_NUMBER, S "descriptors that an eventpoll watches") \
+    X (TFDS, "EVENTPOLL.TFDS", TT_LINES | TT_LIST | TT_NUMBER, S "descriptors that an eventpoll watches") \
     X (FD, "FD", TT_RIGHT | TT_NUMBER, N "file descriptor") \
     X (FLAGS, "FLAGS", TT_RIGHT, S "flags of the open file") \
     X (FUID, "FUID", TT_RIGHT | TT_NUMBER, N "user number of the file's owner") \
@@ -73,8 +73,8 @@
     X (LADDR6, "INET6.LADDR", TT_RIGHT, S "local IPv6 address") \
     X (RADDR6, "INET6.RADDR", TT_RIGHT, S "remote IPv6 address") \
     X (INODE, "INODE", TT_RIGHT | TT_NUMBER, N "inode number") \
-    X (INOTIFY, "INOTIFY.INODES", TT_LINES, S "inodes that inotify watches, with their file systems") \
-    X (INOTIFY_RAW, "INOTIFY.INODES.RAW", TT_LINES, S "inodes that inotify watches, with device numbers") \
+    X (INOTIFY, "INOTIFY.INODES", TT_LINES | TT_LIST, S "inodes that inotify watches, with their file systems") \
+    X (INOTIFY_RAW, "INOTIFY.INODES.RAW", TT_LINES | TT_LIST, S "inodes that inotify watches, with device numbers") \
     X (KNAME, "KNAME", TT_TRUNC, S "name of the file as the kernel gives it") \
     X (KTHREAD, "KTHREAD", TT_RIGHT | TT_NUMBER, B "a thread of the kernel") \
     X (MAJMIN, "MAJ:MIN", TT_RIGHT, S "number of the device, or of the one with the file") \

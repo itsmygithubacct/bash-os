@@ -31,7 +31,6 @@ enum {
     TT_LIST = 128               /* with TT_LINES: an empty array and not null */
 };
 enum { TT_TABLE, TT_RAW, TT_PAIRS, TT_JSON };
-#define TT_COLUMNS 96
 #define TT_COLUMNS 128
 
 struct tt_col {
@@ -530,13 +529,10 @@ tt_json_row (struct tt *t, int r, int in, int joined)
         printf ("%*s\"%s\": ", in + 3, "", name);
         if (!v || !*v)
             fputs (t->col[c].flags & TT_LIST ? "[]" : "null", stdout);
-            fputs (t->col[c].flags & TT_LINES ? "[]" : "null", stdout);
         else if (t->col[c].flags & TT_LINES) {
             printf ("[\n%*s", in + 7, "");
             for (;;) {
                 size_t n = strcspn (v, "\n");
-                tt_json_text (v, n);
-                fputs (v[n] ? ", " : "\n", stdout);
                 if (t->col[c].flags & TT_NUMBER)
                     printf ("%.*s", (int) n, v);
                 else

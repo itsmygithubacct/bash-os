@@ -43,7 +43,7 @@ static const struct lo_col ln_cols[LN_COUNT] = {
     { "UID", 0, TT_RIGHT | TT_NUMBER, "<integer>|UID of the PID" },
     { "USER", 0, 0, "<string>|username of the PID" },
     { "NETNSID", 0, TT_RIGHT, "<string>|namespace ID as used by network subsystem" },
-    { "NSFS", 0, TT_LINES, "<string>|nsfs mountpoint (usually used network subsystem)" },
+    { "NSFS", 0, TT_LINES | TT_LIST, "<string>|nsfs mountpoint (usually used network subsystem)" },
     { "PNS", 10, TT_RIGHT | TT_NUMBER, "<integer>|parent namespace identifier (inode number)" },
     { "ONS", 10, TT_RIGHT | TT_NUMBER, "<integer>|owner namespace identifier (inode number)" }
 };
@@ -604,7 +604,7 @@ ln_main (int argc, char **argv)
         if (whole)
             t.col[i].flags &= ~(unsigned) TT_TRUNC;
         if (column == LN_NSFS && (ln.json || ln.joined))
-            t.col[i].flags &= ~(unsigned) TT_LINES;
+            t.col[i].flags &= ~(unsigned) (TT_LINES | TT_LIST);
         if (!flat && column == (by == LN_BY_PROCESS ? LN_COMMAND : LN_NS)) {
             t.col[i].flags = (t.col[i].flags & ~(unsigned) TT_RIGHT) | TT_TREE;
             t.tree = 1;

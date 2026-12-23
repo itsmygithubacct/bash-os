@@ -40,7 +40,7 @@ static const struct lo_col ll_cols[LL_COUNT] = {
     { "END", 10, TT_RIGHT | TT_NUMBER, "<integer>|ending offset of the lock" },
     { "PATH", 0, TT_TRUNC, "<string>|path of the locked file" },
     { "BLOCKER", 0, TT_RIGHT | TT_NUMBER, "<integer>|PID of the process blocking the lock" },
-    { "HOLDERS", 0, TT_LINES, "<string>|holders of the lock" }
+    { "HOLDERS", 0, TT_LINES | TT_LIST, "<string>|holders of the lock" }
 };
 
 typedef struct {
