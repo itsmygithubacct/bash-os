@@ -91,16 +91,17 @@ dp_vsay (const char *kind, const char *format, va_list args)
     dp_vsay_to (stderr, kind, format, args);
 }
 
+/* On standard output, as dpkg does with hints. */
 static void __attribute__ ((format (printf, 2, 3), unused))
 dp_say (const char *kind, const char *format, ...)
 {
     va_list args;
     va_start (args, format);
-    dp_vsay (kind, format, args);
+    dp_vsay_to (stdout, kind, format, args);
     va_end (args);
 }
 
-/* On standard output: what goes on. */
+/* The same without a KIND. */
 static void __attribute__ ((format (printf, 1, 2), unused))
 dp_tell (const char *format, ...)
 {

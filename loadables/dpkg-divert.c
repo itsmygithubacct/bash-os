@@ -291,11 +291,11 @@ dv_add (char **args)
     if (dv_rename) {
         target = (struct dv_file) { .path = dp_text ("%s%s", dp_instdir, to) };
         target.there = !lstat (target.path, &target.st);
-        if (dv_owned (db, name, pkg)) {
+        dv_rename = dv_check_move (&from, &target);
+        if (dv_rename && dv_owned (db, name, pkg)) {
             dv_say ("Ignoring request to rename file '%s' owned by diverting package '%s'", name, pkg);
             dv_rename = 0;
-        } else
-            dv_rename = dv_check_move (&from, &target);
+        }
     }
     if (dv_test)
         return 0;
