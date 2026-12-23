@@ -2144,7 +2144,7 @@
           "stderr": "remote err\n"
         }
       ],
-      "candidate_script": "ssh connect 127.0.0.1 -p \"$FIXTURE_PORT\" -h handle && ssh exec \"$handle\" report -i in.txt",
+      "candidate_script": "ssh connect 127.0.0.1 -p \"$FIXTURE_PORT\" --native -h handle && ssh exec \"$handle\" report -i in.txt",
       "stdout": "remote out\n",
       "stderr": "remote err\n",
       "expected_requests": [
@@ -2180,7 +2180,7 @@
           "stderr": ""
         }
       ],
-      "candidate_script": "ssh connect 127.0.0.1 -p \"$FIXTURE_PORT\" -h handle && ssh exec \"$handle\" false -V out -V err -V rc; printf \"rc=%s out=[%s] err=[%s]\\n\" \"$rc\" \"$out\" \"$err\"",
+      "candidate_script": "ssh connect 127.0.0.1 -p \"$FIXTURE_PORT\" --native -h handle && ssh exec \"$handle\" false -V out -V err -V rc; printf \"rc=%s out=[%s] err=[%s]\\n\" \"$rc\" \"$out\" \"$err\"",
       "stdout": "rc=3 out=[] err=[]\n",
       "stderr": "",
       "expected_requests": [

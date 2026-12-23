@@ -267,6 +267,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` no longer misses a `TERM`, `INT` or `HUP` that comes just before it waits for the next client. It went on until one came.
   A client that has gone before it is served, or a moment without free descriptors, no longer ends the server.
 - `sshd` ends a connection after 6 refused logins and after 120 seconds without a login, as OpenSSH does. Without `MaxAuthTries` and `LoginGraceTime` in the file there was no limit, and requests for a method that is off never counted. `--auth-fail-max` counts now; it had no effect.
+- `ssh connect HOST` speaks ssh without `--encrypted` too, and reads `~/.ssh/config` then. Its old protocol without encryption, which no `sshd` of ours answers any more, needs `--native` or `BASHSSH_TRANSPORT=native`.
 - `sshd`: a key with `command="..."` in authorized_keys gets that command also when it asks for a subsystem. Before, with a `Subsystem sftp` line, such a key could read and write files by `sftp`.
 - `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
 - Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.

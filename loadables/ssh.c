@@ -3942,12 +3942,15 @@ static int connect_cmd (WORD_LIST *args)
   int cm_mode = -1;   /* -1 unset, 0 no, 1 yes, 2 auto */
   int openssh = 0;
   int libssh = 0;
+  int native = 0;     /* the unencrypted protocol of old versions */
   int forward_agent = 0;
   const char *env_transport = getenv ("BASHSSH_TRANSPORT");
   if (env_transport && (!strcmp (env_transport, "openssh") || !strcmp (env_transport, "ssh")))
     openssh = 1;
   if (env_transport && (!strcmp (env_transport, "libssh") || !strcmp (env_transport, "encrypted")))
     libssh = 1;
+  if (env_transport && !strcmp (env_transport, "native"))
+    native = 1;
   while ((w = next_word (&args)))
     {
       if (!strcmp (w, "-h") && args) var = next_word (&args);
@@ -3972,18 +3975,19 @@ static int connect_cmd (WORD_LIST *args)
         }
       else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args)
         { jump = next_word (&args); libssh = 1; openssh = 0; }
-      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) openssh = 1;
+      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) { openssh = 1; native = 0; }
       else if (!strcmp (w, "--encrypted") || !strcmp (w, "--libssh"))
         { libssh = 1; openssh = 0; }
       else if (!strcmp (w, "-A") || !strcmp (w, "--forward-agent"))
         { forward_agent = 1; libssh = 1; openssh = 0; }
       else if (!strcmp (w, "--native"))
-        { openssh = 0; libssh = 0; }
+        { native = 1; openssh = 0; libssh = 0; }
       else if (!strcmp (w, "--help"))
         {
           puts ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [-J [user@]jump[:port]] [-A|--forward-agent] [--native|--encrypted|--openssh] [-h VAR]");
           puts ("  -J [user@]jump[:port] proxies the (encrypted) connection through a jump host");
-          puts ("  --encrypted uses the vendored libssh client transport");
+          puts ("  --encrypted speaks ssh; this is the default");
+          puts ("  --native speaks the protocol of old versions, without encryption or login");
           puts ("  -A, --forward-agent requests SSH agent forwarding on exec channels");
           puts ("  -F CONFIG resolves HOST as an ssh_config alias (libssh path; else ~/.ssh/config)");
           puts ("  -S CTLPATH, -o ControlMaster=auto|yes|no, -o ControlPath=P route through a live");
@@ -3993,6 +3997,9 @@ static int connect_cmd (WORD_LIST *args)
       else if (!host) host = w;
     }
   if (!host) { builtin_error ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [--encrypted|--openssh|--native] [-h VAR]"); return EX_USAGE; }
+
+  if (!openssh && !native)
+    libssh = 1;
 
   /* F06 item 6b: resolve HOST as an ssh_config alias on the libssh path. CLI
      args win; the file fills only what the CLI left unset. The openssh
@@ -4930,6 +4937,7 @@ char *ssh_doc[] = {
   "The words below select the older form of bash-os; a host of such a name",
   "can be written as USER@HOST.",
   "connect HOST [-p PORT] [-l USER] [-i KEY] [--native|--encrypted|--openssh] [-h VAR]",
+  "  (ssh is spoken unless --native asks for the old protocol without encryption)",
   "  (with no -i, the usual keys under ~/.ssh are tried, in ssh's order)",
   "connect HOST ... [-A|--forward-agent]  request agent forwarding on encrypted exec channels",
   "keyscan HOST [-p PORT] [-t TYPES] [-T TIMEOUT] [-H]",
