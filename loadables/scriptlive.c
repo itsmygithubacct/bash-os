@@ -385,7 +385,7 @@ static void
 sl_session (void)
 {
     static const int signals[] = { SIGCHLD, SIGWINCH, SIGINT, SIGTERM, SIGHUP };
-    struct sigaction action = { .sa_handler = sl_on_signal };
+    struct sigaction action = { .sa_handler = sl_on_signal, .sa_flags = SA_NOCLDSTOP };
     struct termios raw;
     sigset_t block, mask;
     sl_child_ended = sl_resized = sl_end = 0;

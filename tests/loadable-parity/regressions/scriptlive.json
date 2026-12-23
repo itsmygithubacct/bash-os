@@ -34,6 +34,19 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nexport SHELL=/bin/sh; echo x > in; echo 'I 0.1 2' > t\nfor o in '' '-t t' '-I in' 'nofile in' 't nofile' t '-t t -I in -B in' '-d x t in' '-d nan t in' '-m x t in' '-E x t in' '-t t -I in extra' 't in x' '-x' '--bogus' '--echo' '-t . -I in' '-t t -I .'; do t scriptlive $o < /dev/null; done\n"
+    },
+    {
+      "id": "stopped",
+      "kind": "contract",
+      "purpose": "A command that stops for a while does not end the session; the scriptlive of util-linux 2.41 hangs there.",
+      "requires": [
+        "scriptlive"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "rc=0 after:hi\n",
+      "script": "export LC_ALL=C SHELL=/bin/sh; mkfifo f; exec 9<> f\nprintf 'Script started\\nhi\\n' > in; printf '0.500000 3\\n' > t\n{ while [[ ! -s pid ]]; do read -rt .1 -u 9 || :; done; read -rt .5 -u 9 || :; kill -CONT \"$(< pid)\"; } &\nrc=0; scriptlive -E never -c 'echo $$ > pid; kill -STOP $$; read -r x; echo after:$x > got' t in <&9 > out 2>&1 || rc=$?\nwait; echo \"rc=$rc $(< got)\"; rm -f f pid out got\n"
     }
   ]
 }
