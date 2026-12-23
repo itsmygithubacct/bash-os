@@ -1835,6 +1835,36 @@
       "expected_status": 0,
       "stdout": "drwxr-xr-x 0/0               0 1970-01-01 00:00 d/\n-rw-r--r-- 0/0               2 1970-01-01 00:00 d/f\nlrwxr-xr-x 0/0               0 1970-01-01 00:00 d/l -> f\n-rwxr-xr-x 0/0               0 1970-01-01 00:00 d/x\ndrw------- 0/0               0 1970-01-01 00:00 d/\n-rw------- 0/0               2 1970-01-01 00:00 d/f\nlrw------- 0/0               0 1970-01-01 00:00 d/l -> f\n-rw------- 0/0               0 1970-01-01 00:00 d/x\ndrwx--x--x 0/0               0 1970-01-01 00:00 d/\n-rw-r----- 0/0               2 1970-01-01 00:00 d/f\nlrwxrwx-wx 0/0               0 1970-01-01 00:00 d/l -> f\n-rwxr-x--x 0/0               0 1970-01-01 00:00 d/x\nd--------- 0/0               0 1970-01-01 00:00 d/\n---------- 0/0               2 1970-01-01 00:00 d/f\nl--------- 0/0               0 1970-01-01 00:00 d/l -> f\n---------- 0/0               0 1970-01-01 00:00 d/x\ntar: Invalid mode given on option\ntar: Error is not recoverable: exiting now\n",
       "stderr": "empty"
+    },
+    {
+      "id": "keep-existing",
+      "kind": "contract",
+      "purpose": "-k, --skip-old-files, --keep-newer-files and -U on files, directories and links that are there already.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022\nmkdir -p s/d; echo old > s/a; echo in > s/d/f; ln -s a s/l; ln s/a s/z\ntouch -h -d @1000000 s/l; touch -d @1000000 s/a s/d/f; chmod 750 s/d\ntar cf t.tar -C s a d l z\ni=0\nfor o in -k --skip-old-files '-v --skip-old-files' --keep-newer-files -U --recursive-unlink '--recursive-unlink -k' --no-overwrite-dir --overwrite-dir; do\n  echo \"[$o]\"; x=x$((i++)); mkdir -p $x/d $x/l; echo new > $x/a; echo more > $x/d/g; chmod 700 $x/d; echo ancient > $x/z; touch -d @500 $x/z\n  q tar $o -C $x -xf t.tar\n  stat -c '%n %a %F' $x/d $x/l; cat $x/a $x/z $x/d/*\ndone\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "[-k]\ntar: a: Cannot open: File exists\ntar: l: Cannot create symlink to 'a': File exists\ntar: z: Cannot hard link to 'a': File exists\ntar: Exiting with failure status due to previous errors\nrc:2\nx0/d 700 directory\nx0/l 755 directory\nnew\nancient\nin\nmore\n[--skip-old-files]\nrc:0\nx1/d 700 directory\nx1/l 755 directory\nnew\nancient\nin\nmore\n[-v --skip-old-files]\na\ntar: a: skipping existing file\nd/\ntar: d: skipping existing file\nd/f\nl\ntar: l: skipping existing file\nz\ntar: z: skipping existing file\nrc:0\nx2/d 700 directory\nx2/l 755 directory\nnew\nancient\nin\nmore\n[--keep-newer-files]\ntar: Current 'a' is newer or same age\ntar: d: Unexpected inconsistency when making directory\ntar: Exiting with failure status due to previous errors\nrc:2\nx3/d 700 directory\nx3/l 777 symbolic link\nnew\nnew\nin\nmore\n[-U]\ntar: d: Cannot unlink: Directory not empty\ntar: Exiting with failure status due to previous errors\nrc:2\nx4/d 700 directory\nx4/l 777 symbolic link\nold\nold\nin\nmore\n[--recursive-unlink]\nrc:0\nx5/d 750 directory\nx5/l 777 symbolic link\nold\nold\nin\n[--recursive-unlink -k]\nrc:0\nx6/d 750 directory\nx6/l 777 symbolic link\nold\nold\nin\n[--no-overwrite-dir]\nrc:0\nx7/d 700 directory\nx7/l 777 symbolic link\nold\nold\nin\nmore\n[--overwrite-dir]\nrc:0\nx8/d 750 directory\nx8/l 777 symbolic link\nold\nold\nin\nmore\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "keep-options",
+      "kind": "contract",
+      "purpose": "Only one choice about existing files can hold; --warning turns the notices on and off.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\necho old > a; tar cf t.tar a; echo new > a\nq tar -k -U -xf t.tar; q tar --overwrite --keep-newer-files -xf t.tar; q tar --no-overwrite-dir --overwrite-dir -xf t.tar\nq tar -k --keep-old-files -xf t.tar; q tar xkf t.tar; q tar --skip-old-files=1 -xf t.tar\nq tar --warning=existing-file --skip-old-files -xf t.tar; q tar -v --warning=no-existing-file --skip-old-files -xf t.tar\nq tar --warning=no-ignore-newer --keep-newer-files -xf t.tar; q tar --warning=none --keep-newer-files -xf t.tar\nq tar -k -xOf t.tar; cat a\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "tar: '--unlink-first' cannot be used with '--keep-old-files'\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: '--keep-newer-files' cannot be used with '--overwrite'\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: '--overwrite-dir' cannot be used with '--no-overwrite-dir'\nTry 'tar --help' or 'tar --usage' for more information.\nrc:2\ntar: a: Cannot open: File exists\ntar: Exiting with failure status due to previous errors\nrc:2\ntar: a: Cannot open: File exists\ntar: Exiting with failure status due to previous errors\nrc:2\ntar: option '--skip-old-files' doesn't allow an argument\nTry 'tar --help' or 'tar --usage' for more information.\nrc:64\ntar: a: skipping existing file\nrc:0\na\nrc:0\nrc:0\nrc:0\nold\nrc:0\nnew\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "recursive-unlink",
+      "kind": "contract",
+      "purpose": "--recursive-unlink follows no link and leaves everything outside the directory alone.",
+      "script": "set +e\nq() { local x; while IFS= read -r x; do [[ $x == *\": tar: \"* ]] && x=\"tar: ${x#*\": tar: \"}\"; printf '%s\\n' \"$x\"; done < <(\"$@\" 2>&1; printf 'rc:%s\\n' \"$?\"); }\numask 022\nmkdir -p out d/e; echo safe > out/s; ln -s ../../out d/e/l; ln -s ../out d/l; echo x > d/f; echo z > src\ntar cf t.tar --transform=s/src/d/ src\nq tar -U -xf t.tar; echo d/* d/e/*\nq tar --recursive-unlink -xf t.tar; cat d out/s\nmkdir n; ln -s ../nowhere n/m; mkdir -p s/m; echo 1 > s/m/f; tar cf m.tar -C s m; q tar -k -C n -xf m.tar\nexit 0\n",
+      "expected_status": 0,
+      "stdout": "tar: d: Cannot unlink: Directory not empty\ntar: Exiting with failure status due to previous errors\nrc:2\nd/e d/f d/l d/e/l\nrc:0\nz\nsafe\ntar: m: Cannot mkdir: File exists\ntar: m/f: Cannot open: No such file or directory\ntar: Exiting with failure status due to previous errors\nrc:2\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

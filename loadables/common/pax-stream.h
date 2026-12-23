@@ -125,6 +125,11 @@ struct bashos_pax_read_options {
     /* tar --keep-directory-symlink: a directory member whose name is an
        existing symlink follows it rather than replacing it. */
     int keep_directory_symlink;
+    /* tar: what happens to a name that is there already (BASHOS_TAR_OLD_*;
+       0 replaces it). recursive_unlink: a directory in the way goes with
+       all it holds. warn_existing: name each file that is passed over;
+       quiet_newer: say nothing of one that is newer than the member. */
+    int old_files, recursive_unlink, warn_existing, quiet_newer;
     /* pax -T: only members whose modification time lies in [trange_lo,
        trange_hi] (each bound only when its _set flag is on). */
     int trange_lo_set, trange_hi_set;
@@ -143,6 +148,8 @@ struct bashos_pax_read_options {
     const char **xattr_include, **xattr_exclude;
     size_t nxattr_include, nxattr_exclude;
 };
+enum { BASHOS_TAR_OLD_REPLACE = 0, BASHOS_TAR_OLD_KEEP, BASHOS_TAR_OLD_SKIP, BASHOS_TAR_OLD_KEEP_NEWER,
+       BASHOS_TAR_OLD_UNLINK_FIRST, BASHOS_TAR_OLD_KEEP_DIR };
 /* The shell styles come last: tar_quote takes every style from
    BASHOS_QUOTE_SHELL on as one of them. */
 enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE,

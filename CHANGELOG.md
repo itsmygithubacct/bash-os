@@ -15,6 +15,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `rsync` agrees with Debian in more unusual cases: files and folders that change places (also with `-n`), read-only files with `--inplace` and backups, `--fuzzy` choice of the nearest name, modes taken from `--copy-dest` and the like, `--max-delete`, a missing source with a new destination, and the reasons that `-vv` gives. `-R` with `--delete` no longer deletes what is beside `./name`, and sources that overlap are copied whole. An empty folder that is the only source takes the name of a new destination.
 - `openssl s_client` connects with TLS 1.2 or 1.3, displays the peer chain and checks certificates with the same rules as `openssl verify`.
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
+- `tar -x` takes `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink` and `--no-overwrite-dir`, which say what becomes of files that are there already.
 - `tar --mode` stores the permissions that `chmod` would give each file.
 - `tar -T`, `--files-from` and `-X` read file lists and exclusions. Append and update accept NUL-separated names from standard input.
 - `tar -W` and `--verify` compare the finished archive with files on disk, including members stored before an append or update.

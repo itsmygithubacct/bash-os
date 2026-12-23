@@ -804,7 +804,7 @@ static int tar_set_format(struct bashos_pax_write_context *writer, const char *n
    failed-read, cachedir and alone-zero-block (and all/none) change what
    this tar says: whether --ignore-failed-read's warnings, --exclude-tag-all's
    notices and the one for a lone zero block (QUIET_ZERO) are printed. */
-static int tar_set_warning(struct bashos_pax_write_context *w, int *quiet_zero, const char *value)
+static int tar_set_warning(struct bashos_pax_write_context *w, struct bashos_pax_read_options *r, int *quiet_zero, const char *value)
 {
     static const char *const words[] = { "all", "alone-zero-block", "bad-dumpdir", "cachedir",
         "contiguous-cast", "file-changed", "file-ignored", "file-removed", "file-shrank",
@@ -812,8 +812,12 @@ static int tar_set_warning(struct bashos_pax_write_context *w, int *quiet_zero, 
         "rename-directory", "symlink-cast", "timestamp", "unknown-cast", "unknown-keyword", "xdev",
         "decompress-program", "existing-file", "xattr-write", "record-size", "failed-read",
         "missing-zero-blocks", "verbose", NULL };
-    if (!strcmp(value, "none") || !strcmp(value, "no-all")) { w->quiet_failed_read = w->quiet_cachedir = *quiet_zero = 1; return 0; }
-    if (!strcmp(value, "all")) { w->quiet_failed_read = w->quiet_cachedir = *quiet_zero = 0; return 0; }
+    if (!strcmp(value, "none") || !strcmp(value, "no-all")) {
+        w->quiet_failed_read = w->quiet_cachedir = *quiet_zero = r->quiet_newer = 1; r->warn_existing = 0; return 0;
+    }
+    if (!strcmp(value, "all")) {
+        w->quiet_failed_read = w->quiet_cachedir = *quiet_zero = r->quiet_newer = 0; r->warn_existing = 1; return 0;
+    }
     if (!strcmp(value, "no-alone-zero-block")) { *quiet_zero = 1; return 0; }
     if (!strcmp(value, "alone-zero-block")) { *quiet_zero = 0; return 0; }
     if (!strcmp(value, "no-failed-read")) { w->quiet_failed_read = 1; return 0; }
@@ -821,6 +825,9 @@ static int tar_set_warning(struct bashos_pax_write_context *w, int *quiet_zero, 
     if (!strcmp(value, "no-cachedir")) { w->quiet_cachedir = 1; return 0; }
     if (!strcmp(value, "cachedir")) { w->quiet_cachedir = 0; return 0; }
     const char *k = strncmp(value, "no-", 3) ? value : value + 3;
+    if (!strcmp(k, "ignore-newer")) { r->quiet_newer = k != value; return 0; }
+    /* "verbose" stands for the ones that -v turns on. */
+    if (!strcmp(k, "existing-file") || !strcmp(k, "verbose")) { r->warn_existing = k == value; return 0; }
     for (size_t i = 0; words[i]; i++) if (!strcmp(k, words[i])) return 0;
     int matches = 0;
     for (size_t i = 0; words[i]; i++) matches += !strncmp(k, words[i], strlen(k));
@@ -1174,6 +1181,32 @@ static int tar_program_matches_zip(const char *program, int zip)
     return name && program && !strcmp(program, name);
 }
 
+/* The options that say what becomes of files that are there already. */
+static const struct { const char *name; int how; } tar_old_options[] = {
+    { "keep-old-files", BASHOS_TAR_OLD_KEEP }, { "skip-old-files", BASHOS_TAR_OLD_SKIP },
+    { "keep-newer-files", BASHOS_TAR_OLD_KEEP_NEWER }, { "unlink-first", BASHOS_TAR_OLD_UNLINK_FIRST },
+    { "no-overwrite-dir", BASHOS_TAR_OLD_KEEP_DIR }, { "overwrite-dir", BASHOS_TAR_OLD_REPLACE },
+    { "overwrite", BASHOS_TAR_OLD_REPLACE }, { NULL, 0 }
+};
+
+static const char *tar_old_option(const char *name)
+{
+    for (size_t i = 0; tar_old_options[i].name; i++)
+        if (!strcmp(name, tar_old_options[i].name)) return tar_old_options[i].name;
+    return NULL;
+}
+
+/* Only one of them can hold; naming the same one again is fine. */
+static int tar_set_old(const char **set, const char *name)
+{
+    name = tar_old_option(name);
+    if (*set && strcmp(*set, name)) {
+        builtin_error("'--%s' cannot be used with '--%s'", name, *set); fputs(TAR_TRY, stderr); return -1;
+    }
+    *set = name;
+    return 0;
+}
+
 int tar_builtin(WORD_LIST *list)
 {
     size_t count = 0;
@@ -1210,7 +1243,7 @@ int tar_builtin(WORD_LIST *list)
     struct tar_incr incr = {0};
     struct bashos_pax_dirs dirs = {0};
     size_t *member_dirs = NULL, ndirs = 0;
-    const char *bad = NULL;
+    const char *bad = NULL, *old_option = NULL;
     char bad_char = 0;
     size_t record = 10240;       /* GNU tar's default: 20 blocks of 512 bytes */
     writer.tar_words = 1;
@@ -1226,7 +1259,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n-k, --keep-old-files fails for a file that exists; --skip-old-files passes over it;\n--keep-newer-files keeps one no older than the member. -U, --unlink-first removes it\nbefore extracting; --recursive-unlink removes a whole directory in the way.\n--no-overwrite-dir leaves the mode of existing directories alone; --overwrite writes into\nexisting files.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -1385,10 +1418,14 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--warning") || !strncmp(w, "--warning=", 10))) {
             if (w[9] == '=') value = w + 10;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            if (tar_set_warning(&writer, &quiet_zero, value) < 0) { rc = 2; goto done; }
+            if (tar_set_warning(&writer, &read_options, &quiet_zero, value) < 0) { rc = 2; goto done; }
             continue;
         }
-        else if (!end_options && !strcmp(w, "--overwrite")) { read_options.overwrite = 1; continue; }
+        else if (!end_options && tar_old_option(w + 2 * !strncmp(w, "--", 2))) {
+            if (tar_set_old(&old_option, w + 2)) { rc = 2; goto done; }
+            continue;
+        }
+        else if (!end_options && !strcmp(w, "--recursive-unlink")) { read_options.recursive_unlink = 1; continue; }
         else if (!end_options && !strcmp(w, "--keep-directory-symlink")) { read_options.keep_directory_symlink = 1; continue; }
         else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {
             if (w[15] == '=') value = w + 16;
@@ -1559,6 +1596,7 @@ int tar_builtin(WORD_LIST *list)
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
                 "--no-recursion", "--wildcards", "--no-wildcards", "--anchored", "--no-anchored", "--ignore-zeros", "--absolute-names", "--sparse",
                 "--null", "--no-null", "--verbatim-files-from", "--no-verbatim-files-from", "--unquote", "--no-unquote",
+                "--keep-old-files", "--skip-old-files", "--keep-newer-files", "--unlink-first", "--recursive-unlink", "--no-overwrite-dir", "--overwrite-dir", "--overwrite",
                 "--acls", "--no-acls", "--delete", "--help", "--version", NULL };
             for (int i = 0; eq && plain[i]; i++)
                 if (strlen(plain[i]) == (size_t)(eq - w) && !strncmp(plain[i], w, (size_t)(eq - w))) {
@@ -1590,7 +1628,10 @@ int tar_builtin(WORD_LIST *list)
                     compress_program = "compress";
                 }
                 else if (*opts == 'W') verify = 1;
-                else if (*opts == 'v') verbose++;
+                else if (*opts == 'v') { verbose++; read_options.warn_existing = 1; }
+                else if (*opts == 'k' || *opts == 'U') {
+                    if (tar_set_old(&old_option, *opts == 'k' ? "keep-old-files" : "unlink-first")) { rc = 2; goto done; }
+                }
                 else if (*opts == 'i') read_options.ignore_zeros = 1;
                 else if (*opts == 'G') incr.old = 1;
                 else if (*opts == 'O') read_options.to_stdout = 1;
@@ -1639,6 +1680,9 @@ int tar_builtin(WORD_LIST *list)
             args[used++] = arg;
         }
     }
+    for (size_t i = 0; old_option && tar_old_options[i].name; i++)
+        if (!strcmp(old_option, tar_old_options[i].name)) read_options.old_files = tar_old_options[i].how;
+    read_options.overwrite = old_option && !strcmp(old_option, "overwrite");
     if (!mode) {
         builtin_error("You must specify one of the '-Acdtrux', '--delete' or '--test-label' options");
         fputs(TAR_TRY, stderr); rc = 2; goto done;

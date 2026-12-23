@@ -1866,25 +1866,53 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
 
 /* ---- tar -G / -g on extract: dumpdirs ---------------------------------- */
 /* Remove PATH and, for a directory, everything below it. */
-static int pax_remove_tree(const char *path){
-    struct stat st;
-    if(lstat(path, &st) < 0) return errno == ENOENT ? 0 : -1;
-    if(!S_ISDIR(st.st_mode)) return unlink(path);
-    DIR *d = opendir(path);
-    if(!d) return -1;
-    int rc = 0; struct dirent *de;
+static int pax_remove_at(int at, const char *name);
+
+/* Remove what the directory open at FD holds; closes FD. */
+static int pax_empty_fd(int fd){
+    DIR *d = fdopendir(fd);
+    if(!d){ int e = errno; close(fd); errno = e; return -1; }
+    int err = 0; struct dirent *de;
     while((de = readdir(d)) != NULL){
         if(!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-        size_t n = strlen(path) + strlen(de->d_name) + 2;
-        char *child = malloc(n);
-        if(!child){ rc = -1; break; }
-        snprintf(child, n, "%s/%s", path, de->d_name);
-        if(pax_remove_tree(child) < 0) rc = -1;
-        free(child);
+        if(pax_remove_at(dirfd(d), de->d_name) < 0) err = errno;
     }
     closedir(d);
-    if(rmdir(path) < 0) rc = -1;
-    return rc;
+    errno = err;
+    return err ? -1 : 0;
+}
+
+/* Remove NAME, a directory with all it holds; no symlink is followed. */
+static int pax_remove_at(int at, const char *name){
+    struct stat st;
+    if(fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) < 0) return errno == ENOENT ? 0 : -1;
+    if(!S_ISDIR(st.st_mode)) return unlinkat(at, name, 0);
+    int fd = openat(at, name, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd < 0) return -1;
+    if(pax_empty_fd(fd) < 0) return -1;
+    return unlinkat(at, name, AT_REMOVEDIR);
+}
+
+static int pax_remove_tree(const char *path){ return pax_remove_at(AT_FDCWD, path); }
+
+/* tar -U: take NAME (no trailing '/') away before the member is written.
+   The working directory itself stays, --recursive-unlink only empties it.
+   Returns 0 also when there is nothing, or -1 with errno. */
+static int tar_unlink_first(const char *name, int recursive){
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    if(!strcmp(base, "..")){ errno = EINVAL; return -1; }
+    if(!strcmp(name, ".")){
+        if(!recursive) return 0;
+        int fd = open(".", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        return fd < 0 ? -1 : pax_empty_fd(fd);
+    }
+    struct stat st;
+    if(lstat(name, &st) < 0) return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+    if(!S_ISDIR(st.st_mode)) return unlink(name);
+    if(rmdir(name) == 0) return 0;
+    if(!recursive || (errno != ENOTEMPTY && errno != EEXIST)) return -1;
+    return pax_remove_tree(name);
 }
 
 /* A rename record's archive name as extraction sees it: without leading
@@ -2246,6 +2274,83 @@ static int pax_scan_member(FILE *f, struct bashos_pax_scan *s, long padded, int 
     }
     s->end = pos + padded;
     return 0;
+}
+
+/* A symlink to nothing stands where NAME needs a directory: GNU tar names
+   it before the member that cannot be made. */
+static void tar_dangling_parent(const char *name){
+    char *buf = strdup(name);
+    for(char *p = buf ? strchr(buf + 1, '/') : NULL; p; p = strchr(p + 1, '/')){
+        struct stat st;
+        *p = 0;
+        if(stat(buf, &st) < 0 && lstat(buf, &st) == 0){
+            builtin_error("%s: Cannot mkdir: %s", buf, strerror(EEXIST)); break;
+        }
+        *p = '/';
+    }
+    free(buf);
+}
+
+/* tar -k, --skip-old-files, --keep-newer-files and -U: what to do about
+   the member NAME when something has that name already. Returns 0 to
+   extract it, 1 to pass over it, or -1 to pass over it as an error
+   (reported). TARGET is the target of a link. */
+static int tar_old_file(const struct bashos_pax_read_options *options, const char *name, const char *target,
+                        int typeflag, time_t mtime, long mtime_ns){
+    int how = options->recursive_unlink ? BASHOS_TAR_OLD_UNLINK_FIRST : options->old_files;
+    int is_dir = typeflag == '5', result = 0;
+    size_t n = strlen(name);
+    while(n > 1 && name[n-1] == '/') n--;
+    char *bare = strndup(name, n);
+    if(!bare){ builtin_error("out of memory"); return -1; }
+    struct stat st, follow;
+    int there = lstat(bare, &st) == 0;
+    if(how == BASHOS_TAR_OLD_UNLINK_FIRST){
+        if(tar_unlink_first(bare, options->recursive_unlink) < 0){
+            builtin_error("%s: Cannot unlink: %s", bare, strerror(errno)); result = -1;
+        }
+    } else if(how == BASHOS_TAR_OLD_KEEP_NEWER){
+        int newer = 0;
+        if(stat(bare, &follow) == 0)
+            newer = !S_ISDIR(follow.st_mode) && (follow.st_mtim.tv_sec > mtime ||
+                    (follow.st_mtim.tv_sec == mtime && follow.st_mtim.tv_nsec >= mtime_ns));
+        else if(errno != ENOENT){
+            builtin_error("%s: Warning: Cannot stat: %s", bare, strerror(errno)); newer = 1;
+        }
+        if(newer){
+            if(!options->quiet_newer){
+                char *q = tar_quote(bare, BASHOS_QUOTE_LOCALE);
+                builtin_error("Current %s is newer or same age", q ? q : bare);
+                free(q);
+            }
+            result = 1;
+        } else if(is_dir && there && S_ISDIR(st.st_mode) && !options->keep_directory_symlink && strcmp(bare, ".") && rmdir(bare) < 0){
+            /* An empty directory is made anew, one in use is an error. */
+            builtin_error("%s: Unexpected inconsistency when making directory", bare); result = -1;
+        }
+    } else if((how == BASHOS_TAR_OLD_KEEP || how == BASHOS_TAR_OLD_SKIP) && there){
+        struct stat other;
+        if(is_dir && options->keep_directory_symlink && S_ISLNK(st.st_mode) &&
+           stat(bare, &follow) == 0 && S_ISDIR(follow.st_mode)) result = 1;
+        else if(typeflag == '1' && lstat(target, &other) == 0 && other.st_dev == st.st_dev && other.st_ino == st.st_ino)
+            result = 1;                             /* that very link */
+        else if(how == BASHOS_TAR_OLD_SKIP){
+            if(options->warn_existing) builtin_error("%s: skipping existing file", bare);
+            result = 1;
+        } else if(is_dir) result = 1;               /* its members may still be new */
+        else {
+            result = -1;
+            if(typeflag == '1' || (typeflag == '2' && (options->absolute_names || (target[0] != '/' && !unsafe_path(target))))){
+                char *q = tar_quote(target, BASHOS_QUOTE_LOCALE);
+                builtin_error(typeflag == '1' ? "%s: Cannot hard link to %s: %s" : "%s: Cannot create symlink to %s: %s",
+                              bare, q ? q : target, strerror(EEXIST));
+                free(q);
+            } else builtin_error("%s: Cannot %s: %s", bare, typeflag == '6' ? "mkfifo" :
+                                 typeflag == '3' || typeflag == '4' ? "mknod" : "open", strerror(EEXIST));
+        }
+    }
+    free(bare);
+    return result;
 }
 
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
@@ -2734,7 +2839,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             name = within_top_level(name, options->top_level);
             if(typeflag == '1') ln = within_top_level(ln, options->top_level);
         }
-        if(options->tar_mode && !options->preserve) mode &= ~mask;
+        if(options->tar_mode && !options->preserve && !options->to_command) mode &= ~mask;
         unsigned long map_bytes = 0;
         if(sparse == 2 && has_body){
             if(sparse_map_from_body(f, &smap, &map_bytes) < 0 || map_bytes > sz){
@@ -2855,6 +2960,16 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             continue;
         }
 
+        if(options->old_files || options->recursive_unlink){
+            int what = tar_old_file(options, name, ln, typeflag, mtime, mtime_ns);
+            if(what){
+                if(what < 0) rc = EXECUTION_FAILURE;
+                if(skip_bytes(f, body_padded) < 0) rc = 1;
+                free(smap.v); pax_meta_free(&eff);
+                continue;
+            }
+        }
+
         switch(typeflag){
         case '5': {  /* directory */
             /* An existing symlink where the archive has a directory is
@@ -2895,6 +3010,16 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 rc = EXECUTION_FAILURE; break;
             }
             int delayed = pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) == 0;
+            /* --no-overwrite-dir: one that was there keeps its mode and
+               owner; it is only opened up while its members go in. */
+            struct stat kept;
+            if(delayed && !made && options->old_files == BASHOS_TAR_OLD_KEEP_DIR && have_bare &&
+               lstat(bare, &kept) == 0 && S_ISDIR(kept.st_mode)){
+                struct pax_delayed *dd = &dirs.v[dirs.n-1];
+                dd->owner = dd->perms = 0;
+                if((kept.st_mode & S_IRWXU) != S_IRWXU && chmod(bare, (kept.st_mode & 07777) | S_IRWXU) == 0)
+                    dd->made_mode = kept.st_mode;
+            } else
             if(delayed && made && (mode & S_IRWXU) != S_IRWXU)
                 dirs.v[dirs.n-1].made_mode = S_IFDIR | (mode & 0777 & ~mask);
             /* A directory that is already there takes the archived mode too,
@@ -2902,6 +3027,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                by --keep-directory-symlink is left alone (r82-a3-002). */
             struct stat old_dir;
             if(delayed && !made && options->tar_mode && !options->keep_old && have_bare &&
+               options->old_files != BASHOS_TAR_OLD_KEEP_DIR &&
                lstat(bare, &old_dir) == 0 && S_ISDIR(old_dir.st_mode))
                 dirs.v[dirs.n-1].made_mode = S_IFDIR | (mode & 0777 & ~mask);
             if(!delayed){
@@ -2983,7 +3109,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                    has already removed NAME. */
                 if(link(ln, name) == 0) break;
                 int err = errno;
-                if(err == EEXIST && unlink(name) == 0){
+                if(err == EEXIST && (unlink(name) == 0 || rmdir(name) == 0)){
                     if(link(ln, name) == 0) break;
                     err = errno;
                 }
@@ -3028,8 +3154,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 builtin_error("%s: mkdir parent: %s", name, strerror(errno)); rc = 1;
                 if(skip_bytes(f, body_padded) < 0) rc = 1; break;
             }
-            if(unlink(name) < 0 && errno != ENOENT){
-                builtin_error("%s: %s", name, strerror(errno)); rc = 1;
+            /* tar: an empty directory in the way goes too, one in use stays. */
+            if(unlink(name) < 0 && errno != ENOENT && !(options->tar_mode && rmdir(name) == 0)){
+                if(options->tar_mode) builtin_error("%s: Cannot mkfifo: %s", name, strerror(EEXIST));
+                else builtin_error("%s: %s", name, strerror(errno));
+                rc = 1;
                 if(skip_bytes(f, body_padded) < 0) rc = 1; break;
             }
             mode_t saved_mask = umask(0);
@@ -3059,6 +3188,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         case '0': case '\0': case '7':
         default: {
             mkpath_parents(name, 0755);
+            if(options->old_files) tar_dangling_parent(name);
             struct stat old_file;
             int in_place = options->overwrite && lstat(name, &old_file) == 0 &&
                            (S_ISREG(old_file.st_mode) || S_ISDIR(old_file.st_mode) || S_ISFIFO(old_file.st_mode));
@@ -3072,7 +3202,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                     else if(errno == ENOTEMPTY) errno = EEXIST;
                 }
                 else errno = e;
-            }
+            } else if(un < 0 && options->tar_mode && errno == EACCES && lstat(name, &old_file) == 0) errno = EEXIST;
             if(un < 0 && errno != ENOENT && errno != EISDIR){
                 builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
                 rc = EXECUTION_FAILURE;
