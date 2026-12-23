@@ -201,6 +201,16 @@
       "expected_status": 0,
       "stdout": "two\none\ntwo\none\nfive\nrc:1\nrc:0\nrc:0\nrc:1\nrc:0\nrc:1\nrc:1\nrc:0\nrc:0\nrc:7\nrc:1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "backup-and-set-id",
+      "kind": "contract",
+      "purpose": "'backup' keeps the old text, and writing keeps the set-user-ID bit.",
+      "requires": [],
+      "script": "set +e; umask 022\nprintf '1\\n2\\n' > a; chmod 4755 a\nex -s -u NONE -c 'set backup backupskip= backupext=.old' -c '1d' -c 'w' -c 'q' a < /dev/null; echo \"rc=$?\"\ncat a; echo; cat a.old; stat -c '%a %n' a a.old\nprintf '1\\n2\\n' > b; ex -s -u NONE -c '1d' -c 'w' -c 'q' b < /dev/null; cat b; [[ -e b~ ]] || echo no backup\nexit 0",
+      "expected_status": 0,
+      "stdout": "rc=0\n2\n\n1\n2\n4755 a\n755 a.old\n2\nno backup\n",
+      "stderr": "empty"
     }
   ]
 }

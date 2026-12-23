@@ -1325,6 +1325,39 @@ ve_write_all (int fd, const char *s, size_t n)
     return 0;
 }
 
+/* Does 'backupskip' name PATH? */
+static int
+ve_no_backup (const char *path)
+{
+    char *full = *path == '/' ? strdup (path) : NULL, *list = strdup (ve_opt ("backupskip"));
+    if (!full && list) {
+        char here[PATH_MAX];
+        if (getcwd (here, sizeof here) && asprintf (&full, "%s/%s", here, path) < 0) full = NULL;
+    }
+    int skip = 0;
+    char *rest = list;
+    for (char *p; full && rest && !skip && (p = strsep (&rest, ","));)
+        skip = *p && fnmatch (p, full, 0) == 0;
+    free (full);
+    free (list);
+    return skip;
+}
+
+/* 'backup': keep the N bytes OLD of PATH beside it, with 'backupext'. */
+static int
+ve_keep_backup (const char *path, const char *old, size_t n, mode_t mode)
+{
+    char *name;
+    if (asprintf (&name, "%s%s", path, ve_opt ("backupext")) < 0) return -1;
+    struct stat st;
+    int bad = lstat (name, &st) == 0 && unlink (name) < 0, fd = -1;
+    if (!bad) bad = (fd = open (name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0;
+    if (!bad) bad = ve_write_all (fd, old, n) < 0 || fchmod (fd, mode & 0777) < 0;
+    if (fd >= 0 && close (fd) < 0) bad = 1;
+    free (name);
+    return bad ? -1 : 0;
+}
+
 /* Write lines A to B. The file keeps its inode, owner, mode and links; when
    writing fails, its old contents are put back. */
 static int
@@ -1374,6 +1407,7 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
     } else {
         char *old = NULL;
         size_t have = 0;
+        int refused = 0;
         if (regular && st.st_size > 0) {
             old = malloc ((size_t) st.st_size);
             while (old && have < (size_t) st.st_size) {
@@ -1383,6 +1417,19 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
                 have += (size_t) r;
             }
             lseek (fd, 0, SEEK_SET);
+        }
+        /* Do not start what could not be undone or lacks its backup. */
+        if (regular && !bang && have != (size_t) st.st_size)
+            refused = 1;
+        if (regular && !refused && ve_on ("backup") && *ve_opt ("backupext") && !ve_no_backup (path)
+            && have == (size_t) st.st_size && ve_keep_backup (path, old, have, st.st_mode) < 0 && !bang)
+            refused = 1;
+        if (refused) {
+            free (old);
+            close (fd);
+            if (restore) chmod (path, restore);
+            free (data);
+            return ve_error ("E509: Cannot create backup file (add ! to override)");
         }
         if (ve_write_all (fd, data, n) < 0
             || ((regular || !exists) && ftruncate (fd, (off_t) n) < 0
@@ -1395,6 +1442,9 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
             }
         } else if (regular && ve_on ("fsync"))
             (void) fdatasync (fd);
+        /* Writing takes the set-user-ID bits away. */
+        if (regular && st.st_mode & 06000 && st.st_uid == geteuid ())
+            (void) !fchmod (fd, st.st_mode & 07777);
         free (old);
     }
     if (fd >= 0 && close (fd) < 0 && !e) e = errno;

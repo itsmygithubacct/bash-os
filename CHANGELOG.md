@@ -240,6 +240,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `vi` and `ex` follow 'backup', 'backupext' and 'backupskip', and keep the set-user-ID and set-group-ID bits of a file they write.
 - `pax` reports an archive or member that it cannot write, with the reason.
 - `patch -z ""` is refused, as on Debian.
 - `make -t` returns 2 when it cannot touch a file.
