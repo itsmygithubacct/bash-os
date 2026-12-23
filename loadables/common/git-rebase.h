@@ -159,14 +159,13 @@ git_rebase_followed (git_context *ctx, struct git_state *state, char *out, size_
             return 0;
         }
     }
-    fflush (stdout);
-    fprintf (stderr, "%s\nPlease specify which branch you want to rebase against.\n"
-                     "See git-rebase(1) for details.\n\n    git rebase '<branch>'\n\n",
+    printf ("%s\nPlease specify which branch you want to rebase against.\n"
+             "See git-rebase(1) for details.\n\n    git rebase '<branch>'\n\n",
              branch ? "There is no tracking information for the current branch."
                     : "You are not currently on a branch.");
     if (branch)
-        fprintf (stderr, "If you wish to set tracking information for this branch you can do "
-                         "so with:\n\n    git branch --set-upstream-to=%s/<branch> %s\n\n",
+        printf ("If you wish to set tracking information for this branch you can do "
+                "so with:\n\n    git branch --set-upstream-to=%s/<branch> %s\n\n",
                  git_only_remote (ctx), branch);
     return 1;
 }
@@ -533,4 +532,32 @@ git_rebase_todo_edit (git_context *ctx)
         if (rename (fresh, path) < 0) return git_fatal ("could not write '%s'", path);
     }
     return 0;
+}
+
+/* The -X options, kept for --continue the way git keeps them. */
+static void
+git_rebase_strategy_read (git_context *ctx)
+{
+    char line[4096], *at = line, *end;
+    git_strategy_usual ();
+    if (git_rebase_read (ctx, "strategy_opts", line, sizeof line) < 0) return;
+    while ((at = strchr (at, '"')) && (end = strchr (at + 1, '"'))) {
+        *end = '\0';
+        git_strategy_option (at + 1);
+        at = end + 1;
+    }
+}
+
+/* -1 when they could not be written: a --continue would go on without them. */
+static int
+git_rebase_strategy_write (git_context *ctx, const char *const *options, int n)
+{
+    if (!n) return 0;
+    struct git_text text = { NULL, 0, 0 };
+    for (int i = 0; i < n; i++) git_text_printf (&text, "%s\"%s\"", i ? " " : "", options[i]);
+    git_text_put (&text, "\n");
+    int bad = git_rebase_write (ctx, "strategy", "ort\n") < 0 ||
+        git_rebase_write (ctx, "strategy_opts", text.s) < 0;
+    free (text.s);
+    return bad ? -1 : 0;
 }

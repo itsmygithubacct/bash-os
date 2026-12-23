@@ -77,8 +77,20 @@ int bgit_merge_content (const char *base, size_t base_len,
 
 /* The side whose lines settle a conflict, as `-X ours` and `-X theirs` ask;
    without one the conflict stays. */
-enum bgit_merge_side { BGIT_FAVOR_NONE, BGIT_FAVOR_OURS, BGIT_FAVOR_THEIRS };
+enum bgit_merge_side { BGIT_FAVOR_NONE, BGIT_FAVOR_OURS, BGIT_FAVOR_THEIRS, BGIT_FAVOR_UNION };
 extern enum bgit_merge_side bgit_merge_favor;
+
+/* How a conflict is shown, and how lines are compared: STYLE as
+   merge.conflictStyle names it, MARKER signs in a marker, SINGLE for
+   merge-file, which joins conflicts more readily. */
+struct bgit_merge_way {
+    enum { BGIT_STYLE_MERGE, BGIT_STYLE_DIFF3, BGIT_STYLE_ZDIFF3 } style;
+    int marker, single;
+    int depth;                  /* above 0 for a base that is made on the way */
+    int algorithm;              /* BGIT_XDIFF_ flags, or -1 for the usual */
+    const char *base_label;
+};
+extern struct bgit_merge_way bgit_merge_way;
 
 /* What became of one path when two trees were merged. */
 enum bgit_merge_kind {

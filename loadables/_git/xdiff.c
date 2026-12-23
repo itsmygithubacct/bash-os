@@ -166,6 +166,20 @@ bgit_line_canonical (const char *line, size_t len, int complete, int flags,
     return n;
 }
 
+int
+bgit_xdiff_alike (const bgit_xdiff_file *a, size_t i, const bgit_xdiff_file *b, size_t j, int flags)
+{
+    char *one = malloc (a->lengths[i] + b->lengths[j] + 1), *two = one + a->lengths[i];
+    if (!one) return 0;
+    size_t n = bgit_line_canonical (a->lines[i], a->lengths[i],
+                                    !(a->missing_newline && i + 1 == a->n), flags, one);
+    size_t m = bgit_line_canonical (b->lines[j], b->lengths[j],
+                                    !(b->missing_newline && j + 1 == b->n), flags, two);
+    int same = n == m && !memcmp (one, two, n);
+    free (one);
+    return same;
+}
+
 /* A file of canonical lines, one for each of FILE's, to compare in its
    place. *TEXT is the buffer the caller frees once the file is released. */
 static int
@@ -181,8 +195,7 @@ bgit_canonical_file (const bgit_xdiff_file *file, int flags,
                                    flags, buffer + at);
         buffer[at++] = '\n';
     }
-    if (bgit_xdiff_load (out, buffer, at) < 0 || out->binary ||
-        out->n != file->n) {
+    if (bgit_xdiff_load_lines (out, buffer, at) < 0 || out->n != file->n) {
         bgit_xdiff_release (out);
         free (buffer);
         return -1;

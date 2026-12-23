@@ -54,6 +54,8 @@ All notable changes to bash-os are recorded here. Versions follow
   `git repack` and `git prune` find the objects of a tree more quickly.
 - `git branch`, `git tag` and `git for-each-ref` with `--contains`, `--no-contains`, `--merged` and `--no-merged` walk the history once for all refs: 0.1 s in place of 5 to 15 s with 700 branches. `git merge-base` and all that asks for ancestors read each commit once.
 - `git checkout -b NAME` and `git switch -c NAME` work before the first commit. They said that `HEAD` is not a commit.
+- `git merge`, `rebase` and `pull` with `--autostash` and `-X ours` or `-X theirs`: `-X` was still in force when the changes that had been put
+  aside came back, so those that conflict were settled away and lost. `git pull --rebase` takes `-X`.
 - `git rebase` runs the hooks `pre-rebase`, `post-checkout`, `prepare-commit-msg`, `pre-commit`, `commit-msg`, `post-commit` and `post-rewrite`, and stops where one refuses. `--no-verify` leaves out `pre-rebase`.
 - `git rebase -i` asks for the message of a run of `squash` and `fixup` once, at its end.
 - `git fetch`, `pull`, `push` and `ls-remote` without a name take the only remote there is when it is not called `origin`.
@@ -296,6 +298,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
 - `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
 - `git branch -d` no longer deletes a branch with commits of its own when `HEAD` has no commit yet, as after `git switch --orphan`.
+- `git merge`, `cherry-pick`, `revert`, `rebase`, `stash pop`, `am -3` and `merge-file` put the same lines into a conflict as `git` does. In small files with many equal lines the markers could stand elsewhere, and a base made of two carries longer markers and the labels `git` gives it.
+- `merge.conflictStyle` (`diff3`, `zdiff3`) was passed over without a word. `git merge-file` has all its options (`--diff3`, `--zdiff3`, `--ours`, `--theirs`, `--union`, `--marker-size`, `--diff-algorithm`, `--object-id`), refuses binary files, and ends with 255 after an error. `-X` takes the options for whitespace; an unknown one is an error only when there is something to merge.
+- `git cherry-pick` keeps a message that does not end with a line end as it is.
+- `git rebase` takes `-X`, and `-r` together with `--onto` or `--keep-base`. "There is no tracking information" is on stdout, as with `git`, and a commit that was stopped at gets a line end behind its message.
+- `git bisect` takes paths, `--first-parent` and `--no-checkout`, ranges for `skip`, `new` and `old` without `--term-...`, and has `visualize`. It passed over paths without a word. Terms name the refs, a word that may not be a term is refused, `bad` with two commits too, and a transcript from `git` replays. The messages and states are those of `git`.
 - `sshd` takes a key when the home, `.ssh` or `authorized_keys` is writable for a group that the user is alone in, as Debian's does; `umask 002` leaves
   them so. A home that everybody may write to is refused also with the sticky bit.
   It refuses when it cannot know who is in the group (LDAP, sssd, records of systemd, a line without a number), and, unlike Debian's, when an ACL lets a named user or group write.

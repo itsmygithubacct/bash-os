@@ -610,38 +610,20 @@ bgit_text_side (struct bgit_text *text, const bgit_xdiff_file *file, size_t from
         ? bgit_text_add (text, "\r\n" + !crlf, crlf ? 2 : 1) : 0;
 }
 
-/* Where a base line sits in one side, counting only the changes that end
-   before it — a change that starts exactly there belongs to what follows,
-   which matters when both sides add lines at the same place. */
-static size_t
-bgit_map_before (const bgit_xdiff_change *changes, size_t n, size_t base_line)
-{
-    long offset = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (changes[i].old_start >= base_line) break;
-        if (changes[i].old_start + changes[i].old_count <= base_line)
-            offset += (long) changes[i].new_count - (long) changes[i].old_count;
-    }
-    return (size_t) ((long) base_line + offset);
-}
-
-/* How many lines longer a stretch of the base is on one side, over the
-   changes that fall inside it. */
-static long
-bgit_delta_over (const bgit_xdiff_change *changes, size_t from, size_t to)
-{
-    long delta = 0;
-    for (size_t i = from; i <= to; i++)
-        delta += (long) changes[i].new_count - (long) changes[i].old_count;
-    return delta;
-}
+static int bgit_merge_compare (void);
 
 /* Do two runs of lines say the same thing? */
 static int
 bgit_lines_equal (const bgit_xdiff_file *a, size_t a0, size_t a1,
                   const bgit_xdiff_file *b, size_t b0, size_t b1)
 {
+    int flags = bgit_merge_compare () & BGIT_XDIFF_WS_MASK;
     if (a1 - a0 != b1 - b0) return 0;
+    if (flags) {
+        for (size_t i = 0; i < a1 - a0; i++)
+            if (!bgit_xdiff_alike (a, a0 + i, b, b0 + i, flags)) return 0;
+        return 1;
+    }
     for (size_t i = 0; i < a1 - a0; i++) {
         if (a->lengths[a0 + i] != b->lengths[b0 + i] ||
             (a->missing_newline && a0 + i + 1 == a->n) !=
@@ -652,13 +634,26 @@ bgit_lines_equal (const bgit_xdiff_file *a, size_t a0, size_t a1,
     return 1;
 }
 
-/* One stretch of the result: lines taken from one side, from both when
-   they agree, or written out between conflict markers. */
+/* One stretch of the result that is not the same on both sides: lines taken
+   from one side, or a dispute. What lies between two of them is written as our
+   side has it, so a change that both made alike needs no stretch. */
 struct bgit_region {
     size_t base_start, base_end;
     size_t our_start, our_end;
     size_t their_start, their_end;
-    enum { BGIT_TAKE_OURS, BGIT_TAKE_THEIRS, BGIT_TAKE_EITHER, BGIT_CONFLICT } kind;
+    enum { BGIT_TAKE_OURS, BGIT_TAKE_THEIRS, BGIT_CONFLICT } kind;
+};
+
+struct bgit_regions {
+    struct bgit_region *list;
+    size_t n, cap;
+};
+
+/* The changes of one side, in order, and which of them is the next one. */
+struct bgit_side {
+    const bgit_xdiff_change *changes;
+    size_t n, next;
+    long shift_end;             /* how much longer than the base that side is */
 };
 
 /* A view of part of one side, so two stretches can be compared without
@@ -672,29 +667,224 @@ bgit_view (const bgit_xdiff_file *file, size_t from, size_t to)
     view.lengths = file->lengths + from;
     view.hashes = file->hashes + from;
     view.n = to - from;
+    for (size_t i = from; i < to; i++) view.len += file->lengths[i] + 1;
     view.missing_newline = to == file->n ? file->missing_newline : 0;
     return view;
 }
 
-/* Two conflicts with three or fewer settled lines between them read better
-   as one: moving those lines inside costs no more lines than the markers
-   that separating them would need. git does the same. */
-static void
-bgit_simplify_conflicts (struct bgit_region *regions, size_t *n)
+/* How far a line of the base before the next change, or behind the last one,
+   is from the same line on that side. */
+static long
+bgit_side_shift (const struct bgit_side *side)
 {
-    size_t kept = 0;
-    for (size_t i = 0; i < *n; i++) {
-        if (kept && regions[kept - 1].kind == BGIT_CONFLICT &&
-            regions[i].kind == BGIT_CONFLICT &&
-            regions[i].base_start - regions[kept - 1].base_end <= 3) {
-            regions[kept - 1].base_end = regions[i].base_end;
-            regions[kept - 1].our_end = regions[i].our_end;
-            regions[kept - 1].their_end = regions[i].their_end;
+    if (side->next == side->n) return side->shift_end;
+    const bgit_xdiff_change *change = &side->changes[side->next];
+    return (long) change->new_start - (long) change->old_start;
+}
+
+static int
+bgit_regions_room (struct bgit_regions *regions)
+{
+    if (regions->n < regions->cap) return 0;
+    size_t cap = regions->cap ? regions->cap * 2 : 16;
+    struct bgit_region *grown = realloc (regions->list, cap * sizeof *grown);
+    if (!grown) return -1;
+    regions->list = grown;
+    regions->cap = cap;
+    return 0;
+}
+
+/* Join NEXT to PREV; two that were settled differently are a dispute. */
+static void
+bgit_region_join (struct bgit_region *prev, const struct bgit_region *next)
+{
+    prev->base_end = next->base_end;
+    prev->our_end = next->our_end;
+    prev->their_end = next->their_end;
+    if (prev->kind != next->kind) prev->kind = BGIT_CONFLICT;
+}
+
+/* Add a stretch; one that begins on either side where the last one ends is
+   part of that. */
+static int
+bgit_region_add (struct bgit_regions *regions, struct bgit_region region)
+{
+    if (regions->n) {
+        struct bgit_region *last = &regions->list[regions->n - 1];
+        if (region.our_start <= last->our_end || region.their_start <= last->their_end) {
+            bgit_region_join (last, &region);
+            return 0;
+        }
+    }
+    if (bgit_regions_room (regions) < 0) return -1;
+    regions->list[regions->n++] = region;
+    return 0;
+}
+
+/* Go through the changes of both sides in the order of the base. */
+static int
+bgit_regions_find (struct bgit_regions *regions, const bgit_xdiff_file *our_file,
+                   const bgit_xdiff_file *their_file, struct bgit_side *ours,
+                   struct bgit_side *theirs)
+{
+    while (ours->next < ours->n || theirs->next < theirs->n) {
+        const bgit_xdiff_change *a = ours->next < ours->n ? &ours->changes[ours->next] : NULL;
+        const bgit_xdiff_change *b = theirs->next < theirs->n ? &theirs->changes[theirs->next] : NULL;
+        size_t a_end = a ? a->old_start + a->old_count : 0;
+        size_t b_end = b ? b->old_start + b->old_count : 0;
+        struct bgit_region region;
+        int our_done = 1, their_done = 1;
+
+        if (a && (!b || a_end < b->old_start)) {        /* only we changed this */
+            region.kind = BGIT_TAKE_OURS;
+            region.base_start = a->old_start;
+            region.base_end = a_end;
+            their_done = 0;
+        } else if (b && (!a || b_end < a->old_start)) { /* only they did */
+            region.kind = BGIT_TAKE_THEIRS;
+            region.base_start = b->old_start;
+            region.base_end = b_end;
+            our_done = 0;
+        } else {
+            region.kind = BGIT_CONFLICT;
+            region.base_start = a->old_start < b->old_start ? a->old_start : b->old_start;
+            region.base_end = a_end > b_end ? a_end : b_end;
+            /* The one that reaches further may meet the next of the other. */
+            our_done = a_end <= b_end;
+            their_done = b_end <= a_end;
+        }
+        region.our_start = (size_t) ((long) region.base_start + bgit_side_shift (ours));
+        region.their_start = (size_t) ((long) region.base_start + bgit_side_shift (theirs));
+        int alike = region.kind == BGIT_CONFLICT && a->old_start == b->old_start && a_end == b_end &&
+                    bgit_lines_equal (our_file, a->new_start, a->new_start + a->new_count,
+                                      their_file, b->new_start, b->new_start + b->new_count);
+        /* Behind a change the side is shifted by what that change adds. */
+        long our_shift = region.kind == BGIT_TAKE_THEIRS ? bgit_side_shift (ours)
+                       : (long) (a->new_start + a->new_count) - (long) a_end;
+        long their_shift = region.kind == BGIT_TAKE_OURS ? bgit_side_shift (theirs)
+                         : (long) (b->new_start + b->new_count) - (long) b_end;
+        region.our_end = (size_t) ((long) region.base_end + our_shift);
+        region.their_end = (size_t) ((long) region.base_end + their_shift);
+        if (!alike && bgit_region_add (regions, region) < 0) return -1;
+        ours->next += our_done;
+        theirs->next += their_done;
+    }
+    return 0;
+}
+
+/* How lines are compared. Trees are merged with the histogram, single files and
+   the letters of git am the ordinary way, as git does it. */
+int bgit_merge_plain;
+struct bgit_merge_way bgit_merge_way = { .marker = 7, .algorithm = -1 };
+static int bgit_merge_flags;
+
+static int
+bgit_merge_compare (void)
+{
+    return bgit_merge_way.algorithm >= 0 ? bgit_merge_way.algorithm : bgit_merge_flags;
+}
+
+/* Compare the two sides of every dispute with each other: what they agree on
+   is settled, and each stretch that is left is a dispute of its own. */
+static int
+bgit_regions_refine (struct bgit_regions *regions, const bgit_xdiff_file *our_file,
+                     const bgit_xdiff_file *their_file)
+{
+    struct bgit_regions finer = { NULL, 0, 0 };
+    for (size_t i = 0; i < regions->n; i++) {
+        struct bgit_region region = regions->list[i];
+        /* With one side empty there is nothing to compare. */
+        if (region.kind != BGIT_CONFLICT || region.our_start == region.our_end ||
+            region.their_start == region.their_end) {
+            if (bgit_regions_room (&finer) < 0) goto fail;
+            finer.list[finer.n++] = region;
             continue;
         }
-        regions[kept++] = regions[i];
+        bgit_xdiff_file ours = bgit_view (our_file, region.our_start, region.our_end);
+        bgit_xdiff_file theirs = bgit_view (their_file, region.their_start, region.their_end);
+        bgit_xdiff_result compared;
+        bgit_xdiff_change *changes = NULL;
+        size_t n = 0;
+        memset (&compared, 0, sizeof compared);
+        if (bgit_xdiff_opts (&ours, &theirs, 0, bgit_merge_compare (), &compared) < 0) goto fail;
+        int rc = bgit_xdiff_changes (&compared, ours.n, theirs.n, &changes, &n);
+        bgit_xdiff_result_release (&compared);
+        if (rc < 0) goto fail;
+        for (size_t k = 0; k < n; k++) {
+            struct bgit_region part = region;
+            part.our_start = region.our_start + changes[k].old_start;
+            part.our_end = part.our_start + changes[k].old_count;
+            part.their_start = region.their_start + changes[k].new_start;
+            part.their_end = part.their_start + changes[k].new_count;
+            if (bgit_regions_room (&finer) < 0) {
+                free (changes);
+                goto fail;
+            }
+            finer.list[finer.n++] = part;
+        }
+        free (changes);
     }
-    *n = kept;
+    free (regions->list);
+    *regions = finer;
+    return 0;
+fail:
+    free (finer.list);
+    return -1;
+}
+
+/* Whether a line from FROM to before TO has a letter or a digit. */
+static int
+bgit_lines_say_something (const bgit_xdiff_file *file, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; i++)
+        for (size_t k = 0; k < file->lengths[i]; k++) {
+            unsigned char c = (unsigned char) file->lines[i][k];
+            if ((c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z')) return 1;
+        }
+    return 0;
+}
+
+/* Two disputes with three or fewer settled lines between them read better as
+   one: these lines cost no more than the markers that separate them. For
+   merge-file that holds for any number of lines without a letter or digit. */
+static void
+bgit_regions_simplify (struct bgit_regions *regions, const bgit_xdiff_file *our_file)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < regions->n; i++) {
+        struct bgit_region *last = kept ? &regions->list[kept - 1] : NULL;
+        const struct bgit_region *here = &regions->list[i];
+        if (last && last->kind == BGIT_CONFLICT && here->kind == BGIT_CONFLICT &&
+            (here->our_start - last->our_end <= 3 ||
+             (bgit_merge_way.single && !bgit_lines_say_something (our_file, last->our_end,
+                                                                  here->our_start))))
+            bgit_region_join (last, here);
+        else regions->list[kept++] = *here;
+    }
+    regions->n = kept;
+}
+
+/* zdiff3: lines that both sides begin or end a dispute with go out of it. */
+static void
+bgit_regions_trim (struct bgit_regions *regions, const bgit_xdiff_file *our_file,
+                   const bgit_xdiff_file *their_file)
+{
+    for (size_t i = 0; i < regions->n; i++) {
+        struct bgit_region *here = &regions->list[i];
+        if (here->kind != BGIT_CONFLICT) continue;
+        while (here->our_start < here->our_end && here->their_start < here->their_end &&
+               bgit_lines_equal (our_file, here->our_start, here->our_start + 1,
+                                 their_file, here->their_start, here->their_start + 1)) {
+            here->our_start++;
+            here->their_start++;
+        }
+        while (here->our_start < here->our_end && here->their_start < here->their_end &&
+               bgit_lines_equal (our_file, here->our_end - 1, here->our_end,
+                                 their_file, here->their_end - 1, here->their_end)) {
+            here->our_end--;
+            here->their_end--;
+        }
+    }
 }
 
 /* How line I of FILE ends: 1 with CR LF, 0 with LF, -1 when it cannot be
@@ -722,104 +912,34 @@ bgit_marker_crlf (const bgit_xdiff_file *base, const bgit_xdiff_file *ours, size
     return crlf > 0;
 }
 
-/* One line of a conflict: MARK, the LABEL if there is one, and the end. */
+/* One line of a conflict: the marker, the LABEL if there is one, and the end. */
 static int
-bgit_text_marker (struct bgit_text *text, const char *mark, const char *label, int crlf)
+bgit_text_marker (struct bgit_text *text, char mark, const char *label, int crlf)
 {
-    if (bgit_text_add (text, mark, strlen (mark)) < 0) return -1;
+    for (int i = 0; i < bgit_merge_way.marker + 2 * bgit_merge_way.depth; i++)
+        if (bgit_text_add (text, &mark, 1) < 0) return -1;
     if (label && (bgit_text_add (text, " ", 1) < 0 ||
                   bgit_text_add (text, label, strlen (label)) < 0)) return -1;
     return bgit_text_add (text, "\r\n" + !crlf, crlf ? 2 : 1);
 }
 
-/* How lines are compared. Trees are merged with the histogram, single files and
-   the letters of git am the ordinary way, as git does it. */
-int bgit_merge_plain;
-static int bgit_merge_flags;
-
-/* Write one conflict, refined the way git refines it: the two sides are
-   compared with each other, so whatever they turned out to agree on is
-   settled outside the markers, and only what is left is in dispute. Two
-   disputes with three or fewer agreed lines between them stay as one. */
+/* Write out one dispute between markers. */
 static int
 bgit_write_conflict (struct bgit_text *text, const bgit_xdiff_file *base_file,
-                     const bgit_xdiff_file *our_file,
-                     const bgit_xdiff_file *their_file,
-                     const struct bgit_region *region,
-                     const char *our_label, const char *their_label,
-                     int *conflicts)
+                     const bgit_xdiff_file *our_file, const bgit_xdiff_file *their_file,
+                     const struct bgit_region *region, const char *our_label,
+                     const char *their_label, int crlf)
 {
-    size_t our_start = region->our_start, our_end = region->our_end;
-    size_t their_start = region->their_start, their_end = region->their_end;
-    bgit_xdiff_file ours = bgit_view (our_file, our_start, our_end);
-    bgit_xdiff_file theirs = bgit_view (their_file, their_start, their_end);
-    bgit_xdiff_change *changes = NULL;
-    size_t n_changes = 0;
-
-    /* With one side empty there is nothing to compare, and git leaves such
-       a conflict whole. */
-    if (ours.n && theirs.n) {
-        bgit_xdiff_result refined;
-        memset (&refined, 0, sizeof refined);
-        if (bgit_xdiff_opts (&ours, &theirs, 0,
-                         bgit_merge_flags, &refined) == 0) {
-            if (bgit_xdiff_changes (&refined, ours.n, theirs.n, &changes,
-                                    &n_changes) < 0)
-                n_changes = 0;
-            bgit_xdiff_result_release (&refined);
-        }
-    }
-
-    if (!n_changes) {
-        free (changes);
-        *conflicts += 1;
-        int crlf = bgit_marker_crlf (base_file, our_file, our_start, their_file, their_start);
-        if (bgit_text_marker (text, "<<<<<<<", our_label, crlf) < 0 ||
-            bgit_text_side (text, our_file, our_start, our_end, crlf) < 0 ||
-            bgit_text_marker (text, "=======", NULL, crlf) < 0 ||
-            bgit_text_side (text, their_file, their_start, their_end, crlf) < 0 ||
-            bgit_text_marker (text, ">>>>>>>", their_label, crlf) < 0)
-            return -1;
-        return 0;
-    }
-
-    /* Three or fewer agreed lines between two disputes: keep them as one. */
-    size_t kept = 0;
-    for (size_t i = 0; i < n_changes; i++) {
-        if (kept && changes[i].old_start -
-            (changes[kept - 1].old_start + changes[kept - 1].old_count) <= 3) {
-            changes[kept - 1].old_count = changes[i].old_start +
-                changes[i].old_count - changes[kept - 1].old_start;
-            changes[kept - 1].new_count = changes[i].new_start +
-                changes[i].new_count - changes[kept - 1].new_start;
-            continue;
-        }
-        changes[kept++] = changes[i];
-    }
-    n_changes = kept;
-
-    size_t at = 0;
-    for (size_t i = 0; i < n_changes; i++) {
-        if (bgit_text_lines (text, &ours, at, changes[i].old_start) < 0) goto fail;
-        *conflicts += 1;
-        int crlf = bgit_marker_crlf (base_file, our_file, our_start + changes[i].old_start,
-                                     their_file, their_start + changes[i].new_start);
-        if (bgit_text_marker (text, "<<<<<<<", our_label, crlf) < 0 ||
-            bgit_text_side (text, &ours, changes[i].old_start,
-                             changes[i].old_start + changes[i].old_count, crlf) < 0 ||
-            bgit_text_marker (text, "=======", NULL, crlf) < 0 ||
-            bgit_text_side (text, &theirs, changes[i].new_start,
-                             changes[i].new_start + changes[i].new_count, crlf) < 0 ||
-            bgit_text_marker (text, ">>>>>>>", their_label, crlf) < 0)
-            goto fail;
-        at = changes[i].old_start + changes[i].old_count;
-    }
-    if (bgit_text_lines (text, &ours, at, ours.n) < 0) goto fail;
-    free (changes);
-    return 0;
-fail:
-    free (changes);
-    return -1;
+    if (bgit_text_marker (text, '<', our_label, crlf) < 0 ||
+        bgit_text_side (text, our_file, region->our_start, region->our_end, crlf) < 0)
+        return -1;
+    if (bgit_merge_way.style != BGIT_STYLE_MERGE &&
+        (bgit_text_marker (text, '|', bgit_merge_way.base_label, crlf) < 0 ||
+         bgit_text_side (text, base_file, region->base_start, region->base_end, crlf) < 0))
+        return -1;
+    return bgit_text_marker (text, '=', NULL, crlf) < 0 ||
+           bgit_text_side (text, their_file, region->their_start, region->their_end, crlf) < 0 ||
+           bgit_text_marker (text, '>', their_label, crlf) < 0 ? -1 : 0;
 }
 
 enum bgit_merge_side bgit_merge_favor = BGIT_FAVOR_NONE;
@@ -835,8 +955,8 @@ bgit_merge_content (const char *base, size_t base_len,
     bgit_xdiff_file base_file, our_file, their_file;
     bgit_xdiff_result ours_diff, theirs_diff;
     bgit_xdiff_change *ours_changes = NULL, *theirs_changes = NULL;
-    struct bgit_region *regions = NULL;
-    size_t n_ours = 0, n_theirs = 0, n_regions = 0;
+    struct bgit_regions regions = { NULL, 0, 0 };
+    struct bgit_side our_side = { 0 }, their_side = { 0 };
     struct bgit_text text;
     memset (&text, 0, sizeof text);
     int rc = -1;
@@ -854,115 +974,64 @@ bgit_merge_content (const char *base, size_t base_len,
     memset (&ours_diff, 0, sizeof ours_diff);
     memset (&theirs_diff, 0, sizeof theirs_diff);
     if (bgit_xdiff_opts (&base_file, &our_file, 0,
-                         bgit_merge_flags, &ours_diff) < 0 ||
+                         bgit_merge_compare (), &ours_diff) < 0 ||
         bgit_xdiff_opts (&base_file, &their_file, 0,
-                         bgit_merge_flags, &theirs_diff) < 0 ||
+                         bgit_merge_compare (), &theirs_diff) < 0 ||
         bgit_xdiff_changes (&ours_diff, base_file.n, our_file.n,
-                            &ours_changes, &n_ours) < 0 ||
+                            &ours_changes, &our_side.n) < 0 ||
         bgit_xdiff_changes (&theirs_diff, base_file.n, their_file.n,
-                            &theirs_changes, &n_theirs) < 0)
+                            &theirs_changes, &their_side.n) < 0)
         goto done;
+    our_side.changes = ours_changes;
+    their_side.changes = theirs_changes;
+    our_side.shift_end = (long) our_file.n - (long) base_file.n;
+    their_side.shift_end = (long) their_file.n - (long) base_file.n;
 
-    regions = calloc (n_ours + n_theirs + 1, sizeof *regions);
-    if (!regions) goto done;
-
-    size_t a = 0, b = 0;    /* the next change from each side */
-    while (a < n_ours || b < n_theirs) {
-        struct bgit_region *region = &regions[n_regions];
-        /* A change only one side made, clear of the other, is simply taken. */
-        if (b == n_theirs ||
-            (a < n_ours &&
-             ours_changes[a].old_start + ours_changes[a].old_count <
-             theirs_changes[b].old_start)) {
-            region->kind = BGIT_TAKE_OURS;
-            region->base_start = ours_changes[a].old_start;
-            region->base_end = ours_changes[a].old_start + ours_changes[a].old_count;
-            region->our_start = ours_changes[a].new_start;
-            region->our_end = ours_changes[a].new_start + ours_changes[a].new_count;
-            n_regions++;
-            a++;
-            continue;
-        }
-        if (a == n_ours ||
-            theirs_changes[b].old_start + theirs_changes[b].old_count <
-            ours_changes[a].old_start) {
-            region->kind = BGIT_TAKE_THEIRS;
-            region->base_start = theirs_changes[b].old_start;
-            region->base_end = theirs_changes[b].old_start + theirs_changes[b].old_count;
-            region->their_start = theirs_changes[b].new_start;
-            region->their_end = theirs_changes[b].new_start + theirs_changes[b].new_count;
-            n_regions++;
-            b++;
-            continue;
-        }
-
-        /* Both sides touched this stretch of the base. Take in every change
-           that reaches into it from either side. */
-        size_t first_a = a, first_b = b;
-        for (;;) {
-            size_t end_a = ours_changes[a].old_start + ours_changes[a].old_count;
-            size_t end_b = theirs_changes[b].old_start + theirs_changes[b].old_count;
-            if (a + 1 < n_ours && ours_changes[a + 1].old_start <= end_b) { a++; continue; }
-            if (b + 1 < n_theirs && theirs_changes[b + 1].old_start <= end_a) { b++; continue; }
-            break;
-        }
-        size_t start = ours_changes[first_a].old_start < theirs_changes[first_b].old_start
-                       ? ours_changes[first_a].old_start
-                       : theirs_changes[first_b].old_start;
-        size_t end_a = ours_changes[a].old_start + ours_changes[a].old_count;
-        size_t end_b = theirs_changes[b].old_start + theirs_changes[b].old_count;
-        size_t end = end_a > end_b ? end_a : end_b;
-
-        region->base_start = start;
-        region->base_end = end;
-        region->our_start = bgit_map_before (ours_changes, n_ours, start);
-        region->their_start = bgit_map_before (theirs_changes, n_theirs, start);
-        region->our_end = (size_t) ((long) (region->our_start + (end - start)) +
-                                    bgit_delta_over (ours_changes, first_a, a));
-        region->their_end = (size_t) ((long) (region->their_start + (end - start)) +
-                                      bgit_delta_over (theirs_changes, first_b, b));
-        region->kind = bgit_lines_equal (&our_file, region->our_start, region->our_end,
-                                         &their_file, region->their_start,
-                                         region->their_end)
-                       ? BGIT_TAKE_EITHER : BGIT_CONFLICT;
-        n_regions++;
-        a++;
-        b++;
+    /* A side whose changes do not count, as they are only of spaces, gives way
+       to the other one as a whole. */
+    if (!our_side.n || !their_side.n) {
+        const bgit_xdiff_file *all = our_side.n ? &our_file : &their_file;
+        rc = bgit_text_lines (&text, all, 0, all->n) < 0 ? -1 : 0;
+        goto done;
     }
 
-    bgit_simplify_conflicts (regions, &n_regions);
+    if (bgit_regions_find (&regions, &our_file, &their_file, &our_side, &their_side) < 0)
+        goto done;
+    if (bgit_merge_way.style == BGIT_STYLE_ZDIFF3)
+        bgit_regions_trim (&regions, &our_file, &their_file);
+    else if (bgit_merge_way.style == BGIT_STYLE_MERGE) {
+        if (bgit_regions_refine (&regions, &our_file, &their_file) < 0) goto done;
+        bgit_regions_simplify (&regions, &our_file);
+    }
 
-    size_t at = 0;          /* how far through the base has been written */
-    for (size_t i = 0; i < n_regions; i++) {
-        const struct bgit_region *region = &regions[i];
-        if (bgit_text_lines (&text, &base_file, at, region->base_start) < 0)
-            goto done;
-        switch (region->kind != BGIT_CONFLICT ? region->kind
-                : bgit_merge_favor == BGIT_FAVOR_OURS ? BGIT_TAKE_OURS
-                : bgit_merge_favor == BGIT_FAVOR_THEIRS ? BGIT_TAKE_THEIRS
-                : BGIT_CONFLICT) {
-        case BGIT_TAKE_OURS:
-            if (bgit_text_lines (&text, &our_file, region->our_start,
-                                 region->our_end) < 0) goto done;
-            break;
-        case BGIT_TAKE_THEIRS:
-            if (bgit_text_lines (&text, &their_file, region->their_start,
-                                 region->their_end) < 0) goto done;
-            break;
-        case BGIT_TAKE_EITHER:
-            if (bgit_text_lines (&text, &our_file, region->our_start,
-                                 region->our_end) < 0) goto done;
-            break;
-        case BGIT_CONFLICT:
-            if (bgit_write_conflict (&text, &base_file, &our_file, &their_file, region,
-                                     our_label, their_label,
-                                     &result->conflicts) < 0)
+    size_t at = 0;          /* how far through our side has been written */
+    for (size_t i = 0; i < regions.n; i++) {
+        const struct bgit_region *here = &regions.list[i];
+        int take_ours = here->kind == BGIT_TAKE_OURS, take_theirs = here->kind == BGIT_TAKE_THEIRS;
+        int crlf = bgit_marker_crlf (&base_file, &our_file, here->our_start,
+                                     &their_file, here->their_start);
+        if (here->kind == BGIT_CONFLICT) {
+            take_ours = bgit_merge_favor == BGIT_FAVOR_OURS || bgit_merge_favor == BGIT_FAVOR_UNION;
+            take_theirs = bgit_merge_favor == BGIT_FAVOR_THEIRS || bgit_merge_favor == BGIT_FAVOR_UNION;
+        }
+        if (bgit_text_lines (&text, &our_file, at, here->our_start) < 0) goto done;
+        if (!take_ours && !take_theirs) {
+            result->conflicts++;
+            if (bgit_write_conflict (&text, &base_file, &our_file, &their_file, here,
+                                     our_label, their_label, crlf) < 0)
                 goto done;
-            break;
         }
-        at = region->base_end;
+        /* Of two sides one behind the other, the first ends its last line. */
+        if (take_ours && (take_theirs
+                          ? bgit_text_side (&text, &our_file, here->our_start, here->our_end, crlf)
+                          : bgit_text_lines (&text, &our_file, here->our_start, here->our_end)) < 0)
+            goto done;
+        if (take_theirs &&
+            bgit_text_lines (&text, &their_file, here->their_start, here->their_end) < 0)
+            goto done;
+        at = here->our_end;
     }
-    if (bgit_text_lines (&text, &base_file, at, base_file.n) < 0) goto done;
+    if (bgit_text_lines (&text, &our_file, at, our_file.n) < 0) goto done;
     rc = 0;
 
 done:
@@ -971,7 +1040,7 @@ done:
         result->len = text.len;
         if (!result->text) rc = -1;
     } else free (text.data);
-    free (regions);
+    free (regions.list);
     free (ours_changes);
     free (theirs_changes);
     bgit_xdiff_result_release (&ours_diff);
@@ -1289,7 +1358,8 @@ bgit_merge_lines (struct bgit_merge_ctx *merge, const struct bgit_item *item,
     char *base = NULL, *ours = NULL, *theirs = NULL;
     size_t base_len = 0, our_len = 0, their_len = 0;
     int rc = -1;
-    char *our_label = NULL, *their_label = NULL;
+    char *our_label = NULL, *their_label = NULL, *base_label = NULL;
+    const char *base_name = bgit_merge_way.base_label ? bgit_merge_way.base_label : "";
     if (bgit_blob_text (merge->odb, item->base, &base, &base_len) < 0 ||
         bgit_blob_text (merge->odb, item->ours, &ours, &our_len) < 0 ||
         bgit_blob_text (merge->odb, item->theirs, &theirs, &their_len) < 0)
@@ -1315,11 +1385,16 @@ bgit_merge_lines (struct bgit_merge_ctx *merge, const struct bgit_item *item,
     their_label = named ? bgit_text_of ("%s:%s", merge->their_label, item->their_name)
                         : strdup (merge->their_label);
     bgit_merge_result merged;
-    if (!our_label || !their_label) goto done;
+    base_label = named ? bgit_text_of ("%s:%s", base_name,
+                                       item->base ? item->base->path : item->our_name)
+                       : strdup (base_name);
+    if (!our_label || !their_label || !base_label) goto done;
+    bgit_merge_way.base_label = base_label;
     if (!bgit_merge_plain) bgit_merge_flags |= BGIT_XDIFF_HISTOGRAM;
     int wrong = bgit_merge_content (base, base_len, ours, our_len, theirs, their_len,
                                     our_label, their_label, &merged) < 0;
     bgit_merge_flags &= ~BGIT_XDIFF_HISTOGRAM;
+    bgit_merge_way.base_label = base_name;
     if (wrong) goto done;
     if (merged.conflicts) {
         result->text = merged.text;
@@ -1335,6 +1410,7 @@ done:
     free (base);
     free (ours);
     free (theirs);
+    free (base_label);
     free (our_label);
     free (their_label);
     return rc;

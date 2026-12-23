@@ -172,12 +172,14 @@ static int
 git_merge_trees (git_context *ctx, const char *base_tree, const char *our_tree, const char *their_tree,
                  const char *our_label, const char *their_label, bgit_merge_path **out, size_t *n_out)
 {
+    if (git_conflict_style (ctx) < 0) return -1;
     git_merging = ctx;
     bgit_merge_submodule = git_submodule_settle;
     int rc = bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0], base_tree, our_tree, their_tree,
                                our_label, their_label, out, n_out);
     bgit_merge_submodule = NULL;
     git_merging = NULL;
+    bgit_merge_way.base_label = NULL;
     return rc;
 }
 

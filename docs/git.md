@@ -114,9 +114,11 @@ git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
                  | verify <file> | list-heads <file> | unbundle <file>)
-git bisect       (start [--term-new=<t>] [--term-old=<t>] [<bad> [<good>...]]
-                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | next
-                 | terms | log | replay <file> | run <cmd>... | reset [<commit>])
+git bisect       (start [--term-new=<t>] [--term-old=<t>] [--no-checkout] [--first-parent]
+                        [<bad> [<good>...]] [--] [<path>...]
+                 | bad [<rev>] | good [<rev>...] | skip [(<rev> | <range>)...] | next
+                 | terms [--term-good | --term-bad] | log | replay <file> | run <cmd>...
+                 | (visualize | view) [<log option>...] | reset [<commit>])
 git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  [-F <file>] [<object>] | append [-m <msg>] [<object>] |
                  copy [-f] <from> <to> | show [<object>] |
@@ -163,7 +165,9 @@ git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | --fork-point <ref> [<commit>]
                  | (--independent | --octopus) <commit>...
-git merge-file   [-p] [-L <label>]... <current> <base> <other>
+git merge-file   [-p] [-q] [--object-id] [--diff3 | --zdiff3] [--ours | --theirs | --union]
+                 [--marker-size=<n>] [--diff-algorithm=<name>] [-L <label>]...
+                 <current> <base> <other>
 git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
                  [--no-ff | --ff-only] [-e | --no-edit] [-s <strategy>]
                  [-X (ours | theirs)] [--allow-unrelated-histories]
@@ -201,7 +205,7 @@ git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]
                  [--[no-]autostash] [--empty=(drop | keep | stop)]
                  [--[no-]keep-empty] [--stat | -n | -v] [-x <command>]
-                 [--root | <upstream>] [<branch>] | --continue | --abort
+                 [-X <option>] [--root | <upstream>] [<branch>] | --continue | --abort
                  | --skip | --quit | --edit-todo | --show-current-patch
 git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  [--lock [--reason <text>]] [--orphan] [(-b | -B) <branch>]
@@ -803,6 +807,11 @@ transcript `git bisect log` prints is what `git bisect replay` reads back.
 `--term-new`/`--term-old` (or `--term-bad`/`--term-good`) give the two
 ends words of one's own, which the refs and the transcript then use.
 `reset` puts HEAD back where `start` found it.
+
+With paths after `--` only the commits that change them count. `--first-parent`
+stays on the first parent of each merge, and `--no-checkout` leaves the files
+alone and keeps the commit to test in `BISECT_HEAD`. `visualize` is always
+`git log`, never `gitk`. The output of `run` is not kept in a `BISECT_RUN` file.
 
 A good commit need not be behind the bad one. Where it is not, the commit the
 two part from is tested first: if that one is good the search goes on between it
@@ -1522,9 +1531,9 @@ the same. `--onto` names another place to go to, also as `A...B` for where two
 branches parted, `--keep-base` stays where the branch began, and `--root`
 replays all of it. `--autostash` puts changes away first and brings them back
 at the end; if they do not fit any more they stay in the list of stashes.
-`-X`, `--apply`, `--signoff`, `--autosquash` and the options for dates end with
-a message, and so does `--rebase-merges` together with `--onto`, `--keep-base`
-or `--root`.
+`-X` hands an option to the merges, also to those after `--continue`.
+`--apply`, `--signoff`, `--autosquash` and the options for dates end with
+a message, and so does `--rebase-merges` together with `--root`.
 
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
@@ -1885,19 +1894,23 @@ subject — `Merge branch 'side' into topic` — which is git's rule, and
 `-e` writes the message in the editor over what the merge would have
 said by itself.
 
-The three-way merge behind `merge-file` is git's: what one side changed
-alone is taken, what both changed the same way is taken once, and the rest
-is written between conflict markers. Two conflicts with three or fewer
-settled lines between them stay as one, because moving those lines inside
-costs no more lines than the markers would; and each conflict is then
-refined by comparing the two sides with each other, so whatever they turn
-out to agree on is settled outside the markers.
+The three-way merge of lines behind `merge`, `cherry-pick`, `revert`,
+`rebase`, `stash pop`, `am -3` and `merge-file` is git's: what one side
+changed alone is taken, what both changed the same way is taken once, and
+the rest is a conflict. The two sides of a conflict are compared with each
+other, so that what they agree on is settled outside the markers, and
+conflicts with three or fewer settled lines between them become one, because
+those lines cost no more than the markers would. `merge-file` also joins
+conflicts between which no line has a letter or a digit. In some fifty
+thousand random small files with many equal lines the result was the same as
+git's each time, with every option of `merge-file`.
 
-Over five hundred randomly edited three-way cases the result is identical
-to git's. Where a file holds many identical lines — blank lines, repeated
-boilerplate — several shortest answers exist, and bash-os may pick a
-different one from git's; both describe the same edit in the same number
-of lines.
+`merge.conflictStyle` may be `merge`, `diff3` or `zdiff3`; the last two show
+the base as well, with git's name for it. `-X` of `merge` and `cherry-pick`
+takes `ours`, `theirs`, the four `ignore-...` options for whitespace, and the
+names of the diff algorithms, which change nothing, as in git 2.47: trees are
+merged by the histogram. The options about renames, `subtree` and
+`renormalize` are not there.
 
 Run from a directory inside the working tree, every command works from
 there. A path written on the command line is read from where the command
