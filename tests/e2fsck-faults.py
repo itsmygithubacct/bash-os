@@ -169,6 +169,7 @@ def main():
     write('t/large', os.urandom(300000))
     write('t/sub/file', b'some text\n')
     write('t/small', os.urandom(2000))
+    os.symlink('x' * 90, 't/long')
     with open('image', 'wb') as f:
         f.truncate(6 << 20)
     code, said = run('mke2fs -q -F -t ext2 -b 1024 -I 256 -d t', 'image')
@@ -257,6 +258,18 @@ def main():
         code = platform.machine() != 'x86_64'
     if code is not None:
         check('the writing ends after each of the writes', code == 1 and not lost, f'lost after {lost} writes')
+
+    # 9. a long symbolic link whose count of blocks is too small is kept
+    number = next(n for n in range(12, 20) if struct.unpack_from('<H', whole, inode(n, 0))[0] >> 12 == 10)
+    for options, status in (('-fn', 4), ('-p -f', 1), ('-fy', 1)):
+        now = bytearray(whole)
+        struct.pack_into('<I', now, inode(number, 28), 0)
+        write('p', now)
+        code, said = run('e2fsck ' + options, 'p')
+        now = read('p')
+        at = word(now, inode(number, 40)) * 1024
+        good = word(now, inode(number, 28)) == (0 if status == 4 else 2) and now[at:at + 91] == b'x' * 90 + b'\0'
+        check(f'{options}: a long link without a count of blocks', code == status and good and 'invalid' not in said, f'status {code}\n{said}')
 
     # 2. and 3. the path leads to another image while a question waits
     broken = bytearray(whole)

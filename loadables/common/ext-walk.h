@@ -101,6 +101,9 @@ xg_mapped (const struct xf *x, const unsigned char *inode)
 
     if (flags & 0x10000000)             /* the contents stand in the inode */
         return 0;
+    if (type == 0120000 && !(flags & 0x80000) && xf_g32 (inode + 4) >= 60 && xf_g32 (inode + 4) < x->bs && xf_is_zero (inode + 44, 56)
+        && xf_g32 (inode + 40) >= x->first && xf_g32 (inode + 40) < x->blocks)
+        return 1;                       /* too long for the inode, and one block: whatever the count says */
     if (type == 0120000 && !(flags & 0x80000))
         return sectors > (xf_g32 (inode + 104) ? (uint64_t) x->cluster / 512 : 0);
     return type == 0100000 || type == 0040000 || type == 0120000 || type == 0;
