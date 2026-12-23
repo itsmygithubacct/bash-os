@@ -5244,8 +5244,8 @@ bcu_install_need_copy (const char *src, const char *dst, mode_t mode, uid_t uid,
   return differ;
 }
 
-/* Copy RFD to WFD. Returns 0, or the errno of a failed read (*READING set)
-   or write. *OFFLOAD and *REFLINK describe the method for --debug. */
+/* Copy RFD to WFD. Returns 0, or the errno of a failed read (*READING 1),
+   write (0) or copy inside the kernel (-1). *OFFLOAD and *REFLINK describe the method for --debug. */
 static int
 bcu_inst_copy_data (int rfd, int wfd, const struct stat *src_st, int *reading,
                     const char **offload, const char **reflink)
@@ -5279,6 +5279,11 @@ bcu_inst_copy_data (int rfd, int wfd, const struct stat *src_st, int *reading,
         }
       else if (n == 0)
         *offload = "unknown";
+      if (n < 0 && (errno == ENOSPC || errno == EDQUOT || errno == EFBIG || errno == EIO))
+        {
+          *reading = -1;
+          return errno;
+        }
     }
 #  endif
 #endif
@@ -5366,6 +5371,105 @@ bcu_inst_strip (const bcu_inst *o, const char *dst)
   return rc;
 }
 
+/* Copy SRC to DST, whose name is free, and give it its attributes. WAS is
+   what SRC was before DST was moved aside. */
+static int
+bcu_inst_put (const bcu_inst *o, const char *src, const char *dst, const struct stat *was)
+{
+  struct stat ss, ds;
+  int rfd = open (src, O_RDONLY);
+  if (rfd < 0)
+    {
+      bcu_inst_fail ("cannot open ", src, " for reading", errno);
+      return -1;
+    }
+  if (fstat (rfd, &ss) < 0)
+    {
+      bcu_inst_fail ("cannot fstat ", src, "", errno);
+      close (rfd);
+      return -1;
+    }
+  if (ss.st_dev != was->st_dev || ss.st_ino != was->st_ino)
+    {
+      builtin_error ("skipping file %s, as it was replaced while being copied", bos_qaf (src));
+      close (rfd);
+      return -1;
+    }
+  int wfd = open (dst, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (wfd < 0)
+    {
+      int error = errno;
+      size_t n = strlen (dst);
+      /* A name with a trailing slash can only be a directory. */
+      if (error == EISDIR && n && dst[n - 1] == '/')
+        error = ENOTDIR;
+      bcu_inst_fail ("cannot create regular file ", dst, "", error);
+      close (rfd);
+      return -1;
+    }
+  if (fstat (wfd, &ds) == 0 && ds.st_dev == ss.st_dev && ds.st_ino == ss.st_ino)
+    {
+      bcu_inst_same_file (src, dst);
+      close (rfd);
+      close (wfd);
+      return -1;
+    }
+  int reading;
+  const char *offload, *reflink;
+  int error = bcu_inst_copy_data (rfd, wfd, &ss, &reading, &offload, &reflink);
+  close (rfd);
+  if (error)
+    {
+      if (reading < 0)
+        builtin_error ("error copying %s to %s: %s", bos_qaf (src), bos_qaf (dst), strerror (error));
+      else
+        bcu_inst_fail (reading ? "error reading " : "error writing ",
+                       reading ? src : dst, "", error);
+      close (wfd);
+      return -1;
+    }
+  if (o->debug)
+    printf ("copy offload: %s, reflink: %s, sparse detection: no\n", offload, reflink);
+  struct timespec times[2] = { ss.st_atim, ss.st_mtim };
+  if (o->preserve_times && futimens (wfd, times) < 0)
+    {
+      bcu_inst_fail ("cannot set timestamps for ", dst, "", errno);
+      close (wfd);
+      return -1;
+    }
+  if (close (wfd) < 0)
+    {
+      bcu_inst_fail ("error writing ", dst, "", errno);
+      return -1;
+    }
+  if (o->strip)
+    {
+      if (bcu_inst_strip (o, dst) < 0)
+        {
+          unlink (dst);
+          return -1;
+        }
+      /* The strip program rewrote the file, so its times are new again. */
+      if (o->preserve_times && utimensat (AT_FDCWD, dst, times, 0) < 0)
+        {
+          bcu_inst_fail ("cannot set timestamps for ", dst, "", errno);
+          return -1;
+        }
+    }
+  if ((o->uid != (uid_t) -1 || o->gid != (gid_t) -1) && lchown (dst, o->uid, o->gid) < 0)
+    {
+      bcu_inst_fail ("cannot change ownership of ", dst, "", errno);
+      return -1;
+    }
+  /* Ownership changes may clear set-ID bits: the mode comes last. */
+  if (chmod (dst, o->file_mode) < 0)
+    {
+      bcu_inst_fail ("cannot change permissions of ", dst, "", errno);
+      return -1;
+    }
+  return 0;
+}
+
 /* Install the file SRC as DST. Returns 0, or -1 after a diagnostic. */
 static int
 bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
@@ -5422,6 +5526,11 @@ bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
     {
       if (o->backup_kind != BOS_BACKUP_NONE)
         {
+          if (bos_backup_hits_source (src, dst, o->backup_kind, o->suffix))
+            {
+              builtin_error ("backing up %s might destroy source;  %s not copied", bos_qaf (dst), bos_qaf (src));
+              return -1;
+            }
           backup = bos_backup_name (dst, o->backup_kind, o->suffix);
           if (!backup || rename (dst, backup) < 0)
             {
@@ -5460,92 +5569,19 @@ bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
       free (qs);
       free (qd);
     }
-  free (backup);
 
-  int rfd = open (src, O_RDONLY);
-  if (rfd < 0)
+  int rc = bcu_inst_put (o, src, dst, &ss);
+  if (rc < 0 && backup)
     {
-      bcu_inst_fail ("cannot open ", src, " for reading", errno);
-      return -1;
+      if (rename (backup, dst) < 0)
+        bcu_inst_fail ("cannot un-backup ", dst, "", errno);
+      else if (o->verbose)
+        bcu_inst_log (o, "%s -> %s (unbackup)\n", bos_qaf (backup), bos_qaf (dst));
     }
-  if (fstat (rfd, &ss) < 0)
-    {
-      bcu_inst_fail ("cannot fstat ", src, "", errno);
-      close (rfd);
-      return -1;
-    }
-  int wfd = open (dst, O_WRONLY | O_CREAT | O_EXCL, 0600);
-  if (wfd < 0)
-    {
-      int error = errno;
-      size_t n = strlen (dst);
-      /* A name with a trailing slash can only be a directory. */
-      if (error == EISDIR && n && dst[n - 1] == '/')
-        error = ENOTDIR;
-      bcu_inst_fail ("cannot create regular file ", dst, "", error);
-      close (rfd);
-      return -1;
-    }
-  if (fstat (wfd, &ds) == 0 && ds.st_dev == ss.st_dev && ds.st_ino == ss.st_ino)
-    {
-      bcu_inst_same_file (src, dst);
-      close (rfd);
-      close (wfd);
-      return -1;
-    }
-  int reading;
-  const char *offload, *reflink;
-  int error = bcu_inst_copy_data (rfd, wfd, &ss, &reading, &offload, &reflink);
-  close (rfd);
-  if (error)
-    {
-      bcu_inst_fail (reading ? "error reading " : "error writing ",
-                     reading ? src : dst, "", error);
-      close (wfd);
-      return -1;
-    }
-  if (o->debug)
-    printf ("copy offload: %s, reflink: %s, sparse detection: no\n", offload, reflink);
-  struct timespec times[2] = { ss.st_atim, ss.st_mtim };
-  if (o->preserve_times && futimens (wfd, times) < 0)
-    {
-      bcu_inst_fail ("cannot set timestamps for ", dst, "", errno);
-      close (wfd);
-      return -1;
-    }
-  if (close (wfd) < 0)
-    {
-      bcu_inst_fail ("error writing ", dst, "", errno);
-      return -1;
-    }
-  if (o->strip)
-    {
-      if (bcu_inst_strip (o, dst) < 0)
-        {
-          unlink (dst);
-          return -1;
-        }
-      /* The strip program rewrote the file, so its times are new again. */
-      if (o->preserve_times && utimensat (AT_FDCWD, dst, times, 0) < 0)
-        {
-          bcu_inst_fail ("cannot set timestamps for ", dst, "", errno);
-          return -1;
-        }
-    }
-  if ((o->uid != (uid_t) -1 || o->gid != (gid_t) -1) && lchown (dst, o->uid, o->gid) < 0)
-    {
-      bcu_inst_fail ("cannot change ownership of ", dst, "", errno);
-      return -1;
-    }
-  /* Ownership changes may clear set-ID bits: the mode comes last. */
-  if (chmod (dst, o->file_mode) < 0)
-    {
-      bcu_inst_fail ("cannot change permissions of ", dst, "", errno);
-      return -1;
-    }
-  if (made)
+  free (backup);
+  if (rc == 0 && made)
     hash_insert (savestring (dst), made, HASH_NOSRCH);
-  return 0;
+  return rc;
 }
 
 /* DIR/NAME's last component, as installing NAME into DIR names it. */

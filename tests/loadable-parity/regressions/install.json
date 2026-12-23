@@ -19,6 +19,36 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "backup-would-replace-source",
+      "kind": "contract",
+      "purpose": "A source that has the name of the backup is refused; its text and the old file stay.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\necho old > b; echo new > b~; q install -b b~ b; cat b b~\necho old > c; echo new > c.k; q install -S .k c.k c; cat c c.k\necho old > d; echo new > d.~1~; q install --backup=numbered -m 644 d.~1~ d; cat d d.~1~ d.~2~\nmkdir s t; echo old > t/f; echo new > t/f~; q install -b t/f~ t/f; cat t/f t/f~\nexit 0",
+      "expected_status": 0,
+      "stdout": "install: backing up 'b' might destroy source;  'b~' not copied\nrc=1\nold\nnew\ninstall: backing up 'c' might destroy source;  'c.k' not copied\nrc=1\nold\nnew\nrc=0\nnew\nnew\nold\ninstall: backing up 't/f' might destroy source;  't/f~' not copied\nrc=1\nold\nnew\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "backup-put-back-after-failure",
+      "kind": "contract",
+      "purpose": "When the copy cannot be made, the file that was set aside gets its name back.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\necho old > b; echo new > a; chmod 0 a; [[ -r a ]] && a=/nonexistent/a\nq install -b a b; cat b; [[ -e b~ ]]; echo \"backup: $?\"\nmkdir d; echo old > d/a; q install -bv a d; cat d/a; [[ -e d/a~ ]]; echo \"backup: $?\"\nchmod 644 a\nexit 0",
+      "expected_status": 0,
+      "stdout": "install: cannot open 'a' for reading: Permission denied\nrc=1\nold\nbackup: 1\n'a' -> 'd/a' (backup: 'd/a~')\ninstall: cannot open 'a' for reading: Permission denied\n'd/a~' -> 'd/a' (unbackup)\nrc=1\nold\nbackup: 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "backup-with-too-large-file",
+      "kind": "contract",
+      "purpose": "A copy that stops half way does not cost the old file: it gets its name back.",
+      "requires": [],
+      "script": "set +e; umask 022\nhead -c 20000 /dev/zero | tr '\\0' x > a; echo old > b\n(trap '' XFSZ; ulimit -f 4; install -b a b 2>&1; echo \"rc=$?\")\ncat b; [[ -e b~ ]]; echo \"backup: $?\"; [[ $(stat -c %s a) == 20000 ]] && echo source whole\nexit 0",
+      "expected_status": 0,
+      "stdout": "install: error copying 'a' to 'b': File too large\nrc=1\nold\nbackup: 1\nsource whole\n",
+      "stderr": "empty"
     }
   ]
 }
