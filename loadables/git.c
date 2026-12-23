@@ -14554,15 +14554,14 @@ git_apply_stat (const struct git_apply_file *files, size_t n)
     bgit_stat_summary (stdout, n, added, removed);
 }
 
-/* A file of the index that is just not there: apply --index takes what is staged
-   and writes the file again, as nothing else is in it that could be lost. */
+/* A file or submodule of the index that is just not there: apply --index takes what
+   is staged and writes it again, as nothing else is in it that could be lost. */
 static int
 git_apply_restores (const struct git_state *state, const char *path, const char *full)
 {
     struct stat st;
     const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
-    return entry && entry->mode != 0160000 && !(entry->flags & 0x8000) &&
-           !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
+    return entry && !(entry->flags & 0x8000) && !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
 }
 
 static int
@@ -25985,7 +25984,9 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         }
     }
     if (rc == 0) {
-        git_credential_tell (conn->ctx, cred, 1);
+        /* Good is what the far end has seen: a password in the address that it did
+           not ask for may be a wrong one, and is not to take the place of another. */
+        if (cred->wanted) git_credential_tell (conn->ctx, cred, 1);
         int more = git_http_moved (conn, url);
         if (more < 0) rc = -1;
         if (more > 0 || (moved && !rc))
