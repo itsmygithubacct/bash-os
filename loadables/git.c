@@ -11931,13 +11931,14 @@ git_move_to (git_context *ctx, struct git_state *state, const char *tree,
 }
 
 /* The same without regard for changes to what is tracked. FORCE 1, as git
-   switch --discard-changes, still spares what is not; 2 spares nothing.
+   switch --discard-changes, still spares what is not, and so does 3, with
+   the words of git rebase; 2 spares nothing.
    Returns 1 and 2 after saying what stopped it. */
 static int
 git_go_to (git_context *ctx, struct git_state *state, const char *tree, int force)
 {
     if (!force) return git_move_to (ctx, state, tree, "checkout");
-    if (force == 1 && tree) {
+    if (force != 2 && tree) {
         bgit_index_entry *target = NULL;
         size_t n = 0, n_changes = 0;
         struct bgit_lost lost;
@@ -11952,7 +11953,8 @@ git_go_to (git_context *ctx, struct git_state *state, const char *tree, int forc
                                      state->index, state->n_index, &lost);
         free (changes);
         bgit_index_free_entries (target, n);
-        if (rc > 0) git_lost_first (&lost);
+        if (rc > 0 && force == 3) git_lost_say (&lost, "reset");
+        else if (rc > 0) git_lost_first (&lost);
         else bgit_lost_release (&lost);
         if (rc) return rc < 0 ? -1 : 2;
     }
@@ -27816,7 +27818,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         char reflog[1200];
         snprintf (reflog, sizeof reflog, "rebase (reset): '%s'", name);
         if (bgit_commit_tree (&ctx->odb, target, tree) < 0 ||
-            git_go_to (ctx, state, tree, 1) != 0 ||
+            git_go_to (ctx, state, tree, 3) != 0 ||
             git_index_store (ctx, state->index, state->n_index) < 0 ||
             git_head_detach (ctx, state, target, reflog) < 0)
             return -1;
@@ -29226,7 +29228,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         char tree[41];
         /* A file that nobody added is not written over. */
         if (bgit_commit_tree (&ctx->odb, orig, tree) < 0 ||
-            git_go_to (ctx, &state, tree, 1) != 0 ||
+            git_go_to (ctx, &state, tree, 3) != 0 ||
             git_index_store (ctx, state.index, state.n_index) < 0)
             status = GIT_EXIT_FATAL;
         if (!status) {
@@ -29246,7 +29248,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         if (status) {
             /* What the rebase started from is still written down. */
             git_state_release (&state);
-            return git_fatal ("could not move back to %s", head_name);
+            return git_fatal ("could not move back to %s", orig);
         }
         git_forget_operation (ctx);
         git_rebase_labels_clear (ctx);
@@ -29276,7 +29278,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
         if (git_rebase_read (ctx, "quiet", quietly, sizeof quietly) == 0) quiet = 1;
         if (skip_it) {
             /* What the commit left behind goes, whatever has been done to it. */
-            if (git_go_to (ctx, &state, state.head_tree, 1) != 0 ||
+            if (git_go_to (ctx, &state, state.head_tree, 3) != 0 ||
                 git_index_store (ctx, state.index, state.n_index) < 0) {
                 git_state_release (&state);
                 return git_fatal ("could not discard worktree changes");
@@ -30551,6 +30553,51 @@ git_submodule_value_ok (const char *key, const char *value)
     return 0;
 }
 
+/* Is a folder on the way to a submodule, or the submodule itself, a symbolic
+   link? What is written there would land somewhere else. Says so. */
+static int
+git_submodule_through_link (git_context *ctx, const char *path)
+{
+    char full[8400];
+    struct stat st;
+    for (const char *end = path; *end; ) {
+        end += strcspn (end, "/");
+        int len = (int) (end - path);
+        snprintf (full, sizeof full, "%s/%.*s", ctx->repo.work_tree, len, path);
+        if (lstat (full, &st) == 0 && S_ISLNK (st.st_mode)) {
+            fflush (stdout);
+            fprintf (stderr, "error: expected '%.*s' in submodule path '%s' not to be a "
+                             "symbolic link\n", len, path, path);
+            return 1;
+        }
+        while (*end == '/') end++;
+    }
+    return 0;
+}
+
+/* Would the git directory of a submodule called NAME lie in that of another?
+   Its files would be taken for the other's settings, hooks and refs. */
+static int
+git_submodule_inside_other (git_context *ctx, const char *name)
+{
+    static const char *const parts[] = { "HEAD", "objects", "refs" };
+    char full[8400];
+    struct stat st;
+    for (const char *slash = strchr (name, '/'); slash; slash = strchr (slash + 1, '/')) {
+        size_t there = 0;
+        for (size_t i = 0; i < 3; i++) {
+            snprintf (full, sizeof full, "%s/modules/%.*s/%s", ctx->repo.common_dir,
+                      (int) (slash - name), name, parts[i]);
+            there += lstat (full, &st) == 0;
+        }
+        if (there < 3) continue;
+        git_fatal ("refusing to create/use '%s/modules/%s' in another submodule's git dir",
+                   ctx->repo.common_dir, name);
+        return 1;
+    }
+    return 0;
+}
+
 /* Every submodule this repository has: a gitlink in the index, with the
    name and url .gitmodules gives it. A gitlink that .gitmodules says
    nothing about keeps its path for a name, which is git's fallback too. */
@@ -30910,6 +30957,9 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
         if (!strcmp (state->index[i].path, path))
             return git_fatal ("'%s' already exists in the index", path);
 
+    if (git_submodule_through_link (ctx, path)) return 1;
+    if (git_submodule_inside_other (ctx, path)) return GIT_EXIT_FATAL;
+
     char full[4096];
     snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
     if (!quiet) {
@@ -31180,6 +31230,14 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
     int status = 0;
     for (size_t i = 0; i < n && !status; i++) {
         if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
+        if (git_submodule_through_link (ctx, subs[i].path)) {
+            status = 1;
+            break;
+        }
+        if (git_submodule_inside_other (ctx, subs[i].name)) {
+            status = GIT_EXIT_FATAL;
+            break;
+        }
         char key[4400];
         snprintf (key, sizeof key, "submodule.%s.url", subs[i].name);
         const char *url = bgit_config_get (&ctx->cfg, key);

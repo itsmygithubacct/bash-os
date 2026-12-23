@@ -14,6 +14,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git submodule update` took the name of a submodule from `.gitmodules` as it stood. A hostile repository could have a git
   directory of its own used that way, with settings and hooks, or files written outside of `.git/modules`. Such names, and
   addresses that look like options, are now left out with a warning, as in Git.
+- `git submodule update` and `add` no longer write through a symbolic link on the way to a submodule, nor put the git
+  directory of one submodule into that of another (names like `x` and `x/hooks`).
 - `fsck -p` and `fsck -y` looked only at the superblock and could mark a damaged ext2, ext3 or ext4 filesystem as clean.
   Check a filesystem treated that way again with `e2fsck -f` of e2fsprogs.
 

@@ -903,7 +903,7 @@ git_pick_abort (git_context *ctx, struct git_pick *pick)
             git_pick_error ("cannot abort from a branch yet to be born");
             return git_pick_failed (pick);
         }
-        return git_pick_reset (ctx, head) < 0 ? git_pick_failed (pick) : 0;
+        return git_pick_reset (ctx, head) < 0 ? GIT_EXIT_FATAL : 0;
     }
     int bad = strlen (start) < 40;
     snprintf (head, sizeof head, "%.40s", start);
