@@ -484,6 +484,16 @@
       "expected_status": 0,
       "stdout": "",
       "stderr": "empty"
+    },
+    {
+      "id": "output-cannot-be-written",
+      "kind": "contract",
+      "purpose": "The message, the status, no unfinished file, and the input stays.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\nseq 40000 > a; seq 20000 | gzip -c > b.gz; cp b.gz c.gz\n(trap '' XFSZ; ulimit -f 4; q gzip a; q gunzip b.gz) \n(gzip -c a > /dev/full) 2>&1; echo \"rc=$?\"\nls; [[ $(tail -n 1 a) == 40000 ]] && cmp b.gz c.gz && echo inputs whole\nexit 0",
+      "expected_status": 0,
+      "stdout": "\ngzip: a.gz: File too large\nrc=1\n\ngzip: b: File too large\nrc=1\n\ngzip: stdout: No space left on device\nrc=1\na\nb.gz\nc.gz\ninputs whole\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -50,6 +50,7 @@ static void gzip_stream_error(const char *fmt, ...)
 #include "gzip-stream.h"
 #undef builtin_error
 #include "gnu-longopt.h"
+#include "temp-output.h"
 
 /* name: -1 default (save name/time when compressing, use the file's own
    name and time when decompressing), 0 for -n, 1 for -N. */
@@ -511,8 +512,8 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         if (!temp) { rc = 1; goto done; }
         memcpy(temp, dest, dirlen);
         memcpy(temp + dirlen, pattern, sizeof pattern);
-        out = mkstemp(temp);
-        if (out < 0) { builtin_error("%s: %s", dest, strerror(errno)); free(temp); temp = NULL; rc = 1; goto done; }
+        out = bos_temp_open(temp);
+        if (out < 0) { int failed = errno; fputc('\n', stderr); builtin_error("%s: %s", dest, strerror(failed)); free(temp); temp = NULL; rc = 1; goto done; }
     }
     const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
     unsigned long mtime = 0;
@@ -532,6 +533,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     /* GNU names the file before working on it, once the header checks out. */
     if (o->verbose && !from_stdin && (!o->decode || header_len)) { fprintf(stderr, "%s:\t", file); fflush(stderr); }
+    bgz_out_name = filter ? "stdout" : dest;
     rc = o->decode ? gzip_decode(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
         bgz_encode_flags(src, dst, o->level, save_name ? base : NULL,
                          o->name != 0 && S_ISREG(st.st_mode) ? (unsigned long)st.st_mtime : 0, o->rsyncable);
@@ -593,7 +595,8 @@ done:
     if (spool_in) fclose(spool_in);
     if (spool_out) fclose(spool_out);
     if (!from_stdin && close(in)) rc = 1;
-    if (temp) { unlink(temp); free(temp); }
+    if (temp) { unlink(temp); bos_temp_done(); free(temp); }
+    bgz_out_name = NULL;
     free(dest);
     return rc ? rc : warned ? 2 : 0;
 }

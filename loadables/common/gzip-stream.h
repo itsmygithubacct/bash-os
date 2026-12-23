@@ -7,13 +7,21 @@
 #include <string.h>
 #include <unistd.h>
 
+/* The output for messages, if gzip itself writes it. */
+static const char *bgz_out_name;
+
 static int bgz_write(int fd, const unsigned char *p, size_t len)
 {
     if (fd < 0) return 0; /* gzip -t */
     while (len) {
         ssize_t n = write(fd, p, len);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { if (!n) errno = EIO; builtin_error("write: %s", strerror(errno)); return 1; }
+        if (n <= 0) {
+            int failed = n ? errno : EIO;
+            if (bgz_out_name) fputc('\n', stderr);
+            builtin_error("%s: %s", bgz_out_name ? bgz_out_name : "write", strerror(failed));
+            return 1;
+        }
         p += n; len -= (size_t)n;
     }
     return 0;
