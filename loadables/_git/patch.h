@@ -38,7 +38,16 @@ typedef struct {
     int function_context; /* -W: a hunk covers the definition it sits in */
     int ignore_blank_lines;/* a run of blank lines on its own says nothing */
     int algorithm;       /* one of BGIT_DIFF_ALGORITHM_* */
+    int binary;          /* give the bytes of files that are not text */
 } bgit_patch_options;
+
+/* Read one part of a "GIT binary patch" from the line TEXT points at, which says
+   "literal SIZE" or "delta SIZE", as far as the empty line that ends it. TEXT and
+   NUMBER, the number of the line, go behind that. The bytes go to DATA, which the
+   caller frees, and whether they are a delta to IS_DELTA. Returns 0, or -1 with
+   NUMBER at the line that is wrong. */
+int bgit_binary_read (const char **text, const char *end, long *number,
+                      unsigned char **data, size_t *len, int *is_delta);
 
 /* A rename in one name, with what both have in common said once:
    dir/{old => new}/file. */

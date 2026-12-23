@@ -6795,6 +6795,7 @@ struct git_diff_format {
     int relative;                       /* only what is here, named from here */
     const char *relative_to;            /* --relative=<path>, where given */
     int no_patch;
+    int binary;                         /* the bytes of files that are not text */
     int abbrev, patch_abbrev;           /* how many digits of an id --raw and
                                            a patch show; 0 for the usual */
     int no_renames;
@@ -11073,6 +11074,8 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
     else if (!strcmp (w, "--name-status")) format->name_status = 1;
     else if (!strcmp (w, "--raw")) format->raw = 1;
     else if (!strcmp (w, "--full-index")) format->patch_abbrev = 40;
+    else if (!strcmp (w, "--binary")) format->binary = format->patch = 1;
+    else if (!strcmp (w, "--no-binary")) format->binary = 0;
     else if (!strcmp (w, "--no-abbrev")) format->abbrev = format->patch_abbrev = 40;
     else if (!strcmp (w, "--abbrev")) format->abbrev = GIT_ABBREV;
     else if (!strncmp (w, "--abbrev=", 9)) {
@@ -11463,6 +11466,7 @@ git_diff_emit (git_context *ctx, FILE *out,
         bgit_index_free_entries (staged, n_staged);
     }
     if (format->patch_abbrev) options.abbrev = format->patch_abbrev;
+    options.binary = format->binary;
     if (options.abbrev < 0) options.abbrev = git_abbrev_digits (ctx);
     if (named) {
         for (size_t i = 0; i < n; i++) {
@@ -13950,8 +13954,34 @@ git_apply_binary (git_context *ctx, const struct git_apply_file *file, const cha
             return 0;
         }
         free (after);
-        fprintf (stderr, "error: cannot apply binary patch to '%s': this build's git "
-                         "does not read the data in it\n", name);
+        after = NULL;
+        if (!file->bytes[0] && !file->bytes[1])
+            fprintf (stderr, "error: missing binary patch data for '%s'\n", name);
+        else if (!file->bytes[0])
+            fprintf (stderr, "error: cannot reverse-apply a binary patch without the reverse "
+                             "hunk to '%s'\n", name);
+        else {
+            if (file->is_delta[0])
+                rc = bgit_pack_apply_delta (before ? before : (unsigned char *) "", before_len,
+                                            file->bytes[0], file->n_bytes[0], &after, out_len);
+            else {
+                after = xmalloc (file->n_bytes[0] + 1);
+                memcpy (after, file->bytes[0], file->n_bytes[0]);
+                after[*out_len = file->n_bytes[0]] = '\0';
+                rc = 0;
+            }
+            /* What comes out has to be what the patch says it is. */
+            if (rc < 0)
+                fprintf (stderr, "error: binary patch does not apply to '%s'\n", name);
+            else if (bgit_write_object (NULL, "blob", after, *out_len, 0, id) == 0 &&
+                     !strcmp (id, file->new_id)) {
+                *out = (char *) after;
+                return 0;
+            } else
+                fprintf (stderr, "error: binary patch to '%s' creates incorrect result "
+                                 "(expecting %s, got %s)\n", name, file->new_id, id);
+            free (after);
+        }
     }
     fprintf (stderr, "error: %s: patch does not apply\n", name);
     return -1;
@@ -14506,6 +14536,15 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
             size_t added = files[i].added;
             files[i].added = files[i].removed;
             files[i].removed = added;
+            unsigned char *bytes = files[i].bytes[0];
+            size_t n_bytes = files[i].n_bytes[0];
+            int is_delta = files[i].is_delta[0];
+            files[i].bytes[0] = files[i].bytes[1];
+            files[i].n_bytes[0] = files[i].n_bytes[1];
+            files[i].is_delta[0] = files[i].is_delta[1];
+            files[i].bytes[1] = bytes;
+            files[i].n_bytes[1] = n_bytes;
+            files[i].is_delta[1] = is_delta;
             for (size_t h = 0; h < files[i].n_hunks; h++) {
                 struct git_apply_hunk *hunk = &files[i].hunks[h];
                 long start = hunk->old_start, count = hunk->old_count;
@@ -20696,8 +20735,9 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git format-patch [--stdout] [-o <dir>] [-<n>] "
                         "[--numbered | --no-numbered] [--start-number=<n>] [-v <n>] "
-                        "[--subject-prefix=<prefix>] [--root] [<since> | <range>]";
-    int to_stdout = 0, numbered = -1, quiet = 0, root = 0;
+                        "[--subject-prefix=<prefix>] [--root] [--no-binary] "
+                        "[<since> | <range>]";
+    int to_stdout = 0, numbered = -1, quiet = 0, root = 0, binary = 1;
     long start = 1;
     const char *version = NULL, *prefix = "PATCH", *value;
     const char *directory = NULL;
@@ -20717,6 +20757,8 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--numbered") || !strcmp (w, "-n")) numbered = 1;
         else if (!strcmp (w, "--no-numbered") || !strcmp (w, "-N")) numbered = 0;
         else if (!strcmp (w, "--root")) root = 1;
+        else if (!strcmp (w, "--binary")) binary = 1;
+        else if (!strcmp (w, "--no-binary")) binary = 0;
         else if ((value = git_option_value (&p, NULL, "--start-number"))) {
             if (!git_all_digits (value))
                 return git_usage (usage);
@@ -20828,6 +20870,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         diff.stat = 1;
         diff.summary = 1;
         diff.patch = 1;
+        diff.binary = binary;
         char *changes = NULL;
         size_t changes_len = 0;
         FILE *held = open_memstream (&changes, &changes_len);

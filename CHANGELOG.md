@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
 - `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`.
+- `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
 - `git update-index` takes `--assume-unchanged`, `--skip-worktree`, their opposites, `--stdin` and `-z`; `git add` says when it passed over a file marked `--skip-worktree`.
 - `git diff --no-index` compares files and folders outside of a repository. `git diff` takes `--src-prefix`, `--dst-prefix` and `--default-prefix`, `-R` works on changed files, and the names of binary files that moved are right.
 - `git checkout`, `switch`, `reset`, `restore`, `merge`, `rebase` and `cherry-pick` look for every object they need before they write. Before, a missing one could stop them half way, without a word. Now the file and the object are named and nothing is changed.

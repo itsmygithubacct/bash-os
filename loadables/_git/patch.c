@@ -18,9 +18,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <zlib.h>
 
 #include "loadables.h"
 
+#include "pack.h"
 #include "patch.h"
 #include "worktree.h"
 #include "xdiff.h"
@@ -545,6 +547,137 @@ bgit_word_run (FILE *out, const char *lp, int porcelain,
     bgit_word_side_release (&plus);
 }
 
+/* ---- files that are not text -------------------------------------------- */
+
+/* Four bytes are five of these, the most significant first; a line holds up to
+   52 bytes and begins with a letter for how many. */
+static const char bgit_base85[] =
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    "!#$%&()*+-;<=>?@^_`{|}~";
+
+#define BGIT_BINARY_LINE 52
+
+static int
+bgit_binary_pack (const unsigned char *data, size_t len, unsigned char **out, size_t *out_len)
+{
+    uLongf size = compressBound (len);
+    static const unsigned char nothing[1];
+    if (!(*out = malloc (size))) return -1;
+    if (compress2 (*out, &size, data ? data : nothing, len, Z_BEST_SPEED) != Z_OK) {
+        free (*out);
+        *out = NULL;
+        return -1;
+    }
+    *out_len = size;
+    return 0;
+}
+
+/* What turns the one into the other: the other itself, or a delta where that is
+   shorter. */
+static int
+bgit_binary_part (FILE *out, const char *lp, const char *from, size_t from_len,
+                  const char *to, size_t to_len)
+{
+    unsigned char *packed = NULL, *delta = NULL, *packed_delta = NULL;
+    size_t packed_len = 0, delta_len = 0, packed_delta_len = 0, size = to_len;
+    const char *kind = "literal";
+    if (bgit_binary_pack ((const unsigned char *) to, to_len, &packed, &packed_len) < 0) return -1;
+    if (from_len && to_len) {
+        bgit_delta_index *index = bgit_delta_index_create ((const unsigned char *) from, from_len);
+        if (index && bgit_delta_create (index, (const unsigned char *) to, to_len, packed_len,
+                                        &delta, &delta_len) == 0 &&
+            bgit_binary_pack (delta, delta_len, &packed_delta, &packed_delta_len) == 0 &&
+            packed_delta_len < packed_len) {
+            free (packed);
+            packed = packed_delta;
+            packed_len = packed_delta_len;
+            packed_delta = NULL;
+            kind = "delta";
+            size = delta_len;
+        }
+        bgit_delta_index_free (index);
+        free (delta);
+        free (packed_delta);
+    }
+    fprintf (out, "%s%s %zu\n", lp, kind, size);
+    for (size_t at = 0; at < packed_len; at += BGIT_BINARY_LINE) {
+        size_t here = packed_len - at < BGIT_BINARY_LINE ? packed_len - at : BGIT_BINARY_LINE;
+        char line[BGIT_BINARY_LINE / 4 * 5 + 2];
+        size_t n = 0;
+        line[n++] = here <= 26 ? 'A' + here - 1 : 'a' + here - 27;
+        for (size_t i = 0; i < here; i += 4) {
+            uint32_t word = 0;
+            for (size_t k = 0; k < 4; k++) word = word << 8 | (i + k < here ? packed[at + i + k] : 0);
+            for (int k = 4; k >= 0; k--, word /= 85) line[n + k] = bgit_base85[word % 85];
+            n += 5;
+        }
+        fprintf (out, "%s%.*s\n", lp, (int) n, line);
+    }
+    fprintf (out, "%s\n", lp);
+    free (packed);
+    return 0;
+}
+
+int
+bgit_binary_read (const char **text, const char *end, long *number,
+                  unsigned char **data, size_t *len, int *is_delta)
+{
+    const char *at = *text, *nl = memchr (at, '\n', (size_t) (end - at));
+    unsigned char *packed = NULL;
+    size_t n = 0, cap = 0, used = 0;
+    unsigned long long size = 0;
+    *data = NULL;
+    if (!nl) return -1;
+    *is_delta = !strncmp (at, "delta ", 6);
+    if (!*is_delta && strncmp (at, "literal ", 8)) return -1;
+    at += *is_delta ? 6 : 8;
+    if (at == nl) return -1;
+    for (; at < nl && *at != '\r'; at++) {
+        if (*at < '0' || *at > '9' || size > SIZE_MAX / 20) return -1;
+        size = size * 10 + (unsigned) (*at - '0');
+    }
+    for (;;) {
+        at = nl + 1;
+        ++*number;
+        nl = at < end ? memchr (at, '\n', (size_t) (end - at)) : NULL;
+        size_t width = nl ? (size_t) (nl - at) : (size_t) (end - at);
+        if (width && at[width - 1] == '\r') width--;
+        if (!width) break;
+        size_t bytes = *at >= 'A' && *at <= 'Z' ? (size_t) (*at - 'A' + 1)
+                       : *at >= 'a' && *at <= 'z' ? (size_t) (*at - 'a' + 27) : 0;
+        if (!nl || !bytes || width != 1 + (bytes + 3) / 4 * 5) goto wrong;
+        if (n + BGIT_BINARY_LINE > cap) {
+            cap = cap ? cap * 2 : 4096;
+            unsigned char *grown = realloc (packed, cap);
+            if (!grown) goto wrong;
+            packed = grown;
+        }
+        for (size_t i = 0; i < bytes; i += 4) {
+            uint64_t word = 0;
+            for (size_t k = 0; k < 5; k++) {
+                char digit = at[1 + i / 4 * 5 + k];
+                const char *found = digit ? strchr (bgit_base85, digit) : NULL;
+                if (!found) goto wrong;
+                word = word * 85 + (uint64_t) (found - bgit_base85);
+            }
+            if (word > UINT32_MAX) goto wrong;
+            for (size_t k = 0; k < 4 && i + k < bytes; k++) packed[n++] = word >> (24 - 8 * k);
+        }
+    }
+    if (!n || bgit_pack_inflate (packed, n, size < 1 << 24 ? size : 1 << 24, data, len, &used) < 0 ||
+        *len != size || used != n)
+        goto wrong;
+    free (packed);
+    *text = nl ? nl + 1 : end;
+    ++*number;
+    return 0;
+wrong:
+    free (packed);
+    free (*data);
+    *data = NULL;
+    return -1;
+}
+
 static int
 bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                    const bgit_diff_entry *entry,
@@ -567,16 +700,33 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
        overlook enough whitespace and there may be none, and then git says
        nothing about the path at all. */
     int must_show = entry->status != 'M' || entry->old_mode != entry->new_mode;
+#define BGIT_NOT_TEXT(data, len) memchr (data, 0, (len) < 8000 ? (len) : 8000)
+    int bytes = options->binary && !identical &&
+                (BGIT_NOT_TEXT (old_data, old_len) || BGIT_NOT_TEXT (new_data, new_len));
+#undef BGIT_NOT_TEXT
+    bgit_patch_options whole = *options;
+    if (bytes) whole.abbrev = 40;       /* the bytes are for these files only */
     char *held = NULL;
     size_t held_len = 0;
     FILE *holder = must_show ? NULL : open_memstream (&held, &held_len);
-    bgit_patch_header (holder ? holder : out, odb, entry, options, identical);
+    bgit_patch_header (holder ? holder : out, odb, entry, &whole, identical);
     if (holder) fclose (holder);
     if (identical) {
         free (held);
         free (old_data);
         free (new_data);
         return 0;
+    }
+    if (bytes) {
+        bgit_patch_held (out, &held, held_len);
+        fprintf (out, "%sGIT binary patch\n", options->line_prefix);
+        int rc = bgit_binary_part (out, options->line_prefix, old_data, old_len, new_data,
+                                   new_len) < 0 ||
+                 bgit_binary_part (out, options->line_prefix, new_data, new_len, old_data,
+                                   old_len) < 0;
+        free (old_data);
+        free (new_data);
+        return rc ? -1 : 0;
     }
 
     bgit_xdiff_file old_file, new_file;

@@ -28,6 +28,11 @@ struct git_apply_file {
     char *name;                         /* from the "diff --git" line */
     char old_id[41], new_id[41];        /* where the index line has them whole */
     char base_id[41];                   /* the old one as it stands there */
+    /* The bytes of a file that is not text, one way and back; and whether they
+       are a delta. */
+    unsigned char *bytes[2];
+    size_t n_bytes[2];
+    int is_delta[2];
     struct git_apply_hunk *hunks;
     size_t n_hunks;
     size_t added, removed;
@@ -52,6 +57,8 @@ git_apply_drop (struct git_apply_file *file)
         free (file->hunks[j].lines);
     }
     free (file->hunks);
+    free (file->bytes[0]);
+    free (file->bytes[1]);
     free (file->name);
     free (file->old_path);
     free (file->new_path);
@@ -196,6 +203,27 @@ git_apply_file_new (struct git_apply_reader *in)
     memset (file, 0, sizeof *file);
     file->score = 100;
     return file;
+}
+
+/* The bytes of FILE, which is not text: the way there and the way back. */
+static int
+git_apply_read_bytes (struct git_apply_reader *in, struct git_apply_file *file)
+{
+    git_apply_next (in);
+    for (int back = 0; back < 2; back++) {
+        const char *at = in->line;
+        if (!git_apply_at (in, "literal ") && !git_apply_at (in, "delta ")) {
+            if (back) break;            /* the way back may be left out */
+            return git_apply_wrong ("unrecognized binary patch at line %ld", in->number - 1);
+        }
+        if (bgit_binary_read (&at, in->end, &in->number, &file->bytes[back],
+                              &file->n_bytes[back], &file->is_delta[back]) < 0)
+            return git_apply_wrong ("corrupt binary patch at line %ld", in->number);
+        const char *nl = memchr (at, '\n', (size_t) (in->end - at));
+        in->line = at;
+        in->len = nl ? (size_t) (nl - at) + 1 : (size_t) (in->end - at);
+    }
+    return 0;
 }
 
 /* The hunks of FILE, as long as there are any. */
@@ -544,7 +572,9 @@ git_apply_parse (const char *text, size_t len, int strip, int shown, int reverse
         struct git_apply_file *file = header ? NULL : &in.files[in.n - 1];
         if (!file || git_apply_read_hunks (&in, file) < 0) goto wrong;
         if (!file->n_hunks) {
-            file->is_binary = git_apply_at (&in, "GIT binary patch") ||
+            if (git_apply_at (&in, "GIT binary patch") && git_apply_read_bytes (&in, file) < 0)
+                goto wrong;
+            file->is_binary = file->bytes[0] || git_apply_at (&in, "GIT binary patch") ||
                               git_apply_at (&in, "Binary files ") ||
                               git_apply_at (&in, "Files ");
             if (!shown && !file->is_binary && !file->is_new && !file->is_delete && !file->is_rename &&

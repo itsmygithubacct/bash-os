@@ -36,7 +36,7 @@ git status       [-s | --short | --long | --porcelain[=<version>]] [-b]
                  [--ignored[=<mode>]] [--ignore-submodules[=<when>]]
                  [--no-renames | --find-renames[=<n>]] [--column[=<options>]]
                  [-z] [--] [<path>...]
-git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
+git diff         [-p] [--binary] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat[=<width>[,<name>[,<count>]]]] [--numstat]
                  [--shortstat] [--summary]
                  [--name-only] [--name-status] [-s] [-U<n>] [--cached]
@@ -68,6 +68,7 @@ git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)] 
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
+                 [--no-binary]
                  [<since> | <range>]
 git blame        [-s] [-l] [-c] [-w] [-L <start>[,<end>]] [<rev>]
                  [--] <file>
@@ -1055,6 +1056,11 @@ them.
 files it was made for are looked up by the ids in the patch, which have to be in
 the repository, and what the patch did to them is merged into HEAD. Conflicts are
 left as those of a merge are.
+
+`git diff --binary` and `git format-patch` give the bytes of a file that is not
+text, whole or as what changed in it, whichever is shorter. `git apply` checks
+that the file is the one the patch was made for, and that what comes out is what
+the patch promises.
 
 `git diff --no-index` compares two files, two folders, or a file with the one of
 its name in a folder, whether a repository knows them or not; `-` is standard
