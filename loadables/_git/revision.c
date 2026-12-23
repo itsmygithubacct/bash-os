@@ -34,6 +34,7 @@ struct bgit_commit_table {
     size_t n_slots;
     bgit_idset ends;                 /* where a shallow history ends */
     int ends_read;
+    bgit_idset found;                /* the ends as the file had them */
 };
 
 static size_t
@@ -58,6 +59,7 @@ bgit_commits_forget (bgit_odb *odb)
     free (odb->commits->held);
     free (odb->commits->slots);
     bgit_idset_release (&odb->commits->ends);
+    bgit_idset_release (&odb->commits->found);
     free (odb->commits);
     odb->commits = NULL;
 }
@@ -134,6 +136,35 @@ bgit_commit_read_facts (const char *data, size_t len, bgit_commit_facts *facts)
     return 0;
 }
 
+/* The ids in the file "shallow" at PATH, or none without such a file. */
+static int
+bgit_ends_read (const char *path, bgit_idset *out)
+{
+    char line[256];
+    unsigned char id[20];
+    FILE *file = fopen (path, "re");
+    int rc = 0;
+    if (!file) return errno == ENOENT ? 0 : -1;
+    while (!rc && fgets (line, sizeof line, file)) {
+        line[strcspn (line, "\r\n")] = '\0';
+        if (bgit_hex_to_sha (line, id) == 0) rc = bgit_idset_add (out, id, NULL) < 0 ? -1 : 0;
+    }
+    if (ferror (file)) rc = -1;
+    fclose (file);
+    return rc;
+}
+
+static int
+bgit_ends_copy (bgit_idset *out, const bgit_idset *from)
+{
+    int rc = 0;
+    memset (out, 0, sizeof *out);
+    for (size_t i = 0; !rc && i < from->n; i++)
+        rc = bgit_idset_add (out, from->ids[i], NULL) < 0 ? -1 : 0;
+    if (rc) bgit_idset_release (out);
+    return rc;
+}
+
 /* The table of the store, with the commits a shallow history ends with: they
    stand in the file "shallow". NULL without memory. */
 static struct bgit_commit_table *
@@ -142,17 +173,9 @@ bgit_commits_of (bgit_odb *odb)
     if (!odb->commits) odb->commits = calloc (1, sizeof *odb->commits);
     struct bgit_commit_table *table = odb->commits;
     if (!table || table->ends_read || !odb->shallow) return table;
-    char line[256];
-    unsigned char id[20];
-    FILE *file = fopen (odb->shallow, "re");
-    int bad = 0;
-    while (file && !bad && fgets (line, sizeof line, file)) {
-        line[strcspn (line, "\r\n")] = '\0';
-        if (bgit_hex_to_sha (line, id) == 0)
-            bad = bgit_idset_add (&table->ends, id, NULL) < 0;
-    }
-    if (file) fclose (file);
-    if (bad) return NULL;
+    if (bgit_ends_read (odb->shallow, &table->ends) < 0 ||
+        bgit_ends_copy (&table->found, &table->ends) < 0)
+        return NULL;
     table->ends_read = 1;
     return table;
 }
@@ -177,21 +200,37 @@ bgit_odb_ends (bgit_odb *odb)
 int
 bgit_odb_ends_set (bgit_odb *odb, const bgit_idset *ends)
 {
-    bgit_idset now;
-    int rc = 0;
-    memset (&now, 0, sizeof now);
-    for (size_t i = 0; !rc && i < ends->n; i++)
-        rc = bgit_idset_add (&now, ends->ids[i], NULL) < 0 ? -1 : 0;
-    /* What was read of a commit goes by where the history ended then. */
-    bgit_commits_forget (odb);
-    if (!rc && !(odb->commits = calloc (1, sizeof *odb->commits))) rc = -1;
-    if (rc) {
+    bgit_idset now, found;
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    if (!table || bgit_ends_copy (&now, ends) < 0) return -1;
+    if (bgit_ends_copy (&found, &table->found) < 0) {
         bgit_idset_release (&now);
         return -1;
     }
+    /* What was read of a commit goes by where the history ended then. */
+    bgit_commits_forget (odb);
+    if (!(odb->commits = calloc (1, sizeof *odb->commits))) {
+        bgit_idset_release (&now);
+        bgit_idset_release (&found);
+        return -1;
+    }
     odb->commits->ends = now;
+    odb->commits->found = found;
     odb->commits->ends_read = 1;
     return 0;
+}
+
+/* Has another command changed the file since it was read here? What it wrote
+   would be lost, and with it where its part of the history ends. */
+static int
+bgit_ends_moved (const char *path, const bgit_idset *found)
+{
+    bgit_idset now;
+    memset (&now, 0, sizeof now);
+    int moved = bgit_ends_read (path, &now) < 0 || now.n != found->n;
+    for (size_t i = 0; !moved && i < now.n; i++) moved = bgit_idset_find (found, now.ids[i]) < 0;
+    bgit_idset_release (&now);
+    return moved;
 }
 
 int
@@ -200,7 +239,13 @@ bgit_odb_ends_write (bgit_odb *odb)
     const char *path = odb->shallow;
     bgit_lock lock;
     const bgit_idset *ends = bgit_odb_ends (odb);
-    if (!path || bgit_lock_acquire (&lock, path) < 0) return -1;
+    if (!path || !odb->commits || bgit_lock_acquire (&lock, path) < 0) return -1;
+    if (bgit_ends_moved (path, &odb->commits->found)) {
+        bgit_lock_rollback (&lock);
+        fflush (stdout);
+        fprintf (stderr, "fatal: shallow file has changed since we read it\n");
+        return -1;
+    }
     int rc = 0;
     for (size_t i = 0; !rc && i < ends->n; i++) {
         char line[42];
@@ -214,6 +259,10 @@ bgit_odb_ends_write (bgit_odb *odb)
     if (rc || !ends->n) bgit_lock_rollback (&lock);
     else if ((rc = bgit_lock_commit (&lock)) < 0) why = errno;
     if (rc) fprintf (stderr, "error: could not write '%s': %s\n", path, strerror (why));
+    else {
+        bgit_idset_release (&odb->commits->found);
+        rc = bgit_ends_copy (&odb->commits->found, &odb->commits->ends);
+    }
     return rc;
 }
 
