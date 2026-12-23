@@ -3,6 +3,13 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Next version - unreleased
+
+- `sshd` keeps the ports of `ssh -R` on loopback, on 127.0.0.1 and on ::1, whatever address the client asks for, as
+  OpenSSH does. Before, a client that was allowed to forward could open a port to the network with `-R 0.0.0.0:PORT:...`,
+  and `-R PORT:...` listened on ::1 only. `GatewayPorts yes` or `clientspecified` allows other addresses.
+- `AllowTcpForwarding local` and `remote` of `sshd` allow only the one direction. Both allowed all.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:

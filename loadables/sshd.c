@@ -872,6 +872,14 @@ struct bsshd_match_block {
 static struct bsshd_match_block g_match[BSSHD_MAX_MATCH];
 static int g_n_match = 0;
 
+/* What AllowTcpForwarding leaves to the client: to connect from here, to
+   have a port opened here. */
+#define BSSHD_FWD_LOCAL 1
+#define BSSHD_FWD_REMOTE 2
+#define BSSHD_FWD_ALL (BSSHD_FWD_LOCAL | BSSHD_FWD_REMOTE)
+/* GatewayPorts: who can reach a port that a client has opened here. */
+static enum { BSSHD_GW_NO, BSSHD_GW_YES, BSSHD_GW_CLIENT } g_gateway_ports;
+
 /* True if `ip` is inside `cidr` (exact match, or a.b.c.d/N IPv4 prefix; IPv6
    exact-match only). */
 static int
@@ -1583,30 +1591,6 @@ static int connect_tcp (const char *host, const char *port)
 
 #if BSSHD_HAVE_LIBSSH_SERVER
 static int
-bsshd_listen_forward (const char *addr, int port, int *bound_port)
-{
-  char portbuf[32];
-  snprintf (portbuf, sizeof portbuf, "%d", port);
-  int fd = listen_tcp (addr && *addr ? addr : "127.0.0.1", portbuf);
-  if (fd < 0)
-    return -1;
-  if (bound_port)
-    {
-      struct sockaddr_storage ss;
-      socklen_t sl = sizeof ss;
-      *bound_port = port;
-      if (getsockname (fd, (struct sockaddr *) &ss, &sl) == 0)
-        {
-          if (ss.ss_family == AF_INET)
-            *bound_port = ntohs (((struct sockaddr_in *) &ss)->sin_port);
-          else if (ss.ss_family == AF_INET6)
-            *bound_port = ntohs (((struct sockaddr_in6 *) &ss)->sin6_port);
-        }
-    }
-  return fd;
-}
-
-static int
 bsshd_peer_name_port (int fd, char *host, size_t hostlen, int *port)
 {
   struct sockaddr_storage ss;
@@ -1642,7 +1626,7 @@ bsshd_peer_name_port (int fd, char *host, size_t hostlen, int *port)
    loop, a streaming command, a shell), so a forward neither ends the
    connection nor takes it over: the client can open more channels, run a
    command that uses a remote forward, or cancel one, as with OpenSSH. */
-#define BSSHD_MAX_RFWD 16
+#define BSSHD_MAX_RFWD 256             /* sockets: most forwards need two */
 #define BSSHD_MAX_RELAY 64
 
 typedef struct { int fd; char *addr; int port; } bsshd_rfwd;
@@ -1831,6 +1815,67 @@ bsshd_next_message (ssh_session session)
     }
 }
 
+/* Listen for a remote forward that asks for ADDR and *PORT (0: any, which is
+   then written there). Every address that this stands for gets a socket, and
+   one is enough. The client chooses the address only as far as GatewayPorts
+   lets it: by default all but the two addresses of loopback themselves mean
+   loopback, so that nobody outside reaches the port. Returns the number of
+   sockets in FDS. */
+static int
+bsshd_listen_forward (const char *addr, int *port, int fds[], int max)
+{
+  struct addrinfo hints, *res = NULL, *rp;
+  char service[16];
+  int n = 0;
+  memset (&hints, 0, sizeof hints);
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  if (g_gateway_ports == BSSHD_GW_YES
+      || (g_gateway_ports == BSSHD_GW_CLIENT && (!*addr || !strcmp (addr, "*"))))
+    {
+      hints.ai_flags = AI_PASSIVE;
+      addr = NULL;
+    }
+  else if (!strcmp (addr, "localhost")
+           || (g_gateway_ports == BSSHD_GW_NO && strcmp (addr, "127.0.0.1")
+               && strcmp (addr, "::1")))
+    addr = NULL;                        /* without AI_PASSIVE: loopback */
+  snprintf (service, sizeof service, "%d", *port);
+  if (getaddrinfo (addr, service, &hints, &res) != 0)
+    return 0;
+  for (rp = res; rp && n < max; rp = rp->ai_next)
+    {
+      struct sockaddr_storage ss;
+      socklen_t sl = sizeof ss;
+      int yes = 1;
+      in_port_t *at = rp->ai_family == AF_INET
+                      ? &((struct sockaddr_in *) rp->ai_addr)->sin_port
+                      : rp->ai_family == AF_INET6
+                      ? &((struct sockaddr_in6 *) rp->ai_addr)->sin6_port : NULL;
+      if (!at)
+        continue;
+      *at = htons ((uint16_t) *port);   /* that of the first, where any will do */
+      int fd = socket (rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
+      if (fd < 0)
+        continue;
+      setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+      if (rp->ai_family == AF_INET6)
+        setsockopt (fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof yes);
+      if (fd >= FD_SETSIZE || bind (fd, rp->ai_addr, rp->ai_addrlen) != 0
+          || listen (fd, 16) != 0 || getsockname (fd, (struct sockaddr *) &ss, &sl) != 0)
+        {
+          close (fd);
+          continue;
+        }
+      *port = ntohs (ss.ss_family == AF_INET
+                     ? ((struct sockaddr_in *) &ss)->sin_port
+                     : ((struct sockaddr_in6 *) &ss)->sin6_port);
+      fds[n++] = fd;
+    }
+  freeaddrinfo (res);
+  return n;
+}
+
 /* tcpip-forward, cancel-tcpip-forward and direct-tcpip, refused unless
    forwarding is allowed. A request that fails is answered with a failure
    and the connection goes on, as OpenSSH sshd does. Returns 1 when MSG
@@ -1843,24 +1888,25 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
 
   if (type == SSH_REQUEST_GLOBAL && subtype == SSH_GLOBAL_REQUEST_TCPIP_FORWARD)
     {
-      const char *requested = ssh_message_global_request_address (msg);
-      const char *addr = requested ? requested : "127.0.0.1";
-      int port = ssh_message_global_request_port (msg), lfd = -1;
-      char *copy = NULL;
-      if (g_fwd_allowed && g_n_rfwd < BSSHD_MAX_RFWD
-          && (lfd = bsshd_listen_forward (addr, port, &port)) >= 0)
-        copy = strdup (addr);
-      if (!copy)
+      const char *addr = ssh_message_global_request_address (msg);
+      int port = ssh_message_global_request_port (msg), fds[16], n = 0;
+      if (!addr)
+        addr = "";
+      if (g_fwd_allowed & BSSHD_FWD_REMOTE)
+        n = bsshd_listen_forward (addr, &port, fds,
+                                  BSSHD_MAX_RFWD - g_n_rfwd < 16
+                                  ? BSSHD_MAX_RFWD - g_n_rfwd : 16);
+      for (int i = 0; i < n; i++)
         {
-          if (lfd >= 0)
-            close (lfd);
+          g_rfwd[g_n_rfwd].fd = fds[i];
+          g_rfwd[g_n_rfwd].addr = savestring (addr);
+          g_rfwd[g_n_rfwd++].port = port;
+        }
+      if (!n)
+        {
           ssh_message_reply_default (msg);
           return 1;
         }
-      g_rfwd[g_n_rfwd].fd = lfd;
-      g_rfwd[g_n_rfwd].addr = copy;
-      g_rfwd[g_n_rfwd].port = port;
-      g_n_rfwd++;
       ssh_message_global_request_reply_success (msg, (uint16_t) port);
       return 1;
     }
@@ -1869,16 +1915,18 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
     {
       const char *addr = ssh_message_global_request_address (msg);
       int port = ssh_message_global_request_port (msg);
-      for (int i = 0; i < g_n_rfwd; i++)
-        if (addr && !strcmp (addr, g_rfwd[i].addr) && port == g_rfwd[i].port)
+      int before = g_n_rfwd;
+      for (int i = g_n_rfwd; i-- > 0;)
+        if (!strcmp (addr ? addr : "", g_rfwd[i].addr) && port == g_rfwd[i].port)
           {
             close (g_rfwd[i].fd);
             free (g_rfwd[i].addr);
             g_rfwd[i] = g_rfwd[--g_n_rfwd];
-            ssh_message_global_request_reply_success (msg, 0);
-            return 1;
           }
-      ssh_message_reply_default (msg);
+      if (g_n_rfwd < before)
+        ssh_message_global_request_reply_success (msg, 0);
+      else
+        ssh_message_reply_default (msg);
       return 1;
     }
   if (type == SSH_REQUEST_CHANNEL_OPEN && subtype == SSH_CHANNEL_DIRECT_TCPIP)
@@ -1889,7 +1937,7 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
       int rfd = -1;
       ssh_channel ch = NULL;
       snprintf (portbuf, sizeof portbuf, "%d", dport);
-      if (g_fwd_allowed && g_n_relay < BSSHD_MAX_RELAY)
+      if (g_fwd_allowed & BSSHD_FWD_LOCAL && g_n_relay < BSSHD_MAX_RELAY)
         rfd = connect_tcp (dst ? dst : "127.0.0.1", portbuf);
       if (rfd < 0)
         {
@@ -4017,6 +4065,7 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
     {
       g_n_match = 0;   /* reset (covers reload); preserve across Include recursion */
       g_n_subsys = 0;
+      g_gateway_ports = BSSHD_GW_NO;
     }
   while (fgets (line, sizeof line, f))
     {
@@ -4158,14 +4207,27 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       else if (!strcasecmp (keyw, "AllowTcpForwarding"))
         {
           int v;
-          if (!strcasecmp (value, "yes") || !strcasecmp (value, "all") ||
-              !strcasecmp (value, "local") || !strcasecmp (value, "remote"))
-            v = 1;
+          if (!strcasecmp (value, "yes") || !strcasecmp (value, "all"))
+            v = BSSHD_FWD_ALL;
+          else if (!strcasecmp (value, "local"))
+            v = BSSHD_FWD_LOCAL;
+          else if (!strcasecmp (value, "remote"))
+            v = BSSHD_FWD_REMOTE;
           else if (!strcasecmp (value, "no"))
             v = 0;
           else
             { builtin_error ("run: config %s:%d: AllowTcpForwarding expects yes/no/local/remote/all", path, lineno); fclose (f); return -1; }
           if (cur_match >= 0) g_match[cur_match].ov_allow_fwd = v; else *allow_forwarding = v;
+        }
+      else if (!strcasecmp (keyw, "GatewayPorts"))
+        {
+          int yes = 0;
+          if (!strcasecmp (value, "clientspecified"))
+            g_gateway_ports = BSSHD_GW_CLIENT;
+          else if (bsshd_config_bool (value, &yes) == 0)
+            g_gateway_ports = yes ? BSSHD_GW_YES : BSSHD_GW_NO;
+          else
+            { builtin_error ("run: config %s:%d: GatewayPorts expects yes/no/clientspecified", path, lineno); fclose (f); return -1; }
         }
       else if (!strcasecmp (keyw, "AllowAgentForwarding"))
         {
@@ -4379,7 +4441,7 @@ static int run (WORD_LIST *args)
 	        g_authority_v2_encoding = BASHOS_AUTH_V2_LEGACY_HEX;
 	      else if (!strcmp (w, "--authority-v2-qualification"))
 	        g_authority_v2_qualification = 1;
-	      else if (!strcmp (w, "--allow-forwarding")) allow_forwarding = 1;
+	      else if (!strcmp (w, "--allow-forwarding")) allow_forwarding = BSSHD_FWD_ALL;
 	      else if (!strcmp (w, "--allow-agent-forwarding")) allow_agent_forwarding = 1;
 	      else if (!strcmp (w, "--auth-method") && args)
 	        {
@@ -4743,6 +4805,7 @@ char *sshd_doc[] = {
   "    [--auth-fail-max N] [--auth-fail-window-sec SEC] [--auth-fail-cooldown-sec SEC]",
   "    -F/--config supports ListenAddress, Port, HostKey, AuthorizedKeysFile,",
   "    PasswordAuthentication, PubkeyAuthentication, AllowTcpForwarding,",
+  "    GatewayPorts (no: ports of ssh -R only on loopback),",
   "    AllowAgentForwarding, and Subsystem.",
   "    Subsystem NAME COMMAND accepts an sftp request only when configured.",
   "    COMMAND internal-sftp is the built-in SFTP server; any other command",
