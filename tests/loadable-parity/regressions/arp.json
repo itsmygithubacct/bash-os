@@ -21,6 +21,16 @@
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nt arp -x; t arp --bogus; t arp -i nosuch0; t arp; t arp -n -v; t arp -i lo; t arp -H ether; t arp -H bogus; t arp -A bogus; t arp -n 192.0.2.77; t arp -a -n 192.0.2.77; t arp -s; t arp -s 192.0.2.77; t arp -s 192.0.2.77 bogus; t arp -s 192.0.2.77 02:00:00:00:00:01 bogus; t arp -f nosuchfile; t arp -d; t arp -Ds 192.0.2.77 nosuch0 pub\nrm -f .o .e\n",
       "stdout": "## arp -x\nstatus 3\n2: arp: invalid option -- 'x'\n## arp --bogus\nstatus 3\n2: arp: unrecognized option '--bogus'\n## arp -i nosuch0\nstatus 0\narp: in 0 entries no match found.\n## arp\nstatus 0\n## arp -n -v\nstatus 0\nEntries: 0\tSkipped: 0\tFound: 0\n## arp -i lo\nstatus 0\narp: in 0 entries no match found.\n## arp -H ether\nstatus 0\narp: in 0 entries no match found.\n## arp -H bogus\nstatus 255\n2: arp: bogus: unknown hardware type.\n## arp -A bogus\nstatus 255\n2: arp: bogus: unknown address family.\n## arp -n 192.0.2.77\nstatus 0\n192.0.2.77 (192.0.2.77) -- no entry\n## arp -a -n 192.0.2.77\nstatus 0\narp: in 0 entries no match found.\n## arp -s\nstatus 255\n2: arp: need host name\n## arp -s 192.0.2.77\nstatus 255\n2: arp: need hardware address\n## arp -s 192.0.2.77 bogus\nstatus 255\n2: arp: invalid hardware address\n## arp -s 192.0.2.77 02:00:00:00:00:01 bogus\nstatus 3\n## arp -f nosuchfile\nstatus 255\n2: arp: cannot open etherfile nosuchfile !\n## arp -d\nstatus 255\n2: arp: need host name\n## arp -Ds 192.0.2.77 nosuch0 pub\nstatus 255\n2: arp: cant get HW-Address for `nosuch0': No such device.\n"
+    },
+    {
+      "id": "file-of-blanks",
+      "kind": "contract",
+      "purpose": "A line of blanks in a file of entries is an error, an empty line and a note are not; the long name of -N.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nprintf '\\n# note\\n \\t \\n10.1.0.9\\n' > blank; t arp -f blank; t arp --symbolic -n; t arp -N\nrm -f .o .e blank\n",
+      "stdout": "## arp -f blank\nstatus 0\n2: arp: format error on line 3 of etherfile blank !\n2: arp: format error on line 4 of etherfile blank !\n## arp --symbolic -n\nstatus 0\n2: arp: -N not yet supported.\n## arp -N\nstatus 0\n2: arp: -N not yet supported.\n"
     }
   ]
 }

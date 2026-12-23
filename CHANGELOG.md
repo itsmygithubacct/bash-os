@@ -247,6 +247,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `arp -Ds HOST INTERFACE` names the interface to the kernel only with `pub`, and keeps the type of its hardware address, as in Debian; a line of blanks in a file for `arp -f` is an error, and `--symbolic` is the long name of `-N`.
 - `xxd -r` counts its addresses from where the output stands, so it no longer writes over what is already in the file.
 - `vi` and `ex` follow 'backup', 'backupext' and 'backupskip', and keep the set-user-ID and set-group-ID bits of a file they write.
 - `pax` reports an archive or member that it cannot write, with the reason.

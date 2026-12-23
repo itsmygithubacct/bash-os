@@ -304,9 +304,6 @@ ap_set (char **args)
     if (ap_from_device) {
         if (ap_address_of (address, &r.arp_ha) < 0)
             return 255;
-        r.arp_ha.sa_family = (sa_family_t) ap_hardware->type;
-        if (!*r.arp_dev)
-            nt_device (r.arp_dev, address);
     } else if (nt_read_hardware (ap_hardware, address, &r.arp_ha) < 0) {
         fputs ("arp: invalid hardware address\n", stderr);
         return 255;
@@ -317,6 +314,10 @@ ap_set (char **args)
         ap_usage ();
     if (bad)
         return bad;
+    /* A published address belongs to the device whose address was taken; for
+       any other the kernel looks up where it is. */
+    if (ap_from_device && public == 1 && !*r.arp_dev)
+        nt_device (r.arp_dev, address);
     if (ap_verbose)
         fputs ("arp: SIOCSARP()\n", stderr);
     if (ioctl (ap_socket, SIOCSARP, &r) < 0) {
@@ -346,8 +347,9 @@ ap_file (const char *name)
         for (char *w = strtok_r (line, " \t", &rest); w && n < WORDS; w = strtok_r (NULL, " \t", &rest))
             args[n++] = w;
         args[n] = NULL;
-        if (!n || *args[0] == '#')
+        if (n ? *args[0] == '#' : !*line)
             continue;
+        /* A line of blanks only is none of these. */
         if (n >= 2 && strchr (args[0], ':')) {  /* as in ethers(5): the address first */
             char *address = args[0];
             args[0] = args[1];
@@ -373,6 +375,7 @@ ap_main (int argc, char **argv)
         { "delete", BOS_NO_ARG, 'd' }, { "file", BOS_NO_ARG, 'f' }, { "numeric", BOS_NO_ARG, 'n' },
         { "set", BOS_NO_ARG, 's' }, { "protocol", BOS_REQ_ARG, 'A' }, { "hw-type", BOS_REQ_ARG, 'H' },
         { "device", BOS_REQ_ARG, 'i' }, { "help", BOS_NO_ARG, 'h' }, { "use-device", BOS_NO_ARG, 'D' },
+        { "symbolic", BOS_NO_ARG, 'N' },
         { NULL, 0, 0 }
     };
     signal (SIGPIPE, SIG_DFL);

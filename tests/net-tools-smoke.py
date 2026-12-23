@@ -76,9 +76,9 @@ for a in 'add 2001:db8:20::/48 gw 2001:db8::2' 'add 2001:db8:21::/48 dum0' 'add 
     "arp": ("arp", """
 for a in '' -n -a -an -e -v -vn '-i eth0' '-i nosuch' '-i lo' '-a -i lo' 10.1.0.50 '-a gw' fifty 10.1.0.99 '-a 10.1.0.99' '-n 10.1.0.60' nosuch.invalid '-H ether -n' '-H arcnet' '-H bogus' '-A inet -n' '-A bogus' -V -x --bogus -s -d '-f nosuchfile' \\
  '-s 10.1.0.80 02:01:01:01:01:01' '-s 10.1.0.80 02:01:01:01:01:02' '-i peer0 -s 10.1.0.81 02:01:01:01:01:01' '-s 10.1.0.82 02:01:01:01:01:01 temp' '-s 10.1.0.83 02:01:01:01:01:01 pub' '-i eth0 -Ds 10.1.0.86 peer0 pub' \\
- '-Ds 10.1.0.88 nosuch pub' '-s 10.1.0.90' '-s 10.1.0.90 bogus' '-s 10.250.250.1 02:01:01:01:01:01' '-s 10.1.0.91 02:01:01:01:01:01 bogus' '-s 10.1.0.95 02:01:01:01:01:01 dev eth0' \\
+ '-Ds 10.1.0.87 peer0' '-Ds 10.1.0.85 peer0 pub' '--symbolic -n' '-Ds 10.1.0.88 nosuch pub' '-s 10.1.0.90' '-s 10.1.0.90 bogus' '-s 10.250.250.1 02:01:01:01:01:01' '-s 10.1.0.91 02:01:01:01:01:01 bogus' '-s 10.1.0.95 02:01:01:01:01:01 dev eth0' \\
  '-s nosuch.invalid 02:01:01:01:01:01' -n '-d 10.1.0.80' '-d 10.1.0.80' '-d 10.1.0.83 pub' '-i eth0 -d 10.1.0.86 pub' '-d 10.1.0.50' '-d' '-d 10.250.250.1' -f -n; do t arp $a; done
-printf '# entries\\n10.1.0.110 02:01:01:01:01:10\\n\\n10.1.0.111 bogus\\n10.1.0.112\\n10.1.0.113 02:01:01:01:01:13 pub\\n' > list; t arp -f list; t arp -vf list; t arp -n"""),
+printf '# entries\\n10.1.0.110 02:01:01:01:01:10\\n\\n10.1.0.111 bogus\\n10.1.0.112\\n10.1.0.113 02:01:01:01:01:13 pub\\n  \\n' > list; t arp -f list; t arp -vf list; t arp -n"""),
     "netstat": ("netstat", """
 chg () { :; }; printf 'smtp 25/tcp mail\\nntp 123/udp\\n' > /etc/services
 cat > hold.py <<'END'
