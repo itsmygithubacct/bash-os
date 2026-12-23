@@ -561,7 +561,7 @@ git status
 git status --short
 printf 'resolved\n' > clash.txt
 git add clash.txt
-git rebase --continue
+GIT_EDITOR=true git rebase --continue
 git log --oneline -3
 git switch -q -c rebase-abort merge-base-branch
 printf 'to abandon\n' > clash.txt

@@ -4633,6 +4633,33 @@ bc_file_url (bc_opts *o, const char *url)
   r.has_mtime = !is_dir;
   r.mtime = st.st_mtime;
   bc_out_path = path;
+  /* -o with the file itself empties it: have all of it first. */
+  struct stat out;
+  unsigned char *all = NULL;
+  size_t kept = 0;
+  int itself = 0;
+  if (full && want > 0 && !o->head && bc_output_name (o, path, &r) == 0)
+    itself = o->out_name && stat (o->out_name, &out) == 0 && out.st_dev == st.st_dev && out.st_ino == st.st_ino;
+  if (itself)
+    {
+      ssize_t k = 0;
+      if ((all = malloc ((size_t) want)))
+        while (kept < (size_t) want && !bc_stopped ()
+               && ((k = pread (fd, all + kept, (size_t) want - kept, from + (off_t) kept)) > 0 || (k < 0 && errno == EINTR)))
+          if (k > 0) kept += (size_t) k;
+      if (!all || k < 0 || bc_stopped ())
+        {
+          int none = !all;
+          free (all);
+          close (fd);
+          bc_response_free (&r);
+          if (bc_stopped ()) return 128 + SIGINT;
+          code = none ? 27 : 26;
+          bc_curl_error (code, "%s", none ? "Out of memory" : "Failed to open/read local data from file/application");
+          return code;
+        }
+      want = 0;
+    }
   /* -I, -i and -D show the file's size and time, as curl's headers for a
      local file (x6-022). */
   if (o->head || o->include || o->dump_headers)
@@ -4658,8 +4685,10 @@ bc_file_url (bc_opts *o, const char *url)
   else
     {
       static unsigned char buf[16384];
-      if (want >= 0) bc_meter.down_size = want;
+      if (want >= 0) bc_meter.down_size = all ? (long long) kept : want;
       if (from && lseek (fd, from, SEEK_SET) < 0) bc_late_error (36, "%s", why);
+      if (all && !bc_late.code && kept) bc_deliver (&stream, all, kept);
+      if (all) bc_meter_step ();
       while (want && !bc_late.code)
         {
           if (bc_stopped ()) break;
@@ -4673,6 +4702,7 @@ bc_file_url (bc_opts *o, const char *url)
         }
       close (fd);
     }
+  free (all);
   int rc = bc_cut ? 128 + SIGINT : bc_finish (o, &r);
   bc_response_free (&r);
   return rc;

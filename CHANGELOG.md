@@ -25,6 +25,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - With `sv`, the last order counts. A `restart` that had run out of time started the service later on, also when `sv down`, `sv exit` or
   `bashsv down` had been said in the meantime. It now looks for a newer order right before the start.
+- `sv down`, `stop` and `exit` stop a service also when the disk is full or can only be read, and say that the order could not be noted.
+- `git submodule deinit` deleted the whole history of a submodule whose repository lies in its own folder (`PATH/.git` is a folder, as after `git submodule add` of a repository that was there), with every branch that was only there, without `-f` and with status 0; this holds for 0.1.8 and before. `deinit` and `rm` now move such a repository, and those of submodules in it, to `.git/modules` first, and stop before anything is removed when that cannot be done. New is `git submodule absorbgitdirs`, which does only that.
 - `e2fsck` clears the flag `encrypt` also on a file that has other attributes but not the one that belongs to the flag.
 - `gzip` writes its header together with the first data, so `gzip < FILE | od -N10` no longer ends with 141 now and then.
 - `git reflog`, `git log -g` and `HEAD@{N}` take the log of the branch when `HEAD` has none. `git branch -d` says so when the commit of the branch is gone, also for a branch that follows itself. `git diff -M` takes back a limit that stood before it, and `-C -C` stays in force when `-M` or `--no-renames` follows.
@@ -325,6 +327,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
 - `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
 - `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
+- Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read. `scp` that is broken off leaves a short file and no longer the new beginning with the old end behind it. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
 
 ### New
 

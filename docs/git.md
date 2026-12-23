@@ -186,6 +186,7 @@ git patch-id     [--stable | --unstable | --verbatim]
 git help         [-a] [<command>]
 git submodule    [status [--cached]] | init | update [--init] [-q]
                  | add <url> [<path>] | deinit [-f] [--all]
+                 | absorbgitdirs [<path>...]
                  | foreach [-q] <command> [<argument>...]
 git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  [--pathspec-from-file=<file> [--pathspec-file-nul]]
@@ -1480,7 +1481,14 @@ where that really points, and stages both the file and the gitlink.
 emptied and this repository forgets where it came from, while what is
 under `.git/modules` stays, so a later `update` puts it back without
 fetching anything. A submodule with changes of its own is not let go of
-without `-f`, in git's words. `foreach` runs a command in each submodule
+without `-f`, in git's words. Where the repository of the submodule, or of one
+that it has itself, lies in the folder, it is moved under `.git/modules`
+first, as `absorbgitdirs` does by itself and `rm` does too. When that cannot
+be done, since that place is taken, on another device or not writable, or the
+repository has worktrees or borrows objects by a relative path, the command
+stops before anything is removed. Another repository somewhere in the folder,
+also one that is ignored, stops it as well without `-f`; Git deletes that one.
+`foreach` runs a command in each submodule
 that is there, with `$name`, `$sm_path`, `$displaypath`, `$sha1` and
 `$toplevel` set as git sets them, saying `Entering '<path>'` first unless
 told to be quiet, and stopping at the first command that fails. A command in

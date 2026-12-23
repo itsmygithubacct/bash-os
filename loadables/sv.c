@@ -3546,6 +3546,31 @@ bsv_once (const char *name)
   return rc;
 }
 
+/* Stop NAME although nothing can be written, for ERR: the disk is full, or can
+   only be read. The supervisor takes TERM as it takes the file `down`, and does
+   not start the service again. 0 when this is not the case, or does not help. */
+static int
+bsv_down_unnoted (const char *name, int err)
+{
+  char p[512];
+  pid_t super;
+  struct bsv_left left;
+  if (err != ENOSPC && err != EDQUOT && err != EROFS && err != EFBIG && err != EIO) return 0;
+  if (bsv_super_running (name))
+    {
+      if (bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid") < 0 ||
+          bsv_read_pid (p, &super) < 0 || (kill (super, SIGTERM) < 0 && errno != ESRCH))
+        return 0;
+    }
+  else if (bsv_find_left (name, &left) && bsv_left_kill (name, &left, SIGTERM) < 0 &&
+           errno != ESRCH)
+    return 0;
+  builtin_error ("stop %s: the order could not be noted: %s; a restart under way may start it again",
+                 name, strerror (err));
+  if (!bsv_quiet) printf ("%s: down\n", name);
+  return 1;
+}
+
 static int
 bsv_down (const char *name)
 {
@@ -3560,8 +3585,10 @@ bsv_down (const char *name)
       bsv_path (p, sizeof p, bsv_run_dir, name, "want") < 0 ||
       bsv_writef (p, "down\n") < 0)
     {
-      builtin_error ("stop %s: %s", name, strerror (errno));
+      int err = errno;
       if (held >= 0) close (held);
+      if (!bsv_restarting && bsv_down_unnoted (name, err)) return EXECUTION_SUCCESS;
+      builtin_error ("stop %s: %s", name, strerror (err));
       return EXECUTION_FAILURE;
     }
   close (held);

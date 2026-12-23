@@ -19,7 +19,7 @@ static struct {
 static int
 sn_flags (void)
 {
-    return (sn.preserve ? SF_PRESERVE : 0) | SF_IN_PLACE | SF_FOLLOW;
+    return (sn.preserve ? SF_PRESERVE : 0) | SF_FOLLOW;
 }
 
 static void
@@ -725,28 +725,36 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         sf_say ("origin open \"%s\": %s", source, sf_error (status));
         return -1;
     }
-    if ((status = sf_open (to, target, SF_FOR_WRITE | SF_CREATE | SF_TRUNCATE, &new, &s.handle))) {
-        sf_say ("dest open \"%s\": %s", target, sf_error (status));
-        sf_close (from, &handle);
-        return -1;
-    }
+    /* The target is opened, and what it had is gone, once the source can be read. */
+    int over = sf_same_there (to, target, &a);
+    s.path = target;
+    s.new = &new;
+    s.how = over ? 0 : SF_TRUNCATE;
     uint64_t size = a.flags & SF_HAS_SIZE ? a.size : 0;
     if (size)
         sf_bar_start (source, 0, size);
     status = sf_stream (from, &handle, 0, size, &s, &end);
     sf_bar_stop ();
     int bad = 0;
+    if (!status && !sf_interrupted)
+        sf_sink_begin (&s);             /* an empty file */
     if (status) {
         sf_say ("read origin \"%s\": %s", source, sf_error (status));
         bad = 1;
     } else if (s.status) {
-        sf_say ("write dest \"%s\": %s", target, sf_error (s.status));
+        if (!s.path)
+            sf_say ("write dest \"%s\": %s", target, sf_error (s.status));
         bad = 1;
-    } else if (sn.preserve)
+    } else if (over && !sf_interrupted) {
+        struct sf_attr cut = { .flags = SF_HAS_SIZE, .size = end };
+        if (sf_set_handle (to, &s.handle, &cut))
+            bad = 1;
+    }
+    if (!bad && !s.path && sn.preserve)
         sf_set_handle (to, &s.handle, &new);
     if (sf_close (from, &handle))
         bad = 1;
-    if (sf_close (to, &s.handle))
+    if (!s.path && sf_close (to, &s.handle))
         bad = 1;
     return bad ? -1 : 0;
 }
