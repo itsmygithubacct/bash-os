@@ -4418,20 +4418,61 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
     return 0;
 }
 
+/* Take in again what is staged already, of what PATHS name or all of it, as the
+   files are now. */
+static int
+git_update_again (git_context *ctx, struct git_state *state, WORD_LIST *words, int remove,
+                  int verbose)
+{
+    const char *paths[git_words (words) + 1];
+    int n_paths = 0, status = 0;
+    char commit[41], tree[41];
+    bgit_index_entry *old = NULL;
+    size_t n_old = 0, n = 0;
+    for (; words; words = words->next)
+        if (strcmp (words->word->word, "--")) paths[n_paths++] = words->word->word;
+    if (git_paths_from_here (ctx, paths, n_paths) < 0) return git_fatal ("too many paths");
+    /* Without a commit there is nothing it could differ from. */
+    if (bgit_ref_resolve (&ctx->repo, "HEAD", commit, NULL) != 0) return 0;
+    if (bgit_peel_to_type (&ctx->odb, commit, BGIT_TREE, tree) < 0 ||
+        bgit_read_tree (&ctx->odb, tree, &old, &n_old) < 0) return GIT_EXIT_FATAL;
+    char **names = xmalloc ((state->n_index + 1) * sizeof *names);
+    for (size_t i = 0; i < state->n_index; i++) {
+        const bgit_index_entry *entry = &state->index[i];
+        const bgit_index_entry *was = git_index_lookup (old, n_old, entry->path);
+        if ((entry->flags & 0x3000) || (n_paths && !git_path_named (entry->path, paths, n_paths)) ||
+            (was && was->mode == entry->mode && !memcmp (was->sha, entry->sha, 20))) continue;
+        names[n++] = savestring (entry->path);
+    }
+    char *prefix = savestring (ctx->prefix);
+    ctx->prefix[0] = '\0';            /* these are written from the top */
+    for (size_t i = 0; i < n; i++) {
+        if (!status)
+            status = git_update_one (ctx, state, names[i], 0, 0, remove, 0, 0, verbose);
+        free (names[i]);
+    }
+    strcpy (ctx->prefix, prefix);
+    free (prefix);
+    free (names);
+    bgit_index_free_entries (old, n_old);
+    return status;
+}
+
 static int
 git_cmd_update_index (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git update-index [--add] [--remove] "
                         "[--cacheinfo <mode>,<object>,<path>] [--index-info] "
                         "[--[no-]assume-unchanged] [--[no-]skip-worktree] "
-                        "[-z] [--stdin] [--] [<file>...]";
+                        "[-g | --again] [-z] [--stdin] [--] [<file>...]";
     int add = 0, remove = 0, index_info = 0;
     int gone = 0, replace = 0, verbose = 0, quiet = 0, missing = 0, unmerged = 0, refresh = 0;
     char modes[git_words (args) + 1], chmod_now = 0;
     /* What to mark a file with in place of taking it in: 'v' for one taken to
        be unchanged, 's' for one that need not be there, capital to undo it. */
     char marks[git_words (args) + 1], valid = 0, skip = 0;
-    int from_stdin = 0, nul = 0, really = 0;
+    int from_stdin = 0, nul = 0, really = 0, all_again = 0;
+    WORD_LIST *again = NULL;
     const char *cacheinfo[3] = { NULL, NULL, NULL };
     int n_cacheinfo = 0;
     const char *files[git_words (args)];
@@ -4457,6 +4498,12 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         else if (!no_more_options && !strcmp (w, "--no-assume-unchanged")) valid = 'V';
         else if (!no_more_options && !strcmp (w, "--skip-worktree")) skip = 's';
         else if (!no_more_options && !strcmp (w, "--no-skip-worktree")) skip = 'S';
+        else if (!no_more_options && (!strcmp (w, "-g") || !strcmp (w, "--again"))) {
+            /* What is written behind it are paths to go by. */
+            again = p->next;
+            all_again = 1;
+            break;
+        }
         else if (!no_more_options && !strcmp (w, "-z")) nul = 1;
         else if (!no_more_options && !strcmp (w, "--stdin")) {
             if (p->next) {
@@ -4611,6 +4658,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         status = marks[i] ? git_update_mark (ctx, &state, files[i], marks[i])
                  : git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
                                    replace, verbose);
+    if (!status && all_again) status = git_update_again (ctx, &state, again, remove, verbose);
     if (!status && from_stdin) {
         const char **named = NULL;
         int n_named = 0;
@@ -4836,7 +4884,7 @@ git_stage_held (git_context *ctx, struct git_state *state,
             if (how->whole)
                 status = git_fatal ("unable to stat '%s': %s", names[i],
                                     strerror (ENOENT));
-            if (how->keep_gone || how->whole) continue;
+            if (how->keep_gone || how->whole || (entry->flags & 0x8000)) continue;
             how->changed = 1;
             if (how->verbose || how->dry_run) printf ("remove '%s'\n", names[i]);
             if (!how->dry_run)
@@ -4989,6 +5037,24 @@ git_spec_path (const char *spec)
     return *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
 }
 
+/* Say that the file SAID was passed over for its mark --skip-worktree, the first
+   when BEFORE is 0; at the end, with SAID NULL, what to do about it. */
+static void
+git_say_passed (git_context *ctx, const char *said, int before)
+{
+    fflush (stdout);
+    if (said && !before)
+        fprintf (stderr, "The following paths and/or pathspecs matched paths that exist\n"
+                         "outside of your sparse-checkout definition, so will not be\n"
+                         "updated in the index:\n");
+    if (said) fprintf (stderr, "%s\n", said);
+    else if (git_advice_wanted (ctx, "updateSparsePath"))
+        fprintf (stderr, "hint: Take the mark off to have such a file looked at again:\n"
+                         "hint:   git update-index --no-skip-worktree <file>\n"
+                         "hint: Disable this message with \"git config "
+                         "advice.updateSparsePath false\"\n");
+}
+
 /* Does every path given name something? FOUND holds the files that are new.
    SAID is what was typed. A path that names nothing ends the command, unless
    it is there and only has nothing in it to take; one that is ignored is
@@ -5055,19 +5121,9 @@ git_add_named (git_context *ctx, struct git_state *state,
     for (int i = 0; i < how->n_paths && !status; i++) {
         const bgit_index_entry *held = git_index_lookup (state->index, state->n_index,
                                                          git_spec_path (how->paths[i]));
-        if (!held || !(held->flags2 & 0x4000)) continue;
-        fflush (stdout);
-        if (!marked++)
-            fprintf (stderr, "The following paths and/or pathspecs matched paths that exist\n"
-                             "outside of your sparse-checkout definition, so will not be\n"
-                             "updated in the index:\n");
-        fprintf (stderr, "%s\n", said[i]);
+        if (held && (held->flags2 & 0x4000)) git_say_passed (ctx, said[i], marked++);
     }
-    if (marked && git_advice_wanted (ctx, "updateSparsePath"))
-        fprintf (stderr, "hint: Take the mark off to have such a file looked at again:\n"
-                         "hint:   git update-index --no-skip-worktree <file>\n"
-                         "hint: Disable this message with \"git config "
-                         "advice.updateSparsePath false\"\n");
+    if (marked) git_say_passed (ctx, NULL, marked);
     if (n && !status) {
         qsort (ignored, n, sizeof *ignored, git_names_order);
         fflush (stdout);
@@ -7852,6 +7908,21 @@ git_index_copy (struct git_state *state, const bgit_index_entry *held)
                           &entry);
 }
 
+/* Who names a file with the mark --assume-unchanged wants it looked at. */
+static void
+git_index_look (git_context *ctx, struct git_state *state, const char *const *paths, int n_paths)
+{
+    for (size_t i = 0; i < state->n_index; i++) {
+        char full[4096];
+        struct stat st;
+        if ((state->index[i].flags & 0x8000) &&
+            git_path_named (state->index[i].path, paths, n_paths) &&
+            snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, state->index[i].path) <
+                (int) sizeof full && lstat (full, &st) == 0)
+            state->index[i].flags &= (uint16_t) ~0x8000;
+    }
+}
+
 /* Settle the index a commit is made of when paths are named. With -i, or
    ONLY being off, they are taken into STATE. Otherwise TO becomes what HEAD
    has with those paths as they are now, and STATE takes them in too, for the
@@ -7913,9 +7984,13 @@ git_commit_paths (git_context *ctx, struct git_state *state,
                     git_index_copy (into, &from->index[i]) < 0)
                     return GIT_EXIT_FATAL;
         }
+        git_index_look (ctx, to, paths, n_paths);
         status = git_stage_held (ctx, to, &how);
     }
-    if (!status && n_paths) status = git_stage_held (ctx, state, &how);
+    if (!status && n_paths) {
+        git_index_look (ctx, state, paths, n_paths);
+        status = git_stage_held (ctx, state, &how);
+    }
     return status;
 }
 
@@ -13207,6 +13282,7 @@ git_reset_report (git_context *ctx, struct git_state *state)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
+        if (gone && ((state->index[i].flags & 0x8000) || (state->index[i].flags2 & 0x4000))) continue;
         if (!gone &&
             bgit_worktree_matches (&ctx->odb, full, &state->index[i], &st))
             continue;
@@ -21000,19 +21076,60 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
+/* ---- checkout-index ---------------------------------------------------- */
+
+#include "git-checkout-index.h"
+
 /* ---- grep -------------------------------------------------------------- */
 
 #include "git-grep.h"
 
+/* Join the files of the working tree the index does not have to ENTRIES, and take
+   the marks off: all of them are read where they stand. */
+static int
+git_grep_untracked (git_context *ctx, bgit_index_entry **entries, size_t *n)
+{
+    bgit_ignore ignore;
+    char **paths = NULL;
+    size_t n_paths = 0;
+    if (!ctx->repo.work_tree) return -1;
+    memset (&ignore, 0, sizeof ignore);
+    if (bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) < 0) return -1;
+    int rc = bgit_worktree_others (&ctx->repo, &ignore, *entries, *n, 0, 0, &paths, &n_paths);
+    bgit_ignore_release (&ignore);
+    if (rc < 0) return -1;
+    size_t kept = 0;
+    for (size_t i = 0; i < *n; i++) {
+        (*entries)[i].flags &= (uint16_t) ~0x8000;
+        (*entries)[i].flags2 &= (uint16_t) ~0x4000;
+        if (kept && !strcmp ((*entries)[kept - 1].path, (*entries)[i].path))
+            free ((*entries)[i].path);
+        else (*entries)[kept++] = (*entries)[i];
+    }
+    bgit_index_entry *all = realloc (*entries, (kept + n_paths + 1) * sizeof *all);
+    *n = kept;
+    if (all) {
+        *entries = all;
+        for (size_t i = 0; i < n_paths; i++) {
+            memset (&all[*n], 0, sizeof *all);
+            all[*n].mode = 0100644;
+            if ((all[*n].path = strdup (paths[i])) != NULL) ++*n;
+        }
+        qsort (all, *n, sizeof *all, bgit_index_path_cmp);
+    }
+    bgit_others_free (paths, n_paths);
+    return all ? 0 : -1;
+}
+
 static int
 git_cmd_grep (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git grep [-i] [-n] [-l] [-c] [-h] [-w] [-v] "
-                        "[-E | -F] [-e <pattern>] [--cached] [<pattern>] "
+    const char *usage = "git grep [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] "
+                        "[-E | -F] [-e <pattern>] [--cached | --untracked] [<pattern>] "
                         "[<tree-ish>] [-- <path>...]";
     struct git_grep grep;
     memset (&grep, 0, sizeof grep);
-    int extended = 0, fixed = 0, cached = 0, no_more = 0;
+    int extended = 0, fixed = 0, cached = 0, untracked = 0, no_more = 0;
     const char *patterns[git_words (args)];
     int n_patterns = 0;
     const char *tree_ish = NULL;
@@ -21039,6 +21156,7 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
                 case 'i': grep.ignore_case = 1; break;
                 case 'n': grep.line_numbers = 1; break;
                 case 'l': grep.names_only = 1; break;
+                case 'L': grep.without = 1; break;
                 case 'c': grep.count_only = 1; break;
                 case 'h': grep.no_name = 1; break;
                 case 'w': grep.word = 1; break;
@@ -21051,6 +21169,8 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
             return git_usage (usage);
         }
         if (!strcmp (w, "--cached")) { cached = 1; continue; }
+        if (!strcmp (w, "--untracked")) { untracked = 1; continue; }
+        if (!strcmp (w, "--files-without-match")) { grep.without = 1; continue; }
         if (!strcmp (w, "--ignore-case")) { grep.ignore_case = 1; continue; }
         if (!strcmp (w, "--line-number")) { grep.line_numbers = 1; continue; }
         if (!strcmp (w, "--files-with-matches") || !strcmp (w, "--name-only")) {
@@ -21118,6 +21238,13 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("cannot read %s", tree_ish);
     } else if (git_index_load (ctx, &entries, &n) < 0)
         status = GIT_EXIT_FATAL;
+    if (untracked && !status) {
+        if (cached || tree_ish)
+            status = git_fatal (cached ? "--cached or --untracked, not both"
+                                       : "--untracked cannot be used with a revision");
+        else if (git_grep_untracked (ctx, &entries, &n) < 0)
+            status = git_fatal ("cannot read the working tree");
+    }
 
     for (size_t i = 0; i < n && !status; i++) {
         if (n_paths && !git_path_named (entries[i].path, paths, n_paths))
@@ -21131,7 +21258,11 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
         else snprintf (shown, sizeof shown, "%s", named);
         unsigned char *data = NULL;
         size_t len = 0;
-        if (tree_ish || cached) {
+        /* A file taken to be unchanged is as the index has it; one that need not
+           be there is not looked at. */
+        int marked = tree_ish ? 0 : (entries[i].flags & 0x8000) != 0;
+        if (!tree_ish && !cached && (entries[i].flags2 & 0x4000)) continue;
+        if (tree_ish || cached || marked) {
             char hex[41];
             enum bgit_type type;
             bgit_sha_to_hex (entries[i].sha, hex);
@@ -21562,16 +21693,20 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     size_t n_subs = 0;
     char *marks = calloc (state.n_index + 1, 1);
     if (!marks) { git_state_release (&state); return GIT_EXIT_FATAL; }
+    int passed = 0;
     for (int i = 0; i < n_paths && !status; i++) {
-        int seen = 0;
+        int seen = 0, by_mark = 0;
         if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
         for (size_t j = 0; j < state.n_index; j++) {
             int fits = git_path_named (state.index[j].path, paths, n_paths)
                        ? git_rm_match (state.index[j].path, paths[i]) : 0;
+            /* Files git is to do without are not taken away in passing. */
+            if (fits && (state.index[j].flags2 & 0x4000)) { by_mark = 1; continue; }
             if (fits) marks[j] = 'r';
             if (fits > seen) seen = fits;
         }
-        if (!seen && !ignore_unmatch)
+        if (!seen && by_mark) git_say_passed (ctx, given[i], passed++);
+        else if (!seen && !ignore_unmatch)
             status = git_fatal ("pathspec '%s' did not match any files", given[i]);
         else if (seen == 1 && !recursive)
             status = git_fatal ("not removing '%s' recursively without -r",
@@ -21591,6 +21726,11 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         for (size_t j = 0; j < state.n_index && !status && !dry_run; j++)
             if (marks[j] && state.index[j].mode == 0160000)
                 status = git_submodule_absorb (ctx, subs, n_subs, state.index[j].path);
+    }
+
+    if (!status && passed) {
+        git_say_passed (ctx, NULL, passed);
+        status = 1;
     }
 
     /* Work that is written down nowhere else stays without -f. */
@@ -35406,6 +35546,7 @@ static const struct {
     { "tag",          git_cmd_tag },
     { "unpack-objects", git_cmd_unpack_objects },
     { "update-index", git_cmd_update_index },
+    { "checkout-index", git_cmd_checkout_index },
     { "update-ref",   git_cmd_update_ref },
     { "upload-pack",  git_cmd_upload_pack },
     { "var",          git_cmd_var },

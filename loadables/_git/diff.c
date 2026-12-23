@@ -461,8 +461,17 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
         struct stat st;
         if (n && !strcmp (entries[n - 1].path, index[i].path)) continue;
         if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
-            (S_ISDIR (st.st_mode) && index[i].mode != 0160000))
-            continue;                             /* deleted: not in the tree */
+            (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
+            /* Deleted: not in the tree, unless nobody is to look at the file. */
+            if (((index[i].flags >> 12) & 3) ||
+                (!(index[i].flags & 0x8000) && !(index[i].flags2 & 0x4000)))
+                continue;
+            entries[n] = index[i];
+            entries[n].path = strdup (index[i].path);
+            if (!entries[n].path) { bgit_index_free_entries (entries, n); return -1; }
+            n++;
+            continue;
+        }
         bgit_index_entry *entry = &entries[n];
         memset (entry, 0, sizeof *entry);
         entry->path = strdup (index[i].path);
