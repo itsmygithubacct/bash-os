@@ -1,18 +1,29 @@
 --- head.c.orig
 +++ head.c
-@@ -36,2 +36,3 @@
+@@ -34,133 +34,476 @@
+
+ #include <stdio.h>
  #include <errno.h>
 +#include <stdint.h>
  #include "chartypes.h"
-@@ -42,2 +43,5 @@
+
+ #include "../builtins.h"
+ #include "../shell.h"
+ #include "bashgetopt.h"
  #include "common.h"
 +#include "gnu-longopt.h"
 +#include "name-error.h"
 +#include "shim-prog-name.h"
 
-@@ -47,22 +51,80 @@
+ #if !defined (errno)
+ extern int errno;
+ #endif
 
 +#define HEAD_BUFSIZE 65536
++
++#include <signal.h>
++extern volatile sig_atomic_t bashos_utility_signal __attribute__ ((weak));	/* set: the program would be dead */
++#define PROGRAM_IS_DEAD (&bashos_utility_signal && bashos_utility_signal)
 +
 +/* Set when standard output fails, so the read diagnostic is not printed for
 +   it and the remaining files are not read (GNU head stops there too). */
@@ -106,7 +117,7 @@
 +  }
 +  return -1;
  }
-@@ -70,79 +132,356 @@
+
  static int
 -file_head (FILE *fp, int cnt)
 +head_write (const void *data, size_t length)
@@ -168,8 +179,10 @@
 +  while (count)
 +    {
 +      QUIT;
++      if (PROGRAM_IS_DEAD)
++        return -1;
 +      n = read (fd, buffer, sizeof buffer);
-+      if (n < 0 && errno == EINTR)
++      if (n < 0 && errno == EINTR && !PROGRAM_IS_DEAD)
 +        continue;
 +      if (n <= 0)
 +        return n < 0 ? -1 : 0;
@@ -262,7 +275,7 @@
 +          want = pos - start < HEAD_BUFSIZE ? (size_t)(pos - start) : HEAD_BUFSIZE;
 +          pos -= want;
 +          n = pread (fileno (fp), buffer, want, pos);
-+          if (n < 0 && errno == EINTR) { pos += want; continue; }
++          if (n < 0 && errno == EINTR && !PROGRAM_IS_DEAD) { pos += want; continue; }
 +          if (n != (ssize_t)want) { if (n >= 0) errno = EIO; return -1; }
 +          for (i = n; i-- > 0; )
 +            {
@@ -528,7 +541,7 @@
 +  clearerr (stdout);
 +  return result;
  }
-@@ -150,8 +489,10 @@
+
  char *head_doc[] = {
 -	"Display lines from beginning of file.",
 -	"",
@@ -545,7 +558,7 @@
 +  "-- ends options; legacy -NUM[bkm][clqvz] is accepted as the first option.",
 +  (char *)NULL
  };
-@@ -159,8 +500,4 @@
+
  struct builtin head_struct = {
 -	"head",			/* builtin name */
 -	head_builtin,		/* function implementing the builtin */

@@ -547,19 +547,6 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 10
-    },
-    {
-      "id": "sigquit_by_name",
-      "kind": "parity",
-      "purpose": "A tool that is run by name has SIGQUIT as a program would: the default, or ignored when it was ignored before the shell started.",
-      "requires": [
-        "grep",
-        "env"
-      ],
-      "expected_status": 0,
-      "stderr": "empty",
-      "timeout": 15,
-      "script": "for how in --default-signal=QUIT --ignore-signal=QUIT; do\n  env $how \"$BASH\" -c 'grep SigIgn /proc/self/status; :' | { read -r name bits; echo \"$how $((0x$bits >> 2 & 1))\"; }\ndone"
     }
   ]
 }

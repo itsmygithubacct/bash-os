@@ -71,8 +71,9 @@ check 'plain builtin in bash keeps the ignore' $'1\nrc=0' "$d/bin/bash" -c \
 check 'timeout -s QUIT stops a shim builtin' 'rc=124' "$d/bin/bash" -c \
   "timeout -k 2 -s QUIT 0.3 $d/shim/sleep 5"
 
-# A built-in tool run by name has the default too, and SIGQUIT ends the tool
-# and not the script. The helper waits until the tool is there.
+# A few built-in tools run by name (patches/utility-signal.patch) have the
+# default too, and SIGQUIT ends the tool and not the script. The helper waits
+# until the tool is there. Files, handlers and folder of the shell stay.
 check 'tool by name drops the shell ignore' $'0\nrc=0' "$d/bin/bash" -c \
   "cat /proc/self/status > st; { $sigign; } < st"
 check 'tool by name keeps an ignore from entry' $'1\nrc=0' "$d/bin/bash" -c \
@@ -80,10 +81,14 @@ check 'tool by name keeps an ignore from entry' $'1\nrc=0' "$d/bin/bash" -c \
 check 'the shell ignores SIGQUIT again after the tool' $'survived\nrc=0' "$d/bin/bash" -c "cat < /dev/null; $quit"
 mkfifo "$d/never"
 at='at () { while read -r k v; do [[ $k == SigCgt: ]] && (( 0x$v >> 2 & 1 )) && return; done < /proc/$$/status; return 1; }; '
-for tool in 'sleep 60' 'cat never' 'sort never' 'wc never' 'grep x never' 'tail -f never'; do
+at+='state () { local k v n=; for k in /proc/$$/fd/*; do n+="${k##*/} "; done; while read -r k v; do [[ $k == Sig[IBC]* ]] && n+="$v "; done < /proc/$$/status; REPLY="$n$PWD"; }; '
+for tool in 'sleep 60' 'cat never' 'head never' 'tail never' 'tail -f st' 'wc never' 'tee st < never' 'md5sum never' 'cut -c 1 never'; do
   check "SIGQUIT ends $tool, not the script" $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
-    "exec 9<>never; $at { until at; do :; done; kill -QUIT \$\$; } & $tool; echo \$?; wait; echo next"
+    "exec 9<>never; echo 1 > st; $at state; was=\$REPLY; { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & $tool > tool.out; echo \$?; wait; state; [[ \$REPLY == \"\$was\" ]] && echo next || echo \"\$was, now \$REPLY\""
 done
+# One that is not on the list: nothing changes.
+check 'SIGQUIT leaves sort alone' $'0\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+  "echo a > st; { sleep 0.2; kill -QUIT \$\$; sleep 0.2; echo b > never; } & sort never > tool.out; echo \$?; echo next"
 
 printf 'exec-sigquit: %s passed, %s failed\n' "$pass" "$failc"
 [[ $failc == 0 ]]

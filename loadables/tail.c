@@ -41,6 +41,7 @@
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
+#include "utility-signal.h"
 
 /* Never read through Bash's long-lived stdin FILE: its EOF flag and
    buffer survive a builtin call, so the second `tail -n 1 < file` in
@@ -92,6 +93,8 @@ static int
 bt_write (const void *p, size_t n)
 {
     if (n == 0) return 0;
+    if (bos_program_is_dead ())
+        return -1;
     if (fwrite (p, 1, n, stdout) != n || ferror (stdout)) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         return -1;
@@ -559,7 +562,7 @@ bt_follow_sleep (void)
         return;
     ts.tv_sec = bt_sleep_ms / 1000;
     ts.tv_nsec = (long) (bt_sleep_ms % 1000) * 1000000L;
-    while (nanosleep (&ts, &rem) < 0 && errno == EINTR)
+    while (nanosleep (&ts, &rem) < 0 && errno == EINTR && !bos_program_is_dead ())
         ts = rem;
 }
 
@@ -696,6 +699,8 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
         if (follow_rc < 0)
             break;
         bt_follow_sleep ();
+        if (bos_program_is_dead ())
+            break;
     }
     return follow_rc;
 }
@@ -823,6 +828,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
             break;
         int prc = poll (&pfd, 1, retry ? 250 : bt_watch_pid ? 1000 : -1);
         if (prc < 0) {
+            if (bos_program_is_dead ()) break;
             if (errno == EINTR) continue;
             builtin_error ("inotify poll: %s", strerror (errno));
             break;
@@ -831,6 +837,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
 
         ssize_t nread = read (infd, evbuf, sizeof evbuf);
         if (nread < 0) {
+            if (bos_program_is_dead ()) break;
             if (errno == EINTR) continue;
             builtin_error ("inotify read: %s", strerror (errno));
             break;
@@ -1421,7 +1428,10 @@ operands:;
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
             rc = EXECUTION_FAILURE;
+            follow = 0;             /* nobody would see it */
         }
+        if (bos_program_is_dead ())
+            follow = 0;
         /* -f with nothing left that can be followed ends, as GNU tail
            does; -F keeps trying the names. */
         if (follow && (!follow_retry || name_only) && p_idx == 0 &&

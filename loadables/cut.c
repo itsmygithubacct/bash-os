@@ -42,6 +42,7 @@
 
 #include "shim-prog-name.h"
 #include "stdbuf-mode.h"
+#include "utility-signal.h"
 
 /* coreutils' usage (EXIT_FAILURE) line, in place of bash's usage line. */
 static void
@@ -424,10 +425,10 @@ cut_fd (struct cut_state *st, int fd, const char *name)
           cap *= 2;
           buf = xrealloc (buf, cap);
         }
-      n = read (fd, buf + len, cap - len);
+      n = bos_program_is_dead () ? -1 : read (fd, buf + len, cap - len);
       if (n < 0)
         {
-          if (errno == EINTR)
+          if (errno == EINTR && !bos_program_is_dead ())
             {
               QUIT;
               continue;

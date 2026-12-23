@@ -26,6 +26,7 @@
 #include "shim-prog-name.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 #define SUM_MAX_HEX 128
 #ifndef SUM_SHORTOPTS
@@ -80,7 +81,8 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
     errno = 0;
     int rc = SUM_STARTS(&ctx);
     while (!rc) {
-        ssize_t n = read(fd, data, sizeof data);
+        ssize_t n = bos_program_is_dead() ? -1 : read(fd, data, sizeof data);
+        if (bos_program_is_dead()) { rc = -1; break; }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { rc = -1; break; }
         if (!n) break;

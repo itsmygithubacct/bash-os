@@ -12,7 +12,8 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixed
 
 - An ignored `SIGPIPE` (`trap '' PIPE`) stays ignored in `tar`, `apt-cache`, `lsmod`, `kmod`, `modinfo`, `depmod`, `dumpe2fs`, `tune2fs`, `e2fsck`, `e2label`, `mke2fs`, `filefrag`, `chage` and other commands. `tar` reports `Cannot write: Broken pipe` and ends with 2, as on Debian; it ended with 141 and no message.
-- A tool built into bash-os and run by name no longer has `SIGQUIT` ignored: `^\` ends the tool with status 131, and the script goes on, as with a program of Debian. What was ignored when bash started stays ignored.
+- `^\` and a closed pipe end only the tool and the script goes on, with status 131 or 141, as with programs of Debian, for `sleep`, `cat`, `head`, `tail`, `wc`, `tee`, `tr`, `cut`, `uniq`, `md5sum` and the `sha*sum` commands. For other built-in tools `^\` still has no effect, and a closed pipe ends the script that runs them.
+- `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
 - `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
 
 ## 0.1.8 — 2026-12-23
