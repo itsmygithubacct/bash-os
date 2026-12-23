@@ -422,6 +422,12 @@ checks option quoting against getopt, exercises descriptor passing and Unix
 notifications, and uses private temporary scheduling and filesystem fixtures.
 The crontab importer now closes its output even when the input read fails.
 
+`man` was written anew later. Its formatter (`common/roff*.h`) follows the manual
+pages roff(7), groff(7), groff_man(7), groff_mdoc(7), tbl(1) and man(1) and the
+output of man-db 2.13.1 with groff 1.23.0; no source, macro or help text of those
+programs is in it. It has no list of hyphenation patterns, for those that groff
+uses are not of this project; words are divided where the page says how.
+
 The file identifier's private-key magic prefixes are adjacent C literals on
 separate lines. Their compiled bytes are unchanged; marker-only fixtures test
 all five signatures. No key material is included. The sources retain the

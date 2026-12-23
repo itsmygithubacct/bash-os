@@ -53,6 +53,8 @@ All notable changes to bash-os are recorded here. Versions follow
   when it ended. It tries again with the next output, says in the log how much is missing, and restarts the service as always.
 - `sv` turned a log over only when a service started: that of a service that runs for long grew without limit. It is turned over while the service
   runs as well. A readiness check, a notice or the finish script no longer renames the log under a service that is writing to it.
+- `man` shows pages as Debian does: with header, footer and indentation, filled and adjusted lines, tables, and the macros of man(7) and mdoc(7), at the width of `MANWIDTH`, `COLUMNS` or the terminal. It printed little more than the bare text before. Unlike there, words are divided only where the page itself says how, so some lines end elsewhere. On a terminal the page goes through `-P`, `MANPAGER`, `PAGER` or `less`, with bold and underlined text.
+- `man` takes the options of Debian's: `-l` for files, `-M`, `-P`, `-s`/`-S`, `-a`, `-w`, `-e`, `-k`, `-I`, `--regex`, `--wildcard`, `-L`, `-r`, `-E`, `-7`, `--nh`, `--nj` and others. It finds `foo.3`, `foo(3)`, `git log` for `git-log`, and pages packed with gzip, and follows `.so`. **`-f` is now `whatis`, as on Debian; use `-l` for a file.** A page that is not there ends with status 16 (it was 1).
 
 ## 0.1.8 — 2026-12-23
 
